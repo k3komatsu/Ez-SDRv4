@@ -458,10 +458,11 @@ pub enum CleanupStep {
     DrainAndStopConsumers,
     /// 4. Restore baseline state, in reverse dependency order (RS-8).
     RestoreBaseline,
-    /// 5. Drain the event path, then finalise artifacts, marking as partial anything
-    ///    still open (RS-6, RS-30, RS-44).
+    /// 5. Nothing of its own: the Manifest's assembly records the marks on the
+    ///    artifacts after the cut (RS-6, RS-30, KC-42).
     FinaliseArtifacts,
-    /// 6. Drain the event path again and collect the counters (RS-6, RS-35).
+    /// 6. The cut: drain the event path, seal the delivery bound and read the
+    ///    counters, then read the links' drop counts (RS-6, RS-34a, RS-35).
     FlushEvents,
     /// 7. Release the Lease and write the Manifest (RS-6, RS-11).
     ReleaseAndWriteManifest,

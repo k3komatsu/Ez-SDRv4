@@ -3556,3 +3556,92 @@ fn kc_46a_a_wake_after_the_cleanups_freeze_schedules_nothing() {
     finisher.join().expect("W_f does not panic");
     assert!(manifest.termination.cleanup_failures.is_empty(), "{:?}", manifest.termination.cleanup_failures);
 }
+
+#[test]
+fn kc_29a_a_suffix_and_its_end_are_one_read_while_the_data_thread_appends() {
+    // W4: the data thread delivers marks while this thread reads. A suffix from 0 and the end that goes with it come from one locked read, so they are always the same length; a suffix read
+    // first and a count read after it would sometimes give an end past the suffix. Under the correct code this never fails, so it is a smoke test of the wiring, not a gate on timing;
+    // `from` past the end gives no events and the end, deterministic in `kc_29a_the_event_count_is_the_delivered_length`.
+    const MARKS: u32 = 600;
+    let probe = Probe::new();
+    let marks = release();
+    let rig = paced();
+    let double = ThreadedProvider::new("radio", "radio", &probe).marking_on("test.MARK", marks.clone());
+    let assembly = sink(provider(rig.assembly, "radio", double), RecordingSink::new("rec", &probe), &probe);
+    let run = session(assembly, &session_sink_profile());
+    let releaser = {
+        let marks = marks.clone();
+        std::thread::spawn(move || {
+            for _ in 0..MARKS {
+                release_one(&marks);
+                std::thread::yield_now();
+            }
+        })
+    };
+    let begun = Instant::now();
+    loop {
+        let (suffix, end) = run.events_with_end(0);
+        assert_eq!(suffix.len(), end, "a suffix from 0 and its end are one read");
+        if end >= MARKS as usize {
+            break;
+        }
+        assert!(begun.elapsed() < Wall::from_secs(20), "{}", infra("the data thread did not deliver every mark within 20 s"));
+        std::thread::yield_now();
+    }
+    releaser.join().expect("the releaser does not panic");
+    let _ = manifest_of(run);
+}
+
+#[test]
+fn rs_34a_two_drainers_share_one_budget() {
+    // S10, R17: in a device-paced Run the data thread's pass and the control thread's rounds both drain, under the one `delivered` lock. The data thread is held in the Sink's step, before its drain, while two bodies of one row are drained by the control thread; two more are then emitted and the data thread released, so its drain is the second non-empty one. At N = 3 the row delivers three of the four, with one notice, whichever way a budget per drainer would have split them (two and two: four delivered).
+    let probe = Probe::new();
+    let marks = release();
+    let threads = Threads::new();
+    let hold = gate();
+    let rig = paced();
+    let double = ThreadedProvider::new("radio", "radio", &probe).marking_on("test.MARK", marks.clone());
+    let assembly = sink(provider(rig.assembly, "radio", double), RecordingSink::new("rec", &probe).blocking_steps_on(hold.clone()), &probe);
+    let mut profile = session_sink_profile();
+    profile["environment"]["ezsdr.events"] = serde_json::json!({ "delivered_per_source_kind": 3 });
+    let mut run = {
+        let (probe, threads) = (probe.clone(), threads.clone());
+        let _installed = start_probe::install(move |point, p| {
+            entered(point, p, &probe, &threads);
+        });
+        session(assembly, &profile)
+    };
+    // Declared after `run`, so it drops first: on any failure the gate opens before the Run's cleanup joins the data thread this gate holds.
+    let _open = OpenOnDrop(hold.clone());
+    let begun = Instant::now();
+    let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        while !done() {
+            assert!(begun.elapsed() < Wall::from_secs(20), "{}", infra(format!("{what} did not happen within 20 s")));
+            std::thread::yield_now();
+        }
+    };
+    until("the data thread's first Sink step", &mut || count(&probe, "rec:step:") >= 1);
+    for _ in 0..2 {
+        release_one(&marks);
+    }
+    until("the first two marks", &mut || count(&probe, "radio:marked:") >= 2);
+    until("the control thread's non-empty drain", &mut || {
+        let _ = run.advance_to(after(&run, Wall::from_millis(2)));
+        threads.read().is_some_and(|reading| reading.appended >= 2)
+    });
+    let first = threads.read().expect("the Run is live");
+    assert_eq!((first.drainer_threads, first.appending_threads), (1, 1), "only the control thread has drained, and it appended: {first:?}");
+    for _ in 0..2 {
+        release_one(&marks);
+    }
+    until("the next two marks", &mut || count(&probe, "radio:marked:") >= 4);
+    open(&hold);
+    threads.wait_reading("the data thread's non-empty drain", |reading| reading.appending_threads >= 2);
+    let manifest = manifest_of(run);
+    let marks: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == "test.MARK").collect();
+    assert_eq!(marks.len(), 3, "one budget for the row, not one per drainer");
+    assert_eq!(manifest.events.delivered.iter().filter(|event| event.kind.as_str() == EventKind::EVENTS_OMITTED).count(), 1);
+    let row = manifest.events.counters.iter().find(|row| row.kind.as_str() == "test.MARK" && row.count > 0).expect("the MARK row counted");
+    assert_eq!((row.count, row.dropped, row.omitted), (4, 0, 1));
+    support::assert_row_identity(&manifest);
+}

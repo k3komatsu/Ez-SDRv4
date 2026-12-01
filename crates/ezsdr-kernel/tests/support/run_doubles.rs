@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use ezsdr_kernel::binding::AdmissionCheckRegistry;
-use ezsdr_kernel::event::{Action, Event, EventHandle, EventKind, EventSink, EventSource, Severity};
+use ezsdr_kernel::event::{Action, ActionId, Event, EventHandle, EventKind, EventSink, EventSource, Severity};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, IslandId, MemoryDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::manifest::ArtifactRef;
@@ -352,6 +352,62 @@ pub struct SteppedProvider {
     /// Opt-in: `prepare` also records what the Kernel's `ctx.events` view does with
     /// this instance's root and with sources outside it (item 3; [`check_event_view`]).
     pub view_checks: bool,
+    /// Control events emitted in order, one batch in one step each, from the first step at or after the batch's tick (RS-34a's tests).
+    pub batches: Vec<(i64, Vec<Emission>)>,
+    /// What each Action the Provider takes is answered with, through `emit_answer` (RS-34b), in this order, under the Action's own id or `answer_as`.
+    pub answers: Vec<(EventKind, Severity)>,
+    pub answer_as: Option<ActionId>,
+    /// The node below its root its answers come from; `None` is the root.
+    pub answer_suffix: Option<String>,
+    /// Where `prepare` leaves the instance's own event view and root, so a test hook can emit through it.
+    pub exposed: Option<SinkSlot>,
+    /// `n` control events of this kind emitted right after a `blocking_step_at` step is released.
+    pub after_release: Option<(EventKind, Severity, usize)>,
+    /// Emitted from `stop` in order: an event through `emit_control`, or, with an id, an answer to that Action through `emit_answer`.
+    pub stop_sequence: Vec<(Option<ActionId>, Emission)>,
+}
+
+/// An instance's event view and root, left by [`SteppedProvider::exposing_sink`].
+pub type SinkSlot = Arc<Mutex<Option<(Arc<dyn EventSink>, EventSource)>>>;
+
+/// One control event of [`SteppedProvider::emitting_sequence`].
+#[derive(Clone)]
+pub struct Emission {
+    /// The node below the instance's root it comes from; `None` is the root.
+    pub suffix: Option<String>,
+    pub kind: String,
+    pub severity: Severity,
+    /// Its time in primary-root ticks; `None` is the step's instant.
+    pub time: Option<i64>,
+    pub payload: serde_json::Value,
+    /// Emitted on the hot path (a resolved handle and no payload) rather than through `emit_control`.
+    pub hot: bool,
+}
+
+impl Emission {
+    pub fn new(kind: &str, severity: Severity) -> Emission {
+        Emission { suffix: None, kind: kind.to_owned(), severity, time: None, payload: serde_json::json!({}), hot: false }
+    }
+
+    pub fn hot(mut self) -> Emission {
+        self.hot = true;
+        self
+    }
+
+    pub fn at_node(mut self, suffix: &str) -> Emission {
+        self.suffix = Some(suffix.to_owned());
+        self
+    }
+
+    pub fn at_time(mut self, ticks: i64) -> Emission {
+        self.time = Some(ticks);
+        self
+    }
+
+    pub fn with_payload(mut self, payload: serde_json::Value) -> Emission {
+        self.payload = payload;
+        self
+    }
 }
 
 impl SteppedProvider {
@@ -396,7 +452,70 @@ impl SteppedProvider {
             settle_fidelity: None,
             arm_origin_after: 0,
             view_checks: false,
+            batches: Vec::new(),
+            answers: Vec::new(),
+            answer_as: None,
+            answer_suffix: None,
+            exposed: None,
+            after_release: None,
+            stop_sequence: Vec::new(),
         }
+    }
+
+    /// Emits these from `stop`, in order: with an id, as the answer to that Action.
+    pub fn emitting_in_stop_sequence(mut self, sequence: Vec<(Option<ActionId>, Emission)>) -> SteppedProvider {
+        self.stop_sequence = sequence;
+        self
+    }
+
+    /// Emits `emissions` through `emit_control`, in order, in the first step at or after `at`.
+    pub fn emitting_sequence(mut self, at: i64, emissions: Vec<Emission>) -> SteppedProvider {
+        self.batches.push((at, emissions));
+        self
+    }
+
+    /// Answers every Action it takes with one event of each of these kinds, through `emit_answer` (RS-34b).
+    pub fn answering(mut self, answers: &[(&str, Severity)]) -> SteppedProvider {
+        self.answers = answers.iter().map(|(kind, severity)| (EventKind::parse(kind).expect("the test event kind is valid"), *severity)).collect();
+        self
+    }
+
+    /// Names `id` in its answers instead of the Action's own id.
+    pub fn answering_as(mut self, id: ActionId) -> SteppedProvider {
+        self.answer_as = Some(id);
+        self
+    }
+
+    /// Answers from the node `suffix` below its root.
+    pub fn answering_from(mut self, suffix: &str) -> SteppedProvider {
+        self.answer_suffix = Some(suffix.to_owned());
+        self
+    }
+
+    /// Leaves its event view and root in `slot` at `prepare`.
+    pub fn exposing_sink(mut self, slot: SinkSlot) -> SteppedProvider {
+        self.exposed = Some(slot);
+        self
+    }
+
+    /// Emits `n` control events of `kind` right after its `blocking_step_at` step is released.
+    pub fn emitting_after_release(mut self, kind: &str, severity: Severity, n: usize) -> SteppedProvider {
+        self.after_release = Some((EventKind::parse(kind).expect("the test event kind is valid"), severity, n));
+        self
+    }
+
+    fn emission_event(&self, emission: &Emission, until: TimePoint) -> Result<Event, ModuleError> {
+        let root = self.source.clone().expect("prepared");
+        let source = match (&emission.suffix, root) {
+            (None, root) => root,
+            (Some(suffix), EventSource::Node { node }) => EventSource::Node { node: node.child(suffix).map_err(|error| ModuleError::rejected(format!("test: {error}")))? },
+            (Some(_), other) => panic!("test: a node suffix needs a node root: {other}"),
+        };
+        let time = match emission.time {
+            Some(ticks) => TimePoint::new(self.time.as_ref().ok_or_else(|| ModuleError::rejected("test: no time handle"))?.primary_root(), ticks),
+            None => until,
+        };
+        Ok(Event { source, time, severity: emission.severity, kind: EventKind::parse(&emission.kind).expect("the test event kind is valid"), payload: emission.payload.clone() })
     }
 
     /// Sets its instance's fidelity to `fidelity` inside `prepare` (MA-10 as KB-2 amends it).
@@ -602,6 +721,12 @@ impl SteppedProvider {
                 }
                 _ => {}
             }
+            for (kind, severity) in &self.answers {
+                let answer =
+                    Emission { suffix: self.answer_suffix.clone(), kind: kind.as_str().to_owned(), severity: *severity, time: None, payload: serde_json::json!({ "action": id.0 }), hot: false };
+                let event = self.emission_event(&answer, until).expect("test: an answer's source is a node of the instance");
+                self.events.as_ref().expect("prepared").emit_answer(self.answer_as.unwrap_or(id), event).expect("test: an answer is emitted");
+            }
         }
         progressed
     }
@@ -624,6 +749,9 @@ impl Provider for SteppedProvider {
         self.time = Some(ctx.time.clone());
         self.clocks = Some(ctx.clocks.clone());
         self.events = Some(ctx.events.clone());
+        if let Some(slot) = &self.exposed {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((ctx.events.clone(), ctx.source.clone()));
+        }
         // `source:<name>:<source>`, outside the `<name>:` lines exact sequences read.
         self.probe.record(format!("source:{}:{}", self.name, ctx.source));
         self.source = Some(ctx.source.clone());
@@ -711,6 +839,13 @@ impl Provider for SteppedProvider {
             }
             self.block_step_at = None;
             self.record(format!("released_step:{u}"));
+            if let Some((kind, severity, n)) = self.after_release.take() {
+                let sink = self.events.as_ref().ok_or_else(|| ModuleError::rejected("test: no event sink"))?;
+                for i in 0..n {
+                    let event = self.emission_event(&Emission::new(kind.as_str(), severity).with_payload(serde_json::json!({ "late": i })), until)?;
+                    sink.emit_control(event).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
+                }
+            }
         }
         let now = self
             .time
@@ -721,6 +856,17 @@ impl Provider for SteppedProvider {
         self.record(format!("now:{}", now.ticks_in(primary.expect("checked above")).unwrap()));
         if self.lost_reported {
             return Ok(StepOutcome { progressed: false });
+        }
+        // Before the Actions are taken, so an answer queues after what a test fills its row with.
+        while self.batches.first().is_some_and(|(at, _)| u >= *at) {
+            let (_, batch) = self.batches.remove(0);
+            let sink = self.events.as_ref().ok_or_else(|| ModuleError::rejected("test: no event sink"))?;
+            for emission in &batch {
+                let event = self.emission_event(emission, until)?;
+                let sent = if emission.hot { sink.resolve(&event.source, &event.kind).and_then(|handle| sink.emit(handle, event.time, event.severity, &[])) } else { sink.emit_control(event) };
+                sent.map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
+            }
+            self.record("emitted_sequence");
         }
         let mut progressed = self.drain_actions(until);
         if self.panic_in_step {
@@ -804,6 +950,15 @@ impl Provider for SteppedProvider {
                 Event { source: self.source.clone().expect("prepared"), time: TimePoint::new(time.primary_root(), self.stopped_at.expect("just set")), severity, kind, payload: serde_json::json!({}) };
             self.events.as_ref().ok_or_else(|| ModuleError::rejected("test: no event sink"))?.emit_control(event).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
         }
+        for (answer, emission) in std::mem::take(&mut self.stop_sequence) {
+            let event = self.emission_event(&emission, TimePoint::new(time.primary_root(), self.stopped_at.expect("just set")))?;
+            let sink = self.events.as_ref().ok_or_else(|| ModuleError::rejected("test: no event sink"))?;
+            match answer {
+                Some(id) => sink.emit_answer(id, event),
+                None => sink.emit_control(event),
+            }
+            .map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
+        }
         if mode == StopMode::Orderly && self.tail_blocks > 0 {
             let next = self.stopped_at.expect("just set").checked_add(10).ok_or_else(|| ModuleError::rejected("test: tail time overflow"))?;
             self.next_tail = Some(next);
@@ -860,6 +1015,8 @@ pub struct RecordingSink {
     /// The registry `prepare` saw, for `clock_spans`' SampleClock lookup.
     pub clocks: Option<Arc<ezsdr_kernel::time::ClockRegistry>>,
     actions: Option<Arc<dyn ActionReceiver>>,
+    /// Every step waits on this gate first, so a test holds the thread that steps the Sink (the data thread, device-paced) before its drain.
+    pub step_gate: Option<Gate>,
 }
 
 impl RecordingSink {
@@ -886,10 +1043,17 @@ impl RecordingSink {
             panic_step: None,
             deaf: false,
             view_checks: false,
+            step_gate: None,
             clock_spans: None,
             clocks: None,
             actions: None,
         }
+    }
+
+    /// Every step waits on `gate` first.
+    pub fn blocking_steps_on(mut self, gate: Gate) -> RecordingSink {
+        self.step_gate = Some(gate);
+        self
     }
 
     /// Never calls `recv()`, so whatever is dispatched to it stays queued.
@@ -997,6 +1161,9 @@ impl Sink for RecordingSink {
     fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> {
         let u = self.primary.and_then(|p| until.ticks_in(p).ok()).expect("a primary-root step");
         self.record(format!("step:{u}"));
+        if let Some(gate) = &self.step_gate {
+            start_window::wait(gate);
+        }
         if self.record_threads {
             let thread = std::thread::current();
             self.record(format!("step_on:{:?}:{}", thread.id(), thread.name().unwrap_or("-")));

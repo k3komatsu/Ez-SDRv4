@@ -193,16 +193,35 @@ pub struct ClocksSection {
 }
 
 /// The `events` section: the complete counter table, including rows whose count is
-/// zero, and the bodies that were delivered (RS-33, RS-38).
+/// zero, the bodies that were delivered and N (RS-33, RS-34a, RS-38).
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EventsSection {
     /// Every `(source, kind)` row reachable in the plan (RS-33).
     #[serde(default)]
     pub counters: Vec<CounterRow>,
-    /// The bodies that survived the ring (RS-34).
+    /// The bodies that survived the ring and the delivery bound (RS-34, RS-34a).
     #[serde(default)]
     pub delivered: Vec<Event>,
+    /// N, the bound on one row's delivered bodies in effect; absent when the Run failed before
+    /// its collector was created (RS-34a, RS-38).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100000))]
+    pub delivered_per_source_kind: Option<u64>,
+}
+
+impl EventsSection {
+    /// What a stored section must satisfy beyond its shape: N lies in `1..=MAX`, and is present exactly when the counter table is (RS-34a, RS-38).
+    fn check(&self) -> Result<(), String> {
+        let max = crate::binding::MAX_EVENTS_BOUND;
+        match (self.delivered_per_source_kind, self.counters.is_empty()) {
+            (Some(n), false) if (1..=max).contains(&n) => Ok(()),
+            (Some(n), false) => Err(format!("RS-34a: events.delivered_per_source_kind must be an integer in 1..={max}, not {n}")),
+            (None, false) => Err("RS-34a: a Manifest with counter rows records N in effect as events.delivered_per_source_kind".to_owned()),
+            (Some(_), true) => Err("RS-34a: events.delivered_per_source_kind is recorded only with the counter table".to_owned()),
+            (None, true) => Ok(()),
+        }
+    }
 }
 
 /// The `termination` section (RS-3, RS-8a, RS-10).
@@ -379,7 +398,9 @@ impl Manifest {
     /// Rule: RS-38, SB-47.
     pub fn from_json(doc: &serde_json::Value) -> Result<Manifest, crate::spec::SpecError> {
         crate::spec::check_version(doc)?;
-        serde_json::from_value(doc.clone()).map_err(|e| crate::spec::SpecError::Structural { reason: format!("RS-38: {e}") })
+        let manifest: Manifest = serde_json::from_value(doc.clone()).map_err(|e| crate::spec::SpecError::Structural { reason: format!("RS-38: {e}") })?;
+        manifest.events.check().map_err(|reason| crate::spec::SpecError::Structural { reason })?;
+        Ok(manifest)
     }
 
     /// Computes the Manifest's own hash over the body with `hash` removed, and

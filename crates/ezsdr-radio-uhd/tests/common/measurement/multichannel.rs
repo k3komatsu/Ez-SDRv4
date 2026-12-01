@@ -868,13 +868,15 @@ pub fn run_stage(device: Arc<dyn Device>, plan: &MeasurementPlan, stage: &Stage,
     // A streamer still open when its Run ended cannot be opened again (UHD aborts on a second open of a front end): the
     // stage is a failure and the group stops after it; the device guard latches at the group's end.
     let open = counted.open_streams();
-    let events = serde_json::to_value(&manifest.events.delivered).map_err(|error| error.to_string())?;
-    let overflow = manifest.events.delivered.iter().any(|event| event.kind.as_str() == "radio.RX_OVERFLOW");
-    let underflow = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == "radio.TX_UNDERFLOW").count();
-    let overflow_events = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == "radio.RX_OVERFLOW").count();
+    // A count read from a list the Kernel's bound cut (RS-34a) is not the Run's: the stage is a failure, as it is for a Provider bound's omissions below.
+    let delivered = common::delivered(&manifest)?;
+    let events = serde_json::to_value(delivered).map_err(|error| error.to_string())?;
+    let overflow = delivered.iter().any(|event| event.kind.as_str() == "radio.RX_OVERFLOW");
+    let underflow = delivered.iter().filter(|event| event.kind.as_str() == "radio.TX_UNDERFLOW").count();
+    let overflow_events = delivered.iter().filter(|event| event.kind.as_str() == "radio.RX_OVERFLOW").count();
     // When the first event of a kind came, in nanoseconds after T0 (`None` when there is none or its time has no root tick).
     let first_ns = |kind: &str| {
-        let tick = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == kind).filter_map(|event| point_root_tick(event.time, &manifest.clocks.sample_clocks).ok()).min()?;
+        let tick = delivered.iter().filter(|event| event.kind.as_str() == kind).filter_map(|event| point_root_tick(event.time, &manifest.clocks.sample_clocks).ok()).min()?;
         i64::try_from((i128::from(tick) - i128::from(start)) * 1_000_000_000 / i128::from(master)).ok()
     };
     let mut streams = Vec::new();
@@ -986,14 +988,14 @@ pub fn companion_condition_at(id: &str, subject: Direction, rate_hz: u64, compan
 /// What a companion stream did over a Run, for the record only: the Run-wide samples it moved and its faults. The
 /// numbers are not attributed to the trials of a lead or gap, so no value is decided from them. `rate_hz` is the rate
 /// the group ran the companion at (the clock's read-back where the group read one).
-pub fn companion_observation(manifest: &Manifest, direction: Direction, rate_hz: u64) -> Json {
+pub fn companion_observation(manifest: &Manifest, direction: Direction, rate_hz: u64) -> Result<Json, String> {
     let (stat, event) = if direction == Direction::Tx { ("tx_samples", "radio.TX_UNDERFLOW") } else { ("rx_samples", "radio.RX_OVERFLOW") };
-    json!({
+    Ok(json!({
         "observation_only": true, "direction": if direction == Direction::Tx { "tx" } else { "rx" }, "rate_hz": rate_hz,
         "run_samples_moved": manifest.section(&common::usrp(), "ezsdr.radio.uhd.stats").and_then(|stats| stats.get(stat)).and_then(Json::as_u64),
-        "faults": manifest.events.delivered.iter().filter(|row| row.kind.as_str() == event).count(),
+        "faults": common::delivered(manifest)?.iter().filter(|row| row.kind.as_str() == event).count(),
         "note": "Run-wide counts, not attributed to the trials: the condition's candidates are recorded here and do not enter the value row, which stays from the solo conditions",
-    })
+    }))
 }
 
 /// What a direction's throughput adds beyond the one-channel sweep.

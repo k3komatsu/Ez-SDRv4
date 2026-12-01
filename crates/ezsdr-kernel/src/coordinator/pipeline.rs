@@ -14,7 +14,7 @@ use crate::session::{ControlOp, Outcome, SessionAction, SessionLog};
 use crate::spec::{ExperimentSpec, Ident, Namespace};
 use crate::time::{AbsoluteDeadline, ClockDomainKind, Duration, RelativeBudget, TimeAuthority, TimePoint};
 
-use super::state::{Context, ExecutorSlot, FailedTime, Inst, Locked, ProviderSlot, Queue, Routing, Shared, SinkSlot, TimeScheduleError, WakeList, Which, contain, contain_all, lock};
+use super::state::{Context, Delivered, ExecutorSlot, FailedTime, Inst, Locked, ProviderSlot, Queue, Routing, Shared, SinkSlot, TimeScheduleError, WakeList, Which, contain, contain_all, lock};
 use super::{Assembly, DEFAULT_HOST_BUDGET_NS, EVENT_RING_DEPTH, RunHandle};
 
 pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSection, profile: BindingProfile, binding_section: BindingSection, mut assembly: Assembly, lease: Lease) -> RunHandle {
@@ -157,7 +157,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         configuration: Locked::new(BTreeMap::new()),
         next_action: AtomicU64::new(1),
         frozen: AtomicBool::new(false),
-        delivered: Locked::new(Vec::new()),
+        delivered: Locked::new(Delivered { events: Vec::new(), bound: None, rows: Vec::new() }),
         marks: Locked::new(Vec::new()),
         end: Locked::new(None),
         also: Locked::new(Vec::new()),
@@ -166,7 +166,6 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         artifacts: Locked::new(BTreeMap::new()),
         links: Locked::new(Vec::new()),
         link_drops: Locked::new(Vec::new()),
-        counters: Locked::new(None),
         prepared: Locked::new(BTreeSet::new()),
         done: Locked::new(BTreeSet::new()),
         drained: AtomicBool::new(false),
@@ -184,6 +183,22 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         freeze_gate: Locked::serial(Which::Freeze, ()),
         #[cfg(feature = "testing")]
         freeze_hook: Mutex::new(None),
+        #[cfg(feature = "testing")]
+        cut_hook: Locked::new(None),
+        #[cfg(feature = "testing")]
+        cut_done_hook: Locked::new(None),
+        #[cfg(feature = "testing")]
+        drains_completed: AtomicU64::new(0),
+        #[cfg(feature = "testing")]
+        appended: AtomicU64::new(0),
+        #[cfg(feature = "testing")]
+        drainer_first: AtomicU64::new(0),
+        #[cfg(feature = "testing")]
+        drainer_second: AtomicU64::new(0),
+        #[cfg(feature = "testing")]
+        appender_first: AtomicU64::new(0),
+        #[cfg(feature = "testing")]
+        appender_second: AtomicU64::new(0),
     });
     RunHandle {
         shared,
@@ -467,13 +482,6 @@ impl RunHandle {
 
     fn create_collector(&self) -> bool {
         let mut pairs = BTreeSet::new();
-        let kernel_kinds = [
-            EventKind::parse(EventKind::EVENTS_DROPPED).expect("Kernel event kind"),
-            EventKind::parse(EventKind::LINK_BACKPRESSURE).expect("Kernel event kind"),
-            EventKind::parse(EventKind::PROCESSOR_DEADLINE_MISS).expect("Kernel event kind"),
-            EventKind::parse(EventKind::DEVICE_LOST).expect("Kernel event kind"),
-            EventKind::parse(EventKind::STEP_LIVELOCK).expect("Kernel event kind"),
-        ];
         let device_lost = EventKind::parse(EventKind::DEVICE_LOST).expect("Kernel event kind");
         let link_backpressure = EventKind::parse(EventKind::LINK_BACKPRESSURE).expect("Kernel event kind");
         // RS-27, SC-20a: a Provider whose attached StreamOut link is `Block` emits `LINK_BACKPRESSURE` from its own nodes where the link is full and its device cannot wait; no other Provider has the pair.
@@ -539,7 +547,7 @@ impl RunHandle {
             let source = self.shared.source_root(instance, &self.shared.first_fragment(instance));
             pairs.insert((source, device_lost.clone()));
         }
-        for kind in kernel_kinds {
+        for kind in EventKind::kernel_kinds() {
             pairs.insert((EventSource::Kernel {}, kind));
         }
         let pairs: Vec<_> = pairs.into_iter().collect();
@@ -547,7 +555,11 @@ impl RunHandle {
             self.fail(Stage::Prepare, "KC-8: the Run Policy was not compiled".to_owned());
             return false;
         };
+        // RS-34a: plan() refused a bad N before this; the same reader gives the value in effect.
+        let limit = binding::events_bound(&self.shared.ctx.profile).expect("plan() refused a bad ezsdr.events before the collector");
         let collector = EventCollector::new(&pairs, &self.shared.ctx.kinds.kinds(), EVENT_RING_DEPTH, policy);
+        // The bound is in place before the collector is, so a drain never finds one without the other.
+        self.shared.delivered.lock().bound = Some(collector.bound(limit));
         let _ = self.shared.collector.set(Arc::new(collector));
         true
     }

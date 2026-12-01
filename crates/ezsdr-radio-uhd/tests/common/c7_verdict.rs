@@ -62,6 +62,7 @@ pub struct Evidence {
     /// The blocks the capture's data link dropped (the Manifest's `links` record): a drop-oldest link in front of a starved capture thread leaves a hole in the
     /// capture, which the readers would report as a hole.
     pub link_drops: u64,
+    /// `rows_left_out`: the Provider's bound (UR-30) or the Kernel's (RS-34a) cut a list the trial reads.
     pub omitted: bool,
     pub probe_complete: bool,
     pub incomplete: Vec<String>,
@@ -505,6 +506,12 @@ pub fn missing_evidence(manifest: &Manifest, sections: &[&str]) -> Vec<String> {
     reasons
 }
 
+/// Whether the Run left rows out of the lists a trial reads: the Provider's bounded sections (UR-30) or the Kernel's delivered list (RS-34a). Either makes the trial
+/// inconclusive.
+pub fn rows_left_out(manifest: &Manifest) -> bool {
+    !omitted_rows(manifest).is_empty() || !events_cut(manifest).is_empty()
+}
+
 /// The evidence of a finished trial. `fake_ramp` is true on the `FakeDevice`, whose idle sample is its ramp.
 pub fn evidence(trial: &Trial, fake_ramp: bool) -> Evidence {
     let manifest = &trial.manifest;
@@ -548,9 +555,10 @@ pub fn evidence(trial: &Trial, fake_ramp: bool) -> Evidence {
         bracket: trial.probe_uncertainty(),
         fine: failure(manifest).is_empty(),
         device_error: manifest.section(&usrp(), "ezsdr.radio.uhd.rejected").and_then(|section| section.as_array()).is_some_and(|rows| rows.iter().any(|row| row["error"].is_string())),
-        rx_overflow: !events_of(manifest, "radio.RX_OVERFLOW").is_empty(),
+        // Read unchecked: a cut `RX_OVERFLOW` row is the `omitted` flag's inconclusive class, which a panic would pre-empt.
+        rx_overflow: !events_of_unchecked(manifest, "radio.RX_OVERFLOW").is_empty(),
         link_drops: link_drops(manifest),
-        omitted: !omitted_rows(manifest).is_empty(),
+        omitted: rows_left_out(manifest),
         probe_complete: trial.rows_complete.is_ok(),
         incomplete,
         booking_admitted: trial.booking.as_ref().is_some_and(|entry| matches!(entry.outcome, Outcome::Admitted { .. })),

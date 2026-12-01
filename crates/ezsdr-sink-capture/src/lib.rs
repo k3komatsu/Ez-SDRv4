@@ -172,7 +172,7 @@ impl CaptureSink {
             kind: EventKind::parse(REQUEST_REJECTED).expect("a valid Sink event kind"),
             payload: serde_json::to_value(RequestRejectedPayload { action, kind: kind.to_owned(), reason }).expect("a rejection payload is JSON"),
         };
-        let _ = events.emit_control(event);
+        let _ = events.emit_answer(action, event);
     }
 
     fn handle_action(&mut self, dispatched: Dispatched) -> Result<(), ModuleError> {
@@ -378,13 +378,18 @@ impl CaptureSink {
         let Ok(now) = time.now(time.primary_root()) else {
             return;
         };
-        let _ = events.emit_control(Event {
+        let event = Event {
             source: source.clone(),
             time: now,
             severity: Severity::Info,
             kind: EventKind::parse(CAPTURE_WRITTEN).expect("a valid Sink event kind"),
             payload: serde_json::to_value(CaptureWrittenPayload { artifact, action }).expect("an ArtifactRef is JSON"),
-        });
+        };
+        // The written capture of a request is that Action's answer; the capture queued at prepare names no Action.
+        let _ = match action {
+            Some(action) => events.emit_answer(action, event),
+            None => events.emit_control(event),
+        };
     }
 }
 

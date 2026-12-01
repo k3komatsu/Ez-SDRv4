@@ -179,7 +179,7 @@ impl Server {
                 let handled = match request {
                     Request::Submit { action } => {
                         let waveform = (!body.is_empty()).then_some(body.as_slice());
-                        let from = count(&live.run);
+                        let from = live.run.event_count();
                         match live.run.submit(action, waveform) {
                             Ok(entry) => submitted(live, entry, from),
                             Err(error) => run_error(error),
@@ -188,8 +188,8 @@ impl Server {
                     Request::Advance { to, by } => advance(live, to, by),
                     Request::WaitFor { kinds, from, within, until } => wait_for(live, &kinds, from, within, until),
                     Request::Events { from } => {
-                        let events = live.run.events(from);
-                        Handled::ok(Response::Events { next: count(&live.run), events })
+                        let (events, next) = live.run.events_with_end(from);
+                        Handled::ok(Response::Events { next, events })
                     }
                     Request::Status {} => Handled::ok(Response::Status {
                         run: live.run.id(),
@@ -197,7 +197,7 @@ impl Server {
                         now: live.run.now(),
                         root_rate: live.clocks.nominal_rate(live.run.now().domain()).expect("the primary root is registered"),
                         effective: live.run.effective(),
-                        events: count(&live.run),
+                        events: live.run.event_count(),
                         sample_clocks: live.clocks.sample_clock_records(),
                     }),
                     Request::Read { uri } => return self.read(&uri),
@@ -442,12 +442,6 @@ impl Drop for Server {
     }
 }
 
-/// The number of events the Run has delivered.
-// ponytail: clones every event to count them; a count accessor if Sessions grow long event logs.
-fn count(run: &RunHandle) -> usize {
-    run.events(0).len()
-}
-
 /// EA-11 (note 47 O2): the reply to an admitted or rejected submit. A Provider's booking decision on a
 /// dispatched Action exists when the Kernel's submit returns (it waits for the Provider on a device-paced
 /// Run and steps it on a stepped one), so the `radio.COMMAND_REJECTED` events from `from` on that name one of
@@ -461,8 +455,8 @@ fn submitted(live: &Live, entry: ezsdr_kernel::session::LogEntry, from: usize) -
     if let Some(ended) = ended_after_dispatch(!dispatched.is_empty(), live.run.state()) {
         return ended;
     }
-    let refused = refused(live.run.events(from), &dispatched);
-    Handled::ok(Response::Submitted { entry, refused, now: live.run.now(), events: count(&live.run) })
+    let (events, end) = live.run.events_with_end(from);
+    Handled::ok(Response::Submitted { entry, refused: refused(events, &dispatched), now: live.run.now(), events: end })
 }
 
 /// EA-11: the error that stands in for a submit's reply when it dispatched an Action and the Run is no longer Running.
@@ -533,7 +527,7 @@ fn advance(live: &mut Live, to: Option<TimePoint>, by: Option<Duration>) -> Hand
         _ => return fail(ErrorKind::Protocol, "EA-4: advance takes exactly one of to and by"),
     };
     match live.run.advance_to(target) {
-        Ok(()) => Handled::ok(Response::Advanced { now: live.run.now(), events: count(&live.run) }),
+        Ok(()) => Handled::ok(Response::Advanced { now: live.run.now(), events: live.run.event_count() }),
         Err(error) => run_error(error),
     }
 }
@@ -548,7 +542,16 @@ fn wait_for(live: &mut Live, kinds: &[ezsdr_kernel::event::EventKind], from: usi
         _ => return fail(ErrorKind::Protocol, "EA-4: wait_for takes exactly one of within and until"),
     };
     match live.run.wait_for(kinds, from, horizon) {
-        Ok(index) => Handled::ok(Response::Waited { index, event: index.and_then(|index| live.run.events(index).into_iter().next()), now: live.run.now(), horizon, events: count(&live.run) }),
+        Ok(index) => {
+            let (event, events) = match index {
+                Some(index) => {
+                    let (suffix, end) = live.run.events_with_end(index);
+                    (suffix.into_iter().next(), end)
+                }
+                None => (None, live.run.event_count()),
+            };
+            Handled::ok(Response::Waited { index, event, now: live.run.now(), horizon, events })
+        }
         Err(error) => run_error(error),
     }
 }

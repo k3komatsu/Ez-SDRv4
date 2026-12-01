@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use ezsdr_acceptance::rig::{self, TempDir};
 use ezsdr_kernel::coordinator::{self, Assembly, RunHandle, RunHandleError};
-use ezsdr_kernel::event::{EventSource, Target};
+use ezsdr_kernel::event::{Event, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::manifest::Manifest;
+use ezsdr_kernel::manifest::{EventsSection, Manifest};
 use ezsdr_kernel::run::Lease;
 use ezsdr_kernel::session::InitialRequests;
 use ezsdr_kernel::spec::{Key, Scalar};
@@ -90,6 +90,24 @@ pub fn finish_checked(run: RunHandle) -> Manifest {
 /// The section `name` the instance whose node is `node` wrote (RS-39).
 pub fn section<'a>(manifest: &'a Manifest, node: &str, name: &str) -> &'a Value {
     manifest.section(&source(node), name).unwrap_or_else(|| panic!("no section {name} from {node}"))
+}
+
+/// The delivered bodies of `kind`. It panics when the Kernel's delivery bound cut that kind's row or the fallback row (RS-34a), so that a helper that counts bodies is never
+/// read on a list the bound cut: a scripted Run of these tests delivers single digits, and a Run that passes N is the bound's own test (read `manifest.events` directly).
+pub fn delivered_of<'a>(manifest: &'a Manifest, kind: &str) -> Vec<&'a Event> {
+    bodies_of(&manifest.events, kind)
+}
+
+pub fn bodies_of<'a>(events: &'a EventsSection, kind: &str) -> Vec<&'a Event> {
+    // The same rule is written in `ezsdr-radio-uhd/tests/common/mod.rs` (`events_of`); change both together.
+    let cut: Vec<String> = events
+        .counters
+        .iter()
+        .filter(|row| row.omitted > 0 && (row.kind.as_str() == kind || row.source == EventSource::Unforeseen {}))
+        .map(|row| format!("{} {}: {} of {} omitted", row.source, row.kind, row.omitted, row.count))
+        .collect();
+    assert!(cut.is_empty(), "RS-34a: the Kernel left bodies out of the delivered list ({cut:?}); counting `{kind}` reads nothing then");
+    events.delivered.iter().filter(|event| event.kind.as_str() == kind).collect()
 }
 
 /// A Provider node's event source (KC-8).

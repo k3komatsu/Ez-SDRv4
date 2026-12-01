@@ -765,9 +765,6 @@ pub mod payloads {
         pub late_by_ns: i64,
         /// The requested burst target (RM-22).
         pub target: TimePoint,
-        /// The Action the event is about, where the Provider names it (UR-38: a repeat switch's `send_asap`); absent otherwise.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub action: Option<ezsdr_kernel::event::ActionId>,
         /// The instant a repeat resumes at, where the Provider paused it after a late drop (RM-11, UR-22): nothing from the burst's start (a resumed part's, for a part) to it was transmitted. Absent when the repeat ended and for a burst that is not a repeat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub resumes_at: Option<TimePoint>,

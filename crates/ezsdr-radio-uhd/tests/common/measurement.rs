@@ -2468,9 +2468,9 @@ fn rx_start_lead_group(device: Arc<dyn Device>, plan: &MeasurementPlan, companio
                 let manifest = run.finish();
                 let master_clock_hz = device.master_clock_rate();
                 let (mut stage, classes) =
-                    restart_stage(&condition, *value, &manifest.events.delivered, &mut trials, |trial| configure_lead_left(&manifest, trial.expected, trial.origin, master_clock_hz));
+                    restart_stage(&condition, *value, super::delivered(&manifest)?, &mut trials, |trial| configure_lead_left(&manifest, trial.expected, trial.origin, master_clock_hz));
                 if companion_group {
-                    stage["companion"] = companion_observation(&manifest, Direction::Tx, companion_rate);
+                    stage["companion"] = companion_observation(&manifest, Direction::Tx, companion_rate)?;
                     stage["companion_rate_hz"] = json!(companion_rate);
                 }
                 observation_stages.push(stage);
@@ -2972,10 +2972,10 @@ pub fn measure_overflow_restart_gap_with_tx(device: Arc<dyn Device>, plan: &Meas
     let mut trials = Vec::new();
     for _ in 0..plan.overflow_trials {
         let (manifest, rejection, artifacts) = overflow_manifest(device.clone(), rate_hz, plan.overflow_after_ms, stall_ms, true)?;
-        let events = serde_json::to_value(&manifest.events.delivered).map_err(|error| error.to_string())?;
+        let events = serde_json::to_value(super::delivered(&manifest)?).map_err(|error| error.to_string())?;
         let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, plan.overflow_after_ms, stall_ms);
         evidence.class = if rejection.is_some() { TrialClass::AdmissionRejection } else { evidence.class };
-        trials.push((evidence, rejection, companion_observation(&manifest, Direction::Tx, COMPANION_RATE_HZ)));
+        trials.push((evidence, rejection, companion_observation(&manifest, Direction::Tx, COMPANION_RATE_HZ)?));
     }
     let gap_ns: Vec<_> = trials.iter().filter(|(evidence, ..)| evidence.class == TrialClass::Success).filter_map(|(evidence, ..)| evidence.gap_ns).collect();
     Ok(MeasurementGroup {
@@ -3003,7 +3003,7 @@ pub fn measure_overflow_restart_gap_with_tx(device: Arc<dyn Device>, plan: &Meas
 /// validate or prepare refused it (then it never ran, and its class is `AdmissionRejection`).
 pub fn overflow_trial(device: &Arc<dyn Device>, rate_hz: u64, stall_ms: u64, after_ms: u64) -> Result<(OverflowTrialEvidence, Option<String>), String> {
     let (manifest, rejection, artifacts) = overflow_manifest(device.clone(), rate_hz, after_ms, stall_ms, false)?;
-    let events = serde_json::to_value(&manifest.events.delivered).map_err(|error| error.to_string())?;
+    let events = serde_json::to_value(super::delivered(&manifest)?).map_err(|error| error.to_string())?;
     let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, after_ms, stall_ms);
     if rejection.is_some() {
         evidence.class = TrialClass::AdmissionRejection;
@@ -3141,7 +3141,7 @@ fn rx_throughput_group(device: Arc<dyn Device>, plan: &MeasurementPlan, include_
         let mut rx_clocks = manifest.clocks.sample_clocks.iter().filter(|clock| clock.stream.to_string().ends_with("usrp/rx/s0"));
         let interval = rx_clocks.next().and_then(|clock| if rx_clocks.next().is_some() { None } else { expected_rx_samples(clock, *rate, device.master_clock_rate()) });
         let (interval_ticks, expected) = interval.map_or((None, None), |(ticks, samples)| (Some(ticks), Some(samples)));
-        let overflow = manifest.events.delivered.iter().any(|event| event.kind.as_str() == "radio.RX_OVERFLOW");
+        let overflow = super::delivered(&manifest)?.iter().any(|event| event.kind.as_str() == "radio.RX_OVERFLOW");
         let class = throughput_trial_class(actual, expected, packet, overflow);
         stages.push(CandidateStage { value: bytes_per_second, trials: vec![class] });
         conditions.push(rx_condition(&id, *rate as f64));
@@ -3401,7 +3401,7 @@ pub fn measure_tx_throughput(device: Arc<dyn Device>, plan: &MeasurementPlan) ->
         let async_reports = manifest.section(&super::usrp(), "ezsdr.radio.uhd.async").ok_or("TX throughput Run has no async section")?;
         let bursts = manifest.section(&super::usrp(), "ezsdr.radio.uhd.bursts").ok_or("TX throughput Run has no burst section")?;
         let rejected = manifest.section(&super::usrp(), "ezsdr.radio.uhd.rejected").ok_or("TX throughput Run has no rejected section")?;
-        let events = serde_json::to_value(&manifest.events.delivered).map_err(|error| error.to_string())?;
+        let events = serde_json::to_value(super::delivered(&manifest)?).map_err(|error| error.to_string())?;
         let evidence = tx_throughput_evidence(TxThroughputInput {
             stats,
             async_reports,
@@ -3555,7 +3555,7 @@ pub fn measure_full_duplex(device: Arc<dyn Device>, plan: &MeasurementPlan) -> R
             super::section(&manifest, "bursts"),
             super::section(&manifest, "async"),
             super::section(&manifest, "rejected"),
-            &serde_json::to_value(&manifest.events.delivered).map_err(|error| error.to_string())?,
+            &serde_json::to_value(super::delivered(&manifest)?).map_err(|error| error.to_string())?,
             &capture,
             &manifest.clocks.sample_clocks,
             std::slice::from_mut(&mut trial),
@@ -3863,7 +3863,7 @@ fn evidence_from_sections(
 }
 
 fn evidence_from_manifest(manifest: &Manifest, plans: &[TrialPlan]) -> Result<Vec<TrialEvidence>, String> {
-    let events = serde_json::to_value(&manifest.events.delivered).map_err(|error| error.to_string())?;
+    let events = serde_json::to_value(super::delivered(manifest)?).map_err(|error| error.to_string())?;
     let artifacts = serde_json::to_value(&manifest.artifacts).map_err(|error| error.to_string())?;
     evidence_from_sections(super::section(manifest, "bursts"), super::section(manifest, "async"), super::section(manifest, "rejected"), &events, &artifacts, &manifest.clocks.sample_clocks, plans)
 }

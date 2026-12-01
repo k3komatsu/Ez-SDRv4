@@ -20,6 +20,8 @@ pub(super) struct AdmittedAction {
     pub(super) warnings: Vec<Warning>,
     /// RS-19: the Kernel chose the instant, so the Action carries no requested instant.
     pub(super) untimed: bool,
+    /// Who submitted it, as admission judged it: dispatch records the id as answerable for the Session and the schedule (RS-34b).
+    pub(super) origin: Origin,
 }
 
 pub(super) fn admit(shared: &Shared, action: Action, origin: Origin) -> Result<AdmittedAction, Vec<Violation>> {
@@ -158,7 +160,7 @@ pub(super) fn admit_with(
     }
     // 13. the registered checks and the coercion policy (SB-30, SB-45).
     let admitted = shared.admitter().admit_asked(configuration, &proposed, &coercions, CheckStage::Runtime, Some(&asked))?;
-    Ok(AdmittedAction { action, node, inst, fragment, coercions: admitted.coercions, warnings: admitted.warnings, untimed })
+    Ok(AdmittedAction { action, node, inst, fragment, coercions: admitted.coercions, warnings: admitted.warnings, untimed, origin })
 }
 
 /// KC-24 steps 8–11 for an `UpdateParameter` to a Provider fragment from the
@@ -252,7 +254,15 @@ pub(super) fn dispatch(shared: &Shared, admitted: AdmittedAction) -> (ActionId, 
 }
 
 /// `dispatch` with the id already taken: the start's batch takes its ids at admission (KC-24).
+/// The Action's id is answerable (RS-34b) when the Session or the schedule dispatched it, and it
+/// is recorded here, before the Action is pushed, so a Provider that answers at once finds it; an
+/// id that was admitted and never dispatched is never recorded.
 pub(super) fn dispatch_with(shared: &Shared, admitted: AdmittedAction, id: ActionId) -> (ActionId, (Inst, u64)) {
+    if matches!(admitted.origin, Origin::Session | Origin::Schedule) {
+        if let Some(bound) = shared.delivered.lock().bound.as_mut() {
+            bound.register(id);
+        }
+    }
     if let Action::UpdateParameter { key, value, .. } = &admitted.action {
         shared.configuration.lock().entry(admitted.fragment).or_default().insert(key.clone(), value.clone());
     }

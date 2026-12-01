@@ -2367,7 +2367,7 @@ mod tests {
         // the sink's emissions share one log, so an event before the block's publish, or the two
         // calls reversed, is visible however the collector later drains them.
         let link = Arc::new(ScriptedLink::new(BackPressure::Block, &[]));
-        let (core, _device, _time, events, log) = super::super::test_support::rig_with_links_tapped(vec![link.clone()]);
+        let (core, _device, _time, events, log, _routes) = super::super::test_support::rig_with_links_tapped(vec![link.clone()]);
         let (mut rx, clock) = rx(&core, 1);
         {
             let log = log.clone();

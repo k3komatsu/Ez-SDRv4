@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ezsdr_kernel::binding::{AdmissionCheckRegistry, BindingProfile, CheckStage, Placements};
-use ezsdr_kernel::event::{Action, ActionTemplate, CounterRow, Event, EventCollector, EventKind, EventSink, EventSource, Severity};
+use ezsdr_kernel::event::{Action, ActionId, ActionTemplate, CounterRow, Event, EventCollector, EventKind, EventSink, EventSource, Severity};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, RunId};
 use ezsdr_kernel::manifest::{ArtifactRef, BindingSection, ClocksSection, EventsSection, Manifest, PrepareSection, RunKind, RunSection, SpecSection, TerminationSection, mark_open_artifacts};
@@ -438,6 +438,7 @@ fn rs_28_policy_defaults_table() {
     let policy = kinds.compile(&BTreeMap::new()).expect("compiles");
     let k = |s: &str| EventKind::parse(s).expect("parses");
     assert_eq!(policy.reaction_for(&k(EventKind::EVENTS_DROPPED)), Reaction::MarkArtifact);
+    assert_eq!(policy.reaction_for(&k(EventKind::EVENTS_OMITTED)), Reaction::Continue, "a notice per row must not mark every artifact");
     assert_eq!(policy.reaction_for(&k(EventKind::LINK_BACKPRESSURE)), Reaction::MarkArtifact);
     assert_eq!(policy.reaction_for(&k(EventKind::PROCESSOR_DEADLINE_MISS)), Reaction::MarkArtifact);
     assert_eq!(policy.reaction_for(&k(EventKind::DEVICE_LOST)), Reaction::Abort);
@@ -448,7 +449,7 @@ fn rs_28_policy_defaults_table() {
     for radio in ["RX_OVERFLOW", "TX_UNDERFLOW", "TX_DISCONTINUITY", "TIME_ERROR", "ALIGNMENT_ERROR"] {
         assert!(kinds.get(&k(&format!("ezsdr.{radio}"))).is_none(), "{radio} is the Radio Model's, not the Kernel's");
     }
-    assert_eq!(EventKind::kernel_kinds().len(), 5);
+    assert_eq!(EventKind::kernel_kinds().len(), 6);
 }
 
 #[test]
@@ -685,6 +686,28 @@ fn rs_32_a_control_event_from_outside_the_root_is_refused() {
     assert_eq!(sink.emit_control(event(&other)), Err(RunError::EventSourceOutsideRoot { root: output.clone(), source: other.clone() }));
     assert_eq!(collector.counters().iter().map(|row| row.count).sum::<u64>(), 3, "only the in-root control events were counted");
     assert_eq!(collector.drain(t(9)).len(), 3, "and only they were delivered");
+}
+
+#[test]
+fn rs_32_a_view_refuses_an_answer_outside_its_root() {
+    // RS-34b: `emit_answer` shares `emit_control`'s root check, and the refusal comes before the
+    // collector counts or delivers it.
+    let policy = kinds().compile(&BTreeMap::new()).expect("compiles");
+    let node = support::node_source("radio");
+    let kind = EventKind::parse("test.custom").expect("parses");
+    let collector = Arc::new(collector(8, &policy, &[(node.clone(), kind.clone())]));
+    let event = |source: &EventSource| Event { source: source.clone(), time: t(0), severity: Severity::Info, kind: kind.clone(), payload: serde_json::json!({}) };
+    let provider = collector.view(node.clone());
+    assert!(provider.emit_answer(ActionId(1), event(&node)).is_ok(), "its own root");
+    for outside in [support::node_source("radio2"), EventSource::Kernel {}] {
+        assert_eq!(
+            provider.emit_answer(ActionId(1), event(&outside)),
+            Err(RunError::EventSourceOutsideRoot { root: node.clone(), source: outside.clone() }),
+            "{outside} is no event source of this Provider"
+        );
+    }
+    assert_eq!(collector.counters().iter().map(|row| row.count).sum::<u64>(), 1, "only the in-root answer was counted");
+    assert_eq!(collector.drain(t(9)).len(), 1, "and only it was delivered");
 }
 
 #[test]
@@ -1288,13 +1311,52 @@ fn sb_09_an_event_source_refuses_an_unknown_field() {
         assert!(serde_json::from_value::<EventSource>(extra.clone()).is_err(), "{extra} is not an EventSource");
 
         let mut m = manifest_fixture(Termination::Completed {});
-        m.events.counters.push(CounterRow { source, kind: EventKind::parse("ezsdr.STEP_LIVELOCK").expect("a Kernel kind"), count: 1 });
+        m.events.counters.push(CounterRow { source, kind: EventKind::parse("ezsdr.STEP_LIVELOCK").expect("a Kernel kind"), count: 1, dropped: 0, omitted: 0 });
+        m.events.delivered_per_source_kind = Some(1000);
         let doc = serde_json::to_value(&m).expect("serialises");
         Manifest::from_json(&doc).expect("the plain source reads");
         let mut bad = doc.clone();
         *bad.pointer_mut("/events/counters/0/source").expect("the counter's source") = extra;
         assert!(Manifest::from_json(&bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn rs_38_an_old_shape_manifest_is_refused() {
+    // RS-34a: a counter row names `dropped` and `omitted`, both required, so a Manifest of the old shape is refused, not read with zeros. An early Manifest has no rows and no N, which is a legal shape; the refusal is pinned on a populated row.
+    let mut m = manifest_fixture(Termination::Completed {});
+    m.events.counters.push(CounterRow { source: EventSource::Kernel {}, kind: EventKind::parse(EventKind::STEP_LIVELOCK).expect("a Kernel kind"), count: 3, dropped: 1, omitted: 1 });
+    m.events.delivered_per_source_kind = Some(1000);
+    let doc = serde_json::to_value(&m).expect("serialises");
+    assert_eq!(doc["events"]["delivered_per_source_kind"], 1000);
+    assert_eq!(doc["events"]["counters"][0]["dropped"], 1);
+    assert_eq!(Manifest::from_json(&doc).expect("the current shape reads").events.counters[0].omitted, 1);
+    for field in ["dropped", "omitted"] {
+        let mut old = doc.clone();
+        old["events"]["counters"][0].as_object_mut().expect("a row").remove(field);
+        let error = Manifest::from_json(&old).expect_err("an old-shape row is refused");
+        assert!(error.to_string().contains(field), "{field}: {error}");
+    }
+    // RS-34a: N is recorded exactly with the counter table and lies in 1..=100000, so a stored Manifest cannot drop it or carry another value.
+    let mut no_n = doc.clone();
+    no_n["events"].as_object_mut().expect("the section").remove("delivered_per_source_kind");
+    let error = Manifest::from_json(&no_n).expect_err("a populated table without N is refused");
+    assert!(error.to_string().contains("delivered_per_source_kind"), "{error}");
+    for n in [0, 100_001] {
+        let mut out_of_range = doc.clone();
+        out_of_range["events"]["delivered_per_source_kind"] = serde_json::json!(n);
+        let error = Manifest::from_json(&out_of_range).expect_err("N outside 1..=100000 is refused");
+        assert!(error.to_string().contains("delivered_per_source_kind"), "{n}: {error}");
+    }
+    let mut edge = doc.clone();
+    edge["events"]["delivered_per_source_kind"] = serde_json::json!(100_000);
+    Manifest::from_json(&edge).expect("100000 is the largest N");
+    // A Run that failed before its collector existed has neither rows nor N: a genuinely empty section reads, and N alone does not.
+    let mut early = manifest_fixture(Termination::Completed {});
+    let early_doc = serde_json::to_value(&early).expect("serialises");
+    assert_eq!(Manifest::from_json(&early_doc).expect("an empty section is the pre-collector shape").events.delivered_per_source_kind, None);
+    early.events.delivered_per_source_kind = Some(1000);
+    assert!(Manifest::from_json(&serde_json::to_value(&early).expect("serialises")).is_err(), "N without a counter table is refused");
 }
 
 #[test]

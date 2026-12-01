@@ -1,16 +1,16 @@
 use std::sync::MutexGuard;
 
-use crate::event::{Action, Event, EventKind, EventSink};
+use crate::event::{Action, DeliveryBound, Event, EventCollector, EventKind, EventSink, Tagged, Verdict};
 use crate::manifest::ArtifactRef;
 use crate::module_api::{
     CoerceReport, Executor, ExecutorDescriptor, ModuleError, ModuleErrorKind, PrepareContext, Provider, ProviderInstance, Requested, Sink, StepOutcome, SteppedInstance, SteppedRef, StopMode,
 };
 use crate::plan::{Fragment, PrepareReport};
-use crate::policy::Reaction;
+use crate::policy::{Policy, Reaction};
 use crate::run::{CleanupMode, CleanupStep, RunState, Stage, StopCause, Termination};
 use crate::time::TimePoint;
 
-use super::state::{Inst, Locked, Shared, Slot, contain, contain_all, lock, try_slot};
+use super::state::{Delivered, Inst, Locked, Shared, Slot, contain, contain_all, lock, try_slot};
 use super::{DRAIN_WAKEUP_CAP, RunHandle};
 
 /// Every step failure of one round, in call order — which is stepping order, since
@@ -201,9 +201,25 @@ pub(super) fn apply_faults(shared: &Shared, faults: &[(Inst, ModuleError)]) -> b
 }
 
 /// Drains the collector and applies the Policy under the `delivered` lock, so that two
-/// threads draining one Run append and react in one order (KC-31). Returns how many
-/// events were delivered and whether a reaction set the Run's end (KC-46a, KC-46b).
+/// threads draining one Run decide, append and react in one order (KC-31). Returns how many
+/// events were appended to the list and whether a reaction set the Run's end (KC-46a, KC-46b).
+/// After the Run's cut (RS-34a) it drains nothing.
 pub(super) fn drain_and_react(shared: &Shared) -> (usize, bool) {
+    let result = drain_inner(shared);
+    probe_drained(shared, result.0);
+    result
+}
+
+/// The testing build counts a returned drain; the production build does nothing.
+#[cfg(feature = "testing")]
+fn probe_drained(shared: &Shared, appended: usize) {
+    super::start_probe::drained(shared, appended);
+}
+
+#[cfg(not(feature = "testing"))]
+fn probe_drained(_: &Shared, _: usize) {}
+
+fn drain_inner(shared: &Shared) -> (usize, bool) {
     let Some(collector) = shared.collector.get() else {
         return (0, false);
     };
@@ -213,31 +229,132 @@ pub(super) fn drain_and_react(shared: &Shared) -> (usize, bool) {
     // RS-35: the drain's own EVENTS_DROPPED is stamped now, read before the lock
     // because `now()` is a Module call that may request an end.
     let at = shared.now();
-    let mut delivered = shared.delivered.lock();
-    let mut ended = false;
-    let events = collector.drain(at);
-    for event in &events {
-        let reaction = policy.reaction_for_event(&event.kind, event.severity);
-        if reaction == Reaction::MarkArtifact {
-            shared.marks.lock().push((event.kind.clone(), event.time));
-        }
-        let mode = match reaction {
-            Reaction::Continue | Reaction::MarkArtifact => continue,
-            Reaction::Stop => CleanupMode::Orderly,
-            Reaction::Abort => CleanupMode::Abort,
-        };
-        ended |= super::ending::request(shared, Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } }, mode);
+    let mut guard = shared.delivered.lock();
+    let Delivered { events, bound, .. } = &mut *guard;
+    let Some(bound) = bound.as_mut() else {
+        return (0, false);
+    };
+    // The cut was made: what is still queued is counted nowhere in the Manifest, so it is not drained (RS-34a).
+    if bound.is_sealed() {
+        return (0, false);
     }
-    let count = events.len();
-    delivered.extend(events);
+    admit_and_react(shared, collector, policy, events, bound, collector.drain_tagged(at))
+}
+
+/// The Run's one cut (RS-34a, KC-45), made once by step 6 and, if step 6 did not run or was
+/// abandoned, by the Manifest's assembly: under the `delivered` lock it drains, admits and
+/// reacts through [`admit_and_react`], seals the bound, and reads the counter table at that
+/// instant, so the list and the counters are one snapshot. Idempotent: a sealed bound is left as it is.
+/// `at` is the instant to stamp the drain's own events with; step 6 passes `None` and reads the clock, the assembly passes the
+/// instant the `CleanedUp` transition sampled, because RS-8a gave up on the step that may be blocked in `now()` and a second read
+/// of the same Authority would have no deadline.
+pub(super) fn seal(shared: &Shared, at: Option<TimePoint>) {
+    let appended = seal_inner(shared, at);
+    probe_drained(shared, appended);
+    #[cfg(feature = "testing")]
+    super::start_probe::reach_cut_done(shared);
+}
+
+/// The cut; returns how many bodies it appended.
+fn seal_inner(shared: &Shared, at: Option<TimePoint>) -> usize {
+    let (Some(collector), Some(policy)) = (shared.collector.get(), shared.policy.get()) else {
+        return 0;
+    };
+    // Sealed already: no clock read, no hook.
+    if shared.delivered.lock().bound.as_ref().is_none_or(DeliveryBound::is_sealed) {
+        return 0;
+    }
+    #[cfg(feature = "testing")]
+    super::start_probe::reach_cut(shared);
+    // Read before the lock, as `drain_inner` reads it: `now()` is a Module call.
+    let at = at.unwrap_or_else(|| shared.now());
+    let mut guard = shared.delivered.lock();
+    let Delivered { events, bound, rows } = &mut *guard;
+    let Some(bound) = bound.as_mut() else {
+        return 0;
+    };
+    if bound.is_sealed() {
+        return 0;
+    }
+    let mut appended = 0;
+    let tallies = collector.snapshot(at, bound, &mut |bound, bodies| {
+        appended = admit_and_react(shared, collector, policy, events, bound, bodies).0;
+    });
+    *rows = collector.rows(&tallies, |row| bound.omitted(row));
+    appended
+}
+
+/// RS-34a's one decision for the bodies a drain took, called by `drain_inner` and, under the
+/// collector's own locks, by the cut. For each body in drain order: a stopping body first tries
+/// to set the Run's end (no side effect when it loses), then the bound decides; a delivered body
+/// is appended, marked and reacted to; an omitted body is not appended or marked, its row's first
+/// omission delivers the notice, which reacts like any delivered event before the body's own
+/// reaction applies (KC-31, KC-32). Then the ring's escalation flag is read. Returns how many
+/// bodies were appended and whether a reaction set the end.
+///
+/// It runs under the ring's and the control queue's locks in the cut, so it calls no Module,
+/// emits nothing, reads no clock and takes neither the collector's counters nor a drain.
+fn admit_and_react(shared: &Shared, collector: &EventCollector, policy: &Policy, events: &mut Vec<Event>, bound: &mut DeliveryBound, bodies: Vec<Tagged>) -> (usize, bool) {
+    let mut admission = Admission { shared, collector, policy, events, bound, appended: 0, ended: false };
+    for body in bodies {
+        admission.one(body);
+    }
     if let Some((kind, reaction)) = collector.escalation() {
         let mode = match reaction {
             Reaction::Abort => CleanupMode::Abort,
             Reaction::Continue | Reaction::MarkArtifact | Reaction::Stop => CleanupMode::Orderly,
         };
-        ended |= super::ending::request(shared, Termination::Stopped { cause: StopCause::Policy { event: kind } }, mode);
+        admission.ended |= super::ending::request(shared, Termination::Stopped { cause: StopCause::Policy { event: kind } }, mode);
     }
-    (count, ended)
+    (admission.appended, admission.ended)
+}
+
+struct Admission<'a> {
+    shared: &'a Shared,
+    collector: &'a EventCollector,
+    policy: &'a Policy,
+    events: &'a mut Vec<Event>,
+    bound: &'a mut DeliveryBound,
+    appended: usize,
+    ended: bool,
+}
+
+impl Admission<'_> {
+    fn one(&mut self, body: Tagged) {
+        let Tagged { event, row, answer } = body;
+        let reaction = self.policy.reaction_for_event(&event.kind, event.severity);
+        let stop = match reaction {
+            Reaction::Continue | Reaction::MarkArtifact => None,
+            Reaction::Stop => Some(CleanupMode::Orderly),
+            Reaction::Abort => Some(CleanupMode::Abort),
+        };
+        let cause = Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } };
+        // The body that sets the end is delivered whatever its row holds, and is the end's cause (RS-34b).
+        let ends_run = stop.is_some_and(|mode| super::ending::first_end(&self.shared.end, cause.clone(), mode));
+        match self.bound.admit(row, answer, ends_run) {
+            Verdict::Deliver => {
+                if reaction == Reaction::MarkArtifact {
+                    self.shared.marks.lock().push((event.kind.clone(), event.time));
+                }
+                self.events.push(event);
+                self.appended += 1;
+                self.ended |= ends_run;
+                if let (Some(mode), false) = (stop, ends_run) {
+                    self.ended |= super::ending::request(self.shared, cause, mode);
+                }
+            }
+            Verdict::Omit { first } => {
+                if first {
+                    // Delivered and reacted to first: it may be the Run's cause, and the omitted body's reaction follows it in `also`.
+                    let notice = self.collector.omitted_notice(row, event.time);
+                    self.one(notice);
+                }
+                if let Some(mode) = stop {
+                    self.ended |= super::ending::request(self.shared, cause, mode);
+                }
+            }
+        }
+    }
 }
 
 /// KC-22's livelock event at `at`: source `kernel`, severity `fatal`, payload
@@ -450,7 +567,18 @@ impl RunHandle {
 
     /// The events delivered so far from index `from` on (KC-29a).
     pub fn events(&self, from: usize) -> Vec<Event> {
-        self.shared.delivered.lock().iter().skip(from).cloned().collect()
+        self.events_with_end(from).0
+    }
+
+    /// The events delivered from index `from` on and the index one past the last of them, read under one lock: a reply that pairs a suffix with its end cannot skip an event appended between two reads. `from` past the end gives no events and the end (KC-29a).
+    pub fn events_with_end(&self, from: usize) -> (Vec<Event>, usize) {
+        let delivered = self.shared.delivered.lock();
+        (delivered.events.iter().skip(from).cloned().collect(), delivered.events.len())
+    }
+
+    /// How many events the Run has delivered, which is the index the next delivered event takes. An omitted event takes none (KC-29a, #128).
+    pub fn event_count(&self) -> usize {
+        self.shared.delivered.lock().events.len()
     }
 
     /// Advances until a delivered event at or after `from` has one of `kinds`, or to
@@ -460,7 +588,7 @@ impl RunHandle {
         // `Ended` even when a match was delivered earlier (Phase 6 Review H, P0-5).
         self.check_lease();
         self.ensure_live()?;
-        let first = |shared: &Shared| shared.delivered.lock().iter().enumerate().skip(from).find(|(_, event)| kinds.contains(&event.kind)).map(|(index, _)| index);
+        let first = |shared: &Shared| shared.delivered.lock().events.iter().enumerate().skip(from).find(|(_, event)| kinds.contains(&event.kind)).map(|(index, _)| index);
         if let Some(index) = first(&self.shared) {
             return Ok(Some(index));
         }

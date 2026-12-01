@@ -464,7 +464,6 @@ impl Control {
                 outcome,
                 late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX),
                 target: at.time_point,
-                action: None,
                 resumes_at: None,
             })
             .expect("a payload");

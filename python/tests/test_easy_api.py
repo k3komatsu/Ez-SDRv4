@@ -604,6 +604,81 @@ class EasyApi(unittest.TestCase):
             self.assertEqual(raised.exception.event["kind"], "sink.REQUEST_REJECTED")
             self.assertEqual(raised.exception.entry["outcome"]["kind"], "admitted", "the Kernel admitted it; the recorder refused it")
 
+    def bounded_profile(self, bound: object, **sections: object) -> dict:
+        """The default profile with ``environment["ezsdr.events"]`` at ``bound`` and any other environment sections (RS-34a)."""
+        profile = self.default_profile()
+        profile["environment"]["ezsdr.events"] = {"delivered_per_source_kind": bound}
+        profile["environment"].update(sections)
+        return profile
+
+    def spaced_overflows(self) -> dict:
+        """Four ``rx_overflow`` faults 1, 300, 600 and 900 ms into the Run, far enough apart that each is reported on its own block (x3xx's restart gap is 140 ms)."""
+        return {"sim.faults": [{"at_ns": ms * 1_000_000, "fault": "rx_overflow", "target": "radio"} for ms in (1, 300, 600, 900)]}
+
+    def counted(self, manifest: dict, kind: str) -> list:
+        """``(count, dropped, omitted)`` of every counter row of ``kind`` that counted something."""
+        return [(row["count"], row["dropped"], row["omitted"]) for row in manifest["events"]["counters"] if row["kind"] == kind and row["count"]]
+
+    def test_ea_17_captures_past_the_events_bound_all_return(self) -> None:
+        # S4, EA-13: at N = 1 each capture's announcement is the answer to its request, so none is omitted and every capture returns.
+        with self.connect(self.bounded_profile(1)) as sdr:
+            for _ in range(3):
+                self.assertEqual(sdr.rx.capture(500).shape, (500,))
+        self.assertEqual(self.counted(sdr.manifest, ezsdr.session.CAPTURE_WRITTEN), [(3, 0, 0)])
+
+    def test_ea_17_a_refused_capture_past_the_bound_raises_rejected_each_time(self) -> None:
+        # S5, EA-11: at N = 1 each refusal of `capture(0)` is the answer to its own request and reaches its caller as `Rejected`.
+        with self.connect(self.bounded_profile(1)) as sdr:
+            for _ in range(3):
+                with self.assertRaises(ezsdr.Rejected) as raised:
+                    sdr.rx.capture(0)
+                event = raised.exception.event
+                self.assertEqual(event["kind"], ezsdr.session.REQUEST_REJECTED)
+                self.assertIn(event["payload"]["action"], raised.exception.entry["outcome"]["dispatched"])
+
+    def test_ea_16_a_provider_refusal_past_the_bound_raises_rejected(self) -> None:
+        # S5, EA-11: at N = 1 each refused value on the streaming stream raises `Rejected` with the Provider's `radio.COMMAND_REJECTED` naming that call's own Action. The id is
+        # what makes it a Provider refusal: a Kernel rejection raises `Rejected` too.
+        with self.connect(self.bounded_profile(1)) as sdr:
+            for hz in (1.1e9, 1.2e9, 1.3e9):
+                with self.assertRaises(ezsdr.Rejected) as raised:
+                    sdr.set("radio", "radio.rx.c0.frequency_hz", hz)
+                event = raised.exception.event
+                self.assertEqual(event["kind"], "radio.COMMAND_REJECTED")
+                self.assertIn(event["payload"]["action"], raised.exception.entry["outcome"]["dispatched"])
+
+    def test_ea_16_wait_for_sees_the_notice_not_the_omitted_event(self) -> None:
+        # S9: at N = 2 the third and fourth overflows are omitted. A wait for the kind returns the two delivered ones and then nothing; a wait that also names the notice returns
+        # the first omission's notice in the third overflow's place. Every wait has a horizon that reaches past the last fault.
+        profile = self.bounded_profile(2, **self.spaced_overflows())
+        overflow = "radio.RX_OVERFLOW"
+        with self.connect(profile) as sdr:
+            self.assertEqual([sdr.wait_for([overflow], 1.5) is not None for _ in range(3)], [True, True, False])
+        self.assertEqual(self.counted(sdr.manifest, overflow), [(4, 0, 2)])
+        with self.connect(profile) as sdr:
+            events = [sdr.wait_for([overflow, "ezsdr.EVENTS_OMITTED"], 1.5) for _ in range(3)]
+        self.assertEqual([event["kind"] for event in events], [overflow, overflow, "ezsdr.EVENTS_OMITTED"])
+        self.assertEqual(events[2]["payload"], {"source": events[0]["source"], "kind": overflow})
+
+    def test_ea_16_a_bad_events_bound_ends_the_connect_in_the_plan_stage(self) -> None:
+        # S12: a bound outside 1..=100000 or of another type fails the Run at plan, before any Module prepares: the server answers `ended` (a failed Run with its Manifest), which the
+        # client raises as `RunEnded`, not the `refused` reply of an error before any Run exists.
+        for bound in (0, -1, 100_001, 1.5, "1000"):
+            with self.subTest(bound=bound):
+                with self.assertRaises(ezsdr.RunEnded) as ended:
+                    self.connect(self.bounded_profile(bound))
+                reason = ended.exception.termination
+                self.assertEqual((reason["kind"], reason["stage"]), ("failed", "plan"), reason)
+
+    def test_ea_16_the_manifest_names_the_bound_in_effect(self) -> None:
+        # S12: the Manifest records the N the Run used, the default when the profile names none.
+        with self.connect(self.bounded_profile(7)) as sdr:
+            pass
+        self.assertEqual(sdr.manifest["events"]["delivered_per_source_kind"], 7)
+        with self.connect() as sdr:
+            pass
+        self.assertEqual(sdr.manifest["events"]["delivered_per_source_kind"], 1000)
+
     def test_ea_17_capture_at_an_instant(self) -> None:
         with self.connect() as sdr:
             at = dict(sdr.now)

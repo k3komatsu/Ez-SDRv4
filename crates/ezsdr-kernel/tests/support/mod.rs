@@ -210,3 +210,39 @@ impl FinishChecked for ezsdr_kernel::coordinator::RunHandle {
         m
     }
 }
+
+/// `profile` with `environment["ezsdr.events"] = { "delivered_per_source_kind": n }` (RS-34a), whatever else its environment holds.
+pub fn with_events_bound(mut profile: serde_json::Value, n: impl Into<serde_json::Value>) -> serde_json::Value {
+    profile["environment"]["ezsdr.events"] = serde_json::json!({ "delivered_per_source_kind": n.into() });
+    profile
+}
+
+/// RS-34a's identity for every counter row of `manifest`: `count = delivered bodies + dropped + omitted`, a delivered body
+/// credited to the row of its own `(source, kind)` when the table has one and to the fallback row (RS-33) when it has not.
+pub fn assert_row_identity(manifest: &ezsdr_kernel::manifest::Manifest) {
+    use ezsdr_kernel::event::{EventKind, EventSource};
+    let rows = &manifest.events.counters;
+    let fallback = (EventSource::Unforeseen {}, EventKind::parse(EventKind::UNFORESEEN).expect("the fallback kind"));
+    for row in rows {
+        let credited = manifest
+            .events
+            .delivered
+            .iter()
+            .filter(|event| {
+                let pair = (event.source.clone(), event.kind.clone());
+                let declared = rows.iter().any(|candidate| (&candidate.source, &candidate.kind) == (&pair.0, &pair.1));
+                (if declared { pair } else { fallback.clone() }) == (row.source.clone(), row.kind.clone())
+            })
+            .count() as u64;
+        assert_eq!(
+            row.count,
+            credited + row.dropped + row.omitted,
+            "RS-34a: row ({:?}, {}) has count {}, delivered {credited}, dropped {}, omitted {}",
+            row.source,
+            row.kind,
+            row.count,
+            row.dropped,
+            row.omitted
+        );
+    }
+}

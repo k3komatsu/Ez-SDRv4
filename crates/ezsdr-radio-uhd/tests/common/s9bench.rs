@@ -615,7 +615,7 @@ pub fn s9_trial_with(device: Arc<dyn Device>, plan: &S9Plan, before_booking: imp
     let manifest = run.finish();
     let rows = probe.rows();
     let cell = s9_classify(pre_stamp_ns, post_stamp_ns, &rows, stall_ns, window_ns, plan.restart_after_ns, probe.rows_complete().is_ok());
-    let trial = s9_extract(&manifest, &probe, start_index, pre_stamp_ns, plan, device.master_clock_rate(), &seen);
+    let trial = s9_extract(&manifest, &probe, start_index, pre_stamp_ns, plan, device.master_clock_rate(), &seen)?;
     let verdict = s9_verdict(&cell, &trial);
     Ok(S9Outcome { cell, trial, verdict, pre_stamp_ns, post_stamp_ns, window_ns, result_ns: s9_result_stamps(&rows, stall_ns), rows: rows.len() })
 }
@@ -623,7 +623,17 @@ pub fn s9_trial_with(device: Arc<dyn Device>, plan: &S9Plan, before_booking: imp
 /// The successor's first sample, the old segment's tail and the reports one finished S9 Run delivered. Only an `rx_start` row issued
 /// after the booking began (its `host_before_ns` at or after the pre-stamp) can be the successor's: the first stream's start came
 /// before it. Sequence events count against the verdict only at the successor's first block (`s9_split_overflows`).
-fn s9_extract(manifest: &Manifest, probe: &super::probe_device::ProbeDevice, start_index: usize, pre_stamp_ns: u64, plan: &S9Plan, master_clock_hz: u64, seen: &FirstBlocks) -> S9Trial {
+fn s9_extract(
+    manifest: &Manifest,
+    probe: &super::probe_device::ProbeDevice,
+    start_index: usize,
+    pre_stamp_ns: u64,
+    plan: &S9Plan,
+    master_clock_hz: u64,
+    seen: &FirstBlocks,
+) -> Result<S9Trial, String> {
+    // The trial counts bodies: a list the Kernel's bound cut (RS-34a) is no evidence, so the trial fails rather than classify it.
+    let delivered = super::delivered(manifest)?;
     let mut trial = S9Trial::default();
     let ticks_per_sample = i64::try_from(master_clock_hz / plan.rate_hz).unwrap_or(0);
     let successor_origin = probe.with_rows(|rows| s9_successor_origin(rows, start_index, pre_stamp_ns));
@@ -642,7 +652,7 @@ fn s9_extract(manifest: &Manifest, probe: &super::probe_device::ProbeDevice, sta
         trial.first_block = seen.lock().unwrap().get(&clock.domain).copied();
     }
     let mut overflows = Vec::new();
-    for event in &manifest.events.delivered {
+    for event in delivered {
         if event.kind == super::kind("radio.RX_OVERFLOW") {
             let Ok(payload) = RxOverflowPayload::from_payload(&event.payload) else { continue };
             overflows.push((payload.cause, payload.lost, event.time));
@@ -687,7 +697,7 @@ fn s9_extract(manifest: &Manifest, probe: &super::probe_device::ProbeDevice, sta
             trial.cut_verified = judgement.cut_verified;
         }
     }
-    trial
+    Ok(trial)
 }
 
 /// What one S9 Run's `RX_OVERFLOW` events owe the verdict.

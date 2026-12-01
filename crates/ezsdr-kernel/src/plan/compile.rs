@@ -47,6 +47,8 @@ pub(super) fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &
     let authority = profile.authority.clone();
     let pacing = super::supplied(inputs.authorities, &authority, "AuthorityDescriptor")?.pacing;
     let class = derive_class(profile, pacing)?;
+    // RS-34a: a bad N is refused here, before `prepare` (the coordinator reads the same value).
+    crate::binding::events_bound(profile)?;
 
     // One fragment per slot (SB-T1): a Provider per resource, the Authority when it is
     // a slot of its own, a Sink per output, and an Executor per Island.

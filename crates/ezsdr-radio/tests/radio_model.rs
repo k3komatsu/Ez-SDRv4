@@ -537,7 +537,7 @@ fn rm_22_payloads_round_trip() {
     let target_json = serde_json::to_value(target).unwrap();
     assert_payload_round_trip(RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 3 }, json!({"cause": "overrun", "lost": 3}));
     assert_payload_round_trip(
-        TimeErrorPayload { cause: TimeErrorCause::UnclosedBurst, outcome: TimeErrorOutcome::PlanViolation, late_by_ns: 7, target, action: None, resumes_at: None },
+        TimeErrorPayload { cause: TimeErrorCause::UnclosedBurst, outcome: TimeErrorOutcome::PlanViolation, late_by_ns: 7, target, resumes_at: None },
         json!({
             "cause": "unclosed_burst",
             "outcome": "plan_violation",
@@ -573,7 +573,7 @@ fn rm_22_payloads_round_trip() {
     assert_payload_round_trip(AlignmentErrorPayload { lost: 12 }, json!({"lost": 12}));
     assert_payload_round_trip(ClockLostPayload { reference: ClockReference::Frequency }, json!({"reference": "frequency"}));
     assert_payload_round_trip(
-        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: 0, target, action: None, resumes_at: None },
+        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: 0, target, resumes_at: None },
         json!({"cause": "late", "outcome": "late_at_device", "late_by_ns": 0, "target": target_json}),
     );
 }
@@ -586,11 +586,23 @@ fn rm_22_resumes_at_round_trips() {
     let at_json = serde_json::to_value(at).unwrap();
     assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Starved, resumes_at: Some(at) }, json!({"cause": "starved", "resumes_at": at_json}));
     assert_payload_round_trip(
-        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: 1, target, action: None, resumes_at: Some(at) },
+        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: 1, target, resumes_at: Some(at) },
         json!({"cause": "late", "outcome": "late_at_device", "late_by_ns": 1, "target": serde_json::to_value(target).unwrap(), "resumes_at": at_json}),
     );
     assert!(serde_json::to_value(TxUnderflowPayload { cause: TxUnderflowCause::Lost, resumes_at: None }).unwrap().get("resumes_at").is_none());
     assert!(serde_json::from_value::<TxUnderflowPayload>(json!({"cause": "starved", "resumes_at": null, "extra": 1})).is_err(), "unknown fields stay refused");
+}
+
+#[test]
+fn rm_22_a_time_error_payload_names_no_action() {
+    // The field was never set by a Provider (#128, U13): a document that carries `action` is refused, and the schema does not offer it.
+    let target = serde_json::to_value(TimePoint::new(ClockDomainId::UTC, 5)).unwrap();
+    let document = json!({"cause": "late", "outcome": "late_at_device", "late_by_ns": 1, "target": target});
+    assert!(serde_json::from_value::<TimeErrorPayload>(document.clone()).is_ok(), "the document without it parses");
+    let mut with_action = document;
+    with_action.as_object_mut().unwrap().insert("action".to_owned(), json!(7));
+    assert!(serde_json::from_value::<TimeErrorPayload>(with_action).is_err(), "`action` is an unknown field");
+    assert!(ezsdr_radio::document_schemas()["time_error_payload"]["properties"].get("action").is_none(), "the schema has no `action` property");
 }
 
 #[test]

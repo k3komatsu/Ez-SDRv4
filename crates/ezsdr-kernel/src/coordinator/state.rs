@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use crate::binding::{AdmissionCheckRegistry, BindingProfile};
 use crate::contract::ContractRegistry;
-use crate::event::{ActionId, Event, EventCollector, EventKind, EventSource};
+use crate::event::{ActionId, CounterRow, DeliveryBound, Event, EventCollector, EventKind, EventSource};
 use crate::id::{ClockDomainId, IslandId, ResourceId, RunId};
 use crate::manifest::{ArtifactRef, BindingSection, RunKind, SpecSection};
 use crate::module_api::{ActionReceiver, Authority, Dispatched, Executor, ExecutorDescriptor, ModuleError, ModuleErrorKind, ModuleRef, ModuleRegistry, Provider, Sink};
@@ -194,6 +194,17 @@ impl<T> Locked<T> {
     }
 }
 
+/// What the `delivered` lock guards (KC-31, RS-34a): the list, the bound that decides what joins
+/// it, and the counter table sealed with it. Draining, deciding, appending, reacting and the Run's
+/// one cut all happen under this lock, so the three never disagree.
+pub(super) struct Delivered {
+    pub(super) events: Vec<Event>,
+    /// Created with the collector, whose counter table sizes it; `None` before.
+    pub(super) bound: Option<DeliveryBound>,
+    /// The counter table read at the cut (RS-34a); empty until the bound is sealed.
+    pub(super) rows: Vec<CounterRow>,
+}
+
 /// A wake whose `schedule` returned its handle (KC-46a).
 pub(super) struct PendingWake {
     #[cfg(feature = "testing")]
@@ -227,7 +238,7 @@ pub(super) struct Shared {
     pub(super) configuration: Locked<BTreeMap<Ident, BTreeMap<Key, Value>>>,
     pub(super) next_action: AtomicU64,
     pub(super) frozen: AtomicBool,
-    pub(super) delivered: Locked<Vec<Event>>,
+    pub(super) delivered: Locked<Delivered>,
     pub(super) marks: Locked<Vec<(EventKind, TimePoint)>>,
     pub(super) end: Locked<Option<EndRequest>>,
     pub(super) also: Locked<Vec<Termination>>,
@@ -239,7 +250,6 @@ pub(super) struct Shared {
     pub(super) artifacts: Locked<BTreeMap<Ident, Vec<ArtifactRef>>>,
     pub(super) links: Locked<Vec<(DataLinkDecl, Arc<dyn crate::stream::DataLink>)>>,
     pub(super) link_drops: Locked<Vec<u64>>,
-    pub(super) counters: Locked<Option<Vec<crate::event::CounterRow>>>,
     pub(super) prepared: Locked<BTreeSet<Ident>>,
     pub(super) done: Locked<BTreeSet<(u8, Inst)>>,
     pub(super) drained: AtomicBool,
@@ -256,6 +266,25 @@ pub(super) struct Shared {
     /// The hook a test installs to watch a performance of RS-6 step 1 (testing builds only).
     #[cfg(feature = "testing")]
     pub(super) freeze_hook: Mutex<Option<super::start_probe::FreezeHook>>,
+    /// A hook a test installs to watch the Run's cut before it reads the clock (testing builds only).
+    #[cfg(feature = "testing")]
+    pub(super) cut_hook: Locked<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    /// A hook a test installs to watch the Run's cut after it returned, on the thread that made it (testing builds only).
+    #[cfg(feature = "testing")]
+    pub(super) cut_done_hook: Locked<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    /// Drains that returned, and the first two threads that completed one (testing builds only; read by `Probe::read`).
+    #[cfg(feature = "testing")]
+    pub(super) drains_completed: AtomicU64,
+    #[cfg(feature = "testing")]
+    pub(super) appended: AtomicU64,
+    #[cfg(feature = "testing")]
+    pub(super) drainer_first: AtomicU64,
+    #[cfg(feature = "testing")]
+    pub(super) drainer_second: AtomicU64,
+    #[cfg(feature = "testing")]
+    pub(super) appender_first: AtomicU64,
+    #[cfg(feature = "testing")]
+    pub(super) appender_second: AtomicU64,
     /// The device-paced data thread, while it runs (KC-46).
     pub(super) data: Locked<Option<super::paced::DataThread>>,
     /// The generation of the wake not yet fired, 0 for none, and the last one

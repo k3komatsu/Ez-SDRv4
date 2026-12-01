@@ -10,7 +10,7 @@ use crate::spec::{Ident, Namespace};
 use crate::time::ScheduleHandle;
 
 use super::RunHandle;
-use super::state::{Inst, Shared, contain, contain_all, lock, manifest_failure, try_slot};
+use super::state::{Inst, Locked, Shared, contain, contain_all, lock, manifest_failure, try_slot};
 
 impl RunHandle {
     pub(super) fn settle(&mut self) {
@@ -121,10 +121,18 @@ impl RunHandle {
         let link_ids: Vec<_> = self.shared.links.lock().iter().map(|(decl, _)| decl.id).collect();
         let link_drops = self.shared.link_drops.lock().clone();
         let links = link_ids.into_iter().enumerate().map(|(i, link)| LinkRecord { link, drops: link_drops.get(i).copied().filter(|_| drops_known) }).collect();
+        // The instant the `CleanedUp` transition sampled, which is also when the Run ended.
+        let termination_at = run.transitions.last().and_then(|t| t.at);
         let relations = self.relations(&mut manifest_failures);
+        // RS-34a: the list and the counters are one snapshot, the cut step 6 made or, failing that, this one; read whole, so no two locks are held together.
+        super::stepping::seal(&self.shared, termination_at);
+        record_marks(&self.shared);
+        let events = {
+            let delivered = self.shared.delivered.lock();
+            EventsSection { counters: delivered.rows.clone(), delivered: delivered.events.clone(), delivered_per_source_kind: delivered.bound.as_ref().map(|bound| bound.limit()) }
+        };
         cleanup_failures.extend(self.shared.cleanup_failures.lock().clone());
         cleanup_failures.extend(manifest_failures);
-        let termination_at = run.transitions.last().and_then(|t| t.at);
         let termination_host_utc = run.transitions.last().map_or(0, |t| t.host_utc_nanos);
         let mut manifest = Manifest {
             version: 1,
@@ -141,10 +149,7 @@ impl RunHandle {
             inputs: self.inputs.clone(),
             clocks: ClocksSection { domains: self.shared.ctx.clocks.domains(), relations, sample_clocks: self.shared.ctx.clocks.sample_clock_records() },
             links,
-            events: EventsSection {
-                counters: self.shared.counters.lock().clone().or_else(|| self.shared.collector.get().map(|c| c.counters())).unwrap_or_default(),
-                delivered: self.shared.delivered.lock().clone(),
-            },
+            events,
             lease: self.lease.record(),
             action_log: self.log.entries().to_vec(),
             termination: TerminationSection {
@@ -201,6 +206,23 @@ pub(super) fn finish(run: &mut RunHandle) {
     }
 }
 
+/// Sets the end if none is set. The one place a first end is decided (KC-32).
+fn set_first(end: &mut Option<super::state::EndRequest>, termination: &Termination, mode: CleanupMode) -> bool {
+    if end.is_some() {
+        return false;
+    }
+    *end = Some(super::state::EndRequest { termination: termination.clone(), mode });
+    true
+}
+
+/// The first-end attempt (KC-32, RS-34b): sets the end when none is set and says whether it did.
+/// A call that loses changes nothing, not the termination, the mode nor `also`; `request`
+/// is what records a later request, so the drain tries the end first, decides what to deliver,
+/// and only then lets a body that did not set it be recorded (the notice's reaction comes before).
+pub(super) fn first_end(end: &Locked<Option<super::state::EndRequest>>, termination: Termination, mode: CleanupMode) -> bool {
+    set_first(&mut end.lock(), &termination, mode)
+}
+
 /// Requests the Run's end; returns whether this request set it (KC-46b). The first
 /// request fixes the Termination (KC-32); a later one is recorded in `also` when it
 /// escalates `orderly` to `abort`, is a failure, or is a Policy reaction — the
@@ -209,10 +231,10 @@ pub(super) fn finish(run: &mut RunHandle) {
 /// dropped (RS-10).
 pub(super) fn request(shared: &Shared, termination: Termination, mode: CleanupMode) -> bool {
     let mut end = shared.end.lock();
-    let Some(current) = end.as_mut() else {
-        *end = Some(super::state::EndRequest { termination, mode });
+    if set_first(&mut end, &termination, mode) {
         return true;
-    };
+    }
+    let current = end.as_mut().expect("set_first lost, so an end is set");
     let escalates = current.mode == CleanupMode::Orderly && mode == CleanupMode::Abort;
     if escalates {
         current.mode = CleanupMode::Abort;
@@ -301,38 +323,8 @@ impl CleanupOps for Ops {
         }
         match step {
             CleanupStep::ReleaseAndWriteManifest => Ok(()),
-            CleanupStep::FinaliseArtifacts => {
-                // The event path's last drain, so that a mark delivered by it — an
-                // event emitted after the last round's drain or while the instances
-                // stopped — reaches the artifacts (RS-30; note 25, #66).
-                super::stepping::drain_and_react(&self.shared);
-                let marks = self.shared.marks.lock().clone();
-                let mut artifacts = self.shared.artifacts.lock();
-                for artifact in artifacts.values_mut().flatten() {
-                    let span = artifact.continuity.first().zip(artifact.continuity.last()).map(|(first, last)| {
-                        let start = self.shared.ctx.clocks.convert(first.first, self.shared.primary).map(|point| point.floor());
-                        let end = super::state::ceil_convert(&self.shared.ctx.clocks, last.end, self.shared.primary);
-                        start.and_then(|start| end.map(|end| (start, end)))
-                    });
-                    for (kind, time) in &marks {
-                        let applies = match &span {
-                            None => true,
-                            Some(Err(_)) => true,
-                            Some(Ok((start, end))) => match self.shared.ctx.clocks.convert(*time, self.shared.primary) {
-                                Ok(at) => {
-                                    let at = at.floor();
-                                    at.try_cmp(*start).is_ok_and(|o| o.is_ge()) && at.try_cmp(*end).is_ok_and(|o| o.is_lt())
-                                }
-                                Err(_) => true,
-                            },
-                        };
-                        if applies {
-                            crate::manifest::mark_open_artifacts(std::slice::from_mut(artifact), kind.clone(), *time);
-                        }
-                    }
-                }
-                Ok(())
-            }
+            // RS-6 step 5: the marks of RS-30 are recorded at assembly, from the list the cut sealed (`record_marks`), so no body a later cut delivers misses an artifact.
+            CleanupStep::FinaliseArtifacts => Ok(()),
             CleanupStep::FreezeDispatch => {
                 // KC-24a: the gate serialises this step with its other performances, with the data thread's stops and with the control loop's withdrawal; no Module's thread takes it.
                 let _gate = self.shared.lock_freeze();
@@ -434,17 +426,43 @@ impl CleanupOps for Ops {
                 result
             }
             CleanupStep::FlushEvents => {
-                // Drained again next to the snapshot, so that an event a thread RS-8a gave up
-                // on emits during step 5 is delivered, not only counted (RS-35).
-                super::stepping::drain_and_react(&self.shared);
-                if let Some(collector) = self.shared.collector.get() {
-                    *self.shared.counters.lock() = Some(collector.counters());
-                }
+                // The cut drains first, so that an event a thread RS-8a gave up on emits during
+                // step 5 is delivered, not only counted (RS-35); nothing is drained after it.
+                super::stepping::seal(&self.shared, None);
                 // KC-24a: `drops()` is supplied code, called with no lock held: the links are copied out first, and the snapshot is stored whole.
                 let links: Vec<_> = self.shared.links.lock().iter().map(|(_, link)| link.clone()).collect();
                 let drops: Vec<u64> = links.iter().map(|link| link.drops()).collect();
                 *self.shared.link_drops.lock() = drops;
                 Ok(())
+            }
+        }
+    }
+}
+
+/// RS-30: every mark the sealed list delivered, recorded on the artifacts whose span holds its instant (KC-42). Called after the Run's cut, so a mark a drain or a cut delivered last is among them.
+fn record_marks(shared: &Shared) {
+    let marks = shared.marks.lock().clone();
+    let mut artifacts = shared.artifacts.lock();
+    for artifact in artifacts.values_mut().flatten() {
+        let span = artifact.continuity.first().zip(artifact.continuity.last()).map(|(first, last)| {
+            let start = shared.ctx.clocks.convert(first.first, shared.primary).map(|point| point.floor());
+            let end = super::state::ceil_convert(&shared.ctx.clocks, last.end, shared.primary);
+            start.and_then(|start| end.map(|end| (start, end)))
+        });
+        for (kind, time) in &marks {
+            let applies = match &span {
+                None => true,
+                Some(Err(_)) => true,
+                Some(Ok((start, end))) => match shared.ctx.clocks.convert(*time, shared.primary) {
+                    Ok(at) => {
+                        let at = at.floor();
+                        at.try_cmp(*start).is_ok_and(|o| o.is_ge()) && at.try_cmp(*end).is_ok_and(|o| o.is_lt())
+                    }
+                    Err(_) => true,
+                },
+            };
+            if applies {
+                crate::manifest::mark_open_artifacts(std::slice::from_mut(artifact), kind.clone(), *time);
             }
         }
     }
@@ -495,5 +513,47 @@ fn slot_lock(shared: &Shared, instance: Inst) -> Option<CleanupGuard<'_>> {
         Inst::Provider(i) => try_slot(&shared.providers[i].object).map(CleanupGuard::Provider),
         Inst::Sink(i) => try_slot(&shared.sinks[i].object).map(CleanupGuard::Sink),
         Inst::Executor(i) => try_slot(&shared.executors[i].object).map(CleanupGuard::Executor),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::state::EndRequest;
+    use super::*;
+
+    fn policy(kind: &str) -> Termination {
+        Termination::Stopped { cause: StopCause::Policy { event: crate::event::EventKind::parse(kind).expect("a test kind") } }
+    }
+
+    #[test]
+    fn rs_32_the_first_end_attempt_has_no_side_effect_when_it_loses() {
+        let end: Locked<Option<EndRequest>> = Locked::new(None);
+        assert!(first_end(&end, Termination::Stopped { cause: StopCause::Client {} }, CleanupMode::Orderly));
+        // A loser that asks for abort neither replaces the termination nor escalates the mode: `request` records it later, in `also`, in the order the drain decides.
+        assert!(!first_end(&end, policy("test.a"), CleanupMode::Abort));
+        let held = end.lock().clone().expect("the end stays set");
+        assert_eq!((held.termination, held.mode), (Termination::Stopped { cause: StopCause::Client {} }, CleanupMode::Orderly));
+    }
+
+    #[test]
+    fn rs_32_of_two_racing_first_end_attempts_exactly_one_wins() {
+        for round in 0..1000 {
+            let end: Locked<Option<EndRequest>> = Locked::new(None);
+            let barrier = std::sync::Barrier::new(2);
+            let wins = std::thread::scope(|scope| {
+                let attempt = |kind: &'static str| {
+                    let (end, barrier) = (&end, &barrier);
+                    scope.spawn(move || {
+                        barrier.wait();
+                        first_end(end, policy(kind), CleanupMode::Orderly)
+                    })
+                };
+                let (a, b) = (attempt("test.a"), attempt("test.b"));
+                [a.join().expect("no panic"), b.join().expect("no panic")]
+            });
+            assert_eq!(wins.iter().filter(|won| **won).count(), 1, "round {round}: {wins:?}");
+            let winner = if wins[0] { "test.a" } else { "test.b" };
+            assert_eq!(end.lock().as_ref().map(|held| held.termination.clone()), Some(policy(winner)), "round {round}: the cause is the winner's");
+        }
     }
 }

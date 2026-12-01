@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use ezsdr_hostmem::{HOST_MEMORY, HostPool, write_cf32};
 use ezsdr_kernel::binding::{Binding, Violation};
 use ezsdr_kernel::contract::{DataContractId, PortRef};
-use ezsdr_kernel::event::{Action, ActionId, EventCollector, EventKind, EventSource, Target};
+use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventHandle, EventKind, EventSink, EventSource, Severity, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::manifest::ArtifactRef;
@@ -17,6 +17,7 @@ use ezsdr_kernel::module_api::{
 };
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::Policy;
+use ezsdr_kernel::run::RunError;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, SinkFeed, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockFlags, BlockHeader, BlockRef, ChannelMask, DataLink, Direction, DropCarry, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomain, ClockRegistry, EpochRef, ManualTimeAuthority, Rational, TimePoint};
@@ -126,6 +127,35 @@ impl ActionReceiver for ActionQueue {
     }
 }
 
+/// What `RouteSink` records per control emission: the kind, and the Action when it went through `emit_answer`.
+type Routes = Arc<Mutex<Vec<(String, Option<ActionId>)>>>;
+
+/// An `EventSink` that hands everything to the collector and records the route of each control emission (#128 E3).
+struct RouteSink {
+    inner: Arc<EventCollector>,
+    routes: Routes,
+}
+
+impl EventSink for RouteSink {
+    fn resolve(&self, source: &EventSource, kind: &EventKind) -> Result<EventHandle, RunError> {
+        self.inner.resolve(source, kind)
+    }
+
+    fn emit(&self, handle: EventHandle, time: TimePoint, severity: Severity, payload: &[u8]) -> Result<(), RunError> {
+        self.inner.emit(handle, time, severity, payload)
+    }
+
+    fn emit_control(&self, event: Event) -> Result<(), RunError> {
+        self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), None));
+        self.inner.emit_control(event)
+    }
+
+    fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), Some(action)));
+        self.inner.emit_answer(action, event)
+    }
+}
+
 struct NoopSubmitter;
 
 impl ActionSubmitter for NoopSubmitter {
@@ -142,6 +172,7 @@ struct Environment {
     unrelated_root: ClockDomainId,
     time: Arc<ManualTimeAuthority>,
     events: Arc<EventCollector>,
+    routes: Routes,
     actions: Arc<ActionQueue>,
     submitter: Arc<NoopSubmitter>,
 }
@@ -165,11 +196,29 @@ impl Environment {
         let source = source();
         let kind = EventKind::parse(REQUEST_REJECTED).expect("Sink event kind");
         let events = Arc::new(EventCollector::new(&[(source, kind)], &[], 32, &Policy::default()));
-        Environment { clocks, root, sample_clock, changed_clock, unrelated_root, time, events, actions: Arc::new(ActionQueue::default()), submitter: Arc::new(NoopSubmitter) }
+        Environment {
+            clocks,
+            root,
+            sample_clock,
+            changed_clock,
+            unrelated_root,
+            time,
+            events,
+            routes: Routes::default(),
+            actions: Arc::new(ActionQueue::default()),
+            submitter: Arc::new(NoopSubmitter),
+        }
     }
 
     fn context(&self, links: Vec<AttachedPort>) -> ezsdr_kernel::module_api::PrepareContext {
-        let mut ctx = ezsdr_kernel::module_api::PrepareContext::testing(source(), self.time.clone(), self.clocks.clone(), self.events.clone(), self.actions.clone(), self.submitter.clone());
+        let mut ctx = ezsdr_kernel::module_api::PrepareContext::testing(
+            source(),
+            self.time.clone(),
+            self.clocks.clone(),
+            Arc::new(RouteSink { inner: self.events.clone(), routes: self.routes.clone() }),
+            self.actions.clone(),
+            self.submitter.clone(),
+        );
         ctx.links = links;
         ctx
     }
@@ -662,6 +711,25 @@ fn hd_14_a_bad_capture_value_is_an_event_not_a_failure() {
     assert_eq!(artifacts.len(), 1);
     assert_eq!(artifacts[0].id, ident("capture_4"));
     assert_ramp(&artifacts[0], 0, 10);
+}
+
+#[test]
+fn hd_14_a_requests_refusal_is_an_answer() {
+    // #128 E3a: a refusal of a request is `emit_answer` under the request's own id, not an ordinary control event the Run's event bound could cut.
+    let mut rig = Rig::new("refusal-is-an-answer", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(0), None));
+    rig.step().expect("a bad value is a rejected event");
+    assert_eq!(*rig.env.routes.lock().unwrap(), [(REQUEST_REJECTED.to_owned(), Some(ActionId(1)))]);
+}
+
+#[test]
+fn hd_16_a_capture_written_for_an_action_is_an_answer_and_the_outputs_own_is_not() {
+    // #128 E3b: the capture queued at prepare names no Action (control); a requested capture answers its Action.
+    let mut rig = Rig::new("written-is-an-answer", sample_count(8));
+    rig.env.actions.push(request(Value::from(4), None));
+    rig.push_ramp(0, 12);
+    rig.step().expect("both captures are written");
+    assert_eq!(*rig.env.routes.lock().unwrap(), [(CAPTURE_WRITTEN.to_owned(), None), (CAPTURE_WRITTEN.to_owned(), Some(ActionId(1)))]);
 }
 
 #[test]

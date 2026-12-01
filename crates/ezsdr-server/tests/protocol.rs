@@ -1168,6 +1168,94 @@ fn ea_13_read_serves_only_reported_artifacts() {
     finish(&mut server);
 }
 
+// ---------------------------------------------------------------- #128: the Run's event bound reaches the replies
+
+/// A Mock Session connected with `ezsdr.events` at `bound` and the given extra environment sections (RS-34a).
+fn bounded_session(dir: &Path, bound: u64, extra: &[(&str, serde_json::Value)]) -> Server {
+    let mut profile = ezsdr_server::default_profile(&dir.join("captures").to_string_lossy());
+    profile["environment"]["ezsdr.events"] = json!({ "delivered_per_source_kind": bound });
+    for (name, value) in extra {
+        profile["environment"][*name] = value.clone();
+    }
+    let mut server = greeted(dir);
+    connect_profile(&mut server, profile, rx0()).expect("the bound is valid");
+    server
+}
+
+/// The refusal a reply carries, as the payload it names the Action by.
+fn refusal_payload(refused: &[ezsdr_kernel::event::Event]) -> ezsdr_radio::payloads::CommandRejectedPayload {
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    serde_json::from_value(refused[0].payload.clone()).unwrap()
+}
+
+#[test]
+fn ea_13_read_serves_every_capture_past_the_bound() {
+    // S4: at N = 1 three captures of one recorder all return their artifact and `read` serves each: a capture's announcement is the answer to its request, so the bound never cuts it.
+    let temp = TempDir::new("read-past-bound");
+    let mut server = bounded_session(&temp.0, 1, &[]);
+    let uris: Vec<String> = (0..3).map(|_| capture_uri(&mut server, 100).0).collect();
+    assert_eq!(uris.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "three artifacts: {uris:?}");
+    for uri in &uris {
+        assert_eq!(read(&mut server, uri).len(), 800, "{uri}");
+    }
+    finish(&mut server);
+}
+
+#[test]
+fn ea_11_a_refusal_past_the_bound_is_in_the_submit_reply() {
+    // S5: at N = 1 every refused value is still in its own submit reply, naming its own Action: a refusal of a Session's Action is an answer and is never cut.
+    let temp = TempDir::new("refused-past-bound");
+    let mut server = bounded_session(&temp.0, 1, &[]);
+    for hz in [1.1e9, 1.2e9, 1.3e9] {
+        let (entry, refused) = submitted(&mut server, set("radio.rx.c0.frequency_hz", Value::num(hz).unwrap()));
+        assert_eq!(refusal_payload(&refused).action, Some(dispatched_of(&entry)[0]), "{hz}");
+    }
+    finish(&mut server);
+}
+
+/// Four `rx_overflow` faults a Run apart enough that each is reported on its own block (the x3xx restart gap is 140 ms, so 1, 300, 600 and 900 ms).
+fn spaced_overflows() -> serde_json::Value {
+    json!([1, 300, 600, 900].map(|ms: u64| json!({ "at_ns": ms * 1_000_000, "fault": "rx_overflow", "target": "radio" })))
+}
+
+fn overflow_rows(manifest: &Manifest) -> Vec<(u64, u64, u64)> {
+    manifest.events.counters.iter().filter(|row| row.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW && row.count > 0).map(|row| (row.count, row.dropped, row.omitted)).collect()
+}
+
+#[test]
+fn ea_12_the_reply_index_is_the_delivered_length_past_the_bound() {
+    // S9, R7c: N = 2 delivers two of four overflows and the notice; no reply counts an omitted body, and `Events{from: k}` serves the entry at index k of `Events{from: 0}`.
+    let temp = TempDir::new("reply-index");
+    let mut server = bounded_session(&temp.0, 2, &[("sim.faults", spaced_overflows())]);
+    let (now, rate, _) = status(&mut server);
+    let Response::Advanced { events: advanced, .. } = ok(handle(&mut server, Request::Advance { to: None, by: Some(seconds(now, rate, 1)) }, Vec::new())) else { panic!() };
+    let Response::Events { events, next } = ok(handle(&mut server, Request::Events { from: 0 }, Vec::new())) else { panic!() };
+    assert_eq!(status(&mut server).2, events.len(), "Status counts the delivered list");
+    assert_eq!((advanced, next), (events.len(), events.len()), "Advanced and Events end at the delivered length");
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(kinds.iter().filter(|kind| **kind == ezsdr_radio::kinds::RX_OVERFLOW).count(), 2, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|kind| **kind == "ezsdr.EVENTS_OMITTED").count(), 1, "{kinds:?}");
+    for (k, event) in events.iter().enumerate() {
+        let Response::Events { events: tail, next: end } = ok(handle(&mut server, Request::Events { from: k }, Vec::new())) else { panic!() };
+        assert_eq!((&tail[0], tail.len(), end), (event, events.len() - k, next), "from {k}");
+    }
+    let (manifest, _) = finish(&mut server);
+    assert_eq!(overflow_rows(&manifest), [(4, 0, 2)]);
+}
+
+#[test]
+fn ea_12_an_events_request_past_the_end_answers_with_the_end() {
+    // W4: `from` past the delivered length gives no events and `next` at the end, not at `from`. (That every reply takes its suffix and end from one `events_with_end` is a review check, plan §7.3.)
+    let temp = TempDir::new("events-past-the-end");
+    let (mut server, _) = connected(&temp.0);
+    capture_uri(&mut server, 100);
+    let (_, _, length) = status(&mut server);
+    assert!(length >= 1, "the capture was announced");
+    let Response::Events { events, next } = ok(handle(&mut server, Request::Events { from: length + 10 }, Vec::new())) else { panic!() };
+    assert_eq!((events.len(), next), (0, length));
+    finish(&mut server);
+}
+
 #[test]
 fn ea_14_a_child_manifest_that_cannot_be_written_is_still_returned() {
     let temp = TempDir::new("child-write");

@@ -2098,9 +2098,14 @@ fn tx_session(config: FakeConfig) -> (Run, Arc<FakeDevice>, TempDir) {
 
 /// [`tx_session`] with the radio binding's selector keys `selector` added.
 fn tx_session_with(config: FakeConfig, selector: Json) -> (Run, Arc<FakeDevice>, TempDir) {
+    tx_session_in(config, selector, json!({}))
+}
+
+/// [`tx_session_with`] with the profile's environment sections `environment` added.
+fn tx_session_in(config: FakeConfig, selector: Json, environment: Json) -> (Run, Arc<FakeDevice>, TempDir) {
     let dir = TempDir::new();
     let device = fake(config);
-    let profile = profile(&dir, selector, json!({}), true);
+    let profile = profile(&dir, selector, environment, true);
     let mut run = session_with(&profile, device.clone(), &rx0_tx0(&profile));
     past_t0(&mut run, ms(1));
     past_tx_origin(&mut run);
@@ -3534,6 +3539,8 @@ fn c7_rehearsal_a_drop_storm_at_the_default_bound_keeps_going_and_counts_exactly
     // counters stay exact, no close is held, and nothing is radiated after the first drop.
     let dir = TempDir::new();
     let probe = Arc::new(probe_device::ProbeDevice::new(Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }))));
+    // RS-34a: the Kernel's own bound (N = 1 000 by default) would cut the resume events this test counts against the resumes; the storm's Session asks for the bench's
+    // bound itself (`c7::session_profile`), so this profile asks for none.
     let mut storm = common::c7::storm_trial(&profile(&dir, json!({}), json!({}), true), probe, 1e6, common::c7::HW_PERIOD_US, Wall::from_millis(12), common::c7_cells::STORM_MS);
     let e = common::c7_storm::storm_evidence(&storm, true);
     assert_eq!(e.scheduled_samples, 600_000, "the capture was booked for 600 ms at 1 MS/s");
@@ -3604,6 +3611,23 @@ fn c7_rehearsal_a_drop_storm_at_the_default_bound_keeps_going_and_counts_exactly
 }
 
 #[test]
+fn c7_rehearsal_a_storm_the_kernel_bound_cut_is_inconclusive() {
+    // RS-34a: the storm of the rehearsal above under the Kernel's own N = 5, so that the Kernel really cuts the resume events it delivers (the Provider's record bound stays the storm's own default of 1 000): `events`
+    // is left short, which is INCONCLUSIVE with the Kernel's cut as its reason and not the `EventsMissing` failure a short list would read as.
+    let dir = TempDir::new();
+    let probe = Arc::new(probe_device::ProbeDevice::new(Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }))));
+    let n5 = json!({ "ezsdr.events": { "delivered_per_source_kind": 5 } });
+    let storm = common::c7::storm_trial(&profile(&dir, json!({}), n5, true), probe, 1e6, common::c7::HW_PERIOD_US, Wall::from_millis(12), common::c7_cells::STORM_MS);
+    let e = common::c7_storm::storm_evidence(&storm, true);
+    assert_eq!(e.rows_kept, 1_000, "the Provider's own bound is the storm's default, as in the rehearsal above");
+    assert!(e.events_cut.iter().any(|row| row.contains("radio.")), "the Kernel cut a row of the storm's events: {:?}", e.events_cut);
+    match common::c7_storm::storm_verdict(&e) {
+        common::c7_verdict::Class::Inconclusive(reasons) => assert!(reasons.iter().any(|reason| reason.starts_with("the Kernel's delivery bound cut rows of the delivered list")), "{reasons:?}"),
+        other => panic!("a storm whose delivered list the Kernel cut is INCONCLUSIVE: {}", common::c7_verdict::describe(&other)),
+    }
+}
+
+#[test]
 fn c7_rehearsal_the_cell_runner_prints_decision_lines_and_every_trial_is_clean_on_the_fake() {
     // bt2 B3: the bench's cell runner on the manual-clock fake, both modes in the 1 MS/s, 10 ms cell, two trials each: every trial is CLEAN, and the lines the
     // runner returns are the cell's (one `C7 cell` line, one `VERDICT c7` line, two `C7 trial` lines). The fake's idle sample is its ramp, so the verdict reads
@@ -3622,6 +3646,56 @@ fn c7_rehearsal_the_cell_runner_prints_decision_lines_and_every_trial_is_clean_o
         assert_eq!(verdicts.len(), 1, "{lines:?}");
         assert!(verdicts[0].ends_with(": PASS (contract)"), "{}", verdicts[0]);
     }
+}
+
+#[test]
+fn c7_rehearsal_a_trial_the_kernel_bound_cut_is_inconclusive_not_a_panic() {
+    // RS-34a: a C7 trial reads the Run's `RX_OVERFLOW` (a precondition) and its resume events by kind. With N = 1 and two reports of one kind the Kernel omits the second:
+    // the trial is INCONCLUSIVE with the omission as a reason, as for rows the Provider's bound left out (UR-30), and neither reader panics before the flag does. The reason's text is
+    // shared with an incomplete probe, so each trial also shows which condition it met: the Kernel cut a row, the Provider's bound cut none and the probe is complete.
+    let one_trial = |faults: Vec<FakeFault>, environment: Json| {
+        let device: Arc<dyn Device> = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults, ..FakeConfig::default() }));
+        let dir = TempDir::new();
+        let probe = Arc::new(probe_device::ProbeDevice::new(device));
+        let cell = common::c7::Cell {
+            mode: common::c7::Mode::LateStart,
+            rate: 1e6,
+            period_us: common::c7::HW_PERIOD_US,
+            margin_ns: Some(10_000_000),
+            stall: common::c7::Stall::For(Wall::from_millis(40)),
+            lead_us: None,
+            retry_hold: None,
+        };
+        let trial = common::c7::trial(&profile(&dir, json!({}), environment, true), probe, cell);
+        let e = common::c7_verdict::evidence(&trial, true);
+        assert!(e.probe_complete, "the probe is complete: the reason is the cut's");
+        assert!(common::omitted_rows(&trial.manifest).is_empty(), "the Provider's bound cut no row: {:?}", common::omitted_rows(&trial.manifest));
+        assert!(!common::events_cut(&trial.manifest).is_empty(), "the Kernel cut a row of the Run's events");
+        (common::c7_verdict::verdict(&e), trial.incomplete.clone())
+    };
+    let n1 = json!({ "ezsdr.events": { "delivered_per_source_kind": 1 } });
+    let omitted = "rows omitted or the probe is incomplete".to_owned();
+    let underflows = || vec![FakeFault::TxReport(Wall::from_millis(2_100), TxCode::Underflow); 2];
+    let (class, incomplete) = one_trial(underflows(), n1.clone());
+    assert_eq!(class, common::c7_verdict::Class::Inconclusive(vec![omitted.clone()]), "a cut TX_UNDERFLOW row");
+    assert!(incomplete.is_empty(), "{incomplete:?}");
+    let overflows = vec![FakeFault::SequenceError(Wall::from_millis(2_100)), FakeFault::SequenceError(Wall::from_millis(2_300))];
+    match one_trial(overflows, n1).0 {
+        common::c7_verdict::Class::Inconclusive(reasons) => {
+            assert!(reasons.contains(&"RX_OVERFLOW".to_owned()) && reasons.contains(&omitted), "a cut RX_OVERFLOW row is still seen and is omitted: {reasons:?}")
+        }
+        other => panic!("a cut RX_OVERFLOW row is INCONCLUSIVE: {}", common::c7_verdict::describe(&other)),
+    }
+}
+
+#[test]
+fn c7_the_resume_points_read_a_cut_list_without_a_panic() {
+    let cut = cut_manifest();
+    assert!(common::c7_verdict::rows_left_out(&cut), "a cut Kernel row leaves rows out, as the Provider's bound does");
+    assert_eq!(common::c7::resume_points_of(&cut), Vec::<i64>::new(), "the underflow bodies carry no resume point, and the reader does not panic on the cut row");
+    let (mut run, _, _dir) = tx_session(two_underflows());
+    wait(&mut run, ms(200));
+    assert!(!common::c7_verdict::rows_left_out(&run.finish()));
 }
 
 #[test]
@@ -3870,6 +3944,166 @@ fn ur_30_the_sections_are_written() {
         assert!(stats[key].is_i64(), "{key}");
     }
     assert!(stats["rx_samples"].as_i64().unwrap() >= 1_000);
+}
+
+// ---------------------------------------------------------------- the Kernel's delivery bound and the bench readers (RS-34a; #128)
+//
+// A bench reader that counts delivered bodies is right only when the Kernel's bound (`ezsdr.events.delivered_per_source_kind`, default 1 000) cut none of them. The bench
+// profile asks for 100 000 (`bench_profile`); each counting path of the bench has a rehearsal here that runs it on a Run that passed N, so that a rule change turns it
+// red without hardware (AGENTS §9). The Run is `ur_28_underflows_are_tx_underflow`'s with N = 1: two `radio.TX_UNDERFLOW`, the first delivered and the second omitted.
+
+fn two_underflows() -> FakeConfig {
+    FakeConfig { faults: vec![FakeFault::TxReport(Wall::from_millis(2_100), TxCode::Underflow), FakeFault::TxReport(Wall::from_millis(2_100), TxCode::SeqError)], ..FakeConfig::default() }
+}
+
+/// A transmit Session whose Kernel delivers one body of a counter row, over [`two_underflows`]: its Manifest's delivered list is cut.
+fn cut_manifest() -> Manifest {
+    let (mut run, _, _dir) = tx_session_in(two_underflows(), json!({}), json!({ "ezsdr.events": { "delivered_per_source_kind": 1 } }));
+    wait(&mut run, ms(200));
+    let manifest = run.finish();
+    let row = manifest.events.counters.iter().find(|row| row.kind == kind("radio.TX_UNDERFLOW") && row.count > 0).expect("the TX_UNDERFLOW row of the stream");
+    assert_eq!((row.count, row.omitted), (2, 1), "the rehearsal's Run passes N: {row:?}");
+    manifest
+}
+
+/// The message of the panic `body` ends with.
+fn panic_of(body: impl FnOnce() + std::panic::UnwindSafe) -> String {
+    panic_text(&*std::panic::catch_unwind(body).expect_err("the reader panics"))
+}
+
+#[test]
+fn rs_34a_a_reader_that_counts_bodies_refuses_a_list_the_bound_cut_and_names_the_row() {
+    let cut = cut_manifest();
+    assert_eq!(events_of_unchecked(&cut, "radio.TX_UNDERFLOW").len(), 1, "the unchecked reader keeps the delivered body");
+    assert_eq!(events_cut(&cut).len(), 1, "{:?}", events_cut(&cut));
+    assert!(events_cut(&cut)[0].ends_with("radio.TX_UNDERFLOW: 1 of 2 omitted"), "{:?}", events_cut(&cut));
+    let text = panic_of(|| drop(events_of(&cut, "radio.TX_UNDERFLOW")));
+    assert!(text.contains("RS-34a") && text.contains("radio.TX_UNDERFLOW: 1 of 2 omitted"), "the panic names the row: {text}");
+    assert!(events_of(&cut, "radio.TIME_ERROR").is_empty(), "a kind whose row the bound did not cut is read");
+    let error = delivered(&cut).unwrap_err();
+    assert!(error.contains("RS-34a") && error.contains("radio.TX_UNDERFLOW: 1 of 2 omitted"), "the Err names the row: {error}");
+    // The fallback row is shared by every unforeseen pair: a cut there may have left out a body of any kind.
+    let mut fallback = cut.clone();
+    fallback.events.counters.iter_mut().find(|row| row.source == EventSource::Unforeseen {}).expect("the fallback row").omitted = 3;
+    fallback.events.counters.iter_mut().find(|row| row.kind == kind("radio.TX_UNDERFLOW")).unwrap().omitted = 0;
+    assert!(panic_of(|| drop(events_of(&fallback, "radio.TIME_ERROR"))).contains("RS-34a"), "a cut fallback row refuses every kind");
+    // A Run the bound cut nothing of: the three readers agree.
+    let (mut run, _, _dir) = tx_session(two_underflows());
+    wait(&mut run, ms(200));
+    let whole = run.finish();
+    assert_eq!(events_cut(&whole), Vec::<String>::new());
+    assert_eq!((events_of(&whole, "radio.TX_UNDERFLOW").len(), events_of_unchecked(&whole, "radio.TX_UNDERFLOW").len()), (2, 2));
+    assert_eq!(delivered(&whole).unwrap().len(), whole.events.delivered.len());
+}
+
+#[test]
+fn rs_34a_the_timing_precondition_refuses_a_list_the_bound_cut() {
+    // The precondition reads bodies by kind and outcome; a cut row may have left out the one that says the stream was late.
+    let text = panic_of(|| require_stream_timing(&cut_manifest(), "a cut list", false));
+    assert!(text.contains("TIMING_PRECONDITION_UNMET") && text.contains("RS-34a") && text.contains("radio.TX_UNDERFLOW: 1 of 2 omitted"), "{text}");
+}
+
+#[test]
+fn rs_34a_the_bench_profile_asks_for_the_counting_bound_and_the_fake_profile_asks_for_none() {
+    let dir = TempDir::new();
+    let device = fake(FakeConfig::default());
+    let bound = |doc: &Json| doc["environment"]["ezsdr.events"]["delivered_per_source_kind"].clone();
+    let bench = |environment: Json| bench_profile(&*device, &dir, json!({}), environment, true);
+    assert_eq!(bound(&bench(json!({}))), json!(100_000), "a bench profile asks for the largest N a profile may");
+    assert_eq!(COUNTING_EVENTS_BOUND, 100_000);
+    assert_eq!(bound(&profile(&dir, json!({}), json!({}), true)), Json::Null, "the fake's own profile asks for none (the default bound)");
+    assert_eq!(with_events_bound(1, || bound(&bench(json!({})))), json!(1), "a rehearsal lowers it through the stage's own builder");
+    assert_eq!(bound(&bench(json!({}))), json!(100_000), "and the override ends with its body");
+    assert_eq!(bound(&bench(json!({ "ezsdr.events": { "delivered_per_source_kind": 7 } }))), json!(7), "a caller's own section is kept");
+}
+
+#[test]
+fn rs_34a_a_companion_observation_is_refused_on_a_cut_list_and_counts_a_whole_one() {
+    let error = measurement::companion_observation(&cut_manifest(), ezsdr_kernel::stream::Direction::Tx, 1_000_000).unwrap_err();
+    assert!(error.contains("RS-34a"), "{error}");
+    let (mut run, _, _dir) = tx_session(two_underflows());
+    wait(&mut run, ms(200));
+    let whole = measurement::companion_observation(&run.finish(), ezsdr_kernel::stream::Direction::Tx, 1_000_000).unwrap();
+    assert_eq!(whole["faults"], 2);
+}
+
+/// A device whose Run delivers two `radio.TX_UNDERFLOW` bodies of one row (two reports at one instant), on `base`'s layout. Its clock is manual, so the reports fall at the
+/// device times the faults name whatever the host's scheduling does (m4, Sol's code review of #128).
+fn underflows_twice(base: FakeConfig) -> FakeConfig {
+    FakeConfig { faults: vec![FakeFault::TxReport(Wall::from_millis(2_100), TxCode::Underflow); 2], clock: ClockMode::Manual, ..base }
+}
+
+/// A device whose Run delivers several `radio.RX_OVERFLOW` bodies of one row (sequence errors 80 ms apart), on `base`'s layout, on a manual clock (see [`underflows_twice`]).
+fn overflows_often(base: FakeConfig) -> FakeConfig {
+    FakeConfig { faults: (0..12).map(|i| FakeFault::SequenceError(Wall::from_millis(2_050 + 80 * i))).collect(), clock: ClockMode::Manual, ..base }
+}
+
+/// `run` is a bench counting path run with N = 1 on a Run the bound cut: it returns the guard's error (RS-34a) instead of a verdict, a record or a panic.
+fn refuses_a_cut_list<T>(run: impl FnOnce() -> Result<T, String>) {
+    let error = with_events_bound(1, run).err().expect("a counting path on a cut list returns an error");
+    assert!(error.contains("RS-34a"), "the error names the bound: {error}");
+}
+
+#[test]
+fn rs_34a_the_h4_probe_refuses_a_cut_list() {
+    // The probe counts `TX_UNDERFLOW` and `TIME_ERROR` bodies (`repeat_resumed`, `partial`).
+    let guard = Arc::new(measurement::GuardedDevice::new(fake(underflows_twice(one_obx())), measurement::Latch::new()));
+    let device: Arc<dyn Device> = guard;
+    let probe = Arc::new(common::probe_device::ProbeDevice::new(device));
+    probe.underflow_after_tx_send();
+    refuses_a_cut_list(|| measurement::measure_h4_load(probe, 200));
+}
+
+#[test]
+fn rs_34a_a_throughput_stage_refuses_a_cut_list() {
+    // `run_stage` counts `RX_OVERFLOW` and `TX_UNDERFLOW` bodies into the stage's evidence (and the S4 reader takes its counts from that evidence).
+    let stage = stage_of("tx-split-test", "split", &[], &[(&[0], 1_000_000), (&[1], 1_000_000)]);
+    let device = fake(underflows_twice(obx_and_cbx()));
+    refuses_a_cut_list(|| with_selector(two_channel_selector(), || measurement::run_stage(device.clone(), &two_rate_plan(), &stage, 4)));
+}
+
+#[test]
+fn rs_34a_the_rx_throughput_group_refuses_a_cut_list() {
+    refuses_a_cut_list(|| measurement::measure_rx_throughput(fake(overflows_often(one_obx())), &measurement::MeasurementPlan::rehearsal()));
+}
+
+#[test]
+fn rs_34a_the_tx_throughput_group_refuses_a_cut_list() {
+    refuses_a_cut_list(|| measurement::measure_tx_throughput(fake(underflows_twice(one_obx())), &measurement::MeasurementPlan::rehearsal()));
+}
+
+#[test]
+fn rs_34a_the_full_duplex_group_refuses_a_cut_list() {
+    refuses_a_cut_list(|| measurement::measure_full_duplex(fake(underflows_twice(one_obx())), &measurement::MeasurementPlan::rehearsal()));
+}
+
+#[test]
+fn rs_34a_the_timed_command_lead_group_refuses_a_cut_list() {
+    // The transmit trials' evidence is read from the delivered list (`evidence_from_manifest`).
+    refuses_a_cut_list(|| measurement::measure_min_timed_command_lead(fake(underflows_twice(one_obx())), &measurement::MeasurementPlan::rehearsal()));
+}
+
+#[test]
+fn rs_34a_the_receive_start_lead_group_refuses_a_cut_list() {
+    // The restart stage reads the delivered list for the trials' faults (`restart_stage`).
+    refuses_a_cut_list(|| measurement::measure_rx_start_lead(fake(overflows_often(one_obx())), &measurement::MeasurementPlan::rehearsal()));
+}
+
+#[test]
+fn rs_34a_the_overflow_gap_trials_refuse_a_cut_list() {
+    // `overflow_trial` and the gap group with a companion transmit stream read the overflow bodies the stall provoked; a scripted sequence error is the second body.
+    let config = || FakeConfig { faults: vec![FakeFault::SequenceError(Wall::from_millis(2_300)), FakeFault::SequenceError(Wall::from_millis(2_700))], clock: ClockMode::Manual, ..one_obx() };
+    let device: Arc<dyn Device> = fake(config());
+    refuses_a_cut_list(|| measurement::overflow_trial(&device, 1_000_000, 300, 200));
+    refuses_a_cut_list(|| measurement::measure_overflow_restart_gap_with_tx(fake(config()), &measurement::MeasurementPlan::rehearsal()));
+}
+
+#[test]
+fn rs_34a_the_s9_trial_refuses_a_cut_list() {
+    use common::s9bench::*;
+    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64, retune: false, target: S9Target::A };
+    let device: Arc<dyn Device> = fake(overflows_often(FakeConfig::default()));
+    refuses_a_cut_list(|| s9_trial(device, &plan));
 }
 
 #[test]

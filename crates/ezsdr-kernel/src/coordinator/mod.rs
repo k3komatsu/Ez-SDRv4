@@ -70,6 +70,18 @@ pub mod start_probe {
         pub wake_next: u64,
         /// The cleanup's performance of RS-6 step 1 took the wake list and closed it.
         pub wake_closed: bool,
+        /// How many drains (`drain_and_react`) have returned, an early return on a sealed list included (RS-34a).
+        pub drains_completed: u64,
+        /// The sum of what those drains returned: the bodies they appended to the list, omitted ones not counted (RS-34a, KC-46).
+        pub appended: u64,
+        /// How many distinct threads have completed a drain, counting at most two.
+        pub drainer_threads: usize,
+        /// How many distinct threads have completed a drain that appended at least one body, counting at most two.
+        pub appending_threads: usize,
+        /// How many later requests `termination.also` holds so far (RS-10).
+        pub also_len: usize,
+        /// How many event bodies the ring and the control queue hold, undelivered (RS-34a).
+        pub queued: usize,
     }
 
     /// Where a performance of RS-6 step 1 is (KC-24a).
@@ -118,8 +130,44 @@ pub mod start_probe {
                 (list.handles.len(), list.handles.iter().map(|wake| wake.generation).max().unwrap_or(0), list.closed)
             };
             let wake_next = shared.wake_next.load(Ordering::Acquire);
-            let delivered_len = shared.delivered.lock().len();
-            Some(Reading { admission_held, end_requested, dispatch_frozen, link_drops_len, delivered_len, wake_handles, wake_last_generation, wake_next, wake_closed })
+            let delivered_len = shared.delivered.lock().events.len();
+            let drains_completed = shared.drains_completed.load(Ordering::Acquire);
+            let appended = shared.appended.load(Ordering::Acquire);
+            let drainer_threads = [&shared.drainer_first, &shared.drainer_second].iter().filter(|slot| slot.load(Ordering::Acquire) != 0).count();
+            let appending_threads = [&shared.appender_first, &shared.appender_second].iter().filter(|slot| slot.load(Ordering::Acquire) != 0).count();
+            let also_len = shared.also.lock().len();
+            let queued = shared.collector.get().map_or(0, |collector| collector.queued());
+            Some(Reading {
+                admission_held,
+                end_requested,
+                dispatch_frozen,
+                link_drops_len,
+                delivered_len,
+                wake_handles,
+                wake_last_generation,
+                wake_next,
+                wake_closed,
+                drains_completed,
+                appended,
+                drainer_threads,
+                appending_threads,
+                also_len,
+                queued,
+            })
+        }
+
+        /// Installs the hook the Run's cut (`seal`) calls on its own thread, before it reads the clock and takes the `delivered` lock, until the cut is made. It may park its thread; the Run holds no lock while it runs.
+        pub fn on_cut(&self, hook: impl Fn() + Send + Sync + 'static) {
+            if let Some(shared) = self.0.upgrade() {
+                *shared.cut_hook.lock() = Some(Arc::new(hook));
+            }
+        }
+
+        /// Installs the hook the Run's cut (`seal`) calls on its own thread after it returned, whether it made the cut or found it made, while that thread still holds the Run. It may park its thread; the Run holds no lock while it runs.
+        pub fn on_cut_done(&self, hook: impl Fn() + Send + Sync + 'static) {
+            if let Some(shared) = self.0.upgrade() {
+                *shared.cut_done_hook.lock() = Some(Arc::new(hook));
+            }
         }
 
         /// Installs the hook every performance of RS-6 step 1 calls at each [`FreezePoint`], on whichever thread performs it (the data thread, a cleanup step thread). It may park its thread; the Run holds no lock of the hook's while it runs.
@@ -163,6 +211,44 @@ pub mod start_probe {
         let Some(mut hook) = HOOK.with(|slot| slot.borrow_mut().take()) else { return };
         hook(point, &Probe(Arc::downgrade(shared)));
         HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    /// A drain returned: counts it and the calling thread, lock-free, for `Reading` (the first two distinct threads, each by a nonzero hash of its id, among all drains and among those that appended).
+    pub(super) fn drained(shared: &Shared, appended: usize) {
+        use std::hash::{Hash, Hasher};
+        shared.appended.fetch_add(appended as u64, Ordering::AcqRel);
+        shared.drains_completed.fetch_add(1, Ordering::AcqRel);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::thread::current().id().hash(&mut hasher);
+        let me = hasher.finish() | 1;
+        let note = |slots: [&std::sync::atomic::AtomicU64; 2]| {
+            for slot in slots {
+                match slot.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => return,
+                    Err(held) if held == me => return,
+                    Err(_) => {}
+                }
+            }
+        };
+        note([&shared.drainer_first, &shared.drainer_second]);
+        if appended > 0 {
+            note([&shared.appender_first, &shared.appender_second]);
+        }
+    }
+
+    pub(super) fn reach_cut(shared: &Shared) {
+        // The Arc is cloned out of the slot first, so a hook that parks never holds the slot's lock.
+        let hook = shared.cut_hook.lock().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub(super) fn reach_cut_done(shared: &Shared) {
+        let hook = shared.cut_done_hook.lock().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     pub(super) fn reach_freeze(shared: &Shared, point: FreezePoint) {

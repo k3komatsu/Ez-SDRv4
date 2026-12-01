@@ -81,15 +81,13 @@
  },
  {
   "id": "G09",
-  "name": "drain_and_react applies the reactions outside the delivered lock",
+  "name": "drain_and_react applies its stop reactions after the delivered lock is released, the bodies, marks and notices being appended under it as before",
   "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
-  "old": "    let mut delivered = shared.delivered.lock();\n    let mut ended = false;",
-  "new": "    let mut ended = false;",
+  "old": "    let mut guard = shared.delivered.lock();\n    let Delivered { events, bound, .. } = &mut *guard;\n    let Some(bound) = bound.as_mut() else {\n        return (0, false);\n    };\n    // The cut was made: what is still queued is counted nowhere in the Manifest, so it is not drained (RS-34a).\n    if bound.is_sealed() {\n        return (0, false);\n    }\n    admit_and_react(shared, collector, policy, events, bound, collector.drain_tagged(at))\n}",
+  "new": "    let mut guard = shared.delivered.lock();\n    let Delivered { events, bound, .. } = &mut *guard;\n    let Some(bound) = bound.as_mut() else {\n        return (0, false);\n    };\n    if bound.is_sealed() {\n        return (0, false);\n    }\n    let stop_of = |event: &Event| match policy.reaction_for_event(&event.kind, event.severity) {\n        Reaction::Stop => Some((Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } }, CleanupMode::Orderly)),\n        Reaction::Abort => Some((Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } }, CleanupMode::Abort)),\n        Reaction::Continue | Reaction::MarkArtifact => None,\n    };\n    let mut stops = Vec::new();\n    let mut appended = 0;\n    for body in collector.drain_tagged(at) {\n        let verdict = bound.admit(body.row, body.answer, false);\n        if let Verdict::Omit { first: true } = verdict {\n            let notice = collector.omitted_notice(body.row, body.event.time);\n            bound.admit(notice.row, None, false);\n            stops.extend(stop_of(&notice.event));\n            events.push(notice.event);\n            appended += 1;\n        }\n        stops.extend(stop_of(&body.event));\n        if verdict == Verdict::Deliver {\n            if policy.reaction_for_event(&body.event.kind, body.event.severity) == Reaction::MarkArtifact {\n                shared.marks.lock().push((body.event.kind.clone(), body.event.time));\n            }\n            events.push(body.event);\n            appended += 1;\n        }\n    }\n    if let Some((kind, reaction)) = collector.escalation() {\n        stops.push((Termination::Stopped { cause: StopCause::Policy { event: kind } }, if reaction == Reaction::Abort { CleanupMode::Abort } else { CleanupMode::Orderly }));\n    }\n    drop(guard);\n    std::thread::yield_now();\n    let mut ended = false;\n    for (cause, mode) in stops {\n        ended |= super::ending::request(shared, cause, mode);\n    }\n    (appended, ended)\n}",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
-  "filter": "kg_02_the_first_delivered_stopping_event_is_the_termination_cause",
-  "old2": "    delivered.extend(events);",
-  "new2": "    shared.delivered.lock().extend(events);"
+  "filter": "kg_02_the_first_delivered_stopping_event_is_the_termination_cause"
  },
  {
   "id": "G10",
@@ -1419,8 +1417,8 @@
   "id": "D02",
   "name": "a queued hot-path stopping event raises the escalation flag again (design-notes §21)",
   "file": "crates/ezsdr-kernel/src/event.rs",
-  "old": "        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());\n        if ring.len == ring.slots.len() {",
-  "new": "        self.escalate(handle.kind as usize, severity);\n        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());\n        if ring.len == ring.slots.len() {",
+  "old": "        row.fetch_add(1, Ordering::Relaxed);\n        if ring.len == ring.slots.len() {",
+  "new": "        row.fetch_add(1, Ordering::Relaxed);\n        self.escalate(handle.kind as usize, severity);\n        if ring.len == ring.slots.len() {",
   "crate": "ezsdr-kernel",
   "test_bin": "run_session",
   "filter": "rs_36_a_delivered_body_raises_no_escalation_flag"

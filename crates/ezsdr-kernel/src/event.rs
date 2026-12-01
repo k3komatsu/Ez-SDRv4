@@ -1,7 +1,7 @@
 //! Events, counters and the Kernel Action set —
 //! `04-run-and-session.md` RS-26…RS-36, RS-48…RS-52 (Vision §29, §5, §19).
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -35,7 +35,7 @@ pub enum Severity {
 }
 
 /// What kind of event this is, matching `^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`:
-/// every kind is namespaced. The Kernel owns the five of RS-28, under `ezsdr.`, and
+/// every kind is namespaced. The Kernel owns the six of RS-28, under `ezsdr.`, and
 /// every other kind belongs to the Vocabulary or Module that emits it.
 ///
 /// Rule: SB-1, RS-27.
@@ -52,6 +52,8 @@ impl<'de> Deserialize<'de> for EventKind {
 impl EventKind {
     /// The Kernel's own drain reports dropped bodies with this kind (RS-35).
     pub const EVENTS_DROPPED: &'static str = "ezsdr.EVENTS_DROPPED";
+    /// The Kernel's delivery bound omitted a row's bodies: one per row, at its first omission (RS-34a).
+    pub const EVENTS_OMITTED: &'static str = "ezsdr.EVENTS_OMITTED";
     /// A DataLink policy refused or discarded a block (SC-20a).
     pub const LINK_BACKPRESSURE: &'static str = "ezsdr.LINK_BACKPRESSURE";
     /// A `RelativeBudget` the Kernel defines was exceeded (TM-15).
@@ -80,12 +82,12 @@ impl EventKind {
         &self.0
     }
 
-    /// The five kinds the Kernel registers, because it emits them itself or owns
+    /// The six kinds the Kernel registers, because it emits them itself or owns
     /// the policy for them. Every other kind belongs to its emitter's namespace: a
     /// Kernel holding a dozen radio kinds would make the thirteenth a Kernel change
     /// (RS-27).
     pub fn kernel_kinds() -> Vec<EventKind> {
-        [EventKind::EVENTS_DROPPED, EventKind::LINK_BACKPRESSURE, EventKind::PROCESSOR_DEADLINE_MISS, EventKind::DEVICE_LOST, EventKind::STEP_LIVELOCK]
+        [EventKind::EVENTS_DROPPED, EventKind::EVENTS_OMITTED, EventKind::LINK_BACKPRESSURE, EventKind::PROCESSOR_DEADLINE_MISS, EventKind::DEVICE_LOST, EventKind::STEP_LIVELOCK]
             .into_iter()
             .map(|s| EventKind(s.to_owned()))
             .collect()
@@ -240,6 +242,11 @@ pub struct CounterRow {
     pub kind: EventKind,
     /// How many were emitted, whether or not the body survived (RS-33).
     pub count: u64,
+    /// How many of them the full ring lost before they were drained (RS-35).
+    pub dropped: u64,
+    /// How many drained bodies the delivery bound did not deliver (RS-34a).
+    /// `count = delivered bodies + dropped + omitted` for every row.
+    pub omitted: u64,
 }
 
 /// A pre-resolved `(source, kind)` pair, so that the hot path resolves no strings
@@ -303,6 +310,115 @@ pub trait EventSink: Send + Sync {
     fn emit(&self, handle: EventHandle, time: TimePoint, severity: Severity, payload: &[u8]) -> Result<(), RunError>;
     /// Emits a full-bodied event on the control path (RS-32).
     fn emit_control(&self, event: Event) -> Result<(), RunError>;
+    /// Emits `event` as the answer to Action `action` (RS-34b). Control path only, with
+    /// `emit_control`'s enqueue and root check; the Kernel delivers the first answer
+    /// per (Action, kind) past the row's bound for an Action the Session or the Spec's
+    /// schedule dispatched. Required, with no default, so a wrapper cannot silently
+    /// lose the route.
+    fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError>;
+}
+
+/// One body drained from the collector with its counter row and, for an answer, its
+/// `(Action, resolved kind index)` tag (RS-34b): what the delivery bound decides on.
+pub(crate) struct Tagged {
+    pub(crate) event: Event,
+    pub(crate) row: usize,
+    pub(crate) answer: Option<(ActionId, usize)>,
+}
+
+/// A control-path body waiting in the queue, with the row and kind index its handle resolved to.
+struct Queued {
+    event: Event,
+    row: u32,
+    kind: u32,
+    answer: Option<ActionId>,
+}
+
+/// One row's counters read at a snapshot: `count` is every emission, `dropped` those the full
+/// ring lost (RS-33, RS-35). `omitted` is the bound's, read from [`DeliveryBound`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct RowTally {
+    pub(crate) count: u64,
+    pub(crate) dropped: u64,
+}
+
+/// What [`DeliveryBound::admit`] decides for one drained body (RS-34a).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Verdict {
+    Deliver,
+    /// Not delivered; `first` is the row's first omission, which the Kernel announces once.
+    Omit {
+        first: bool,
+    },
+}
+
+#[derive(Clone, Copy, Default)]
+struct RowBudget {
+    /// Slots of N used (answers and the notice row use none).
+    spent: u64,
+    omitted: u64,
+}
+
+/// The per-row bound on a Run's delivered events (RS-34a, RS-34b), pure: a row has N slots,
+/// delivers a body while one is free and omits the rest; an answer to an answerable Action is delivered once per
+/// (Action, kind) and spends no slot; the body that ends the Run is delivered (and takes a free
+/// slot); the notice row is never omitted. Sealed, it admits and counts nothing.
+pub(crate) struct DeliveryBound {
+    limit: u64,
+    notice_row: usize,
+    rows: Vec<RowBudget>,
+    answerable: BTreeSet<ActionId>,
+    answered: BTreeSet<(ActionId, usize)>,
+    sealed: bool,
+}
+
+impl DeliveryBound {
+    pub(crate) fn new(limit: u64, rows: usize, notice_row: usize) -> DeliveryBound {
+        DeliveryBound { limit, notice_row, rows: vec![RowBudget::default(); rows], answerable: BTreeSet::new(), answered: BTreeSet::new(), sealed: false }
+    }
+
+    /// Records an id the Session or the schedule dispatched: only its answers are spared.
+    pub(crate) fn register(&mut self, id: ActionId) {
+        self.answerable.insert(id);
+    }
+
+    pub(crate) fn admit(&mut self, row: usize, answer: Option<(ActionId, usize)>, ends_run: bool) -> Verdict {
+        if self.sealed {
+            return Verdict::Omit { first: false };
+        }
+        let spared = row == self.notice_row || answer.is_some_and(|(id, kind)| self.answerable.contains(&id) && self.answered.insert((id, kind)));
+        let budget = &mut self.rows[row];
+        if spared {
+            return Verdict::Deliver;
+        }
+        if budget.spent < self.limit {
+            budget.spent += 1;
+            return Verdict::Deliver;
+        }
+        if ends_run {
+            return Verdict::Deliver;
+        }
+        budget.omitted += 1;
+        Verdict::Omit { first: budget.omitted == 1 }
+    }
+
+    pub(crate) fn seal(&mut self) {
+        self.sealed = true;
+    }
+
+    /// Whether the cut was made: the coordinator drains nothing after it (RS-34a).
+    pub(crate) fn is_sealed(&self) -> bool {
+        self.sealed
+    }
+
+    /// N, the per-row budget in effect, which the Manifest records (RS-38).
+    pub(crate) fn limit(&self) -> u64 {
+        self.limit
+    }
+
+    pub(crate) fn omitted(&self, row: usize) -> u64 {
+        self.rows[row].omitted
+    }
 }
 
 /// A preallocated ring of hot-path records.
@@ -333,10 +449,19 @@ pub struct EventCollector {
     pairs: Vec<(usize, usize)>,
     counts: Vec<AtomicU64>,
     dropped: Vec<AtomicU64>,
+    /// Per counter row: the bodies the full ring lost, a running total (`dropped` is the
+    /// per-kind delta the next drain reports). Both change together under the ring's lock.
+    dropped_by_row: Vec<AtomicU64>,
+    /// The `(kernel, EVENTS_OMITTED)` row (RS-34a).
+    omitted_row: usize,
     escalate: Vec<AtomicU8>,
     reactions: Vec<Option<Reaction>>,
     ring: Mutex<Ring>,
-    control: Mutex<Vec<Event>>,
+    control: Mutex<Vec<Queued>>,
+    /// Test only: bumped by every emission path just before it takes its lock, the witness that
+    /// an emitter is at the lock (the snapshot's forced-interleaving tests).
+    #[cfg(test)]
+    pre_lock_reached: AtomicU64,
 }
 
 impl EventCollector {
@@ -384,6 +509,12 @@ impl EventCollector {
             kind_list.len() - 1
         });
 
+        let omitted_kind = EventKind(EventKind::EVENTS_OMITTED.to_owned());
+        let omitted_row_kind = *kind_index.entry(omitted_kind.clone()).or_insert_with(|| {
+            kind_list.push(omitted_kind);
+            kind_list.len() - 1
+        });
+
         let mut index = BTreeMap::new();
         let mut resolved = Vec::new();
         for (s, k) in pairs {
@@ -395,6 +526,10 @@ impl EventCollector {
         }
         index.entry((kernel_source, dropped_row_kind)).or_insert_with(|| {
             resolved.push((kernel_source, dropped_row_kind));
+            resolved.len() - 1
+        });
+        let omitted_row = *index.entry((kernel_source, omitted_row_kind)).or_insert_with(|| {
+            resolved.push((kernel_source, omitted_row_kind));
             resolved.len() - 1
         });
         let fallback_kind = kind_list.len();
@@ -409,6 +544,7 @@ impl EventCollector {
         // unregistered kind has no declared severity for the Kernel to look up.
         let reactions: Vec<Option<Reaction>> = kind_list.iter().map(|k| policy.table.get(k).copied()).collect();
         let counts = resolved.iter().map(|_| AtomicU64::new(0)).collect();
+        let dropped_by_row = resolved.iter().map(|_| AtomicU64::new(0)).collect();
         let dropped = kind_list.iter().map(|_| AtomicU64::new(0)).collect();
         // 0 = nothing, 1 = stop, 2 = abort (RS-36).
         let escalate: Vec<AtomicU8> = kind_list.iter().map(|_| AtomicU8::new(0)).collect();
@@ -423,10 +559,14 @@ impl EventCollector {
             pairs: resolved,
             counts,
             dropped,
+            dropped_by_row,
+            omitted_row,
             escalate,
             reactions,
             ring: Mutex::new(Ring { slots: vec![empty; ring_depth.max(1)].into_boxed_slice(), head: 0, len: 0 }),
             control: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            pre_lock_reached: AtomicU64::new(0),
         };
         // RS-32: on some platforms `Mutex` boxes its OS primitive at the first
         // lock, so the first `emit` would allocate once. Warm it here, at `prepare`,
@@ -438,9 +578,35 @@ impl EventCollector {
         collector
     }
 
-    /// The whole counter table, including rows whose count is zero (RS-33, RS-38).
+    /// The whole counter table, including rows whose count is zero (RS-33, RS-38). It reads
+    /// under the ring's and the control queue's locks, so every row's count agrees with the
+    /// bodies queued at that instant (RS-33). `omitted` is 0: the bound's tally is in the Run's
+    /// snapshot, not here.
     pub fn counters(&self) -> Vec<CounterRow> {
-        self.pairs.iter().enumerate().map(|(i, (s, k))| CounterRow { source: self.sources[*s].clone(), kind: self.kinds[*k].clone(), count: self.counts[i].load(Ordering::Relaxed) }).collect()
+        // The locks are held for the read only: the rows' strings are cloned after they are released.
+        let tallies = {
+            let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+            let control = self.control.lock().unwrap_or_else(|e| e.into_inner());
+            self.tallies(&ring, &control)
+        };
+        self.rows(&tallies, |_| 0)
+    }
+
+    /// The tallies as Manifest rows; `omitted` is the bound's, which only a snapshot can read
+    /// (`counters()` has no bound and reports 0).
+    pub(crate) fn rows(&self, tallies: &[RowTally], omitted: impl Fn(usize) -> u64) -> Vec<CounterRow> {
+        tallies
+            .iter()
+            .zip(&self.pairs)
+            .enumerate()
+            .map(|(row, (t, (s, k)))| CounterRow { source: self.sources[*s].clone(), kind: self.kinds[*k].clone(), count: t.count, dropped: t.dropped, omitted: omitted(row) })
+            .collect()
+    }
+
+    /// Every row's `(count, dropped)`. The two guards are the proof that the emitters are shut
+    /// out: a read without the locks does not compile.
+    fn tallies(&self, _ring: &Ring, _control: &[Queued]) -> Vec<RowTally> {
+        self.counts.iter().zip(&self.dropped_by_row).map(|(c, d)| RowTally { count: c.load(Ordering::Relaxed), dropped: d.load(Ordering::Relaxed) }).collect()
     }
 
     /// The strongest pending reaction when the hot path dropped a stopping body.
@@ -490,25 +656,45 @@ impl EventCollector {
     ///
     /// Rule: RS-34, RS-35.
     pub fn drain(&self, at: TimePoint) -> Vec<Event> {
-        let records: Vec<EventRecord> = {
-            let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-            let n = ring.len;
-            let out = (0..n).map(|i| ring.slots[(ring.head + i) % ring.slots.len()]).collect::<Vec<_>>();
-            ring.head = 0;
-            ring.len = 0;
-            out
-        };
-        let mut out: Vec<Event> = records
+        self.drain_tagged(at).into_iter().map(|t| t.event).collect()
+    }
+
+    /// [`drain`](Self::drain) with each body's counter row and answer tag, which the delivery
+    /// bound decides on (RS-34a, RS-34b).
+    pub(crate) fn drain_tagged(&self, at: TimePoint) -> Vec<Tagged> {
+        // Each lock is held only for the copy, so an emitter never waits on the conversion.
+        let records = Self::take_records(&mut self.ring.lock().unwrap_or_else(|e| e.into_inner()));
+        let queued = std::mem::take(&mut *self.control.lock().unwrap_or_else(|e| e.into_inner()));
+        self.tag(at, records, queued)
+    }
+
+    /// Empties the ring into a vector, in queue order.
+    fn take_records(ring: &mut Ring) -> Vec<EventRecord> {
+        let n = ring.len;
+        let records = (0..n).map(|i| ring.slots[(ring.head + i) % ring.slots.len()]).collect();
+        ring.head = 0;
+        ring.len = 0;
+        records
+    }
+
+    /// The drained bodies as events with their rows and tags, then one `EVENTS_DROPPED` per kind
+    /// that dropped since the last drain.
+    fn tag(&self, at: TimePoint, records: Vec<EventRecord>, queued: Vec<Queued>) -> Vec<Tagged> {
+        let mut out: Vec<Tagged> = records
             .into_iter()
-            .map(|r| Event {
-                source: self.sources[self.pairs[r.row as usize].0].clone(),
-                time: r.time,
-                severity: r.severity,
-                kind: self.kinds[r.kind as usize].clone(),
-                payload: serde_json::Value::Array(r.payload[..r.len as usize].iter().map(|b| serde_json::Value::from(*b)).collect()),
+            .map(|r| Tagged {
+                row: r.row as usize,
+                answer: None,
+                event: Event {
+                    source: self.sources[self.pairs[r.row as usize].0].clone(),
+                    time: r.time,
+                    severity: r.severity,
+                    kind: self.kinds[r.kind as usize].clone(),
+                    payload: serde_json::Value::Array(r.payload[..r.len as usize].iter().map(|b| serde_json::Value::from(*b)).collect()),
+                },
             })
             .collect();
-        out.extend(self.control.lock().unwrap_or_else(|e| e.into_inner()).drain(..));
+        out.extend(queued.into_iter().map(|q| Tagged { row: q.row as usize, answer: q.answer.map(|id| (id, q.kind as usize)), event: q.event }));
         let dropped_kind = EventKind(EventKind::EVENTS_DROPPED.to_owned());
         for (i, d) in self.dropped.iter().enumerate() {
             let count = d.swap(0, Ordering::Relaxed);
@@ -518,19 +704,88 @@ impl EventCollector {
                 let source = EventSource::Kernel {};
                 let handle = self.mint(self.scope, &source, &dropped_kind);
                 self.counts[handle.row as usize].fetch_add(1, Ordering::Relaxed);
-                out.push(Event {
-                    source,
-                    time: at,
-                    severity: Severity::Warning,
-                    kind: dropped_kind.clone(),
-                    payload: serde_json::json!({
-                        "kind": self.kinds[i].as_str(),
-                        "count": count,
-                    }),
+                out.push(Tagged {
+                    row: handle.row as usize,
+                    answer: None,
+                    event: Event {
+                        source,
+                        time: at,
+                        severity: Severity::Warning,
+                        kind: dropped_kind.clone(),
+                        payload: serde_json::json!({
+                            "kind": self.kinds[i].as_str(),
+                            "count": count,
+                        }),
+                    },
                 });
             }
         }
         out
+    }
+
+    /// The Run's final cut (RS-34a, RS-35): under the ring's and the control queue's locks it
+    /// drains, lets `admit` decide the drained bodies on `bound` (which may count notices), seals
+    /// `bound` so a later drain admits nothing, and reads every row's `(count, dropped)`. A
+    /// row's count, its queued bodies and its drops are then one instant's: `held` runs under
+    /// the locks, before the drain, and is a no-op here.
+    ///
+    /// `admit` runs under both locks, so it must not call a Module, `emit*`, `counters()`,
+    /// `drain*`, `snapshot` or the clock (a std `Mutex` is not re-entrant), and the drained
+    /// bodies are converted and admitted under the ring's lock, which stalls a hot emitter once
+    /// per Run. The identity of the two Kernel rows (`EVENTS_DROPPED`, `EVENTS_OMITTED`) and the
+    /// seal assume one consumer: the one that holds the coordinator's `delivered` lock.
+    pub(crate) fn snapshot(&self, at: TimePoint, bound: &mut DeliveryBound, admit: &mut dyn FnMut(&mut DeliveryBound, Vec<Tagged>)) -> Vec<RowTally> {
+        self.snapshot_inner(at, bound, &mut || {}, admit)
+    }
+
+    /// [`snapshot`](Self::snapshot) with a hook that runs under the locks, before the drain.
+    #[cfg(test)]
+    fn snapshot_with(&self, at: TimePoint, bound: &mut DeliveryBound, held: &mut dyn FnMut(), admit: &mut dyn FnMut(&mut DeliveryBound, Vec<Tagged>)) -> Vec<RowTally> {
+        self.snapshot_inner(at, bound, held, admit)
+    }
+
+    fn snapshot_inner(&self, at: TimePoint, bound: &mut DeliveryBound, held: &mut dyn FnMut(), admit: &mut dyn FnMut(&mut DeliveryBound, Vec<Tagged>)) -> Vec<RowTally> {
+        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let mut control = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        held();
+        let records = Self::take_records(&mut ring);
+        let bodies = self.tag(at, records, std::mem::take(&mut *control));
+        admit(bound, bodies);
+        bound.seal();
+        self.tallies(&ring, &control)
+    }
+
+    /// Test only: how many bodies the ring and the control queue hold.
+    #[cfg(feature = "testing")]
+    pub(crate) fn queued(&self) -> usize {
+        let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let control = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ring.len + control.len()
+    }
+
+    /// A `DeliveryBound` of `limit` bodies per row, sized to this collector's counter table and
+    /// exempting its `EVENTS_OMITTED` row.
+    pub(crate) fn bound(&self, limit: u64) -> DeliveryBound {
+        DeliveryBound::new(limit, self.pairs.len(), self.omitted_row)
+    }
+
+    /// The `EVENTS_OMITTED` body for `row`'s first omission, stamped `time` (the omitted body's),
+    /// counted on its own row (RS-34a). It names the row's `(source, kind)`, so the fallback row
+    /// is named as such, not by the kind written in the omitted body.
+    pub(crate) fn omitted_notice(&self, row: usize, time: TimePoint) -> Tagged {
+        let (source, kind) = self.pairs[row];
+        self.counts[self.omitted_row].fetch_add(1, Ordering::Relaxed);
+        Tagged {
+            row: self.omitted_row,
+            answer: None,
+            event: Event {
+                source: EventSource::Kernel {},
+                time,
+                severity: Severity::Warning,
+                kind: EventKind(EventKind::EVENTS_OMITTED.to_owned()),
+                payload: serde_json::json!({ "source": self.sources[source], "kind": self.kinds[kind].as_str() }),
+            },
+        }
     }
 
     /// Whether `handle` names this sink's counter table and was minted for `scope`,
@@ -574,22 +829,28 @@ impl EventCollector {
         if payload.len() > HOT_PAYLOAD_BYTES {
             return Err(RunError::PayloadTooLarge);
         }
-        // RS-33: counted before the body is queued, so a count is never lost even
-        // when the body is. A handle from another Run or another view is refused
-        // before it counts anything here (item 3).
+        // A handle from another Run or another view is refused before it counts anything
+        // here (item 3). RS-33: counted before the body is queued, so a count is never lost
+        // even when the body is, and in the same critical section, so a snapshot sees a count
+        // and its body (or drop) together.
         let row = self.check_handle(scope, handle)?;
-        row.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        self.pre_lock_reached.fetch_add(1, Ordering::SeqCst);
         let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        row.fetch_add(1, Ordering::Relaxed);
         if ring.len == ring.slots.len() {
-            drop(ring);
             if let Some(d) = self.dropped.get(handle.kind as usize) {
                 d.fetch_add(1, Ordering::Relaxed);
             }
+            self.dropped_by_row[handle.row as usize].fetch_add(1, Ordering::Relaxed);
             // RS-36: a stopping body that is dropped still ends the Run, through the
             // escalation flag. A body that is queued raises none: it is reacted to when
             // it is delivered, so the cause is the first stopping event in `delivered`
-            // (KC-31), not a flag raised before its body arrives (design-notes §21).
+            // (KC-31), not a flag raised before its body arrives (design-notes §21). The flag
+            // is raised under the ring's lock with the drop tallies, so a snapshot that counts
+            // the drop also sees the flag.
             self.escalate(handle.kind as usize, severity);
+            drop(ring);
             return Ok(());
         }
         let cap = ring.slots.len();
@@ -636,13 +897,24 @@ impl EventSink for SinkView {
     }
 
     fn emit_control(&self, event: Event) -> Result<(), RunError> {
-        // Root-bound like `resolve` (MA-5, MA-9a): a Module's control event carries its
-        // own root or, for a Provider, a node below it; `kernel` and `unforeseen` are
-        // no Module's to name.
+        self.check_root(&event)?;
+        self.collector.emit_control(event)
+    }
+
+    fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        self.check_root(&event)?;
+        self.collector.emit_answer(action, event)
+    }
+}
+
+impl SinkView {
+    /// Root-bound like `resolve` (MA-5, MA-9a): a Module's control event carries its own root
+    /// or, for a Provider, a node below it; `kernel` and `unforeseen` are no Module's to name.
+    fn check_root(&self, event: &Event) -> Result<(), RunError> {
         if !self.root.covers(&event.source) {
             return Err(RunError::EventSourceOutsideRoot { root: self.root.clone(), source: event.source.clone() });
         }
-        self.collector.emit_control(event)
+        Ok(())
     }
 }
 
@@ -658,11 +930,26 @@ impl EventSink for EventCollector {
     }
 
     fn emit_control(&self, event: Event) -> Result<(), RunError> {
+        self.enqueue(None, event)
+    }
+
+    fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        self.enqueue(Some(action), event)
+    }
+}
+
+impl EventCollector {
+    /// The control path's one enqueue, for an event and for an answer (RS-32, RS-34b): the
+    /// count and the body change together under the queue's lock (RS-33).
+    fn enqueue(&self, answer: Option<ActionId>, event: Event) -> Result<(), RunError> {
         let handle = self.mint(self.scope, &event.source, &event.kind);
         let row = self.check_handle(self.scope, handle)?;
+        #[cfg(test)]
+        self.pre_lock_reached.fetch_add(1, Ordering::SeqCst);
+        let mut queue = self.control.lock().unwrap_or_else(|e| e.into_inner());
         row.fetch_add(1, Ordering::Relaxed);
         // The control path never drops a body, so it raises no escalation flag (RS-36).
-        self.control.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+        queue.push(Queued { event, row: handle.row, kind: handle.kind, answer });
         Ok(())
     }
 }
@@ -960,6 +1247,356 @@ mod tests {
         collector.emit(handle, t(0), Severity::Info, &[]).expect("emits");
         let row = collector.counters().into_iter().find(|row| row.source == source && row.kind == kind).expect("the planned pair exists");
         assert_eq!(row.count, 1);
+    }
+
+    // ---------------------------------------------------------------- the delivery bound (RS-34a, RS-34b)
+
+    /// Rows 0..=2 are ordinary, row 3 is the notice row.
+    fn bound(limit: u64) -> DeliveryBound {
+        DeliveryBound::new(limit, 4, 3)
+    }
+
+    fn ask(bound: &mut DeliveryBound, row: usize, n: usize) -> Vec<Verdict> {
+        (0..n).map(|_| bound.admit(row, None, false)).collect()
+    }
+
+    const DELIVER: Verdict = Verdict::Deliver;
+    const FIRST: Verdict = Verdict::Omit { first: true };
+    const LATER: Verdict = Verdict::Omit { first: false };
+
+    #[test]
+    fn rs_34a_a_row_delivers_its_first_n_and_omits_the_rest() {
+        let mut b = bound(3);
+        assert_eq!(ask(&mut b, 0, 5), [DELIVER, DELIVER, DELIVER, FIRST, LATER], "the 4th body is the first omission, the 5th is not");
+        assert_eq!(b.omitted(0), 2);
+    }
+
+    #[test]
+    fn rs_34a_rows_keep_their_own_budgets() {
+        // Rows 0 and 1 stand for (a, K) and (b, K); row 2 for (a, K2).
+        let mut b = bound(1);
+        assert_eq!(ask(&mut b, 0, 10).iter().filter(|v| **v == DELIVER).count(), 1);
+        assert_eq!(b.admit(1, None, false), DELIVER, "another source of the same kind has its own budget");
+        assert_eq!(b.admit(2, None, false), DELIVER, "another kind of the same source has its own budget");
+    }
+
+    #[test]
+    fn rs_34b_an_answer_is_delivered_once_per_action_and_kind_and_spares_the_budget() {
+        let (a1, a2) = (ActionId(1), ActionId(2));
+        let mut b = bound(1);
+        b.register(a1);
+        b.register(a2);
+        assert_eq!(b.admit(0, None, false), DELIVER, "the row is now full");
+        assert_eq!(b.admit(0, Some((a1, 7)), false), DELIVER, "an answer past the bound is delivered");
+        assert_eq!(b.admit(0, Some((a1, 7)), false), FIRST, "a second answer of the same (Action, kind) is bounded like any body");
+        assert_eq!(b.admit(0, Some((a1, 8)), false), DELIVER, "another kind of the same Action has its own slot");
+        assert_eq!(b.admit(0, Some((a2, 7)), false), DELIVER, "another Action has its own slot");
+        // An answer spends no slot: N = 2, the answer first, then two ordinary bodies.
+        let mut b = bound(2);
+        b.register(a1);
+        assert_eq!(b.admit(0, Some((a1, 7)), false), DELIVER);
+        assert_eq!(ask(&mut b, 0, 2), [DELIVER, DELIVER], "the answer used no slot of N");
+        assert_eq!(b.admit(0, Some((a1, 7)), false), FIRST, "and (Action, kind) again, with the row full, is bounded: the slot was recorded at the first answer");
+    }
+
+    #[test]
+    fn rs_34b_an_answer_naming_an_id_that_is_not_answerable_is_bounded() {
+        // An id nobody registered stands for a Module-origin id and for an unknown one.
+        let mut b = bound(1);
+        assert_eq!(b.admit(0, Some((ActionId(9), 7)), false), DELIVER, "the row's one slot");
+        assert_eq!(b.admit(0, Some((ActionId(9), 8)), false), FIRST, "no exemption for an id the Session or the schedule did not dispatch");
+    }
+
+    #[test]
+    fn rs_34b_the_event_that_ends_the_run_is_delivered_past_the_bound() {
+        let mut b = bound(3);
+        ask(&mut b, 0, 3);
+        assert_eq!(b.admit(0, None, true), DELIVER, "the body that ends the Run is delivered past N");
+        assert_eq!(b.omitted(0), 0, "and is not an omission");
+        assert_eq!(b.admit(0, None, false), FIRST, "the same body without the end is omitted");
+        // The cause takes a free slot when its row has one: N = 1, the row empty.
+        let mut b = bound(1);
+        assert_eq!(b.admit(0, None, true), DELIVER);
+        assert_eq!(b.admit(0, None, false), FIRST, "the cause used the row's one slot, so the next ordinary body is omitted");
+    }
+
+    #[test]
+    fn rs_34a_the_first_omission_of_a_row_is_announced_once_and_the_notice_is_never_omitted() {
+        let mut b = bound(1);
+        for row in 0..3 {
+            assert_eq!(ask(&mut b, row, 3), [DELIVER, FIRST, LATER], "row {row}: one announcement, at its first omission");
+        }
+        assert_eq!(ask(&mut b, 3, 5), [DELIVER; 5], "the notice row is never omitted, though N = 1");
+        assert_eq!(b.omitted(3), 0);
+    }
+
+    #[test]
+    fn rs_34a_a_sealed_bound_admits_and_counts_nothing() {
+        let mut b = bound(2);
+        b.register(ActionId(1));
+        ask(&mut b, 0, 4);
+        let before: Vec<_> = (0..4).map(|r| b.omitted(r)).collect();
+        b.seal();
+        assert_eq!(b.admit(0, None, false), LATER);
+        assert_eq!(b.admit(1, None, true), LATER, "not even the body that ends the Run");
+        assert_eq!(b.admit(0, Some((ActionId(1), 7)), false), LATER, "nor an answer");
+        assert_eq!(b.admit(3, None, false), LATER, "nor a notice");
+        assert_eq!((0..4).map(|r| b.omitted(r)).collect::<Vec<_>>(), before);
+    }
+
+    #[test]
+    fn rs_34a_the_row_identity_holds_for_any_sequence() {
+        // A fixed pseudo-random sequence (an LCG, no `rand`): the tallies are exactly the verdicts
+        // issued, and a row's ordinary bodies (no answer tag, not ending the Run) never exceed N.
+        let mut b = bound(3);
+        b.register(ActionId(1));
+        b.register(ActionId(2));
+        let (mut delivered, mut omitted, mut ordinary) = ([0u64; 4], [0u64; 4], [0u64; 4]);
+        let mut x: u64 = 12345;
+        let mut next = |m: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % m
+        };
+        for _ in 0..500 {
+            let row = next(4) as usize;
+            let answer = if next(4) == 0 { Some((ActionId([1, 2, 9][next(3) as usize]), next(2) as usize)) } else { None };
+            let ends_run = next(16) == 0;
+            match b.admit(row, answer, ends_run) {
+                Verdict::Deliver => {
+                    delivered[row] += 1;
+                    ordinary[row] += (answer.is_none() && !ends_run && row != 3) as u64;
+                }
+                Verdict::Omit { .. } => omitted[row] += 1,
+            }
+        }
+        for row in 0..4 {
+            assert_eq!(b.omitted(row), omitted[row], "row {row}: the tally is the verdicts");
+            assert!(ordinary[row] <= 3, "row {row}: {} ordinary bodies delivered against N = 3", ordinary[row]);
+        }
+        assert!(omitted.iter().sum::<u64>() > 0 && delivered.iter().sum::<u64>() > 0, "the sequence exercises both verdicts");
+    }
+
+    // ---------------------------------------------------------------- the collector and the bound (RS-33, RS-35)
+
+    fn node(path: &str) -> EventSource {
+        EventSource::Node { node: crate::id::ResourceId::parse(path).expect("a node") }
+    }
+
+    fn kind(s: &str) -> EventKind {
+        EventKind::parse(s).expect("parses")
+    }
+
+    fn collector_of(pairs: &[(EventSource, EventKind)], ring: usize) -> EventCollector {
+        let policy = crate::policy::EventKindRegistry::with_kernel_kinds().compile(&BTreeMap::new()).expect("compiles");
+        EventCollector::new(pairs, &[], ring, &policy)
+    }
+
+    fn row_of(c: &EventCollector, source: &EventSource, k: &EventKind) -> usize {
+        c.index[&(c.source_index[source], c.kind_index[k])]
+    }
+
+    fn control_event(source: &EventSource, k: &EventKind, time: i64, marker: u8) -> Event {
+        Event { source: source.clone(), time: t(time), severity: Severity::Info, kind: k.clone(), payload: serde_json::json!([marker]) }
+    }
+
+    /// What the coordinator does with each drained body when nothing ends the Run: the bound
+    /// decides; a first omission delivers its notice, which the bound admits as a delivered body.
+    /// How many of the delivered bodies were credited to `row`.
+    fn delivered_on(delivered: &[Tagged], row: usize) -> u64 {
+        delivered.iter().filter(|body| body.row == row).count() as u64
+    }
+
+    fn admit_all(c: &EventCollector, bound: &mut DeliveryBound, bodies: Vec<Tagged>, delivered: &mut Vec<Tagged>) {
+        for body in bodies {
+            match bound.admit(body.row, body.answer, false) {
+                Verdict::Deliver => delivered.push(body),
+                Verdict::Omit { first: false } => {}
+                Verdict::Omit { first: true } => {
+                    let notice = c.omitted_notice(body.row, body.event.time);
+                    assert_eq!(bound.admit(notice.row, None, false), Verdict::Deliver, "a notice is never omitted");
+                    delivered.push(notice);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rs_35_count_equals_delivered_plus_dropped_plus_omitted_per_row() {
+        let (a, b_src) = (node("radio"), node("tx"));
+        let (k, k2) = (kind("test.custom"), kind("test.other"));
+        let c = collector_of(&[(a.clone(), k.clone()), (b_src.clone(), k.clone()), (a.clone(), k2.clone())], 8);
+        let (h_a, h_b) = (c.resolve(&a, &k).expect("resolves"), c.resolve(&b_src, &k).expect("resolves"));
+        let mut bound = c.bound(3);
+        let mut delivered = Vec::new();
+        let mut tallies = Vec::new();
+        for cycle in 0..5 {
+            for _ in 0..20 {
+                c.emit(h_b, t(0), Severity::Info, &[]).expect("emits");
+            }
+            admit_all(&c, &mut bound, c.drain_tagged(t(1)), &mut delivered);
+            for _ in 0..100 {
+                c.emit(h_a, t(0), Severity::Info, &[]).expect("emits");
+            }
+            admit_all(&c, &mut bound, c.drain_tagged(t(2)), &mut delivered);
+            for m in 0..3 {
+                c.emit_control(control_event(&a, &k2, 0, m)).expect("emits");
+            }
+            if cycle < 4 {
+                admit_all(&c, &mut bound, c.drain_tagged(t(3)), &mut delivered);
+            } else {
+                tallies = c.snapshot(t(3), &mut bound, &mut |b, bodies| admit_all(&c, b, bodies, &mut delivered));
+            }
+        }
+        let rows = [(row_of(&c, &a, &k), (500, 3, 460, 37)), (row_of(&c, &b_src, &k), (100, 3, 60, 37)), (row_of(&c, &a, &k2), (15, 3, 0, 12))];
+        for (row, (count, kept, dropped, omitted)) in rows {
+            let t = tallies[row];
+            assert_eq!((t.count, delivered_on(&delivered, row), t.dropped, bound.omitted(row)), (count, kept, dropped, omitted), "row {row}");
+        }
+        let kernel = |k: &str| row_of(&c, &EventSource::Kernel {}, &kind(k));
+        let (dropped_row, omitted_row) = (kernel(EventKind::EVENTS_DROPPED), kernel(EventKind::EVENTS_OMITTED));
+        assert_eq!((tallies[dropped_row].count, delivered_on(&delivered, dropped_row), bound.omitted(dropped_row)), (10, 3, 7), "the EVENTS_DROPPED row is itself bounded");
+        assert_eq!(
+            (tallies[omitted_row].count, delivered_on(&delivered, omitted_row), bound.omitted(omitted_row)),
+            (4, 4, 0),
+            "one notice per overflowing row, and the notice row is counted and never omitted"
+        );
+        for (row, tally) in tallies.iter().enumerate() {
+            assert_eq!(tally.count, delivered_on(&delivered, row) + tally.dropped + bound.omitted(row), "row {row}: count = delivered + dropped + omitted");
+        }
+        assert_eq!(delivered.len() as u64, (0..tallies.len()).map(|r| delivered_on(&delivered, r)).sum::<u64>(), "every delivered body is credited to exactly one row");
+    }
+
+    #[test]
+    fn rs_35_a_notice_made_while_the_snapshot_admits_is_in_the_snapshot_s_tallies() {
+        // The snapshot's own drain reports a ring drop (EVENTS_DROPPED) and its admission makes a
+        // notice: both are counted on rows the emitters never touch, so the tallies must be read
+        // after them, and the bound is sealed behind the snapshot.
+        let a = node("radio");
+        let k = kind("test.custom");
+        let c = collector_of(&[(a.clone(), k.clone())], 8);
+        let (row, h) = (row_of(&c, &a, &k), c.resolve(&a, &k).expect("resolves"));
+        for _ in 0..10 {
+            c.emit(h, t(0), Severity::Info, &[]).expect("emits");
+        }
+        let mut bound = c.bound(3);
+        let mut delivered = Vec::new();
+        let tallies = c.snapshot(t(1), &mut bound, &mut |b, bodies| admit_all(&c, b, bodies, &mut delivered));
+        let (dropped_row, notice_row) = (row_of(&c, &EventSource::Kernel {}, &kind(EventKind::EVENTS_DROPPED)), row_of(&c, &EventSource::Kernel {}, &kind(EventKind::EVENTS_OMITTED)));
+        assert_eq!((tallies[row].count, tallies[row].dropped, delivered_on(&delivered, row), bound.omitted(row)), (10, 2, 3, 5));
+        assert_eq!((tallies[dropped_row].count, tallies[notice_row].count), (1, 1), "the drop report made by the snapshot's drain and the notice made by its admission are in the tallies");
+        for (r, tally) in tallies.iter().enumerate() {
+            assert_eq!(tally.count, delivered_on(&delivered, r) + tally.dropped + bound.omitted(r), "row {r}: count = delivered + dropped + omitted");
+        }
+        assert_eq!(bound.admit(row, None, true), LATER, "the snapshot sealed the bound: a later drain admits nothing");
+    }
+
+    #[test]
+    fn rs_34a_the_notice_names_the_row_and_takes_the_omitted_bodys_time() {
+        let a = node("radio");
+        let k = kind("test.custom");
+        let c = collector_of(&[(a.clone(), k.clone())], 8);
+        let notice = c.omitted_notice(row_of(&c, &a, &k), t(42));
+        assert_eq!((notice.event.source.clone(), notice.event.severity, notice.event.kind.as_str(), notice.event.time), (EventSource::Kernel {}, Severity::Warning, EventKind::EVENTS_OMITTED, t(42)));
+        assert_eq!(notice.event.payload, serde_json::json!({ "source": a, "kind": "test.custom" }));
+        assert_eq!(notice.row, row_of(&c, &EventSource::Kernel {}, &kind(EventKind::EVENTS_OMITTED)));
+        assert_eq!(c.counters()[notice.row].count, 1, "the notice is counted on its own row");
+        // The fallback row is named as the fallback, not by the kind written in the omitted body.
+        let fallback = c.pairs.len() - 1;
+        let named = c.omitted_notice(fallback, t(0));
+        assert_eq!(named.event.payload, serde_json::json!({ "source": EventSource::Unforeseen {}, "kind": EventKind::UNFORESEEN }));
+    }
+
+    #[test]
+    fn rs_34a_every_collector_plans_the_notice_row() {
+        let c = collector_of(&[], 8);
+        let row = c.counters().into_iter().find(|row| row.source == EventSource::Kernel {} && row.kind.as_str() == EventKind::EVENTS_OMITTED).expect("the notice row exists with no planned pair");
+        assert_eq!(row.count, 0);
+        assert!(EventKind::kernel_kinds().iter().any(|k| k.as_str() == EventKind::EVENTS_OMITTED), "the Kernel's kind list holds the sixth kind");
+    }
+
+    /// Spawns `emit` on a scoped thread inside the snapshot's `held` hook and waits until the emitter
+    /// is at its lock (bounded: an infrastructure timeout only, which a correct collector never
+    /// meets; a mutant that counts before the lock meets it never either).
+    fn cut_by_snapshot(c: &EventCollector, emit: impl FnOnce() + Send, row: usize) -> (RowTally, usize) {
+        let mut bound = c.bound(3);
+        let mut admitted = 0;
+        let tally = std::thread::scope(|scope| {
+            let mut emitter = None;
+            let mut emit = Some(emit);
+            let tallies = c.snapshot_with(
+                t(0),
+                &mut bound,
+                &mut || {
+                    emitter = Some(scope.spawn(emit.take().expect("held runs once")));
+                    let start = std::time::Instant::now();
+                    while c.pre_lock_reached.load(Ordering::SeqCst) < 1 {
+                        assert!(start.elapsed() < std::time::Duration::from_secs(10), "EZSDR-INFRA: the emitter never reached its lock");
+                        std::thread::yield_now();
+                    }
+                },
+                &mut |_, bodies| admitted += bodies.len(),
+            );
+            emitter.expect("held ran").join().expect("the emitter returns");
+            tallies[row]
+        });
+        (tally, admitted)
+    }
+
+    #[test]
+    fn rs_34b_a_view_forwards_an_answer_with_its_action_and_a_control_event_without() {
+        let a = node("radio");
+        let k = kind("test.custom");
+        let c = Arc::new(collector_of(&[(a.clone(), k.clone())], 8));
+        let view = c.view(a.clone());
+        view.emit_answer(ActionId(3), control_event(&a, &k, 0, 1)).expect("emits");
+        view.emit_control(control_event(&a, &k, 0, 2)).expect("emits");
+        let drained = c.drain_tagged(t(1));
+        assert_eq!(drained.iter().map(|b| b.answer).collect::<Vec<_>>(), [Some((ActionId(3), c.kind_index[&k])), None], "the view keeps the answer's tag, and tags a control event with none");
+    }
+
+    #[test]
+    fn rs_35_a_hot_emission_cut_by_the_snapshot_lands_whole_on_one_side() {
+        let a = node("radio");
+        let k = kind("test.custom");
+        let c = collector_of(&[(a.clone(), k.clone())], 8);
+        let (row, h) = (row_of(&c, &a, &k), c.resolve(&a, &k).expect("resolves"));
+        let (tally, admitted) = cut_by_snapshot(&c, || c.emit(h, t(7), Severity::Info, &[0xA1]).expect("emits"), row);
+        assert_eq!((tally.count, admitted), (0, 0), "the snapshot holds the ring's lock: neither the count nor the body is on its side");
+        assert_eq!(c.counters()[row].count, 1);
+        let late = c.drain_tagged(t(1));
+        assert_eq!(late.len(), 1, "the body is on the other side of the cut");
+        assert_eq!(late[0].event.payload, serde_json::json!([0xA1]));
+    }
+
+    #[test]
+    fn rs_35_a_control_emission_cut_by_the_snapshot_lands_whole_on_one_side() {
+        let a = node("radio");
+        let k = kind("test.custom");
+        let c = collector_of(&[(a.clone(), k.clone())], 8);
+        let row = row_of(&c, &a, &k);
+        let (tally, admitted) = cut_by_snapshot(&c, || c.emit_control(control_event(&a, &k, 7, 0xB2)).expect("emits"), row);
+        assert_eq!((tally.count, admitted), (0, 0), "the snapshot holds the queue's lock: neither the count nor the body is on its side");
+        assert_eq!(c.counters()[row].count, 1);
+        let late = c.drain_tagged(t(1));
+        assert_eq!((late.len(), late[0].answer), (1, None));
+        assert_eq!(late[0].event.payload, serde_json::json!([0xB2]));
+    }
+
+    #[test]
+    fn rs_35_an_answer_cut_by_the_snapshot_lands_whole_on_one_side() {
+        // The answer's row (2) and kind index (1) differ, so a tag built from the wrong one is seen.
+        let (a, b) = (node("radio"), node("tx"));
+        let (k0, k) = (kind("test.custom"), kind("test.other"));
+        let c = collector_of(&[(a.clone(), k0.clone()), (b, k0), (a.clone(), k.clone())], 8);
+        let row = row_of(&c, &a, &k);
+        assert_ne!(row, c.kind_index[&k]);
+        let (tally, admitted) = cut_by_snapshot(&c, || c.emit_answer(ActionId(5), control_event(&a, &k, 7, 0xC3)).expect("emits"), row);
+        assert_eq!((tally.count, admitted), (0, 0), "the snapshot holds the queue's lock: neither the count nor the answer is on its side");
+        assert_eq!(c.counters()[row].count, 1);
+        let late = c.drain_tagged(t(1));
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].answer, Some((ActionId(5), c.kind_index[&k])), "the answer keeps its tag through the queue");
+        assert_eq!(late[0].event.payload, serde_json::json!([0xC3]));
     }
 
     #[test]

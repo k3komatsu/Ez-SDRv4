@@ -113,9 +113,9 @@ pub struct BindingProfile {
 /// Top-level fields a [`BindingProfile`] may carry (SB-21).
 pub const BINDING_TOP_LEVEL: &[&str] = &["version", "bindings", "authority", "placements", "environment"];
 
-/// The four `environment` sections the Kernel reads by name; every other section is
+/// The five `environment` sections the Kernel reads by name; every other section is
 /// opaque to it (SB-26).
-pub const KERNEL_SECTIONS: &[&str] = &["ezsdr.time", "ezsdr.rf_path", "ezsdr.capture", "ezsdr.arm_order"];
+pub const KERNEL_SECTIONS: &[&str] = &["ezsdr.time", "ezsdr.rf_path", "ezsdr.capture", "ezsdr.arm_order", "ezsdr.events"];
 
 impl BindingProfile {
     /// Parses and validates the envelope: the version (SB-47) and the closed
@@ -127,7 +127,7 @@ impl BindingProfile {
         serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-21: {e}") })
     }
 
-    /// One `environment` section, or `None`. The Kernel reads the four of
+    /// One `environment` section, or `None`. The Kernel reads the five of
     /// [`KERNEL_SECTIONS`] and nothing else (SB-26).
     pub fn section(&self, ns: &str) -> Option<&serde_json::Value> {
         // SB-26 fixes the sections the Kernel reads, and this is the only reader, so
@@ -153,6 +153,30 @@ pub fn start_lead_ns(environment: &BTreeMap<Namespace, serde_json::Value>) -> Re
         Some(v) => v.as_u64().filter(|n| *n <= 1u64 << 62).ok_or_else(|| SpecError::Structural { reason: format!("MA-41: ezsdr.time.start_lead_ns must be an integer in 0..=2^62, not {v}") }),
     }
 }
+
+/// `ezsdr.events.delivered_per_source_kind`: N, how many bodies of one counter row the Run
+/// delivers (RS-34a). An absent section is [`DEFAULT_EVENTS_BOUND`]; a section that is not an
+/// object, has no such key or carries any other member is refused rather than defaulted, as
+/// MA-41 refuses a misspelled `ezsdr.time` (a misspelling must not become the default). Read by
+/// `plan()`, which refuses before `prepare`, and by the coordinator.
+pub(crate) fn events_bound(profile: &BindingProfile) -> Result<u64, SpecError> {
+    const KEY: &str = "delivered_per_source_kind";
+    let refuse = |what: String| SpecError::Structural { reason: format!("RS-34a: ezsdr.events {what}") };
+    let Some(section) = profile.section("ezsdr.events") else {
+        return Ok(DEFAULT_EVENTS_BOUND);
+    };
+    let object = section.as_object().ok_or_else(|| refuse(format!("must be an object with `{KEY}`, not {section}")))?;
+    if let Some(extra) = object.keys().find(|k| k.as_str() != KEY) {
+        return Err(refuse(format!("carries the member `{extra}`, which is not {KEY}")));
+    }
+    let value = object.get(KEY).ok_or_else(|| refuse(format!("is present and declares no `{KEY}`")))?;
+    value.as_u64().filter(|n| (1..=MAX_EVENTS_BOUND).contains(n)).ok_or_else(|| refuse(format!("{KEY} must be an integer in 1..={MAX_EVENTS_BOUND}, not {value}")))
+}
+
+/// N when the profile says nothing (RS-34a).
+const DEFAULT_EVENTS_BOUND: u64 = 1_000;
+/// The largest N a profile may ask for: memory is rows × N × about 3.7 KB (KL-48).
+pub(crate) const MAX_EVENTS_BOUND: u64 = 100_000;
 
 // ---------------------------------------------------------------- the matcher
 
@@ -442,5 +466,53 @@ impl AdmissionResult {
             return Err(SpecError::Violation(v.clone()));
         }
         Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn environment(section: Option<serde_json::Value>) -> BindingProfile {
+        let environment = section.map(|value| (Namespace::parse("ezsdr.events").expect("a namespace"), value)).into_iter().collect();
+        BindingProfile { version: 1, bindings: BTreeMap::new(), authority: Ident::parse("radio").expect("an ident"), placements: Placements::default(), environment }
+    }
+
+    #[test]
+    fn rs_34a_the_events_section_reader() {
+        let key = "delivered_per_source_kind";
+        assert_eq!(events_bound(&environment(None)), Ok(1000), "an absent section is the default");
+        assert_eq!(events_bound(&environment(Some(serde_json::json!({ key: 1 })))), Ok(1));
+        assert_eq!(events_bound(&environment(Some(serde_json::json!({ key: 1000 })))), Ok(1000));
+        assert_eq!(events_bound(&environment(Some(serde_json::json!({ key: 100_000 })))), Ok(100_000));
+        let bad = [
+            serde_json::json!({ key: 0 }),
+            serde_json::json!({ key: -1 }),
+            serde_json::json!({ key: 100_001 }),
+            serde_json::json!({ key: 1.5 }),
+            serde_json::json!({ key: 5.0 }),
+            serde_json::json!({ key: "1000" }),
+            serde_json::json!({ key: [1000] }),
+            serde_json::json!({ key: true }),
+            serde_json::json!({ key: null }),
+            serde_json::json!({ key: 9_223_372_036_854_775_808u64 }),
+            serde_json::json!({}),
+            serde_json::json!({ "delivered_per_source": 5 }),
+            serde_json::json!({ key: 5, "extra": 1 }),
+            serde_json::json!([5]),
+            serde_json::json!(5),
+            serde_json::json!(null),
+        ];
+        for section in bad {
+            let error = events_bound(&environment(Some(section.clone()))).expect_err(&format!("{section} is refused, not defaulted"));
+            assert!(error.to_string().contains("RS-34a"), "{section}: {error}");
+        }
+    }
+
+    #[test]
+    fn rs_34a_the_kernel_reads_five_sections_and_serves_the_events_one() {
+        assert_eq!(KERNEL_SECTIONS.len(), 5);
+        let profile = environment(Some(serde_json::json!({ "delivered_per_source_kind": 7 })));
+        assert_eq!(profile.section("ezsdr.events"), Some(&serde_json::json!({ "delivered_per_source_kind": 7 })));
     }
 }

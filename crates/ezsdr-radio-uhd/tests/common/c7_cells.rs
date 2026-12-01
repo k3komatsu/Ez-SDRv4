@@ -982,6 +982,7 @@ mod tests {
             probe_complete: true,
             booking_admitted: true,
             omitted: Vec::new(),
+            events_cut: Vec::new(),
             rows_kept: 1_000,
             omitted_resumes: 203,
             stats_resumes: 1_203,

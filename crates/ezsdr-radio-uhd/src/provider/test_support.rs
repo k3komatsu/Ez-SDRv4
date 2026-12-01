@@ -4,7 +4,7 @@ use crate::bundle::Bundle;
 use crate::device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, Iq, RxRecv, Settings, TxReport};
 use crate::host::{ClockMode, HostClock};
 use crate::profile::RESUME_MARGIN_NS;
-use ezsdr_kernel::event::{Event, EventCollector, EventHandle, EventSink, EventSource, Target};
+use ezsdr_kernel::event::{ActionId, Event, EventCollector, EventHandle, EventSink, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ResourceId};
 use ezsdr_kernel::module_api::{Fidelity, ModuleRegistry, Pacing};
@@ -165,14 +165,17 @@ fn rig_on_bundle_description(
 /// `rig_with_links` whose sink records every emission at the `EventSink` boundary into the
 /// returned log, in call order, which a link's publish hook shares (UR-20).
 #[allow(clippy::type_complexity)]
-pub(super) fn rig_with_links_tapped(links: Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>) -> (Arc<Core>, Arc<FakeDevice>, Arc<ManualTimeAuthority>, Arc<EventCollector>, Arc<Mutex<Vec<String>>>) {
+pub(super) fn rig_with_links_tapped(
+    links: Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>,
+) -> (Arc<Core>, Arc<FakeDevice>, Arc<ManualTimeAuthority>, Arc<EventCollector>, Arc<Mutex<Vec<String>>>, TapRoutes) {
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
     let log = Arc::new(Mutex::new(Vec::new()));
+    let routes = TapRoutes::default();
     let (core, time, events) = rig_on_description_links_with_sink(device.clone(), vec![links], BTreeMap::new(), default_description(2_000), RESUME_MARGIN_NS, {
-        let log = log.clone();
-        move |collector| -> Arc<dyn EventSink> { Arc::new(TapSink { inner: collector, log, kinds: Mutex::new(Vec::new()) }) }
+        let (log, routes) = (log.clone(), routes.clone());
+        move |collector| -> Arc<dyn EventSink> { Arc::new(TapSink { inner: collector, log, routes, kinds: Mutex::new(Vec::new()) }) }
     });
-    (core, device, time, events, log)
+    (core, device, time, events, log, routes)
 }
 
 /// A layout rig with `links` on receive stream `k` alone.
@@ -208,6 +211,9 @@ fn core_on(
     )
 }
 
+/// What `TapSink` records per control emission: the kind, and the Action when it went through `emit_answer`.
+pub(super) type TapRoutes = Arc<Mutex<Vec<(String, Option<ActionId>)>>>;
+
 /// A sink that records every emission at the `EventSink` boundary into one shared log, then
 /// hands it to the collector: the point where `emit_overflow` and `Core::emit_at` hand an event
 /// over, in call order with a link's `publish` (UR-20). The hot-path rule's no-allocation
@@ -215,6 +221,8 @@ fn core_on(
 pub(super) struct TapSink {
     inner: Arc<EventCollector>,
     log: Arc<Mutex<Vec<String>>>,
+    /// The route of every control emission: its kind, and the Action when it went through `emit_answer`.
+    routes: TapRoutes,
     /// The kind of every resolved handle, since `emit` names the event by handle only.
     kinds: Mutex<Vec<(EventHandle, String)>>,
 }
@@ -233,8 +241,22 @@ impl EventSink for TapSink {
     }
 
     fn emit_control(&self, event: Event) -> Result<(), RunError> {
-        self.log.lock().unwrap().push(format!("{}:{}", event.kind.as_str(), event.time.ticks_in(event.time.domain()).expect("an event's time is a tick of its own domain"))); // own domain: the tap logs the event's own sample index
+        self.tap(&event, None);
         self.inner.emit_control(event)
+    }
+
+    fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        self.tap(&event, Some(action));
+        self.inner.emit_answer(action, event)
+    }
+}
+
+impl TapSink {
+    /// The log line is the same for both control routes (UR-20's ordering tests read it); the route
+    /// (`None` for `emit_control`, the Action for `emit_answer`) goes to `routes`, beside it.
+    fn tap(&self, event: &Event, route: Option<ActionId>) {
+        self.log.lock().unwrap().push(format!("{}:{}", event.kind.as_str(), event.time.ticks_in(event.time.domain()).expect("an event's time is a tick of its own domain"))); // own domain: the tap logs the event's own sample index
+        self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), route));
     }
 }
 

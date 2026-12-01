@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use ezsdr_kernel::binding::BindingProfile;
 use ezsdr_kernel::coordinator::{Assembly, connect, start_probe, start_spec_run};
-use ezsdr_kernel::event::{Action, ActionId, EventSource, Target};
+use ezsdr_kernel::event::{Action, ActionId, CounterRow, Event, EventKind, EventSource, Severity, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::manifest::RunKind;
+use ezsdr_kernel::manifest::{Manifest, RunKind};
 use ezsdr_kernel::module_api::{ActionSubmitter, Pacing, UpdateClass};
 use ezsdr_kernel::run::{CleanupMode, Lease, LeaseMode, RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
@@ -20,8 +20,8 @@ use support::start_window::{
     Call, CallKind, ClockLog, Hooks, LogEvent, OpenOnDrop, StartTrace, WatchedAuthority, WatchedClock, far_future_stop, gate, infra, open, seen_for, start_on_worker, sweep, wait, with_seen,
 };
 use support::{
-    FakeHostClock, FinishChecked, Probe, ProbeExecutor, RecordingSink, ScalarOnlyCheck, SimAuthority, SteppedProvider, TestLimitsCheck, TestLinkModule, TestProvider, mref, ns, run_checks, run_kinds,
-    run_registry, run_registry_classed, run_registry_non_namespace_provider,
+    Emission, FakeHostClock, FinishChecked, Probe, ProbeExecutor, RecordingSink, ScalarOnlyCheck, SimAuthority, SteppedProvider, TestLimitsCheck, TestLinkModule, TestProvider, mref, ns, run_checks,
+    run_kinds, run_registry, run_registry_classed, run_registry_non_namespace_provider,
 };
 
 #[allow(dead_code)]
@@ -2155,10 +2155,15 @@ fn rs_36_a_dropped_stopping_body_ends_the_run() {
         manifest.events.delivered
     );
     assert!(manifest.events.counters.iter().any(|row| row.source == source && row.kind == kind && row.count == 1));
-    assert!(matches!(manifest.termination.reason, Termination::Stopped {
+    assert!(matches!(&manifest.termination.reason, Termination::Stopped {
         cause: StopCause::Policy { event: event_kind }
-    } if event_kind == kind));
+    } if *event_kind == kind));
     assert!(manifest.run.transitions.iter().any(|row| matches!(row.state, RunState::Stopping { mode: ezsdr_kernel::run::CleanupMode::Abort })));
+    // RS-34a: the 4096 `test.custom` bodies exceed N = 1 000; the row says so, and the identity holds for every row.
+    assert_eq!(tally(counter(&manifest, &source, "test.custom")), (4096, 0, 3096));
+    assert_eq!(tally(counter(&manifest, &source, "ezsdr.DEVICE_LOST")), (1, 1, 0), "the dropped body is told by `dropped`, not `omitted`");
+    assert_eq!(bodies(&manifest, EventKind::EVENTS_OMITTED).len(), 1);
+    support::assert_row_identity(&manifest);
 }
 
 #[test]
@@ -5938,4 +5943,1056 @@ fn kc_24a_a_wedged_drops_parked_until_the_manifest_arrives_does_not_hold_it_up()
     assert!(probe.wait_for("link:drops:returned:1", std::time::Duration::from_secs(10)), "{}", infra("the abandoned drops() did not return within 10 s"));
     let calls = log.calls();
     assert_eq!(calls.iter().filter(|call| call.kind == CallKind::Drops).count(), 2, "RS-6 step 6: two links, two drops() calls; calls: {calls:?}");
+}
+
+// ---------------------------------------------------------------- #128: the delivery bound (RS-34a, RS-34b)
+
+fn radio_id() -> Ident {
+    Ident::parse("radio").unwrap()
+}
+
+/// A Spec Run whose `radio` is `provider`, N = `n`, the Spec's failure policy `failure` (null for none), run past tick 160 and finished.
+fn bounded_spec_run(n: u64, failure: serde_json::Value, provider: SteppedProvider) -> Manifest {
+    let mut spec = spec_one();
+    if !failure.is_null() {
+        spec["policies"] = serde_json::json!({ "failure": failure });
+    }
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(provider));
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile_one(), n), assembly).unwrap();
+    let root = run.now().domain();
+    let _ = run.advance_to(TimePoint::new(root, 160));
+    run.finish_checked()
+}
+
+/// A Provider that emits `emissions` through `emit_control` in its step at tick 150.
+fn emitter(emissions: Vec<Emission>) -> SteppedProvider {
+    SteppedProvider::new("p", TestProvider::new("radio", 2), &Probe::new()).emitting_sequence(150, emissions).with_wakeups(&[150])
+}
+
+/// `test.custom` at info, numbered `i`, stamped `100 + i`.
+fn nth_custom(i: i64) -> Emission {
+    Emission::new("test.custom", Severity::Info).at_time(100 + i).with_payload(serde_json::json!({ "i": i }))
+}
+
+/// The delivered bodies of `kind`, whatever the bound left out: the tests that use this are the bound's own (a flood past N) and read the counter row beside it.
+fn bodies<'a>(manifest: &'a Manifest, kind: &str) -> Vec<&'a Event> {
+    manifest.events.delivered.iter().filter(|event| event.kind.as_str() == kind).collect()
+}
+
+fn numbered(events: &[&Event]) -> Vec<Option<i64>> {
+    events.iter().map(|event| event.payload["i"].as_i64()).collect()
+}
+
+fn counter<'a>(manifest: &'a Manifest, source: &EventSource, kind: &str) -> &'a CounterRow {
+    manifest.events.counters.iter().find(|row| &row.source == source && row.kind.as_str() == kind).unwrap_or_else(|| panic!("no counter row ({source:?}, {kind})"))
+}
+
+fn tally(row: &CounterRow) -> (u64, u64, u64) {
+    (row.count, row.dropped, row.omitted)
+}
+
+fn fallback_row(manifest: &Manifest) -> &CounterRow {
+    counter(manifest, &EventSource::Unforeseen {}, EventKind::UNFORESEEN)
+}
+
+fn notice_for(source: serde_json::Value, kind: &str) -> serde_json::Value {
+    serde_json::json!({ "source": source, "kind": kind })
+}
+
+fn kernel_row(manifest: &Manifest, kind: &str) -> (u64, u64, u64) {
+    tally(counter(manifest, &EventSource::Kernel {}, kind))
+}
+
+fn root_of(manifest: &Manifest) -> ClockDomainId {
+    manifest.run.transitions.last().and_then(|row| row.at).expect("the Run was timed").domain()
+}
+
+fn policy_cause(kind: &str) -> Termination {
+    Termination::Stopped { cause: StopCause::Policy { event: EventKind::parse(kind).unwrap() } }
+}
+
+fn stopped_in(manifest: &Manifest, mode: CleanupMode) -> bool {
+    manifest.run.transitions.iter().any(|row| row.state == RunState::Stopping { mode })
+}
+
+#[test]
+fn rs_34a_a_row_past_n_delivers_n_then_the_notice() {
+    // S1: N = 3 and five `(radio, test.custom)` bodies. Three are delivered; the notice stands where the
+    // fourth would have, stamped with its time; the row counts all five and tells the two omitted.
+    let manifest = bounded_spec_run(3, serde_json::Value::Null, emitter((1..=5).map(nth_custom).collect()));
+    let radio = support::node_source("radio");
+    let seen: Vec<&Event> = manifest.events.delivered.iter().filter(|event| matches!(event.kind.as_str(), "test.custom" | EventKind::EVENTS_OMITTED)).collect();
+    assert_eq!(seen.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>(), ["test.custom", "test.custom", "test.custom", EventKind::EVENTS_OMITTED]);
+    assert_eq!(numbered(&seen[..3]), [Some(1), Some(2), Some(3)]);
+    let notice = seen[3];
+    assert_eq!((&notice.source, notice.severity), (&EventSource::Kernel {}, Severity::Warning));
+    assert_eq!(notice.payload, notice_for(serde_json::to_value(&radio).unwrap(), "test.custom"));
+    assert_eq!(notice.time, TimePoint::new(root_of(&manifest), 104), "the notice carries the time of the body it stands for");
+    assert_eq!(manifest.events.delivered.len(), 4);
+    assert_eq!(tally(counter(&manifest, &radio, "test.custom")), (5, 0, 2));
+    assert_eq!(kernel_row(&manifest, EventKind::EVENTS_OMITTED), (1, 0, 0));
+    assert_eq!(manifest.events.delivered_per_source_kind, Some(3));
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34a_other_rows_are_unaffected_by_a_flood() {
+    // S2: a flood of `(radio, test.custom)` leaves the first `(radio/0, test.custom)` and the first `(radio, test.MARK)` delivered.
+    let mut emissions: Vec<Emission> = (1..=10).map(nth_custom).collect();
+    emissions.push(Emission::new("test.custom", Severity::Info).at_node("0").with_payload(serde_json::json!({ "i": 100 })));
+    emissions.push(Emission::new("test.MARK", Severity::Info));
+    let manifest = bounded_spec_run(3, serde_json::Value::Null, emitter(emissions));
+    let customs = bodies(&manifest, "test.custom");
+    assert_eq!(customs.iter().filter(|event| event.source == support::node_source("radio")).count(), 3);
+    assert_eq!(customs.iter().filter(|event| event.source == support::node_source("radio/0")).count(), 1, "the other node's row is its own budget");
+    assert_eq!(bodies(&manifest, "test.MARK").len(), 1, "the other kind's row is its own budget");
+    let notices = bodies(&manifest, EventKind::EVENTS_OMITTED);
+    assert_eq!(notices.len(), 1, "one notice, for the one row that overflowed");
+    assert_eq!(notices[0].payload, notice_for(serde_json::to_value(support::node_source("radio")).unwrap(), "test.custom"));
+    support::assert_row_identity(&manifest);
+}
+
+/// Unregistered kinds from the Provider's own root land on RS-33's fallback row, severity deciding the reaction.
+fn vendor(kind: &str, severity: Severity) -> Emission {
+    Emission::new(kind, severity)
+}
+
+fn infos_then_fatal(infos: usize) -> Vec<Emission> {
+    let mut emissions: Vec<Emission> = (0..infos).map(|i| vendor("vendor.info", Severity::Info).with_payload(serde_json::json!({ "i": i }))).collect();
+    emissions.push(vendor("vendor.fatal", Severity::Fatal));
+    emissions
+}
+
+#[test]
+fn rs_34b_the_fatal_after_n_infos_ends_the_run_and_is_delivered() {
+    // S6: the fallback row holds N infos; the fatal that follows sets the end, so it is delivered and is the cause. It is not an omission.
+    let manifest = bounded_spec_run(3, serde_json::Value::Null, emitter(infos_then_fatal(3)));
+    assert_eq!(manifest.termination.reason, policy_cause("vendor.fatal"));
+    assert!(stopped_in(&manifest, CleanupMode::Abort));
+    assert_eq!(bodies(&manifest, "vendor.fatal").len(), 1, "the body that ends the Run is delivered");
+    assert!(bodies(&manifest, EventKind::EVENTS_OMITTED).is_empty(), "a body that ends the Run is not an omission");
+    assert_eq!(tally(fallback_row(&manifest)), (4, 0, 0));
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34b_the_fatal_after_n_plus_two_infos() {
+    // S6: two infos are omitted first; one notice, naming the fallback row and not the kind, stands at the fourth; the fatal is still the cause and delivered.
+    let manifest = bounded_spec_run(3, serde_json::Value::Null, emitter(infos_then_fatal(5)));
+    assert_eq!(manifest.termination.reason, policy_cause("vendor.fatal"));
+    let notices = bodies(&manifest, EventKind::EVENTS_OMITTED);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].payload, notice_for(serde_json::json!({ "kind": "unforeseen" }), EventKind::UNFORESEEN), "the notice names the row, which is the fallback's");
+    assert_eq!(bodies(&manifest, "vendor.fatal").len(), 1);
+    assert_eq!(numbered(&bodies(&manifest, "vendor.info")), [Some(0), Some(1), Some(2)]);
+    assert_eq!(tally(fallback_row(&manifest)), (6, 0, 2));
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34b_the_fatal_wins_when_the_notice_is_mapped_to_stop() {
+    // S6, S8: the fatal is the first body to ask for the end, so it is the cause although the notice is mapped to `stop`; nothing was omitted, so there is no notice.
+    let manifest = bounded_spec_run(3, serde_json::json!({ "ezsdr.EVENTS_OMITTED": "stop" }), emitter(infos_then_fatal(3)));
+    assert_eq!(manifest.termination.reason, policy_cause("vendor.fatal"));
+    assert!(bodies(&manifest, EventKind::EVENTS_OMITTED).is_empty());
+    assert!(manifest.termination.also.is_empty(), "{:?}", manifest.termination.also);
+}
+
+#[test]
+fn rs_34b_the_cause_takes_a_free_slot_and_cleanup_traffic_is_then_bounded() {
+    // S6, U14: with N = 1 the fatal is the row's first body, takes its slot, and ends the Run; the infos the Provider emits while it stops are then omitted.
+    let stop_traffic = (0..2).map(|i| (None, vendor("vendor.info", Severity::Info).with_payload(serde_json::json!({ "i": i })))).collect();
+    let manifest = bounded_spec_run(1, serde_json::Value::Null, emitter(vec![vendor("vendor.fatal", Severity::Fatal)]).emitting_in_stop_sequence(stop_traffic));
+    assert_eq!(manifest.termination.reason, policy_cause("vendor.fatal"));
+    assert_eq!(bodies(&manifest, "vendor.fatal").len(), 1);
+    assert!(bodies(&manifest, "vendor.info").is_empty(), "the cleanup bodies were omitted: {:?}", manifest.events.delivered);
+    assert_eq!(bodies(&manifest, EventKind::EVENTS_OMITTED).len(), 1, "one notice for the row");
+    assert_eq!(tally(fallback_row(&manifest)), (3, 0, 2));
+    support::assert_row_identity(&manifest);
+}
+
+/// One drain, in order: a registered `test.MARK` the Spec maps to `stop` (delivered, sets an orderly end), N infos
+/// filling the fallback row, then a fatal, which is past N and not the end's setter, so it is omitted.
+fn omitted_fatal_after_a_stop(failure: serde_json::Value) -> Manifest {
+    let mut emissions = vec![Emission::new("test.MARK", Severity::Info)];
+    emissions.extend(infos_then_fatal(3));
+    let mut policy = serde_json::json!({ "test.MARK": "stop" });
+    policy.as_object_mut().unwrap().extend(failure.as_object().cloned().unwrap_or_default());
+    bounded_spec_run(3, policy, emitter(emissions))
+}
+
+#[test]
+fn kc_31_an_omitted_event_still_reacts() {
+    // S7: the omitted fatal escalates the end the earlier `stop` set, and is recorded in `also`, although its body is not in the list.
+    let manifest = omitted_fatal_after_a_stop(serde_json::Value::Null);
+    assert_eq!(manifest.termination.reason, policy_cause("test.MARK"));
+    assert!(stopped_in(&manifest, CleanupMode::Abort), "an omitted fatal still escalates orderly to abort: {:?}", manifest.run.transitions);
+    assert_eq!(manifest.termination.also, [policy_cause("vendor.fatal")]);
+    assert!(bodies(&manifest, "vendor.fatal").is_empty());
+    assert_eq!(bodies(&manifest, EventKind::EVENTS_OMITTED).len(), 1);
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn kc_32_the_notice_reacts_before_the_omitted_body_it_stands_for() {
+    // S8, rule B: with the notice mapped to `stop` too, `also` lists the notice's reaction first, then the omitted fatal's.
+    let manifest = omitted_fatal_after_a_stop(serde_json::json!({ "ezsdr.EVENTS_OMITTED": "stop" }));
+    assert_eq!(manifest.termination.reason, policy_cause("test.MARK"), "an earlier delivered event set the end");
+    assert_eq!(manifest.termination.also, [policy_cause(EventKind::EVENTS_OMITTED), policy_cause("vendor.fatal")]);
+    assert!(stopped_in(&manifest, CleanupMode::Abort));
+    assert_eq!(bodies(&manifest, EventKind::EVENTS_OMITTED).len(), 1);
+    assert!(bodies(&manifest, "vendor.fatal").is_empty());
+}
+
+#[test]
+fn kc_32_the_notice_reacts_and_is_the_cause_when_it_ends_the_run() {
+    // S8: nothing else ends the Run; the notice, mapped to `stop`, is delivered, reacts, and is the cause. Bodies 4 and 5 are omitted.
+    let manifest = bounded_spec_run(3, serde_json::json!({ "ezsdr.EVENTS_OMITTED": "stop" }), emitter((1..=5).map(nth_custom).collect()));
+    assert_eq!(manifest.termination.reason, policy_cause(EventKind::EVENTS_OMITTED));
+    assert!(stopped_in(&manifest, CleanupMode::Orderly) && !stopped_in(&manifest, CleanupMode::Abort));
+    assert_eq!(bodies(&manifest, EventKind::EVENTS_OMITTED).len(), 1);
+    assert_eq!(numbered(&bodies(&manifest, "test.custom")), [Some(1), Some(2), Some(3)]);
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn kc_31_an_omitted_mark_artifact_leaves_no_mark() {
+    // S7: five error bodies on the fallback row, whose reaction is `mark_artifact`, N = 2: the two delivered mark the open artifact; the three omitted do not.
+    let (spec, profile) = output_docs();
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    let errors = (1..=5).map(|i| vendor("vendor.err", Severity::Error).at_time(100 + i)).collect();
+    assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).emitting_sequence(150, errors).with_wakeups(&[150])));
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).returning_spans(&[(100, 200)])));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile, 2), assembly).unwrap();
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 160)).unwrap();
+    let manifest = run.finish_checked();
+    let marks = &manifest.artifacts[&Ident::parse("rec").unwrap()][0].marks;
+    assert_eq!(marks.iter().map(|mark| mark.time.ticks_in(root).unwrap()).collect::<Vec<_>>(), [101, 102]);
+    assert_eq!(tally(fallback_row(&manifest)), (5, 0, 3));
+}
+
+#[test]
+fn kc_29a_an_omitted_event_takes_no_index() {
+    // S9: five `test.custom` and then a `test.MARK`, N = 3: `events(from)` and the Manifest list the same five, the MARK at index 4.
+    let mut emissions: Vec<Emission> = (1..=5).map(nth_custom).collect();
+    emissions.push(Emission::new("test.MARK", Severity::Info));
+    let mut spec = spec_one();
+    spec["policies"] = serde_json::json!({});
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(emitter(emissions)));
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile_one(), 3), assembly).unwrap();
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 160)).unwrap();
+    let kinds = |events: &[Event]| events.iter().map(|event| event.kind.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(kinds(&run.events(0)), ["test.custom", "test.custom", "test.custom", EventKind::EVENTS_OMITTED, "test.MARK"]);
+    assert_eq!(kinds(&run.events(4)), ["test.MARK"]);
+    let manifest = run.finish_checked();
+    assert_eq!(manifest.events.delivered.len(), 5);
+}
+
+#[test]
+fn kc_29a_the_event_count_is_the_delivered_length() {
+    // S9, R7c, W4: five `test.custom` and a `test.MARK` at N = 3 deliver five entries and omit two bodies. The count is the delivered length (the index the next delivered event takes), and
+    // `events_with_end` returns the suffix with that end from one read; `from` past the end gives no events and the end, not `from`.
+    let mut emissions: Vec<Emission> = (1..=5).map(nth_custom).collect();
+    emissions.push(Emission::new("test.MARK", Severity::Info));
+    let mut spec = spec_one();
+    spec["policies"] = serde_json::json!({});
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(emitter(emissions)));
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile_one(), 3), assembly).unwrap();
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 160)).unwrap();
+    assert_eq!(run.event_count(), 5, "delivered bodies and the notice; the two omitted bodies take no index");
+    for from in [0, 2, 5, 12] {
+        let (suffix, end) = run.events_with_end(from);
+        assert_eq!((suffix, end), (run.events(from), 5), "from {from}");
+    }
+    assert_eq!(run.events(run.event_count() - 1)[0].kind.as_str(), "test.MARK", "the last index is the MARK's");
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_29b_wait_for_does_not_return_on_an_omitted_event() {
+    // S9: `wait_for` finds the three delivered bodies and then nothing; the notice is found by asking for its kind.
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(emitter((1..=5).map(nth_custom).collect())));
+    let mut run = start_spec_run(&spec_one(), &support::with_events_bound(profile_one(), 3), assembly).unwrap();
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 160)).unwrap();
+    let horizon = TimePoint::new(root, 400);
+    let custom_kind = [EventKind::parse("test.custom").unwrap()];
+    assert_eq!(run.wait_for(&custom_kind, 0, horizon).unwrap(), Some(0));
+    assert_eq!(run.wait_for(&custom_kind, 1, horizon).unwrap(), Some(1));
+    assert_eq!(run.wait_for(&custom_kind, 2, horizon).unwrap(), Some(2));
+    assert_eq!(run.wait_for(&custom_kind, 3, horizon).unwrap(), None, "an omitted body is not in the list");
+    let both = [EventKind::parse("test.custom").unwrap(), EventKind::parse(EventKind::EVENTS_OMITTED).unwrap()];
+    assert_eq!(run.wait_for(&both, 3, TimePoint::new(root, 500)).unwrap(), Some(3));
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn rs_32_a_run_without_a_collector_has_no_bound_and_empty_counters() {
+    // X6: a Run that fails at validate never created its collector, so it records no counters and no N (one that failed at prepare has N: `rs_34a_the_bound_in_effect_is_recorded`).
+    let rig_faulty = rig_with_faulting_time(SimAuthority::panicking_now);
+    let assembly = with_provider(rig_faulty.assembly, "radio", "radio");
+    let manifest = start_spec_run(&spec_one(), &support::with_events_bound(profile_one(), 7), assembly).unwrap().finish_checked();
+    assert!(manifest.events.counters.is_empty() && manifest.events.delivered.is_empty());
+    assert_eq!(manifest.events.delivered_per_source_kind, None);
+}
+
+/// The ids of the Provider-bound Actions `entry` dispatched.
+fn dispatched_ids(entry: &ezsdr_kernel::session::LogEntry) -> Vec<ActionId> {
+    match &entry.outcome {
+        Outcome::Admitted { dispatched, .. } => dispatched.clone(),
+        other => panic!("the Action was not admitted: {other:?}"),
+    }
+}
+
+/// How many bodies of `kind` carry `action` as their payload's `action` (what `SteppedProvider::answering` writes).
+fn answers_to(manifest: &Manifest, kind: &str, action: ActionId) -> usize {
+    bodies(manifest, kind).iter().filter(|event| event.payload["action"] == action.0).count()
+}
+
+fn set_gain(run: &mut ezsdr_kernel::coordinator::RunHandle) -> ActionId {
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap() }, None).unwrap();
+    dispatched_ids(&entry)[0]
+}
+
+/// A Session whose Provider emits `emissions` in the first round and then answers each Action it takes as `provider` says, N = `n`.
+fn answering_session(n: u64, provider: SteppedProvider) -> ezsdr_kernel::coordinator::RunHandle {
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(provider));
+    connect(&support::with_events_bound(profile_one(), n), &Default::default(), assembly, Lease::attached()).expect("a valid Session entry")
+}
+
+fn first_round_provider(emissions: Vec<Emission>) -> SteppedProvider {
+    SteppedProvider::new("p", TestProvider::new("radio", 2), &Probe::new()).emitting_sequence(0, emissions)
+}
+
+#[test]
+fn rs_34b_a_session_actions_answer_past_n_is_delivered_and_a_second_is_bounded() {
+    // S3: the row is full after two of five bodies; the Session Action's answer is still delivered, and the second answer of the same (Action, kind) is bounded like any body.
+    let mut run = answering_session(2, first_round_provider((1..=5).map(nth_custom).collect()).answering(&[("test.custom", Severity::Info), ("test.custom", Severity::Info)]));
+    let id = set_gain(&mut run);
+    let manifest = run.finish_checked();
+    assert_eq!(answers_to(&manifest, "test.custom", id), 1, "the first answer is delivered, the second is not: {:?}", manifest.events.delivered);
+    assert_eq!(tally(counter(&manifest, &support::node_source("radio"), "test.custom")), (7, 0, 4));
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34b_a_timed_startup_actions_answer_past_n_is_delivered() {
+    // S3: the Action is a timed entry of the Spec's schedule, dispatched in the start batch.
+    let (mut spec, _) = output_docs();
+    spec.as_object_mut().unwrap().remove("outputs");
+    add_schedule(&mut spec, "radio", 0, serde_json::json!({ "kind": "update_parameter", "target": serde_json::to_value(support::target("radio")).unwrap(), "key": "test.gain", "value": 7.0 }));
+    let provider = first_round_provider((1..=5).map(nth_custom).collect()).answering(&[("test.custom", Severity::Info)]).declaring("radio/rx", 1, 1);
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(provider));
+    let manifest = start_spec_run(&spec, &support::with_events_bound(profile_one(), 2), assembly).unwrap().finish_checked();
+    assert_eq!(answers_to(&manifest, "test.custom", ActionId(1)), 1, "{:?}", manifest.events.delivered);
+    assert_eq!(tally(counter(&manifest, &support::node_source("radio"), "test.custom")), (6, 0, 3));
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34b_a_later_scheduled_stops_answer_past_n_is_delivered() {
+    // S3: the Action is a targeted `Stop` of the schedule's agenda, dispatched at run time.
+    let (mut spec, _) = output_docs();
+    spec.as_object_mut().unwrap().remove("outputs");
+    add_schedule(&mut spec, "radio", 200, serde_json::json!({ "kind": "stop", "target": serde_json::to_value(support::target("radio")).unwrap() }));
+    let provider = first_round_provider((1..=5).map(nth_custom).collect()).answering(&[("test.custom", Severity::Info)]).declaring("radio/rx", 1, 1);
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(provider));
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile_one(), 2), assembly).unwrap();
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 250)).unwrap();
+    let manifest = run.finish_checked();
+    assert_eq!(answers_to(&manifest, "test.custom", ActionId(1)), 1, "{:?}", manifest.events.delivered);
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34b_a_module_submitted_actions_answer_past_n_is_omitted() {
+    // S3: an Executor submits the Action, so its id is not the Session's or the schedule's: its answer is bounded like any body.
+    let (spec, mut profile) = executor_docs();
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    let provider = SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).emitting_sequence(0, (1..=5).map(nth_custom).collect()).answering(&[("test.custom", Severity::Info)]);
+    assembly.providers.insert(radio_id(), Box::new(provider));
+    let update = Action::UpdateParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(3.0).unwrap(), class: UpdateClass::HardwareTimed, at: None };
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting(update)));
+    profile = support::with_events_bound(profile, 2);
+    let manifest = start_spec_run(&spec, &profile, assembly).unwrap().finish_checked();
+    assert!(probe.lines().iter().any(|line| line.starts_with("x:submit:ok:")), "{:?}", probe.lines());
+    assert_eq!(bodies(&manifest, "test.custom").iter().filter(|event| event.payload.get("action").is_some()).count(), 0, "a Module's Action is not answerable: {:?}", manifest.events.delivered);
+    assert_eq!(tally(counter(&manifest, &support::node_source("radio"), "test.custom")), (6, 0, 4));
+    assert!(manifest.action_log.is_empty(), "RS-16: a Module's Action has an id and no log entry");
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34b_an_answer_naming_an_unknown_id_is_bounded() {
+    // S3: an id no dispatch recorded is bounded, whatever it claims to answer.
+    let mut run = answering_session(2, first_round_provider((1..=5).map(nth_custom).collect()).answering(&[("test.custom", Severity::Info)]).answering_as(ActionId(9999)));
+    let id = set_gain(&mut run);
+    assert_ne!(id, ActionId(9999));
+    let manifest = run.finish_checked();
+    assert_eq!(answers_to(&manifest, "test.custom", ActionId(9999)), 0, "{:?}", manifest.events.delivered);
+    assert_eq!(tally(counter(&manifest, &support::node_source("radio"), "test.custom")), (6, 0, 4));
+}
+
+#[test]
+fn rs_34b_the_key_is_the_kind_index_not_the_kind_string() {
+    // S3: two unregistered kinds resolve to the same index of the fallback row, so one Action's answers under `vendor.a` and `vendor.b` share one slot.
+    let fill = (1..=5).map(|i| vendor("vendor.fill", Severity::Info).with_payload(serde_json::json!({ "i": i }))).collect();
+    let mut run = answering_session(2, first_round_provider(fill).answering(&[("vendor.a", Severity::Info), ("vendor.b", Severity::Info)]));
+    let id = set_gain(&mut run);
+    let manifest = run.finish_checked();
+    assert_eq!(answers_to(&manifest, "vendor.a", id) + answers_to(&manifest, "vendor.b", id), 1, "{:?}", manifest.events.delivered);
+    assert_eq!(answers_to(&manifest, "vendor.a", id), 1, "the first answer is the one kept");
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34b_two_registered_kinds_on_one_full_row_each_get_their_answer() {
+    // S3: from an unplanned node `radio/zzz`, `test.custom` and `test.MARK` both land on the fallback row with their own kind indices; one Action's answers under each are both delivered.
+    let fill = (1..=5).map(|i| Emission::new("test.custom", Severity::Info).at_node("zzz").with_payload(serde_json::json!({ "i": i }))).collect();
+    let mut run = answering_session(2, first_round_provider(fill).answering_from("zzz").answering(&[("test.custom", Severity::Info), ("test.MARK", Severity::Info)]));
+    let id = set_gain(&mut run);
+    let manifest = run.finish_checked();
+    assert_eq!((answers_to(&manifest, "test.custom", id), answers_to(&manifest, "test.MARK", id)), (1, 1), "{:?}", manifest.events.delivered);
+    assert_eq!(tally(fallback_row(&manifest)), (7, 0, 3));
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_34b_an_id_admitted_but_never_dispatched_is_not_answerable() {
+    // S3, R3f: an Abort after the start batch took its ids and before it dispatched leaves id 1 undelivered; the Provider's stop then answers it on a row already full, and the answer is bounded.
+    let (mut spec, profile) = executor_docs();
+    add_schedule(&mut spec, "radio", 0, serde_json::json!({ "kind": "update_parameter", "target": serde_json::to_value(support::target("radio")).unwrap(), "key": "test.gain", "value": 7.0 }));
+    spec["schedule"].as_array_mut().unwrap().push(serde_json::json!({ "at": { "clock": "radio", "offset_ticks": 1_000_000_000_000i64 }, "action": { "kind": "stop", "target": null } }));
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    let fill = (0..3)
+        .map(|i| (None, vendor("vendor.fill", Severity::Info).with_payload(serde_json::json!({ "i": i }))))
+        .chain([(Some(ActionId(1)), vendor("vendor.fill", Severity::Info).with_payload(serde_json::json!({ "answer": 1 })))])
+        .collect();
+    assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/rx", 10, 1).emitting_in_stop_sequence(fill)));
+    let slot: Arc<Mutex<Option<Arc<dyn ActionSubmitter>>>> = Arc::new(Mutex::new(None));
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).sharing_submitter(slot.clone())));
+    let started = start_on_worker(
+        &probe,
+        move |point, _| {
+            if point == start_probe::Point::Admitted {
+                let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
+                submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }).expect("KC-24: an Abort is accepted");
+            }
+        },
+        move || start_spec_run(&spec, &support::with_events_bound(profile, 2), assembly),
+    );
+    let manifest = started.finish().finish_checked();
+    assert_eq!(manifest.termination.undelivered, vec![ActionId(1)]);
+    assert_eq!(bodies(&manifest, "vendor.fill").iter().filter(|event| event.payload.get("answer").is_some()).count(), 0, "{:?}", manifest.events.delivered);
+    assert_eq!(tally(fallback_row(&manifest)), (4, 0, 2));
+    support::assert_row_identity(&manifest);
+}
+
+fn profile_with_events_section(section: serde_json::Value) -> serde_json::Value {
+    let mut profile = profile_one();
+    profile["environment"]["ezsdr.events"] = section;
+    profile
+}
+
+#[test]
+fn rs_34a_a_bad_ezsdr_events_is_refused_before_prepare() {
+    // S12: a refusal at Stage::Plan is a failed Run: its Manifest has an empty `prepare` and no N, and no Provider's `prepare` was called.
+    let key = "delivered_per_source_kind";
+    let bad = [
+        serde_json::json!({ key: 0 }),
+        serde_json::json!({ key: -1 }),
+        serde_json::json!({ key: 100001 }),
+        serde_json::json!({ key: 1.5 }),
+        serde_json::json!({ key: "1000" }),
+        serde_json::json!({ key: true }),
+        serde_json::json!({ key: null }),
+        serde_json::json!({}),
+        serde_json::json!({ "delivered_per_source": 5 }),
+        serde_json::json!({ key: 5, "extra": 1 }),
+        serde_json::json!(5),
+    ];
+    for section in bad {
+        let probe = Probe::new();
+        let mut assembly = rig(Pacing::FreeRunning).assembly;
+        assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe)));
+        let run = start_spec_run(&spec_one(), &profile_with_events_section(section.clone()), assembly).unwrap();
+        assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Plan, .. } }), "{section}: {:?}", run.state());
+        let manifest = run.finish_checked();
+        assert!(failure(&manifest).contains("RS-34a"), "{section}: {}", failure(&manifest));
+        assert!(manifest.prepare.reports.is_empty(), "{section}");
+        assert!(!manifest.run.transitions.iter().any(|row| row.state == RunState::Planned {}), "{section}: the refusal came after plan, not in it");
+        assert!(!probe.lines().iter().any(|line| line.starts_with("p:prepare:")), "{section}: a Provider was prepared: {:?}", probe.lines());
+        assert_eq!(manifest.events.delivered_per_source_kind, None, "{section}");
+    }
+}
+
+#[test]
+fn rs_34a_the_bound_in_effect_is_recorded() {
+    // S12: the default, a profile's N, and a Run that failed at prepare (its collector existed) all record N; the section's absence records 1 000, not the key.
+    let probe = Probe::new();
+    let run_with = |profile: serde_json::Value, provider: TestProvider| {
+        let mut assembly = rig(Pacing::FreeRunning).assembly;
+        assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", provider, &probe)));
+        start_spec_run(&spec_one(), &profile, assembly).unwrap().finish_checked()
+    };
+    assert_eq!(run_with(profile_one(), TestProvider::new("radio", 2)).events.delivered_per_source_kind, Some(1000));
+    assert_eq!(run_with(support::with_events_bound(profile_one(), 7), TestProvider::new("radio", 2)).events.delivered_per_source_kind, Some(7));
+    let failed = run_with(support::with_events_bound(profile_one(), 7), TestProvider::new("radio", 2).failing_at(support::FailAt::Prepare));
+    assert!(matches!(failed.termination.reason, Termination::Failed { stage: Stage::Prepare, .. }), "{:?}", failed.termination.reason);
+    assert_eq!(failed.events.delivered_per_source_kind, Some(7));
+}
+
+#[test]
+fn rs_34a_a_valid_bound_is_not_recorded_by_a_run_that_fails_after_plan_before_the_collector() {
+    // S12: KC-9's refusal of a missing input comes after `plan` and before the collector exists, so N is not recorded though it was valid.
+    let mut spec = spec_one();
+    let (_, waveform) = input_ref();
+    spec["schedule"] = serde_json::json!([{ "at": { "clock": "radio", "offset_ticks": 0 }, "action": tx_template("radio/tx", &waveform, "send_asap_and_flag") }]);
+    let assembly = with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio");
+    let manifest = start_spec_run(&spec, &support::with_events_bound(profile_one(), 7), assembly).unwrap().finish_checked();
+    assert!(failure(&manifest).starts_with("KC-9: "), "{}", failure(&manifest));
+    assert_eq!(manifest.events.delivered_per_source_kind, None);
+    assert!(manifest.events.counters.is_empty());
+}
+
+#[test]
+fn rs_34a_the_default_bound_is_one_thousand() {
+    // S12: with no section, 1 001 bodies of one row deliver 1 000 and omit one.
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(emitter((0..1001).map(nth_custom).collect())));
+    let mut run = start_spec_run(&spec_one(), &profile_one(), assembly).unwrap();
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 160)).unwrap();
+    let manifest = run.finish_checked();
+    assert_eq!(tally(counter(&manifest, &support::node_source("radio"), "test.custom")), (1001, 0, 1));
+    assert_eq!(bodies(&manifest, "test.custom").len(), 1000);
+}
+
+#[test]
+fn kc_8_the_events_omitted_row_is_planned() {
+    // X4: every Run's table holds `(kernel, EVENTS_OMITTED)` and the kind is registered, so a Spec can remap its reaction.
+    let manifest = bounded_spec_run(3, serde_json::json!({ "ezsdr.EVENTS_OMITTED": "mark_artifact" }), emitter(Vec::new()));
+    assert!(!matches!(manifest.termination.reason, Termination::Failed { .. }), "{:?}", manifest.termination.reason);
+    assert_eq!(kernel_row(&manifest, EventKind::EVENTS_OMITTED), (0, 0, 0));
+    assert_eq!(manifest.policy.as_ref().expect("the policy is recorded").reaction_for(&EventKind::parse(EventKind::EVENTS_OMITTED).unwrap()), ezsdr_kernel::policy::Reaction::MarkArtifact);
+}
+
+#[test]
+fn rs_33_a_fallback_event_is_counted_whole_and_credited_to_the_fallback_row() {
+    // S10, R18: one hot and one control body of an unplanned in-root pair mint the fallback row. The hot body is rebuilt with the fallback row's source and kind, the control body keeps its envelope; both are credited to the fallback row, and the pair has no row of its own.
+    let manifest =
+        bounded_spec_run(3, serde_json::Value::Null, emitter(vec![vendor("vendor.a", Severity::Info).hot(), vendor("vendor.a", Severity::Info).with_payload(serde_json::json!({ "control": true }))]));
+    let radio = support::node_source("radio");
+    assert!(!manifest.events.counters.iter().any(|row| row.source == radio && row.kind.as_str() == "vendor.a"), "the unplanned pair minted a row");
+    let hot = manifest.events.delivered.iter().find(|event| event.source == EventSource::Unforeseen {}).expect("the hot body keeps the fallback row's source");
+    assert_eq!(hot.kind.as_str(), EventKind::UNFORESEEN);
+    let control = manifest.events.delivered.iter().find(|event| event.kind.as_str() == "vendor.a").expect("the control body keeps its kind");
+    assert_eq!(control.source, radio);
+    assert_eq!(tally(fallback_row(&manifest)), (2, 0, 0));
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_35_the_dropped_events_row_is_itself_bounded() {
+    let probe = Probe::new();
+    let (mut spec, profile) = distinct_resource_docs(&["left", "right"]);
+    spec["policies"] = serde_json::json!({ "failure": { "ezsdr.LINK_BACKPRESSURE": "stop" } });
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    for (name, kind, severity) in [("left", "ezsdr.LINK_BACKPRESSURE", Severity::Warning), ("right", "ezsdr.STEP_LIVELOCK", Severity::Fatal)] {
+        assembly.providers.insert(
+            Ident::parse(name).unwrap(),
+            Box::new(SteppedProvider::new(name, TestProvider::new(name, 2), &probe).emitting(kind, severity, 150).flooding(ezsdr_kernel::coordinator::EVENT_RING_DEPTH).with_wakeups(&[150])),
+        );
+    }
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile, 1), assembly).unwrap();
+    let _ = run.advance_to(TimePoint::new(run.now().domain(), 160));
+    let manifest = run.finish_checked();
+    // S10: the abort kind's dropped body is still the primary cause, so the bound did not change RS-36.
+    assert_eq!(manifest.termination.reason, policy_cause("ezsdr.STEP_LIVELOCK"));
+    assert!(stopped_in(&manifest, CleanupMode::Abort));
+    assert!(bodies(&manifest, "ezsdr.STEP_LIVELOCK").is_empty(), "its body was dropped by the ring");
+    // The shared ring holds `left`'s 4096 bodies, so `right`'s bodies and both emitting events are dropped; the drain reports three kinds, and the `EVENTS_DROPPED` row, bounded at N = 1, delivers one of them.
+    assert_eq!(kernel_row(&manifest, EventKind::EVENTS_DROPPED), (3, 0, 2));
+    let notices = bodies(&manifest, EventKind::EVENTS_OMITTED);
+    assert_eq!(notices.len(), 2, "one notice for `left`'s row and one for the `EVENTS_DROPPED` row");
+    assert!(notices.iter().any(|event| event.payload == notice_for(serde_json::json!({ "kind": "kernel" }), EventKind::EVENTS_DROPPED)));
+    let mut customs: Vec<(u64, u64, u64)> = manifest.events.counters.iter().filter(|row| row.kind.as_str() == "test.custom" && row.count > 0).map(tally).collect();
+    customs.sort_unstable();
+    assert_eq!(customs, [(4096, 0, 4095), (4096, 4096, 0)], "one Provider's flood was kept and bounded, the other's was dropped whole");
+    support::assert_row_identity(&manifest);
+}
+
+/// A Spec Run (`spec_one`, N = `n`) whose `radio` is `provider`, started with `install` called on the Run's probe at `Entered`, advanced past tick 160.
+fn run_with_probe_hook(n: u64, provider: SteppedProvider, install: impl FnOnce(&start_probe::Probe) + Send + 'static) -> ezsdr_kernel::coordinator::RunHandle {
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(provider));
+    let mut install = Some(install);
+    let started = start_on_worker(
+        &probe,
+        move |point, p| {
+            if point == start_probe::Point::Entered {
+                (install.take().expect("Entered is reached once"))(p);
+            }
+        },
+        move || start_spec_run(&spec_one(), &support::with_events_bound(profile_one(), n), assembly),
+    );
+    let mut run = started.finish();
+    let root = run.now().domain();
+    let _ = run.advance_to(TimePoint::new(root, 160));
+    run
+}
+
+/// N fallback-row bodies in the first round, and a sink slot the cut hook emits through.
+fn fill_and_expose(n: usize) -> (SteppedProvider, support::SinkSlot) {
+    let slot: support::SinkSlot = Arc::new(Mutex::new(None));
+    let fill = (0..n).map(|i| vendor("vendor.fill", Severity::Info).with_payload(serde_json::json!({ "i": i }))).collect();
+    (emitter(fill).exposing_sink(slot.clone()), slot)
+}
+
+/// One more fallback-row body, stamped 777, emitted through the Provider's own view.
+fn emit_marker(slot: &support::SinkSlot) {
+    let (sink, root) = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Provider was prepared");
+    let time = TimePoint::new(ClockDomainId::HOST_MONOTONIC, 777);
+    sink.emit_control(Event { source: root, time, severity: Severity::Info, kind: EventKind::parse("vendor.fill").unwrap(), payload: serde_json::json!({ "marker": 1 }) }).expect("the view emits");
+}
+
+fn marker_notices(manifest: &Manifest) -> usize {
+    bodies(manifest, EventKind::EVENTS_OMITTED).iter().filter(|event| event.time.ticks_in(ClockDomainId::HOST_MONOTONIC) == Ok(777)).count()
+}
+
+#[test]
+fn rs_35_a_body_emitted_before_the_cut_is_in_the_snapshot() {
+    // S11, R9a: the row is at N when the cut hook emits one more body, so the cut's own drain makes the row's first omission and its notice; the counters the cut reads must include both.
+    let (provider, slot) = fill_and_expose(3);
+    let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let run = run_with_probe_hook(3, provider, move |p| {
+        p.on_cut(move || {
+            if !fired.swap(true, Ordering::SeqCst) {
+                emit_marker(&slot);
+            }
+        })
+    });
+    let manifest = run.finish_checked();
+    assert_eq!(marker_notices(&manifest), 1, "the marker was the row's first omission, so the cut's drain delivered its notice: {:?}", manifest.events.delivered);
+    assert_eq!(tally(fallback_row(&manifest)), (4, 0, 1), "the cut read the counters after its own drain");
+    assert_eq!(kernel_row(&manifest, EventKind::EVENTS_OMITTED), (1, 0, 0));
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_35_an_abandoned_cut_leaves_an_exact_manifest_through_the_assembly_s_cut() {
+    // S11, R9b: step 6 parks at the cut hook with the marker emitted; RS-8a abandons it; assembly makes the cut itself, so the marker's notice is delivered and counted. (That a released cut after the cut does nothing is pinned by N128-69 and N128-73, not here: a sealed bound omits everything, so a list-length poll could not tell.)
+    let (provider, slot) = fill_and_expose(3);
+    let gate_parked = gate();
+    let parked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_gate = gate_parked.clone();
+    let run = run_with_probe_hook(3, provider, move |p| {
+        p.on_cut(move || {
+            if !parked.swap(true, Ordering::SeqCst) {
+                emit_marker(&slot);
+                wait(&hook_gate);
+            }
+        })
+    });
+    let _release = OpenOnDrop(gate_parked.clone());
+    let manifest = run.finish_checked();
+    let abandoned: Vec<_> = manifest.termination.cleanup_failures.iter().filter(|failure| failure.step == ezsdr_kernel::run::CleanupStep::FlushEvents && failure.timed_out).collect();
+    assert_eq!(abandoned.len(), 1, "RS-8a abandoned step 6: {:?}", manifest.termination.cleanup_failures);
+    assert_eq!(marker_notices(&manifest), 1, "assembly's cut drained the marker: {:?}", manifest.events.delivered);
+    assert_eq!(tally(fallback_row(&manifest)), (4, 0, 1));
+    support::assert_row_identity(&manifest);
+}
+
+/// A Run (N = 3) whose step 6 is parked in the Authority's `now()` at the cut, advanced past tick 160. RS-8a abandons that step after its deadline; the control thread's CleanedUp read goes through, and a read after it parks too and is reported in `extra`.
+struct ParkedStepSix {
+    run: Option<ezsdr_kernel::coordinator::RunHandle>,
+    probe: start_probe::Probe,
+    step_gate: support::start_window::Gate,
+    extra: Arc<AtomicBool>,
+    /// The Run as step 6 reads it on its own thread right after its cut returned, once it is released; the thread still holds the Run then.
+    after: Arc<Mutex<Option<start_probe::Reading>>>,
+    _release: (OpenOnDrop, OpenOnDrop),
+}
+
+fn run_with_step_6_parked(provider: SteppedProvider) -> ParkedStepSix {
+    let (step_gate, extra_gate) = (gate(), gate());
+    let release = (OpenOnDrop(step_gate.clone()), OpenOnDrop(extra_gate.clone()));
+    let (cuts, armed, extra) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let blocked: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::new(Mutex::new(None));
+    let later_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let after: Arc<Mutex<Option<start_probe::Reading>>> = Arc::new(Mutex::new(None));
+    let (done_after, done_blocked) = (after.clone(), blocked.clone());
+    let on_now = {
+        let (armed, extra, step_gate) = (armed.clone(), extra.clone(), step_gate.clone());
+        move |call: &Call| {
+            if armed.swap(false, Ordering::SeqCst) {
+                *blocked.lock().unwrap_or_else(|e| e.into_inner()) = Some(call.thread);
+                wait(&step_gate);
+                return;
+            }
+            let step_6_thread = *blocked.lock().unwrap_or_else(|e| e.into_inner());
+            // The first read by another thread is the CleanedUp transition's; a second is the assembly's cut reading the clock again.
+            if step_6_thread.is_some_and(|thread| thread != call.thread) && later_reads.fetch_add(1, Ordering::SeqCst) >= 1 {
+                extra.store(true, Ordering::SeqCst);
+                wait(&extra_gate);
+            }
+        }
+    };
+    let slot: Arc<Mutex<Option<start_probe::Probe>>> = Arc::new(Mutex::new(None));
+    let hook_slot = slot.clone();
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(provider));
+    assembly.authority = Box::new(WatchedAuthority::new(assembly.authority, ClockLog::default()).with_hooks(Hooks { on_now: Some(Arc::new(on_now)), ..Hooks::default() }));
+    let mut install = Some(move |p: &start_probe::Probe| {
+        *hook_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
+        let done_probe = p.clone();
+        p.on_cut_done(move || {
+            if *done_blocked.lock().unwrap_or_else(|e| e.into_inner()) == Some(std::thread::current().id()) {
+                *done_after.lock().unwrap_or_else(|e| e.into_inner()) = done_probe.read();
+            }
+        });
+        p.on_cut(move || {
+            if cuts.fetch_add(1, Ordering::SeqCst) == 0 {
+                armed.store(true, Ordering::SeqCst);
+            }
+        })
+    });
+    let started = start_on_worker(
+        &probe,
+        move |point, p| {
+            if point == start_probe::Point::Entered {
+                (install.take().expect("Entered is reached once"))(p);
+            }
+        },
+        move || start_spec_run(&spec_one(), &support::with_events_bound(profile_one(), 3), assembly),
+    );
+    let mut run = started.finish();
+    let root = run.now().domain();
+    let _ = run.advance_to(TimePoint::new(root, 160));
+    let probe = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the hook saw the probe");
+    ParkedStepSix { run: Some(run), probe, step_gate, extra, after, _release: release }
+}
+
+impl ParkedStepSix {
+    /// Finishes the Run on a worker; if the assembly's cut reads the clock again, `finish` never returns, and this fails at once.
+    fn finish(&mut self) -> Manifest {
+        let run = self.run.take().expect("finished once");
+        let extra = self.extra.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = tx.send(run.finish_checked());
+        });
+        let begun = std::time::Instant::now();
+        let manifest = loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(manifest) => break manifest,
+                Err(_) if extra.load(Ordering::SeqCst) => panic!("RS-8a: the assembly's cut read the clock after step 6 was abandoned, so `finish` does not return"),
+                Err(_) => assert!(begun.elapsed() < std::time::Duration::from_secs(60), "{}", infra("the Run did not finish within 60 s")),
+            }
+        };
+        worker.join().expect("the worker does not panic");
+        manifest
+    }
+}
+
+#[test]
+fn rs_8a_the_assembly_s_cut_reads_no_clock_after_step_6_was_abandoned() {
+    // M1 (Sol's code review): step 6 blocks in the Authority's `now()` at the cut and RS-8a abandons it; the control thread's CleanedUp read succeeds; the next `now()` would block. The assembly's cut uses the instant the CleanedUp transition sampled, so it makes no read of its own and `finish` still returns the Manifest that records the timeout.
+    let (provider, _slot) = fill_and_expose(3);
+    let mut parked = run_with_step_6_parked(provider);
+    let manifest = parked.finish();
+    assert!(!parked.extra.load(Ordering::SeqCst), "the assembly's cut read the clock");
+    let abandoned: Vec<_> = manifest.termination.cleanup_failures.iter().filter(|failure| failure.step == ezsdr_kernel::run::CleanupStep::FlushEvents && failure.timed_out).collect();
+    assert_eq!(abandoned.len(), 1, "RS-8a abandoned step 6: {:?}", manifest.termination.cleanup_failures);
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn rs_35_an_abandoned_step_6_resumed_after_the_assembly_s_cut_applies_no_reaction() {
+    // m1 (Sol's code review): step 6 passed its first sealed check and is parked in `now()`; the assembly makes the cut; a fatal body is then queued and step 6 resumes. Its own check under the `delivered` lock finds the bound sealed, so it drains nothing: the body stays queued and its reaction is not recorded in `also`, and the cut's counters are not overwritten.
+    let (provider, slot) = fill_and_expose(0);
+    let mut parked = run_with_step_6_parked(provider);
+    let manifest = parked.finish();
+    assert!(manifest.termination.also.is_empty(), "{:?}", manifest.termination.also);
+    let probe = parked.probe.clone();
+    let before = probe.read().expect("the abandoned step 6 still holds the Run");
+    let (sink, source) = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Provider was prepared");
+    let late = Event { source, time: TimePoint::new(ClockDomainId::HOST_MONOTONIC, 777), severity: Severity::Fatal, kind: EventKind::parse("vendor.late").unwrap(), payload: serde_json::json!({}) };
+    sink.emit_control(late).expect("the view emits");
+    open(&parked.step_gate);
+    let begun = std::time::Instant::now();
+    let after = loop {
+        if let Some(after) = *parked.after.lock().unwrap_or_else(|e| e.into_inner()) {
+            break after;
+        }
+        assert!(begun.elapsed() < std::time::Duration::from_secs(10), "{}", infra("the abandoned step 6 did not return from its cut within 10 s"));
+        std::thread::yield_now();
+    };
+    assert!(after.drains_completed > before.drains_completed, "step 6's cut attempt returned");
+    assert_eq!(after.also_len, 0, "a reaction of a body drained after the cut was recorded");
+    assert_eq!(after.queued, before.queued + 1, "the body queued after the cut stays queued: the resumed step 6 drained it");
+    assert_eq!(after.delivered_len, before.delivered_len);
+}
+
+/// A Spec Run whose artifact `rec` spans ticks 100..200 (and a second 300..400) and whose `test.custom` marks the artifact; the cut hook emits one such body stamped 160 in the primary root, after step 5 and before the cut drains it, and parks on `park` when given (RS-8a then abandons step 6 and the assembly makes the cut).
+fn finish_with_a_mark_at_the_cut(park: Option<support::start_window::Gate>) -> Manifest {
+    finish_with_emission_at_the_cut(park, |sink, source, root| {
+        let event = Event { source, time: TimePoint::new(root, 160), severity: Severity::Warning, kind: EventKind::parse("test.custom").unwrap(), payload: serde_json::json!({}) };
+        sink.emit_control(event).expect("the view emits");
+    })
+}
+
+/// [`finish_with_a_mark_at_the_cut`] with `emit` as what the cut hook emits through the Provider's view (its source, and the primary root).
+fn finish_with_emission_at_the_cut(park: Option<support::start_window::Gate>, emit: impl Fn(Arc<dyn ezsdr_kernel::event::EventSink>, EventSource, ClockDomainId) + Send + Sync + 'static) -> Manifest {
+    let (mut spec, profile) = output_docs();
+    spec["policies"] = serde_json::json!({ "failure": { "test.custom": "mark_artifact" } });
+    let probe = Probe::new();
+    let slot: support::SinkSlot = Arc::new(Mutex::new(None));
+    let mut rig = rig(Pacing::FreeRunning);
+    let root = rig.root;
+    rig.assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).exposing_sink(slot.clone()).with_wakeups(&[150])));
+    rig.assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).returning_spans(&[(100, 200), (300, 400)])));
+    rig.assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+    let assembly = rig.assembly;
+    let fired = Arc::new(AtomicBool::new(false));
+    let hook = move |p: &start_probe::Probe| {
+        p.on_cut(move || {
+            if fired.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let (sink, source) = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Provider was prepared");
+            emit(sink, source, root);
+            if let Some(park) = &park {
+                wait(park);
+            }
+        })
+    };
+    let mut hook = Some(hook);
+    let started = start_on_worker(
+        &probe,
+        move |point, p| {
+            if point == start_probe::Point::Entered {
+                (hook.take().expect("Entered is reached once"))(p);
+            }
+        },
+        move || start_spec_run(&spec, &profile, assembly),
+    );
+    let mut run = started.finish();
+    let _ = run.advance_to(TimePoint::new(root, 160));
+    run.finish_checked()
+}
+
+fn assert_marked_only_the_first_artifact(manifest: &Manifest) {
+    let artifacts = &manifest.artifacts[&Ident::parse("rec").unwrap()];
+    assert_eq!(artifacts.len(), 2, "{artifacts:?}");
+    assert_eq!(artifacts[0].marks.len(), 1, "RS-30: the in-span mark delivered by the cut reaches the artifact: {artifacts:?}");
+    assert_eq!(artifacts[0].marks[0].kind.as_str(), "test.custom");
+    assert!(artifacts[1].marks.is_empty(), "the second artifact's span is 300..400: {artifacts:?}");
+    assert_eq!(bodies(manifest, "test.custom").len(), 1, "the body was delivered");
+    support::assert_row_identity(manifest);
+}
+
+#[test]
+fn rs_30_the_cut_s_own_events_dropped_marks_the_artifact_open_at_its_instant() {
+    // The cut drains a ring the hook overfilled, so the cut itself delivers an `EVENTS_DROPPED` (reaction `mark_artifact`, RS-28) stamped with its instant, 160: the artifact spanning 100..200 holds that mark, the one spanning 300..400 does not.
+    let manifest = finish_with_emission_at_the_cut(None, |sink, source, _| {
+        let noise = sink.resolve(&source, &EventKind::parse("test.custom").unwrap()).expect("resolves");
+        for _ in 0..=ezsdr_kernel::coordinator::EVENT_RING_DEPTH {
+            sink.emit(noise, TimePoint::new(ClockDomainId::HOST_MONOTONIC, 777), Severity::Info, &[]).expect("emits");
+        }
+    });
+    let artifacts = &manifest.artifacts[&Ident::parse("rec").unwrap()];
+    let dropped = |artifact: &ezsdr_kernel::manifest::ArtifactRef| artifact.marks.iter().filter(|mark| mark.kind.as_str() == EventKind::EVENTS_DROPPED).count();
+    assert_eq!((dropped(&artifacts[0]), dropped(&artifacts[1])), (1, 0), "{artifacts:?}");
+    assert_eq!(bodies(&manifest, EventKind::EVENTS_DROPPED).len(), 1, "the cut delivered one drop report");
+}
+
+#[test]
+fn rs_30_a_mark_delivered_by_the_cut_reaches_the_artifact() {
+    // M2: a body emitted after step 5 recorded the marks is delivered by step 6's cut and marks the artifact open at its instant.
+    assert_marked_only_the_first_artifact(&finish_with_a_mark_at_the_cut(None));
+}
+
+#[test]
+fn rs_30_a_mark_delivered_by_the_assembly_s_cut_reaches_the_artifact() {
+    // M2: step 6 parks at the cut and is abandoned (RS-8a); the assembly's cut delivers the body, and its mark reaches the artifact all the same.
+    let park = gate();
+    let _release = OpenOnDrop(park.clone());
+    let manifest = finish_with_a_mark_at_the_cut(Some(park));
+    assert!(
+        manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::FlushEvents && failure.timed_out),
+        "{:?}",
+        manifest.termination.cleanup_failures
+    );
+    assert_marked_only_the_first_artifact(&manifest);
+}
+
+#[test]
+fn rs_35_a_drain_after_the_cut_appends_nothing_and_the_manifest_equals_the_snapshot() {
+    // S11, R9c: a Provider step RS-8a abandoned in step 3 is released at the CleanedUp transition's clock read, after the cut and before assembly. It emits five fatal bodies and its round's trailing drain runs; the sealed list takes none and no reaction of theirs is applied, so neither the list, the Manifest nor `also` moves.
+    let (spec, profile) = output_docs();
+    let probe = Probe::new();
+    let log = ClockLog::default();
+    let gate = gate();
+    let _release = OpenOnDrop(gate.clone());
+    let run_probe: Arc<Mutex<Option<start_probe::Probe>>> = Arc::new(Mutex::new(None));
+    let seen: Arc<Mutex<Option<(start_probe::Reading, start_probe::Reading)>>> = Arc::new(Mutex::new(None));
+    let on_now = {
+        let (probe, log, gate, run_probe, seen) = (probe.clone(), log.clone(), gate.clone(), run_probe.clone(), seen.clone());
+        let released = AtomicBool::new(false);
+        move |_call: &Call| {
+            if log.calls().iter().filter(|call| call.kind == CallKind::Drops).count() < 1 || released.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let reading = || run_probe.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(start_probe::Probe::read).expect("the Run is held by this thread");
+            let before = reading();
+            open(&gate);
+            let begun = std::time::Instant::now();
+            while reading().drains_completed <= before.drains_completed && begun.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+            let after = reading();
+            *seen.lock().unwrap_or_else(|e| e.into_inner()) = Some((before, after));
+            probe.record("hook:late_drain_done");
+        }
+    };
+    let mut assembly = output_assembly(&probe, None, None);
+    let blocked = SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).with_wakeups(&[1]).blocking_step_at(1, gate.clone()).emitting_after_release("vendor.late", Severity::Fatal, 5);
+    assembly.providers.insert(radio_id(), Box::new(blocked));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe).logging_drops(&log)));
+    assembly.authority = Box::new(WatchedAuthority::new(assembly.authority, log.clone()).with_hooks(Hooks { on_now: Some(Arc::new(on_now)), ..Hooks::default() }));
+    assembly.host_clock = Arc::new(WatchedClock::new(Arc::new(FakeHostClock::new()), log.clone()));
+    let slot = run_probe.clone();
+    let started = start_on_worker(
+        &probe,
+        move |point, p| {
+            if point == start_probe::Point::Entered {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
+            }
+        },
+        move || start_spec_run(&spec, &support::with_events_bound(profile, 3), assembly),
+    );
+    let manifest = started.finish().finish_checked();
+    assert!(
+        manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::DrainAndStopConsumers && failure.timed_out),
+        "{:?}",
+        manifest.termination.cleanup_failures
+    );
+    assert!(probe.lines().iter().any(|line| line == "hook:late_drain_done"), "{:?}", probe.lines());
+    let (before, after) = seen.lock().unwrap_or_else(|e| e.into_inner()).expect("the hook ran");
+    let drained = after.drains_completed > before.drains_completed;
+    assert!(drained, "{}", infra("the abandoned step's drain did not complete within 10 s"));
+    assert_eq!(after.delivered_len, before.delivered_len, "a drain after the cut appended to the list");
+    assert_eq!(after.queued, before.queued + 5, "the five bodies emitted after the cut stay queued: a drain after the cut takes nothing off the queue");
+    assert!(probe.lines().iter().any(|line| line == "p:released_step:1"), "{:?}", probe.lines());
+    assert!(bodies(&manifest, "vendor.late").is_empty(), "the late bodies reached the Manifest: {:?}", manifest.events.delivered);
+    assert_eq!(fallback_row(&manifest).count, 0, "the counters are the cut's, not the late bodies'");
+    assert!(manifest.termination.also.is_empty(), "a reaction of a body drained after the cut was applied: {:?}", manifest.termination.also);
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn kc_32_a_disconnect_that_wins_the_end_keeps_the_order_of_also() {
+    // S8, R6c: the drain is parked at its clock read with an over-budget fatal pending when the disconnect signal sets the end; the drain then finds the end taken, so the notice (mapped to `stop`) and the omitted fatal are recorded in `also` in that order, and the fatal's escalation aborts. An eager `request` before the notice would list the fatal first.
+    let probe = Probe::new();
+    let log = ClockLog::default();
+    let gate = gate();
+    let _release = OpenOnDrop(gate.clone());
+    let on_now = {
+        let (probe, gate) = (probe.clone(), gate.clone());
+        let parked = AtomicBool::new(false);
+        move |_call: &Call| {
+            if probe.lines().iter().any(|line| line == "p:emitted_sequence") && !parked.swap(true, Ordering::SeqCst) {
+                probe.record("hook:parked");
+                wait(&gate);
+            }
+        }
+    };
+    let mut spec = spec_one();
+    spec["policies"] = serde_json::json!({ "failure": { "ezsdr.EVENTS_OMITTED": "stop" } });
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).emitting_sequence(150, infos_then_fatal(3)).with_wakeups(&[150])));
+    assembly.authority = Box::new(WatchedAuthority::new(assembly.authority, log.clone()).with_hooks(Hooks { on_now: Some(Arc::new(on_now)), ..Hooks::default() }));
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile_one(), 3), assembly).unwrap();
+    let signal = run.disconnect_signal();
+    let root = run.now().domain();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = run.advance_to(TimePoint::new(root, 160));
+        let _ = tx.send(run.finish_checked());
+    });
+    assert!(probe.wait_for("hook:parked", std::time::Duration::from_secs(10)), "{}", infra("the drain never reached its clock read within 10 s"));
+    signal();
+    open(&gate);
+    let manifest = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or_else(|_| panic!("{}", infra("the Run did not finish within 30 s")));
+    worker.join().expect("the worker does not panic");
+    assert!(!matches!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Policy { .. } }), "the disconnect set the end first: {:?}", manifest.termination.reason);
+    assert_eq!(manifest.termination.also, [policy_cause(EventKind::EVENTS_OMITTED), policy_cause("vendor.fatal")]);
+    assert!(stopped_in(&manifest, CleanupMode::Abort));
+    assert!(bodies(&manifest, "vendor.fatal").is_empty(), "the fatal did not end the Run, so it was omitted");
+    support::assert_row_identity(&manifest);
+}
+
+#[test]
+fn kc_46_the_drain_reports_the_bodies_it_appended() {
+    // R16a: five bodies at N = 3 append three and the notice (four); a drain of five more, all omitted, appends none. KC-46 wakes a waiter on what the drain returns, so an omitted body must not count.
+    let slot: Arc<Mutex<Option<start_probe::Probe>>> = Arc::new(Mutex::new(None));
+    let hook_slot = slot.clone();
+    let provider = emitter((1..=5).map(nth_custom).collect()).emitting_sequence(250, (6..=10).map(nth_custom).collect()).with_wakeups(&[250]);
+    let mut run = run_with_probe_hook(3, provider, move |p| *hook_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone()));
+    let probe = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the hook saw the probe");
+    let first = probe.read().expect("the Run is live");
+    assert_eq!(first.appended, 4, "three delivered and the notice: {first:?}");
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 260)).unwrap();
+    let second = probe.read().expect("the Run is live");
+    assert!(second.drains_completed > first.drains_completed, "the second batch was drained: {second:?}");
+    assert_eq!(second.appended, 4, "an omit-only drain appends nothing: {second:?}");
+    let manifest = run.finish_checked();
+    assert_eq!(tally(counter(&manifest, &support::node_source("radio"), "test.custom")), (10, 0, 7));
+}
+
+#[test]
+fn rs_36_a_dropped_stopping_body_at_the_cut_still_reaches_the_termination() {
+    // S11, R9d: the ring is full when the cut hook emits a dropped `DEVICE_LOST` on the hot path, so only the cut's own reading of the escalation flag can record it: the cut drains the ring, reads the flag with the drained bodies, and no later drain exists.
+    let (provider, slot) = fill_and_expose(0);
+    let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let run = run_with_probe_hook(3, provider, move |p| {
+        p.on_cut(move || {
+            if fired.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let (sink, root) = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Provider was prepared");
+            let time = TimePoint::new(ClockDomainId::HOST_MONOTONIC, 777);
+            let noise = sink.resolve(&root, &EventKind::parse("test.custom").unwrap()).expect("resolves");
+            for _ in 0..ezsdr_kernel::coordinator::EVENT_RING_DEPTH {
+                sink.emit(noise, time, Severity::Info, &[]).expect("emits");
+            }
+            let lost = sink.resolve(&root, &EventKind::parse(EventKind::DEVICE_LOST).unwrap()).expect("resolves");
+            sink.emit(lost, time, Severity::Fatal, &[]).expect("a full ring drops the body and reports Ok");
+        })
+    });
+    let manifest = run.finish_checked();
+    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} });
+    assert_eq!(manifest.termination.also, [policy_cause(EventKind::DEVICE_LOST)]);
+    assert!(bodies(&manifest, EventKind::DEVICE_LOST).is_empty(), "the body was dropped by the full ring");
+    assert_eq!(tally(counter(&manifest, &support::node_source("radio"), EventKind::DEVICE_LOST)), (1, 1, 0));
+    support::assert_row_identity(&manifest);
 }

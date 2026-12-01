@@ -552,17 +552,9 @@ impl Common {
         rows.iter().filter(|row| row["tx_flush"] != true).map(|row| (row["code"].as_str().unwrap().to_owned(), row["tick"].as_i64())).collect()
     }
 
-    /// The sample indices of the delivered `radio.TIME_ERROR` and `radio.TX_UNDERFLOW` events that carry `resumes_at` (a repeat that resumed).
+    /// [`resume_points_of`] the trial's Manifest.
     pub fn event_resume_points(&self) -> Vec<i64> {
-        let mut points = Vec::new();
-        for kind in ["radio.TIME_ERROR", "radio.TX_UNDERFLOW"] {
-            for event in events_of(&self.manifest, kind) {
-                let Some(value) = event.payload.get("resumes_at").filter(|value| !value.is_null()) else { continue };
-                let point: TimePoint = serde_json::from_value(value.clone()).unwrap();
-                points.push(point.ticks_in(point.domain()).unwrap());
-            }
-        }
-        points
+        resume_points_of(&self.manifest)
     }
 
     /// The sends the Module's `busy` counted before resume row `i`'s decision (T3's flush apart), in probe order up to its own close, each with its stamp error.
@@ -677,10 +669,32 @@ fn with_capture_capacity(profile: &Json) -> Json {
     profile
 }
 
+/// The profile of a C7 Session: the capture link's capacity, and the bound a bench profile asks for on the Kernel's delivered events (RS-34a). The trial and the storm
+/// count the events and read them by position (`resume_points_of`), on the bench and on the fake alike, so they never meet the default bound (1 000); a profile that
+/// already asks for a bound keeps it.
+fn session_profile(profile: &Json) -> Json {
+    with_counting_events_bound(&with_capture_capacity(profile), COUNTING_EVENTS_BOUND)
+}
+
+/// The sample indices of the delivered `radio.TIME_ERROR` and `radio.TX_UNDERFLOW` events that carry `resumes_at` (a repeat that resumed). It reads the list whatever
+/// the Kernel's delivery bound cut (RS-34a): the evidence's `omitted` flag (`c7_verdict::rows_left_out`) is what makes a cut list inconclusive, so a panic here would
+/// come before the flag does.
+pub fn resume_points_of(manifest: &Manifest) -> Vec<i64> {
+    let mut points = Vec::new();
+    for kind in ["radio.TIME_ERROR", "radio.TX_UNDERFLOW"] {
+        for event in events_of_unchecked(manifest, kind) {
+            let Some(value) = event.payload.get("resumes_at").filter(|value| !value.is_null()) else { continue };
+            let point: TimePoint = serde_json::from_value(value.clone()).unwrap();
+            points.push(point.ticks_in(point.domain()).unwrap());
+        }
+    }
+    points
+}
+
 /// Opens the Run of a trial on `probe` and plays and stops the control repeat; a missing control close or a refused submit is recorded in `incomplete`, and the
 /// caller still books its repeat, waits and finishes, so that its evidence exists.
 fn open(profile: &Json, probe: &Arc<ProbeDevice>, margin: Option<i64>, rate: f64, period_us: i64, capture_ms: i64) -> Opened {
-    let profile = &with_capture_capacity(profile);
+    let profile = &session_profile(profile);
     let initial = with_initial(rx0_tx0(profile), &[("radio.tx.s0.sample_rate_hz", Scalar::try_from(rate).unwrap()), ("radio.rx.s0.sample_rate_hz", Scalar::try_from(rate).unwrap())]);
     let device: Arc<dyn Device> = probe.clone();
     let mut run = session_on(
@@ -930,6 +944,18 @@ mod tests {
         assert_eq!(with_capture_capacity(&shared)["bindings"]["rec"]["feed"]["capacity"], CAPTURE_LINK_CAPACITY);
         let no_feed = profile(&dir, serde_json::json!({}), serde_json::json!({}), false);
         assert!(with_capture_capacity(&no_feed)["bindings"]["rec"].get("feed").is_none(), "a profile with no feed gets none");
+    }
+
+    /// RS-34a: the C7 trial and the storm count delivered events (the storm's `EventsMissing` and `EventsExceedResumes` read their number), so their Session asks for the
+    /// bench's bound on the fake as on the bench; a profile that asks for a bound of its own keeps it (a rehearsal that runs a trial past the bound).
+    #[test]
+    fn c7_the_session_profile_asks_for_the_counting_bound_unless_it_asks_for_one() {
+        let dir = TempDir::new();
+        let shared = profile(&dir, serde_json::json!({}), serde_json::json!({}), true);
+        assert!(shared["environment"].get("ezsdr.events").is_none(), "the fake profile asks for none");
+        assert_eq!(session_profile(&shared)["environment"]["ezsdr.events"], serde_json::json!({ "delivered_per_source_kind": 100_000 }));
+        let own = profile(&dir, serde_json::json!({}), serde_json::json!({ "ezsdr.events": { "delivered_per_source_kind": 1 } }), true);
+        assert_eq!(session_profile(&own)["environment"]["ezsdr.events"], serde_json::json!({ "delivered_per_source_kind": 1 }));
     }
 
     #[test]

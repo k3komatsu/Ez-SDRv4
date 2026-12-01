@@ -1056,9 +1056,18 @@ impl Core {
 
     /// A control-path event from `source` at `time` (RM-11, UR-20), never under the line lock (UR-25): [`Core::emit`] comes here too.
     pub fn emit_at(&self, source: &ResourceId, kind: &str, severity: Severity, payload: Json, time: TimePoint) {
+        self.emit_routed(None, source, kind, severity, payload, time);
+    }
+
+    /// [`Core::emit_at`], as the answer to the Action `answer` when it names one (#128: an answer to an Action is never cut by the Run's event bound).
+    fn emit_routed(&self, answer: Option<ActionId>, source: &ResourceId, kind: &str, severity: Severity, payload: Json, time: TimePoint) {
         assert_line_free("emit");
         let event = Event { source: EventSource::Node { node: source.clone() }, time, severity, kind: EventKind::parse(kind).expect("a radio kind"), payload };
-        if let Err(error) = self.events.emit_control(event) {
+        let sent = match answer {
+            Some(action) => self.events.emit_answer(action, event),
+            None => self.events.emit_control(event),
+        };
+        if let Err(error) = sent {
             self.reject_note(json!({ "event_not_emitted": kind, "error": error.to_string() }));
         }
     }
@@ -1081,7 +1090,7 @@ impl Core {
     pub fn command_rejected(&self, id: Option<ActionId>, kind: &str, reason: &str) {
         self.reject_note(json!({ "kind": kind, "reason": reason, "at": self.at(self.now()) }));
         let payload = serde_json::to_value(CommandRejectedPayload { action: id, kind: kind.to_owned(), reason: reason.to_owned() }).expect("a payload");
-        self.emit(&self.id, kinds::COMMAND_REJECTED, Severity::Error, payload);
+        self.emit_routed(id, &self.id, kinds::COMMAND_REJECTED, Severity::Error, payload, self.at(self.now()));
     }
 
     /// MA-9a: `DEVICE_LOST`, once, from this Provider; then no thread uses the device. The
@@ -2666,6 +2675,16 @@ mod tests {
         for spy in [&a, &b] {
             assert_eq!(spy.log().iter().filter(|line| *line == "mark_lost").count(), 1, "both leaves are marked lost once: {:?}", spy.log());
         }
+    }
+
+    #[test]
+    fn ur_30_a_refusal_naming_its_action_is_an_answer() {
+        // #128 E1: a refusal that names its Action goes to the sink as that Action's answer (the Run's event bound never cuts it); one with no Action is an ordinary control event.
+        let (core, _device, _time, _events, _log, routes) = super::super::test_support::rig_with_links_tapped(Vec::new());
+        core.command_rejected(Some(ActionId(7)), "update_parameter", "refused as taken");
+        core.command_rejected(None, "tx_burst", "cancelled later");
+        let refused = kinds::COMMAND_REJECTED.to_owned();
+        assert_eq!(*routes.lock().unwrap(), [(refused.clone(), Some(ActionId(7))), (refused, None)]);
     }
 }
 

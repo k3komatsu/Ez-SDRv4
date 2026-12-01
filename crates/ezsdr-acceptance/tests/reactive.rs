@@ -128,7 +128,25 @@ fn bursts(manifest: &Manifest, device: &str) -> Vec<BurstRecord> {
 }
 
 fn time_errors(manifest: &Manifest) -> Vec<serde_json::Value> {
-    manifest.events.delivered.iter().filter(|e| e.kind.as_str() == ezsdr_radio::kinds::TIME_ERROR).map(|e| e.payload.clone()).collect()
+    support::delivered_of(manifest, ezsdr_radio::kinds::TIME_ERROR).iter().map(|e| e.payload.clone()).collect()
+}
+
+#[test]
+fn a_helper_that_counts_bodies_refuses_a_list_the_kernel_bound_cut() {
+    // RS-34a: a Run these helpers read never passes N (single digits); if one does, the helper names the cut row instead of counting what survived.
+    use ezsdr_kernel::event::{CounterRow, EventKind, EventSource};
+    let row = |kind: &str, source: EventSource, omitted| CounterRow { source, kind: EventKind::parse(kind).unwrap(), count: 3 + omitted, dropped: 0, omitted };
+    let events = |rows| ezsdr_kernel::manifest::EventsSection { counters: rows, delivered: Vec::new(), delivered_per_source_kind: Some(3) };
+    let node = || support::source("radio");
+    let kind = ezsdr_radio::kinds::TIME_ERROR;
+    assert!(support::bodies_of(&events(vec![row(kind, node(), 0)]), kind).is_empty(), "an uncut row is read");
+    for (cut, what) in [(row(kind, node(), 2), "the kind's own row"), (row("ezsdr.unforeseen", EventSource::Unforeseen {}, 2), "the fallback row")] {
+        let events = events(vec![cut]);
+        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| support::bodies_of(&events, kind).len())).expect_err(what);
+        let text = text.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(text.contains("RS-34a") && text.contains("2 of 5 omitted"), "{what}: {text}");
+    }
+    assert!(support::bodies_of(&events(vec![row("radio.RX_OVERFLOW", node(), 2)]), kind).is_empty(), "another kind's cut row does not refuse this kind");
 }
 
 fn heard(capture: &[(f32, f32)]) -> Option<usize> {

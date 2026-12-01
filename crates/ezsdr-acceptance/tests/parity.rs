@@ -3174,7 +3174,7 @@ fn s15_parity_switch_mark_under_another_late_policy_is_refused_at_receipt() {
     assert_eq!(mock.iter().map(|(kind, _)| kind.as_str()).collect::<Vec<_>>(), ["tx_burst"], "the marked repeat is refused: {mock:?}");
     assert_eq!(uhd.iter().map(|(kind, _)| kind.as_str()).collect::<Vec<_>>(), ["tx_burst"], "the marked repeat is refused: {uhd:?}");
     // The refused switch reports no TIME_ERROR. The UHD's repeat may be late and report its own (send_asap, naming the repeat's target, which
-    // is not the switch's: a non-switch burst's TIME_ERROR names no action); the stepped Mock has none.
+    // is not the switch's: a TIME_ERROR names no action); the stepped Mock has none.
     assert!(mock_events.iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::TIME_ERROR), "a refusal at receipt reports no TIME_ERROR: {mock_events:?}");
     let repeat_at = tx_samples_after(&pair.uhd.clocks, 0, pair.uhd_t0 + ms(20), 0);
     let repeat_ticks = repeat_at.ticks_in(repeat_at.domain()).unwrap();
@@ -3351,7 +3351,7 @@ fn s15_parity_untimed_queue_behind_a_booking() {
     pair.mock.step(pair.t0 + ms(60));
     let (mock_events, uhd_events) = (pair.mock.events(), pair.uhd.events());
     assert!(tx_decisions(&mock_events).is_empty() && tx_decisions(&uhd_events).is_empty(), "both bursts are accepted: {mock_events:?}");
-    // A late B reports its own TIME_ERROR (send_asap), which names B by its target (a non-switch burst's TIME_ERROR names no action, RM-22);
+    // A late B reports its own TIME_ERROR (send_asap), which names B by its target (a TIME_ERROR names no action, RM-22);
     // the untimed burst never has one.
     assert!(mock_events.iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::TIME_ERROR), "the Mock is stepped by the test: no TIME_ERROR");
     let b_at = tx_samples_after(&pair.uhd.clocks, 0, pair.uhd_t0 + ms(30), 0);

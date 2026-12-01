@@ -278,7 +278,40 @@ pub fn bench_profile(device: &dyn Device, dir: &TempDir, selector: Json, environ
     if doc["bindings"]["radio"]["selector"].get("link_gbps").is_none() {
         doc["bindings"]["radio"]["selector"]["link_gbps"] = json!([10]);
     }
-    doc
+    with_counting_events_bound(&doc, events_bound_override().unwrap_or(COUNTING_EVENTS_BOUND))
+}
+
+/// N, the most bodies of one counter row the Kernel delivers (RS-34a), that a bench Run asks for: the largest N a profile may ask for, because a bench reader counts bodies
+/// and a count read from a list the bound cut is not the Run's count. The default (1 000) is for a Run no one counts.
+pub const COUNTING_EVENTS_BOUND: u64 = 100_000;
+
+thread_local! {
+    static EVENTS_BOUND_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn events_bound_override() -> Option<u64> {
+    EVENTS_BOUND_OVERRIDE.with(|cell| cell.get())
+}
+
+/// Runs `body` with every `bench_profile` of this thread asking for N = `n` instead of [`COUNTING_EVENTS_BOUND`], and restores the previous one when it ends, also on a
+/// panic: a FakeDevice rehearsal that runs a bench stage past the bound (RS-34a) needs a small N the stage's own profile builder cannot be given.
+pub fn with_events_bound<T>(n: u64, body: impl FnOnce() -> T) -> T {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EVENTS_BOUND_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(events_bound_override());
+    EVENTS_BOUND_OVERRIDE.with(|cell| cell.set(Some(n)));
+    body()
+}
+
+/// `profile` with `environment["ezsdr.events"]` asking for N = `n`, unless the profile already asks for a bound of its own.
+pub fn with_counting_events_bound(profile: &Json, n: u64) -> Json {
+    let mut profile = profile.clone();
+    profile["environment"].as_object_mut().expect("a profile has an environment").entry("ezsdr.events").or_insert(json!({ "delivered_per_source_kind": n }));
+    profile
 }
 
 /// The bench profile of `bench.md` with the fake's args (Vision §59: only the radio
@@ -607,17 +640,45 @@ pub fn kind(name: &str) -> EventKind {
     EventKind::parse(name).unwrap()
 }
 
+/// The delivered bodies of kind `name`. It panics when the Kernel's delivery bound cut the kind's row or the fallback row (RS-34a), so that a test that counts bodies is not
+/// read on a list the bound cut: raise the Run's `ezsdr.events` bound, or read with [`events_of_unchecked`] where the bound is what the test is about, or turn the cut
+/// into the reader's own verdict with [`events_cut`] where the reader has one (a bench stage's `Err`, a C7 trial's inconclusive class).
 pub fn events_of(manifest: &Manifest, name: &str) -> Vec<Event> {
+    // The same rule is written in `ezsdr-acceptance/tests/support/mod.rs` (`bodies_of`); change both together.
+    let cut = cut_rows(manifest, |row| row.kind == kind(name) || row.source == EventSource::Unforeseen {});
+    assert!(cut.is_empty(), "RS-34a: the Kernel left bodies out of the delivered list ({cut:?}); `events_of({name})` counts nothing then");
+    events_of_unchecked(manifest, name)
+}
+
+/// The delivered bodies of kind `name`, whatever the Kernel's delivery bound left out: the reader checks [`events_cut`] itself or is the bound's own test.
+pub fn events_of_unchecked(manifest: &Manifest, name: &str) -> Vec<Event> {
     manifest.events.delivered.iter().filter(|e| e.kind == kind(name)).cloned().collect()
+}
+
+/// The counter rows the Kernel's delivery bound cut (RS-34a), one `<source> <kind>: <omitted> of <count>` line each; none when every body of the Run was delivered or
+/// dropped by the ring (which the row's `dropped` tells apart). A reader that counts bodies is right only when this is empty.
+pub fn events_cut(manifest: &Manifest) -> Vec<String> {
+    cut_rows(manifest, |_| true)
+}
+
+fn cut_rows(manifest: &Manifest, wanted: impl Fn(&ezsdr_kernel::event::CounterRow) -> bool) -> Vec<String> {
+    manifest.events.counters.iter().filter(|row| row.omitted > 0 && wanted(row)).map(|row| format!("{} {}: {} of {} omitted", row.source, row.kind, row.omitted, row.count)).collect()
+}
+
+/// The Manifest's delivered bodies for a reader that returns an error rather than panics: `Err` when any counter row was cut (RS-34a), so that no verdict is computed
+/// from a count the bound shortened.
+pub fn delivered(manifest: &Manifest) -> Result<&[Event], String> {
+    let cut = events_cut(manifest);
+    if cut.is_empty() { Ok(&manifest.events.delivered) } else { Err(format!("RS-34a: the Kernel left bodies out of the delivered list ({cut:?}); raise `ezsdr.events.delivered_per_source_kind`")) }
 }
 
 /// Check the measured prerequisites before interpreting a continuous waveform or
 /// an exact capture index. Failure remains a test failure, with raw evidence;
 /// it does not prove the host is at fault or rule out a runtime regression.
 pub fn require_stream_timing(manifest: &Manifest, trial: &str, tx: bool) {
-    let mut evidence: Vec<_> = manifest
-        .events
-        .delivered
+    // The bound counts per (source, kind), not per outcome: a body the Kernel omitted (RS-34a) could be the one that says the stream was not on time.
+    let delivered = delivered(manifest).unwrap_or_else(|cut| panic!("TIMING_PRECONDITION_UNMET ({trial}): the precondition reads a list the bound cut: {cut}"));
+    let mut evidence: Vec<_> = delivered
         .iter()
         .filter(|e| {
             (e.kind == kind("radio.LATE_COMMAND") && e.payload["key"].is_null())

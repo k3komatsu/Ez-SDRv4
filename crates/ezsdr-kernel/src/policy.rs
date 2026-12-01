@@ -48,7 +48,7 @@ pub struct EventKindDecl {
 
 /// Which kinds exist, who owns them and what each defaults to.
 ///
-/// The Kernel registers only the five it emits itself or owns the policy for; every
+/// The Kernel registers only the six it emits itself or owns the policy for; every
 /// other kind is registered by the Vocabulary or Module that emits it, under that
 /// owner's namespace.
 ///
@@ -65,15 +65,16 @@ impl EventKindRegistry {
         EventKindRegistry::default()
     }
 
-    /// A registry holding the Kernel's five and nothing else. `EVENTS_DROPPED` and
-    /// `LINK_BACKPRESSURE` continue and mark the artifact, `PROCESSOR_DEADLINE_MISS`
-    /// marks the artifact, and `DEVICE_LOST` and `STEP_LIVELOCK` abort, both at
-    /// `fatal` severity (RS-28).
+    /// A registry holding the Kernel's six and nothing else. `EVENTS_OMITTED` continues;
+    /// `EVENTS_DROPPED` and `LINK_BACKPRESSURE` continue and mark the artifact,
+    /// `PROCESSOR_DEADLINE_MISS` marks the artifact, and `DEVICE_LOST` and `STEP_LIVELOCK`
+    /// abort, both at `fatal` severity (RS-28).
     pub fn with_kernel_kinds() -> EventKindRegistry {
         let mut reg = EventKindRegistry::new();
         let kind = |s: &str| EventKind::parse(s).expect("a Kernel kind is well formed");
         for (k, default, severity) in [
             (EventKind::EVENTS_DROPPED, Reaction::MarkArtifact, Severity::Warning),
+            (EventKind::EVENTS_OMITTED, Reaction::Continue, Severity::Warning),
             (EventKind::LINK_BACKPRESSURE, Reaction::MarkArtifact, Severity::Warning),
             (EventKind::PROCESSOR_DEADLINE_MISS, Reaction::MarkArtifact, Severity::Warning),
             (EventKind::DEVICE_LOST, Reaction::Abort, Severity::Fatal),

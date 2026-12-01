@@ -314,12 +314,12 @@
         },
         {
           "const": "finalise_artifacts",
-          "description": "5. Drain the event path, then finalise artifacts, marking as partial anything\n   still open (RS-6, RS-30, RS-44).",
+          "description": "5. Nothing of its own: the Manifest's assembly records the marks on the\n   artifacts after the cut (RS-6, RS-30, KC-42).",
           "type": "string"
         },
         {
           "const": "flush_events",
-          "description": "6. Drain the event path again and collect the counters (RS-6, RS-35).",
+          "description": "6. The cut: drain the event path, seal the delivery bound and read the\n   counters, then read the links' drop counts (RS-6, RS-34a, RS-35).",
           "type": "string"
         },
         {
@@ -782,9 +782,21 @@
           "minimum": 0,
           "type": "integer"
         },
+        "dropped": {
+          "description": "How many of them the full ring lost before they were drained (RS-35).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "kind": {
           "$ref": "#/$defs/EventKind",
           "description": "Which kind (RS-33)."
+        },
+        "omitted": {
+          "description": "How many drained bodies the delivery bound did not deliver (RS-34a).\n`count = delivered bodies + dropped + omitted` for every row.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "source": {
           "$ref": "#/$defs/EventSource",
@@ -794,7 +806,9 @@
       "required": [
         "source",
         "kind",
-        "count"
+        "count",
+        "dropped",
+        "omitted"
       ],
       "type": "object"
     },
@@ -1000,7 +1014,7 @@
       "type": "object"
     },
     "EventKind": {
-      "description": "What kind of event this is, matching `^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$`:\nevery kind is namespaced. The Kernel owns the five of RS-28, under `ezsdr.`, and\nevery other kind belongs to the Vocabulary or Module that emits it.\n\nRule: SB-1, RS-27.",
+      "description": "What kind of event this is, matching `^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$`:\nevery kind is namespaced. The Kernel owns the six of RS-28, under `ezsdr.`, and\nevery other kind belongs to the Vocabulary or Module that emits it.\n\nRule: SB-1, RS-27.",
       "type": "string"
     },
     "EventSource": {
@@ -1095,7 +1109,7 @@
     },
     "EventsSection": {
       "additionalProperties": false,
-      "description": "The `events` section: the complete counter table, including rows whose count is\nzero, and the bodies that were delivered (RS-33, RS-38).",
+      "description": "The `events` section: the complete counter table, including rows whose count is\nzero, the bodies that were delivered and N (RS-33, RS-34a, RS-38).",
       "properties": {
         "counters": {
           "default": [],
@@ -1107,11 +1121,21 @@
         },
         "delivered": {
           "default": [],
-          "description": "The bodies that survived the ring (RS-34).",
+          "description": "The bodies that survived the ring and the delivery bound (RS-34, RS-34a).",
           "items": {
             "$ref": "#/$defs/Event"
           },
           "type": "array"
+        },
+        "delivered_per_source_kind": {
+          "description": "N, the bound on one row's delivered bodies in effect; absent when the Run failed before\nits collector was created (RS-34a, RS-38).",
+          "format": "uint64",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "type": "object"

@@ -309,7 +309,9 @@ pub fn measure_h4_load(probe: Arc<ProbeDevice>, window_ms: i64) -> Result<Measur
     let probe_rows_dropped = probe.dropped_rows();
     let tx_send_rows: Vec<Json> = probe_rows.iter().filter(|row| row["call"] == "tx_send").cloned().collect();
     let tx_rows: Vec<Json> = tx_send_rows.iter().filter(|row| row["tx_flush"] != true).cloned().collect();
-    let tx_underflows: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == "radio.TX_UNDERFLOW").collect();
+    // A count read from a list the Kernel's bound cut (RS-34a) is not the Run's: the probe fails rather than record a verdict from it.
+    let delivered = common::delivered(&manifest)?;
+    let tx_underflows: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == "radio.TX_UNDERFLOW").collect();
     let mut underflow_ticks = Vec::new();
     let mut underflow_unconvertible = Vec::new();
     for event in &tx_underflows {
@@ -324,7 +326,7 @@ pub fn measure_h4_load(probe: Arc<ProbeDevice>, window_ms: i64) -> Result<Measur
     };
     let headroom_lower: Vec<i64> = headroom_rows.iter().filter_map(|row| row["headroom_ns"]["lower"].as_i64()).collect();
     let headroom_upper: Vec<i64> = headroom_rows.iter().filter_map(|row| row["headroom_ns"]["upper"].as_i64()).collect();
-    let late_at_device = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == "radio.TIME_ERROR" && event.payload["outcome"] == "late_at_device").count();
+    let late_at_device = delivered.iter().filter(|event| event.kind.as_str() == "radio.TIME_ERROR" && event.payload["outcome"] == "late_at_device").count();
     let resumed = repeat_resumed(late_at_device, common::section(&manifest, "timing"));
     let partial = start_anchor.is_none() || end_anchor.is_none() || headroom_rows.is_empty() || !underflow_ticks.is_empty() || !underflow_unconvertible.is_empty() || probe_rows_dropped > 0 || resumed;
     let result = json!({

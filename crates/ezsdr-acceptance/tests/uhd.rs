@@ -634,7 +634,7 @@ fn assert_cut_overflow(manifest: &Manifest, node: &str, kf: i64, horizon: i64, e
     assert_eq!((map.first.ticks_in(map.first.domain()).unwrap(), map.end.ticks_in(map.end.domain()).unwrap()), (0, kf), "{what}: one run, [0, {kf})");
     assert_eq!(capture.continuity.len(), 1, "{what}: the prefix is contiguous");
     assert!(capture.marks.is_empty(), "{what}: the tail is stamped at the capture's exclusive end (RS-30): {:?}", capture.marks);
-    let overflows: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
+    let overflows = support::delivered_of(manifest, ezsdr_radio::kinds::RX_OVERFLOW);
     assert_eq!(overflows.len(), 1, "{what}: one tail: {:?}", manifest.events.delivered);
     let event = overflows[0];
     assert_eq!(event.source, source(node), "{what}: the stream's own node");

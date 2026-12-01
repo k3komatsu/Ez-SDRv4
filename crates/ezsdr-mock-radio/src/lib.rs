@@ -530,12 +530,21 @@ impl MockRadio {
     /// MR-28: an event whose source is the instance's root, or one of its streams, named
     /// by the stream's own path below the root.
     fn emit_event(&self, path: &str, kind: &str, severity: Severity, payload: serde_json::Value, at: TimePoint) -> Result<(), ModuleError> {
+        self.emit_event_for(None, path, kind, severity, payload, at)
+    }
+
+    /// [`Self::emit_event`], as the answer to the Action `answer` when it names one (#128: an answer to an Action is never cut by the Run's event bound).
+    fn emit_event_for(&self, answer: Option<ActionId>, path: &str, kind: &str, severity: Severity, payload: serde_json::Value, at: TimePoint) -> Result<(), ModuleError> {
         let (Some(events), Some(_root), Some(_source_root)) = (&self.events, self.root, &self.source_root) else {
             return Ok(());
         };
         let node = self.source_node(path);
         let event = Event { source: EventSource::Node { node }, time: at, severity, kind: EventKind::parse(kind).expect("declared radio event kind"), payload };
-        events.emit_control(event).map_err(|error| ModuleError {
+        let sent = match answer {
+            Some(action) => events.emit_answer(action, event),
+            None => events.emit_control(event),
+        };
+        sent.map_err(|error| ModuleError {
             kind: ezsdr_kernel::module_api::ModuleErrorKind::Internal,
             message: format!("MR-10: registered Radio event could not be emitted: {error:?}"),
             detail: serde_json::Value::Null,
@@ -900,12 +909,12 @@ impl MockRadio {
         }
     }
 
-    /// RM-22: `COMMAND_REJECTED`, naming the Action by `id` when it is refused at receipt.
+    /// RM-22: `COMMAND_REJECTED`, naming the Action by `id` when it is refused at receipt; the refusal of a named Action is its answer (`emit_answer`), the Action-less one an ordinary control event.
     fn reject_action_at(&mut self, id: Option<ActionId>, kind: &str, reason: &str, at: i64) -> Result<(), ModuleError> {
         self.record_rejected_action(kind, reason, at);
         let time = TimePoint::new(self.root.expect("prepared root"), at);
         let payload = serde_json::to_value(ezsdr_radio::payloads::CommandRejectedPayload { action: id, kind: kind.to_owned(), reason: reason.to_owned() }).expect("command rejection payload");
-        self.emit_event("", ezsdr_radio::kinds::COMMAND_REJECTED, Severity::Error, payload, time)
+        self.emit_event_for(id, "", ezsdr_radio::kinds::COMMAND_REJECTED, Severity::Error, payload, time)
     }
 
     fn record_burst(&mut self, record: BurstRecord) {
@@ -1006,7 +1015,7 @@ impl MockRadio {
 
     fn emit_late_burst(&self, k: usize, late_by: Duration, target: TimePoint, now_tx: TimePoint, outcome: ezsdr_radio::payloads::TimeErrorOutcome) -> Result<(), ModuleError> {
         let late_by_ns = time::to_ns(self.clocks.as_ref().expect("prepared clocks"), late_by).unwrap_or(i64::MAX);
-        let payload = serde_json::to_value(ezsdr_radio::payloads::TimeErrorPayload { cause: ezsdr_radio::payloads::TimeErrorCause::Late, outcome, late_by_ns, target, action: None, resumes_at: None })
+        let payload = serde_json::to_value(ezsdr_radio::payloads::TimeErrorPayload { cause: ezsdr_radio::payloads::TimeErrorCause::Late, outcome, late_by_ns, target, resumes_at: None })
             .expect("time error payload");
         self.emit_event(&self.tx[k].path, ezsdr_radio::kinds::TIME_ERROR, Severity::Error, payload, now_tx)
     }
@@ -1955,7 +1964,6 @@ impl MockRadio {
                     outcome: ezsdr_radio::payloads::TimeErrorOutcome::Refused,
                     late_by_ns: 0,
                     target: header.first_sample_time,
-                    action: None,
                     resumes_at: None,
                 })
                 .expect("device error payload");
@@ -2602,6 +2610,44 @@ mod cancellation_tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows.iter().all(|row| row["reason"] == "MR-25: cancelled by stop"), "{rows:?}");
         assert!(events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::COMMAND_REJECTED));
+    }
+
+    /// An `EventSink` that hands everything to the collector and records the route of each control emission: `None` for `emit_control`, the Action for `emit_answer`.
+    struct RouteSink {
+        inner: std::sync::Arc<ezsdr_kernel::event::EventCollector>,
+        routes: std::sync::Mutex<Vec<(String, Option<ActionId>)>>,
+    }
+
+    impl ezsdr_kernel::event::EventSink for RouteSink {
+        fn resolve(&self, source: &EventSource, kind: &EventKind) -> Result<ezsdr_kernel::event::EventHandle, ezsdr_kernel::run::RunError> {
+            self.inner.resolve(source, kind)
+        }
+
+        fn emit(&self, handle: ezsdr_kernel::event::EventHandle, time: TimePoint, severity: Severity, payload: &[u8]) -> Result<(), ezsdr_kernel::run::RunError> {
+            self.inner.emit(handle, time, severity, payload)
+        }
+
+        fn emit_control(&self, event: Event) -> Result<(), ezsdr_kernel::run::RunError> {
+            self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), None));
+            self.inner.emit_control(event)
+        }
+
+        fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), ezsdr_kernel::run::RunError> {
+            self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), Some(action)));
+            self.inner.emit_answer(action, event)
+        }
+    }
+
+    #[test]
+    fn mr_28_a_refusal_naming_its_action_is_an_answer() {
+        // #128 E2: a refusal at receipt names its Action and is that Action's answer (the Run's event bound never cuts it); the cancellation of a held burst names none and is an ordinary control event.
+        let (mut radio, _, events) = radio_with_reservations();
+        let sink = std::sync::Arc::new(RouteSink { inner: events, routes: std::sync::Mutex::new(Vec::new()) });
+        radio.events = Some(sink.clone());
+        radio.reject_action_at(Some(ActionId(5)), "tx_burst", "refused at receipt", 0).unwrap();
+        radio.stop_tx(0, 0, "clock ended", ezsdr_radio::CancelReason::ClockEnded).unwrap();
+        let refused = ezsdr_radio::kinds::COMMAND_REJECTED.to_owned();
+        assert_eq!(*sink.routes.lock().unwrap(), [(refused.clone(), Some(ActionId(5))), (refused, None)]);
     }
 
     #[test]

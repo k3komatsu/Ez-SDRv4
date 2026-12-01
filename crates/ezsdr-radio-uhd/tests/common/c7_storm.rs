@@ -26,6 +26,8 @@ pub struct StormEvidence {
     pub booking_admitted: bool,
     /// `common::omitted_rows`: the Provider's bounded sections, one `<section>.<kind>: <count>` line each.
     pub omitted: Vec<String>,
+    /// `common::events_cut`: the counter rows the Kernel's delivery bound cut (RS-34a), which leaves `events` short; the storm's own subject is the Provider's bound.
+    pub events_cut: Vec<String>,
     /// The `tx_resume` rows the `timing` section kept (read with `section_unchecked`: the bound is the subject).
     pub rows_kept: usize,
     /// `record_bound.omitted.timing.tx_resume`, 0 when absent.
@@ -79,6 +81,9 @@ pub fn storm_verdict(e: &StormEvidence) -> Class {
     reasons.extend(e.incomplete.iter().cloned());
     if !e.probe_complete {
         reasons.push("the probe is incomplete".to_owned());
+    }
+    if !e.events_cut.is_empty() {
+        reasons.push(format!("the Kernel's delivery bound cut rows of the delivered list: {:?}", e.events_cut));
     }
     if !e.booking_admitted {
         reasons.push("booking refused".to_owned());
@@ -206,6 +211,7 @@ pub fn storm_evidence(storm: &Storm, fake: bool) -> StormEvidence {
         probe_complete: storm.rows_complete.is_ok(),
         booking_admitted: storm.booking.as_ref().is_some_and(|entry| matches!(entry.outcome, Outcome::Admitted { .. })),
         omitted: omitted_rows(manifest),
+        events_cut: events_cut(manifest),
         rows_kept,
         omitted_resumes,
         stats_resumes,
@@ -280,6 +286,7 @@ mod tests {
             probe_complete: true,
             booking_admitted: true,
             omitted: Vec::new(),
+            events_cut: Vec::new(),
             rows_kept: bound,
             omitted_resumes: resumes - bound as i64,
             stats_resumes: resumes,

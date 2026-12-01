@@ -505,7 +505,9 @@ class Tx(_Stream):
         paused the repeat after a late drop or an underflow (UR-22): the new waveform then starts at the first safe
         boundary of the replaced repeat's period at or after the boundary the call would have had (of its own
         period from that boundary, for a switch that had already joined the radio's burst), and a
-        ``radio.TIME_ERROR`` with ``outcome`` ``send_asap`` names the switch and how late it was. The outcome of a switch is one of
+        ``radio.TIME_ERROR`` with ``outcome`` ``send_asap`` says how late it was. Past the Run's event bound
+        (``wait_for``, KL-48) of ``radio.TIME_ERROR`` bodies of this stream, the switch's lateness is only counted
+        in the Manifest's ``events.counters``. The outcome of a switch is one of
         ``applied``, ``cancelled`` or ``uncertain`` in the Manifest's ``switches`` section (read it from
         ``sdr.manifest``): ``uncertain`` means the send that carried the new waveform's first sample ended in an
         exception, so whether any of it was sent is unknown."""
@@ -720,9 +722,15 @@ class Session:
 
     def wait_for(self, kinds: Sequence[str], timeout: float) -> Optional[dict]:
         """Waits, in Run time, for the next event of one of ``kinds`` that this method has not
-        yet returned (Vision §15); returns it, or ``None`` after ``timeout`` seconds. An exception
-        that ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as
-        ``close`` says."""
+        yet returned (Vision §15); returns it, or ``None`` after ``timeout`` seconds. The Run holds
+        ``N`` slots per counter row (``environment["ezsdr.events"]["delivered_per_source_kind"]``, default 1 000,
+        KL-48; unforeseen pairs share the fallback row's): a delivered body uses one, and a body that finds
+        none free is omitted (and counted in the Manifest), so a wait for its kind does not return for it, and
+        the first omission of the row is told once by an
+        ``ezsdr.EVENTS_OMITTED`` event with the row's ``source`` and ``kind``: wait for it too
+        (``["radio.RX_OVERFLOW", "ezsdr.EVENTS_OMITTED"]``) to learn that bodies are missing. The first refusal
+        or ``sink.CAPTURE_WRITTEN`` that answers an Action this Session submitted is always delivered and uses no slot. An exception that ends the call while it waits
+        (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
         result, _ = self._call(
             {"op": "wait_for", "kinds": list(kinds), "from": self._waited, "within": self._duration(timeout)}
         )
@@ -732,7 +740,9 @@ class Session:
         return result["event"]
 
     def events(self, start: int = 0) -> List[dict]:
-        """The events the Run has delivered, from index ``start``."""
+        """The events the Run has delivered, from index ``start``. An ordinary body omitted past the Run's event
+        bound (``wait_for``) has no index and is counted in the Manifest; the row's first omission is told by one
+        ``ezsdr.EVENTS_OMITTED`` event."""
         return self._call({"op": "events", "from": start})[0]["events"]
 
     # -- actions

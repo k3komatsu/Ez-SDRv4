@@ -1203,7 +1203,7 @@ impl Tx {
         // SC-27's late_by is a host.monotonic duration, so its ticks are nanoseconds.
         let late_by_ns = late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX);
         let resumes_at = self.point(resumes_at);
-        let payload = serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns, target, action: None, resumes_at }).expect("a payload");
+        let payload = serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns, target, resumes_at }).expect("a payload");
         self.core.emit(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload);
     }
 
