@@ -710,6 +710,35 @@ fn mr_06_coerce_cases() {
 }
 
 #[test]
+fn mr_06_a_value_within_a_relative_1e_12_of_a_grid_value_is_that_value() {
+    // RM-8: the grid value is applied exactly and nothing is recorded; 1e-9 off is still coerced. The `x3xx` rate and frequency grids and `ideal`'s whole hertz.
+    let radio = MockRadio::from_binding(&binding("x3xx")).unwrap();
+    let ask = |radio: &MockRadio, name: &str, value: f64| radio.coerce(&request(&[(name, eq(Scalar::try_from(value).unwrap()))])).unwrap();
+    let (rate_key, grid_rate) = (key("radio.rx.s0.sample_rate_hz"), 200e6 / 11.0);
+    let computed = 1.0 / (11.0 / 200e6);
+    assert_ne!(computed, grid_rate, "the request is 1 ulp off the grid value");
+    let report = ask(&radio, "radio.rx.s0.sample_rate_hz", computed);
+    assert_eq!(report.applied[&rate_key], Value::num(grid_rate).unwrap());
+    assert!(report.coercions.is_empty() && report.rejected.is_empty(), "{report:?}");
+    let report = ask(&radio, "radio.rx.s0.sample_rate_hz", grid_rate * (1.0 + 1e-9));
+    assert_eq!(report.applied[&rate_key], Value::num(grid_rate).unwrap());
+    assert_eq!(report.coercions.len(), 1, "{report:?}");
+    assert_eq!(report.coercions[0].requested, Value::num(grid_rate * (1.0 + 1e-9)).unwrap());
+    let (frequency_key, frequency) = (key("radio.rx.c0.frequency_hz"), 1.0e9 * (1.0 + 1e-13));
+    let report = ask(&radio, "radio.rx.c0.frequency_hz", frequency);
+    assert_ne!(frequency, 1.0e9);
+    assert_eq!(report.applied[&frequency_key], Value::num(1.0e9).unwrap());
+    assert!(report.coercions.is_empty(), "{report:?}");
+    assert_eq!(ask(&radio, "radio.rx.c0.frequency_hz", 1.0e9 + 0.25).coercions.len(), 1, "a quarter hertz is 2.5e-10 off");
+    // `ideal` takes whole hertz: a rate a hair off one is that hertz, half a hertz is refused.
+    let ideal = MockRadio::from_binding(&binding("ideal")).unwrap();
+    let report = ask(&ideal, "radio.rx.s0.sample_rate_hz", 1_000_000.0 * (1.0 + 1e-13));
+    assert_eq!(report.applied[&rate_key], Value::num(1_000_000.0).unwrap());
+    assert!(report.coercions.is_empty() && report.rejected.is_empty(), "{report:?}");
+    assert_eq!(ask(&ideal, "radio.rx.s0.sample_rate_hz", 1_000_000.5).rejected.len(), 1);
+}
+
+#[test]
 fn mr_06_coerce_is_pure() {
     let radio = MockRadio::from_binding(&binding("ideal")).unwrap();
     let req = request(&[("radio.rx.c0.frequency_hz", eq(Scalar::try_from(2_400_000_000.0).unwrap()))]);

@@ -1,7 +1,7 @@
 //! Shared grids and coercion helpers used by the Radio Model layout description.
 
 use ezsdr_kernel::module_api::RejectedRequest;
-use ezsdr_kernel::spec::{Coercion, Constraint, Key, Scalar, Value};
+use ezsdr_kernel::spec::{Coercion, Constraint, Key, Scalar, Value, close};
 
 /// A configuration key's admissible values (RM-8).
 #[derive(Clone, PartialEq, Debug)]
@@ -67,6 +67,17 @@ impl Grid {
                 units.is_finite() && units.fract() == 0.0
             }
         }
+    }
+
+    /// The grid value `value` is (RM-8, SB-6a): the one grid value [`close`] to it, so a value computed in double precision reaches its grid value; `None` when none is, or `value` is not finite. A continuous grid takes any value in its range as itself and snaps a value a hair outside an end to it. Never `-0.0`.
+    pub fn snap(&self, value: f64) -> Option<f64> {
+        let point = match self {
+            Grid::Values(values) => values.iter().copied().min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))?,
+            Grid::Integer { .. } => value.round(),
+            Grid::Step { lo, hi, step: 0.0 } => value.clamp(*lo, *hi),
+            Grid::Step { step, .. } => (value / step).round() * step,
+        };
+        (value.is_finite() && point >= self.min() && point <= self.max() && close(value, point)).then_some(point + 0.0)
     }
 
     /// The nearest grid value, ties to the lower (RM-8).
@@ -156,45 +167,63 @@ pub(crate) fn num(x: f64) -> Scalar {
     Scalar::try_from(x).expect("a profile number is finite")
 }
 
+/// The grid value a request names (RM-8, SB-6a): only a `Num` is within the tolerance of a grid value, an `Int` is exact, as the Kernel's re-match reads it.
+fn snap_num(grid: &Grid, requested: &Scalar) -> Option<f64> {
+    match requested {
+        Scalar::Num(value) => grid.snap(value.get()),
+        _ => None,
+    }
+}
+
 pub(crate) fn coerce_numeric(key: &Key, constraint: &Constraint, grid: &Grid, default: Option<&Value>, whole_hertz: bool) -> Result<(Value, Option<Coercion>), String> {
     let requested_eq = match constraint {
         Constraint::Eq { value } => Some(value),
         _ => None,
     };
     let value = match constraint {
-        Constraint::Eq { value } => {
-            let Some(value) = number(value) else {
+        Constraint::Eq { value: scalar } => {
+            let Some(value) = number(scalar) else {
                 return Err("RM-4: numeric configuration needs a number".to_owned());
             };
-            if whole_hertz && value.fract() != 0.0 {
-                return Err("RM-8: this device represents a rate as whole hertz".to_owned());
+            match snap_num(grid, scalar) {
+                Some(point) => point,
+                None if whole_hertz && value.fract() != 0.0 => return Err("RM-8: this device represents a rate as whole hertz".to_owned()),
+                None => grid.nearest(value).ok_or_else(|| format!("RM-8: {value} is outside {}..{}", grid.min(), grid.max()))?,
             }
-            grid.nearest(value).ok_or_else(|| format!("RM-8: {value} is outside {}..{}", grid.min(), grid.max()))?
         }
-        Constraint::Min { value } => {
-            let value = number(value).ok_or_else(|| "RM-4: expected a number".to_owned())?;
-            grid.at_or_above(value).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
+        Constraint::Min { value: scalar } => {
+            let value = number(scalar).ok_or_else(|| "RM-4: expected a number".to_owned())?;
+            snap_num(grid, scalar).or_else(|| grid.at_or_above(value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
         }
-        Constraint::Max { value } => {
-            let value = number(value).ok_or_else(|| "RM-4: expected a number".to_owned())?;
-            grid.at_or_below(value).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
+        Constraint::Max { value: scalar } => {
+            let value = number(scalar).ok_or_else(|| "RM-4: expected a number".to_owned())?;
+            snap_num(grid, scalar).or_else(|| grid.at_or_below(value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
         }
-        Constraint::Range { min, max } => {
-            let min = bound(min.as_ref(), grid.min())?;
-            let max = bound(max.as_ref(), grid.max())?;
-            grid.at_or_above(min).filter(|value| *value <= max).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
+        Constraint::Range { min: min_scalar, max: max_scalar } => {
+            let min = bound(min_scalar.as_ref(), grid.min())?;
+            let max = bound(max_scalar.as_ref(), grid.max())?;
+            let max_is_num = matches!(max_scalar, Some(Scalar::Num(_)));
+            min_scalar
+                .as_ref()
+                .and_then(|scalar| snap_num(grid, scalar))
+                .or_else(|| grid.at_or_above(min))
+                .filter(|value| *value <= max || max_is_num && close(max, *value))
+                .ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
         }
-        Constraint::Set { values } => values.iter().filter_map(number).find(|value| grid.contains(*value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?,
+        Constraint::Set { values } => values
+            .iter()
+            .find_map(|member| snap_num(grid, member).or_else(|| number(member).filter(|value| matches!(member, Scalar::Int(_)) && grid.contains(*value))))
+            .ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?,
         Constraint::Present {} => default.ok_or_else(|| "RM-5: no default".to_owned())?.as_scalar().and_then(number).ok_or_else(|| "RM-5: numeric default is invalid".to_owned())?,
     };
     let applied = Value::from(num(value));
     let coercion = requested_eq.and_then(|requested| {
-        number(requested).filter(|requested| *requested != value).map(|_| Coercion {
-            key: key.clone(),
-            requested: Value::from(requested.clone()),
-            applied: applied.clone(),
-            reason: "RM-8: nearest grid value".to_owned(),
-        })
+        // SB-6a: the change is judged as the Kernel judges it: a `Num` is its grid value within the tolerance, an `Int` only when numerically equal.
+        let same = match requested {
+            Scalar::Num(requested) => close(requested.get(), value),
+            requested => number(requested) == Some(value),
+        };
+        (!same).then(|| Coercion { key: key.clone(), requested: Value::from(requested.clone()), applied: applied.clone(), reason: "RM-8: nearest grid value".to_owned() })
     });
     Ok((applied, coercion))
 }

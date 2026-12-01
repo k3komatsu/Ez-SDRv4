@@ -3,7 +3,7 @@
 use std::cmp::Ordering::{Equal, Less};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::binding::{AdmissionResult, BindingProfile, CheckStage, Violation, satisfies};
+use crate::binding::{AdmissionResult, BindingProfile, CheckStage, Violation, satisfies, satisfies_applied};
 use crate::module_api::ModuleError;
 use crate::spec::{CapabilityValue, Constraint, ExperimentSpec, Ident, Key, Namespace, Scalar, Value};
 
@@ -160,6 +160,14 @@ pub(super) fn collect_prepare(
                 refused.insert(at);
                 continue;
             }
+            // SB-44, SB-6a: a Provider's coercion that changes nothing is refused under every policy, as at `validate`; a Sink's keeps SB-46's path.
+            if let Some(violation) =
+                super::coercion::no_change(registry, super::coercion::fragment_request(spec, fragment, &c.key), c, &fragment.to_string()).filter(|_| spec.resources.contains_key(fragment))
+            {
+                refused.insert(at);
+                violations.push(violation);
+                continue;
+            }
             // SB-44a: the value a reported coercion applies is the one `coerce` returned for the key at `validate`, or, for a key with no preview (a Sink's), the report's own `effective` value for it, which a coercion's report must carry.
             let effective = r.effective.get(&c.key);
             let wrong = match preview_for(admission, fragment, &c.key).map(|p| (&p.applied, "`coerce` returned")).or(effective.map(|v| (v, "its effective is"))) {
@@ -290,7 +298,11 @@ pub(super) fn collect_prepare(
             let Some(applied) = report.effective.get(key) else {
                 continue;
             };
-            let satisfied = applied.as_scalar().is_some_and(|value| satisfies(constraint, &CapabilityValue::One { value: value.clone() }).unwrap_or(false));
+            // SB-6a: for a coercible key, an applied `Num` within the tolerance of the request is the request; a key SB-7 keeps from a Provider's reinterpretation is judged exactly.
+            let tolerant = matches!(registry.key_decl(key), Some(decl) if decl.coercible);
+            let satisfied = applied
+                .as_scalar()
+                .is_some_and(|value| if tolerant { satisfies_applied(constraint, value) } else { satisfies(constraint, &CapabilityValue::One { value: value.clone() }) }.unwrap_or(false));
             if !satisfied {
                 violations.push(Violation {
                     check: Namespace::parse("ezsdr.effective").expect("a valid literal"),

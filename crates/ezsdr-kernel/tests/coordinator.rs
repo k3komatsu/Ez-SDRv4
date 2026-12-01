@@ -1375,6 +1375,124 @@ fn rs_17_a_scheduled_rate_change_under_reject_is_refused() {
     assert!(failure(&run.finish_checked()).contains("SB-46"));
 }
 
+/// A Session on `test.grid` snapping to multiples of 20 (SB-6a's tests of KC-24 step 10).
+fn grid_session(provider: TestProvider, probe: &Probe) -> ezsdr_kernel::coordinator::RunHandle {
+    let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
+    assembly.registry = run_registry_classed();
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", provider, probe)));
+    connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap()
+}
+
+fn set_parameter(run: &mut ezsdr_kernel::coordinator::RunHandle, name: &str, value: f64) -> ezsdr_kernel::session::LogEntry {
+    run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(name).unwrap(), value: Value::num(value).unwrap() }, None).unwrap()
+}
+
+#[test]
+fn kc_24_a_session_update_within_the_tolerance_is_no_coercion() {
+    // SB-6a: 20·(1 + 0.9e-12) is the grid value 20. The Provider's `coerce` answers 20 and reports nothing, so the Kernel records no coercion and no warning; the Provider is sent 20, the configuration holds 20 to the bit, and the log keeps what was asked.
+    let probe = Probe::new();
+    let mut run = grid_session(TestProvider::new("radio", 2).with_grid(20.0), &probe);
+    let asked = 20.0 * (1.0 + 0.9e-12);
+    assert_ne!(asked, 20.0);
+    let entry = set_parameter(&mut run, "test.grid", asked);
+    assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, ref dispatched } if coercions.is_empty() && warnings.is_empty() && dispatched.len() == 1), "{entry:?}");
+    assert_eq!(
+        entry.action,
+        SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(asked).unwrap() },
+        "the log keeps the asked value"
+    );
+    assert!(probe.lines().iter().any(|line| line == "p:update:test.grid=20.0"), "{:?}", probe.lines());
+    let held = &run.effective()[&Ident::parse("radio").unwrap()][&Key::parse("test.grid").unwrap()];
+    assert_eq!(held, &Value::num(20.0).unwrap());
+    assert!(matches!(held, Value::Scalar(Scalar::Num(x)) if x.get().to_bits() == 20.0f64.to_bits()));
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_24_a_session_update_beyond_the_tolerance_is_a_coercion() {
+    // 20·(1 + 1e-9) is not the grid value: one coercion and, under a Session's `warn`, its warning. A key SB-7 keeps from reinterpretation is judged exactly: `test.gain` asked 1.0 and answered one part in 1e13 more is a coercion too.
+    let probe = Probe::new();
+    let mut run = grid_session(TestProvider::new("radio", 2).with_grid(20.0).with_applied("test.gain", Value::num(1.0 + 1e-13).unwrap()), &probe);
+    let asked = 20.0 * (1.0 + 1e-9);
+    let entry = set_parameter(&mut run, "test.grid", asked);
+    assert!(
+        matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, .. } if coercions.len() == 1 && coercions[0].requested == Value::num(asked).unwrap() && coercions[0].applied == Value::num(20.0).unwrap() && warnings.len() == 1),
+        "{entry:?}"
+    );
+    let entry = set_parameter(&mut run, "test.gain", 1.0);
+    assert!(
+        matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, .. } if coercions.len() == 1 && coercions[0].key == Key::parse("test.gain").unwrap() && warnings.len() == 1),
+        "{entry:?}"
+    );
+    assert_eq!(run.effective()[&Ident::parse("radio").unwrap()][&Key::parse("test.gain").unwrap()], Value::num(1.0 + 1e-13).unwrap(), "the applied value replaces the asked one");
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_24_a_provider_that_reports_a_coercion_of_no_change_is_refused_at_runtime() {
+    // SB-44, SB-6a: the Kernel is the one judge of what a coercion is, at a runtime update as at `validate`: the report is refused and nothing is dispatched.
+    let probe = Probe::new();
+    let mut run = grid_session(TestProvider::new("radio", 2).with_no_change_coercion(support::NoChangeAt::Coerce), &probe);
+    let entry = set_parameter(&mut run, "test.grid", 20.0);
+    assert!(
+        matches!(entry.outcome, Outcome::Rejected { ref violations } if violations.iter().any(|v| v.check == ns("ezsdr.coercion") && v.reason.starts_with("SB-44: ") && v.reason.contains("no change under SB-6a"))),
+        "{entry:?}"
+    );
+    assert!(!probe.lines().iter().any(|line| line.starts_with("p:update:")), "{:?}", probe.lines());
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_24_a_no_change_coercion_after_a_real_one_is_refused_at_runtime() {
+    // Every coercion a Provider reports for the key is judged: a real change listed first does not hide a report that changes nothing.
+    let probe = Probe::new();
+    let mut run = grid_session(TestProvider::new("radio", 2).with_no_change_coercion(support::NoChangeAt::CoerceAfterAnother), &probe);
+    let entry = set_parameter(&mut run, "test.grid", 20.0);
+    assert!(matches!(entry.outcome, Outcome::Rejected { ref violations } if violations.iter().any(|v| v.check == ns("ezsdr.coercion") && v.reason.contains("no change under SB-6a"))), "{entry:?}");
+    assert!(!probe.lines().iter().any(|line| line.starts_with("p:update:")), "{:?}", probe.lines());
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_24_a_registered_check_judges_the_grid_value_and_records_the_asked_one() {
+    // SB-6a: step 12's `proposed` is the applied grid value (20), and the violation's `requested` is the Action's own value, not the grid value. With the ceiling just under 20 the check refuses, so the payload it saw is in its reason.
+    let mut profile = profile_one();
+    profile["environment"] = serde_json::json!({ "test.limits": { "max_grid": 19.9 } });
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.registry = run_registry_classed();
+    assembly.checks = run_checks(true);
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_grid(20.0)));
+    let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
+    let asked = 20.0 * (1.0 + 0.9e-12);
+    let entry = set_parameter(&mut run, "test.grid", asked);
+    let Outcome::Rejected { violations } = &entry.outcome else { panic!("the grid value is over the ceiling: {:?}", entry.outcome) };
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].requested, Some(Value::num(asked).unwrap()), "the Action's value, not the grid value");
+    assert!(violations[0].reason.contains("test.grid 20 exceeds the declared ceiling 19.9"), "the check judged the grid value: {:?}", violations[0]);
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_24_a_scheduled_update_within_the_tolerance_is_admitted_under_reject() {
+    // The schedule's `UpdateParameter` takes the same path under the key's default `reject`: 20·(1 + 0.9e-12) is the grid value and is admitted; 20·(1 + 1e-9) is a coercion and `reject` refuses it.
+    let run_with = |value: f64| {
+        let mut spec = spec_one();
+        let radio = serde_json::to_value(support::target("radio")).unwrap();
+        spec["schedule"] = serde_json::json!([{ "at": { "clock": "radio", "offset_ticks": 0 }, "action": { "kind": "update_parameter", "target": radio, "key": "test.grid", "value": value } }]);
+        let probe = Probe::new();
+        let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
+        assembly.registry = run_registry_classed();
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2).with_grid(20.0), &probe).declaring("radio/rx", 1, 1)));
+        start_spec_run(&spec, &profile_one(), assembly).unwrap()
+    };
+    let run = run_with(20.0 * (1.0 + 0.9e-12));
+    assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
+    let _ = run.finish_checked();
+    let run = run_with(20.0 * (1.0 + 1e-9));
+    assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Arm, .. } }));
+    assert!(failure(&run.finish_checked()).contains("SB-46"));
+}
+
 #[test]
 fn rs_17_a_session_change_beyond_a_joint_limit_is_refused() {
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;

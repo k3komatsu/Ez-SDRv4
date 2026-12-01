@@ -1352,6 +1352,21 @@ fn ur_11_coerce_is_the_descriptions() {
 }
 
 #[test]
+fn ur_11_a_rate_within_a_relative_1e_12_of_a_grid_value_is_that_value() {
+    // RM-8: the grid value is applied exactly and nothing is recorded; 1e-9 off is still coerced.
+    let radio = provider();
+    let key = Key::parse("radio.rx.s0.sample_rate_hz").unwrap();
+    let (grid_rate, computed) = (200e6 / 11.0, 1.0 / (11.0 / 200e6));
+    assert_ne!(computed, grid_rate, "the request is 1 ulp off the grid value");
+    let report = radio.coerce(&request(&[("radio.rx.s0.sample_rate_hz", Scalar::try_from(computed).unwrap())])).unwrap();
+    assert_eq!(report.applied[&key], Value::num(grid_rate).unwrap());
+    assert!(report.coercions.is_empty() && report.rejected.is_empty(), "{report:?}");
+    let report = radio.coerce(&request(&[("radio.rx.s0.sample_rate_hz", Scalar::try_from(grid_rate * (1.0 + 1e-9)).unwrap())])).unwrap();
+    assert_eq!(report.applied[&key], Value::num(grid_rate).unwrap());
+    assert_eq!(report.coercions.len(), 1, "{report:?}");
+}
+
+#[test]
 fn ur_11_a_transmit_rate_below_one_msps_is_rejected() {
     // KL-40: a transmit stream on `x3xx` starts at 1 MS/s: 0.5 MS/s is rejected, not coerced to it; receive keeps 0.5 MS/s.
     let radio = provider();

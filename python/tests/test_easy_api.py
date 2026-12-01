@@ -974,6 +974,16 @@ class EasyApi(unittest.TestCase):
         preview = sdr.manifest["admission"]["coercions_preview"]
         self.assertEqual([p for p in preview if p["coercion"]["key"] == "radio.rx.s0.sample_rate_hz"], [], "a rate on the grid is not coerced")
 
+    def test_ea_16_a_rate_one_ulp_off_a_grid_point_is_that_grid_point(self) -> None:
+        # RM-8: a rate computed in Python, 1/(11/200e6), is one ulp off 200e6/11 and is that grid rate: nothing is coerced, and the Manifest's Spec still holds what was written (so no client rounding made it pass).
+        rate = 1 / (11 / 200e6)
+        self.assertNotEqual(rate, 200e6 / 11)
+        with ezsdr.connect(rx={0: ezsdr.Stream([0], sample_rate=rate)}, tx={}, runs_dir=self.runs) as sdr:
+            self.assertEqual(sdr.rx.sample_rate, 200e6 / 11)
+        manifest = sdr.manifest
+        self.assertEqual([p for p in manifest["admission"]["coercions_preview"] if p["coercion"]["key"] == "radio.rx.s0.sample_rate_hz"], [])
+        self.assertEqual(manifest["spec"]["body"]["resources"]["radio"]["requires"]["radio.rx.s0.sample_rate_hz"]["value"], rate)
+
     def test_ea_16_connect_refuses_the_duplex_antenna_conflict(self) -> None:
         # RM-31: a transmit channel in a stream and its board's receive antenna on TX/RX.
         with self.assertRaises(ezsdr.RunEnded) as raised:

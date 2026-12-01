@@ -176,6 +176,87 @@ fn rm_08_nearest_rounds_to_the_grid_with_ties_to_the_lower_and_is_none_off_eithe
     assert_eq!(nearest("step", 9.0), Some(9.0));
 }
 
+fn next_up(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() + 1)
+}
+
+#[test]
+fn rm_08_snap() {
+    // RM-8, SB-6a: the grid value `close` to the request, itself exactly, whatever the grid; never off the grid, never `-0.0`.
+    let off = |value: f64, relative: f64| value * (1.0 + relative);
+    // A `Values` grid, a stepped one and an integer one: just inside the tolerance (both signs) is the grid value, just outside is none, and the ends count.
+    let values = Grid::Values(vec![1.0, 2.5, 4.0, 18181818.181818184]);
+    let stepped = Grid::Step { lo: 3.0, hi: 9.0, step: 1.5 };
+    let integer = Grid::Integer { lo: 2, hi: 5 };
+    for (grid, points) in [(&values, vec![1.0, 2.5, 4.0, 18181818.181818184]), (&stepped, vec![3.0, 4.5, 9.0]), (&integer, vec![2.0, 3.0, 5.0])] {
+        for point in points {
+            assert_eq!(grid.snap(point), Some(point), "{grid:?}: a grid value is itself");
+            for relative in [0.9e-12, -0.9e-12] {
+                assert_eq!(grid.snap(off(point, relative)), Some(point), "{grid:?} {point}: {relative:e} off");
+            }
+            for relative in [1.1e-12, -1.1e-12, 1e-9] {
+                assert_eq!(grid.snap(off(point, relative)), None, "{grid:?} {point}: {relative:e} off");
+            }
+        }
+    }
+    assert_eq!((values.snap(2.0), stepped.snap(3.75), integer.snap(2.5)), (None, None, None), "between two grid values");
+    // Near zero the absolute floor decides, and the value applied is `+0.0`.
+    let gain = Grid::Step { lo: 0.0, hi: 31.5, step: 0.5 };
+    for request in [-2.8e-17, 0.9e-12, -0.0, 0.0] {
+        let snapped = gain.snap(request).unwrap_or_else(|| panic!("{request:e}"));
+        assert_eq!(snapped.to_bits(), 0, "{request:e}: a grid value of 0 is never -0.0");
+    }
+    assert_eq!(gain.snap(next_up(1e-12)), None);
+    assert_eq!(Grid::Values(vec![0.0]).snap(-2.8e-17).map(f64::to_bits), Some(0), "a BasicRX's single gain");
+    // A continuous grid takes a value in its range as itself and snaps a value a hair outside an end to it.
+    let continuous = Grid::Step { lo: 1.0, hi: 4.0, step: 0.0 };
+    assert_eq!((continuous.snap(2.7), continuous.snap(next_up(2.7))), (Some(2.7), Some(next_up(2.7))), "an interior value applies as itself");
+    assert_eq!((continuous.snap(off(4.0, 0.9e-12)), continuous.snap(off(1.0, -0.9e-12))), (Some(4.0), Some(1.0)), "an end within the tolerance");
+    assert_eq!((continuous.snap(off(4.0, 1.1e-12)), continuous.snap(off(1.0, -1.1e-12))), (None, None));
+    // The ends of a discrete grid: a value a hair past one is the end, farther is out.
+    assert_eq!((values.snap(off(1.0, -0.9e-12)), values.snap(off(1.0, -1.1e-12))), (Some(1.0), None));
+    // Not finite: none.
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for grid in [&values, &stepped, &integer, &continuous] {
+            assert_eq!(grid.snap(value), None, "{grid:?} {value}");
+        }
+    }
+    // The X3xx rate grid: both ulp directions (N = 3 above its grid value, N = 11 below), and 1e-9 off is not it.
+    let rates = Grid::Values(x3xx::rates(200_000_000));
+    for n in [3.0, 11.0] {
+        let computed = 1.0 / (n / 200e6);
+        assert_ne!(computed, 200e6 / n, "N = {n}: the request is not the grid value");
+        assert_eq!(rates.snap(computed), Some(200e6 / n), "N = {n}");
+        assert_eq!(rates.snap(off(200e6 / n, 1e-9)), None, "N = {n}");
+    }
+    assert_eq!((1.0 / (3.0 / 200e6) > 200e6 / 3.0, 1.0 / (11.0 / 200e6) < 200e6 / 11.0), (true, true));
+    // `contains` stays exact: bench-frozen code calls it.
+    assert!(!rates.contains(1.0 / (11.0 / 200e6)));
+}
+
+#[test]
+fn rm_08_a_tolerance_ball_holds_one_grid_value_on_every_profile_grid() {
+    // SB-6a: two grid values within a tolerance of one request would make "the grid value it is" ambiguous. Adjacent values are checked against both radii (their balls do not touch); a stepped or integer grid by its step and its largest value.
+    let radius = |value: f64| (1e-12 * value.abs()).max(1e-12);
+    let mut grids = vec![Grid::Values(x3xx::rates(200_000_000)), Grid::Values(x3xx::tx_rates(200_000_000)), Grid::Integer { lo: 1, hi: 1_000_000_000 }];
+    for front_end in [FrontEnd::Ubx, FrontEnd::Obx, FrontEnd::Cbx, FrontEnd::BasicRx, FrontEnd::LfRx, FrontEnd::BasicTx, FrontEnd::LfTx] {
+        grids.push(front_end.frequency(200_000_000));
+        grids.push(front_end.gain());
+    }
+    for grid in &grids {
+        match grid {
+            Grid::Values(values) => {
+                for pair in values.windows(2) {
+                    assert!(pair[1] - pair[0] > radius(pair[0]) + radius(pair[1]), "{} and {} are in one ball", pair[0], pair[1]);
+                }
+            }
+            Grid::Integer { hi, .. } => assert!(1.0 > 2.0 * radius(*hi as f64), "{grid:?}"),
+            Grid::Step { hi, step, .. } if *step != 0.0 => assert!(*step > 2.0 * radius(*hi), "{grid:?}"),
+            Grid::Step { .. } => {}
+        }
+    }
+}
+
 #[test]
 fn rm_08_at_or_above_and_at_or_below_return_the_bound_itself_when_it_is_on_the_grid() {
     // (grid, bound, least value at or above it, greatest value at or below it): the bound on the grid is both; between two values, the one on each side; outside the grid, the end on one

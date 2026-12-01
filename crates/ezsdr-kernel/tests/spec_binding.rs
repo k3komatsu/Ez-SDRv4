@@ -2046,19 +2046,27 @@ fn sb_30_prepare_runs_the_checks_against_the_applied_configuration() {
     // SB-46 names "the stage", not "the validate stage": a coercion on a `reject`
     // key reported by `prepare` is refused here too.
     let coercing = PrepareReport {
-        effective: [(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(),
-        coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() }],
+        effective: [(key("test.grid"), Value::num(40.0).unwrap())].into_iter().collect(),
+        coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(40.0).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
     };
     // SB-46 names "the stage", not "the validate stage". To reach the **prepare**
     // stage the Spec must pass `validate` — so it asks for a value the node satisfies
     // **directly** (20.0 is in the declared grid), `coerce` is called (SB-7) and returns
     // no coercion for 20.0, so nothing is previewed — and the Provider then declares a
-    // coercion at `prepare`. The report asks the same 20.0, so SB-44 does not refuse it
-    // (a differing claim is that rule's), and `test.grid`'s Vocabulary default is `reject`.
+    // coercion at `prepare`. The Spec asks a range, which the node satisfies directly and
+    // which `coerce` previews nothing for, so no exact request is there to contradict (a
+    // differing claim is SB-44's) and the coercion's 40.0 is an `effective` the range admits; a
+    // coercion that changed nothing would be refused by SB-6a before the policy was read, and
+    // `test.grid`'s Vocabulary default is `reject`.
     let bare = profile_binding(&["radio"]);
     let mut defaulted = spec_with([(id("radio"), resource("test.device", &[]))].into_iter().collect());
-    defaulted.resources.get_mut(&id("radio")).expect("present").requires.insert(key("test.grid"), Constraint::Eq { value: Scalar::try_from(20.0).unwrap() });
+    defaulted
+        .resources
+        .get_mut(&id("radio"))
+        .expect("present")
+        .requires
+        .insert(key("test.grid"), Constraint::Range { min: Some(Scalar::try_from(19.0).unwrap()), max: Some(Scalar::try_from(41.0).unwrap()) });
     let failed = prepared(vec![(id("radio"), Ok(coercing.clone()))], &fx, &defaulted, &bare, &providers).expect_err("`test.grid` defaults to `reject`");
     assert!(
         matches!(&failed, ezsdr_kernel::plan::PrepareError::Violations(v)
@@ -2156,6 +2164,29 @@ fn sb_46_a_rejected_coercion_of_a_sink_records_its_params_value_at_prepare() {
     assert_eq!(refused[0].requested, Some(Value::num(40.0).unwrap()), "the output's own param");
     assert!(refused[0].reason.starts_with("SB-46: "), "{v:?}");
     assert!(refused[0].reason.contains("Num(Finite(20.0))"), "the reason keeps the applied value: {v:?}");
+}
+
+#[test]
+fn sb_6a_a_sinks_coercion_keeps_sb_46s_path_even_when_it_changes_nothing() {
+    // SB-6a's refusal of a coercion that is no change is of a Provider's report. A Sink's `test.grid` param 40.0, reported as 40.0 → next_up(40.0) with a matching `effective`, is SB-46's under `accept`: accepted and recorded.
+    let mut spec = minimal_spec();
+    let mut rec = output("rec");
+    rec.params.insert(key("test.grid"), Value::num(40.0).unwrap());
+    spec.outputs.push(rec);
+    spec.policies.coercion.insert(key("test.grid"), CoercionPolicy::Accept);
+    let mut profile = profile_binding(&["radio"]);
+    profile.bindings.insert(id("rec"), bind("ezsdr.test.sink"));
+    let sink = cf32_sink();
+    let mut fx = Fixture::new();
+    fx.sinks.insert(id("rec"), &sink);
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &p);
+    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let changed = next_up(40.0);
+    let coercion = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(40.0).unwrap(), applied: Value::num(changed).unwrap(), reason: "a change of one ulp".to_owned() };
+    let rec_report = PrepareReport { effective: [(key("test.grid"), Value::num(changed).unwrap())].into_iter().collect(), coercions: vec![coercion], warnings: Vec::new() };
+    let reports = prepared(vec![(id("radio"), Ok(empty())), (id("rec"), Ok(rec_report))], &fx, &spec, &profile, &providers).expect("a Sink's coercion is SB-46's, and `accept` takes it");
+    assert_eq!(reports[&id("rec")].coercions.len(), 1, "and records it");
 }
 
 #[test]
@@ -2300,15 +2331,18 @@ fn sb_44_a_coercion_that_applies_another_value_than_coerce_returned_is_refused_a
 
 #[test]
 fn sb_44_a_coercion_with_no_preview_applies_the_reports_effective_value() {
-    // SB-44a: with no preview for the key (the node satisfies 20.0 directly) the
+    // SB-44a: with no preview for the key (the node satisfies the range directly) the
     // coercion's `applied` is compared with the report's own `effective` value: 40.0
     // against 20.0 is refused alone (under `reject` the policy loop does not add SB-46's
-    // refusal), a coercion that agrees is not.
+    // refusal), a coercion that agrees is not. A range asks no one value, so the refusal's
+    // `requested` is absent (SB-6).
     let fx = Fixture::new();
     let profile = profile_binding(&["radio"]);
     let p = TestProvider::new("radio", 2).with_grid(20.0);
     let providers = one_provider("radio", &p);
-    let mut spec = spec_with([(id("radio"), resource("test.device", &[("test.grid", Constraint::Eq { value: Scalar::try_from(20.0).unwrap() })]))].into_iter().collect());
+    let mut spec = spec_with(
+        [(id("radio"), resource("test.device", &[("test.grid", Constraint::Range { min: Some(Scalar::try_from(19.0).unwrap()), max: Some(Scalar::try_from(41.0).unwrap()) })]))].into_iter().collect(),
+    );
     spec.policies.coercion.insert(key("test.grid"), CoercionPolicy::Accept);
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
     assert!(admission.coercions_preview.is_empty(), "{:?}", admission.coercions_preview);
@@ -2316,19 +2350,19 @@ fn sb_44_a_coercion_with_no_preview_applies_the_reports_effective_value() {
     rejecting.policies.coercion.insert(key("test.grid"), CoercionPolicy::Reject);
     let rejecting_admission = validate(&rejecting, &profile, &fx.inputs(&providers)).expect("validates");
     assert!(rejecting_admission.is_admitted(), "{rejecting_admission:?}");
-    let report = |applied: f64| PrepareReport {
-        effective: [(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(),
+    let report = |effective: f64, applied: f64| PrepareReport {
+        effective: [(key("test.grid"), Value::num(effective).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(applied).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
     };
-    collect_prepare(vec![(id("radio"), Ok(report(20.0)))], &spec, &profile, &fx.inputs(&providers), &admission).expect("a coercion that agrees with `effective` stays accepted");
-    let failed = collect_prepare(vec![(id("radio"), Ok(report(40.0)))], &rejecting, &profile, &fx.inputs(&providers), &rejecting_admission)
+    collect_prepare(vec![(id("radio"), Ok(report(40.0, 40.0)))], &spec, &profile, &fx.inputs(&providers), &admission).expect("a coercion that agrees with `effective` stays accepted");
+    let failed = collect_prepare(vec![(id("radio"), Ok(report(20.0, 40.0)))], &rejecting, &profile, &fx.inputs(&providers), &rejecting_admission)
         .expect_err("the coercion's `applied` is not the report's `effective`");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert_eq!(v.len(), 1, "{v:?}");
     assert!(v[0].reason.starts_with("SB-44a: ") && v[0].reason.contains("its effective is"), "{v:?}");
     assert_eq!(v[0].check, ns("ezsdr.coercion"));
-    assert_eq!(v[0].requested, Some(Value::num(20.0).unwrap()));
+    assert_eq!(v[0].requested, None, "a range asks no one value");
     assert!(v[0].reason.contains("Num(Finite(40.0))"), "the reason carries the reported value: {v:?}");
 }
 
@@ -5499,4 +5533,297 @@ fn sb_02a_a_numbered_key_resolves_its_policy_by_the_concrete_key() {
     let refused = validate(&on_item1, &profile, &fx.inputs(&providers)).expect("validates");
     assert!(!refused.is_admitted());
     assert!(refused.violations.iter().any(|v| v.key == Some(key("test.item1"))), "{:?}", refused.violations);
+}
+
+// ---------------------------------------------------------------- SB-6a: an applied value within the tolerance of the request
+
+fn next_up(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() + 1)
+}
+
+fn next_down(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() - 1)
+}
+
+fn num(x: f64) -> Scalar {
+    Scalar::try_from(x).unwrap()
+}
+
+fn eq_num(x: f64) -> Constraint {
+    Constraint::Eq { value: num(x) }
+}
+
+fn effective_of(pairs: &[(&str, f64)]) -> PrepareReport {
+    PrepareReport { effective: pairs.iter().map(|(k, v)| (key(k), Value::num(*v).unwrap())).collect(), coercions: Vec::new(), warnings: Vec::new() }
+}
+
+fn one_resource_spec(requires: &[(&str, Constraint)], policy: Option<CoercionPolicy>) -> ExperimentSpec {
+    let mut spec = spec_with([(id("radio"), resource("test.device", requires))].into_iter().collect());
+    if let Some(policy) = policy {
+        for (name, _) in requires {
+            spec.policies.coercion.insert(key(name), policy);
+        }
+    }
+    spec
+}
+
+/// The violations of a `collect_prepare` that failed.
+fn violations_of(failed: ezsdr_kernel::plan::PrepareError) -> Vec<ezsdr_kernel::binding::Violation> {
+    let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
+    v
+}
+
+#[test]
+fn sb_6a_the_relation() {
+    // (asked, applied, close): the relation is `|a − b| ≤ max(1e-12 · max(|a|, |b|), 1e-12)`. The rows at the boundary are exact: 1e12 − 1 is 1.0 away, which is the radius 1e12 gives, and the value before it is farther; 0 and 1e-12 are the radius at 0 and the next representable value is outside.
+    let g = 200e6 / 11.0;
+    let cases: &[(f64, f64, bool)] = &[
+        (0.0, 1e-12, true),
+        (0.0, next_up(1e-12), false),
+        (1e12, 1e12 - 1.0, true),
+        (1e12, next_down(1e12 - 1.0), false),
+        (-2.8e-17, 0.0, true),
+        (-0.0, 0.0, true),
+        (1e-9, 1.0005e-9, true),
+        (g * (1.0 + 0.9e-12), g, true),
+        (g * (1.0 - 0.9e-12), g, true),
+        (g * (1.0 + 1.1e-12), g, false),
+        (1.0 / (11.0 / 200e6), g, true),
+        (1e9 * (1.0 + 1e-9), 1e9, false),
+    ];
+    for &(a, b, want) in cases {
+        assert_eq!(ezsdr_kernel::spec::close(a, b), want, "close({a:e}, {b:e})");
+        assert_eq!(ezsdr_kernel::spec::close(b, a), want, "close({b:e}, {a:e}): the relation is symmetric");
+        let (sa, sb) = (num(a), num(b));
+        assert_eq!(sa.cmp_applied(&sb) == Some(std::cmp::Ordering::Equal), want, "cmp_applied({a:e}, {b:e})");
+        if !want {
+            assert_eq!(sa.cmp_applied(&sb), sa.partial_cmp(&sb), "outside the tolerance the order is the exact one");
+        }
+    }
+    // Only `Num` against `Num` is tolerant: an integer is exact, and the kinds that do not compare still do not.
+    assert_ne!(Scalar::from(10_i64.pow(15)).cmp_applied(&num(1e15 + 0.25)), Some(std::cmp::Ordering::Equal));
+    assert_ne!(Scalar::from(3).cmp_applied(&num(3.0000000000001)), Some(std::cmp::Ordering::Equal));
+    assert_eq!(Scalar::from(3).cmp_applied(&num(3.0)), Some(std::cmp::Ordering::Equal));
+    assert_eq!(Scalar::from(3).cmp_applied(&Scalar::from(4)), Some(std::cmp::Ordering::Less));
+    assert_eq!(Scalar::from("a".to_owned()).cmp_applied(&num(1.0)), None);
+    assert_eq!(Scalar::from(true).cmp_applied(&Scalar::from(false)), Some(std::cmp::Ordering::Greater));
+}
+
+#[test]
+fn sb_6a_is_not_equality() {
+    // Not an equivalence, and not `PartialEq`: SB-6's equality, hashes and canonical forms stay exact.
+    let g = 200e6 / 11.0;
+    let (above, below) = (g * (1.0 + 0.9e-12), g * (1.0 - 0.9e-12));
+    assert!(num(above).cmp_applied(&num(g)) == Some(std::cmp::Ordering::Equal) && num(below).cmp_applied(&num(g)) == Some(std::cmp::Ordering::Equal));
+    assert_ne!(num(above).cmp_applied(&num(below)), Some(std::cmp::Ordering::Equal), "two values each within the tolerance of a third need not be within it of each other");
+    assert_ne!(num(g), num(next_up(g)), "`PartialEq` is exact");
+    assert_ne!(Value::num(g).unwrap(), Value::num(next_up(g)).unwrap());
+    let written = |x: f64| ezsdr_kernel::hash::canonical_json(&serde_json::to_value(Value::num(x).unwrap()).unwrap()).unwrap();
+    assert_ne!(written(g), written(next_up(g)), "the canonical form is the document's");
+    let spec_of = |x: f64| one_resource_spec(&[("test.grid", eq_num(x))], None);
+    assert_ne!(
+        ezsdr_kernel::hash::canonical_json(&serde_json::to_value(spec_of(g)).unwrap()).unwrap(),
+        ezsdr_kernel::hash::canonical_json(&serde_json::to_value(spec_of(next_up(g))).unwrap()).unwrap(),
+        "two Specs one ulp apart are two documents"
+    );
+}
+
+#[test]
+fn sb_6a_validate_matching_stays_exact() {
+    // The capability matcher is SB-6's: a request one ulp off a declared value is not satisfied by it, whatever the declaration's shape.
+    let off = next_up(20.0);
+    let declared = [CapabilityValue::One { value: num(20.0) }, CapabilityValue::AnyOf { values: vec![num(10.0), num(20.0)] }, CapabilityValue::Range { min: num(20.0), max: num(20.0) }];
+    for capability in &declared {
+        for constraint in [eq_num(off), Constraint::Range { min: Some(num(off)), max: Some(num(off)) }, Constraint::Set { values: vec![num(off)] }] {
+            assert!(!satisfies(&constraint, capability).unwrap(), "{constraint:?} against {capability:?}");
+        }
+    }
+    assert!(!satisfies(&Constraint::Min { value: num(off) }, &declared[0]).unwrap());
+}
+
+#[test]
+fn sb_7_a_one_ulp_eq_on_a_non_coercible_key_is_refused_at_validate() {
+    // `test.gain` is a number the Vocabulary does not make coercible: no Provider may reinterpret it, so the request one ulp off its declared value is refused without a `coerce` that could snap it.
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let p = TestProvider::new("radio", 2).with_declared("test.gain", CapabilityValue::One { value: num(1.0) });
+    let providers = one_provider("radio", &p);
+    let spec = one_resource_spec(&[("test.gain", eq_num(next_up(1.0)))], None);
+    let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+    assert!(admission.rejected.iter().any(|r| r.key == key("test.gain") && r.reason.starts_with("SB-7: ")), "{admission:?}");
+    assert!(validate(&one_resource_spec(&[("test.gain", eq_num(1.0))], None), &profile, &fx.inputs(&providers)).unwrap().is_admitted());
+}
+
+#[test]
+fn ma_12_a_rematch_accepts_an_effective_within_the_tolerance_and_refuses_beyond() {
+    // A value a Provider applied within the tolerance of the request is the request: no coercion is previewed or reported, and `reject` has nothing to refuse. Beyond it the re-match refuses with the Spec's `Eq`, and the 18 → 20 change a Provider makes silently is one such.
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let p = TestProvider::new("radio", 2).with_grid(20.0);
+    let providers = one_provider("radio", &p);
+    for policy in [Some(CoercionPolicy::Accept), Some(CoercionPolicy::Warn), Some(CoercionPolicy::Reject), None] {
+        let spec = one_resource_spec(&[("test.grid", eq_num(20.0 * (1.0 + 0.9e-12)))], policy);
+        let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+        assert!(admission.is_admitted() && admission.coercions_preview.is_empty(), "{policy:?}: {admission:?}");
+        let ok = collect_prepare(vec![(id("radio"), Ok(effective_of(&[("test.grid", 20.0)])))], &spec, &profile, &fx.inputs(&providers), &admission).unwrap_or_else(|e| panic!("{policy:?}: {e:?}"));
+        assert_eq!(ok[&id("radio")].effective[&key("test.grid")], Value::num(20.0).unwrap(), "{policy:?}");
+        assert!(ok[&id("radio")].coercions.is_empty() && ok[&id("radio")].warnings.is_empty());
+    }
+    // The Spec asks 20 exactly and the node declares a range, so nothing is previewed, narrowing admits what is reported and the re-match alone judges it.
+    let ranged = TestProvider::new("radio", 2).with_grid(20.0).with_declared("test.grid", CapabilityValue::Range { min: num(0.0), max: num(100.0) });
+    let ranged_providers = one_provider("radio", &ranged);
+    let exact = one_resource_spec(&[("test.grid", eq_num(20.0))], None);
+    let admission = validate(&exact, &profile, &fx.inputs(&ranged_providers)).expect("validates");
+    for (reported, refused) in [(20.0 * (1.0 + 0.9e-12), false), (20.0 * (1.0 + 1.1e-12), true), (20.0 * (1.0 + 1e-9), true), (18.0, true)] {
+        let result = collect_prepare(vec![(id("radio"), Ok(effective_of(&[("test.grid", reported)])))], &exact, &profile, &fx.inputs(&ranged_providers), &admission);
+        if refused {
+            let v = violations_of(result.expect_err("beyond the tolerance"));
+            let rematch = v.iter().find(|x| x.reason.starts_with("MA-12 (re-match)")).unwrap_or_else(|| panic!("{reported}: {v:?}"));
+            assert_eq!((rematch.key.clone(), rematch.requested.clone()), (Some(key("test.grid")), Some(Value::num(20.0).unwrap())), "{reported}");
+        } else {
+            assert!(result.is_ok(), "{reported}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn ma_12_a_rematch_reads_bounds_and_sets_with_the_same_relation() {
+    // Declared as a range so that narrowing admits the reported value and only the re-match judges it.
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let p = TestProvider::new("radio", 2).with_declared("test.grid", CapabilityValue::Range { min: num(0.0), max: num(100.0) });
+    let providers = one_provider("radio", &p);
+    let judged = |constraint: Constraint, reported: f64| {
+        let spec = one_resource_spec(&[("test.grid", constraint)], Some(CoercionPolicy::Accept));
+        let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+        collect_prepare(vec![(id("radio"), Ok(effective_of(&[("test.grid", reported)])))], &spec, &profile, &fx.inputs(&providers), &admission).is_ok()
+    };
+    let (inside, outside) = (1.0 - 0.9e-12, 1.0 - 1.1e-12);
+    assert!(judged(Constraint::Min { value: num(20.0) }, 20.0 * inside) && !judged(Constraint::Min { value: num(20.0) }, 20.0 * outside));
+    assert!(judged(Constraint::Max { value: num(20.0) }, 20.0 / inside) && !judged(Constraint::Max { value: num(20.0) }, 20.0 / outside));
+    let range = Constraint::Range { min: Some(num(10.0)), max: Some(num(20.0)) };
+    assert!(judged(range.clone(), 20.0 / inside) && judged(range.clone(), 10.0 * inside) && !judged(range.clone(), 20.0 / outside) && !judged(range, 10.0 * outside));
+    let set = Constraint::Set { values: vec![num(20.0), num(30.0)] };
+    assert!(judged(set.clone(), 30.0 / inside) && !judged(set, 30.0 / outside));
+}
+
+#[test]
+fn ma_12_a_rematch_is_exact_for_a_non_coercible_or_extension_key() {
+    // SB-7 keeps a Provider from reinterpreting these, so a value one tolerance off what was asked is an undeclared change: refused, exactly. Both are declared as ranges so that narrowing admits it.
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let ext = "ext.ezsdr.test.provider.thing";
+    let p =
+        TestProvider::new("radio", 2).with_declared("test.gain", CapabilityValue::Range { min: num(0.0), max: num(10.0) }).with_declared(ext, CapabilityValue::Range { min: num(0.0), max: num(10.0) });
+    let providers = one_provider("radio", &p);
+    for name in ["test.gain", ext] {
+        let spec = one_resource_spec(&[(name, eq_num(1.0))], None);
+        let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+        assert!(admission.is_admitted(), "{name}: {admission:?}");
+        let v = violations_of(collect_prepare(vec![(id("radio"), Ok(effective_of(&[(name, 1.0 + 1e-13)])))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("exact"));
+        assert!(v.iter().any(|x| x.reason.starts_with("MA-12 (re-match)") && x.key == Some(key(name))), "{name}: {v:?}");
+        assert!(collect_prepare(vec![(id("radio"), Ok(effective_of(&[(name, 1.0)])))], &spec, &profile, &fx.inputs(&providers), &admission).is_ok());
+    }
+    // An integer key and a change of kind stay exact too.
+    let spec = one_resource_spec(&[("test.count", Constraint::Eq { value: Scalar::from(2) })], None);
+    let counted = TestProvider::new("radio", 2).with_range_capability("test.count", 0, 10);
+    let counted_providers = one_provider("radio", &counted);
+    let admission = validate(&spec, &profile, &fx.inputs(&counted_providers)).expect("validates");
+    let off_by_kind = PrepareReport { effective: [(key("test.count"), Value::num(2.0000000000001).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    assert!(collect_prepare(vec![(id("radio"), Ok(off_by_kind))], &spec, &profile, &fx.inputs(&counted_providers), &admission).is_err());
+}
+
+#[test]
+fn ma_12_narrowing_stays_exact() {
+    // The Provider's own declaration is a grid value exactly: an unsnapped `effective` one ulp above 20 is refused by narrowing (the tolerant re-match alone would admit it), and 20 itself passes.
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let p = TestProvider::new("radio", 2).with_grid(20.0);
+    let providers = one_provider("radio", &p);
+    let spec = one_resource_spec(&[("test.grid", eq_num(20.0))], None);
+    let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+    let v =
+        violations_of(collect_prepare(vec![(id("radio"), Ok(effective_of(&[("test.grid", next_up(20.0))])))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("not a declared value"));
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0].reason.starts_with("MA-12: `effective` may narrow"), "{v:?}");
+    assert!(collect_prepare(vec![(id("radio"), Ok(effective_of(&[("test.grid", 20.0)])))], &spec, &profile, &fx.inputs(&providers), &admission).is_ok());
+}
+
+#[test]
+fn sb_44_exact_report_comparisons() {
+    // Module against Module stays exact. A range declaration lets narrowing admit what is reported, so each refusal below is the comparison's own.
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let p = TestProvider::new("radio", 2).with_grid(20.0).with_declared("test.grid", CapabilityValue::Range { min: num(0.0), max: num(100.0) });
+    let providers = one_provider("radio", &p);
+    let spec = one_resource_spec(&[("test.grid", eq_num(19.5))], Some(CoercionPolicy::Accept));
+    let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+    assert_eq!(admission.coercions_preview.len(), 1, "19.5 is previewed as 20: {admission:?}");
+    let coercion = |requested: f64, applied: f64| ezsdr_kernel::spec::Coercion {
+        key: key("test.grid"),
+        requested: Value::num(requested).unwrap(),
+        applied: Value::num(applied).unwrap(),
+        reason: "snapped".to_owned(),
+    };
+    let report = |effective: f64, coercions: Vec<ezsdr_kernel::spec::Coercion>| PrepareReport {
+        effective: [(key("test.grid"), Value::num(effective).unwrap())].into_iter().collect(),
+        coercions,
+        warnings: Vec::new(),
+    };
+    // The preview governs `effective`: next_up(20) is not what `coerce` returned.
+    let v = violations_of(
+        collect_prepare(vec![(id("radio"), Ok(report(next_up(20.0), vec![coercion(19.5, 20.0)])))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("effective is not the preview"),
+    );
+    assert!(v.iter().any(|x| x.reason.starts_with("SB-44: ") && x.reason.contains("`coerce` returned")), "{v:?}");
+    // SB-44a: `effective` equals the preview and the reported coercion applies a value one ulp from it.
+    let v = violations_of(
+        collect_prepare(vec![(id("radio"), Ok(report(20.0, vec![coercion(19.5, next_up(20.0))])))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("applied is not the preview"),
+    );
+    assert!(v.iter().any(|x| x.reason.starts_with("SB-44a: ") && x.reason.contains("`coerce` returned")), "{v:?}");
+    // A reported `requested` one ulp from the Spec's is a false report, at `prepare`.
+    let v =
+        violations_of(collect_prepare(vec![(id("radio"), Ok(report(20.0, vec![coercion(next_up(19.5), 20.0)])))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("false requested"));
+    assert!(v.iter().any(|x| x.reason.starts_with("SB-44: ") && x.reason.contains("but the Spec asked")), "{v:?}");
+    // ... and at `validate`.
+    let liar = TestProvider::new("radio", 2).with_grid(20.0).with_reported_requested(Value::num(next_up(19.5)).unwrap());
+    let liars = one_provider("radio", &liar);
+    let refused = validate(&spec, &profile, &fx.inputs(&liars)).expect("validates");
+    assert!(refused.violations.iter().any(|x| x.reason.contains("but the Spec asked")), "{refused:?}");
+    // The honest report passes.
+    assert!(collect_prepare(vec![(id("radio"), Ok(report(20.0, vec![coercion(19.5, 20.0)])))], &spec, &profile, &fx.inputs(&providers), &admission).is_ok());
+}
+
+#[test]
+fn sb_44_a_reported_coercion_that_is_no_change_is_refused() {
+    // The Kernel is the one judge of what a coercion is: a Provider that reports a `Num` coerced to a `Num` within the tolerance on a coercible key is refused under every policy, and nothing is previewed.
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    for policy in [CoercionPolicy::Accept, CoercionPolicy::Reject] {
+        let liar = TestProvider::new("radio", 2).with_no_change_coercion(support::NoChangeAt::Coerce);
+        let providers = one_provider("radio", &liar);
+        let spec = one_resource_spec(&[("test.grid", eq_num(20.0))], Some(policy));
+        let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+        let v = admission.violations.iter().find(|x| x.check == ns("ezsdr.coercion") && x.reason.starts_with("SB-44: ")).unwrap_or_else(|| panic!("{policy:?}: {admission:?}"));
+        assert!(v.reason.contains("no change under SB-6a") && v.requested == Some(Value::num(20.0).unwrap()) && v.key == Some(key("test.grid")), "{v:?}");
+        assert!(admission.coercions_preview.is_empty(), "{policy:?}: not recorded");
+    }
+    // At `prepare`: `validate` is honest (an empty preview) and only the report carries the coercion.
+    let late = TestProvider::new("radio", 2).with_no_change_coercion(support::NoChangeAt::Prepare);
+    let providers = one_provider("radio", &late);
+    let spec = one_resource_spec(&[("test.grid", eq_num(20.0))], Some(CoercionPolicy::Accept));
+    let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+    assert!(admission.is_admitted() && admission.coercions_preview.is_empty(), "{admission:?}");
+    let reported = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(next_up(20.0)).unwrap(), reason: "a change of one ulp".to_owned() };
+    let report = PrepareReport { effective: [(key("test.grid"), Value::num(next_up(20.0)).unwrap())].into_iter().collect(), coercions: vec![reported.clone()], warnings: Vec::new() };
+    let v = violations_of(collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("no change is refused"));
+    let refusal = v.iter().find(|x| x.check == ns("ezsdr.coercion")).unwrap_or_else(|| panic!("{v:?}"));
+    assert!(refusal.reason.starts_with("SB-44: ") && refusal.reason.contains("no change under SB-6a") && refusal.requested == Some(Value::num(20.0).unwrap()), "{refusal:?}");
+    // Just outside the tolerance it is a coercion like any other (here previewed and applied under `accept`), and an integer asked and a number applied is still one.
+    let honest = TestProvider::new("radio", 2).with_grid(20.0);
+    let honest_providers = one_provider("radio", &honest);
+    let far = one_resource_spec(&[("test.grid", eq_num(20.0 * (1.0 + 1.1e-12)))], Some(CoercionPolicy::Accept));
+    let admission = validate(&far, &profile, &fx.inputs(&honest_providers)).expect("validates");
+    assert!(admission.is_admitted() && admission.coercions_preview.len() == 1, "{admission:?}");
+    let kind_only = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::from(20), applied: Value::num(20.0).unwrap(), reason: "kind".to_owned() };
+    assert!(!kind_only.is_no_change(), "an `Int` is another value");
 }

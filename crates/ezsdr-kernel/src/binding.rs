@@ -169,9 +169,20 @@ pub fn start_lead_ns(environment: &BTreeMap<Namespace, serde_json::Value>) -> Re
 ///
 /// Rule: SB-6.
 pub fn satisfies(c: &Constraint, cap: &CapabilityValue) -> Result<bool, SpecError> {
+    satisfies_by(c, cap, Scalar::partial_cmp)
+}
+
+/// Whether the value a Module applied meets a constraint of the Spec (SB-6a): the table of [`satisfies`] over `One(applied)`, with two `Num`s that are `close` one value. Used where an applied value meets the request (MA-12's re-match) and nowhere that two Modules' declarations meet or a capability is matched.
+///
+/// Rule: SB-6a, MA-12.
+pub(crate) fn satisfies_applied(c: &Constraint, applied: &Scalar) -> Result<bool, SpecError> {
+    satisfies_by(c, &CapabilityValue::One { value: applied.clone() }, Scalar::cmp_applied)
+}
+
+pub(crate) fn satisfies_by(c: &Constraint, cap: &CapabilityValue, order: fn(&Scalar, &Scalar) -> Option<std::cmp::Ordering>) -> Result<bool, SpecError> {
     use std::cmp::Ordering::*;
     let cmp = |a: &Scalar, b: &Scalar| -> Result<std::cmp::Ordering, SpecError> {
-        a.partial_cmp(b).ok_or_else(|| SpecError::KeyShape { key: String::new(), expected: format!("{:?}", a.kind()), found: format!("{:?}", b.kind()) })
+        order(a, b).ok_or_else(|| SpecError::KeyShape { key: String::new(), expected: format!("{:?}", a.kind()), found: format!("{:?}", b.kind()) })
     };
     // `Eq` and set membership ask whether two values are **one value**, and SB-6 knows
     // one relation for that: exact numeric comparison, the `Equal` case of the ordering

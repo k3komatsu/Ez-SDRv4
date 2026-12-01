@@ -180,7 +180,10 @@ pub(super) fn match_constraints(name: &Ident, req: &ResourceReq, node: &Resource
     // SB-44: a coercion whose `requested` is not the Spec's request for its key is a false report; it is refused and, like a stray, **not recorded**.
     let mut false_request: BTreeSet<Key> = BTreeSet::new();
     for c in previewed.iter().filter(|c| !wrong_kind.contains(&c.key)) {
-        if let Some(violation) = super::coercion::false_request(super::coercion::exact_request(Some(req), &c.key), c, &format!("{name}'s Provider")) {
+        let asked = super::coercion::exact_request(Some(req), &c.key);
+        let whose = format!("{name}'s Provider");
+        // SB-44, SB-6a: a coercion that changes nothing is refused like a false one: not recorded.
+        if let Some(violation) = super::coercion::false_request(asked.clone(), c, &whose).or_else(|| super::coercion::no_change(inputs.registry, asked, c, &whose)) {
             out.violations.push(violation);
             false_request.insert(c.key.clone());
         }

@@ -9,7 +9,7 @@ use ezsdr_kernel::binding::{AdmissionCheck, AdmissionCheckRegistry, CheckStage, 
 use ezsdr_kernel::event::{EventKind, Severity};
 use ezsdr_kernel::module_api::{CompileRule, ModuleError, ModuleRegistry, UpdateClass, VerbDecl, Version, VocabularyDescriptor};
 use ezsdr_kernel::policy::{EventKindDecl, EventKindRegistry, Reaction};
-use ezsdr_kernel::spec::{CoercionPolicy, Ident, Key, KeyDecl, Namespace, Scalar, Value, ValueKind};
+use ezsdr_kernel::spec::{CoercionPolicy, Ident, Key, KeyDecl, Namespace, Scalar, Value, ValueKind, close};
 use ezsdr_kernel::stream::{Direction, LatePolicy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -310,7 +310,7 @@ impl AdmissionCheck for RfEnvelopeCheck {
                 CheckStage::Prepare => BTreeMap::new(),
                 CheckStage::Runtime => proposed.get(&fragment).cloned().unwrap_or_default(),
             };
-            check_numbered_configuration(&configuration, &asked, &envelope, &fragment, self, &mut violations);
+            check_numbered_configuration(&configuration, &asked, &envelope, &fragment, self, stage == CheckStage::Validate, &mut violations);
         }
         violations
     }
@@ -423,7 +423,16 @@ pub fn addressed(device: &ezsdr_kernel::id::ResourceId, node: Option<&ezsdr_kern
 }
 
 /// RM-33's per-channel judgement of a configuration that holds RM-27 channel keys.
-fn check_numbered_configuration(configuration: &BTreeMap<Key, Value>, asked: &BTreeMap<Key, Value>, envelope: &RfEnvelope, fragment: &Ident, check: &RfEnvelopeCheck, violations: &mut Vec<Violation>) {
+/// `tolerant` is the `validate` stage (RM-19, SB-6a): a written value within the tolerance of a limit is judged as that limit, since the value `coerce` applies is the grid value it names; `prepare` and `runtime` judge the applied value exactly.
+fn check_numbered_configuration(
+    configuration: &BTreeMap<Key, Value>,
+    asked: &BTreeMap<Key, Value>,
+    envelope: &RfEnvelope,
+    fragment: &Ident,
+    check: &RfEnvelopeCheck,
+    tolerant: bool,
+    violations: &mut Vec<Violation>,
+) {
     let mut channels: BTreeMap<(bool, i64), BTreeMap<&str, &Value>> = BTreeMap::new();
     for (key, value) in configuration {
         if let Some(Concrete::Channel { rx: is_rx, number, leaf }) = concrete(key) {
@@ -442,7 +451,11 @@ fn check_numbered_configuration(configuration: &BTreeMap<Key, Value>, asked: &BT
                 let key = channel_key(false, *number, "frequency_hz");
                 match numeric(value) {
                     Some(frequency) => {
-                        if !envelope.allowed_bands.iter().any(|band| band.lo_hz <= frequency && frequency <= band.hi_hz) {
+                        if !envelope
+                            .allowed_bands
+                            .iter()
+                            .any(|band| (band.lo_hz <= frequency || tolerant && close(band.lo_hz, frequency)) && (frequency <= band.hi_hz || tolerant && close(band.hi_hz, frequency)))
+                        {
                             push_numbered_violation(violations, check, fragment, &key, asked, format!("{frequency} Hz is in no allowed band"));
                         }
                     }
@@ -453,7 +466,7 @@ fn check_numbered_configuration(configuration: &BTreeMap<Key, Value>, asked: &BT
                 let key = channel_key(false, *number, "gain_db");
                 match numeric(value) {
                     Some(gain) => {
-                        if let Some(maximum) = envelope.max_gain_db.filter(|maximum| gain > *maximum) {
+                        if let Some(maximum) = envelope.max_gain_db.filter(|maximum| gain > *maximum && !(tolerant && close(*maximum, gain))) {
                             push_numbered_violation(violations, check, fragment, &key, asked, format!("gain {gain} dB exceeds {maximum}"));
                         }
                     }

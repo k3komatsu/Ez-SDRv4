@@ -268,6 +268,19 @@ pub enum FailAt {
     Stop,
 }
 
+/// Where a double reports a coercion that changes nothing (SB-44, SB-6a): the value asked and the next representable one after it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoChangeAt {
+    /// Never.
+    Never,
+    /// In `coerce`, so `validate`, `prepare` and a runtime update all see it.
+    Coerce,
+    /// As `Coerce`, after another coercion of the same key (a real one, to 40).
+    CoerceAfterAnother,
+    /// In `prepare`'s report only, after an honest `coerce`.
+    Prepare,
+}
+
 /// The Phase 1 test-double Provider (MA-44, OV-21).
 ///
 /// It uses no radio word. It has no time model, no blocks and no envelope: that
@@ -318,6 +331,8 @@ pub struct TestProvider {
     pub reported_requested: Option<Value>,
     /// Values `coerce` adds to `applied` whatever the request asks, with no coercion entry (MA-12's re-match).
     pub extra_applied: BTreeMap<Key, Value>,
+    /// Reports a coercion of `test.grid` that changes nothing (SB-44, SB-6a).
+    pub no_change_at: NoChangeAt,
 }
 
 impl TestProvider {
@@ -395,6 +410,7 @@ impl TestProvider {
             wrong_coercion_grid: None,
             reported_requested: None,
             extra_applied: BTreeMap::new(),
+            no_change_at: NoChangeAt::Never,
         }
     }
 
@@ -434,6 +450,21 @@ impl TestProvider {
     /// Declares `name` as the integer range `min..=max` on the device root and both `test.line` sub-resources.
     pub fn with_range_capability(mut self, name: &str, min: i64, max: i64) -> TestProvider {
         let capability = CapabilityValue::Range { min: Scalar::from(min), max: Scalar::from(max) };
+        self.instance.tree.capabilities.insert(key(name), capability.clone());
+        for line in &mut self.instance.tree.children {
+            line.capabilities.insert(key(name), capability.clone());
+        }
+        self
+    }
+
+    /// Makes the double report, `at` the given stage, a coercion of `test.grid` from the value asked to the next representable one (SB-44, SB-6a).
+    pub fn with_no_change_coercion(mut self, at: NoChangeAt) -> TestProvider {
+        self.no_change_at = at;
+        self
+    }
+
+    /// Declares `name` as `capability` (any kind) on the device root and both `test.line` sub-resources, for a key whose declaration is a number range or a set (SB-6a).
+    pub fn with_declared(mut self, name: &str, capability: CapabilityValue) -> TestProvider {
         self.instance.tree.capabilities.insert(key(name), capability.clone());
         for line in &mut self.instance.tree.children {
             line.capabilities.insert(key(name), capability.clone());
@@ -655,6 +686,20 @@ impl TestProvider {
     }
 }
 
+impl TestProvider {
+    /// SB-6a: for each `Eq` request of `test.grid`, applies the next representable value and reports it as a coercion.
+    fn report_no_change(request: &Requested, report: &mut CoerceReport, after_another: bool) {
+        if let Some(Constraint::Eq { value: Scalar::Num(v) }) = request.constraints.get(&key("test.grid")) {
+            if after_another {
+                report.coercions.push(Coercion { key: key("test.grid"), requested: Value::num(v.get()).unwrap(), applied: Value::num(40.0).unwrap(), reason: "a real change".to_owned() });
+            }
+            let changed = f64::from_bits(v.get().to_bits() + 1);
+            report.applied.insert(key("test.grid"), Value::num(changed).unwrap());
+            report.coercions.push(Coercion { key: key("test.grid"), requested: Value::num(v.get()).unwrap(), applied: Value::num(changed).unwrap(), reason: "a change of one ulp".to_owned() });
+        }
+    }
+}
+
 impl Provider for TestProvider {
     fn instance(&self) -> &ProviderInstance {
         &self.instance
@@ -688,7 +733,7 @@ impl Provider for TestProvider {
                     };
                     let snapped = (x / step).round() * step;
                     report.applied.insert(k.clone(), Value::num(snapped).unwrap());
-                    if kind_only || (snapped - x).abs() > f64::EPSILON {
+                    if kind_only || !ezsdr_kernel::spec::close(x, snapped) {
                         report.coercions.push(Coercion { key: k.clone(), requested: v.clone().into(), applied: Value::num(snapped).unwrap(), reason: format!("snapped to a multiple of {step}") });
                     }
                     continue;
@@ -741,6 +786,9 @@ impl Provider for TestProvider {
                 c.requested = value.clone();
             }
         }
+        if matches!(self.no_change_at, NoChangeAt::Coerce | NoChangeAt::CoerceAfterAnother) {
+            Self::report_no_change(request, &mut report, self.no_change_at == NoChangeAt::CoerceAfterAnother);
+        }
         Ok(report)
     }
 
@@ -753,10 +801,13 @@ impl Provider for TestProvider {
         // SB-39: a Provider fragment's content is `{ selector, requested }`. The
         // request is what the matcher resolved; a Provider that had only the
         // selector could not honour MA-12 at all.
-        let report = match serde_json::from_value::<Requested>(f.content["requested"].clone()) {
-            Ok(request) => self.coerce(&request)?,
-            Err(_) => CoerceReport::default(),
-        };
+        let mut report = CoerceReport::default();
+        if let Ok(request) = serde_json::from_value::<Requested>(f.content["requested"].clone()) {
+            report = self.coerce(&request)?;
+            if self.no_change_at == NoChangeAt::Prepare {
+                Self::report_no_change(&request, &mut report, false);
+            }
+        }
         let coercions = if self.prepare_disagrees { Vec::new() } else { report.coercions };
         let mut effective = report.applied;
         effective.extend(self.effective.iter().map(|(k, v)| (k.clone(), v.clone())));

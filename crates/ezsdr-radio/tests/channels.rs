@@ -10,6 +10,7 @@ use ezsdr_kernel::module_api::{CoerceReport, ModuleRegistry, RejectedRequest, Re
 use ezsdr_kernel::policy::EventKindRegistry;
 use ezsdr_kernel::spec::{CapabilityValue, CoercionPolicy, Constraint, Ident, Key, Namespace, Scalar, Value, ValueKind};
 use ezsdr_radio::channels::{self, Description, Layout};
+use ezsdr_radio::device::Grid;
 use ezsdr_radio::x3xx::{self, FrontEnd, Image, ProviderTerms, Slot};
 use ezsdr_radio::{RfEnvelopeCheck, keys};
 use serde_json::{Value as JsonValue, json};
@@ -459,6 +460,85 @@ fn rm_29_the_ideal_layout_builds_its_tree_and_defaults() {
     for name in ["radio.rx.s0.sample_rate_hz", "radio.rx.s1.sample_rate_hz", "radio.rx.s2.sample_rate_hz", "radio.tx.s0.sample_rate_hz"] {
         assert_eq!(value_of(&report, name), Value::from(num(1_000_000.0)), "{name}");
     }
+}
+
+#[test]
+fn rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value() {
+    // RM-8, SB-6a: a value computed in double precision is its grid value: applied exactly, no coercion; 1e-9 off is a coercion; bounds and `Set` read the same relation.
+    let description = owner_description();
+    let id = ResourceId::parse("dev").unwrap();
+    let coerce = |pairs: &[(&str, Constraint)]| description.coerce(&id, &request(pairs)).unwrap();
+    let applied = |report: &CoerceReport, name: &str| match value_of(report, name) {
+        Value::Scalar(Scalar::Num(x)) => x.get(),
+        other => panic!("{name}: {other:?}"),
+    };
+    let exact = |pairs: &[(&str, Constraint)], name: &str, want: f64| {
+        let report = coerce(pairs);
+        assert!(report.rejected.is_empty() && report.coercions.is_empty(), "{name}: {report:?}");
+        assert_eq!(applied(&report, name).to_bits(), want.to_bits(), "{name}");
+    };
+    // Rates, both ulp directions, receive and transmit.
+    for n in [3.0, 11.0] {
+        let (computed, grid) = (1.0 / (n / 200e6), 200e6 / n);
+        assert_ne!(computed, grid, "N = {n}: the request is not the grid value");
+        exact(&[("radio.rx.s0.sample_rate_hz", eq_num(computed))], "radio.rx.s0.sample_rate_hz", grid);
+        exact(&[("radio.tx.s0.sample_rate_hz", eq_num(computed))], "radio.tx.s0.sample_rate_hz", grid);
+        // 1e-9 off is a coercion to the same grid value.
+        let report = coerce(&[("radio.rx.s0.sample_rate_hz", eq_num(grid * (1.0 + 1e-9)))]);
+        assert_eq!(applied(&report, "radio.rx.s0.sample_rate_hz").to_bits(), grid.to_bits());
+        assert_eq!(report.coercions.len(), 1, "{report:?}");
+        assert_eq!(report.coercions[0].requested, Value::from(num(grid * (1.0 + 1e-9))));
+    }
+    // A stepped frequency and gain.
+    exact(&[("radio.rx.c0.frequency_hz", eq_num(0.1 * 3.0 * 1e9))], "radio.rx.c0.frequency_hz", 3e8);
+    exact(&[("radio.tx.c0.gain_db", eq_num(3.0 * 0.1 * 10.0))], "radio.tx.c0.gain_db", 3.0);
+    assert_eq!(coerce(&[("radio.rx.c0.frequency_hz", eq_num(1e9 + 0.25))]).coercions.len(), 1, "a quarter hertz is 2.5e-10 off");
+    // Near 0 the floor decides: a gain of 0.3 − 0.1 − 0.2 is 0, applied as +0.0.
+    exact(&[("radio.tx.c0.gain_db", eq_num(0.3 - 0.1 - 0.2))], "radio.tx.c0.gain_db", 0.0);
+    // `Eq(Int)` is another value: a grid value within the tolerance of the integer is applied, and the change is recorded.
+    let mut near_integer = owner_description();
+    near_integer.rates = Grid::Values(vec![500_000.0, 1_000_000.000_000_1, 2_000_000.0]);
+    let report = near_integer.coerce(&id, &request(&[("radio.rx.s0.sample_rate_hz", eq_int(1_000_000))])).unwrap();
+    assert_eq!(applied(&report, "radio.rx.s0.sample_rate_hz"), 1_000_000.000_000_1);
+    assert_eq!(report.coercions.len(), 1, "an integer asked is exact: {report:?}");
+    // An `Int` upper bound is exact too: the grid value 1 000 000.000 000 1 is above `Int(1_000_000)`, so no tolerance admits it.
+    let report = near_integer.coerce(&id, &request(&[("radio.rx.s0.sample_rate_hz", Constraint::Range { min: Some(num(1_000_000.000_000_1)), max: Some(Scalar::from(1_000_000_i64)) })])).unwrap();
+    assert_eq!(report.rejected.len(), 1, "an integer bound is exact: {report:?}");
+    let report = near_integer.coerce(&id, &request(&[("radio.rx.s0.sample_rate_hz", Constraint::Range { min: Some(num(1_000_000.000_000_1)), max: Some(num(1_000_000.0)) })])).unwrap();
+    assert!(report.rejected.is_empty(), "a `Num` bound within the tolerance admits it: {report:?}");
+    // `ideal` takes whole hertz: a rate a hair off one is that hertz, half a hertz and 1e-9 off are refused.
+    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000, &terms());
+    let ask = |value: f64| ideal.coerce(&id, &request(&[("radio.rx.s0.sample_rate_hz", eq_num(value))])).unwrap();
+    let report = ask(1_000_000.0 * (1.0 + 1e-13));
+    assert!(report.rejected.is_empty() && report.coercions.is_empty(), "{report:?}");
+    assert_eq!(applied(&report, "radio.rx.s0.sample_rate_hz").to_bits(), 1_000_000.0f64.to_bits());
+    for refused in [1_000_000.5, 1_000_000.0 * (1.0 + 1e-9)] {
+        let report = ask(refused);
+        assert!(report.rejected.len() == 1 && report.rejected[0].reason.contains("whole hertz"), "{refused}: {report:?}");
+    }
+    // Bounds and `Set` (RM-8): a bound within the tolerance of a grid value names it. `Min` of a value one ulp above 200e6/3 is 200e6/3 (not 100 MS/s); `Max` of one ulp below 200e6/11 is 200e6/11 (not 200e6/12); a range with both ends one ulp from the same value, from either side, is it.
+    let key_rate = "radio.rx.s0.sample_rate_hz";
+    exact(&[(key_rate, Constraint::Min { value: num(1.0 / (3.0 / 200e6)) })], key_rate, 200e6 / 3.0);
+    exact(&[(key_rate, Constraint::Max { value: num(1.0 / (11.0 / 200e6)) })], key_rate, 200e6 / 11.0);
+    for n in [3.0, 11.0] {
+        let v = num(1.0 / (n / 200e6));
+        exact(&[(key_rate, Constraint::Range { min: Some(v.clone()), max: Some(v) })], key_rate, 200e6 / n);
+    }
+    exact(&[(key_rate, Constraint::Set { values: vec![num(1.0 / (11.0 / 200e6)), num(20e6)] })], key_rate, 200e6 / 11.0);
+    exact(&[(key_rate, Constraint::Set { values: vec![num(19.5e6), num(20e6)] })], key_rate, 20e6);
+    assert_eq!(coerce(&[(key_rate, Constraint::Set { values: vec![num(19.5e6)] })]).rejected.len(), 1, "no member is a grid value");
+    // An `Int` bound or member is exact, as the Kernel's re-match reads it: on `ideal` (a continuous frequency to 1 THz) a `Set` of two integers selects the first that is in range, never the endpoint a tolerance would give the one a hair outside it.
+    let frequency = |members: &[i64]| {
+        let set = Constraint::Set { values: members.iter().map(|member| Scalar::from(*member)).collect() };
+        ideal.coerce(&id, &request(&[("radio.rx.c0.frequency_hz", set)])).unwrap()
+    };
+    let report = frequency(&[1_000_000_000_001, 999_999_999_999]);
+    assert!(report.rejected.is_empty() && report.coercions.is_empty(), "{report:?}");
+    assert_eq!(applied(&report, "radio.rx.c0.frequency_hz").to_bits(), 999_999_999_999.0f64.to_bits());
+    assert_eq!(frequency(&[1_000_000_000_001]).rejected.len(), 1, "an integer outside the range is no member");
+    // 1e-9 off a bound keeps the grid's own answer.
+    exact(&[(key_rate, Constraint::Min { value: num(200e6 / 11.0 * (1.0 + 1e-9)) })], key_rate, 20e6);
+    exact(&[(key_rate, Constraint::Max { value: num(200e6 / 11.0 * (1.0 - 1e-9)) })], key_rate, 200e6 / 12.0);
 }
 
 #[test]

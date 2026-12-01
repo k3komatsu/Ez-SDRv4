@@ -39,6 +39,19 @@ pub(super) fn false_request(asked: Option<Value>, c: &Coercion, whose: &str) -> 
     })
 }
 
+/// SB-44, SB-6a: the violation for a reported coercion that changes nothing, on a coercible key a `Num` applied within the tolerance of the request is the request, so the Kernel, which is the one judge of what a coercion is, refuses the report under every policy. `None` for a coercion of another kind of value or on a key that is not coercible. `asked` is `exact_request` or `fragment_request`; `whose` names the reporting Module.
+pub(super) fn no_change(registry: &ModuleRegistry, asked: Option<Value>, c: &Coercion, whose: &str) -> Option<Violation> {
+    if !c.is_no_change() || !registry.key_decl(&c.key).is_some_and(|decl| decl.coercible) {
+        return None;
+    }
+    Some(Violation {
+        check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
+        key: Some(c.key.clone()),
+        reason: format!("SB-44: {whose} reports a coercion of {} from {:?} to {:?}, which is no change under SB-6a", c.key, c.requested, c.applied),
+        requested: asked,
+    })
+}
+
 pub(super) fn coercion_policy(spec_override: Option<CoercionPolicy>, is_session: bool, decl: Option<&KeyDecl>) -> CoercionPolicy {
     if let Some(p) = spec_override {
         return p;

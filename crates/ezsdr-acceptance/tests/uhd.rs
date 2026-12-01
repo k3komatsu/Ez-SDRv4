@@ -215,6 +215,29 @@ fn uhd_59_one_spec_mock_and_uhd_profiles() {
 }
 
 #[test]
+fn uhd_59_a_rate_and_a_frequency_one_ulp_off_their_grid_values_are_those_values_under_reject() {
+    // RM-8, SB-6a on the UHD Module: the Run completes under the keys' default `reject` with no coercion, the report holds the grid values to the bit, and the device was asked for the grid values, never the written ones.
+    let (rate, frequency) = (1.0 / (11.0 / 200e6), 0.1 * 3.0 * 1e9);
+    assert!(rate != 200e6 / 11.0 && frequency != 3e8, "the requests are not the grid values");
+    let spec = experiments::receive(1, rate, frequency, Some(1_000));
+    let temp = rig::TempDir::new("uhd-59-ulp");
+    let device = fake_device();
+    let run = uhd_spec_run_on(&temp, &spec, 1_000, device.clone(), Declared::default());
+    let manifest = finish_after(run, 20);
+    assert!(!matches!(manifest.termination.reason, Termination::Failed { .. }), "{:?}", manifest.termination.reason);
+    assert!(manifest.admission.coercions_preview.is_empty(), "{:?}", manifest.admission.coercions_preview);
+    let effective = &manifest.prepare.reports[&Ident::parse("radio").unwrap()].effective;
+    for (name, grid) in [("radio.rx.s0.sample_rate_hz", 200e6_f64 / 11.0), ("radio.rx.c0.frequency_hz", 3e8_f64)] {
+        assert!(matches!(&effective[&Key::parse(name).unwrap()], Value::Scalar(Scalar::Num(x)) if x.get().to_bits() == grid.to_bits()), "{name}: {:?}", effective[&Key::parse(name).unwrap()]);
+    }
+    assert_eq!(manifest.spec.body["resources"]["radio"]["requires"]["radio.rx.s0.sample_rate_hz"]["value"].as_f64(), Some(rate), "the Spec holds what was written");
+    let calls = device.calls();
+    let apply = &calls[first(&calls, "apply rx 0")];
+    assert!(apply.contains(&format!("rate={} ", 200e6_f64 / 11.0)) && apply.contains("freq=300000000 "), "the device was asked for the grid values: {apply}");
+    assert!(!apply.contains(&format!("rate={rate} ")), "{apply}");
+}
+
+#[test]
 fn uhd_59_receive_capture_starts_at_the_requested_index() {
     let mut spec = experiments::receive(1, 1.0e6, 1.0e9, None);
     spec["schedule"] = json!([]);

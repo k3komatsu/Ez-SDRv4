@@ -220,11 +220,18 @@ fn coerce_provider(
     // The comparison is of kinds, not of `Scalar`'s numeric `PartialEq`: `Int(3)` and
     // `Num(3.0)` are the same number but not the same value (SB-6), and a Provider
     // that applied one where the other was requested has coerced.
-    if applied != requested_value || applied.kind() != requested_value.kind() {
-        let reason = report.coercions.iter().find(|coercion| coercion.key == *key).map(|coercion| coercion.reason.clone()).unwrap_or_else(|| "RS-17: coerced by its Provider".to_owned());
-        coercions.push(Coercion { key: key.clone(), requested: requested_value.clone(), applied: applied.clone(), reason });
-        *value = applied;
+    // SB-6a: on a coercible key, an applied `Num` within the tolerance of the asked one is the asked value, so it is no coercion; the applied value replaces the asked one either way, and a Provider that lists such a change is refused, as at `validate` (SB-44).
+    let coercible = shared.ctx.registry.key_decl(key).is_some_and(|decl| decl.coercible);
+    let reported = report.coercions.iter().find(|coercion| coercion.key == *key);
+    if coercible && report.coercions.iter().any(|coercion| coercion.key == *key && coercion.is_no_change()) {
+        return Err(vec![violation_with("ezsdr.coercion", key, &requested_value, format!("SB-44: {fragment} reports a coercion of {key} that is no change under SB-6a"))]);
     }
+    let no_change = coercible && Coercion { key: key.clone(), requested: requested_value.clone(), applied: applied.clone(), reason: String::new() }.is_no_change();
+    if !no_change && (applied != requested_value || applied.kind() != requested_value.kind()) {
+        let reason = reported.map(|coercion| coercion.reason.clone()).unwrap_or_else(|| "RS-17: coerced by its Provider".to_owned());
+        coercions.push(Coercion { key: key.clone(), requested: requested_value.clone(), applied: applied.clone(), reason });
+    }
+    *value = applied;
     // 11. the value the coerce applied fits the declaration of step 6 as well, or
     // the update is refused and never recorded in the configuration (KC-25): a
     // Provider that snapped an `Int` key to a float, say, would otherwise write a

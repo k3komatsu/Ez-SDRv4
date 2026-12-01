@@ -2271,8 +2271,8 @@
   "id": "J228",
   "name": "a coercion that changes the value within one kind is not recorded (item 3)",
   "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
-  "old": "    if applied != requested_value || applied.kind() != requested_value.kind() {",
-  "new": "    if applied.kind() != requested_value.kind() && false {",
+  "old": "applied != requested_value || applied.kind() != requested_value.kind()",
+  "new": "applied.kind() != requested_value.kind() && false",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_17_a_session_rate_change_is_coerced_by_its_provider"
@@ -2401,8 +2401,8 @@
   "id": "J244",
   "name": "step 11's comparison ignores the coercion's kind (review P2-2)",
   "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
-  "old": "    if applied != requested_value || applied.kind() != requested_value.kind() {",
-  "new": "    if applied != requested_value {",
+  "old": "applied != requested_value || applied.kind() != requested_value.kind()",
+  "new": "applied != requested_value",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_17_a_kind_only_coercion_is_recorded"
@@ -32911,5 +32911,305 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "fake_the_latch_of_an_arm_near_the_top_of_the_range_is_its_own_value_at_the_edge_and_an_error_past_it"
+ },
+ {
+  "id": "S6A-1",
+  "name": "SB-6a: the relation has no relative part",
+  "file": "crates/ezsdr-kernel/src/spec.rs",
+  "old": "(APPLIED_TOLERANCE * asked.abs().max(applied.abs())).max(APPLIED_TOLERANCE)",
+  "new": "APPLIED_TOLERANCE",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_6a_the_relation"
+ },
+ {
+  "id": "S6A-2",
+  "name": "SB-6a: the relation has no absolute floor",
+  "file": "crates/ezsdr-kernel/src/spec.rs",
+  "old": "(APPLIED_TOLERANCE * asked.abs().max(applied.abs())).max(APPLIED_TOLERANCE)",
+  "new": "APPLIED_TOLERANCE * asked.abs().max(applied.abs())",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_6a_the_relation"
+ },
+ {
+  "id": "S6A-3",
+  "name": "SB-6a: an Int against a Num is tolerant",
+  "file": "crates/ezsdr-kernel/src/spec.rs",
+  "old": "_ => self.partial_cmp(applied),",
+  "new": "(Scalar::Int(a), Scalar::Num(b)) if close(*a as f64, b.get()) => Some(std::cmp::Ordering::Equal),\n            _ => self.partial_cmp(applied),",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_6a_the_relation"
+ },
+ {
+  "id": "S6A-4",
+  "name": "SB-6a: the capability matcher reads Eq by the applied-value relation",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "satisfies_by(c, cap, Scalar::partial_cmp)",
+  "new": "satisfies_by(c, cap, Scalar::cmp_applied)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_6a_validate_matching_stays_exact"
+ },
+ {
+  "id": "S6A-5",
+  "name": "MA-12: the re-match is exact for a coercible key",
+  "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
+  "old": "if tolerant { satisfies_applied(constraint, value) }",
+  "new": "if false { satisfies_applied(constraint, value) }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "ma_12_a_rematch_accepts_an_effective_within_the_tolerance_and_refuses_beyond"
+ },
+ {
+  "id": "S6A-6",
+  "name": "MA-12: the re-match is tolerant for every key",
+  "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
+  "old": "matches!(registry.key_decl(key), Some(decl) if decl.coercible)",
+  "new": "true",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "ma_12_a_rematch_is_exact_for_a_non_coercible_or_extension_key"
+ },
+ {
+  "id": "S6A-7",
+  "name": "MA-12: narrowing reads the applied-value relation",
+  "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
+  "old": "satisfies(&Constraint::Eq { value: value.clone() }, declared)",
+  "new": "crate::binding::satisfies_by(&Constraint::Eq { value: value.clone() }, declared, Scalar::cmp_applied)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "ma_12_narrowing_stays_exact"
+ },
+ {
+  "id": "S6A-8",
+  "name": "KC-24 step 10: an applied value within the tolerance is a coercion",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "let no_change = coercible &&",
+  "new": "let no_change = false &&",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_session_update_within_the_tolerance_is_no_coercion"
+ },
+ {
+  "id": "S6A-9",
+  "name": "KC-24 step 10: the applied value replaces the asked one only when it is a coercion",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "*value = applied;",
+  "new": "if !no_change { *value = applied; }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_session_update_within_the_tolerance_is_no_coercion"
+ },
+ {
+  "id": "S6A-10",
+  "name": "KC-24 step 10: the tolerance applies to a key that is not coercible",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "let coercible = shared.ctx.registry.key_decl(key).is_some_and(|decl| decl.coercible);",
+  "new": "let coercible = true;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_session_update_beyond_the_tolerance_is_a_coercion"
+ },
+ {
+  "id": "S6A-11",
+  "name": "SB-44: a reported coercion that is no change is accepted at validate",
+  "file": "crates/ezsdr-kernel/src/plan/matching.rs",
+  "old": ".or_else(|| super::coercion::no_change(inputs.registry, asked, c, &whose))",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_44_a_reported_coercion_that_is_no_change_is_refused"
+ },
+ {
+  "id": "S6A-12",
+  "name": "SB-44: a reported coercion that is no change is accepted at prepare",
+  "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
+  "old": "super::coercion::no_change(registry, super::coercion::fragment_request(spec, fragment, &c.key), c, &fragment.to_string())",
+  "new": "None::<Violation>",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_44_a_reported_coercion_that_is_no_change_is_refused"
+ },
+ {
+  "id": "S6A-13",
+  "name": "SB-44: a reported coercion that is no change is accepted at a Run-time update",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "coercible && report.coercions.iter().any(|coercion| coercion.key == *key && coercion.is_no_change())",
+  "new": "false",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_provider_that_reports_a_coercion_of_no_change_is_refused_at_runtime"
+ },
+ {
+  "id": "S6A-14",
+  "name": "RM-8: the grid snap has a band of its own",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "close(value, point)",
+  "new": "(point - value).abs() <= 1e-12 * point.abs()",
+  "crate": "ezsdr-radio",
+  "test_bin": "device",
+  "filter": "rm_08_snap"
+ },
+ {
+  "id": "S6A-15",
+  "name": "RM-8: the snap can give -0.0",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": ".then_some(point + 0.0)",
+  "new": ".then_some(point)",
+  "crate": "ezsdr-radio",
+  "test_bin": "device",
+  "filter": "rm_08_snap"
+ },
+ {
+  "id": "S6A-16",
+  "name": "RM-8: a coercion is recorded unless the numbers are equal",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "Scalar::Num(requested) => close(requested.get(), value),",
+  "new": "Scalar::Num(requested) => requested.get() == value,",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
+ },
+ {
+  "id": "S6A-17",
+  "name": "RM-8: a Set member is on the grid only exactly",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "find_map(|member| snap_num(grid, member).or_else(",
+  "new": "find_map(|member| number(member).filter(|value| grid.contains(*value)).or_else(",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
+ },
+ {
+  "id": "S6A-18",
+  "name": "RM-8: a Range's upper end is exact",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "max_is_num && close(max, *value)",
+  "new": "false",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
+ },
+ {
+  "id": "S6A-19",
+  "name": "RM-8: a Min bound is exact",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "snap_num(grid, scalar).or_else(|| grid.at_or_above(value))",
+  "new": "grid.at_or_above(value)",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
+ },
+ {
+  "id": "S6A-20",
+  "name": "RM-8: a Max bound is exact",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "snap_num(grid, scalar).or_else(|| grid.at_or_below(value))",
+  "new": "grid.at_or_below(value)",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
+ },
+ {
+  "id": "S6A-21",
+  "name": "RM-8: a Range's lower end is exact",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": ".and_then(|scalar| snap_num(grid, scalar))",
+  "new": ".and_then(|_| None::<f64>)",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
+ },
+ {
+  "id": "S6A-22",
+  "name": "RM-8: the whole-hertz check comes before the snap",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "match snap_num(grid, scalar) {",
+  "new": "match snap_num(grid, scalar).filter(|_| !(whole_hertz && value.fract() != 0.0)) {",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
+ },
+ {
+  "id": "S6A-23",
+  "name": "RM-19: the tolerance applies at every stage",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "stage == CheckStage::Validate, &mut violations",
+  "new": "true, &mut violations",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_the_validate_stage_judges_a_limit_with_the_kernel_relation_and_the_others_exactly"
+ },
+ {
+  "id": "S6A-24",
+  "name": "RM-19: a band's top is judged exactly at validate",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "(frequency <= band.hi_hz || tolerant && close(band.hi_hz, frequency))",
+  "new": "(frequency <= band.hi_hz)",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_the_validate_stage_judges_a_limit_with_the_kernel_relation_and_the_others_exactly"
+ },
+ {
+  "id": "S6A-25",
+  "name": "RM-19: a band's bottom is judged exactly at validate",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "(band.lo_hz <= frequency || tolerant && close(band.lo_hz, frequency))",
+  "new": "(band.lo_hz <= frequency)",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_the_validate_stage_judges_a_limit_with_the_kernel_relation_and_the_others_exactly"
+ },
+ {
+  "id": "S6A-26",
+  "name": "RM-19: the maximum gain is judged exactly at validate",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "gain > *maximum && !(tolerant && close(*maximum, gain))",
+  "new": "gain > *maximum",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_the_validate_stage_judges_a_limit_with_the_kernel_relation_and_the_others_exactly"
+ },
+ {
+  "id": "S6A-27",
+  "name": "RM-8: an Int request, bound or member is within the tolerance",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "Scalar::Num(value) => grid.snap(value.get()),",
+  "new": "Scalar::Num(value) => grid.snap(value.get()),\n        Scalar::Int(value) => grid.snap(*value as f64),",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
+ },
+ {
+  "id": "S6A-28",
+  "name": "KC-24 step 10: only the first coercion reported for the key is checked for no change",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "report.coercions.iter().any(|coercion| coercion.key == *key && coercion.is_no_change())",
+  "new": "reported.is_some_and(Coercion::is_no_change)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_no_change_coercion_after_a_real_one_is_refused_at_runtime"
+ },
+ {
+  "id": "S6A-29",
+  "name": "SB-44: the no-change refusal at prepare reaches a Sink's coercion",
+  "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
+  "old": ".filter(|_| spec.resources.contains_key(fragment))",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_6a_a_sinks_coercion_keeps_sb_46s_path_even_when_it_changes_nothing"
+ },
+ {
+  "id": "S6A-30",
+  "name": "RM-8: a Range's Int upper bound takes the tolerance",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "max_is_num &&",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
  }
 ]

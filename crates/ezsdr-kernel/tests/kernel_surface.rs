@@ -425,7 +425,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // Sink hashes as it writes without a `sha2` dependency outside the Kernel (PO-4).
     // 113 of 293: the count no longer includes the `FEATURE:testing` line, which is
     // exclusion metadata and not a public item (OV-23b); no item was added or removed.
-    assert_eq!((new.len(), total), (113, 293), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 114 of 294: the applied-value tolerance added `spec::close` (SB-6a), NEW:.
+    assert_eq!((new.len(), total), (114, 294), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

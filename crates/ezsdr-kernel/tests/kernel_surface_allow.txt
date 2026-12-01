@@ -56,6 +56,7 @@ spec::Key = NEW: SB-2's `<prefix><path>`; §13's matching line says "schema-driv
 spec::Value = NEW: SB-4's scalar, or list or map of scalars, the only value form a document may carry.
 spec::Scalar = NEW: the one scalar type of SB-4's values, SB-5's constraints and SC-2's DataContract attributes; §13 names neither.
 spec::Finite = NEW: SB-4's finite float, so a non-finite number cannot exist inside a value (OV-15).
+spec::close = NEW: SB-6a's one relation between a value asked and a value a Module applied, which the Radio Model's grid snap and RF check call too, so no second copy of the tolerance exists.
 spec::ValueKind = NEW: the declared shape a KeyDecl fixes, so SB-6's comparisons stay within one kind.
 
 # --- time (audit §13 `time`) -------------------------------------------------

@@ -296,6 +296,39 @@ fn rm_19_a_band_whose_ends_are_one_frequency_is_valid_and_inclusive() {
 }
 
 #[test]
+fn rm_19_the_validate_stage_judges_a_limit_with_the_kernel_relation_and_the_others_exactly() {
+    // SB-6a: at `validate` a written value within the tolerance of a limit is that limit, since `coerce` applies the grid value it names; `prepare` and `runtime` judge the applied value exactly, because on a continuous grid the applied value is the written one.
+    let envelope = |lo: f64, hi: f64| json!({"allowed_bands": [{"lo_hz": lo, "hi_hz": hi}], "max_gain_db": 3.0, "tx_enabled": [true], "antenna_ports": ["TX/RX"]});
+    let (gain, frequency) = (3.0 * 0.1 * 10.0, 0.1 * 3.0 * 1e9);
+    assert!(gain > 3.0 && frequency > 3e8);
+    let at_hi = radio_configuration(&tx_values(1, frequency, 1.0));
+    let at_max = radio_configuration(&tx_values(1, 3.5e8, gain));
+    let below_lo = radio_configuration(&tx_values(1, 3e8 * (1.0 - 1e-13), 1.0));
+    let empty = BTreeMap::new();
+    let judged = |section: JsonValue, configuration: &BTreeMap<Ident, BTreeMap<Key, Value>>, stage: CheckStage| {
+        let (effective, proposed) = if stage == CheckStage::Runtime { (BTreeMap::new(), configuration) } else { (configuration.clone(), &empty) };
+        run_check(section, &effective, proposed, stage).len()
+    };
+    for (section, configuration, name) in [(envelope(2e8, 3e8), &at_hi, "band top"), (envelope(2e8, 4e8), &at_max, "gain"), (envelope(3e8, 4e8), &below_lo, "band bottom")] {
+        assert_eq!(judged(section.clone(), configuration, CheckStage::Validate), 0, "{name}: tolerant at validate");
+        assert_eq!(judged(section.clone(), configuration, CheckStage::Prepare), 1, "{name}: exact at prepare");
+        assert_eq!(judged(section, configuration, CheckStage::Runtime), 1, "{name}: exact at runtime");
+    }
+    // Beyond the tolerance it is refused at validate too.
+    for (section, configuration) in
+        [(envelope(2e8, 3e8), radio_configuration(&tx_values(1, 3e8 * (1.0 + 1e-9), 1.0))), (envelope(2e8, 4e8), radio_configuration(&tx_values(1, 3.5e8, 3.0 * (1.0 + 1e-9))))]
+    {
+        assert_eq!(judged(section, &configuration, CheckStage::Validate), 1);
+    }
+    // A band whose `lo_hz` is one ulp above its `hi_hz` is still reversed, at every stage.
+    let reversed = envelope(f64::from_bits(3e8f64.to_bits() + 1), 3e8);
+    for stage in [CheckStage::Validate, CheckStage::Prepare, CheckStage::Runtime] {
+        let violations = run_check(reversed.clone(), &empty, &empty, stage);
+        assert!(violations.len() == 1 && violations[0].reason.contains("lo_hz > hi_hz"), "{stage:?}: {violations:?}");
+    }
+}
+
+#[test]
 fn rm_19_the_proposed_value_is_judged() {
     let effective = radio_configuration(&tx_values(1, 2_450_000_000.0, 10.0));
     let proposed = radio_configuration(&[("radio.tx.c0.frequency_hz", Value::num(2_600_000_000.0).unwrap())]);

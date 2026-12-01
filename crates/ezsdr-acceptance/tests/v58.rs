@@ -426,6 +426,119 @@ fn v58_11_19_5_msps_is_coerced_to_20() {
     assert!(matches!(refused.termination.reason, Termination::Failed { stage: Stage::Validate, .. }));
 }
 
+fn finite(x: f64) -> Scalar {
+    Scalar::Num(ezsdr_kernel::spec::Finite::new(x).unwrap())
+}
+
+#[test]
+fn v58_11_a_rate_and_a_frequency_one_ulp_off_their_grid_values_are_those_values_under_reject() {
+    // RM-8, SB-6a: a value computed in double precision is its grid value. Under the keys' default `reject` the Run completes with no coercion; the Spec keeps what was written and the report holds the grid values to the bit.
+    let (rate, frequency) = (1.0 / (11.0 / 200e6), 0.1 * 3.0 * 1e9);
+    assert!(rate != 200e6 / 11.0 && frequency != 3e8, "the requests are not the grid values");
+    let spec = experiments::receive(1, rate, frequency, Some(1_000));
+    let temp = rig::TempDir::new("v58-11-ulp");
+    let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
+    let run = spec_run(&temp, &spec, &profile, BTreeMap::new());
+    let clock = root(&run);
+    let manifest = finish_at(run, clock, T0 + 1_000_000);
+    assert!(!matches!(manifest.termination.reason, Termination::Failed { .. }), "{:?}", manifest.termination.reason);
+    assert!(manifest.admission.coercions_preview.is_empty(), "{:?}", manifest.admission.coercions_preview);
+    let effective = &manifest.prepare.reports[&Ident::parse("radio").unwrap()].effective;
+    for (name, grid) in [("radio.rx.s0.sample_rate_hz", 200e6_f64 / 11.0), ("radio.rx.c0.frequency_hz", 3e8_f64)] {
+        assert!(matches!(&effective[&Key::parse(name).unwrap()], Value::Scalar(Scalar::Num(x)) if x.get().to_bits() == grid.to_bits()), "{name}: {:?}", effective[&Key::parse(name).unwrap()]);
+    }
+    assert_eq!(manifest.spec.body["resources"]["radio"]["requires"]["radio.rx.s0.sample_rate_hz"]["value"].as_f64(), Some(rate), "the Spec holds what was written");
+    // One part in 1e9 off is still a coercion: recorded under `accept`, refused under `reject`.
+    let mut far = experiments::receive(1, 200e6 / 11.0 * (1.0 + 1e-9), 1.0e9, Some(1_000));
+    far["policies"]["coercion"] = json!({ "radio.rx.s0.sample_rate_hz": "accept" });
+    let run = spec_run(&temp, &far, &profile, BTreeMap::new());
+    let clock = root(&run);
+    let manifest = finish_at(run, clock, T0 + 1_000_000);
+    let preview = manifest.admission.coercions_preview.iter().find(|item| item.coercion.key.as_str() == "radio.rx.s0.sample_rate_hz").expect("a coercion");
+    assert_eq!(preview.coercion.applied, Value::num(200e6 / 11.0).unwrap());
+    let refused = experiments::receive(1, 200e6 / 11.0 * (1.0 + 1e-9), 1.0e9, Some(1_000));
+    let refused = finish_checked(spec_run(&temp, &refused, &profile, BTreeMap::new()));
+    assert!(matches!(refused.termination.reason, Termination::Failed { stage: Stage::Validate, .. }));
+}
+
+#[test]
+fn v58_11_a_set_of_integers_picks_its_valid_member_on_ideal() {
+    // RM-8: an integer member is exact, so on `ideal` (a continuous frequency to 1 THz) the member a hair past the endpoint is no member and the Run proceeds with the second, which the re-match compares exactly too.
+    let mut spec = experiments::receive(1, 1.0e6, 1.0e9, Some(1_000));
+    spec["resources"]["radio"]["requires"]["radio.rx.c0.frequency_hz"] = json!({ "kind": "set", "values": [1_000_000_000_001_i64, 999_999_999_999_i64] });
+    let temp = rig::TempDir::new("v58-11-int-set");
+    let profile = rig::spec_profile("ideal", json!({ "id": "mock" }), &temp.0, json!({}));
+    let run = spec_run(&temp, &spec, &profile, BTreeMap::new());
+    let clock = root(&run);
+    let manifest = finish_at(run, clock, T0 + 1_000_000);
+    assert!(!matches!(manifest.termination.reason, Termination::Failed { .. }), "{:?}", manifest.termination.reason);
+    let effective = &manifest.prepare.reports[&Ident::parse("radio").unwrap()].effective;
+    assert!(
+        matches!(&effective[&Key::parse("radio.rx.c0.frequency_hz").unwrap()], Value::Scalar(Scalar::Num(x)) if x.get().to_bits() == 999_999_999_999.0f64.to_bits()),
+        "{:?}",
+        effective[&Key::parse("radio.rx.c0.frequency_hz").unwrap()]
+    );
+}
+
+#[test]
+fn v58_11_a_session_asks_a_nearby_rate_at_connect_and_updates_a_nearby_frequency() {
+    // The same through a Session: the initial request and a runtime update are their grid values, nothing is coerced or warned, the log keeps what was asked and the configuration holds the grid value.
+    let temp = rig::TempDir::new("v58-11-session-ulp");
+    let profile = rig::session_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
+    let assembly = rig::assemble(&profile, BTreeMap::new());
+    let rate = 1.0 / (11.0 / 200e6);
+    let initial = support::asking("radio", &[("radio.rx.c0.stream", Scalar::Int(0)), ("radio.rx.s0.sample_rate_hz", finite(rate))]);
+    let mut run = support::session_run_with(&temp, &profile, assembly, &initial);
+    let clock = root(&run);
+    let radio = Ident::parse("radio").unwrap();
+    assert!(matches!(&run.effective()[&radio][&Key::parse("radio.rx.s0.sample_rate_hz").unwrap()], Value::Scalar(Scalar::Num(x)) if x.get().to_bits() == (200e6f64 / 11.0).to_bits()));
+    run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
+    let frequency = 0.1 * 6.0 * 1e9;
+    assert!(frequency != 6e8);
+    let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap() }, None).unwrap();
+    assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, .. } if coercions.is_empty() && warnings.is_empty()), "{:?}", entry.outcome);
+    assert_eq!(
+        entry.action,
+        SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap() },
+        "the log keeps what was asked"
+    );
+    assert!(matches!(&run.effective()[&radio][&Key::parse("radio.rx.c0.frequency_hz").unwrap()], Value::Scalar(Scalar::Num(x)) if x.get().to_bits() == 6e8f64.to_bits()));
+    let manifest = end_session(run, clock, T0 + 5_000_000);
+    assert!(manifest.admission.coercions_preview.is_empty(), "{:?}", manifest.admission.coercions_preview);
+}
+
+#[test]
+fn v58_16_a_gain_at_the_envelope_edge_runs_on_a_stepped_grid_and_is_refused_where_it_applies_as_written() {
+    // RM-19, SB-6a. `3·0.1·10` is one ulp above the envelope's 3.0. On `x3xx` its grid value is 3.0, so `validate` (tolerant) and `prepare` (exact, on 3.0) both admit it. On `ideal` the applied value is the written one: `validate` admits it and `prepare` refuses it, and a runtime update one ulp over 3.0 is refused without a dispatch.
+    let gain = 3.0 * 0.1 * 10.0;
+    assert!(gain > 3.0);
+    let envelope = json!({ "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": 2.4e9, "hi_hz": 2.5e9 }], "max_gain_db": 3.0 } });
+    let connect = |profile_name: &str, gain: f64| {
+        let temp = rig::TempDir::new("v58-16-edge");
+        let profile = rig::session_profile(profile_name, json!({ "id": "mock" }), &temp.0, envelope.clone());
+        let assembly = rig::assemble(&profile, BTreeMap::new());
+        let initial = asking("radio", &[("radio.tx.c0.stream", Scalar::Int(0)), ("radio.tx.c0.frequency_hz", finite(2.45e9)), ("radio.tx.c0.gain_db", finite(gain))]);
+        ezsdr_kernel::coordinator::connect(&profile, &initial, assembly, ezsdr_kernel::run::Lease::attached()).expect("a Session's entry is valid")
+    };
+    let stepped = connect("x3xx", gain);
+    assert!(matches!(stepped.state(), RunState::Running {}), "{:?}", stepped.state());
+    assert!(matches!(&stepped.effective()[&Ident::parse("radio").unwrap()][&Key::parse("radio.tx.c0.gain_db").unwrap()], Value::Scalar(Scalar::Num(x)) if x.get().to_bits() == 3.0f64.to_bits()));
+    let clock = root(&stepped);
+    end_session(stepped, clock, T0 + 5_000_000);
+    let ideal = connect("ideal", gain);
+    assert!(matches!(ideal.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Prepare, reason } } if reason.contains("radio.rf_envelope")), "{:?}", ideal.state());
+    // On `ideal` a gain of exactly 3.0 connects, and an update one ulp over it is refused by the check, with nothing dispatched and the configuration unchanged.
+    let mut run = connect("ideal", 3.0);
+    let clock = root(&run);
+    run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
+    let key = Key::parse("radio.tx.c0.gain_db").unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: key.clone(), value: Value::num(f64::from_bits(3.0f64.to_bits() + 1)).unwrap() }, None).unwrap();
+    assert!(matches!(&entry.outcome, Outcome::Rejected { violations } if violations.iter().any(|v| v.check.as_str() == "radio.rf_envelope" && v.key.as_ref() == Some(&key))), "{:?}", entry.outcome);
+    assert_eq!(run.effective()[&Ident::parse("radio").unwrap()][&key], Value::num(3.0).unwrap());
+    let manifest = end_session(run, clock, T0 + 5_000_000);
+    assert!(manifest.action_log.iter().all(|entry| !matches!(entry.outcome, Outcome::Admitted { .. })), "nothing was admitted");
+}
+
 #[test]
 fn v58_11_beyond_the_performance_envelope_is_rejected_at_validate() {
     let spec = experiments::receive(2, 200.0e6, 1.0e9, None);

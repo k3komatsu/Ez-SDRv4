@@ -345,6 +345,28 @@ impl PartialOrd for Scalar {
     }
 }
 
+/// How near two numbers are when a value a Module applied meets the value asked, relative to the larger and at least this much in absolute terms (SB-6a).
+const APPLIED_TOLERANCE: f64 = 1e-12;
+
+/// Whether `applied` is the value `asked` under SB-6a: `|asked − applied| ≤ max(1e-12 · max(|asked|, |applied|), 1e-12)`, `Python`'s `math.isclose(asked, applied, rel_tol=1e-12, abs_tol=1e-12)`. The one definition: not an equivalence (two values each within it of a third need not be within it of each other), so it is used only where an applied value meets a request, never for keys, hashes or `PartialEq`.
+///
+/// Rule: SB-6a.
+pub fn close(asked: f64, applied: f64) -> bool {
+    (asked - applied).abs() <= (APPLIED_TOLERANCE * asked.abs().max(applied.abs())).max(APPLIED_TOLERANCE)
+}
+
+impl Scalar {
+    /// [`PartialOrd::partial_cmp`], except that two `Num`s that are [`close`] are `Equal`: the order an applied value is compared with a request by (SB-6a). `Int` against anything stays exact.
+    ///
+    /// Rule: SB-6a.
+    pub fn cmp_applied(&self, applied: &Scalar) -> Option<std::cmp::Ordering> {
+        match (self, applied) {
+            (Scalar::Num(a), Scalar::Num(b)) if close(a.get(), b.get()) => Some(std::cmp::Ordering::Equal),
+            _ => self.partial_cmp(applied),
+        }
+    }
+}
+
 /// Orders an integer against a float without rounding either.
 ///
 /// This is the **one** relation SB-6 names: `Eq`, `Set`, `Range`, `Min`, `Max` and
@@ -563,6 +585,15 @@ pub struct Coercion {
     pub applied: Value,
     /// The Provider's reason, uninterpreted by the Kernel.
     pub reason: String,
+}
+
+impl Coercion {
+    /// Whether this reports no change: a `Num` asked and a `Num` applied that are [`close`] (SB-6a). The Kernel refuses such a report on a coercible key, since it is the one judge of what a coercion is (SB-44).
+    ///
+    /// Rule: SB-6a, SB-44.
+    pub fn is_no_change(&self) -> bool {
+        matches!((self.requested.as_scalar(), self.applied.as_scalar()), (Some(Scalar::Num(asked)), Some(Scalar::Num(applied))) if close(asked.get(), applied.get()))
+    }
 }
 
 /// A non-fatal note from a stage (SB-38, SB-41).
