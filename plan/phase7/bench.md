@@ -40,7 +40,7 @@ The profile that replaces the Mock one; only the radio binding, the Authority an
     "radio": {
       "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 1, "patch": 0 } },
       "profile": { "name": "x310-obx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-      "selector": { "args": "addr=192.168.40.2", "id": "usrp", "clock_source": "internal", "time_source": "internal" }
+      "selector": { "args": ["addr=192.168.40.2"], "id": "usrp", "clock_source": ["internal"], "time_source": ["internal"] }
     },
     "rec": {
       "module": { "id": "ezsdr.sink.capture", "version": { "major": 1, "minor": 2, "patch": 0 } },
@@ -72,7 +72,7 @@ Every hardware test takes the device string from `EZSDR_UHD_ARGS` and writes its
     "radio": {
       "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 1, "patch": 0 } },
       "profile": { "name": "x310-obx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-      "selector": { "args": "addr=192.168.40.2", "id": "usrp", "clock_source": "internal", "time_source": "internal" }
+      "selector": { "args": ["addr=192.168.40.2"], "id": "usrp", "clock_source": ["internal"], "time_source": ["internal"] }
     },
     "rec": {
       "module": { "id": "ezsdr.sink.capture", "version": { "major": 1, "minor": 2, "patch": 0 } },

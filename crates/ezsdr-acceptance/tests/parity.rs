@@ -90,7 +90,7 @@ fn mock_binding(mut selector: BTreeMap<Ident, Value>) -> Binding {
 }
 
 fn uhd_binding(mut selector: BTreeMap<Ident, Value>) -> Binding {
-    selector.insert(Ident::parse("args").unwrap(), Value::from("type=fake".to_owned()));
+    selector.insert(Ident::parse("args").unwrap(), Value::List(vec![Scalar::from("type=fake")]));
     selector.insert(Ident::parse("id").unwrap(), Value::from("radio".to_owned()));
     Binding {
         module: ModuleRef { id: ModuleId::parse("ezsdr.radio.uhd").unwrap(), version: Version::new(0, 4, 0) },
@@ -472,7 +472,9 @@ impl UhdRig {
         assert!(!config.faults.contains(&FakeFault::TxBlocks), "the rig refuses FakeFault::TxBlocks: it stops the manual clock for good");
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Manual, ..config }));
         let clocks = Arc::new(ClockRegistry::new());
-        let authority = DeviceAuthority::new(device.clone(), clocks.clone(), "internal", "internal", "type=fake").unwrap_or_else(|error| {
+        // One `Bundle` for the Authority and the radio, as the server builds it (UR-4).
+        let bundle = ezsdr_radio_uhd::Bundle::one(device.clone());
+        let authority = DeviceAuthority::new(bundle.clone(), clocks.clone(), "internal", "internal", "type=fake").unwrap_or_else(|error| {
             // The Authority's first read has a real-time bound (UR-7, 5 s): an expiry is the host's, so it is a marker (note 51 §6.2).
             if error.contains("did not come within") {
                 infra::infra(&format!("the rig's Authority: {error}"));
@@ -500,7 +502,7 @@ impl UhdRig {
             ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
             ctx
         };
-        let mut radio = UhdRadio::from_binding(&uhd_binding(selector), device.clone())?;
+        let mut radio = UhdRadio::from_binding(&uhd_binding(selector), bundle)?;
         let constraints = with_rx0(&radio, constraints);
         let prepared = radio.prepare(&fragment(ezsdr_radio_uhd::module_ref(), &constraints), ctx)?;
         // Last, so that no error or unwind path above holds a live registration; the Authority's first read (5 s) and `prepare` stay outside it.

@@ -399,7 +399,7 @@ mod tests {
         for name in ["tx_stop_applied", "rx_segment", "first_rx_block", "rx_stop_untimed", "rx_stop_late"] {
             assert_eq!(timing_key(&row(name)), RowKey::Exempt, "{name}");
         }
-        for name in ["rx_error", "ref_locked_failed", "time_read_failed", "rx_restart", "rx_block_refused", "device_lost", "plan"] {
+        for name in ["rx_error", "ref_locked_failed", "time_read_failed", "rx_restart", "rx_block_refused", "device_lost", "clock_lost", "plan"] {
             assert_eq!(timing_key(&row(name)), kind(name), "a new kind is bounded unless exempted on purpose: {name}");
         }
         assert_eq!(timing_key(&json!({ "at": 1 })), kind("other"));
@@ -423,6 +423,19 @@ mod tests {
             assert_eq!(rejected_key(&json!({ field: "x", "error": "y" })), kind(field));
         }
         assert_eq!(rejected_key(&json!({ "something": 1 })), kind("other"));
+    }
+
+    // C7
+    #[test]
+    fn ur_30_clock_lost_is_a_bounded_kind() {
+        // One-line wrong change: `clock_lost` in `TIMING_EXEMPT`: nothing is left out.
+        let mut timing = Bounded::new(2);
+        for at in 0..5 {
+            let row = json!({ "what": "clock_lost", "device": 0, "at": at });
+            timing.push(timing_key(&row), row);
+        }
+        assert_eq!(timing.len(), 2, "the first rows of the kind are kept");
+        assert_eq!(omitted(&timing), BTreeMap::from([("clock_lost", 3)]), "the rest are counted");
     }
 
     // K5

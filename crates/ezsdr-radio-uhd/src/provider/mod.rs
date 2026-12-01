@@ -3,6 +3,7 @@
 
 mod control;
 pub(crate) mod core;
+mod devices;
 /// VH-8's seeded sequences (spec 22), shared with the other crates' tests by path.
 #[cfg(test)]
 #[path = "../../../ezsdr-radio/tests/generator/mod.rs"]
@@ -39,9 +40,11 @@ use serde_json::{Value as Json, json};
 
 use self::control::Control;
 use self::core::{Clock, Core, lock, stream_key};
+pub use self::devices::{OneDevice, one_device};
 use self::mode::DescriptionExt;
 use self::rx::{Rx, RxCmd};
 use self::tx::{Tx, TxCmd};
+use crate::bundle::Bundle;
 use crate::device::{Device, Dir, Settings};
 use crate::profile::{self, MASTER_CLOCK_HZ};
 
@@ -211,7 +214,7 @@ fn front_end_matches(element: &channels::Element, found: &str) -> bool {
 /// The UHD Radio Provider (spec 18).
 pub struct UhdRadio {
     instance: ProviderInstance,
-    device: Arc<dyn Device>,
+    device: Arc<Bundle>,
     clock_source: String,
     /// The epoch of the root its own Authority registers (UR-6).
     epoch: ezsdr_kernel::time::EpochRef,
@@ -253,7 +256,7 @@ impl UhdRadio {
     /// Builds the Provider from its binding and the device the runtime opened for it
     /// (UR-5, UR-6, UR-10). The order is the selector, the serial, the master clock, the
     /// subdev spec and the front ends (design 33 D5's opening checks).
-    pub fn from_binding(binding: &Binding, device: Arc<dyn Device>) -> Result<UhdRadio, ModuleError> {
+    pub fn from_binding(binding: &Binding, device: Arc<Bundle>) -> Result<UhdRadio, ModuleError> {
         if binding.module != crate::module_ref() {
             return Err(rejected("UR-5: the binding names another Module"));
         }
@@ -276,15 +279,10 @@ impl UhdRadio {
             Some(Value::Scalar(Scalar::Str(s))) => Ok(Some(s.clone())),
             Some(_) => Err(rejected(format!("UR-5: selector `{name}` must be a string"))),
         };
-        let args = string("args")?.ok_or_else(|| rejected("UR-5: the selector needs `args`"))?;
+        let OneDevice { args, clock_source, time_source } = one_device(binding)?;
         let id = string("id")?.unwrap_or_else(|| "usrp".to_owned());
         let resource = ResourceId::parse(&id).ok().filter(|resource| resource.segments().count() == 1).ok_or_else(|| rejected("UR-5: selector `id` must be one resource segment"))?;
-        let source = |name: &str| -> Result<String, ModuleError> {
-            let value = string(name)?.unwrap_or_else(|| "internal".to_owned());
-            if ["internal", "external", "gpsdo"].contains(&value.as_str()) { Ok(value) } else { Err(rejected(format!("UR-5: selector `{name}` must be internal, external or gpsdo"))) }
-        };
-        let clock_source = source("clock_source")?;
-        let epoch = crate::authority::epoch(&clock_source, &source("time_source")?, &args);
+        let epoch = crate::authority::epoch(&clock_source, &time_source, &args);
         if get("reopen_on_unlock").is_some_and(|v| !matches!(v, Value::Scalar(Scalar::Bool(_)))) {
             return Err(rejected("UR-5: selector `reopen_on_unlock` must be a Bool"));
         }
@@ -336,15 +334,19 @@ impl UhdRadio {
                 }
             }
         }
-        let mut describe = device.describe();
-        if let Some(object) = describe.as_object_mut() {
-            object.insert("args".to_owned(), json!(args));
-            object.insert("serial".to_owned(), json!(serial));
-            object.insert("subdev_spec".to_owned(), serde_json::to_value(subdev_spec).expect("a spec object"));
-            object.insert("rates_checked".to_owned(), json!({ "rx": false, "tx": false }));
+        // UR-30: the `device` section is a list, one row per device in `args` order; a binding has one device for now (`one_device`), so row 0 is the row to complete.
+        let mut rows = device.describe();
+        if let Some(row) = rows.get_mut(0).and_then(Json::as_object_mut) {
+            row.insert("args".to_owned(), json!(args));
+            row.insert("serial".to_owned(), json!(serial));
+            row.insert("subdev_spec".to_owned(), serde_json::to_value(subdev_spec).expect("a spec object"));
+            row.insert("sources".to_owned(), json!({ "clock_source": clock_source, "time_source": time_source }));
+            row.insert("rates_checked".to_owned(), json!({ "rx": false, "tx": false }));
+            // Present and `null` until a time check is made (8b-3).
+            row.insert("time_check".to_owned(), Json::Null);
         }
         let mut sections = BTreeMap::new();
-        sections.insert(section("device"), describe);
+        sections.insert(section("device"), rows);
         let (tree, min_command_lead, envelope) = description_surfaces(&description, &resource);
         sections.insert(section("envelope"), envelope);
         let instance = ProviderInstance {
@@ -444,7 +446,7 @@ impl UhdRadio {
                 if catch_unwind(AssertUnwindSafe(body)).is_err() {
                     // UR-16: a panic is recorded and ends the device, whichever thread it was.
                     core_.reject_note(json!({ "thread": reported, "reason": "panicked" }));
-                    core_.device_lost("a Provider thread panicked");
+                    core_.device_lost(None, "a Provider thread panicked");
                 }
             })
             .map_err(|e| rejected(format!("UR-15: {name}: {e}")))?;
@@ -530,8 +532,8 @@ impl UhdRadio {
         }
         // UR-13, UR-30: whether each direction's rate set was compared; the section keeps
         // both fields whatever the answer.
-        if let Some(device) = sections.get_mut(&section("device")).and_then(|value| value.as_object_mut()) {
-            device.insert("rates_checked".to_owned(), json!({ "rx": core.rates_checked(Dir::Rx), "tx": core.rates_checked(Dir::Tx) }));
+        if let Some(row) = sections.get_mut(&section("device")).and_then(|rows| rows.get_mut(0)).and_then(Json::as_object_mut) {
+            row.insert("rates_checked".to_owned(), json!({ "rx": core.rates_checked(Dir::Rx), "tx": core.rates_checked(Dir::Tx) }));
         }
     }
 }
@@ -936,11 +938,11 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
         let radio_device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let mut radio = UhdRadio::from_binding(&binding, radio_device.clone()).unwrap();
+        let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(radio_device.clone())).unwrap();
         let (core, rig_device, _, events) = test_support::rig();
         // The declared streams of the layout, for `start`'s threads alone (RM-29).
         *lock(&core.streams) = super::core::Streams::with_streams(rx, tx);
@@ -971,13 +973,14 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let mut radio = builder(UhdRadio::from_binding(&binding, device.clone()).unwrap());
+        let bundle = crate::Bundle::one(device.clone());
+        let mut radio = builder(UhdRadio::from_binding(&binding, bundle.clone()).unwrap());
         let clocks = Arc::new(ClockRegistry::new());
-        let authority = crate::DeviceAuthority::new(device, clocks.clone(), "internal", "internal", "type=fake-rig").unwrap();
+        let authority = crate::DeviceAuthority::new(bundle, clocks.clone(), "internal", "internal", "type=fake-rig").unwrap();
         let mut registry = ezsdr_kernel::module_api::ModuleRegistry::new();
         let (mut checks, mut kinds) = (ezsdr_kernel::binding::AdmissionCheckRegistry::new(), EventKindRegistry::with_kernel_kinds());
         ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).unwrap();
@@ -1011,7 +1014,7 @@ mod tests {
     fn ur_05_record_rows_per_kind_is_an_int_in_1_to_100000_and_defaults_to_1000() {
         let binding = |selector: Json| -> Binding {
             let mut selector = selector;
-            selector["args"] = json!("type=fake-rig");
+            selector["args"] = json!(["type=fake-rig"]);
             serde_json::from_value(json!({ "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } }, "selector": selector })).unwrap()
         };
         assert_eq!(record_rows_per_kind(&binding(json!({}))).unwrap(), 1_000);
@@ -1061,11 +1064,11 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
         let (core, device, _time, _events) = test_support::rig();
-        let mut radio = UhdRadio::from_binding(&binding, device.clone()).unwrap();
+        let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(device.clone())).unwrap();
         let handle = core.clocks.declare_sample_clock(core.stream_node(Dir::Tx, 0), core.root, ezsdr_kernel::time::Rational::new(200, 1).unwrap()).unwrap();
         radio.prepared = Some(Prepared {
             core: core.clone(),
@@ -1088,11 +1091,11 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
         let (core, device, _time, _events) = test_support::rig_with(FakeConfig { faults, ..FakeConfig::default() }, Vec::new());
-        let mut radio = UhdRadio::from_binding(&binding, device.clone()).unwrap();
+        let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(device.clone())).unwrap();
         let handle = core.clocks.declare_sample_clock(core.stream_node(Dir::Tx, 0), core.root, ezsdr_kernel::time::Rational::new(200, 1).unwrap()).unwrap();
         radio.prepared = Some(Prepared {
             core: core.clone(),
@@ -1134,7 +1137,7 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
         let candidate = ezsdr_radio::TimingEnvelope {
@@ -1146,10 +1149,10 @@ mod tests {
         };
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         {
-            let ordinary = UhdRadio::from_binding(&binding, device.clone()).unwrap();
+            let ordinary = UhdRadio::from_binding(&binding, crate::Bundle::one(device.clone())).unwrap();
             assert_eq!(ordinary.description.timing, x3xx::timing());
         }
-        let mut radio = UhdRadio::from_binding(&binding, device.clone()).unwrap().with_measurement_timing(candidate);
+        let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(device.clone())).unwrap().with_measurement_timing(candidate);
         assert_eq!(radio.description.timing, candidate);
         assert_eq!(radio.instance.min_command_lead, Some(Duration::new(ClockDomainId::HOST_MONOTONIC, candidate.min_timed_command_lead_ns)));
         let fields = [
@@ -1190,11 +1193,11 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
         let device: Arc<dyn Device> = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let mut radio = UhdRadio::from_binding(&binding, device).unwrap();
+        let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(device)).unwrap();
         let (core, _device, _time, _events) = test_support::rig_with_links(vec![Arc::new(NoLink)]);
         // The direction's first comparison, refused: `arm`'s own comparison re-enforces it.
         assert!(core.check_rates(Dir::Rx, 99).is_err());
@@ -1220,11 +1223,11 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "rx": ["0:A:ubx:0"], "tx": [] }
+            "selector": { "args": ["type=fake-rig"], "rx": ["0:A:ubx:0"], "tx": [] }
         }))
         .unwrap();
         let spy = Arc::new(test_support::LockSpy::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let mut radio = UhdRadio::from_binding(&binding, spy.clone()).unwrap();
+        let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(spy.clone())).unwrap();
         let (core, _time, events) = test_support::rig_on_description(spy.clone(), vec![Arc::new(NoLink)], BTreeMap::new(), radio.description.clone());
         spy.watch(&core);
         radio.prepared = Some(Prepared {
@@ -1234,9 +1237,11 @@ mod tests {
             rx: vec![PreparedStream { k: 0, handle: None, channels: Channels::first(1), clock: None }],
             tx: Vec::new(),
         });
-        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: lost at the open's stop".to_owned() });
+        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: lost at the open's stop".to_owned(), device: None });
 
         let error = radio.arm().unwrap_err();
+        // M1: the open path rewrites the error's message (`DeviceError { message: .., ..e }`) and must keep the `Bundle`'s stamp.
+        assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(0)), "the published loss names device 0");
         assert!(error.message.starts_with("UR-13: UR-16: the untimed stop on open:"), "{}", error.message);
         assert!(core.is_lost());
         radio.cleanup();
@@ -1262,13 +1267,14 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "clock_source": clock_source, "rx": list(rx), "tx": list(tx) }
+            "selector": { "args": ["type=fake-rig"], "clock_source": [clock_source], "rx": list(rx), "tx": list(tx) }
         }))
         .unwrap();
         let spy = Arc::new(test_support::LockSpy::new(FakeConfig { clock: ClockMode::Manual, faults, ..FakeConfig::default() }));
-        let mut radio = UhdRadio::from_binding(&binding, spy.clone()).unwrap();
+        let bundle = crate::Bundle::one(spy.clone());
+        let mut radio = UhdRadio::from_binding(&binding, bundle.clone()).unwrap();
         let links: Vec<Arc<dyn ezsdr_kernel::stream::DataLink>> = if rx { vec![Arc::new(NoLink)] } else { Vec::new() };
-        let (core, _time, events) = test_support::rig_on_description(spy.clone(), links, BTreeMap::new(), radio.description.clone());
+        let (core, _time, events) = test_support::rig_on_bundle_links(bundle, vec![links], radio.description.clone());
         spy.watch(&core);
         let stream = |on: bool| if on { vec![PreparedStream { k: 0, handle: None, channels: Channels::first(1), clock: None }] } else { Vec::new() };
         radio.prepared = Some(Prepared { core: core.clone(), actions: Arc::new(NoActions), config: BTreeMap::new(), rx: stream(rx), tx: stream(tx) });
@@ -1299,7 +1305,7 @@ mod tests {
         assert_eq!(after, ["mark_lost"], "{order:?}");
         let lost = rig.device_lost_events();
         assert_eq!(lost.len(), 1, "{lost:?}");
-        assert_eq!(lost[0].payload["message"], message);
+        assert_eq!(lost[0].payload["message"], format!("device 0: {message}"));
     }
 
     #[test]
@@ -1421,12 +1427,12 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig", "rx": ["0:A:ubx:0", "0:B:ubx:0"], "tx": ["0:A:ubx:0", "0:B:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"], "rx": ["0:A:ubx:0", "0:B:ubx:0"], "tx": ["0:A:ubx:0", "0:B:ubx:0"] }
         }))
         .unwrap();
         let inner = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let device: Arc<dyn Device> = inner.clone();
-        let mut radio = UhdRadio::from_binding(&binding, device).unwrap();
+        let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(device)).unwrap();
         let (core, time, _) = test_support::rig_on_description_links(inner.clone(), vec![vec![Arc::new(NoLink)], Vec::new()], BTreeMap::new(), radio.description.clone());
         // A start queued seconds ahead on a held clock: the radio keeps it until something cancels it.
         let _guard = test_support::clock_guard(&inner.host());
@@ -1505,7 +1511,7 @@ mod tests {
         fn master_clock_rate(&self) -> u64 {
             self.inner.master_clock_rate()
         }
-        fn channels(&self, dir: Dir) -> usize {
+        fn channels(&self, dir: Dir) -> Result<usize, crate::DeviceError> {
             self.inner.channels(dir)
         }
         fn front_end(&self, dir: Dir, chan: usize) -> Result<String, crate::DeviceError> {
@@ -1529,6 +1535,12 @@ mod tests {
         fn time_now(&self) -> Result<i64, crate::DeviceError> {
             self.inner.time_now()
         }
+        fn time_last_pps(&self) -> Result<i64, crate::DeviceError> {
+            self.inner.time_last_pps()
+        }
+        fn set_time_next_pps(&self, ticks: i64) -> Result<(), crate::DeviceError> {
+            self.inner.set_time_next_pps(ticks)
+        }
         fn ref_locked(&self) -> Result<Option<bool>, crate::DeviceError> {
             self.inner.ref_locked()
         }
@@ -1549,7 +1561,7 @@ mod tests {
         }
         fn rx_recv(&self, stream: usize, n: usize, timeout: Wall, one_packet: bool) -> crate::device::RxRecv {
             if stream == 0 {
-                return crate::device::RxRecv::Failed(crate::DeviceError { lost: true, message: "test: lost in stream 0's receive".to_owned() });
+                return crate::device::RxRecv::Failed(crate::DeviceError { lost: true, message: "test: lost in stream 0's receive".to_owned(), device: None });
             }
             self.inner.rx_recv(stream, n, timeout, one_packet)
         }
@@ -1602,17 +1614,18 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig",  "rx": ["0:A:ubx:0", "0:B:ubx:0"], "tx": ["0:A:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"],  "rx": ["0:A:ubx:0", "0:B:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
         let inner = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let (mark, marked) = mpsc::channel();
         let device: Arc<dyn Device> = Arc::new(LostInReceive { inner: inner.clone(), marked: Mutex::new(Some(mark)) });
-        let mut radio = UhdRadio::from_binding(&binding, device.clone()).unwrap();
-        device.rx_open(0, &[0]).unwrap();
-        device.rx_open(1, &[1]).unwrap();
+        let bundle = crate::Bundle::one(device.clone());
+        let mut radio = UhdRadio::from_binding(&binding, bundle.clone()).unwrap();
         let links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>> = (0..2).map(|_| vec![Arc::new(NoLink) as Arc<dyn ezsdr_kernel::stream::DataLink>]).collect();
-        let (core, _time, _events) = test_support::rig_on_description_links(device, links, BTreeMap::new(), two_rx_description());
+        let (core, _time, _events) = test_support::rig_on_bundle_links(bundle, links, two_rx_description());
+        core.device.rx_open(0, &[0]).unwrap();
+        core.device.rx_open(1, &[1]).unwrap();
         let handle = |k: usize| core.clocks.declare_sample_clock(core.stream_node(Dir::Rx, k), core.root, ezsdr_kernel::time::Rational::new(200, 1).unwrap()).unwrap();
         radio.prepared = Some(Prepared {
             core: core.clone(),
@@ -1622,14 +1635,26 @@ mod tests {
             tx: Vec::new(),
         });
         let flagged = Mutex::new(Some(marked));
+        let probe_core = core.clone();
+        // `start` passes this probe once per receive owner it spawned.
+        let spawned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let spawns = spawned.clone();
         test_support::probe(&core, "start_stream", move |_| {
+            spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let Some(marked) = flagged.lock().unwrap().take() else { return };
-            marked.recv_timeout(Wall::from_secs(10)).expect("stream 0's owner published the loss");
+            // The `Bundle` marks the device at the lost answer, before the owner publishes it: wait for the publication itself.
+            marked.recv_timeout(Wall::from_secs(10)).expect("stream 0's receive found the device lost");
+            let published = std::time::Instant::now();
+            while !probe_core.is_lost() {
+                assert!(published.elapsed() < std::time::Duration::from_secs(10), "stream 0's owner published the loss");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         });
         let error = radio.start(None).unwrap_err();
         assert_eq!(error.kind, ModuleErrorKind::Rejected, "{error:?}");
         assert!(error.message.starts_with("UR-15:"), "{}", error.message);
         assert!(!inner.calls().iter().any(|call| call.starts_with("rx_start 1")), "stream 1 was not started: {:?}", inner.calls());
+        assert_eq!(spawned.load(std::sync::atomic::Ordering::SeqCst), 1, "stream 1's owner was not spawned after the published loss, with a first segment or without");
         radio.cleanup();
         let calls = inner.calls();
         assert_eq!(calls.iter().filter(|call| *call == "mark_lost").count(), 1, "{calls:?}");
@@ -1643,16 +1668,17 @@ mod tests {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
-            "selector": { "args": "type=fake-rig",  "rx": ["0:A:ubx:0", "0:B:ubx:0"], "tx": ["0:A:ubx:0"] }
+            "selector": { "args": ["type=fake-rig"],  "rx": ["0:A:ubx:0", "0:B:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
         let inner = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let device: Arc<dyn Device> = inner.clone();
-        let mut radio = UhdRadio::from_binding(&binding, device.clone()).unwrap();
-        device.rx_open(0, &[0]).unwrap();
-        device.rx_open(1, &[1]).unwrap();
+        let bundle = crate::Bundle::one(device.clone());
+        let mut radio = UhdRadio::from_binding(&binding, bundle.clone()).unwrap();
         let links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>> = (0..2).map(|_| vec![Arc::new(NoLink) as Arc<dyn ezsdr_kernel::stream::DataLink>]).collect();
-        let (core, _time, _events) = test_support::rig_on_description_links(device, links, BTreeMap::new(), two_rx_description());
+        let (core, _time, _events) = test_support::rig_on_bundle_links(bundle, links, two_rx_description());
+        core.device.rx_open(0, &[0]).unwrap();
+        core.device.rx_open(1, &[1]).unwrap();
         let handle = |k: usize| core.clocks.declare_sample_clock(core.stream_node(Dir::Rx, k), core.root, ezsdr_kernel::time::Rational::new(200, 1).unwrap()).unwrap();
         radio.prepared = Some(Prepared {
             core: core.clone(),
@@ -1676,7 +1702,7 @@ mod tests {
                 while seen.load(Ordering::SeqCst) == 0 && wait.elapsed() < Wall::from_secs(10) {
                     std::thread::sleep(Wall::from_millis(1));
                 }
-                hook_core.device_lost("test: lost before stream 1's first start's gate");
+                hook_core.device_lost(Some(0), "test: lost before stream 1's first start's gate");
             }
         });
         let result = radio.start(None);
@@ -1865,13 +1891,15 @@ mod tests {
     }
 
     /// The device's `mark_lost` calls (the core's device), the `DEVICE_LOST` events and the `device_lost` rows all number one.
+    /// A panic's loss names no device (UR-29), in the event's message and in the row.
     fn assert_one_loss(core: &Core, device: &FakeDevice, events: &ezsdr_kernel::event::EventCollector, message: &str) {
-        let delivered = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
-        let lost: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == ezsdr_kernel::event::EventKind::DEVICE_LOST).collect();
-        assert_eq!(lost.len(), 1, "{delivered:?}");
-        assert_eq!(lost[0].payload["message"], message);
+        assert_one_loss_of(core, device, events, &format!("device unknown: {message}"), None);
+    }
+
+    /// As `assert_one_loss`, the event's whole `message` and the row's `device` given.
+    fn assert_one_loss_of(core: &Core, device: &FakeDevice, events: &ezsdr_kernel::event::EventCollector, message: &str, index: Option<usize>) {
+        test_support::assert_one_device_lost(core, events, message, index);
         assert_eq!(device.calls().iter().filter(|call| *call == "mark_lost").count(), 1, "{:?}", device.calls());
-        assert_eq!(rows(core, "device_lost").len(), 1);
     }
 
     /// UR-30: the plan row, once.
@@ -2043,6 +2071,7 @@ mod tests {
             radio.stop(StopMode::Orderly).unwrap();
             radio.cleanup();
             assert_one_loss(&core, &device, &events, "a Provider thread panicked");
+            assert_eq!(*core.lost_device.lock().unwrap(), Some(None), "a panic names no device");
             assert_eq!(panic_rows(&core, "uhd-control"), 1);
             assert_one_plan_row(&core);
         });
@@ -2053,12 +2082,12 @@ mod tests {
         test_support::bounded("a panic after a loss", Wall::from_secs(30), || {
             let (mut radio, core, device, events) = running_radio();
             let release = panics_when_released(&mut radio, &core, "uhd-control");
-            core.device_lost("scripted");
+            core.device_lost(Some(0), "scripted");
             release.send(()).unwrap();
             all_finished(&radio);
             radio.stop(StopMode::Orderly).unwrap();
             radio.cleanup();
-            assert_one_loss(&core, &device, &events, "scripted");
+            assert_one_loss_of(&core, &device, &events, "device 0: scripted", Some(0));
             assert_eq!(panic_rows(&core, "uhd-control"), 1);
             assert_one_plan_row(&core);
         });

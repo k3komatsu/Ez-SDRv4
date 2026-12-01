@@ -100,7 +100,12 @@ pub struct GuardedDevice {
 
 impl GuardedDevice {
     pub fn new(inner: Arc<dyn Device>, latch: Arc<Latch>) -> GuardedDevice {
-        GuardedDevice { described: inner.describe(), master_clock: inner.master_clock_rate(), fidelity: inner.fidelity(), inner: Some(inner), latch, open: Mutex::new(BTreeMap::new()) }
+        let described = inner.describe();
+        // `describe` cannot fail, so a count it could not read is a `null`: the device failed a call before this guard's latch could see it.
+        if ["rx_channels", "tx_channels"].iter().any(|key| described.get(key).is_some_and(Json::is_null)) {
+            latch.set("device call failed: describe could not read the channel count");
+        }
+        GuardedDevice { described, master_clock: inner.master_clock_rate(), fidelity: inner.fidelity(), inner: Some(inner), latch, open: Mutex::new(BTreeMap::new()) }
     }
 
     /// A guard on the installed record latch (a fresh one when none is installed).
@@ -195,8 +200,8 @@ impl Device for GuardedDevice {
     fn master_clock_rate(&self) -> u64 {
         self.master_clock
     }
-    fn channels(&self, dir: Dir) -> usize {
-        if self.refusal().is_some() { 0 } else { self.inner().channels(dir) }
+    fn channels(&self, dir: Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
+        refuse_or!(self, self.inner().channels(dir))
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
         refuse_or!(self, self.inner().front_end(dir, chan))
@@ -218,6 +223,12 @@ impl Device for GuardedDevice {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         refuse_or!(self, self.inner().time_now())
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        refuse_or!(self, self.inner().time_last_pps())
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        refuse_or!(self, self.inner().set_time_next_pps(ticks))
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         refuse_or!(self, self.inner().ref_locked())
@@ -373,7 +384,7 @@ impl Device for CountingDevice {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -396,6 +407,12 @@ impl Device for CountingDevice {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()

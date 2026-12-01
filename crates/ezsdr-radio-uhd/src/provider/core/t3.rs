@@ -79,7 +79,7 @@ fn strict(faults: Vec<FakeFault>, nch: usize, script: &[(usize, Option<i64>)], n
     let (core, _time, _events) = rig_on(feed.clone(), Vec::new(), 2_000);
     let _guard = clock_guard(&inner.host());
     let channels: Vec<usize> = (0..nch).collect();
-    feed.tx_open(0, &channels).unwrap();
+    core.device.tx_open(0, &channels).unwrap();
     let p = inner.time_now().unwrap();
     for (channel, tick) in script {
         feed.give(TxReport { code: TxCode::BurstAck, tick: tick.map(|delta| p + delta), channel: *channel });
@@ -96,7 +96,7 @@ fn ur_75_t3_ends_on_the_first_confirmed_attempt_on_a_fresh_streamer() {
         for (k, faults) in [(1, vec![]), (2, vec![FakeFault::DropAckOfSend(0)]), (3, vec![FakeFault::DropAckOfSend(0), FakeFault::DropAckOfSend(1)])] {
             let (core, device, _guard, events) = held_rig(faults.clone());
             if reopen {
-                device.tx_open(0, &[0]).unwrap();
+                core.device.tx_open(0, &[0]).unwrap();
             }
             let start = device.time_now().unwrap();
             let confirmed = if reopen { core.reopen_tx_streamer(0, Channels::first(1), i64::MIN) } else { core.open_tx_confirmed(0, Channels::first(1), i64::MIN) };
@@ -158,7 +158,7 @@ fn ur_75_three_unconfirmed_attempts_fail_and_close_their_streamer() {
         for (faults, waited, last) in &cases {
             let (core, device, _guard, events) = held_rig(faults.clone());
             if reopen {
-                device.tx_open(0, &[0]).unwrap();
+                core.device.tx_open(0, &[0]).unwrap();
             }
             let start = device.time_now().unwrap();
             let result = if reopen { core.reopen_tx_streamer(0, Channels::first(1), i64::MIN).map(|_| ()) } else { core.open_tx_confirmed(0, Channels::first(1), i64::MIN).map(|_| ()) };
@@ -191,7 +191,7 @@ fn ur_75_a_stray_ack_never_confirms_an_attempt_whose_send_put_nothing_out() {
         let inner = Arc::new(FakeDevice::new(config(vec![fault.clone()])));
         let feed = Arc::new(ReportFeed::new(inner));
         let (core, _time, _events) = rig_on(feed.clone(), Vec::new(), 2_000);
-        feed.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         feed.give(stray());
         let result = core.tx_flush_attempt(0, &[0], Attempt { number: 1, not_before: i64::MIN, what: OPEN_FLUSH });
         assert!(!result.acknowledged, "{fault:?}");
@@ -235,7 +235,7 @@ fn ur_75_the_confirmed_tick_is_the_largest_ack_tick_across_positions() {
         let inner = Arc::new(FakeDevice::new(config(vec![FakeFault::DropAckOfSend(0)])));
         let feed = Arc::new(ReportFeed::new(inner.clone()));
         let (core, _time, _events) = rig_on(feed.clone(), Vec::new(), 2_000);
-        feed.tx_open(0, &[0, 1]).unwrap();
+        core.device.tx_open(0, &[0, 1]).unwrap();
         let _guard = clock_guard(&inner.host());
         let p = inner.time_now().unwrap();
         feed.give(TxReport { code: TxCode::BurstAck, tick: Some(p + first), channel: 0 });
@@ -373,8 +373,8 @@ fn ur_75_a_failing_pre_send_time_read_is_retried_until_it_succeeds_a_stop_a_loss
     let elapsed = device.host().now() - start;
     assert!(elapsed >= Wall::from_millis(2_100) && elapsed < Wall::from_millis(2_100 + SLACK_MS as u64), "{elapsed:?}");
     // The recovery keeps its own text (KL-44).
-    let (core, device, _guard, _events) = run(vec![FakeFault::DropAckOfSend(0), FakeFault::TimeReadFailsFor(origin(100), Wall::from_secs(10))]);
-    device.tx_open(0, &[0]).unwrap();
+    let (core, _device, _guard, _events) = run(vec![FakeFault::DropAckOfSend(0), FakeFault::TimeReadFailsFor(origin(100), Wall::from_secs(10))]);
+    core.device.tx_open(0, &[0]).unwrap();
     let error = core.reopen_tx_streamer(0, Channels::first(1), i64::MIN).map(|_| ()).expect_err("the reads never succeed");
     assert!(error.message.starts_with("UR-22: the recovery flush could not read the device time for 2s: "), "{}", error.message);
     // (c2) a read that fails for 1.9 s and then succeeds is within the cap: the recovery goes on.
@@ -402,7 +402,7 @@ fn ur_75_a_failing_pre_send_time_read_is_retried_until_it_succeeds_a_stop_a_loss
                 if stop {
                     lock(&owner.streams).stop = Some((owner.now(), StopMode::Orderly));
                 } else {
-                    owner.device_lost("test loss between time reads");
+                    owner.device_lost(Some(0), "test loss between time reads");
                 }
             }
         });
@@ -452,12 +452,27 @@ fn ur_75_a_failing_pre_send_time_read_is_retried_until_it_succeeds_a_stop_a_loss
     assert_eq!(t3_calls(&device), shape(&[], 2, false));
 }
 
+#[test]
+fn ur_29_a_lost_floor_read_names_the_device() {
+    // UR-29, C4: the device is lost at the time read that sets attempt 2's floor (the same rig as the loss at the read above): `t3_floor` publishes it, naming device 0.
+    // One-line wrong change: `publish_loss` there left out, or the loss published without the error's device: no event, or `device unknown`.
+    let origin = |after_ms: u64| Wall::from_secs(10) + Wall::from_millis(after_ms);
+    let (core, device, _guard, events) = held_rig(vec![FakeFault::DropAckOfSend(0), FakeFault::Lost(origin(250))]);
+    device.set_time(core.ticks(10_000_000_000));
+    let slow = device.clone();
+    probe(&core, "t3_between", move |_| *slow.slow_next_read.lock().unwrap() = Some(Wall::from_millis(200)));
+    let error = core.open_tx_confirmed(0, Channels::first(1), i64::MIN).map(|_| ()).expect_err("lost at the read");
+    assert!(error.lost);
+    assert_eq!(t3_calls(&device), ["open", "send", "close", "open"], "the loss came at attempt 2's floor read: no send after it");
+    crate::provider::test_support::assert_one_device_lost(&core, &events, "device 0: fake: the device is gone", Some(0));
+}
+
 /// How a boundary's publication is made: `Provider::stop` or the device's loss.
 fn publish(core: &Core, stop: bool) {
     if stop {
         lock(&core.streams).stop = Some((core.now(), StopMode::Orderly));
     } else {
-        core.device_lost("test loss at a boundary of the retry");
+        core.device_lost(Some(0), "test loss at a boundary of the retry");
     }
 }
 
@@ -540,7 +555,7 @@ fn reopen_on(fault: FakeFault) -> (Result<(), DeviceError>, Vec<&'static str>) {
     let _guard = clock_guard(&spy.host());
     let (core, _time, _events) = rig_on(spy.clone(), Vec::new(), 2_000);
     spy.watch(&core);
-    spy.tx_open(0, &[0]).unwrap();
+    core.device.tx_open(0, &[0]).unwrap();
     let result = core.reopen_tx_streamer(0, Channels::first(1), i64::MIN).map(|_| ());
     (result, spy.order())
 }
@@ -551,7 +566,7 @@ fn ur_29_a_reopen_whose_rate_read_is_lost_closes_no_streamer() {
     // streamer just confirmed reaches the gone device before it.
     let (result, order) = reopen_on(FakeFault::LostOnCall("rates", 0));
     assert!(result.expect_err("the read is lost").lost);
-    assert_eq!(order.last(), Some(&"rates"), "{order:?}");
+    assert_eq!(order.iter().rfind(|name| **name != "mark_lost"), Some(&"rates"), "no close after the lost read: {order:?}");
 }
 
 #[test]
@@ -596,7 +611,7 @@ fn ur_75_a_stop_between_the_close_and_the_open_opens_nothing() {
 fn ur_75_an_open_that_fails_between_attempts_ends_the_loop() {
     // The rig's own open is #0, attempt 1's #1, attempt 2's #2.
     let (core, device, _guard, _events) = held_rig(vec![FakeFault::DropAckOfSend(0), FakeFault::TxOpenFails(2)]);
-    device.tx_open(0, &[0]).unwrap();
+    core.device.tx_open(0, &[0]).unwrap();
     let result = core.reopen_tx_streamer(0, Channels::first(1), i64::MIN).map(|_| ());
     let error = result.expect_err("the open is refused");
     assert!(error.message.contains("scripted refusal of transmit open") && !error.message.contains("after 3 attempts"), "{}", error.message);
@@ -605,7 +620,7 @@ fn ur_75_an_open_that_fails_between_attempts_ends_the_loop() {
     assert_eq!(lock(&core.streams).stream(stream_key(Dir::Tx, 0)).set, DeviceSet::Unknown);
     // The rate check runs once, on the confirmed streamer.
     let (core, device, _guard, _events) = held_rig(vec![FakeFault::DropAckOfSend(0), FakeFault::RatesMismatch(0)]);
-    device.tx_open(0, &[0]).unwrap();
+    core.device.tx_open(0, &[0]).unwrap();
     let result = core.reopen_tx_streamer(0, Channels::first(1), i64::MIN).map(|_| ());
     assert!(result.expect_err("the rates differ").message.contains("UR-13"));
     assert_eq!(t3_calls(&device).iter().filter(|call| **call == "send").count(), 2, "the check came after the confirmed attempt 2");

@@ -474,7 +474,7 @@ impl Device for ProbeDevice {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -499,6 +499,12 @@ impl Device for ProbeDevice {
         let entered = self.clock_ns();
         self.control_log.lock().unwrap().push("time_now");
         self.read_time_now_from("device_call", Some(entered)).map(|(tick, _, _)| tick)
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()

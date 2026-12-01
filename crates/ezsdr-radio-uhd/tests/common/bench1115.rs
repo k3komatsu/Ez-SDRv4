@@ -1482,7 +1482,7 @@ pub fn flush_cell_line(rate: f64, positions: usize, trials: &[FlushTrial]) -> St
 pub fn open_flush_sweep(device: &dyn Device, rates: &[f64], trials: usize, slot_b_confirmed: bool) -> Vec<(String, Verdict)> {
     assert_slot_a_only(d9_channel());
     let hz = pin_slot_a(device);
-    let front_ends: Vec<Option<String>> = (0..device.channels(Dir::Tx).min(2)).map(|channel| device.front_end(Dir::Tx, channel).ok()).collect();
+    let front_ends: Vec<Option<String>> = (0..device.channels(Dir::Tx).unwrap().min(2)).map(|channel| device.front_end(Dir::Tx, channel).ok()).collect();
     let two = two_channel_gate(&front_ends, slot_b_confirmed);
     let mut verdicts = Vec::new();
     for positions in [1usize, 2] {

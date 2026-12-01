@@ -23,7 +23,7 @@ use serde_json::json;
 use super::control::Planned;
 use super::core::{Clock, Core, Holder, RxChain, RxDevice, SegmentKey, lock, stream_key};
 use super::mode::DescriptionExt;
-use crate::device::{Dir, Iq, RxRecv};
+use crate::device::{Device, Dir, Iq, RxRecv};
 use crate::host::HostClock;
 use crate::profile::{DELIVERY_ALLOWANCE_NS, DEVICE_LEAD_NS};
 
@@ -507,10 +507,10 @@ impl Rx {
                 }
                 chain.finish();
                 drop(chain);
-                self.refuse_segment(&next, None, crate::device::DeviceError { lost: false, message: format!("UR-25: {error}") });
+                self.refuse_segment(&next, None, crate::device::DeviceError { lost: false, message: format!("UR-25: {error}"), device: None });
             }
         }
-        self.core.timing(json!({ "what": "rx_segment", "origin": origin, "channels": channels.count(), "at": self.core.now() }));
+        self.core.timing(json!({ "what": "rx_segment", "origin": origin, "channels": channels.iter().collect::<Vec<_>>(), "at": self.core.now() }));
         true
     }
 
@@ -624,7 +624,9 @@ impl Rx {
                     Some(Ok(())) => {}
                 }
             }
-            RxRecv::Failed(error) if error.lost => self.core.device_lost(&error.message),
+            RxRecv::Failed(error) if error.lost => {
+                self.core.publish_loss(&error);
+            }
             RxRecv::Failed(error) => {
                 self.core.stat("rx_errors", 1);
                 self.core.timing(json!({ "what": "rx_error", "error": error.message }));
@@ -644,7 +646,7 @@ impl Rx {
             self.core.rx_chain[self.k].lock().request_end_now();
             self.try_end();
         } else if lost {
-            self.core.device_lost("UR-29: the receive stream yielded nothing for 1 s");
+            self.core.device_lost(self.core.device.stream_device(Dir::Rx, self.k), "UR-29: the receive stream yielded nothing for 1 s");
         }
     }
 
@@ -921,9 +923,15 @@ mod tests {
         let stream = core.id.child("rx").unwrap();
         let handle = core.clocks.declare_sample_clock(stream, core.root, Rational::new(200, 1).unwrap()).unwrap();
         let clock = Clock { domain: handle.id(), origin: 0, n: 200 };
+        rx_line_on(core, 0, channels);
+        (handle, clock)
+    }
+
+    /// Receive stream `k`'s timeline line, `channels` at 1 MS/s.
+    fn rx_line_on(core: &Arc<Core>, k: usize, channels: usize) {
         let config = Config { channels: Channels::first(channels as u32), ratio: Rational::new(200, 1).unwrap() };
         lock(&core.streams).lines.insert(
-            stream_key(Dir::Rx, 0),
+            stream_key(Dir::Rx, k),
             Line::new(ezsdr_radio::timeline::Stream {
                 direction: Direction::Rx,
                 origin: 0,
@@ -933,7 +941,6 @@ mod tests {
                 allowance: core.ticks(DELIVERY_ALLOWANCE_NS),
             }),
         );
-        (handle, clock)
     }
 
     /// The receive plan set to segments at 1 MS/s, one channel, each `(origin, cut, by)`,
@@ -1284,7 +1291,7 @@ mod tests {
         let (spy, core, events, _guard) = spied_open_rig();
         let (mut rx, _) = rx_unopened(&core, 1);
         plan(&core, &[(core.ticks(5_000_000_000), None, Some(1))]);
-        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: lost at the open's stop".to_owned() });
+        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: lost at the open's stop".to_owned(), device: None });
         assert!(rx.begin());
         assert!(core.is_lost());
         let order = spy.order();
@@ -1304,7 +1311,7 @@ mod tests {
         spy.set_time(core.now());
         let (mut rx, _) = rx(&core, 1);
 
-        rx.receive(RxRecv::Failed(crate::DeviceError { lost: true, message: "scripted loss during RX receive".to_owned() }));
+        rx.receive(RxRecv::Failed(crate::DeviceError { lost: true, message: "scripted loss during RX receive".to_owned(), device: None }));
         let calls_at_loss = spy.log().len();
         rx.try_end();
 
@@ -1356,7 +1363,7 @@ mod tests {
             .unwrap();
         at_probe.recv_timeout(Wall::from_secs(10)).expect("RX passed its early loss check");
 
-        core.device_lost("scripted loss after RX's early loss check");
+        core.device_lost(Some(0), "scripted loss after RX's early loss check");
         assert!(core.is_lost());
         assert_eq!(spy.seen("rx_recv"), 0, "RX has not called the device before resuming");
         resume.send(()).unwrap();
@@ -2444,7 +2451,7 @@ mod tests {
         rx.receive(samples(clock.instant(2000), 2000));
         rx.receive(samples(clock.instant(4000), 2000));
         time.advance_to(core.at(core.ticks(6_000_000))).unwrap();
-        core.device_lost("test: lost inside a stretch");
+        core.device_lost(Some(0), "test: lost inside a stretch");
         time.advance_to(core.at(core.ticks(7_000_000))).unwrap();
         rx.finish();
         assert!(rx.stream.is_none());
@@ -2469,7 +2476,7 @@ mod tests {
         let worker = core.clone();
         let running = std::thread::spawn(move || rx.begin());
         reached.recv_timeout(Wall::from_secs(10)).expect("the owner's configure");
-        worker.device_lost("test: lost during the configure");
+        worker.device_lost(Some(0), "test: lost during the configure");
         release.send(()).unwrap();
         assert!(running.join().unwrap(), "the owner found its segment");
         assert!(!inner.calls().iter().any(|call| call.starts_with("rx_start")), "{:?}", inner.calls());
@@ -2510,7 +2517,7 @@ mod tests {
         }
         assert!(core.rx_chain[0].waiters() > 0, "begin passed its pre-lock loss check and reached the chain lock");
 
-        core.device_lost("test: loss after begin's pre-lock check");
+        core.device_lost(Some(0), "test: loss after begin's pre-lock check");
         let starts_at_loss = spy.seen("rx_start");
         drop(chain);
         let (began, _rx) = returned.recv_timeout(Wall::from_secs(10)).expect("begin handled loss after acquiring the chain");
@@ -2622,7 +2629,7 @@ mod tests {
         );
         let (to_rx, cmds) = std::sync::mpsc::channel();
         std::mem::forget(to_rx);
-        device.rx_open(1, &[0]).unwrap();
+        core.device.rx_open(1, &[0]).unwrap();
         lock(&core.streams).record_open(stream_key(Dir::Rx, 1), Some(Channels::first(1)));
         device.rx_start(1, 0).unwrap();
         let mut rx = Rx::new(core.clone(), 1, cmds, Some((handle, Channels::first(1), 0)), None);
@@ -2658,7 +2665,7 @@ mod tests {
         lock(&core.streams).record_open(key, Some(Channels::first(1)));
         core.device.rx_start(0, t0).unwrap();
         time.advance_to(core.at(loss)).unwrap();
-        core.device_lost("test: loss between start and RX owner creation");
+        core.device_lost(Some(0), "test: loss between start and RX owner creation");
         assert!(lock(&core.streams).planned(key).is_empty(), "the loss removed the T0 segment");
         let (to_rx, cmds) = std::sync::mpsc::channel();
         std::mem::forget(to_rx);
@@ -2910,7 +2917,7 @@ mod tests {
             rx.poll();
             rx.receive(samples(clock.instant(0), 3_000));
             time.advance_to(core.at(core.ticks(lost))).unwrap();
-            core.device_lost("test");
+            core.device_lost(Some(0), "test");
             time.advance_to(core.at(core.ticks(7_000_000))).unwrap();
             assert_eq!(rx.turn(), Turn::Idle);
             assert!(rx.stream.is_none());
@@ -2934,7 +2941,7 @@ mod tests {
             rx.poll();
             rx.receive(samples(clock.instant(0), 3_000));
             time.advance_to(core.at(core.ticks(5_000_000))).unwrap();
-            core.device_lost("test");
+            core.device_lost(Some(0), "test");
             rx.finish();
             assert!(rx.stream.is_none());
             assert_eq!(clocks(&core), [(0, Some(clock.instant(5_000)))], "a later cut: {later_cut}");
@@ -2955,7 +2962,7 @@ mod tests {
             rx.poll();
             time.advance_to(core.at(ms(5))).unwrap();
             if lost {
-                core.device_lost("test");
+                core.device_lost(Some(0), "test");
             } else {
                 let mut streams = lock(&core.streams);
                 streams.stop = Some((ms(5), StopMode::Orderly));
@@ -3122,7 +3129,7 @@ mod tests {
             assert!(rx.stream.as_ref().unwrap().pending == [Pending::Overrun], "lost {lost}");
             book(&core, ms(6), 1, Kind::Stop);
             rx.poll();
-            spy.refuse_rx_stop(crate::DeviceError { lost, message: "test: scripted refusal".to_owned() });
+            spy.refuse_rx_stop(crate::DeviceError { lost, message: "test: scripted refusal".to_owned(), device: None });
             end_quietly(&mut rx, &core, &time);
 
             assert!(rx.stream.is_none(), "lost {lost}");
@@ -3154,6 +3161,31 @@ mod tests {
     }
 
     #[test]
+    fn ur_29_a_lost_receive_call_names_the_device() {
+        // UR-29, C4: the receive call answers `Failed` with `lost` (the only failing call): the owner publishes it through `publish_loss`, which reads the `Bundle`'s stamp.
+        // One-line wrong change: the stamp not read (`None`) or a constant: `device unknown` or the wrong index in the event and the row.
+        let Second { mut rx, spy, core, events, .. } = second_stop_rig();
+        spy.script_rx_recv(|_| RxRecv::Failed(crate::DeviceError { lost: true, message: "test: the receive call is lost".to_owned(), device: None }));
+        rx.turn();
+        assert!(core.is_lost(), "the receive call's loss was published");
+        super::super::test_support::assert_one_device_lost(&core, &events, "device 0: test: the receive call is lost", Some(0));
+    }
+
+    #[test]
+    fn ur_29_a_lost_stop_names_the_device() {
+        // UR-29, C4: a stop that answers `lost` is published by `device_failed`, the one place the owners' refusals become the loss (the transmit side's calls reach the same line).
+        let Second { mut rx, spy, core, time, events, .. } = second_stop_rig();
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        rx.receive(RxRecv::Overflow { out_of_sequence: false });
+        book(&core, ms(6), 1, Kind::Stop);
+        rx.poll();
+        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: scripted refusal".to_owned(), device: None });
+        end_quietly(&mut rx, &core, &time);
+        assert_eq!(spy.seen("rx_stop"), 1, "the refused first stop is the call that found the loss");
+        super::super::test_support::assert_one_device_lost(&core, &events, "device 0: test: scripted refusal", Some(0));
+    }
+
+    #[test]
     fn ur_26_a_failing_second_stop_is_the_stops_failure() {
         // UR-26 (S18d, S18e): the first stop passed and the second failed: the pair's last result is the stop's,
         // so the applied row and the chain follow the second.
@@ -3166,7 +3198,7 @@ mod tests {
             book(&core, ms(6), 1, Kind::Stop);
             rx.poll();
             spy.script_rx_stop(|result| result);
-            spy.script_rx_stop(move |_| Err(crate::DeviceError { lost, message: "test: second stop".to_owned() }));
+            spy.script_rx_stop(move |_| Err(crate::DeviceError { lost, message: "test: second stop".to_owned(), device: None }));
             end_quietly(&mut rx, &core, &time);
 
             assert!(rx.stream.is_none(), "lost {lost}");
@@ -3202,7 +3234,7 @@ mod tests {
         let Second { mut rx, spy, core, events, _guard, .. } = second_stop_rig();
         rx.receive(RxRecv::Overflow { out_of_sequence: false });
         assert!(rx.stream.as_ref().unwrap().pending == [Pending::Overrun], "the overrun is pending");
-        core.device_lost("test: loss before the stop");
+        core.device_lost(Some(0), "test: loss before the stop");
         rx.poll();
         // The poll itself ends the stream: its cut at the first sample not delivered takes `try_end`'s loss branch before any device call, so no quiet wait is needed.
         assert!(rx.stream.is_none(), "the loss ends the stream at the poll");
@@ -3242,7 +3274,7 @@ mod tests {
                 .device
                 .host()
                 .spawn("tx-async-loss", move || {
-                    loss_core.device_lost("test: the transmit path loses the device");
+                    loss_core.device_lost(Some(0), "test: the transmit path loses the device");
                     let _ = done.send("done");
                 })
                 .expect("the loss thread");
@@ -3289,7 +3321,7 @@ mod tests {
         book(&core, ms(6), 1, Kind::Stop);
         rx.poll();
         let hook_core = core.clone();
-        super::super::test_support::probe(&core, "rx_stop_before_gate", move |_| hook_core.device_lost("test: lost before the gate"));
+        super::super::test_support::probe(&core, "rx_stop_before_gate", move |_| hook_core.device_lost(Some(0), "test: lost before the gate"));
         end_quietly(&mut rx, &core, &time);
 
         assert!(rx.stream.is_none());
@@ -3334,7 +3366,7 @@ mod tests {
                 .device
                 .host()
                 .spawn("tx-async-loss", move || {
-                    loss_core.device_lost("test: the transmit path loses the device");
+                    loss_core.device_lost(Some(0), "test: the transmit path loses the device");
                     let _ = done.send("done");
                 })
                 .expect("the loss thread");
@@ -3375,7 +3407,7 @@ mod tests {
         book(&core, ms(6), 1, Kind::Stop);
         rx.poll();
         let hook_core = core.clone();
-        super::super::test_support::probe(&core, "rx_first_stop_before_gate", move |_| hook_core.device_lost("test: lost before the first stop's gate"));
+        super::super::test_support::probe(&core, "rx_first_stop_before_gate", move |_| hook_core.device_lost(Some(0), "test: lost before the first stop's gate"));
         end_quietly(&mut rx, &core, &time);
 
         assert!(core.is_lost(), "the pre-gate hook published the loss");
@@ -3399,7 +3431,7 @@ mod tests {
         let starts = spy.seen("rx_start");
         assert_eq!(starts, 1, "the stream's own timed start");
         let hook_core = core.clone();
-        super::super::test_support::probe(&core, "rx_start_before_gate", move |_| hook_core.device_lost("test: lost before the restart's gate"));
+        super::super::test_support::probe(&core, "rx_start_before_gate", move |_| hook_core.device_lost(Some(0), "test: lost before the restart's gate"));
         rx.receive(RxRecv::LateCommand);
 
         assert_eq!(spy.seen("rx_start"), starts, "the loss before the gate makes no restart call");
@@ -3554,7 +3586,7 @@ mod tests {
         rx.receive(samples(clock.instant(0), 1_000));
         rx.receive(RxRecv::Overflow { out_of_sequence: false });
         time.advance_to(core.at(ms(6))).unwrap();
-        core.device_lost("test");
+        core.device_lost(Some(0), "test");
         time.advance_to(core.at(ms(7))).unwrap();
         rx.finish();
 
@@ -3587,7 +3619,7 @@ mod tests {
         rx.receive(samples(clock.instant(0), 1_000));
         rx.receive(RxRecv::Overflow { out_of_sequence: false });
         time.advance_to(core.at(ms(6))).unwrap();
-        core.device_lost("test");
+        core.device_lost(Some(0), "test");
         rx.command(RxCmd::Shutdown(StopMode::Abort));
 
         assert!(rx.stream.is_none());
@@ -3789,7 +3821,7 @@ mod tests {
         rx.receive(samples(clock.instant(0), 12_000));
         book(&core, ms(10), 1, Kind::Stop);
         time.advance_to(core.at(ms(10))).unwrap();
-        core.device_lost("test");
+        core.device_lost(Some(0), "test");
         let planned: Vec<_> = lock(&core.streams).planned(stream_key(Dir::Rx, 0)).iter().map(|p| (p.segment.origin, p.segment.cut)).collect();
         assert_eq!(planned, [(0, Some(12_000))]);
     }
@@ -5011,7 +5043,7 @@ mod tests {
         let mut q = queued(origin, Vec::new());
         // The first stream's own stop is booked by now; the loss must add none.
         let stops = q.untimed_stops().len();
-        q.core.device_lost("test: loss while a start is queued");
+        q.core.device_lost(Some(0), "test: loss while a start is queued");
         let calls = q.device.calls().len();
         q.rx.poll();
         assert!(q.rx.stream.is_none());
@@ -5067,7 +5099,7 @@ mod tests {
         lock(&core.streams).lines.insert(tx_key, tx_line(&core));
         rx.receive(samples(clock.instant(0), 3_000));
         time.advance_to(core.at(core.ticks(2_000_000))).unwrap();
-        core.device_lost("test");
+        core.device_lost(Some(0), "test");
         let ends = |stream: StreamKey| -> Vec<(i64, u64, bool)> {
             let streams = lock(&core.streams);
             streams
@@ -5190,7 +5222,7 @@ mod tests {
         spy.watch(&core);
         let _guard = super::super::test_support::clock_guard(&spy.host());
         let (mut rx, _) = rx(&core, 1);
-        core.device_lost("test: lost before the missed start is handled");
+        core.device_lost(Some(0), "test: lost before the missed start is handled");
         let starts = spy.seen("rx_start");
         rx.receive(RxRecv::LateCommand);
         assert_eq!(spy.seen("rx_start"), starts, "a restart call after the loss: {:?}", spy.order());
@@ -5217,7 +5249,7 @@ mod tests {
         let (seen, lost) = (applies.clone(), core.clone());
         super::super::test_support::probe(&core, "apply", move |_| {
             if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
-                lost.device_lost("test: lost between two channels");
+                lost.device_lost(Some(0), "test: lost between two channels");
             }
         });
         rx.begin();
@@ -5295,7 +5327,7 @@ mod tests {
         let (mut rx, _clock) = rx_unopened(&core, 1);
         plan(&core, &[(core.ticks(100_000_000), None, Some(1))]);
         let hook_core = core.clone();
-        super::super::test_support::probe(&core, "rx_segment_start_before_gate", move |_| hook_core.device_lost("test: lost before the segment start's gate"));
+        super::super::test_support::probe(&core, "rx_segment_start_before_gate", move |_| hook_core.device_lost(Some(0), "test: lost before the segment start's gate"));
         assert!(rx.begin());
 
         assert!(core.is_lost(), "the pre-gate hook published the loss");
@@ -5319,7 +5351,7 @@ mod tests {
         let stops_at_loss = Arc::new(std::sync::Mutex::new(None));
         let recorded = stops_at_loss.clone();
         super::super::test_support::probe(&core, "rx_declare_failed_stop_before_gate", move |_| {
-            hook_core.device_lost("test: lost before the failed declaration's stop gate");
+            hook_core.device_lost(Some(0), "test: lost before the failed declaration's stop gate");
             *recorded.lock().unwrap() = Some(hook_device.calls().len());
         });
         assert!(rx.begin());
@@ -5828,5 +5860,26 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         assert_tail(&got[0], &core, TimePoint::new(clock.domain, 0), RxOverflowCause::Overrun, 2);
         assert!(lock(&core.rec).timing.iter().all(|row| row["what"] != "rx_report_before_origin"), "no gate row on a first stream");
+    }
+
+    #[test]
+    fn ur_29_a_receive_silence_names_the_device_its_stream_lives_on() {
+        // UR-29, UR-2: the silence has no error, so its owner names the stream's device. Leaf 0 has no receive channel, so stream 0's channel 0 is on leaf 1: a constant 0, the stream's own number (0) or none is wrong.
+        use crate::bundle::test_leaf::RecSpy;
+        use ezsdr_kernel::module_api::Fidelity;
+        let clock = crate::host::HostClock::manual();
+        let leaves: Vec<Arc<dyn Device>> = vec![RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 0, 1), RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 2, 1)];
+        let (core, time, _events) = super::super::test_support::rig_on_bundle(Arc::new(crate::Bundle::new(leaves).unwrap()));
+        rx_line_on(&core, 0, 1);
+        let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None };
+        let (mut rx, _) = rx_with_plan_on(&core, 0, &[segment]);
+        assert_eq!(core.device.stream_device(Dir::Rx, 0), Some(1), "the stream was opened on leaf 1");
+        let _drive = core.device.host().drive();
+        time.advance_to(core.at(core.mcr as i64 * 2)).unwrap();
+        core.device.host().sleep(Wall::from_millis(1_500));
+        assert!(!core.is_lost());
+        rx.receive(RxRecv::Timeout);
+        assert!(core.is_lost(), "a second of silence is a loss");
+        assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(1)), "the loss names the stream's device");
     }
 }

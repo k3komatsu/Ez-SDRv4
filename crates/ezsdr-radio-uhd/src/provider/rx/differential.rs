@@ -850,7 +850,7 @@ impl Device for Scripted {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, crate::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -873,6 +873,12 @@ impl Device for Scripted {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         Ok(lock(&self.world).now)
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
@@ -906,7 +912,7 @@ impl Device for Scripted {
     fn rx_start(&self, _stream: usize, at: i64) -> Result<(), DeviceError> {
         let mut world = lock(&self.world);
         if world.lost {
-            return Err(DeviceError { lost: true, message: "scripted: the device is gone".to_owned() });
+            return Err(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None });
         }
         world.call(format!("rx_start {at}"));
         let applied = world.last_apply.take();
@@ -938,7 +944,7 @@ impl Device for Scripted {
     fn rx_stop(&self, _stream: usize) -> Result<(), DeviceError> {
         let mut world = lock(&self.world);
         if world.lost {
-            return Err(DeviceError { lost: true, message: "scripted: the device is gone".to_owned() });
+            return Err(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None });
         }
         world.call("rx_stop now".to_owned());
         // UHD's START behind the stop: the first stop after an overrun, before a sample at or after its restart came back,
@@ -960,7 +966,7 @@ impl Device for Scripted {
 
     fn rx_recv(&self, _stream: usize, n: usize, timeout: Wall, _one_packet: bool) -> RxRecv {
         let mut world = lock(&self.world);
-        let gone = || RxRecv::Failed(DeviceError { lost: true, message: "scripted: the device is gone".to_owned() });
+        let gone = || RxRecv::Failed(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None });
         if world.lost {
             return gone();
         }
@@ -1158,7 +1164,7 @@ fn run(sequence: &Sequence, extra: &Extra) -> Observed {
         }
     }
     // `prepare` opened the streamer for one channel, `start` started it at T0 (UR-15).
-    device.rx_open(0, &[0]).unwrap();
+    core.device.rx_open(0, &[0]).unwrap();
     lock(&core.streams).record_open(crate::provider::core::stream_key(Dir::Rx, 0), Some(Channels::first(1)));
     device.rx_start(0, T0).unwrap();
     let handle = core.clocks.declare_sample_clock(core.stream_node(Dir::Rx, 0), core.root, Rational::new(200, 1).unwrap()).unwrap();
@@ -1170,7 +1176,7 @@ fn run(sequence: &Sequence, extra: &Extra) -> Observed {
         let mut w = lock(&world);
         if w.lost && !core.is_lost() {
             drop(w);
-            core.device_lost("VH-8: the sequence's loss");
+            core.device_lost(Some(0), "VH-8: the sequence's loss");
             w = lock(&world);
         }
         {

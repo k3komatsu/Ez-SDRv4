@@ -5,6 +5,7 @@
 #![warn(missing_docs)]
 
 mod authority;
+pub mod bundle;
 pub mod device;
 pub mod host;
 pub mod profile;
@@ -21,9 +22,10 @@ use ezsdr_kernel::module_api::{Factories, KERNEL_API, ModuleDescriptor, ModuleRe
 use ezsdr_kernel::spec::Namespace;
 
 pub use authority::{DeviceAuthority, REFERENCE_DID_NOT_LOCK};
+pub use bundle::Bundle;
 pub use device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, Iq, RxRecv, Settings, TxCode, TxReport, decimation, from_time_spec, to_time_spec};
 pub use host::{ClockMode, HostClock};
-pub use provider::{UhdRadio, record_rows_per_kind};
+pub use provider::{OneDevice, UhdRadio, one_device, record_rows_per_kind};
 /// UHD's own calls for the C API tests and the bench (feature `uhd`, UR-3).
 #[cfg(feature = "uhd")]
 pub use uhd::{

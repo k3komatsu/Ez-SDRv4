@@ -124,13 +124,8 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
                 authority = Some(Box::new(engine));
             }
             UHD => {
-                let selector = |key: &str| match binding.selector.get(&Ident::parse(key).expect("a selector key")) {
-                    Some(Value::Scalar(Scalar::Str(value))) => value.clone(),
-                    _ => "internal".to_owned(),
-                };
-                let Some(Value::Scalar(Scalar::Str(args))) = binding.selector.get(&Ident::parse("args").expect("a selector key")) else {
-                    return Err(format!("EA-7: {name}: UR-5: the selector needs `args`"));
-                };
+                // UR-5: the device lists are checked, pure, before any device opens (an open takes seconds).
+                let ezsdr_radio_uhd::OneDevice { args, clock_source, time_source } = ezsdr_radio_uhd::one_device(binding).map_err(|e| built(&e))?;
                 // UR-7's reopen (design-notes §18): an Authority refused because the X300's
                 // reference PLL did not lock is built again once on a new open of the device,
                 // unless the binding's `reopen_on_unlock` is false; a second refusal stands.
@@ -140,10 +135,12 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
                 let mut first_error: Option<String> = None;
                 loop {
                     let device = match open_device {
-                        Some(open) => open(args),
-                        None => open_uhd(args),
+                        Some(open) => open(&args),
+                        None => open_uhd(&args),
                     }
                     .map_err(|e| if e.starts_with("EA-7") { e } else { built(&e) })?;
+                    // One `Bundle` per open, shared by the Provider and the Authority (UR-4, UR-6).
+                    let device = Arc::new(ezsdr_radio_uhd::Bundle::new(vec![device]).map_err(|e| built(&e.message))?);
                     let mut radio = ezsdr_radio_uhd::UhdRadio::from_binding(binding, device.clone()).map_err(|e| built(&e))?;
                     if let Some(error) = &first_error {
                         radio = radio.with_reopened(error.clone());
@@ -152,7 +149,7 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
                         providers.insert(name.clone(), Box::new(radio));
                         break;
                     }
-                    match ezsdr_radio_uhd::DeviceAuthority::new(device, clocks.clone(), &selector("clock_source"), &selector("time_source"), args) {
+                    match ezsdr_radio_uhd::DeviceAuthority::new(device, clocks.clone(), &clock_source, &time_source, &args) {
                         Ok(time) => {
                             providers.insert(name.clone(), Box::new(radio));
                             authority = Some(Box::new(time));

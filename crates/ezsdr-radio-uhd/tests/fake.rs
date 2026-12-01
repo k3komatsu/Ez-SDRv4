@@ -111,11 +111,23 @@ fn binding(selector: Json, profile: Option<Json>) -> Binding {
 }
 
 #[test]
+fn a_lost_subdev_spec_at_construction_marks_the_device_and_closes_nothing() {
+    // UR-29, UR-2: the Provider's construction refuses on a `set_subdev_spec` that answers `lost: true`, and drops the Bundle: the answer itself has marked the device (by the `Bundle`, which marks every leaf at its one stamping point), so a `UhdDevice` would be kept, not freed on a dead link.
+    let device = fake(FakeConfig { faults: vec![FakeFault::Lost(Wall::ZERO)], ..FakeConfig::default() });
+    let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).err().expect("a lost device refuses");
+    assert!(error.message.contains("gone"), "{}", error.message);
+    assert!(device.marked_lost(), "{:?}", device.calls());
+    let calls = device.calls();
+    assert_eq!(calls.iter().filter(|call| *call == "mark_lost").count(), 1, "{calls:?}");
+    assert!(!calls.iter().any(|call| call.contains("close")), "nothing is closed: {calls:?}");
+}
+
+#[test]
 fn ur_05_from_binding_refusals() {
     let device = fake(FakeConfig::default());
-    let refuse = |b: Binding, device: Arc<FakeDevice>| UhdRadio::from_binding(&b, device).err().unwrap().message;
-    let ok = json!({ "args": ARGS });
-    assert!(UhdRadio::from_binding(&binding(ok.clone(), Some(x3xx())), device.clone()).is_ok());
+    let refuse = |b: Binding, device: Arc<FakeDevice>| UhdRadio::from_binding(&b, ezsdr_radio_uhd::Bundle::one(device)).err().unwrap().message;
+    let ok = json!({ "args": [ARGS] });
+    assert!(UhdRadio::from_binding(&binding(ok.clone(), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).is_ok());
     let mut other = binding(ok.clone(), Some(x3xx()));
     other.module.id = ezsdr_kernel::id::ModuleId::parse("ezsdr.radio.mock").unwrap();
     assert!(refuse(other, device.clone()).starts_with("UR-5:"));
@@ -126,44 +138,145 @@ fn ur_05_from_binding_refusals() {
     fed.feed = serde_json::from_value(json!({ "port": { "component": "radio", "port": "rx0" }, "policy": "drop_oldest", "capacity": 4 })).unwrap();
     assert!(refuse(fed, device.clone()).starts_with("UR-5:"));
     for selector in [
-        json!({ "args": ARGS, "fake": true }),
-        json!({ "args": ARGS, "block_len": 0 }),
-        json!({ "args": ARGS, "clock_source": "atomic" }),
-        json!({ "args": ARGS, "id": "a/b" }),
-        json!({ "args": ARGS, "id": "" }),
+        json!({ "args": [ARGS], "fake": true }),
+        json!({ "args": [ARGS], "block_len": 0 }),
+        json!({ "args": [ARGS], "clock_source": ["atomic"] }),
+        json!({ "args": [ARGS], "id": "a/b" }),
+        json!({ "args": [ARGS], "id": "" }),
         json!({ "id": "usrp" }),
-        json!({ "args": ARGS, "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "image": ["xx"] }),
-        json!({ "args": ARGS, "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "link_gbps": [2] }),
-        json!({ "args": ARGS, "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "master_clock_hz": [184_320_000] }),
-        json!({ "args": ARGS, "rx": [], "tx": [] }),
+        json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "image": ["xx"] }),
+        json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "link_gbps": [2] }),
+        json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "master_clock_hz": [184_320_000] }),
+        json!({ "args": [ARGS], "rx": [], "tx": [] }),
     ] {
         assert!(refuse(binding(selector.clone(), Some(x3xx())), device.clone()).starts_with("UR-5:"), "{selector}");
     }
     // UR-5, UR-30: `record_rows_per_kind` is an Int in 1..=100000, refused before the device is called (the serial is its first call).
     for rows in [json!(0), json!(-1), json!(100_001), json!(1.5), json!("1000"), json!([1000]), json!(true)] {
         let fresh = fake(FakeConfig::default());
-        let selector = json!({ "args": ARGS, "record_rows_per_kind": rows });
+        let selector = json!({ "args": [ARGS], "record_rows_per_kind": rows });
         assert_eq!(refuse(binding(selector.clone(), Some(x3xx())), fresh.clone()), "UR-5: selector `record_rows_per_kind` must be an Int in 1..=100000", "{selector}");
         assert!(fresh.calls().is_empty(), "{selector}: refused before any device call: {:?}", fresh.calls());
     }
     for rows in [1, 1_000, 100_000] {
-        assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS, "record_rows_per_kind": rows }), Some(x3xx())), device.clone()).is_ok(), "{rows}");
+        assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "record_rows_per_kind": rows }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).is_ok(), "{rows}");
     }
     // The id is only a node path now (sections are filed by source, RS-39): any one segment.
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS, "id": "Dev-1.a" }), Some(x3xx())), device.clone()).is_ok());
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "id": "Dev-1.a" }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).is_ok());
     let slow = fake(FakeConfig { master_clock_rate: 184_320_000, ..FakeConfig::default() });
     assert_eq!(refuse(binding(ok, Some(x3xx())), slow), "UR-5: profile x3xx needs a 200 MHz master clock; the device runs at 184320000 Hz");
 }
 
+#[test]
+fn ur_05_a_string_args_is_refused_with_the_list_form() {
+    // UR-5: `args`, `clock_source` and `time_source` are lists, one element per device; a string is refused with the list form to write instead.
+    let expected = "UR-5: selector `args` is a list with one element per device; write [\"type=fake-rig\"] instead of the string";
+    let plain = binding(json!({ "args": ARGS }), Some(x3xx()));
+    assert_eq!(ezsdr_radio_uhd::one_device(&plain).unwrap_err().to_string(), format!("Rejected: {expected}"));
+    let error = UhdRadio::from_binding(&plain, ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().expect("a string `args` refuses");
+    assert_eq!(error.message, expected);
+    for (key, value) in [("clock_source", "external"), ("time_source", "gpsdo")] {
+        let mut selector = json!({ "args": [ARGS] });
+        selector[key] = json!(value);
+        let source = binding(selector, Some(x3xx()));
+        let expected = format!("UR-5: selector `{key}` is a list with one element per device; write [\"{value}\"] instead of the string");
+        assert_eq!(ezsdr_radio_uhd::one_device(&source).unwrap_err().message, expected, "{key}");
+        let error = UhdRadio::from_binding(&source, ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().expect("a string source refuses");
+        assert_eq!(error.message, expected, "{key}");
+    }
+}
+
+#[test]
+fn ur_05_a_source_key_inside_an_element_is_refused() {
+    // UR-5: the sources go in the selector's per-device lists, never inside UHD's device string; the element is split on `,`, each part on its
+    // first `=`, the key trimmed and compared exactly, with trailing digits (UHD's per-board index) dropped for the match.
+    for (element, written, base) in [
+        ("clock_source=external", "clock_source", "clock_source"),
+        ("time_source=gpsdo", "time_source", "time_source"),
+        ("type=fake-rig,clock_source=internal", "clock_source", "clock_source"),
+        ("type=fake-rig , time_source = external", "time_source", "time_source"),
+        ("type=fake-rig,clock_source0=external", "clock_source0", "clock_source"),
+        ("type=fake-rig,time_source1=external", "time_source1", "time_source"),
+    ] {
+        let selector = binding(json!({ "args": [element] }), Some(x3xx()));
+        let expected =
+            format!("UR-5: selector `args` element 0 sets `{written}`; give the sources in the selector's per-device `clock_source` and `time_source` lists, such as `\"{base}\": [\"external\"]`");
+        assert_eq!(ezsdr_radio_uhd::one_device(&selector).unwrap_err().message, expected, "{element}");
+        let error = UhdRadio::from_binding(&selector, ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().expect("a source key in the element refuses");
+        assert_eq!(error.message, expected, "{element}");
+    }
+    // One key of an element with both is named, and only one.
+    let both = binding(json!({ "args": ["type=fake-rig,time_source=internal,clock_source=external"] }), Some(x3xx()));
+    let message = ezsdr_radio_uhd::one_device(&both).unwrap_err().message;
+    let named = ["clock_source", "time_source"].into_iter().filter(|key| message.contains(&format!("sets `{key}`"))).count();
+    assert_eq!(named, 1, "{message}");
+    assert!(message.contains("per-device `clock_source` and `time_source` lists"), "{message}");
+}
+
+#[test]
+fn ur_05_an_element_that_only_contains_the_words_is_not_refused() {
+    // UR-5: only a whole key between `,` and `=` is a source key; a prefix or a suffix is UHD's own device string, digits or not.
+    for element in ["type=fake-rig,name=clock_source_box", "type=fake-rig,xclock_source=internal", "type=fake-rig,xclock_source0=1", "type=fake-rig,clock_sourcex=1", "type=fake-rig,time_source_x=1"] {
+        let selector = binding(json!({ "args": [element] }), Some(x3xx()));
+        UhdRadio::from_binding(&selector, ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).unwrap_or_else(|error| panic!("{element}: {}", error.message));
+    }
+}
+
+#[test]
+fn ur_05_args_that_name_no_device_or_many_are_refused_before_the_open() {
+    // UR-5: `args` is a non-empty list of one string in this version, refused pure, before any device call.
+    for (args, expected) in [
+        (json!([]), "UR-5: selector `args` is empty; it lists one UHD device string per device, one device for now"),
+        (json!([1]), "UR-5: selector `args` must be a list of strings; element 0 is not a string"),
+        (json!([true]), "UR-5: selector `args` must be a list of strings; element 0 is not a string"),
+        (json!({ "a": "b" }), "UR-5: selector `args` must be a list of strings, one element per device"),
+        (json!(["a", "b"]), "UR-5: selector `args` lists 2 devices; one device for now"),
+    ] {
+        let selector = binding(json!({ "args": args.clone() }), Some(x3xx()));
+        assert_eq!(ezsdr_radio_uhd::one_device(&selector).unwrap_err().message, expected, "{args}");
+        let error = UhdRadio::from_binding(&selector, ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().expect("refused");
+        assert_eq!(error.message, expected, "{args}");
+    }
+}
+
+#[test]
+fn ur_05_a_source_list_is_a_list_of_the_args_length() {
+    // UR-5: one source per device, each `internal`, `external` or `gpsdo`; absent means internal for each, and an element comes through unchanged.
+    let selector = |extra: Json| {
+        let mut selector = json!({ "args": [ARGS] });
+        selector.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        binding(selector, Some(x3xx()))
+    };
+    let refuse = |extra: Json| ezsdr_radio_uhd::one_device(&selector(extra)).unwrap_err().message;
+    assert_eq!(refuse(json!({ "clock_source": [] })), "UR-5: selector `clock_source` has 0 elements but `args` has 1; one source per device");
+    assert_eq!(refuse(json!({ "clock_source": ["external", "external"] })), "UR-5: selector `clock_source` has 2 elements but `args` has 1; one source per device");
+    assert_eq!(refuse(json!({ "time_source": ["internal", "internal"] })), "UR-5: selector `time_source` has 2 elements but `args` has 1; one source per device");
+    assert_eq!(refuse(json!({ "clock_source": [1] })), "UR-5: selector `clock_source` must be a list of strings; element 0 is not a string");
+    assert_eq!(refuse(json!({ "time_source": ["atomic"] })), "UR-5: selector `time_source` must be internal, external or gpsdo");
+    assert_eq!(
+        ezsdr_radio_uhd::one_device(&selector(json!({}))).unwrap(),
+        ezsdr_radio_uhd::OneDevice { args: ARGS.to_owned(), clock_source: "internal".to_owned(), time_source: "internal".to_owned() }
+    );
+    assert_eq!(
+        ezsdr_radio_uhd::one_device(&selector(json!({ "clock_source": ["external"], "time_source": ["gpsdo"] }))).unwrap(),
+        ezsdr_radio_uhd::OneDevice { args: ARGS.to_owned(), clock_source: "external".to_owned(), time_source: "gpsdo".to_owned() }
+    );
+    // Two devices are refused as one device for now before the source lengths are read: with one source (a length mismatch otherwise) as with two.
+    let short = binding(json!({ "args": ["a", "b"], "clock_source": ["external"] }), Some(x3xx()));
+    assert_eq!(ezsdr_radio_uhd::one_device(&short).unwrap_err().message, "UR-5: selector `args` lists 2 devices; one device for now");
+    let two = binding(json!({ "args": ["a", "b"], "clock_source": ["external", "external"], "time_source": ["internal", "internal"] }), Some(x3xx()));
+    assert_eq!(ezsdr_radio_uhd::one_device(&two).unwrap_err().message, "UR-5: selector `args` lists 2 devices; one device for now");
+}
+
 /// The selector of a device with one board in slot A (UR-5, design 33 D5).
 fn one_board(board: &str) -> Json {
-    json!({ "args": ARGS, "rx": [format!("0:A:{board}:0")], "tx": [format!("0:A:{board}:0")] })
+    json!({ "args": [ARGS], "rx": [format!("0:A:{board}:0")], "tx": [format!("0:A:{board}:0")] })
 }
 
 #[test]
 fn ur_09_the_obx_is_one_channel_from_10_mhz_to_8_4_ghz_defaulting_to_1_ghz() {
     let selector = one_board("obx");
-    let radio = UhdRadio::from_binding(&binding(selector.clone(), Some(x3xx())), fake(one_obx())).unwrap();
+    let radio = UhdRadio::from_binding(&binding(selector.clone(), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(one_obx()))).unwrap();
     let capability = |name: &str| radio.instance().tree.capabilities[&Key::parse(name).unwrap()].clone();
     let range = |min, max| ezsdr_kernel::spec::CapabilityValue::Range { min, max };
     assert_eq!(capability("radio.rx.c0.frequency_hz"), range(Scalar::try_from(1e7).unwrap(), Scalar::try_from(8.4e9).unwrap()));
@@ -191,10 +304,10 @@ fn ur_09_the_obx_is_one_channel_from_10_mhz_to_8_4_ghz_defaulting_to_1_ghz() {
 
 #[test]
 fn ur_05_the_profile_must_be_the_device_s_front_ends() {
-    let refuse = |selector: Json, config: FakeConfig| UhdRadio::from_binding(&binding(selector, Some(x3xx())), fake(config)).err().unwrap().message;
-    assert!(UhdRadio::from_binding(&binding(one_board("cbx"), Some(x3xx())), fake(one_cbx())).is_ok());
+    let refuse = |selector: Json, config: FakeConfig| UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config))).err().unwrap().message;
+    assert!(UhdRadio::from_binding(&binding(one_board("cbx"), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(one_cbx()))).is_ok());
     let boards = |front_ends: Vec<&'static str>| FakeConfig { front_ends, ..FakeConfig::default() };
-    let two = |board: &str| json!({ "args": ARGS, "rx": [format!("0:A:{board}:0"), format!("0:B:{board}:0")], "tx": [format!("0:A:{board}:0"), format!("0:B:{board}:0")] });
+    let two = |board: &str| json!({ "args": [ARGS], "rx": [format!("0:A:{board}:0"), format!("0:B:{board}:0")], "tx": [format!("0:A:{board}:0"), format!("0:B:{board}:0")] });
     assert_eq!(refuse(one_board("ubx"), one_cbx()), "UR-5: the layout's rx channel 0 is `CBX-120 RX`, not `ubx` front end 0");
     assert_eq!(refuse(two("ubx"), boards(vec!["UBX", "CBX"])), "UR-5: the layout's rx channel 1 is `CBX RX`, not `ubx` front end 0");
     // The spec is set before the channel map is read (UR-5, H1): a layout naming more
@@ -205,12 +318,12 @@ fn ur_05_the_profile_must_be_the_device_s_front_ends() {
     assert_eq!(refuse(one_board("cbx"), boards(vec![])), "UR-5: uhd_usrp_set_rx_subdev_spec: UHD error 41: LookupError: Could not find radio on mboard 0 that matches subdev A:0");
     // The transmit side is checked the same way, and so is a device whose two directions
     // name boards of different kinds.
-    assert!(UhdRadio::from_binding(&binding(one_board("obx"), Some(x3xx())), fake(one_obx())).is_ok());
-    assert!(UhdRadio::from_binding(&binding(two("ubx"), Some(x3xx())), fake(boards(vec!["UBX", "UBX"]))).is_ok());
+    assert!(UhdRadio::from_binding(&binding(one_board("obx"), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(one_obx()))).is_ok());
+    assert!(UhdRadio::from_binding(&binding(two("ubx"), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(boards(vec!["UBX", "UBX"])))).is_ok());
     assert_eq!(refuse(one_board("ubx"), one_obx()), "UR-5: the layout's rx channel 0 is `OBX RX`, not `ubx` front end 0");
     assert_eq!(refuse(one_board("obx"), FakeConfig::default()), "UR-5: the layout's rx channel 0 is `UBX RX`, not `obx` front end 0");
     assert_eq!(refuse(one_board("obx"), one_cbx()), "UR-5: the layout's rx channel 0 is `CBX-120 RX`, not `obx` front end 0");
-    let mixed = json!({ "args": ARGS, "rx": ["0:A:ubx:0"], "tx": ["0:A:obx:0"] });
+    let mixed = json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:obx:0"] });
     assert_eq!(
         refuse(mixed, FakeConfig::default()),
         "UR-5: the layout's `rx` element at position 0 (timekeeper 0, slot A, `ubx` front end 0) sits in a slot that also carries `obx`; a duplex board carries both directions and admits no other board there"
@@ -220,7 +333,7 @@ fn ur_05_the_profile_must_be_the_device_s_front_ends() {
 #[test]
 fn ur_09_the_cbx_is_one_channel_from_1_2_ghz_defaulting_to_2_45_ghz() {
     let selector = one_board("cbx");
-    let radio = UhdRadio::from_binding(&binding(selector.clone(), Some(x3xx())), fake(one_cbx())).unwrap();
+    let radio = UhdRadio::from_binding(&binding(selector.clone(), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(one_cbx()))).unwrap();
     let capability = |name: &str| radio.instance().tree.capabilities[&Key::parse(name).unwrap()].clone();
     let range = |min, max| ezsdr_kernel::spec::CapabilityValue::Range { min, max };
     assert_eq!(capability("radio.rx.c0.frequency_hz"), range(Scalar::try_from(1.2e9).unwrap(), Scalar::try_from(6e9).unwrap()));
@@ -247,7 +360,7 @@ fn ur_06_the_provider_refuses_another_root() {
     // clock internal or locked (UR-7).
     for (clock_source, time_source) in [("internal", "internal"), ("internal", "external"), ("external", "external")] {
         let dir = TempDir::new();
-        let profile = profile(&dir, json!({ "authority_args": "addr=10.0.0.9", "clock_source": clock_source, "time_source": time_source }), json!({}), false);
+        let profile = profile(&dir, json!({ "authority_args": "addr=10.0.0.9", "clock_source": [clock_source], "time_source": [time_source] }), json!({}), false);
         let manifest = spec_run_ended(&receive_spec(1, 1e6, 1e9, None), &profile, fake(FakeConfig::default()), BTreeMap::new());
         assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Prepare, .. }), "{clock_source} {time_source}");
         assert!(failure(&manifest).contains("UR-6: the primary root is not this device's"), "{clock_source} {time_source}: {}", failure(&manifest));
@@ -258,7 +371,7 @@ fn ur_06_the_provider_refuses_another_root() {
 
 fn authority_on(device: Arc<FakeDevice>, time_source: &str) -> (DeviceAuthority, Arc<FakeDevice>, ClockDomainId) {
     let clocks = Arc::new(ClockRegistry::new());
-    let authority = DeviceAuthority::new(device.clone(), clocks, "internal", time_source, ARGS).unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), clocks, "internal", time_source, ARGS).unwrap();
     let root = authority.root();
     (authority, device, root)
 }
@@ -369,7 +482,7 @@ fn ur_07_the_root_s_epoch_is_the_pps_edge_with_external_sources() {
         ("internal", "internal", EpochRef::Arbitrary { set_by: now.clone() }),
     ] {
         let clocks = Arc::new(ClockRegistry::new());
-        let authority = DeviceAuthority::new(fake(FakeConfig::default()), clocks.clone(), clock_source, time_source, ARGS).unwrap();
+        let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks.clone(), clock_source, time_source, ARGS).unwrap();
         let kind = clocks.get(authority.root()).unwrap().kind;
         assert!(matches!(kind, ezsdr_kernel::time::ClockDomainKind::Root { epoch: ref e, .. } if *e == epoch), "{clock_source} {time_source}: {kind:?}");
     }
@@ -435,8 +548,8 @@ fn ur_07_callbacks_run_outside_the_schedule_lock() {
 #[test]
 fn ur_07_cancel_does_not_remove_another_roots_callback() {
     let clocks = Arc::new(ClockRegistry::new());
-    let a = DeviceAuthority::new(fake(FakeConfig::default()), clocks.clone(), "internal", "internal", "fake-a").unwrap();
-    let b = DeviceAuthority::new(fake(FakeConfig::default()), clocks, "internal", "internal", "fake-b").unwrap();
+    let a = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks.clone(), "internal", "internal", "fake-a").unwrap();
+    let b = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks, "internal", "internal", "fake-b").unwrap();
     let fired = Arc::new(Mutex::new(false));
     let flag = fired.clone();
     // KG-9 permits a past instant before any callback has fired. No host deadline
@@ -519,7 +632,7 @@ fn ur_08_the_relations_bracket_a_device_read() {
 // ---------------------------------------------------------------- the profile and the instance (UR-9…UR-11)
 
 fn provider() -> UhdRadio {
-    UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), fake(FakeConfig::default())).unwrap()
+    UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).unwrap()
 }
 
 #[test]
@@ -546,7 +659,7 @@ fn ur_09_profile_values_reach_the_capabilities_and_the_envelope_section() {
     assert_eq!(envelope["timing"]["rx_start_lead_ns"], 10_000_000);
     assert_eq!(envelope["timing"]["tx_in_flight_ns"], 10_000_000);
     assert_eq!(envelope["performance"]["rx_bytes_per_s"], 100_000_000);
-    assert_eq!(section_of(instance, "device")["fake"], true);
+    assert_eq!(section_of(instance, "device")[0]["fake"], true);
 }
 
 #[test]
@@ -1005,7 +1118,7 @@ fn ur_7_retries_only_the_reference_clock_not_locking() {
     assert_eq!((other.unwrap_err().as_str(), attempts.get()), ("UR-7: the time reset failed", 1), "another error is returned at once");
     // The Authority's own message for the fake's PLL fault is the one retried.
     let device = fake(FakeConfig { faults: vec![FakeFault::ReferenceDoesNotLock], ..FakeConfig::default() });
-    let error = DeviceAuthority::new(device, Arc::new(ClockRegistry::new()), "external", "internal", ARGS).err().expect("the fault fails the open");
+    let error = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), Arc::new(ClockRegistry::new()), "external", "internal", ARGS).err().expect("the fault fails the open");
     assert!(error.contains(ezsdr_radio_uhd::REFERENCE_DID_NOT_LOCK), "{error}");
 }
 
@@ -1282,7 +1395,7 @@ fn direct_prepare_events(
     constraints: &[(&str, Scalar)],
 ) -> (Result<(), ezsdr_kernel::module_api::ModuleError>, Arc<EventCollector>) {
     let clocks = Arc::new(ClockRegistry::new());
-    let authority = DeviceAuthority::new(device, clocks.clone(), "internal", "internal", ARGS).unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), clocks.clone(), "internal", "internal", ARGS).unwrap();
     let mut registry = ModuleRegistry::new();
     let (mut checks, mut kinds) = (AdmissionCheckRegistry::new(), EventKindRegistry::with_kernel_kinds());
     ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).unwrap();
@@ -1421,7 +1534,9 @@ impl Direct {
 
     fn armed_on(device: Arc<FakeDevice>, tested: Arc<dyn Device>, constraints: &[(&str, Scalar)], links: Vec<AttachedPort>, selector: Json, inputs: BTreeMap<ContentHash, Vec<u8>>) -> Direct {
         let clocks = Arc::new(ClockRegistry::new());
-        let authority = DeviceAuthority::new(tested.clone(), clocks.clone(), "internal", "internal", ARGS).unwrap_or_else(|error| {
+        // One `Bundle` for the Authority and the radio, as the server builds it (UR-4).
+        let bundle = ezsdr_radio_uhd::Bundle::one(tested.clone());
+        let authority = DeviceAuthority::new(bundle.clone(), clocks.clone(), "internal", "internal", ARGS).unwrap_or_else(|error| {
             // The Authority's first read has a real-time bound (UR-7, 5 s): an expiry is the host's, so it is a marker (note 51 §6.2).
             if error.contains("did not come within") {
                 infra(&format!("the rig's Authority: {error}"));
@@ -1451,9 +1566,9 @@ impl Direct {
             ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
             ctx
         };
-        let mut keys = json!({ "args": ARGS });
+        let mut keys = json!({ "args": [ARGS] });
         keys.as_object_mut().unwrap().extend(selector.as_object().cloned().unwrap_or_default());
-        let mut radio = UhdRadio::from_binding(&binding(keys, Some(x3xx())), tested).unwrap();
+        let mut radio = UhdRadio::from_binding(&binding(keys, Some(x3xx())), bundle).unwrap();
         // RM-30: no channel is in a stream unless a request puts it there; these runs receive on c0.
         let mut constraints = constraints.to_vec();
         if radio.instance().tree.capabilities.contains_key(&Key::parse("radio.rx.c0.stream").unwrap()) && !constraints.iter().any(|(name, _)| *name == "radio.rx.c0.stream") {
@@ -1628,7 +1743,7 @@ fn ur_12_prepare_refusals() {
     let again = direct_prepare(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &[]).unwrap_err();
     assert!(again.message.contains("already called"), "{}", again.message);
     let unknown_device = fake(FakeConfig { serial: "ur12-unknown-key".to_owned(), ..FakeConfig::default() });
-    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), unknown_device.clone()).unwrap();
+    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(unknown_device.clone())).unwrap();
     let applies = |device: &FakeDevice| device.calls().iter().filter(|call| call.starts_with("apply")).count();
     let before = applies(&unknown_device);
     let unknown = direct_prepare(&mut radio, unknown_device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &[("radio.rx.c2.frequency_hz", Scalar::try_from(1e9).unwrap())]).unwrap_err();
@@ -1669,7 +1784,7 @@ fn ur_12_a_block_link_must_be_its_ports_only_link() {
 /// `direct_prepare_events` on a device that fails with `fault`: the refusal, the `DEVICE_LOST` events delivered and the device's calls.
 fn prepare_with_a_fault(fault: FakeFault) -> (ezsdr_kernel::module_api::ModuleError, usize, Vec<String>) {
     let device = fake(FakeConfig { faults: vec![fault], ..FakeConfig::default() });
-    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device.clone()).unwrap();
+    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     let (result, events) = direct_prepare_events(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &[("radio.rx.c0.stream", Scalar::from(0))]);
     radio.cleanup();
     radio.cleanup();
@@ -1790,10 +1905,10 @@ fn ur_12_every_advertised_rate_is_accepted() {
 fn ur_13_arm_cases() {
     let dir = TempDir::new();
     let unlocked = fake(FakeConfig { faults: vec![FakeFault::Unlocked(Wall::ZERO)], ..FakeConfig::default() });
-    let manifest = spec_run_ended(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": "external" }), json!({}), false), unlocked, BTreeMap::new());
+    let manifest = spec_run_ended(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": ["external"] }), json!({}), false), unlocked, BTreeMap::new());
     assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Arm, .. }));
     assert!(failure(&manifest).contains("UR-13: the external reference is not locked"));
-    let run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": "external" }), json!({}), false), fake(FakeConfig::default()), BTreeMap::new());
+    let run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": ["external"] }), json!({}), false), fake(FakeConfig::default()), BTreeMap::new());
     running(&run);
     let _ = run.finish();
 }
@@ -2586,13 +2701,97 @@ fn ur_27_a_lost_reference_is_clock_lost() {
     let dir = TempDir::new();
     let device = fake(FakeConfig { faults: vec![FakeFault::Unlocked(Wall::from_millis(2_300))], ..FakeConfig::default() });
     let mut run =
-        spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": "external" }), json!({}), false), device, BTreeMap::new()).expecting(Expect::Policy("radio.CLOCK_LOST"));
+        spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": ["external"] }), json!({}), false), device, BTreeMap::new()).expecting(Expect::Policy("radio.CLOCK_LOST"));
     let result = run.run_until_end(after(&run, ms(5_000)));
     assert!(matches!(result, Err(RunHandleError::Ended { .. })), "{result:?}");
     let manifest = run.finish();
     assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Policy { event: kind("radio.CLOCK_LOST") } });
     assert_eq!(events_of(&manifest, "radio.CLOCK_LOST")[0].payload, json!({ "reference": "frequency" }));
     assert_eq!(events_of(&manifest, "radio.CLOCK_LOST")[0].source, usrp(), "RM-11's source is the device node");
+}
+
+/// A Provider with no stream and the external reference, so that uhd-control's poll is the only caller of the device after `arm`: the rig for a loss or an unlock the poll finds.
+fn idle_on_external(config: FakeConfig) -> Direct {
+    Direct::build(config, &[("radio.rx.c0.stream", Scalar::from(-1))], Vec::new(), json!({ "clock_source": ["external"] }))
+}
+
+#[test]
+fn ur_27_clock_lost_has_a_timing_row_naming_the_device() {
+    // UR-27, UR-30, C6: the reference reads unlocked: one `CLOCK_LOST` (payload unchanged) and one `clock_lost` row naming device 0, and the later reads, still unlocked, add neither.
+    // One-line wrong change: no row, a row without the device, or a row at every poll.
+    let mut direct = idle_on_external(FakeConfig { faults: vec![FakeFault::Unlocked(Wall::from_millis(2_200))], ..FakeConfig::default() });
+    direct.until("CLOCK_LOST", |d| !d.of("radio.CLOCK_LOST").is_empty());
+    direct.settle(Wall::from_millis(2_000));
+    let lost = direct.of("radio.CLOCK_LOST");
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0].payload, json!({ "reference": "frequency" }));
+    let instance = direct.finish();
+    let rows: Vec<Json> = section_of(&instance, "timing").as_array().unwrap().iter().filter(|row| row["what"] == "clock_lost").cloned().collect();
+    assert_eq!(rows.len(), 1, "one row, though the reference stayed unlocked for four more polls: {rows:?}");
+    assert_eq!(rows[0]["device"], json!(0));
+    assert!(rows[0]["at"].as_i64().is_some_and(|at| at >= ms(2_200)), "{rows:?}");
+}
+
+#[test]
+fn ur_29_a_lost_reference_read_names_the_device() {
+    // UR-29, C4: uhd-control's `ref_locked` poll answers `lost` (the second `ref_locked` call: `arm` made the first): the poll publishes it through `publish_loss`, naming device 0.
+    // One-line wrong change: the poll's loss published without the error's device: `device unknown`, or no `DEVICE_LOST`.
+    let mut direct = idle_on_external(FakeConfig { faults: vec![FakeFault::LostOnCall("ref_locked", 1)], ..FakeConfig::default() });
+    direct.until("DEVICE_LOST", |d| !d.of("ezsdr.DEVICE_LOST").is_empty());
+    let lost = direct.of("ezsdr.DEVICE_LOST");
+    let instance = direct.finish();
+    assert_loss_named(&lost, &section_of(&instance, "timing"), "device 0: fake: the device is gone (lost on ref_locked)", json!(0));
+}
+
+#[test]
+fn ur_30_the_device_section_is_a_list_of_per_device_rows() {
+    // UR-30, C1: a list of one row; the row keeps every field of the leaf's `describe()` and carries the values the binding was opened with: the sources as set (not the defaults),
+    // `args`, `serial`, `subdev_spec`, `rates_checked` and a `time_check` that is present and `null`.
+    // One-line wrong change: an object instead of a list, `sources` fixed at the defaults, a `describe()` field dropped, or the `time_check` key missing.
+    for (n, (clock, time)) in [("internal", "internal"), ("external", "gpsdo")].into_iter().enumerate() {
+        let leaf = fake(FakeConfig { serial: format!("ur30-rows-{n}"), ..FakeConfig::default() });
+        let binding = binding(json!({ "args": [ARGS], "clock_source": [clock], "time_source": [time] }), Some(x3xx()));
+        let radio = UhdRadio::from_binding(&binding, ezsdr_radio_uhd::Bundle::one(leaf.clone())).unwrap();
+        let section = section_of(radio.instance(), "device");
+        let rows = section.as_array().unwrap_or_else(|| panic!("the section is a list: {section}"));
+        assert_eq!(rows.len(), 1, "{section}");
+        let row = rows[0].as_object().unwrap();
+        assert_eq!(row["sources"], json!({ "clock_source": clock, "time_source": time }), "{n}");
+        assert_eq!((&row["args"], &row["serial"]), (&json!(ARGS), &json!(format!("ur30-rows-{n}"))));
+        assert_eq!(row["subdev_spec"], json!({ "rx": "A:0 B:0", "tx": "A:0 B:0" }), "{n}");
+        assert_eq!(row["rates_checked"], json!({ "rx": false, "tx": false }));
+        assert_eq!(row.get("time_check"), Some(&Json::Null), "present, and null until a time check is made");
+        let described = leaf.describe();
+        let described = described.as_object().unwrap();
+        assert!(!described.is_empty());
+        for (key, value) in described.iter().filter(|(key, _)| *key != "args") {
+            assert_eq!(row.get(key), Some(value), "describe() field `{key}`");
+        }
+    }
+}
+
+#[test]
+fn ur_30_rx_segment_channels_lists_instance_channel_indices() {
+    // UR-30, C3: the `rx_segment` row's `channels` is the list of the segment's instance channel indices, not their count: a stream of channel 1 alone is `[1]`, of both `[0, 1]`.
+    // One-line wrong change: `channels.count()` (an integer), or a list made by counting (`[0]` for channel 1).
+    for (constraints, expected) in [
+        ([("radio.rx.c0.stream", Scalar::from(-1)), ("radio.rx.c1.stream", Scalar::from(0))], json!([1])),
+        ([("radio.rx.c0.stream", Scalar::from(0)), ("radio.rx.c1.stream", Scalar::from(0))], json!([0, 1])),
+    ] {
+        let mut constraints = constraints.to_vec();
+        constraints.push(("radio.rx.s0.sample_rate_hz", Scalar::try_from(2e6).unwrap()));
+        let mut direct = Direct::build(FakeConfig::default(), &constraints, vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::DropOldest)], layout_selector());
+        direct.settle(Wall::from_millis(300));
+        // The first segment writes no row (it is `start`'s); the restart a Stop and `start_rx` book is the next segment, over the same channels.
+        direct.stop_at("usrp/rx/s0");
+        direct.start_rx_at("usrp/rx/s0", None);
+        direct.settle(Wall::from_millis(800));
+        let instance = direct.finish();
+        let timing = section_of(&instance, "timing");
+        let rows: Vec<&Json> = timing.as_array().unwrap().iter().filter(|row| row["what"] == "rx_segment").collect();
+        assert_eq!(rows.len(), 1, "{timing}");
+        assert_eq!(rows[0]["channels"], expected, "{timing}");
+    }
 }
 
 #[test]
@@ -2627,6 +2826,8 @@ fn ur_28_a_failed_report_read_is_not_an_empty_one() {
     assert!(matches!(result, Err(RunHandleError::Ended { .. })), "{result:?}");
     let manifest = run.finish();
     assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Policy { event: kind(EventKind::DEVICE_LOST) } });
+    // Only `tx_async` fails (every other call succeeds), so uhd-tx's read is the call that found it (tx.rs, the report read).
+    assert_loss_named(&events_of(&manifest, EventKind::DEVICE_LOST), section(&manifest, "timing"), "device 0: fake: uhd_tx_streamer_recv_async_msg failed", json!(0));
 }
 
 #[test]
@@ -3411,9 +3612,11 @@ fn c7_rehearsal_the_cell_runner_prints_decision_lines_and_every_trial_is_clean_o
 #[test]
 fn ur_05_a_resume_margin_is_no_selector_key_and_no_margin_is_negative() {
     // UR-5, UR-22 (bt2 S1c): the margin is reachable from Rust code only (GZ-9): a Binding selecting it is refused like any unknown key.
-    let error = UhdRadio::from_binding(&binding(json!({ "args": ARGS, "resume_margin_ns": 1_000_000 }), Some(x3xx())), fake(FakeConfig::default())).err().unwrap();
+    let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "resume_margin_ns": 1_000_000 }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().unwrap();
     assert_eq!(error.message, "UR-5: unsupported selector key `resume_margin_ns`");
-    let negative = std::panic::catch_unwind(|| UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), fake(FakeConfig::default())).unwrap().with_measurement_resume_margin(-1));
+    let negative = std::panic::catch_unwind(|| {
+        UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).unwrap().with_measurement_resume_margin(-1)
+    });
     assert!(negative.is_err(), "a negative margin is refused");
 }
 
@@ -3470,6 +3673,19 @@ fn ur_28_two_joined_bursts_a_late_report_reaches_are_both_told() {
     assert_eq!(late.iter().map(|p| p.target).collect::<Vec<_>>(), records.iter().map(|record| record.target).collect::<Vec<_>>(), "{late:?}");
 }
 
+/// UR-29: the Run's one `DEVICE_LOST` has the whole `message` (it begins `device <i>: `, or `device unknown: ` when `device` is `null`) and the one `device_lost` row
+/// has `device` and the event's message without that name.
+fn assert_loss_named(lost: &[Event], timing: &Json, message: &str, device: Json) {
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    let named = lost[0].payload["message"].as_str().unwrap();
+    assert_eq!(named, message);
+    let rows: Vec<&Json> = timing.as_array().unwrap().iter().filter(|row| row["what"] == "device_lost").collect();
+    assert_eq!(rows.len(), 1, "{timing}");
+    assert_eq!(rows[0]["device"], device, "{timing}");
+    let prefix = if device.is_null() { "device unknown: ".to_owned() } else { format!("device {device}: ") };
+    assert_eq!(named, format!("{prefix}{}", rows[0]["message"].as_str().unwrap()), "the row's message is the event's without the name");
+}
+
 #[test]
 fn ur_29_a_lost_device_aborts_the_run() {
     let dir = TempDir::new();
@@ -3494,7 +3710,7 @@ fn ur_29_a_silent_stream_is_a_lost_device() {
     assert!(matches!(result, Err(RunHandleError::Ended { .. })), "{result:?}");
     let manifest = run.finish();
     let lost = &events_of(&manifest, EventKind::DEVICE_LOST)[0];
-    assert!(lost.payload["message"].as_str().unwrap().contains("UR-29"));
+    assert_loss_named(&events_of(&manifest, EventKind::DEVICE_LOST), section(&manifest, "timing"), "device 0: UR-29: the receive stream yielded nothing for 1 s", json!(0));
     // Within 1 to 2 s of the silence, which begins 2.1 s after the time was set (L14).
     let after_silence = lost.time.ticks_in(lost.time.domain()).unwrap() - ms(2_100);
     assert!(after_silence >= ms(1_000) && after_silence <= ms(2_000), "{} ms", after_silence / ms(1));
@@ -3519,7 +3735,7 @@ fn ur_29_a_dead_link_that_fails_without_lost_is_a_lost_device() {
     let manifest = run.finish();
     let lost = events_of(&manifest, EventKind::DEVICE_LOST);
     assert_eq!(lost.len(), 1, "{lost:?}");
-    assert!(lost[0].payload["message"].as_str().unwrap().contains("UR-29: the device time reads have failed for 1 s"), "{lost:?}");
+    assert_loss_named(&lost, section(&manifest, "timing"), "device 0: UR-29: the device time reads have failed for 1 s: fake: control operation timed out waiting for ACK (UHD error 47)", json!(0));
     // Within 2 s of the link's death (the reads every 500 ms; 100 ms each on the fake).
     let after_death = lost[0].time.ticks_in(lost[0].time.domain()).unwrap() - ms(2_500);
     assert!((ms(1_000)..=ms(2_000)).contains(&after_death), "{} ms", after_death / ms(1));
@@ -3549,7 +3765,7 @@ fn ur_29_a_failing_reference_sensor_alone_is_not_a_lost_device() {
     // reads succeed is recorded, not a lost device.
     let dir = TempDir::new();
     let device = fake(FakeConfig { faults: vec![FakeFault::RefLockedFails(Wall::from_millis(2_300))], ..FakeConfig::default() });
-    let mut run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": "external" }), json!({}), false), device, BTreeMap::new());
+    let mut run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": ["external"] }), json!({}), false), device, BTreeMap::new());
     let result = run.run_until_end(after(&run, ms(5_000)));
     let manifest = run.finish();
     assert!(events_of(&manifest, EventKind::DEVICE_LOST).is_empty(), "{result:?} {:?}", events_of(&manifest, EventKind::DEVICE_LOST));
@@ -3565,7 +3781,7 @@ fn ur_29_a_loss_at_prepare_or_arm_ends_the_run_as_a_lost_receive_open_does() {
         ("rx_open", Stage::Arm, json!({}), false, false),
         ("tx_open", Stage::Arm, json!({}), true, false),
         ("rates", Stage::Arm, json!({}), false, true),
-        ("ref_locked", Stage::Arm, json!({ "clock_source": "external" }), false, false),
+        ("ref_locked", Stage::Arm, json!({ "clock_source": ["external"] }), false, false),
         ("apply", Stage::Prepare, json!({}), false, false),
     ];
     for (call, stage, selector, transmit, device_section) in cases {
@@ -3577,13 +3793,17 @@ fn ur_29_a_loss_at_prepare_or_arm_ends_the_run_as_a_lost_receive_open_does() {
         assert!(at(&manifest), "{call}: {:?}", manifest.termination.reason);
         assert!(failure(&manifest).contains(&format!("(lost on {call})")), "{call}: {}", failure(&manifest));
         let lost = events_of(&manifest, EventKind::DEVICE_LOST);
-        assert_eq!(lost.len(), 1, "{call}: {lost:?}");
-        assert_eq!(lost[0].payload["message"], format!("fake: the device is gone (lost on {call})"));
+        let expected = format!("device 0: fake: the device is gone (lost on {call})");
+        match manifest.section(&usrp(), "ezsdr.radio.uhd.timing") {
+            Some(timing) => assert_loss_named(&lost, timing, &expected, json!(0)),
+            // A Run that failed at `prepare` writes none of the Module's sections: the event alone.
+            None => assert_eq!(lost.iter().map(|event| event.payload["message"].clone()).collect::<Vec<_>>(), [json!(expected)], "{call}"),
+        }
         let calls = device.calls();
         assert_eq!(calls.iter().filter(|c| *c == "mark_lost").count(), 1, "{call}: {calls:?}");
         assert!(!calls.iter().any(|c| c == "close_streams"), "{call}: {calls:?}");
         if device_section {
-            assert_eq!(section(&manifest, "device")["rates_checked"], json!({ "rx": false, "tx": false }), "{call}");
+            assert_eq!(section(&manifest, "device")[0]["rates_checked"], json!({ "rx": false, "tx": false }), "{call}");
         }
     }
 }
@@ -3601,7 +3821,8 @@ fn ur_29_a_lost_device_is_found_while_idle() {
     let result = run.run_until_end(after(&run, ms(5_000)));
     assert!(matches!(result, Err(RunHandleError::Ended { .. })), "{result:?}");
     let manifest = run.finish();
-    assert_eq!(events_of(&manifest, EventKind::DEVICE_LOST).len(), 1);
+    // Nothing is streaming, with the internal reference: uhd-control's time read is the only call that can find the loss (control.rs, the `time_now` arm).
+    assert_loss_named(&events_of(&manifest, EventKind::DEVICE_LOST), section(&manifest, "timing"), "device 0: fake: the device is gone", json!(0));
     assert_marked_lost_before_closed(&device);
 }
 
@@ -3714,7 +3935,7 @@ fn ur_33_no_document_selects_the_fake_device() {
     for args in ["fake", "type=fake"] {
         assert!(ezsdr_radio_uhd::open(args).is_err(), "{args}");
     }
-    let refused = UhdRadio::from_binding(&binding(json!({ "args": ARGS, "fake": true }), Some(x3xx())), fake(FakeConfig::default()));
+    let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "fake": true }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())));
     assert!(refused.err().unwrap().message.contains("unsupported selector key `fake`"));
 }
 
@@ -3725,20 +3946,20 @@ fn ur_33_the_front_end_table_follows_the_subdev_spec() {
     // and the default spec is every front end the boards have.
     let dir = ezsdr_radio_uhd::Dir::Rx;
     let device = fake(FakeConfig { front_ends: vec!["BasicRX"], ..FakeConfig::default() });
-    assert_eq!(device.channels(dir), 2);
+    assert_eq!(device.channels(dir).unwrap(), 2);
     assert_eq!(device.front_end(dir, 0).unwrap(), "BasicRX (0)");
     assert_eq!(device.front_end(dir, 1).unwrap(), "BasicRX (1)");
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Tx), 0, "a BasicRX carries no transmit front end");
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Tx).unwrap(), 0, "a BasicRX carries no transmit front end");
     device.set_subdev_spec(dir, "A:1").unwrap();
-    assert_eq!(device.channels(dir), 1);
+    assert_eq!(device.channels(dir).unwrap(), 1);
     assert_eq!(device.front_end(dir, 0).unwrap(), "BasicRX (1)");
     assert!(device.front_end(dir, 1).is_err(), "the spec has one channel");
     let device = fake(FakeConfig::default());
-    assert_eq!(device.channels(dir), 2, "slot A and slot B, one UBX front end each");
+    assert_eq!(device.channels(dir).unwrap(), 2, "slot A and slot B, one UBX front end each");
     assert_eq!(device.front_end(dir, 0).unwrap(), "UBX RX");
     assert_eq!(device.front_end(dir, 1).unwrap(), "UBX RX");
     device.set_subdev_spec(dir, "B:0").unwrap();
-    assert_eq!(device.channels(dir), 1);
+    assert_eq!(device.channels(dir).unwrap(), 1);
     assert_eq!(device.front_end(dir, 0).unwrap(), "UBX RX");
     // The spec's own order is the channel order.
     let device = fake(FakeConfig { front_ends: vec!["BasicRX"], ..FakeConfig::default() });
@@ -3747,9 +3968,9 @@ fn ur_33_the_front_end_table_follows_the_subdev_spec() {
     assert_eq!(device.front_end(dir, 1).unwrap(), "BasicRX (0)");
     // A BasicTX: one transmit front end, no receive one.
     let device = fake(FakeConfig { front_ends: vec!["LFTX"], ..FakeConfig::default() });
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Tx), 1);
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Tx).unwrap(), 1);
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Tx, 0).unwrap(), "LFTX (0)");
-    assert_eq!(device.channels(dir), 0, "an LFTX carries no receive front end");
+    assert_eq!(device.channels(dir).unwrap(), 0, "an LFTX carries no receive front end");
     // A front end that stays keeps its settings across a spec (UR-33, INFERRED: UHD's
     // channels are the radio blocks', whose registers a channel map does not touch).
     let device = fake(FakeConfig { front_ends: vec!["BasicRX"], ..FakeConfig::default() });
@@ -3775,7 +3996,7 @@ fn ur_33_a_subdev_spec_uhd_would_refuse_is_refused() {
     assert_eq!(refuse(""), "uhd_usrp_set_rx_subdev_spec: UHD error 43: ValueError: empty subdev-spec markup string", "an empty spec",);
     assert_eq!(refuse("A:0:1"), "uhd_subdev_spec_make: UHD error 43: ValueError: invalid subdev-spec markup string: A:0:1", "a malformed markup",);
     assert_eq!(refuse("A:0\tB:0"), "uhd_subdev_spec_make: UHD error 43: ValueError: invalid subdev-spec markup string: A:0\tB:0", "a tab is no separator: UHD splits on spaces alone",);
-    assert_eq!(device.channels(dir), 2, "a refused spec changes nothing");
+    assert_eq!(device.channels(dir).unwrap(), 2, "a refused spec changes nothing");
 }
 
 #[test]
@@ -4322,7 +4543,7 @@ impl Device for Watched {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -4343,6 +4564,12 @@ impl Device for Watched {
             std::thread::sleep(Wall::from_millis(60));
         }
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -4411,7 +4638,7 @@ fn ur_07_a_reference_that_does_not_lock_is_named() {
     // design-notes §18: the X300's reference PLL that does not lock within UHD's 30 s is
     // refused in words the client can read, UHD's text kept.
     let device = fake(FakeConfig { faults: vec![FakeFault::ReferenceDoesNotLock], ..FakeConfig::default() });
-    let Err(error) = DeviceAuthority::new(device, Arc::new(ClockRegistry::new()), "internal", "internal", "fake") else { panic!("no error") };
+    let Err(error) = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), Arc::new(ClockRegistry::new()), "internal", "internal", "fake") else { panic!("no error") };
     assert!(error.starts_with("UR-7: the reference clock did not lock to its internal source within UHD's 30 s; connecting again usually succeeds ("), "{error}");
     assert!(error.contains("Reference Clock PLL failed to lock to internal source."), "{error}");
 }
@@ -4424,7 +4651,7 @@ fn ur_07_the_last_device_handle_is_not_dropped_on_uhd_clock() {
     use std::sync::atomic::Ordering::SeqCst;
     for _ in 0..3 {
         let (device, on) = watched();
-        let authority = DeviceAuthority::new(device.clone(), Arc::new(ClockRegistry::new()), "internal", "internal", "fake").unwrap();
+        let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "fake").unwrap();
         let time = authority.time();
         device.slow.store(true, SeqCst);
         std::thread::sleep(Wall::from_millis(130));
@@ -4448,7 +4675,7 @@ fn ur_07_no_device_read_follows_the_authority_s_drop() {
     use std::sync::atomic::Ordering::SeqCst;
     watch();
     let (device, _) = watched();
-    let authority = DeviceAuthority::new(device.clone(), Arc::new(ClockRegistry::new()), "internal", "internal", "fake").unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "fake").unwrap();
     let time = authority.time();
     std::thread::sleep(Wall::from_millis(50));
     drop(authority);
@@ -4599,7 +4826,7 @@ impl Device for Descheduled {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -4613,6 +4840,12 @@ impl Device for Descheduled {
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -4834,7 +5067,7 @@ impl Device for LostAtShutdown {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -4852,6 +5085,14 @@ impl Device for LostAtShutdown {
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.call("time_now");
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.call("time_last_pps");
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.call("set_time_next_pps");
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.call("ref_locked");
@@ -4904,7 +5145,7 @@ impl Device for LostAtShutdown {
     fn tx_async(&self, s: usize, t: Wall) -> Result<Option<ezsdr_radio_uhd::TxReport>, ezsdr_radio_uhd::DeviceError> {
         self.call("tx_async");
         if !t.is_zero() && self.timed_send.load(std::sync::atomic::Ordering::SeqCst) && !self.lost.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return Err(ezsdr_radio_uhd::DeviceError { lost: true, message: "fake: the link went down during the shutdown".to_owned() });
+            return Err(ezsdr_radio_uhd::DeviceError { lost: true, message: "fake: the link went down during the shutdown".to_owned(), device: None });
         }
         self.inner.tx_async(s, t)
     }
@@ -5001,7 +5242,7 @@ fn ur_16_a_panicking_thread_ends_a_two_stream_run_with_its_message() {
     assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Policy { event: kind(EventKind::DEVICE_LOST) } });
     let lost = events_of(&manifest, "ezsdr.DEVICE_LOST");
     assert_eq!(lost.len(), 1, "{lost:?}");
-    assert_eq!(lost[0].payload["message"], "a Provider thread panicked");
+    assert_loss_named(&lost, section(&manifest, "timing"), "device unknown: a Provider thread panicked", Json::Null);
     let rejected = section(&manifest, "rejected").as_array().unwrap();
     assert!(rejected.iter().any(|r| r["thread"] == "uhd-rx-s0" && r["reason"] == "panicked"), "{rejected:?}");
     assert_marked_lost_before_closed(&device);
@@ -5180,7 +5421,7 @@ impl Device for Gated {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -5203,6 +5444,12 @@ impl Device for Gated {
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -5308,7 +5555,7 @@ fn ur_25_an_enable_from_no_stream_configures_once() {
 
 #[test]
 fn ur_05_keys_is_an_unknown_selector_key() {
-    let error = UhdRadio::from_binding(&binding(json!({ "args": ARGS, "keys": "channel" }), Some(x3xx())), fake(FakeConfig::default())).err().unwrap();
+    let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "keys": "channel" }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().unwrap();
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
     assert_eq!(error.message, "UR-5: unsupported selector key `keys`");
 }
@@ -5323,21 +5570,21 @@ fn ur_05_the_layout_builds_the_subdev_spec() {
     // UR-5, H2: a layout with elements sets each direction's subdev spec from them, in
     // logical order, before its channel map is read; the device's channels are that spec's.
     let device = fake(FakeConfig { front_ends: vec!["UBX", "BasicRX"], serial: "ur05-spec-a".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,
+    let selector = json!({ "args": [ARGS],
         "rx": ["0:A:ubx:0", "0:B:basic_rx:0", "0:B:basic_rx:1"], "tx": ["0:A:ubx:0"] });
-    let radio = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let radio = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     let specs = spec_calls(&device);
     assert!(specs.contains(&"set_subdev_spec rx A:0 B:0 B:1".to_owned()), "{specs:?}");
     assert!(specs.contains(&"set_subdev_spec tx A:0".to_owned()), "{specs:?}");
     assert_eq!(specs.len(), 2, "{specs:?}");
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx), 3);
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx).unwrap(), 3);
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 1).unwrap(), "BasicRX (0)");
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 2).unwrap(), "BasicRX (1)");
-    assert_eq!(section_of(radio.instance(), "device")["rx_channels"], 3, "the manifest's channels are the spec's, read after it");
+    assert_eq!(section_of(radio.instance(), "device")[0]["rx_channels"], 3, "the manifest's channels are the spec's, read after it");
     // The transmit side: an LFTX in slot B, its front end's number in the name (H5).
     let device = fake(FakeConfig { front_ends: vec!["UBX", "LFTX"], serial: "ur05-spec-b".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0", "0:B:lf_tx:0"] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0", "0:B:lf_tx:0"] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     let specs = spec_calls(&device);
     assert!(specs.contains(&"set_subdev_spec rx A:0".to_owned()), "{specs:?}");
     assert!(specs.contains(&"set_subdev_spec tx A:0 B:0".to_owned()), "{specs:?}");
@@ -5349,8 +5596,8 @@ fn ur_05_the_layout_s_order_is_the_device_s_channel_order() {
     // UR-5, H1: the spec's order is the channel order, so a layout that is not UHD's
     // default order (slot A first) maps channel 0 to slot B (RM-28).
     let device = fake(FakeConfig { front_ends: vec!["OBX", "UBX"], serial: "ur05-order".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": ["0:B:ubx:0", "0:A:obx:0"], "tx": ["0:A:obx:0"] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:B:ubx:0", "0:A:obx:0"], "tx": ["0:A:obx:0"] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     assert!(spec_calls(&device).contains(&"set_subdev_spec rx B:0 A:0".to_owned()), "{:?}", device.calls());
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 0).unwrap(), "UBX RX");
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 1).unwrap(), "OBX RX");
@@ -5361,10 +5608,10 @@ fn ur_05_a_direction_without_elements_sets_no_spec() {
     // UR-5, H7: a direction with no element is not set — an empty spec is one the fake, and
     // UHD's RFNoC path, would take as something else — and it keeps the device's own map.
     let device = fake(FakeConfig { serial: "ur05-empty".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS, "rx": ["0:A:ubx:0"], "tx": [] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": [] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     assert!(!device.calls().iter().any(|call| call.starts_with("set_subdev_spec tx")), "{:?}", device.calls());
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Tx), 2, "the map is the device's own");
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Tx).unwrap(), 2, "the map is the device's own");
     assert_eq!(spec_calls(&device), ["set_subdev_spec rx A:0"]);
 }
 
@@ -5373,14 +5620,14 @@ fn ur_05_a_layout_out_of_uhd_s_default_order_is_accepted() {
     // UR-5, RM-28: the prefix restriction is gone: slot B alone, and B before A, are the
     // channel order (design 33 D5); the parser's own cases live in `ezsdr-radio`'s tests.
     let device = fake(FakeConfig { serial: "ur05-nonprefix".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS, "rx": ["0:B:ubx:0", "0:A:ubx:0"], "tx": ["0:A:ubx:0"] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS], "rx": ["0:B:ubx:0", "0:A:ubx:0"], "tx": ["0:A:ubx:0"] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     assert!(spec_calls(&device).contains(&"set_subdev_spec rx B:0 A:0".to_owned()), "{:?}", device.calls());
     let device = fake(FakeConfig { serial: "ur05-nonprefix-b".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS, "rx": ["0:B:ubx:0"], "tx": ["0:A:ubx:0"] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS], "rx": ["0:B:ubx:0"], "tx": ["0:A:ubx:0"] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     assert!(spec_calls(&device).contains(&"set_subdev_spec rx B:0".to_owned()), "{:?}", device.calls());
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx), 1);
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx).unwrap(), 1);
 }
 
 /// A `FakeDevice` that logs the calls its own log does not keep — `channels`, `front_end`,
@@ -5426,7 +5673,7 @@ impl Device for Recording {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.record(|| format!("channels {}", dir.name()));
         self.inner.channels(dir)
     }
@@ -5442,6 +5689,12 @@ impl Device for Recording {
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -5508,8 +5761,8 @@ fn ur_05_the_spec_is_set_before_the_channel_map_is_read() {
     // check reads the mapping the spec made, and `describe` — the Manifest's channel
     // counts — is read after it.
     let device = Arc::new(Recording::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["BasicRX"], serial: "ur05-order-log".to_owned(), ..FakeConfig::default() }));
-    let selector = json!({ "args": ARGS,  "rx": ["0:A:basic_rx:1"], "tx": [] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:A:basic_rx:1"], "tx": [] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     let log = device.log();
     let position = |entry: &str| log.iter().position(|line| line == entry).unwrap_or_else(|| panic!("{entry} missing in {log:?}"));
     let spec = position("set_subdev_spec rx A:1");
@@ -5525,10 +5778,10 @@ fn ur_05_a_layout_naming_front_end_one_is_set_before_the_front_ends_are_checked(
     // `(1)` the device's channel 0 comes first: reading the map before the spec would see
     // `BasicRX (0)` and refuse a layout the device can serve.
     let device = fake(FakeConfig { front_ends: vec!["BasicRX"], serial: "ur05-fe-one".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": ["0:A:basic_rx:1"], "tx": [] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:A:basic_rx:1"], "tx": [] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     assert!(spec_calls(&device).contains(&"set_subdev_spec rx A:1".to_owned()), "{:?}", device.calls());
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx), 1);
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx).unwrap(), 1);
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 0).unwrap(), "BasicRX (1)");
 }
 
@@ -5538,10 +5791,10 @@ fn ur_05_the_front_end_check_reads_the_device_after_the_subdev_spec() {
     // channel 0 by default, and a layout naming slot B with a UBX is accepted only because
     // the spec was set first (the read-before-spec order refuses it).
     let device = fake(FakeConfig { front_ends: vec!["CBX-120", "UBX"], serial: "ur05-check-order".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": ["0:B:ubx:0"], "tx": [] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:B:ubx:0"], "tx": [] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     assert!(spec_calls(&device).contains(&"set_subdev_spec rx B:0".to_owned()), "{:?}", device.calls());
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx), 1);
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx).unwrap(), 1);
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 0).unwrap(), "UBX RX");
 }
 
@@ -5551,19 +5804,19 @@ fn ur_05_a_board_that_differs_from_the_layout_is_refused() {
     // answers is not the layout's board; the refusal names the direction and channel and
     // both names, after the spec (the spec's call is in the device's log).
     let device = fake(FakeConfig { front_ends: vec!["UBX", "UBX"], serial: "ur05-board-rx".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": ["0:B:basic_rx:0"], "tx": [] });
-    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).err().unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:B:basic_rx:0"], "tx": [] });
+    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).err().unwrap();
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
     assert!(error.message.starts_with("UR-5:"), "{}", error.message);
     assert!(error.message.contains("rx channel 0"), "{}", error.message);
     assert!(error.message.contains("UBX RX") && error.message.contains("basic_rx"), "{}", error.message);
     assert!(spec_calls(&device).contains(&"set_subdev_spec rx B:0".to_owned()), "the refusal is after the spec: {:?}", device.calls());
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx), 1);
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Rx).unwrap(), 1);
     let device = fake(FakeConfig { front_ends: vec!["UBX", "UBX"], serial: "ur05-board-tx".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": [], "tx": ["0:B:basic_tx:0"] });
-    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).err().unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": [], "tx": ["0:B:basic_tx:0"] });
+    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).err().unwrap();
     assert!(error.message.starts_with("UR-5:") && error.message.contains("tx channel 0") && error.message.contains("UBX TX") && error.message.contains("basic_tx"), "{}", error.message);
-    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Tx), 1);
+    assert_eq!(device.channels(ezsdr_radio_uhd::Dir::Tx).unwrap(), 1);
 }
 
 /// A `FakeDevice` whose `front_end` answers the number `(0)` for every Basic/LF name it
@@ -5585,7 +5838,7 @@ impl Device for Mislabelled {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -5614,6 +5867,12 @@ impl Device for Mislabelled {
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -5668,15 +5927,15 @@ fn ur_05_a_basic_front_end_s_number_is_checked() {
     // faithful fake always agrees, so a wrapper answers `(0)` for every claimed number — a
     // front end whose getter disagrees with its setter — and the check refuses it.
     let device = fake(FakeConfig { front_ends: vec!["BasicRX", "BasicRX"], serial: "ur05-fe-faithful".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": ["0:B:basic_rx:1"], "tx": [] });
-    let _ = UhdRadio::from_binding(&binding(selector.clone(), Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:B:basic_rx:1"], "tx": [] });
+    let _ = UhdRadio::from_binding(&binding(selector.clone(), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     assert!(spec_calls(&device).contains(&"set_subdev_spec rx B:1".to_owned()), "{:?}", device.calls());
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 0).unwrap(), "BasicRX (1)");
     // The same layout through a device that answers `(0)`.
     let device: Arc<dyn Device> = Arc::new(Mislabelled {
         inner: FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["BasicRX", "BasicRX"], serial: "ur05-fe-mislabelled".to_owned(), ..FakeConfig::default() }),
     });
-    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device).err().unwrap();
+    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device)).err().unwrap();
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
     assert!(error.message.contains("rx channel 0") && error.message.contains("BasicRX (0)") && error.message.contains("basic_rx"), "{}", error.message);
 }
@@ -5687,14 +5946,14 @@ fn ur_05_a_subdev_spec_the_device_refuses_is_refused_with_uhd_s_text() {
     // failure, with its text; a swallowed failure would leave the default map, whose name
     // matches the layout, and be accepted.
     let device = fake(FakeConfig { front_ends: vec!["UBX"], serial: "ur05-spec-fail-rx".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": ["0:B:ubx:0"], "tx": [] });
-    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device).err().unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:B:ubx:0"], "tx": [] });
+    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device)).err().unwrap();
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
     assert!(error.message.starts_with("UR-5:"), "{}", error.message);
     assert!(error.message.contains("uhd_usrp_set_rx_subdev_spec: UHD error 41: LookupError: Could not find radio on mboard 0 that matches subdev B:0"), "{}", error.message);
     let device = fake(FakeConfig { front_ends: vec!["UBX"], serial: "ur05-spec-fail-tx".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": [], "tx": ["0:B:ubx:0"] });
-    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device).err().unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": [], "tx": ["0:B:ubx:0"] });
+    let error = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device)).err().unwrap();
     assert!(error.message.contains("uhd_usrp_set_tx_subdev_spec: UHD error 41: LookupError: Could not find radio on mboard 0 that matches subdev B:0"), "{}", error.message);
 }
 
@@ -5703,8 +5962,8 @@ fn ur_05_each_channel_is_checked_at_its_own_device_channel() {
     // UR-5, H1, H5: each element is checked at its own device channel: a BasicRX with its
     // two front ends answers `(1)` at channel 0 and `(0)` at channel 1 when the spec says so.
     let device = fake(FakeConfig { front_ends: vec!["BasicRX"], serial: "ur05-each-channel".to_owned(), ..FakeConfig::default() });
-    let selector = json!({ "args": ARGS,  "rx": ["0:A:basic_rx:1", "0:A:basic_rx:0"], "tx": [] });
-    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+    let selector = json!({ "args": [ARGS],  "rx": ["0:A:basic_rx:1", "0:A:basic_rx:0"], "tx": [] });
+    let _ = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     assert!(spec_calls(&device).contains(&"set_subdev_spec rx A:1 A:0".to_owned()), "{:?}", device.calls());
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 0).unwrap(), "BasicRX (1)");
     assert_eq!(device.front_end(ezsdr_radio_uhd::Dir::Rx, 1).unwrap(), "BasicRX (0)");
@@ -5719,22 +5978,22 @@ fn ur_05_a_second_binding_of_one_serial_is_refused() {
     // (the serial is read before the spec), and dropping the first releases it.
     let serial = "DUP5-T2";
     let a = fake(FakeConfig { serial: serial.to_owned(), ..FakeConfig::default() });
-    let first = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), a.clone()).unwrap();
+    let first = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(a.clone())).unwrap();
     let before = a.calls().len();
-    let error = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), a.clone()).err().unwrap();
+    let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(a.clone())).err().unwrap();
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
     assert!(error.message.starts_with("UR-5:") && error.message.contains(serial), "{}", error.message);
     assert_eq!(a.calls()[before..], ["serial"], "the refusal writes nothing to the device");
     // Another device of the same serial is refused too: the registry is keyed by the serial.
     let b = fake(FakeConfig { serial: serial.to_owned(), ..FakeConfig::default() });
-    let error = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), b).err().unwrap();
+    let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(b)).err().unwrap();
     assert!(error.message.contains(serial), "{}", error.message);
     // The refusal does not release the first's registration.
     let c = fake(FakeConfig { serial: serial.to_owned(), ..FakeConfig::default() });
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), c).is_err(), "a refusal released the first's serial");
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(c)).is_err(), "a refusal released the first's serial");
     drop(first);
     let d = fake(FakeConfig { serial: serial.to_owned(), ..FakeConfig::default() });
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), d).is_ok(), "the serial was not released on drop");
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(d)).is_ok(), "the serial was not released on drop");
 }
 
 #[test]
@@ -5750,7 +6009,7 @@ fn ur_05_a_parallel_bind_of_one_serial_succeeds_once() {
             std::thread::spawn(move || {
                 let device = fake(FakeConfig { serial: serial.to_owned(), ..FakeConfig::default() });
                 barrier.wait();
-                UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device)
+                UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device))
             })
         })
         .collect();
@@ -5764,11 +6023,11 @@ fn ur_05_a_failed_binding_leaves_no_serial_registered() {
     // that then fails leaves no registration behind (the guard is dropped with the failure).
     let serial = "DUP5-T3";
     let a = fake(FakeConfig { serial: serial.to_owned(), master_clock_rate: 184_320_000, ..FakeConfig::default() });
-    let error = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), a.clone()).err().unwrap();
+    let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(a.clone())).err().unwrap();
     assert!(error.message.contains("needs a 200 MHz master clock"), "{}", error.message);
     assert!(!calls(&a, "serial").is_empty(), "the refused attempt read the serial");
     let b = fake(FakeConfig { serial: serial.to_owned(), ..FakeConfig::default() });
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), b).is_ok(), "the refused attempt left a registration");
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(b)).is_ok(), "the refused attempt left a registration");
 }
 
 /// A `FakeDevice` whose `serial` is the one call that fails: the rest of the device is
@@ -5790,7 +6049,7 @@ impl Device for SerialFails {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -5813,6 +6072,12 @@ impl Device for SerialFails {
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -5867,13 +6132,13 @@ fn ur_05_a_serial_read_that_fails_refuses() {
     // refusal comes before any write — the sound device behind the wrapper sees nothing.
     let inner = fake(FakeConfig { serial: "DUP5-T4".to_owned(), ..FakeConfig::default() });
     let device: Arc<dyn Device> = Arc::new(SerialFails { inner: inner.clone() });
-    let error = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device).err().unwrap();
+    let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device)).err().unwrap();
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
     assert!(error.message.starts_with("UR-5:"), "{}", error.message);
     assert!(error.message.contains("fake: the serial read failed"), "{}", error.message);
     assert!(inner.calls().is_empty(), "a write happened before the serial: {:?}", inner.calls());
     let healthy = fake(FakeConfig { serial: "DUP5-T4".to_owned(), ..FakeConfig::default() });
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), healthy).is_ok(), "the failed attempt left a registration");
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(healthy)).is_ok(), "the failed attempt left a registration");
 }
 
 #[test]
@@ -5882,12 +6147,12 @@ fn ur_05_a_radio_dropped_after_its_device_is_lost_releases_its_serial() {
     // the device is gone does not read it (UR-29's rule) and still releases the serial.
     let serial = "DUP5-T7";
     let a = fake(FakeConfig { serial: serial.to_owned(), faults: vec![FakeFault::Lost(Wall::from_millis(10))], ..FakeConfig::default() });
-    let first = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), a.clone()).unwrap();
+    let first = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(a.clone())).unwrap();
     a.host().sleep(Wall::from_millis(20));
     assert!(a.serial().is_err(), "the device is gone");
     drop(first);
     let b = fake(FakeConfig { serial: serial.to_owned(), ..FakeConfig::default() });
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), b).is_ok(), "the serial was not released");
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(b)).is_ok(), "the serial was not released");
 }
 
 #[test]
@@ -5897,8 +6162,8 @@ fn ur_05_two_default_fakes_bind_together() {
     let a = fake(FakeConfig::default());
     let b = fake(FakeConfig::default());
     assert_ne!(a.serial().unwrap(), b.serial().unwrap());
-    let r1 = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), a).unwrap();
-    let r2 = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), b).unwrap();
+    let r1 = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(a)).unwrap();
+    let r2 = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(b)).unwrap();
     drop((r1, r2));
 }
 
@@ -5928,7 +6193,7 @@ impl Device for RatesMisreported {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -5948,6 +6213,12 @@ impl Device for RatesMisreported {
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -6034,7 +6305,7 @@ fn ur_13_arm_compares_the_rate_set_after_the_streamer_opens() {
     let first_open = ["rx_open 0 [0]", "tx_open 0 [0]"].iter().filter_map(|call| log.iter().position(|c| c == call)).min().unwrap();
     assert!(!log[..first_open].iter().any(|call| call.starts_with("rates")), "from_binding read rates: {log:?}");
     let manifest = run.finish();
-    assert_eq!(section(&manifest, "device")["rates_checked"], json!({ "rx": true, "tx": true }));
+    assert_eq!(section(&manifest, "device")[0]["rates_checked"], json!({ "rx": true, "tx": true }));
 }
 
 #[test]
@@ -6092,7 +6363,7 @@ fn ur_13_a_direction_the_arm_never_opened_is_not_compared() {
     past_t0(&mut run, ms(1));
     running(&run);
     let manifest = run.finish();
-    assert_eq!(section(&manifest, "device")["rates_checked"], json!({ "rx": false, "tx": false }));
+    assert_eq!(section(&manifest, "device")[0]["rates_checked"], json!({ "rx": false, "tx": false }));
     assert!(calls(&inner, "rates").is_empty(), "{:?}", inner.calls());
 }
 
@@ -6108,7 +6379,7 @@ fn ur_13_arm_takes_the_rate_set_in_any_order() {
     let run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({}), json!({}), false), device, BTreeMap::new());
     running(&run);
     let manifest = run.finish();
-    assert_eq!(section(&manifest, "device")["rates_checked"], json!({ "rx": true, "tx": false }));
+    assert_eq!(section(&manifest, "device")[0]["rates_checked"], json!({ "rx": true, "tx": false }));
 }
 
 #[test]
@@ -6123,7 +6394,7 @@ fn ur_13_a_transmit_stream_is_compared_with_the_whole_device_grid() {
     let device: Arc<dyn Device> = Arc::new(RatesMisreported { inner: inner.clone(), rx: None, tx: Some(reversed), failing: None });
     let run = spec_run(&with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &profile(&dir, json!({}), json!({}), false), device, BTreeMap::new());
     running(&run);
-    assert_eq!(section(&run.finish(), "device")["rates_checked"], json!({ "rx": true, "tx": true }));
+    assert_eq!(section(&run.finish(), "device")[0]["rates_checked"], json!({ "rx": true, "tx": true }));
 
     let dir = TempDir::new();
     let inner = fake(FakeConfig { serial: "ur13-tx-restricted".to_owned(), ..FakeConfig::default() });
@@ -6294,7 +6565,7 @@ fn ur_12_a_layout_a_rate_the_device_does_not_apply_is_refused() {
     // UR-12: the stream's rate is read back per channel as ever; a device that applies
     // another rate halts the configuration before `arm`.
     let device = fake(FakeConfig { faults: vec![FakeFault::WrongRate { claimed: 2e6, applied: 1.9e6, nth: 0 }], serial: "ur12-layout-wrong-rate".to_owned(), ..FakeConfig::default() });
-    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device.clone()).unwrap();
+    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     let constraints = [("radio.rx.c0.stream", Scalar::from(-1)), ("radio.rx.c1.stream", Scalar::from(0)), ("radio.rx.s0.sample_rate_hz", Scalar::try_from(2e6).unwrap())];
     let error = direct_prepare(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &constraints).unwrap_err();
     assert!(error.message.contains("UR-12: the device applied") && error.message.contains("1900000") && error.message.contains("2000000"), "{}", error.message);
@@ -6306,7 +6577,7 @@ fn ur_12_a_layout_an_antenna_read_back_that_differs_is_refused() {
     // UR-12, D16: the antenna is read back after an untimed change and compared; a front
     // end whose getter disagrees halts the configuration (the record keeps both values).
     let device = fake(FakeConfig { faults: vec![FakeFault::WrongAntenna { claimed: "TX/RX", applied: "RX2" }], serial: "ur12-layout-antenna".to_owned(), ..FakeConfig::default() });
-    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device.clone()).unwrap();
+    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     let constraints = [("radio.rx.c0.stream", Scalar::from(-1)), ("radio.rx.c1.stream", Scalar::from(0)), ("radio.rx.c1.antenna", Scalar::from("TX/RX"))];
     let error = direct_prepare(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &constraints).unwrap_err();
     assert!(error.message.contains("UR-12") && error.message.contains("TX/RX") && error.message.contains("RX2"), "{}", error.message);
@@ -6487,25 +6758,32 @@ fn ur_26_d14_a_channel_less_stream_keeps_the_mock_s_treatment() {
 fn ur_30_the_device_section_names_the_subdev_spec() {
     // UR-30: the Manifest's `device` section carries the markup each direction was set
     // with — null where none was — beside the describe() it already had.
-    let device_section = |radio: &UhdRadio| section_of(radio.instance(), "device");
-    let radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), fake(FakeConfig { serial: "ur30-spec-a".to_owned(), ..FakeConfig::default() })).unwrap();
+    let device_section = |radio: &UhdRadio| section_of(radio.instance(), "device")[0].clone();
+    let radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig { serial: "ur30-spec-a".to_owned(), ..FakeConfig::default() })))
+        .unwrap();
     let device = device_section(&radio);
     assert_eq!(device["subdev_spec"]["rx"], "A:0 B:0");
     assert_eq!(device["subdev_spec"]["tx"], "A:0 B:0");
     assert_eq!(device["fake"], true);
     // The order is the layout's (RM-28), and the record is the string that was passed.
     let device2 = fake(FakeConfig { serial: "ur30-spec-b".to_owned(), ..FakeConfig::default() });
-    let radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS, "rx": ["0:B:ubx:0", "0:A:ubx:0"] }), Some(x3xx())), device2.clone()).unwrap();
+    let radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "rx": ["0:B:ubx:0", "0:A:ubx:0"] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device2.clone())).unwrap();
     assert_eq!(device_section(&radio)["subdev_spec"]["rx"], "B:0 A:0");
     assert!(calls(&device2, "set_subdev_spec").contains(&"set_subdev_spec rx B:0 A:0".to_owned()), "{:?}", device2.calls());
     // One element, and a direction with none.
-    let radio =
-        UhdRadio::from_binding(&binding(json!({ "args": ARGS, "rx": ["0:A:ubx:0"], "tx": [] }), Some(x3xx())), fake(FakeConfig { serial: "ur30-spec-c".to_owned(), ..FakeConfig::default() })).unwrap();
+    let radio = UhdRadio::from_binding(
+        &binding(json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": [] }), Some(x3xx())),
+        ezsdr_radio_uhd::Bundle::one(fake(FakeConfig { serial: "ur30-spec-c".to_owned(), ..FakeConfig::default() })),
+    )
+    .unwrap();
     let device = device_section(&radio);
     assert_eq!(device["subdev_spec"]["rx"], "A:0");
     assert!(device["subdev_spec"]["tx"].is_null(), "{device}");
-    let radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS,  "rx": ["0:A:ubx:0"], "tx": [] }), Some(x3xx())), fake(FakeConfig { serial: "ur30-spec-d".to_owned(), ..FakeConfig::default() }))
-        .unwrap();
+    let radio = UhdRadio::from_binding(
+        &binding(json!({ "args": [ARGS],  "rx": ["0:A:ubx:0"], "tx": [] }), Some(x3xx())),
+        ezsdr_radio_uhd::Bundle::one(fake(FakeConfig { serial: "ur30-spec-d".to_owned(), ..FakeConfig::default() })),
+    )
+    .unwrap();
     let device = device_section(&radio);
     assert_eq!(device["subdev_spec"]["rx"], "A:0");
     assert!(device["subdev_spec"]["tx"].is_null(), "keys: {device}");
@@ -6517,12 +6795,12 @@ fn ur_30_a_named_selector_records_and_sets_the_unnamed_subdev_spec() {
     // and the whole call log equals the plain selector's.
     let build = |serial: &str, selector: Json| {
         let device = fake(FakeConfig { serial: serial.to_owned(), ..FakeConfig::default() });
-        let radio = UhdRadio::from_binding(&binding(selector, Some(x3xx())), device.clone()).unwrap();
+        let radio = UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
         (radio, device)
     };
-    let (plain, plain_device) = build("ur30-named-plain", json!({ "args": ARGS, "rx": ["0:B:ubx:0", "0:A:ubx:0"], "tx": ["0:A:ubx:0", "0:B:ubx:0"] }));
-    let (named, named_device) = build("ur30-named-named", json!({ "args": ARGS, "rx": ["0:B:ubx:0#in-b", "0:A:ubx:0#in-a"], "tx": ["0:A:ubx:0#out-a", "0:B:ubx:0"] }));
-    let spec = |radio: &UhdRadio| section_of(radio.instance(), "device")["subdev_spec"].clone();
+    let (plain, plain_device) = build("ur30-named-plain", json!({ "args": [ARGS], "rx": ["0:B:ubx:0", "0:A:ubx:0"], "tx": ["0:A:ubx:0", "0:B:ubx:0"] }));
+    let (named, named_device) = build("ur30-named-named", json!({ "args": [ARGS], "rx": ["0:B:ubx:0#in-b", "0:A:ubx:0#in-a"], "tx": ["0:A:ubx:0#out-a", "0:B:ubx:0"] }));
+    let spec = |radio: &UhdRadio| section_of(radio.instance(), "device")[0]["subdev_spec"].clone();
     assert_eq!(spec(&named), spec(&plain));
     assert_eq!(spec(&named)["rx"], "B:0 A:0");
     assert_eq!(spec(&named)["tx"], "A:0 B:0");
@@ -6536,7 +6814,7 @@ fn ur_30_a_named_selector_records_and_sets_the_unnamed_subdev_spec() {
 fn ur_05_a_bad_selector_name_is_refused_before_the_device_is_touched() {
     let device = fake(FakeConfig { serial: "ur05-bad-name".to_owned(), ..FakeConfig::default() });
     for rx in [json!(["0:A:ubx:0#"]), json!(["0:A:ubx:0#7"]), json!(["0:A:ubx:0#a b"]), json!(["0:A:ubx:0#a", "0:B:ubx:0#a"])] {
-        let error = UhdRadio::from_binding(&binding(json!({ "args": ARGS, "rx": rx.clone() }), Some(x3xx())), device.clone()).err().expect("refused");
+        let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "rx": rx.clone() }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).err().expect("refused");
         assert!(error.message.starts_with("UR-5: ") && error.message.contains("name"), "{rx}: {}", error.message);
     }
     assert!(!device.calls().iter().any(|call| call.starts_with("set_subdev_spec") || call.starts_with("serial")), "the device was touched: {:?}", device.calls());
@@ -6546,8 +6824,8 @@ fn ur_05_a_bad_selector_name_is_refused_before_the_device_is_touched() {
 fn ur_30_the_device_section_records_the_serial() {
     // UR-30: the serial is the record that lets an operator tell two devices apart (H4).
     let device = fake(FakeConfig { serial: "F00BA2".to_owned(), ..FakeConfig::default() });
-    let radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device.clone()).unwrap();
-    assert_eq!(section_of(radio.instance(), "device")["serial"], "F00BA2");
+    let radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
+    assert_eq!(section_of(radio.instance(), "device")[0]["serial"], "F00BA2");
     assert_eq!(calls(&device, "serial"), ["serial"], "one read: {:?}", device.calls());
 }
 
@@ -6595,7 +6873,7 @@ fn ur_30_the_device_section_records_the_rate_check() {
     let dir = TempDir::new();
     let doc = layout_profile(&dir);
     let manifest = captured(spec_run(&layout_receive_spec(1e6, 1e9, 1_000), &doc, fake(FakeConfig { serial: "ur30-rates-layout".to_owned(), ..FakeConfig::default() }), BTreeMap::new()));
-    assert_eq!(section(&manifest, "device")["rates_checked"], json!({ "rx": true, "tx": false }), "failure: {}", failure(&manifest));
+    assert_eq!(section(&manifest, "device")[0]["rates_checked"], json!({ "rx": true, "tx": false }), "failure: {}", failure(&manifest));
     // A Session with no receive link: the receive streamer is never opened, so nothing is
     // compared.
     let mut doc = profile(&dir, json!({}), json!({}), true);
@@ -6607,7 +6885,7 @@ fn ur_30_the_device_section_records_the_rate_check() {
     let mut run = session(&doc, device.clone());
     past_t0(&mut run, ms(1));
     let manifest = run.finish();
-    assert_eq!(section(&manifest, "device")["rates_checked"], json!({ "rx": false, "tx": false }));
+    assert_eq!(section(&manifest, "device")[0]["rates_checked"], json!({ "rx": false, "tx": false }));
     assert!(calls(&device, "rates").is_empty(), "{:?}", device.calls());
 }
 
@@ -6656,12 +6934,12 @@ fn ur_05_cleanup_does_not_release_the_serial() {
     // UR-5, major 3: `cleanup` stops what runs; the serial is held while the instance
     // lives and released by its drop.
     let device = fake(FakeConfig { serial: "ur05-cleanup-holds".to_owned(), ..FakeConfig::default() });
-    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device.clone()).unwrap();
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device.clone()).is_err(), "the serial is held");
+    let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).is_err(), "the serial is held");
     radio.cleanup();
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device.clone()).is_err(), "cleanup alone releases nothing");
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).is_err(), "cleanup alone releases nothing");
     drop(radio);
-    assert!(UhdRadio::from_binding(&binding(json!({ "args": ARGS }), Some(x3xx())), device.clone()).is_ok(), "the drop released it");
+    assert!(UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).is_ok(), "the drop released it");
 }
 
 #[test]
@@ -6709,7 +6987,7 @@ fn ur_05_a_repeated_front_end_is_still_refused() {
     // front end)` pair twice is refused, naming the position and the repeated pair.
     let device = fake(FakeConfig::default());
     for rx in [vec!["0:A:ubx:0", "0:A:ubx:0"], vec!["0:A:ubx:0", "0:B:ubx:0", "0:A:ubx:0"]] {
-        let error = match UhdRadio::from_binding(&binding(json!({ "args": ARGS,  "rx": rx, "tx": [] }), Some(x3xx())), device.clone()) {
+        let error = match UhdRadio::from_binding(&binding(json!({ "args": [ARGS],  "rx": rx, "tx": [] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())) {
             Ok(_) => panic!("the repeated pair was accepted: {rx:?}"),
             Err(error) => error,
         };
@@ -6718,7 +6996,7 @@ fn ur_05_a_repeated_front_end_is_still_refused() {
     }
     // A Basic/LF board's two front ends are two pairs: accepted.
     let device = fake(FakeConfig { front_ends: vec!["BasicRX"], ..FakeConfig::default() });
-    let radio = UhdRadio::from_binding(&binding(json!({ "args": ARGS,  "rx": ["0:A:basic_rx:0", "0:A:basic_rx:1"], "tx": [] }), Some(x3xx())), device.clone()).unwrap();
+    let radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS],  "rx": ["0:A:basic_rx:0", "0:A:basic_rx:1"], "tx": [] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     drop(radio);
     assert_eq!(calls(&device, "set_subdev_spec rx A:0 A:1").len(), 1, "{:?}", device.calls());
 }
@@ -7308,7 +7586,7 @@ fn ur_16_a_panicking_later_stream_ends_the_run() {
         fn master_clock_rate(&self) -> u64 {
             self.inner.master_clock_rate()
         }
-        fn channels(&self, d: ezsdr_radio_uhd::Dir) -> usize {
+        fn channels(&self, d: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
             self.inner.channels(d)
         }
         fn front_end(&self, d: ezsdr_radio_uhd::Dir, c: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -7331,6 +7609,12 @@ fn ur_16_a_panicking_later_stream_ends_the_run() {
         }
         fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
             self.inner.time_now()
+        }
+        fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+            self.inner.time_last_pps()
+        }
+        fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+            self.inner.set_time_next_pps(ticks)
         }
         fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
             self.inner.ref_locked()
@@ -7391,8 +7675,8 @@ fn ur_16_a_panicking_later_stream_ends_the_run() {
     direct.settle(Wall::from_millis(500));
     let lost = direct.of("ezsdr.DEVICE_LOST");
     assert_eq!(lost.len(), 1, "{lost:?}");
-    assert_eq!(lost[0].payload["message"], "a Provider thread panicked");
     direct.radio.cleanup();
+    assert_loss_named(&lost, &section_of(direct.radio.instance(), "timing"), "device unknown: a Provider thread panicked", Json::Null);
     let rejected = &section_of(direct.radio.instance(), "rejected");
     assert!(rejected.as_array().unwrap().iter().any(|row| row["thread"] == "uhd-rx-s1" && row["reason"] == "panicked"), "{rejected}");
     assert_marked_lost_before_closed(&inner);
@@ -7457,7 +7741,7 @@ impl ezsdr_radio_uhd::Device for HoldAfterApply {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, d: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, d: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(d)
     }
     fn front_end(&self, d: ezsdr_radio_uhd::Dir, c: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -7480,6 +7764,12 @@ impl ezsdr_radio_uhd::Device for HoldAfterApply {
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -7706,7 +7996,7 @@ impl ezsdr_radio_uhd::Device for OnceFails {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, d: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, d: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(d)
     }
     fn front_end(&self, d: ezsdr_radio_uhd::Dir, c: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -7730,6 +8020,12 @@ impl ezsdr_radio_uhd::Device for OnceFails {
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
     }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
+    }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
     }
@@ -7747,7 +8043,7 @@ impl ezsdr_radio_uhd::Device for OnceFails {
                 waits += 1;
             }
             assert!(self.recv0.load(std::sync::atomic::Ordering::SeqCst), "stream 0's owner began before stream 1's start");
-            return Err(ezsdr_radio_uhd::DeviceError { lost: self.lost, message: "test: stream 1's start fails".to_owned() });
+            return Err(ezsdr_radio_uhd::DeviceError { lost: self.lost, message: "test: stream 1's start fails".to_owned(), device: None });
         }
         self.inner.rx_start(s, at)
     }
@@ -7837,7 +8133,7 @@ fn ur_29_a_lost_later_start_is_published_before_the_owners_are_stopped() {
     assert_eq!(error.kind, ModuleErrorKind::Rejected, "{error:?}");
     let lost = direct.of("ezsdr.DEVICE_LOST");
     assert_eq!(lost.len(), 1, "{lost:?}");
-    assert_eq!(lost[0].payload["message"], "test: stream 1's start fails", "{lost:?}");
+    assert_eq!(lost[0].payload["message"], "device 0: test: stream 1's start fails", "{lost:?}");
     direct.radio.cleanup();
     let log = inner.calls();
     assert_marked_lost_before_closed(&inner);
@@ -8205,7 +8501,7 @@ fn an_installed_selector_keeps_its_layout_and_gives_each_channel_its_own_band() 
         // The Provider's own parse accepts it (RM-28), where a scalar `image` or a two-element `link_gbps` would be refused.
         let binding = measurement::radio_binding(&doc).unwrap();
         measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
-        assert_eq!(selector["args"], ARGS, "the device's args are not the selector's to change");
+        assert_eq!(selector["args"], json!([ARGS]), "the device's args are not the selector's to change");
         assert_eq!((channel_hz(&*device, Dir::Tx, 0), channel_hz(&*device, Dir::Tx, 1)), (1e9, 2.45e9));
         assert_eq!(
             bench_envelope(&*device)["radio.rf_envelope"],
@@ -8322,6 +8618,136 @@ fn nothing_reaches_the_device_after_a_control_timeout() {
     let _ = guard.note(Err::<(), _>(ezsdr_radio_uhd::DeviceError::failed("RuntimeError: Control operation timed out waiting for reply")), false);
     assert!(guard.latched().is_some_and(|reason| reason.contains("timed out")));
     assert_refused_without_reaching(&guard, &device);
+}
+
+/// A device whose channel-count read answers `error` while `fail` is set, and forwards otherwise.
+struct CountFault {
+    inner: Arc<FakeDevice>,
+    error: Mutex<Option<ezsdr_radio_uhd::DeviceError>>,
+}
+
+impl Device for CountFault {
+    fn describe(&self) -> Json {
+        // As `UhdDevice::describe` writes a count it failed to read.
+        match *self.error.lock().unwrap() {
+            Some(_) => json!({ "rx_channels": null, "tx_channels": null }),
+            None => self.inner.describe(),
+        }
+    }
+    fn fidelity(&self) -> ezsdr_kernel::module_api::Fidelity {
+        self.inner.fidelity()
+    }
+    fn host(&self) -> ezsdr_radio_uhd::HostClock {
+        self.inner.host()
+    }
+    fn master_clock_rate(&self) -> u64 {
+        self.inner.master_clock_rate()
+    }
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
+        match self.error.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None => self.inner.channels(dir),
+        }
+    }
+    fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
+        self.inner.front_end(dir, chan)
+    }
+    fn serial(&self) -> Result<String, ezsdr_radio_uhd::DeviceError> {
+        self.inner.serial()
+    }
+    fn set_subdev_spec(&self, dir: ezsdr_radio_uhd::Dir, markup: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_subdev_spec(dir, markup)
+    }
+    fn rates(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Vec<(f64, f64, f64)>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.rates(dir, chan)
+    }
+    fn set_sources(&self, clock: &str, time: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_sources(clock, time)
+    }
+    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_zero(at_next_pps)
+    }
+    fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
+    }
+    fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.ref_locked()
+    }
+    fn apply(&self, dir: ezsdr_radio_uhd::Dir, chan: usize, settings: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
+        self.inner.apply(dir, chan, settings)
+    }
+    fn rx_open(&self, stream: usize, channels: &[usize]) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.rx_open(stream, channels)
+    }
+    fn rx_start(&self, stream: usize, at: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.rx_start(stream, at)
+    }
+    fn rx_packet_samples(&self, stream: usize) -> usize {
+        self.inner.rx_packet_samples(stream)
+    }
+    fn rx_stop(&self, stream: usize) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.rx_stop(stream)
+    }
+    fn rx_recv(&self, stream: usize, n: usize, timeout: Wall, one_packet: bool) -> ezsdr_radio_uhd::RxRecv {
+        self.inner.rx_recv(stream, n, timeout, one_packet)
+    }
+    fn tx_open(&self, stream: usize, channels: &[usize]) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.tx_open(stream, channels)
+    }
+    fn tx_send(&self, stream: usize, samples: &[&[ezsdr_radio_uhd::Iq]], at: Option<i64>, sob: bool, eob: bool, timeout: Wall) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
+        self.inner.tx_send(stream, samples, at, sob, eob, timeout)
+    }
+    fn tx_async(&self, stream: usize, timeout: Wall) -> Result<Option<ezsdr_radio_uhd::TxReport>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.tx_async(stream, timeout)
+    }
+    fn rx_close(&self, stream: usize) {
+        self.inner.rx_close(stream)
+    }
+    fn tx_close(&self, stream: usize) {
+        self.inner.tx_close(stream)
+    }
+    fn close_streams(&self) {
+        self.inner.close_streams()
+    }
+    fn mark_lost(&self) {
+        self.inner.mark_lost()
+    }
+    fn raise_thread_priority(&self) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.raise_thread_priority()
+    }
+}
+
+#[test]
+fn the_guard_latches_a_failed_channel_count_read_and_refuses_it_afterwards() {
+    // UR-34: a count read is a device call like the others: a loss latches the record, and once latched the guard answers the refusal, never a count of 0.
+    let inner = fake(one_obx());
+    let device = Arc::new(CountFault { inner: inner.clone(), error: Mutex::new(None) });
+    let guard = measurement::GuardedDevice::new(device.clone(), measurement::Latch::new());
+    assert_eq!(guard.channels(Dir::Rx).unwrap(), inner.channels(Dir::Rx).unwrap(), "an unlatched guard forwards");
+    *device.error.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "the link is gone".to_owned(), device: None });
+    assert!(guard.channels(Dir::Rx).unwrap_err().lost);
+    assert!(guard.latched().is_some_and(|reason| reason.contains("the link is gone")), "{:?}", guard.latched());
+    *device.error.lock().unwrap() = None;
+    let refused = guard.channels(Dir::Tx).unwrap_err();
+    assert!(refused.message.contains("the link is gone"), "the latched refusal, not Ok(0): {refused:?}");
+}
+
+#[test]
+fn a_guard_built_on_a_device_whose_describe_could_not_read_its_counts_is_latched() {
+    // UR-34: `describe` swallows a failed count read as `null`, before the guard's latch exists: the guard latches on it at construction, so no later call reaches the device.
+    let device = Arc::new(CountFault { inner: fake(one_obx()), error: Mutex::new(Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "the link is gone".to_owned(), device: None })) });
+    let guard = measurement::GuardedDevice::new(device.clone(), measurement::Latch::new());
+    assert!(guard.latched().is_some_and(|reason| reason.contains("channel count")), "{:?}", guard.latched());
+    *device.error.lock().unwrap() = None;
+    assert!(guard.serial().is_err(), "a latched guard refuses");
+    let healthy = measurement::GuardedDevice::new(fake(one_obx()), measurement::Latch::new());
+    assert_eq!(healthy.latched(), None, "a device that read its counts latches nothing");
 }
 
 #[test]
@@ -8772,7 +9198,7 @@ fn a_forwarded_receive_timeout_or_loss_latches_and_blocks_later_calls() {
     for (message, lost) in [("Control operation timed out", false), ("the device is gone", true)] {
         let inner = fake(one_obx());
         let probe = Arc::new(common::probe_device::ProbeDevice::new(inner.clone()));
-        let failed = ezsdr_radio_uhd::RxRecv::Failed(ezsdr_radio_uhd::DeviceError { lost, message: message.to_owned() });
+        let failed = ezsdr_radio_uhd::RxRecv::Failed(ezsdr_radio_uhd::DeviceError { lost, message: message.to_owned(), device: None });
         probe.script_rx(vec![failed]);
         let guard = measurement::GuardedDevice::new(probe.clone(), measurement::Latch::new());
         assert!(matches!(guard.rx_recv(0, 100, Wall::from_millis(1), false), ezsdr_radio_uhd::RxRecv::Failed(_)));
@@ -9175,7 +9601,7 @@ fn ur_23_p1b_a_provider_run_raises_the_priority_of_each_transmit_thread_once() {
 #[test]
 fn ur_23_g1_a_refused_priority_does_not_latch_the_measurement_guard() {
     let device = recording(ClockMode::Manual);
-    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned() });
+    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None });
     let guard = Arc::new(measurement::GuardedDevice::new(device.clone(), measurement::Latch::new()));
     let (mut run, _dir) = tx_session_on(guard.clone());
     let at = tx_at(&run, ms(20));
@@ -9195,7 +9621,7 @@ fn ur_23_g1_a_refused_priority_does_not_latch_the_measurement_guard() {
 #[test]
 fn ur_23_g1b_a_refused_priority_call_does_not_latch_the_guard() {
     let device = recording(ClockMode::Manual);
-    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned() });
+    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None });
     let guard = measurement::GuardedDevice::new(device.clone(), measurement::Latch::new());
     assert!(guard.raise_thread_priority().unwrap_err().message.contains("EPERM"));
     assert_eq!(guard.latched(), None, "the refusal latched the guard");
@@ -9847,7 +10273,7 @@ impl ezsdr_radio_uhd::Device for PanicsInControl {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, d: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, d: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(d)
     }
     fn front_end(&self, d: ezsdr_radio_uhd::Dir, c: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -9873,6 +10299,12 @@ impl ezsdr_radio_uhd::Device for PanicsInControl {
             panic!("fake: time_now panics on uhd-control");
         }
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -10008,7 +10440,8 @@ fn panicking_book_assembly(profile: &Json, device: Arc<FakeDevice>) -> (ezsdr_ke
 fn assert_a_control_panic_ended_the_run(manifest: &Manifest, device: &FakeDevice) {
     let lost = events_of(manifest, EventKind::DEVICE_LOST);
     assert_eq!(lost.len(), 1, "{lost:?}");
-    assert_eq!((lost[0].payload["message"].as_str(), lost[0].severity), (Some("a Provider thread panicked"), ezsdr_kernel::event::Severity::Fatal));
+    assert_loss_named(&lost, section(manifest, "timing"), "device unknown: a Provider thread panicked", Json::Null);
+    assert_eq!(lost[0].severity, ezsdr_kernel::event::Severity::Fatal);
     assert_eq!(lost[0].source, usrp());
     let rejected = section(manifest, "rejected").as_array().unwrap();
     assert!(rejected.iter().any(|row| row["thread"] == "uhd-control" && row["reason"] == "panicked"), "{rejected:?}");
@@ -10541,7 +10974,7 @@ fn run_a_bound_is_marked_by_run_until_end() {
 fn run_a_declared_end_answers_after_the_end() {
     let dir = TempDir::new();
     let device = fake(FakeConfig { faults: vec![FakeFault::Unlocked(Wall::from_millis(2_300))], ..FakeConfig::default() });
-    let profile = profile(&dir, json!({ "clock_source": "external" }), json!({}), false);
+    let profile = profile(&dir, json!({ "clock_source": ["external"] }), json!({}), false);
     let mut run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile, device.clone(), BTreeMap::new()).expecting(Expect::Policy("radio.CLOCK_LOST"));
     let Err(RunHandleError::Ended { termination }) = run.run_until_end(after(&run, ms(5_000))) else { panic!("the Run did not end") };
     assert_eq!(termination, Termination::Stopped { cause: StopCause::Policy { event: kind("radio.CLOCK_LOST") } });
@@ -11055,7 +11488,7 @@ impl Device for UntimedUnderflows {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> usize {
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
@@ -11078,6 +11511,12 @@ impl Device for UntimedUnderflows {
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
@@ -11244,7 +11683,7 @@ fn s5_passes_run_all_three_passes_on_a_mixed_obx_ubx_fake_and_restore_the_slot_a
     // The bench's #1: an OBX in slot A and a UBX in slot B, which `layout_of` lays out as slot A alone and `pin_to_slot_a` pins.
     let (fake_device, _, _) = raw_group_fixture(FakeConfig { front_ends: vec!["OBX", "UBX"], ..FakeConfig::default() });
     let device: Arc<dyn Device> = fake_device.clone();
-    assert_eq!((device.channels(Dir::Rx), device.channels(Dir::Tx)), (2, 2));
+    assert_eq!((device.channels(Dir::Rx).unwrap(), device.channels(Dir::Tx).unwrap()), (2, 2));
     assert_eq!(
         s5_two_channel_selector(&*device).unwrap(),
         json!({ "rx": ["0:A:obx:0", "0:B:ubx:0"], "tx": ["0:A:obx:0"] }),
@@ -11304,7 +11743,7 @@ fn s5_two_channel_receive_lead_widens_a_one_channel_map_before_it_reads_the_slot
     let fake_device = fake(FakeConfig { front_ends: vec!["UBX"], ..FakeConfig::default() });
     let device: Arc<dyn Device> = fake_device.clone();
     device.set_subdev_spec(Dir::Rx, "A:0").unwrap();
-    assert_eq!(device.channels(Dir::Rx), 1, "the map the earlier passes leave: slot A alone");
+    assert_eq!(device.channels(Dir::Rx).unwrap(), 1, "the map the earlier passes leave: slot A alone");
     let saved = common::selector_override();
     let before = fake_device.calls().len();
     let (lines, error) = s5_two_channel_receive_lead(&device, &measurement::MeasurementPlan::rehearsal());
@@ -11314,7 +11753,7 @@ fn s5_two_channel_receive_lead_widens_a_one_channel_map_before_it_reads_the_slot
     assert!(lines[0].starts_with("S5 decision rx-start-lead-2ch: INCONCLUSIVE: not runnable: "), "{lines:?}");
     assert!(calls.iter().any(|call| call == "set_subdev_spec rx A:0 B:0"), "the pass widens the receive map: {calls:?}");
     assert!(!calls.iter().any(|call| call.starts_with("rx_open")), "a refused widening opens nothing: {calls:?}");
-    assert_eq!(device.channels(Dir::Rx), 1, "the fake refused B:0");
+    assert_eq!(device.channels(Dir::Rx).unwrap(), 1, "the fake refused B:0");
     assert!(lines[0].contains("widening the receive map to \"A:0 B:0\" failed"), "the decision line names the failed widening: {lines:?}");
     assert_eq!(common::selector_override(), saved, "the saved override is unchanged");
 }
@@ -11326,7 +11765,7 @@ fn s5_two_channel_receive_lead_puts_a_failed_widening_on_the_decision_line() {
     // channel count it left behind, is what the decision line says. One UBX in slot A is the one-channel map the earlier passes leave.
     let fake_device = fake(FakeConfig { front_ends: vec!["UBX"], faults: vec![FakeFault::Lost(Wall::ZERO)], ..FakeConfig::default() });
     let device: Arc<dyn Device> = fake_device.clone();
-    assert_eq!(device.channels(Dir::Rx), 1, "the map is slot A alone");
+    assert_eq!(device.channels(Dir::Rx).unwrap(), 1, "the map is slot A alone");
     let saved = common::selector_override();
     let (lines, error) = s5_two_channel_receive_lead(&device, &measurement::MeasurementPlan::rehearsal());
     assert_eq!(error, None);
@@ -11436,4 +11875,305 @@ fn s4_block_len_reaches_the_bench_profile() {
     let selector = &profile["bindings"]["radio"]["selector"];
     assert_eq!(selector["block_len"], 65_536, "the block length reaches the profile: {selector}");
     assert!(selector["rx"].is_array() && selector["tx"].is_array(), "the slot A layout pin stays: {selector}");
+}
+
+// ---------------------------------------------------------------- the PPS arm's rehearsal (UR-34)
+
+/// Where a scheduling delay lands (a host-clock sleep inside the call): the arm call, the first `time_last_pps`, a polling read from host second 0.9 on (before any arm), or the
+/// n-th read after the arm (0 is step 3's, 1 is step 4's).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum At {
+    Arm,
+    FirstRead,
+    Poll,
+    ReadAfterArm(usize),
+}
+
+/// `by` of delay at `at`, for the next `left` times (`usize::MAX`: every time).
+struct Delay {
+    at: At,
+    by: Wall,
+    left: usize,
+}
+
+impl Delay {
+    fn once(at: At, by: Wall) -> Delay {
+        Delay { at, by, left: 1 }
+    }
+    fn always(at: At, by: Wall) -> Delay {
+        Delay { at, by, left: usize::MAX }
+    }
+}
+
+/// A fake whose `set_time_next_pps` ignores the arm (`ignore`), and whose calls can be delayed on the host clock (a scheduling delay that takes a call past the edge it must
+/// precede): the wrong behaviour A10's verdict must catch and the delay it must not call a FAIL. Everything else forwards to the inner fake.
+struct ArmFault {
+    inner: FakeDevice,
+    ignore: bool,
+    /// `time_last_pps` answers 0 for ever: a device whose PPS never arrives.
+    frozen: bool,
+    /// `set_time_next_pps` first resets the clock at once (`set_time_zero(false)`) and then arms correctly: the arm's value is right for the next edge, `time_now` is wrong before it.
+    resets_clock: bool,
+    delays: Mutex<Vec<Delay>>,
+    /// `time_last_pps` calls so far, and those since the last arm (`None` before one, and again after `set_time_zero`).
+    reads: Mutex<(usize, Option<usize>)>,
+}
+
+impl ArmFault {
+    fn new(ignore: bool, delays: Vec<Delay>) -> ArmFault {
+        ArmFault {
+            inner: FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }),
+            ignore,
+            frozen: false,
+            resets_clock: false,
+            delays: Mutex::new(delays),
+            reads: Mutex::new((0, None)),
+        }
+    }
+
+    fn without_pps() -> ArmFault {
+        ArmFault { frozen: true, ..ArmFault::new(false, Vec::new()) }
+    }
+
+    fn resets_the_clock() -> ArmFault {
+        ArmFault { resets_clock: true, ..ArmFault::new(false, Vec::new()) }
+    }
+
+    /// Sleeps the delay due at `at`, if any is left.
+    fn delay_at(&self, at: At) {
+        let by = {
+            let mut delays = self.delays.lock().unwrap();
+            delays.iter_mut().find(|delay| delay.at == at && delay.left > 0).map(|delay| {
+                if delay.left != usize::MAX {
+                    delay.left -= 1;
+                }
+                delay.by
+            })
+        };
+        if let Some(by) = by {
+            self.inner.host().sleep(by);
+        }
+    }
+}
+
+impl Device for ArmFault {
+    fn describe(&self) -> Json {
+        self.inner.describe()
+    }
+    fn fidelity(&self) -> ezsdr_kernel::module_api::Fidelity {
+        self.inner.fidelity()
+    }
+    fn host(&self) -> ezsdr_radio_uhd::HostClock {
+        self.inner.host()
+    }
+    fn master_clock_rate(&self) -> u64 {
+        self.inner.master_clock_rate()
+    }
+    fn channels(&self, dir: ezsdr_radio_uhd::Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
+        self.inner.channels(dir)
+    }
+    fn front_end(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<String, ezsdr_radio_uhd::DeviceError> {
+        self.inner.front_end(dir, chan)
+    }
+    fn serial(&self) -> Result<String, ezsdr_radio_uhd::DeviceError> {
+        self.inner.serial()
+    }
+    fn set_subdev_spec(&self, dir: ezsdr_radio_uhd::Dir, markup: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_subdev_spec(dir, markup)
+    }
+    fn rates(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Vec<(f64, f64, f64)>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.rates(dir, chan)
+    }
+    fn set_sources(&self, clock: &str, time: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_sources(clock, time)
+    }
+    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.reads.lock().unwrap().1 = None;
+        self.inner.set_time_zero(at_next_pps)
+    }
+    fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
+        let (total, since_arm) = {
+            let mut reads = self.reads.lock().unwrap();
+            let seen = *reads;
+            reads.0 += 1;
+            if let Some(after) = reads.1.as_mut() {
+                *after += 1;
+            }
+            seen
+        };
+        match since_arm {
+            Some(n) => self.delay_at(At::ReadAfterArm(n)),
+            None if total == 0 => self.delay_at(At::FirstRead),
+            None if self.inner.host().now() >= Wall::from_millis(900) => self.delay_at(At::Poll),
+            None => {}
+        }
+        if self.frozen {
+            return Ok(0);
+        }
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.delay_at(At::Arm);
+        self.reads.lock().unwrap().1 = Some(0);
+        // The broken arm: the call succeeds and nothing is armed.
+        if self.ignore {
+            return Ok(());
+        }
+        if self.resets_clock {
+            self.inner.set_time_zero(false)?;
+        }
+        self.inner.set_time_next_pps(ticks)
+    }
+    fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.ref_locked()
+    }
+    fn apply(&self, dir: ezsdr_radio_uhd::Dir, chan: usize, settings: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
+        self.inner.apply(dir, chan, settings)
+    }
+    fn rx_open(&self, stream: usize, channels: &[usize]) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.rx_open(stream, channels)
+    }
+    fn rx_start(&self, stream: usize, at: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.rx_start(stream, at)
+    }
+    fn rx_packet_samples(&self, stream: usize) -> usize {
+        self.inner.rx_packet_samples(stream)
+    }
+    fn rx_stop(&self, stream: usize) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.rx_stop(stream)
+    }
+    fn rx_recv(&self, stream: usize, n: usize, timeout: Wall, one_packet: bool) -> ezsdr_radio_uhd::RxRecv {
+        self.inner.rx_recv(stream, n, timeout, one_packet)
+    }
+    fn tx_open(&self, stream: usize, channels: &[usize]) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.tx_open(stream, channels)
+    }
+    fn tx_send(&self, stream: usize, samples: &[&[ezsdr_radio_uhd::Iq]], at: Option<i64>, sob: bool, eob: bool, timeout: Wall) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
+        self.inner.tx_send(stream, samples, at, sob, eob, timeout)
+    }
+    fn tx_async(&self, stream: usize, timeout: Wall) -> Result<Option<ezsdr_radio_uhd::TxReport>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.tx_async(stream, timeout)
+    }
+    fn rx_close(&self, stream: usize) {
+        self.inner.rx_close(stream)
+    }
+    fn tx_close(&self, stream: usize) {
+        self.inner.tx_close(stream)
+    }
+    fn close_streams(&self) {
+        self.inner.close_streams()
+    }
+    fn mark_lost(&self) {
+        self.inner.mark_lost()
+    }
+    fn raise_thread_priority(&self) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.raise_thread_priority()
+    }
+}
+
+/// A10's helper on a manual-clock `device` whose host clock the calling thread drives, from host time `start`: its sleeps are what moves the clock, and the verdict reads that
+/// same clock.
+fn pps_arm_verdict_on_the_manual_clock(device: &dyn Device, start: Wall) -> common::pps::Outcome {
+    let _drive = device.host().drive();
+    let now = || device.host().now();
+    let sleep_until = |t: Wall| {
+        let at = device.host().now();
+        if t > at {
+            device.host().sleep(t - at);
+        }
+    };
+    sleep_until(start);
+    common::pps::pps_arm_applies_at_the_next_edge(device, &now, &sleep_until)
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_applies_at_the_next_edge() {
+    // UR-34: A10's helper on the fake, whose PPS edges are its host clock's whole seconds (UR-33).
+    let outcome = pps_arm_verdict_on_the_manual_clock(&*fake(FakeConfig::default()), Wall::ZERO);
+    assert!(matches!(outcome, common::pps::Outcome::Pass), "the fake's arm must pass A10's helper: {outcome:?}");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_rejects_a_setter_that_does_nothing() {
+    // UR-34: the helper's verdict can fail. The armed value is a thousand seconds past the observed latch, which no latch the device holds anyway can be, so a setter that
+    // does nothing fails at step 4 whatever count the device is at.
+    let outcome = pps_arm_verdict_on_the_manual_clock(&ArmFault::new(true, Vec::new()), Wall::ZERO);
+    let common::pps::Outcome::Fail(error) = outcome else { panic!("an arm that does nothing must fail: {outcome:?}") };
+    assert!(error.starts_with("step 4:") && error.contains("is not the armed"), "{error}");
+}
+
+/// UR-34: a delay that carried a call past the edge it must precede (or widened the edge's bracket) is a missed window, not a wrong arm. Happening once, it is repeated and the
+/// next attempt passes; happening in every attempt, it ends INCONCLUSIVE after the helper's attempts, naming its step.
+fn a_delay_is_repeated_and_never_a_fail(at: At, by: Wall, step: &str) {
+    let once = pps_arm_verdict_on_the_manual_clock(&ArmFault::new(false, vec![Delay::once(at, by)]), Wall::ZERO);
+    assert!(matches!(once, common::pps::Outcome::Pass), "{at:?} once is repeated: {once:?}");
+    let always = pps_arm_verdict_on_the_manual_clock(&ArmFault::new(false, vec![Delay::always(at, by)]), Wall::ZERO);
+    let common::pps::Outcome::Inconclusive(reason) = always else { panic!("{at:?} in every attempt is never a FAIL: {always:?}") };
+    assert!(reason.starts_with("3 attempts missed their window") && reason.contains(step), "{at:?}: {reason}");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_rejects_a_setter_that_resets_the_clock_before_the_edge() {
+    // UR-34, UR-3: a setter that resets `time_now` at the call and still arms the requested value for the next edge leaves `time_last_pps` alone until that edge, so the latch
+    // reads of both windows are right. Only a `time_now` read inside the window before the edge sees the clock that moved: it must have run on from its reading before the arm.
+    let outcome = pps_arm_verdict_on_the_manual_clock(&ArmFault::resets_the_clock(), Wall::ZERO);
+    let common::pps::Outcome::Fail(error) = outcome else { panic!("a setter that resets the clock at once must fail: {outcome:?}") };
+    assert!(error.starts_with("step 3:") && error.contains("time_now"), "{error}");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_repeats_a_delayed_arm() {
+    // 0.75 s on a call made 0.3 s after the edge.
+    a_delay_is_repeated_and_never_a_fail(At::Arm, Wall::from_millis(750), "step 2");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_repeats_a_delayed_poll() {
+    // 0.15 s on the polling read just before the edge widens the edge's bracket past 100 ms.
+    a_delay_is_repeated_and_never_a_fail(At::Poll, Wall::from_millis(150), "step 1");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_repeats_a_delayed_step_3_read() {
+    a_delay_is_repeated_and_never_a_fail(At::ReadAfterArm(0), Wall::from_millis(750), "step 3");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_repeats_a_step_3_read_that_lands_on_the_next_edge() {
+    // UR-34: the helper's window for step 3 ends at `lo + 1 s`, the earliest the next edge can be, not at `hi + 1 s`. Served 0.4 s late, the read ends at `hi + 1 s`, after the edge
+    // and the arm it applies: a missed window, which the later bound would call a wrong latch (a FAIL at step 3).
+    a_delay_is_repeated_and_never_a_fail(At::ReadAfterArm(0), Wall::from_millis(400), "step 3");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_fails_a_device_with_no_pps_edge() {
+    // UR-34: a PPS that never arrives is a FAIL of step 1, not a missed window: an unchanged read that began over a second after the first one ended proves there was no edge.
+    let outcome = pps_arm_verdict_on_the_manual_clock(&ArmFault::without_pps(), Wall::ZERO);
+    let common::pps::Outcome::Fail(error) = outcome else { panic!("no PPS edge must fail: {outcome:?}") };
+    assert!(error.starts_with("step 1: no PPS edge"), "{error}");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_repeats_a_delayed_step_4_read() {
+    a_delay_is_repeated_and_never_a_fail(At::ReadAfterArm(1), Wall::from_millis(800), "step 4");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_keeps_polling_after_a_late_first_read() {
+    // UR-34: the first read is served 2.8 s late, at host 3.2 s, so the next edge (4.0 s) is 3.6 s after the helper began (0.4 s): a verdict of "no edge" after a fixed wait from
+    // the start would fail a healthy device at 3.4 s. It keeps polling and passes.
+    let outcome = pps_arm_verdict_on_the_manual_clock(&ArmFault::new(false, vec![Delay::once(At::FirstRead, Wall::from_millis(2_800))]), Wall::from_millis(400));
+    assert!(matches!(outcome, common::pps::Outcome::Pass), "a late first read is not a missing edge: {outcome:?}");
+}
+
+#[test]
+fn rehearsal_hw_pps_arm_verdict_reports_a_cleanup_that_fails() {
+    // UR-34: the cleanup `set_time_zero(false)` is a call like the others: its failure is a FAIL with its text, never dropped.
+    let device = fake(FakeConfig { faults: vec![FakeFault::Lost(Wall::from_millis(500))], ..FakeConfig::default() });
+    let outcome = pps_arm_verdict_on_the_manual_clock(&*device, Wall::ZERO);
+    let common::pps::Outcome::Fail(error) = outcome else { panic!("a device lost during the attempt fails: {outcome:?}") };
+    assert!(error.starts_with("the cleanup set_time_zero(false) failed"), "{error}");
 }

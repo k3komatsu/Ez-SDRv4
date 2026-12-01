@@ -62,7 +62,7 @@ profile = {
         "radio": {
             "module": {"id": "ezsdr.radio.uhd", "version": version},
             "profile": {"name": "x3xx", "version": {"major": 0, "minor": 1, "patch": 0}},
-            "selector": {"args": args, "id": "usrp", "rx": slot, "tx": slot, "link_gbps": [10]},
+            "selector": {"args": [args], "id": "usrp", "rx": slot, "tx": slot, "link_gbps": [10]},
         },
         "rec": {
             "module": {"id": "ezsdr.sink.capture", "version": {"major": 1, "minor": 2, "patch": 0}},

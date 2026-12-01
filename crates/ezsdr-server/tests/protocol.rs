@@ -12,8 +12,8 @@ use ezsdr_kernel::spec::Scalar;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ezsdr_kernel::event::{EventKind, EventSource, Target};
 use ezsdr_kernel::id::ResourceId;
@@ -1394,7 +1394,7 @@ fn uhd_profile(dir: &Path) -> serde_json::Value {
                 "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
                 "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
                 "selector": {
-                    "args": "addr=192.0.2.1",
+                    "args": ["addr=192.0.2.1"],
                     "rx": ["0:A:ubx:0", "0:B:ubx:0"],
                     "tx": ["0:A:ubx:0", "0:B:ubx:0"]
                 }
@@ -1440,6 +1440,19 @@ fn fake_session_with(dir: &Path, initial: Initial) -> (Server, Arc<AtomicU64>) {
     let (mut server, opened) = fake_server(dir);
     let Response::Connected { .. } = ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(dir)), lease: None, initial }, Vec::new())) else { panic!("connect") };
     (server, opened)
+}
+
+/// A server whose devices are `FakeDevice`s, recording every argument its opener receives (UR-5): a test reads what the binding handed `open`.
+fn recording_server(dir: &Path) -> (Server, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let open: ezsdr_server::OpenDevice = Arc::new(move |args: &str| {
+        record.lock().unwrap().push(args.to_owned());
+        Ok(Arc::new(FakeDevice::new(FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Manual, ..FakeConfig::default() })) as Arc<dyn Device>)
+    });
+    let mut server = Server::new(Config { open_device: Some(open), ..config(dir) });
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    (server, seen)
 }
 
 fn status(server: &mut Server) -> (TimePoint, Rational, usize) {
@@ -1548,8 +1561,8 @@ fn ea_07_the_uhd_authority_takes_the_binding_s_sources() {
         let mut server = Server::new(Config { open_device: Some(open), ..config(&temp.0) });
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
         let mut profile = uhd_profile(&temp.0);
-        profile["bindings"]["radio"]["selector"]["time_source"] = json!("external");
-        profile["bindings"]["radio"]["selector"]["clock_source"] = json!(clock_source);
+        profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external"]);
+        profile["bindings"]["radio"]["selector"]["clock_source"] = json!([clock_source]);
         // UR-6 accepts the Authority's own root, a PPS root only with a locked clock, and
         // `connected` names its epoch (EA-10).
         let Response::Connected { root_epoch, .. } = ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None }, Vec::new())) else { panic!() };
@@ -1559,6 +1572,23 @@ fn ea_07_the_uhd_authority_takes_the_binding_s_sources() {
         assert!(calls.iter().any(|c| c == "set_time_zero pps"), "{calls:?}");
         finish(&mut server);
     }
+}
+
+#[test]
+fn ur_06_the_provider_and_the_authority_share_one_bundle() {
+    // UR-4, UR-6: one `Bundle` per open, shared by the Provider and the Authority. Two
+    // `Bundle`s over one leaf would each keep their own `marked`/`counts`, so a loss marked
+    // through one would not be seen by the other.
+    let temp = TempDir::new("uhd-one-bundle");
+    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Manual, ..FakeConfig::default() }));
+    let held = device.clone();
+    let open: ezsdr_server::OpenDevice = Arc::new(move |_args: &str| Ok(held.clone() as Arc<dyn Device>));
+    let mut server = Server::new(Config { open_device: Some(open), ..config(&temp.0) });
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    let Response::Connected { .. } = ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0() }, Vec::new())) else { panic!("connect") };
+    // The test's `device`, the opener's `held`, and the one `Bundle`'s leaf entry: 3.
+    assert_eq!(Arc::strong_count(&device), 3, "one Bundle holds the leaf: a second Bundle over it (one per consumer instead of one per open) would raise this");
+    finish(&mut server);
 }
 
 #[test]
@@ -1732,6 +1762,116 @@ fn ea_07_two_uhd_bindings_are_refused() {
     assert_eq!(error.kind, ErrorKind::Refused);
     assert_eq!(error.message, "EA-7: one USRP per Run in this server (Phase 7)");
     assert_eq!(opened.load(Ordering::SeqCst), 0, "refused before any device opens");
+}
+
+#[test]
+fn ur_05_a_string_args_is_refused_with_the_list_form() {
+    // UR-5 (EA-7): the binding's `args` is a list, one element per device; a string is refused before any device opens, showing the list to write.
+    let temp = TempDir::new("uhd-string-args");
+    let (mut server, seen) = recording_server(&temp.0);
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["args"] = json!("type=fake-rig");
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: selector `args` is a list with one element per device; write [\"type=fake-rig\"] instead of the string");
+    assert!(seen.lock().unwrap().is_empty(), "refused before the device opens: {:?}", seen.lock().unwrap());
+}
+
+#[test]
+fn ur_05_a_one_entry_list_connects_as_today() {
+    // UR-5: a one-element `args` connects, and the opener receives the element's string — not the list text — once; the Manifest's device section keeps its shape.
+    let temp = TempDir::new("uhd-one-entry");
+    let (mut server, seen) = recording_server(&temp.0);
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["args"] = json!(["type=fake-rig"]);
+    let Response::Connected { root_epoch, .. } = ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: loopback() }, Vec::new())) else { panic!("connect") };
+    assert!(matches!(root_epoch, EpochRef::Arbitrary { .. }), "the root epoch keeps its form: {root_epoch:?}");
+    assert_eq!(seen.lock().unwrap().as_slice(), ["type=fake-rig"], "the opener receives the element's string, once");
+    assert!(matches!(submit(&mut server, repeat(), ramp(1_000)).outcome, Outcome::Admitted { .. }));
+    let (manifest, _) = finish(&mut server);
+    assert!(matches!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} }), "{:?}", manifest.termination.reason);
+    let usrp = EventSource::Node { node: ResourceId::parse("usrp").unwrap() };
+    assert_eq!(manifest.section(&usrp, "ezsdr.radio.uhd.device").expect("the device section")[0]["args"], json!("type=fake-rig"), "the Manifest records the element's string");
+}
+
+#[test]
+fn ur_05_a_source_key_inside_an_element_is_refused() {
+    // UR-5: the sources are the selector's per-device lists, never a key inside UHD's device string; the element is split on `,` and each part on its
+    // first `=`, the key trimmed, and trailing digits (UHD's per-board index) dropped for the match. The refusal names the key as written (the first
+    // one, when the element holds both) and points at the list without the digits.
+    let temp = TempDir::new("uhd-source-in-element");
+    for (element, written, base) in [
+        ("clock_source=external", "clock_source", "clock_source"),
+        ("time_source=gpsdo", "time_source", "time_source"),
+        ("type=fake-rig,clock_source=internal", "clock_source", "clock_source"),
+        ("type=fake-rig , time_source = external", "time_source", "time_source"),
+        ("type=fake-rig,clock_source0=external", "clock_source0", "clock_source"),
+        ("type=fake-rig,time_source1=external", "time_source1", "time_source"),
+    ] {
+        let (mut server, seen) = recording_server(&temp.0);
+        let mut profile = uhd_profile(&temp.0);
+        profile["bindings"]["radio"]["selector"]["args"] = json!([element]);
+        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None }, Vec::new()));
+        assert_eq!(error.kind, ErrorKind::Refused, "{element}");
+        let expected = format!(
+            "EA-7: radio: Rejected: UR-5: selector `args` element 0 sets `{written}`; give the sources in the selector's per-device `clock_source` and `time_source` lists, such as `\"{base}\": [\"external\"]`"
+        );
+        assert_eq!(error.message, expected, "{element}");
+        assert!(seen.lock().unwrap().is_empty(), "{element}: refused before the device opens");
+    }
+    // One key of an element with both is named, and only one.
+    let (mut server, seen) = recording_server(&temp.0);
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["args"] = json!(["type=fake-rig,time_source=internal,clock_source=external"]);
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Refused);
+    let named = ["clock_source", "time_source"].into_iter().filter(|key| error.message.contains(&format!("sets `{key}`"))).count();
+    assert_eq!(named, 1, "{}", error.message);
+    assert!(error.message.contains("per-device `clock_source` and `time_source` lists"), "{}", error.message);
+    assert!(seen.lock().unwrap().is_empty(), "refused before the device opens");
+}
+
+#[test]
+fn ur_05_args_that_name_no_device_or_many_are_refused_before_the_open() {
+    // UR-5: `args` is a non-empty list of one string in this version; every other shape is refused pure, before any device opens.
+    let temp = TempDir::new("uhd-args-list");
+    let cases = [
+        (json!([]), "UR-5: selector `args` is empty; it lists one UHD device string per device, one device for now"),
+        (json!([1]), "UR-5: selector `args` must be a list of strings; element 0 is not a string"),
+        (json!({ "a": "b" }), "UR-5: selector `args` must be a list of strings, one element per device"),
+        (json!(["a", "b"]), "UR-5: selector `args` lists 2 devices; one device for now"),
+    ];
+    for (args, reason) in cases {
+        let (mut server, seen) = recording_server(&temp.0);
+        let mut profile = uhd_profile(&temp.0);
+        profile["bindings"]["radio"]["selector"]["args"] = args.clone();
+        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None }, Vec::new()));
+        assert_eq!(error.kind, ErrorKind::Refused, "{args}");
+        assert_eq!(error.message, format!("EA-7: radio: Rejected: {reason}"), "{args}");
+        assert!(seen.lock().unwrap().is_empty(), "{args}: refused before the device opens");
+    }
+    // A list of lists cannot even be a selector value: a Kernel `Value` is one level (SB-4), so the profile's own parse refuses it, before the Module is asked.
+    // This refusal does not name the key (`args`): the Kernel parse comes first.
+    let (mut server, seen) = recording_server(&temp.0);
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["args"] = json!([["x"]]);
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert!(error.message.starts_with("SB-21:"), "{}", error.message);
+    assert!(seen.lock().unwrap().is_empty(), "refused before the device opens: {:?}", seen.lock().unwrap());
+}
+
+#[test]
+fn ur_05_a_source_list_is_a_list_of_the_args_length() {
+    // UR-5: one source per device; the length check comes before the values' (the twin's unit test has the whole table).
+    let temp = TempDir::new("uhd-source-length");
+    let (mut server, seen) = recording_server(&temp.0);
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["clock_source"] = json!(["external", "external"]);
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: selector `clock_source` has 2 elements but `args` has 1; one source per device");
+    assert!(seen.lock().unwrap().is_empty(), "refused before the device opens: {:?}", seen.lock().unwrap());
 }
 
 #[test]

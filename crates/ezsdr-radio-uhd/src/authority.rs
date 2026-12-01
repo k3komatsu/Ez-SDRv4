@@ -19,6 +19,7 @@ use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{Authority, AuthorityDescriptor, Pacing};
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, ClockRelation, EpochRef, Rational, ScheduleHandle, TimeAuthority, TimeError, TimePoint, Validity};
 
+use crate::bundle::Bundle;
 use crate::device::Device;
 use crate::host::HostClock;
 
@@ -80,7 +81,7 @@ struct Schedules {
 
 /// The Authority's clock; the coordinator holds it as its `TimeAuthority`.
 pub(crate) struct DeviceTime {
-    device: Arc<dyn Device>,
+    device: Arc<Bundle>,
     host: HostClock,
     clocks: Arc<ClockRegistry>,
     root: ClockDomainId,
@@ -348,7 +349,7 @@ impl DeviceAuthority {
     /// (at the next PPS when `time_source` is not `internal`), registers the master
     /// clock as a Root and measures its relations (UR-7, UR-8). On a manual host clock it
     /// returns only once `uhd-clock`'s first read, the first anchor, was exact (UR-7).
-    pub fn new(device: Arc<dyn Device>, clocks: Arc<ClockRegistry>, clock_source: &str, time_source: &str, args: &str) -> Result<DeviceAuthority, String> {
+    pub fn new(device: Arc<Bundle>, clocks: Arc<ClockRegistry>, clock_source: &str, time_source: &str, args: &str) -> Result<DeviceAuthority, String> {
         device.set_sources(clock_source, time_source).map_err(|e| {
             // The X300's reference PLL not locking within UHD's 30 s, named for the client;
             // a new open usually locks (bench-results.md parts 3–9; design-notes §18).
@@ -612,7 +613,7 @@ mod tests {
     fn authority(mode: ClockMode, time_source: &str) -> (DeviceAuthority, Arc<FakeDevice>, Arc<ClockRegistry>, ClockDomainId) {
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: mode, ..FakeConfig::default() }));
         let clocks = Arc::new(ClockRegistry::new());
-        let authority = DeviceAuthority::new(device.clone(), clocks.clone(), "internal", time_source, "test").unwrap();
+        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), clocks.clone(), "internal", time_source, "test").unwrap();
         let root = authority.root();
         (authority, device, clocks, root)
     }
@@ -729,7 +730,7 @@ mod tests {
         // wall interval decides it (plan 30 D2, R20).
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let (release, holder) = hold_until_released(&device);
-        let authority = DeviceAuthority::new(device.clone(), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
+        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
         let time = authority.time.clone();
         until("uhd-clock entered its wait", || device.host().blocked() > 0);
         drop(authority);
@@ -776,7 +777,7 @@ mod tests {
         let (reached_tx, reached) = channel();
         let (release, release_rx) = channel();
         hooks::pause_before_first_reanchor(reached_tx, release_rx);
-        let authority = DeviceAuthority::new(device.clone(), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
+        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
         bounded(&reached, "uhd-clock held before its first re-anchor");
         let now = ticks(&*authority.time(), authority.root());
         let count = device.time_now().unwrap();
@@ -790,7 +791,7 @@ mod tests {
         // A device whose time reads all take 5 ms of the clock gives no exact first anchor on the
         // manual clock, so `new` refuses it instead of keeping its own read's estimate (UR-7).
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults: vec![FakeFault::SlowTimeRead(Duration::ZERO)], ..FakeConfig::default() }));
-        let refused = within("the refused new", move || DeviceAuthority::new(device, Arc::new(ClockRegistry::new()), "internal", "internal", "test").err());
+        let refused = within("the refused new", move || DeviceAuthority::new(crate::Bundle::one(device), Arc::new(ClockRegistry::new()), "internal", "internal", "test").err());
         let error = refused.expect("the Authority was refused");
         assert!(error.starts_with("UR-7: the device's first time read"), "{error}");
     }
@@ -804,7 +805,7 @@ mod tests {
         // fault slowed the first read too: that now refuses the Authority, as the test above pins.)
         let slow = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults: vec![FakeFault::SlowTimeRead(Duration::from_millis(50))], ..FakeConfig::default() }));
         let (release, holder) = hold_until_released(&slow);
-        let slow_authority = DeviceAuthority::new(slow.clone(), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
+        let slow_authority = DeviceAuthority::new(crate::Bundle::one(slow.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
         let _ = release.send(());
         holder.join().unwrap();
         within("350 ms of the slow device's clock", move || slow.host().sleep(Duration::from_millis(350)));
@@ -823,7 +824,7 @@ mod tests {
         // (10 000 ticks) behind after 500 ms. The clock is held by a participant for both
         // reads, so both are of one instant and a delayed test thread moves neither.
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, drift_ppm: 100.0, ..FakeConfig::default() }));
-        let authority = DeviceAuthority::new(device.clone(), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
+        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
         let time = authority.time();
         {
             let d = device.clone();

@@ -117,7 +117,7 @@ fn control_rig_with(waves: Vec<Vec<Iq>>, faults: Vec<FakeFault>, wrap: impl FnOn
     let (core, time, events) = crate::provider::test_support::rig_on_inputs(wrap(device.clone()), Vec::new(), 2_000, inputs);
     let guard = clock_guard(&device.host());
     device_at(&core, &time, &device, 0);
-    device.tx_open(0, &[0]).unwrap();
+    core.device.tx_open(0, &[0]).unwrap();
     device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), freq: Some(F1), ..Settings::default() }).unwrap();
     let clock = core.register(Dir::Tx, 200, 0).unwrap();
     lock(&core.streams).record_configured(key0(), Some(0));
@@ -298,14 +298,14 @@ fn e2b_c4_a_loss_around_the_configure() {
         if case == "C4(i)" {
             probe(&core, "tx_configure_before_mark", move |_| {
                 if let Some(core) = weak.upgrade() {
-                    core.device_lost("test: lost before the configure's mark");
+                    core.device_lost(Some(0), "test: lost before the configure's mark");
                 }
             });
         } else if case == "C4(ii)" {
             let applies = AtomicUsize::new(0);
             probe(&core, "apply", move |_| {
                 if let (1, Some(core)) = (applies.fetch_add(1, Ordering::SeqCst), weak.upgrade()) {
-                    core.device_lost("test: lost between the configure's channels");
+                    core.device_lost(Some(0), "test: lost between the configure's channels");
                 }
             });
         }
@@ -315,7 +315,7 @@ fn e2b_c4_a_loss_around_the_configure() {
             drain_tx(&mut tx);
             assert!(tx.step(), "{case}: the configure turn");
             assert_eq!(mark(&core), Some(1), "{case}");
-            core.device_lost("test: lost after the configure's result");
+            core.device_lost(Some(0), "test: lost after the configure's result");
             assert!(!tx.step(), "{case}: the step finds the loss");
         } else {
             turns(&core, &time, &device, &mut tx, 1, 15, 1);
@@ -368,7 +368,7 @@ fn lost_run(how: Loss, stop: bool) -> (ezsdr_radio::staging::Bookings, Vec<i64>,
             full_stop(&core);
         }
         if how != Loss::TheDeviceSaysLost {
-            core.device_lost("test: lost");
+            core.device_lost(Some(0), "test: lost");
         }
     };
     if how == Loss::AtTheMark {
@@ -425,7 +425,7 @@ fn n98_a_loss_in_the_first_bookings_configure_gives_both_held_bookings_the_note(
     let (weak, applies) = (Arc::downgrade(&core), AtomicUsize::new(0));
     probe(&core, "apply", move |_| {
         if let (0, Some(core)) = (applies.fetch_add(1, Ordering::SeqCst), weak.upgrade()) {
-            core.device_lost("test: lost in the first configure");
+            core.device_lost(Some(0), "test: lost in the first configure");
         }
     });
     give(&mut tx, valued(&clock, 20_000, 4, 1, 1, F2, 1));
@@ -611,7 +611,7 @@ fn arm_loss_at(core: &Arc<Core>, name: &'static str) -> Arc<AtomicUsize> {
         on_next_lock(&core.streams, move || {
             count.fetch_add(1, Ordering::SeqCst);
             if let Some(core) = weak.upgrade() {
-                core.device_lost("test: lost before the result's section");
+                core.device_lost(Some(0), "test: lost before the result's section");
             }
         });
     });
@@ -704,7 +704,7 @@ fn e2b_r2a_the_line_lock_is_free_inside_the_configure_s_apply() {
     let spy = Arc::new(LockSpy::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
     let (core, time, _) = crate::provider::test_support::rig_on(spy.clone(), Vec::new(), 2_000);
     spy.watch(&core);
-    spy.tx_open(0, &[0]).unwrap();
+    core.device.tx_open(0, &[0]).unwrap();
     let clock = core.register(Dir::Tx, 200, 0).unwrap();
     lock(&core.streams).record_configured(key0(), Some(0));
     let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -722,7 +722,7 @@ fn e2b_r2b_the_line_lock_is_free_inside_the_reopen() {
     let spy = Arc::new(LockSpy::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
     let (core, _time, _) = crate::provider::test_support::rig_on(spy.clone(), Vec::new(), 2_000);
     spy.watch(&core);
-    spy.tx_open(0, &[0]).unwrap();
+    core.device.tx_open(0, &[0]).unwrap();
     let clock = core.register(Dir::Tx, 200, 0).unwrap();
     let (_to_tx, cmds) = std::sync::mpsc::channel();
     let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -736,8 +736,8 @@ fn e2b_r2b_the_line_lock_is_free_inside_the_reopen() {
 
 /// A transmit owner whose device holds generation 0 (`mark` `Some(0)`), with a booking of generation 1 open at its first sample.
 fn open_with_unconfigured_generation() -> (Tx, Arc<Core>, Clock) {
-    let (core, device, _time, _) = crate::provider::test_support::rig();
-    device.tx_open(0, &[0]).unwrap();
+    let (core, _device, _time, _) = crate::provider::test_support::rig();
+    core.device.tx_open(0, &[0]).unwrap();
     let clock = core.register(Dir::Tx, 200, 0).unwrap();
     lock(&core.streams).record_configured(key0(), Some(0));
     let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -757,7 +757,7 @@ fn e2b_r1_a_first_send_of_a_generation_the_device_does_not_hold_panics_in_the_te
 #[test]
 fn e2b_r1b_a_first_send_on_a_lost_device_does_not_need_the_generation() {
     let (mut tx, core, clock) = open_with_unconfigured_generation();
-    core.device_lost("test");
+    core.device_lost(Some(0), "test");
     assert!(!tx.send(clock, None, 0), "nothing is handed over: the window is closed");
 }
 
@@ -905,7 +905,7 @@ const C4_I: &str = r#"{
 ],
 "device_async": [],
 "events": [
-  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"test: lost before the configure's mark"}}
+  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost before the configure's mark"}}
 ],
 "rejected": [
   {"kind":"tx_burst","reason":"UR-26: cancelled by Provider::stop"}
@@ -913,7 +913,7 @@ const C4_I: &str = r#"{
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_resumes":0,"tx_samples":0},
 "switches": [],
 "timing": [
-  {"at":2200000,"message":"test: lost before the configure's mark","what":"device_lost"}
+  {"at":2200000,"device":0,"message":"test: lost before the configure's mark","what":"device_lost"}
 ]
 }"#;
 const C4_II: &str = r#"{
@@ -932,7 +932,7 @@ const C4_II: &str = r#"{
 ],
 "device_async": [],
 "events": [
-  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"test: lost between the configure's channels"}}
+  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost between the configure's channels"}}
 ],
 "rejected": [
   {"kind":"tx_burst","reason":"UR-26: cancelled by Provider::stop"}
@@ -940,7 +940,7 @@ const C4_II: &str = r#"{
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_resumes":0,"tx_samples":0},
 "switches": [],
 "timing": [
-  {"at":2200000,"message":"test: lost between the configure's channels","what":"device_lost"}
+  {"at":2200000,"device":0,"message":"test: lost between the configure's channels","what":"device_lost"}
 ]
 }"#;
 const C4_III: &str = r#"{
@@ -958,7 +958,7 @@ const C4_III: &str = r#"{
 ],
 "device_async": [],
 "events": [
-  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"test: lost after the configure's result"}}
+  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost after the configure's result"}}
 ],
 "rejected": [
   {"kind":"tx_burst","reason":"UR-26: cancelled by Provider::stop"}
@@ -966,7 +966,7 @@ const C4_III: &str = r#"{
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_resumes":0,"tx_samples":0},
 "switches": [],
 "timing": [
-  {"at":3000000,"message":"test: lost after the configure's result","what":"device_lost"}
+  {"at":3000000,"device":0,"message":"test: lost after the configure's result","what":"device_lost"}
 ]
 }"#;
 const C5: &str = r#"{
@@ -1102,13 +1102,13 @@ const C9_A: &str = r#"{
   {"channel":0,"code":"BurstAck","stream":0,"tick":801,"tx_flush":true}
 ],
 "events": [
-  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"test: lost before the result's section"}}
+  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost before the result's section"}}
 ],
 "rejected": [],
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_resumes":0,"tx_samples":0},
 "switches": [],
 "timing": [
-  {"at":0,"message":"test: lost before the result's section","what":"device_lost"}
+  {"at":0,"device":0,"message":"test: lost before the result's section","what":"device_lost"}
 ]
 }"#;
 const C9_B: &str = r#"{
@@ -1126,7 +1126,7 @@ const C9_B: &str = r#"{
 ],
 "device_async": [],
 "events": [
-  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"test: lost before the result's section"}}
+  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost before the result's section"}}
 ],
 "rejected": [
   {"kind":"tx_burst","reason":"UR-26: cancelled by Provider::stop"}
@@ -1134,7 +1134,7 @@ const C9_B: &str = r#"{
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_resumes":0,"tx_samples":0},
 "switches": [],
 "timing": [
-  {"at":2200000,"message":"test: lost before the result's section","what":"device_lost"}
+  {"at":2200000,"device":0,"message":"test: lost before the result's section","what":"device_lost"}
 ]
 }"#;
 const C9_C: &str = r#"{
@@ -1149,13 +1149,13 @@ const C9_C: &str = r#"{
 ],
 "device_async": [],
 "events": [
-  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"test: lost before the result's section"}}
+  {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost before the result's section"}}
 ],
 "rejected": [],
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_resumes":0,"tx_samples":0},
 "switches": [],
 "timing": [
-  {"at":0,"message":"test: lost before the result's section","what":"device_lost"}
+  {"at":0,"device":0,"message":"test: lost before the result's section","what":"device_lost"}
 ]
 }"#;
 
@@ -1173,7 +1173,7 @@ fn n98_a_provider_stop_before_a_lost_configure_completes_cancels_the_booking_onc
             streams.end(&stopper, at, false, false);
             stopper.release_streams(streams);
             to_tx.send(TxCmd::Shutdown).unwrap();
-            stopper.device_lost("test: lost after Provider::stop");
+            stopper.device_lost(Some(0), "test: lost after Provider::stop");
         }
     });
     give(&mut tx, valued(&clock, 20_000, 4, 1, 1, F2, 1));

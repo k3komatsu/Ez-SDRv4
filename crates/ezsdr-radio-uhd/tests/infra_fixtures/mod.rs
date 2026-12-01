@@ -165,7 +165,7 @@ impl Device for Stalls {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, ezsdr_radio_uhd::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -188,6 +188,12 @@ impl Device for Stalls {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.stall(&self.ref_locked, "ref_locked", 8);
@@ -248,7 +254,7 @@ fn infra_fixture_submit_limit() {
     if selected("submit_limit") {
         let dir = TempDir::new();
         let (stalls, entries) = Stalls::new(fake_real(FakeConfig::default()));
-        let mut run = session(&profile(&dir, json!({ "clock_source": "external" }), json!({}), true), stalls.clone());
+        let mut run = session(&profile(&dir, json!({ "clock_source": ["external"] }), json!({}), true), stalls.clone());
         stalls.ref_locked.store(true, Ordering::SeqCst);
         await_entry(&entries, "ref_locked");
         let _ = run.submit(set("radio.rx.c0.gain_db", Value::num(10.0).unwrap()), None);
@@ -264,7 +270,7 @@ fn infra_fixture_agenda_limit() {
         let (stalls, entries) = Stalls::new(fake_real(FakeConfig::default()));
         let mut spec = receive_spec(1, 1e6, 1e9, None);
         spec["schedule"] = json!([{ "at": { "clock": "radio", "offset_ticks": 50_000 }, "action": { "kind": "stop", "target": serde_json::to_value(resource("radio")).unwrap() } }]);
-        let mut run = spec_run(&spec, &profile(&dir, json!({ "clock_source": "external" }), json!({}), false), stalls.clone(), BTreeMap::new());
+        let mut run = spec_run(&spec, &profile(&dir, json!({ "clock_source": ["external"] }), json!({}), false), stalls.clone(), BTreeMap::new());
         stalls.ref_locked.store(true, Ordering::SeqCst);
         await_entry(&entries, "ref_locked");
         let _ = run.advance_to(after(&run, ms(3_000)));
@@ -294,7 +300,7 @@ fn infra_fixture_declared_end_cleanup_limit() {
     if selected("declared_end_cleanup_limit") {
         let dir = TempDir::new();
         let (stalls, _) = Stalls::new(fake(FakeConfig { faults: vec![ezsdr_radio_uhd::FakeFault::Unlocked(Wall::from_millis(2_300))], ..FakeConfig::default() }));
-        let mut run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": "external" }), json!({}), false), stalls.clone(), BTreeMap::new())
+        let mut run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({ "clock_source": ["external"] }), json!({}), false), stalls.clone(), BTreeMap::new())
             .expecting(Expect::Policy("radio.CLOCK_LOST"));
         stalls.close.store(true, Ordering::SeqCst);
         let _ = run.run_until_end(after(&run, ms(5_000)));

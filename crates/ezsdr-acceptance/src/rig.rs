@@ -217,7 +217,7 @@ pub fn uhd_profile(dir: &Path, session: bool, environment: JsonValue) -> JsonVal
                 "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
                 "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
                 "selector": {
-                    "args": "addr=192.0.2.1", "id": "usrp",
+                    "args": ["addr=192.0.2.1"], "id": "usrp",
                     "rx": ["0:A:ubx:0", "0:B:ubx:0"],
                     "tx": ["0:A:ubx:0", "0:B:ubx:0"]
                 }

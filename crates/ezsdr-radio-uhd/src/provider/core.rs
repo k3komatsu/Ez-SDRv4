@@ -21,6 +21,7 @@ use serde_json::{Value as Json, json};
 use super::control::{ColdConfig, Planned};
 use super::mode::{DescriptionExt, channel_list};
 use super::tx::{Held, Tail};
+use crate::bundle::Bundle;
 use crate::device::{Device, DeviceError, Dir, Settings, decimation};
 use crate::device::{Iq, TxCode, TxReport};
 use crate::host::{ClockGuard, ClockMutex};
@@ -795,7 +796,7 @@ impl Streams {
 
 /// The context `prepare` gathered, shared by uhd-control, uhd-rx and uhd-tx.
 pub(crate) struct Core {
-    pub device: Arc<dyn Device>,
+    pub device: Arc<Bundle>,
     /// Serializes streamer open/close admission with publishing device loss (UR-29).
     device_gate: Mutex<()>,
     /// Each receive chain's owner transitions share a clock lock (L1).
@@ -832,6 +833,9 @@ pub(crate) struct Core {
     /// `S`, the end of the device's start-up (UR-13).
     pub start_up: AtomicI64,
     lost: AtomicBool,
+    /// The device the published loss named (`Some(None)`: none known), once it is published; read by tests (UR-29).
+    #[cfg(test)]
+    pub lost_device: Mutex<Option<Option<usize>>>,
     /// The test build's probes, by section name (UR-25, UR-29).
     #[cfg(test)]
     pub probes: Mutex<BTreeMap<&'static str, Probe>>,
@@ -872,7 +876,7 @@ pub(crate) struct Confirmed {
 impl Core {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        device: Arc<dyn Device>,
+        device: Arc<Bundle>,
         id: ResourceId,
         root: ClockDomainId,
         time: Arc<dyn TimeAuthority>,
@@ -931,6 +935,8 @@ impl Core {
             rates: Mutex::new([None, None]),
             start_up: AtomicI64::new(i64::MIN),
             lost: AtomicBool::new(false),
+            #[cfg(test)]
+            lost_device: Mutex::new(None),
             #[cfg(test)]
             probes: Mutex::new(BTreeMap::new()),
         })
@@ -1081,17 +1087,24 @@ impl Core {
     /// MA-9a: `DEVICE_LOST`, once, from this Provider; then no thread uses the device. The
     /// thread that finds the loss books it on both streams, before any thread can see the
     /// device lost (RM-16).
-    pub fn device_lost(&self, message: &str) {
+    /// `device` is the index in `args` of the device that was lost, `None` when it is not known (a Provider thread's panic). Production code reaches it through
+    /// `publish_loss`, which reads `DeviceError::device`, except for a receive silence (the stream's device), uhd-control's 1 s of failing time reads (the failing read's device) and the panic. The event's message begins `device <i>: `
+    /// (`device unknown: ` for `None`) and the `device_lost` row has `device: <i>` (`null` for `None`) (UR-29).
+    pub fn device_lost(&self, device: Option<usize>, message: &str) {
         assert_line_free("device_lost");
         let _device_gate = self.lock_device_gate();
-        self.device_lost_locked(message);
+        self.device_lost_locked(device, message);
     }
 
     /// Publishes loss while the caller owns `device_gate`.
-    fn device_lost_locked(&self, message: &str) {
+    fn device_lost_locked(&self, device: Option<usize>, message: &str) {
         let mut streams = lock(&self.streams);
         if self.lost.load(Ordering::Acquire) {
             return;
+        }
+        #[cfg(test)]
+        {
+            *lock(&self.lost_device) = Some(device);
         }
         // D2 (4): the loss's own instant, read once, is the end's `S`.
         let at = self.now();
@@ -1101,15 +1114,16 @@ impl Core {
         self.release_streams(streams);
         // Before anything can free it: a lost device is never freed (F4).
         self.device.mark_lost();
-        self.timing(json!({ "what": "device_lost", "message": message, "at": at }));
-        self.emit(&self.id, EventKind::DEVICE_LOST, Severity::Fatal, json!({ "message": message }));
+        self.timing(json!({ "what": "device_lost", "device": device, "message": message, "at": at }));
+        let named = device.map_or_else(|| format!("device unknown: {message}"), |i| format!("device {i}: {message}"));
+        self.emit(&self.id, EventKind::DEVICE_LOST, Severity::Fatal, json!({ "message": named }));
     }
 
     /// UR-29: a device error that is the device's loss is published (`DEVICE_LOST`, `mark_lost`); whether it was. The one place a Provider path
     /// turns an error's `lost` into the event, for a refusal of `prepare` or `arm` and for an owner's failure alike.
     pub fn publish_loss(&self, error: &DeviceError) -> bool {
         if error.lost {
-            self.device_lost(&error.message);
+            self.device_lost(error.device, &error.message);
         }
         error.lost
     }
@@ -1133,7 +1147,7 @@ impl Core {
     pub fn check_rates(&self, dir: Dir, chan: usize) -> Result<(), DeviceError> {
         self.probe("rates", None);
         if self.is_lost() {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned() });
+            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned(), device: None });
         }
         {
             let checks = lock(&self.rates);
@@ -1147,7 +1161,7 @@ impl Core {
         self.probe("rates_before_gate", None);
         let device_gate = self.lock_device_gate();
         if self.is_lost() {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned() });
+            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned(), device: None });
         }
         let outcome = match self.device.rates(dir, chan) {
             Ok(ranges) if ezsdr_radio::device::rate_set_matches(&self.description.rates, &ranges) => Ok(()),
@@ -1195,7 +1209,7 @@ impl Core {
             // UR-29: the device was lost between two channels of one configuration; the rest
             // is not applied (the owner's configure comes through here too).
             if self.is_lost() {
-                return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the next channel's apply".to_owned() });
+                return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the next channel's apply".to_owned(), device: None });
             }
             let applied = self.device.apply(dir, *chan, settings)?;
             let at = self.at(self.now());
@@ -1288,7 +1302,7 @@ impl Core {
                     return Ok(now.max(attempt.not_before));
                 }
                 Err(error) if error.lost => {
-                    self.device_lost(&error.message);
+                    self.publish_loss(&error);
                     self.t3_interrupted()?;
                     return Err(error);
                 }
@@ -1373,7 +1387,7 @@ impl Core {
                 }
                 Ok(None) => {}
                 Err(error) if error.lost => {
-                    self.device_lost(&error.message);
+                    self.publish_loss(&error);
                     stopped = true;
                     break;
                 }
@@ -1424,7 +1438,7 @@ impl Core {
     /// The loss or `Provider::stop` that ends a flush loop, with the texts of the open flush.
     fn t3_interrupted(&self) -> Result<(), DeviceError> {
         if self.is_lost() {
-            return Err(DeviceError { lost: true, message: "UR-29: device lost during TX open flush".to_owned() });
+            return Err(DeviceError { lost: true, message: "UR-29: device lost during TX open flush".to_owned(), device: None });
         }
         if lock(&self.streams).stop.is_some() {
             return Err(DeviceError::failed("UR-25: Provider::stop during TX open flush"));
@@ -1497,14 +1511,12 @@ impl Core {
         }
         let device_gate = self.lock_device_gate();
         if self.is_lost() {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before opening a streamer".to_owned() });
+            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before opening a streamer".to_owned(), device: None });
         }
         let list = channel_list(set);
         let opened = match dir {
             // An untimed stop before the streamer's first start cancels a start an earlier close left queued on the radio (UR-16).
-            Dir::Rx => {
-                self.device.rx_open(k, &list).and_then(|()| self.device.rx_stop(k).map_err(|e| DeviceError { lost: e.lost, message: format!("UR-16: the untimed stop on open: {}", e.message) }))
-            }
+            Dir::Rx => self.device.rx_open(k, &list).and_then(|()| self.device.rx_stop(k).map_err(|e| DeviceError { message: format!("UR-16: the untimed stop on open: {}", e.message), ..e })),
             Dir::Tx => self.device.tx_open(k, &list),
         };
         if dir == Dir::Tx && opened.is_ok() {
@@ -1686,7 +1698,7 @@ mod tests {
                 let result = match outcome {
                     0 => Ok(()),
                     1 => Err(DeviceError::failed("scripted refusal")),
-                    _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned() }),
+                    _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None }),
                 };
                 let actual = chain.begin_result(rx_segment(), 90, result);
                 match outcome {
@@ -1720,7 +1732,7 @@ mod tests {
                     match outcome {
                         0 => Ok(()),
                         1 => Err(DeviceError::failed("scripted refusal")),
-                        _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned() }),
+                        _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None }),
                     },
                 );
                 match outcome {
@@ -1761,7 +1773,7 @@ mod tests {
             let result = chain.stop_result(match outcome {
                 0 => Ok(()),
                 1 => Err(DeviceError::failed("scripted refusal")),
-                _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned() }),
+                _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None }),
             });
             let expected = match outcome {
                 0 => RxDevice::Off,
@@ -1924,7 +1936,7 @@ mod tests {
         ] {
             let config = FakeConfig { faults, ..FakeConfig::default() };
             let (core, device, _time, _events) = super::super::test_support::rig_with(config, Vec::new());
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             let before = device.host().now();
             let result = core.tx_flush(0, &[0]);
             let elapsed = device.host().now().saturating_sub(before);
@@ -1945,7 +1957,7 @@ mod tests {
         for fault in [FakeFault::ShortSend(0), FakeFault::StalledSend(0), FakeFault::FailSend(0)] {
             let config = FakeConfig { faults: vec![fault.clone()], ..FakeConfig::default() };
             let (core, device, _time, _events) = super::super::test_support::rig_with(config, Vec::new());
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             let result = core.tx_flush(0, &[0]);
             assert!(!result.acknowledged, "{fault:?}: incomplete flush was treated as success");
             assert_eq!(lock(&core.rec).rejected.iter().filter(|row| row["call"] == "tx_flush").count(), 1, "{fault:?}");
@@ -1957,18 +1969,19 @@ mod tests {
     fn ur_22_t3_flush_requires_each_channel_ack_and_device_loss_stays_distinct() {
         use crate::device::{FakeConfig, FakeFault};
 
-        let (core, device, _time, _events) = super::super::test_support::rig_with(FakeConfig::default(), Vec::new());
-        device.tx_open(0, &[0, 1]).unwrap();
+        let (core, _device, _time, _events) = super::super::test_support::rig_with(FakeConfig::default(), Vec::new());
+        core.device.tx_open(0, &[0, 1]).unwrap();
         let result = core.tx_flush(0, &[0, 1]);
         assert!(result.acknowledged, "both channel-position acks are required: {:?}", lock(&core.rec).device_async);
         assert_eq!(lock(&core.rec).device_async.iter().filter(|row| row["code"] == "BurstAck" && row["tx_flush"] == true).map(|row| row["channel"].as_u64()).collect::<Vec<_>>(), [Some(0), Some(1)]);
 
         let config = FakeConfig { faults: vec![FakeFault::TxAsyncFails(Wall::ZERO, true)], ..FakeConfig::default() };
-        let (lost_core, lost_device, _time, events) = super::super::test_support::rig_with(config, Vec::new());
-        lost_device.tx_open(0, &[0]).unwrap();
+        let (lost_core, _lost_device, _time, events) = super::super::test_support::rig_with(config, Vec::new());
+        lost_core.device.tx_open(0, &[0]).unwrap();
         let result = lost_core.tx_flush(0, &[0]);
         assert!(!result.acknowledged && lost_core.is_lost());
-        assert_eq!(events.drain(lost_core.at(lost_core.now())).iter().filter(|event| event.kind.as_str() == EventKind::DEVICE_LOST).count(), 1);
+        // UR-29: the flush's own `tx_async` read found the loss (the only failing call): named device 0 in the event and the row.
+        super::super::test_support::assert_one_device_lost(&lost_core, &events, "device 0: fake: uhd_tx_streamer_recv_async_msg failed", Some(0));
         assert!(lock(&lost_core.rec).rejected.iter().all(|row| row["call"] != "tx_flush"), "loss is not a missing ack: {:?}", lock(&lost_core.rec).rejected);
     }
 
@@ -1982,7 +1995,7 @@ mod tests {
         // The flush counts an ack stamped at or after the device time it reads before its send: the clock is held at it while the reports are set.
         let _guard = super::super::test_support::clock_guard(&inner.host());
         let (core, _time, _events) = super::super::test_support::rig_on(feed.clone(), Vec::new(), 2_000);
-        feed.tx_open(0, &[0, 1]).unwrap();
+        core.device.tx_open(0, &[0, 1]).unwrap();
         let now = feed.time_now().unwrap();
         let report = |code, channel| TxReport { code, tick: Some(now), channel };
         feed.give(report(TxCode::Underflow, 0));
@@ -2007,7 +2020,7 @@ mod tests {
         let feed = Arc::new(super::super::test_support::ReportFeed::new(inner.clone()));
         let _guard = super::super::test_support::clock_guard(&inner.host());
         let (core, _time, _events) = super::super::test_support::rig_on(feed.clone(), Vec::new(), 2_000);
-        feed.tx_open(0, &[0, 1]).unwrap();
+        core.device.tx_open(0, &[0, 1]).unwrap();
         // The strict flush counts an ack stamped at or after the device time read before its send: the clock is held at it.
         let now = feed.time_now().unwrap();
         let report = |code, channel| TxReport { code, tick: Some(now), channel };
@@ -2030,7 +2043,7 @@ mod tests {
 
         let inner = Arc::new(crate::device::FakeDevice::new(FakeConfig { clock: crate::ClockMode::Manual, ..FakeConfig::default() }));
         let (core, _time, events) = super::super::test_support::rig_on(inner.clone(), Vec::new(), 2_000);
-        inner.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let result = core.tx_flush(0, &[0]);
         assert!(result.acknowledged, "{:?}", lock(&core.rec).device_async);
         let sends: Vec<_> = inner.calls().into_iter().filter(|call| call.starts_with("tx_send")).collect();
@@ -2052,7 +2065,7 @@ mod tests {
         // The flush counts an ack stamped at or after the device time it reads before its send: the clock is held at it while the reports are set.
         let _guard = super::super::test_support::clock_guard(&inner.host());
         let (core, _time, _events) = super::super::test_support::rig_on(feed.clone(), Vec::new(), 2_000);
-        feed.tx_open(0, &[0, 1]).unwrap();
+        core.device.tx_open(0, &[0, 1]).unwrap();
         let now = feed.time_now().unwrap();
         let report = |code, channel| TxReport { code, tick: Some(now), channel };
         feed.give(report(TxCode::BurstAck, 0));
@@ -2109,8 +2122,8 @@ mod tests {
 
         let config =
             FakeConfig { faults: vec![FakeFault::DropBurstAck, FakeFault::TxReport(Wall::ZERO, TxCode::Underflow), FakeFault::TxAsyncFails(Wall::from_millis(50), true)], ..FakeConfig::default() };
-        let (core, device, _time, events) = super::super::test_support::rig_with(config, Vec::new());
-        device.tx_open(0, &[0]).unwrap();
+        let (core, _device, _time, events) = super::super::test_support::rig_with(config, Vec::new());
+        core.device.tx_open(0, &[0]).unwrap();
         let result = core.tx_flush(0, &[0]);
         assert!(!result.acknowledged && core.is_lost());
         let flush_rows: Vec<_> = lock(&core.rec).device_async.iter().filter(|row| row["tx_flush"] == true).map(|row| row["code"].as_str().unwrap().to_owned()).collect();
@@ -2239,6 +2252,9 @@ mod tests {
             let spy = Arc::new(super::super::test_support::LockSpy::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, ..crate::device::FakeConfig::default() }));
             let (core, _time, _events) = super::super::test_support::rig_on(spy.clone(), Vec::new(), 2_000);
             spy.watch(&core);
+            if !opening {
+                core.device.rx_open(0, &[0]).unwrap();
+            }
             let gate = spy.stop_before(call);
             let call_core = core.clone();
             let call_thread = core
@@ -2262,7 +2278,7 @@ mod tests {
                 let _ = continue_rx.lock().unwrap().recv();
             });
             let loss_core = core.clone();
-            let loss_thread = core.device.host().spawn("device-loss", move || loss_core.device_lost("test loss")).unwrap();
+            let loss_thread = core.device.host().spawn("device-loss", move || loss_core.device_lost(Some(0), "test loss")).unwrap();
             assert!(reached.recv_timeout(Wall::from_secs(10)).is_ok(), "loss waits for the admitted {call}");
             let _ = continue_loss.send(());
             gate.release();
@@ -2302,7 +2318,7 @@ mod tests {
             })
             .unwrap();
         assert!(reached.recv_timeout(Wall::from_secs(10)).is_ok(), "the rate read passed its first loss check before waiting for the gate");
-        core.device_lost("test loss");
+        core.device_lost(Some(0), "test loss");
         let _ = resume.send(());
         reader.join().unwrap();
         assert!(result_rx.recv_timeout(Wall::from_secs(10)).unwrap().unwrap_err().lost);
@@ -2344,7 +2360,7 @@ mod tests {
         let again = core.check_rates(Dir::Rx, 0).unwrap_err();
         assert!(again.lost, "the loss is not held as a refusal: {again:?}");
         assert_eq!(spy.seen("rates"), 2, "and the read is made again");
-        core.device_lost("test: published");
+        core.device_lost(Some(0), "test: published");
         let published = core.check_rates(Dir::Rx, 0).unwrap_err();
         assert_eq!(published.message, "UR-29: the device is lost before the rate comparison");
         assert_eq!(spy.seen("rates"), 2, "a published loss makes no device call");
@@ -2359,7 +2375,7 @@ mod tests {
             let error = core.open_streamer(dir, 0, Channels::first(1)).unwrap_err();
             assert!(error.lost, "{dir:?}");
             let order = spy.order();
-            assert_eq!(order.last(), Some(&"rates"), "{dir:?}: no close after the lost read: {order:?}");
+            assert_eq!(order.iter().rfind(|name| **name != "mark_lost"), Some(&"rates"), "{dir:?}: no close after the lost read: {order:?}");
             let streams = lock(&core.streams);
             let state = streams.stream(stream_key(dir, 0));
             assert_eq!(state.set, DeviceSet::Unknown, "{dir:?}");
@@ -2478,7 +2494,7 @@ mod tests {
         }
         // A loss: the same end through the thread that finds it, which bypasses the owner's work.
         let (core, clock) = tx_clock_at(O);
-        core.device_lost("scripted loss");
+        core.device_lost(Some(0), "scripted loss");
         assert_eq!(tx_clock_end(&core, clock), Some(O));
         assert!(lock(&core.rec).rejected.is_empty(), "{:?}", lock(&core.rec).rejected);
     }
@@ -2600,6 +2616,56 @@ mod tests {
         assert_eq!(streams.holder(k), Holder::Owner, "the real holder is untouched");
         streams.give_back(claim);
         assert_eq!(streams.holder(k), Holder::Free);
+    }
+
+    /// The `DEVICE_LOST` events delivered so far, draining the collector.
+    fn devices_lost(events: &ezsdr_kernel::event::EventCollector) -> usize {
+        events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).iter().filter(|event| event.kind.as_str() == ezsdr_kernel::event::EventKind::DEVICE_LOST).count()
+    }
+
+    /// UR-29, design 8b §3.1: the `Bundle`'s stamp is what the Provider publishes — the first error's leaf names the loss, and a later one does not name it again.
+    #[test]
+    fn bundle_errors_carry_the_failing_handle_through_publication() {
+        use crate::RxRecv;
+        use crate::bundle::test_leaf::RecSpy;
+        use crate::host::HostClock;
+        use ezsdr_kernel::module_api::Fidelity;
+
+        let clock = HostClock::manual();
+        let a = RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
+        let b = RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 2, 1);
+        let bundle = Arc::new(crate::Bundle::new(vec![a.clone(), b.clone()]).unwrap());
+        let (core, _time, events) = crate::provider::test_support::rig_on_bundle(bundle.clone());
+        a.clear();
+        b.clear();
+
+        assert!(!core.publish_loss(&DeviceError::failed("not a loss")));
+        assert_eq!(*core.lost_device.lock().unwrap(), None);
+        assert_eq!(devices_lost(&events), 0, "a failure that is not a loss publishes nothing");
+
+        // Instance channel 1 is leaf 1's and channel 0 leaf 0's: stream 0 lives on leaf 1, stream 1 on leaf 0.
+        bundle.rx_open(0, &[1]).unwrap();
+        bundle.rx_open(1, &[0]).unwrap();
+        b.fail_next("rx_recv", DeviceError { lost: true, message: "UR-29: the receive failed".to_owned(), device: None });
+        a.fail_next("rx_start", DeviceError { lost: true, message: "UR-29: the start failed".to_owned(), device: None });
+
+        let first = match bundle.rx_recv(0, 10, Wall::from_millis(1), false) {
+            RxRecv::Failed(error) => error,
+            other => panic!("the receive's failure: {other:?}"),
+        };
+        assert_eq!(first.device, Some(1), "stream 0's leaf is leaf 1");
+        let second = bundle.rx_start(1, 0).unwrap_err();
+        assert_eq!(second.device, Some(0), "stream 1's leaf is leaf 0");
+
+        assert!(core.publish_loss(&first));
+        assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(1)), "the published loss names leaf 1");
+        assert!(core.publish_loss(&second));
+        assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(1)), "the first publication names the loss; the later one does not overwrite it");
+        // C4b: the event's message and the row name leaf 1, the device of the error published first; the later one is not published at all.
+        crate::provider::test_support::assert_one_device_lost(&core, &events, "device 1: UR-29: the receive failed", Some(1));
+        for spy in [&a, &b] {
+            assert_eq!(spy.log().iter().filter(|line| *line == "mark_lost").count(), 1, "both leaves are marked lost once: {:?}", spy.log());
+        }
     }
 }
 

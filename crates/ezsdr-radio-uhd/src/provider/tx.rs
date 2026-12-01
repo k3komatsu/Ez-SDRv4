@@ -21,7 +21,7 @@ use serde_json::json;
 
 use super::control::ColdConfig;
 use super::core::{Clock, Core, Locked, Streams, burst_key, lock, rejected_key, stream_key};
-use crate::device::{Dir, Iq, TxCode, TxReport};
+use crate::device::{Device, Dir, Iq, TxCode, TxReport};
 use crate::host::HostClock;
 use crate::profile::DEVICE_LEAD_NS;
 use ezsdr_radio::timeline::{Channels, StreamKey};
@@ -1380,7 +1380,7 @@ impl Tx {
                 Ok(None) => break,
                 // UR-28: a failed read is the device's loss or a recorded error, never "no report".
                 Err(error) if error.lost => {
-                    self.core.device_lost(&error.message);
+                    self.core.publish_loss(&error);
                     self.with_device(DeviceChain::lose);
                     return;
                 }
@@ -1642,7 +1642,7 @@ mod tests {
         let mut description = super::super::test_support::default_description(2_000);
         description.timing.tx_in_flight_ns = 200_000_000;
         let (core, time, events) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::new(), description);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -1693,7 +1693,7 @@ mod tests {
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut lost = Tx::new(lost_core.clone(), 0, cmds, None, Channels::first(1));
         lost.chain().mark_reopen_needed();
-        lost_core.device_lost("test loss during reopen");
+        lost_core.device_lost(Some(0), "test loss during reopen");
         let before = lost_device.calls();
         assert!(!lost.pass(), "device loss ends an unavailable reopen");
         assert!(!lost.chain().needs_reopen());
@@ -1706,7 +1706,7 @@ mod tests {
             let spy = Arc::new(LockSpy::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
             let (core, _, _) = super::super::test_support::rig_on(spy.clone(), Vec::new(), 2_000);
             spy.watch(&core);
-            spy.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             let clock = core.register(Dir::Tx, 200, 0).unwrap();
             let (_to_tx, cmds) = std::sync::mpsc::channel();
             let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -1752,7 +1752,7 @@ mod tests {
                 streams.end(&core, at, false, false);
                 core.release_streams(streams);
             } else {
-                core.device_lost("test loss during TX recovery");
+                core.device_lost(Some(0), "test loss during TX recovery");
             }
             let order_after_loss = (!stop).then(|| spy.order().len());
             if let Some(gate) = report_gate {
@@ -2063,7 +2063,7 @@ mod tests {
             let config = FakeConfig { faults, ..FakeConfig::default() };
             let (core, device, _time, _events) = super::super::test_support::rig_with(config, Vec::new());
             let guard = clock_guard(&device.host());
-            device.tx_open(0, &[0, 1]).unwrap();
+            core.device.tx_open(0, &[0, 1]).unwrap();
             let clock = core.register(Dir::Tx, 200, 0).unwrap();
             let (_to_tx, cmds) = std::sync::mpsc::channel();
             let tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(2));
@@ -2127,7 +2127,7 @@ mod tests {
             let inner = Arc::new(FakeDevice::new(FakeConfig { clock: crate::ClockMode::Manual, faults, ..FakeConfig::default() }));
             let spy = Arc::new(TxSpy::new(inner));
             let (core, _, _) = super::super::test_support::rig_on(spy.clone(), Vec::new(), 2_000);
-            spy.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             let clock = core.register(Dir::Tx, 200, 0).unwrap();
             let (_to_tx, cmds) = std::sync::mpsc::channel();
             let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -2188,7 +2188,7 @@ mod tests {
     fn ur_22_underflow_and_loss_end_the_damaged_burst() {
         for code in [crate::device::TxCode::Underflow, crate::device::TxCode::UnderflowInPacket, crate::device::TxCode::SeqError, crate::device::TxCode::SeqErrorInBurst] {
             let (core, device, time, events) = super::super::test_support::rig();
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             let clock = core.register(Dir::Tx, 200, 0).unwrap();
             let (_to_tx, cmds) = std::sync::mpsc::channel();
             let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -2224,8 +2224,8 @@ mod tests {
         // and the sending clock's origin is not zero, its report tick one past sample
         // 22 000's, so neither "now when the report was read" nor a tick read without
         // that origin, nor a rounding up, can pass for the tick's floor.
-        let (core, device, time, events) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        let (core, _device, time, events) = super::super::test_support::rig();
+        core.device.tx_open(0, &[0]).unwrap();
         let clock = core.register(Dir::Tx, 200, 1_000_003).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -2244,7 +2244,7 @@ mod tests {
     #[test]
     fn ur_22_an_expired_timeline_is_not_resumed_before_its_report() {
         let (core, device, time, _) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -2262,7 +2262,7 @@ mod tests {
         // Intentionally starve the fake; the test does not require a millisecond
         // host wake-up. Synchronize the manual decision clock to the fake afterward.
         let (core, device, time, _) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -2300,7 +2300,7 @@ mod tests {
     fn ur_21_first_dispatch_rechecks_all_late_policies() {
         for (policy, expected) in [(LatePolicy::DropAndFlag, "drop"), (LatePolicy::RejectAtPlan, "plan_violation"), (LatePolicy::SendAsapAndFlag, "send_asap")] {
             let (core, device, time, events) = super::super::test_support::rig();
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let clock = core.register(Dir::Tx, 200, 0).unwrap();
             let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -2331,7 +2331,7 @@ mod tests {
         // halt cancels the burst booked on that clock with `Provider::stop`'s note and no event; the pass after it ends the clock.
         use ezsdr_radio::timeline::{Channels, Config, Line, Stream};
         let (core, device, time, events) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let origin = core.ticks(1_000_000_000);
         let c0 = core.register(Dir::Tx, 200, origin).unwrap();
         let config = Config { channels: Channels::first(1), ratio: ezsdr_kernel::time::Rational::new(200, 1).unwrap() };
@@ -2364,7 +2364,7 @@ mod tests {
     #[test]
     fn ur_21_first_dispatch_preserves_an_on_time_start() {
         let (core, device, time, events) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -2380,7 +2380,7 @@ mod tests {
     #[test]
     fn ur_21_first_dispatch_refuses_a_moved_start_collision() {
         let (core, device, time, events) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
@@ -2508,7 +2508,7 @@ mod tests {
         let (core, time, _events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2535,7 +2535,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2561,7 +2561,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2638,7 +2638,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2686,7 +2686,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, now);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2709,7 +2709,7 @@ mod tests {
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let (mut control, cmds) = booking_control(&core);
             let clock = tx_clock(&core);
@@ -2743,7 +2743,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2769,7 +2769,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2803,7 +2803,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2845,7 +2845,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2878,8 +2878,8 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
-        device.tx_open(1, &[1]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(1, &[1]).unwrap();
         for channel in [0, 1] {
             device.apply(Dir::Tx, channel, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             lock(&core.streams).record_configured(stream_key(Dir::Tx, channel), Some(0));
@@ -2919,7 +2919,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -2951,7 +2951,7 @@ mod tests {
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(rate), ..Settings::default() }).unwrap();
             let clock = core.register(Dir::Tx, root_ticks_per_sample, 0).unwrap();
             let (mut control, cmds) = booking_control_on(&core, clock);
@@ -2988,7 +2988,7 @@ mod tests {
         let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes.clone()))]), description);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (mut control, cmds) = booking_control_on(&core, clock);
@@ -3005,7 +3005,7 @@ mod tests {
         let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]), description);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (mut control, cmds) = booking_control_on(&core, clock);
@@ -3027,7 +3027,7 @@ mod tests {
         let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]), description);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (mut control, cmds) = booking_control_on(&core, clock);
@@ -3068,7 +3068,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]));
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3093,7 +3093,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3124,7 +3124,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3160,7 +3160,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3197,7 +3197,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3239,7 +3239,7 @@ mod tests {
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let (mut control, cmds) = booking_control(&core);
             let clock = tx_clock(&core);
@@ -3450,7 +3450,7 @@ mod tests {
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let (mut control, cmds) = booking_control(&core);
             let clock = tx_clock(&core);
@@ -3505,7 +3505,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3542,7 +3542,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3614,7 +3614,7 @@ mod tests {
         let (core, time, _) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]));
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3647,7 +3647,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3682,7 +3682,7 @@ mod tests {
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let (mut control, cmds) = booking_control(&core);
             let clock = tx_clock(&core);
@@ -3722,7 +3722,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -3793,7 +3793,7 @@ mod tests {
             );
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let (mut control, _handed) = booking_control(&core);
             let clock = tx_clock(&core);
@@ -3879,11 +3879,11 @@ mod tests {
         for lost in [true, false] {
             for tail in [None, Some(Tail { samples: [[0.25, 0.0]; TX_CHANNELS_MAX], channels: 1 })] {
                 let (core, device, _, events) = super::super::test_support::rig();
-                device.tx_open(0, &[0]).unwrap();
+                core.device.tx_open(0, &[0]).unwrap();
                 let clock = core.register(Dir::Tx, 200, 0).unwrap();
                 let (_to_tx, cmds) = std::sync::mpsc::channel();
                 let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
-                *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost, message: "controlled EOB failure".to_owned() });
+                *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost, message: "controlled EOB failure".to_owned(), device: None });
                 tx.close_device_burst(tail, 100, clock, ezsdr_radio::staging::CLOSE_GAP);
                 assert_eq!(core.is_lost(), lost, "EOB failure must reach UR-29");
                 let emitted = events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
@@ -3919,7 +3919,7 @@ mod tests {
             .unwrap();
 
         assert!(entered.recv_timeout(Wall::from_secs(10)).is_ok(), "the payload-bearing EOB send did not reach its gate");
-        core.device_lost("test loss while the payload EOB send is outstanding");
+        core.device_lost(Some(0), "test loss while the payload EOB send is outstanding");
         let calls_after_loss = device.calls();
         release.send(()).unwrap();
         owner.join().unwrap();
@@ -3939,13 +3939,13 @@ mod tests {
     #[test]
     fn ur_29_eob_loss_at_the_clock_end_stops_device_calls() {
         let (core, device, _, _) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let old = core.register(Dir::Tx, 200, 0).unwrap();
         core.clocks.end(old.domain, core.at(20_000_000)).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(old), Channels::first(1));
         tx.chain().open_device_burst(0, 100, Some(Tail { samples: [[0.25, 0.0]; TX_CHANNELS_MAX], channels: 1 }));
-        *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost: true, message: "controlled EOB loss at the cut".to_owned() });
+        *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost: true, message: "controlled EOB loss at the cut".to_owned(), device: None });
         let before = device.calls().len();
         tx.end_clock();
         tx.reports(std::time::Duration::ZERO);
@@ -3957,13 +3957,13 @@ mod tests {
     #[test]
     fn ur_29_eob_loss_from_report_prevents_next_burst_send() {
         let (core, device, _, _) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
         tx.chain().open_device_burst(0, 100, None);
         hold(&tx, held(&clock, 3000, 10, LatePolicy::DropAndFlag));
-        *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost: true, message: "controlled EOB loss after underflow".to_owned() });
+        *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost: true, message: "controlled EOB loss after underflow".to_owned(), device: None });
         let before = device.calls().len();
         tx.report(crate::device::TxReport { code: crate::device::TxCode::Underflow, tick: None, channel: 0 });
         assert!(core.is_lost());
@@ -4136,7 +4136,7 @@ mod tests {
         // generation. An open of the stream — the owner's reopen — replaces the queue and drops
         // them; while the record holds the same streamer, they stand.
         let (core, device, _, _) = super::super::test_support::rig();
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let key = stream_key(Dir::Tx, 0);
         lock(&core.streams).record_open(key, Some(Channels::first(1)));
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
@@ -4153,8 +4153,8 @@ mod tests {
 
     #[test]
     fn ur_28_delayed_time_error_uses_its_original_clock() {
-        let (core, device, _, events) = super::super::test_support::rig();
-        device.tx_open(0, &[0, 1]).unwrap();
+        let (core, _device, _, events) = super::super::test_support::rig();
+        core.device.tx_open(0, &[0, 1]).unwrap();
         lock(&core.streams).record_open(stream_key(Dir::Tx, 0), Some(Channels::first(2)));
         let old = core.register(Dir::Tx, 200, 0).unwrap();
         let target = TimePoint::new(old.domain, 10_000);
@@ -4183,7 +4183,7 @@ mod tests {
         let spy = Arc::new(crate::provider::test_support::LockSpy::new(FakeConfig { clock: crate::ClockMode::Manual, ..FakeConfig::default() }));
         let (core, time, _) = crate::provider::test_support::rig_on(spy.clone(), Vec::new(), 2_000);
         spy.watch(&core);
-        spy.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         let c0 = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(c0), Channels::first(1));
@@ -4210,8 +4210,8 @@ mod tests {
         // `device.rs:1515-1516,1555-1556`). Stream 0 opened for `{1}` — device channel 1 —
         // is position 0 there: its burst's ACK retires its pending report, and a later
         // TIME_ERROR names that burst rather than the first one.
-        let (core, device, _, events) = super::super::test_support::rig();
-        device.tx_open(0, &[1]).unwrap();
+        let (core, _device, _, events) = super::super::test_support::rig();
+        core.device.tx_open(0, &[1]).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(0).with(1));
@@ -4285,6 +4285,7 @@ mod tests {
         let mut s1 = Tx::new(core.clone(), 1, cmds1, None, Channels::first(1));
         s0.remember_burst(TimePoint::new(core.root, 0));
         s1.remember_burst(TimePoint::new(core.root, 0));
+        core.device.tx_open(0, &[1]).unwrap();
         core.open_streamer(Dir::Tx, 1, Channels::first(1)).unwrap();
         feed.give(TxReport { code: TxCode::Other(0x40), tick: Some(0), channel: 0 });
         s1.reports(std::time::Duration::ZERO);
@@ -4311,6 +4312,7 @@ mod tests {
         // the shutdown's ACK window still reads the reports.
         let (core, spy) = spy_rig();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
+        core.device.tx_open(0, &[0]).unwrap();
         let mut tx = Tx::new(core.clone(), 0, cmds, None, Channels::first(0));
         let claim = lock(&core.streams).claim_owner(stream_key(Dir::Tx, 0)).expect("the stream is free");
         std::mem::forget(claim);
@@ -4347,7 +4349,7 @@ mod tests {
         let (core, device, time, _) = crate::provider::test_support::rig_with(config, Vec::new());
         let guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -4482,7 +4484,7 @@ mod tests {
         let (core, device, time, _) = crate::provider::test_support::rig_with(config, Vec::new());
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -4602,7 +4604,7 @@ mod tests {
         let (core, device, time, _) = crate::provider::test_support::rig_with(config, Vec::new());
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -4631,7 +4633,7 @@ mod tests {
             let (core, device, time, events) = crate::provider::test_support::rig_with(config, Vec::new());
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let clock = core.register(Dir::Tx, 200, 0).unwrap();
             let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -4697,7 +4699,7 @@ mod tests {
             let (core, device, time, _events) = crate::provider::test_support::rig_with(config, Vec::new());
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let clock = core.register(Dir::Tx, 200, 0).unwrap();
             let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -4773,7 +4775,7 @@ mod tests {
             let (core, device, time, _events) = super::super::test_support::rig_with(config, Vec::new());
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(200e6), ..Settings::default() }).unwrap();
             let clock = core.register(Dir::Tx, 1, 0).unwrap();
             let sample = [[0.25, 0.0]];
@@ -4818,8 +4820,8 @@ mod tests {
     #[test]
     fn ur_28_ack_ticks_separate_a_lost_flush_ack_from_later_bursts() {
         let config = FakeConfig { faults: vec![FakeFault::DropBurstAck], ..FakeConfig::default() };
-        let (core, device, _time, events) = super::super::test_support::rig_with(config, Vec::new());
-        device.tx_open(0, &[0]).unwrap();
+        let (core, _device, _time, events) = super::super::test_support::rig_with(config, Vec::new());
+        core.device.tx_open(0, &[0]).unwrap();
         let result = core.tx_flush(0, &[0]);
         assert!(!result.acknowledged, "the suppressed flush ack was reported as received");
 
@@ -4893,7 +4895,7 @@ mod tests {
             let (core, time, _events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let (mut control, cmds) = booking_control(&core);
             let clock = tx_clock(&core);
@@ -4929,7 +4931,7 @@ mod tests {
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
-            device.tx_open(0, &[0]).unwrap();
+            core.device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let (mut control, cmds) = booking_control(&core);
             let clock = tx_clock(&core);
@@ -4983,7 +4985,7 @@ mod tests {
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(current), Channels::first(1));
         hold(&tx, held(&current, 20, 1, LatePolicy::DropAndFlag));
-        core.device_lost("fake loss before the burst start");
+        core.device_lost(Some(0), "fake loss before the burst start");
 
         tx.shutdown();
 
@@ -5032,7 +5034,7 @@ mod tests {
         let (core, time, events) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::new(), description);
         let guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(rate), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, ticks_per_sample, 0).unwrap();
         let (to_tx, cmds) = std::sync::mpsc::channel();
@@ -5052,7 +5054,7 @@ mod tests {
         let guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
         let channel_ids: Vec<_> = (0..channels).collect();
-        device.tx_open(0, &channel_ids).unwrap();
+        core.device.tx_open(0, &channel_ids).unwrap();
         for &channel in &channel_ids {
             device.apply(Dir::Tx, channel, &Settings { rate: Some(200e6), ..Settings::default() }).unwrap();
         }
@@ -5306,7 +5308,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let (mut control, cmds) = booking_control(&core);
         let clock = tx_clock(&core);
@@ -5847,7 +5849,7 @@ mod tests {
         let (core, device, time, _events) = crate::provider::test_support::rig_with(config, Vec::new());
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -5886,7 +5888,7 @@ mod tests {
         for channel in 0..2 {
             device.apply(Dir::Rx, channel, &Settings { rate: Some(200e6), ..Settings::default() }).unwrap();
         }
-        device.rx_open(0, &[0, 1]).unwrap();
+        core.device.rx_open(0, &[0, 1]).unwrap();
         device.rx_start(0, clock.instant(start) - head() as i64).unwrap();
         device_at(&core, &time, &device, clock.instant(start - 400_000));
         let mut burst = txp_burst(&clock, start, 1, false, LatePolicy::DropAndFlag);
@@ -6063,7 +6065,7 @@ mod tests {
         device_at(&core, &time, &device, txp_ticks(999));
         txp_drain(&mut tx);
         assert!(sends(&device).is_empty(), "{:?}", device.calls());
-        core.device_lost("test loss while the first send waits");
+        core.device_lost(Some(0), "test loss while the first send waits");
         txp_drain(&mut tx);
         assert!(sends(&device).is_empty(), "a first send went after the loss: {:?}", device.calls());
     }
@@ -6348,7 +6350,7 @@ mod tests {
         let mut senders = Vec::new();
         let mut threads = Vec::new();
         for k in 0..owners {
-            inner.tx_open(k, &[k]).unwrap();
+            core.device.tx_open(k, &[k]).unwrap();
             inner.apply(Dir::Tx, k, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let (to_tx, cmds) = std::sync::mpsc::channel();
             let burst = txp_burst(&clock, 3_000, 30_000, true, LatePolicy::DropAndFlag);
@@ -6406,7 +6408,8 @@ mod tests {
 
     #[test]
     fn ur_23_p4_a_refused_priority_is_recorded_and_the_burst_still_goes_out() {
-        let (core, device, spy, events) = txp_owners(1, |spy| spy.refuse_priority(crate::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned() }, None));
+        let (core, device, spy, events) =
+            txp_owners(1, |spy| spy.refuse_priority(crate::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None }, None));
         assert!(!core.is_lost(), "a refused priority is not a lost device");
         let rejected = lock(&core.rec).rejected.clone();
         let rows: Vec<_> = rejected.iter().filter(|row| row["call"] == "set_thread_priority").collect();
@@ -6447,7 +6450,7 @@ mod tests {
         let (core, time, _events) = super::super::test_support::rig_on_description(spy.clone(), Vec::new(), BTreeMap::new(), description);
         let guard = crate::provider::test_support::clock_guard(&inner.host());
         device_at(&core, &time, &inner, 0);
-        inner.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         inner.apply(Dir::Tx, 0, &Settings { rate: Some(1e5), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 2_000, 0).unwrap();
         let (to_tx, cmds) = std::sync::mpsc::channel();
@@ -6550,7 +6553,7 @@ mod tests {
         let (core, device, time, events) = super::super::test_support::rig_with(config, Vec::new());
         let guard = clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &(0..channels).collect::<Vec<_>>()).unwrap();
+        core.device.tx_open(0, &(0..channels).collect::<Vec<_>>()).unwrap();
         for chan in 0..channels {
             device.apply(Dir::Tx, chan, &Settings { rate: Some(1e6), freq: Some(F1), ..Settings::default() }).unwrap();
         }
@@ -6754,7 +6757,7 @@ mod tests {
         let (core, time, events) = super::super::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), freq: Some(F1), ..Settings::default() }).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
@@ -6810,7 +6813,7 @@ mod tests {
         let (core, device, time, mut tx, _guard, _events, _to_tx) = owner(1);
         let clock = tx.clock.expect("a clock");
         let lost = core.clone();
-        super::super::test_support::probe(&core, "tx_configure_before_mark", move |_| lost.device_lost("test: the device is lost during the configure"));
+        super::super::test_support::probe(&core, "tx_configure_before_mark", move |_| lost.device_lost(Some(0), "test: the device is lost during the configure"));
         give(&mut tx, valued(&clock, 20_000, 4, 1, 1, F2, 1));
         turns(&core, &time, &device, &mut tx, 1, 15, 1);
         assert!(core.is_lost());
@@ -6965,7 +6968,7 @@ mod tests {
         assert!(!tx.chain().needs_reopen() && device.calls().iter().any(|call| call.starts_with("tx_open")), "{:?}", device.calls());
         crate::provider::test_support::assert_no_flush_rows(&core);
         assert_eq!(lock(&core.streams).stream(key).configured, Some(1), "a reopen keeps the mark");
-        core.device_lost("test: the device is lost");
+        core.device_lost(Some(0), "test: the device is lost");
         assert_eq!(lock(&core.streams).stream(key).configured, None, "a loss clears the mark");
     }
 
@@ -6977,7 +6980,7 @@ mod tests {
         lock(&core.streams).record_configured(key, Some(1));
         tx.chain().mark_reopen_needed();
         let lost = core.clone();
-        super::super::test_support::probe(&core, "tx_reopen_done", move |_| lost.device_lost("test: the device is lost during the reopen"));
+        super::super::test_support::probe(&core, "tx_reopen_done", move |_| lost.device_lost(Some(0), "test: the device is lost during the reopen"));
         tx.pass();
         assert!(device.calls().iter().any(|call| call.starts_with("tx_open")), "the reopen ran: {:?}", device.calls());
         assert_eq!(lock(&core.streams).stream(key).configured, None, "a loss during the reopen clears the mark the reopen read");
@@ -7049,8 +7052,8 @@ mod tests {
         let (core, time, events) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::new(), two_tx_description());
         let _guard = clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
-        device.tx_open(1, &[1]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(1, &[1]).unwrap();
         for chan in 0..2 {
             device.apply(Dir::Tx, chan, &Settings { rate: Some(1e6), freq: Some(F1), ..Settings::default() }).unwrap();
         }
@@ -7133,7 +7136,7 @@ mod tests {
         let (core, time, events) = crate::provider::test_support::rig_on_inputs_with_margin(device.clone(), Vec::new(), 2_000, inputs, margin_ns);
         let guard = clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
-        device.tx_open(0, &[0]).unwrap();
+        core.device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(200e6 / n as f64), ..Settings::default() }).unwrap();
         let (control, cmds) = booking_control_on(&core, core.register(Dir::Tx, n, 0).unwrap());
         let clock = tx_clock(&core);

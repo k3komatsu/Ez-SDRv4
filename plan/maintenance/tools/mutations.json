@@ -528,8 +528,8 @@
   "id": "J36",
   "name": "UR-6 (owner, 2026-10-08; 2026-10-09): the Provider expects another epoch than its own Authority registers for its sources",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "        let epoch = crate::authority::epoch(&clock_source, &source(\"time_source\")?, &args);",
-  "new": "        let epoch = crate::authority::epoch(\"internal\", &source(\"time_source\")?, &args);",
+  "old": "        let epoch = crate::authority::epoch(&clock_source, &time_source, &args);",
+  "new": "        let epoch = crate::authority::epoch(\"internal\", &time_source, &args);",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_the_uhd_authority_takes_the_binding_s_sources"
@@ -760,8 +760,8 @@
   "id": "J66",
   "name": "UR-6 (review round 1, 2026-10-09): the Provider expects the epoch of a locked clock whatever its clock source",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "        let epoch = crate::authority::epoch(&clock_source, &source(\"time_source\")?, &args);",
-  "new": "        let epoch = crate::authority::epoch(\"external\", &source(\"time_source\")?, &args);",
+  "old": "        let epoch = crate::authority::epoch(&clock_source, &time_source, &args);",
+  "new": "        let epoch = crate::authority::epoch(\"external\", &time_source, &args);",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_the_uhd_authority_takes_the_binding_s_sources"
@@ -5046,15 +5046,15 @@
    "kill": "bound"
   },
   {
-   "id": "P246",
-   "name": "a Provider thread's panic reports another DEVICE_LOST message (UR-16)",
-   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-   "old": "                        core_.device_lost(\"a Provider thread panicked\");",
-   "new": "                        core_.device_lost(\"a Provider thread has panicked\");",
-   "crate": "ezsdr-radio-uhd",
-   "test_bin": "fake",
-   "filter": "ur_16_a_panicking_thread_ends_a_two_stream_run_with_its_message"
-  },
+  "id": "P246",
+  "name": "a Provider thread's panic reports another DEVICE_LOST message (UR-16)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "core_.device_lost(None, \"a Provider thread panicked\");",
+  "new": "core_.device_lost(None, \"a Provider thread has panicked\");",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_16_a_panicking_thread_ends_a_two_stream_run_with_its_message"
+ },
   {
    "id": "P247",
    "name": "an end is booked on the receive streams alone (RM-16, UR-29, D15)",
@@ -5352,8 +5352,8 @@
    "id": "P330",
    "name": "the device section does not record the subdev spec (UR-30)",
    "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-   "old": "            object.insert(\"subdev_spec\".to_owned(), serde_json::to_value(subdev_spec).expect(\"a spec object\"));",
-   "new": "            object.remove(\"subdev_spec\");",
+   "old": "            row.insert(\"subdev_spec\".to_owned(), serde_json::to_value(subdev_spec).expect(\"a spec object\"));",
+   "new": "            row.remove(\"subdev_spec\");",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "fake",
    "filter": "ur_30_the_device_section_names_the_subdev_spec"
@@ -5362,8 +5362,8 @@
    "id": "P331",
    "name": "the device section says every direction's rates were compared (UR-30, UR-13)",
    "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-   "old": "            device.insert(\"rates_checked\".to_owned(), json!({ \"rx\": core.rates_checked(Dir::Rx), \"tx\": core.rates_checked(Dir::Tx) }));",
-   "new": "            device.insert(\"rates_checked\".to_owned(), json!({ \"rx\": true, \"tx\": true }));",
+   "old": "            row.insert(\"rates_checked\".to_owned(), json!({ \"rx\": core.rates_checked(Dir::Rx), \"tx\": core.rates_checked(Dir::Tx) }));",
+   "new": "            row.insert(\"rates_checked\".to_owned(), json!({ \"rx\": true, \"tx\": true }));",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "fake",
    "filter": "ur_30_the_device_section_records_the_rate_check"
@@ -5372,8 +5372,8 @@
    "id": "P332",
    "name": "the device section records an empty serial (UR-30)",
    "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-   "old": "            object.insert(\"serial\".to_owned(), json!(serial));",
-   "new": "            object.insert(\"serial\".to_owned(), json!(\"\"));",
+   "old": "            row.insert(\"serial\".to_owned(), json!(serial));",
+   "new": "            row.insert(\"serial\".to_owned(), json!(\"\"));",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "fake",
    "filter": "ur_30_the_device_section_records_the_serial"
@@ -5756,8 +5756,8 @@
   "id": "P468",
   "name": "a panicking stream is not a lost device (UR-16, RM-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "                        core_.device_lost(\"a Provider thread panicked\");",
-  "new": "                        let _ = &core_;",
+  "old": "core_.device_lost(None, \"a Provider thread panicked\");",
+  "new": "let _ = &core_;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_16_a_panicking_later_stream_ends_the_run"
@@ -5944,27 +5944,27 @@
    "filter": "ur_23_a_burst_at_the_first_safe_sample_after_a_held_tail_close_is_played"
   },
   {
-   "id": "P510",
-   "name": "a lost device still accepts streamer opens and closes (UR-29, RM-34)",
-   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-   "old": "        if self.is_lost() {\n            return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before opening a streamer\".to_owned() });\n        }",
-   "new": "        if false {\n            return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before opening a streamer\".to_owned() });\n        }",
-   "old2": "        if self.is_lost() { return; }",
-   "new2": "        if false { return; }",
-   "crate": "ezsdr-radio-uhd",
-   "test_bin": "lib",
-   "filter": "ur_34_a_device_loss_waits_for_an_admitted_streamer_open_and_close"
-  },
+  "id": "P510",
+  "name": "a lost device still accepts streamer opens and closes (UR-29, RM-34)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "        if self.is_lost() {\n            return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before opening a streamer\".to_owned(), device: None });\n        }",
+  "new": "        if false {\n            return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before opening a streamer\".to_owned(), device: None });\n        }",
+  "old2": "        if self.is_lost() { return; }",
+  "new2": "        if false { return; }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_34_a_device_loss_waits_for_an_admitted_streamer_open_and_close"
+ },
   {
-   "id": "P511",
-   "name": "a rate read starts after device loss while waiting for the lifecycle gate (UR-29)",
-   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-   "old": "        let device_gate = self.lock_device_gate();\n        if self.is_lost() {\n            return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before the rate comparison\".to_owned() });\n        }",
-   "new": "        let device_gate = self.lock_device_gate();\n        if false {\n            return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before the rate comparison\".to_owned() });\n        }",
-   "crate": "ezsdr-radio-uhd",
-   "test_bin": "lib",
-   "filter": "ur_34_a_rate_read_waiting_for_device_gate_does_not_call_after_loss"
-  },
+  "id": "P511",
+  "name": "a rate read starts after device loss while waiting for the lifecycle gate (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "        let device_gate = self.lock_device_gate();\n        if self.is_lost() {\n            return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before the rate comparison\".to_owned(), device: None });\n        }",
+  "new": "        let device_gate = self.lock_device_gate();\n        if false {\n            return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before the rate comparison\".to_owned(), device: None });\n        }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_34_a_rate_read_waiting_for_device_gate_does_not_call_after_loss"
+ },
   {
    "id": "P514",
    "name": "a refused rate comparison leaves the stream recorded open (UR-13, UR-36)",
@@ -11565,15 +11565,15 @@
       "filter": "ur_24_a_missed_start_after_a_loss_makes_no_restart_call"
     },
     {
-      "id": "P391",
-      "name": "a configuration applies its next channel after the device was lost (UR-29, UR-25, S27)",
-      "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-      "old": "            if self.is_lost() {\n                return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before the next channel's apply\".to_owned() });\n            }",
-      "new": "            if false {\n                return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before the next channel's apply\".to_owned() });\n            }",
-      "crate": "ezsdr-radio-uhd",
-      "test_bin": "lib",
-      "filter": "ur_29_a_loss_between_two_channels_of_a_configure_applies_no_more"
-    },
+  "id": "P391",
+  "name": "a configuration applies its next channel after the device was lost (UR-29, UR-25, S27)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "            if self.is_lost() {\n                return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before the next channel's apply\".to_owned(), device: None });\n            }",
+  "new": "            if false {\n                return Err(DeviceError { lost: true, message: \"UR-29: the device is lost before the next channel's apply\".to_owned(), device: None });\n            }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_loss_between_two_channels_of_a_configure_applies_no_more"
+ },
     {
       "id": "P513",
       "name": "an owner falls back to a stale move plan removed before its turn (UR-25, RM-34)",
@@ -13680,7 +13680,7 @@
     "name": "a refused configure loses the device, which halts the stream (R5)",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
     "old": "core.device_failed(held.settings.action(), \"tx_burst\", &error)",
-    "new": "core.device_lost(&error.message)",
+    "new": "core.device_lost(error.device, &error.message)",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_21_a_refused_configure_refuses_the_burst_and_the_fixed_value_plays_on_the_same_clock"
@@ -17332,15 +17332,15 @@
   "filter": "mr_25_a_stop_whose_bound_does_not_fit_the_clock_is_refused_with_its_id_and_the_run_goes_on"
  },
   {
-   "id": "N92-1",
-   "name": "#92: a uhd-control panic is recorded but is not a lost device (UR-16)",
-   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-   "old": "core_.device_lost(\"a Provider thread panicked\");",
-   "new": "if reported != \"uhd-control\" {\n                        core_.device_lost(\"a Provider thread panicked\");\n                    }",
-   "crate": "ezsdr-radio-uhd",
-   "test_bin": "fake",
-   "filter": "ur_16_a_uhd_control_panic_ends_the_run_with_a_lost_device"
-  },
+  "id": "N92-1",
+  "name": "#92: a uhd-control panic is recorded but is not a lost device (UR-16)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "core_.device_lost(None, \"a Provider thread panicked\");",
+  "new": "if reported != \"uhd-control\" {\n                        core_.device_lost(None, \"a Provider thread panicked\");\n                    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_16_a_uhd_control_panic_ends_the_run_with_a_lost_device"
+ },
   {
    "id": "N92-2",
    "name": "#92: a uhd-control panic is not recorded in `rejected` (UR-16)",
@@ -19860,8 +19860,8 @@
   "id": "N51-2A-21",
   "name": "a uhd-control panic is recorded but is not a lost device, so a submit that waits on it meets KC-21a: N92-1's mutant, whose kill in this test is the 5 s budget (note 51 stage 2a)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "core_.device_lost(\"a Provider thread panicked\");",
-  "new": "if reported != \"uhd-control\" {\n                        core_.device_lost(\"a Provider thread panicked\");\n                    }",
+  "old": "core_.device_lost(None, \"a Provider thread panicked\");",
+  "new": "if reported != \"uhd-control\" {\n                        core_.device_lost(None, \"a Provider thread panicked\");\n                    }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_16_a_uhd_control_panic_while_a_submit_waits_ends_it_with_the_loss",
@@ -23069,8 +23069,8 @@
   "id": "N67F-23",
   "name": "an open's stop that finds the loss is a plain failure (UR-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-  "old": "DeviceError { lost: e.lost, message: format!(\"UR-16: the untimed stop on open: {}\", e.message) }",
-  "new": "DeviceError { lost: false, message: format!(\"UR-16: the untimed stop on open: {}\", e.message) }",
+  "old": "DeviceError { message: format!(\"UR-16: the untimed stop on open: {}\", e.message), ..e }",
+  "new": "DeviceError { lost: false, message: format!(\"UR-16: the untimed stop on open: {}\", e.message), ..e }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_29_a_loss_found_by_the_stop_on_open_is_published_once_and_nothing_follows"
@@ -23129,8 +23129,8 @@
   "id": "N67F-29",
   "name": "a loss found by the open's stop at arm is not published before the refusal (UR-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-  "old": "pub fn publish_loss(&self, error: &DeviceError) -> bool { if error.lost { self.device_lost(&error.message); }",
-  "new": "pub fn publish_loss(&self, error: &DeviceError) -> bool { if error.lost && false { self.device_lost(&error.message); }",
+  "old": "pub fn publish_loss(&self, error: &DeviceError) -> bool { if error.lost { self.device_lost(error.device, &error.message);",
+  "new": "pub fn publish_loss(&self, error: &DeviceError) -> bool { if error.lost && false { self.device_lost(error.device, &error.message);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_29_a_loss_found_by_the_stop_on_open_at_arm_is_published_once_and_cleanup_closes_nothing"
@@ -31928,5 +31928,988 @@
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "sb_44_a_previewed_key_is_omitted_beside_a_matching_prepare_coercion"
+  },
+ {
+  "id": "N8B2A-1",
+  "name": "the default `Device::time_last_pps` answers 0 instead of \"not on this device\" (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "    fn time_last_pps(&self) -> Result<i64, DeviceError> {\n        Err(DeviceError::failed(\"UR-2: time_last_pps is not on this device\"))\n    }",
+  "new": "    fn time_last_pps(&self) -> Result<i64, DeviceError> {\n        Ok(0)\n    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_02_the_two_pps_methods_default_to_not_on_this_device"
+ },
+ {
+  "id": "N8B2A-2",
+  "name": "the fake's `time_last_pps` is the current count, not the count latched at the last whole host second (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "self.latched_at(&st, self.host.now())",
+  "new": "Ok(self.now(&st))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_time_last_pps_is_the_count_at_the_last_whole_host_second"
+ },
+ {
+  "id": "N8B2A-3",
+  "name": "an armed `set_time_next_pps` applies at once, not at the next whole host second (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.pps_arm = Some(PpsArm { ticks, edge: at.as_secs() + 1 });",
+  "new": "st.pps_arm = Some(PpsArm { ticks, edge: at.as_secs() });",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_set_time_next_pps_applies_at_the_host_edge_not_the_device_count_edge"
+ },
+ {
+  "id": "N8B2A-4",
+  "name": "the fake's PPS latch takes the edge from the device count's whole second, not the host clock's (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "        let edge = at.as_secs();\n        if edge > st.pps_edge",
+  "new": "        let edge = (self.count_at(st, at).unwrap_or(0) / self.mcr()) as u64;\n        if edge > st.pps_edge",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_set_time_next_pps_applies_at_the_host_edge_not_the_device_count_edge"
+ },
+ {
+  "id": "N8B2A-5",
+  "name": "the UHD setter passes `full` where the mboard goes (UR-3)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "uhd_usrp_set_time_next_pps(self.usrp, full, frac, 0)",
+  "new": "uhd_usrp_set_time_next_pps(self.usrp, full, frac, full as usize)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_03_uhd_set_time_next_pps_call_shape",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-6",
+  "name": "the declared `uhd_usrp_set_time_next_pps` takes a `u32` mboard, not the header's `size_t` (UR-3)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "pub fn uhd_usrp_set_time_next_pps(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error;",
+  "new": "pub fn uhd_usrp_set_time_next_pps(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: u32) -> uhd_error;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "uhd_api",
+  "filter": "ur_03_the_declared_pps_functions_match_the_installed_header",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-7",
+  "name": "the UHD `time_last_pps` takes no control lock (UR-3)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "        let _control = lock(&self.control);\n        // SAFETY: both outputs are written by the call; the control mutex is held through the error text's read.\n        unsafe { self.check_usrp(\"uhd_usrp_get_time_last_pps\"",
+  "new": "        // SAFETY: both outputs are written by the call.\n        unsafe { self.check_usrp(\"uhd_usrp_get_time_last_pps\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_pps_calls_hold_the_control_mutex_through_the_error_read",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-8",
+  "name": "the UHD `set_time_next_pps` releases the control lock before the error-text read (UR-3)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "        let _control = lock(&self.control);\n        // SAFETY: plain call on the device handle, under the control mutex through the error text's read.\n        unsafe { self.check_usrp(\"uhd_usrp_set_time_next_pps\", uhd_usrp_set_time_next_pps(self.usrp, full, frac, 0), false) }",
+  "new": "        let _control = lock(&self.control);\n        // SAFETY: plain call on the device handle.\n        let code = unsafe { uhd_usrp_set_time_next_pps(self.usrp, full, frac, 0) };\n        drop(_control);\n        self.check_usrp(\"uhd_usrp_set_time_next_pps\", code, false)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_pps_calls_hold_the_control_mutex_through_the_error_read",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-9",
+  "name": "a PPS call counts UHD_ERROR_RUNTIME as a lost device (UR-3, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "uhd_usrp_get_time_last_pps(self.usrp, 0, &mut full, &mut frac), false)? }",
+  "new": "uhd_usrp_get_time_last_pps(self.usrp, 0, &mut full, &mut frac), true)? }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_03_uhd_pps_calls_report_the_handles_error_text_and_keep_lost",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-10",
+  "name": "the PPS calls count UHD_ERROR_IO as not lost (UR-3, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "    let lost = matches!(code, UHD_ERROR_IO | UHD_ERROR_USB | UHD_ERROR_OS) || (streaming && code == UHD_ERROR_RUNTIME) || (stream_open && code == UHD_ERROR_EXCEPT);",
+  "new": "    let pps = matches!(call, \"uhd_usrp_get_time_last_pps\" | \"uhd_usrp_set_time_next_pps\");\n    let lost = (matches!(code, UHD_ERROR_IO | UHD_ERROR_USB | UHD_ERROR_OS) && !(pps && code == UHD_ERROR_IO)) || (streaming && code == UHD_ERROR_RUNTIME) || (stream_open && code == UHD_ERROR_EXCEPT);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_03_uhd_pps_calls_report_the_handles_error_text_and_keep_lost",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-11",
+  "name": "`Bundle::mark_lost` reaches leaf 0 only (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "        for leaf in &self.leaves {\n            leaf.mark_lost();\n        }",
+  "new": "        self.leaves[0].mark_lost();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_m2_aggregates"
+ },
+ {
+  "id": "N8B2A-12",
+  "name": "`Bundle::fidelity` is leaf 0's, not the weakest of the leaves (UR-2, RS-41)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "        Fidelity::weakest(&self.leaves.iter().map(|leaf| leaf.fidelity()).collect::<Vec<_>>())",
+  "new": "        self.leaves[0].fidelity()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_m2_aggregates"
+ },
+ {
+  "id": "N8B2A-13",
+  "name": "an RX stream call is routed to device 0 whatever the stream's leaf (UR-2, D-3)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.leaves[leaf].rx_start(stream, at)",
+  "new": "self.leaves[0].rx_start(stream, at)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_routes_channel_and_stream_calls_by_handle"
+ },
+ {
+  "id": "N8B2A-14",
+  "name": "a TX stream call is routed to device 0 whatever the stream's leaf (UR-2, D-3)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.leaves[leaf].tx_send(stream, samples, at, sob, eob, timeout)",
+  "new": "self.leaves[0].tx_send(stream, samples, at, sob, eob, timeout)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_routes_channel_and_stream_calls_by_handle"
+ },
+ {
+  "id": "N8B2A-15",
+  "name": "a failed receive keeps `device: None` instead of the failing leaf's stamp (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "            RxRecv::Failed(error) => RxRecv::Failed(self.stamp_error(leaf, error)),",
+  "new": "            RxRecv::Failed(error) => RxRecv::Failed(error),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_of_one_stamps_device_0_on_every_error"
+ },
+ {
+  "id": "N8B2A-16",
+  "name": "`Core::publish_loss` names device 0 instead of the error's stamp (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "            self.device_lost(error.device, &error.message);",
+  "new": "            self.device_lost(Some(0), &error.message);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_errors_carry_the_failing_handle_through_publication"
+ },
+ {
+  "id": "N8B2A-17",
+  "name": "a Bundle accepts leaves with different master clock rates (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "            if a != b {\n                return Err(DeviceError::failed(format!(\"UR-2: the devices run different master clock rates: device 0 at {a} Hz, device {i} at {b} Hz\")));\n            }",
+  "new": "            let _ = (a, b);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_m2_aggregates"
+ },
+ {
+  "id": "N8B2A-18",
+  "name": "a forwarded `set_time_zero` inverts its argument (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": ".set_time_zero(at_next_pps)",
+  "new": ".set_time_zero(!at_next_pps)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_of_one_forwards_every_trait_method_to_handle_0"
+ },
+ {
+  "id": "N8B2A-19",
+  "name": "the open's untimed-stop rewrite drops the Bundle's stamp (UR-16, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "DeviceError { message: format!(\"UR-16: the untimed stop on open: {}\", e.message), ..e }",
+  "new": "DeviceError { lost: e.lost, message: format!(\"UR-16: the untimed stop on open: {}\", e.message), device: None }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_loss_found_by_the_stop_on_open_at_arm_is_published_once_and_cleanup_closes_nothing"
+ },
+ {
+  "id": "N8B2A-20",
+  "name": "a receive silence names device 0 whatever the stream's device (UR-29, UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.core.device.stream_device(Dir::Rx, self.k)",
+  "new": "Some(0)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_receive_silence_names_the_device_its_stream_lives_on"
+ },
+ {
+  "id": "N8B2A-22",
+  "name": "the fake's PPS arm takes its edge from the device count's whole second, not the host clock's (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "edge: at.as_secs() + 1 });",
+  "new": "edge: (self.now(&st).div_euclid(self.mcr()) + 1) as u64 });",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_set_time_next_pps_after_a_reset_applies_at_the_next_host_second"
+ },
+ {
+  "id": "N8B2A-23",
+  "name": "the fake's `set_time_zero` changes the count without latching the edge it passes (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.calls.push(format!(\"set_time_zero {}\", if at_next_pps { \"pps\" } else { \"now\" }));\n        self.fold(&mut st)?;",
+  "new": "st.calls.push(format!(\"set_time_zero {}\", if at_next_pps { \"pps\" } else { \"now\" }));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_a_count_change_by_set_time_zero_or_a_step_back_latches_the_edge_it_passes_first"
+ },
+ {
+  "id": "N8B2A-24",
+  "name": "the fake's StepBack changes the count without latching the edge it passes (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.fired[index] = true;\n                    self.fold(&mut st)?;",
+  "new": "st.fired[index] = true;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_a_count_change_by_set_time_zero_or_a_step_back_latches_the_edge_it_passes_first"
+ },
+ {
+  "id": "N8B2A-25",
+  "name": "a singular method on a Bundle of several devices asks device 0 instead of refusing (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "leaves => Err(DeviceError::failed(format!(\"UR-2: {call} on a Bundle of {} devices needs a device to ask\", leaves.len()))),",
+  "new": "leaves => Ok(&leaves[0]),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_singular_methods_refuse_on_two_devices"
+ },
+ {
+  "id": "N8B2A-26",
+  "name": "a stream across devices is opened on its first channel's device (UR-2, D-3)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "if mapped.iter().any(|(other, _)| *other != leaf) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_routes_channel_and_stream_calls_by_handle"
+ },
+ {
+  "id": "N8B2A-27",
+  "name": "a Bundle accepts devices that read different host clocks (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "if !first.host().same_clock(&leaf.host()) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_m2_aggregates"
+ },
+ {
+  "id": "N8B2A-28",
+  "name": "a call on a stream no device opened goes to device 0 of several (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.stream_device(dir, stream).or_else(|| (self.leaves.len() == 1).then_some(0))",
+  "new": "self.stream_device(dir, stream).or(Some(0))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_routes_channel_and_stream_calls_by_handle"
+ },
+ {
+  "id": "N8B2A-29",
+  "name": "raise_thread_priority on a Bundle of several devices is refused as a per-device singular (UR-2, UR-23)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "stamp(0, self.leaves[0].raise_thread_priority())",
+  "new": "stamp(0, self.solo(\"raise_thread_priority\")?.raise_thread_priority())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_singular_methods_refuse_on_two_devices"
+ },
+ {
+  "id": "N8B2A-30",
+  "name": "a receive silence names no device (UR-29, UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.core.device.stream_device(Dir::Rx, self.k)",
+  "new": "None",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_receive_silence_names_the_device_its_stream_lives_on"
+ },
+ {
+  "id": "N8B2A-31",
+  "name": "time reads failing for a second publish a loss naming no device (UR-29, UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "self.core.device_lost(error.device, &format!(\"UR-29: the device time reads have failed for 1 s: {}\", error.message));",
+  "new": "self.core.device_lost(None, &format!(\"UR-29: the device time reads have failed for 1 s: {}\", error.message));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_time_reads_failing_for_a_second_publish_the_loss_with_the_failing_device"
+ },
+ {
+  "id": "N8B2A-32",
+  "name": "a close of a stream no device opened reaches device 0 of several (UR-2, UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "known.or_else(|| (self.leaves.len() == 1).then_some(0))",
+  "new": "known.or(Some(0))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_routes_channel_and_stream_calls_by_handle"
+ },
+ {
+  "id": "N8B2A-33",
+  "name": "a receive silence names the stream's own number as its device (UR-29, UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.core.device.stream_device(Dir::Rx, self.k)",
+  "new": "Some(self.k)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_receive_silence_names_the_device_its_stream_lives_on"
+ },
+ {
+  "id": "N8B2A-34",
+  "name": "a call maps its channel by reading the leaf's count first, so a leaf that is gone refuses with no channel instead of answering its own call (UR-29, UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "let n = counts[dir as usize];",
+  "new": "let n = self.leaves[i].channels(dir).unwrap_or(0);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_reads_no_channel_count_before_a_call_so_a_lost_leaf_answers_its_own"
+ },
+ {
+  "id": "N8B2A-35",
+  "name": "a set_subdev_spec leaves the Bundle's channel count of that direction as it was (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "lock(&self.counts)[0][dir as usize] = count;",
+  "new": "let _ = count;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_rereads_a_direction_s_channel_count_after_its_subdev_spec_is_set"
+ },
+ {
+  "id": "N8B2A-36",
+  "name": "a Bundle caches a count UHD failed to read as 0 at construction, so a lost leaf shifts the channel map (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "leaf.channels(Dir::Rx).map_err(|e| stamped(i, e))?",
+  "new": "leaf.channels(Dir::Rx).unwrap_or(0)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_refuses_to_build_on_a_leaf_whose_channel_count_cannot_be_read"
+ },
+ {
+  "id": "N8B2A-37",
+  "name": "a Bundle caches a count UHD failed to read as 0 after a set_subdev_spec (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "let count = self.stamp(0, leaf.channels(dir))?;",
+  "new": "let count = leaf.channels(dir).unwrap_or(0);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_returns_a_failed_channel_count_reread_and_keeps_the_old_count"
+ },
+ {
+  "id": "N8B2A-38",
+  "name": "a construction's failed count read does not name its leaf (UR-2, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "leaf.channels(Dir::Rx).map_err(|e| stamped(i, e))?",
+  "new": "leaf.channels(Dir::Rx)?",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_refuses_to_build_on_a_leaf_whose_channel_count_cannot_be_read"
+ },
+ {
+  "id": "N8B2A-39",
+  "name": "UhdDevice::channels drops UHD's return code and answers the count it left (UR-3)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "self.check_usrp(call, code, false)?;\n        Ok(n)",
+  "new": "let _ = (call, code);\n        Ok(n)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_03_uhd_channels_answers_the_count_and_a_failed_read_is_the_error_not_0",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-40",
+  "name": "A10's helper never concludes there was no PPS edge (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/pps.rs",
+  "old": "if before > first_end + Duration::from_secs(1) + NO_EDGE_MARGIN {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_pps_arm_verdict_fails_a_device_with_no_pps_edge"
+ },
+ {
+  "id": "N8B2A-41",
+  "name": "A10's helper bounds the step 3 read by the bracket's late end, not its early one (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/pps.rs",
+  "old": "if read_at > lo + second {",
+  "new": "if read_at > hi + second {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_pps_arm_verdict_repeats_a_step_3_read_that_lands_on_the_next_edge"
+ },
+ {
+  "id": "N8B2A-42",
+  "name": "a Bundle refused on a lost count read at construction leaves its leaves unmarked, so a UhdDevice is freed on a dead link (UR-29, UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "leaves.iter().for_each(|leaf| leaf.mark_lost());",
+  "new": "let _ = &leaves;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_marks_every_leaf_lost_before_it_refuses_on_a_lost_count_read"
+ },
+ {
+  "id": "N8B2A-43",
+  "name": "the Bundle's stamping point does not mark the leaves lost on a lost answer (UR-29, UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "if error.lost { self.mark_lost(); }",
+  "new": "let _ = error;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_marks_every_leaf_lost_once_on_the_first_lost_answer_of_any_call"
+ },
+ {
+  "id": "N8B2A-44",
+  "name": "the measurement guard forwards a count read without latching or refusing (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement/multichannel.rs",
+  "old": "refuse_or!(self, self.inner().channels(dir))",
+  "new": "self.inner().channels(dir)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_guard_latches_a_failed_channel_count_read_and_refuses_it_afterwards"
+ },
+ {
+  "id": "N8B2A-45",
+  "name": "the Bundle marks its leaves again on every lost answer, not once (UR-29, UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "if !self.marked.swap(true, Ordering::AcqRel) {",
+  "new": "if self.marked.swap(true, Ordering::AcqRel) || true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_marks_every_leaf_lost_once_on_the_first_lost_answer_of_any_call"
+ },
+ {
+  "id": "N8B2A-46",
+  "name": "the classifier does not mark the device on a lost answer (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "if lost { if let Some(device) = device { device.store(true, Ordering::Release); } }",
+  "new": "let _ = device;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_a_call_that_answers_lost_marks_the_device_lost_and_one_that_does_not_marks_nothing",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-47",
+  "name": "a guard built on a describe that could not read the counts is not latched (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement/multichannel.rs",
+  "old": "latch.set(\"device call failed: describe could not read the channel count\");",
+  "new": "let _ = &latch;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_guard_built_on_a_device_whose_describe_could_not_read_its_counts_is_latched"
+ },
+ {
+  "id": "N8B2A-48",
+  "name": "a receive streamer's call classifies without the device's flag (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "check_with(Some(device), call, code, true, || text(|b, n| unsafe { uhd_rx_streamer_last_error(h, b, n) }))",
+  "new": "check_with(None, call, code, true, || text(|b, n| unsafe { uhd_rx_streamer_last_error(h, b, n) }))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_a_lost_answer_at_any_streamer_call_marks_the_device_before_any_streamer_is_dropped",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-49",
+  "name": "a transmit streamer's call classifies without the device's flag (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "check_with(Some(device), call, code, true, || text(|b, n| unsafe { uhd_tx_streamer_last_error(h, b, n) }))",
+  "new": "check_with(None, call, code, true, || text(|b, n| unsafe { uhd_tx_streamer_last_error(h, b, n) }))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_a_lost_answer_at_any_streamer_call_marks_the_device_before_any_streamer_is_dropped",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-50",
+  "name": "the receive streamer's allocation classifies without the device's flag (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "check(Some(&lost), \"uhd_rx_streamer_make\",",
+  "new": "check(None, \"uhd_rx_streamer_make\",",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_a_lost_answer_at_any_streamer_call_marks_the_device_before_any_streamer_is_dropped",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-51",
+  "name": "the async metadata setup classifies without the device's flag (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "check(Some(&stream.lost), \"uhd_async_metadata_make\",",
+  "new": "check(None, \"uhd_async_metadata_make\",",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_a_lost_answer_at_any_streamer_call_marks_the_device_before_any_streamer_is_dropped",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-52",
+  "name": "a UHD call's code is dropped, outside the one classifier (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "Dir::Rx => self.check_usrp(\"uhd_usrp_set_rx_rate\", uhd_usrp_set_rx_rate(self.usrp, rate, chan), false)?,",
+  "new": "Dir::Rx => {\n                            uhd_usrp_set_rx_rate(self.usrp, rate, chan);\n                        }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_every_uhd_return_code_is_classified_by_check_with",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-53",
+  "name": "open frees the handle of a lost master-clock read (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "if gone.load(Ordering::Acquire) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_open_keeps_the_handle_when_the_clock_read_answers_lost_and_frees_it_when_it_does_not",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-54",
+  "name": "open classifies the master-clock read without a flag of its own (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "check(Some(&gone), \"uhd_usrp_get_master_clock_rate\",",
+  "new": "check(None, \"uhd_usrp_get_master_clock_rate\",",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_open_keeps_the_handle_when_the_clock_read_answers_lost_and_frees_it_when_it_does_not",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-55",
+  "name": "describe's pretty-print read classifies without the device's flag (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "self.check_usrp(\"uhd_usrp_get_pp_string\",",
+  "new": "check(None, \"uhd_usrp_get_pp_string\",",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_describe_classifies_the_pp_string_read_and_writes_null_for_a_failed_one",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2A-56",
+  "name": "describe writes the buffer's text for a failed pretty-print read (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": ".ok().map(|()| CStr::from_ptr(pp.as_ptr())",
+  "new": ".ok().or(Some(())).map(|()| CStr::from_ptr(pp.as_ptr())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_describe_classifies_the_pp_string_read_and_writes_null_for_a_failed_one",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N8B2B-1",
+  "name": "a string `args` is accepted as a one-element list (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "Err(ModuleError::rejected(format!(\"UR-5: selector `{name}` is a list with one element per device; write [{}] instead of the string\", serde_json::to_string(s).expect(\"a string is JSON\"))))",
+  "new": "Ok(Some(vec![s.clone()]))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_a_string_args_is_refused_with_the_list_form"
+ },
+ {
+  "id": "N8B2B-2",
+  "name": "the selector `args` accepts an empty list (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "if args.is_empty() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_args_that_name_no_device_or_many_are_refused_before_the_open"
+ },
+ {
+  "id": "N8B2B-3",
+  "name": "the key of an `args` element is not trimmed (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": ".map(|(key, _)| key.trim())",
+  "new": ".map(|(key, _)| key)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_a_source_key_inside_an_element_is_refused"
+ },
+ {
+  "id": "N8B2B-4",
+  "name": "`time_source` inside an `args` element is accepted (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "[\"clock_source\", \"time_source\"].contains(&base(key).as_str())",
+  "new": "[\"clock_source\"].contains(&base(key).as_str())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_a_source_key_inside_an_element_is_refused"
+ },
+ {
+  "id": "N8B2B-5",
+  "name": "a key that only contains a source name is refused (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": ".find(|key| [\"clock_source\", \"time_source\"].contains(&base(key).as_str()))",
+  "new": ".find(|key| [\"clock_source\", \"time_source\"].iter().any(|k| key.contains(*k)))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_an_element_that_only_contains_the_words_is_not_refused"
+ },
+ {
+  "id": "N8B2B-6",
+  "name": "one device is checked as more than two (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "if args.len() > 1 {",
+  "new": "if args.len() > 2 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_args_that_name_no_device_or_many_are_refused_before_the_open"
+ },
+ {
+  "id": "N8B2B-7",
+  "name": "a source list longer than `args` is accepted (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "if sources.len() != devices {",
+  "new": "if sources.len() < devices {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_a_source_list_is_a_list_of_the_args_length"
+ },
+ {
+  "id": "N8B2B-8",
+  "name": "a source other than internal, external or gpsdo is accepted (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "Some(_) => Err(ModuleError::rejected(format!(\"UR-5: selector `{name}` must be internal, external or gpsdo\")))",
+  "new": "Some(_) => Ok(sources)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_a_source_list_is_a_list_of_the_args_length"
+ },
+ {
+  "id": "N8B2B-9",
+  "name": "an absent source defaults to external (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "vec![\"internal\".to_owned(); devices]",
+  "new": "vec![\"external\".to_owned(); devices]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_a_source_list_is_a_list_of_the_args_length"
+ },
+ {
+  "id": "N8B2B-10",
+  "name": "`time_source` is read from the `clock_source` key (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "let time_source = source_list(binding, \"time_source\", args.len())?;",
+  "new": "let time_source = source_list(binding, \"clock_source\", args.len())?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_a_source_list_is_a_list_of_the_args_length"
+ },
+ {
+  "id": "N8B2B-11",
+  "name": "the Manifest's device section records the `args` list, not its element (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "row.insert(\"args\".to_owned(), json!(args));",
+  "new": "row.insert(\"args\".to_owned(), json!([args]));",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_05_a_one_entry_list_connects_as_today"
+ },
+ {
+  "id": "N8B2B-12",
+  "name": "the server hands the opener the element's Debug text (UR-5)",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "Some(open) => open(&args)",
+  "new": "Some(open) => open(&format!(\"{args:?}\"))",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_05_a_one_entry_list_connects_as_today"
+ },
+ {
+  "id": "N8B2B-13",
+  "name": "the Authority is built with its sources swapped (UR-6, UR-7)",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "&clock_source, &time_source, &args",
+  "new": "&time_source, &clock_source, &args",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_07_the_uhd_authority_takes_the_binding_s_sources"
+ },
+ {
+  "id": "N8B2B-14",
+  "name": "the server reads the device lists after the open (UR-5)",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "ezsdr_radio_uhd::one_device(binding).map_err(|e| built(&e))?",
+  "new": "ezsdr_radio_uhd::one_device(binding).unwrap_or(ezsdr_radio_uhd::OneDevice { args: String::new(), clock_source: \"internal\".to_owned(), time_source: \"internal\".to_owned() })",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_05_args_that_name_no_device_or_many_are_refused_before_the_open"
+ },
+ {
+  "id": "N8B2B-15",
+  "name": "the per-board index of a source key is not stripped (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "key.trim_end_matches(|c: char| c.is_ascii_digit()).to_owned()",
+  "new": "key.to_owned()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_a_source_key_inside_an_element_is_refused"
+ },
+ {
+  "id": "N8B2B-16",
+  "name": "the Provider and the Authority get a `Bundle` each over one leaf (UR-4, UR-6)",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "let device = Arc::new(ezsdr_radio_uhd::Bundle::new(vec![device]).map_err(|e| built(&e.message))?);",
+  "new": "let leaf = device.clone(); let device = Arc::new(ezsdr_radio_uhd::Bundle::new(vec![device]).map_err(|e| built(&e.message))?); let second = Arc::new(ezsdr_radio_uhd::Bundle::new(vec![leaf]).map_err(|e| built(&e.message))?);",
+  "old2": "DeviceAuthority::new(device, clocks.clone(),",
+  "new2": "DeviceAuthority::new(second, clocks.clone(),",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_06_the_provider_and_the_authority_share_one_bundle"
+ },
+ {
+  "id": "N8B2C-1",
+  "name": "the `device` section is written as one object, not a list of rows (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "sections.insert(section(\"device\"), rows);",
+  "new": "sections.insert(section(\"device\"), rows[0].clone());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_the_device_section_is_a_list_of_per_device_rows"
+ },
+ {
+  "id": "N8B2C-2",
+  "name": "the device row's sources are the defaults, not the ones set (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "row.insert(\"sources\".to_owned(), json!({ \"clock_source\": clock_source, \"time_source\": time_source }));",
+  "new": "row.insert(\"sources\".to_owned(), json!({ \"clock_source\": \"internal\", \"time_source\": \"internal\" }));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_the_device_section_is_a_list_of_per_device_rows"
+ },
+ {
+  "id": "N8B2C-3",
+  "name": "the device row has no `time_check` key (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "row.insert(\"time_check\".to_owned(), Json::Null);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_the_device_section_is_a_list_of_per_device_rows"
+ },
+ {
+  "id": "N8B2C-4",
+  "name": "the rate check is not written into the device row at cleanup (UR-30, UR-13)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "row.insert(\"rates_checked\".to_owned(), json!({ \"rx\": core.rates_checked(Dir::Rx), \"tx\": core.rates_checked(Dir::Tx) }));",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_the_device_section_records_the_rate_check"
+ },
+ {
+  "id": "N8B2C-5",
+  "name": "`rx_segment`'s channels are their count, not the list (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "\"channels\": channels.iter().collect::<Vec<_>>(),",
+  "new": "\"channels\": channels.count(),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_rx_segment_channels_lists_instance_channel_indices"
+ },
+ {
+  "id": "N8B2C-6",
+  "name": "`rx_segment`'s channels are numbered from 0 by counting, not the instance channels (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "\"channels\": channels.iter().collect::<Vec<_>>(),",
+  "new": "\"channels\": (0..channels.count()).collect::<Vec<_>>(),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_rx_segment_channels_lists_instance_channel_indices"
+ },
+ {
+  "id": "N8B2C-7",
+  "name": "`DEVICE_LOST`'s message does not name the device (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "json!({ \"message\": named }));",
+  "new": "json!({ \"message\": message }));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_29_a_lost_device_is_found_while_idle"
+ },
+ {
+  "id": "N8B2C-8",
+  "name": "`DEVICE_LOST` names device 0 whatever device the loss carries (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "let named = device.map_or_else(",
+  "new": "let named = Some(0usize).map_or_else(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_errors_carry_the_failing_handle_through_publication"
+ },
+ {
+  "id": "N8B2C-9",
+  "name": "the panic's loss is named device 0 (UR-29, UR-16)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "core_.device_lost(None, \"a Provider thread panicked\");",
+  "new": "core_.device_lost(Some(0), \"a Provider thread panicked\");",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_16_a_uhd_control_panic_ends_the_run_with_a_lost_device"
+ },
+ {
+  "id": "N8B2C-10",
+  "name": "the `device_lost` row has no device (UR-29, UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "json!({ \"what\": \"device_lost\", \"device\": device, \"message\": message, \"at\": at })",
+  "new": "json!({ \"what\": \"device_lost\", \"message\": message, \"at\": at })",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_29_a_lost_device_is_found_while_idle"
+ },
+ {
+  "id": "N8B2C-11",
+  "name": "the `clock_lost` row has no device (UR-27, UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "json!({ \"what\": \"clock_lost\", \"device\": polled, \"at\": self.core.now() })",
+  "new": "json!({ \"what\": \"clock_lost\", \"at\": self.core.now() })",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_27_clock_lost_has_a_timing_row_naming_the_device"
+ },
+ {
+  "id": "N8B2C-12",
+  "name": "a `clock_lost` row and event at every poll of an unlocked reference (UR-27)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "self.clock_lost = true;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_27_clock_lost_has_a_timing_row_naming_the_device"
+ },
+ {
+  "id": "N8B2C-13",
+  "name": "the `clock_lost` kind is not bounded (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "const TIMING_EXEMPT: [&str; 5] = [\"tx_stop_applied\", \"rx_segment\", \"first_rx_block\", \"rx_stop_untimed\", \"rx_stop_late\"];",
+  "new": "const TIMING_EXEMPT: [&str; 6] = [\"tx_stop_applied\", \"rx_segment\", \"first_rx_block\", \"rx_stop_untimed\", \"rx_stop_late\", \"clock_lost\"];",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_clock_lost_is_a_bounded_kind"
+ },
+ {
+  "id": "N8B2C-14",
+  "name": "a receive silence's loss names no device (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.core.device_lost(self.core.device.stream_device(Dir::Rx, self.k), \"UR-29: the receive stream yielded nothing for 1 s\");",
+  "new": "self.core.device_lost(None, \"UR-29: the receive stream yielded nothing for 1 s\");",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_29_a_silent_stream_is_a_lost_device"
+ },
+ {
+  "id": "N8B2C-15",
+  "name": "uhd-control's 1 s of failing reads names no device (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "self.core.device_lost(error.device,",
+  "new": "self.core.device_lost(None,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_29_a_dead_link_that_fails_without_lost_is_a_lost_device"
+ },
+ {
+  "id": "N8B2C-16",
+  "name": "`publish_loss` names no device (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "self.device_lost(error.device, &error.message);",
+  "new": "self.device_lost(None, &error.message);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_29_a_lost_device_is_found_while_idle"
+ },
+ {
+  "id": "N8B2C-17",
+  "name": "the `clock_lost` row is booked after the event is emitted (UR-27)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "self.core.timing(json!({ \"what\": \"clock_lost\", \"device\": polled, \"at\": self.core.now() })); self.core.probe(\"clock_lost_row_booked\", None); self.core.emit(&self.core.id, kinds::CLOCK_LOST, Severity::Fatal, payload);",
+  "new": "self.core.emit(&self.core.id, kinds::CLOCK_LOST, Severity::Fatal, payload); self.core.probe(\"clock_lost_row_booked\", None); self.core.timing(json!({ \"what\": \"clock_lost\", \"device\": polled, \"at\": self.core.now() }));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_27_the_clock_lost_row_is_booked_before_the_event_is_emitted"
+ },
+ {
+  "id": "N8B2C-18",
+  "name": "the `device_lost` row's device is fixed at 0 (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "json!({ \"what\": \"device_lost\", \"device\": device, \"message\": message, \"at\": at })",
+  "new": "json!({ \"what\": \"device_lost\", \"device\": Some(0usize), \"message\": message, \"at\": at })",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_errors_carry_the_failing_handle_through_publication"
+ },
+ {
+  "id": "N8B2D-1",
+  "name": "the fake's PPS latch adds the clock's base to the arm before the edge's is taken off, overflowing near the top of the range (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range)",
+  "new": "Ok(arm.ticks + self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge)))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_the_latch_of_an_arm_near_the_top_of_the_range_is_its_own_value_at_the_edge_and_an_error_past_it"
+ },
+ {
+  "id": "N8B2D-2",
+  "name": "A10's helper does not check `time_now` before the edge (UR-34, UR-3)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/pps.rs",
+  "old": "if !(low..=high).contains(&ran) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_pps_arm_verdict_rejects_a_setter_that_resets_the_clock_before_the_edge"
+ },
+ {
+  "id": "N8B2D-3",
+  "name": "the fake's fold of an arm subtracts the edge's base without a range check, so an arm near the bottom of the range panics instead of answering the device's error (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "arm.ticks.checked_sub(self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range)?",
+  "new": "arm.ticks - self.base_at(st, Duration::from_secs(arm.edge))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_a_fold_of_an_arm_near_the_bottom_of_the_range_is_an_error_and_changes_nothing"
+ },
+ {
+  "id": "N8B2D-4",
+  "name": "the fake's latch past the range of a tick count saturates instead of answering the device's error (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range)",
+  "new": "Ok(arm.ticks.saturating_add(self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge))))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_the_latch_of_an_arm_near_the_top_of_the_range_is_its_own_value_at_the_edge_and_an_error_past_it"
  }
 ]

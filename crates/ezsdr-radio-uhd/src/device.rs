@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -78,12 +79,14 @@ pub struct DeviceError {
     pub lost: bool,
     /// What happened.
     pub message: String,
+    /// The index in the binding's `args` of the device whose call failed: `None` from a leaf, set by the [`Bundle`](crate::Bundle) on every error it returns (UR-2).
+    pub device: Option<usize>,
 }
 
 impl DeviceError {
     /// A failure that does not mean the device is gone.
     pub fn failed(message: impl Into<String>) -> DeviceError {
-        DeviceError { lost: false, message: message.into() }
+        DeviceError { lost: false, message: message.into(), device: None }
     }
 }
 
@@ -160,8 +163,8 @@ pub trait Device: Send + Sync {
     fn fidelity(&self) -> Fidelity;
     /// The master clock rate in whole hertz.
     fn master_clock_rate(&self) -> u64;
-    /// Channels in one direction: the size of its current subdev spec.
-    fn channels(&self, dir: Dir) -> usize;
+    /// Channels in one direction: the size of its current subdev spec. A failed read is the device's error, never a count of 0 (UR-2).
+    fn channels(&self, dir: Dir) -> Result<usize, DeviceError>;
     /// UHD's name of the front end serving one channel, such as `UBX RX` (UR-5).
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError>;
     /// The motherboard's serial, the identity of the device itself (UR-33; design 33 D5
@@ -180,6 +183,15 @@ pub trait Device: Send + Sync {
     fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError>;
     /// Master-clock ticks since the time was set.
     fn time_now(&self) -> Result<i64, DeviceError>;
+    /// The device time, in master-clock ticks, latched at the last PPS edge (UR-2). A device with no such call answers with a `DeviceError` that is not a loss.
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        Err(DeviceError::failed("UR-2: time_last_pps is not on this device"))
+    }
+    /// Arms the device time that holds from the next PPS edge (UR-2); success promises the arming only. A device with no such call answers with a `DeviceError`
+    /// that is not a loss.
+    fn set_time_next_pps(&self, _ticks: i64) -> Result<(), DeviceError> {
+        Err(DeviceError::failed("UR-2: set_time_next_pps is not on this device"))
+    }
     /// Whether the reference is locked; `None` when the device has no such sensor.
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError>;
     /// Applies settings to one channel now.
@@ -954,6 +966,12 @@ impl TxStreamer {
 struct Fake {
     zero: Duration,
     offset: i64,
+    /// The whole host second of the last PPS edge `pps_last` was latched at.
+    pps_edge: u64,
+    /// The count at that edge (UR-33's `time_last_pps`), latched before any count change passes it.
+    pps_last: i64,
+    /// An armed `set_time_next_pps`, until a count change folds it into `offset`.
+    pps_arm: Option<PpsArm>,
     /// Each direction's current front ends (UHD's subdev spec), in channel order: a
     /// `(slot, front end)` pair per channel.
     spec: [Vec<(usize, u32)>; 2],
@@ -998,11 +1016,25 @@ struct Fake {
     aborted: Option<String>,
 }
 
+/// The fake's count or latch is not a tick count (UR-33): an arm near the top of the range, read past its edge. The device's error, not its loss.
+fn pps_out_of_range() -> DeviceError {
+    DeviceError::failed("fake: the PPS latch is out of range")
+}
+
+/// A pending `set_time_next_pps`: the count `ticks` holds from the host's whole second `edge` on.
+#[derive(Clone, Copy)]
+struct PpsArm {
+    ticks: i64,
+    edge: u64,
+}
+
 /// A wall-clock double of a USRP, faithful in the ways the tests depend on (UR-33).
 pub struct FakeDevice {
     config: FakeConfig,
     host: HostClock,
     state: Mutex<Fake>,
+    /// Whether the device has answered `lost: true` or been told `mark_lost`: what a `UhdDevice` keeps in `lost` (UR-29).
+    marked_lost: AtomicBool,
     #[cfg(test)]
     pub(crate) eob_error: Mutex<Option<DeviceError>>,
     #[cfg(test)]
@@ -1047,9 +1079,13 @@ impl FakeDevice {
         // `Lost(d)`-style fault deadline already met. Count from this creation instead.
         let zero = host.now();
         FakeDevice {
+            marked_lost: AtomicBool::new(false),
             state: Mutex::new(Fake {
                 zero,
                 offset: 0,
+                pps_edge: zero.as_secs(),
+                pps_last: 0,
+                pps_arm: None,
                 spec,
                 settings,
                 opened: [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()],
@@ -1211,14 +1247,54 @@ impl FakeDevice {
         self.ticks_of(Duration::from_nanos(ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64))
     }
 
+    /// The count now, for the fake's own timing (its faults' instants, a stream's ticks): a count past the range of a tick count reads as the top of it here. The device's answers
+    /// (`time_now`, `time_last_pps`) and the changes of the count (`fold`) go through `count_at`, which reports it as an error instead.
     fn now(&self, st: &Fake) -> i64 {
-        self.base(st) + st.offset
+        self.count_at(st, self.host.now()).unwrap_or(i64::MAX)
     }
 
-    /// The device's clock without its offset: the host clock's count since `zero`, at the
+    /// The count at host time `at` (UR-33): the clock's own count, or from an armed `set_time_next_pps`'s edge on, that arm's ticks plus what has run since the edge.
+    /// A count that is not a tick count is the device's error (not a loss): an arm near the top of the range holds its own value at its edge and nothing past it.
+    fn count_at(&self, st: &Fake, at: Duration) -> Result<i64, DeviceError> {
+        match st.pps_arm {
+            Some(arm) if at.as_secs() >= arm.edge => arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range),
+            _ => self.base_at(st, at).checked_add(st.offset).ok_or_else(pps_out_of_range),
+        }
+    }
+
+    /// `time_last_pps`: the count latched at the last whole host second as of host time `at`. Pure; a count change calls `fold` first, so that the latch is taken before it.
+    fn latched_at(&self, st: &Fake, at: Duration) -> Result<i64, DeviceError> {
+        let edge = at.as_secs();
+        if edge > st.pps_edge { self.count_at(st, Duration::from_secs(edge)) } else { Ok(st.pps_last) }
+    }
+
+    /// Run before every change of the count (`set_time_zero`, `set_time`, a `StepBack`, a new arm): latches the passed PPS edge and folds an arm whose edge has passed into
+    /// `offset`, so that the change finds the count it changes and the latch holds the count before it.
+    fn fold(&self, st: &mut Fake) -> Result<(), DeviceError> {
+        self.fold_at(st, self.host.now())
+    }
+
+    /// `fold` as of host time `at`: a caller that goes on to decide on the same instant (an arm's edge) reads the host clock once, so that its two decisions cannot straddle a second.
+    /// A count that is not a tick count is an error before anything changes: the state stays as it was.
+    fn fold_at(&self, st: &mut Fake, at: Duration) -> Result<(), DeviceError> {
+        let last = self.latched_at(st, at)?;
+        let folded = match st.pps_arm.filter(|arm| at.as_secs() >= arm.edge) {
+            Some(arm) => Some(arm.ticks.checked_sub(self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range)?),
+            None => None,
+        };
+        st.pps_last = last;
+        st.pps_edge = st.pps_edge.max(at.as_secs());
+        if let Some(offset) = folded {
+            st.offset = offset;
+            st.pps_arm = None;
+        }
+        Ok(())
+    }
+
+    /// The device's clock without its offset at host time `at`: the host clock's count since `zero`, at the
     /// nominal rate, and the drift.
-    fn base(&self, st: &Fake) -> i64 {
-        let ns = self.host.now().saturating_sub(st.zero).as_nanos() as i128;
+    fn base_at(&self, st: &Fake, at: Duration) -> i64 {
+        let ns = at.saturating_sub(st.zero).as_nanos() as i128;
         // Exact integer arithmetic at the nominal rate, so that the device's count and the
         // Authority's extrapolation are the same floor of the same product, tick for tick (a
         // `f64` product truncated to `i64` can land one tick low, which the Authority's
@@ -1235,7 +1311,9 @@ impl FakeDevice {
     #[cfg(test)]
     pub fn set_time(&self, at: i64) {
         let mut st = self.lock();
-        let base = self.base(&st);
+        self.fold(&mut st).expect("a count in range");
+        st.pps_arm = None;
+        let base = self.base_at(&st, self.host.now());
         st.offset = at - base;
     }
 
@@ -1260,6 +1338,11 @@ impl FakeDevice {
         !st.fired[index] && self.now(st) >= self.ticks_of(at)
     }
 
+    /// Whether a `lost: true` answer or `mark_lost` has marked the device, as a `UhdDevice`'s own `lost` flag is (UR-29).
+    pub fn marked_lost(&self) -> bool {
+        self.marked_lost.load(Ordering::Acquire)
+    }
+
     /// `FakeFault::Unreachable`: whether the link is dead now.
     fn unreachable(&self) -> bool {
         let st = self.lock();
@@ -1276,7 +1359,12 @@ impl FakeDevice {
     fn lost(&self, st: &Fake) -> Result<(), DeviceError> {
         let now = self.now(st);
         let gone = st.gone || self.config.faults.iter().any(|f| matches!(f, FakeFault::Lost(at) if now >= self.ticks_of(*at)));
-        if gone { Err(DeviceError { lost: true, message: "fake: the device is gone".to_owned() }) } else { Ok(()) }
+        if gone {
+            self.marked_lost.store(true, Ordering::Release);
+            Err(DeviceError { lost: true, message: "fake: the device is gone".to_owned(), device: None })
+        } else {
+            Ok(())
+        }
     }
 
     /// `lost`, for a method `FakeFault::LostOnCall` can name: counts the call and trips the fault when it is the named one.
@@ -1286,7 +1374,8 @@ impl FakeDevice {
         *nth += 1;
         if self.config.faults.contains(&FakeFault::LostOnCall(call, this)) {
             st.gone = true;
-            return Err(DeviceError { lost: true, message: format!("fake: the device is gone (lost on {call})") });
+            self.marked_lost.store(true, Ordering::Release);
+            return Err(DeviceError { lost: true, message: format!("fake: the device is gone (lost on {call})"), device: None });
         }
         self.lost(st)
     }
@@ -1359,8 +1448,8 @@ impl Device for FakeDevice {
         serde_json::json!({
             "args": "fake",
             "master_clock_rate": self.config.master_clock_rate,
-            "rx_channels": self.channels(Dir::Rx),
-            "tx_channels": self.channels(Dir::Tx),
+            "rx_channels": self.channels(Dir::Rx).ok(),
+            "tx_channels": self.channels(Dir::Tx).ok(),
             "pp_string": "FakeDevice (UR-33)",
             "uhd_version": null,
             "fake": true,
@@ -1379,8 +1468,8 @@ impl Device for FakeDevice {
         self.config.master_clock_rate
     }
 
-    fn channels(&self, dir: Dir) -> usize {
-        self.lock().spec[dir as usize].len()
+    fn channels(&self, dir: Dir) -> Result<usize, DeviceError> {
+        Ok(self.lock().spec[dir as usize].len())
     }
 
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -1464,6 +1553,8 @@ impl Device for FakeDevice {
         self.sleep_ticks(wait);
         let mut st = self.lock();
         st.calls.push(format!("set_time_zero {}", if at_next_pps { "pps" } else { "now" }));
+        self.fold(&mut st)?;
+        st.pps_arm = None;
         st.zero = self.host.now();
         st.offset = 0;
         for streamer in st.tx.values_mut() {
@@ -1514,12 +1605,37 @@ impl Device for FakeDevice {
                 }
                 FakeFault::StepBack(at, ticks) if self.due(&st, index, *at) => {
                     st.fired[index] = true;
+                    self.fold(&mut st)?;
                     st.offset -= ticks;
                 }
                 _ => {}
             }
         }
-        Ok(self.now(&st))
+        self.count_at(&st, self.host.now())
+    }
+
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        if self.unreachable() {
+            return Err(self.timed_out());
+        }
+        let mut st = self.lock();
+        self.lost(&st)?;
+        st.calls.push("time_last_pps".to_owned());
+        self.latched_at(&st, self.host.now())
+    }
+
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        if self.unreachable() {
+            return Err(self.timed_out());
+        }
+        let mut st = self.lock();
+        self.lost(&st)?;
+        st.calls.push(format!("set_time_next_pps {ticks}"));
+        let at = self.host.now();
+        self.fold_at(&mut st, at)?;
+        // UR-33: strictly the next whole second of the host clock (an arm at a whole second applies at the following one); a second arm before the edge replaces the first.
+        st.pps_arm = Some(PpsArm { ticks, edge: at.as_secs() + 1 });
+        Ok(())
     }
 
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
@@ -2129,7 +2245,7 @@ impl Device for FakeDevice {
                 for fault in &self.config.faults {
                     if let FakeFault::TxAsyncFails(at, lost) = fault {
                         if now >= self.ticks_of(*at) {
-                            return Err(DeviceError { lost: *lost, message: "fake: uhd_tx_streamer_recv_async_msg failed".to_owned() });
+                            return Err(DeviceError { lost: *lost, message: "fake: uhd_tx_streamer_recv_async_msg failed".to_owned(), device: None });
                         }
                     }
                 }
@@ -2210,6 +2326,7 @@ impl Device for FakeDevice {
     }
 
     fn mark_lost(&self) {
+        self.marked_lost.store(true, Ordering::Release);
         self.lock().calls.push("mark_lost".to_owned());
     }
 
@@ -4691,6 +4808,312 @@ mod tests {
                 let until = if variant == "after the origin" { device.time_now().unwrap() + ms(100) } else { origin + ms(100) };
                 assert_eq!(first_ticks_until(&device, 0, until), Vec::<i64>::new(), "{variant}");
             });
+        }
+    }
+
+    // ---------------------------------------------------------------- PPS (UR-33's time paragraph)
+
+    /// Root ticks of `seconds` seconds on the fake's 200 MHz master clock.
+    fn ticks(seconds: i64) -> i64 {
+        seconds * 200_000_000
+    }
+
+    /// Moves a manual clock to host time `at` exactly: the calling thread is its one participant.
+    fn sleep_to(device: &FakeDevice, at: Duration) {
+        let now = device.host().now();
+        assert!(now <= at, "the clock is already at {now:?}, past {at:?}");
+        device.host().sleep(at - now);
+    }
+
+    /// A device with only the required methods: the two PPS calls are the trait's defaults (UR-2).
+    struct Minimal;
+
+    impl Device for Minimal {
+        fn describe(&self) -> serde_json::Value {
+            unimplemented!()
+        }
+        fn fidelity(&self) -> Fidelity {
+            unimplemented!()
+        }
+        fn master_clock_rate(&self) -> u64 {
+            unimplemented!()
+        }
+        fn channels(&self, _dir: Dir) -> Result<usize, DeviceError> {
+            unimplemented!()
+        }
+        fn front_end(&self, _dir: Dir, _chan: usize) -> Result<String, DeviceError> {
+            unimplemented!()
+        }
+        fn serial(&self) -> Result<String, DeviceError> {
+            unimplemented!()
+        }
+        fn set_subdev_spec(&self, _dir: Dir, _markup: &str) -> Result<(), DeviceError> {
+            unimplemented!()
+        }
+        fn rates(&self, _dir: Dir, _chan: usize) -> Result<Vec<(f64, f64, f64)>, DeviceError> {
+            unimplemented!()
+        }
+        fn set_sources(&self, _clock: &str, _time: &str) -> Result<(), DeviceError> {
+            unimplemented!()
+        }
+        fn set_time_zero(&self, _at_next_pps: bool) -> Result<(), DeviceError> {
+            unimplemented!()
+        }
+        fn time_now(&self) -> Result<i64, DeviceError> {
+            unimplemented!()
+        }
+        fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
+            unimplemented!()
+        }
+        fn apply(&self, _dir: Dir, _chan: usize, _s: &Settings) -> Result<Applied, DeviceError> {
+            unimplemented!()
+        }
+        fn rx_open(&self, _stream: usize, _channels: &[usize]) -> Result<(), DeviceError> {
+            unimplemented!()
+        }
+        fn rx_start(&self, _stream: usize, _at: i64) -> Result<(), DeviceError> {
+            unimplemented!()
+        }
+        fn rx_packet_samples(&self, _stream: usize) -> usize {
+            unimplemented!()
+        }
+        fn rx_stop(&self, _stream: usize) -> Result<(), DeviceError> {
+            unimplemented!()
+        }
+        fn rx_recv(&self, _stream: usize, _n: usize, _timeout: Duration, _one_packet: bool) -> RxRecv {
+            unimplemented!()
+        }
+        fn tx_open(&self, _stream: usize, _channels: &[usize]) -> Result<(), DeviceError> {
+            unimplemented!()
+        }
+        fn tx_send(&self, _stream: usize, _samples: &[&[Iq]], _at: Option<i64>, _sob: bool, _eob: bool, _timeout: Duration) -> Result<usize, DeviceError> {
+            unimplemented!()
+        }
+        fn tx_async(&self, _stream: usize, _timeout: Duration) -> Result<Option<TxReport>, DeviceError> {
+            unimplemented!()
+        }
+        fn rx_close(&self, _stream: usize) {
+            unimplemented!()
+        }
+        fn tx_close(&self, _stream: usize) {
+            unimplemented!()
+        }
+        fn close_streams(&self) {
+            unimplemented!()
+        }
+        fn mark_lost(&self) {
+            unimplemented!()
+        }
+        fn raise_thread_priority(&self) -> Result<(), DeviceError> {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn ur_02_the_two_pps_methods_default_to_not_on_this_device() {
+        // UR-2: a device with no such call answers both with an error that is not a loss.
+        let device = Minimal;
+        for (what, error) in [("time_last_pps", device.time_last_pps().unwrap_err()), ("set_time_next_pps", device.set_time_next_pps(ticks(1)).unwrap_err())] {
+            assert!(!error.lost, "{what}'s default is not a loss: {error:?}");
+            assert_eq!(error.device, None, "{what}'s default names no device: {error:?}");
+            assert!(error.message.contains("not on this device"), "{what}'s default: {:?}", error.message);
+        }
+    }
+
+    #[test]
+    fn fake_time_last_pps_is_the_count_at_the_last_whole_host_second() {
+        // UR-33: the latch is the count the device held at the last whole second of its *host*
+        // clock (the creation counts as an edge at count 0), and a change of the count latches
+        // the edge it passes before the change takes effect. The fake counts from its creation,
+        // a fraction of a microsecond after the host clock's zero, so an edge's count is read
+        // from the device at that edge, and the seconds between two edges are asserted exactly.
+        let device = manual(FakeConfig::default());
+        let _guard = device.host().drive();
+        sleep_to(&device, Duration::from_millis(400));
+        assert_eq!(device.time_last_pps().unwrap(), 0, "the creation's edge at count 0, before the first whole host second");
+        sleep_to(&device, Duration::from_secs(1));
+        let edge_1 = device.time_now().unwrap();
+        assert_eq!(device.time_last_pps().unwrap(), edge_1, "the count the clock held at host second 1");
+        sleep_to(&device, Duration::from_secs(2));
+        let edge_2 = device.time_now().unwrap();
+        assert_eq!(device.time_last_pps().unwrap(), edge_2, "the count the clock held at host second 2");
+        assert_eq!(edge_2 - edge_1, ticks(1), "one master-clock second between host seconds 1 and 2");
+        // A count change at 2.9 s latches edge 2 first: at 2.95 s the latch is still that count,
+        // not one re-derived from the count the change set.
+        sleep_to(&device, Duration::from_millis(2_900));
+        device.set_time(ticks(10));
+        sleep_to(&device, Duration::from_millis(2_950));
+        assert_eq!(device.time_last_pps().unwrap(), edge_2, "edge 2's latch, taken before set_time changed the count");
+        // At 3.1 s the latch is the count the device held at host second 3: 10 s set at 2.9 s
+        // plus the 0.1 s that ran to the edge (10 * 200_000_000 + 0.1 * 200_000_000 ticks).
+        sleep_to(&device, Duration::from_millis(3_100));
+        assert_eq!(device.time_last_pps().unwrap(), 2_020_000_000, "10 s at 2.9 s plus the 0.1 s to host second 3");
+        assert_eq!(device.time_now().unwrap(), 2_040_000_000, "the current count, 10 s at 2.9 s plus the 0.2 s to 3.1 s: the latch is not the time now");
+    }
+
+    #[test]
+    fn fake_a_count_change_by_set_time_zero_or_a_step_back_latches_the_edge_it_passes_first() {
+        // UR-33: `set_time_zero` and a `StepBack` are count changes like `set_time`, and latch the edge they pass before they take effect. No `time_last_pps` is read before the
+        // change, so only the change's own latch can hold edge 2's count: a latch derived afterwards from the changed count would be another number.
+        for name in ["set_time_zero", "a StepBack"] {
+            let faults = if name == "a StepBack" { vec![FakeFault::StepBack(Duration::from_millis(2_500), ticks(1))] } else { Vec::new() };
+            let device = &manual(FakeConfig { faults, ..FakeConfig::default() });
+            let _guard = device.host().drive();
+            sleep_to(device, Duration::from_secs(2));
+            let edge_2 = device.time_now().unwrap();
+            sleep_to(device, Duration::from_millis(2_900));
+            if name == "set_time_zero" {
+                device.set_time_zero(false).unwrap();
+            } else {
+                assert_eq!(device.time_now().unwrap(), edge_2 + ticks(1) * 9 / 10 - ticks(1), "the step back fired at this read");
+            }
+            sleep_to(device, Duration::from_millis(2_950));
+            assert_eq!(device.time_last_pps().unwrap(), edge_2, "{name}: edge 2's latch, taken before the count changed");
+        }
+    }
+
+    #[test]
+    fn fake_set_time_next_pps_applies_at_the_host_edge_not_the_device_count_edge() {
+        // UR-33: the arm applies at the next whole second of the *host* clock. The count was
+        // reset at 0.4 s, so its own whole second falls at 1.4 s: the arm must not wait for
+        // that, and the reset must not derive the creation latch from the new count.
+        let device = manual(FakeConfig::default());
+        let _guard = device.host().drive();
+        let at = ticks(12) + ticks(1) / 4; // 12 s + 0.25 s
+        sleep_to(&device, Duration::from_millis(400));
+        device.set_time_zero(false).unwrap();
+        sleep_to(&device, Duration::from_millis(700));
+        device.set_time_next_pps(at).unwrap();
+        sleep_to(&device, Duration::from_millis(990));
+        assert_eq!(device.time_last_pps().unwrap(), 0, "the creation's latch, not one derived from the count reset at 0.4 s (that would be -0.4 s of ticks)");
+        assert_eq!(device.time_now().unwrap(), ticks(1) * 59 / 100, "the old count at 0.99 s: 0.99 - 0.4 s");
+        sleep_to(&device, Duration::from_secs(1));
+        assert_eq!(device.time_now().unwrap(), at, "the arm applies at host second 1, not at the count's own edge at 1.4 s");
+        sleep_to(&device, Duration::from_millis(1_200));
+        assert_eq!(device.time_now().unwrap(), at + ticks(1) / 5, "0.2 s past the edge");
+        assert_eq!(device.time_last_pps().unwrap(), at, "the count at host second 1, the edge the arm applied at");
+    }
+
+    #[test]
+    fn fake_set_time_next_pps_after_a_reset_applies_at_the_next_host_second() {
+        // UR-33: the edge is a whole second of the *host* clock whatever the count. The count was reset at 0.4 s, so at 1.2 s it reads 0.8 s: an arm made then applies at
+        // host second 2, not at the count's second 1 (already passed, which would apply it at once).
+        let device = manual(FakeConfig::default());
+        let _guard = device.host().drive();
+        sleep_to(&device, Duration::from_millis(400));
+        device.set_time_zero(false).unwrap();
+        sleep_to(&device, Duration::from_millis(1_200));
+        device.set_time_next_pps(ticks(30)).unwrap();
+        sleep_to(&device, Duration::from_millis(1_500));
+        assert_eq!(device.time_now().unwrap(), ticks(11) / 10, "the old count, 1.1 s since the reset, before host second 2");
+        sleep_to(&device, Duration::from_secs(2));
+        assert_eq!(device.time_now().unwrap(), ticks(30), "the armed count from host second 2");
+    }
+
+    #[test]
+    fn fake_set_time_next_pps_returns_without_waiting() {
+        // UR-33: the call arms and returns; unlike set_time_zero(true) it does not wait for the edge.
+        let device = manual(FakeConfig::default());
+        let _guard = device.host().drive();
+        sleep_to(&device, Duration::from_millis(500));
+        let before = device.host().now();
+        device.set_time_next_pps(ticks(3)).unwrap();
+        assert_eq!(device.host().now(), before, "the call waited for the edge instead of returning after the arming");
+    }
+
+    #[test]
+    fn fake_set_time_next_pps_twice_before_the_edge_keeps_the_later() {
+        // UR-33: a second arm before the edge replaces the first.
+        let device = manual(FakeConfig::default());
+        let _guard = device.host().drive();
+        sleep_to(&device, Duration::from_millis(300));
+        device.set_time_next_pps(ticks(5)).unwrap();
+        sleep_to(&device, Duration::from_millis(600));
+        device.set_time_next_pps(ticks(7)).unwrap();
+        sleep_to(&device, Duration::from_millis(1_200));
+        assert_eq!(device.time_now().unwrap(), ticks(7) + ticks(1) / 5, "the later arm at host second 1, plus the 0.2 s since");
+    }
+
+    #[test]
+    fn fake_set_time_next_pps_at_a_whole_second_applies_at_the_next_edge() {
+        // UR-33: strictly the next whole second — an arm made at exactly 1.000 s applies at 2.000 s.
+        let device = manual(FakeConfig::default());
+        let _guard = device.host().drive();
+        sleep_to(&device, Duration::from_secs(1));
+        let before = device.time_now().unwrap();
+        device.set_time_next_pps(ticks(4)).unwrap();
+        sleep_to(&device, Duration::from_millis(1_500));
+        assert_eq!(device.time_now().unwrap(), before + ticks(1) / 2, "the old count still runs at 1.5 s: the arm did not apply at the second it was made in");
+        sleep_to(&device, Duration::from_secs(2));
+        assert_eq!(device.time_now().unwrap(), ticks(4), "the arm applies at host second 2");
+    }
+
+    #[test]
+    fn fake_the_latch_of_an_arm_near_the_top_of_the_range_is_its_own_value_at_the_edge_and_an_error_past_it() {
+        // UR-33: an arm of `i64::MAX - 1` latches that value at its edge (the ticks run since it are added to the arm's, not after the clock's base, which overflows first), and a
+        // count past the range is the device's error, not a lost device and not a saturated, plausible latch. One-line wrong change: `arm.ticks + base(at) - base(edge)` (a panic with
+        // the checks on), or `saturating_add` (the second edge answers `i64::MAX`).
+        let device = manual(FakeConfig::default());
+        let _guard = device.host().drive();
+        device.set_time_next_pps(i64::MAX - 1).unwrap();
+        sleep_to(&device, Duration::from_secs(1));
+        assert_eq!(device.time_last_pps().unwrap(), i64::MAX - 1, "the latch at the arm's own edge");
+        sleep_to(&device, Duration::from_secs(2));
+        for (what, read) in [("time_last_pps", device.time_last_pps()), ("time_now", device.time_now())] {
+            let error = read.expect_err(what);
+            assert!(!error.lost && error.message == "fake: the PPS latch is out of range", "{what}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn fake_a_fold_of_an_arm_near_the_bottom_of_the_range_is_an_error_and_changes_nothing() {
+        // UR-33: folding an arm of `i64::MIN + 1` past its edge needs an offset below the range: `set_time_zero` answers the device's error (not a loss), and the pending arm and
+        // the count are as they were. One-line wrong change: `arm.ticks - base(edge)` (a panic with the checks on).
+        let device = manual(FakeConfig::default());
+        let _guard = device.host().drive();
+        device.set_time_next_pps(i64::MIN + 1).unwrap();
+        sleep_to(&device, Duration::from_millis(1_500));
+        let error = device.set_time_zero(false).expect_err("the fold is out of range");
+        assert!(!error.lost && error.message == "fake: the PPS latch is out of range", "{error:?}");
+        assert_eq!(device.time_now().unwrap(), i64::MIN + 1 + ticks(1) / 2, "the arm still pending, its count running from the edge");
+    }
+
+    #[test]
+    fn fake_set_time_zero_cancels_a_pending_arm() {
+        // UR-33: set_time_zero, and a test's set_time, cancel a pending arm.
+        let zeroed = manual(FakeConfig::default());
+        let _guard = zeroed.host().drive();
+        sleep_to(&zeroed, Duration::from_millis(500));
+        zeroed.set_time_next_pps(ticks(6)).unwrap();
+        sleep_to(&zeroed, Duration::from_millis(700));
+        zeroed.set_time_zero(false).unwrap();
+        sleep_to(&zeroed, Duration::from_millis(1_500));
+        assert_eq!(zeroed.time_now().unwrap(), ticks(1) * 8 / 10, "0.8 s since the reset at 0.7 s: the arm did not survive set_time_zero");
+        let moved = manual(FakeConfig::default());
+        let _guard = moved.host().drive();
+        sleep_to(&moved, Duration::from_millis(400));
+        moved.set_time_next_pps(ticks(6)).unwrap();
+        sleep_to(&moved, Duration::from_millis(700));
+        moved.set_time(ticks(3));
+        sleep_to(&moved, Duration::from_millis(1_500));
+        assert_eq!(moved.time_now().unwrap(), ticks(3) + ticks(1) * 8 / 10, "3 s at 0.7 s plus the 0.8 s since: the arm did not survive set_time");
+    }
+
+    #[test]
+    fn fake_pps_calls_answer_a_lost_device_as_lost_and_an_unreachable_one_as_time_now_does() {
+        // UR-33: both calls answer a lost device with `lost: true`, and an unreachable one as
+        // time_now does — a 100 ms control wait and an error that is not a loss.
+        let lost = manual(FakeConfig { faults: vec![FakeFault::Lost(Duration::ZERO)], ..FakeConfig::default() });
+        let _guard = lost.host().drive();
+        for error in [lost.time_last_pps().unwrap_err(), lost.set_time_next_pps(ticks(1)).unwrap_err()] {
+            assert!(error.lost, "a lost device, not a failed call: {error:?}");
+        }
+        let unreachable = manual(FakeConfig { faults: vec![FakeFault::Unreachable(Duration::ZERO)], ..FakeConfig::default() });
+        let _guard = unreachable.host().drive();
+        let expected = unreachable.time_now().unwrap_err();
+        for error in [unreachable.time_last_pps().unwrap_err(), unreachable.set_time_next_pps(ticks(1)).unwrap_err()] {
+            assert!(!error.lost, "an unreachable device is not a loss: {error:?}");
+            assert_eq!(error.message, expected.message, "the error time_now gives an unreachable device");
         }
     }
 }

@@ -74,7 +74,7 @@ fn rig_at(origin: i64, waves: Vec<Vec<Iq>>) -> SwitchRig {
     let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
     let guard = crate::provider::test_support::clock_guard(&device.host());
     device_at(&core, &time, &device, 0);
-    device.tx_open(0, &[0]).unwrap();
+    core.device.tx_open(0, &[0]).unwrap();
     device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
     let (control, cmds) = booking_control_at(&core, origin);
     let clock = tx_clock(&core);

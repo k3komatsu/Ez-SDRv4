@@ -26,7 +26,7 @@ use super::core::booked_stream;
 use super::core::{Clock, Core, lock, stream_key};
 use super::mode::DescriptionExt;
 use super::tx::Held;
-use crate::device::{DeviceError, Dir, Iq, Settings, decimation};
+use crate::device::{Device, DeviceError, Dir, Iq, Settings, decimation};
 use crate::host::HostClock;
 use crate::profile::{DELIVERY_ALLOWANCE_NS, DEVICE_LEAD_NS};
 use ezsdr_radio::Addressed;
@@ -644,14 +644,22 @@ impl Control {
 
     fn check_device(&mut self) {
         if self.reference_monitored && !self.clock_lost {
-            match self.core.device.ref_locked() {
+            // Device 0 until 8b-4 reads one device per poll (UR-27).
+            let polled = 0;
+            match self.core.device.ref_locked_of(polled) {
                 Ok(Some(false)) => {
                     self.clock_lost = true;
                     let payload = serde_json::to_value(ClockLostPayload { reference: ClockReference::Frequency }).expect("a payload");
+                    // The row first, as `device_lost`'s: a Policy that ends the Run on the event cannot reach the Manifest before it.
+                    self.core.timing(json!({ "what": "clock_lost", "device": polled, "at": self.core.now() }));
+                    self.core.probe("clock_lost_row_booked", None);
                     self.core.emit(&self.core.id, kinds::CLOCK_LOST, Severity::Fatal, payload);
                 }
                 Ok(_) => {}
-                Err(error) if error.lost => return self.core.device_lost(&error.message),
+                Err(error) if error.lost => {
+                    self.core.publish_loss(&error);
+                    return;
+                }
                 // Recorded only: a device whose time it can read is not gone (Review T, NB-T1).
                 Err(error) => self.core.timing(json!({ "what": "ref_locked_failed", "error": error.message })),
             }
@@ -662,12 +670,14 @@ impl Control {
         let begun = self.host.now();
         match self.core.device.time_now() {
             Ok(_) => self.failing_since = None,
-            Err(error) if error.lost => self.core.device_lost(&error.message),
+            Err(error) if error.lost => {
+                self.core.publish_loss(&error);
+            }
             Err(error) => {
                 self.core.timing(json!({ "what": "time_read_failed", "error": error.message }));
                 let since = *self.failing_since.get_or_insert(begun);
                 if self.host.now().saturating_sub(since) >= FAILING_FOR {
-                    self.core.device_lost(&format!("UR-29: the device time reads have failed for 1 s: {}", error.message));
+                    self.core.device_lost(error.device, &format!("UR-29: the device time reads have failed for 1 s: {}", error.message));
                 }
             }
         }
@@ -2001,5 +2011,46 @@ mod tests {
         time.advance_to(core.at(end)).unwrap();
         book_value(&mut control, &core, 3, TX_FREQUENCY, frequency(2.5e9), None);
         assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty(), "at the moved end the value is accepted");
+    }
+
+    #[test]
+    fn ur_27_the_clock_lost_row_is_booked_before_the_event_is_emitted() {
+        // UR-27: a Policy that ends the Run on `CLOCK_LOST` must find the `clock_lost` row in the Manifest, so the row is booked first. The probe sits between the two statements:
+        // the row is there and the event is not yet delivered. One-line wrong change: the two statements swapped: the probe sees the event and no row.
+        use crate::bundle::test_leaf::RecSpy;
+        let leaf = RecSpy::new("a", crate::host::HostClock::manual(), 200_000_000, ezsdr_kernel::module_api::Fidelity::NONE, 2, 2);
+        leaf.set_ref_locked(Ok(Some(false)));
+        let (core, _time, events) = crate::provider::test_support::rig_on_bundle(Arc::new(crate::Bundle::new(vec![leaf.clone()]).unwrap()));
+        let mut control = control(&core, &[]);
+        control.reference_monitored = true;
+        let _drive = core.device.host().drive();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let (probed, probe_core, probe_events) = (seen.clone(), core.clone(), events.clone());
+        crate::provider::test_support::probe(&core, "clock_lost_row_booked", move |_| {
+            let rows = lock(&probe_core.rec).timing.iter().filter(|row| row["what"] == "clock_lost").count();
+            *probed.lock().unwrap() = Some((rows, events_of(&probe_events, kinds::CLOCK_LOST).len()));
+        });
+        control.check_device();
+        assert_eq!(*seen.lock().unwrap(), Some((1, 0)), "at the probe: one row, no event yet");
+        assert_eq!(events_of(&events, kinds::CLOCK_LOST).len(), 1, "the event follows the row");
+    }
+
+    #[test]
+    fn ur_29_time_reads_failing_for_a_second_publish_the_loss_with_the_failing_device() {
+        // UR-29, UR-2: the time read is device 0's, and the loss published after a second of failed reads names the device the failed read named (never none).
+        use crate::bundle::test_leaf::RecSpy;
+        let leaf = RecSpy::new("a", crate::host::HostClock::manual(), 200_000_000, ezsdr_kernel::module_api::Fidelity::NONE, 2, 2);
+        let (core, _time, _events) = crate::provider::test_support::rig_on_bundle(Arc::new(crate::Bundle::new(vec![leaf.clone()]).unwrap()));
+        let mut control = control(&core, &[]);
+        let _drive = core.device.host().drive();
+        for _ in 0..2 {
+            leaf.fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
+        }
+        control.check_device();
+        assert!(!core.is_lost(), "one failed read is not a loss");
+        core.device.host().sleep(FAILING_FOR);
+        control.check_device();
+        assert!(core.is_lost(), "reads that failed for a second are a loss");
+        assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(0)), "the loss names the device whose read failed");
     }
 }

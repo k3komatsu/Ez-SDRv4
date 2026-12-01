@@ -225,7 +225,7 @@ fn n99_u7_a_stop_or_a_loss_that_comes_during_the_send_is_not_undone_by_its_aband
             let (c, t, d) = (core.clone(), time.clone(), device.clone());
             probe(&core, "tx_send_planned", move |_| {
                 device_at(&c, &t, &d, c.ticks(500_000_000));
-                if loss { c.device_lost("n99") } else { stop_by(&c) }
+                if loss { c.device_lost(Some(0), "n99") } else { stop_by(&c) }
             });
         }
         turns(&core, &time, &device, &mut tx, 0, 1, 1);
@@ -247,7 +247,7 @@ fn n99_u8_a_halt_the_owner_has_not_read_is_not_undone_by_a_report_driven_abandon
         at(&rig, rig.core.ticks(11_500_000));
         match halt {
             0 => stop_receipt(&mut rig),
-            1 => rig.core.device_lost("n99"),
+            1 => rig.core.device_lost(Some(0), "n99"),
             _ => {}
         }
         underflow(&mut rig);

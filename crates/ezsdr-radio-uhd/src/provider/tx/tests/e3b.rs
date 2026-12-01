@@ -465,10 +465,10 @@ fn e3b_c3_the_chain_through_its_lifecycles() {
         let mut lines = vec![format!("pending: {}", state_line(&tx, &device))];
         match how {
             1 => stop_streams(&core),
-            2 => core.device_lost("test loss before the reopen"),
+            2 => core.device_lost(Some(0), "test loss before the reopen"),
             3 | 4 => {
                 let owner = core.clone();
-                probe(&core, "tx_reopen_done", move |_| if how == 3 { stop_streams(&owner) } else { owner.device_lost("test loss in flight") });
+                probe(&core, "tx_reopen_done", move |_| if how == 3 { stop_streams(&owner) } else { owner.device_lost(Some(0), "test loss in flight") });
             }
             _ => {}
         }
@@ -496,7 +496,7 @@ fn e3b_c3_the_chain_through_its_lifecycles() {
     poke_open_device(&mut tx, 1_000_000, 5_100, true);
     poke_front(&mut tx, clock, 5_000);
     let mut lines = vec![format!("running: {}", state_line(&tx, &device))];
-    core.device_lost("test loss");
+    core.device_lost(Some(0), "test loss");
     assert!(!tx.step());
     lines.push(format!("lost: {}", state_line(&tx, &device)));
     cases.check("a loss found by a step", lines);
@@ -1029,7 +1029,7 @@ fn e3b_c3c_a_loss_found_while_the_open_burst_ends() {
     poke_front(&mut tx, clock, 5_000);
     poke_reopen_needed(&mut tx);
     assert_eq!(dev_line(&tx), "burst true first Some(1000000) next Some(5100) tail true front Some(5000) recovery true");
-    core.device_lost("test loss");
+    core.device_lost(Some(0), "test loss");
     tx.end_open(true);
     assert_eq!(dev_line(&tx), "burst false first None next None tail false front Some(5000) recovery false");
     assert!(sends(&device).is_empty(), "a lost device is sent no close");

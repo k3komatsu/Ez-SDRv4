@@ -94,7 +94,7 @@ fn ur_22_stop_and_loss_at_the_retry_boundary_release_the_claim() {
                 if stop {
                     lock(&core.streams).stop = Some((core.now(), StopMode::Orderly));
                 } else {
-                    core.device_lost("test loss at the retry boundary");
+                    core.device_lost(Some(0), "test loss at the retry boundary");
                 }
             });
         }

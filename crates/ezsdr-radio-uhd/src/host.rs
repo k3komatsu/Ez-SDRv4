@@ -283,6 +283,11 @@ impl HostClock {
         HostClock { inner: Arc::new(Inner { origin: Instant::now(), signal: (Mutex::new(0), Condvar::new()), manual, next_lock: AtomicU64::new(0) }) }
     }
 
+    /// Whether `other` is this very clock (clones of one `HostClock` share it): the `Bundle` refuses leaves that read different clocks (UR-2).
+    pub fn same_clock(&self, other: &HostClock) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Whether this is a manual clock.
     pub fn is_manual(&self) -> bool {
         self.inner.manual.is_some()

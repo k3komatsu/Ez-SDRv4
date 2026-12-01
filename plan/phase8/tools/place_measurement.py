@@ -6,7 +6,7 @@
 
 RECORD is the raw `measurement.json` of a `run-record.sh` run (it has `observations`). CONDITIONS is that session's
 `bench/<session>/conditions.json`: its date names the file and its `boards` give the real `selector.args`, which the bench's
-records replace with the fake's `type=fake-rig`.
+records replace with the fake's `type=fake-rig`; it is written as a one-element list (the binding's `args` form, UR-5).
 
 Refuses a bench copy (`bench_copy`), a replacement that fails to serialize leaves the old file, and a record that is not: from hardware, `load: none`, with the keys the code has now, written by the code it has now (the
 files that define a record are unchanged between the record's commit and HEAD), the only one for its (board serial, layout)
@@ -172,7 +172,7 @@ def place(record_path, conditions_path, dest, replace=False, args=None, root=ROO
             same.append(path)
     if same and not replace:
         raise Refused(f"{serial} with this layout is already placed ({', '.join(os.path.basename(p) for p in same)}); one per (board, layout): use --replace")
-    record["selector"] = {**selector, "args": args or real_args(conditions, serial)}
+    record["selector"] = {**selector, "args": [args or real_args(conditions, serial)]}
     record["observations"] = []
     name = f"{conditions['session'][:10]}-{serial}-{tag_of(selector)}.json"
     target = os.path.join(dest, name)
@@ -207,7 +207,7 @@ def self_test():
         record = {
             "schema": "ezsdr.radio.measurement.v1", "source": "hardware", "load": "none", "commit": "0" * 40, "observations": [],
             "profile": {"name": "x3xx"}, "device": {"serial": "S1", "mboard": "X300"},
-            "selector": {"args": "type=fake-rig", "id": "usrp", "link_gbps": [10], "rx": ["0:A:obx:0"], "tx": ["0:A:obx:0"]},
+            "selector": {"args": ["type=fake-rig"], "id": "usrp", "link_gbps": [10], "rx": ["0:A:obx:0"], "tx": ["0:A:obx:0"]},
             "conditions": [{"id": "rx-10msps", "streams": [], "concurrent": [], "reopened": False}, {"id": "restart-retune", "streams": [], "concurrent": [], "reopened": False}],
             "values": [{"status": "unmeasured", "key": k, "reason": "x"} for k in sorted(want)],
         }
@@ -276,7 +276,7 @@ def self_test():
         target = place(write("r.json", {**record, "observations": [{"name": "not_compared_a", "row": {"v": 1.5}}, {"name": "n"}]}), cond, dest, reviewed="blocker is a known stall")
         placed = json.load(open(target))
         assert os.path.basename(target) == "2026-11-27-S1-a-obx.json", target
-        assert placed["observations"] == [] and placed["selector"]["args"] == "addr=192.168.40.36" and placed["selector"]["id"] == "usrp", placed["selector"]
+        assert placed["observations"] == [] and placed["selector"]["args"] == ["addr=192.168.40.36"] and placed["selector"]["id"] == "usrp", placed["selector"]
         assert oct(os.stat(target).st_mode & 0o777) == "0o644"
         refused(record, "already placed")
         # a refused replacement leaves the old file intact
@@ -285,7 +285,7 @@ def self_test():
         refused({**record, "note": "@@RAW0@@", "values": [{**record["values"][0], "x": 1.5}] + record["values"][1:]}, "@@RAW", replace=True)
         assert open(old).read() == old_text and glob.glob(os.path.join(dest, "*.tmp")) == []
         place(write("r.json", record), cond, dest, replace=True, args="addr=1.2.3.4")
-        assert [json.load(open(p))["selector"]["args"] for p in glob.glob(os.path.join(dest, "*.json"))] == ["addr=1.2.3.4"]
+        assert [json.load(open(p))["selector"]["args"] for p in glob.glob(os.path.join(dest, "*.json"))] == [["addr=1.2.3.4"]]
         # nothing but selector.args and observations changes: a float of 17 digits and a long exponent keep their text
         text = json.dumps({**record, "observations": [{"name": "not_compared_n"}]}).replace('"reason": "x"}', '"reason": "x", "worst": 9007199254740993.0, "t": 1.0e-7, "n": 5}', 1)
         assert "9007199254740993.0" in text

@@ -51,6 +51,7 @@ pub mod mt3_two;
 pub mod n47;
 pub mod n47s5;
 pub mod observations;
+pub mod pps;
 pub mod probe_device;
 pub mod raw;
 pub mod rig;
@@ -110,7 +111,7 @@ pub fn board_of(device: &dyn Device) -> ezsdr_radio::x3xx::Board {
 pub fn layout_of(device: &dyn Device) -> (Json, Json) {
     let first = board_of(device);
     let elements = |dir: ezsdr_radio_uhd::Dir| -> Json {
-        let boards: Vec<&'static str> = (0..device.channels(dir))
+        let boards: Vec<&'static str> = (0..device.channels(dir).unwrap())
             .map_while(|chan| device.front_end(dir, chan).ok().and_then(|name| ezsdr_radio::x3xx::Board::of_front_end(&name)))
             .take_while(|board| *board == first)
             .map(|board| board.name())
@@ -284,7 +285,7 @@ pub fn bench_profile(device: &dyn Device, dir: &TempDir, selector: Json, environ
 /// binding, the Authority and `ezsdr.rf_path` differ from the Mock profile).
 pub fn profile(dir: &TempDir, selector: Json, environment: Json, session: bool) -> Json {
     let mut radio_selector = json!({
-        "args": ARGS, "id": "usrp",
+        "args": [ARGS], "id": "usrp",
         "rx": ["0:A:ubx:0"],
         "tx": ["0:A:ubx:0"]
     });
@@ -417,23 +418,21 @@ pub fn assembly_with_authority(
     registry.register_link_descriptor(ezsdr_link_host::link_descriptor()).unwrap();
     let sink = ezsdr_kernel::module_api::Factories { sink: true, ..Default::default() };
     registry.register(ezsdr_sink_capture::descriptor(), sink).unwrap();
+    // One `Bundle` for the Authority and the radio, as the server builds it (UR-4).
+    let bundle = ezsdr_radio_uhd::Bundle::one(device);
     let clocks = Arc::new(ClockRegistry::new());
     let radio = &profile.bindings[&Ident::parse("radio").unwrap()];
-    let selector = |name: &str| match radio.selector.get(&Ident::parse(name).unwrap()) {
-        Some(Value::Scalar(Scalar::Str(s))) => s.clone(),
-        _ => "internal".to_owned(),
-    };
+    let one = ezsdr_radio_uhd::one_device(radio).unwrap();
     let authority_args = match profile.bindings[&profile.authority].selector.get(&Ident::parse("authority_args").unwrap()) {
         Some(Value::Scalar(Scalar::Str(s))) => s.clone(),
-        _ => selector("args"),
+        _ => one.args.clone(),
     };
     // UR-7: the reference PLL misses its lock on about 4% of opens (handoff §6.2); try up to three more times, a second apart.
-    let authority =
-        open_with_pll_retries(|| DeviceAuthority::new(device.clone(), clocks.clone(), &selector("clock_source"), &selector("time_source"), &authority_args), 3, Wall::from_secs(1)).unwrap();
+    let authority = open_with_pll_retries(|| DeviceAuthority::new(bundle.clone(), clocks.clone(), &one.clock_source, &one.time_source, &authority_args), 3, Wall::from_secs(1)).unwrap();
     let mut clean = radio.clone();
     clean.selector.remove(&Ident::parse("authority_args").unwrap());
     let mut providers: BTreeMap<Ident, Box<dyn Provider>> = BTreeMap::new();
-    providers.insert(Ident::parse("radio").unwrap(), Box::new(adjust(UhdRadio::from_binding(&clean, device).unwrap())));
+    providers.insert(Ident::parse("radio").unwrap(), Box::new(adjust(UhdRadio::from_binding(&clean, bundle).unwrap())));
     let mut sinks: BTreeMap<Ident, Box<dyn Sink>> = BTreeMap::new();
     for (name, binding) in &profile.bindings {
         if binding.module.id.as_str() == "ezsdr.sink.capture" {

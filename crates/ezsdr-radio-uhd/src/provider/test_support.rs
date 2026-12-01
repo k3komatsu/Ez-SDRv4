@@ -1,5 +1,6 @@
 //! A controlled Provider clock for command-order tests without host deadlines.
 use super::core::{Core, DEFAULT_RECORD_ROWS};
+use crate::bundle::Bundle;
 use crate::device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, Iq, RxRecv, Settings, TxReport};
 use crate::host::{ClockMode, HostClock};
 use crate::profile::RESUME_MARGIN_NS;
@@ -106,13 +107,38 @@ fn rig_on_description_links_with_margin(
     description: ezsdr_radio::channels::Description,
     margin_ns: i64,
 ) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_description_links_with_sink(device, links, inputs, description, margin_ns, |collector| collector)
+    rig_on_bundle_description(Bundle::one(device), links, inputs, description, margin_ns, |collector| collector)
 }
 
 /// `rig_on_description_links_with_margin` whose `Core` is given `sink`'s view of the collector,
 /// so a test can tap the `EventSink` boundary (UR-20's order test).
 fn rig_on_description_links_with_sink(
     device: Arc<dyn Device>,
+    links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+    inputs: BTreeMap<ContentHash, Arc<[u8]>>,
+    description: ezsdr_radio::channels::Description,
+    margin_ns: i64,
+    sink: impl FnOnce(Arc<EventCollector>) -> Arc<dyn EventSink>,
+) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
+    rig_on_bundle_description(Bundle::one(device), links, inputs, description, margin_ns, sink)
+}
+
+/// `rig_on`'s reverse: a rig on a ready `Bundle`, with the default description (`block_len` 2 000), no inputs and no links.
+pub(super) fn rig_on_bundle(bundle: Arc<Bundle>) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
+    rig_on_bundle_description(bundle, vec![Vec::new()], BTreeMap::new(), default_description(2_000), RESUME_MARGIN_NS, |collector| collector)
+}
+
+/// A rig on the `Bundle` the radio under test was built on, as the server shares one `Bundle` between the Provider and its Core: a loss then marks the device once.
+pub(super) fn rig_on_bundle_links(
+    bundle: Arc<Bundle>,
+    links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+    description: ezsdr_radio::channels::Description,
+) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
+    rig_on_bundle_description(bundle, links, BTreeMap::new(), description, RESUME_MARGIN_NS, |collector| collector)
+}
+
+fn rig_on_bundle_description(
+    bundle: Arc<Bundle>,
     links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
     inputs: BTreeMap<ContentHash, Arc<[u8]>>,
     description: ezsdr_radio::channels::Description,
@@ -132,7 +158,7 @@ fn rig_on_description_links_with_sink(
         .flat_map(|s| kinds.kinds().into_iter().map(move |k| (EventSource::Node { node: ResourceId::parse(s).unwrap() }, k)))
         .collect();
     let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 4096, &Policy::default()));
-    let core = core_on(device, clocks, time.clone(), sink(events.clone()), inputs, links, description, margin_ns);
+    let core = core_on(bundle, clocks, time.clone(), sink(events.clone()), inputs, links, description, margin_ns);
     (core, time, events)
 }
 
@@ -166,7 +192,7 @@ pub(super) fn rig_with_links_on(
 /// The rig's `Core` on `sink`.
 #[allow(clippy::too_many_arguments)]
 fn core_on(
-    device: Arc<dyn Device>,
+    bundle: Arc<Bundle>,
     clocks: Arc<ClockRegistry>,
     time: Arc<ManualTimeAuthority>,
     events: Arc<dyn EventSink>,
@@ -177,7 +203,7 @@ fn core_on(
 ) -> Arc<Core> {
     let root = time.primary_root();
     Arc::new(
-        Core::new(device, ResourceId::parse("usrp").unwrap(), root, time, clocks, events, Arc::new(inputs), links, description, DEFAULT_RECORD_ROWS, margin_ns)
+        Core::new(bundle, ResourceId::parse("usrp").unwrap(), root, time, clocks, events, Arc::new(inputs), links, description, DEFAULT_RECORD_ROWS, margin_ns)
             .expect("the rx node is inside the instance root"),
     )
 }
@@ -714,7 +740,7 @@ impl Device for LockSpy {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, crate::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -737,6 +763,12 @@ impl Device for LockSpy {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
@@ -862,7 +894,7 @@ impl Device for ApplyFails {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, crate::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -886,13 +918,23 @@ impl Device for ApplyFails {
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
     }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
+    }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
     }
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         self.attempts.lock().unwrap().push((dir, chan));
         if dir == self.dir && self.chan.is_none_or(|want| want == chan) && !self.fired.swap(true, Ordering::SeqCst) {
-            return if self.lost { Err(DeviceError { lost: true, message: "test: scripted loss on an apply".to_owned() }) } else { Err(DeviceError::failed("test: scripted refusal of an apply")) };
+            return if self.lost {
+                Err(DeviceError { lost: true, message: "test: scripted loss on an apply".to_owned(), device: None })
+            } else {
+                Err(DeviceError::failed("test: scripted refusal of an apply"))
+            };
         }
         self.inner.apply(dir, chan, s)
     }
@@ -978,7 +1020,7 @@ impl Device for HoldApply {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, crate::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -1001,6 +1043,12 @@ impl Device for HoldApply {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
@@ -1097,7 +1145,7 @@ impl Device for ReportFeed {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, crate::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -1120,6 +1168,12 @@ impl Device for ReportFeed {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
@@ -1244,7 +1298,7 @@ impl Device for TxSpy {
     fn master_clock_rate(&self) -> u64 {
         self.inner.master_clock_rate()
     }
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, crate::DeviceError> {
         self.inner.channels(dir)
     }
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -1267,6 +1321,12 @@ impl Device for TxSpy {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
@@ -1342,6 +1402,20 @@ impl Device for TxSpy {
             _ => Ok(()),
         }
     }
+}
+
+/// UR-29: the events delivered so far hold exactly one `DEVICE_LOST`, whose message is `named` (it begins `device <i>: `, or `device unknown: ` for `None`), and `core` holds exactly one
+/// `device_lost` row, with `device` and the message without that name.
+pub(super) fn assert_one_device_lost(core: &Core, events: &EventCollector, named: &str, device: Option<usize>) {
+    let delivered = events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
+    let lost: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == ezsdr_kernel::event::EventKind::DEVICE_LOST).collect();
+    assert_eq!(lost.len(), 1, "{delivered:?}");
+    assert_eq!(lost[0].payload["message"], named);
+    let rows: Vec<_> = crate::provider::core::lock(&core.rec).timing.iter().filter(|row| row["what"] == "device_lost").cloned().collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["device"], serde_json::json!(device), "{rows:?}");
+    let prefix = device.map_or_else(|| "device unknown: ".to_owned(), |i| format!("device {i}: "));
+    assert_eq!(named, format!("{prefix}{}", rows[0]["message"].as_str().unwrap()), "the row's message is the event's without the name");
 }
 
 #[cfg(test)]

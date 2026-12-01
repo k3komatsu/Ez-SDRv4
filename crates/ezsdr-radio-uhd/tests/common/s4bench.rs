@@ -504,7 +504,7 @@ pub fn s5_rx_start_lead(device: &Arc<dyn Device>, plan: &MeasurementPlan) -> Lea
 /// Widens the receive map to both slots when the earlier passes left UHD's receive map at slot A alone (UHD's channel count is its subdev spec's,
 /// UR-5); the Module sets its own map at every open, so nothing restores it afterwards.
 fn widen_rx_map(device: &dyn Device) -> Result<(), String> {
-    if device.channels(ezsdr_radio_uhd::Dir::Rx) >= 2 {
+    if device.channels(ezsdr_radio_uhd::Dir::Rx).unwrap() >= 2 {
         return Ok(());
     }
     device.set_subdev_spec(ezsdr_radio_uhd::Dir::Rx, "A:0 B:0").map_err(|error| format!("widening the receive map to \"A:0 B:0\" failed: {error}"))
@@ -512,7 +512,7 @@ fn widen_rx_map(device: &dyn Device) -> Result<(), String> {
 
 /// The layout the S5 two-channel receive pass runs on: the device's own first two receive front ends, receive on both slots and transmit on slot A only.
 pub fn s5_two_channel_selector(device: &dyn Device) -> Result<Json, String> {
-    let channels = device.channels(ezsdr_radio_uhd::Dir::Rx);
+    let channels = device.channels(ezsdr_radio_uhd::Dir::Rx).unwrap();
     if channels < 2 {
         return Err(format!("the device has {channels} receive channel(s)"));
     }

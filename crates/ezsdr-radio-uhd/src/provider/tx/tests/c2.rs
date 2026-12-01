@@ -535,7 +535,7 @@ fn c2_s23_a_worker_that_panics_in_the_boundary_send_leaves_the_row_uncertain_at_
             })
         }));
         assert!(panicked.is_err());
-        core.device_lost("a Provider thread panicked");
+        core.device_lost(None, "a Provider thread panicked");
         assert_eq!(switch_row(&core, 0)["outcome"], if stopped_before_b { "cancelled" } else { "pending" }, "stopped before b {stopped_before_b}");
         core.settle_unresolved_switches();
         assert_eq!(switch_row(&core, 0)["outcome"], o::switch_outcome_at_close(B, stopped_before_b.then_some(B)).as_str(), "stopped before b {stopped_before_b}");

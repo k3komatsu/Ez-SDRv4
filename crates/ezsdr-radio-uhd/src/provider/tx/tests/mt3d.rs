@@ -747,7 +747,7 @@ fn mt3d_provider_stop_and_a_loss_in_the_gap_send_nothing_and_tell_nothing() {
         emitted(&rig.events);
         let sends = tx_sends(&rig.device).len();
         if lost {
-            rig.core.device_lost("scripted loss in the gap");
+            rig.core.device_lost(Some(0), "scripted loss in the gap");
             for ms in [23, 24, 33] {
                 at(&rig, ms * MS);
                 assert!(!rig.tx.step(), "a lost device has nothing to do");
@@ -1312,7 +1312,7 @@ fn mt3d_a_halt_in_the_gap_after_a_switch_replaced_the_repeat_sends_nothing_and_c
                 at(&rig, t + MS);
                 rig.tx.pass();
             }
-            _ => core.device_lost("scripted loss in the gap"),
+            _ => core.device_lost(Some(0), "scripted loss in the gap"),
         }
         sweep(&mut rig, 13, 23);
         assert_eq!(tx_sends(&rig.device).len(), sends, "{halt}: {:?}", rig.device.calls());

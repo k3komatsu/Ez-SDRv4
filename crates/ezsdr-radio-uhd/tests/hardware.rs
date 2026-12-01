@@ -43,7 +43,7 @@ fn hw_b1_probe() {
     println!("B1 board: {}", board.name());
     let (rx, tx) = layout_of(&*device);
     for (dir, elements) in [(Dir::Rx, &rx), (Dir::Tx, &tx)] {
-        let have = device.channels(dir);
+        let have = device.channels(dir).unwrap();
         let need = elements.as_array().map_or(0, Vec::len);
         let names: Vec<_> = (0..have).map(|chan| device.front_end(dir, chan)).collect();
         println!("B1 {dir:?}: {have} channels, front ends {names:?}");
@@ -65,7 +65,7 @@ fn hw_b1_probe() {
         last = now;
     }
     // What a Session would inherit if nothing configured the transmitter (UR-25).
-    for chan in 0..device.channels(Dir::Tx) {
+    for chan in 0..device.channels(Dir::Tx).unwrap() {
         println!("B1 tx {chan}: {:?}", device.apply(Dir::Tx, chan, &Settings::default()));
     }
 }
@@ -74,7 +74,7 @@ fn hw_b1_probe() {
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_b2_authority() {
     let device = usrp();
-    let authority = DeviceAuthority::new(device.clone(), Arc::new(ClockRegistry::new()), "internal", "internal", &args()).unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", &args()).unwrap();
     let (time, root) = (authority.time(), authority.root());
     let mut late = Vec::new();
     for _ in 0..100 {
@@ -301,11 +301,11 @@ fn hw_b9_usrp2_probe() {
     let binding = serde_json::from_value(serde_json::json!({
         "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
         "profile": x3xx(),
-        "selector": { "args": args(), "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
+        "selector": { "args": [args()], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }
     }))
     .unwrap();
     let name = ezsdr_radio::x3xx::PROFILE;
-    let refused = UhdRadio::from_binding(&binding, device).err().expect("UR-5 refuses a USRP2");
+    let refused = UhdRadio::from_binding(&binding, ezsdr_radio_uhd::Bundle::one(device)).err().expect("UR-5 refuses a USRP2");
     println!("B9 UR-5: {}", refused.message);
     assert!(refused.message.starts_with(&format!("UR-5: profile {name} needs a 200 MHz master clock")));
 }
@@ -738,7 +738,7 @@ fn raw_uhd() -> Arc<ezsdr_radio_uhd::UhdDevice> {
         // channel exists (a one-board device has none).
         for dir in [Dir::Rx, Dir::Tx] {
             device.set_subdev_spec(dir, "A:0 B:0").expect("the two boards, as channels 0 and 1");
-            assert!(device.channels(dir) > d9_channel(), "channel {} is not in the device's spec", d9_channel());
+            assert!(device.channels(dir).unwrap() > d9_channel(), "channel {} is not in the device's spec", d9_channel());
         }
     }
     set_sources_with_pll_retries(&*device, "internal", "internal").unwrap();
@@ -1226,7 +1226,7 @@ fn hw_b9_transmit_only_session() {
 fn hw_b2_drift_60s() {
     // UR-8's INFERRED drift bound: the device against the host over 60 s, every 10 s.
     let device = usrp();
-    let authority = DeviceAuthority::new(device.clone(), Arc::new(ClockRegistry::new()), "internal", "internal", &args()).unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", &args()).unwrap();
     let (time, root) = (authority.time(), authority.root());
     let begun = Instant::now();
     let (ours, theirs) = (time.now(root).unwrap().ticks_in(root).unwrap(), device.time_now().unwrap());
@@ -1571,7 +1571,7 @@ fn restore_raw_probe(device: &dyn Device) -> Json {
     device.tx_close(0);
     let mut applied = Vec::new();
     for (dir, antenna) in [(Dir::Rx, "RX2"), (Dir::Tx, "TX/RX")] {
-        for chan in 0..device.channels(dir) {
+        for chan in 0..device.channels(dir).unwrap() {
             let settings = Settings { rate: Some(1e6), freq: Some(1e9), gain: Some(0.0), antenna: Some(antenna.to_owned()) };
             match device.apply(dir, chan, &settings) {
                 Ok(readback) => {
@@ -1743,9 +1743,9 @@ fn hw_mt3_c5_two_channel_late_start() {
         let device = raw();
         pin_slot_a(&*device);
         assert_eq!(d9_channel(), 0, "C5 opens both slots itself (channels 0 and 1): EZSDR_D9_CHANNEL stays unset");
-        let front_ends: Vec<Option<String>> = (0..device.channels(Dir::Tx).min(2)).map(|channel| device.front_end(Dir::Tx, channel).ok()).collect();
+        let front_ends: Vec<Option<String>> = (0..device.channels(Dir::Tx).unwrap().min(2)).map(|channel| device.front_end(Dir::Tx, channel).ok()).collect();
         let confirmed = std::env::var(SLOT_B_CONFIRMED).is_ok_and(|value| value == "1");
-        let gate = two_channel_gate(&front_ends, confirmed).and_then(|()| if device.channels(Dir::Rx) >= 2 { Ok(()) } else { Err("the receive side has fewer than two channels".to_owned()) });
+        let gate = two_channel_gate(&front_ends, confirmed).and_then(|()| if device.channels(Dir::Rx).unwrap() >= 2 { Ok(()) } else { Err("the receive side has fewer than two channels".to_owned()) });
         if let Err(reason) = gate {
             println!("MT3 C5 NOT RUNNABLE: {reason}");
             panic!("C5 is not runnable (INCONCLUSIVE, nothing was transmitted): {reason}");
@@ -2305,12 +2305,12 @@ fn hw_ur17_receive_call_duration() {
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_h4_load() {
     let guard = measurement::open_record_guard(|| ezsdr_radio_uhd::open(&args()).expect("the USRP opens"));
-    if guard.channels(Dir::Rx) == 0 || guard.channels(Dir::Tx) == 0 {
+    if guard.channels(Dir::Rx).unwrap() == 0 || guard.channels(Dir::Tx).unwrap() == 0 {
         measurement::push_raw_observation(
             "hw_h4_load",
             1,
             serde_json::json!({
-                "status": "skipped_no_rx_tx_pair", "rx_channels": guard.channels(Dir::Rx), "tx_channels": guard.channels(Dir::Tx),
+                "status": "skipped_no_rx_tx_pair", "rx_channels": guard.channels(Dir::Rx).unwrap(), "tx_channels": guard.channels(Dir::Tx).unwrap(),
             }),
         );
         return;
@@ -4237,4 +4237,28 @@ fn hw_c7_storm() {
             common::c7_cells::run_storm(device.clone(), &|dir| bench_profile(&*device, dir, serde_json::json!({}), bench_envelope(&*device), true), &board_label, common::c7::HW_PERIOD_US, false);
         assert!(failures.is_empty(), "C7 storm: {failures:?}");
     });
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_pps_arm_applies_at_the_next_edge() {
+    // UR-34, A10: an X3xx armed with a distinctive fractional value at an observed edge holds
+    // exactly it from the next edge on, while `time_now` runs on from it; `time_now` must not move before that edge (step 3 reads it inside the window and can fail on the clock). The helper observes
+    // the edge itself and judges only reads and calls that fell inside their windows: a delay
+    // that moved one across an edge repeats the attempt and ends INCONCLUSIVE, never FAIL (read
+    // the VERDICT line). The verdict's clock is `started`, and `sleep_until` only ever sleeps forward.
+    let device = usrp();
+    let started = Instant::now();
+    let now = move || started.elapsed();
+    let sleep_until = |t: Wall| {
+        let at = started.elapsed();
+        if t > at {
+            std::thread::sleep(t - at);
+        }
+    };
+    match common::pps::pps_arm_applies_at_the_next_edge(&*device, &now, &sleep_until) {
+        common::pps::Outcome::Pass => println!("A10 VERDICT: PASS: set_time_next_pps held exactly from the next PPS edge"),
+        common::pps::Outcome::Fail(error) => panic!("A10 VERDICT: FAIL: {error}"),
+        common::pps::Outcome::Inconclusive(reason) => panic!("A10 VERDICT: INCONCLUSIVE (a scheduling delay, not a FAIL): {reason}"),
+    }
 }

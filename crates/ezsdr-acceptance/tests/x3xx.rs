@@ -26,7 +26,7 @@ fn mock_binding(selector: BTreeMap<Ident, Value>) -> Binding {
 }
 
 fn uhd_binding(mut selector: BTreeMap<Ident, Value>) -> Binding {
-    selector.insert(Ident::parse("args").unwrap(), Value::from("type=fake".to_owned()));
+    selector.insert(Ident::parse("args").unwrap(), Value::List(vec![Scalar::from("type=fake")]));
     Binding {
         module: ModuleRef { id: ModuleId::parse("ezsdr.radio.uhd").unwrap(), version: Version::new(0, 4, 0) },
         selector,
@@ -74,7 +74,7 @@ fn d3_the_two_providers_describe_one_layout_alike() {
         let selector = ezsdr_acceptance::layout::x3xx_selector(&elements, &elements);
         let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec![front, front], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
-        let uhd = UhdRadio::from_binding(&uhd_binding(selector), device).unwrap();
+        let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
         let mock_capabilities = &mock.instance().tree.capabilities;
         let uhd_capabilities = &uhd.instance().tree.capabilities;
         for name in BOARD_KEYS {
@@ -104,7 +104,7 @@ fn d3_the_two_providers_refuse_a_transmit_rate_below_one_msps_alike() {
     let selector = ezsdr_acceptance::layout::x3xx_selector(&elements, &elements);
     let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["UBX", "UBX"], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
-    let uhd = UhdRadio::from_binding(&uhd_binding(selector), device).unwrap();
+    let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
     let tx = Key::parse("radio.tx.s0.sample_rate_hz").unwrap();
     for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
         let CapabilityValue::AnyOf { values } = &provider.instance().tree.capabilities[&tx] else { panic!("a rate grid is AnyOf") };
@@ -133,7 +133,7 @@ fn d3_a_named_selector_gives_each_provider_its_unnamed_description() {
         let named_out = vec![format!("0:A:{board}:0#out"), format!("0:B:{board}:0")];
         let device = || Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec![front, front], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
         let mock = |rx: &[String], tx: &[String]| MockRadio::from_binding(&mock_binding(ezsdr_acceptance::layout::x3xx_selector(rx, tx))).unwrap();
-        let uhd = |rx: &[String], tx: &[String]| UhdRadio::from_binding(&uhd_binding(ezsdr_acceptance::layout::x3xx_selector(rx, tx)), device()).unwrap();
+        let uhd = |rx: &[String], tx: &[String]| UhdRadio::from_binding(&uhd_binding(ezsdr_acceptance::layout::x3xx_selector(rx, tx)), ezsdr_radio_uhd::Bundle::one(device())).unwrap();
         let (plain_mock, named_mock) = (mock(&plain, &plain), mock(&named, &named_out));
         let (plain_uhd, named_uhd) = (uhd(&plain, &plain), uhd(&named, &named_out));
         assert_eq!(plain_mock.instance().tree, named_mock.instance().tree, "{board}: MockRadio's tree");
@@ -155,7 +155,7 @@ fn d3_the_layout_decides_the_channels_on_both_providers() {
     let selector = ezsdr_acceptance::layout::x3xx_selector(&["0:A:ubx:0".to_owned()], &["0:A:ubx:0".to_owned(), "0:B:ubx:0".to_owned()]);
     let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
-    let uhd = UhdRadio::from_binding(&uhd_binding(selector), device).unwrap();
+    let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
     let range = |min, max| CapabilityValue::Range { min, max };
     for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
         let capabilities = &provider.instance().tree.capabilities;
@@ -176,7 +176,7 @@ fn d3_the_two_providers_default_every_channel_to_no_stream() {
     let selector = ezsdr_acceptance::layout::x3xx_selector(&["0:A:ubx:0", "0:B:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"]);
     let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
-    let uhd = UhdRadio::from_binding(&uhd_binding(selector), device).unwrap();
+    let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
     for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
         for direction in ["rx", "tx"] {
             for channel in 0..2 {
@@ -192,7 +192,7 @@ fn d3_a_layout_without_receive_channels_requests_none_on_both_providers() {
     let selector = ezsdr_acceptance::layout::x3xx_selector(&[] as &[&str], &["0:A:ubx:0"]);
     let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
-    let uhd = UhdRadio::from_binding(&uhd_binding(selector), device).unwrap();
+    let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
     for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
         let capabilities = &provider.instance().tree.capabilities;
         assert!(!capabilities.keys().any(|key| key.as_str().starts_with("radio.rx.c") || key.as_str().starts_with("radio.rx.s")));
@@ -211,7 +211,7 @@ fn d3_a_cbx_layout_is_not_coherent_on_either_provider() {
         let selector = ezsdr_acceptance::layout::x3xx_selector(&channels, &channels);
         let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec![front, front], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
-        let uhd = UhdRadio::from_binding(&uhd_binding(selector), device).unwrap();
+        let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
         for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
             let phase = if coherent { "random_unless_timed_tune" } else { "random" };
             assert_eq!(default_of(provider, "radio.rx.c0.phase_behavior_on_retune"), Value::from(phase), "{board}");
@@ -231,7 +231,11 @@ fn d3_the_layout_is_a_node_id_of_neither_provider() {
     // stream children on both Providers (RM-2).
     let selector = ezsdr_acceptance::layout::x3xx_selector(&["0:A:ubx:0".to_owned()], &["0:A:ubx:0".to_owned()]);
     let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
-    let uhd = UhdRadio::from_binding(&uhd_binding(selector), Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>).unwrap();
+    let uhd = UhdRadio::from_binding(
+        &uhd_binding(selector),
+        ezsdr_radio_uhd::Bundle::one(Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>),
+    )
+    .unwrap();
     for (provider, id) in [(&mock as &dyn Provider, "mock"), (&uhd as &dyn Provider, "usrp")] {
         let tree = &provider.instance().tree;
         assert_eq!(tree.id, ResourceId::parse(id).unwrap());
@@ -282,7 +286,7 @@ fn s4a_both_providers_admit_what_one_10gbe_link_carries_and_refuse_the_rest_alik
         [(ten, vec![(200e6, None, true), (100e6, Some(100e6), true), (200e6, Some(100e6), false), (200e6, Some(50e6), false)]), (one, vec![(25e6, None, true), (30e6, None, false)])]
     {
         let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
-        let uhd = UhdRadio::from_binding(&uhd_binding(selector), device()).unwrap();
+        let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device())).unwrap();
         for (direction, (first, second, admitted)) in ["rx", "tx"].into_iter().flat_map(|direction| cases.iter().map(move |case| (direction, *case))) {
             let mut reports = Vec::new();
             for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {

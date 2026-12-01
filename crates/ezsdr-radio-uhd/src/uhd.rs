@@ -144,6 +144,9 @@ mod ffi {
         pub fn uhd_usrp_get_master_clock_rate(h: uhd_usrp_handle, mboard: usize, clock_rate_out: *mut f64) -> uhd_error;
         pub fn uhd_usrp_get_time_now(h: uhd_usrp_handle, mboard: usize, full_secs_out: *mut i64, frac_secs_out: *mut f64) -> uhd_error;
         pub fn uhd_usrp_set_time_now(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error;
+        // `uhd/usrp/usrp.h:357-358`, `:371-372` (UHD 4.10): `mboard` is second in the getter and last in the setter.
+        pub fn uhd_usrp_get_time_last_pps(h: uhd_usrp_handle, mboard: usize, full_secs_out: *mut i64, frac_secs_out: *mut f64) -> uhd_error;
+        pub fn uhd_usrp_set_time_next_pps(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error;
         pub fn uhd_usrp_set_time_unknown_pps(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64) -> uhd_error;
         pub fn uhd_usrp_set_command_time(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error;
         pub fn uhd_usrp_clear_command_time(h: uhd_usrp_handle, mboard: usize) -> uhd_error;
@@ -260,37 +263,45 @@ fn text(read: impl FnOnce(*mut c_char, usize) -> uhd_error) -> String {
     unsafe { CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned() }
 }
 
-/// A `uhd_error` as a [`DeviceError`] whose text `message` reads; `streaming` says
-/// whether a `RUNTIME` error counts as a lost device (UR-29, INFERRED). An `EXCEPT` counts as one only at the two stream opens, where a dead
-/// link's transport timeout surfaces as one (UHD 4.10 `error_c.cpp:20-35`; UR-29).
+/// The one place a UHD return code is classified (UR-29): a `uhd_error` as a [`DeviceError`] whose text `message` reads; `streaming` says
+/// whether a `RUNTIME` error counts as a lost device (INFERRED). An `EXCEPT` counts as one only at the two stream opens, where a dead
+/// link's transport timeout surfaces as one (UHD 4.10 `error_c.cpp:20-35`; UR-29). A `lost` error sets the device's shared flag (`device`: the `UhdDevice`'s or its
+/// streamers', one `Arc`) before it is returned, so whatever is dropped on the way out, a half-made streamer or the last `Arc` of one, is kept, not freed on a dead
+/// device; `None` for the calls made before a `UhdDevice` exists or on no device's behalf. No other code in this file classifies a UHD error
+/// (`uhd_every_uhd_return_code_is_classified_by_check_with` scans for it).
 // shortcut: the two opens are named by their call text, so a renamed call literal silently loses the rule; `uhd_47_at_a_stream_open_is_a_lost_device` goes through the real opens.
-fn check_with(call: &str, code: uhd_error, streaming: bool, message: impl FnOnce() -> String) -> Result<(), DeviceError> {
+fn check_with(device: Option<&AtomicBool>, call: &str, code: uhd_error, streaming: bool, message: impl FnOnce() -> String) -> Result<(), DeviceError> {
     if code == UHD_ERROR_NONE {
         return Ok(());
     }
     let stream_open = matches!(call, "uhd_usrp_get_rx_stream" | "uhd_usrp_get_tx_stream");
     let lost = matches!(code, UHD_ERROR_IO | UHD_ERROR_USB | UHD_ERROR_OS) || (streaming && code == UHD_ERROR_RUNTIME) || (stream_open && code == UHD_ERROR_EXCEPT);
-    Err(DeviceError { lost, message: format!("{call}: UHD error {code}: {}", message()) })
+    if lost {
+        if let Some(device) = device {
+            device.store(true, Ordering::Release);
+        }
+    }
+    Err(DeviceError { lost, message: format!("{call}: UHD error {code}: {}", message()), device: None })
 }
 
 /// A call with no handle of its own: UHD's process-global text, which another
 /// thread's call may already have overwritten (Review L, P1-2), so only for calls
 /// made before the Module's threads run or on objects no other thread touches.
-fn check(call: &str, code: uhd_error, streaming: bool) -> Result<(), DeviceError> {
+fn check(device: Option<&AtomicBool>, call: &str, code: uhd_error, streaming: bool) -> Result<(), DeviceError> {
     // SAFETY: the buffer is writable for the length passed.
-    check_with(call, code, streaming, || text(|b, n| unsafe { uhd_get_last_error(b, n) }))
+    check_with(device, call, code, streaming, || text(|b, n| unsafe { uhd_get_last_error(b, n) }))
 }
 
 /// A call on a receive streamer, with that streamer's own error text.
-fn check_rx(h: uhd_rx_streamer_handle, call: &str, code: uhd_error) -> Result<(), DeviceError> {
+fn check_rx(device: &AtomicBool, h: uhd_rx_streamer_handle, call: &str, code: uhd_error) -> Result<(), DeviceError> {
     // SAFETY: `h` is a live streamer; the buffer is writable for the length passed.
-    check_with(call, code, true, || text(|b, n| unsafe { uhd_rx_streamer_last_error(h, b, n) }))
+    check_with(Some(device), call, code, true, || text(|b, n| unsafe { uhd_rx_streamer_last_error(h, b, n) }))
 }
 
 /// A call on a transmit streamer, with that streamer's own error text.
-fn check_tx(h: uhd_tx_streamer_handle, call: &str, code: uhd_error) -> Result<(), DeviceError> {
+fn check_tx(device: &AtomicBool, h: uhd_tx_streamer_handle, call: &str, code: uhd_error) -> Result<(), DeviceError> {
     // SAFETY: as for `check_rx`.
-    check_with(call, code, true, || text(|b, n| unsafe { uhd_tx_streamer_last_error(h, b, n) }))
+    check_with(Some(device), call, code, true, || text(|b, n| unsafe { uhd_tx_streamer_last_error(h, b, n) }))
 }
 
 fn cstring(s: &str) -> Result<CString, DeviceError> {
@@ -318,8 +329,8 @@ pub fn find(args: &str) -> Result<Vec<String>, DeviceError> {
     let mut vector: uhd_string_vector_handle = std::ptr::null_mut();
     // SAFETY: the vector is made, filled and freed here; `args` outlives the call.
     unsafe {
-        check("uhd_string_vector_make", uhd_string_vector_make(&mut vector), false)?;
-        let found = check("uhd_usrp_find", uhd_usrp_find(args.as_ptr(), &mut vector), false).map(|()| strings(vector));
+        check(None, "uhd_string_vector_make", uhd_string_vector_make(&mut vector), false)?;
+        let found = check(None, "uhd_usrp_find", uhd_usrp_find(args.as_ptr(), &mut vector), false).map(|()| strings(vector));
         uhd_string_vector_free(&mut vector);
         found
     }
@@ -381,11 +392,11 @@ impl RxStream {
     fn make(channels: usize, lost: Arc<AtomicBool>, attach: impl FnOnce(uhd_rx_streamer_handle) -> Result<usize, DeviceError>) -> Result<RxStream, DeviceError> {
         let mut h: uhd_rx_streamer_handle = std::ptr::null_mut();
         // SAFETY: `h` is written by the call.
-        unsafe { check("uhd_rx_streamer_make", uhd_rx_streamer_make(&mut h), true)? };
+        unsafe { check(Some(&lost), "uhd_rx_streamer_make", uhd_rx_streamer_make(&mut h), true)? };
         let mut stream = RxStream { h, call: Mutex::new(()), md: std::ptr::null_mut(), lost, channels, spp: 0 };
         stream.spp = attach(stream.h)?;
         // SAFETY: the metadata handle is written into the value that frees it.
-        unsafe { check("uhd_rx_metadata_make", uhd_rx_metadata_make(&mut stream.md), true)? };
+        unsafe { check(Some(&stream.lost), "uhd_rx_metadata_make", uhd_rx_metadata_make(&mut stream.md), true)? };
         Ok(stream)
     }
 }
@@ -395,11 +406,11 @@ impl TxStream {
     fn make(channels: usize, lost: Arc<AtomicBool>, attach: impl FnOnce(uhd_tx_streamer_handle) -> Result<(), DeviceError>) -> Result<TxStream, DeviceError> {
         let mut h: uhd_tx_streamer_handle = std::ptr::null_mut();
         // SAFETY: `h` is written by the call.
-        unsafe { check("uhd_tx_streamer_make", uhd_tx_streamer_make(&mut h), true)? };
+        unsafe { check(Some(&lost), "uhd_tx_streamer_make", uhd_tx_streamer_make(&mut h), true)? };
         let mut stream = TxStream { h, call: Mutex::new(()), md: std::ptr::null_mut(), pointers: Mutex::new(vec![std::ptr::null(); channels]), lost, channels };
         attach(stream.h)?;
         // SAFETY: as above.
-        unsafe { check("uhd_async_metadata_make", uhd_async_metadata_make(&mut stream.md), true)? };
+        unsafe { check(Some(&stream.lost), "uhd_async_metadata_make", uhd_async_metadata_make(&mut stream.md), true)? };
         Ok(stream)
     }
 }
@@ -425,7 +436,7 @@ fn made_subdev_spec(markup: &CStr) -> Result<uhd_subdev_spec_handle, DeviceError
     let mut spec: uhd_subdev_spec_handle = std::ptr::null_mut();
     // SAFETY: `spec` is written by the call, and a handle the failed make allocated is
     // freed once here.
-    let made = unsafe { check("uhd_subdev_spec_make", uhd_subdev_spec_make(&mut spec, markup.as_ptr()), false) };
+    let made = unsafe { check(None, "uhd_subdev_spec_make", uhd_subdev_spec_make(&mut spec, markup.as_ptr()), false) };
     if made.is_err() && !spec.is_null() {
         // SAFETY: the handle is freed once, and the make's own error is the one returned.
         unsafe { uhd_subdev_spec_free(&mut spec) };
@@ -443,7 +454,7 @@ pub fn subdev_spec_lifecycle(markup: &str) -> Result<(), DeviceError> {
     let markup = cstring(markup)?;
     let mut spec = made_subdev_spec(&markup)?;
     // SAFETY: the handle `made_subdev_spec` handed over is freed exactly once.
-    unsafe { check("uhd_subdev_spec_free", uhd_subdev_spec_free(&mut spec), false) }
+    unsafe { check(None, "uhd_subdev_spec_free", uhd_subdev_spec_free(&mut spec), false) }
 }
 
 // SAFETY (UR-3): every published streamer's native calls, metadata and error-text
@@ -483,7 +494,7 @@ impl UhdDevice {
     fn check_usrp(&self, call: &str, code: uhd_error, streaming: bool) -> Result<(), DeviceError> {
         let usrp = self.usrp;
         // SAFETY: the device handle lives as long as `self`; the buffer is writable.
-        check_with(call, code, streaming, || text(|b, n| unsafe { uhd_usrp_last_error(usrp, b, n) }))
+        check_with(Some(&self.lost), call, code, streaming, || text(|b, n| unsafe { uhd_usrp_last_error(usrp, b, n) }))
     }
 
     /// Opens the device `args` names; refuses one whose master clock is not a positive
@@ -493,13 +504,19 @@ impl UhdDevice {
         let c_args = cstring(args).map_err(|e| e.message)?;
         let mut usrp: uhd_usrp_handle = std::ptr::null_mut();
         // SAFETY: `usrp` is written by the call; `c_args` outlives it.
-        unsafe { check("uhd_usrp_make", uhd_usrp_make(&mut usrp, c_args.as_ptr()), false) }.map_err(|e| e.message)?;
+        unsafe { check(None, "uhd_usrp_make", uhd_usrp_make(&mut usrp, c_args.as_ptr()), false) }.map_err(|e| e.message)?;
         let mut mcr = 0.0;
+        // The handle exists from here, so its read answers through the classifier with a flag of its own: a loss keeps the handle (UR-29), as a dropped `UhdDevice` would.
+        let gone = AtomicBool::new(false);
         // SAFETY: `usrp` was made above.
-        let rate = unsafe { check("uhd_usrp_get_master_clock_rate", uhd_usrp_get_master_clock_rate(usrp, 0, &mut mcr), false) };
+        let rate = unsafe { check(Some(&gone), "uhd_usrp_get_master_clock_rate", uhd_usrp_get_master_clock_rate(usrp, 0, &mut mcr), false) };
         if rate.is_err() || mcr <= 0.0 || mcr.fract() != 0.0 {
-            // SAFETY: freed once, here.
-            unsafe { uhd_usrp_free(&mut usrp) };
+            if gone.load(Ordering::Acquire) {
+                lock(&KEPT).push(Kept { args: args.to_owned(), usrp, lost: Arc::new(AtomicBool::new(true)), streams: (BTreeMap::new(), BTreeMap::new()) });
+            } else {
+                // SAFETY: freed once, here.
+                unsafe { uhd_usrp_free(&mut usrp) };
+            }
             return Err(format!("UR-3: the master clock rate {mcr} is not a positive whole number of hertz"));
         }
         Ok(UhdDevice {
@@ -605,7 +622,7 @@ impl UhdDevice {
         let _control = lock(&self.control);
         let _call = lock(&stream.call);
         // SAFETY: the streamer is held by the Arc and its call lock.
-        unsafe { check_rx(stream.h, "uhd_rx_streamer_issue_stream_cmd", uhd_rx_streamer_issue_stream_cmd(stream.h, &cmd)) }
+        unsafe { check_rx(&stream.lost, stream.h, "uhd_rx_streamer_issue_stream_cmd", uhd_rx_streamer_issue_stream_cmd(stream.h, &cmd)) }
     }
 }
 
@@ -705,15 +722,19 @@ impl Device for UhdDevice {
         // given one byte less, so each ends in a NUL.
         let (pp, version) = unsafe {
             let _control = lock(&self.control);
-            uhd_usrp_get_pp_string(self.usrp, pp.as_mut_ptr(), pp.len() - 1);
+            // `describe` cannot fail: a pretty-print the device would not give is `null`, after the loss has marked the device, as for the counts.
+            let pp = self
+                .check_usrp("uhd_usrp_get_pp_string", uhd_usrp_get_pp_string(self.usrp, pp.as_mut_ptr(), pp.len() - 1), false)
+                .ok()
+                .map(|()| CStr::from_ptr(pp.as_ptr()).to_string_lossy().into_owned());
             uhd_get_version_string(version.as_mut_ptr(), version.len() - 1);
-            (CStr::from_ptr(pp.as_ptr()).to_string_lossy().into_owned(), CStr::from_ptr(version.as_ptr()).to_string_lossy().into_owned())
+            (pp, CStr::from_ptr(version.as_ptr()).to_string_lossy().into_owned())
         };
         serde_json::json!({
             "args": self.args,
             "master_clock_rate": self.mcr,
-            "rx_channels": self.channels(Dir::Rx),
-            "tx_channels": self.channels(Dir::Tx),
+            "rx_channels": self.channels(Dir::Rx).ok(),
+            "tx_channels": self.channels(Dir::Tx).ok(),
             "pp_string": pp,
             "uhd_version": version,
         })
@@ -727,17 +748,19 @@ impl Device for UhdDevice {
         self.mcr
     }
 
-    fn channels(&self, dir: Dir) -> usize {
+    fn channels(&self, dir: Dir) -> Result<usize, DeviceError> {
         let mut n = 0usize;
         let _control = lock(&self.control);
         // SAFETY: `n` is written by the call.
-        unsafe {
+        let code = unsafe {
             match dir {
                 Dir::Rx => uhd_usrp_get_rx_num_channels(self.usrp, &mut n),
                 Dir::Tx => uhd_usrp_get_tx_num_channels(self.usrp, &mut n),
-            };
-        }
-        n
+            }
+        };
+        let call = if dir == Dir::Rx { "uhd_usrp_get_rx_num_channels" } else { "uhd_usrp_get_tx_num_channels" };
+        self.check_usrp(call, code, false)?;
+        Ok(n)
     }
 
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
@@ -813,7 +836,7 @@ impl Device for UhdDevice {
         // SAFETY: the meta range is made, read and freed here; each read writes into a local.
         unsafe {
             let mut range: uhd_meta_range_handle = std::ptr::null_mut();
-            check("uhd_meta_range_make", uhd_meta_range_make(&mut range), false)?;
+            check(Some(&self.lost), "uhd_meta_range_make", uhd_meta_range_make(&mut range), false)?;
             let read = if dir == Dir::Rx {
                 self.check_usrp("uhd_usrp_get_rx_rates", uhd_usrp_get_rx_rates(self.usrp, chan, range), false)
             } else {
@@ -822,10 +845,10 @@ impl Device for UhdDevice {
             let mut out = Vec::new();
             let read = read.and_then(|()| {
                 let mut size = 0usize;
-                check("uhd_meta_range_size", uhd_meta_range_size(range, &mut size), false)?;
+                check(Some(&self.lost), "uhd_meta_range_size", uhd_meta_range_size(range, &mut size), false)?;
                 for index in 0..size {
                     let mut one = uhd_range_t::default();
-                    check("uhd_meta_range_at", uhd_meta_range_at(range, index, &mut one), false)?;
+                    check(Some(&self.lost), "uhd_meta_range_at", uhd_meta_range_at(range, index, &mut one), false)?;
                     out.push((one.start, one.stop, one.step));
                 }
                 Ok(())
@@ -865,12 +888,27 @@ impl Device for UhdDevice {
         from_time_spec(full, frac, self.mcr)
     }
 
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        let (mut full, mut frac) = (0i64, 0f64);
+        let _control = lock(&self.control);
+        // SAFETY: both outputs are written by the call; the control mutex is held through the error text's read.
+        unsafe { self.check_usrp("uhd_usrp_get_time_last_pps", uhd_usrp_get_time_last_pps(self.usrp, 0, &mut full, &mut frac), false)? };
+        from_time_spec(full, frac, self.mcr)
+    }
+
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        let (full, frac) = to_time_spec(ticks, self.mcr);
+        let _control = lock(&self.control);
+        // SAFETY: plain call on the device handle, under the control mutex through the error text's read.
+        unsafe { self.check_usrp("uhd_usrp_set_time_next_pps", uhd_usrp_set_time_next_pps(self.usrp, full, frac, 0), false) }
+    }
+
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         let _control = lock(&self.control);
         let mut names: uhd_string_vector_handle = std::ptr::null_mut();
         // SAFETY: the vector and the sensor value are made and freed here.
         unsafe {
-            check("uhd_string_vector_make", uhd_string_vector_make(&mut names), false)?;
+            check(Some(&self.lost), "uhd_string_vector_make", uhd_string_vector_make(&mut names), false)?;
             let listed = self.check_usrp("uhd_usrp_get_mboard_sensor_names", uhd_usrp_get_mboard_sensor_names(self.usrp, 0, &mut names), false).map(|()| strings(names));
             uhd_string_vector_free(&mut names);
             if !listed?.iter().any(|n| n == "ref_locked") {
@@ -878,11 +916,11 @@ impl Device for UhdDevice {
             }
             let name = cstring("ref_locked")?;
             let mut value: uhd_sensor_value_handle = std::ptr::null_mut();
-            check("uhd_sensor_value_make", uhd_sensor_value_make(&mut value), false)?;
+            check(Some(&self.lost), "uhd_sensor_value_make", uhd_sensor_value_make(&mut value), false)?;
             let mut locked = false;
             let read = self
                 .check_usrp("uhd_usrp_get_mboard_sensor", uhd_usrp_get_mboard_sensor(self.usrp, name.as_ptr(), 0, &mut value), false)
-                .and_then(|()| check("uhd_sensor_value_to_bool", uhd_sensor_value_to_bool(value, &mut locked), false));
+                .and_then(|()| check(Some(&self.lost), "uhd_sensor_value_to_bool", uhd_sensor_value_to_bool(value, &mut locked), false));
             uhd_sensor_value_free(&mut value);
             read.map(|()| Some(locked))
         }
@@ -982,8 +1020,8 @@ impl Device for UhdDevice {
             let mut samples = 0usize;
             // SAFETY: the device handle lives as long as `self`; `args` outlives the call.
             unsafe {
-                check_rx(h, "uhd_usrp_get_rx_stream", uhd_usrp_get_rx_stream(self.usrp, &mut args, h))?;
-                check_rx(h, "uhd_rx_streamer_max_num_samps", uhd_rx_streamer_max_num_samps(h, &mut samples))?;
+                check_rx(&self.lost, h, "uhd_usrp_get_rx_stream", uhd_usrp_get_rx_stream(self.usrp, &mut args, h))?;
+                check_rx(&self.lost, h, "uhd_rx_streamer_max_num_samps", uhd_rx_streamer_max_num_samps(h, &mut samples))?;
             }
             Ok(samples)
         })?;
@@ -1016,7 +1054,7 @@ impl Device for UhdDevice {
         let mut received = 0usize;
         // SAFETY: each buffer holds `n` samples per channel; the Arc keeps the streamer.
         let code = unsafe { uhd_rx_streamer_recv(stream.h, pointers.as_mut_ptr(), n, &mut md, timeout.as_secs_f64(), one_packet, &mut received) };
-        if let Err(error) = check_rx(stream.h, "uhd_rx_streamer_recv", code) {
+        if let Err(error) = check_rx(&stream.lost, stream.h, "uhd_rx_streamer_recv", code) {
             return RxRecv::Failed(error);
         }
         let mut error_code: c_int = 0;
@@ -1059,7 +1097,7 @@ impl Device for UhdDevice {
                     CStr::from_ptr(text.as_ptr()).to_string_lossy().into_owned()
                 };
                 // Not a lost device: UR-29's list names none of these codes.
-                RxRecv::Failed(DeviceError { lost: false, message: format!("uhd_rx_streamer_recv: metadata error {other:#x}: {text}") })
+                RxRecv::Failed(DeviceError { lost: false, message: format!("uhd_rx_streamer_recv: metadata error {other:#x}: {text}"), device: None })
             }
         }
     }
@@ -1075,8 +1113,8 @@ impl Device for UhdDevice {
             let mut samples = 0usize;
             // SAFETY: as for `rx_open`.
             unsafe {
-                check_tx(h, "uhd_usrp_get_tx_stream", uhd_usrp_get_tx_stream(self.usrp, &mut args, h))?;
-                check_tx(h, "uhd_tx_streamer_max_num_samps", uhd_tx_streamer_max_num_samps(h, &mut samples))
+                check_tx(&self.lost, h, "uhd_usrp_get_tx_stream", uhd_usrp_get_tx_stream(self.usrp, &mut args, h))?;
+                check_tx(&self.lost, h, "uhd_tx_streamer_max_num_samps", uhd_tx_streamer_max_num_samps(h, &mut samples))
             }
         })?;
         lock(&self.tx).insert(stream, Arc::new(made));
@@ -1105,8 +1143,8 @@ impl Device for UhdDevice {
         // SAFETY: metadata is made for this packet and freed after the send; pointer storage
         // and native calls are serialized by the streamer's call mutex.
         unsafe {
-            check("uhd_tx_metadata_make", uhd_tx_metadata_make(&mut md, at.is_some(), full, frac, sob, eob), true)?;
-            let result = check_tx(streamer.h, "uhd_tx_streamer_send", uhd_tx_streamer_send(streamer.h, pointers.as_mut_ptr(), n, &mut md, timeout.as_secs_f64(), &mut sent));
+            check(Some(&self.lost), "uhd_tx_metadata_make", uhd_tx_metadata_make(&mut md, at.is_some(), full, frac, sob, eob), true)?;
+            let result = check_tx(&streamer.lost, streamer.h, "uhd_tx_streamer_send", uhd_tx_streamer_send(streamer.h, pointers.as_mut_ptr(), n, &mut md, timeout.as_secs_f64(), &mut sent));
             uhd_tx_metadata_free(&mut md);
             result?;
         }
@@ -1121,7 +1159,7 @@ impl Device for UhdDevice {
         // SAFETY: the metadata belongs to this streamer, which the Arc keeps.
         unsafe {
             let code = uhd_tx_streamer_recv_async_msg(streamer.h, &mut md, timeout.as_secs_f64(), &mut valid);
-            check_tx(streamer.h, "uhd_tx_streamer_recv_async_msg", code)?;
+            check_tx(&streamer.lost, streamer.h, "uhd_tx_streamer_recv_async_msg", code)?;
             if !valid {
                 return Ok(None);
             }
@@ -1151,7 +1189,7 @@ impl Device for UhdDevice {
     fn raise_thread_priority(&self) -> Result<(), DeviceError> {
         // SAFETY: no handle; acts on the calling thread. UHD's number is the verdict; its text is the process's last error.
         // A refusal (EPERM is `UHD_ERROR_OS`, which `check` takes for a loss) is never the device's loss.
-        check("uhd_set_thread_priority", unsafe { uhd_set_thread_priority(0.5, true) }, false).map_err(|error| DeviceError { lost: false, ..error })
+        check(None, "uhd_set_thread_priority", unsafe { uhd_set_thread_priority(0.5, true) }, false).map_err(|error| DeviceError { lost: false, ..error })
     }
 
     fn rx_close(&self, stream: usize) {
@@ -1267,6 +1305,7 @@ mod ffi_tests {
     #[unsafe(no_mangle)]
     extern "C" fn uhd_tx_streamer_send(_h: uhd_tx_streamer_handle, buffs: *mut *const c_void, n: usize, md: *mut uhd_tx_metadata_handle, _timeout: f64, sent: *mut usize) -> c_int {
         native_entry();
+        drop_maps();
         SEND_CALLS.fetch_add(1, Ordering::SeqCst);
         // SAFETY: tx_send supplies live output, metadata and pointer-array slots. The
         // pointer array has the configured number of channels and metadata is test-owned.
@@ -1280,7 +1319,7 @@ mod ffi_tests {
                 lock(&TX_SEND_OBSERVATIONS).push(TxSendObservation { vector: buffs as usize, channels, metadata });
             }
         }
-        UHD_ERROR_NONE
+        SEND_CODE.load(Ordering::SeqCst)
     }
 
     #[unsafe(no_mangle)]
@@ -1440,7 +1479,7 @@ mod ffi_tests {
         // SAFETY: made by real libuhd for rx_recv's metadata getters; the receive
         // replacement never dereferences the dummy streamer or sample pointers.
         unsafe {
-            check("uhd_rx_metadata_make", uhd_rx_metadata_make(&mut md), true).unwrap();
+            check(None, "uhd_rx_metadata_make", uhd_rx_metadata_make(&mut md), true).unwrap();
         }
         lock(&device.rx).insert(1, Arc::new(RxStream { h: std::ptr::null_mut(), call: Mutex::new(()), md, channels: 2, spp: 7, lost: device.lost.clone() }));
         assert_eq!(device.rx_packet_samples(1), 7);
@@ -1464,17 +1503,19 @@ mod ffi_tests {
         received: *mut usize,
     ) -> c_int {
         native_entry();
+        drop_maps();
         // SAFETY: rx_recv supplies a live output slot. No sample pointers read.
         unsafe {
             *received = 0;
         }
-        UHD_ERROR_NONE
+        RX_RECV_CODE.load(Ordering::SeqCst)
     }
 
     #[unsafe(no_mangle)]
     extern "C" fn uhd_rx_streamer_issue_stream_cmd(_h: uhd_rx_streamer_handle, _cmd: *const uhd_stream_cmd_t) -> c_int {
         native_entry();
-        UHD_ERROR_NONE
+        drop_maps();
+        CMD_CODE.load(Ordering::SeqCst)
     }
 
     #[unsafe(no_mangle)]
@@ -1510,6 +1551,7 @@ mod ffi_tests {
     #[unsafe(no_mangle)]
     extern "C" fn uhd_tx_streamer_recv_async_msg(_h: uhd_tx_streamer_handle, _md: *mut uhd_async_metadata_handle, _timeout: f64, valid: *mut bool) -> c_int {
         native_entry();
+        drop_maps();
         // SAFETY: tx_async supplies a live output slot, and reads no metadata on false.
         unsafe {
             *valid = false;
@@ -1574,10 +1616,64 @@ mod ffi_tests {
 
     #[unsafe(no_mangle)]
     unsafe extern "C" fn uhd_rx_streamer_make(h: *mut uhd_rx_streamer_handle) -> c_int {
+        if let code @ 1.. = MAKE_CODE.load(Ordering::SeqCst) {
+            return code;
+        }
         // SAFETY: the caller supplies a live output slot; the paired free stub owns this box.
         unsafe {
             *h = Box::into_raw(Box::new(0u8)) as uhd_rx_streamer_handle;
         }
+        UHD_ERROR_NONE
+    }
+
+    /// The code the replaced streamer allocations, the transmit streamer's max-samples read, the async metadata make, the receive call, the send and the stream command answer;
+    /// `0` is success (the transmit open's `get_tx_stream` answers `NO_CODE` as a failure, so a test of the calls after it sets `OPEN_STREAM_CODE` to 0).
+    static MAKE_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static TX_MAX_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static ASYNC_MAKE_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static RX_RECV_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static SEND_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static CMD_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    /// Whether the replaced runtime calls empty the device's streamer maps while they run, so that the calling thread holds the streamer's last `Arc`.
+    static DROP_MAPS: AtomicBool = AtomicBool::new(false);
+
+    fn drop_maps() {
+        let device = PPS_DEVICE.load(Ordering::SeqCst);
+        if DROP_MAPS.load(Ordering::SeqCst) && !device.is_null() {
+            // SAFETY: the test's `PpsProbe` keeps this device alive until it clears the pointer.
+            unsafe {
+                lock(&(*device).rx).clear();
+                lock(&(*device).tx).clear();
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn uhd_tx_streamer_make(h: *mut uhd_tx_streamer_handle) -> c_int {
+        if let code @ 1.. = MAKE_CODE.load(Ordering::SeqCst) {
+            return code;
+        }
+        // SAFETY: the caller supplies a live output slot; the free stub does not read the handle.
+        unsafe {
+            *h = Box::into_raw(Box::new(0u8)) as uhd_tx_streamer_handle;
+        }
+        UHD_ERROR_NONE
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn uhd_tx_streamer_max_num_samps(_h: uhd_tx_streamer_handle, n: *mut usize) -> c_int {
+        // SAFETY: the caller supplies a live output slot.
+        unsafe { *n = 64 };
+        TX_MAX_CODE.load(Ordering::SeqCst)
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn uhd_async_metadata_make(h: *mut uhd_async_metadata_handle) -> c_int {
+        if let code @ 1.. = ASYNC_MAKE_CODE.load(Ordering::SeqCst) {
+            return code;
+        }
+        // SAFETY: the caller supplies a live output slot; the free stub does not read the handle, and the stub receive never reports a message.
+        unsafe { *h = Box::into_raw(Box::new(0u8)) as uhd_async_metadata_handle };
         UHD_ERROR_NONE
     }
 
@@ -1643,7 +1739,7 @@ mod ffi_tests {
     fn uhd_47_is_lost_only_at_the_two_stream_opens() {
         // UR-29: `UHD_ERROR_EXCEPT` counts as a lost device at `uhd_usrp_get_rx_stream` and `uhd_usrp_get_tx_stream` alone; the streamer calls that
         // share their `streaming` flag, and the device handle's, keep the rule they had.
-        let lost = |call: &str, code: uhd_error, streaming: bool| check_with(call, code, streaming, || "text".to_owned()).unwrap_err().lost;
+        let lost = |call: &str, code: uhd_error, streaming: bool| check_with(None, call, code, streaming, || "text".to_owned()).unwrap_err().lost;
         for call in ["uhd_usrp_get_rx_stream", "uhd_usrp_get_tx_stream"] {
             assert!(lost(call, UHD_ERROR_EXCEPT, true), "{call}: 47 is lost at a stream open");
             assert!(lost(call, UHD_ERROR_RUNTIME, true), "{call}: 44 stays lost");
@@ -1657,7 +1753,7 @@ mod ffi_tests {
                 assert!(lost(call, code, false), "{call}: {code} is lost anywhere");
             }
         }
-        assert!(check_with("uhd_usrp_get_tx_stream", UHD_ERROR_NONE, true, || "text".to_owned()).is_ok());
+        assert!(check_with(None, "uhd_usrp_get_tx_stream", UHD_ERROR_NONE, true, || "text".to_owned()).is_ok());
     }
 
     #[test]
@@ -1683,7 +1779,39 @@ mod ffi_tests {
         unsafe {
             *n = 64;
         }
-        UHD_ERROR_NONE
+        match MAX_SAMPS_CODE.load(Ordering::SeqCst) {
+            NO_CODE => UHD_ERROR_NONE,
+            code => code,
+        }
+    }
+
+    /// The code the replaced `uhd_rx_streamer_max_num_samps` answers; `NO_CODE` leaves success.
+    static MAX_SAMPS_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(NO_CODE);
+
+    #[test]
+    fn uhd_a_lost_answer_at_a_streamer_creation_call_marks_the_device_before_the_half_made_streamer_is_dropped() {
+        // UR-29: `rx_open` and `tx_open` return through a temporary streamer whose drop frees it; a `lost: true` answer from a creation call must mark the device first, so the drop keeps the handles. The dummies have no handle: each device is marked lost again before any assertion, so the mutant cannot free it.
+        let _test = lock(&TEST_LOCK);
+        let mut seen = Vec::new();
+        for (what, open, max, lost) in [("get_rx_stream", UHD_ERROR_IO, NO_CODE, true), ("max_num_samps", NO_CODE, UHD_ERROR_IO, true), ("get_rx_stream refused, not lost", 20, NO_CODE, false)] {
+            RX_STREAM_FREES.store(0, Ordering::SeqCst);
+            OPEN_STREAM_CODE.store(open, Ordering::SeqCst);
+            MAX_SAMPS_CODE.store(max, Ordering::SeqCst);
+            let device = rx_dummy(false);
+            let error = device.rx_open(0, &[0]).unwrap_err();
+            seen.push((what, lost, error.lost, device.lost.swap(true, Ordering::SeqCst), RX_STREAM_FREES.load(Ordering::SeqCst)));
+        }
+        TX_STREAMER_FREES.store(0, Ordering::SeqCst);
+        OPEN_STREAM_CODE.store(UHD_ERROR_IO, Ordering::SeqCst);
+        MAX_SAMPS_CODE.store(NO_CODE, Ordering::SeqCst);
+        let device = rx_dummy(false);
+        let error = device.tx_open(0, &[0]).unwrap_err();
+        seen.push(("get_tx_stream", true, error.lost, device.lost.swap(true, Ordering::SeqCst), TX_STREAMER_FREES.load(Ordering::SeqCst)));
+        OPEN_STREAM_CODE.store(NO_CODE, Ordering::SeqCst);
+        for (what, lost, answered_lost, marked, frees) in seen {
+            assert_eq!((answered_lost, marked), (lost, lost), "{what}");
+            assert_eq!(frees, usize::from(!lost), "{what}: a lost device's half-made streamer is kept, a refusal's is freed");
+        }
     }
 
     #[test]
@@ -1726,7 +1854,7 @@ mod ffi_tests {
         // SAFETY: made by real libuhd for rx_recv's metadata getters; the receive
         // replacement never dereferences the dummy streamer or sample pointers.
         unsafe {
-            check("uhd_rx_metadata_make", uhd_rx_metadata_make(&mut md), true).unwrap();
+            check(None, "uhd_rx_metadata_make", uhd_rx_metadata_make(&mut md), true).unwrap();
         }
         lock(&device.rx).insert(0, Arc::new(RxStream { h: std::ptr::null_mut(), call: Mutex::new(()), md, channels: 1, spp: 1, lost: device.lost.clone() }));
         pair(&device, receive, receive);
@@ -1794,8 +1922,21 @@ mod ffi_tests {
 
     /// The replaced error-text reader: the dummy device's usrp handle is null, where UHD's
     /// own reader dereferences it, and only the replaced setters above can fail here.
+    /// U4 sets `LAST_ERROR_PROBE` so that this stub records whether its caller still held
+    /// the device's control mutex, and meets U4's second thread; every other test leaves it
+    /// clear and this stub unchanged.
     #[unsafe(no_mangle)]
     extern "C" fn uhd_usrp_last_error(_h: uhd_usrp_handle, buf: *mut c_char, len: usize) -> uhd_error {
+        if LAST_ERROR_PROBE.load(Ordering::SeqCst) {
+            record_pps_lock("last_error");
+            let (meet, probe) = (lock(&PPS_MEET).clone(), lock(&PPS_OTHER).take());
+            if let (Some(meet), Some(probe)) = (meet, probe) {
+                // The other thread probes the mutex while this thread is parked here, so its
+                // answer is taken while the caller holds the lock or has lost it: no race.
+                meet.wait();
+                *lock(&PPS_OTHER_HELD) = Some(probe.recv().unwrap_or(false));
+            }
+        }
         let text = b"ffi test: the usrp set failed\0";
         // SAFETY: `buf` is writable for `len` bytes, as `text` passes it.
         unsafe {
@@ -1830,5 +1971,488 @@ mod ffi_tests {
         SUBDEV_SET_FAILS.store(false, Ordering::SeqCst);
         assert!(error.message.starts_with("uhd_usrp_set_tx_subdev_spec: UHD error 44: ffi test: the usrp set failed"), "{}", error.message);
         assert_eq!(counts(), (1, 1), "the spec of a failed set is freed once");
+    }
+
+    // ---------------------------------------------------------------- the PPS calls (UR-3)
+    //
+    // `uhd_usrp_get_time_last_pps` and `uhd_usrp_set_time_next_pps` are replaced for this
+    // test binary as the streamer calls above. Each test scripts the answer with the statics
+    // below and resets them first; the stubs record the arguments the production code passed
+    // and, when `PPS_DEVICE` names a device (U4), whether the caller held its control mutex
+    // while the C call ran and while the error text was read.
+
+    /// The `mboard` each replaced getter was called with.
+    static PPS_GET_MBOARDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    /// The `(full, frac, mboard)` each replaced setter was called with.
+    static PPS_SET_ARGS: Mutex<Vec<(i64, f64, usize)>> = Mutex::new(Vec::new());
+    /// The `(full, frac)` the replaced getter writes when its scripted call succeeds.
+    static PPS_GET_ANSWER: Mutex<(i64, f64)> = Mutex::new((0, 0.0));
+    /// The code both replaced calls answer.
+    static PPS_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(UHD_ERROR_NONE);
+    /// The device whose control mutex the replaced calls check (U4), or null.
+    static PPS_DEVICE: std::sync::atomic::AtomicPtr<UhdDevice> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    /// Whether the shared `uhd_usrp_last_error` stub checks the control mutex: U4's probe alone.
+    static LAST_ERROR_PROBE: AtomicBool = AtomicBool::new(false);
+    /// `(call, held)` per replaced call of U4: true = the caller held the control mutex.
+    static PPS_LOCK_RECORDS: Mutex<Vec<(&'static str, bool)>> = Mutex::new(Vec::new());
+    /// The rendezvous U4's second thread meets inside the last-error stub, while the caller still holds the lock.
+    static PPS_MEET: Mutex<Option<Arc<Barrier>>> = Mutex::new(None);
+    /// The other thread's `try_lock` answer at that rendezvous, sent to the last-error stub.
+    static PPS_OTHER: Mutex<Option<std::sync::mpsc::Receiver<bool>>> = Mutex::new(None);
+    /// What the other thread saw: true = the caller held the control mutex while the error text was read.
+    static PPS_OTHER_HELD: Mutex<Option<bool>> = Mutex::new(None);
+
+    fn reset_pps() {
+        lock(&PPS_GET_MBOARDS).clear();
+        lock(&PPS_SET_ARGS).clear();
+        *lock(&PPS_GET_ANSWER) = (0, 0.0);
+        PPS_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+        lock(&PPS_LOCK_RECORDS).clear();
+        *lock(&PPS_MEET) = None;
+        lock(&PPS_OTHER).take();
+        *lock(&PPS_OTHER_HELD) = None;
+        LAST_ERROR_PROBE.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the calling thread is inside a section holding `PPS_DEVICE`'s control mutex,
+    /// which the test keeps alive; records the answer under `call`.
+    fn record_pps_lock(call: &'static str) -> Option<bool> {
+        let device = PPS_DEVICE.load(Ordering::SeqCst);
+        if device.is_null() {
+            return None;
+        }
+        // SAFETY: the test's `PpsProbe` keeps this device alive until it clears the pointer.
+        let held = unsafe { (*device).control.try_lock().is_err() };
+        lock(&PPS_LOCK_RECORDS).push((call, held));
+        Some(held)
+    }
+
+    /// Keeps `PPS_DEVICE`'s referent alive and clears the pointer on every path, a panic included.
+    struct PpsProbe {
+        _device: Arc<UhdDevice>,
+    }
+
+    impl PpsProbe {
+        fn new(device: &Arc<UhdDevice>) -> PpsProbe {
+            PPS_DEVICE.store(Arc::as_ptr(device) as *mut UhdDevice, Ordering::SeqCst);
+            PpsProbe { _device: device.clone() }
+        }
+    }
+
+    impl Drop for PpsProbe {
+        fn drop(&mut self) {
+            PPS_DEVICE.store(std::ptr::null_mut(), Ordering::SeqCst);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_get_time_last_pps(_h: uhd_usrp_handle, mboard: usize, full: *mut i64, frac: *mut f64) -> uhd_error {
+        lock(&PPS_GET_MBOARDS).push(mboard);
+        record_pps_lock("getter");
+        let code = PPS_CODE.load(Ordering::SeqCst);
+        if code == UHD_ERROR_NONE {
+            let (whole, part) = *lock(&PPS_GET_ANSWER);
+            // SAFETY: the caller supplies both output slots.
+            unsafe {
+                *full = whole;
+                *frac = part;
+            }
+        }
+        code
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_set_time_next_pps(_h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error {
+        lock(&PPS_SET_ARGS).push((full_secs, frac_secs, mboard));
+        record_pps_lock("setter");
+        PPS_CODE.load(Ordering::SeqCst)
+    }
+
+    /// The code and the count the replaced channel-count calls answer: rx and tx answer `COUNT_ANSWER` and `COUNT_ANSWER + 1`.
+    static COUNT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(UHD_ERROR_NONE);
+    static COUNT_ANSWER: AtomicUsize = AtomicUsize::new(0);
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_get_rx_num_channels(_h: uhd_usrp_handle, out: *mut usize) -> uhd_error {
+        // SAFETY: the caller supplies the output slot.
+        unsafe { *out = COUNT_ANSWER.load(Ordering::SeqCst) };
+        COUNT_CODE.load(Ordering::SeqCst)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_get_tx_num_channels(_h: uhd_usrp_handle, out: *mut usize) -> uhd_error {
+        // SAFETY: the caller supplies the output slot.
+        unsafe { *out = COUNT_ANSWER.load(Ordering::SeqCst) + 1 };
+        COUNT_CODE.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn ur_03_uhd_channels_answers_the_count_and_a_failed_read_is_the_error_not_0() {
+        // UR-2, UR-3: a read UHD refuses is the call's error with the class's `lost` (IO is a loss, RUNTIME is not), never a count of 0 the Bundle would cache as "no channel".
+        let _test = lock(&TEST_LOCK);
+        reset_pps();
+        let device = dummy(1);
+        COUNT_ANSWER.store(3, Ordering::SeqCst);
+        COUNT_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+        assert_eq!((device.channels(Dir::Rx).unwrap(), device.channels(Dir::Tx).unwrap()), (3, 4));
+        for (code, lost) in [(UHD_ERROR_RUNTIME, false), (UHD_ERROR_IO, true)] {
+            COUNT_CODE.store(code, Ordering::SeqCst);
+            for (dir, name) in [(Dir::Rx, "uhd_usrp_get_rx_num_channels"), (Dir::Tx, "uhd_usrp_get_tx_num_channels")] {
+                assert_pps_error(name, code, lost, &device.channels(dir).unwrap_err());
+            }
+        }
+        COUNT_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn uhd_a_call_that_answers_lost_marks_the_device_lost_and_one_that_does_not_marks_nothing() {
+        // UR-29: the one place a device call is classified marks the device, so a `UhdDevice` dropped after any `lost: true` answer (a count read, a PPS call) is kept, not freed on a dead link.
+        let _test = lock(&TEST_LOCK);
+        reset_pps();
+        let device = dummy(1);
+        for (code, lost) in [(UHD_ERROR_RUNTIME, false), (UHD_ERROR_IO, true)] {
+            // The dummy has no handle: it must be dropped marked lost whatever the mutant did, so the flag is read, then set again, before any assertion.
+            let mut seen = Vec::new();
+            for call in ["a count read", "a PPS read"] {
+                device.lost.store(false, Ordering::SeqCst);
+                COUNT_CODE.store(code, Ordering::SeqCst);
+                PPS_CODE.store(code, Ordering::SeqCst);
+                if call == "a count read" {
+                    device.channels(Dir::Rx).unwrap_err()
+                } else {
+                    device.time_last_pps().unwrap_err()
+                };
+                seen.push((call, device.lost.swap(true, Ordering::SeqCst)));
+            }
+            for (call, marked) in seen {
+                assert_eq!(marked, lost, "{call} answering {code}");
+            }
+        }
+        COUNT_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+    }
+
+    /// What the replaced open-path calls answer, and how many handles `uhd_usrp_free` was given: `open`'s ffi tests set them, and no other test calls these.
+    static OPEN_CLOCK_CODE: AtomicI32Code = AtomicI32Code::new(UHD_ERROR_NONE);
+    static OPEN_CLOCK_VALUE: Mutex<f64> = Mutex::new(200_000_000.0);
+    static USRP_FREES: AtomicUsize = AtomicUsize::new(0);
+    static PP_CODE: AtomicI32Code = AtomicI32Code::new(UHD_ERROR_NONE);
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_make(h: *mut uhd_usrp_handle, _args: *const c_char) -> uhd_error {
+        // SAFETY: the caller supplies the output slot; the handle is never dereferenced by the stubs or by the code under test before it is kept or freed.
+        unsafe { *h = 0x10 as uhd_usrp_handle };
+        UHD_ERROR_NONE
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_get_master_clock_rate(_h: uhd_usrp_handle, _mboard: usize, out: *mut f64) -> uhd_error {
+        // SAFETY: the caller supplies the output slot.
+        unsafe { *out = *lock(&OPEN_CLOCK_VALUE) };
+        OPEN_CLOCK_CODE.load(Ordering::SeqCst)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_free(_h: *mut uhd_usrp_handle) -> uhd_error {
+        USRP_FREES.fetch_add(1, Ordering::SeqCst);
+        UHD_ERROR_NONE
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_get_pp_string(_h: uhd_usrp_handle, out: *mut c_char, len: usize) -> uhd_error {
+        if PP_CODE.load(Ordering::SeqCst) == UHD_ERROR_NONE && len > 3 {
+            // SAFETY: the caller's buffer holds `len + 1` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(c"pp".as_ptr(), out, 3) };
+        }
+        PP_CODE.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn uhd_open_keeps_the_handle_when_the_clock_read_answers_lost_and_frees_it_when_it_does_not() {
+        // UR-3, UR-29: a lost answer after `uhd_usrp_make` succeeded leaves the handle unfreed (a free on a dead link ends the process) and kept, so a later open of the same `args` can reclaim it;
+        // a refusal that is not a loss (a failed non-loss read, a rate that is not whole hertz) frees it once.
+        let _test = lock(&TEST_LOCK);
+        let cases: [(&str, i32, f64, usize, bool); 4] = [
+            ("ffi-test-open-io", UHD_ERROR_IO, 200_000_000.0, 0, true),
+            ("ffi-test-open-runtime", UHD_ERROR_RUNTIME, 200_000_000.0, 1, false),
+            ("ffi-test-open-fraction", UHD_ERROR_NONE, 0.5, 1, false),
+            ("ffi-test-open-zero", UHD_ERROR_NONE, 0.0, 1, false),
+        ];
+        let mut seen = Vec::new();
+        for (args, code, value, _, _) in cases {
+            USRP_FREES.store(0, Ordering::SeqCst);
+            OPEN_CLOCK_CODE.store(code, Ordering::SeqCst);
+            *lock(&OPEN_CLOCK_VALUE) = value;
+            let refused = UhdDevice::open(args).err();
+            let kept = lock(&KEPT).iter().any(|k| k.args == args && k.lost.load(Ordering::SeqCst));
+            seen.push((args, refused, USRP_FREES.load(Ordering::SeqCst), kept));
+            lock(&KEPT).retain(|k| k.args != args);
+        }
+        OPEN_CLOCK_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+        *lock(&OPEN_CLOCK_VALUE) = 200_000_000.0;
+        for ((args, refused, frees, kept), (_, _, _, want_frees, want_kept)) in seen.into_iter().zip(cases) {
+            assert!(refused.is_some_and(|e| e.contains("UR-3: the master clock rate")), "{args}: refused");
+            assert_eq!((frees, kept), (want_frees, want_kept), "{args}: handles freed, and kept marked lost");
+        }
+    }
+
+    #[test]
+    fn uhd_describe_classifies_the_pp_string_read_and_writes_null_for_a_failed_one() {
+        // UR-2, UR-30: `describe` cannot fail, but a pretty-print read that answers `lost` marks the device like any other call, and the field is `null` whatever the class; a good read is the text.
+        let _test = lock(&TEST_LOCK);
+        reset_pps();
+        let device = dummy(1);
+        COUNT_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+        COUNT_ANSWER.store(1, Ordering::SeqCst);
+        let mut seen = Vec::new();
+        for code in [UHD_ERROR_NONE, UHD_ERROR_RUNTIME, UHD_ERROR_IO] {
+            device.lost.store(false, Ordering::SeqCst);
+            PP_CODE.store(code, Ordering::SeqCst);
+            let described = device.describe();
+            seen.push((code, described["pp_string"].clone(), device.lost.swap(true, Ordering::SeqCst)));
+        }
+        PP_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+        assert_eq!(seen[0], (UHD_ERROR_NONE, serde_json::json!("pp"), false), "a good read is the text and marks nothing");
+        assert_eq!(seen[1], (UHD_ERROR_RUNTIME, serde_json::Value::Null, false), "a failed read that is not a loss is null and marks nothing");
+        assert_eq!(seen[2], (UHD_ERROR_IO, serde_json::Value::Null, true), "a lost read is null and marks the device");
+    }
+
+    type AtomicI32Code = std::sync::atomic::AtomicI32;
+
+    /// One case of the streamer test: a name, what the call answered, whether the device was marked by it, and how many streamers were freed.
+    type StreamerCase = (&'static str, bool, bool, usize);
+
+    fn reset_streamer_stubs() {
+        for code in [&MAKE_CODE, &TX_MAX_CODE, &ASYNC_MAKE_CODE, &RX_RECV_CODE, &SEND_CODE, &CMD_CODE] {
+            code.store(0, Ordering::SeqCst);
+        }
+        OPEN_STREAM_CODE.store(NO_CODE, Ordering::SeqCst);
+        MAX_SAMPS_CODE.store(NO_CODE, Ordering::SeqCst);
+        ASYNC_ERROR.store(false, Ordering::SeqCst);
+        DROP_MAPS.store(false, Ordering::SeqCst);
+        RX_STREAM_FREES.store(0, Ordering::SeqCst);
+        TX_STREAMER_FREES.store(0, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn uhd_a_lost_answer_at_any_streamer_call_marks_the_device_before_any_streamer_is_dropped() {
+        // UR-29: every call that makes or runs a streamer answers through the one classifier, which marks the device before it returns a loss: at both allocations, the transmit
+        // max-samples read, the async metadata setup, the receive call, a send, an async read and a stream command. The runtime cases make the calling thread's `Arc` the streamer's
+        // last (the stub empties the maps), so an unmarked device would free the streamer on the way out. The dummies have no handle: each is marked again before any assertion.
+        let _test = lock(&TEST_LOCK);
+        let probe_device = |device: &Arc<UhdDevice>| PpsProbe::new(device);
+        let mut seen: Vec<StreamerCase> = Vec::new();
+        let mut record = |name: &'static str, device: &Arc<UhdDevice>, lost: bool, frees: usize| seen.push((name, lost, device.lost.swap(true, Ordering::SeqCst), frees));
+        // The creation calls.
+        type Open = fn(&UhdDevice) -> Result<(), DeviceError>;
+        let creation: [(&str, Open, &AtomicI32Code); 4] = [
+            ("uhd_rx_streamer_make", |d| d.rx_open(0, &[0]), &MAKE_CODE),
+            ("uhd_tx_streamer_make", |d| d.tx_open(0, &[0]), &MAKE_CODE),
+            ("uhd_tx_streamer_max_num_samps", |d| d.tx_open(0, &[0]), &TX_MAX_CODE),
+            ("uhd_async_metadata_make", |d| d.tx_open(0, &[0]), &ASYNC_MAKE_CODE),
+        ];
+        for (name, open, code) in creation {
+            reset_streamer_stubs();
+            OPEN_STREAM_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+            code.store(UHD_ERROR_IO, Ordering::SeqCst);
+            let device = rx_dummy(false);
+            let error = open(&device).unwrap_err();
+            let frees = RX_STREAM_FREES.load(Ordering::SeqCst) + TX_STREAMER_FREES.load(Ordering::SeqCst);
+            record(name, &device, error.lost, frees);
+        }
+        // The runtime calls, each on a device whose streamer the call holds the last `Arc` of.
+        reset_streamer_stubs();
+        let device = rx_dummy(false);
+        device.rx_open(0, &[0]).unwrap();
+        let _probe = probe_device(&device);
+        DROP_MAPS.store(true, Ordering::SeqCst);
+        RX_RECV_CODE.store(UHD_ERROR_IO, Ordering::SeqCst);
+        let lost = matches!(device.rx_recv(0, 1, Duration::from_millis(1), false), RxRecv::Failed(ref error) if error.lost);
+        record("uhd_rx_streamer_recv", &device, lost, RX_STREAM_FREES.load(Ordering::SeqCst));
+        drop(_probe);
+        reset_streamer_stubs();
+        let device = rx_dummy(false);
+        device.rx_open(0, &[0]).unwrap();
+        let _probe = probe_device(&device);
+        DROP_MAPS.store(true, Ordering::SeqCst);
+        CMD_CODE.store(UHD_ERROR_IO, Ordering::SeqCst);
+        let error = device.rx_start(0, 0).unwrap_err();
+        record("uhd_rx_streamer_issue_stream_cmd", &device, error.lost, RX_STREAM_FREES.load(Ordering::SeqCst));
+        drop(_probe);
+        for name in ["uhd_tx_streamer_send", "uhd_tx_streamer_recv_async_msg"] {
+            reset_streamer_stubs();
+            let device = dummy(1);
+            device.lost.store(false, Ordering::SeqCst);
+            let _probe = probe_device(&device);
+            DROP_MAPS.store(true, Ordering::SeqCst);
+            let error = if name == "uhd_tx_streamer_send" {
+                SEND_CODE.store(UHD_ERROR_IO, Ordering::SeqCst);
+                device.tx_send(0, &[&[[0.0; 2]]], None, true, true, Duration::from_millis(1)).unwrap_err()
+            } else {
+                ASYNC_ERROR.store(true, Ordering::SeqCst);
+                device.tx_async(0, Duration::ZERO).unwrap_err()
+            };
+            record(name, &device, error.lost, TX_STREAMER_FREES.load(Ordering::SeqCst));
+            drop(_probe);
+        }
+        reset_streamer_stubs();
+        for (name, answered_lost, marked, frees) in seen {
+            assert_eq!((answered_lost, marked), (true, true), "{name}: the loss is answered and the device marked by that answer");
+            assert_eq!(frees, 0, "{name}: no streamer is freed on the lost device");
+        }
+    }
+
+    #[test]
+    fn uhd_every_uhd_return_code_is_classified_by_check_with() {
+        // UR-29: one function classifies UHD's codes and marks the device on a loss; a new call that classifies on its own (a `lost` of its own, a second `matches!` on the codes, a
+        // UHD call whose code goes nowhere) fails here. A call passes when it is an argument of a `check*(` on its own line, releases or reads text (the name rules below), or is
+        // named in the list below, whose entries return a value that cannot fail or whose code is classified by the caller that reads it. This is a text scan, not a proof: it cannot
+        // see a call made through a macro, a code held in a variable and classified later, or a call split over lines; and the list is a review point, not a guarantee.
+        const PASSED_ON_OR_RELEASED: &[&str] = &[
+            "uhd_string_vector_size",
+            "uhd_string_vector_at",
+            "uhd_usrp_get_time_now",
+            "uhd_get_version_string",
+            "uhd_usrp_get_rx_num_channels",
+            "uhd_usrp_get_tx_num_channels",
+            "uhd_usrp_get_rx_subdev_name",
+            "uhd_usrp_get_tx_subdev_name",
+            "uhd_usrp_get_rx_antenna",
+            "uhd_usrp_get_tx_antenna",
+            "uhd_rx_streamer_recv",
+            "uhd_tx_streamer_recv_async_msg",
+        ];
+        let source = include_str!("uhd.rs");
+        let production = &source[..source.find("#[cfg(test)]\nmod ffi_tests").expect("the test module")];
+        assert_eq!(production.matches("check_with(").count(), 5, "the classifier's definition and the four wrappers (check, check_rx, check_tx, check_usrp) are the only users");
+        assert_eq!(production.matches("matches!(code, UHD_ERROR_IO").count(), 1, "one place decides `lost` from a code");
+        assert_eq!(production.matches("UHD_ERROR_IO").count(), 2, "the constant and the classifier use it, nothing else");
+        let mut offenders = Vec::new();
+        for line in production.lines() {
+            let code = line.trim().replace(" (", "(");
+            if code.starts_with("//") || code.starts_with("pub fn") || code.starts_with("pub const") {
+                continue;
+            }
+            let mut rest = code.as_str();
+            while let Some(at) = rest.find("uhd_") {
+                let (_, tail) = rest.split_at(at);
+                let before = &code[..code.len() - tail.len()];
+                rest = &tail[4..];
+                let name_len = tail.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(tail.len());
+                let name = &tail[..name_len];
+                if !tail[name_len..].starts_with('(') || before.ends_with('"') || before.ends_with("fn ") {
+                    continue;
+                }
+                let release_or_read =
+                    name.ends_with("_free") || name.ends_with("_last_error") || name.starts_with("uhd_rx_metadata_") || name.starts_with("uhd_async_metadata_") && !name.ends_with("_make");
+                let argument_of_check = ["check(", "check_rx(", "check_tx(", "check_usrp(", "check_with("].iter().any(|check| before.contains(check));
+                if !(argument_of_check || release_or_read || PASSED_ON_OR_RELEASED.contains(&name)) {
+                    offenders.push(format!("{name}: {code}"));
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "a UHD call whose code is not classified by `check_with`: {offenders:#?}");
+    }
+
+    #[test]
+    fn ur_03_uhd_time_last_pps_call_shape() {
+        // UR-3: the getter's mboard is second (0), and its `(full, frac)` is that many
+        // master-clock ticks with the fraction rounded; a wrong rate, a wrong mboard or a
+        // dropped fraction shows in the tick count.
+        let _test = lock(&TEST_LOCK);
+        reset_pps();
+        let device = dummy(1);
+        for ((full, frac), expected) in [((3i64, 0.5), 3 * 200_000_000 + 100_000_000), ((0, 0.0), 0), ((-1, 0.25), -200_000_000 + 50_000_000)] {
+            *lock(&PPS_GET_ANSWER) = (full, frac);
+            assert_eq!(device.time_last_pps().unwrap(), expected, "full {full}, frac {frac}");
+        }
+        assert_eq!(*lock(&PPS_GET_MBOARDS), [0, 0, 0], "the getter's mboard argument");
+        assert!(lock(&PPS_SET_ARGS).is_empty(), "the getter made no setter call");
+    }
+
+    #[test]
+    fn ur_03_uhd_set_time_next_pps_call_shape() {
+        // UR-3: the setter's mboard is last (0), and a tick is sent as `full = t / mcr`,
+        // `frac = (t mod mcr) / mcr`. A `full` passed in `mboard`'s place would be recorded
+        // as 3, and a dropped fraction as 0.0.
+        let _test = lock(&TEST_LOCK);
+        reset_pps();
+        let device = dummy(1);
+        device.set_time_next_pps(3 * 200_000_000 + 50_000_000).unwrap();
+        device.set_time_next_pps(-200_000_000).unwrap();
+        assert_eq!(*lock(&PPS_SET_ARGS), [(3, 0.25, 0), (-1, 0.0, 0)], "the setter's arguments");
+        assert!(lock(&PPS_GET_MBOARDS).is_empty(), "the setter made no getter call");
+    }
+
+    fn assert_pps_error(call: &str, code: uhd_error, lost: bool, error: &DeviceError) {
+        assert!(error.message.contains(call), "{}", error.message);
+        assert!(error.message.contains(&format!("UHD error {code}")), "{}", error.message);
+        assert!(error.message.contains("ffi test: the usrp set failed"), "the handle's text: {}", error.message);
+        assert_eq!(error.lost, lost, "{call} with code {code}: {}", error.message);
+        assert_eq!(error.device, None, "{call}: a leaf's error names no device");
+    }
+
+    #[test]
+    fn ur_03_uhd_pps_calls_report_the_handles_error_text_and_keep_lost() {
+        // UR-3: RUNTIME and EXCEPT are not a loss, IO is; both calls read the text from the
+        // handle they were made on, and a leaf names no device in its error.
+        let _test = lock(&TEST_LOCK);
+        reset_pps();
+        let device = dummy(1);
+        for (code, lost) in [(UHD_ERROR_RUNTIME, false), (UHD_ERROR_EXCEPT, false), (UHD_ERROR_IO, true)] {
+            PPS_CODE.store(code, Ordering::SeqCst);
+            assert_pps_error("uhd_usrp_get_time_last_pps", code, lost, &device.time_last_pps().unwrap_err());
+            assert_pps_error("uhd_usrp_set_time_next_pps", code, lost, &device.set_time_next_pps(0).unwrap_err());
+        }
+    }
+
+    #[test]
+    fn uhd_pps_calls_hold_the_control_mutex_through_the_error_read() {
+        // UR-3: both calls hold the device's control mutex through the C call and the
+        // error-text read. Each replaced stub records the mutex's state from the calling
+        // thread (`try_lock` fails while it is held); a second thread meets the error-text
+        // stub at a barrier and probes the mutex while that stub's thread is parked (so its
+        // answer is not a race), then takes it once the call released it.
+        let _test = lock(&TEST_LOCK);
+        reset_pps();
+        let device = dummy(1);
+        let _probe = PpsProbe::new(&device);
+        LAST_ERROR_PROBE.store(true, Ordering::SeqCst);
+        PPS_CODE.store(UHD_ERROR_RUNTIME, Ordering::SeqCst);
+        for round in 0..20 {
+            for call in ["getter", "setter"] {
+                lock(&PPS_LOCK_RECORDS).clear();
+                *lock(&PPS_OTHER_HELD) = None;
+                let meet = Arc::new(Barrier::new(2));
+                *lock(&PPS_MEET) = Some(meet.clone());
+                let (probe, probes) = std::sync::mpsc::channel::<bool>();
+                *lock(&PPS_OTHER) = Some(probes);
+                let other = {
+                    let device = device.clone();
+                    std::thread::spawn(move || {
+                        meet.wait();
+                        let probed = match device.control.try_lock() {
+                            Ok(guard) => {
+                                drop(guard);
+                                false
+                            }
+                            Err(_) => true,
+                        };
+                        let _ = probe.send(probed);
+                        // Blocks while the call holds the mutex; the join below ends only once it was released.
+                        let _held = lock(&device.control);
+                    })
+                };
+                let (name, error) = match call {
+                    "getter" => ("uhd_usrp_get_time_last_pps", device.time_last_pps().map(|_| ())),
+                    _ => ("uhd_usrp_set_time_next_pps", device.set_time_next_pps(0)),
+                };
+                assert!(error.unwrap_err().message.contains(name), "round {round}: {call}");
+                other.join().unwrap();
+                *lock(&PPS_MEET) = None;
+                assert_eq!(*lock(&PPS_LOCK_RECORDS), [(call, true), ("last_error", true)], "round {round}: {call}");
+                assert_eq!(*lock(&PPS_OTHER_HELD), Some(true), "round {round}: the other thread found the mutex held while {call}'s text was read");
+            }
+        }
+        LAST_ERROR_PROBE.store(false, Ordering::SeqCst);
     }
 }
