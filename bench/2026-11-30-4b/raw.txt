@@ -1,0 +1,6 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-11-30-4b (private)
+asset:   2026-11-30-4b.tar.xz  37748 bytes
+sha256:  76f43993a8da7b00c32bb153ebb8da817151c04dc90d59b599adec0e77b2ae10
+source:  ~/.cache/ezsdr-bench/2026-11-30 on usrp-lnx03 (the hw_* logs, probes, bench-host, load.log) and the chain log
+fetch:   gh release download 2026-11-30-4b -R k3komatsu/Ez-SDRv4-bench-raw
+results: python3 plan/phase8/tools/bench_extract.py <extracted dir>/4b bench/2026-11-30-4b/results

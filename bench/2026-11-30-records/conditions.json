@@ -1,0 +1,22 @@
+{
+  "session": "2026-11-30-records",
+  "dates": ["2026-11-30", "2026-12-01"],
+  "commit": "2a1e3d783606a1755a1f79dbcf7ace4e72ea5063 (bench tree ~/local_work/Ez-SDRv4-bench detached at 2a1e3d78, clean)",
+  "tools": { "record suite": "plan/phase8/tools/run-record.sh 2a1e3d78 <addr> hw_b1_probe (answer yes piped once, after the owner's attenuator confirmation)", "runner": "chain.sh / run-rec1b.sh in the raw archive (stop on load >= 2 before each step and on the stop markers)" },
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    { "id": "#2", "board_arg": "37", "serial": "347D541", "fpga": "39.3", "slot_a": "UBX-160 v2 (32BC76F)", "slot_b": "empty", "addr": "192.168.47.37", "nic": "enp1s0f0np0", "state": "A (2026-11-30)" },
+    { "id": "#1", "board_arg": "36", "serial": "347D545", "fpga": "39.3", "slot_a": "OBX", "slot_b": "empty on 2026-11-30 (state A); UBX-160 v2 32BC76F from #2 on 2026-12-01 (state B, moved by the owner with both boards powered off)", "addr": "192.168.40.36", "nic": "enp1s0f1np1" }
+  ],
+  "rf": { "wiring": "per used slot: TX/RX -> 30 dB attenuator -> the same board's RX2 (state B: two loops on #1, slot A OBX and slot B UBX)", "attenuation_db": 30, "attenuator_model": "not recorded", "owner_confirmed": ["2026-11-30 ~14:30 (state A, both boards)", "2026-12-01 ~11:45 (state B, #1 slot A and slot B)"], "frequency_hz": 1000000000, "tx_gain_db": 0 },
+  "reference": "internal",
+  "host": "usrp-lnx03; bench-host.sh per NIC (MTU 9000, rings 8160, governor performance, C-states off)",
+  "host_load": "1-min load from load.log: 2026-11-30 records 0.0-0.8; 2026-12-01 13:44-13:57 2.3-3.8 (an rsync to ydev on the general NIC enp9s0 at ~12 % CPU, plus the record's own start), then 0.05-1.9 to the end",
+  "records": [
+    { "run": "2a1e3d783606-143049811162924", "board": "#2", "layout": "1 channel, slot A UBX", "time": "2026-11-30 14:30-15:06", "load": "none", "note": "one UR-7 retry 1 (internal reference PLL lock, rescued)" },
+    { "run": "2a1e3d783606-155219469044757", "board": "#1", "layout": "1 channel, slot A OBX", "time": "2026-11-30 15:52-16:27", "load": "none" },
+    { "run": "2a1e3d783606-134447059796177", "board": "#1", "layout": "2 channels, slot A OBX + slot B UBX", "time": "2026-12-01 13:44-14:57", "load": "none" }
+  ],
+  "invalid_logs": ["2026-12-01 run 2a1e3d783606-115748806901329: stopped at 12:20 by the owner's decision (another project's simulation took the host to load ~10 from 12:13, during the 2-channel receive throughput); not placed, kept with its partial and ABORTED-115748806901329.txt"],
+  "power_cycles": "2026-12-01: both boards off for the board move; #1 off again by the owner before 11:39 and on at 11:40 (no stop rule involved)"
+}

@@ -1,0 +1,6 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-11-30-8b0 (private)
+asset:   2026-11-30-8b0.tar.xz  2324 bytes
+sha256:  80c9451de80ca83583637249f1d5d9bd316ea280aa9882773f831ba57337826a
+source:  ~/.cache/ezsdr-bench/2026-11-30-8b0 on usrp-lnx03 (the sync_check and tx_packet_probe logs)
+fetch:   gh release download 2026-11-30-8b0 -R k3komatsu/Ez-SDRv4-bench-raw
+results: the snippet in plan/phase8/bench.md ("流した後（1 日目）" step 3) over <extracted dir>/8b0

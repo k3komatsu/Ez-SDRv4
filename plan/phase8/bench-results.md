@@ -476,3 +476,12 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - C2（100・200 MS/s，#1）は 20/20 INCONCLUSIVE：最後の chunk が自分の時刻の 0.9〜1.5 ms 後に渡った（host が実時間より速く送れるという道具の前提が外れた）．遅れた burst が鳴った trial は無い．道具の作り直しは bt2 と一緒に．
 - C5（#1，1 MS/s，slot B も送信）：格子 −200〜200 µs は全 trial が両 channel で捨てられ未決（最初の send は自分の時刻の 128〜729 µs 後）．格子を 0〜1500 µs に移すと遷移をまたぎ，**90 trial のうち 2 回で slot A だけが鳴り slot B は捨てられた（split）**．
 - 決めたこと（owner，2026-11-18）：RM-11 の `late_at_device` は「少なくとも 1 channel で何も送信されなかった」に直し，KL-45 に記す．受信の start lead 10 ms はそのまま（100 MS/s も実測）．
+
+## 2026-11-30・12-01：1 日目（record suite 3 本，C7・S4・S9，8b の S0〜S5b と H3．#2＝X300 347D541＋UBX〈slot A〉，#1＝X300 347D545＋OBX〈slot A〉，12-01 に UBX を #1 の slot B へ，commit `2a1e3d78`）
+
+条件と機械で読める結果は [bench/2026-11-30-records](../../bench/2026-11-30-records/README.md)，[bench/2026-11-30-4b](../../bench/2026-11-30-4b/README.md)，[bench/2026-11-30-8b0](../../bench/2026-11-30-8b0/README.md)（生の log は非公開の `k3komatsu/Ez-SDRv4-bench-raw` の release）．att は使った slot とも 30 dB（owner の確認：11-30 は状態 A，12-01 は盤の移動の後に #1 の slot A・B）．基準は内部（8b の S3〜S5b だけ #2 → #1 の 10 MHz・PPS）．11-27 の bench は流れず，その日の手順を 11-30 と 12-01 に流した．
+
+- record suite：#2 UBX・#1 OBX（1 channel）・#1 OBX＋UBX（2 channel）の 3 本とも PASS で `crates/ezsdr-radio/measurements/` に置いた（`--reviewed`：観測は全部読み，想定外なし．owner 2026-12-01）．2 channel は受信・送信とも 1.2 GB/s（200＋100 MS/s）まで成功，2 × 200 MS/s（1.6 GB/s）は RM-32（1 本の link は 1.25 GB/s）で Validate が拒む．2 channel の duplex（60 s）は overflow・underflow なしで，試験の受け手の DataLink が 22 block 落とした．12-01 の最初の 2 channel の run は別の project の計算で host の load が約 10 になり，owner の判断で止めた（置かない）．
+- C7：両盤 13 cell とも PASS（contract）．S4：両盤とも全 cell が owner の基準を満たし，読み直しから再開まで約 68 ms（1 MS/s は約 74 ms），最大 74.6 ms で D5 の 140 ms 以下．S9：両盤 160 trial とも pass．
+- 8b：S3 10/10 PASS（lock 45〜123 ms，`tnow_delta` 0），S4b は PPS の出力なしで 10/10 REFUSED，S4c 10/10 PASS，S5a は源を開き直すと従が約 580 ms 後に lock を失い 31 ms〜3.3 s で戻る，S5b は従を先に開くと `ref_locked=0` のまま開く．H3 の `max_num_samps` は rate・channel 数・盤によらず 1996．
+- owner に：`overflow_restart_gap_ns` の 140 ms を実測（約 75 ms）に寄せるか．2 channel の duplex の DataLink の落ちは試験側で直すか．

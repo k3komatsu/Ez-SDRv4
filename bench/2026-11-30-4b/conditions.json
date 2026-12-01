@@ -1,0 +1,17 @@
+{
+  "session": "2026-11-30-4b",
+  "dates": ["2026-11-30"],
+  "commit": "2a1e3d783606a1755a1f79dbcf7ace4e72ea5063 (bench tree detached at 2a1e3d78, clean)",
+  "tools": { "hardware tests": "crates/ezsdr-radio-uhd/tests/hardware.rs at 2a1e3d78 (hw_c7_late_start, hw_c7_starved, hw_c7_storm, hw_s4_overflow_gap, hw_s9_restart_booked_after_an_overflow)", "runner": "chain.sh (load check before each step, stop markers) in the raw archive as chain-ab.runner.txt" },
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    { "id": "#2", "board_arg": "37", "serial": "347D541", "fpga": "39.3", "slot_a": "UBX-160 v2 (32BC76F)", "slot_b": "empty", "addr": "192.168.47.37", "nic": "enp1s0f0np0" },
+    { "id": "#1", "board_arg": "36", "serial": "347D545", "fpga": "39.3", "slot_a": "OBX", "slot_b": "empty", "addr": "192.168.40.36", "nic": "enp1s0f1np1" }
+  ],
+  "rf": { "wiring": "each board's slot-A TX/RX -> 30 dB attenuator -> the same board's RX2", "attenuation_db": 30, "attenuator_model": "not recorded", "owner_confirmed": "2026-11-30 ~14:30", "frequency_hz": 1000000000, "tx_gain_db": 0 },
+  "reference": "internal",
+  "host": "usrp-lnx03; bench-host.sh per NIC",
+  "host_load": "1-min load 0.0-0.8 through the chain (load.log); H0 only, no h4 load",
+  "power_cycles": "none",
+  "invalid_logs": []
+}

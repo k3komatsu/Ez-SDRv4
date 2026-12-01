@@ -1,0 +1,6 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-11-30-records (private)
+asset:   2026-11-30-records.tar.xz  893936 bytes
+sha256:  d8fe81d79c587b47a769afc14e5ee7e28b2e57f56615237e68e3aa82dd81a93a
+source:  ~/ezsdr-bench/2026-11-30 and ~/ezsdr-bench/2026-12-01 (the four record runs, without the source snapshots; the stopped one with its partial), the run-record consoles and the runner scripts, on usrp-lnx03
+fetch:   gh release download 2026-11-30-records -R k3komatsu/Ez-SDRv4-bench-raw
+results: python3 plan/phase8/tools/bench_extract.py <extracted dir>/records bench/2026-11-30-records/results

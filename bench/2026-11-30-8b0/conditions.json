@@ -1,0 +1,16 @@
+{
+  "session": "2026-11-30-8b0",
+  "dates": ["2026-11-30", "2026-12-01"],
+  "commit": "2a1e3d783606a1755a1f79dbcf7ace4e72ea5063 (tools built from plan/phase8/tools/sync_check and tx_packet_probe at 2a1e3d78)",
+  "tools": { "sync_check": "plan/phase8/tools/sync_check (S0 probe, S3, S4b, S4c, S5a, S5b)", "tx_packet_probe": "H3: max_num_samps per rate and channel count (no transmit)" },
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    { "id": "#2", "serial": "347D541", "fpga": "39.3", "addr": "192.168.47.37", "nic": "enp1s0f0np0", "role_s3_s5": "reference source (A1): 10 MHz and PPS out to #1" },
+    { "id": "#1", "serial": "347D545", "fpga": "39.3", "addr": "192.168.40.36", "nic": "enp1s0f1np1", "role_s3_s5": "follower (A2)" }
+  ],
+  "reference": "S0 and H3: as opened (internal); S3-S5b: external 10 MHz + PPS from #2 to #1 (the owner swapped the direction before S3 because #1's ref_locked was 0 as the source on 11-09)",
+  "rf": "no transmit",
+  "items": { "S0": "probe, 10 runs per board (11-30) and once after the board move (12-01)", "H3": "1, 10, 50, 100, 200 MS/s; 1 and 2 channels; before (11-30, slot B empty on #1) and after the board move (12-01, #1 OBX + UBX)", "S3": "10", "S4b": "10", "S4c": "10", "S5a": "10", "S5b": "10" },
+  "power_cycles": "12-01: #1 was off at the first post-move S0/H3 (5 H3 ERROR and 1 S0 ERROR 'No devices found', the owner had powered it down); rerun after power-on",
+  "invalid_logs": ["h3-moved.log and s0-moved.log: the ERROR lines from 12-01 11:39 (board powered off)"]
+}
