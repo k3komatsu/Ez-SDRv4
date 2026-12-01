@@ -168,26 +168,34 @@ static char *lst(char *b, size_t bl, const int64_t *v, int n) {
 }
 static void rst(char *s) { for (; *s; s++) if (*s == '"' || *s == '\n') *s = '\''; }
 
+/* With --star (a distributor feeds both), a PASS needs both handles locked when read after the edges; without it handle 0 is its own reference. */
+static int star_ok(int star, int lk0, int lk1) { return !star || (lk0 == 1 && lk1 == 1); }
+
 /* ---- separate: the Module's procedure (open internal, switch the follower, one edge for time) ---- */
 typedef struct {
-    double open_ms[2], lock1_ms; int lk[2], order10; settime_t st; edges_t ed; int res; /* 1 PASS, 0 REFUSED, 2 INCONCLUSIVE */ char why[220];
+    double open_ms[2], lock0_ms, lock1_ms; int lk[2], order10, star; settime_t st; edges_t ed; int res; /* 1 PASS, 0 REFUSED, 2 INCONCLUSIVE */ char why[220];
     dev_t_ d[2]; int pps_out; /* -1 none, 0 off, 1 on */
 } sep_t;
 
 static void sep_close(sep_t *r) { for (int i = 0; i < 2; i++) if (r->d[i].h) uhd_usrp_free(&r->d[i].h); }
 
-static void separate(const char *a0, const char *a1, int order10, int pps_out, sep_t *r) {
-    memset(r, 0, sizeof *r); r->pps_out = pps_out; r->order10 = order10;
+static void separate(const char *a0, const char *a1, int order10, int pps_out, int star, sep_t *r) {
+    memset(r, 0, sizeof *r); r->pps_out = pps_out; r->order10 = order10; r->star = star;
     const char *ar[2] = {a0, a1}; int ord[2] = {order10 ? 1 : 0, order10 ? 0 : 1};
     for (int k = 0; k < 2; k++) { int i = ord[k]; r->open_ms[i] = open_dev(ar[i], &r->d[i].h, 1, NULL, 0); }
     if (pps_out >= 0) { g_h = r->d[0].h; U(uhd_usrp_set_time_source_out(r->d[0].h, pps_out == 1, 0)); }
+    if (star) { /* a distributor feeds every device: handle 0 is switched too, before the others (01-device-bundle.md 3.7) */
+        r->lock0_ms = switch_follower(r->d[0]);
+        if (r->lock0_ms < 0) { r->lk[0] = ref_locked(r->d[0]); r->lk[1] = ref_locked(r->d[1]); snprintf(r->why, sizeof r->why, "handle 0 did not lock to the external reference in 30 s"); return; }
+    }
     r->lock1_ms = switch_follower(r->d[1]);
     r->lk[0] = ref_locked(r->d[0]);
     if (r->lock1_ms < 0) { r->lk[1] = ref_locked(r->d[1]); snprintf(r->why, sizeof r->why, "handle 1 did not lock to the external reference in 30 s"); return; }
     int ok = set_time(r->d, 2, &r->st);
     if (ok != 1) { r->res = ok; snprintf(r->why, sizeof r->why, "%s (after %d attempts)", r->st.why, r->st.attempts); r->lk[1] = ref_locked(r->d[1]); return; }
     incr(r->d, 2, 3, &r->ed);
-    r->lk[1] = ref_locked(r->d[1]); r->res = 1;
+    r->lk[0] = ref_locked(r->d[0]); r->lk[1] = ref_locked(r->d[1]); r->res = 1; /* both read after the edges, so a lock lost meanwhile shows */
+    if (!star_ok(star, r->lk[0], r->lk[1])) { r->res = 0; snprintf(r->why, sizeof r->why, "a handle lost the external reference during the check"); }
 }
 
 static int print_sep(const char *stage, sep_t *r) {
@@ -196,8 +204,8 @@ static int print_sep(const char *stage, sep_t *r) {
     int na = edge_diffs(&r->ed, 0, a), nb = edge_diffs(&r->ed, 1, b);
     rst(r->why);
     int code = r->res == 1 ? 0 : r->res == 2 ? 3 : 1;
-    LINE(code, "%s run=%d order=%s pps_out=%s open_ms=%.0f,%.0f lock1_ms=%.0f ref_locked=%s attempts=%d void_attempts=%d set_s=%lld bracket_rereads=%d last_pps=%s tnow_delta_ns=%lld incr0=%s incr1=%s missed=%s verdict=%s reason=\"%s\"\n",
-           stage, g_run, r->order10 ? "10" : "01", r->pps_out < 0 ? "none" : r->pps_out ? "on" : "off", r->open_ms[0], r->open_ms[1], r->lock1_ms, lst(l2, sizeof l2, lkv, 2),
+    LINE(code, "%s run=%d order=%s pps_out=%s source0=%s open_ms=%.0f,%.0f lock0_ms=%.0f lock1_ms=%.0f ref_locked=%s attempts=%d void_attempts=%d set_s=%lld bracket_rereads=%d last_pps=%s tnow_delta_ns=%lld incr0=%s incr1=%s missed=%s verdict=%s reason=\"%s\"\n",
+           stage, g_run, r->order10 ? "10" : "01", r->pps_out < 0 ? "none" : r->pps_out ? "on" : "off", r->star ? "external" : "own", r->open_ms[0], r->open_ms[1], r->lock0_ms, r->lock1_ms, lst(l2, sizeof l2, lkv, 2),
            r->st.attempts, r->st.voids, (long long)r->st.set_s, r->st.rereads, lst(lp, sizeof lp, lpv, 2), (long long)(r->st.tdelta * 5), lst(i0, sizeof i0, a, na), lst(i1, sizeof i1, b, nb),
            lst(ms, sizeof ms, mv, 2), r->res == 1 ? "PASS" : r->res == 2 ? "INCONCLUSIVE" : "REFUSED", r->why);
     return code;
@@ -277,6 +285,7 @@ static int selftest(void) {
     T(bracket_ok(T, T, T + S, Ls, (int64_t[]){0, T + 5}, T + 5, T + 5, 2, &dl, w, sizeof w) == -1);                    /* the bracket crossed an edge: re-read */
     T(bracket_ok(T, T, T, Ls, (int64_t[]){0, T + 5}, T + 5, T + 5 + B + 1, 2, &dl, w, sizeof w) == -1);               /* the bracket is wider than the bound: re-read */
     T(bracket_ok(T, T, T, (int64_t[]){T}, (int64_t[]){0}, T + 5, T + 6, 1, &dl, w, sizeof w) == 1);                   /* N = 1 */
+    T(star_ok(1, 1, 1) && !star_ok(1, 0, 1) && !star_ok(1, 1, 0) && !star_ok(1, -1, 1) && star_ok(0, 0, 1) && star_ok(0, 1, 0)); /* --star gate */
     T(settime_result(3, 3) == 2); T(settime_result(3, 2) == 0); T(settime_result(3, 0) == 0); T(settime_result(1, 1) == 2); /* all void: inconclusive; any valid attempt: refused */
     /* edges seen by each handle on its own: h1 misses the 2nd edge, h0 sees all */
     { edges_t e; memset(&e, 0, sizeof e); int64_t d[8], h0[] = {0, 0, S, S, 2 * S, 2 * S, 3 * S}, h1[] = {0, 0, 0, S, S, S, 3 * S};
@@ -295,8 +304,8 @@ static int selftest(void) {
 
 static void usage(void) {
     fprintf(stderr, "usage: sync_check MODE [--run N] [options] ARGS...\n"
-        "  probe A | separate [--order 01|10] [--pps-out on|off] A0 A1 | reopen-source A0 A1 | outputs-off A0\n"
-        "  follower-first A1 | compound ARGS | align [--freq F] [--rate R] [--samps K] [--gain G] A0 A1 | selftest\n");
+        "  probe A | separate [--order 01|10] [--pps-out on|off] [--star] A0 A1 | reopen-source A0 A1 | outputs-off A0\n"
+        "  follower-first A1 | compound ARGS | align [--star] [--freq F] [--rate R] [--samps K] [--gain G] A0 A1 | selftest\n");
     exit(2);
 }
 
@@ -310,13 +319,14 @@ static void *watchdog(void *p) { /* a blocked UHD call must not leave a run with
 int main(int argc, char **argv) {
     clock_gettime(CLOCK_MONOTONIC, &g_t0); setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc < 2) usage();
-    const char *mode = argv[1], *pos[4]; int np = 0, order10 = 0, pps_out = -1, samps = 65536; double freq = 1e9, rate = 200e6, gain = 0;
+    const char *mode = argv[1], *pos[4]; int np = 0, order10 = 0, pps_out = -1, star = 0, samps = 65536; double freq = 1e9, rate = 200e6, gain = 0;
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i]; int more = i + 1 < argc;
         if (!strcmp(a, "--run") && more) g_run = atoi(argv[++i]);
         else if (!strcmp(a, "--timeout") && more) g_limit = atoi(argv[++i]);
         else if (!strcmp(a, "--order") && more) { const char *v = argv[++i]; if (!strcmp(v, "10")) order10 = 1; else if (strcmp(v, "01")) usage(); }
         else if (!strcmp(a, "--pps-out") && more) { const char *v = argv[++i]; if (!strcmp(v, "on")) pps_out = 1; else if (!strcmp(v, "off")) pps_out = 0; else usage(); }
+        else if (!strcmp(a, "--star")) star = 1;
         else if (!strcmp(a, "--freq") && more) freq = atof(argv[++i]);
         else if (!strcmp(a, "--rate") && more) rate = atof(argv[++i]);
         else if (!strcmp(a, "--samps") && more) samps = atoi(argv[++i]);
@@ -343,9 +353,9 @@ int main(int argc, char **argv) {
         uhd_usrp_free(&h); return 0;
     }
     if (!strcmp(mode, "separate") || al) {
-        sep_t r; separate(pos[0], pos[1], order10, pps_out, &r);
+        sep_t r; separate(pos[0], pos[1], order10, pps_out, star, &r);
         if (!al) { int code = print_sep(g_stage, &r); sep_close(&r); return code; }
-        if (r.res != 1) { rst(r.why); LINE(r.res == 2 ? 3 : 1, "S6 run=%d rate=%.0f samps=%d verdict=%s reason=\"%s\"\n", g_run, rate, samps, r.res == 2 ? "INCONCLUSIVE" : "REFUSED", r.why); sep_close(&r); return r.res == 2 ? 3 : 1; }
+        if (r.res != 1) { rst(r.why); LINE(r.res == 2 ? 3 : 1, "S6 run=%d source0=%s rate=%.0f samps=%d verdict=%s reason=\"%s\"\n", g_run, star ? "external" : "own", rate, samps, r.res == 2 ? "INCONCLUSIVE" : "REFUSED", r.why); sep_close(&r); return r.res == 2 ? 3 : 1; }
         uhd_rx_streamer_handle s[2]; uhd_rx_metadata_handle md; float _Complex *buf[2]; double _Complex *c[2];
         for (int i = 0; i < 2; i++) { rx_setup(r.d[i].h, freq, rate, gain, &s[i]); buf[i] = malloc(sizeof(float _Complex) * samps); c[i] = malloc(sizeof(double _Complex) * samps); }
         g_h = NULL; U(uhd_rx_metadata_make(&md));
@@ -354,8 +364,9 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 2; i++) { g_h = r.d[i].h; U(uhd_rx_streamer_issue_stream_cmd(s[i], &cmd)); }
         for (int i = 0; i < 2; i++) { rx_grab(s[i], md, buf[i], samps); for (int k = 0; k < samps; k++) c[i][k] = buf[i][k]; }
         double p, sp; int lag = xcorr_lag(c[0], c[1], samps, 64, &p, &sp);
-        LINE(0, "S6 run=%d rate=%.0f samps=%d t_start=%lld lag_samples=%d lag_ticks=%lld peak_db=%.1f second_peak_db=%.1f verdict=INFO\n",
-               g_run, rate, samps, (long long)t, lag, llround(lag * (double)TICK_HZ / rate), p, sp);
+        int lk0 = ref_locked(r.d[0]), lk1 = ref_locked(r.d[1]);
+        LINE(0, "S6 run=%d source0=%s rate=%.0f samps=%d t_start=%lld lag_samples=%d lag_ticks=%lld peak_db=%.1f second_peak_db=%.1f ref_locked=%d,%d verdict=INFO\n",
+               g_run, star ? "external" : "own", rate, samps, (long long)t, lag, llround(lag * (double)TICK_HZ / rate), p, sp, lk0, lk1);
         for (int i = 0; i < 2; i++) { uhd_rx_streamer_free(&s[i]); free(buf[i]); free(c[i]); }
         uhd_rx_metadata_free(&md); sep_close(&r); return 0;
     }

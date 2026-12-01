@@ -59,6 +59,7 @@ pub mod run;
 pub mod s4bench;
 pub mod s9bench;
 pub mod tone;
+pub mod txp_b3;
 pub use run::{Declared, Expect, Run, capture_markers};
 
 // ---------------------------------------------------------------- fixtures

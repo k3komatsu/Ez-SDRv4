@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration as Wall, Instant};
 
@@ -95,6 +95,20 @@ pub struct ProbeDevice {
     rows: Mutex<Vec<Json>>,
     dropped_rows: AtomicUsize,
     tx_eob_count: AtomicUsize,
+    /// While set, `rx_recv` and `tx_send` build and keep no row (the counters, `tx_eob_count` included, still count): a bench that measures the Module under load keeps the probe's own
+    /// per-call work off uhd-rx and uhd-tx. Off by default.
+    quiet: AtomicBool,
+    /// The device burst closes, as `(entered, returned)` on [`Self::clock_ns`]: a send of class `Close` (a timed end-of-burst of at most two samples) whose result took every sample it
+    /// carried. A flush (the reopen's four zero samples) is not one. Kept whether or not the probe is quiet.
+    closes: Mutex<Vec<(u64, u64)>>,
+    /// One more than the instant the latest payload send (a start or a continuation) was entered; 0 before any.
+    last_payload: AtomicU64,
+    /// Test only: the next send of class `Close` is answered `Ok(0)` and never reaches the device (a close that took nothing).
+    fail_close: AtomicBool,
+    /// Test only: the next payload continuation is answered with half its samples and never reaches the device (a send that came up short: the Module abandons the burst).
+    short_payload: AtomicBool,
+    /// The samples (channel 0) the receive returned, counted whether or not the probe is quiet.
+    rx_samples: AtomicU64,
     /// The calls in order: `apply`, `apply_failed`, `time_now`, `rx_open`, `tx_open`, `rx_recv`, `rx_stop`, `rx_close` and `drop`.
     control_log: Arc<Mutex<Vec<&'static str>>>,
     /// Replaces what `rx_recv` returns while it holds a sequence; an empty sequence times out.
@@ -181,6 +195,12 @@ impl ProbeDevice {
             rows: Mutex::new(Vec::new()),
             dropped_rows: AtomicUsize::new(0),
             tx_eob_count: AtomicUsize::new(0),
+            quiet: AtomicBool::new(false),
+            closes: Mutex::new(Vec::new()),
+            last_payload: AtomicU64::new(0),
+            fail_close: AtomicBool::new(false),
+            short_payload: AtomicBool::new(false),
+            rx_samples: AtomicU64::new(0),
             control_log: Arc::new(Mutex::new(Vec::new())),
             rx_script: Mutex::new(None),
             rx_calls: AtomicUsize::new(0),
@@ -195,6 +215,48 @@ impl ProbeDevice {
             rx_blocks: Mutex::new(None),
             gate: Mutex::new(ReceiveGate { paused: false, active: 0 }),
             ready: Condvar::new(),
+        }
+    }
+
+    /// Turns the recording of `rx_recv` and `tx_send` rows off (`true`) or on; every other call keeps recording, and `tx_eob_count` counts either way.
+    pub fn quiet(&self, on: bool) {
+        self.quiet.store(on, Ordering::Release);
+    }
+
+    fn recording(&self) -> bool {
+        !self.quiet.load(Ordering::Acquire)
+    }
+
+    /// The instant (on [`Self::clock_ns`]) a close returned, for the first complete close entered at or after `stamp` that no payload send was entered after: a close that failed or took
+    /// part of its samples, a flush, a close issued before `stamp`, and a close the repeat then played on from (an underflow's recovery) are not the Stop's end.
+    pub fn first_close_since(&self, stamp: u64) -> Option<u64> {
+        let payload = self.last_payload.load(Ordering::Acquire).checked_sub(1);
+        self.closes.lock().unwrap().iter().find(|(entered, _)| *entered >= stamp && payload.is_none_or(|payload| payload <= *entered)).map(|(_, returned)| *returned)
+    }
+
+    /// Test only: answers the next close `Ok(0)` without sending it.
+    pub fn fail_next_close(&self) {
+        self.fail_close.store(true, Ordering::Release);
+    }
+
+    /// Test only: answers the next payload continuation with half its samples, without sending it.
+    pub fn short_next_payload(&self) {
+        self.short_payload.store(true, Ordering::Release);
+    }
+
+    /// The samples (channel 0) the receive has returned so far.
+    pub fn rx_samples(&self) -> u64 {
+        self.rx_samples.load(Ordering::Acquire)
+    }
+
+    /// Sleeps on the inner device's host clock: on a real-clock fake the probe's stamps move apart by it.
+    pub fn pause(&self, wall: Wall) {
+        self.inner.host().sleep(wall);
+    }
+
+    fn count_eob(&self, eob: bool) {
+        if eob {
+            self.tx_eob_count.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -414,9 +476,7 @@ impl ProbeDevice {
             self.dropped_rows.fetch_add(1, Ordering::Release);
         }
         drop(rows);
-        if eob {
-            self.tx_eob_count.fetch_add(1, Ordering::Release);
-        }
+        self.count_eob(eob);
     }
 
     fn read_time_now(&self, purpose: &str) -> Result<(i64, u64, u64), DeviceError> {
@@ -556,7 +616,9 @@ impl Device for ProbeDevice {
         result
     }
     fn rx_recv(&self, stream: usize, n: usize, timeout: Wall, one_packet: bool) -> RxRecv {
-        self.control_log.lock().unwrap().push("rx_recv");
+        if self.recording() {
+            self.control_log.lock().unwrap().push("rx_recv");
+        }
         let count = self.rx_calls.fetch_add(1, Ordering::AcqRel) + 1;
         let script = self.rx_script.lock().unwrap().take();
         if let Some(mut script) = script {
@@ -576,14 +638,19 @@ impl Device for ProbeDevice {
         let packet_samples = self.inner.rx_packet_samples(stream);
         let result = self.inner.rx_recv(stream, n, timeout, one_packet);
         let after = self.host_ns();
+        if let RxRecv::Samples { samples, .. } = &result {
+            self.rx_samples.fetch_add(samples.first().map_or(0, |channel| channel.len() as u64), Ordering::Release);
+        }
         if let (RxRecv::Samples { first_tick, samples }, Some(blocks)) = (&result, self.rx_blocks.lock().unwrap().as_mut()) {
             blocks.push((*first_tick, samples[0].clone()));
         }
-        self.record(json!({
-            "call": "rx_recv", "stream": stream, "request_samples": n, "timeout_ns": timeout.as_nanos(),
-            "packet_samples": packet_samples, "host_before_ns": before, "host_after_ns": after,
-            "outcome": rx_outcome(&result),
-        }));
+        if self.recording() {
+            self.record(json!({
+                "call": "rx_recv", "stream": stream, "request_samples": n, "timeout_ns": timeout.as_nanos(),
+                "packet_samples": packet_samples, "host_before_ns": before, "host_after_ns": after,
+                "outcome": rx_outcome(&result),
+            }));
+        }
         let mut gate = self.gate.lock().unwrap();
         gate.active -= 1;
         self.ready.notify_all();
@@ -615,18 +682,34 @@ impl Device for ProbeDevice {
             self.inner.host().sleep(held);
         }
         let before = self.clock_ns();
-        let result = self.inner.tx_send(stream, samples, at, sob, eob, timeout);
+        if matches!(class, SendClass::Start | SendClass::Continuation) {
+            self.last_payload.store(entered + 1, Ordering::Release);
+        }
+        let result = if class == SendClass::Close && self.fail_close.swap(false, Ordering::AcqRel) {
+            Ok(0)
+        } else if class == SendClass::Continuation && self.short_payload.swap(false, Ordering::AcqRel) {
+            Ok(samples.first().map_or(0, |channel| channel.len() / 2))
+        } else {
+            self.inner.tx_send(stream, samples, at, sob, eob, timeout)
+        };
         let after = self.clock_ns();
         let tx_flush = class == SendClass::Flush;
-        let result_row = match &result {
-            Ok(accepted_samples) => json!({ "accepted_samples": accepted_samples }),
-            Err(error) => json!({ "error": error.message }),
-        };
-        self.record(json!({
-            "call": "tx_send", "stream": stream, "generation": generation, "host_entered_ns": entered, "host_before_ns": before, "host_after_ns": after,
-            "sample_counts": samples.iter().map(|channel| channel.len()).collect::<Vec<_>>(),
-            "at": at, "sob": sob, "eob": eob, "tx_flush": tx_flush, "class": class.name(), "held_ns": held.as_nanos() as u64, "timeout_ns": timeout.as_nanos(), "result": result_row,
-        }));
+        if class == SendClass::Close && result.as_ref().is_ok_and(|accepted| samples.iter().all(|channel| channel.len() == *accepted)) {
+            self.closes.lock().unwrap().push((entered, after));
+        }
+        if self.recording() {
+            let result_row = match &result {
+                Ok(accepted_samples) => json!({ "accepted_samples": accepted_samples }),
+                Err(error) => json!({ "error": error.message }),
+            };
+            self.record(json!({
+                "call": "tx_send", "stream": stream, "generation": generation, "host_entered_ns": entered, "host_before_ns": before, "host_after_ns": after,
+                "sample_counts": samples.iter().map(|channel| channel.len()).collect::<Vec<_>>(),
+                "at": at, "sob": sob, "eob": eob, "tx_flush": tx_flush, "class": class.name(), "held_ns": held.as_nanos() as u64, "timeout_ns": timeout.as_nanos(), "result": result_row,
+            }));
+        } else {
+            self.count_eob(eob);
+        }
         if !tx_flush && result.as_ref().is_ok_and(|accepted| *accepted > 0) && self.tx_underflow_after_send.swap(false, Ordering::AcqRel) {
             self.tx_underflow_ready.store(true, Ordering::Release);
         }

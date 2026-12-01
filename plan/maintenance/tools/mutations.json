@@ -34322,5 +34322,685 @@
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_30_the_cut_s_own_events_dropped_marks_the_artifact_open_at_its_instant"
+ },
+ {
+  "id": "TXPB3-1",
+  "name": "TXP B3: a zero count fails the trial",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if value > 0 {",
+  "new": "if value >= 0 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_clean_trial_passes_whatever_the_transmit_underflows_and_the_issue_delays"
+ },
+ {
+  "id": "TXPB3-2",
+  "name": "TXP B3: an RX_OVERFLOW count of 1 is not judged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "count(\"rx_overflow\", trial.rx_overflow);",
+  "new": "count(\"rx_overflow\", 0);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_every_counted_event_kind_fails_at_one_and_not_at_zero"
+ },
+ {
+  "id": "TXPB3-3",
+  "name": "TXP B3: a COMMAND_REJECTED count of 1 is not judged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "count(\"rejected\", trial.rejected);",
+  "new": "count(\"rejected\", 0);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_every_counted_event_kind_fails_at_one_and_not_at_zero"
+ },
+ {
+  "id": "TXPB3-4",
+  "name": "TXP B3: a LATE_COMMAND count of 1 is not judged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "count(\"late\", trial.late);",
+  "new": "count(\"late\", 0);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_every_counted_event_kind_fails_at_one_and_not_at_zero"
+ },
+ {
+  "id": "TXPB3-5",
+  "name": "TXP B3: a START_LEAD_SHORT count of 1 is not judged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "count(\"start_lead_short\", trial.start_lead_short);",
+  "new": "count(\"start_lead_short\", 0);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_every_counted_event_kind_fails_at_one_and_not_at_zero"
+ },
+ {
+  "id": "TXPB3-6",
+  "name": "TXP B3: a TIME_ERROR count of 1 is not judged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "count(\"time_error\", trial.time_error);",
+  "new": "count(\"time_error\", 0);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_every_counted_event_kind_fails_at_one_and_not_at_zero"
+ },
+ {
+  "id": "TXPB3-7",
+  "name": "TXP B3: a Stop that completes in exactly 1 000 ms fails",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "(None, Some(ns)) if ns > B3_STOP_LIMIT_MS * 1_000_000 =>",
+  "new": "(None, Some(ns)) if ns >= B3_STOP_LIMIT_MS * 1_000_000 =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_stop_passes_at_1000_ms_fails_at_1001_and_when_it_was_not_seen"
+ },
+ {
+  "id": "TXPB3-8",
+  "name": "TXP B3: a Stop whose end was never seen is not a failure",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "(None, None) => failures.push(\"stop_to_tx_end_ms=none\".to_owned()),",
+  "new": "(None, None) => {}",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_stop_passes_at_1000_ms_fails_at_1001_and_when_it_was_not_seen"
+ },
+ {
+  "id": "TXPB3-9",
+  "name": "TXP B3: a transmit thread that is not SCHED_RR passes and one that is fails",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "*policy != SCHED_RR",
+  "new": "*policy == SCHED_RR",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_transmit_thread_must_be_real_time_and_every_one_of_them"
+ },
+ {
+  "id": "TXPB3-10",
+  "name": "TXP B3: a refused cycle is not a failure",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "failures.push(format!(\"cycle refused ({reason})\"));",
+  "new": "let _ = reason;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_refused_cycle_fails"
+ },
+ {
+  "id": "TXPB3-11",
+  "name": "TXP B3: a trial with no uhd-tx thread is judged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if trial.tx_threads.is_empty() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_trial_that_cannot_show_the_stop_or_the_policy_is_inconclusive_unless_something_else_failed"
+ },
+ {
+  "id": "TXPB3-12",
+  "name": "TXP B3: a repeat that was not open does not leave the Stop unjudged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "(Some(reason), _) => open.push(reason.clone()),",
+  "new": "(Some(_), _) => {}",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_trial_that_cannot_show_the_stop_or_the_policy_is_inconclusive_unless_something_else_failed"
+ },
+ {
+  "id": "TXPB3-13",
+  "name": "TXP B3: a FAIL no longer beats an open trial",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if !failures.is_empty() {",
+  "new": "if failures.is_empty() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_counter_failure_stands_when_the_other_evidence_is_missing"
+ },
+ {
+  "id": "TXPB3-14",
+  "name": "TXP B3: fewer trials than planned are not noticed",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if trials.len() < planned {",
+  "new": "if trials.len() > planned {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_stopped_or_short_run_is_inconclusive_and_never_a_pass"
+ },
+ {
+  "id": "TXPB3-15",
+  "name": "TXP B3: a stopped run is not named in the verdict",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "open.push(format!(\"the run stopped: {reason}\"));",
+  "new": "let _ = reason;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_stopped_or_short_run_is_inconclusive_and_never_a_pass"
+ },
+ {
+  "id": "TXPB3-16",
+  "name": "TXP B3: a transmit gain above 0 dB is safe",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if gain_db.is_nan() || gain_db > 0.0 {",
+  "new": "if gain_db.is_nan() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_transmit_gain_and_frequency_are_checked_before_the_session_asks"
+ },
+ {
+  "id": "TXPB3-17",
+  "name": "TXP B3: a transmit frequency outside SAFE_TX_HZ is safe",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if !super::SAFE_TX_HZ.contains(&frequency_hz) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_transmit_gain_and_frequency_are_checked_before_the_session_asks"
+ },
+ {
+  "id": "TXPB3-18",
+  "name": "TXP B3: the Session is asked for a transmit frequency without the safety check",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "tx_is_safe(0.0, tx_hz)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_transmit_gain_and_frequency_are_checked_before_the_session_asks"
+ },
+ {
+  "id": "TXPB3-19",
+  "name": "TXP B3: a plan whose seconds leave exactly room for one cycle and its full step is refused",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if self.seconds * 1_000 < B3_STOP_BEFORE_END_MS + 2 * self.update_ms {",
+  "new": "if self.seconds * 1_000 <= B3_STOP_BEFORE_END_MS + 2 * self.update_ms {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_plan_defaults_and_its_room_for_a_cycle"
+ },
+ {
+  "id": "TXPB3-20",
+  "name": "TXP B3: a stat field is read one place off",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "rest.split_whitespace().nth(n - 3)",
+  "new": "rest.split_whitespace().nth(n - 2)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_thread_facts_are_read_after_the_last_parenthesis_and_by_name"
+ },
+ {
+  "id": "TXPB3-21",
+  "name": "TXP B3: uhd-rx threads are not read",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "|| stream(\"uhd-rx-s\")",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_thread_facts_are_read_after_the_last_parenthesis_and_by_name"
+ },
+ {
+  "id": "TXPB3-22",
+  "name": "TXP B3: a thread's wait is not taken from its first sample",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": ".map_or(Some(0), |b| b.wait_ns)?",
+  "new": ".map_or(Some(0), |_| Some(0))?",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_thread_facts_are_read_after_the_last_parenthesis_and_by_name"
+ },
+ {
+  "id": "TXPB3-23",
+  "name": "TXP B3: issued - at is taken the other way round",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "(row[\"issued\"][\"ticks\"].as_i64()? - row[\"at\"][\"ticks\"].as_i64()?)",
+  "new": "(row[\"at\"][\"ticks\"].as_i64()? - row[\"issued\"][\"ticks\"].as_i64()?)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_runs_numbers_come_from_the_rows_and_the_open_repeat_from_the_probe"
+ },
+ {
+  "id": "TXPB3-24",
+  "name": "TXP B3: every applied row counts as a receive stop",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "row[\"key\"] == \"rx_stop\"",
+  "new": "row[\"key\"] != \"rx_stop\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_runs_numbers_come_from_the_rows_and_the_open_repeat_from_the_probe"
+ },
+ {
+  "id": "TXPB3-25",
+  "name": "TXP B3: the median is the smallest delay",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "sorted[sorted.len() / 2]",
+  "new": "sorted[0]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_runs_numbers_come_from_the_rows_and_the_open_repeat_from_the_probe"
+ },
+ {
+  "id": "TXPB3-26",
+  "name": "TXP B3: a repeat with no send at the device is open",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if sends.is_empty() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_runs_numbers_come_from_the_rows_and_the_open_repeat_from_the_probe"
+ },
+ {
+  "id": "TXPB3-27",
+  "name": "TXP B3: a repeat the device saw end is open",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if sends.iter().any(|row| row[\"eob\"] == true) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_the_runs_numbers_come_from_the_rows_and_the_open_repeat_from_the_probe"
+ },
+ {
+  "id": "TXPB3-28",
+  "name": "TXP B3: the counts come from delivered bodies' dropped rows",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "map(|row| row.count).sum()",
+  "new": "map(|row| row.dropped).sum()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_counts_the_runs_events_from_the_counters_when_the_delivery_bound_cuts_the_bodies_on_the_fake"
+ },
+ {
+  "id": "TXPB3-29",
+  "name": "TXP B3: the probe's rows are not turned on for the check that the repeat is open",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "probe.quiet(false);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-30",
+  "name": "TXP B3: the repeat's openness is not recorded",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "trial.not_open = probe.with_rows(repeat_open).err();",
+  "new": "trial.not_open = None;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_repeat_stopped_before_the_check_is_reported_not_open_on_the_fake"
+ },
+ {
+  "id": "TXPB3-31",
+  "name": "TXP B3: the hook before the check is skipped",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "before_check(&mut run, &probe);",
+  "new": "let _ = before_check;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_repeat_stopped_before_the_check_is_reported_not_open_on_the_fake"
+ },
+ {
+  "id": "TXPB3-32",
+  "name": "TXP B3: the Stop is sent to the receive stream",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "Some(super::resource(\"radio/tx/s0\"))",
+  "new": "Some(super::resource(\"radio/rx/s0\"))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-33",
+  "name": "TXP B3: the Stop's stamp is taken at the start of the Run",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "let stop_stamp = probe.clock_ns();",
+  "new": "let stop_stamp = 0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-34",
+  "name": "TXP B3: the last cycle is not booked",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "begin_ticks <= window",
+  "new": "begin_ticks < window",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-35",
+  "name": "TXP B3: the cycles start at the base values",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if trial.cycles % 2 == 0 {",
+  "new": "if trial.cycles % 2 == 1 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-36",
+  "name": "TXP B3: the cycle never retunes",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "(base_hz + B3_RX_STEP_HZ, B3_RX_STEP_GAIN_DB)",
+  "new": "(base_hz, B3_RX_STEP_GAIN_DB)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-37",
+  "name": "TXP B3: a cycle books no values between Stop and start_rx",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "measurement::book_receive_stop(run, Some((hz, gain_db)), 1)?;",
+  "new": "measurement::book_receive_stop(run, None, 1)?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-38",
+  "name": "TXP B3: RX_OVERFLOW is counted as the TX_UNDERFLOW row",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "counted(&manifest, \"radio.RX_OVERFLOW\")",
+  "new": "counted(&manifest, \"radio.TX_UNDERFLOW\")",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_counts_the_runs_events_from_the_counters_when_the_delivery_bound_cuts_the_bodies_on_the_fake"
+ },
+ {
+  "id": "TXPB3-39",
+  "name": "TXP B3: the probe is quiet from the start of the Run only on paper",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "probe.quiet(true);\n    let dir",
+  "new": "let dir",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-40",
+  "name": "TXP B3: the probe records again during the Stop's wait",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "probe.quiet(true);\n    trial.not_open",
+  "new": "trial.not_open",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-41",
+  "name": "TXP B3: a quiet send is not counted as an end-of-burst",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "else {\n            self.count_eob(eob);\n        }",
+  "new": "else {}",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_quiet_probe_keeps_no_receive_or_transmit_row_and_still_counts_end_of_bursts_on_the_fake"
+ },
+ {
+  "id": "TXPB3-42",
+  "name": "TXP B3: the probe is never quiet",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "!self.quiet.load(Ordering::Acquire)",
+  "new": "true",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_quiet_probe_keeps_no_receive_or_transmit_row_and_still_counts_end_of_bursts_on_the_fake"
+ },
+ {
+  "id": "TXPB3-43",
+  "name": "TXP B3: a recorded send is not counted as an end-of-burst",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "if eob {\n            self.tx_eob_count.fetch_add(1, Ordering::Release);\n        }",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_quiet_probe_keeps_no_receive_or_transmit_row_and_still_counts_end_of_bursts_on_the_fake"
+ },
+ {
+  "id": "TXPB3-44",
+  "name": "TXP B3: a send that took part of its samples is a close",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "samples.iter().all(|channel| channel.len() == *accepted)",
+  "new": "true",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_probe_counts_only_a_complete_close_with_no_payload_after_it_as_the_stops_end_on_the_fake"
+ },
+ {
+  "id": "TXPB3-45",
+  "name": "TXP B3: a close entered before the stamp is the Stop's",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "*entered >= stamp",
+  "new": "*entered < stamp",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_probe_counts_only_a_complete_close_with_no_payload_after_it_as_the_stops_end_on_the_fake"
+ },
+ {
+  "id": "TXPB3-46",
+  "name": "TXP B3: a flush or a continuation that took every sample is a close",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "if class == SendClass::Close && result.as_ref().is_ok_and(",
+  "new": "if result.as_ref().is_ok_and(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_probe_counts_only_a_complete_close_with_no_payload_after_it_as_the_stops_end_on_the_fake"
+ },
+ {
+  "id": "TXPB3-47",
+  "name": "TXP B3: a receive that is quiet still appends to the control log",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "if self.recording() {\n            self.control_log.lock().unwrap().push(\"rx_recv\");\n        }",
+  "new": "self.control_log.lock().unwrap().push(\"rx_recv\");",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_quiet_probe_keeps_no_receive_or_transmit_row_and_still_counts_end_of_bursts_on_the_fake"
+ },
+ {
+  "id": "TXPB3-48",
+  "name": "TXP B3: a silent successor is not noticed",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if have < trial.cycles_success",
+  "new": "if have > trial.cycles_success",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_silent_successor_fails_the_trial_and_names_its_cycle_on_the_fake"
+ },
+ {
+  "id": "TXPB3-50",
+  "name": "TXP B3: a silent successor is not a failure",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "failures.push(format!(\"successor silent ({reason})\"));",
+  "new": "let _ = reason;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_silent_successor_fails_and_names_its_cycle"
+ },
+ {
+  "id": "TXPB3-51",
+  "name": "TXP B3: a panicking trial leaves no reason",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "Err(format!(\"the trial panicked: {}\", panic_text(payload.as_ref())))",
+  "new": "Err(String::new())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_panicking_trial_is_a_stop_the_transmit_is_closed_and_the_verdict_line_is_still_printed_on_the_fake"
+ },
+ {
+  "id": "TXPB3-52",
+  "name": "TXP B3: a thread set with no uhd-rx thread has a wait of zero",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if threads.is_empty() {\n        return None;\n    }",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_thread_facts_are_read_after_the_last_parenthesis_and_by_name"
+ },
+ {
+  "id": "TXPB3-53",
+  "name": "TXP B3: a close the repeat then played on from is the Stop's",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "payload.is_none_or(|payload| payload <= *entered)",
+  "new": "true",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_probe_counts_only_a_complete_close_with_no_payload_after_it_as_the_stops_end_on_the_fake"
+ },
+ {
+  "id": "TXPB3-54",
+  "name": "TXP B3: a payload send is not noted",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "matches!(class, SendClass::Start | SendClass::Continuation)",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "a_probe_counts_only_a_complete_close_with_no_payload_after_it_as_the_stops_end_on_the_fake"
+ },
+ {
+  "id": "TXPB3-55",
+  "name": "TXP B3: an interval at exactly half of rate x interval is starved",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "fraction < B3_MIN_RX_FRACTION",
+  "new": "fraction <= B3_MIN_RX_FRACTION",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_stream_interval_under_half_the_rate_is_starved_and_a_short_one_is_not_judged"
+ },
+ {
+  "id": "TXPB3-56",
+  "name": "TXP B3: an interval of exactly half a step is not judged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "elapsed_ticks * 2 < step_ticks",
+  "new": "elapsed_ticks * 2 <= step_ticks",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_stream_interval_under_half_the_rate_is_starved_and_a_short_one_is_not_judged"
+ },
+ {
+  "id": "TXPB3-57",
+  "name": "TXP B3: the least fraction is the greatest",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "least.min(fraction)",
+  "new": "least.max(fraction)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_stream_interval_under_half_the_rate_is_starved_and_a_short_one_is_not_judged"
+ },
+ {
+  "id": "TXPB3-58",
+  "name": "TXP B3: a starved stream is not a failure",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "failures.push(format!(\"rx starved ({reason})\"));",
+  "new": "let _ = reason;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_stream_interval_under_half_the_rate_is_starved_and_a_short_one_is_not_judged"
+ },
+ {
+  "id": "TXPB3-59",
+  "name": "TXP B3: a recovery at the open check's own tick is not seen",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "row[\"at\"].as_i64().is_some_and(|at| at >= tick)",
+  "new": "row[\"at\"].as_i64().is_some_and(|at| at > tick)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_recovery_row_at_or_after_the_open_check_is_seen_and_one_before_it_is_not"
+ },
+ {
+  "id": "TXPB3-60",
+  "name": "TXP B3: the delivered samples of an interval are not read from the probe",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "rx_fraction(probe.rx_samples() - interval_start.1,",
+  "new": "rx_fraction(0,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-61",
+  "name": "TXP B3: the probe counts no received samples",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "samples.first().map_or(0, |channel| channel.len() as u64)",
+  "new": "samples.first().map_or(0, |_| 0)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rehearses_the_trial_driver_on_the_fake"
+ },
+ {
+  "id": "TXPB3-62",
+  "name": "TXP B3: the last restart is booked at the very end of the window",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "window - step",
+  "new": "window",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_last_restart_that_delivers_a_block_and_then_goes_quiet_fails_the_trial_naming_its_cycle_on_the_fake"
+ },
+ {
+  "id": "TXPB3-63",
+  "name": "TXP B3: the last interval is judged as another cycle's",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "let index = trial.cycles_success;",
+  "new": "let index = 99;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_last_restart_that_delivers_a_block_and_then_goes_quiet_fails_the_trial_naming_its_cycle_on_the_fake"
+ },
+ {
+  "id": "TXPB3-64",
+  "name": "TXP B3: the hook after the open check is skipped",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "after_check(&mut run, &probe);",
+  "new": "let _ = after_check;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_recovery_after_the_open_check_is_found_in_the_manifest_on_the_fake"
+ },
+ {
+  "id": "TXPB3-65",
+  "name": "TXP B3: the Manifest is not asked why the Stop is unreadable",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "trial.not_open = stop_unreadable(&manifest, open_check_tick);",
+  "new": "trial.not_open = None;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_recovery_after_the_open_check_is_found_in_the_manifest_on_the_fake"
+ },
+ {
+  "id": "TXPB3-66",
+  "name": "TXP B3: rows left out of the Manifest do not make the Stop unreadable",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "if !omitted.is_empty() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_rows_left_out_of_the_manifest_make_the_stops_time_unreadable_on_the_fake"
+ },
+ {
+  "id": "TXPB3-67",
+  "name": "TXP B3: a recovery after the open check does not make the Stop unreadable",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "resumed_since(super::section_unchecked(manifest, \"timing\"), open_check_tick)",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_recovery_after_the_open_check_is_found_in_the_manifest_on_the_fake"
+ },
+ {
+  "id": "TXPB3-68",
+  "name": "TXP B3: a transmit burst rejection does not make the Stop unreadable",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "(!rejections.is_empty()).then(",
+  "new": "(rejections.is_empty()).then(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_an_abandonment_after_the_open_check_is_found_in_the_manifest_on_the_fake"
+ },
+ {
+  "id": "TXPB3-69",
+  "name": "TXP B3: a transmit burst rejection is found by anything but its kind",
+  "file": "crates/ezsdr-radio-uhd/tests/common/txp_b3.rs",
+  "old": "row[\"kind\"] == \"tx_burst\"",
+  "new": "row[\"kind\"] != \"tx_burst\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "b3_a_transmit_burst_rejection_is_found_by_its_kind"
  }
 ]

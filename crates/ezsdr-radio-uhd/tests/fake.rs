@@ -11719,6 +11719,327 @@ fn s9_run_rehearses_the_runner_the_decision_lines_and_the_target_b_exit_on_the_f
     assert_eq!(s9_decisions(&run), ["S9 decision 1 MS/s stall 300 ms same target B: 1 trials, target B reached 0; classified A 0, B 0, INCONCLUSIVE 1; verdicts pass 0, FAIL 0, inconclusive 1"]);
 }
 
+// ---- TXP B3: the transmit repeat, the receive and the receive's restart cycles on one Session Run, once on the fake (`common::txp_b3`); its pure verdict is unit-tested there.
+
+/// The trial driver as the hardware test runs it, at 1 MS/s for 2 s with a cycle every 200 ms on the manual-clock fake: the same Actions in the same order (the receive's
+/// `Stop`, its values, `start_rx`, each admitted; then the transmit `Stop` while the repeat's device burst is open), the lines the bench greps, and the numbers the trial
+/// reads. The fake's uhd-tx is not real-time, the fake may or may not raise overflows, and no duration is judged: only the fields the code under test sets whatever the
+/// schedule are asserted, never PASS.
+#[test]
+fn b3_rehearses_the_trial_driver_on_the_fake() {
+    use common::txp_b3::*;
+    let device = fake(one_obx());
+    let as_device: Arc<dyn Device> = device.clone();
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let mut lines = Vec::new();
+    let run = b3_run(&as_device, &plan, || None, &mut |line| lines.push(line.to_owned()));
+    assert_eq!(run.stopped, None, "{lines:?}");
+    let trial = &run.trials[0];
+    // Every cycle was booked and answered, with nothing refused or rejected by the Module.
+    assert_eq!(trial.cycles, 4, "a cycle every 200 ms in the first 1 s of device time, the last a full step before its end: {trial:?}");
+    assert_eq!((trial.cycles_success, trial.refusal.clone(), trial.rejected), (trial.cycles, None, 0), "{trial:?}");
+    // The Stop met an open repeat and its end was seen at the device; the receive stops carry their `issued - at`; uhd-tx's thread was read.
+    assert_eq!(trial.not_open, None, "{trial:?}");
+    assert!(trial.stop_to_tx_end_ns.is_some(), "the transmit Stop's successful end-of-burst was seen by the quiet probe: {trial:?}");
+    assert!(trial.stop_stamp_ns >= 2_000_000_000, "the Stop's stamp is taken at the Stop, after the Session's 2 s start lead, not at the start of the Run: {trial:?}");
+    assert_eq!(trial.silent, None, "every cycle's successor delivered samples: {trial:?}");
+    assert!(trial.starved.is_none() && trial.min_rx_fraction.is_some_and(|fraction| fraction >= 0.5), "every judged interval delivered at least half of rate x interval: {trial:?}");
+    assert_eq!(trial.quiet_rows, 0, "the probe kept no receive or transmit row during the cycles and the Stop's wait: {trial:?}");
+    assert!(trial.issue_delays_ns.len() >= trial.cycles, "an applied rx_stop row per cycle: {trial:?}");
+    assert!(!trial.tx_threads.is_empty(), "uhd-tx's threads were read: {trial:?}");
+    // The calls the cycles made: a receive start for the first start and one per cycle, one transmit open, and no transmit configuration after the repeat began.
+    let calls = device.calls();
+    // Per cycle, in this order: the receive's Stop, its values (alternating gain 10 dB and +0.5 MHz, then 0 dB and the bench frequency), `start_rx`; then the Run's own last stop.
+    let receive: Vec<&String> = calls.iter().filter(|call| call.starts_with("rx_stop") || call.starts_with("rx_start") || call.starts_with("apply rx ")).collect();
+    let after_first_start = &receive[receive.iter().position(|call| call.starts_with("rx_start")).expect("the receive started")..][1..];
+    let expected: Vec<&str> =
+        (0..trial.cycles).flat_map(|i| ["rx_stop 0 now", if i % 2 == 0 { "freq=1000500000 gain=10" } else { "freq=1000000000 gain=0" }, "rx_start 0 "]).chain(["rx_stop 0 now"]).collect();
+    assert_eq!(after_first_start.len(), expected.len(), "{receive:?}");
+    assert!(after_first_start.iter().zip(&expected).all(|(call, want)| call.contains(want)), "{receive:?} against {expected:?}");
+    assert_eq!(calls.iter().filter(|call| call.starts_with("tx_open")).count(), 1, "{calls:?}");
+    let first_send = calls.iter().position(|call| call.starts_with("tx_send")).expect("the repeat sent");
+    assert!(calls[..first_send].iter().any(|call| call.starts_with("apply tx ")), "the transmit values were applied before the repeat: {calls:?}");
+    assert!(calls[first_send..].iter().all(|call| !call.starts_with("apply tx ")), "no transmit value after the repeat began: {calls:?}");
+    // The lines: the scheduler line, one trial line, one verdict line, in that order.
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].starts_with("B3 sched: rt_runtime_us="), "{lines:?}");
+    assert!(lines[1].starts_with("B3 trial 1: rx_overflow="), "{lines:?}");
+    assert!(lines[1].contains(&format!("cycles={} success={} refused=0 rejected=0", trial.cycles, trial.cycles)), "{lines:?}");
+    assert!(lines[2].starts_with("VERDICT b3 ") && lines[2].contains(" trials=1/1 "), "{lines:?}");
+}
+
+/// `ProbeDevice::quiet`: no `rx_recv` or `tx_send` row while quiet, the end-of-burst counter still counts, and rows come back when it is turned off.
+#[test]
+fn a_quiet_probe_keeps_no_receive_or_transmit_row_and_still_counts_end_of_bursts_on_the_fake() {
+    use common::probe_device::ProbeDevice;
+    let device: Arc<dyn Device> = fake(one_obx());
+    let probe = ProbeDevice::new(device);
+    probe.tx_open(0, &[0]).expect("tx_open");
+    let zero = [ezsdr_radio_uhd::Iq::default(); 4];
+    probe.quiet(true);
+    probe.tx_send(0, &[&zero], None, true, true, Wall::from_millis(100)).expect("a quiet send");
+    assert_eq!((probe.count("tx_send"), probe.tx_eob_count()), (0, 1), "a quiet send leaves no row and is counted");
+    probe.quiet(false);
+    probe.tx_send(0, &[&zero], None, true, true, Wall::from_millis(100)).expect("a recorded send");
+    assert_eq!((probe.count("tx_send"), probe.tx_eob_count()), (1, 2), "a recorded send leaves its row and is counted once");
+    // A quiet receive appends nothing to the call log either; a recording one does.
+    probe.rx_open(0, &[0]).expect("rx_open");
+    probe.quiet(true);
+    let _ = probe.rx_recv(0, 100, Wall::from_millis(1), false);
+    assert!(!probe.control_log().contains(&"rx_recv"), "a quiet receive leaves no log entry");
+    probe.quiet(false);
+    let _ = probe.rx_recv(0, 100, Wall::from_millis(1), false);
+    assert!(probe.control_log().contains(&"rx_recv"), "a recording receive does");
+}
+
+/// A successor that only times out: a receive that goes silent in the middle of the cycles leaves the cycles after it without samples, so the trial names the first such cycle and
+/// the verdict is a FAIL (the Module's own silence bound does not end the Run in this window, because every restart resets it).
+#[test]
+fn b3_a_silent_successor_fails_the_trial_and_names_its_cycle_on_the_fake() {
+    use common::txp_b3::*;
+    let device: Arc<dyn Device> = fake(FakeConfig { faults: vec![FakeFault::Silence(Wall::from_millis(2_700))], ..one_obx() });
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = b3_trial(device, &plan).unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    let silent = trial.silent.clone().unwrap_or_else(|| panic!("a cycle after the silence showed no samples: {trial:?}"));
+    assert!(silent.starts_with("cycle ") && silent.contains("no samples"), "{silent}");
+    assert_eq!(trial.cycles_success, trial.cycles, "the cycles were all answered; only the samples were missing: {trial:?}");
+    // The receive went quiet inside an interval: that interval and the ones after it delivered under half of rate x interval, and the first of them is named no later than the
+    // first cycle whose successor never delivered a block.
+    let starved = trial.starved.clone().unwrap_or_else(|| panic!("a stream interval delivered under half of rate x interval: {trial:?}"));
+    let cycle = |text: &str| text.strip_prefix("cycle ").and_then(|rest| rest.split(':').next()).and_then(|n| n.parse::<usize>().ok()).unwrap_or_else(|| panic!("{text}"));
+    assert!(cycle(&starved) <= cycle(&silent), "{starved} / {silent}");
+    assert!(trial.min_rx_fraction.is_some_and(|fraction| fraction < 0.5), "{trial:?}");
+    match b3_decide(&[trial], 1, None) {
+        B3Verdict::Fail(reason) => assert!(reason.contains("trial 1: successor silent (cycle "), "{reason}"),
+        other => panic!("a silent successor fails: {other:?}"),
+    }
+}
+
+/// The last restart delivers a block or two and then only timeouts: its interval is a full step like the others, so it is judged, and the trial fails naming that cycle (its SampleClock
+/// was registered, so the silent-successor rule alone would not have seen it).
+#[test]
+fn b3_a_last_restart_that_delivers_a_block_and_then_goes_quiet_fails_the_trial_naming_its_cycle_on_the_fake() {
+    use common::txp_b3::*;
+    let device: Arc<dyn Device> = fake(FakeConfig { faults: vec![FakeFault::Silence(Wall::from_millis(2_880))], ..one_obx() });
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = b3_trial(device, &plan).unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    assert_eq!(trial.cycles, 4, "{trial:?}");
+    assert_eq!(trial.silent, None, "the last successor did deliver its first block: {trial:?}");
+    let starved = trial.starved.clone().unwrap_or_else(|| panic!("the last interval was not judged: {trial:?}"));
+    assert!(starved.starts_with("cycle 4: "), "{starved}");
+    assert!(trial.min_rx_fraction.is_some_and(|fraction| fraction < 0.5), "{trial:?}");
+}
+
+/// A trial that panics after the repeat started (the shared `Run` helper does when a Run ends unexpectedly) is a stop: the verdict line is still printed and is not a PASS, and
+/// the unwinding finished the Run, so the fake's transmit stream was closed.
+#[test]
+fn b3_a_panicking_trial_is_a_stop_the_transmit_is_closed_and_the_verdict_line_is_still_printed_on_the_fake() {
+    use common::txp_b3::*;
+    let fake_device = fake(one_obx());
+    let device: Arc<dyn Device> = fake_device.clone();
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 2, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let mut lines = Vec::new();
+    let panics = |device: Arc<dyn Device>, plan: &B3Plan| b3_trial_with(device, plan, |_, _| panic!("the Run ended unexpectedly"), |_, _| {});
+    let run = b3_run_with(&device, &plan, panics, || None, &mut |line| lines.push(line.to_owned()));
+    assert_eq!(run.trials.len(), 0);
+    assert_eq!(run.stopped, Some("trial 1: the trial panicked: the Run ended unexpectedly".to_owned()));
+    let n = lines.len();
+    assert!(lines[n - 2].starts_with("B3 stop: trial 1: the trial panicked"), "{lines:?}");
+    assert!(lines[n - 1].starts_with("VERDICT b3 INCONCLUSIVE trials=0/2 "), "{lines:?}");
+    let calls = fake_device.calls();
+    assert!(calls.iter().any(|call| call.starts_with("tx_send")), "the repeat had started: {calls:?}");
+    assert!(calls.iter().any(|call| call.starts_with("tx_send") && call.contains("sob=false eob=true")), "the unwinding ended the repeat's device burst: {calls:?}");
+    assert_eq!(calls.last().map(String::as_str), Some("close_streams"), "and closed the streams: {calls:?}");
+}
+
+/// The Stop's close takes nothing (UHD's send timing out): the Provider's reopen flush behind it is not a close, so the trial has no completion time and fails.
+#[test]
+fn b3_a_stop_close_that_took_nothing_is_no_completion_and_the_trial_fails_on_the_fake() {
+    use common::txp_b3::*;
+    let device: Arc<dyn Device> = fake(one_obx());
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = b3_trial_with(device, &plan, |_, probe| probe.fail_next_close(), |_, _| {}).unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    assert_eq!(trial.stop_to_tx_end_ns, None, "{trial:?}");
+    assert_eq!(trial.not_open, None, "the repeat was open at the Stop: {trial:?}");
+    // On a real-time host the one thing that fails is the Stop.
+    match b3_decide(&[B3Trial { tx_threads: vec![(SCHED_RR, 50)], ..trial }], 1, None) {
+        B3Verdict::Fail(reason) => assert!(reason.contains("stop_to_tx_end_ms=none"), "{reason}"),
+        other => panic!("a Stop with no completion fails: {other:?}"),
+    }
+}
+
+/// The verdict of a trial the Stop could not be read in, as a real-time host would give it: open, and never a verdict on the Stop's time.
+fn b3_verdict_of_an_unreadable_stop(trial: &common::txp_b3::B3Trial) -> common::txp_b3::B3Verdict {
+    use common::txp_b3::*;
+    let verdict = b3_decide(&[B3Trial { tx_threads: vec![(SCHED_RR, 50)], ..trial.clone() }], 1, None);
+    let reason = match &verdict {
+        B3Verdict::Inconclusive(reason) | B3Verdict::Fail(reason) => reason.clone(),
+        B3Verdict::Pass => panic!("an unreadable Stop is not a PASS: {trial:?}"),
+    };
+    assert!(!reason.contains("stop_to_tx_end_ms"), "the Stop's time of an unattributable close is never judged: {reason}");
+    verdict
+}
+
+/// An underflow's recovery before the open check is seen by the check itself (its close is an end-of-burst the device saw): the Stop's time is not attributable.
+#[test]
+fn b3_a_recovery_before_the_open_check_makes_the_stops_time_unreadable_on_the_fake() {
+    use common::txp_b3::*;
+    let device: Arc<dyn Device> = fake(one_obx());
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = b3_trial_with(device, &plan, |_, probe| probe.underflow_after_tx_send(), |_, _| {}).unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    assert!(trial.not_open.is_some(), "an underflow's recovery ran at the open check: {trial:?}");
+    b3_verdict_of_an_unreadable_stop(&trial);
+}
+
+/// An underflow's recovery right after the open check, which the check cannot have seen: the Manifest's `tx_resume` row makes the Stop's time unreadable (the guard's own test).
+#[test]
+fn b3_a_recovery_after_the_open_check_is_found_in_the_manifest_on_the_fake() {
+    use common::txp_b3::*;
+    let device: Arc<dyn Device> = fake(one_obx());
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = b3_trial_with(
+        device,
+        &plan,
+        |_, _| {},
+        |run, probe| {
+            probe.underflow_after_tx_send();
+            wait(run, ms(30));
+        },
+    )
+    .unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    let reason = trial.not_open.clone().unwrap_or_else(|| panic!("the recovery after the open check was not found: {trial:?}"));
+    assert!(reason.contains("the repeat was resumed"), "{reason}");
+    b3_verdict_of_an_unreadable_stop(&trial);
+}
+
+/// A send that comes up short right after the open check makes the Module abandon the burst and close it: that close is not the Stop's, and the `tx_burst` rejection says so.
+#[test]
+fn b3_an_abandonment_after_the_open_check_is_found_in_the_manifest_on_the_fake() {
+    use common::txp_b3::*;
+    let device: Arc<dyn Device> = fake(one_obx());
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = b3_trial_with(
+        device,
+        &plan,
+        |_, _| {},
+        |run, probe| {
+            probe.short_next_payload();
+            wait(run, ms(30));
+        },
+    )
+    .unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    let reason = trial.not_open.clone().unwrap_or_else(|| panic!("the abandonment after the open check was not found: {trial:?}"));
+    assert!(reason.contains("transmit burst rejection"), "{reason}");
+    b3_verdict_of_an_unreadable_stop(&trial);
+}
+
+/// Rows the Provider left out of its Manifest (here at most one a kind) can hide a recovery or a rejection: the Stop's time is not attributable.
+#[test]
+fn b3_rows_left_out_of_the_manifest_make_the_stops_time_unreadable_on_the_fake() {
+    use common::txp_b3::*;
+    // Six asynchronous reports of one code (UR-30's own way to run past the bound).
+    let device: Arc<dyn Device> = fake(FakeConfig { faults: vec![FakeFault::TxReport(Wall::from_millis(2_100), TxCode::Other(7)); 6], ..one_obx() });
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = with_selector(json!({ "record_rows_per_kind": 1 }), || b3_trial(device, &plan)).unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    let reason = trial.not_open.clone().unwrap_or_else(|| panic!("rows were left out and the trial did not say so: {trial:?}"));
+    assert!(reason.contains("left rows out of the Manifest"), "{reason}");
+    b3_verdict_of_an_unreadable_stop(&trial);
+}
+
+/// What the probe takes as the Stop's close: a send of class `Close` (a timed end-of-burst of at most two samples) that took every sample it was given, entered at or after the stamp,
+/// with no payload entered after it. A close that took nothing, the reopen's flush after it, a close before the stamp, and a recovery close the repeat then played on from are not.
+#[test]
+fn a_probe_counts_only_a_complete_close_with_no_payload_after_it_as_the_stops_end_on_the_fake() {
+    use common::probe_device::ProbeDevice;
+    let device: Arc<dyn Device> = fake(one_obx());
+    let probe = ProbeDevice::new(device);
+    probe.quiet(true);
+    probe.tx_open(0, &[0]).expect("tx_open");
+    let (payload, close, flush) = ([ezsdr_radio_uhd::Iq::default(); 8], [ezsdr_radio_uhd::Iq::default(); 2], [ezsdr_radio_uhd::Iq::default(); 4]);
+    let wall = Wall::from_millis(100);
+    let pause = || probe.pause(Wall::from_millis(5));
+    // The Stop's close takes nothing (UHD's send timing out): the reopen's flush after it is complete and is no close.
+    probe.tx_send(0, &[&payload], None, true, false, wall).expect("the repeat's first send");
+    pause();
+    let stamp = probe.clock_ns();
+    pause();
+    probe.fail_next_close();
+    assert_eq!(probe.tx_send(0, &[&close], Some(0), false, true, wall).expect("a close that took nothing"), 0);
+    pause();
+    probe.tx_send(0, &[&flush], None, true, true, wall).expect("the reopen's flush");
+    assert_eq!(probe.first_close_since(stamp), None, "a close that took nothing and the flush behind it are no close");
+    // A recovery close, then the repeat plays on, then the Stop's close: the later one is the Stop's.
+    pause();
+    probe.tx_send(0, &[&payload], None, true, false, wall).expect("the repeat's restart");
+    pause();
+    let stamp = probe.clock_ns();
+    pause();
+    probe.tx_send(0, &[&close], Some(0), false, true, wall).expect("a recovery close");
+    let recovery = probe.first_close_since(stamp).expect("a complete close is seen when no payload follows it yet");
+    pause();
+    probe.tx_send(0, &[&payload], None, true, false, wall).expect("the repeat plays on");
+    assert_eq!(probe.first_close_since(stamp), None, "a close the repeat played on from is not the Stop's end");
+    pause();
+    probe.tx_send(0, &[&close], Some(0), false, true, wall).expect("the Stop's close");
+    let end = probe.first_close_since(stamp).expect("the Stop's close");
+    assert!(end > recovery, "the close after the payload is the one attributed: {recovery} then {end}");
+    // A close entered before the stamp is not the Stop's.
+    pause();
+    let later = probe.clock_ns();
+    assert_eq!(probe.first_close_since(later), None);
+}
+
+/// A transmit repeat that was stopped before the check is reported as not open, through the real body: the trial still completes, and the verdict cannot be a PASS.
+#[test]
+fn b3_a_repeat_stopped_before_the_check_is_reported_not_open_on_the_fake() {
+    use common::txp_b3::*;
+    let device: Arc<dyn Device> = fake(one_obx());
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = b3_trial_with(
+        device,
+        &plan,
+        |run, _| {
+            let stop = run.submit(ezsdr_kernel::session::SessionAction::Stop { target: Some(resource("radio/tx/s0")) }, None).expect("the Run is live");
+            assert!(admitted(&stop), "{stop:?}");
+        },
+        |_, _| {},
+    )
+    .unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    assert!(trial.not_open.is_some(), "the repeat's device burst had ended before the check: {trial:?}");
+    // The fake's uhd-tx is not real-time; on a real-time host the verdict is open, since a Stop of a closed repeat shows nothing about the Stop.
+    let verdict = b3_decide(&[B3Trial { tx_threads: vec![(SCHED_RR, 50)], ..trial.clone() }], 1, None);
+    assert!(matches!(verdict, B3Verdict::Inconclusive(_)), "{verdict:?} for {trial:?}");
+}
+
+/// The counts a trial reports are the Run's counter rows, which no delivery bound cuts (RS-34a): a Run that delivers one body of a row (N = 1) and emits many.
+#[test]
+fn b3_counts_the_runs_events_from_the_counters_when_the_delivery_bound_cuts_the_bodies_on_the_fake() {
+    use common::txp_b3::*;
+    let mut config = overflows_often(one_obx());
+    config.faults.extend(underflows_twice(one_obx()).faults);
+    let device: Arc<dyn Device> = fake(config);
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 1, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let trial = with_events_bound(1, || b3_trial(device, &plan)).unwrap_or_else(|error| panic!("B3 rehearsal trial failed: {error}"));
+    assert!(trial.rx_overflow >= 3, "more overflows were counted than the one body N = 1 delivers, and the faults' twelve are not the underflows' two: {trial:?}");
+    assert_eq!(trial.tx_underflow, 2, "both underflow reports were counted, though N = 1 delivers one body: {trial:?}");
+}
+
+/// A latched device ends the run after the trial that saw it: the verdict line is INCONCLUSIVE and names the latch, and the stop line precedes it.
+#[test]
+fn b3_a_latch_after_a_trial_stops_the_run_with_an_inconclusive_verdict_on_the_fake() {
+    use common::txp_b3::*;
+    let device: Arc<dyn Device> = fake(one_obx());
+    let plan = B3Plan { rate_hz: 1_000_000, trials: 2, seconds: 2, update_ms: 200, waveform_samples: 1_000 };
+    let mut lines = Vec::new();
+    let run = b3_run(&device, &plan, || Some("test latch".to_owned()), &mut |line| lines.push(line.to_owned()));
+    assert_eq!(run.trials.len(), 1);
+    assert_eq!(run.stopped, Some("the device handle is latched (test latch)".to_owned()));
+    let n = lines.len();
+    assert!(lines[n - 2].starts_with("B3 stop: the device handle is latched (test latch)"), "{lines:?}");
+    assert!(lines[n - 1].starts_with("VERDICT b3 ") && lines[n - 1].contains(" trials=1/2 "), "{lines:?}");
+    assert!(!lines[n - 1].starts_with("VERDICT b3 PASS"), "a stopped run is not a PASS: {lines:?}");
+}
+
 /// A `FakeDevice` whose underflow reports carry no device time, as an async message with no time spec does.
 struct UntimedUnderflows {
     inner: Arc<FakeDevice>,

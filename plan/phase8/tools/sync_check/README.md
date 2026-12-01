@@ -20,17 +20,19 @@ sc() { docker run --rm --network=host --user "$(id -u):$(id -g)" -v "$L:/out" ez
 | MODE | Command | Line (stage) |
 |---|---|---|
 | probe | `sc probe --run 1 A` | `S0` |
-| separate | `sc separate [--order 01\|10] [--pps-out on\|off] A0 A1` | `S3`; `S3d` with `--pps-out on`, `S4b` with `off`, `S4c` with `--order 10` |
+| separate | `sc separate [--order 01\|10] [--pps-out on\|off] [--star] A0 A1` | `S3`; `S3d` with `--pps-out on`, `S4b` with `off`, `S4c` with `--order 10` |
 | reopen-source | `sc reopen-source A0 A1` | `S5a` |
 | outputs-off | `sc outputs-off A0` | `S5b-off` |
 | follower-first | `sc follower-first A1` | `S5b` |
 | compound | `sc compound "addr0=..,addr1=..[,clock_source1=external,...]"` | `S2` |
-| align | `sc align --freq 1e9 --rate 200e6 --samps 65536 --gain 0 A0 A1` | `S6` |
+| align | `sc align [--star] --freq 1e9 --rate 200e6 --samps 65536 --gain 0 A0 A1` | `S6` |
 | selftest | `sc selftest` (no device) | `selftest ok` |
 
 Output: one line on stdout, `STAGE run=N key=value ...` (lists are `,`-separated; times in ms from process start; `last_pps`, `time_now`, `incr*`, `t_start` in ticks of 200 MHz; `tnow_delta_ns` the largest |time_now(h) - time_now(h0)|). Text values are in `"..."`. A failed UHD call prints `STAGE run=N verdict=ERROR error="<call>: <UHD message>"`.
 
 `align`: `lag_samples` > 0 means device 1's copy of the signal is later than device 0's; `lag_ticks` = `lag_samples` x 200e6 / rate; `peak_db` and `second_peak_db` are the normalised correlation peak and the best peak more than one sample away (0 dB = identical). The search is +-64 samples.
+
+`--star` (a distributor such as an OctoClock feeds both devices): after both open `internal`, handle 0 is switched to `external` and waited for (`lock0_ms`; REFUSED if it does not lock in 30 s) before handle 1, as the Module does for a distributor (`plan/phase8b/01-device-bundle.md` 3.7). Both locks are read again after the edge observation; with `--star` a PASS needs both 1 (`ref_locked=1,1`), else REFUSED ("a handle lost the external reference during the check"). Without it handle 0 keeps its own reference and is the source (daisy chain). `separate` and `align` lines carry `source0=own|external`; the `S6` line also carries `ref_locked=r0,r1` read after the capture.
 
 `separate` lines also carry `order=`, `void_attempts` (attempts whose arming straddled an edge), `set_s` (the nonce time set, 1000 s beyond every handle's time; the check requires every handle's `time_now` in [set_s, set_s + 1.1 s) after the edge) and `missed` (per handle: expected edges minus edges it showed). `incr0` and `incr1` are the differences between each handle's own consecutive `last_pps` values, polled every ~1 ms over 3 leader edges + 0.5 s. A run prints exactly one verdict line: the watchdog prints its ERROR only if the main path has not claimed the line. Every mode has a watchdog (`--timeout S`, default 300) that prints `STAGE run=N verdict=ERROR error="timeout"` and exits 2.
 

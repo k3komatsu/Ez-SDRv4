@@ -4157,6 +4157,38 @@ fn hw_s9_restart_booked_after_an_overflow() {
     });
 }
 
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_txp_b3_concurrent() {
+    // TXP's acceptance B3 (`plan/phase8/bench.md`): one Session Run on slot A with a transmit repeat at 100 MS/s (1 GHz, gain 0 dB, |x| <= 0.5) and a receive at 100 MS/s on
+    // the same channel; every `EZSDR_B3_UPDATE_MS` (1 000) the receive is restarted the way a user changes it (RM-21: `Stop`, a value, `start_rx`; receive gain 0 -> 10 -> 0 dB and
+    // frequency 1 GHz -> +0.5 MHz -> 1 GHz; nothing on the transmit side changes: a streaming receive refuses values and an open repeat takes none until Stop; the last restart is booked a full
+    // step before the cycles end, so every stream interval is judged); about 1 s before
+    // `EZSDR_B3_SECONDS` (30) ends the transmit is Stopped while its repeat is open, and its first end-of-burst at the device is the Stop's completion. `EZSDR_B3_TRIALS` (3) trials,
+    // each on a fresh Run. Read the `B3 trial` lines (counts, the receive stops' `issued - at`, the Stop's times, uhd-tx's policy, uhd-rx's and uhd-control's run-queue waits) and
+    // the one `VERDICT b3` line: PASS, FAIL and INCONCLUSIVE all exit 0; only a stopped run (a trial that did not complete, the device handle's latch) fails the test, as S2 does.
+    // TX underflows are counted, never a failure. Needs `--cap-add=SYS_NICE --ulimit rtprio=99` for uhd-tx to be real-time. Transmits on slot A at 1 GHz (attenuator in the
+    // loopback; owner's confirmation first). The device's whole life is bounded.
+    let env = env_values(&[&common::txp_b3::B3_ENV_NAMES[..], &measurement::MeasurementPlan::ENV_NAMES[..]].concat());
+    let plan = common::txp_b3::b3_plan(&env).unwrap_or_else(|error| panic!("{error}"));
+    let limit = common::txp_b3::b3_planned_seconds(&plan) * 5 / 4 + 900;
+    println!(
+        "B3: slot A, {} trials of {} s at {} MS/s, a receive restart every {} ms, waveform {} samples, bound {limit} s",
+        plan.trials,
+        plan.seconds,
+        plan.rate_hz / 1_000_000,
+        plan.update_ms,
+        plan.waveform_samples
+    );
+    bounded(Wall::from_secs(limit), "hw_txp_b3_concurrent", move || {
+        let (guard, device) = slot_a_guarded();
+        let run = common::txp_b3::b3_run(&device, &plan, || guard.latched(), &mut |line| println!("{line}"));
+        drop(device);
+        drop(guard);
+        assert!(run.stopped.is_none(), "B3 stopped early: {:?}", run.stopped);
+    });
+}
+
 // ---------------------------------------------------------------- C7 (bt2 B3): the repeat's resume after a dropped device burst
 
 #[test]

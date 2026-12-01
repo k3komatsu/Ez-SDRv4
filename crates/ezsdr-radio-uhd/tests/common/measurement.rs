@@ -2047,12 +2047,12 @@ fn advance_root(run: &mut Run, root: ClockDomainId, tick: i64) -> Result<(), Str
 }
 
 /// Advances to the transmit clock a Session asked for at connect, so a burst sent then is on time.
-fn await_tx(run: &mut Run) {
+pub fn await_tx(run: &mut Run) {
     super::past_t0(run, super::ms(1));
     super::past_tx_origin(run);
 }
 
-fn start_repeat(run: &mut Run, bytes: &[u8]) -> Result<(), String> {
+pub fn start_repeat(run: &mut Run, bytes: &[u8]) -> Result<(), String> {
     let entry = run.submit(super::verb("start_repeat", super::resource("radio/tx/s0"), None, &[]), Some(bytes)).map_err(|error| error.to_string())?;
     if !super::admitted(&entry) {
         return Err(format!("repeat was not admitted: {:?}", entry.outcome));

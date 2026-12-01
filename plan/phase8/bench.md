@@ -224,7 +224,7 @@ docker run --rm --network=host --cap-add=SYS_NICE --ulimit rtprio=99 --user "$(i
 ```
 その列を累積 offset で分類する：(i) 最初の timed SOB は利用できた window により短くてもよく，`1…chunk`；(ii) 後続 send は `min(chunk, 31 000 − offset)`（offset は直前までに渡した samples を waveform 長で割った余り）で，wrap で終わる send は残り，そのほかは chunk；(iii) chunk は 1 MS/s で 2 500，5 MS/s で 12 500．(ii) に違反があれば失敗．最初の SOB が chunk 全体なら各周期の列は `[2 500 × 12, 1 000]` / `[12 500, 12 500, 6 000]`．blocks/s は 60 s の run の Manifest の `bursts[].blocks` の総数（block 数）を 60 で割る（production に send ごとの保存は足さない）．基準の run（`d0a0e64` の build，同じ設定）と比べ，uhd-tx の `blocks`／s が `rate / chunk × 1.1` 以下に減り，uhd-tx の CPU 時間（`/proc/<tid>/stat` の utime + stime を 60 s で割る）と自発的でない context switch（`/proc/<tid>/status`）が基準より減ることを**記録**する（割合の閾値は INFERRED で gate にしない）．underrun 0．
 - **B1 100 MS/s**・**B2 200 MS/s**：60 s，`--cap-add=SYS_NICE --ulimit rtprio=99` つき．`tx_realtime` = owner 数，uhd-tx の policy = 2．underrun を `benchmark_rate --priority high`（(d) の記録）と比べる．
-- **B3 同時運転**：送信 100 MS/s + 受信 + timed の control 更新（frequency／gain）+ burst 途中の Stop．uhd-rx の overflow 0，timed 命令の遅れが release 窓内，Stop が 1 s 以内に完了．uhd-rx／uhd-control の runnable 待ちを `/proc/<tid>/schedstat` で記録（実時間の uhd-tx が同じ core の通常 thread を飢えさせる兆候）．
+- **B3 同時運転**（**2026-12-01：この文は note 47・48 の前の書き方．流れている間の更新と release 窓は無くなったので，B3′ に置き換えた：2 日目の (A2)**）：送信 100 MS/s + 受信 + timed の control 更新（frequency／gain）+ burst 途中の Stop．uhd-rx の overflow 0，timed 命令の遅れが release 窓内，Stop が 1 s 以内に完了．uhd-rx／uhd-control の runnable 待ちを `/proc/<tid>/schedstat` で記録（実時間の uhd-tx が同じ core の通常 thread を飢えさせる兆候）．
 - **B4 cap 無し**：`--ulimit rtprio=0` で cap なし（と host の通常 user）：`rejected` に `set_thread_priority` の行が 1 本出て run が完走し，DEVICE_LOST にならない．
 
 結果は bench-results.md へ（orchestrator）．KL-5（50 MS/s を超える送信の失敗）の書き換えは B1〜B3 の結果を見てから．
@@ -1884,7 +1884,7 @@ S4 の節と同じ（`EZSDR-INFRA`，`S9 stop`，電源の入れ直し→owner�
 出典：この文書の「機材と RF 安全」「記録の流し方」「2026-11-15 の手順」「11-15 の後の手順」の C7，「4b の後の手順」，[phase8b/01-device-bundle.md](../phase8b/01-device-bundle.md) §8.1・§8.2，[tools/sync_check/README.md](tools/sync_check/README.md)，[41](41-measurement-records.md)，[reviews/d13-brief.md](reviews/d13-brief.md)，owner の決定（2026-11-21，`~/.cache/ezsdr-fixes/2026-11-21-bench/decisions.md`：2 日に分ける）．コマンドの出典の行は `~/.cache/ezsdr-fixes/2026-11-21-bench/notes.md` の表．**「組み立て」と書いた block は新しく書いたもので，この日までに一度も実機で流していない**（一部は装置なしで流して確かめた：notes §5）．書いていないことは「未確認」．
 
 - **1 日目 2026-11-27（終日）**：開始の確認，#2 と #1 の record・C7・S4・S9（負荷なし），8b の S0〜S5b，盤の移動と `tx_packet_probe`（2 channel），#1 の 2 channel の record．commit は `<COMMIT>`（8b-1 と #126 が入り，**1 日目の `hardware.rs` と record の writer の変更がすべて入った**最後の commit．orchestrator が決める）．
-- **2 日目 2026-11-30（半日）**：#1 の B3a と B3 の試験，H4 の下の #1 の S4・S9，65 536 sample の block の S4（20 trial），第 3 の X300 を信号源にした S6．commit は `<COMMIT2>`（1 日目の records を `place_measurement.py` で置いた**後**に作る `hw_txp_b3_*` の試験が入った commit．`<B3-TEST>` はその試験名）．
+- **2 日目 `<DATE2>`（2026-12-02 以後，B3 の試験の後．半日強．1 日目は 2026-11-30・12-01 に流した）**：65 536 sample の block の S4（20 trial），#1 の B3a と B3 の試験 `hw_txp_b3_concurrent`，H4 の下の #1 の S4・S9，第 3 の X300 を信号源にした S6 を 2 つの形（OctoClock から両台へ，#2 → #1 の直結）で．commit は `<COMMIT2>`（`hw_txp_b3_concurrent` と `sync_check --star` が入った commit）．
 - **1 日目の `<COMMIT>` の後は，records を置くまで `hardware.rs` などを変えてはならない**（[流した後（1 日目）](#流した後1-日目) の 1）．2 日目の records は置かない．
 - 試験は `--features uhd` を付けた `cargo test --release -p ezsdr-radio-uhd --test hardware <名前> -- --exact --ignored --nocapture --test-threads=1`（`hw` と `run-record.sh` が付ける）．`sync_check` と `tx_packet_probe` は C の programme で cargo は使わない．
 
@@ -1901,13 +1901,13 @@ S4 の節と同じ（`EZSDR-INFRA`，`S9 stop`，電源の入れ直し→owner�
 | FPGA | UHD 4.10 HG（39.3，git d375d68） | 同じ |
 
 - 2 台は**別の /24** なので，この日は両方の NIC に host の address を置いたまま 2 台を同時につなぐ（8b の `separate` は 2 台を 1 process で開く）．`bench-host.sh` は NIC ごとに 1 回ずつ（1 日目の (0)）．古い節の「#1 は `enp1s0f0np0`・subnet 40」「#2 は 192.168.40.37」は 2026-10-29 より前の配線で，**使わない**．
-- **状態 A の配線（日の最初に owner が組む）**：#1 の OBX は TX/RX → att（≥30 dB，18 GHz 定格）→ 同じ OBX の RX2．#2 の UBX は TX/RX → att → 同じ UBX の RX2．#1 → #2 に 10 MHz と PPS（daisy chain．#1 の REF OUT → #2 の REF IN，#1 の PPS OUT → #2 の PPS IN：port の刻印は盤で確かめる．INFERRED）．10 GbE は各盤の 10 GbE port と上の NIC．アンテナは付けない．**att の型番，PPS・10 MHz の cable の種類と長さ，RF の cable の長さを記録する**（8b の F1：装置の間の tick の差は配線で決まる）．
+- **状態 A の配線（日の最初に owner が組む）**：#1 の OBX は TX/RX → att（≥30 dB，18 GHz 定格）→ 同じ OBX の RX2．#2 の UBX は TX/RX → att → 同じ UBX の RX2．#1 → #2 に 10 MHz と PPS（daisy chain．#1 の REF OUT → #2 の REF IN，#1 の PPS OUT → #2 の PPS IN：port の刻印は盤で確かめる．INFERRED）．10 GbE は各盤の 10 GbE port と上の NIC．アンテナは付けない．**att の型番，PPS・10 MHz の cable の種類と長さ，RF の cable の長さを記録する**（8b の F1：装置の間の tick の差は配線で決まる）．**実際の 1 日目は (3) の前に向きを入れ替えた**：#2 の REF OUT・PPS OUT → #1 の REF IN・PPS IN（#1 が源で `ref_locked=0` だったため．`bench/2026-11-30-8b0/conditions.json`）．2 日目の `A1`（源）は #2，`A2` は #1．
 - 送信する step は gain 0 dB，振幅 0.5 以下，1 GHz（`SAFE_TX_HZ`），**slot B には `hw` では送信しない**（`EZSDR_SLOT_B_ATTENUATOR_CONFIRMED` は付けない）．slot B に送信するのは 1 日目 (5) の `run-record.sh` だけ．
 - 電源 cycle の規則：`Control operation timed out waiting for space in command buffer`，`Reference Clock PLL failed to lock`（UR-7），`EZSDR-INFRA`，`did not join within 1 s`，`UR-7 retry 3` が出たら再試行も reset も coercion も続けず，log と `.partial.json` を保存して止め，その盤の電源を入れ直し，`uhd_usrp_probe` と `ref_locked` を確かめ直す．HG/XG image の書き換えは owner の許可なしにしない．
 - host の UHD は 4.9 で FPGA 4.10 と合わない．UHD の command は image `ezsdr-v4-dev:uhd4.10` の中で使う．
 - **host の負荷**（usrp-lnx03 は共有）：各 step の前に `loadcheck`．1 分平均が 2 以上，または他の project の重い process が見えたら**止めて owner に伝える．他の process は止めない**（kill しない）．chain の間は 1 分ごとの記録（1 日目の (0)）で見張る．**2 日目の H4 の step（B）は自分で負荷をかける**ので，その間の load の高さは期待どおりで止める理由にならない（H4 の worker が `nproc` 個）．
 
-- **第 3 の X300**（2 日目の S6 だけ）：1 GHz に同調できる daughterboard（UBX か OBX）を持つ．**address・NIC・subnet は未確認**（`<ADDR3>`・`<NIC3>`・`<SUBNET3>` と書く）．#1・#2 と同じ 10 MHz・PPS の chain には**入れない**（`internal`．対と同期しない）．host の NIC は X710 の空いている port（`bench-host.sh` は `enp1s0f2np2`・`enp1s0f3np3` も受ける）．FPGA は UHD 4.10 の HG と合うこと（image の `uhd_usrp_probe` で確かめる．image の書き換えは owner の許可なし）．
+- **第 3 の X300**（2 日目の S6 だけ）：UBX を持つ（owner，2026-12-01）．**address は未確認**（`<ADDR3>`．owner が当日の前に知らせる）．#1・#2 の 10 MHz・PPS には**入れない**（`internal`．対と同期しない）．host の NIC は X710 の空いている port `enp1s0f2np2` か `enp1s0f3np3`（`<NIC3>`．今は address が無く DOWN）．50 MS/s の送信なので 10 GbE の port で（1 GbE では足りない）．**`<ADDR3>` の /24 は 40 と 47 以外**であること：HG の 10 GbE の工場出荷の address は 192.168.40.2（INFERRED）で #1 の subnet と重なる．重なれば当日つながず orchestrator と決める（host の /32 の route を owner が足すか，owner の許可で X300 の address を変える）．FPGA は UHD 4.10 の HG と合うこと（image の `uhd_usrp_probe` で確かめる．image の書き換えは owner の許可なし）．
 
 ### 前日の準備（送信なし・装置に触れない．2 日目の前日は `<COMMIT2>` で同じ）
 
@@ -1936,7 +1936,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$L:/out" ezsdr-v4-dev:uhd4.10 /ou
 
 2026-11-21 に image で 2 つの tool の build と `selftest ok` を確かめた（装置なし）．image に `cc` と libuhd の link の道があることも同じ日に確かめた（01-device-bundle.md:277 に記した）．
 
-2 日目の前日（`<COMMIT2>`）：上の 2 つの warm-up を `<COMMIT2>` で繰り返す．C の tool の binary は 1 日目のものを 2 日目の log の dir に写す：`mkdir -p ~/.cache/ezsdr-bench/2026-11-30-8b0 && cp ~/.cache/ezsdr-bench/2026-11-27-8b0/{sync_check,tx_packet_probe} ~/.cache/ezsdr-bench/2026-11-30-8b0/`．
+2 日目の前日（`<COMMIT2>`）：上の 2 つの warm-up を `<COMMIT2>` で繰り返す．**C の tool は `<COMMIT2>` で build し直す**（`sync_check` に `--star` が入った．1 日目の binary は使わない）：上の block の `S=…; L=…` の行を `S=$PWD/plan/phase8/tools/sync_check; L=~/.cache/ezsdr-bench/<DATE2>-8b0; mkdir -p "$L"` にして，`for p in …` と `selftest` を流す．
 
 ### 当日の共通の準備（送信しない．両日）
 
@@ -1944,7 +1944,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$L:/out" ezsdr-v4-dev:uhd4.10 /ou
 
 ```sh
 cd ~/local_work/Ez-SDRv4-bench           # <COMMIT>（2 日目は <COMMIT2>）の detached checkout．git status が空．hw はここから流す（main tree からは流さない）
-DAY=$(date +%F); D=~/.cache/ezsdr-bench/$DAY; mkdir -p "$D"; export D     # 2026-11-27 と 2026-11-30 の日付．hw の log．run-record.sh の出力は別：~/ezsdr-bench/<日付>/<commit12>-<時刻>/
+DAY=$(date +%F); D=~/.cache/ezsdr-bench/$DAY; mkdir -p "$D"; export D     # その日の日付（1 日目は 2026-11-30・12-01，2 日目は <DATE2>）．hw の log．run-record.sh の出力は別：~/ezsdr-bench/<日付>/<commit12>-<時刻>/
 loadcheck() { uptime; ps -eo pid,pcpu,etime,user,comm --sort=-pcpu | head -6; }              # 組み立て
 board1() { export EZSDR_UHD_ARGS=addr=192.168.40.36 BOARD=36 EZSDR_BENCH_NIC=enp1s0f1np1 EZSDR_BENCH_SUBNET=40; }   # 組み立て（値は bench.md:1438）
 board2() { export EZSDR_UHD_ARGS=addr=192.168.47.37 BOARD=37 EZSDR_BENCH_NIC=enp1s0f0np0 EZSDR_BENCH_SUBNET=47; }
@@ -1958,7 +1958,7 @@ hw() { # $1 = 試験名．board1／board2 を先に呼ぶ．失敗なら非 0．
     -e CARGO_HOME=/cargo-target/.cargo-home -e EZSDR_UHD_ARGS -e EZSDR_BENCH_NIC \
     -e EZSDR_S2_TRIALS -e EZSDR_S2_DUPLEX_TRIALS -e EZSDR_S2_SECONDS -e EZSDR_S2_CELLS -e EZSDR_T200_RUNS \
     -e EZSDR_S4_TRIALS -e EZSDR_S4_STALL_RATE_HZ -e EZSDR_S4_STALLS_MS -e EZSDR_S4_BLOCK_LEN -e EZSDR_TX_WAVEFORM_SAMPLES -e EZSDR_TX200_LENGTHS -e EZSDR_TX200_SECONDS \
-    -e EZSDR_S9_TRIALS -e EZSDR_S9_AFTER_MS \
+    -e EZSDR_S9_TRIALS -e EZSDR_S9_AFTER_MS -e EZSDR_B3_TRIALS -e EZSDR_B3_SECONDS -e EZSDR_B3_UPDATE_MS \
     -e EZSDR_MEASURE_THROUGHPUT_SECS -e EZSDR_MEASURE_STEP_TRIALS -e EZSDR_MEASURE_TIMED_LEADS_NS -e EZSDR_MEASURE_TIMED_LEAD_TX_RATES_HZ \
     -e EZSDR_MEASURE_RX_START_LEADS_NS -e EZSDR_MEASURE_RX_START_RATES_HZ -e EZSDR_MEASURE_RX_START_CHANNELS -e EZSDR_MEASURE_OVERFLOW_AFTER_MS \
     ezsdr-v4-dev:uhd4.10 cargo test -q --release -p ezsdr-radio-uhd --features uhd --test hardware "$1" -- --exact --ignored --nocapture --test-threads=1 \
@@ -2318,7 +2318,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 plan/maintenance/tools/remote/rdev.py -- cargo
 3. **記録**（AGENTS §9 の bench の記録）：`bench/2026-11-27-<topic>/` を 3 つ作る：**`records`**（3 つの record suite），**`4b`**（S4・S9・C7・host の load），**`8b0`**（`sync_check`・`tx_packet_probe`）．各 dir に `conditions.json`，`results/`（log から機械で作る），`README.md`（人の要約と，それが決めたこと），`raw.txt`．
 
 ```sh
-DAY=2026-11-27; D=~/.cache/ezsdr-bench/$DAY; L=$D-8b0; cd ~/local_work/Ez-SDRv4                       # 2 日目は DAY=2026-11-30（records の行は無い）
+DAY=2026-11-27; D=~/.cache/ezsdr-bench/$DAY; L=$D-8b0; cd ~/local_work/Ez-SDRv4                       # 2 日目は DAY=<DATE2>（records の行は無い）
 P=~/.cache/ezsdr-bench/$DAY-pack; mkdir -p "$P/records" "$P/4b" "$P/8b0"                        # 組み立て
 for r in <run #2 1ch> <run #1 1ch> <run #1 2ch>; do mkdir -p "$P/records/$(basename "$r")"; (cd "$r" && tar --exclude=./src -cf - .) | tar -xf - -C "$P/records/$(basename "$r")"; done
 cp "$D"/hw_*.log "$D"/h4-load.*.log "$D"/load.log "$D"/rec-*.console.log "$D"/bench-host.*.txt "$D"/probe.*.log "$D"/find.*log "$D"/txp-*.log "$P/4b/" 2>/dev/null
@@ -2345,47 +2345,70 @@ kill "$(cat "$D/load.pid")"
 5. **orchestrator に返すもの**：`<COMMIT>`，各 log と run directory の path，(0) の probe と `ref_locked`・`tx_packet_probe` の行，各 record の `measurement.json` の observation の名前と profile の比較の結果，`C7 cell`・`VERDICT c7` の行（2 台分）と `C7 retry`・`C7 start`（RETRIED・UNSETTLED・FAIL の trial），`S4 decision`・`S9 decision`（cell ごと，2 台分，H0），8b の各段の verdict の数と `incr0`・`incr1`，電源 cycle の有無，att の型番（owner の確認），日の終わりの `loadcheck`．bench-results.md への追記は orchestrator．
 6. **結果から決まること**（orchestrator と owner．**この日は値を変えない**）：`overflow_restart_gap_ns`（140 ms を超えた cell は owner へ：値を上げるか KL），M1 と S9 の FAIL（cut の時点で stop するフォールバック），C7 の m（owner），2 channel の throughput の値と profile の比較（失敗なら profile の値か KL：owner），8b-3（S3 の増分で item 6 を足すか）と 8b-4（S4b・S4c・S5a・S5b の結果），H3（`max_num_samps` を `Device` から読む道）．
 
-## 2 日目 2026-11-30（`<COMMIT2>`．半日）
+## 2 日目 `<DATE2>`（`<COMMIT2>`．半日強）
 
 ### 内容と順序
 
-2 日目の最初の状態は **状態 B**（UBX が #1 の slot B．#2 は slot A が空）．#1 の項目（A〜C）は UBX の位置に依らないので，盤の戻しの前に流す．**S6 だけが両台の slot A の RX（OBX と UBX）を要る**ので，D で UBX を #2 の slot A に戻し，同じ配線の変更の機会に RX2 を付け替える．`<COMMIT2>` の `hw` は，1 日目と同じ `hw()` を `cd ~/local_work/Ez-SDRv4-bench`（`<COMMIT2>` の checkout）から流す．
+2 日目の最初の状態は **状態 B**（UBX が #1 の slot B．#2 は slot A が空）．#1 の項目（C・A・B）は UBX の位置に依らないので，盤の戻しの前に流す．**`<COMMIT2>` は 8b-2（N = 1 の `Bundle`，list の `args`）が入った後の最初の実機の run**なので，送信しない (C) を最初に流し，Module の道が開けるかを att の確認の前に確かめる．**S6 は両台の slot A の RX（#1 の OBX と #2 の UBX）を要る**ので，D で UBX を #2 の slot A に戻す．
+
+S6 は 10 MHz・PPS の 2 つの形で流す（owner，2026-12-01：実際の使い方は両方ある）．**E-1：OctoClock から #1 と #2 へ（分配器）**，S3 を 10 回の後に S6 を 10 回．**E-2：#2 → #1 の直結（1 日目と同じ daisy chain）**，S6 を 10 回．RF の道は E-1・E-2 で同じ：第 3 の X300 の TX/RX → ≥30 dB・18 GHz 定格の att → 2 分配の splitter → 等長の 2 本 → #1 OBX の RX2 と #2 UBX の RX2．第 3 の X300 は `internal`．引数の順は両方で **#2，#1**（`A1`，`A2`）にする（`lag_ticks` の符号を 2 つの形で比べるため）．
 
 | # | 項目 | 状態 | TX | 配線の変更 | 見積り（分） |
 |---|---|---|---|---|---|
-| 0 | 開始の確認：host，#1 の probe，`sync_check probe` | B | なし | なし | 10 |
-| A | #1 の TXP B3：B3a（S2 の duplex 100+100 と sampler）と `<B3-TEST>` | B | あり | なし（#1 の loopback は 1 日目のまま） | 30 |
+| 0 | 開始の確認：host，#1 の probe | B | なし | なし | 10 |
+| C | 65 536 sample の block の S4（#1，20 trial．`<COMMIT2>` の Module の道の最初の確認を兼ねる） | B | なし | なし | 40 |
+| A | #1 の TXP B3：B3a（S2 の duplex 100+100 と sampler）と `hw_txp_b3_concurrent` | B | あり | なし（#1 の loopback は 1 日目のまま） | 30 |
 | B | H4 の下の #1 の S4・S9 | B | なし | なし | 65 |
-| C | 65 536 sample の block の S4（#1，20 trial） | B | なし | なし | 40 |
-| D | **盤の戻し**（UBX を #1 slot B → #2 slot A）と，**S6 の配線**（RX2 の付け替え，第 3 の X300 の接続），`uhd_find_devices`・probe 3 台 | B → A | なし | **あり（全面）** | 35 |
-| E | 第 3 の X300 の PN の送信と level の確認，S6：`sync_check align` 10 回 | A | **第 3 の X300 が送信** | なし | 25 |
+| D | **盤の戻し**（UBX を #1 slot B → #2 slot A），**OctoClock の配線**，**RF の配線**（第 3 の X300 → att → splitter → 両 RX2），probe 3 台 | B → A | なし | **あり（全面）** | 40 |
+| E-1 | OctoClock の形：S3 ×10（送信なし），level の確認，S6 ×10 | A | **第 3 の X300 が送信** | なし | 35 |
+| E-2 | 送信を止め，10 MHz・PPS を #2 → #1 の直結に付け替え，att の確認，S6 ×10 | A | **第 3 の X300 が送信** | **あり（10 MHz・PPS だけ）** | 25 |
 
-合計 205 分（3.4 時間）．owner が第 3 の X300 を用意できないときは D の後半と E を飛ばし（S6 を飛ばす．装置の間の tick の差は INFERRED のまま．**8b-3 は止まらない**），D は盤の戻しだけ（不要なら D も飛ばす）．
+合計 245 分（4.1 時間）．第 3 の X300 か OctoClock が使えないときは下の時間の表の ④ ⑤．
+
+**owner に先に聞くこと**（当日の前）：第 3 の X300 の `<ADDR3>`（/24 が 40・47 と重ならないか），OctoClock の型（OctoClock か OctoClock-G か）と，その 10 MHz・PPS の源（G の内蔵の GPSDO か，外部の源か．OctoClock（G でない）は入力が無ければ何も出さない：INFERRED），att と splitter の型番，10 MHz・PPS・RF の cable の種類と長さ（OctoClock → #1 と → #2 を等長にできるか）．
+
+**8b-2 の list の `args`**：2 日目のコマンドは変えなくてよい．`hw` の試験は `EZSDR_UHD_ARGS` を文字列のまま読み（`hardware.rs:26-28`），profile を作るところで一要素の list に包む（`common/mod.rs` の `profile`）．`sync_check` と UHD 付属の example は UHD の device string をそのまま使う．
 
 ### (0) 開始の確認（送信なし・att 不要．約 10 分，estimate）
 
-状態 B の #1．1 日目の (0) と同じ手順を #1 だけに（#2 は D で確かめる）：
+状態 B の #1．1 日目の (0) と同じ手順を #1 だけに（#2 は D で確かめる）．**`A1`・`A2` を 1 日目の実際の向きに置き直す**（共通の準備の行は #1 が源のまま）：
 
 ```sh
+A1=addr=192.168.47.37; A2=addr=192.168.40.36          # 2 日目：#2 が源（1 日目の (3) と同じ）．E-1・E-2 とも この順
 loadcheck; board1
 plan/phase8/tools/bench-host.sh --nic enp1s0f1np1 --subnet 40 > "$D/bench-host.36.txt"; cat "$D/bench-host.36.txt"     # 不足があれば 1 日目の (0) の --apply
 docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_find_devices | tee "$D/find.log"
 docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_usrp_probe --args "$EZSDR_UHD_ARGS" >"$D/probe.36.log" 2>&1
-sc probe --run 1 "$A1" | tee -a "$L/s0-pre.log"
+sc probe --run 1 "$EZSDR_UHD_ARGS" | tee -a "$L/s0-pre.log"
 ```
 
-- 確認：slot A = OBX，slot B = UBX，`ref_locked`，FPGA 39.3，`Maximum frame size`．`uhd_find_devices` は 1 日目と同じ address（40.36）を出す（address・NIC の食い違いの確認：1 日目の (0) と同じ）．
+- 確認：slot A = OBX，slot B = UBX，`ref_locked`，FPGA 39.3，`Maximum frame size`．`uhd_find_devices` は 40.36 を出す．
 - 止める：1 日目の (0) と同じ．
+
+### (C) 65 536 sample の block の S4（#1，20 trial．受信のみ・**送信なし・att 不要**．約 40 分，estimate）
+
+問い：KL-15 の「a 65 536-sample block at a low rate」（受信の待ちが cut 無しで overflow を遅く読む：INFERRED）．**全 rate の cell がその block 長で走る**．**1・10 MS/s の cell を読み，既定の block 長の値（1 日目の H0）と比べる**．65 536 の block の `overflow_trial` を実機で流すのは初めて（INFERRED）．H0（負荷なし）．**`<COMMIT2>` の Module の道（`Bundle`）を実機で通す最初の run** でもある：最初の trial の行が出るまで見る．
+
+```sh
+board1; loadcheck
+EZSDR_S4_BLOCK_LEN=65536 hw hw_s4_overflow_gap
+log=$(ls -t "$D"/hw_s4_overflow_gap.$BOARD.log "$D"/hw_s4_overflow_gap.$BOARD.[0-9]*.log 2>/dev/null | head -1); echo "$log"; grep -h 'S4 decision\|S4 stop\|EZSDR-INFRA' "$log"   # 最新の log（再実行は .2.log）．H4 の .h4.log は含めない
+```
+
+- 判定：`S4 decision` の cell ごと（20 trial）．log の先頭に `S4: … block_len Some(65536)` が出ていること．1 日目の H0 の既定の block 長の log は `~/.cache/ezsdr-bench/2026-11-30/hw_s4_overflow_gap.36.log`．**比べる 2 つは commit が違う**（1 日目は `2a1e3d78`，2 日目は `<COMMIT2>`．間に 8b-2・#124・#128 が入った）：conditions.json と README に書く．140 ms を超えた cell は owner へ．
+- **最初の trial の前に開けない・`Bundle` の拒否・panic** が出たら，送信の項目（A）に進まずに止めて orchestrator へ（`<COMMIT2>` の道の不具合）．
+- 止める：`EZSDR-INFRA`（RS-8a），`S4 stop` → 電源 cycle の規則．
+- **C を落とすとき**（時間の表の ①）も，Module の道の確認に `EZSDR_S4_TRIALS=1 EZSDR_S4_BLOCK_LEN=65536 hw hw_s4_overflow_gap` を 1 本だけ流してから A へ（数分，INFERRED）．
 
 ### (A) TXP B3（#1，TX あり．約 30 分，estimate）
 
-**B3 の受け入れは 2 つの部分に分かれる**：B3a（既存の試験と sampler の組み立て）と，`<B3-TEST>`（1 日目の records を置いた後に作る `hw_txp_b3_*`）．**`<B3-TEST>` の名前・環境変数・期限・判定の行は，その試験の brief が決める**：この節の B3b の枠は，B3 の文（bench.md:227）の項を並べたもの．
+**B3 の受け入れは 2 つの部分に分かれる**：B3a（既存の試験と外からの sampler）と，B3b の `hw_txp_b3_concurrent`（受信の Stop → 値 → `start_rx` の繰り返しと送信の burst 途中の Stop．試験の中で `/proc/self/task` を読む）．**元の B3 の文（(f) の B3，bench.md の「段階 TXP の受け入れ」）の「流れている間の timed の control 更新」と「release 窓」は note 47・48 で無くなった**（流れている受信の周波数・gain は拒まれる RM-21，送信の repeat は Stop まで値を受けない，release window は envelope から消えた：`design/07-radio-model.md` の *Changes* の 2026-11-04〜11-06）．B3b はそれを今の使い方に置き換えた B3′（orchestrator，2026-12-01）．
 
 #### (A1) B3a
 
 - B3a が見るもの：送信 100 MS/s + 受信 100 MS/s の 60 s × 3 trial（`hw_s2_throughput_repeats` の duplex cell）で，**受信の overflow の数**（`rx_overflow_events`），送信の underflow，uhd-tx の policy（SCHED_RR = 2）と priority，uhd-rx／uhd-control の runnable 待ち（`/proc/<tid>/schedstat`）．
-- B3a が**見ないもの**：**timed の control 更新（frequency／gain）を 100 MS/s の送信と受信の最中に流すこと**，**burst 途中の Stop**，**Stop が 1 s 以内に完了すること**，timed 命令の遅れが release 窓内か．これらは `<B3-TEST>` が測る．先行の証拠は 11-16 の S5 の command lead（TX 100 MS/s で 3.5 ms も clean．この pass に受信が無いのは INFERRED）．
-- sampler は uhd-tx／uhd-rx／uhd-control の thread を 2 s ごとに host の `/proc` から読む（組み立て．**実際の uhd-tx の thread に当てたことは無い：INFERRED**．ダミーの `uhd-*` thread の container では動いた：notes §5）．
+- B3a が**見ないもの**：送信を流したままの受信の Stop と開始，burst 途中の Stop，Stop の完了の時間．これらは B3b．先行の証拠は 11-16 の S5 の command lead（TX 100 MS/s で 3.5 ms も clean．この pass に受信が無いのは INFERRED）．
+- sampler は uhd-tx／uhd-rx／uhd-control の thread を 2 s ごとに host の `/proc` から読む（組み立て．**実際の uhd-tx の thread に当てたことは無い：INFERRED**．ダミーの `uhd-*` thread の container では動いた）．thread の名前は `uhd-tx-s<k>`・`uhd-rx-s<k>`・`uhd-control`（`provider/mod.rs:1419`）．
 
 ```sh
 txp_sample() { # $1 = 出力 file．組み立て．hw の container の test process（`hardware-*`）の uhd-* thread を 2 s ごとに読む
@@ -2416,82 +2439,69 @@ log=$(ls -t "$D"/hw_s2_throughput_repeats.$BOARD*.log | head -1); grep -h 'S2 de
 awk '{ k=$2" "$3; if (!(k in w0)) { w0[k]=$6; p0[k]=$4 } p[k]=$4; w1[k]=$6 } END { for (k in w0) print k, "first:" p0[k], "last:" p[k], "wait_ns_delta=" (w1[k]-w0[k]) }' "$D/txp-b3a.$BOARD.sched.log"
 ```
 
-- 判定：**受信の overflow が 3 trial とも 0**（11-16 の duplex は 100+100 で 4/5・3/5，失敗はすべて送信の underflow，受信の overflow は 0）．uhd-tx の `policy` = 2（`policy_prio_utime_stime=2,…`）なら RT で走っている（0 なら効いていない）．uhd-rx・uhd-control の `wait_ns_delta` は実時間の uhd-tx に飢えさせられた兆候（大きさの基準は無い：記録するだけ）．TX の underflow は数える（失敗にしない）．
+- 判定：**受信の overflow が 3 trial とも 0**（11-16 の duplex は 100+100 で 4/5・3/5，失敗はすべて送信の underflow，受信の overflow は 0）．uhd-tx の `policy` = 2（`policy_prio_utime_stime=2,…`）なら RT で走っている（0 なら効いていない）．uhd-rx・uhd-control の `wait_ns_delta` は記録するだけ（大きさの基準は無い）．TX の underflow は数える（失敗にしない）．
 - 止める：`EZSDR-INFRA`，`S2 stop`，`Control operation timed out`，`Reference Clock PLL failed to lock` → 電源 cycle の規則．
 
-#### (A2) B3b：`<B3-TEST>`
+#### (A2) B3b：`hw_txp_b3_concurrent`
 
-**送信あり**．B3 の項（bench.md:227）：送信 100 MS/s + 受信 + timed の control 更新（frequency／gain）+ burst 途中の Stop．**判定は試験の VERDICT の行が決める**．この節の読み方（試験が出さない項は B3a の sampler で補う）：uhd-rx の overflow 0，timed 命令の遅れが release 窓内，Stop が 1 s 以内に完了，uhd-rx／uhd-control の runnable 待ち（sampler）．
+**送信あり**．B3′：送信 100 MS/s の repeat を流したまま，受信 100 MS/s を `EZSDR_B3_UPDATE_MS` ごとに Stop → 値（受信の gain 0・10 dB，受信の周波数 1 GHz・1 GHz + 0.5 MHz）→ `start_rx` と繰り返し，終わりの約 1 s 前に送信の repeat の途中で Stop．**送信の周波数と gain は変えない**（1 GHz，0 dB）．環境変数は `EZSDR_B3_TRIALS`（3），`EZSDR_B3_SECONDS`（30），`EZSDR_B3_UPDATE_MS`（1000）（`hw` が渡す）．
 
 ```sh
 loadcheck; board1
 # --- 送信あり．owner が #1 OBX slot A の att（≥30 dB）を確認した．次の 1 本だけ ---
-txp_sample "$D/txp-b3b.$BOARD.sched.log" & SP=$!
-hw <B3-TEST>                                   # <B3-TEST> は 1 日目の後に作る試験の名前．その試験が読む環境変数は hw の -e の一覧に足す（hw は固定の -e だけを container に渡す）
-kill "$SP"; wait "$SP" 2>/dev/null
-log=$(ls -t "$D"/<B3-TEST>.$BOARD*.log | head -1); grep -h 'VERDICT\|EZSDR-INFRA' "$log"
-awk '{ k=$2" "$3; if (!(k in w0)) { w0[k]=$6; p0[k]=$4 } p[k]=$4; w1[k]=$6 } END { for (k in w0) print k, "first:" p0[k], "last:" p[k], "wait_ns_delta=" (w1[k]-w0[k]) }' "$D/txp-b3b.$BOARD.sched.log"
+hw hw_txp_b3_concurrent
+log=$(ls -t "$D"/hw_txp_b3_concurrent.$BOARD*.log | head -1); grep -h '^B3 sched\|^B3 trial\|^B3 stop\|VERDICT b3\|EZSDR-INFRA' "$log"
 ```
 
-- **PASS／FAIL／INCONCLUSIVE は試験の定義に従う**．FAIL（overflow，Stop が 1 s を超える，timed 命令が窓を越える，policy が RT でない）は TXP の効果の前提が崩れた印：log と sampler を保存して orchestrator へ（KL-5 の書き換えは B3 の結果を見てから）．INCONCLUSIVE は何も示さない：理由を読み，ほかの負荷が無いことを確かめて 1 回だけ流し直す．
-- 時間：B3b は 20 分と置いた（INFERRED：試験が無いので未見積り）．
+- **判定は `VERDICT b3` の行**：PASS＝各 trial で `RX_OVERFLOW` 0（Stop と開始の cut の gap は設計どおりで数えない），`COMMAND_REJECTED`・`LATE_COMMAND`・`START_LEAD_SHORT`・`TIME_ERROR` が 0，繰り返しの答えがすべて Success，開き直した受信がどれも sample を出した（`silent=no`）かつ各間隔に rate × 間隔の 0.5 以上（`min_rx_fraction` ≥ 0.5．0.5 は INFERRED），送信の Stop から送信の終わりまで 1 s 以内，uhd-tx の policy = 2．FAIL＝その一つが外れた（TXP の効果の前提が崩れた印：log を保存して orchestrator へ．KL-5 の書き換えは B3 の結果を見てから）．INCONCLUSIVE は何も示さない：理由を読み，ほかの負荷が無いことを確かめて 1 回だけ流し直す．**`B3 stop` の行がある（run が止まった）ときは，流し直す前に電源 cycle の規則**．**exit 0 は PASS ではない**（PASS と FAIL はどちらも exit 0）．
+- 記録する：`B3 trial` の行の `tx_underflow`（失敗にしない），受信の Stop の `issued − at`（実時間の uhd-tx の下での uhd-control の遅れ．判定しない），`rx_wait_ns`・`ctl_wait_ns`（uhd-rx・uhd-control の runnable 待ちの増分），`tx_realtime`．
+- 行の形：最初に `B3 sched: rt_runtime_us=… rt_period_us=…`，trial ごとに `B3 trial <i>: rx_overflow=… tx_underflow=… cycles=… success=… refused=… rejected=… late=… start_lead_short=… time_error=… silent=yes|no min_rx_fraction=… issued_minus_at_max_ns=… issued_minus_at_median_ns=… stop_to_tx_end_ms=… stop_to_run_end_ms=… tx_policy=… tx_rtprio=… rx_wait_ns=… ctl_wait_ns=… tx_realtime=…`，止まったときだけ `B3 stop: …`，最後に必ず `VERDICT b3 …`．`tx_policy` は uhd-tx の thread ごと（`2/2` など．全部 2 で PASS）．`stop_to_tx_end_ms` は小数 6 桁．読めない値は `none`．
+- 「Stop の完了」は，Stop を出した後に入った close の send（全部受け入れられ，その後に payload の send が続かないもの）が返った時（試験の probe の時計で）．開いている確認の後に送信の立て直し（`tx_resume`）か close の拒否を見た trial，Module の記録が上限で切れた trial は，Stop の時間が読めない（その部分だけ INCONCLUSIVE）．INCONCLUSIVE が毎 trial 同じ立て直しの理由で出るなら，確認の間だけ行を作る probe の負荷を疑う．
+- 試験は送信の終わりを見るために device を probe で包む．繰り返しの間 probe は行を作らない（`quiet`）が，呼びごとの時刻の読みと mutex は残る．**B3b の受信の overflow は B3a（probe なしの同じ duplex）と並べて読む**：B3b だけで出たら probe の負荷を疑う．
+- 時間：20 分と置いた（INFERRED．既定で 1 trial 約 35 s，3 trial で約 2 分＋ build と open．`bounded` は 1 087 s）．
 
 ### (B) H4 の負荷の下で #1 の S4・S9（受信のみ・**送信なし・att 不要**．約 65 分，estimate．組み立ての `h4run`）
 
-問い：KL-15 の `overflow_restart_gap_ns` の H4 の cell（1/10/25/50 MS/s × 20 trial．KL-15 の表の H4 は #1 の 1〜50 MS/s，各 5 trial，最大 139.1 ms：その run の日付は未確認）と S9 の H4．**H4 は #1 だけ**（owner の決定）．**S4 の rate の cell は絞れないので，試験全体が負荷の下で走る**（100・200 MS/s は overflow が 2 つ以上になって INCONCLUSIVE になりうる：S4 の規則．2026-11-13 の R2 で受信が 50 MS/s までだった）．S9 の H4 では `target A reached` が 20 未満になりうる．**期限（`bounded`）：S4 約 64 分，S9 約 45 分**．**負荷の定義は `h4-load.sh` の既定**（`nproc` の busy + memory-copy 2．2026-11-13 の R2 と同じ）．この間の host の load の高さは期待どおりで，止める理由にならない．
+問い：KL-15 の `overflow_restart_gap_ns` の H4 の cell（1/10/25/50 MS/s × 20 trial．KL-15 の表の H4 は #1 の 1〜50 MS/s，各 5 trial，最大 139.1 ms）と S9 の H4．**H4 は #1 だけ**（owner の決定）．**S4 の rate の cell は絞れないので，試験全体が負荷の下で走る**（100・200 MS/s は overflow が 2 つ以上になって INCONCLUSIVE になりうる：S4 の規則．2026-11-13 の R2 で受信が 50 MS/s までだった）．S9 の H4 では `target A reached` が 20 未満になりうる．**期限（`bounded`）：S4 約 64 分，S9 約 45 分**．**負荷の定義は `h4-load.sh` の既定**（`nproc` の busy + memory-copy 2．2026-11-13 の R2 と同じ）．この間の host の load の高さは期待どおりで，止める理由にならない．140 ms は owner が保った（2026-12-01，KL-15）：H4 の cell がそれを超えれば owner へ．
 
 ```sh
 board1; loadcheck                     # h4run が始まる前に，他の project の負荷が無いこと
 H4_SECS=5400 h4run hw_s4_overflow_gap && H4_SECS=3600 h4run hw_s9_restart_booked_after_an_overflow    # S4 が失敗（非 0）なら S9 は始まらない
-grep -h 'S4 decision\|S4 stop\|EZSDR-INFRA' "$D/hw_s4_overflow_gap.$BOARD.h4.log"
-grep -h 'S9 decision\|S9 trial\|S9 stop\|EZSDR-INFRA' "$D/hw_s9_restart_booked_after_an_overflow.$BOARD.h4.log"
+log=$(ls -t "$D"/hw_s4_overflow_gap.$BOARD.h4*.log | head -1); echo "$log"; grep -h 'S4 decision\|S4 stop\|EZSDR-INFRA' "$log"     # 最新の H4 の log
+log=$(ls -t "$D"/hw_s9_restart_booked_after_an_overflow.$BOARD.h4*.log | head -1); echo "$log"; grep -h 'S9 decision\|S9 trial\|S9 stop\|EZSDR-INFRA' "$log"
 ```
 
 - 判定は 1 日目の (1c)(1d) と同じ．H4 の cell の最大が 140 ms を超えるか．`h4run` が `H4 helper ended early` と言えば，その run は負荷が途中で切れている：log は保存し，結果に数えない．
 - 止める：`EZSDR-INFRA`（RS-8a），`S4 stop`，`S9 stop` → 電源 cycle の規則．
 
-### (C) 65 536 sample の block の S4（#1，20 trial．受信のみ・**送信なし・att 不要**．約 40 分，estimate）
+### (D) 盤の戻し，OctoClock と RF の配線（送信なし・att 不要．配線の変更あり．約 40 分，estimate）
 
-問い：KL-15 の「a 65 536-sample block at a low rate」（受信の待ちが cut 無しで overflow を遅く読む：INFERRED）．**全 rate の cell がその block 長で走る**．**1・10 MS/s の cell を読み，既定の block 長の値（1 日目の H0）と比べる**．65 536 の block の `overflow_trial` を実機で流すのは初めて（INFERRED）．H0（負荷なし）．
-
-```sh
-board1; loadcheck
-EZSDR_S4_BLOCK_LEN=65536 hw hw_s4_overflow_gap
-grep -h 'S4 decision\|S4 stop\|EZSDR-INFRA' "$D/hw_s4_overflow_gap.$BOARD.log"          # (B) の H4 の log は .h4.log で別
-```
-
-- 判定：`S4 decision` の cell ごと（20 trial）．log の先頭に `S4: … block_len Some(65536)` が出ていること．1 日目の H0 の既定の block 長の log は別の dir（`~/.cache/ezsdr-bench/2026-11-27/`）．140 ms を超えた cell は owner へ．止める：(B) と同じ．
-
-### (D) 盤の戻しと S6 の配線（送信なし・att 不要．配線の変更あり．約 35 分，estimate）
-
-**S6 を飛ばすなら，この節は飛ばす**．owner：
+**S6 を飛ばすなら，盤の戻しだけ（不要なら D も飛ばす）**．owner：
 
 1. chain が止まっていること（`docker ps -q --filter ancestor=ezsdr-v4-dev:uhd4.10` が空）．
 2. #1 と #2 の電源を落とす．UBX（32BC76F）を #1 の slot B から #2 の slot A に戻す．
-3. **S6 の配線**：#1 OBX の RX2 と #2 UBX の RX2 から，1 日目の loopback の att を外す．第 3 の X300（`<ADDR3>`）の TX/RX → **≥30 dB・18 GHz 定格の att** → 2 分配の splitter → 2 本の cable（**等長**：INFERRED）→ #1 OBX の RX2 と #2 UBX の RX2．**att は splitter の前に 1 つ**（splitter の後の各枝に足すかは level の確認で決める）．10 MHz・PPS の daisy chain（#1 → #2）は 1 日目のまま．第 3 の X300 は chain に入れず，`internal`．アンテナは付けない．
-4. 電源を入れ，probe（送信なし）：
+3. **10 MHz・PPS（E-1 の形）**：1 日目の #2 → #1 の cable を外す．OctoClock の 10 MHz の出力 2 本 → #1 の REF IN と #2 の REF IN，PPS の出力 2 本 → #1 の PPS IN と #2 の PPS IN．**#1 と #2 への cable は 10 MHz どうし・PPS どうしで等長**にする（INFERRED：PPS の長さの差がそのまま tick の差になる．200 MHz の 1 tick は 5 ns，同軸で約 1 m）．OctoClock の入力（源）を owner が整える．
+4. **RF**：#1 OBX の RX2 と #2 UBX の RX2 から 1 日目の loopback の att を外す．第 3 の X300 の TX/RX → **≥30 dB・18 GHz 定格の att** → 2 分配の splitter → 2 本の等長の cable → #1 OBX の RX2 と #2 UBX の RX2．**att は splitter の前に 1 つ**（splitter の後の各枝に足すかは level の確認で決める）．#1・#2 の TX/RX は何もつながない．第 3 の X300 は 10 MHz・PPS を入れない（`internal`）．アンテナは付けない．
+5. 第 3 の X300 を `<NIC3>`（`enp1s0f2np2` か `enp1s0f3np3`）の 10 GbE につなぐ．
+6. 電源を入れ（OctoClock を先に．出力が lock してから X300），probe（送信なし）：
 
 ```sh
-board1; loadcheck
+loadcheck
 plan/phase8/tools/bench-host.sh --nic enp1s0f0np0 --subnet 47 > "$D/bench-host.37.txt"; cat "$D/bench-host.37.txt"
-plan/phase8/tools/bench-host.sh --nic <NIC3> --subnet <SUBNET3> > "$D/bench-host.3.txt"; cat "$D/bench-host.3.txt"     # 不足があれば owner が --apply
-ADDR3=addr=<ADDR3>
+NIC3='<NIC3>'; ADDR3='addr=<ADDR3>'; SUB3=$(echo "${ADDR3#addr=}" | cut -d. -f3); echo "subnet3=$SUB3"   # 40 か 47 なら止める（共通の「第 3 の X300」）
+plan/phase8/tools/bench-host.sh --nic "$NIC3" --subnet "$SUB3" > "$D/bench-host.3.txt"; cat "$D/bench-host.3.txt"     # 不足があれば owner が --apply
 docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_find_devices | tee "$D/find.d.log"
-docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_usrp_probe --args "$A1" >"$D/probe.d.1.log" 2>&1
-docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_usrp_probe --args "$A2" >"$D/probe.d.2.log" 2>&1
+docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_usrp_probe --args "$A1" >"$D/probe.d.37.log" 2>&1
+docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_usrp_probe --args "$A2" >"$D/probe.d.36.log" 2>&1
 docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_usrp_probe --args "$ADDR3" >"$D/probe.d.3.log" 2>&1
-sc probe --run 1 "$A1" | tee -a "$L/s0-d.log"; sc probe --run 1 "$A2" | tee -a "$L/s0-d.log"
+sc probe --run 1 "$A1" | tee -a "$L/s0-d.log"; sc probe --run 1 "$A2" | tee -a "$L/s0-d.log"; sc probe --run 1 "$ADDR3" | tee -a "$L/s0-d.log"
 ```
 
-- 確認：#1 slot A = OBX，#2 slot A = UBX（32BC76F），第 3 の X300 の serial・Mboard・FPGA（UHD 4.10 の image と合うか）・daughterboard（**1 GHz をカバーする board**：UBX か OBX）・`Maximum frame size`，3 台の `uhd_find_devices`．第 3 の X300 が見つからない，FPGA が合わない（image の書き換えは owner の許可なし），1 GHz に同調できない board → **S6 を飛ばす**．
-- att の型番・splitter の型番・cable の長さ（各枝）を記録する．
-- **止める**：probe が通らない，`ref_locked` が false（#1 か #2：電源 cycle の規則．#1 が false のままなら 1 日目の (3) の役の入れ替え）．
+- 確認：#1 slot A = OBX，#2 slot A = UBX（32BC76F），第 3 の X300 の serial・Mboard・FPGA（UHD 4.10 の HG と合うか）・daughterboard（UBX）・`Maximum frame size`，3 台の `uhd_find_devices`．`sc probe` は開いたまま（`internal`）の `ref_locked` で，ここでは OctoClock を見ない（E-1 の S3 が見る）．第 3 の X300 が見つからない，FPGA が合わない（image の書き換えは owner の許可なし），subnet が 40・47 → **S6 を飛ばす**（または orchestrator と決める）．
+- 記録する：OctoClock の型と入力の源，att・splitter の型番，各 cable の種類と長さ（10 MHz・PPS は #1 と #2 の別に，RF は splitter の各枝）．
+- **止める**：probe が通らない（電源 cycle の規則）．
 
-### (E) S6：装置の間の tick の差（**第 3 の X300 が送信する**．#1・#2 は送信しない．約 25 分，estimate．第 3 の X300 が無ければ飛ばす）
-
-問い：2 台の RX の間の tick の差（`lag_ticks`）は固定か，open をまたいで 20 tick 跳ぶか（F1，M2）．信号源は**第 3 の X300 が 1 GHz で送る PN（雑音）**で，対（#1・#2）と同期していない．2 台の RX が同じ信号を受ければ足りる（相互相関の遅れだけを読む）．
-
-#### (E1) PN の file（送信しない．組み立て）
+### (E1) PN の file（送信しない．組み立て．D の間に作ってよい）
 
 `tx_samples_from_file`（UHD 付属：`/usr/local/lib/uhd/examples/tx_samples_from_file`．2026-11-21 に image で `--help` を読んだ）は，**interleaved の I/Q** の raw binary を読む（`--type float` は fc32，I0 Q0 I1 Q1 …）．`--repeat` で file の終わりから最初に戻って送り続ける．読む単位 `--spb`（既定 10000）．
 
@@ -2512,72 +2522,120 @@ PY
 ls -l "$L/pn50.fc32"                                                      # 33 600 000 byte
 ```
 
-#### (E2) level の確認（第 3 の X300 が送信する）
-
-**第 3 の X300 が送信する**．**先に owner が「第 3 の X300 の TX/RX → ≥30 dB・18 GHz 定格の att → splitter → #1 OBX の RX2 と #2 UBX の RX2」が組まれ，att が splitter の前に入っていることを確認してから**．#1・#2 は送信しない（TX/RX は未接続でよい）．gain 0 dB，振幅 0.45 以下，1 GHz，アンテナは付けない．
-
-level を見る道具は UHD 付属の `rx_samples_to_file`（20 ms を 1 GHz・50 MS/s・RX2・gain 0 で float に）と，その RMS と peak を出す python．**床（送信なし）と信号（送信あり）を 2 台とも読む**：
+送信・level の道具（以下の E-1・E-2 で使う．組み立て）：
 
 ```sh
-rxcap() { # $1 = addr 引数，$2 = file 名．組み立て．RX2，1 GHz，50 MS/s，gain 0，20 ms，float（fc32．満点 1.0）
+rxcap() { # $1 = addr 引数，$2 = file 名．RX2，1 GHz，50 MS/s，gain 0，20 ms，float（fc32．満点 1.0）
   docker run --rm --network=host --user "$(id -u):$(id -g)" -v "$L:/out" ezsdr-v4-dev:uhd4.10 \
     /usr/local/lib/uhd/examples/rx_samples_to_file --args "$1" --file "/out/$2" --type float --freq 1e9 --rate 50e6 --gain 0 --ant RX2 --duration 0.02 >"$L/$2.log" 2>&1
 }
-lvl() { python3 -I - "$L" <<'PY'                                          # 組み立て：file ごとの RMS と peak（先頭 20 万 sample は settling で捨てる）
+lvl() { python3 -I - "$L" "$1" <<'PY'                                     # $1 = file 名の glob（例 'lvl-e1-*'）．file ごとの RMS と peak（先頭 20 万 sample は settling で捨てる）
 import glob, sys
 import numpy as np
-for f in sorted(glob.glob(sys.argv[1] + "/lvl-*.fc32")):
+for f in sorted(glob.glob(sys.argv[1] + "/" + sys.argv[2] + ".fc32")):
     x = np.fromfile(f, dtype=np.complex64)[200000:]
     print(f.rsplit("/", 1)[1], "n=%d rms=%.5f peak=%.4f" % (len(x), np.sqrt(np.mean(np.abs(x) ** 2)), np.abs(x).max()))
 PY
 }
-loadcheck
-rxcap "$A1" lvl-floor-36.fc32; rxcap "$A2" lvl-floor-37.fc32            # 第 3 の X300 は送信していない（床）
-# --- 送信あり：第 3 の X300 が 1 GHz，gain 0 dB，振幅 ≤ 0.45 の PN を送る．owner が att（≥30 dB，splitter の前）と RX2 への接続を確認した．次の 1 本だけ ---
-docker run --rm --name ezsdr-s6-tx --network=host --user "$(id -u):$(id -g)" -v "$L:/pn:ro" ezsdr-v4-dev:uhd4.10 \
-  /usr/local/lib/uhd/examples/tx_samples_from_file --args "$ADDR3" --file /pn/pn50.fc32 --type float --rate 50e6 --freq 1e9 --gain 0 --ant TX/RX --spb 10000 --repeat \
-  >"$L/s6-tx.log" 2>&1 &
-sleep 8; head -20 "$L/s6-tx.log"             # `Actual TX Rate` 50 MHz，`Actual TX Freq` 1000 MHz，`Actual TX Gain` 0 dB を確認する．違えば止める（下の stop）
-rxcap "$A1" lvl-sig-36.fc32; rxcap "$A2" lvl-sig-37.fc32
-lvl | tee -a "$L/lvl.log"
+s6tx() { # $1 = log の名前．第 3 の X300 が 1 GHz，gain 0 dB，|x| ≤ 0.45 の PN を 50 MS/s で送り続ける（container 名 ezsdr-s6-tx）
+  docker run --rm --name ezsdr-s6-tx --network=host --user "$(id -u):$(id -g)" -v "$L:/pn:ro" ezsdr-v4-dev:uhd4.10 \
+    /usr/local/lib/uhd/examples/tx_samples_from_file --args "$ADDR3" --file /pn/pn50.fc32 --type float --rate 50e6 --freq 1e9 --gain 0 --ant TX/RX --spb 10000 --repeat \
+    >"$L/$1" 2>&1 &
+  sleep 8; head -20 "$L/$1"                  # `Actual TX Rate` 50 MHz，`Actual TX Freq` 1000 MHz，`Actual TX Gain` 0 dB を確認する．違えば s6stop して止める
+}
+s6stop() { # 第 3 の X300 の送信を止め，止まったことを確かめる．container 名で止める（pkill しない）
+  local left
+  docker kill --signal INT ezsdr-s6-tx >/dev/null 2>&1; sleep 5
+  left=$(docker ps -q --filter name=ezsdr-s6-tx) || { echo "S6 TX STATE UNKNOWN: docker ps failed"; return 1; }
+  [[ -z $left ]] || docker stop -t 5 ezsdr-s6-tx >/dev/null || { echo "S6 TX STATE UNKNOWN: docker stop failed"; return 1; }
+  left=$(docker ps -q --filter name=ezsdr-s6-tx) || { echo "S6 TX STATE UNKNOWN: docker ps failed"; return 1; }
+  [[ -z $left ]] && echo "S6 TX stopped" || { echo "S6 TX STATE UNKNOWN: ezsdr-s6-tx still runs"; return 1; }
+}   # **`S6 TX stopped` が出るまで次へ進まない**（配線・att に触らない）．UNKNOWN なら owner が第 3 の X300 の電源を落とす
 ```
 
-- **owner が見る level**（基準は INFERRED．owner が決める）：(i) 信号の **peak が 0.5（満点の半分）未満**（飽和しない），(ii) 信号の RMS が床の RMS の **10 倍以上**（約 20 dB 以上の SNR．`peak_db` が高く読めるため），(iii) #1 と #2 の RMS が数 dB 以内．**盤の最大入力の定格は data sheet で owner が確かめる**（この文書に基準は無い：未確認）．足りなければ att を**足す**（level が高いとき）か，splitter の後の枝の att を**外す**（低いとき．splitter の前の ≥30 dB は外さない）．配線を変えたら，もう一度この確認．
-- 停止（途中でも，終わりでも）：`docker kill --signal INT ezsdr-s6-tx`（UHD 付属の example が SIGINT で止まる：INFERRED）で，5 秒たっても終わらなければ `docker stop -t 5 ezsdr-s6-tx`．container 名で止める（pkill しない）．
+### (E-1) OctoClock の形：S3，level，S6（**第 3 の X300 が送信する**．#1・#2 は送信しない．約 35 分，estimate）
 
-#### (E3) `sync_check align`
+問い：分配器から両台に 10 MHz・PPS を入れたとき，Module の手順（全部を `internal` で開き，**装置 0 も** `external` に切り替え，一つの縁で時刻を入れ，挟んで確かめる：`01-device-bundle.md` §3.7）が lock し秒が合うか（S3），2 台の RX の間の tick の差（`lag_ticks`）は固定か，open をまたいで 20 tick 跳ぶか（S6．F1，M2）．`--star` は handle 0 を切り替えて lock を待ち（`lock0_ms`），その後で handle 1 を切り替える．
 
-**att の確認は (E2) のまま**（配線を変えていないこと．変えたら (E2) の確認をやり直す）．第 3 の X300 が送信を続けている間に，10 回（各回が新しい process．`align` は 1 日目の S3 と同じ手順（`separate`）の後で両方の RX を同じ時刻に始める：`01-device-bundle.md:325`）：
+**S3（送信なし・att 不要）**：
 
 ```sh
 loadcheck
-for i in $(seq 10); do sc align --run $i --freq 1e9 --rate 200e6 --samps 65536 --gain 0 "$A1" "$A2"; done | tee "$L/s6.log"     # 01-device-bundle.md:300
-docker kill --signal INT ezsdr-s6-tx; sleep 5; docker ps -q --filter name=ezsdr-s6-tx     # 空であること．空でなければ docker stop -t 5 ezsdr-s6-tx
-sv "$L/s6.log"
+for i in $(seq 10); do sc separate --star --run $i "$A1" "$A2"; done | tee "$L/s3-star.log"
+sv "$L/s3-star.log"; grep -o 'source0=[a-z]* \|lock0_ms=[-0-9]*\|ref_locked=[0-9,]*' "$L/s3-star.log" | sort | uniq -c
 ```
 
-- **送信を止めてから**次へ進む（`docker ps` が空）．
-- 見る：`lag_samples`・`lag_ticks`（`lag_samples` > 0 は 2 台目の copy が遅い），`peak_db`・`second_peak_db`（0 dB = 同じ）．10 回の分布で，固定の差と 20 tick の跳びの有無を読む．**記録だけ（`INFO`）**．`peak_db` が低い（信号が無い，または level 不足）run は読めない：level を直して流し直す．
-- 止める：`verdict=ERROR`，信号が入らない，第 3 の X300 の `Underflow`（`s6-tx.log` の `U`）が多い（雑音の連続性は相関に影響しない：INFERRED．記録する）．
+- 期待：`verdict=PASS` 10/10，`source0=external`，`lock0_ms` ≥ 0，`ref_locked=1,1`（`--star` は縁を見た後に両方の lock を読み直し，1,1 でなければ `REFUSED`「a handle lost the external reference during the check」），`incr0`・`incr1` が 200000000 の並び．`REFUSED`（`handle 0 did not lock`）は OctoClock の出力か cable：owner が確かめて流し直す．10 回に足りない ERROR の補い方・止め方は 1 日目の (3) と同じ．
+
+**level の確認（第 3 の X300 が送信する）**：**先に owner が「第 3 の X300 の TX/RX → ≥30 dB・18 GHz 定格の att → splitter → #1 OBX の RX2 と #2 UBX の RX2」が組まれ，att が splitter の前に入っていることを確認してから**．gain 0 dB，振幅 0.45 以下，1 GHz，アンテナなし．
+
+```sh
+loadcheck
+rxcap "$A1" lvl-e1-floor-37.fc32; rxcap "$A2" lvl-e1-floor-36.fc32        # 第 3 の X300 は送信していない（床）
+# --- 送信あり：第 3 の X300 が 1 GHz，gain 0 dB，振幅 ≤ 0.45 の PN を送る．owner が att（≥30 dB，splitter の前）と RX2 への接続を確認した．次の 1 本だけ ---
+s6tx s6-tx-e1.log
+rxcap "$A1" lvl-e1-sig-37.fc32; rxcap "$A2" lvl-e1-sig-36.fc32
+lvl 'lvl-e1-*' | tee -a "$L/lvl.log"
+```
+
+- **owner が見る level**（基準は INFERRED．owner が決める）：(i) 信号の **peak が 0.5（満点の半分）未満**（飽和しない），(ii) 信号の RMS が床の RMS の **10 倍以上**（約 20 dB 以上の SNR），(iii) #1 と #2 の RMS が数 dB 以内．**盤の最大入力の定格は data sheet で owner が確かめる**（この文書に基準は無い：未確認）．足りなければ `s6stop` してから att を**足す**（高いとき）か splitter の後の枝の att を**外す**（低いとき．splitter の前の ≥30 dB は外さない）．配線を変えたら，もう一度この確認．
+
+**S6（送信を続けたまま）**：
+
+```sh
+loadcheck
+for i in $(seq 10); do sc align --star --run $i --freq 1e9 --rate 200e6 --samps 65536 --gain 0 "$A1" "$A2"; done | tee "$L/s6-star.log"
+s6stop                                                                    # `S6 TX stopped` であること
+sv "$L/s6-star.log"; grep -o 'lag_ticks=[-0-9]*' "$L/s6-star.log" | sort | uniq -c
+```
+
+- **送信を止めてから**次へ（`s6stop` が `S6 TX stopped` を出す）．
+- 見る：`source0=external`，`ref_locked=1,1`，`lag_samples`・`lag_ticks`（`lag_samples` > 0 は 2 台目（#1）の copy が遅い），`peak_db`・`second_peak_db`（0 dB = 同じ）．10 回の分布で，固定の差と 20 tick の跳びの有無を読む．**記録だけ（`INFO`）**．`REFUSED` の行（S3 と同じ手順が通らなかった）は数えない．`peak_db` が低い（信号が無い，level 不足）run は読めない：level を直して流し直す．
+- 止める：`verdict=ERROR`，信号が入らない，第 3 の X300 の `Underflow`（`s6-tx-e1.log` の `U`）が多い（雑音の連続性は相関に影響しない：INFERRED．記録する）．
+
+### (E-2) #2 → #1 の直結：S6（**第 3 の X300 が送信する**．10 MHz・PPS の配線の変更あり．約 25 分，estimate）
+
+問い：1 日目と同じ daisy chain（#2 が源で `internal` のまま REF OUT・PPS OUT を出す）での `lag_ticks`．E-1 との差は chain の遅れ（#2 の出力と cable．INFERRED）．S3 は 1 日目にこの形で 10/10 PASS なので流さない（`align` が同じ手順を通り，通らなければ `REFUSED` の行になる）．
+
+1. 送信が止まっていること（E-1 の `s6stop` が `S6 TX stopped` を出した）．
+2. owner：OctoClock の 4 本を外し，**#2 の REF OUT → #1 の REF IN，#2 の PPS OUT → #1 の PPS IN**（1 日目と同じ cable．種類と長さを記録）．#2 の REF IN・PPS IN は空．RF の配線は触らない．
+3. **配線を変えたので att の確認をやり直す**（RF の道が E-1 のままであること）．
+
+```sh
+loadcheck
+sc probe --run 2 "$A1" | tee -a "$L/s0-e2.log"; sc probe --run 2 "$A2" | tee -a "$L/s0-e2.log"     # 開けること（送信なし）
+rxcap "$A1" lvl-e2-floor-37.fc32; rxcap "$A2" lvl-e2-floor-36.fc32        # 第 3 の X300 は送信していない（床．E-1 を飛ばしたときの基準にもなる）
+# --- 送信あり：第 3 の X300 が 1 GHz，gain 0 dB，振幅 ≤ 0.45 の PN を送る．owner が 10 MHz・PPS の付け替えの後に att（≥30 dB，splitter の前）と RX2 への接続を確認した．次の 1 本だけ ---
+s6tx s6-tx-e2.log
+rxcap "$A1" lvl-e2-sig-37.fc32; rxcap "$A2" lvl-e2-sig-36.fc32
+lvl 'lvl-e2-*' | tee -a "$L/lvl.log"                                      # E-1 の level の基準（peak < 0.5，床の 10 倍以上，2 台が数 dB 以内）をここでも見る．E-1 を流したなら信号はその値と同じくらい
+for i in $(seq 10); do sc align --run $i --freq 1e9 --rate 200e6 --samps 65536 --gain 0 "$A1" "$A2"; done | tee "$L/s6-chain.log"
+s6stop                                                                    # `S6 TX stopped` であること
+sv "$L/s6-chain.log"; grep -o 'lag_ticks=[-0-9]*' "$L/s6-chain.log" | sort | uniq -c
+```
+
+- 見る：`source0=own`，`ref_locked=1,1`，`lag_ticks` の分布を E-1 と並べる．読み方・止め方は E-1 の S6 と同じ．
+- 終わったら 10 MHz・PPS は E-2 のまま（次の bench で要るなら配線を記録から組む）．
 
 ### 時間の表（2 日目）
 
 | 項目 | 分 | 累積 | 落とすとき（上ほど先に落とす） | 落とした費用 |
 |---|---|---|---|---|
 | 0 開始の確認 | 10 | 10 | — | — |
-| A #1 の B3a 10，`<B3-TEST>` 20（INFERRED） | 30 | 40 | ③ `<B3-TEST>`（20） | TXP の B3 の timed 更新・Stop の部分が未測定．B3a は残る |
-| B H4 の下の #1 の S4・S9 | 65 | 105 | ② B（65）（1 日目の H0 の値だけになる） | KL-15 の H4 の 20 trial と S9 の H4 が未測定．140 ms は provisional のまま |
-| C 65 536 の block の S4 | 40 | 145 | ① 最初に落とす（40） | 65 536 の block の cell が未測定．KL-15 のその行は INFERRED のまま |
-| D 盤の戻しと S6 の配線 | 35 | 180 | ④ D と E（60）（第 3 の X300 が無いときはここから飛ばす） | 装置の間の tick の差（F1）が INFERRED のまま．8b-3 は止まらない |
-| E PN の level の確認と S6 | 25 | 205 | ④ 同上 | 同上 |
+| C 65 536 の block の S4 | 40 | 50 | ① 最初に落とす（40 → 約 5．Module の道の確認の 1 trial は残す） | 65 536 の block の cell が未測定．KL-15 のその行は INFERRED のまま |
+| A #1 の B3a 10，B3b 20（INFERRED） | 30 | 80 | ③ B3b（20） | TXP の B3 の受信の Stop と開始・送信の Stop の部分が未測定．B3a は残る |
+| B H4 の下の #1 の S4・S9 | 65 | 145 | ② B（65）（1 日目の H0 の値だけになる） | KL-15 の H4 の 20 trial と S9 の H4 が未測定．140 ms は H4 の 5 trial の根拠のまま |
+| D 盤の戻し，OctoClock と RF の配線 | 40 | 185 | ⑤ D〜E-2（100）（第 3 の X300 が無いときはここから飛ばす） | 装置の間の tick の差（F1）が INFERRED のまま．8b-3 は止まらない |
+| E-1 OctoClock の形：S3，level，S6 | 35 | 220 | ⑤ 同上．OctoClock だけが無ければ E-1 を飛ばし，D の 3 を #2 → #1 の直結にする | 分配器の形の lock（`--star`）と `lag_ticks` が未測定 |
+| E-2 #2 → #1 の直結：S6 | 25 | 245 | ④ E-2（25） | daisy chain の `lag_ticks` と E-1 との差が未測定 |
 
-- 合計 205 分（3.4 時間）．**contingency（合計に入れていない）**：役の入れ替え +10（D の後，#1 の `ref_locked=0`．S6 の `align` は `separate` の手順を通る）；電源 cycle +10〜15 / 回；1 日目から持ち越した 8b の S4c・S5a・S5b（約 25．D の後，状態 A で流す．コマンドは 1 日目の (3)）；level の再調整（att の付け替え）+10〜20；第 3 の X300 の probe・NIC の設定 +10〜20（`<NIC3>`・`<SUBNET3>` は未確認）；初回の build（`<COMMIT2>`，数分〜十数分）．
-- 半日（約 4 時間）の中に入る．contingency が重なって 4 時間を越えそうなら ① → ② → ③ → ④ の順に落とす．
+- 合計 245 分（4.1 時間）．**contingency（合計に入れていない）**：電源 cycle +10〜15 / 回；level の再調整（att の付け替え）+10〜20；第 3 の X300 の probe・NIC の設定 +10〜20（`<ADDR3>`・`<NIC3>` は未確認）；OctoClock の lock の待ち・cable の確かめ +10；初回の build（`<COMMIT2>`，数分〜十数分）．
+- contingency が重なって長くなりそうなら ① → ② → ③ → ④ → ⑤ の順に落とす．
 
 ### 流した後（2 日目）
 
-records は置かない（`place_measurement.py` は 1 日目だけ）．**記録**：`bench/2026-11-30-4b/`（B3a・`<B3-TEST>`・H4 の S4・S9・65 536 の S4）と `bench/2026-11-30-8b0/`（S6：`s6.log`，`s6-tx.log`，PN の file の作り方，level の log と `lvl` の出力，`s0-d.log`）．各 dir に `conditions.json`，`results/`，`README.md`，`raw.txt`．raw は topic ごとに 1 つの `.tar.xz`（`P=~/.cache/ezsdr-bench/2026-11-30-pack`，release 名は `2026-11-30-4b`・`2026-11-30-8b0`．1 日目の「流した後」の 3 と同じ形．`pn50.fc32`（33.6 MB）は raw に入れず，作り方（python）だけ README に書く）．
+records は置かない（`place_measurement.py` は 1 日目だけ）．**記録**：`bench/<DATE2>-4b/`（65 536 の S4・B3a・B3b・H4 の S4・S9）と `bench/<DATE2>-8b0/`（S3 の star，S6 の star と chain：`s3-star.log`，`s6-star.log`，`s6-chain.log`，`s6-tx-e1.log`・`s6-tx-e2.log`，PN の file の作り方，`lvl.log`，`s0-*.log`）．**1 日目の `bench/2026-11-30-*` とは別の dir と release 名**（`<DATE2>-4b`・`<DATE2>-8b0`）．各 dir に `conditions.json`，`results/`，`README.md`，`raw.txt`．raw は topic ごとに 1 つの `.tar.xz`（`P=~/.cache/ezsdr-bench/<DATE2>-pack`．1 日目の「流した後」の 3 と同じ形．`pn50.fc32`（33.6 MB）と `lvl-*.fc32` は raw に入れず，作り方（python）だけ README に書く）．`sync_check.jsonl` の snippet は `S3`・`S6` の行をそのまま拾う．
 
-- `conditions.json` に足すもの：`commit`（`<COMMIT2>`），**第 3 の X300 の serial・addr・FPGA・daughterboard・att の型番・splitter の型番・各 cable の長さ・level の値（床と信号の RMS と peak）・送信の rate・振幅・gain**．
-- **orchestrator に返すもの**：`<COMMIT2>`，各 log の path，B3a の `S2 decision` と sampler の要約，`<B3-TEST>` の VERDICT の行，H4 の `S4 decision`・`S9 decision`，65 536 の `S4 decision`（1・10 MS/s を H0 の既定の block 長と並べる），第 3 の X300 の probe，level の `lvl` の出力，`s6.log` の `lag_ticks` の分布，電源 cycle の有無，att の型番（owner の確認），日の終わりの `loadcheck`．
-- **結果から決まること**（orchestrator と owner．**値は変えない**）：KL-5 の書き換え（B3 の結果）；140 ms を超えた H4 の cell は owner へ；65 536 の block の cell と KL-15 の行；8b の F1（`lag_ticks` の分布で装置の間の tick の差が固定か）と item 6．
+- `conditions.json` に足すもの：`commit`（`<COMMIT2>`．(C) の比べる相手の 1 日目は `2a1e3d78`），**OctoClock の型と入力の源，E-1・E-2 の 10 MHz・PPS の配線と各 cable の種類と長さ，第 3 の X300 の serial・addr・FPGA・daughterboard，att・splitter の型番，RF の各枝の cable の長さ，level の値（床と信号の RMS と peak），送信の rate・振幅・gain**．
+- **orchestrator に返すもの**：`<COMMIT2>`，各 log の path，65 536 の `S4 decision`（1・10 MS/s を 1 日目の H0 の既定の block 長と並べる），B3a の `S2 decision` と sampler の要約，`B3 trial` と `VERDICT b3` の行，H4 の `S4 decision`・`S9 decision`，第 3 の X300 の probe，`lvl` の出力，S3 の star の verdict の数と `lock0_ms`，`s6-star.log` と `s6-chain.log` の `lag_ticks` の分布，電源 cycle の有無，att の型番（owner の確認），日の終わりの `loadcheck`．
+- **結果から決まること**（orchestrator と owner．**値は変えない**）：KL-5 の書き換え（B3 の結果）；140 ms を超えた H4 の cell は owner へ；65 536 の block の cell と KL-15 の行；8b の F1（`lag_ticks` の分布で装置の間の tick の差が固定か，2 つの形で違うか）と item 6；分配器の形の lock（8b-3 の Authority の切り替えの順）．
