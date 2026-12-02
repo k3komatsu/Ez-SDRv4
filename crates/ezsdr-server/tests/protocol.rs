@@ -24,7 +24,8 @@ use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, Duration, EpochRef, Rational, TimePoint};
 use ezsdr_radio_uhd::{Device, FakeConfig, FakeDevice};
 use ezsdr_server::protocol::{ChannelRef, DirectionNames, ErrorKind, ProtocolError, Reply, ReplyFrame, Request, ResourceInit, Response, StreamInit};
-use ezsdr_server::{Config, Exit, Handled, Server, serve};
+use ezsdr_server::test_support::write_reply;
+use ezsdr_server::{Body, Config, Exit, Handled, Server, serve};
 use serde_json::json;
 
 struct TempDir(PathBuf);
@@ -160,11 +161,14 @@ fn capture_uri(server: &mut Server, n: i64) -> (String, TimePoint) {
     (event.payload["artifact"]["uri"].as_str().unwrap().to_owned(), now)
 }
 
+/// `read`'s reply as a client receives it: the frame and the body `write_reply` streams after it.
 fn read(server: &mut Server, uri: &str) -> Vec<u8> {
     let handled = handle(server, Request::Read { uri: uri.to_owned() }, Vec::new());
-    let body = handled.body.clone();
+    let mut output = Vec::new();
+    write_reply(&mut output, &handled).unwrap();
     let Response::Read { size } = ok(handled) else { panic!() };
-    assert_eq!(size as usize, body.len());
+    let (frame, body) = reply_from(&mut BufReader::new(Cursor::new(output))).unwrap();
+    assert_eq!((frame.body_bytes, body.len()), (size, size as usize));
     body
 }
 
@@ -1151,6 +1155,55 @@ fn ea_12_a_duration_counts_the_primary_root() {
     assert_eq!((error.kind, error.message.as_str()), (ErrorKind::NotOnPrimaryRoot, "EA-12: the duration does not fit the Run's clock"));
     let Response::Advanced { now, .. } = ok(handle(&mut server, Request::Advance { to: None, by: Some(Duration::new(t0.domain(), 7)) }, Vec::new())) else { panic!() };
     assert_eq!(now, TimePoint::new(t0.domain(), t0.ticks_in(t0.domain()).unwrap() + 7));
+    finish(&mut server);
+}
+
+#[test]
+fn ea_13_a_deleted_artifact_file_is_an_io_error_and_the_session_continues() {
+    let temp = TempDir::new("read-deleted");
+    let (mut server, _) = connected(&temp.0);
+    let (uri, _) = capture_uri(&mut server, 100);
+    std::fs::remove_file(uri.strip_prefix("file://").unwrap()).unwrap();
+    let handled = handle(&mut server, Request::Read { uri: uri.clone() }, Vec::new());
+    assert!(matches!(&handled.body, Body::Bytes(bytes) if bytes.is_empty()), "an error carries no body");
+    assert_eq!(err(handled).kind, ErrorKind::Io);
+    let (_, _, events) = status(&mut server);
+    assert!(events > 0, "the next request is served");
+    finish(&mut server);
+}
+
+#[test]
+fn ea_13_a_file_shorter_than_its_header_ends_the_session_with_its_manifest() {
+    let temp = TempDir::new("read-short");
+    let (mut server, _) = connected(&temp.0);
+    let dir = server.dir().unwrap().to_path_buf();
+    let (uri, _) = capture_uri(&mut server, 100);
+    // `read` names the file's length (800); the file then ends inside the body.
+    let handled = handle(&mut server, Request::Read { uri: uri.clone() }, Vec::new());
+    assert!(matches!(&handled.body, Body::File { len: 800, .. }));
+    std::fs::OpenOptions::new().write(true).open(uri.strip_prefix("file://").unwrap()).unwrap().set_len(300).unwrap();
+    let mut output = Vec::new();
+    let error = write_reply(&mut output, &handled).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    let line_end = output.iter().position(|byte| *byte == b'\n').unwrap();
+    let frame: ReplyFrame = serde_json::from_slice(&output[..line_end]).unwrap();
+    assert_eq!((frame.body_bytes, output.len() - line_end - 1), (800, 300), "the header named 800 bytes and 300 were written");
+    // `serve` returns this error, and the server's drop then writes the Manifest (EA-15).
+    drop(server);
+    assert_eq!(written_manifest(&dir).termination.reason, client_disconnect());
+}
+
+#[test]
+fn ea_13_a_file_that_grew_is_sent_only_up_to_the_length_its_header_names() {
+    let temp = TempDir::new("read-grown");
+    let (mut server, _) = connected(&temp.0);
+    let (uri, _) = capture_uri(&mut server, 100);
+    let handled = handle(&mut server, Request::Read { uri: uri.clone() }, Vec::new());
+    std::fs::OpenOptions::new().append(true).open(uri.strip_prefix("file://").unwrap()).unwrap().write_all(&[7; 5_000]).unwrap();
+    let mut output = Vec::new();
+    write_reply(&mut output, &handled).unwrap();
+    let line_end = output.iter().position(|byte| *byte == b'\n').unwrap();
+    assert_eq!(output.len() - line_end - 1, 800, "the frame names 800 bytes and no more follow");
     finish(&mut server);
 }
 

@@ -151,6 +151,10 @@ def _cf32(x: Any) -> Tuple[int, bytes]:
     return array.shape[0], np.ascontiguousarray(array.T).astype("<c8").tobytes()
 
 
+def _allocate(size: int) -> bytearray:
+    return bytearray(size)
+
+
 def samples(data: bytes, artifact: dict) -> np.ndarray:
     """A capture artifact's bytes as ``complex64``: ``(n,)`` for one channel, ``(channels, n)``
     otherwise, with the channel count its continuity records (EA-17)."""
@@ -182,7 +186,11 @@ def samples(data: bytes, artifact: dict) -> np.ndarray:
         )
     channels = counts.pop()
     frames = np.frombuffer(data, dtype="<c8").reshape(-1, channels).T
-    return frames[0].copy() if channels == 1 else frames.copy()
+    if channels != 1:
+        return frames.copy()
+    # One channel is a view of ``data`` when ``data`` is writable (a ``bytearray``, as ``result`` reads into): no copy (EA-17).
+    row = frames[0]
+    return row if row.flags.writeable else row.copy()
 
 
 _PARAMS = {
@@ -455,7 +463,7 @@ class Rx(_Stream):
             if event["kind"] == REQUEST_REJECTED:
                 raise Rejected(entry, event)
             artifact = event["payload"]["artifact"]
-            return samples(self._session.read(artifact), artifact)
+            return samples(self._session._read_into(artifact), artifact)
 
 
 class Tx(_Stream):
@@ -605,7 +613,7 @@ class RunResult:
         the output's own capture, whose id is the output's (HD-10)."""
         for artifact in self.manifest["artifacts"].get(output, []):
             if artifact["id"] == output:
-                return samples(self._session.read(artifact), artifact)
+                return samples(self._session._read_into(artifact), artifact)
         raise Error(f"the child Run wrote no artifact {output}")
 
 
@@ -640,11 +648,23 @@ class Session:
 
     # -- the protocol
 
-    def _call(self, request: dict, body: bytes = b"") -> Tuple[dict, bytes]:
-        result, data = self._connection.call(request, body)
+    def _call(self, request: dict, body: bytes = b"", into: Optional[bytearray] = None) -> Tuple[dict, Any]:
+        result, data = self._connection.call(request, body) if into is None else self._connection.call(request, body, into)
         if "now" in result:
             self._now = result["now"]
         return result, data
+
+    def _read_into(self, artifact: dict) -> bytearray:
+        """The bytes of ``artifact`` in a buffer of its ``size_bytes``, allocated before ``read`` is sent, so an
+        allocation that fails sends nothing and the Session stays (EA-16). A body of another size is read through
+        and raises ``Error``; the Session continues (EA-13)."""
+        size = int(artifact["size_bytes"])
+        buffer = _allocate(size)
+        data = self._call({"op": "read", "uri": artifact["uri"]}, into=buffer)[1]
+        # A body of another size comes back as its advertised byte count, already drained.
+        if data is not buffer:
+            raise Error(f"EA-13: the server sent {data} bytes of {artifact['uri']}, and the artifact says {size}")
+        return buffer
 
     def _status(self) -> dict:
         return self._call({"op": "status"})[0]

@@ -21,6 +21,7 @@ use watch::{Watch, Watched, unwatched};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    pub use crate::transport::write_reply;
     pub use crate::watch::{Watch, Watched, unwatched};
 
     /// A server whose Runs' disconnect signals `watch` holds while they run, as `serve_watched` builds it.
@@ -67,23 +68,46 @@ impl Config {
     }
 }
 
+/// A reply's body: bytes in memory, or a file the transport streams through one buffer (EA-13).
+pub enum Body {
+    /// The bytes themselves.
+    Bytes(Vec<u8>),
+    /// `len` bytes of `file`, from its start.
+    File {
+        /// The open file.
+        file: std::fs::File,
+        /// The number of bytes to send.
+        len: u64,
+    },
+}
+
+impl Body {
+    /// The number of bytes the frame's `body_bytes` names.
+    pub fn size(&self) -> u64 {
+        match self {
+            Body::Bytes(bytes) => bytes.len() as u64,
+            Body::File { len, .. } => *len,
+        }
+    }
+}
+
 /// One reply: the frame's content, its body, and whether the server then exits.
 pub struct Handled {
     /// The reply.
     pub reply: Reply,
     /// The body that follows it.
-    pub body: Vec<u8>,
+    pub body: Body,
     /// Whether the server stops after sending it (EA-3, EA-5, EA-10, EA-15).
     pub exit: bool,
 }
 
 impl Handled {
     fn ok(response: Response) -> Handled {
-        Handled { reply: Reply::Result(response), body: Vec::new(), exit: false }
+        Handled { reply: Reply::Result(response), body: Body::Bytes(Vec::new()), exit: false }
     }
 
     fn error(error: ProtocolError) -> Handled {
-        Handled { reply: Reply::Error(error), body: Vec::new(), exit: false }
+        Handled { reply: Reply::Error(error), body: Body::Bytes(Vec::new()), exit: false }
     }
 
     fn exiting(mut self) -> Handled {
@@ -301,8 +325,8 @@ impl Server {
         let Some(path) = path else {
             return fail(ErrorKind::NotFound, format!("EA-13: {uri} is no artifact of this server's Runs"));
         };
-        match std::fs::read(path) {
-            Ok(bytes) => Handled { reply: Reply::Result(Response::Read { size: bytes.len() as u64 }), body: bytes, exit: false },
+        match std::fs::File::open(path).and_then(|file| Ok((file.metadata()?.len(), file))) {
+            Ok((len, file)) => Handled { reply: Reply::Result(Response::Read { size: len }), body: Body::File { file, len }, exit: false },
             Err(error) => fail(ErrorKind::Io, format!("EA-13: {path}: {error}")),
         }
     }

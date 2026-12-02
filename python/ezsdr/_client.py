@@ -74,8 +74,10 @@ class Connection:
             self.close()
             raise
 
-    def call(self, request: dict, body: bytes = b"") -> Tuple[dict, bytes]:
-        """Sends one request and returns the result and the reply's body."""
+    def call(self, request: dict, body: bytes = b"", into: Optional[bytearray] = None) -> Tuple[dict, Any]:
+        """Sends one request and returns the result and the reply's body: ``into`` itself, filled, when the body
+        has its length; with ``into`` and another length, the body is read through in bounded chunks and discarded and the
+        second item is its byte count, an ``int`` (EA-13: the caller sees that it is not ``into``); else a new ``bytes``."""
         stdin, stdout = self._process.stdin, self._process.stdout
         if stdin is None or stdout is None or stdin.closed:
             raise ProtocolError("protocol", "the connection is closed", {})
@@ -95,7 +97,15 @@ class Connection:
             if not line:
                 raise ProtocolError("protocol", f"the server closed its output (exit {self._process.poll()})", {})
             frame = json.loads(line)
-            data = _read_exactly(stdout, frame.get("body_bytes", 0))
+            size = frame.get("body_bytes", 0)
+            if into is not None and size == len(into):
+                _readinto_exactly(stdout, into)
+                data: Any = into
+            elif into is not None:
+                _discard(stdout, size)  # no allocation in proportion to what the header advertises (EA-13)
+                data = size
+            else:
+                data = _read_exactly(stdout, size)
             reply = frame["reply"]
         except BaseException:
             self._abandon()
@@ -141,3 +151,20 @@ def _read_exactly(stream: Any, count: int) -> bytes:
         chunks.append(chunk)
         remaining -= len(chunk)
     return b"".join(chunks)
+
+
+def _discard(stream: Any, count: int) -> None:
+    while count > 0:
+        chunk = stream.read(min(count, 64 << 10))
+        if not chunk:
+            raise ProtocolError("protocol", "the server's output ended inside a body", {})
+        count -= len(chunk)
+
+
+def _readinto_exactly(stream: Any, buffer: bytearray) -> None:
+    view, filled = memoryview(buffer), 0
+    while filled < len(buffer):
+        count = stream.readinto(view[filled:])
+        if not count:
+            raise ProtocolError("protocol", "the server's output ended inside a body", {})
+        filled += count

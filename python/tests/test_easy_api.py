@@ -532,6 +532,77 @@ class EasyApi(unittest.TestCase):
             self.assertIsInstance(sdr.events(), list)
         self.assertEqual(sdr.manifest["termination"]["reason"], {"kind": "stopped", "cause": {"kind": "client"}})
 
+    def written_artifact(self, sdr: ezsdr.Session) -> dict:
+        return [e for e in sdr.events() if e["kind"] == ezsdr.session.CAPTURE_WRITTEN][-1]["payload"]["artifact"]
+
+    def test_ea_17_a_one_channel_capture_is_not_copied(self) -> None:
+        # The buffer is allocated at the artifact's size before `read` is sent, the body is read into it, and the array
+        # is a view of it (EA-13, EA-17); `Session.read` still returns `bytes` (EA-16).
+        order: list = []
+        allocated: list = []
+
+        def allocate(size: int) -> bytearray:
+            order.append("allocate")
+            allocated.append(bytearray(size))
+            return allocated[-1]
+
+        with self.connect() as sdr:
+            call = sdr._connection.call
+            sdr._connection.call = lambda request, *args, **kw: (order.append(request["op"]), call(request, *args, **kw))[1]
+            with unittest.mock.patch.object(ezsdr.session, "_allocate", allocate):
+                array = sdr.rx.capture(100)
+            self.assertEqual(order[-3:], ["wait_for", "allocate", "read"], "the buffer exists before the read is sent")
+            artifact = self.written_artifact(sdr)
+            self.assertEqual((len(allocated), len(allocated[0])), (1, artifact["size_bytes"]))
+            self.assertTrue(np.shares_memory(array, np.frombuffer(allocated[0], dtype=np.uint8)), "one channel is a view of the buffer")
+            self.assertEqual("sha256:" + hashlib.sha256(allocated[0]).hexdigest(), artifact["hash"])
+            read = sdr.read(artifact)
+            self.assertIs(type(read), bytes)
+            self.assertEqual(read, bytes(allocated[0]))
+
+    def test_ea_16_a_failed_allocation_sends_no_read(self) -> None:
+        with self.connect() as sdr:
+            sent: list = []
+            call = sdr._connection.call
+            sdr._connection.call = lambda request, *args, **kw: (sent.append(request["op"]), call(request, *args, **kw))[1]
+            with unittest.mock.patch.object(ezsdr.session, "_allocate", Mock(side_effect=MemoryError)):
+                with self.assertRaises(MemoryError):
+                    sdr.rx.capture(100)
+            self.assertNotIn("read", sent)
+            self.assertFalse(sdr._connection.abandoned, "the Session stays")
+            artifact = self.written_artifact(sdr)
+            self.assertEqual(len(sdr.read(artifact)), artifact["size_bytes"])
+
+    def test_ea_13_a_body_of_another_size_raises_and_keeps_the_session(self) -> None:
+        with self.connect() as sdr:
+            sdr.rx.capture(100)
+            artifact = self.written_artifact(sdr)
+            for wrong in (artifact["size_bytes"] + 8, artifact["size_bytes"] - 8, 0):
+                with self.subTest(size_bytes=wrong):
+                    with self.assertRaises(ezsdr.Error) as raised:
+                        sdr._read_into({**artifact, "size_bytes": wrong})
+                    self.assertNotIsInstance(raised.exception, ezsdr.ServerError)
+                    self.assertFalse(sdr._connection.abandoned)
+                    self.assertEqual(sdr.rx.capture(100).shape, (100,), "the body was read through, the next reply is whole")
+            self.assertEqual(len(sdr._read_into(artifact)), artifact["size_bytes"])
+
+    def test_ea_13_a_large_body_of_another_size_is_drained_in_bounded_reads(self) -> None:
+        # The mismatched body is read through in chunks of at most 64 KiB and discarded: no allocation in proportion to what
+        # the header advertises, so the Session continues and the error names the advertised count.
+        with self.connect() as sdr:
+            sdr.rx.capture(100)
+            artifact = self.written_artifact(sdr)
+            os.truncate(artifact["uri"].removeprefix("file://"), 4 << 20)
+            process = sdr._connection._process
+            sizes: list = []
+            process.stdout = _Recording(process.stdout, sizes)
+            with self.assertRaises(ezsdr.Error) as raised:
+                sdr._read_into(artifact)
+            self.assertIn(str(4 << 20), str(raised.exception))
+            self.assertLessEqual(max(sizes), 64 << 10, "no read asks for the whole body")
+            self.assertFalse(sdr._connection.abandoned)
+            self.assertEqual(sdr.rx.capture(100).shape, (100,))
+
     def test_ea_17_each_capture_gets_its_own_samples(self) -> None:
         # The recorder's answer names the Action it answers, and a capture waits for its own
         # (Review H, P0-2; spec 27 §3).
@@ -1775,10 +1846,29 @@ class ChildCapture(unittest.TestCase):
         manifest = {"artifacts": {"rec": [{"id": "capture_7", "kind": "sink.capture"}]}}
         with self.assertRaises(ezsdr.Error):
             ezsdr.session.RunResult(session, {}, manifest, None).capture("rec")
-        session.read.assert_not_called()
+        session._read_into.assert_not_called()
 
 
 class SampleValidity(unittest.TestCase):
+    def test_ea_17_a_channel_count_decides_the_copy(self) -> None:
+        # Two channels are one transpose copy, C-contiguous; one channel read from `bytes` is a writable copy of shape
+        # `(n,)` (`ezsdr.samples` of `Session.read`'s bytes is independent of them).
+        domain = {"node": 0, "local": 7}
+        def t(k): return {"domain": domain, "ticks": k}
+        def artifact(channels: int) -> dict:
+            return {"id": "rec", "continuity": [{"domain": domain, "channels": channels, "first": t(0), "end": t(5),
+                                                 "valid": [[{"start": t(0), "len": 5}]] * channels, "gaps": [], "channel_gaps": []}]}
+        two = bytearray(np.arange(10, dtype=np.complex64).tobytes())
+        got = ezsdr.samples(two, artifact(2))
+        self.assertEqual(got.shape, (2, 5))
+        self.assertTrue(got.flags.c_contiguous)
+        self.assertFalse(np.shares_memory(got, np.frombuffer(two, dtype=np.uint8)))
+        one = bytes(np.arange(5, dtype=np.complex64).tobytes())
+        got = ezsdr.samples(one, artifact(1))
+        self.assertEqual(got.shape, (5,))
+        self.assertTrue(got.flags.writeable)
+        self.assertFalse(np.shares_memory(got, np.frombuffer(one, dtype=np.uint8)))
+
     def test_samples_requires_full_validity_on_every_channel(self) -> None:
         domain = {"node": 0, "local": 7}
         def t(k): return {"domain": domain, "ticks": k}
@@ -1841,6 +1931,24 @@ class SampleValidity(unittest.TestCase):
             ezsdr.samples(data, artifact)
 
 
+class _Recording:
+    """A pass-through to a pipe that records the size every ``read`` and ``readinto`` asks for."""
+
+    def __init__(self, stream: object, sizes: list):
+        self._stream, self._sizes = stream, sizes
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._stream, name)
+
+    def read(self, count: int) -> bytes:
+        self._sizes.append(count)
+        return self._stream.read(count)
+
+    def readinto(self, buffer: object) -> int:
+        self._sizes.append(len(buffer))
+        return self._stream.readinto(buffer)
+
+
 class _Interrupting:
     """A pass-through to one of the server's pipes that raises ``KeyboardInterrupt`` once, at the
     first call of ``on`` (``readline``, ``read`` or ``write``; a ``write`` first passes half of
@@ -1866,6 +1974,10 @@ class _Interrupting:
     def read(self, count: int) -> bytes:
         self._hit("read")
         return self._stream.read(count)
+
+    def readinto(self, buffer: bytearray) -> int:
+        self._hit("readinto")
+        return self._stream.readinto(buffer)
 
     def write(self, data: bytes) -> int:
         if self._armed and self._on == "write":
@@ -1960,6 +2072,14 @@ class Departure(unittest.TestCase):
         stdin, stdout = sdr._connection._process.stdin, self.interrupt(sdr, "stdout", "read")
         with self.assertRaises(KeyboardInterrupt):
             sdr.read(written[0]["payload"]["artifact"])
+        self.departed(sdr, stdin, stdout)
+
+    def test_ea_16_an_interruption_while_the_body_is_read_into_the_buffer_abandons(self) -> None:
+        sdr = self.connect()
+        handle = sdr.rx.request(100)
+        stdin, stdout = sdr._connection._process.stdin, self.interrupt(sdr, "stdout", "readinto")
+        with self.assertRaises(KeyboardInterrupt):
+            sdr.rx.result(handle)
         self.departed(sdr, stdin, stdout)
 
     def test_ea_16_close_after_an_interrupt_keeps_no_manifest_that_is_elsewhere(self) -> None:

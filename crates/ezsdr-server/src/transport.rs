@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use crate::protocol::{ErrorKind, MAX_HEADER_BYTES, ReplyFrame, RequestFrame};
 use crate::watch::Watch;
 
-use super::{Config, Handled, Server, fail};
+use super::{Body, Config, Handled, Server, fail};
 
 /// Why the server stopped reading.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,11 +149,32 @@ fn frames(mut input: impl BufRead, mut output: impl Write, mut server: Server) -
     }
 }
 
-fn write_reply(output: &mut impl Write, handled: &Handled) -> io::Result<()> {
-    let frame = ReplyFrame { reply: handled.reply.clone(), body_bytes: handled.body.len() as u64 };
+/// Writes the reply's frame, then its body: a file's through one 64 KiB buffer (EA-13). A file that ends
+/// or fails inside the body leaves the frame unfinished, so this returns the error (EA-15).
+pub fn write_reply(output: &mut impl Write, handled: &Handled) -> io::Result<()> {
+    let frame = ReplyFrame { reply: handled.reply.clone(), body_bytes: handled.body.size() };
     let mut line = serde_json::to_vec(&frame).map_err(io::Error::other)?;
     line.push(b'\n');
     output.write_all(&line)?;
-    output.write_all(&handled.body)?;
+    match &handled.body {
+        Body::Bytes(bytes) => output.write_all(bytes)?,
+        Body::File { file, len } => {
+            let mut file = file;
+            let mut buffer = vec![0; 64 * 1024];
+            let mut left = *len;
+            while left > 0 {
+                let want = left.min(buffer.len() as u64) as usize;
+                match file.read(&mut buffer[..want]) {
+                    Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Ok(n) => {
+                        output.write_all(&buffer[..n])?;
+                        left -= n as u64;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
     output.flush()
 }

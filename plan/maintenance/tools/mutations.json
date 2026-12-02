@@ -17026,8 +17026,8 @@
   "id": "C89-3-12",
   "name": "#89 (EA-16): the abandoned region ends after the reply's header line (the body read is outside it)",
   "file": "python/ezsdr/_client.py",
-  "old": "            frame = json.loads(line)\n            data = _read_exactly(stdout, frame.get(\"body_bytes\", 0))\n            reply = frame[\"reply\"]\n        except BaseException:\n            self._abandon()\n            raise\n",
-  "new": "            frame = json.loads(line)\n        except BaseException:\n            self._abandon()\n            raise\n        data = _read_exactly(stdout, frame.get(\"body_bytes\", 0))\n        reply = frame[\"reply\"]\n",
+  "old": "            frame = json.loads(line)\n            size = frame.get(\"body_bytes\", 0)\n            if into is not None and size == len(into):\n                _readinto_exactly(stdout, into)\n                data: Any = into\n            elif into is not None:\n                _discard(stdout, size)  # no allocation in proportion to what the header advertises (EA-13)\n                data = size\n            else:\n                data = _read_exactly(stdout, size)\n            reply = frame[\"reply\"]\n        except BaseException:\n            self._abandon()\n            raise\n",
+  "new": "            frame = json.loads(line)\n        except BaseException:\n            self._abandon()\n            raise\n        size = frame.get(\"body_bytes\", 0)\n        if into is not None and size == len(into):\n            _readinto_exactly(stdout, into)\n            data: Any = into\n        elif into is not None:\n            _discard(stdout, size)  # no allocation in proportion to what the header advertises (EA-13)\n            data = size\n        else:\n            data = _read_exactly(stdout, size)\n        reply = frame[\"reply\"]\n",
   "python": "test_easy_api.Departure.test_ea_16_an_interruption_while_the_reply_body_is_read_abandons"
  },
  {
@@ -36085,5 +36085,91 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "rehearsal_hw_time_set_two_devices_a_failed_comparison_stays_a_fail_through_a_wide_bracket"
+ },
+ {
+  "id": "N97-1",
+  "name": "EA-13 a file that ends inside the body finishes the reply (no error)",
+  "file": "crates/ezsdr-server/src/transport.rs",
+  "old": "Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),",
+  "new": "Ok(0) => break,",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_a_file_shorter_than_its_header_ends_the_session_with_its_manifest"
+ },
+ {
+  "id": "N97-2",
+  "name": "EA-13 the copy is not capped at the header's length",
+  "file": "crates/ezsdr-server/src/transport.rs",
+  "old": "let want = left.min(buffer.len() as u64) as usize;",
+  "new": "let want = buffer.len();",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_a_file_that_grew_is_sent_only_up_to_the_length_its_header_names"
+ },
+ {
+  "id": "N97-3",
+  "name": "EA-13 the file's length in the header is one too many",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "Ok((file.metadata()?.len(), file))",
+  "new": "Ok((file.metadata()?.len() + 1, file))",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_a_file_shorter_than_its_header_ends_the_session_with_its_manifest"
+ },
+ {
+  "id": "N97-4",
+  "name": "EA-16 the allocator is called after read is sent",
+  "file": "python/ezsdr/session.py",
+  "old": "        buffer = _allocate(size)\n        data = self._call({\"op\": \"read\", \"uri\": artifact[\"uri\"]}, into=buffer)[1]\n",
+  "new": "        buffer = bytearray(size)\n        data = self._call({\"op\": \"read\", \"uri\": artifact[\"uri\"]}, into=buffer)[1]\n        _allocate(size)\n",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_failed_allocation_sends_no_read"
+ },
+ {
+  "id": "N97-5",
+  "name": "EA-13 a body of another size is returned as the artifact",
+  "file": "python/ezsdr/session.py",
+  "old": "        if data is not buffer:\n",
+  "new": "        if False:\n",
+  "python": "test_easy_api.EasyApi.test_ea_13_a_body_of_another_size_raises_and_keeps_the_session"
+ },
+ {
+  "id": "N97-6",
+  "name": "EA-17 one channel is copied",
+  "file": "python/ezsdr/session.py",
+  "old": "    return row if row.flags.writeable else row.copy()",
+  "new": "    return row.copy()",
+  "python": "test_easy_api.EasyApi.test_ea_17_a_one_channel_capture_is_not_copied"
+ },
+ {
+  "id": "N97-7",
+  "name": "EA-17 one channel of bytes is a read-only view",
+  "file": "python/ezsdr/session.py",
+  "old": "    return row if row.flags.writeable else row.copy()",
+  "new": "    return row",
+  "python": "test_easy_api.SampleValidity.test_ea_17_a_channel_count_decides_the_copy"
+ },
+ {
+  "id": "N97-9",
+  "name": "EA-17 one channel of bytes keeps its channel axis",
+  "file": "python/ezsdr/session.py",
+  "old": "    if channels != 1:\n        return frames.copy()",
+  "new": "    if True:\n        return frames.copy()",
+  "python": "test_easy_api.SampleValidity.test_ea_17_a_channel_count_decides_the_copy"
+ },
+ {
+  "id": "N97-10",
+  "name": "EA-13 a body of another size is drained in one read of its whole advertised length",
+  "file": "python/ezsdr/_client.py",
+  "old": "stream.read(min(count, 64 << 10))",
+  "new": "stream.read(count)",
+  "python": "test_easy_api.EasyApi.test_ea_13_a_large_body_of_another_size_is_drained_in_bounded_reads"
+ },
+ {
+  "id": "N97-8",
+  "name": "EA-13 the body is never read into the buffer",
+  "file": "python/ezsdr/_client.py",
+  "old": "if into is not None and size == len(into):",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_17_a_one_channel_capture_is_not_copied"
  }
 ]
