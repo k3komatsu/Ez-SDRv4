@@ -2642,7 +2642,7 @@ records は置かない（`place_measurement.py` は 1 日目だけ）．**記�
 
 ## 8b-3 の実機の試験（D1 は 2026-12-02 に済，D2 は次の bench．送信なし）
 
-D1 の結果は [bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)．次の bench では D2（N = 1 の外部 PPS）を流す．もう一つ，負荷のある host（H4）で受信の start lead が何 ms 要るかを S9 の target A の cell で測る（owner 2026-12-02：H4 の下では 10 ms の lead で同じ rate の再開が 20 回中 7〜9 回遅れた．KL-15）．2026-12-02 は `work/8b3` の snapshot を別の cargo volume で build した（着地の後は bench tree の `hw` に `-e EZSDR_UHD_ARGS1 -e EZSDR_UHD_TOPOLOGY` を足せばよい）．
+D1 の結果は [bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)．次の bench では D2（N = 1 の外部 PPS）を流す．もう一つ，負荷のある host（H4）で受信の start lead が何 ms 要るかを S9 の target A の cell で測る（owner 2026-12-02：H4 の下では 10 ms の lead で同じ rate の再開が 20 回中 7〜9 回遅れた．KL-15）．overflow_restart の式（G + w，w は packet 一つ分＋3 ms．owner 2026-12-02，設計は `~/.cache/ezsdr-fixes/2026-12-02-ovr/design.md`，着地後に plan へ移す）が着地した後は，さらに二つ：(i) 記録した再開時刻から測る S4 で 65 536 の block の 1 MS/s の cell を一度測り直し（約 9 分），KL-15 の中央値をそれで置く；(ii) UHD の `recv_buff_size` を小さくした S4 の cell を一つ流し，遅れた overflow の読みが起きるか，起きたとき再開が G + w に収まるかを見る（送信なし）．D2 では `internal`/`internal` の時刻合わせで二つの縁が参照の上で 1 秒ずつ離れるかも見る（UR-7f の「X300 の内部 PPS は参照から作る」は INFERRED．8b-4a の review O-m2）．2026-12-02 は `work/8b3` の snapshot を別の cargo volume で build した（着地の後は bench tree の `hw` に `-e EZSDR_UHD_ARGS1 -e EZSDR_UHD_TOPOLOGY` を足せばよい）．
 
 D1 and D2 are the first runs of the Module's FFI wrappers `uhd_usrp_set_time_now` and the PPS calls on hardware, and of the procedure itself. **Nothing transmits**, so no attenuator question arises; the PPS and 10 MHz cabling is the owner's (the owner confirms it before the run).
 
