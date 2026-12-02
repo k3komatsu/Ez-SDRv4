@@ -2639,3 +2639,35 @@ records は置かない（`place_measurement.py` は 1 日目だけ）．**記�
 - `conditions.json` に足すもの：`commit`（`<COMMIT2>`．(C) の比べる相手の 1 日目は `2a1e3d78`），**OctoClock の型と入力の源，E-1・E-2 の 10 MHz・PPS の配線と各 cable の種類と長さ，第 3 の X300 の serial・addr・FPGA・daughterboard，att・splitter の型番，RF の各枝の cable の長さ，level の値（床と信号の RMS と peak），送信の rate・振幅・gain**．
 - **orchestrator に返すもの**：`<COMMIT2>`，各 log の path，65 536 の `S4 decision`（1・10 MS/s を 1 日目の H0 の既定の block 長と並べる），B3a の `S2 decision` と sampler の要約，`B3 trial` と `VERDICT b3` の行，H4 の `S4 decision`・`S9 decision`，第 3 の X300 の probe，`lvl` の出力，S3 の star の verdict の数と `lock0_ms`，`s6-star.log` と `s6-chain.log` の `lag_ticks` の分布，電源 cycle の有無，att の型番（owner の確認），日の終わりの `loadcheck`．
 - **結果から決まること**（orchestrator と owner．**値は変えない**）：KL-5 の書き換え（B3 の結果）；140 ms を超えた H4 の cell は owner へ；65 536 の block の cell と KL-15 の行；8b の F1（`lag_ticks` の分布で装置の間の tick の差が固定か，2 つの形で違うか）と item 6；分配器の形の lock（8b-3 の Authority の切り替えの順）．
+
+## 8b-3 の実機の試験（D1 は 2026-12-02 に済，D2 は次の bench．送信なし）
+
+D1 の結果は [bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)．次の bench では D2（N = 1 の外部 PPS）を流す．2026-12-02 は `work/8b3` の snapshot を別の cargo volume で build した（着地の後は bench tree の `hw` に `-e EZSDR_UHD_ARGS1 -e EZSDR_UHD_TOPOLOGY` を足せばよい）．
+
+D1 and D2 are the first runs of the Module's FFI wrappers `uhd_usrp_set_time_now` and the PPS calls on hardware, and of the procedure itself. **Nothing transmits**, so no attenuator question arises; the PPS and 10 MHz cabling is the owner's (the owner confirms it before the run).
+
+`hw` below is the session's runner for `cargo test -p ezsdr-radio-uhd --features uhd --test hardware -- --ignored --nocapture <test>` with `EZSDR_UHD_ARGS` and `EZSDR_UHD_ARGS1` set.
+
+**D1, daisy chain** (device 0 `EZSDR_UHD_ARGS` is the source: its 10 MHz and PPS outputs feed device 1's inputs):
+
+    EZSDR_UHD_ARGS=<addr0> EZSDR_UHD_ARGS1=<addr1> EZSDR_UHD_TOPOLOGY=chain hw hw_time_set_two_devices
+
+**D1, distributor** (an external 10 MHz and PPS distributor feeds both devices):
+
+    EZSDR_UHD_ARGS=<addr0> EZSDR_UHD_ARGS1=<addr1> EZSDR_UHD_TOPOLOGY=distributor hw hw_time_set_two_devices
+
+**Before D2: the source's signals.** Opening device 0 does not by itself prove that its REF and PPS outputs reach device 1 (UHD has separate controls for them, `x300_mb_controller.cpp`; a probe reads only the source's own lock). So run `sync_check separate` (S3) on the same two devices and cabling immediately before D2: an S3 PASS shows device 1 locked to device 0's 10 MHz and seeing its PPS edges (S3 waits for the follower's own latch to change). D2 then prints `D2 source args=… ref_locked=… describe=…` first. A D2 FAIL or INCONCLUSIVE counts against the procedure only after an S3 PASS on that cabling; record both in the session's `conditions.json`.
+
+**D2** (device 0 `EZSDR_UHD_ARGS` opened first and left idle as the source, its REF/PPS outputs on while open; device 1 alone is the device under test, run as `external`/`external` then `internal`/`external`):
+
+    EZSDR_UHD_ARGS=<addr0> EZSDR_UHD_ARGS1=<addr1> hw hw_time_set_one_device_with_an_external_pps
+
+Each prints one line per run, `key=value` fields and the verdict last: `D1 topology=… devices=2 serials=["…","…"] epoch=pps time_check=[…] edge_ns=[lo,hi] counts=[[ticks,expect_min,expect_max],…] compare_ticks=… tx_streams=0 VERDICT d1 PASS|FAIL <reason>|INCONCLUSIVE <reason>`; D2 lines are `D2 variant=<clock>_<time> devices=1 … incr=[…] … VERDICT d2 …`. `bench/<session>/results` rows are made from these lines by script. Run D1 (each topology) and D2 at least 10 times each (the PLL lock and the edge placement vary), recording the number of PASS, FAIL and INCONCLUSIVE; an INCONCLUSIVE (every attempt void: a bracket too wide or a read too late, or a device-call error) is repeated, never counted as a pass or a fail. `incr` is informational (later latches are inexact, S4c).
+
+**Negative control (owner, by hand).** With D1 as above, unplug the PPS cable of device 1 (leave its 10 MHz) and run D1 once: expected `VERDICT d1 FAIL UR-7: the devices did not take one PPS edge after 3 attempts: device 1: …` with a reason `no PPS edge by the check` or `time_now differs from device 0's by … ticks` (the follower's preset count stays at 1000 s). A PASS here means the refusal rests on nothing and the procedure's premise (the follower's `time_now` is the reset evidence) is wrong: stop and report. Plug the cable back and run D1 again: PASS.
+
+What the bench decides: the host-clock check of each device's fresh count against the time since the set edge's bracket (within 10 ms; the 10 ms is the procedure's own `BOUND`), the preset by `set_time_now(1000 s)` and its cancel of a pending arm on an X3xx, N = 1 with `internal`/`external` (epoch Arbitrary), and whether idle device 0 keeps its PPS output on (D2).
+
+D1 first requires two distinct motherboard serials (the two addresses may reach one device through UHD's cache): the line prints both, and an `INCONCLUSIVE the two args name one device` means the addresses must be fixed, not the procedure.
+
+An INCONCLUSIVE `the set edge's bracket is … µs wide` or `device i's fresh time_now read took … µs` means a bracket wider than 10 ms (a slow control reply) made the count check unable to resolve 10 ms: repeat the run, and note the widths in the session record.

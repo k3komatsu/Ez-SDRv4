@@ -48,14 +48,14 @@ enum Stop {
 
 /// Arms `device.set_time_next_pps` 300 ms after an observed PPS edge, and checks that `time_now` is not touched before the next edge, and that the
 /// edge after latches exactly the armed time while `time_now` runs on from it (UR-3, UR-34).
-/// The pending arm is cancelled with `set_time_zero(false)` after every attempt, `Err` included; a cleanup that fails is a `Fail` of its own, with its text.
+/// The pending arm is cancelled with `set_time_now(0)` after every attempt, `Err` included; a cleanup that fails is a `Fail` of its own, with its text.
 pub fn pps_arm_applies_at_the_next_edge(device: &dyn Device, now: &dyn Fn() -> Duration, sleep_until: &dyn Fn(Duration)) -> Outcome {
     let mut missed = Vec::new();
     for _ in 0..ATTEMPTS {
         let attempt = arm_and_read(device, now, sleep_until);
         // Always: an arm left pending would change the next attempt's or step's time axis.
-        if let Err(e) = device.set_time_zero(false) {
-            return Outcome::Fail(format!("the cleanup set_time_zero(false) failed, an arm may be left pending: {} (the attempt: {})", e.message, describe(&attempt)));
+        if let Err(e) = device.set_time_now(0) {
+            return Outcome::Fail(format!("the cleanup set_time_now(0) failed, an arm may be left pending: {} (the attempt: {})", e.message, describe(&attempt)));
         }
         match attempt {
             Ok(()) => return Outcome::Pass,

@@ -279,10 +279,11 @@ impl UhdRadio {
             Some(Value::Scalar(Scalar::Str(s))) => Ok(Some(s.clone())),
             Some(_) => Err(rejected(format!("UR-5: selector `{name}` must be a string"))),
         };
-        let OneDevice { args, clock_source, time_source } = one_device(binding)?;
+        let one = one_device(binding)?;
         let id = string("id")?.unwrap_or_else(|| "usrp".to_owned());
         let resource = ResourceId::parse(&id).ok().filter(|resource| resource.segments().count() == 1).ok_or_else(|| rejected("UR-5: selector `id` must be one resource segment"))?;
-        let epoch = crate::authority::epoch(&clock_source, &time_source, &args);
+        let epoch = crate::authority::epoch(std::slice::from_ref(&one));
+        let OneDevice { args, clock_source, time_source } = one;
         if get("reopen_on_unlock").is_some_and(|v| !matches!(v, Value::Scalar(Scalar::Bool(_)))) {
             return Err(rejected("UR-5: selector `reopen_on_unlock` must be a Bool"));
         }
@@ -342,8 +343,7 @@ impl UhdRadio {
             row.insert("subdev_spec".to_owned(), serde_json::to_value(subdev_spec).expect("a spec object"));
             row.insert("sources".to_owned(), json!({ "clock_source": clock_source, "time_source": time_source }));
             row.insert("rates_checked".to_owned(), json!({ "rx": false, "tx": false }));
-            // Present and `null` until a time check is made (8b-3).
-            row.insert("time_check".to_owned(), Json::Null);
+            // `time_check` is written by `render_time_check`, at the end of `from_binding`: `null` when no check was made.
         }
         let mut sections = BTreeMap::new();
         sections.insert(section("device"), rows);
@@ -360,7 +360,7 @@ impl UhdRadio {
             min_command_lead: Some(min_command_lead),
             sections,
         };
-        Ok(UhdRadio {
+        let mut radio = UhdRadio {
             instance,
             device,
             clock_source,
@@ -381,7 +381,22 @@ impl UhdRadio {
             stopped: false,
             cleaned: false,
             detached: BTreeSet::new(),
-        })
+        };
+        radio.render_time_check();
+        Ok(radio)
+    }
+
+    /// Writes each device's `time_check` into the `device` section from the `Bundle`'s current record, `null` when the latest Authority made none (UR-30). `from_binding` calls it, for a
+    /// builder that made the Authority first; a builder that makes it after the radio calls it once the Authority is built. The row is in the section from then on, so the Manifest
+    /// of every Run has it, however early the Run ended (a Run refused before `prepare` never reaches `cleanup`, and the Kernel reads the section from `instance()`).
+    pub fn render_time_check(&mut self) {
+        let check = self.device.time_check();
+        let Some(rows) = self.instance.sections.get_mut(&section("device")).and_then(Json::as_array_mut) else { return };
+        for (i, row) in rows.iter_mut().enumerate() {
+            if let Some(row) = row.as_object_mut() {
+                row.insert("time_check".to_owned(), check.as_ref().map_or(Json::Null, |c| c.row(i)));
+            }
+        }
     }
 
     /// Notes that this device was opened again after the first open's reference did not
@@ -980,7 +995,7 @@ mod tests {
         let bundle = crate::Bundle::one(device.clone());
         let mut radio = builder(UhdRadio::from_binding(&binding, bundle.clone()).unwrap());
         let clocks = Arc::new(ClockRegistry::new());
-        let authority = crate::DeviceAuthority::new(bundle, clocks.clone(), "internal", "internal", "type=fake-rig").unwrap();
+        let authority = crate::DeviceAuthority::new(bundle, clocks.clone(), &[OneDevice::internal("type=fake-rig")]).unwrap();
         let mut registry = ezsdr_kernel::module_api::ModuleRegistry::new();
         let (mut checks, mut kinds) = (ezsdr_kernel::binding::AdmissionCheckRegistry::new(), EventKindRegistry::with_kernel_kinds());
         ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).unwrap();
@@ -1529,8 +1544,8 @@ mod tests {
         fn set_sources(&self, clock: &str, time: &str) -> Result<(), crate::DeviceError> {
             self.inner.set_sources(clock, time)
         }
-        fn set_time_zero(&self, at_next_pps: bool) -> Result<(), crate::DeviceError> {
-            self.inner.set_time_zero(at_next_pps)
+        fn set_time_now(&self, ticks: i64) -> Result<(), crate::DeviceError> {
+            self.inner.set_time_now(ticks)
         }
         fn time_now(&self) -> Result<i64, crate::DeviceError> {
             self.inner.time_now()

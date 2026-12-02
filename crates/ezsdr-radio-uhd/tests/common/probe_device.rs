@@ -552,8 +552,8 @@ impl Device for ProbeDevice {
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
         self.inner.set_sources(clock, time)
     }
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-        self.inner.set_time_zero(at_next_pps)
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         let entered = self.clock_ns();

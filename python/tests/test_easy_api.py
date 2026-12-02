@@ -1525,7 +1525,7 @@ class DurationRequests(unittest.TestCase):
         with self.assertRaisesRegex(ezsdr.Error, "EA-16: radio has no key radio.rx.s0.sample_rate_hz"):
             ezsdr.session.Rx(sdr, "radio", 0).sample_rate
 
-    PPS = {"kind": "pps", "set_by": "ezsdr.radio.uhd.set_time_unknown_pps:addr=192.0.2.1"}
+    PPS = {"kind": "pps", "set_by": "ezsdr.radio.uhd.set_time_next_pps:addr=192.0.2.1"}
 
     def test_ea_16_next_pps_counts_whole_seconds_of_a_pps_root(self) -> None:
         # A 200 MHz root whose tick zero is a PPS edge: now 3.97 s; the edge at least `ahead`

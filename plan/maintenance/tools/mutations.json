@@ -518,8 +518,8 @@
   "id": "J35",
   "name": "UR-7, TM-3 (owner, 2026-10-08): a PPS root with a locked clock is registered with an arbitrary epoch again",
   "file": "crates/ezsdr-radio-uhd/src/authority.rs",
-  "old": "    if clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else { EpochRef::Pps { set_by } }",
-  "new": "    if clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else { EpochRef::Arbitrary { set_by } }",
+  "old": "if devices.len() == 1 && devices[0].clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else { EpochRef::Pps { set_by } }",
+  "new": "if devices.len() == 1 && devices[0].clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else { EpochRef::Arbitrary { set_by } }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_07_the_root_s_epoch_is_the_pps_edge_with_external_sources"
@@ -528,8 +528,8 @@
   "id": "J36",
   "name": "UR-6 (owner, 2026-10-08; 2026-10-09): the Provider expects another epoch than its own Authority registers for its sources",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "        let epoch = crate::authority::epoch(&clock_source, &time_source, &args);",
-  "new": "        let epoch = crate::authority::epoch(\"internal\", &time_source, &args);",
+  "old": "        let epoch = crate::authority::epoch(std::slice::from_ref(&one));",
+  "new": "        let epoch = crate::authority::epoch(&[OneDevice::new(&one.args, \"internal\", &one.time_source)]);",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_the_uhd_authority_takes_the_binding_s_sources"
@@ -750,8 +750,8 @@
   "id": "J63",
   "name": "UR-7, TM-3 (owner, 2026-10-09): a PPS-set root with an internal clock is registered as a PPS epoch",
   "file": "crates/ezsdr-radio-uhd/src/authority.rs",
-  "old": "    if clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else",
-  "new": "    if false { EpochRef::Arbitrary { set_by } } else",
+  "old": "if devices.len() == 1 && devices[0].clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else",
+  "new": "if false { EpochRef::Arbitrary { set_by } } else",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_07_the_root_s_epoch_is_the_pps_edge_with_external_sources"
@@ -760,8 +760,8 @@
   "id": "J66",
   "name": "UR-6 (review round 1, 2026-10-09): the Provider expects the epoch of a locked clock whatever its clock source",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "        let epoch = crate::authority::epoch(&clock_source, &time_source, &args);",
-  "new": "        let epoch = crate::authority::epoch(\"external\", &time_source, &args);",
+  "old": "        let epoch = crate::authority::epoch(std::slice::from_ref(&one));",
+  "new": "        let epoch = crate::authority::epoch(&[OneDevice::new(&one.args, \"external\", &one.time_source)]);",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_the_uhd_authority_takes_the_binding_s_sources"
@@ -770,8 +770,8 @@
   "id": "J67",
   "name": "UR-7, TM-3 (review round 1, 2026-10-09): only an external clock counts as locked, a GPSDO not",
   "file": "crates/ezsdr-radio-uhd/src/authority.rs",
-  "old": "    if clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else",
-  "new": "    if clock_source != \"external\" { EpochRef::Arbitrary { set_by } } else",
+  "old": "if devices.len() == 1 && devices[0].clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else",
+  "new": "if devices.len() == 1 && devices[0].clock_source != \"external\" { EpochRef::Arbitrary { set_by } } else",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_07_the_root_s_epoch_is_the_pps_edge_with_external_sources"
@@ -23008,13 +23008,13 @@
  },
  {
   "id": "N67F-17",
-  "name": "an orphan survives set_time_zero",
+  "name": "an orphan survives a new time (set_time_now)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
   "old": "st.tx_samples.clear();\n        st.orphans.clear();",
   "new": "st.tx_samples.clear();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "ur_33_an_orphan_does_not_outlive_its_origin_a_time_zero_or_a_spec_change"
+  "filter": "ur_33_an_orphan_does_not_outlive_its_origin_a_new_time_or_a_spec_change"
  },
  {
   "id": "N67F-18",
@@ -23024,7 +23024,7 @@
   "new": "st.rx.clear();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "ur_33_an_orphan_does_not_outlive_its_origin_a_time_zero_or_a_spec_change"
+  "filter": "ur_33_an_orphan_does_not_outlive_its_origin_a_new_time_or_a_spec_change"
  },
  {
   "id": "N67F-19",
@@ -23034,7 +23034,7 @@
   "new": ".collect()",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "ur_33_an_orphan_does_not_outlive_its_origin_a_time_zero_or_a_spec_change"
+  "filter": "ur_33_an_orphan_does_not_outlive_its_origin_a_new_time_or_a_spec_change"
  },
  {
   "id": "N67F-20",
@@ -31954,8 +31954,8 @@
   "id": "N8B2A-3",
   "name": "an armed `set_time_next_pps` applies at once, not at the next whole host second (UR-33)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "st.pps_arm = Some(PpsArm { ticks, edge: at.as_secs() + 1 });",
-  "new": "st.pps_arm = Some(PpsArm { ticks, edge: at.as_secs() });",
+  "old": "st.pps_arm = Some(PpsArm { ticks, edge: self.pps_index(at) + 1 + late });",
+  "new": "st.pps_arm = Some(PpsArm { ticks, edge: self.pps_index(at) + late });",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "fake_set_time_next_pps_applies_at_the_host_edge_not_the_device_count_edge"
@@ -31964,7 +31964,7 @@
   "id": "N8B2A-4",
   "name": "the fake's PPS latch takes the edge from the device count's whole second, not the host clock's (UR-33)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "        let edge = at.as_secs();\n        if edge > st.pps_edge",
+  "old": "        let edge = self.pps_index(at);\n        if edge > st.pps_edge",
   "new": "        let edge = (self.count_at(st, at).unwrap_or(0) / self.mcr()) as u64;\n        if edge > st.pps_edge",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -32119,16 +32119,6 @@
   "filter": "bundle_m2_aggregates"
  },
  {
-  "id": "N8B2A-18",
-  "name": "a forwarded `set_time_zero` inverts its argument (UR-2)",
-  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": ".set_time_zero(at_next_pps)",
-  "new": ".set_time_zero(!at_next_pps)",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "bundle_of_one_forwards_every_trait_method_to_handle_0"
- },
- {
   "id": "N8B2A-19",
   "name": "the open's untimed-stop rewrite drops the Bundle's stamp (UR-16, UR-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
@@ -32152,21 +32142,21 @@
   "id": "N8B2A-22",
   "name": "the fake's PPS arm takes its edge from the device count's whole second, not the host clock's (UR-33)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "edge: at.as_secs() + 1 });",
-  "new": "edge: (self.now(&st).div_euclid(self.mcr()) + 1) as u64 });",
+  "old": "edge: self.pps_index(at) + 1 + late });",
+  "new": "edge: (self.now(&st).div_euclid(self.mcr()) + 1) as u64 + late });",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "fake_set_time_next_pps_after_a_reset_applies_at_the_next_host_second"
  },
  {
   "id": "N8B2A-23",
-  "name": "the fake's `set_time_zero` changes the count without latching the edge it passes (UR-33)",
+  "name": "the fake's `set_time_now` changes the count without latching the edge it passes (UR-33)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "st.calls.push(format!(\"set_time_zero {}\", if at_next_pps { \"pps\" } else { \"now\" }));\n        self.fold(&mut st)?;",
-  "new": "st.calls.push(format!(\"set_time_zero {}\", if at_next_pps { \"pps\" } else { \"now\" }));",
+  "old": "self.fold_at(&mut st, at)?;\n        st.pps_arm = None;\n        st.zero = at;\n        st.offset = ticks;",
+  "new": "st.pps_arm = None;\n        st.zero = at;\n        st.offset = ticks;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "fake_a_count_change_by_set_time_zero_or_a_step_back_latches_the_edge_it_passes_first"
+  "filter": "fake_a_count_change_by_set_time_now_or_a_step_back_latches_the_edge_it_passes_first"
  },
  {
   "id": "N8B2A-24",
@@ -32176,14 +32166,14 @@
   "new": "st.fired[index] = true;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "fake_a_count_change_by_set_time_zero_or_a_step_back_latches_the_edge_it_passes_first"
+  "filter": "fake_a_count_change_by_set_time_now_or_a_step_back_latches_the_edge_it_passes_first"
  },
  {
   "id": "N8B2A-25",
   "name": "a singular method on a Bundle of several devices asks device 0 instead of refusing (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "leaves => Err(DeviceError::failed(format!(\"UR-2: {call} on a Bundle of {} devices needs a device to ask\", leaves.len()))),",
-  "new": "leaves => Ok(&leaves[0]),",
+  "old": "n => Err(DeviceError::failed(format!(\"UR-2: {call} on a Bundle of {n} devices needs a device to ask\"))),",
+  "new": "_ => Ok(0),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_singular_methods_refuse_on_two_devices"
@@ -32223,7 +32213,7 @@
   "name": "raise_thread_priority on a Bundle of several devices is refused as a per-device singular (UR-2, UR-23)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
   "old": "stamp(0, self.leaves[0].raise_thread_priority())",
-  "new": "stamp(0, self.solo(\"raise_thread_priority\")?.raise_thread_priority())",
+  "new": "stamp(0, self.leaves[self.only(\"raise_thread_priority\")?].raise_thread_priority())",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_singular_methods_refuse_on_two_devices"
@@ -32282,7 +32272,7 @@
   "id": "N8B2A-35",
   "name": "a set_subdev_spec leaves the Bundle's channel count of that direction as it was (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "lock(&self.counts)[0][dir as usize] = count;",
+  "old": "lock(&self.counts)[i][dir as usize] = count;",
   "new": "let _ = count;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -32302,8 +32292,8 @@
   "id": "N8B2A-37",
   "name": "a Bundle caches a count UHD failed to read as 0 after a set_subdev_spec (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "let count = self.stamp(0, leaf.channels(dir))?;",
-  "new": "let count = leaf.channels(dir).unwrap_or(0);",
+  "old": "let count = self.stamp(i, self.leaves[i].channels(dir))?;",
+  "new": "let count = self.leaves[i].channels(dir).unwrap_or(0);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_returns_a_failed_channel_count_reread_and_keeps_the_old_count"
@@ -32645,8 +32635,8 @@
   "id": "N8B2B-12",
   "name": "the server hands the opener the element's Debug text (UR-5)",
   "file": "crates/ezsdr-server/src/catalogue.rs",
-  "old": "Some(open) => open(&args)",
-  "new": "Some(open) => open(&format!(\"{args:?}\"))",
+  "old": "Some(open) => open(&one.args)",
+  "new": "Some(open) => open(&format!(\"{:?}\", one.args))",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ur_05_a_one_entry_list_connects_as_today"
@@ -32655,8 +32645,8 @@
   "id": "N8B2B-13",
   "name": "the Authority is built with its sources swapped (UR-6, UR-7)",
   "file": "crates/ezsdr-server/src/catalogue.rs",
-  "old": "&clock_source, &time_source, &args",
-  "new": "&time_source, &clock_source, &args",
+  "old": "std::slice::from_ref(&one)",
+  "new": "&[ezsdr_radio_uhd::OneDevice::new(&one.args, &one.time_source, &one.clock_source)]",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_the_uhd_authority_takes_the_binding_s_sources"
@@ -32709,16 +32699,6 @@
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
   "old": "row.insert(\"sources\".to_owned(), json!({ \"clock_source\": clock_source, \"time_source\": time_source }));",
   "new": "row.insert(\"sources\".to_owned(), json!({ \"clock_source\": \"internal\", \"time_source\": \"internal\" }));",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "fake",
-  "filter": "ur_30_the_device_section_is_a_list_of_per_device_rows"
- },
- {
-  "id": "N8B2C-3",
-  "name": "the device row has no `time_check` key (UR-30)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "row.insert(\"time_check\".to_owned(), Json::Null);",
-  "new": "",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_30_the_device_section_is_a_list_of_per_device_rows"
@@ -32877,8 +32857,8 @@
   "id": "N8B2D-1",
   "name": "the fake's PPS latch adds the clock's base to the arm before the edge's is taken off, overflowing near the top of the range (UR-33)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range)",
-  "new": "Ok(arm.ticks + self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge)))",
+  "old": "arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, self.pps_instant(arm.edge))).ok_or_else(pps_out_of_range)",
+  "new": "Ok(arm.ticks + self.base_at(st, at) - self.base_at(st, self.pps_instant(arm.edge)))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "fake_the_latch_of_an_arm_near_the_top_of_the_range_is_its_own_value_at_the_edge_and_an_error_past_it"
@@ -32897,8 +32877,8 @@
   "id": "N8B2D-3",
   "name": "the fake's fold of an arm subtracts the edge's base without a range check, so an arm near the bottom of the range panics instead of answering the device's error (UR-33)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "arm.ticks.checked_sub(self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range)?",
-  "new": "arm.ticks - self.base_at(st, Duration::from_secs(arm.edge))",
+  "old": "arm.ticks.checked_sub(self.base_at(st, self.pps_instant(arm.edge))).ok_or_else(pps_out_of_range)?",
+  "new": "arm.ticks - self.base_at(st, self.pps_instant(arm.edge))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "fake_a_fold_of_an_arm_near_the_bottom_of_the_range_is_an_error_and_changes_nothing"
@@ -32907,8 +32887,8 @@
   "id": "N8B2D-4",
   "name": "the fake's latch past the range of a tick count saturates instead of answering the device's error (UR-33)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range)",
-  "new": "Ok(arm.ticks.saturating_add(self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge))))",
+  "old": "arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, self.pps_instant(arm.edge))).ok_or_else(pps_out_of_range)",
+  "new": "Ok(arm.ticks.saturating_add(self.base_at(st, at) - self.base_at(st, self.pps_instant(arm.edge))))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "fake_the_latch_of_an_arm_near_the_top_of_the_range_is_its_own_value_at_the_edge_and_an_error_past_it"
@@ -35002,5 +34982,1108 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "b3_a_transmit_burst_rejection_is_found_by_its_kind"
+ },
+ {
+  "id": "N8B3A-1",
+  "name": "`Bundle::set_sources_of` indexes device 0 whatever device it is asked for (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.stamp(i, self.leaves[i].set_sources(clock, time))",
+  "new": "self.stamp(i, self.leaves[0].set_sources(clock, time))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_per_device_methods_reach_their_device"
+ },
+ {
+  "id": "N8B3A-2",
+  "name": "`Bundle::time_last_pps_of` stamps its error with device 0 (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.stamp(i, self.leaves[i].time_last_pps())",
+  "new": "self.stamp(0, self.leaves[i].time_last_pps())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_per_device_methods_reach_their_device"
+ },
+ {
+  "id": "N8B3A-3",
+  "name": "`Bundle::set_time_next_pps_of` does not stamp its error nor mark a loss (UR-2, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.stamp(i, self.leaves[i].set_time_next_pps(ticks))",
+  "new": "self.leaves[i].set_time_next_pps(ticks)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_per_device_methods_reach_their_device"
+ },
+ {
+  "id": "N8B3A-4",
+  "name": "`Bundle::len` is not the number of devices (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "pub fn len(&self) -> usize { self.leaves.len() }",
+  "new": "pub fn len(&self) -> usize { 1 }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_per_device_methods_reach_their_device"
+ },
+ {
+  "id": "N8B3A-5",
+  "name": "`FakeDevice::on_clock` builds a manual clock of its own instead of the given one (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "host, #[cfg(test)] eob_error: Mutex::new(None),",
+  "new": "host: HostClock::manual(), #[cfg(test)] eob_error: Mutex::new(None),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_on_clock_shares_one_clock_and_a_bundle_accepts_it"
+ },
+ {
+  "id": "N8B3A-6",
+  "name": "a `NoPps` fake's latch advances at the edges like a healthy one's (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.pps_edge && !self.config.faults.contains(&FakeFault::NoPps)",
+  "new": "st.pps_edge",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_no_pps_freezes_the_latch_and_never_applies_an_arm"
+ },
+ {
+  "id": "N8B3A-7",
+  "name": "a `NoPps` fake stores the arm it answered success for (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "if !self.config.faults.contains(&FakeFault::NoPps) { st.pps_arm",
+  "new": "if true { st.pps_arm",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_no_pps_freezes_the_latch_and_never_applies_an_arm"
+ },
+ {
+  "id": "N8B3A-8",
+  "name": "`ArmLate(n)` makes every arm late, not the first `n` (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "FakeFault::ArmLate(n) if ordinal < *n",
+  "new": "FakeFault::ArmLate(_)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_arm_late_applies_the_first_n_arms_one_second_late"
+ },
+ {
+  "id": "N8B3A-9",
+  "name": "`ArmLate(n)` makes a late arm two edges late (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "ordinal < *n)) as u64",
+  "new": "ordinal < *n)) as u64 * 2",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_arm_late_applies_the_first_n_arms_one_second_late"
+ },
+ {
+  "id": "N8B3A-10",
+  "name": "the fake's arm takes its edge from the host's whole second, not from the device's PPS offset (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "edge: self.pps_index(at) + 1 + late",
+  "new": "edge: at.as_secs() + 1 + late",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_pps_offset_moves_the_latch_and_the_arm_edge"
+ },
+ {
+  "id": "N8B3A-11",
+  "name": "a `PpsOffset` moves the PPS edges the wrong way (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "(at.as_nanos() as i128 - offset)",
+  "new": "(at.as_nanos() as i128 + offset)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_pps_offset_moves_the_latch_and_the_arm_edge"
+ },
+ {
+  "id": "N8B3A-12",
+  "name": "`LostOnCall(\"time_now\", n)` is not counted (UR-33, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "self.lost_at(&mut st, \"time_now\")?",
+  "new": "self.lost(&st)?",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_lost_on_call_names_the_pps_path_methods"
+ },
+ {
+  "id": "N8B3A-13",
+  "name": "`LostOnCall(\"time_last_pps\", n)` is not counted (UR-33, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "self.lost_at(&mut st, \"time_last_pps\")?",
+  "new": "self.lost(&st)?",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_lost_on_call_names_the_pps_path_methods"
+ },
+ {
+  "id": "N8B3A-14",
+  "name": "`LostOnCall(\"set_time_next_pps\", n)` is not counted (UR-33, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "self.lost_at(&mut st, \"set_time_next_pps\")?",
+  "new": "self.lost(&st)?",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_lost_on_call_names_the_pps_path_methods"
+ },
+ {
+  "id": "N8B3A-15",
+  "name": "a test knob meant to act once stays set (the slowed arm sleeps every time)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "let once = self.slow_next_arm.lock().unwrap_or_else(|e| e.into_inner()).take();",
+  "new": "let once = *self.slow_next_arm.lock().unwrap_or_else(|e| e.into_inner());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_test_knobs_act_once_and_are_consumed"
+ },
+ {
+  "id": "N8B3A-16",
+  "name": "a `PpsOffset` fake's state before its first edge is merged with edge 0, so an arm made before it applies a second late (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "((at.as_nanos() as i128 - offset).div_euclid(1_000_000_000) + 1) as u64",
+  "new": "((at.as_nanos() as i128 - offset).div_euclid(1_000_000_000).max(0) + 1) as u64",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_pps_offset_moves_the_latch_and_the_arm_edge"
+ },
+ {
+  "id": "N8B3A-17",
+  "name": "the fake folds an arm into the count by whole host seconds, not by the device's PPS edges (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.pps_arm.filter(|arm| self.pps_index(at) >= arm.edge)",
+  "new": "st.pps_arm.filter(|arm| at.as_secs() >= arm.edge)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_pps_offset_moves_the_latch_and_the_arm_edge"
+ },
+ {
+  "id": "N8B3A-18",
+  "name": "the fake folds an arm into the count ignoring the device's PPS offset (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.pps_arm.filter(|arm| self.pps_index(at) >= arm.edge)",
+  "new": "st.pps_arm.filter(|arm| (at.as_nanos() / 1_000_000_000) as u64 + 1 >= arm.edge)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_pps_offset_moves_the_latch_and_the_arm_edge"
+ },
+ {
+  "id": "N8B3A-21",
+  "name": "a fake built on a manual clock keeps a config that says it is on the real one (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "let config = FakeConfig { clock: if host.is_manual() { ClockMode::Manual } else { ClockMode::Real }, ..config };",
+  "new": "let config = config;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_on_clock_shares_one_clock_and_a_bundle_accepts_it"
+ },
+ {
+  "id": "N8B3A-22",
+  "name": "`ArmLate`'s ordinal is one too high: the first late arm is the second call (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "let ordinal = st.named_calls[\"set_time_next_pps\"] - 1;",
+  "new": "let ordinal = st.named_calls[\"set_time_next_pps\"];",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_arm_late_applies_the_first_n_arms_one_second_late"
+ },
+ {
+  "id": "N8B3B-1",
+  "name": "the Authority sets the devices' sources from the last device to the first (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "for (i, one) in devices.iter().enumerate() {",
+  "new": "for (i, one) in devices.iter().enumerate().rev() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_sources_are_set_in_list_order_device_0_first"
+ },
+ {
+  "id": "N8B3B-2",
+  "name": "the lock-failure text no longer names the device inside its parentheses (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "\"{REFERENCE_DID_NOT_LOCK} to its {clock_source} source within UHD's 30 s; connecting again usually succeeds (device {i}: {e})\"",
+  "new": "\"{REFERENCE_DID_NOT_LOCK} to its {clock_source} source within UHD's 30 s; connecting again usually succeeds ({e})\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_sources_are_set_in_list_order_device_0_first"
+ },
+ {
+  "id": "N8B3B-3",
+  "name": "the lock-failure text starts with the device, not with `REFERENCE_DID_NOT_LOCK` (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "\"{REFERENCE_DID_NOT_LOCK} to its {clock_source} source within UHD's 30 s; connecting again usually succeeds (device {i}: {e})\"",
+  "new": "\"device {i}: {REFERENCE_DID_NOT_LOCK} to its {clock_source} source within UHD's 30 s; connecting again usually succeeds (device {i}: {e})\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_sources_are_set_in_list_order_device_0_first"
+ },
+ {
+  "id": "N8B3B-4",
+  "name": "any other source error does not name its device (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "format!(\"UR-7: device {i}: {e}\")",
+  "new": "format!(\"UR-7: {e}\")",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_sources_are_set_in_list_order_device_0_first"
+ },
+ {
+  "id": "N8B3B-5",
+  "name": "the Authority names device 0 in every source error (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": ".map_err(|e| sources_error(i, &one.clock_source, &e))?",
+  "new": "    .map_err(|e| sources_error(0, &one.clock_source, &e))?",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_sources_are_set_in_list_order_device_0_first"
+ },
+ {
+  "id": "N8B3B-6",
+  "name": "every device is given device 0's sources (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "device.set_sources_of(i, &one.clock_source, &one.time_source)",
+  "new": "device.set_sources_of(i, &devices[0].clock_source, &devices[0].time_source)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_sources_are_set_in_list_order_device_0_first"
+ },
+ {
+  "id": "N8B3B-7",
+  "name": "a device list of another length than the Bundle's is not refused (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "if devices.len() != device.len() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_a_device_list_of_the_wrong_length_is_refused"
+ },
+ {
+  "id": "N8B3B-8",
+  "name": "`OneDevice::internal` has an external PPS source (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/devices.rs",
+  "old": "OneDevice::new(args, \"internal\", \"internal\")",
+  "new": "OneDevice::new(args, \"internal\", \"external\")",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_sources_are_set_in_list_order_device_0_first"
+ },
+ {
+  "id": "N8B3C-1",
+  "name": "the armed time is 1, not the set time 0 (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "const SET_VALUE: i64 = 0;",
+  "new": "const SET_VALUE: i64 = 1;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n1_external_pps_sets_the_time_at_one_edge"
+ },
+ {
+  "id": "N8B3C-2",
+  "name": "the arm is issued to device 0 only (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "for i in 0..n { on(i, bundle.set_time_next_pps_of(i, SET_VALUE))?; }",
+  "new": "for i in 0..1 { on(i, bundle.set_time_next_pps_of(i, SET_VALUE))?; }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_healthy_passes_at_one_edge_and_both_devices_read_the_same_latch"
+ },
+ {
+  "id": "N8B3C-3",
+  "name": "the first edge is not waited for: the arms are issued at once (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "let Some(first) = wait_change(bundle, None)? else { return Ok(Err(Stop::judged(no_edge()))) };",
+  "new": "let Some(first) = Some(Edge { value: PRESET_S * mcr as i64, lo: host.now(), hi: host.now() }) else { return Ok(Err(Stop::judged(no_edge()))) };",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n1_external_pps_sets_the_time_at_one_edge"
+ },
+ {
+  "id": "N8B3C-4",
+  "name": "an edge that passes while the arms are issued is not noticed (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if again != first.value {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_an_edge_that_passes_while_the_arms_are_issued_voids_the_attempt"
+ },
+ {
+  "id": "N8B3C-5",
+  "name": "the judgement reads the latches only: no follower's `time_now` is compared (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if let Some(k) = delta.iter().position(|d| *d > bound) {",
+  "new": "if let Some(k) = None::<usize> {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "the_followers_time_now_is_the_reset_evidence_not_its_latch"
+ },
+ {
+  "id": "N8B3C-6",
+  "name": "a follower that failed the round is never reported as having seen no PPS edge (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if r.l[k] == pre[k] { no_edge_seen(k + 1, r.l[k]) } else { reason }",
+  "new": "reason",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "the_diagnostic_names_a_follower_whose_latch_did_not_change"
+ },
+ {
+  "id": "N8B3C-7",
+  "name": "the devices are not preset at the start of an attempt (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "for i in 0..n { on(i, bundle.set_time_now_of(i, PRESET_S * mcr as i64))?; }",
+  "new": "for i in 0..n { on(i, Ok(()))?; }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n1_two_late_arms_then_a_good_one_pass_on_attempt_3"
+ },
+ {
+  "id": "N8B3C-8",
+  "name": "the followers are not preset (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "for i in 0..n { on(i, bundle.set_time_now_of(i, PRESET_S * mcr as i64))?; }",
+  "new": "for i in 0..1 { on(i, bundle.set_time_now_of(i, PRESET_S * mcr as i64))?; }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_follower_that_lost_its_pps_cannot_pass_on_an_old_count"
+ },
+ {
+  "id": "N8B3C-9",
+  "name": "a first edge below the preset time is accepted (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if p0 < PRESET_S * mcr as i64 { Err(below_preset(p0)) } else { Ok(()) }",
+  "new": "Ok(())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_second_attempt_starts_after_a_preset_that_did_not_take_effect"
+ },
+ {
+  "id": "N8B3C-10",
+  "name": "the set edge is not waited for: the reads follow the arms (UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "let Some(set) = wait_change(bundle, Some((first.value, straddle_from, straddle_end)))? else { return Ok(Err(Stop::judged(no_edge()))) };",
+  "new": "let set = Edge { value: first.value, lo: straddle_from, hi: host.now() };",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n1_external_pps_sets_the_time_at_one_edge"
+ },
+ {
+  "id": "N8B3C-11",
+  "name": "a crossed round is not read again but voids the attempt (UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "Judged::Reread => continue,",
+  "new": "Judged::Reread => return Ok((Judged::Void(no_bracket()), round)),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_wide_bracket_is_read_again_inside_the_deadline"
+ },
+ {
+  "id": "N8B3C-12",
+  "name": "reads that end late are judged (UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if since_lo > NEXT_EDGE_SAFE {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_read_that_crosses_the_next_edge_is_void_and_the_next_attempt_passes"
+ },
+ {
+  "id": "N8B3C-13",
+  "name": "reads that end exactly at the deadline are void (UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if since_lo > NEXT_EDGE_SAFE {",
+  "new": "if since_lo >= NEXT_EDGE_SAFE {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "judge_voids_reads_that_end_more_than_950_ms_after_lo"
+ },
+ {
+  "id": "N8B3C-14",
+  "name": "a wide set-edge bracket is trusted (UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "(width > MAX_BRACKET).then(|| wide_bracket(width))",
+  "new": "None::<String>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_stalled_poll_voids_the_attempt_by_the_edge_bracket"
+ },
+ {
+  "id": "N8B3C-15",
+  "name": "device 0's latch passes at a whole number of seconds, not only at the set time (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if r.a != SET_VALUE {",
+  "new": "if r.a % mcr as i64 != 0 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "judge_demands_the_set_time_exactly_on_device_0"
+ },
+ {
+  "id": "N8B3C-16",
+  "name": "a follower's latch is not checked against the set time (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if let Some(k) = r.l.iter().position(|l| *l != SET_VALUE) {",
+  "new": "if let Some(k) = None::<usize> {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "judge_demands_the_set_time_on_every_follower_and_names_the_lowest_failing"
+ },
+ {
+  "id": "N8B3C-17",
+  "name": "device 0's time_now is not windowed (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if r.ta < 0 || r.tb >= max {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "judge_windows_device_0_s_time_now"
+ },
+ {
+  "id": "N8B3C-18",
+  "name": "BOUND is 100 ms (UR-7b, UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "pub(crate) const BOUND: Duration = Duration::from_millis(10);",
+  "new": "pub(crate) const BOUND: Duration = Duration::from_millis(100);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "judge_bounds_a_follower_s_time_now_by_bound_of_the_bracket"
+ },
+ {
+  "id": "N8B3C-19",
+  "name": "two attempts, not three (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "pub(crate) const ATTEMPTS: usize = 3;",
+  "new": "pub(crate) const ATTEMPTS: usize = 2;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_a_late_arm_on_every_attempt_is_refused_naming_device_1"
+ },
+ {
+  "id": "N8B3C-20",
+  "name": "four attempts, not three (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "pub(crate) const ATTEMPTS: usize = 3;",
+  "new": "pub(crate) const ATTEMPTS: usize = 4;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_a_late_arm_on_every_attempt_is_refused_naming_device_1"
+ },
+ {
+  "id": "N8B3C-21",
+  "name": "the attempts are not bounded by the limit (a void is not charged) (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "for made in 1..=ATTEMPTS {",
+  "new": "for made in 1..=ATTEMPTS * 100 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_every_attempt_void_is_refused_after_exactly_3_arms"
+ },
+ {
+  "id": "N8B3C-22",
+  "name": "a device call that failed is a failed attempt, retried (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "match attempt(bundle, mcr, &mut rereads)? {",
+  "new": "match attempt(bundle, mcr, &mut rereads).unwrap_or_else(|e| Err(Stop::judged(e))) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_failed_call_is_not_retried"
+ },
+ {
+  "id": "N8B3C-23",
+  "name": "the edge wait does not sleep on the host clock (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "host.sleep(POLL);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n1_external_pps_sets_the_time_at_one_edge"
+ },
+ {
+  "id": "N8B3C-24",
+  "name": "the refusal says two attempts (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "\"UR-7: the devices did not take one PPS edge after {ATTEMPTS} attempts: {reason}\"",
+  "new": "\"UR-7: the devices did not take one PPS edge after 2 attempts: {reason}\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "judge_names_its_reasons_exactly_and_keeps_the_first"
+ },
+ {
+  "id": "N8B3C-25",
+  "name": "the row's method is not `next_pps` (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "\"next_pps\"",
+  "new": "\"pps\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_the_device_row_records_the_time_check"
+ },
+ {
+  "id": "N8B3C-26",
+  "name": "the Authority does not record how the time was set (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "Some(crate::set_time::set_time_at_one_edge(&device)?)",
+  "new": "{ crate::set_time::set_time_at_one_edge(&device)?; None }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n1_external_pps_sets_the_time_at_one_edge"
+ },
+ {
+  "id": "N8B3C-27",
+  "name": "a radio of several devices is set at once when its first device's PPS is internal (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "devices.len() > 1 || devices[0].time_source != \"internal\"",
+  "new": "devices[0].time_source != \"internal\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_healthy_passes_at_one_edge_and_both_devices_read_the_same_latch"
+ },
+ {
+  "id": "N8B3C-28",
+  "name": "the root of several devices follows the single-device clock rule (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "if devices.len() == 1 && devices[0].clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else { EpochRef::Pps { set_by } }",
+  "new": "if devices[0].clock_source == \"internal\" { EpochRef::Arbitrary { set_by } } else { EpochRef::Pps { set_by } }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_the_epoch_of_two_devices_is_pps"
+ },
+ {
+  "id": "N8B3C-29",
+  "name": "the clock's `set_by` names UHD's unknown-PPS call again (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "const SET_BY_EDGE: &str = \"set_time_next_pps\";",
+  "new": "const SET_BY_EDGE: &str = \"set_time_unknown_pps\";",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_07_the_root_s_epoch_is_the_pps_edge_with_external_sources"
+ },
+ {
+  "id": "N8B3C-30",
+  "name": "`from_binding` does not write the time check an Authority built first made (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "radio.render_time_check(); Ok(radio)",
+  "new": "Ok(radio)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_the_time_check_survives_a_run_refused_before_prepare"
+ },
+ {
+  "id": "N8B3C-31",
+  "name": "the server does not write the time check once its Authority is built (UR-30)",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "radio.render_time_check();",
+  "new": "",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_07_a_connect_refused_before_prepare_still_records_the_time_check"
+ },
+ {
+  "id": "N8B3C-32",
+  "name": "the server reopens on any UR-7 refusal, a missing PPS included (UR-7)",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "error.starts_with(ezsdr_radio_uhd::REFERENCE_DID_NOT_LOCK)",
+  "new": "error.contains(\"UR-7\")",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_07_a_fake_without_a_pps_is_refused_with_the_ur_7_text_and_not_reopened"
+ },
+ {
+  "id": "N8B3C-33",
+  "name": "a forwarded `set_time_now` adds a tick (UR-2)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.stamp(i, self.leaves[i].set_time_now(ticks))",
+  "new": "self.stamp(i, self.leaves[i].set_time_now(ticks + 1))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_of_one_forwards_every_trait_method_to_handle_0"
+ },
+ {
+  "id": "N8B3C-34",
+  "name": "the fake's `set_time_now` keeps a pending arm (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.pps_arm = None; st.zero = at; st.offset = ticks;",
+  "new": "st.zero = at; st.offset = ticks;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_set_time_now_sets_the_count_cancels_an_arm_and_latches_the_edge_it_passes"
+ },
+ {
+  "id": "N8B3C-35",
+  "name": "the fake's `set_time_now` sets the count to 0, not to `ticks` (UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.pps_arm = None; st.zero = at; st.offset = ticks;",
+  "new": "st.pps_arm = None; st.zero = at; st.offset = 0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "fake_set_time_now_sets_the_count_cancels_an_arm_and_latches_the_edge_it_passes"
+ },
+ {
+  "id": "N8B3C-36",
+  "name": "the UHD `set_time_now` passes the ticks as whole seconds (UR-3)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "uhd_usrp_set_time_now(self.usrp, full, frac, 0)",
+  "new": "uhd_usrp_set_time_now(self.usrp, ticks, 0.0, 0)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_03_uhd_set_time_now_call_shape",
+  "features": ["uhd"]
+ },
+ {
+  "id": "N8B3C-37",
+  "name": "a reversed bracket (tb before ta) is judged, not read again (UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "r.a != r.b || r.tb < r.ta",
+  "new": "r.a != r.b",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_reversed_bracket_is_read_again"
+ },
+ {
+  "id": "N8B3C-38",
+  "name": "a bracket reversed by one tick only is read again (UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "r.tb < r.ta",
+  "new": "r.tb + 1 < r.ta",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "judge_reads_again_when_the_bracket_is_reversed"
+ },
+ {
+  "id": "N8B3C-39",
+  "name": "a construction does not clear the record at its start (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "device.set_time_setting(TimeSetting::Unset);",
+  "new": "let _ = ();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_the_record_of_a_refused_or_immediate_authority_replaces_the_one_before"
+ },
+ {
+  "id": "N8B3C-40",
+  "name": "an Authority that sets the time at once does not replace the record of an earlier one (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "device.set_time_setting(TimeSetting::Unset);",
+  "new": "let _ = ();",
+  "old2": "bundle.set_time_setting(check.map_or(TimeSetting::AtOnce, TimeSetting::Passed));",
+  "new2": "if let Some(check) = check { bundle.set_time_setting(TimeSetting::Passed(check)); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_a_radio_built_after_an_authority_that_set_the_time_at_once_renders_no_time_check"
+ },
+ {
+  "id": "N8B3C-41",
+  "name": "the record is not written at the end of a passing procedure (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "bundle.set_time_setting(check.map_or(TimeSetting::AtOnce, TimeSetting::Passed));",
+  "new": "bundle.set_time_setting(TimeSetting::Unset);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_healthy_passes_at_one_edge_and_both_devices_read_the_same_latch"
+ },
+ {
+  "id": "N8B3C-42",
+  "name": "the first edge's latch below the preset is not checked by the procedure (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "first_edge_ok(first.value, mcr)",
+  "new": "Ok::<(), String>(())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_second_attempt_starts_after_a_preset_that_did_not_take_effect"
+ },
+ {
+  "id": "N8B3C-43",
+  "name": "a first edge one tick below the preset is accepted (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "p0 < PRESET_S * mcr as i64",
+  "new": "p0 < PRESET_S * mcr as i64 - 1",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "a_first_edge_below_the_preset_fails_the_attempt"
+ },
+ {
+  "id": "N8B3C-44",
+  "name": "a wrong follower latch names device 0 in the reason (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "wrong_latch(k + 1, r.l[k])",
+  "new": "wrong_latch(0, r.l[k])",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "judge_demands_the_set_time_on_every_follower_and_names_the_lowest_failing"
+ },
+ {
+  "id": "N8B3C-45",
+  "name": "the edge wait has no limit: no read after the deadline shows a missing edge (UR-7a, UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if before >= deadline {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n1_without_a_pps_is_refused_after_3_attempts"
+ },
+ {
+  "id": "N8B3C-46",
+  "name": "the reads do not wait the settle time after the set edge (UR-7b)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "host.sleep(SETTLE);",
+  "new": "let _ = SETTLE;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_wide_bracket_is_read_again_inside_the_deadline"
+ },
+ {
+  "id": "N8B3C-47",
+  "name": "a failed immediate set drops its device and prefix (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "\"UR-7: device 0: {e}\"",
+  "new": "\"{e}\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_a_failed_immediate_set_names_the_device_and_the_leaf_s_text"
+ },
+ {
+  "id": "N8B3C-48",
+  "name": "a render with no record leaves the earlier row of a radio (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "row.insert(\"time_check\".to_owned(), check.as_ref().map_or(Json::Null, |c| c.row(i)));",
+  "new": "if let Some(c) = check.as_ref() { row.insert(\"time_check\".to_owned(), c.row(i)); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_a_radio_built_after_an_authority_that_set_the_time_at_once_renders_no_time_check"
+ },
+ {
+  "id": "N8B3D-1",
+  "name": "the verdict accepts a fourth attempt (UR-7d, D3)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "if r.attempts > MAX_ATTEMPTS {",
+  "new": "if r.attempts > MAX_ATTEMPTS + 1 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_verdict_books_every_threshold_on_both_sides"
+ },
+ {
+  "id": "N8B3D-3",
+  "name": "the fresh comparison is dropped from the verdict (UR-7c, D3)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "if let Some(distance) = r.compare_ticks {",
+  "new": "if let Some(distance) = None::<i64> {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_verdict_books_every_threshold_on_both_sides"
+ },
+ {
+  "id": "N8B3D-4",
+  "name": "a reading with no attempt recorded passes (UR-30, D3)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "if r.attempts == 0 {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_verdict_books_every_threshold_on_both_sides"
+ },
+ {
+  "id": "N8B3D-7",
+  "name": "a TX stream left open is not a fail (UR-34, no transmit)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "if let Some(stream) = transmit_open(bundle) {",
+  "new": "if let Some(stream) = None::<usize> {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_never_transmits_and_a_tx_stream_is_a_fail"
+ },
+ {
+  "id": "N8B3D-8",
+  "name": "the Bundle reports no open stream (UR-34, no transmit)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "lock(&self.streams[dir as usize]).keys().copied().collect()",
+  "new": "Vec::new()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_never_transmits_and_a_tx_stream_is_a_fail"
+ },
+ {
+  "id": "N8B3D-9",
+  "name": "the Authority's refusal is INCONCLUSIVE, not a FAIL (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "TimeSetting::Refused { unjudged: false } => Verdict::Fail(error),",
+  "new": "TimeSetting::Refused { unjudged: false } => Verdict::Inconclusive(error),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_a_follower_with_no_pps_is_a_fail_naming_it"
+ },
+ {
+  "id": "N8B3D-10",
+  "name": "a failed device call is a FAIL, not INCONCLUSIVE (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "_ => Verdict::Inconclusive(error),",
+  "new": "_ => Verdict::Fail(error),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_a_failed_device_call_is_inconclusive"
+ },
+ {
+  "id": "N8B3D-11",
+  "name": "the expected epoch is always PPS (UR-7)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "list.len() == 1 && list[0].clock_source == \"internal\"",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_one_device_external_and_internal_clock_variants"
+ },
+ {
+  "id": "N8B3D-12",
+  "name": "the fresh comparison is never read (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "let compare = if bundle.len() >= 2 {",
+  "new": "let compare = if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_books_the_follower_lead_at_10_ms_on_both_sides"
+ },
+ {
+  "id": "N8B3D-13",
+  "name": "the fresh comparison always reads 0 (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "Ok(if b < a { a - b } else { b.saturating_sub(c).max(0) })",
+  "new": "Ok(0)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_books_the_follower_lead_at_10_ms_on_both_sides"
+ },
+ {
+  "id": "N8B3D-14",
+  "name": "D2 reads two later edges, not three (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "const LATER_EDGES: usize = 3;",
+  "new": "const LATER_EDGES: usize = 2;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_one_device_external_and_internal_clock_variants"
+ },
+ {
+  "id": "N8B3D-15",
+  "name": "the Bundle's time_check rows are empty (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "Some((0..self.len()).map(|i| check.row(i)).collect())",
+  "new": "Some(Vec::new())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_healthy_passes_at_one_attempt"
+ },
+ {
+  "id": "N8B3D-16",
+  "name": "an unjudgeable refusal is a FAIL (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "TimeSetting::Refused { unjudged: false } => Verdict::Fail(error),",
+  "new": "TimeSetting::Refused { .. } => Verdict::Fail(error),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_an_unjudgeable_run_is_inconclusive_not_a_fail"
+ },
+ {
+  "id": "N8B3D-17",
+  "name": "a new construction does not clear a refusal's record (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+  "old": "device.set_time_setting(TimeSetting::Unset);",
+  "new": "let _ = ();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_refusal_is_unjudged_only_when_no_attempt_showed_a_failure"
+ },
+ {
+  "id": "N8B3D-18",
+  "name": "a void attempt is counted as one that showed a failure (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "Judged::Void(reason) => Ok(Err(Stop::void(reason))),",
+  "new": "Judged::Void(reason) => Ok(Err(Stop::judged(reason))),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_every_attempt_void_is_refused_after_exactly_3_arms"
+ },
+ {
+  "id": "N8B3D-19",
+  "name": "an attempt that showed a failure is counted as void (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "Judged::Fail(reason) => Ok(Err(Stop::judged(reason))),",
+  "new": "Judged::Fail(reason) => Ok(Err(Stop::void(reason))),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_refusal_is_unjudged_only_when_no_attempt_showed_a_failure"
+ },
+ {
+  "id": "N8B3D-20",
+  "name": "the flag is never set: every refusal is judged (UR-7d)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "bundle.set_time_setting(TimeSetting::Refused { unjudged: !any_judged });",
+  "new": "bundle.set_time_setting(TimeSetting::Refused { unjudged: false });",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_every_attempt_void_is_refused_after_exactly_3_arms"
+ },
+ {
+  "id": "N8B3D-21",
+  "name": "the fresh comparison's bound is ten times wider (UR-7c, through the helper)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "if distance > bound {",
+  "new": "if distance > bound * 10 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_a_late_divergence_is_judged_by_the_fresh_comparison"
+ },
+ {
+  "id": "N8B3D-22",
+  "name": "the fresh comparison's bound is 11 ms (UR-7c)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "const COMPARE_BOUND: Wall = Wall::from_millis(10);",
+  "new": "const COMPARE_BOUND: Wall = Wall::from_millis(11);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_verdict_books_every_threshold_on_both_sides"
+ },
+ {
+  "id": "N8B3D-23",
+  "name": "a count 10 ms and a tick past the expected maximum passes (UR-34, D3)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "c.ticks > c.expect_max + bound",
+  "new": "c.ticks > c.expect_max + bound + 1",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_verdict_books_every_threshold_on_both_sides"
+ },
+ {
+  "id": "N8B3D-24",
+  "name": "a count 10 ms and a tick below the expected minimum passes (UR-34, D3)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "c.ticks < c.expect_min - bound",
+  "new": "c.ticks < c.expect_min - bound - 1",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_verdict_books_every_threshold_on_both_sides"
+ },
+ {
+  "id": "N8B3D-25",
+  "name": "the counts are never judged against the host clock (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "for (i, c) in r.counts.iter().enumerate() {",
+  "new": "for (i, c) in r.counts.iter().enumerate().take(0) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_stepped_off_the_epoch_together_is_a_fail"
+ },
+ {
+  "id": "N8B3D-26",
+  "name": "the expected minimum ignores the set edge (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "expect_min: ticks_of(mcr, started.saturating_sub(hi))",
+  "new": "expect_min: ticks_of(mcr, started)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_healthy_passes_at_one_attempt"
+ },
+ {
+  "id": "N8B3D-27",
+  "name": "two args naming one device are not told apart (D1)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "serials[..i].contains(serial).then_some(serial)",
+  "new": "false.then_some(serial)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_args_naming_one_device_are_inconclusive_before_any_call"
+ },
+ {
+  "id": "N8B3C-49",
+  "name": "the edge wait's deadline is measured from the start of the old read, not its end (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "let deadline = seen_end + EDGE_WAIT;",
+  "new": "let deadline = lo + EDGE_WAIT;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_first_latch_read_that_stalls_across_a_timely_edge_is_not_a_missing_pps"
+ },
+ {
+  "id": "N8B3C-50",
+  "name": "a read that began exactly at the deadline does not show a missing edge (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if before >= deadline {",
+  "new": "if before > deadline {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_n1_without_a_pps_is_refused_after_3_attempts"
+ },
+ {
+  "id": "N8B3C-51",
+  "name": "the follower's lead alone is judged, not its distance outside the bracket (UR-7e)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "tn.saturating_sub(r.tb).max(0)",
+  "new": "tn.saturating_sub(r.ta).max(0)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07e_a_lead_larger_than_bound_passes_when_the_reads_are_slow_by_the_bracket"
+ },
+ {
+  "id": "N8B3C-52",
+  "name": "a read that began before the deadline but ended after it shows a missing edge (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if before >= deadline {",
+  "new": "if after >= deadline {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_slow_read_that_sampled_early_does_not_show_a_missing_edge_and_a_late_read_may_see_the_change"
+ },
+ {
+  "id": "N8B3C-53",
+  "name": "the deadline is tested before the change: a read after it that sees the change shows a missing edge (UR-7a)",
+  "file": "crates/ezsdr-radio-uhd/src/set_time.rs",
+  "old": "if value != old { return Ok(Some(Edge { value, lo, hi: after })); } if before >= deadline { return Ok(None); }",
+  "new": "if before >= deadline { return Ok(None); } if value != old { return Ok(Some(Edge { value, lo, hi: after })); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07a_a_slow_read_that_sampled_early_does_not_show_a_missing_edge_and_a_late_read_may_see_the_change"
+ },
+ {
+  "id": "N8B3D-28",
+  "name": "the set edge's bracket is never checked against the cap (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "if r.edge_width > cap {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_a_wide_set_edge_bracket_is_inconclusive"
+ },
+ {
+  "id": "N8B3D-29",
+  "name": "a fresh read's width is checked against a thousand times the cap (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "c.width > cap",
+  "new": "c.width > cap * 1000",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_a_slow_fresh_read_cannot_certify_stepped_counts"
+ },
+ {
+  "id": "N8B3D-30",
+  "name": "a set edge's bracket of exactly the cap is not judged (UR-34, D3)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "if r.edge_width > cap {",
+  "new": "if r.edge_width >= cap {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_verdict_cannot_judge_the_counts_through_a_wide_bracket"
+ },
+ {
+  "id": "N8B3D-31",
+  "name": "a failed serial read is a FAIL (D1)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "Err(reason) => return finish(Verdict::Inconclusive(reason), String::new()),",
+  "new": "Err(reason) => return finish(Verdict::Fail(reason), String::new()),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_a_failed_serial_read_is_inconclusive_before_any_call"
+ },
+ {
+  "id": "N8B3D-32",
+  "name": "a wide bracket makes a failed comparison INCONCLUSIVE (UR-34)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/set_time.rs",
+  "old": "Err(failed) => finish(Verdict::Fail(failed), middle),",
+  "new": "Err(_) => finish(Verdict::Inconclusive(reason), middle),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_hw_time_set_two_devices_a_failed_comparison_stays_a_fail_through_a_wide_bracket"
  }
 ]

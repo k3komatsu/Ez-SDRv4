@@ -14,6 +14,7 @@ use ezsdr_kernel::module_api::Fidelity;
 
 use crate::device::{Applied, Device, DeviceError, Dir, Iq, RxRecv, Settings, TxReport};
 use crate::host::HostClock;
+use crate::set_time::TimeCheck;
 
 /// The devices of one radio (UR-2).
 pub struct Bundle {
@@ -24,6 +25,26 @@ pub struct Bundle {
     streams: [Mutex<BTreeMap<usize, usize>>; 2],
     /// Whether every leaf has been marked lost: the marking is made once, by the first `lost: true` answer or by `mark_lost`.
     marked: AtomicBool,
+    /// How the last Authority construction on this `Bundle` set the devices' time: the one record the Manifest's `time_check` rows and a hardware test's verdict are read from (UR-30).
+    time: Mutex<TimeSetting>,
+}
+
+/// The outcome of the last `DeviceAuthority::new` on a `Bundle` as far as the devices' time goes (UR-7, UR-30): cleared when a construction begins and written by it, so that a
+/// refusal or an earlier Authority on the same `Bundle` never leaves the record of a procedure that did not set this time.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimeSetting {
+    /// No construction has finished its time setting: none was made, one is running, or it ended on a device call that failed, a source that did not lock, a list of the wrong length, or
+    /// an Authority that failed after the procedure passed (its first time read, say).
+    Unset,
+    /// Set at once with `set_time_now(0)`: no check was made.
+    AtOnce,
+    /// Set at one PPS edge, and the Authority was built.
+    Passed(TimeCheck),
+    /// The one-edge procedure refused after its attempts; the refusal's text is the same whatever `unjudged` is.
+    Refused {
+        /// Every attempt was void (a bracket too wide, a read too late), so that nothing was shown either way.
+        unjudged: bool,
+    },
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -73,12 +94,17 @@ impl Bundle {
                 leaves.iter().for_each(|leaf| leaf.mark_lost());
             }
         })?;
-        Ok(Bundle { leaves, counts: Mutex::new(counts), streams: [Mutex::new(BTreeMap::new()), Mutex::new(BTreeMap::new())], marked: AtomicBool::new(false) })
+        Ok(Bundle { leaves, counts: Mutex::new(counts), streams: [Mutex::new(BTreeMap::new()), Mutex::new(BTreeMap::new())], marked: AtomicBool::new(false), time: Mutex::new(TimeSetting::Unset) })
     }
 
     /// A `Bundle` of one device (UR-4); panics if the device's channel count cannot be read, so only fakes and tests call it: the server builds with `new` and refuses.
     pub fn one(leaf: Arc<dyn Device>) -> Arc<Bundle> {
         Arc::new(Bundle::new(vec![leaf]).expect("a Bundle of one leaf agrees with itself"))
+    }
+
+    /// Device `i`'s motherboard serial (UR-2): the per-device read a hardware test tells two addresses of one device by.
+    pub fn serial_of(&self, i: usize) -> Result<String, DeviceError> {
+        self.stamp(i, self.leaves[i].serial())
     }
 
     /// Whether device `i`'s reference is locked; the per-device read the clock check makes and names the device by (UR-27).
@@ -91,11 +117,76 @@ impl Bundle {
         lock(&self.streams[dir as usize]).get(&stream).copied()
     }
 
-    /// The only leaf, for a method that has one answer per device: with several leaves the caller must name a device, so it is an error rather than a silent device 0 (UR-2).
-    fn solo(&self, call: &str) -> Result<&Arc<dyn Device>, DeviceError> {
-        match self.leaves.as_slice() {
-            [leaf] => Ok(leaf),
-            leaves => Err(DeviceError::failed(format!("UR-2: {call} on a Bundle of {} devices needs a device to ask", leaves.len()))),
+    /// Every stream of `dir` that is open on the `Bundle`, in stream order.
+    pub fn open_streams(&self, dir: Dir) -> Vec<usize> {
+        lock(&self.streams[dir as usize]).keys().copied().collect()
+    }
+
+    /// Replaces the record of how the time was set: the Authority clears it (`Unset`) when it begins, the one-edge procedure writes `Refused` when it refuses, and the Authority writes
+    /// `AtOnce` or `Passed` once it is built.
+    pub(crate) fn set_time_setting(&self, setting: TimeSetting) {
+        *lock(&self.time) = setting;
+    }
+
+    /// How the last Authority construction set the time (UR-30).
+    pub fn time_setting(&self) -> TimeSetting {
+        lock(&self.time).clone()
+    }
+
+    /// How the time was set at one PPS edge, `None` when it was not (UR-30).
+    pub(crate) fn time_check(&self) -> Option<TimeCheck> {
+        match self.time_setting() {
+            TimeSetting::Passed(check) => Some(check),
+            _ => None,
+        }
+    }
+
+    /// The `time_check` row of each device (UR-30), `None` when the time was not set at one PPS edge: what a hardware test prints from the `Bundle` of an Authority it built itself.
+    pub fn time_check_rows(&self) -> Option<Vec<serde_json::Value>> {
+        let check = self.time_check()?;
+        Some((0..self.len()).map(|i| check.row(i)).collect())
+    }
+
+    /// The number of devices (UR-2).
+    pub fn len(&self) -> usize {
+        self.leaves.len()
+    }
+
+    /// Whether the `Bundle` holds no device: never, `new` refuses an empty list (UR-2).
+    pub fn is_empty(&self) -> bool {
+        self.leaves.is_empty()
+    }
+
+    /// Sets device `i`'s reference sources (UR-2, UR-7).
+    pub fn set_sources_of(&self, i: usize, clock: &str, time: &str) -> Result<(), DeviceError> {
+        self.stamp(i, self.leaves[i].set_sources(clock, time))
+    }
+
+    /// Sets device `i`'s time to `ticks` at once (UR-2, UR-7).
+    pub fn set_time_now_of(&self, i: usize, ticks: i64) -> Result<(), DeviceError> {
+        self.stamp(i, self.leaves[i].set_time_now(ticks))
+    }
+
+    /// Device `i`'s time in ticks (UR-2, UR-7).
+    pub fn time_now_of(&self, i: usize) -> Result<i64, DeviceError> {
+        self.stamp(i, self.leaves[i].time_now())
+    }
+
+    /// Device `i`'s time latched at its last PPS edge (UR-2, UR-7).
+    pub fn time_last_pps_of(&self, i: usize) -> Result<i64, DeviceError> {
+        self.stamp(i, self.leaves[i].time_last_pps())
+    }
+
+    /// Arms device `i`'s time `ticks` from its next PPS edge (UR-2, UR-7).
+    pub fn set_time_next_pps_of(&self, i: usize, ticks: i64) -> Result<(), DeviceError> {
+        self.stamp(i, self.leaves[i].set_time_next_pps(ticks))
+    }
+
+    /// The only device, for a method that has one answer per device: with several leaves the caller must name a device, so it is an error rather than a silent device 0 (UR-2). The singular trait calls that have an indexed twin are that twin on this device, so the two cannot route differently.
+    fn only(&self, call: &str) -> Result<usize, DeviceError> {
+        match self.leaves.len() {
+            1 => Ok(0),
+            n => Err(DeviceError::failed(format!("UR-2: {call} on a Bundle of {n} devices needs a device to ask"))),
         }
     }
 
@@ -177,15 +268,16 @@ impl Device for Bundle {
     }
 
     fn serial(&self) -> Result<String, DeviceError> {
-        self.stamp(0, self.solo("serial")?.serial())
+        let i = self.only("serial")?;
+        self.stamp(i, self.leaves[i].serial())
     }
 
     fn set_subdev_spec(&self, dir: Dir, markup: &str) -> Result<(), DeviceError> {
-        let leaf = self.solo("set_subdev_spec")?;
-        self.stamp(0, leaf.set_subdev_spec(dir, markup))?;
+        let i = self.only("set_subdev_spec")?;
+        self.stamp(i, self.leaves[i].set_subdev_spec(dir, markup))?;
         // A failed read is the error, and the old count stays: a failure is never cached as "no channel" (UR-2).
-        let count = self.stamp(0, leaf.channels(dir))?;
-        lock(&self.counts)[0][dir as usize] = count;
+        let count = self.stamp(i, self.leaves[i].channels(dir))?;
+        lock(&self.counts)[i][dir as usize] = count;
         Ok(())
     }
 
@@ -195,24 +287,24 @@ impl Device for Bundle {
     }
 
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
-        self.stamp(0, self.solo("set_sources")?.set_sources(clock, time))
+        self.set_sources_of(self.only("set_sources")?, clock, time)
     }
 
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-        self.stamp(0, self.solo("set_time_zero")?.set_time_zero(at_next_pps))
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.set_time_now_of(self.only("set_time_now")?, ticks)
     }
 
     /// Device 0's time (UR-2).
     fn time_now(&self) -> Result<i64, DeviceError> {
-        self.stamp(0, self.leaves[0].time_now())
+        self.time_now_of(0)
     }
 
     fn time_last_pps(&self) -> Result<i64, DeviceError> {
-        self.stamp(0, self.solo("time_last_pps")?.time_last_pps())
+        self.time_last_pps_of(self.only("time_last_pps")?)
     }
 
     fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
-        self.stamp(0, self.solo("set_time_next_pps")?.set_time_next_pps(ticks))
+        self.set_time_next_pps_of(self.only("set_time_next_pps")?, ticks)
     }
 
     /// The AND of the leaves' sensors: the first error, else `Some(false)` if any is unlocked, `Some(true)` if any is locked, `None` when none has a sensor (UR-2).
@@ -337,6 +429,8 @@ pub(crate) mod test_leaf {
         /// The next call of each named method answers with its error, once.
         failures: Mutex<Vec<(&'static str, DeviceError)>>,
         log: Mutex<Vec<String>>,
+        /// A log several leaves write to, each line prefixed with the leaf's name: the order of calls across leaves.
+        shared: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
     }
 
     impl RecSpy {
@@ -353,6 +447,7 @@ pub(crate) mod test_leaf {
                 scripted: Mutex::new(VecDeque::new()),
                 failures: Mutex::new(Vec::new()),
                 log: Mutex::new(Vec::new()),
+                shared: Mutex::new(None),
             })
         }
 
@@ -393,7 +488,15 @@ pub(crate) mod test_leaf {
             lock(&self.failures).push((method, error));
         }
 
+        /// From now on every line this leaf logs is also pushed, as `"<name> <line>"`, to `log`.
+        pub(crate) fn share_log(&self, log: Arc<Mutex<Vec<String>>>) {
+            *lock(&self.shared) = Some(log);
+        }
+
         fn record(&self, line: String) {
+            if let Some(shared) = lock(&self.shared).as_ref() {
+                lock(shared).push(format!("{} {line}", self.name));
+            }
             lock(&self.log).push(line);
         }
 
@@ -467,8 +570,8 @@ pub(crate) mod test_leaf {
             self.result("set_sources", format!("set_sources {clock:?} {time:?}"))
         }
 
-        fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-            self.result("set_time_zero", format!("set_time_zero {at_next_pps}"))
+        fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+            self.result("set_time_now", format!("set_time_now {ticks}"))
         }
 
         fn time_now(&self) -> Result<i64, DeviceError> {
@@ -665,8 +768,8 @@ mod tests {
         only(&spy, "set_sources \"gpsdo\" \"external\"");
 
         spy.clear();
-        bundle.set_time_zero(true).unwrap();
-        only(&spy, "set_time_zero true");
+        bundle.set_time_now(77).unwrap();
+        only(&spy, "set_time_now 77");
 
         spy.set_now(100);
         spy.clear();
@@ -759,7 +862,7 @@ mod tests {
             "set_subdev_spec" => bundle.set_subdev_spec(Dir::Rx, "A:0"),
             "rates" => bundle.rates(Dir::Rx, 0).map(|_| ()),
             "set_sources" => bundle.set_sources("gpsdo", "external"),
-            "set_time_zero" => bundle.set_time_zero(true),
+            "set_time_now" => bundle.set_time_now(1),
             "time_now" => bundle.time_now().map(|_| ()),
             "time_last_pps" => bundle.time_last_pps().map(|_| ()),
             "set_time_next_pps" => bundle.set_time_next_pps(1),
@@ -789,7 +892,7 @@ mod tests {
             "set_subdev_spec",
             "rates",
             "set_sources",
-            "set_time_zero",
+            "set_time_now",
             "time_now",
             "time_last_pps",
             "set_time_next_pps",
@@ -853,7 +956,7 @@ mod tests {
             "set_subdev_spec" => "set_subdev_spec Rx \"A:0\"".to_owned(),
             "rates" => "rates Rx 0".to_owned(),
             "set_sources" => "set_sources \"gpsdo\" \"external\"".to_owned(),
-            "set_time_zero" => "set_time_zero true".to_owned(),
+            "set_time_now" => "set_time_now 1".to_owned(),
             "time_now" => "time_now".to_owned(),
             "time_last_pps" => "time_last_pps".to_owned(),
             "set_time_next_pps" => "set_time_next_pps 1".to_owned(),
@@ -1323,12 +1426,73 @@ mod tests {
     }
 
     #[test]
+    fn bundle_per_device_methods_reach_their_device() {
+        // UR-2: the indexed methods the time procedure uses reach the device named, with their arguments unchanged, and nothing else; each stamps the error it returns with that
+        // device, and a loss marks every device once. The singular trait calls are the same calls on the only device, so a Bundle of one answers both alike.
+        let clock = HostClock::manual();
+        let a = RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
+        let b = RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
+        let bundle = Bundle::new(vec![a.clone(), b.clone()]).unwrap();
+        assert_eq!((bundle.len(), bundle.is_empty()), (2, false));
+        a.clear();
+        b.clear();
+        b.set_now(41);
+        bundle.set_sources_of(1, "external", "external").unwrap();
+        assert_eq!(bundle.time_now_of(1).unwrap(), 41);
+        assert_eq!(bundle.time_last_pps_of(1).unwrap(), 48);
+        bundle.set_time_next_pps_of(1, 500).unwrap();
+        bundle.set_time_now_of(1, 9).unwrap();
+        assert_eq!(b.log(), vec!["set_sources \"external\" \"external\"", "time_now", "time_last_pps", "set_time_next_pps 500", "set_time_now 9"], "device 1's calls, unchanged, once each");
+        quiet(&a);
+
+        a.clear();
+        b.clear();
+        a.set_now(10);
+        assert_eq!(bundle.time_now_of(0).unwrap(), 10);
+        only(&a, "time_now");
+        quiet(&b);
+
+        a.clear();
+        b.clear();
+        assert_eq!(bundle.serial_of(1).unwrap(), "b");
+        only(&b, "serial");
+        quiet(&a);
+
+        let marks = |spy: &Arc<RecSpy>| spy.log().iter().filter(|line| *line == "mark_lost").count();
+        a.clear();
+        b.clear();
+        let run = |method: &str, i: usize| match method {
+            "set_sources" => bundle.set_sources_of(i, "internal", "internal"),
+            "serial" => bundle.serial_of(i).map(|_| ()),
+            "time_now" => bundle.time_now_of(i).map(|_| ()),
+            "time_last_pps" => bundle.time_last_pps_of(i).map(|_| ()),
+            "set_time_now" => bundle.set_time_now_of(i, 1),
+            _ => bundle.set_time_next_pps_of(i, 1),
+        };
+        for method in ["set_sources", "serial", "time_now", "time_last_pps", "set_time_next_pps", "set_time_now"] {
+            for (i, spy) in [(0, &a), (1, &b)] {
+                spy.fail_next(method, DeviceError { lost: false, message: "refused".to_owned(), device: None });
+                let error = run(method, i).unwrap_err();
+                assert_eq!((error.lost, error.device), (false, Some(i)), "{method} on device {i}: the error carries the device it came from");
+            }
+        }
+        assert_eq!((marks(&a), marks(&b)), (0, 0), "a failure that is not a loss marks nothing");
+        b.fail_next("time_last_pps", DeviceError { lost: true, message: "gone".to_owned(), device: None });
+        let error = bundle.time_last_pps_of(1).unwrap_err();
+        assert_eq!((error.lost, error.device), (true, Some(1)));
+        assert_eq!((marks(&a), marks(&b)), (1, 1), "one device's loss marks every device");
+        a.fail_next("set_time_next_pps", DeviceError { lost: true, message: "gone too".to_owned(), device: None });
+        bundle.set_time_next_pps_of(0, 1).unwrap_err();
+        assert_eq!((marks(&a), marks(&b)), (1, 1), "the second loss marks nothing again");
+    }
+
+    #[test]
     fn bundle_singular_methods_refuse_on_two_devices() {
         let clock = HostClock::manual();
         let a = RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
         let b = RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
         let bundle = Bundle::new(vec![a.clone(), b.clone()]).unwrap();
-        for method in ["serial", "set_sources", "set_time_zero", "set_subdev_spec", "time_last_pps", "set_time_next_pps"] {
+        for method in ["serial", "set_sources", "set_time_now", "set_subdev_spec", "time_last_pps", "set_time_next_pps"] {
             a.clear();
             b.clear();
             let error = singular(&bundle, method).unwrap_err();
@@ -1358,8 +1522,8 @@ mod tests {
         one.set_sources("gpsdo", "external").unwrap();
         only(&alone, "set_sources \"gpsdo\" \"external\"");
         alone.clear();
-        one.set_time_zero(true).unwrap();
-        only(&alone, "set_time_zero true");
+        one.set_time_now(77).unwrap();
+        only(&alone, "set_time_now 77");
         alone.clear();
         one.set_subdev_spec(Dir::Tx, "A:0").unwrap();
         only(&alone, "set_subdev_spec Tx \"A:0\"");
@@ -1379,7 +1543,7 @@ mod tests {
         match method {
             "serial" => bundle.serial().map(|_| ()),
             "set_sources" => bundle.set_sources("gpsdo", "external"),
-            "set_time_zero" => bundle.set_time_zero(true),
+            "set_time_now" => bundle.set_time_now(1),
             "set_subdev_spec" => bundle.set_subdev_spec(Dir::Rx, "A:0"),
             "time_last_pps" => bundle.time_last_pps().map(|_| ()),
             "set_time_next_pps" => bundle.set_time_next_pps(1),

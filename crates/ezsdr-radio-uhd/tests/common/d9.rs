@@ -285,7 +285,7 @@ fn flush_two_zeros(device: &dyn Device) -> Vec<TxReport> {
 fn reopen_after_reset(device: &dyn Device, chan: usize) {
     device.rx_close(0);
     device.tx_close(0);
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     device.rx_open(0, &[chan]).unwrap();
     device.tx_open(0, &[chan]).unwrap();
 }

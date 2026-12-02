@@ -16,6 +16,18 @@ pub struct OneDevice {
     pub time_source: String,
 }
 
+impl OneDevice {
+    /// A device opened with `args`, its sources set as given.
+    pub fn new(args: &str, clock_source: &str, time_source: &str) -> OneDevice {
+        OneDevice { args: args.to_owned(), clock_source: clock_source.to_owned(), time_source: time_source.to_owned() }
+    }
+
+    /// A device opened with `args` on its own clock and PPS.
+    pub fn internal(args: &str) -> OneDevice {
+        OneDevice::new(args, "internal", "internal")
+    }
+}
+
 /// The string list of selector key `name`, the list form shown in the reason when the value is a string. `None` when the key is absent.
 fn strings(binding: &Binding, name: &str) -> Result<Option<Vec<String>>, ModuleError> {
     match binding.selector.get(&Ident::parse(name).expect("a selector key")) {

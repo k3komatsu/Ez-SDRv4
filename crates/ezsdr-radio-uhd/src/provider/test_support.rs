@@ -780,8 +780,8 @@ impl Device for LockSpy {
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
         self.inner.set_sources(clock, time)
     }
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-        self.inner.set_time_zero(at_next_pps)
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
@@ -934,8 +934,8 @@ impl Device for ApplyFails {
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
         self.inner.set_sources(clock, time)
     }
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-        self.inner.set_time_zero(at_next_pps)
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
@@ -1060,8 +1060,8 @@ impl Device for HoldApply {
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
         self.inner.set_sources(clock, time)
     }
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-        self.inner.set_time_zero(at_next_pps)
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
@@ -1185,8 +1185,8 @@ impl Device for ReportFeed {
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
         self.inner.set_sources(clock, time)
     }
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-        self.inner.set_time_zero(at_next_pps)
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()
@@ -1338,8 +1338,8 @@ impl Device for TxSpy {
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
         self.inner.set_sources(clock, time)
     }
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-        self.inner.set_time_zero(at_next_pps)
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.inner.time_now()

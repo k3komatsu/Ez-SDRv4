@@ -19,9 +19,10 @@ use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{Authority, AuthorityDescriptor, Pacing};
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, ClockRelation, EpochRef, Rational, ScheduleHandle, TimeAuthority, TimeError, TimePoint, Validity};
 
-use crate::bundle::Bundle;
-use crate::device::Device;
+use crate::bundle::{Bundle, TimeSetting};
+use crate::device::{Device, DeviceError};
 use crate::host::HostClock;
+use crate::provider::OneDevice;
 
 type Callback = Box<dyn FnOnce(TimePoint) + Send>;
 /// `uhd-clock`'s stop flag.
@@ -332,38 +333,64 @@ pub struct DeviceAuthority {
     clock: Option<(ClockStop, JoinHandle<()>)>,
 }
 
-/// UR-6, UR-7: the epoch of the root a device's time sets, its `set_by` naming how: its PPS
-/// edge when both sources are not internal, so that every whole second of the root is a PPS
-/// edge; otherwise arbitrary, set at a PPS edge when the time source is not internal and at
-/// once when it is.
-pub(crate) fn epoch(clock_source: &str, time_source: &str, args: &str) -> EpochRef {
-    if time_source == "internal" {
+/// Whether the device list's time is set at one PPS edge (UR-7a): two or more devices, or one whose `time_source` is not `internal`; one device on its own PPS is set at once.
+pub(crate) fn sets_time_at_an_edge(devices: &[OneDevice]) -> bool {
+    devices.len() > 1 || devices[0].time_source != "internal"
+}
+
+/// The verb the clock's `set_by` names (UR-7, owner item O2): the UHD call each device is given at the set edge.
+const SET_BY_EDGE: &str = "set_time_next_pps";
+
+/// UR-6, UR-7: the epoch of the root a device list's time sets, its `set_by` naming how, with the elements of `args` joined by `;`: its PPS edge when the list has several devices
+/// (D-4) or its one device's clock is not internal, so that every whole second of the root is a PPS edge; otherwise arbitrary, set at a PPS edge when the time source is not
+/// internal and at once when it is.
+pub(crate) fn epoch(devices: &[OneDevice]) -> EpochRef {
+    let args = devices.iter().map(|d| d.args.as_str()).collect::<Vec<_>>().join(";");
+    if !sets_time_at_an_edge(devices) {
         return EpochRef::Arbitrary { set_by: format!("ezsdr.radio.uhd.set_time_now:{args}") };
     }
-    let set_by = format!("ezsdr.radio.uhd.set_time_unknown_pps:{args}");
-    if clock_source == "internal" { EpochRef::Arbitrary { set_by } } else { EpochRef::Pps { set_by } }
+    let set_by = format!("ezsdr.radio.uhd.{SET_BY_EDGE}:{args}");
+    if devices.len() == 1 && devices[0].clock_source == "internal" { EpochRef::Arbitrary { set_by } } else { EpochRef::Pps { set_by } }
+}
+
+/// What `new` refuses with when device `i`'s sources could not be set (UR-7): the X300's reference PLL not locking within UHD's 30 s, named for the client (a builder may open
+/// the device again on it; `REFERENCE_DID_NOT_LOCK` stays its first bytes), else the device's own error. The device is named last in the first, inside the parentheses that
+/// quote UHD's text, so the text up to them is the one the clients and KL-1 know.
+fn sources_error(i: usize, clock_source: &str, e: &DeviceError) -> String {
+    // The X300's reference PLL not locking within UHD's 30 s; a new open usually locks (bench-results.md parts 3–9; design-notes §18).
+    if e.message.contains("Reference Clock PLL failed to lock") {
+        format!("{REFERENCE_DID_NOT_LOCK} to its {clock_source} source within UHD's 30 s; connecting again usually succeeds (device {i}: {e})")
+    } else {
+        format!("UR-7: device {i}: {e}")
+    }
 }
 
 impl DeviceAuthority {
-    /// Sets the reference sources (the clock source first), zeroes the device's time
-    /// (at the next PPS when `time_source` is not `internal`), registers the master
+    /// Sets each device's reference sources in list order, device 0 first (the clock source first), sets the time (of one device on its own PPS at once, of every other list at one PPS
+    /// edge by `set_time::set_time_at_one_edge`), registers the master
     /// clock as a Root and measures its relations (UR-7, UR-8). On a manual host clock it
     /// returns only once `uhd-clock`'s first read, the first anchor, was exact (UR-7).
-    pub fn new(device: Arc<Bundle>, clocks: Arc<ClockRegistry>, clock_source: &str, time_source: &str, args: &str) -> Result<DeviceAuthority, String> {
-        device.set_sources(clock_source, time_source).map_err(|e| {
-            // The X300's reference PLL not locking within UHD's 30 s, named for the client;
-            // a new open usually locks (bench-results.md parts 3–9; design-notes §18).
-            if e.message.contains("Reference Clock PLL failed to lock") {
-                format!("{REFERENCE_DID_NOT_LOCK} to its {clock_source} source within UHD's 30 s; connecting again usually succeeds ({e})")
-            } else {
-                format!("UR-7: {e}")
-            }
-        })?;
-        device.set_time_zero(time_source != "internal").map_err(|e| format!("UR-7: {e}"))?;
+    pub fn new(device: Arc<Bundle>, clocks: Arc<ClockRegistry>, devices: &[OneDevice]) -> Result<DeviceAuthority, String> {
+        // The `Bundle`'s record of how its time was set (UR-30) is this construction's: cleared now, written by the one-edge procedure when it refuses and by the end of this function when
+        // the Authority is built, so that a refusal, an immediate set or an earlier Authority on the same `Bundle` leaves no record of a procedure that did not set this time.
+        device.set_time_setting(TimeSetting::Unset);
+        let bundle = device.clone();
+        if devices.len() != device.len() {
+            return Err(format!("UR-7: the device list names {} devices but the Bundle holds {}", devices.len(), device.len()));
+        }
+        for (i, one) in devices.iter().enumerate() {
+            device.set_sources_of(i, &one.clock_source, &one.time_source).map_err(|e| sources_error(i, &one.clock_source, &e))?;
+        }
+        let check = if sets_time_at_an_edge(devices) {
+            Some(crate::set_time::set_time_at_one_edge(&device)?)
+        } else {
+            device.set_time_now(0).map_err(|e| format!("UR-7: device 0: {e}"))?;
+            None
+        };
         let mcr = device.master_clock_rate();
         let rate = Rational::new(mcr, 1).map_err(|e| format!("UR-7: {e}"))?;
         let root = clocks.allocate_id().map_err(|e| format!("UR-7: {e}"))?;
-        clocks.register(ClockDomain::root(root, rate, epoch(clock_source, time_source, args))).map_err(|e| format!("UR-7: {e}"))?;
+        clocks.register(ClockDomain::root(root, rate, epoch(devices))).map_err(|e| format!("UR-7: {e}"))?;
         let host = device.host();
         let built = Instant::now();
         let utc = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i64);
@@ -472,6 +499,7 @@ impl DeviceAuthority {
                 Err(e) => return Err(format!("UR-7: the device's first time read did not come within {FIRST_ANCHOR:?} ({e})")),
             }
         }
+        bundle.set_time_setting(check.map_or(TimeSetting::AtOnce, TimeSetting::Passed));
         Ok(authority)
     }
 
@@ -613,7 +641,7 @@ mod tests {
     fn authority(mode: ClockMode, time_source: &str) -> (DeviceAuthority, Arc<FakeDevice>, Arc<ClockRegistry>, ClockDomainId) {
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: mode, ..FakeConfig::default() }));
         let clocks = Arc::new(ClockRegistry::new());
-        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), clocks.clone(), "internal", time_source, "test").unwrap();
+        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), clocks.clone(), &[OneDevice::new("test", "internal", time_source)]).unwrap();
         let root = authority.root();
         (authority, device, clocks, root)
     }
@@ -730,7 +758,7 @@ mod tests {
         // wall interval decides it (plan 30 D2, R20).
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let (release, holder) = hold_until_released(&device);
-        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
+        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), &[OneDevice::internal("test")]).unwrap();
         let time = authority.time.clone();
         until("uhd-clock entered its wait", || device.host().blocked() > 0);
         drop(authority);
@@ -777,7 +805,7 @@ mod tests {
         let (reached_tx, reached) = channel();
         let (release, release_rx) = channel();
         hooks::pause_before_first_reanchor(reached_tx, release_rx);
-        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
+        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), &[OneDevice::internal("test")]).unwrap();
         bounded(&reached, "uhd-clock held before its first re-anchor");
         let now = ticks(&*authority.time(), authority.root());
         let count = device.time_now().unwrap();
@@ -786,12 +814,100 @@ mod tests {
         assert_eq!(now, count, "now against the device's count: the first anchor is {} ticks off", now - count);
     }
 
+    type Spy = Arc<crate::bundle::test_leaf::RecSpy>;
+
+    /// Two spy leaves on one clock, one shared log of their calls (they log to it from after the `Bundle` is built, so it starts empty), and the `Bundle`.
+    fn two_spies() -> (Spy, Spy, Arc<Mutex<Vec<String>>>, Arc<crate::Bundle>) {
+        use crate::bundle::test_leaf::RecSpy;
+        let clock = crate::host::HostClock::manual();
+        let fidelity = ezsdr_kernel::module_api::Fidelity::NONE;
+        let (a, b) = (RecSpy::new("d0", clock.clone(), 200_000_000, fidelity, 1, 1), RecSpy::new("d1", clock.clone(), 200_000_000, fidelity, 1, 1));
+        let bundle = Arc::new(crate::Bundle::new(vec![a.clone(), b.clone()]).unwrap());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        a.share_log(log.clone());
+        b.share_log(log.clone());
+        (a, b, log, bundle)
+    }
+
+    #[test]
+    fn ur_07_sources_are_set_in_list_order_device_0_first() {
+        // UR-7: each device's sources are set in list order, device 0 first, and nothing is set after a failure. (That no time call comes before the sources is U07's.) A lock
+        // failure keeps its text up to the parentheses, which now name the device. One-line wrong change: the order reversed, a time call before a failure, the device missing or
+        // off by one, or the prefix pushed off byte 0.
+        let pll = || DeviceError::failed("uhd_usrp_set_clock_source: UHD error 44: RuntimeError: Reference Clock PLL failed to lock to external source.");
+        let devices = [OneDevice::internal("a"), OneDevice::new("b", "external", "external")];
+        let calls = |log: &Arc<Mutex<Vec<String>>>| lock(log).clone();
+        let new = |bundle: &Arc<crate::Bundle>| DeviceAuthority::new(bundle.clone(), Arc::new(ClockRegistry::new()), &devices).err().expect("a refusal");
+
+        let (_a, b, log, bundle) = two_spies();
+        lock(&log).clear();
+        b.fail_next("set_sources", pll());
+        let error = new(&bundle);
+        assert_eq!(calls(&log), ["d0 set_sources \"internal\" \"internal\"", "d1 set_sources \"external\" \"external\""], "device 0 first, then device 1");
+        assert!(error.starts_with(REFERENCE_DID_NOT_LOCK), "{error}");
+        assert!(error.starts_with("UR-7: the reference clock did not lock to its external source within UHD's 30 s; connecting again usually succeeds (device 1: "), "{error}");
+        assert!(error.ends_with("Reference Clock PLL failed to lock to external source.)"), "UHD's text kept inside the parentheses: {error}");
+
+        let (a, _b, log, bundle) = two_spies();
+        lock(&log).clear();
+        a.fail_next("set_sources", pll());
+        let error = new(&bundle);
+        assert_eq!(calls(&log), ["d0 set_sources \"internal\" \"internal\""], "device 1's sources are not set after device 0's failure");
+        assert!(error.starts_with(REFERENCE_DID_NOT_LOCK) && error.contains("to its internal source") && error.contains("(device 0: "), "{error}");
+
+        let (_a, b, log, bundle) = two_spies();
+        lock(&log).clear();
+        b.fail_next("set_sources", DeviceError::failed("refused"));
+        assert_eq!(new(&bundle), "UR-7: device 1: refused", "any other source error names its device");
+        assert_eq!(calls(&log).len(), 2);
+    }
+
+    #[test]
+    fn ur_07_the_epoch_of_two_devices_is_pps() {
+        // UR-7, D-4: a radio of several devices is set at one PPS edge whatever its sources say, so its root is a PPS root, `set_by` naming every device's `args`; a radio of one device
+        // keeps its own rule (its clock source decides).
+        let (a, b) = (OneDevice::new("a", "internal", "internal"), OneDevice::new("b", "external", "external"));
+        let pps = EpochRef::Pps { set_by: "ezsdr.radio.uhd.set_time_next_pps:a;b".to_owned() };
+        assert_eq!(epoch(&[a.clone(), b.clone()]), pps);
+        assert_eq!(epoch(&[b.clone(), b.clone()]), EpochRef::Pps { set_by: "ezsdr.radio.uhd.set_time_next_pps:b;b".to_owned() });
+        assert_eq!(epoch(&[a.clone(), a.clone()]), EpochRef::Pps { set_by: "ezsdr.radio.uhd.set_time_next_pps:a;a".to_owned() }, "even with every source internal");
+        assert_eq!(epoch(&[OneDevice::new("a", "internal", "external")]), EpochRef::Arbitrary { set_by: "ezsdr.radio.uhd.set_time_next_pps:a".to_owned() });
+        assert_eq!(epoch(&[a]), EpochRef::Arbitrary { set_by: "ezsdr.radio.uhd.set_time_now:a".to_owned() });
+    }
+
+    #[test]
+    fn ur_07_a_device_list_of_the_wrong_length_is_refused() {
+        // UR-7: one `OneDevice` per device of the `Bundle`; another length is refused before any device is called. One-line wrong change: the extra element ignored, or the first used
+        // for every device.
+        let (a, b, log, bundle) = two_spies();
+        lock(&log).clear();
+        a.clear();
+        b.clear();
+        for devices in [vec![OneDevice::internal("a")], vec![OneDevice::internal("a"), OneDevice::internal("b"), OneDevice::internal("c")]] {
+            let error = DeviceAuthority::new(bundle.clone(), Arc::new(ClockRegistry::new()), &devices).err().expect("a refusal");
+            assert_eq!(error, format!("UR-7: the device list names {} devices but the Bundle holds 2", devices.len()));
+        }
+        let alone = crate::Bundle::one(crate::bundle::test_leaf::RecSpy::new("d", crate::host::HostClock::manual(), 200_000_000, ezsdr_kernel::module_api::Fidelity::NONE, 1, 1));
+        let error = DeviceAuthority::new(alone, Arc::new(ClockRegistry::new()), &[OneDevice::internal("a"), OneDevice::internal("b")]).err().expect("a refusal");
+        assert_eq!(error, "UR-7: the device list names 2 devices but the Bundle holds 1");
+        assert!(lock(&log).is_empty() && a.log().is_empty() && b.log().is_empty(), "no device call: {:?}", lock(&log));
+    }
+
+    #[test]
+    fn ur_07_a_failed_immediate_set_names_the_device_and_the_leaf_s_text() {
+        // UR-7: an immediate set (no external PPS) that fails ends the construction with `UR-7: device 0: <the leaf's text>`. One-line wrong change: the device index or the prefix dropped.
+        let spy = crate::bundle::test_leaf::RecSpy::new("d", crate::host::HostClock::manual(), 200_000_000, ezsdr_kernel::module_api::Fidelity::NONE, 1, 1);
+        spy.fail_next("set_time_now", DeviceError::failed("boom"));
+        let error = DeviceAuthority::new(crate::Bundle::one(spy.clone()), Arc::new(ClockRegistry::new()), &[OneDevice::internal("a")]).err().expect("a refusal");
+        assert_eq!(error, "UR-7: device 0: boom");
+    }
+
     #[test]
     fn ur_07_a_first_read_that_is_not_exact_refuses_the_authority() {
         // A device whose time reads all take 5 ms of the clock gives no exact first anchor on the
         // manual clock, so `new` refuses it instead of keeping its own read's estimate (UR-7).
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults: vec![FakeFault::SlowTimeRead(Duration::ZERO)], ..FakeConfig::default() }));
-        let refused = within("the refused new", move || DeviceAuthority::new(crate::Bundle::one(device), Arc::new(ClockRegistry::new()), "internal", "internal", "test").err());
+        let refused = within("the refused new", move || DeviceAuthority::new(crate::Bundle::one(device), Arc::new(ClockRegistry::new()), &[OneDevice::internal("test")]).err());
         let error = refused.expect("the Authority was refused");
         assert!(error.starts_with("UR-7: the device's first time read"), "{error}");
     }
@@ -805,7 +921,7 @@ mod tests {
         // fault slowed the first read too: that now refuses the Authority, as the test above pins.)
         let slow = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults: vec![FakeFault::SlowTimeRead(Duration::from_millis(50))], ..FakeConfig::default() }));
         let (release, holder) = hold_until_released(&slow);
-        let slow_authority = DeviceAuthority::new(crate::Bundle::one(slow.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
+        let slow_authority = DeviceAuthority::new(crate::Bundle::one(slow.clone()), Arc::new(ClockRegistry::new()), &[OneDevice::internal("test")]).unwrap();
         let _ = release.send(());
         holder.join().unwrap();
         within("350 ms of the slow device's clock", move || slow.host().sleep(Duration::from_millis(350)));
@@ -824,7 +940,7 @@ mod tests {
         // (10 000 ticks) behind after 500 ms. The clock is held by a participant for both
         // reads, so both are of one instant and a delayed test thread moves neither.
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, drift_ppm: 100.0, ..FakeConfig::default() }));
-        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "test").unwrap();
+        let authority = DeviceAuthority::new(crate::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), &[OneDevice::internal("test")]).unwrap();
         let time = authority.time();
         {
             let d = device.clone();

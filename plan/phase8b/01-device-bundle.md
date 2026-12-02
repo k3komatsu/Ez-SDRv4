@@ -368,8 +368,16 @@ A1=addr=192.168.40.36; A2=addr=192.168.47.37
      - m5 の「別々の Run が daisy chain で参照を分け合うなら，分配器を使うか，源の Run を先に開いて最後まで保つ」．
      - m6 の「connect は N 台で長くなる（受け手の lock に最大 30 s）」．
   3. **11-27 の当日の作業**：#1 の `ref_locked` が false のままなら cable を付け替えて役を入れ替える．S6 には信号源，splitter，att が要り，RX に入る level を owner が確かめる．信号源が無ければ S6 は別の日にする．
-  4. **item 6** の判断（11-27 の後）．
+  4. **item 6** の判断：済（§10.1，今は足さない）．
   5. **各装置の GPSDO** を束に許すか（望むなら別に）．
+
+### 10.1 8b-3 の記録（2026-12-02）
+
+- **item 6**（connect のときの増分の確認）：**今は足さない**（owner 2026-12-02）．増分は分配器では 60/60 がちょうど 200 000 000（2026-12-02 の E-1），daisy chain では 20 回中 4 回が最大 20 tick ずれた（2026-11-30）．健全な束を拒まない幅をこのデータでは決められない．別の 10 MHz に lock した従を捕まえないことは 8b-4 の KL（F1）に書く．
+- **手順は §3.7 の文から次の点で変えた**（review で決めた．記録 `reviews/8b3-*`）：各試行の初めに全装置へ `set_time_now(1000 s)`（保留の arm を消し，arm の効かない装置を 0 から遠ざける），arm は 0 で縁の latch は 0 ちょうど，従の証拠は縁の後の `time_now`（装置 0 の二回の読みで挟んで 10 ms 以内），縁は読みの括り `(lo, hi]` で置き，`lo + 950 ms` までに読み終えなければ判定しない（void．3 回に数える）．X300 の timekeeper は `fpga/usrp3/lib/rfnoc/utils/timekeeper.v`（`top/x300/bus_int.v:541-559`．§3.7 の `timekeeper_legacy` ではない）．
+- **所要**（UR-7 の「up to 2 s」に代わる見積り．owner 2026-12-02 に spec から外した）：健全な 1 回目の試行は host の時計で約 1.01〜2.01 s（最初の縁まで ≤ 1 s，入れる縁まで 1 s，10 ms．装置の呼び出しと Authority の残りの準備は含まない）．拒否は装置 0 に PPS が無いとき約 3.3 s，従に無いとき約 7 s．遅い読みで延びる（1 回 1 s の読みなら 1 待ちあたり約 4 s）．
+- **owner の決定**：`BOUND` は 10 ms のまま（確かめるのは connect のときの一度だけ），`time_check` は `{ method, attempts, retried, time_delta_ticks }`，`set_by` は `ezsdr.radio.uhd.set_time_next_pps:<args>`（N ≥ 2 は `;` でつなぐ），拒否の文は実装のとおり．
+- **実機**：D1（Module の手順，2 台）は 2026-12-02 に分配器 10/10・daisy chain 11/11 PASS，従の PPS を抜くと device 1 を名指して拒む（[bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)）．X300 は PPS が無いとき `last_pps` を古い値のまま保つ．D2（N = 1 の外部 PPS）は次の bench．
 
 ## 11. Fable の指摘の扱い
 

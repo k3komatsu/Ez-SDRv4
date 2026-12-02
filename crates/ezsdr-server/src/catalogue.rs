@@ -125,7 +125,7 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
             }
             UHD => {
                 // UR-5: the device lists are checked, pure, before any device opens (an open takes seconds).
-                let ezsdr_radio_uhd::OneDevice { args, clock_source, time_source } = ezsdr_radio_uhd::one_device(binding).map_err(|e| built(&e))?;
+                let one = ezsdr_radio_uhd::one_device(binding).map_err(|e| built(&e))?;
                 // UR-7's reopen (design-notes §18): an Authority refused because the X300's
                 // reference PLL did not lock is built again once on a new open of the device,
                 // unless the binding's `reopen_on_unlock` is false; a second refusal stands.
@@ -135,8 +135,8 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
                 let mut first_error: Option<String> = None;
                 loop {
                     let device = match open_device {
-                        Some(open) => open(&args),
-                        None => open_uhd(&args),
+                        Some(open) => open(&one.args),
+                        None => open_uhd(&one.args),
                     }
                     .map_err(|e| if e.starts_with("EA-7") { e } else { built(&e) })?;
                     // One `Bundle` per open, shared by the Provider and the Authority (UR-4, UR-6).
@@ -149,8 +149,10 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
                         providers.insert(name.clone(), Box::new(radio));
                         break;
                     }
-                    match ezsdr_radio_uhd::DeviceAuthority::new(device, clocks.clone(), &clock_source, &time_source, &args) {
+                    match ezsdr_radio_uhd::DeviceAuthority::new(device, clocks.clone(), std::slice::from_ref(&one)) {
                         Ok(time) => {
+                            // The radio was built before the Authority: its `time_check` rows are written now (UR-30).
+                            radio.render_time_check();
                             providers.insert(name.clone(), Box::new(radio));
                             authority = Some(Box::new(time));
                             break;

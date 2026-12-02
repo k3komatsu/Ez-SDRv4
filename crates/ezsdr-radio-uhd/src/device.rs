@@ -179,9 +179,10 @@ pub trait Device: Send + Sync {
     fn rates(&self, dir: Dir, chan: usize) -> Result<Vec<(f64, f64, f64)>, DeviceError>;
     /// Selects the 10 MHz and PPS sources, the clock source first (UR-7).
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError>;
-    /// Sets the device's time to zero, at the next PPS edge when asked (UR-7).
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError>;
-    /// Master-clock ticks since the time was set.
+    /// Sets the device's time to `ticks` master-clock ticks at once, cancelling a pending `set_time_next_pps` arm on a device that does (UR-2, UR-7).
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError>;
+    /// The device's current time in master-clock ticks: the value it was last set to (`set_time_now`, or an armed time at its PPS edge) plus the ticks since, so after a preset of
+    /// `T` it reads `T` and more, not the ticks since the set.
     fn time_now(&self) -> Result<i64, DeviceError>;
     /// The device time, in master-clock ticks, latched at the last PPS edge (UR-2). A device with no such call answers with a `DeviceError` that is not a loss.
     fn time_last_pps(&self) -> Result<i64, DeviceError> {
@@ -317,7 +318,7 @@ pub enum FakeFault {
     DropAckOfSend(usize),
     /// Every call fails with `lost: true`.
     Lost(Duration),
-    /// The `nth` (0-based) call of the named `Device` method — `"apply"`, `"rates"`, `"ref_locked"`, `"rx_open"` or `"tx_open"` — fails with
+    /// The `nth` (0-based) call of the named `Device` method — `"apply"`, `"rates"`, `"ref_locked"`, `"rx_open"`, `"tx_open"`, `"time_now"`, `"time_last_pps"` or `"set_time_next_pps"` — fails with
     /// `lost: true`, and so does every later call that checks for a lost device: the link is gone from that call on (UR-29).
     LostOnCall(&'static str, usize),
     /// `tx_async` fails from this instant on, with this `lost` (UR-28).
@@ -349,6 +350,17 @@ pub enum FakeFault {
     /// The same `tx_send` takes nothing and returns 0 (UHD's `send` timing out on its first
     /// packet; Review Q, TG-Q2).
     StalledSend(usize),
+    /// The first `n` calls of `set_time_next_pps` (0-based ordinals, not instants; a call that fails still counts, as for `LostOnCall`) apply one whole PPS edge later than
+    /// they would although the call returned before that edge (UR-33). Stricter than the X300, whose acknowledged control write returns only after it landed (a resent write
+    /// waits 1.0 s a try, `x300_fw_ctrl.cpp` `__poke32`): it stands for an ignored or delayed arm the host cannot see by the call's return.
+    ArmLate(usize),
+    /// No PPS reaches this device (UR-33): its `time_last_pps` never moves and no arm is stored, though `set_time_next_pps` still answers success, as a device with no
+    /// incoming PPS does; its count keeps running.
+    NoPps,
+    /// This device's PPS edges come this many nanoseconds after the host clock's whole seconds (negative: before), for the latch, the arms and the count's changes alike
+    /// (UR-33): an independent PPS source out of phase with the others. The offset is taken modulo one second, so every edge lies at or after the clock's origin and the
+    /// state before the first edge is distinct from it.
+    PpsOffset(i64),
     /// `set_sources` fails as the X300 does when its reference PLL does not lock within
     /// UHD's 30 s (`x300_mb_controller.cpp:243–255`), with UHD's own text.
     ReferenceDoesNotLock,
@@ -966,7 +978,7 @@ impl TxStreamer {
 struct Fake {
     zero: Duration,
     offset: i64,
-    /// The whole host second of the last PPS edge `pps_last` was latched at.
+    /// The number of the last PPS edge `pps_last` was latched at: the host's whole second, moved by `FakeFault::PpsOffset`.
     pps_edge: u64,
     /// The count at that edge (UR-33's `time_last_pps`), latched before any count change passes it.
     pps_last: i64,
@@ -990,7 +1002,7 @@ struct Fake {
     orphans: BTreeMap<usize, (i64, i64)>,
     tx: BTreeMap<usize, TxStreamer>,
     /// What a closed transmit stream's radio was still draining, by stream number: the FPGA keeps draining, so the stream's next `tx_open` picks it up (UR-33). Cleared by
-    /// `set_time_zero`.
+    /// `set_time_now`.
     tx_drains: BTreeMap<usize, Drain>,
     /// The shortest timeout an `rx_recv` was given.
     rx_min_timeout: Duration,
@@ -1021,7 +1033,23 @@ fn pps_out_of_range() -> DeviceError {
     DeviceError::failed("fake: the PPS latch is out of range")
 }
 
-/// A pending `set_time_next_pps`: the count `ticks` holds from the host's whole second `edge` on.
+/// `FakeFault::PpsOffset`'s nanoseconds modulo one second (0 without it): the device's edges lie at `r + n` seconds of the host clock, `n ≥ 0`.
+fn pps_offset(config: &FakeConfig) -> i128 {
+    config.faults.iter().find_map(|f| if let FakeFault::PpsOffset(ns) = f { Some((*ns as i128).rem_euclid(1_000_000_000)) } else { None }).unwrap_or(0)
+}
+
+/// The number of the last PPS edge at host time `at` for a device whose edges are at `offset + n` seconds: `⌊(at − offset) / 1 s⌋ + 1`, so edge `k ≥ 1` is the one at `offset + (k − 1)`
+/// seconds and `0` is the state before the first edge (no clamp merges the two).
+fn pps_index(offset: i128, at: Duration) -> u64 {
+    ((at.as_nanos() as i128 - offset).div_euclid(1_000_000_000) + 1) as u64
+}
+
+/// The host instant of PPS edge `k ≥ 1`: `offset + (k − 1)` seconds. Edge 0 is no edge (a call with 0 gives edge 1's instant).
+fn pps_instant(offset: i128, k: u64) -> Duration {
+    Duration::from_nanos(((k.saturating_sub(1)) as i128 * 1_000_000_000 + offset) as u64)
+}
+
+/// A pending `set_time_next_pps`: the count `ticks` holds from the device's PPS edge number `edge` on (a whole host second, moved by `FakeFault::PpsOffset`).
 #[derive(Clone, Copy)]
 struct PpsArm {
     ticks: i64,
@@ -1043,6 +1071,29 @@ pub struct FakeDevice {
     /// `FakeFault::SlowTimeRead` does from its instant on: a test's one wide bracket (UR-7).
     #[cfg(test)]
     pub(crate) slow_next_read: Mutex<Option<Duration>>,
+    /// Test knobs of the PPS procedure's rig (UR-7a): `slow_next_arm` is the next `set_time_next_pps` sleeping first, once; `slow_latch_read_from` the first `time_last_pps` issued at or after
+    /// a host instant sleeping first, once; `slow_every_read` every `time_now` sleeping first; `fail_next_time_now` the next `time_now` failing, not lost, once; `poll_budget` the
+    /// `time_last_pps` calls allowed, the next one panicking (a spin or an endless loop fails by assertion).
+    #[cfg(test)]
+    slow_next_arm: Mutex<Option<Duration>>,
+    #[cfg(test)]
+    slow_latch_read_from: Mutex<Option<(Duration, Duration)>>,
+    /// `early_latch_read_from`: the first `time_last_pps` issued at or after a host instant samples the latch at once and returns that sample after sleeping, once: a read whose reply is
+    /// slow but whose sample was taken at its start (the other knob samples at the end of the stall).
+    #[cfg(test)]
+    early_latch_read_from: Mutex<Option<(Duration, Duration)>>,
+    #[cfg(test)]
+    slow_every_read: Mutex<Option<Duration>>,
+    #[cfg(test)]
+    fail_next_time_now: Mutex<Option<DeviceError>>,
+    #[cfg(test)]
+    poll_budget: Mutex<Option<(usize, usize)>>,
+    /// `step_back_on_read`: the `time_now` call of this ordinal first steps the count back by these ticks, once. `ignore_set_time_now`: how many of the next `set_time_now` calls answer
+    /// success and change nothing (a preset that did not take effect).
+    #[cfg(test)]
+    step_back_read: Mutex<Option<(usize, i64)>>,
+    #[cfg(test)]
+    ignore_set_time_now: Mutex<usize>,
 }
 
 impl Drop for FakeDevice {
@@ -1062,14 +1113,28 @@ impl FakeDevice {
     /// A fake with the front ends `FakeConfig::front_ends` names (UR-33): one channel per
     /// front end of each slot's board, each direction, in slot order.
     pub fn new(config: FakeConfig) -> FakeDevice {
-        assert!(config.front_ends.len() <= 2, "the fake has at most two slots");
-        let fired = vec![false; config.faults.len()];
         let host = match config.clock {
             ClockMode::Manual => HostClock::manual(),
             ClockMode::Real => real_host(),
         };
+        FakeDevice::on_clock(config, host)
+    }
+
+    /// One fake per config on `host`, and the `Bundle` of them (UR-2, UR-33): what a multi-device rig needs, shared by the crate's own rigs and the integration tests'.
+    pub fn bundle_on(configs: Vec<FakeConfig>, host: &HostClock) -> (Vec<std::sync::Arc<FakeDevice>>, std::sync::Arc<crate::Bundle>) {
+        let fakes: Vec<std::sync::Arc<FakeDevice>> = configs.into_iter().map(|config| std::sync::Arc::new(FakeDevice::on_clock(config, host.clone()))).collect();
+        let leaves: Vec<std::sync::Arc<dyn Device>> = fakes.iter().map(|fake| fake.clone() as std::sync::Arc<dyn Device>).collect();
+        (fakes, std::sync::Arc::new(crate::Bundle::new(leaves).expect("fakes on one clock form a Bundle")))
+    }
+
+    /// `new` on the given host clock, whatever `config.clock` says (the stored config then names the clock it really has), so that several fakes share one manual clock (UR-33):
+    /// a `Bundle` of them needs it (UR-2).
+    pub fn on_clock(config: FakeConfig, host: HostClock) -> FakeDevice {
+        let config = FakeConfig { clock: if host.is_manual() { ClockMode::Manual } else { ClockMode::Real }, ..config };
+        assert!(config.front_ends.len() <= 2, "the fake has at most two slots");
+        let fired = vec![false; config.faults.len()];
         // Report-only class mark (note 51 §6.5): the mutation runner sets this variable for a row's baseline so that it can count the rows that select a real-clock test.
-        if matches!(config.clock, ClockMode::Real) && std::env::var_os("EZSDR_REAL_CLOCK_PROBE").is_some() {
+        if !host.is_manual() && std::env::var_os("EZSDR_REAL_CLOCK_PROBE").is_some() {
             eprintln!("EZSDR-CLASS: real-clock");
         }
         let spec = [table_of(&config.front_ends, Dir::Rx), table_of(&config.front_ends, Dir::Tx)];
@@ -1083,7 +1148,7 @@ impl FakeDevice {
             state: Mutex::new(Fake {
                 zero,
                 offset: 0,
-                pps_edge: zero.as_secs(),
+                pps_edge: pps_index(pps_offset(&config), zero),
                 pps_last: 0,
                 pps_arm: None,
                 spec,
@@ -1116,7 +1181,77 @@ impl FakeDevice {
             tx_send_gate: Mutex::new(None),
             #[cfg(test)]
             slow_next_read: Mutex::new(None),
+            #[cfg(test)]
+            slow_next_arm: Mutex::new(None),
+            #[cfg(test)]
+            slow_latch_read_from: Mutex::new(None),
+            #[cfg(test)]
+            early_latch_read_from: Mutex::new(None),
+            #[cfg(test)]
+            slow_every_read: Mutex::new(None),
+            #[cfg(test)]
+            fail_next_time_now: Mutex::new(None),
+            #[cfg(test)]
+            poll_budget: Mutex::new(None),
+            #[cfg(test)]
+            step_back_read: Mutex::new(None),
+            #[cfg(test)]
+            ignore_set_time_now: Mutex::new(0),
         }
+    }
+
+    /// The next `set_time_next_pps` first sleeps `d` on the host clock, once.
+    #[cfg(test)]
+    pub(crate) fn slow_next_arm(&self, d: Duration) {
+        *self.slow_next_arm.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
+    }
+
+    /// The first `time_last_pps` issued at host time `at` or later samples the latch at once and returns that sample `d` later, once.
+    #[cfg(test)]
+    pub(crate) fn early_latch_read_from(&self, at: Duration, d: Duration) {
+        *self.early_latch_read_from.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, d));
+    }
+
+    /// The first `time_last_pps` issued at host time `at` or later first sleeps `d`, once.
+    #[cfg(test)]
+    pub(crate) fn slow_latch_read_from(&self, at: Duration, d: Duration) {
+        *self.slow_latch_read_from.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, d));
+    }
+
+    /// Every `time_now` first sleeps `d` on the host clock.
+    #[cfg(test)]
+    pub(crate) fn slow_every_read(&self, d: Duration) {
+        *self.slow_every_read.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
+    }
+
+    /// The next `time_now` fails with `error` (a failure that is not a loss), once.
+    #[cfg(test)]
+    pub(crate) fn fail_next_time_now(&self, error: DeviceError) {
+        *self.fail_next_time_now.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+    }
+
+    /// Whether `fail_next_time_now`'s error has been taken.
+    #[cfg(test)]
+    pub(crate) fn fail_next_time_now_taken(&self) -> bool {
+        self.fail_next_time_now.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+    }
+
+    /// The `nth` (0-based) `time_now` call from the start steps the count back by `ticks` first, once: a clock that moves back between two reads.
+    #[cfg(test)]
+    pub(crate) fn step_back_on_read(&self, nth: usize, ticks: i64) {
+        *self.step_back_read.lock().unwrap_or_else(|e| e.into_inner()) = Some((nth, ticks));
+    }
+
+    /// The next `n` `set_time_now` calls answer success and change nothing.
+    #[cfg(test)]
+    pub(crate) fn ignore_next_set_time_now(&self, n: usize) {
+        *self.ignore_set_time_now.lock().unwrap_or_else(|e| e.into_inner()) = n;
+    }
+
+    /// At most `n` `time_last_pps` calls from now on; the next one panics.
+    #[cfg(test)]
+    pub(crate) fn poll_budget(&self, n: usize) {
+        *self.poll_budget.lock().unwrap_or_else(|e| e.into_inner()) = Some((0, n));
     }
 
     #[cfg(test)]
@@ -1257,18 +1392,29 @@ impl FakeDevice {
     /// A count that is not a tick count is the device's error (not a loss): an arm near the top of the range holds its own value at its edge and nothing past it.
     fn count_at(&self, st: &Fake, at: Duration) -> Result<i64, DeviceError> {
         match st.pps_arm {
-            Some(arm) if at.as_secs() >= arm.edge => arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range),
+            Some(arm) if self.pps_index(at) >= arm.edge => arm.ticks.checked_add(self.base_at(st, at) - self.base_at(st, self.pps_instant(arm.edge))).ok_or_else(pps_out_of_range),
             _ => self.base_at(st, at).checked_add(st.offset).ok_or_else(pps_out_of_range),
         }
     }
 
-    /// `time_last_pps`: the count latched at the last whole host second as of host time `at`. Pure; a count change calls `fold` first, so that the latch is taken before it.
+    /// `time_last_pps`: the count latched at the device's last PPS edge as of host time `at` — a whole host second, moved by `PpsOffset`, and none after the first with `NoPps`. Pure; a
+    /// count change calls `fold` first, so that the latch is taken before it.
     fn latched_at(&self, st: &Fake, at: Duration) -> Result<i64, DeviceError> {
-        let edge = at.as_secs();
-        if edge > st.pps_edge { self.count_at(st, Duration::from_secs(edge)) } else { Ok(st.pps_last) }
+        let edge = self.pps_index(at);
+        if edge > st.pps_edge && !self.config.faults.contains(&FakeFault::NoPps) { self.count_at(st, self.pps_instant(edge)) } else { Ok(st.pps_last) }
     }
 
-    /// Run before every change of the count (`set_time_zero`, `set_time`, a `StepBack`, a new arm): latches the passed PPS edge and folds an arm whose edge has passed into
+    /// The number of the last PPS edge at host time `at`, 0 before the first (`FakeFault::PpsOffset` moves them).
+    fn pps_index(&self, at: Duration) -> u64 {
+        pps_index(pps_offset(&self.config), at)
+    }
+
+    /// The host instant of PPS edge `k`.
+    fn pps_instant(&self, k: u64) -> Duration {
+        pps_instant(pps_offset(&self.config), k)
+    }
+
+    /// Run before every change of the count (`set_time_now`, `set_time`, a `StepBack`, a new arm): latches the passed PPS edge and folds an arm whose edge has passed into
     /// `offset`, so that the change finds the count it changes and the latch holds the count before it.
     fn fold(&self, st: &mut Fake) -> Result<(), DeviceError> {
         self.fold_at(st, self.host.now())
@@ -1278,12 +1424,12 @@ impl FakeDevice {
     /// A count that is not a tick count is an error before anything changes: the state stays as it was.
     fn fold_at(&self, st: &mut Fake, at: Duration) -> Result<(), DeviceError> {
         let last = self.latched_at(st, at)?;
-        let folded = match st.pps_arm.filter(|arm| at.as_secs() >= arm.edge) {
-            Some(arm) => Some(arm.ticks.checked_sub(self.base_at(st, Duration::from_secs(arm.edge))).ok_or_else(pps_out_of_range)?),
+        let folded = match st.pps_arm.filter(|arm| self.pps_index(at) >= arm.edge) {
+            Some(arm) => Some(arm.ticks.checked_sub(self.base_at(st, self.pps_instant(arm.edge))).ok_or_else(pps_out_of_range)?),
             None => None,
         };
         st.pps_last = last;
-        st.pps_edge = st.pps_edge.max(at.as_secs());
+        st.pps_edge = st.pps_edge.max(self.pps_index(at));
         if let Some(offset) = folded {
             st.offset = offset;
             st.pps_arm = None;
@@ -1543,20 +1689,24 @@ impl Device for FakeDevice {
         Ok(())
     }
 
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
-        let wait = {
-            let st = self.lock();
-            self.lost(&st)?;
-            let now = self.now(&st);
-            if at_next_pps { (now.div_euclid(self.mcr()) + 1) * self.mcr() - now } else { 0 }
-        };
-        self.sleep_ticks(wait);
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
         let mut st = self.lock();
-        st.calls.push(format!("set_time_zero {}", if at_next_pps { "pps" } else { "now" }));
-        self.fold(&mut st)?;
+        self.lost(&st)?;
+        st.calls.push(format!("set_time_now {ticks}"));
+        #[cfg(test)]
+        {
+            let mut ignored = self.ignore_set_time_now.lock().unwrap_or_else(|e| e.into_inner());
+            if *ignored > 0 {
+                *ignored -= 1;
+                return Ok(());
+            }
+        }
+        // One host instant for the fold and for the new origin, as the arm path takes: a PPS edge between two reads would be latched with the old count and then read as the new one's.
+        let at = self.host.now();
+        self.fold_at(&mut st, at)?;
         st.pps_arm = None;
-        st.zero = self.host.now();
-        st.offset = 0;
+        st.zero = at;
+        st.offset = ticks;
         for streamer in st.tx.values_mut() {
             streamer.radio.reset_clock();
             streamer.duc.burst = false;
@@ -1595,9 +1745,31 @@ impl Device for FakeDevice {
             if let Some(d) = once {
                 self.host.sleep(d);
             }
+            let every = *self.slow_every_read.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(d) = every {
+                self.host.sleep(d);
+            }
+            if let Some(error) = self.fail_next_time_now.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                return Err(error);
+            }
         }
         let mut st = self.lock();
-        self.lost(&st)?;
+        self.lost_at(&mut st, "time_now")?;
+        #[cfg(test)]
+        {
+            let nth = st.named_calls["time_now"] - 1;
+            let step = {
+                let mut knob = self.step_back_read.lock().unwrap_or_else(|e| e.into_inner());
+                match *knob {
+                    Some((n, ticks)) if n == nth => knob.take().map(|_| ticks),
+                    _ => None,
+                }
+            };
+            if let Some(ticks) = step {
+                self.fold(&mut st)?;
+                st.offset -= ticks;
+            }
+        }
         for (index, fault) in self.config.faults.iter().enumerate() {
             match fault {
                 FakeFault::TimeReadFailsFor(at, length) if self.now(&st) >= self.ticks_of(*at) && self.now(&st) < self.ticks_of(*at + *length) => {
@@ -1618,8 +1790,38 @@ impl Device for FakeDevice {
         if self.unreachable() {
             return Err(self.timed_out());
         }
+        #[cfg(test)]
+        {
+            let stall = {
+                let mut from = self.slow_latch_read_from.lock().unwrap_or_else(|e| e.into_inner());
+                match *from {
+                    Some((at, d)) if self.host.now() >= at => from.take().map(|_| d),
+                    _ => None,
+                }
+            };
+            if let Some(d) = stall {
+                self.host.sleep(d);
+            }
+            if let Some((used, limit)) = self.poll_budget.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                *used += 1;
+                assert!(*used <= *limit, "the procedure spun: more than {limit} time_last_pps calls");
+            }
+            let early = {
+                let mut from = self.early_latch_read_from.lock().unwrap_or_else(|e| e.into_inner());
+                match *from {
+                    Some((at, d)) if self.host.now() >= at => from.take().map(|_| d),
+                    _ => None,
+                }
+            };
+            if let Some(d) = early {
+                // The knob is spent, so this is an ordinary read: sampled now, answered after the sleep.
+                let sampled = self.time_last_pps();
+                self.host.sleep(d);
+                return sampled;
+            }
+        }
         let mut st = self.lock();
-        self.lost(&st)?;
+        self.lost_at(&mut st, "time_last_pps")?;
         st.calls.push("time_last_pps".to_owned());
         self.latched_at(&st, self.host.now())
     }
@@ -1628,13 +1830,26 @@ impl Device for FakeDevice {
         if self.unreachable() {
             return Err(self.timed_out());
         }
+        #[cfg(test)]
+        {
+            let once = self.slow_next_arm.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(d) = once {
+                self.host.sleep(d);
+            }
+        }
         let mut st = self.lock();
-        self.lost(&st)?;
+        self.lost_at(&mut st, "set_time_next_pps")?;
         st.calls.push(format!("set_time_next_pps {ticks}"));
         let at = self.host.now();
         self.fold_at(&mut st, at)?;
-        // UR-33: strictly the next whole second of the host clock (an arm at a whole second applies at the following one); a second arm before the edge replaces the first.
-        st.pps_arm = Some(PpsArm { ticks, edge: at.as_secs() + 1 });
+        // The call `lost_at` just counted: one counter for `LostOnCall` and `ArmLate`, so a failing call consumes an ordinal in both.
+        let ordinal = st.named_calls["set_time_next_pps"] - 1;
+        // UR-33: strictly the next PPS edge of the device (an arm at a whole second applies at the following one); a second arm before the edge replaces the first. `ArmLate`'s first
+        // calls apply one edge later; a device with no PPS stores none.
+        let late = self.config.faults.iter().any(|f| matches!(f, FakeFault::ArmLate(n) if ordinal < *n)) as u64;
+        if !self.config.faults.contains(&FakeFault::NoPps) {
+            st.pps_arm = Some(PpsArm { ticks, edge: self.pps_index(at) + 1 + late });
+        }
         Ok(())
     }
 
@@ -2430,7 +2645,7 @@ mod tests {
     /// Opens channel 0 at 1 MS/s as stream 0 and starts it 5 000 samples ahead; returns the
     /// start.
     fn start_rx(device: &FakeDevice) -> i64 {
-        device.set_time_zero(false).unwrap();
+        device.set_time_now(0).unwrap();
         device.apply(Dir::Rx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         device.rx_open(0, &[0]).unwrap();
         let start = (device.time_now().unwrap() / 200 + 5_000) * 200;
@@ -2595,7 +2810,7 @@ mod tests {
     fn ur_33_the_fake_device_loops_back_what_it_transmits() {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.rx_open(0, &[0]).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let start = device.time_now().unwrap() + ms(20);
@@ -2623,7 +2838,7 @@ mod tests {
             ..FakeConfig::default()
         });
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.rx_open(0, &[0]).unwrap();
             device.rx_start(0, device.time_now().unwrap() + ms(1)).unwrap();
             // Reports are per streamer (UR-33): the scripted report needs an open transmit stream.
@@ -2648,7 +2863,7 @@ mod tests {
         // other stream (P216) can pass neither check.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0, 1]).unwrap();
             device.rx_open(0, &[0]).unwrap();
             device.rx_open(1, &[1]).unwrap();
@@ -2783,7 +2998,7 @@ mod tests {
         participant(&device, move |device| {
             let rate = |d: u64| 200e6 / d as f64;
             let what = format!("{source:?} {begin:?} D {d0} -> {d1}");
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.apply(Dir::Rx, 0, &Settings { rate: Some(rate(d0)), ..Settings::default() }).unwrap();
             // At most 50 ms ahead of the device's time (the fake's flow control): a 20 ms wave starting 5 ms ahead is sent without a wait.
             let wave: Vec<Iq> = (0..20_000).map(|i| [(i + 1) as f32 / 100_000.0, 0.5]).collect();
@@ -2860,7 +3075,7 @@ mod tests {
         let faults = if late_reader { Vec::new() } else { vec![FakeFault::Overflow(Duration::from_millis(8))] };
         let device = manual(FakeConfig { faults, ..FakeConfig::default() });
         participant(&device, move |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.apply(Dir::Rx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             device.rx_open(0, &[0]).unwrap();
             let at = ms(5);
@@ -2916,7 +3131,7 @@ mod tests {
 
     /// Sets `device`'s time to zero, opens `channels` as stream 0 at 1 MS/s and starts it at tick 0.
     fn zero_start(device: &FakeDevice, channels: &[usize]) {
-        device.set_time_zero(false).unwrap();
+        device.set_time_now(0).unwrap();
         for chan in channels {
             device.apply(Dir::Rx, *chan, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         }
@@ -3060,7 +3275,7 @@ mod tests {
             participant(&device, move |device| {
                 zero_start(&device, &[0]);
                 assert_eq!(device.rx_recv(0, 100, Duration::from_millis(1), false), RxRecv::Overflow { out_of_sequence: false }, "the scripted overrun");
-                device.set_time_zero(false).unwrap();
+                device.set_time_now(0).unwrap();
                 // The streamer is still open; the reset cleared its stream state, so a start at 0 works and the stop meets no restart.
                 device.rx_start(0, 0).unwrap();
                 device.rx_stop(0).unwrap();
@@ -3075,7 +3290,7 @@ mod tests {
                 assert_eq!(device.rx_recv(0, 100, Duration::from_millis(1), false), RxRecv::Overflow { out_of_sequence: false }, "the scripted overrun");
                 device.rx_stop(0).unwrap();
                 assert_eq!(device.calls().iter().filter(|call| *call == "rx_restart_survived 0").count(), 1, "the first stop survives: {:?}", device.calls());
-                device.set_time_zero(false).unwrap();
+                device.set_time_now(0).unwrap();
                 let at = ms(10);
                 device.rx_start(0, at).unwrap();
                 device.set_time(at + ms(1));
@@ -3092,7 +3307,7 @@ mod tests {
         // A sequence error skips a block (`Overflow { out_of_sequence: true }`) and is not a start: the samples after it are the ramp on its ticks, no zeros.
         let device = manual(FakeConfig { faults: vec![FakeFault::SequenceError(Duration::from_millis(8))], ..FakeConfig::default() });
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.apply(Dir::Rx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             device.rx_open(0, &[0]).unwrap();
             device.rx_start(0, ms(5)).unwrap();
@@ -3119,7 +3334,7 @@ mod tests {
         // A timed start a closed streamer left queued is delivered at its origin by the streamer opened next (#67); it is a receive start, so it begins with the head too.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.apply(Dir::Rx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             device.rx_open(0, &[0]).unwrap();
             let at = ms(5);
@@ -3137,7 +3352,7 @@ mod tests {
         // a burst's acknowledgement reaches only the stream that sent it.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.tx_open(1, &[1]).unwrap();
             let wave = vec![[0.1f32, 0.0]; 100];
@@ -3170,7 +3385,7 @@ mod tests {
         // other streamer.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.rx_open(0, &[]).unwrap();
             device.rx_start(0, device.time_now().unwrap() + ms(1)).unwrap();
             match device.rx_recv(0, 100, Duration::from_millis(100), false) {
@@ -3259,7 +3474,7 @@ mod tests {
         // with another; the next start runs on the staged frequency.
         let device = manual(FakeConfig { faults: vec![FakeFault::WrongRate { claimed: 2e6, applied: 1.9e6, nth: 0 }], ..FakeConfig::default() });
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.rx_open(0, &[0]).unwrap();
             let staged = Settings { rate: Some(2e6), freq: Some(2e9), gain: Some(3.3), antenna: Some("RX2".to_owned()) };
             let applied = device.apply(Dir::Rx, 0, &staged).unwrap();
@@ -3274,7 +3489,7 @@ mod tests {
     fn ur_33_a_timed_sob_met_while_a_burst_plays_does_not_restart_it() {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let wave = vec![[0.1f32, 0.0]; 100];
             let now = device.time_now().unwrap();
@@ -3301,7 +3516,7 @@ mod tests {
             let start = if empty { 101 } else { 103 };
             let device = manual(FakeConfig::default());
             participant(&device, move |device| {
-                device.set_time_zero(false).unwrap();
+                device.set_time_now(0).unwrap();
                 device.tx_open(0, &[0]).unwrap();
                 let wave = vec![[0.1f32, 0.0]; 100];
                 let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -3328,7 +3543,7 @@ mod tests {
         for (gap, late) in [(0i64, true), (1, true), (2, true), (3, false)] {
             let device = manual(FakeConfig::default());
             participant(&device, move |device| {
-                device.set_time_zero(false).unwrap();
+                device.set_time_now(0).unwrap();
                 device.tx_open(0, &[0]).unwrap();
                 let wave = vec![[0.1f32, 0.0]; 100];
                 let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -3352,7 +3567,7 @@ mod tests {
 
     /// A stream on `channels` at 1 MS/s whose device clock stands 1 ms past `t0`, the instant the first burst is booked for.
     fn late_stream(device: &FakeDevice, channels: &[usize]) -> i64 {
-        device.set_time_zero(false).unwrap();
+        device.set_time_now(0).unwrap();
         device.tx_open(0, channels).unwrap();
         let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
         device.set_time(t0 + ms(1));
@@ -3524,7 +3739,7 @@ mod tests {
         // A's end and a burst 60 samples after A's end is inside its drain (the probe is read when the drain's 100 samples are consumed). Read at the device's time, the drain would be over.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let a = (device.time_now().unwrap() / 200 + 5_000) * 200;
             let a_end = a + 1_000 * 200;
@@ -3587,7 +3802,7 @@ mod tests {
             let t0 = late_stream(&device, &[0]);
             send_chunked(&device, 1, t0, &[2_500, 2_500, 100]);
             assert_eq!(reports_until(&device, t0 + ms(1) + 5_100 * 200 + ms(2)).len(), 3);
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             let start = ms(1);
             send(&device, Some(start), 100, true, true);
             let reports = reports_until(&device, start + 100 * 200 + ms(1));
@@ -3617,7 +3832,7 @@ mod tests {
         // An accepted open burst runs dry (Underflow); the timed rest of its device burst is late and drains, so a burst inside it is late too, and no BurstAck follows.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let start = (device.time_now().unwrap() / 200 + 5_000) * 200;
             send(&device, Some(start), 32, true, false);
@@ -3638,7 +3853,7 @@ mod tests {
     fn ur_33_a_one_sample_eob_loses_the_next_timed_header() {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let zero = [Iq::default()];
             let first = (device.time_now().unwrap() / 200 + 5_000) * 200;
@@ -3664,7 +3879,7 @@ mod tests {
     fn ur_33_idle_checks_each_tx_packet_and_accepts_a_future_continuation() {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let wave = [[0.25f32, 0.0]; 2];
             let late = (device.time_now().unwrap() / 200 + 5_000) * 200;
@@ -3696,7 +3911,7 @@ mod tests {
         // end-of-burst.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let wave = vec![[0.1f32, 0.0]; 1_000];
             let t0 = (device.time_now().unwrap() / 200 + 5_000) * 200;
@@ -3716,7 +3931,7 @@ mod tests {
         // the next packet still carries the old sample-count timeline.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let first = [[0.1f32, 0.0]; 32];
             let rest = [[0.2f32, 0.0]; 2];
@@ -3746,7 +3961,7 @@ mod tests {
         // that boundary lets a later timed SOB establish a new timeline.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let wave = [[0.1f32, 0.0]; 100];
             let rest = [[0.2f32, 0.0]; 20];
@@ -3777,7 +3992,7 @@ mod tests {
         // continuation after it still carries the timed count, so the idle radio rejects it.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let first = [[0.1f32, 0.0]; 32];
             let t0 = (device.time_now().unwrap() / 200 + 5_000) * 200;
@@ -3804,7 +4019,7 @@ mod tests {
         // a continuation after it has no time and leaves the header where it was.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let wave = [[0.1f32, 0.0]; 4];
             let t0 = (device.time_now().unwrap() / 200 + 5_000) * 200;
@@ -3821,7 +4036,7 @@ mod tests {
     fn ur_33_an_untimed_sob_clears_duc_time_until_a_fresh_burst() {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let t0 = device.time_now().unwrap();
             let ratio = 200;
@@ -3844,7 +4059,7 @@ mod tests {
     fn ur_33_an_active_timed_sob_keeps_the_duc_sample_timeline() {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 5_000) * 200;
             send(&device, Some(t0), 2, true, false);
@@ -3859,7 +4074,7 @@ mod tests {
         // UR-33 (R5, H4): a burst that starts without a time never has one.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             send(&device, None, 2_000, false, false);
             assert_eq!(tx_header(&device), None, "an untimed burst has no DUC time");
@@ -3872,7 +4087,7 @@ mod tests {
         // behind it (Review Q, TG-Q1).
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let wave = vec![[0.1f32, 0.0]; 100];
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -3895,7 +4110,7 @@ mod tests {
         // UR-33 (M1): a closed timed first packet of one to three samples is refused per channel, and it is the whole device burst (no BurstAck).
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
             device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], Some(t0), true, true, Duration::from_secs(1)).unwrap();
@@ -3911,7 +4126,7 @@ mod tests {
         // UR-33 (M1): an untimed closed undersized first packet reports Underflow, then its device burst still acknowledges.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, true, true, Duration::from_secs(1)).unwrap();
             device.set_time(device.time_now().unwrap() + 400 + 1_000);
@@ -3927,7 +4142,7 @@ mod tests {
         // UR-33 (M1 control): a first packet of four and a closing packet of two play with no report but their acknowledgement.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
             device.tx_send(0, &[&[[0.1f32, 0.0]; 4]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
@@ -3959,7 +4174,7 @@ mod tests {
         for (ratio, faults) in [(79, false), (80, true)] {
             let device = manual(FakeConfig::default());
             participant(&device, move |device| {
-                device.set_time_zero(false).unwrap();
+                device.set_time_now(0).unwrap();
                 let (t0, codes) = open_short_then_delayed_close(&device, ratio, 2);
                 if faults {
                     assert_eq!(codes, [TxCode::Underflow, TxCode::TimeError], "interpolation {ratio}: {codes:?}");
@@ -3976,7 +4191,7 @@ mod tests {
         // UR-33: the open-short rule is for interpolation 80 or more; at 10 MS/s (interpolation 20) two open samples play.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             let (_, codes) = open_short_then_delayed_close(&device, 20, 2);
             assert_eq!(codes, [TxCode::BurstAck], "{codes:?}");
         });
@@ -3988,7 +4203,7 @@ mod tests {
         // smallest that plays, the next test; 29 is not measured on the bench, design note 48 G3).
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             let (_, codes) = open_short_then_delayed_close(&device, 200, 29);
             assert_eq!(codes, [TxCode::Underflow, TxCode::TimeError], "{codes:?}");
         });
@@ -3999,7 +4214,7 @@ mod tests {
         // UR-33: an open first packet of 30 samples plays when its burst continues at a later tick, as the bench measured.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             let (_, codes) = open_short_then_delayed_close(&device, 200, 30);
             assert_eq!(codes, [TxCode::BurstAck], "{codes:?}");
         });
@@ -4010,7 +4225,7 @@ mod tests {
         // UR-33: the rule needs a later device tick: a 28-sample open first packet continued at the same tick (the bench's no-gap case) plays.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4027,7 +4242,7 @@ mod tests {
         // UR-33: a first packet refused as late does not arm the rule, so the packet after it, at a later tick, does not fault.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.set_time(ms(1));
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
@@ -4045,7 +4260,7 @@ mod tests {
         // UR-33: a new burst's first packet clears the fault state of the one before, so the new burst's packet at a later tick does not fault.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
@@ -4064,7 +4279,7 @@ mod tests {
         // UR-33: a faulted device burst reports one Underflow per channel, however many later packets arrive.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0, 1]).unwrap();
             for channel in [0, 1] {
                 device.apply(Dir::Tx, channel, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
@@ -4089,7 +4304,7 @@ mod tests {
         // without another Underflow.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0, 1]).unwrap();
             for channel in [0, 1] {
                 device.apply(Dir::Tx, channel, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
@@ -4115,7 +4330,7 @@ mod tests {
         // each later timed packet, no BurstAck, and the continuation's samples are not transmitted.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4137,7 +4352,7 @@ mod tests {
         // untimed closing packet, no BurstAck, and the closing packet's samples are not transmitted.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
@@ -4156,7 +4371,7 @@ mod tests {
         // UR-33: an untimed open burst of two samples, an untimed middle packet and an untimed end at later ticks: one Underflow, one TimeError for the middle packet, nothing for the end, no BurstAck, and no continuation sample is transmitted.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
@@ -4178,7 +4393,7 @@ mod tests {
         // then one TimeError per channel for the first untimed continuation and none for the packets after it.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0, 1]).unwrap();
             for channel in [0, 1] {
                 device.apply(Dir::Tx, channel, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
@@ -4202,7 +4417,7 @@ mod tests {
         // UR-33: a closed timed first packet of four samples is the smallest that plays at 1 MS/s (the closed control of the drop above).
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4226,7 +4441,7 @@ mod tests {
 
     /// A manual device at `rate` (`ratio` ticks a sample) with a closed device burst of `len` samples at t0, acknowledged. Returns its end.
     fn closed_burst_at(device: &FakeDevice, rate: f64, ratio: i64, len: usize) -> i64 {
-        device.set_time_zero(false).unwrap();
+        device.set_time_now(0).unwrap();
         device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(rate), ..Settings::default() }).unwrap();
         let t0 = (device.time_now().unwrap() / ratio + 20_000) * ratio;
@@ -4314,7 +4529,7 @@ mod tests {
         });
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4390,7 +4605,7 @@ mod tests {
         // two-sample closing continuation is 32 and guarded at the gap; with a 32-sample first packet it is 34 and keeps three.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4403,7 +4618,7 @@ mod tests {
         });
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4422,7 +4637,7 @@ mod tests {
         // samples and guarded at the gap past its end; the owner's front for this close is the gap past its padded end too (tx.rs), so they agree.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4442,7 +4657,7 @@ mod tests {
         // The 22 samples still close a device burst of at most 32, so it is guarded at the gap (15 samples) past where the device ran dry plus the close.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4463,7 +4678,7 @@ mod tests {
         // (15 µs at 4 MS/s) past its end.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(4e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 50 + 20_000) * 50;
@@ -4483,7 +4698,7 @@ mod tests {
         // (36 samples) would leave it at three samples, not the gap.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
@@ -4500,12 +4715,12 @@ mod tests {
     }
 
     #[test]
-    fn ur_33_set_time_zero_clears_the_short_guard() {
+    fn ur_33_set_time_now_clears_the_short_guard() {
         // UR-33: a new time zero ends the guard of the old one, whose ticks belong to the old time base.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
             closed_burst(&device, 4);
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_send(0, &[&[[0.4f32, 0.0]; 4]], Some(1_000_000), true, true, Duration::from_secs(1)).unwrap();
             device.set_time(1_000_000 + 4 * 200 + 1);
             assert_eq!(reports(&device), [TxCode::BurstAck], "after a new time zero the old guard does not refuse it");
@@ -4518,7 +4733,7 @@ mod tests {
         // (15 samples at 1 MS/s) past its end is refused.
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let start = device.time_now().unwrap();
@@ -4583,7 +4798,7 @@ mod tests {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
             let dir = Dir::Rx;
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.apply(dir, 1, &freq(2e9)).unwrap();
             device.set_subdev_spec(dir, "B:0 A:0").unwrap();
             assert_eq!(device.read_back(dir, 0).freq, Some(2e9), "the front end followed its settings to channel 0");
@@ -4610,7 +4825,7 @@ mod tests {
     fn ur_33_an_untimed_two_zero_eob_clears_the_stale_duc_header() {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let start = device.time_now().unwrap();
             send(&device, Some(start), 2, true, false);
@@ -4634,7 +4849,7 @@ mod tests {
     fn ur_33_a_one_sample_eob_has_no_burst_ack() {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
-            device.set_time_zero(false).unwrap();
+            device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let start = device.time_now().unwrap();
             send(&device, Some(start), 1, true, true);
@@ -4649,7 +4864,7 @@ mod tests {
     /// Opens `channels` as stream `stream` (channel 0's rate is 1 MS/s on both), starts it 50 ms
     /// ahead and returns the origin.
     fn queue_start(device: &FakeDevice, stream: usize, channels: &[usize]) -> i64 {
-        device.set_time_zero(false).unwrap();
+        device.set_time_now(0).unwrap();
         for chan in [0, 1] {
             device.apply(Dir::Rx, chan, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
         }
@@ -4789,17 +5004,17 @@ mod tests {
     }
 
     #[test]
-    fn ur_33_an_orphan_does_not_outlive_its_origin_a_time_zero_or_a_spec_change() {
+    fn ur_33_an_orphan_does_not_outlive_its_origin_a_new_time_or_a_spec_change() {
         // INFERRED limits (the bench reopened before the origin): a reopen after the origin, a new
-        // time base or a rebuilt channel map inherits nothing.
-        for variant in ["after the origin", "set_time_zero", "set_subdev_spec"] {
+        // time base (`set_time_now`) or a rebuilt channel map inherits nothing.
+        for variant in ["after the origin", "set_time_now", "set_subdev_spec"] {
             let device = manual(FakeConfig::default());
             participant(&device, move |device| {
                 let origin = queue_start(&device, 0, &[0]);
                 device.close_streams();
                 match variant {
                     "after the origin" => device.host().sleep(Duration::from_millis(70)),
-                    "set_time_zero" => device.set_time_zero(false).unwrap(),
+                    "set_time_now" => device.set_time_now(0).unwrap(),
                     _ => device.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap(),
                 }
                 // A rebuilt channel map starts its channels at their defaults again.
@@ -4856,7 +5071,7 @@ mod tests {
         fn set_sources(&self, _clock: &str, _time: &str) -> Result<(), DeviceError> {
             unimplemented!()
         }
-        fn set_time_zero(&self, _at_next_pps: bool) -> Result<(), DeviceError> {
+        fn set_time_now(&self, _ticks: i64) -> Result<(), DeviceError> {
             unimplemented!()
         }
         fn time_now(&self) -> Result<i64, DeviceError> {
@@ -4952,18 +5167,18 @@ mod tests {
     }
 
     #[test]
-    fn fake_a_count_change_by_set_time_zero_or_a_step_back_latches_the_edge_it_passes_first() {
-        // UR-33: `set_time_zero` and a `StepBack` are count changes like `set_time`, and latch the edge they pass before they take effect. No `time_last_pps` is read before the
+    fn fake_a_count_change_by_set_time_now_or_a_step_back_latches_the_edge_it_passes_first() {
+        // UR-33: `set_time_now` and a `StepBack` are count changes like `set_time`, and latch the edge they pass before they take effect. No `time_last_pps` is read before the
         // change, so only the change's own latch can hold edge 2's count: a latch derived afterwards from the changed count would be another number.
-        for name in ["set_time_zero", "a StepBack"] {
+        for name in ["set_time_now", "a StepBack"] {
             let faults = if name == "a StepBack" { vec![FakeFault::StepBack(Duration::from_millis(2_500), ticks(1))] } else { Vec::new() };
             let device = &manual(FakeConfig { faults, ..FakeConfig::default() });
             let _guard = device.host().drive();
             sleep_to(device, Duration::from_secs(2));
             let edge_2 = device.time_now().unwrap();
             sleep_to(device, Duration::from_millis(2_900));
-            if name == "set_time_zero" {
-                device.set_time_zero(false).unwrap();
+            if name == "set_time_now" {
+                device.set_time_now(0).unwrap();
             } else {
                 assert_eq!(device.time_now().unwrap(), edge_2 + ticks(1) * 9 / 10 - ticks(1), "the step back fired at this read");
             }
@@ -4981,7 +5196,7 @@ mod tests {
         let _guard = device.host().drive();
         let at = ticks(12) + ticks(1) / 4; // 12 s + 0.25 s
         sleep_to(&device, Duration::from_millis(400));
-        device.set_time_zero(false).unwrap();
+        device.set_time_now(0).unwrap();
         sleep_to(&device, Duration::from_millis(700));
         device.set_time_next_pps(at).unwrap();
         sleep_to(&device, Duration::from_millis(990));
@@ -5001,7 +5216,7 @@ mod tests {
         let device = manual(FakeConfig::default());
         let _guard = device.host().drive();
         sleep_to(&device, Duration::from_millis(400));
-        device.set_time_zero(false).unwrap();
+        device.set_time_now(0).unwrap();
         sleep_to(&device, Duration::from_millis(1_200));
         device.set_time_next_pps(ticks(30)).unwrap();
         sleep_to(&device, Duration::from_millis(1_500));
@@ -5012,7 +5227,7 @@ mod tests {
 
     #[test]
     fn fake_set_time_next_pps_returns_without_waiting() {
-        // UR-33: the call arms and returns; unlike set_time_zero(true) it does not wait for the edge.
+        // UR-33: the call arms and returns; it does not wait for the edge.
         let device = manual(FakeConfig::default());
         let _guard = device.host().drive();
         sleep_to(&device, Duration::from_millis(500));
@@ -5067,28 +5282,20 @@ mod tests {
 
     #[test]
     fn fake_a_fold_of_an_arm_near_the_bottom_of_the_range_is_an_error_and_changes_nothing() {
-        // UR-33: folding an arm of `i64::MIN + 1` past its edge needs an offset below the range: `set_time_zero` answers the device's error (not a loss), and the pending arm and
+        // UR-33: folding an arm of `i64::MIN + 1` past its edge needs an offset below the range: `set_time_now` answers the device's error (not a loss), and the pending arm and
         // the count are as they were. One-line wrong change: `arm.ticks - base(edge)` (a panic with the checks on).
         let device = manual(FakeConfig::default());
         let _guard = device.host().drive();
         device.set_time_next_pps(i64::MIN + 1).unwrap();
         sleep_to(&device, Duration::from_millis(1_500));
-        let error = device.set_time_zero(false).expect_err("the fold is out of range");
+        let error = device.set_time_now(0).expect_err("the fold is out of range");
         assert!(!error.lost && error.message == "fake: the PPS latch is out of range", "{error:?}");
         assert_eq!(device.time_now().unwrap(), i64::MIN + 1 + ticks(1) / 2, "the arm still pending, its count running from the edge");
     }
 
     #[test]
-    fn fake_set_time_zero_cancels_a_pending_arm() {
-        // UR-33: set_time_zero, and a test's set_time, cancel a pending arm.
-        let zeroed = manual(FakeConfig::default());
-        let _guard = zeroed.host().drive();
-        sleep_to(&zeroed, Duration::from_millis(500));
-        zeroed.set_time_next_pps(ticks(6)).unwrap();
-        sleep_to(&zeroed, Duration::from_millis(700));
-        zeroed.set_time_zero(false).unwrap();
-        sleep_to(&zeroed, Duration::from_millis(1_500));
-        assert_eq!(zeroed.time_now().unwrap(), ticks(1) * 8 / 10, "0.8 s since the reset at 0.7 s: the arm did not survive set_time_zero");
+    fn fake_set_time_cancels_a_pending_arm() {
+        // UR-33: a test's `set_time` cancels a pending arm (`set_time_now` does: `fake_set_time_now_sets_the_count_cancels_an_arm_and_latches_the_edge_it_passes`).
         let moved = manual(FakeConfig::default());
         let _guard = moved.host().drive();
         sleep_to(&moved, Duration::from_millis(400));
@@ -5097,6 +5304,243 @@ mod tests {
         moved.set_time(ticks(3));
         sleep_to(&moved, Duration::from_millis(1_500));
         assert_eq!(moved.time_now().unwrap(), ticks(3) + ticks(1) * 8 / 10, "3 s at 0.7 s plus the 0.8 s since: the arm did not survive set_time");
+    }
+
+    /// A manual clock the calling thread drives, stopped at a whole second `S` the thread recorded: the clock runs from its creation, so its origin is no recorded instant, and a fake
+    /// built after this has `zero == S` exactly. The returned guard keeps the clock stopped between the test's own waits.
+    fn at_whole_second() -> (HostClock, crate::host::Driver, Duration) {
+        let clock = HostClock::manual();
+        let guard = clock.drive();
+        let now = clock.now();
+        let start = Duration::from_secs(now.as_secs() + 1);
+        clock.sleep(start - now);
+        assert_eq!(clock.now(), start, "the driven clock stands at the whole second");
+        (clock, guard, start)
+    }
+
+    /// A fake on `clock` (UR-33's `on_clock`).
+    fn on(clock: &HostClock, config: FakeConfig) -> Arc<FakeDevice> {
+        Arc::new(FakeDevice::on_clock(config, clock.clone()))
+    }
+
+    #[test]
+    fn fake_on_clock_shares_one_clock_and_a_bundle_accepts_it() {
+        // UR-33, UR-2: two fakes built on one manual clock read it together, and a `Bundle` of them is built (it refuses leaves on different clocks). One-line wrong change:
+        // `on_clock` builds a clock of its own (the Bundle refuses it, and the counts differ), or takes `zero` from another clock.
+        let (clock, _hold, start) = at_whole_second();
+        let (a, b) = (on(&clock, FakeConfig::default()), on(&clock, FakeConfig::default()));
+        assert!(a.host().same_clock(&b.host()) && a.host().same_clock(&clock));
+        assert_eq!(a.config.clock, ClockMode::Manual, "a fake built on a manual clock says so, whatever its config said");
+        crate::Bundle::new(vec![a.clone(), b.clone()]).expect("two fakes on one clock make a Bundle");
+        let own = (manual(FakeConfig::default()), manual(FakeConfig::default()));
+        assert!(crate::Bundle::new(vec![own.0, own.1]).is_err(), "fakes that build their own manual clocks are refused, as before");
+        sleep_to(&a, start + Duration::from_millis(2_500));
+        assert_eq!(a.time_now().unwrap(), ticks(5) / 2);
+        assert_eq!(b.time_now().unwrap(), a.time_now().unwrap(), "one clock, one zero: the two counts are the same");
+        assert_eq!((a.time_last_pps().unwrap(), b.time_last_pps().unwrap()), (ticks(2), ticks(2)), "and the same latch, the count at host second S+2");
+    }
+
+    #[test]
+    fn fake_no_pps_freezes_the_latch_and_never_applies_an_arm() {
+        // UR-33: a device with no incoming PPS answers an arm with success and applies none, and its latch stays its creation latch. A distinct armed value (12.25 s) is stored by a
+        // healthy device and not by this one, which the pending state shows directly. One-line wrong change: the arm stored (and applied), the latch advancing, or an error answered.
+        let (clock, _hold, start) = at_whole_second();
+        let (healthy, silent) = (on(&clock, FakeConfig::default()), on(&clock, FakeConfig { faults: vec![FakeFault::NoPps], ..FakeConfig::default() }));
+        let armed = ticks(12) + ticks(1) / 4;
+        sleep_to(&healthy, start + Duration::from_millis(1_500));
+        healthy.set_time_next_pps(armed).unwrap();
+        silent.set_time_next_pps(armed).expect("a device with no PPS answers the arm with success");
+        assert!(healthy.lock().pps_arm.is_some(), "the healthy device holds the pending arm");
+        assert!(silent.lock().pps_arm.is_none(), "the silent device stored none");
+        sleep_to(&healthy, start + Duration::from_millis(3_500));
+        assert_eq!(healthy.time_now().unwrap(), armed + ticks(3) / 2, "applied at S+2, 1.5 s before this read");
+        assert_eq!(healthy.time_last_pps().unwrap(), armed + ticks(1), "the latch is the count at S+3");
+        assert_eq!(silent.time_now().unwrap(), ticks(7) / 2, "the silent device's count runs on from its creation");
+        assert_eq!(silent.time_last_pps().unwrap(), 0, "no edge ever reached it");
+    }
+
+    #[test]
+    fn fake_arm_late_applies_the_first_n_arms_one_second_late() {
+        // UR-33: `ArmLate(n)` counts calls, not instants: the first `n` arms apply one whole PPS edge after the edge they would. One-line wrong change: every arm late (the count ignored),
+        // late by none or by two edges, or the ordinal counted per edge.
+        let (clock, _hold, start) = at_whole_second();
+        let late = on(&clock, FakeConfig { faults: vec![FakeFault::ArmLate(1)], ..FakeConfig::default() });
+        let plain = on(&clock, FakeConfig { faults: vec![FakeFault::ArmLate(0)], ..FakeConfig::default() });
+        sleep_to(&late, start + Duration::from_millis(400));
+        late.set_time_next_pps(ticks(12)).unwrap();
+        plain.set_time_next_pps(ticks(12)).unwrap();
+        sleep_to(&late, start + Duration::from_millis(1_500));
+        assert_eq!(late.time_now().unwrap(), ticks(3) / 2, "call 1 is late: still pending at S+1.5");
+        assert_eq!(plain.time_now().unwrap(), ticks(12) + ticks(1) / 2, "`ArmLate(0)` is no fault: applied at S+1");
+        sleep_to(&late, start + Duration::from_secs(2));
+        assert_eq!(late.time_now().unwrap(), ticks(12), "applied at S+2, one edge late");
+        sleep_to(&late, start + Duration::from_millis(2_600));
+        late.set_time_next_pps(ticks(20)).unwrap();
+        sleep_to(&late, start + Duration::from_secs(3));
+        assert_eq!(late.time_now().unwrap(), ticks(20), "call 2 is on time: applied at S+3");
+    }
+
+    #[test]
+    fn fake_pps_offset_moves_the_latch_and_the_arm_edge() {
+        // UR-33: a device whose PPS is 5 ms behind the host's whole seconds latches and applies an arm 5 ms after them, one 5 ms ahead 5 ms before them: the arm made at S+1.000 lands
+        // at S+1.005 (behind) and S+1.995 (ahead), against S+2.000 without an offset. One-line wrong change: the offset used by the latch and not by the arm (or the reverse), or its sign
+        // swapped.
+        let (clock, _hold, start) = at_whole_second();
+        let ms = |n: u64| start + Duration::from_millis(n);
+        let (behind, ahead, plain) = (
+            on(&clock, FakeConfig { faults: vec![FakeFault::PpsOffset(5_000_000)], ..FakeConfig::default() }),
+            on(&clock, FakeConfig { faults: vec![FakeFault::PpsOffset(-5_000_000)], ..FakeConfig::default() }),
+            on(&clock, FakeConfig::default()),
+        );
+        sleep_to(&plain, ms(4));
+        assert_eq!(behind.time_last_pps().unwrap(), 0, "the behind device's first edge is at S+0.005");
+        sleep_to(&plain, ms(6));
+        assert_eq!(behind.time_last_pps().unwrap(), ticks(1) / 200, "latched at S+0.005: 5 ms of ticks");
+        sleep_to(&plain, ms(1_000));
+        for device in [&behind, &ahead, &plain] {
+            device.set_time_next_pps(ticks(30)).unwrap();
+        }
+        sleep_to(&plain, ms(1_004));
+        assert!(behind.lock().pps_arm.is_some(), "behind: the arm is pending at S+1.004");
+        assert_eq!(behind.time_now().unwrap(), ticks(1) * 1_004 / 1_000, "behind: the old count runs on");
+        assert_eq!(behind.time_last_pps().unwrap(), ticks(1) / 200, "behind: S+1.005 has not come, the latch is still S+0.005's");
+        sleep_to(&plain, ms(1_006));
+        assert_eq!(behind.time_now().unwrap(), ticks(30) + ticks(1) / 1000, "behind: applied at S+1.005");
+        assert_eq!(behind.time_last_pps().unwrap(), ticks(30), "behind: the latch is the armed value at its own edge");
+        assert_eq!(plain.time_now().unwrap(), ticks(1) + ticks(1) / 1000 * 6, "no offset: nothing applied yet at S+1.006");
+        // Ahead: the edge at S+1.995. A second arm at S+1.5 is still before it and replaces the first (an offset-blind fold would apply the first at once); one at S+1.997 comes
+        // after it, so the arm applied is folded into the count before the new one is stored.
+        sleep_to(&plain, ms(1_500));
+        ahead.set_time_next_pps(ticks(40)).unwrap();
+        let ahead_at = |at: u64| {
+            sleep_to(&plain, ms(at));
+            (ahead.time_now().unwrap(), ahead.time_last_pps().unwrap())
+        };
+        assert_eq!(ahead_at(1_700).0, ticks(1) * 17 / 10, "ahead: both arms pending at S+1.7, the old count runs on");
+        assert_eq!(ahead_at(1_990).0, ticks(1) * 199 / 100, "ahead: pending at S+1.990");
+        assert_eq!(ahead_at(1_996), (ticks(40) + ticks(1) / 1000, ticks(40)), "ahead: the second arm applied at S+1.995, 1 ms before this read");
+        sleep_to(&plain, ms(1_997));
+        ahead.set_time_next_pps(ticks(50)).unwrap();
+        assert_eq!(ahead_at(1_998).0, ticks(40) + ticks(1) * 3 / 1000, "ahead: the applied arm was folded into the count by the arm after its edge");
+        sleep_to(&plain, ms(2_000));
+        assert_eq!(plain.time_now().unwrap(), ticks(30), "no offset: applied at S+2");
+        // Edge numbers: edge `k` is at `offset + (k - 1)` seconds, and a time before the first edge is edge 0, whatever the offset.
+        for offset in [0, 5_000_000, 995_000_000] {
+            assert_eq!(pps_index(offset, Duration::from_nanos(offset as u64).saturating_sub(Duration::from_nanos(1))), if offset == 0 { 1 } else { 0 }, "{offset}: just before the first edge");
+            for k in 1..4u64 {
+                assert_eq!(pps_index(offset, pps_instant(offset, k)), k, "{offset}: an edge's own instant is that edge");
+                assert_eq!(pps_index(offset, pps_instant(offset, k) + Duration::from_millis(500)), k, "{offset}: half a second after it is still that edge");
+            }
+        }
+        // The clock's origin: before its first edge a device is in a state of its own, so an arm made then applies at that edge, not a second later, and the edge's latch is the armed
+        // value. 900 ms and -5 ms (an edge at 995 ms) are far enough from the creation not to depend on how long the test thread took to start.
+        for (offset, first) in [(900_000_000i64, 900u64), (-5_000_000, 995)] {
+            let clock = HostClock::manual();
+            let _hold = clock.drive();
+            let fresh = on(&clock, FakeConfig { faults: vec![FakeFault::PpsOffset(offset)], ..FakeConfig::default() });
+            assert_eq!(fresh.time_last_pps().unwrap(), 0, "offset {offset}: the creation latch");
+            fresh.set_time_next_pps(ticks(30)).unwrap();
+            sleep_to(&fresh, Duration::from_millis(first - 1));
+            assert_eq!((fresh.time_last_pps().unwrap(), fresh.time_now().unwrap() < ticks(30)), (0, true), "offset {offset}: nothing applied before the first edge at {first} ms");
+            sleep_to(&fresh, Duration::from_millis(first + 1));
+            assert_eq!((fresh.time_last_pps().unwrap(), fresh.time_now().unwrap() >= ticks(30)), (ticks(30), true), "offset {offset}: applied at the first edge, its latch the armed value");
+        }
+    }
+
+    #[test]
+    fn fake_set_time_now_sets_the_count_cancels_an_arm_and_latches_the_edge_it_passes() {
+        // UR-33, UR-2: `set_time_now(F)` sets the count to `F` at once, cancels a pending arm, and latches the edge it passes before the count changes (the latch is unchanged until
+        // the next edge, then `F` plus what ran since the call). One-line wrong change: the count not set (or set from 0), the arm kept (it would apply at S+2), or the latch re-derived
+        // from the new count.
+        let (clock, _hold, start) = at_whole_second();
+        let device = on(&clock, FakeConfig::default());
+        let far = ticks(1_000);
+        sleep_to(&device, start + Duration::from_millis(500));
+        device.set_time_next_pps(ticks(12)).unwrap();
+        sleep_to(&device, start + Duration::from_millis(1_200));
+        device.set_time_next_pps(ticks(20)).unwrap();
+        assert!(device.lock().pps_arm.is_some(), "the second arm is pending for S+2");
+        sleep_to(&device, start + Duration::from_millis(1_400));
+        device.set_time_now(far).unwrap();
+        assert!(device.lock().pps_arm.is_none(), "the pending arm is cancelled");
+        assert_eq!(device.time_now().unwrap(), far, "the count is `ticks` at the call");
+        assert_eq!(device.time_last_pps().unwrap(), ticks(12), "the latch is the first arm's value at the edge S+1, taken before the change");
+        sleep_to(&device, start + Duration::from_millis(1_600));
+        assert_eq!(device.time_now().unwrap(), far + ticks(1) / 5, "the count runs on from `ticks`");
+        sleep_to(&device, start + Duration::from_millis(2_100));
+        assert_eq!(device.time_last_pps().unwrap(), far + ticks(3) / 5, "the edge S+2 latches `ticks` plus the 0.6 s since the call, not the cancelled arm's 20 s");
+        assert_eq!(device.time_now().unwrap(), far + ticks(7) / 10);
+    }
+
+    #[test]
+    fn fake_a_far_set_time_makes_count_keyed_faults_due() {
+        // UR-33: a fault keyed to an instant counts device time since the time was set, so a time set to 1000 s makes `Lost(1 s)` due at once, and a time set to 0 does not. The
+        // procedure of UR-7a presets the time to 1000 s, so a test that builds an Authority with an external time source must not carry such a fault (the audit of plan 8b-3 §9.3).
+        let (clock, _hold, _start) = at_whole_second();
+        let far = on(&clock, FakeConfig { faults: vec![FakeFault::Lost(Duration::from_secs(1))], ..FakeConfig::default() });
+        far.set_time_now(ticks(1_000)).unwrap();
+        assert!(far.time_now().unwrap_err().lost, "due after a set time of 1000 s");
+        let zero = on(&clock, FakeConfig { faults: vec![FakeFault::Lost(Duration::from_secs(1))], ..FakeConfig::default() });
+        zero.set_time_now(0).unwrap();
+        assert_eq!(zero.time_now().unwrap(), 0, "not due after a set time of 0");
+    }
+
+    #[test]
+    fn fake_lost_on_call_names_the_pps_path_methods() {
+        // UR-33, UR-29: `LostOnCall` counts the calls of `time_now`, `time_last_pps` and `set_time_next_pps` and trips on the named ordinal; the call before it succeeds. One-line wrong
+        // change: the ordinal off by one, or a method not wired to the counter.
+        let lost = |call: &'static str, nth: usize| manual(FakeConfig { faults: vec![FakeFault::LostOnCall(call, nth)], ..FakeConfig::default() });
+        let run = |call: &str, device: &FakeDevice| match call {
+            "time_now" => device.time_now().map(|_| ()),
+            "time_last_pps" => device.time_last_pps().map(|_| ()),
+            _ => device.set_time_next_pps(ticks(1)),
+        };
+        for (call, nth) in [("time_now", 1), ("time_last_pps", 0), ("set_time_next_pps", 0)] {
+            let device = lost(call, nth);
+            for earlier in 0..nth {
+                run(call, &device).unwrap_or_else(|e| panic!("{call} call {earlier} is before the named one: {e:?}"));
+            }
+            assert!(!device.marked_lost(), "{call}: nothing marked before the named call");
+            let error = run(call, &device).expect_err(call);
+            assert!(error.lost && error.message.contains(call), "{call}: {error:?}");
+            assert!(device.marked_lost(), "{call}: the device is marked");
+        }
+    }
+
+    #[test]
+    fn fake_test_knobs_act_once_and_are_consumed() {
+        // The in-crate knobs of the PPS procedure's rig: each once-knob acts on exactly one call, `slow_every_read` on every call, and a spent `poll_budget` panics on the call after it.
+        let (clock, _hold, start) = at_whole_second();
+        let device = on(&clock, FakeConfig::default());
+        device.slow_next_arm(Duration::from_millis(300));
+        device.set_time_next_pps(ticks(1)).unwrap();
+        assert_eq!(clock.now(), start + Duration::from_millis(300), "the next arm slept");
+        device.set_time_next_pps(ticks(1)).unwrap();
+        assert_eq!(clock.now(), start + Duration::from_millis(300), "and only that one");
+        device.slow_latch_read_from(start + Duration::from_secs(1), Duration::from_millis(200));
+        device.time_last_pps().unwrap();
+        assert_eq!(clock.now(), start + Duration::from_millis(300), "a read before the instant is not slowed");
+        sleep_to(&device, start + Duration::from_secs(1));
+        device.time_last_pps().unwrap();
+        assert_eq!(clock.now(), start + Duration::from_millis(1_200), "the first read at the instant slept");
+        device.time_last_pps().unwrap();
+        assert_eq!(clock.now(), start + Duration::from_millis(1_200), "and only that one");
+        device.slow_every_read(Duration::from_millis(50));
+        device.time_now().unwrap();
+        device.time_now().unwrap();
+        assert_eq!(clock.now(), start + Duration::from_millis(1_300), "every `time_now` sleeps");
+        device.fail_next_time_now(DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        assert!(!device.fail_next_time_now_taken());
+        let error = device.time_now().unwrap_err();
+        assert!(!error.lost && error.message == "refused", "{error:?}");
+        assert!(device.fail_next_time_now_taken(), "consumed");
+        device.time_now().unwrap();
+        device.poll_budget(2);
+        device.time_last_pps().unwrap();
+        device.time_last_pps().unwrap();
+        let spun = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.time_last_pps()));
+        let message = spun.expect_err("the third read is over the budget").downcast::<String>().expect("an assert message");
+        assert!(message.contains("the procedure spun"), "{message}");
     }
 
     #[test]

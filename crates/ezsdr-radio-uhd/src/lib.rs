@@ -10,6 +10,7 @@ pub mod device;
 pub mod host;
 pub mod profile;
 mod provider;
+mod set_time;
 #[cfg(feature = "uhd")]
 #[allow(unsafe_code)]
 mod uhd;
@@ -22,10 +23,11 @@ use ezsdr_kernel::module_api::{Factories, KERNEL_API, ModuleDescriptor, ModuleRe
 use ezsdr_kernel::spec::Namespace;
 
 pub use authority::{DeviceAuthority, REFERENCE_DID_NOT_LOCK};
-pub use bundle::Bundle;
+pub use bundle::{Bundle, TimeSetting};
 pub use device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, Iq, RxRecv, Settings, TxCode, TxReport, decimation, from_time_spec, to_time_spec};
-pub use host::{ClockMode, HostClock};
+pub use host::{ClockMode, Driver, HostClock};
 pub use provider::{OneDevice, UhdRadio, one_device, record_rows_per_kind};
+pub use set_time::TimeCheck;
 /// UHD's own calls for the C API tests and the bench (feature `uhd`, UR-3).
 #[cfg(feature = "uhd")]
 pub use uhd::{

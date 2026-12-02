@@ -367,11 +367,65 @@ fn ur_06_the_provider_refuses_another_root() {
     }
 }
 
+#[test]
+fn ur_06_the_provider_accepts_its_own_authority_s_root() {
+    // The Provider's epoch is computed by the rule the Authority registers its root's by, for every pair of sources (UR-6, UR-7): none of the Runs is refused at `prepare`.
+    for (clock_source, time_source) in [("internal", "internal"), ("internal", "external"), ("external", "external"), ("gpsdo", "gpsdo"), ("external", "internal")] {
+        let dir = TempDir::new();
+        let profile = profile(&dir, json!({ "clock_source": [clock_source], "time_source": [time_source] }), json!({}), false);
+        let run = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile, fake(FakeConfig::default()), BTreeMap::new());
+        let manifest = run.finish();
+        assert!(!matches!(manifest.termination.reason, Termination::Failed { .. }), "{clock_source} {time_source}: {:?}", manifest.termination.reason);
+    }
+}
+
+/// `device[0].time_check` of a Manifest.
+fn time_check_of(manifest: &Manifest) -> Json {
+    section(manifest, "device")[0]["time_check"].clone()
+}
+
+#[test]
+fn ur_30_the_device_row_records_the_time_check() {
+    // UR-30: a device whose time was set at one PPS edge records how (a Run on the manual clock whose Authority was built on a thread that does not drive it, so a stall can cost an attempt:
+    // only the shape and `attempts == retried + 1` are asserted); one set at once records `null`.
+    let dir = TempDir::new();
+    let profile_of = |time_source: &str| profile(&dir, json!({ "clock_source": ["external"], "time_source": [time_source] }), json!({}), false);
+    let manifest = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile_of("external"), fake(FakeConfig::default()), BTreeMap::new()).finish();
+    let check = time_check_of(&manifest);
+    let keys: std::collections::BTreeSet<&str> = check.as_object().expect("an object").keys().map(String::as_str).collect();
+    assert_eq!(keys, ["attempts", "method", "retried", "time_delta_ticks"].into_iter().collect(), "{check}");
+    assert_eq!(check["method"], "next_pps");
+    assert_eq!(check["time_delta_ticks"], 0);
+    assert_eq!(check["attempts"].as_u64().unwrap(), check["retried"].as_array().unwrap().len() as u64 + 1, "{check}");
+    let manifest = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile_of("internal"), fake(FakeConfig::default()), BTreeMap::new()).finish();
+    assert_eq!(time_check_of(&manifest), Json::Null, "set at once: no check was made");
+}
+
+#[test]
+fn ur_30_the_time_check_survives_a_run_refused_at_prepare() {
+    // The Authority is built on the Bundle, then `prepare` refuses the Run (the radio's own epoch differs: UR-6): the Manifest still carries the record, which `cleanup` never wrote.
+    let dir = TempDir::new();
+    let profile = profile(&dir, json!({ "authority_args": "addr=10.0.0.9", "clock_source": ["external"], "time_source": ["external"] }), json!({}), false);
+    let manifest = spec_run_ended(&receive_spec(1, 1e6, 1e9, None), &profile, fake(FakeConfig::default()), BTreeMap::new());
+    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Prepare, .. }), "{:?}", manifest.termination.reason);
+    assert_eq!(time_check_of(&manifest)["method"], "next_pps");
+}
+
+#[test]
+fn ur_30_the_time_check_survives_a_run_refused_before_prepare() {
+    // A Run that ends at Validate or Plan never calls the UHD fragment's `prepare` or `cleanup`; the Kernel reads the section from `instance()`, so the record must already be in it.
+    let dir = TempDir::new();
+    let profile = profile(&dir, json!({ "clock_source": ["external"], "time_source": ["external"] }), json!({}), false);
+    let manifest = spec_run_ended(&receive_spec(1, 1e9, 1e9, None), &profile, fake(FakeConfig::default()), BTreeMap::new());
+    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate | Stage::Plan, .. }), "refused before any prepare: {:?}", manifest.termination.reason);
+    assert_eq!(time_check_of(&manifest)["method"], "next_pps");
+}
+
 // ---------------------------------------------------------------- the Authority (UR-7, UR-8)
 
 fn authority_on(device: Arc<FakeDevice>, time_source: &str) -> (DeviceAuthority, Arc<FakeDevice>, ClockDomainId) {
     let clocks = Arc::new(ClockRegistry::new());
-    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), clocks, "internal", time_source, ARGS).unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), clocks, &[ezsdr_radio_uhd::OneDevice::new(ARGS, "internal", time_source)]).unwrap();
     let root = authority.root();
     (authority, device, root)
 }
@@ -464,8 +518,9 @@ fn ur_07_the_time_is_set_at_the_next_pps_with_an_external_source() {
     let (_, device, _) = authority(FakeConfig::default(), "external");
     let calls = device.calls();
     let sources = calls.iter().position(|c| c == "set_sources internal external").unwrap();
-    let zero = calls.iter().position(|c| c == "set_time_zero pps").unwrap();
-    assert!(sources < zero, "{calls:?}");
+    let armed = calls.iter().position(|c| c == "set_time_next_pps 0").unwrap();
+    assert!(sources < armed, "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("unknown_pps") || c == "set_time_now 0"), "UHD's own unknown-PPS call is not used, and the time is not set at once: {calls:?}");
 }
 
 #[test]
@@ -473,7 +528,7 @@ fn ur_07_the_root_s_epoch_is_the_pps_edge_with_external_sources() {
     // UR-6, UR-7, TM-3: the epoch is a PPS edge only when both sources are not internal (a
     // GPSDO locks as an external reference does), so that every whole second of the root is
     // one; `set_by` names how the time was set.
-    let (now, pps) = (format!("ezsdr.radio.uhd.set_time_now:{ARGS}"), format!("ezsdr.radio.uhd.set_time_unknown_pps:{ARGS}"));
+    let (now, pps) = (format!("ezsdr.radio.uhd.set_time_now:{ARGS}"), format!("ezsdr.radio.uhd.set_time_next_pps:{ARGS}"));
     for (clock_source, time_source, epoch) in [
         ("external", "external", EpochRef::Pps { set_by: pps.clone() }),
         ("gpsdo", "gpsdo", EpochRef::Pps { set_by: pps.clone() }),
@@ -482,7 +537,7 @@ fn ur_07_the_root_s_epoch_is_the_pps_edge_with_external_sources() {
         ("internal", "internal", EpochRef::Arbitrary { set_by: now.clone() }),
     ] {
         let clocks = Arc::new(ClockRegistry::new());
-        let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks.clone(), clock_source, time_source, ARGS).unwrap();
+        let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks.clone(), &[ezsdr_radio_uhd::OneDevice::new(ARGS, clock_source, time_source)]).unwrap();
         let kind = clocks.get(authority.root()).unwrap().kind;
         assert!(matches!(kind, ezsdr_kernel::time::ClockDomainKind::Root { epoch: ref e, .. } if *e == epoch), "{clock_source} {time_source}: {kind:?}");
     }
@@ -548,8 +603,8 @@ fn ur_07_callbacks_run_outside_the_schedule_lock() {
 #[test]
 fn ur_07_cancel_does_not_remove_another_roots_callback() {
     let clocks = Arc::new(ClockRegistry::new());
-    let a = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks.clone(), "internal", "internal", "fake-a").unwrap();
-    let b = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks, "internal", "internal", "fake-b").unwrap();
+    let a = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks.clone(), &[ezsdr_radio_uhd::OneDevice::internal("fake-a")]).unwrap();
+    let b = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default())), clocks, &[ezsdr_radio_uhd::OneDevice::internal("fake-b")]).unwrap();
     let fired = Arc::new(Mutex::new(false));
     let flag = fired.clone();
     // KG-9 permits a past instant before any callback has fired. No host deadline
@@ -1118,7 +1173,9 @@ fn ur_7_retries_only_the_reference_clock_not_locking() {
     assert_eq!((other.unwrap_err().as_str(), attempts.get()), ("UR-7: the time reset failed", 1), "another error is returned at once");
     // The Authority's own message for the fake's PLL fault is the one retried.
     let device = fake(FakeConfig { faults: vec![FakeFault::ReferenceDoesNotLock], ..FakeConfig::default() });
-    let error = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), Arc::new(ClockRegistry::new()), "external", "internal", ARGS).err().expect("the fault fails the open");
+    let error = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), Arc::new(ClockRegistry::new()), &[ezsdr_radio_uhd::OneDevice::new(ARGS, "external", "internal")])
+        .err()
+        .expect("the fault fails the open");
     assert!(error.contains(ezsdr_radio_uhd::REFERENCE_DID_NOT_LOCK), "{error}");
 }
 
@@ -1410,7 +1467,7 @@ fn direct_prepare_events(
     constraints: &[(&str, Scalar)],
 ) -> (Result<(), ezsdr_kernel::module_api::ModuleError>, Arc<EventCollector>) {
     let clocks = Arc::new(ClockRegistry::new());
-    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), clocks.clone(), "internal", "internal", ARGS).unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), clocks.clone(), &[ezsdr_radio_uhd::OneDevice::internal(ARGS)]).unwrap();
     let mut registry = ModuleRegistry::new();
     let (mut checks, mut kinds) = (AdmissionCheckRegistry::new(), EventKindRegistry::with_kernel_kinds());
     ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).unwrap();
@@ -1551,7 +1608,7 @@ impl Direct {
         let clocks = Arc::new(ClockRegistry::new());
         // One `Bundle` for the Authority and the radio, as the server builds it (UR-4).
         let bundle = ezsdr_radio_uhd::Bundle::one(tested.clone());
-        let authority = DeviceAuthority::new(bundle.clone(), clocks.clone(), "internal", "internal", ARGS).unwrap_or_else(|error| {
+        let authority = DeviceAuthority::new(bundle.clone(), clocks.clone(), &[ezsdr_radio_uhd::OneDevice::internal(ARGS)]).unwrap_or_else(|error| {
             // The Authority's first read has a real-time bound (UR-7, 5 s): an expiry is the host's, so it is a marker (note 51 §6.2).
             if error.contains("did not come within") {
                 infra(&format!("the rig's Authority: {error}"));
@@ -2788,6 +2845,29 @@ fn ur_30_the_device_section_is_a_list_of_per_device_rows() {
             assert_eq!(row.get(key), Some(value), "describe() field `{key}`");
         }
     }
+}
+
+#[test]
+fn ur_30_a_radio_built_after_an_authority_that_set_the_time_at_once_renders_no_time_check() {
+    // UR-30: the `Bundle` keeps one record, and every Authority construction replaces it. An external-PPS Authority leaves a record; an internal one built later on the same `Bundle`
+    // replaces it with none, so a radio built after it renders `null`, not the first Authority's check, and a radio that already carries the first record renders `null` when asked again.
+    // One-line wrong change: the record cleared nowhere, only written when present, or `render_time_check` returning when there is none.
+    let leaf = fake(FakeConfig { serial: "ur30-stale".into(), ..FakeConfig::default() });
+    let bundle = ezsdr_radio_uhd::Bundle::one(leaf);
+    let authority = |clock: &str, time: &str| {
+        let clocks = std::sync::Arc::new(ezsdr_kernel::time::ClockRegistry::new());
+        ezsdr_radio_uhd::DeviceAuthority::new(bundle.clone(), clocks, &[ezsdr_radio_uhd::OneDevice::new("x", clock, time)]).map(|_| ()).unwrap();
+    };
+    let radio = |clock: &str, time: &str| UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "clock_source": [clock], "time_source": [time] }), Some(x3xx())), bundle.clone()).unwrap();
+    let check_of = |radio: &UhdRadio| section_of(radio.instance(), "device")[0]["time_check"].clone();
+    authority("external", "external");
+    let mut first = radio("external", "external");
+    assert_eq!(check_of(&first)["method"], "next_pps");
+    authority("internal", "internal");
+    first.render_time_check();
+    assert_eq!(check_of(&first), Json::Null, "rendering again writes the current record, none included");
+    drop(first);
+    assert_eq!(check_of(&radio("internal", "internal")), Json::Null, "a radio built after the internal Authority carries no stale record");
 }
 
 #[test]
@@ -4801,8 +4881,8 @@ impl Device for Watched {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         use std::sync::atomic::Ordering::SeqCst;
@@ -4887,9 +4967,10 @@ fn ur_07_a_reference_that_does_not_lock_is_named() {
     // design-notes §18: the X300's reference PLL that does not lock within UHD's 30 s is
     // refused in words the client can read, UHD's text kept.
     let device = fake(FakeConfig { faults: vec![FakeFault::ReferenceDoesNotLock], ..FakeConfig::default() });
-    let Err(error) = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), Arc::new(ClockRegistry::new()), "internal", "internal", "fake") else { panic!("no error") };
+    let Err(error) = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device), Arc::new(ClockRegistry::new()), &[ezsdr_radio_uhd::OneDevice::internal("fake")]) else { panic!("no error") };
     assert!(error.starts_with("UR-7: the reference clock did not lock to its internal source within UHD's 30 s; connecting again usually succeeds ("), "{error}");
     assert!(error.contains("Reference Clock PLL failed to lock to internal source."), "{error}");
+    assert!(error.contains("succeeds (device 0: "), "the parentheses name the device: {error}");
 }
 
 #[test]
@@ -4900,7 +4981,7 @@ fn ur_07_the_last_device_handle_is_not_dropped_on_uhd_clock() {
     use std::sync::atomic::Ordering::SeqCst;
     for _ in 0..3 {
         let (device, on) = watched();
-        let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "fake").unwrap();
+        let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), &[ezsdr_radio_uhd::OneDevice::internal("fake")]).unwrap();
         let time = authority.time();
         device.slow.store(true, SeqCst);
         std::thread::sleep(Wall::from_millis(130));
@@ -4924,7 +5005,7 @@ fn ur_07_no_device_read_follows_the_authority_s_drop() {
     use std::sync::atomic::Ordering::SeqCst;
     watch();
     let (device, _) = watched();
-    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", "fake").unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), &[ezsdr_radio_uhd::OneDevice::internal("fake")]).unwrap();
     let time = authority.time();
     std::thread::sleep(Wall::from_millis(50));
     drop(authority);
@@ -5084,8 +5165,8 @@ impl Device for Descheduled {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -5327,9 +5408,9 @@ impl Device for LostAtShutdown {
         self.call("set_sources");
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.call("set_time_zero");
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.call("set_time_now");
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.call("time_now");
@@ -5688,8 +5769,8 @@ impl Device for Gated {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -5933,8 +6014,8 @@ impl Device for Recording {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -6111,8 +6192,8 @@ impl Device for Mislabelled {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -6316,8 +6397,8 @@ impl Device for SerialFails {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -6457,8 +6538,8 @@ impl Device for RatesMisreported {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -7853,8 +7934,8 @@ fn ur_16_a_panicking_later_stream_ends_the_run() {
         fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
             self.inner.set_sources(c, t)
         }
-        fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-            self.inner.set_time_zero(p)
+        fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+            self.inner.set_time_now(ticks)
         }
         fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
             self.inner.time_now()
@@ -8008,8 +8089,8 @@ impl ezsdr_radio_uhd::Device for HoldAfterApply {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -8263,8 +8344,8 @@ impl ezsdr_radio_uhd::Device for OnceFails {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -8913,8 +8994,8 @@ impl Device for CountFault {
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(clock, time)
     }
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(at_next_pps)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -10074,7 +10155,7 @@ fn iii_restart_fill_probe_rehearses_on_the_fake() {
     // block at its planned tick and the rate read-back. The fake models the start's head of exact zeros (MR-35, UR-33) and no ramp: at 1 MS/s the first trial's zeros are
     // `rx_fill_samples(200)`, and the tone after them is on time.
     let device = fake_real(one_obx());
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     for fill in common::iii::restart_fill_probe(device, &common::iii::RESTART_RATES, 3) {
         for trial in &fill.trials {
             assert_eq!(trial.first_tick, Some(trial.planned), "{:.0} S/s", fill.rate);
@@ -10099,7 +10180,7 @@ fn iii_n67_cancel_probe_rehearses_on_the_fake() {
     use common::iii::{Cancel, cancel_trial, cancel_trial_verdict, expected_cancel};
     use common::tone::Verdict;
     let (device, _driver) = common::iii::driven_fake(common::one_obx());
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     for rate in [1e6, 10e6, 100e6] {
         common::raw::raw_rx(&*device, rate, 1e9);
         for cancel in [Cancel::Control, Cancel::StopBefore, Cancel::CloseBefore, Cancel::CloseThenStop] {
@@ -10540,8 +10621,8 @@ impl ezsdr_radio_uhd::Device for PanicsInControl {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         if self.armed.load(std::sync::atomic::Ordering::SeqCst) && std::thread::current().name() == Some("uhd-control") {
@@ -11336,7 +11417,7 @@ fn bench1115_zeros_sweep_rehearses_on_the_fake() {
     use common::bench1115::{Start, ZCell, cell_stats, cell_verdict, zeros_cells, zeros_report, zeros_sweep};
     use common::tone::Verdict;
     let device = fake_real(one_obx());
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     let cell = |decim, start, gain_db| ZCell { decim, start, gain_db, trials: 2 };
     let cells =
         [cell(200, Start::Restart, 0.0), cell(200, Start::Fresh, 0.0), cell(200, Start::Retune, 0.0), cell(100, Start::AfterRate, 0.0), cell(6, Start::Restart, 0.0), cell(200, Start::Restart, 10.0)];
@@ -11371,7 +11452,7 @@ fn bench1115_zeros_sweep_rehearses_on_the_fake() {
 fn bench1115_zeros_sweep_refuses_a_gain_above_the_bench_maximum_and_restores_0_db() {
     use common::bench1115::{MAX_TONE_GAIN_DB, Start, ZCell, zeros_sweep};
     let device = fake_real(one_obx());
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     let cells = [ZCell { decim: 200, start: Start::Restart, gain_db: 10.0, trials: 1 }, ZCell { decim: 200, start: Start::Restart, gain_db: MAX_TONE_GAIN_DB + 5.0, trials: 1 }];
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| zeros_sweep(&*device, &cells)));
     let message = panic_text(&*refused.expect_err("a gain above the maximum is refused"));
@@ -11386,7 +11467,7 @@ fn bench1115_pn_sweep_rehearses_on_the_fake() {
     use common::bench1115::{PnCell, PnOutcome, pn_cell_verdict, pn_report, pn_stats, pn_sweep};
     use common::tone::Verdict;
     let device = fake_real(FakeConfig { loopback_delay_samples: 44, ..one_obx() });
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     // 103 ms of 1 MS/s is not a whole number of the fake's 2 000-sample blocks, so a window starts and ends inside one.
     let cell = PnCell { decim: 200, trials: 2, settle_ms: 103 };
     let runs = pn_sweep(&*device, &[cell]);
@@ -11416,7 +11497,7 @@ fn bench1115_a_failed_receive_call_ends_a_pn_window_with_its_error() {
     use common::bench1115::read_window;
     use common::raw::{rx_start_ahead, timed};
     let device = fake_real(one_obx());
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     let (closed, took) = timed(|| read_window(&*device, 2_000, 200, 0, 100, Wall::from_secs(4)));
     assert!(matches!(&closed, Err(text) if text.starts_with("rx_recv:") && text.contains("not open")), "{:?}", closed.as_ref().map(|w| w.samples.len()));
     assert!(took < Wall::from_secs(2), "the read stopped at the failure, not at its limit");
@@ -11433,7 +11514,7 @@ fn bench1115_the_cleanup_drain_ends_at_a_failure_and_keeps_draining_past_an_over
     // and stops instead of polling it for its whole limit. Timeouts still end it only after two in a row; an overflow after a stop does not end it.
     use common::raw::{drain_without_clock, rx_run_then_stop, timed};
     let device = fake_real(one_obx());
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     let (rows, took) = timed(|| drain_without_clock(&*device, Wall::from_millis(10), Wall::from_secs(5)));
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["kind"], "other");
@@ -11443,7 +11524,7 @@ fn bench1115_the_cleanup_drain_ends_at_a_failure_and_keeps_draining_past_an_over
     let rows = drain_without_clock(&*device, Wall::from_millis(10), Wall::from_secs(5));
     assert_eq!(rows.iter().map(|row| row["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["timeout", "timeout"], "an open, stopped stream drains in two timeouts");
     let device = fake_real(FakeConfig { faults: vec![FakeFault::Overflow(Wall::ZERO)], ..one_obx() });
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     device.apply(ezsdr_radio_uhd::Dir::Rx, 0, &ezsdr_radio_uhd::Settings { rate: Some(1e6), ..ezsdr_radio_uhd::Settings::default() }).unwrap();
     device.rx_open(0, &[0]).unwrap();
     rx_run_then_stop(&*device, Wall::from_millis(30));
@@ -11461,7 +11542,7 @@ fn bench1115_t3_probes_rehearse_on_the_fake() {
     use common::bench1115::*;
     use common::tone::Verdict;
     let device = fake_real(one_obx());
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     let skip = skip_probe(&*device, &[1e6, 200e6], 2);
     assert_eq!(skip.len(), 6);
     for (_, kind, trials) in &skip {
@@ -11493,7 +11574,7 @@ fn bench1115_skip_probe_records_a_receive_overflow_and_its_gap() {
     use common::bench1115::*;
     use common::tone::Verdict;
     let device = fake_real(FakeConfig { faults: vec![FakeFault::Overflow(Wall::ZERO)], ..one_obx() });
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     let skip = skip_probe(&*device, &[1e6], 1);
     let all: Vec<&SkipTrial> = skip.iter().flat_map(|(_, _, trials)| trials.iter()).collect();
     let dirty: Vec<&&SkipTrial> = all.iter().filter(|trial| !trial.rx_other.is_empty()).collect();
@@ -11528,7 +11609,7 @@ fn bench1115_routing_and_late_probe_rehearses_on_the_fake() {
     use common::bench1115::*;
     use common::tone::Verdict;
     let device = fake_real(one_obx());
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     let rest = routing_and_late_probe(&*device, &[1e6], 1);
     assert_eq!(rest.len(), 3);
     assert!(rest.iter().all(|(_, v)| matches!(v, Verdict::Pass(_))), "{rest:?}");
@@ -11539,7 +11620,7 @@ fn bench1115_open_flush_sweep_rehearses_on_the_fake_and_a_dropped_ack_fails() {
     use common::bench1115::*;
     use common::tone::Verdict;
     let two = fake_real(FakeConfig { front_ends: vec!["UBX", "UBX"], ..FakeConfig::default() });
-    two.set_time_zero(false).unwrap();
+    two.set_time_now(0).unwrap();
     let verdicts = open_flush_sweep(&*two, &[1e6, 2e6], 2, true);
     assert_eq!(verdicts.len(), 8, "{verdicts:?}");
     assert!(verdicts.iter().all(|(claim, v)| matches!(v, Verdict::Pass(_)) || claim.contains("x 2")), "{verdicts:?}");
@@ -11549,14 +11630,14 @@ fn bench1115_open_flush_sweep_rehearses_on_the_fake_and_a_dropped_ack_fails() {
     assert_eq!(unconfirmed.iter().map(|(_, v)| matches!(v, Verdict::Pass(_))).collect::<Vec<_>>(), [true, false], "{unconfirmed:?}");
     assert!(matches!(&unconfirmed[1].1, Verdict::Inconclusive(text) if text.contains("not runnable") && text.contains("EZSDR_SLOT_B_ATTENUATOR_CONFIRMED")), "{unconfirmed:?}");
     let one = fake_real(one_obx());
-    one.set_time_zero(false).unwrap();
+    one.set_time_now(0).unwrap();
     let verdicts = open_flush_sweep(&*one, &[1e6], 2, true);
     assert_eq!(verdicts.iter().map(|(_, v)| matches!(v, Verdict::Pass(_))).collect::<Vec<_>>(), [true, true, false]);
     assert!(matches!(&verdicts[2].1, Verdict::Inconclusive(text) if text.contains("not runnable") && text.contains("empty slot")), "{verdicts:?}");
     assert!(open_flush_decision(&verdicts, &[1e6], 2, false).contains("NOT RUNNABLE"), "the gated two-channel cell keeps the decision open");
     assert!(open_flush_decision(&verdicts, &[1e6], 2, true).contains("enable (3)"), "unless the owner waives it");
     let dropped = fake_real(FakeConfig { faults: vec![FakeFault::DropBurstAck], ..one_obx() });
-    dropped.set_time_zero(false).unwrap();
+    dropped.set_time_now(0).unwrap();
     let verdicts = open_flush_sweep(&*dropped, &[1e6], 1, true);
     assert!(matches!(&verdicts[0].1, Verdict::Fail(text) if text.contains("missing on positions [0]")), "{verdicts:?}");
     assert!(open_flush_decision(&verdicts, &[1e6], 1, false).contains("ask the owner again"));
@@ -12076,8 +12157,8 @@ impl Device for UntimedUnderflows {
     fn set_sources(&self, c: &str, t: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(c, t)
     }
-    fn set_time_zero(&self, p: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
-        self.inner.set_time_zero(p)
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -12482,10 +12563,10 @@ struct ArmFault {
     ignore: bool,
     /// `time_last_pps` answers 0 for ever: a device whose PPS never arrives.
     frozen: bool,
-    /// `set_time_next_pps` first resets the clock at once (`set_time_zero(false)`) and then arms correctly: the arm's value is right for the next edge, `time_now` is wrong before it.
+    /// `set_time_next_pps` first resets the clock at once (`set_time_now(0)`) and then arms correctly: the arm's value is right for the next edge, `time_now` is wrong before it.
     resets_clock: bool,
     delays: Mutex<Vec<Delay>>,
-    /// `time_last_pps` calls so far, and those since the last arm (`None` before one, and again after `set_time_zero`).
+    /// `time_last_pps` calls so far, and those since the last arm (`None` before one, and again after `set_time_now`).
     reads: Mutex<(usize, Option<usize>)>,
 }
 
@@ -12557,9 +12638,9 @@ impl Device for ArmFault {
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.inner.set_sources(clock, time)
     }
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), ezsdr_radio_uhd::DeviceError> {
+    fn set_time_now(&self, ticks: i64) -> Result<(), ezsdr_radio_uhd::DeviceError> {
         self.reads.lock().unwrap().1 = None;
-        self.inner.set_time_zero(at_next_pps)
+        self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, ezsdr_radio_uhd::DeviceError> {
         self.inner.time_now()
@@ -12593,7 +12674,7 @@ impl Device for ArmFault {
             return Ok(());
         }
         if self.resets_clock {
-            self.inner.set_time_zero(false)?;
+            self.inner.set_time_now(0)?;
         }
         self.inner.set_time_next_pps(ticks)
     }
@@ -12741,9 +12822,313 @@ fn rehearsal_hw_pps_arm_verdict_keeps_polling_after_a_late_first_read() {
 
 #[test]
 fn rehearsal_hw_pps_arm_verdict_reports_a_cleanup_that_fails() {
-    // UR-34: the cleanup `set_time_zero(false)` is a call like the others: its failure is a FAIL with its text, never dropped.
+    // UR-34: the cleanup `set_time_now(0)` is a call like the others: its failure is a FAIL with its text, never dropped.
     let device = fake(FakeConfig { faults: vec![FakeFault::Lost(Wall::from_millis(500))], ..FakeConfig::default() });
     let outcome = pps_arm_verdict_on_the_manual_clock(&*device, Wall::ZERO);
     let common::pps::Outcome::Fail(error) = outcome else { panic!("a device lost during the attempt fails: {outcome:?}") };
-    assert!(error.starts_with("the cleanup set_time_zero(false) failed"), "{error}");
+    assert!(error.starts_with("the cleanup set_time_now(0) failed"), "{error}");
+}
+
+// ---------------------------------------------------------------- D1, D2, D3: the time setting at one edge (UR-7a to UR-7e, UR-34)
+
+/// Fakes on one driven manual clock and their `Bundle`, as D1 and D2 build it from real devices. The clock is driven by the calling thread for the life of the rig.
+struct SetTimeRig {
+    bundle: Arc<ezsdr_radio_uhd::Bundle>,
+    fakes: Vec<Arc<FakeDevice>>,
+    _drive: ezsdr_radio_uhd::Driver,
+}
+
+fn set_time_rig(configs: Vec<FakeConfig>) -> SetTimeRig {
+    watch();
+    let host = ezsdr_radio_uhd::HostClock::manual();
+    let drive = host.drive();
+    let (fakes, bundle) = FakeDevice::bundle_on(configs, &host);
+    SetTimeRig { bundle, fakes, _drive: drive }
+}
+
+fn faulted(faults: Vec<FakeFault>) -> FakeConfig {
+    FakeConfig { faults, ..FakeConfig::default() }
+}
+
+fn chain_list() -> Vec<ezsdr_radio_uhd::OneDevice> {
+    vec![ezsdr_radio_uhd::OneDevice::new("a", "internal", "internal"), ezsdr_radio_uhd::OneDevice::new("b", "external", "external")]
+}
+
+fn d1_on(rig: &SetTimeRig) -> common::set_time::Report {
+    common::set_time::run(&rig.bundle, &chain_list(), "d1", "topology=chain", false)
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_healthy_passes_at_one_attempt() {
+    // UR-7a to UR-7c, UR-34: D1's helper on two healthy fakes: PASS, one attempt, both devices at the same edge (the comparison reads 0), the root's epoch PPS, nothing transmitted.
+    // One-line wrong change: a verdict that does not read the record or the epoch, or a line without its fields.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![])]);
+    let report = d1_on(&rig);
+    println!("{}", report.line);
+    assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+    for field in ["D1 topology=chain devices=2", "epoch=pps", "\"attempts\":1", "\"retried\":[]", "compare_ticks=0", "tx_streams=0", "VERDICT d1 PASS"] {
+        assert!(report.line.contains(field), "{field} in {}", report.line);
+    }
+    assert!(report.line.ends_with("VERDICT d1 PASS"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_a_late_arm_is_a_second_attempt_and_passes() {
+    // UR-7d: an arm of device 1 that lands an edge late costs the first attempt; the second passes, the record says so, and the verdict is PASS.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![FakeFault::ArmLate(1)])]);
+    let report = d1_on(&rig);
+    assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+    assert!(report.line.contains("\"attempts\":2"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_books_the_follower_lead_at_10_ms_on_both_sides() {
+    // UR-7c, UR-7e: a follower whose PPS leads device 0's by 5 ms passes, and the fresh comparison reads those 5 ms (1 000 000 ticks); one that leads by 10.000005 ms is refused by
+    // the procedure and the refusal reaches the line as a FAIL with its reason. One-line wrong change: a refusal turned INCONCLUSIVE, or the comparison not printed.
+    let inside = set_time_rig(vec![faulted(vec![]), faulted(vec![FakeFault::PpsOffset(-5_000_000)])]);
+    let report = d1_on(&inside);
+    assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+    assert!(report.line.contains("compare_ticks=1000000"), "{}", report.line);
+    let outside = set_time_rig(vec![faulted(vec![]), faulted(vec![FakeFault::PpsOffset(-10_000_005)])]);
+    let report = d1_on(&outside);
+    let common::set_time::Verdict::Fail(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.starts_with("UR-7: the devices did not take one PPS edge after 3 attempts") && reason.contains("device 1: time_now differs from device 0's by 2000001 ticks"), "{reason}");
+    assert!(report.line.contains("VERDICT d1 FAIL UR-7: the devices did not take one PPS edge"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_a_follower_with_no_pps_is_a_fail_naming_it() {
+    // UR-7c: a follower that sees no PPS never takes its arm: the refusal names it, and the verdict is FAIL, not INCONCLUSIVE.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![FakeFault::NoPps])]);
+    let report = d1_on(&rig);
+    let common::set_time::Verdict::Fail(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.starts_with("UR-7: the devices did not take one PPS edge") && reason.contains("device 1"), "{reason}");
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_a_failed_device_call_is_inconclusive() {
+    // UR-7d: a device call that fails ends the procedure with `UR-7: device <i>: <message>`; nothing was judged, so the verdict is INCONCLUSIVE, never a FAIL of the rule.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![FakeFault::LostOnCall("time_now", 0)])]);
+    let report = d1_on(&rig);
+    let common::set_time::Verdict::Inconclusive(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.starts_with("UR-7: device 1: "), "{reason}");
+    assert!(report.line.contains("VERDICT d1 INCONCLUSIVE UR-7: device 1: "), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_hw_time_set_never_transmits_and_a_tx_stream_is_a_fail() {
+    // UR-34: nothing in D1 or D2 transmits, and the helper checks it: a TX stream left open on the `Bundle` (by whatever else used it) fails the verdict.
+    // One-line wrong change: the check dropped, or reading only stream 0 of a Bundle whose stream is 3.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![])]);
+    assert_eq!(d1_on(&rig).line.matches("tx_streams=0").count(), 1);
+    for fake in &rig.fakes {
+        let transmitted: Vec<String> = fake.calls().into_iter().filter(|call| call.starts_with("tx_")).collect();
+        assert!(transmitted.is_empty(), "the helper made a transmit call: {transmitted:?}");
+    }
+    let open = set_time_rig(vec![faulted(vec![]), faulted(vec![])]);
+    open.bundle.tx_open(9, &[0]).unwrap();
+    let report = d1_on(&open);
+    let common::set_time::Verdict::Fail(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert_eq!(reason, "a TX stream (9) is open: the time setting never transmits");
+    assert!(report.line.contains("tx_streams=1"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_hw_time_set_one_device_external_and_internal_clock_variants() {
+    // UR-7, UR-34: D2's helper on one fake. `external`/`external` passes with the epoch PPS; `internal`/`external` (an unlocked oscillator, the fake drifting 100 ppm) passes with the
+    // epoch Arbitrary. Both print the later edges' increments (informational, never part of the verdict): three of them when the PPS goes on.
+    for (clock, time, epoch, drift) in [("external", "external", "pps", 0.0), ("internal", "external", "arbitrary", 100.0)] {
+        let rig = set_time_rig(vec![FakeConfig { drift_ppm: drift, ..FakeConfig::default() }]);
+        let list = [ezsdr_radio_uhd::OneDevice::new("x", clock, time)];
+        let report = common::set_time::run(&rig.bundle, &list, "d2", &format!("variant={clock}_{time}"), true);
+        println!("{}", report.line);
+        assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+        for field in [format!("D2 variant={clock}_{time} devices=1"), format!("epoch={epoch}"), "compare_ticks=none".to_owned(), "incr=[".to_owned(), "VERDICT d2 PASS".to_owned()] {
+            assert!(report.line.contains(&field), "{field} in {}", report.line);
+        }
+        let incr = report.line.split("incr=[").nth(1).unwrap().split(']').next().unwrap();
+        assert_eq!(incr.split(',').count(), 3, "three later edges: {}", report.line);
+    }
+}
+
+#[test]
+fn rehearsal_hw_time_set_one_device_without_a_pps_is_a_fail_and_reads_no_later_edge() {
+    // UR-7a: a device with no PPS edge is refused after three attempts, so the verdict is FAIL with the Authority's reason, and the later-edge reads never start (no `incr` field).
+    let rig = set_time_rig(vec![faulted(vec![FakeFault::NoPps])]);
+    let list = [ezsdr_radio_uhd::OneDevice::new("x", "external", "external")];
+    let report = common::set_time::run(&rig.bundle, &list, "d2", "variant=external_external", true);
+    let common::set_time::Verdict::Fail(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.starts_with("UR-7: the devices did not take one PPS edge after 3 attempts: no PPS edge on device 0"), "{reason}");
+    assert!(!report.line.contains("incr="), "{}", report.line);
+}
+
+/// Sets `fake`'s count `ms` milliseconds back at once, as a device that stepped after the Authority was built.
+fn set_back(fake: &FakeDevice, ms: i64) {
+    let now = fake.time_now().unwrap();
+    fake.set_time_now(now - ms * 200_000).unwrap();
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_a_late_divergence_is_judged_by_the_fresh_comparison() {
+    // UR-7c, UR-34: the follower's count is set back right after the Authority is built (a call on its leaf between `new` and the helper's reads), so the procedure passed and only the
+    // fresh comparison sees it: 9 ms behind is inside the 10 ms bound and passes (`compare_ticks` about 1 800 000), 11 ms is a FAIL by the comparison, not by the Authority's refusal.
+    // The tick-exact bound is `rehearsal_hw_time_set_verdict_books_every_threshold_on_both_sides`'s. One-line wrong change: the comparison not read, never judged, or judged against 100 ms.
+    let behind = |ms: i64| {
+        let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![])]);
+        let follower = rig.fakes[1].clone();
+        common::set_time::run_with(&rig.bundle, &chain_list(), "d1", "topology=chain", false, common::set_time::WIDTH_CAP, &move || set_back(&follower, ms))
+    };
+    let inside = behind(9);
+    assert_eq!(inside.verdict, common::set_time::Verdict::Pass, "{}", inside.line);
+    let compare: i64 = inside.line.split("compare_ticks=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!((1_700_000..=1_900_000).contains(&compare), "{}", inside.line);
+    let outside = behind(11);
+    let common::set_time::Verdict::Fail(reason) = &outside.verdict else { panic!("{}", outside.line) };
+    assert!(reason.contains("device 1's time_now is ") && reason.contains("ticks outside device 0's bracket (more than 2000000 ticks, 10 ms)"), "{reason}");
+    assert!(!outside.line.contains("refusal=") && outside.line.contains("\"attempts\":1") && outside.line.contains("VERDICT d1 FAIL device 1's time_now"), "{}", outside.line);
+}
+
+#[test]
+fn rehearsal_hw_time_set_an_unjudgeable_run_is_inconclusive_not_a_fail() {
+    // UR-7b, UR-7d: three devices whose `time_now` each takes 5 ms (`SlowTimeRead`) make device 0's bracket about 15 ms, wider than 10 ms, in every round of every attempt: the Authority
+    // refuses with the same text as for a mismatch, but no comparison was valid, so the verdict is INCONCLUSIVE. A follower with no PPS (a mismatch shown) stays a FAIL
+    // (`rehearsal_hw_time_set_two_devices_a_follower_with_no_pps_is_a_fail_naming_it`). One-line wrong change: every refusal a FAIL.
+    let slow = || faulted(vec![FakeFault::SlowTimeRead(Wall::ZERO)]);
+    let rig = set_time_rig(vec![slow(), slow(), slow()]);
+    let list =
+        [ezsdr_radio_uhd::OneDevice::new("a", "internal", "internal"), ezsdr_radio_uhd::OneDevice::new("b", "external", "external"), ezsdr_radio_uhd::OneDevice::new("c", "external", "external")];
+    let report = common::set_time::run(&rig.bundle, &list, "d1", "topology=chain", false);
+    let common::set_time::Verdict::Inconclusive(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.starts_with("UR-7: the devices did not take one PPS edge after 3 attempts: every read crossed an edge or was wider than 10 ms"), "{reason}");
+    assert!(report.line.contains("VERDICT d1 INCONCLUSIVE UR-7: the devices did not take one PPS edge"), "{}", report.line);
+}
+
+/// Sets `fake`'s count to `ms` milliseconds at once, as a device that was re-set after the Authority was built.
+fn set_to(fake: &FakeDevice, ms: i64) {
+    fake.set_time_now(ms * 200_000).unwrap();
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_stepped_off_the_epoch_together_is_a_fail() {
+    // UR-7c, UR-34: both counts are set to 500 ms right after the Authority is built, so they agree with each other but no longer count from the set edge. The fresh check compares
+    // each device's count with the host time since the set edge's bracket, so it FAILs; the follower-only divergence above is the pairwise comparison's.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![])]);
+    let fakes = rig.fakes.clone();
+    let report = common::set_time::run_with(&rig.bundle, &chain_list(), "d1", "topology=chain", false, common::set_time::WIDTH_CAP, &move || fakes.iter().for_each(|fake| set_to(fake, 500)));
+    println!("{}", report.line);
+    let common::set_time::Verdict::Fail(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.contains("since the set edge"), "{reason}");
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_a_slow_fresh_read_cannot_certify_stepped_counts() {
+    // UR-34: both counts are set to 500 ms after the Authority is built and device 1's reads take 5 ms. With the 10 ms cap the check is still fine enough and FAILs; with a cap of 4 ms the
+    // read is too wide to judge to 10 ms and the run is INCONCLUSIVE, naming the read, never a PASS or a FAIL it could not show. One-line wrong change: the read's width not checked.
+    let run = |cap: Wall| {
+        let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![FakeFault::SlowTimeRead(Wall::ZERO)])]);
+        let fakes = rig.fakes.clone();
+        common::set_time::run_with(&rig.bundle, &chain_list(), "d1", "topology=chain", false, cap, &move || fakes.iter().for_each(|fake| set_to(fake, 500)))
+    };
+    let prompt = run(common::set_time::WIDTH_CAP);
+    assert!(matches!(&prompt.verdict, common::set_time::Verdict::Fail(reason) if reason.contains("since the set edge")), "{}", prompt.line);
+    let wide = run(Wall::from_millis(4));
+    let common::set_time::Verdict::Inconclusive(reason) = &wide.verdict else { panic!("{}", wide.line) };
+    assert!(reason.starts_with("device 1's fresh time_now read took 5000 µs"), "{reason}");
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_a_wide_set_edge_bracket_is_inconclusive() {
+    // UR-34: the set edge's bracket is the polls' 1 ms here; with a cap of 0.5 ms it is too wide for the count check and the healthy run is INCONCLUSIVE, naming the bracket; with the
+    // 10 ms cap it passes (`rehearsal_hw_time_set_two_devices_healthy_passes_at_one_attempt`). One-line wrong change: the bracket's width not checked.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![])]);
+    let report = common::set_time::run_with(&rig.bundle, &chain_list(), "d1", "topology=chain", false, Wall::from_micros(500), &|| {});
+    let common::set_time::Verdict::Inconclusive(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.starts_with("the set edge's bracket is 1000 µs wide"), "{reason}");
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_a_failed_comparison_stays_a_fail_through_a_wide_bracket() {
+    // UR-34: the follower is 11 ms behind after construction, and the cap is 0.5 ms, under the set edge's 1 ms bracket: the count check is not judged, but the comparison already
+    // showed the mismatch, so the verdict is the comparison's FAIL, not INCONCLUSIVE. One-line wrong change: a wide bracket turning every verdict INCONCLUSIVE.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![])]);
+    let follower = rig.fakes[1].clone();
+    let report = common::set_time::run_with(&rig.bundle, &chain_list(), "d1", "topology=chain", false, Wall::from_micros(500), &move || set_back(&follower, 11));
+    let common::set_time::Verdict::Fail(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.contains("outside device 0's bracket"), "{reason}");
+}
+
+/// Lets `rig`'s manual clock run `ms` milliseconds, as a thread that waits does.
+fn pass_time(rig: &SetTimeRig, ms: u64) {
+    ezsdr_radio_uhd::Device::host(&*rig.bundle).sleep(Wall::from_millis(ms));
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_devices_a_failed_serial_read_is_inconclusive_before_any_call() {
+    // D1: a serial that cannot be read (a device lost before the run) leaves the pair unchecked: INCONCLUSIVE, naming the device, and no time or source call was made.
+    let rig = set_time_rig(vec![faulted(vec![]), faulted(vec![FakeFault::Lost(Wall::from_millis(5))])]);
+    pass_time(&rig, 10);
+    let report = d1_on(&rig);
+    let common::set_time::Verdict::Inconclusive(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.starts_with("device 1's serial read failed"), "{reason}");
+    for fake in &rig.fakes {
+        let made: Vec<String> = fake.calls().into_iter().filter(|call| call.starts_with("set_time") || call.starts_with("set_sources")).collect();
+        assert!(made.is_empty(), "no time or source call before the check: {made:?}");
+    }
+}
+
+#[test]
+fn rehearsal_hw_time_set_two_args_naming_one_device_are_inconclusive_before_any_call() {
+    // D1: two addresses can reach one motherboard (UHD returns the cached device), so both arms would set one counter and the comparison would read 0. The helper requires two
+    // distinct motherboard serials first: INCONCLUSIVE, naming the serial, and no time or source call was made.
+    let same = || FakeConfig { serial: "ONEBOARD".to_owned(), ..FakeConfig::default() };
+    let rig = set_time_rig(vec![same(), same()]);
+    let report = d1_on(&rig);
+    println!("{}", report.line);
+    let common::set_time::Verdict::Inconclusive(reason) = &report.verdict else { panic!("{}", report.line) };
+    assert!(reason.contains("the two args name one device") && reason.contains("ONEBOARD"), "{reason}");
+    for fake in &rig.fakes {
+        let made: Vec<String> = fake.calls().into_iter().filter(|call| call.starts_with("set_time") || call.starts_with("set_sources")).collect();
+        assert!(made.is_empty(), "no time or source call before the check: {made:?}");
+    }
+}
+
+fn reading(attempts: usize, ticks: &[i64], compare_ticks: Option<i64>) -> common::set_time::Reading {
+    // Each device is expected to hold between 2 000 000 and 2 100 000 ticks (10 to 10.5 ms since the set edge).
+    let counts = ticks.iter().map(|ticks| common::set_time::DeviceCount { width: Wall::from_millis(1), ticks: *ticks, expect_min: 2_000_000, expect_max: 2_100_000 }).collect();
+    common::set_time::Reading { attempts, counts, compare_ticks, edge_width: Wall::from_millis(1) }
+}
+
+#[test]
+fn rehearsal_hw_time_set_verdict_books_every_threshold_on_both_sides() {
+    // D3: the helper's verdict over synthetic readings at 200 MHz: at most 3 attempts (and at least 1); a fresh comparison of at most 10 ms (2 000 000 ticks); each device's count
+    // within 10 ms (2 000 000 ticks) of the host time since the set edge, `[expect_min, expect_max]`. One tick past a bound fails, the bound itself passes.
+    // One-line wrong change: a bound loosened by a tick, a count not read, or a comparison not read.
+    use common::set_time::judge;
+    const MCR: u64 = 200_000_000;
+    let with = |r: common::set_time::Reading| judge(MCR, &r);
+    assert_eq!(with(reading(1, &[2_050_000, 2_050_000], Some(0))), Ok(()));
+    assert_eq!(with(reading(3, &[2_050_000, 2_050_000], Some(2_000_000))), Ok(()), "three attempts and a comparison of exactly 10 ms pass");
+    assert!(with(reading(4, &[2_050_000], None)).unwrap_err().starts_with("4 attempts"), "attempts 4");
+    assert!(with(reading(0, &[2_050_000], None)).unwrap_err().starts_with("no attempt"), "attempts 0");
+    assert!(with(reading(1, &[2_050_000, 2_050_000], Some(2_000_001))).unwrap_err().contains("outside device 0's bracket"), "comparison one tick past 10 ms");
+    assert_eq!(with(reading(1, &[4_100_000, 0], None)), Ok(()), "a count exactly 10 ms past the expected maximum, or below the minimum, passes");
+    assert!(with(reading(1, &[4_100_001], None)).unwrap_err().starts_with("device 0: the count 4100001 ticks is not within 2000000 ticks"), "one tick past the maximum plus 10 ms");
+    assert!(with(reading(1, &[2_050_000, -1], None)).unwrap_err().starts_with("device 1: the count -1 ticks"), "one tick below the minimum less 10 ms");
+    assert!(with(reading(1, &[100_000_000, 100_000_000], Some(0))).unwrap_err().contains("it does not count from the set edge"), "both counts stepped to 500 ms agree with each other and fail");
+}
+
+#[test]
+fn rehearsal_hw_time_set_verdict_cannot_judge_the_counts_through_a_wide_bracket() {
+    // D3: the count check resolves 10 ms only while the set edge's bracket and each fresh read's are at most 10 ms (`WIDTH_CAP`): exactly 10 ms is judged, one nanosecond more is not.
+    // One-line wrong change: the cap off by one, or only one of the two widths checked.
+    use common::set_time::{WIDTH_CAP, unjudgeable};
+    let mut r = reading(1, &[2_050_000, 2_050_000], Some(0));
+    r.edge_width = WIDTH_CAP;
+    r.counts[1].width = WIDTH_CAP;
+    assert_eq!(unjudgeable(&r, WIDTH_CAP), None);
+    r.edge_width = WIDTH_CAP + Wall::from_nanos(1);
+    assert!(unjudgeable(&r, WIDTH_CAP).unwrap().starts_with("the set edge's bracket is 10000 µs wide"));
+    r.edge_width = WIDTH_CAP;
+    r.counts[1].width = WIDTH_CAP + Wall::from_nanos(1);
+    assert!(unjudgeable(&r, WIDTH_CAP).unwrap().starts_with("device 1's fresh time_now read took 10000 µs"));
 }

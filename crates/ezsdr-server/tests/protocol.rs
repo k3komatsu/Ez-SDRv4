@@ -1640,7 +1640,7 @@ fn ea_07_the_uhd_authority_takes_the_binding_s_sources() {
     // UR-6, UR-7: the server builds the Authority with the binding's sources; the time
     // source sets the device's time at the next PPS (Review L, L13).
     use ezsdr_kernel::time::EpochRef;
-    let set_by = "ezsdr.radio.uhd.set_time_unknown_pps:addr=192.0.2.1".to_owned();
+    let set_by = "ezsdr.radio.uhd.set_time_next_pps:addr=192.0.2.1".to_owned();
     for (clock_source, epoch) in [("external", EpochRef::Pps { set_by: set_by.clone() }), ("internal", EpochRef::Arbitrary { set_by: set_by.clone() })] {
         let temp = TempDir::new("uhd-sources");
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Manual, ..FakeConfig::default() }));
@@ -1657,8 +1657,13 @@ fn ea_07_the_uhd_authority_takes_the_binding_s_sources() {
         assert_eq!(root_epoch, epoch, "{clock_source}");
         let calls = device.calls();
         assert!(calls.iter().any(|c| *c == format!("set_sources {clock_source} external")), "{calls:?}");
-        assert!(calls.iter().any(|c| c == "set_time_zero pps"), "{calls:?}");
-        finish(&mut server);
+        assert!(calls.iter().any(|c| c == "set_time_next_pps 0"), "the time is set at one PPS edge: {calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("unknown_pps")), "{calls:?}");
+        // The radio is built before the Authority here: its `time_check` rows are written once the Authority exists (UR-30).
+        let (manifest, _) = finish(&mut server);
+        let usrp = EventSource::Node { node: ResourceId::parse("usrp").unwrap() };
+        let rows = manifest.section(&usrp, "ezsdr.radio.uhd.device").expect("the UHD device section");
+        assert_eq!(rows[0]["time_check"]["method"], "next_pps", "{rows}");
     }
 }
 
@@ -1726,8 +1731,64 @@ fn ea_07_a_reference_that_does_not_lock_refuses_the_connect_with_its_reason() {
     let (mut server, opened) = unlocking_server(&temp.0, &[0, 1]);
     let error = err(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0() }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
-    assert!(error.message.starts_with(UNLOCKED), "{}", error.message);
+    assert!(error.message.starts_with(UNLOCKED) && error.message.contains("succeeds (device 0: "), "{}", error.message);
     assert_eq!(opened.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn ea_07_a_fake_without_a_pps_is_refused_with_the_ur_7_text_and_not_reopened() {
+    // UR-7d: the time cannot be set at one PPS edge (no PPS reaches the device): Connect is refused with UR-7's text, and the device is not opened again (the reopen is for a reference
+    // that did not lock, `REFERENCE_DID_NOT_LOCK`, and nothing else).
+    let temp = TempDir::new("uhd-no-pps");
+    let opened = Arc::new(AtomicU64::new(0));
+    let count = opened.clone();
+    let open: ezsdr_server::OpenDevice = Arc::new(move |_args: &str| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(Arc::new(FakeDevice::new(FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Manual, faults: vec![ezsdr_radio_uhd::FakeFault::NoPps], ..FakeConfig::default() })) as Arc<dyn Device>)
+    });
+    let mut server = Server::new(Config { open_device: Some(open), ..config(&temp.0) });
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external"]);
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0() }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(error.message, "EA-7: radio: UR-7: the devices did not take one PPS edge after 3 attempts: no PPS edge on device 0 within 1100 ms");
+    assert_eq!(opened.load(Ordering::SeqCst), 1, "no reopen");
+}
+
+#[test]
+fn ea_07_the_reopen_with_an_external_pps_carries_the_replacement_s_time_check() {
+    // UR-7, UR-30: the first open's reference does not lock, the replacement's does and its time is set at one PPS edge: the Manifest has the reopen and a `time_check` of the one-edge procedure. (It cannot tell the replacement's record from the first open's: the Authority is built on a thread that does not drive the clock, so the attempts of neither can be pinned.)
+    let temp = TempDir::new("uhd-reopen-pps");
+    let (mut server, opened) = unlocking_server(&temp.0, &[0]);
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external"]);
+    let Response::Connected { .. } = ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0() }, Vec::new())) else { panic!("connect") };
+    assert_eq!(opened.load(Ordering::SeqCst), 2);
+    let (manifest, _) = finish(&mut server);
+    let usrp = EventSource::Node { node: ResourceId::parse("usrp").unwrap() };
+    let timing = manifest.section(&usrp, "ezsdr.radio.uhd.timing").expect("the UHD timing section");
+    assert!(timing.as_array().unwrap().iter().any(|r| r["what"] == "reopened_on_unlock"), "{timing}");
+    let rows = manifest.section(&usrp, "ezsdr.radio.uhd.device").expect("the UHD device section");
+    assert_eq!(rows[0]["time_check"]["method"], "next_pps", "the one-edge procedure's record: {rows}");
+}
+
+#[test]
+fn ea_07_a_connect_refused_before_prepare_still_records_the_time_check() {
+    // UR-30: the Run ends at Validate or Plan, so the UHD fragment's `prepare` and `cleanup` never run; the Manifest written by the server still has the time check.
+    let temp = TempDir::new("uhd-before-prepare");
+    let (mut server, _opened) = fake_server(&temp.0);
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external"]);
+    let initial = Some(BTreeMap::from([("radio".to_owned(), ResourceInit { rx: vec![StreamInit { sample_rate: Some(1.0e9), ..numbered(0, &[0]) }], tx: Vec::new() })]));
+    let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial }, Vec::new());
+    let error = err(handled);
+    assert_eq!(error.kind, ErrorKind::Ended, "{}", error.message);
+    assert!(matches!(&error.termination, Some(Termination::Failed { stage: Stage::Validate | Stage::Plan, .. })), "refused before any prepare: {:?}", error.termination);
+    let written: Manifest = serde_json::from_str(&std::fs::read_to_string(server.dir().unwrap().join("manifest.json")).unwrap()).unwrap();
+    let usrp = EventSource::Node { node: ResourceId::parse("usrp").unwrap() };
+    let rows = written.section(&usrp, "ezsdr.radio.uhd.device").expect("the UHD device section");
+    assert_eq!(rows[0]["time_check"]["method"], "next_pps", "{rows}");
 }
 
 #[test]

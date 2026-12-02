@@ -474,7 +474,7 @@ impl UhdRig {
         let clocks = Arc::new(ClockRegistry::new());
         // One `Bundle` for the Authority and the radio, as the server builds it (UR-4).
         let bundle = ezsdr_radio_uhd::Bundle::one(device.clone());
-        let authority = DeviceAuthority::new(bundle.clone(), clocks.clone(), "internal", "internal", "type=fake").unwrap_or_else(|error| {
+        let authority = DeviceAuthority::new(bundle.clone(), clocks.clone(), &[ezsdr_radio_uhd::OneDevice::internal("type=fake")]).unwrap_or_else(|error| {
             // The Authority's first read has a real-time bound (UR-7, 5 s): an expiry is the host's, so it is a marker (note 51 §6.2).
             if error.contains("did not come within") {
                 infra::infra(&format!("the rig's Authority: {error}"));

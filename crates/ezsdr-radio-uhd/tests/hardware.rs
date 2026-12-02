@@ -28,8 +28,17 @@ fn args() -> String {
 }
 
 fn usrp() -> Arc<dyn Device> {
+    usrp_at(&args())
+}
+
+fn usrp_at(args: &str) -> Arc<dyn Device> {
     // Inside a record run the handle is guarded: after the record's latch holds, no device is opened and no call reaches one.
-    measurement::guard_open(|| ezsdr_radio_uhd::open(&args()).expect("the USRP opens"))
+    measurement::guard_open(|| ezsdr_radio_uhd::open(args).expect("the USRP opens"))
+}
+
+/// The second device of D1 and D2 (O5): read here only, and handed to the helpers as an argument string.
+fn args1() -> String {
+    std::env::var("EZSDR_UHD_ARGS1").expect("EZSDR_UHD_ARGS1 names the second device, e.g. addr=192.168.40.3")
 }
 
 #[test]
@@ -74,7 +83,7 @@ fn hw_b1_probe() {
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_b2_authority() {
     let device = usrp();
-    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", &args()).unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), &[ezsdr_radio_uhd::OneDevice::internal(&args())]).unwrap();
     let (time, root) = (authority.time(), authority.root());
     let mut late = Vec::new();
     for _ in 0..100 {
@@ -323,7 +332,7 @@ fn hw_b9_usrp2_probe() {
 fn raw() -> Arc<dyn Device> {
     let device = usrp();
     set_sources_with_pll_retries(&*device, "internal", "internal").unwrap();
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     std::thread::sleep(Wall::from_millis(100));
     device
 }
@@ -742,7 +751,7 @@ fn raw_uhd() -> Arc<ezsdr_radio_uhd::UhdDevice> {
         }
     }
     set_sources_with_pll_retries(&*device, "internal", "internal").unwrap();
-    device.set_time_zero(false).unwrap();
+    device.set_time_now(0).unwrap();
     std::thread::sleep(Wall::from_millis(100));
     device
 }
@@ -1226,7 +1235,7 @@ fn hw_b9_transmit_only_session() {
 fn hw_b2_drift_60s() {
     // UR-8's INFERRED drift bound: the device against the host over 60 s, every 10 s.
     let device = usrp();
-    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), "internal", "internal", &args()).unwrap();
+    let authority = DeviceAuthority::new(ezsdr_radio_uhd::Bundle::one(device.clone()), Arc::new(ClockRegistry::new()), &[ezsdr_radio_uhd::OneDevice::internal(&args())]).unwrap();
     let (time, root) = (authority.time(), authority.root());
     let begun = Instant::now();
     let (ours, theirs) = (time.now(root).unwrap().ticks_in(root).unwrap(), device.time_now().unwrap());
@@ -4293,4 +4302,39 @@ fn hw_pps_arm_applies_at_the_next_edge() {
         common::pps::Outcome::Fail(error) => panic!("A10 VERDICT: FAIL: {error}"),
         common::pps::Outcome::Inconclusive(reason) => panic!("A10 VERDICT: INCONCLUSIVE (a scheduling delay, not a FAIL): {reason}"),
     }
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_time_set_two_devices() {
+    // UR-7a to UR-7e, UR-34, D1: two USRPs (`EZSDR_UHD_ARGS` is device 0, `EZSDR_UHD_ARGS1` device 1) on one 10 MHz and one PPS, their time set at one PPS edge by
+    // `DeviceAuthority::new` itself (not `from_binding`, which refuses more than one device until 8b-4). `EZSDR_UHD_TOPOLOGY` is `chain` (the default: device 0 on its
+    // `internal` sources and device 1 on `external`, cabled from device 0's outputs) or `distributor` (both `external`). Nothing transmits. The line printed ends in
+    // `VERDICT d1 PASS|FAIL <reason>|INCONCLUSIVE <reason>`; the test fails unless it is PASS.
+    let (list, label) = match std::env::var("EZSDR_UHD_TOPOLOGY").as_deref() {
+        Ok("distributor") => (vec![ezsdr_radio_uhd::OneDevice::new(&args(), "external", "external"), ezsdr_radio_uhd::OneDevice::new(&args1(), "external", "external")], "topology=distributor"),
+        _ => (vec![ezsdr_radio_uhd::OneDevice::new(&args(), "internal", "internal"), ezsdr_radio_uhd::OneDevice::new(&args1(), "external", "external")], "topology=chain"),
+    };
+    let bundle = Arc::new(ezsdr_radio_uhd::Bundle::new(vec![usrp(), usrp_at(&args1())]).expect("the two devices form one Bundle"));
+    common::set_time::run(&bundle, &list, "d1", label, false).finish();
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_time_set_one_device_with_an_external_pps() {
+    // UR-7a, UR-7e, UR-34, D2: one USRP (`EZSDR_UHD_ARGS1`) alone in its `Bundle`, its PPS from device 0 (`EZSDR_UHD_ARGS`, opened first and left idle as the source: its REF and
+    // PPS outputs are on while it is open), set at one edge as `external`/`external` (epoch PPS) and as `internal`/`external` (an unlocked oscillator, epoch Arbitrary). Each
+    // variant prints a line ending in `VERDICT d2 ...` and the increments of up to three later latches (`incr`, informational: later latches are inexact). Nothing transmits.
+    let source = usrp();
+    // The source's state is printed first: a device-1 refusal with no PPS is then told from a source that never put a signal out (the outputs themselves are the owner's check, bench snippet).
+    println!("D2 source args={} ref_locked={:?} describe={}", args(), source.ref_locked(), source.describe());
+    let bundle = Arc::new(ezsdr_radio_uhd::Bundle::new(vec![usrp_at(&args1())]).expect("the device forms a Bundle"));
+    let reports: Vec<_> = [("external", "external"), ("internal", "external")]
+        .into_iter()
+        .map(|(clock, time)| common::set_time::run(&bundle, &[ezsdr_radio_uhd::OneDevice::new(&args1(), clock, time)], "d2", &format!("variant={clock}_{time}"), true))
+        .collect();
+    for report in &reports {
+        println!("{}", report.line);
+    }
+    assert!(reports.iter().all(|report| report.verdict == common::set_time::Verdict::Pass), "a variant did not pass: see the VERDICT lines");
 }

@@ -58,6 +58,7 @@ pub mod rig;
 pub mod run;
 pub mod s4bench;
 pub mod s9bench;
+pub mod set_time;
 pub mod tone;
 pub mod txp_b3;
 pub use run::{Declared, Expect, Run, capture_markers};
@@ -462,7 +463,8 @@ pub fn assembly_with_authority(
         _ => one.args.clone(),
     };
     // UR-7: the reference PLL misses its lock on about 4% of opens (handoff §6.2); try up to three more times, a second apart.
-    let authority = open_with_pll_retries(|| DeviceAuthority::new(bundle.clone(), clocks.clone(), &one.clock_source, &one.time_source, &authority_args), 3, Wall::from_secs(1)).unwrap();
+    let authority =
+        open_with_pll_retries(|| DeviceAuthority::new(bundle.clone(), clocks.clone(), &[ezsdr_radio_uhd::OneDevice { args: authority_args.clone(), ..one.clone() }]), 3, Wall::from_secs(1)).unwrap();
     let mut clean = radio.clone();
     clean.selector.remove(&Ident::parse("authority_args").unwrap());
     let mut providers: BTreeMap<Ident, Box<dyn Provider>> = BTreeMap::new();
@@ -517,6 +519,7 @@ pub fn set_sources_with_pll_retries(device: &dyn Device, clock: &str, time: &str
 
 /// `set_sources_with_pll_retries` with the retries `pause` apart.
 pub fn set_sources_with_pll_retries_every(device: &dyn Device, clock: &str, time: &str, pause: Wall) -> Result<(), String> {
+    // `DeviceAuthority::new`'s `sources_error` (authority.rs) is the source of truth for the text; this probe helper is keyed on its `REFERENCE_DID_NOT_LOCK` prefix only.
     open_with_pll_retries(
         || {
             device

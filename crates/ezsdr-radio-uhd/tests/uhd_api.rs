@@ -210,7 +210,7 @@ fn same_declaration(header: &str, source: &str, name: &str) -> Result<(), String
 
 /// Both PPS declarations of UR-3, each against its C prototype.
 fn pps_declarations_match(header: &str, source: &str) -> Result<(), String> {
-    for name in ["uhd_usrp_get_time_last_pps", "uhd_usrp_set_time_next_pps"] {
+    for name in ["uhd_usrp_get_time_last_pps", "uhd_usrp_set_time_next_pps", "uhd_usrp_set_time_now"] {
         same_declaration(header, source, name)?;
     }
     Ok(())
@@ -238,6 +238,8 @@ fn ur_03_the_header_check_rejects_a_moved_mboard_and_a_u32() {
     // The pure comparison on literal copies of the two declarations, so that it runs without
     // an installed header: a moved `mboard`, a `u32` mboard and another return type each fail.
     let header = concat!(
+        "UHD_API uhd_error uhd_usrp_set_time_now(\n",
+        "    uhd_usrp_handle h, int64_t full_secs, double frac_secs, size_t mboard);\n",
         "UHD_API uhd_error uhd_usrp_get_time_last_pps(\n",
         "    uhd_usrp_handle h, size_t mboard, int64_t* full_secs_out, double* frac_secs_out);\n",
         "//! Set the time\n",
@@ -245,6 +247,7 @@ fn ur_03_the_header_check_rejects_a_moved_mboard_and_a_u32() {
         "    uhd_usrp_handle h, int64_t full_secs, double frac_secs, size_t mboard);\n",
     );
     let source = concat!(
+        "pub fn uhd_usrp_set_time_now(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error;\n",
         "pub fn uhd_usrp_get_time_last_pps(h: uhd_usrp_handle, mboard: usize, full_secs_out: *mut i64, frac_secs_out: *mut f64) -> uhd_error;\n",
         "pub fn uhd_usrp_set_time_next_pps(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error;\n",
     );

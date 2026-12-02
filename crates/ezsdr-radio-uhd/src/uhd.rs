@@ -147,7 +147,6 @@ mod ffi {
         // `uhd/usrp/usrp.h:357-358`, `:371-372` (UHD 4.10): `mboard` is second in the getter and last in the setter.
         pub fn uhd_usrp_get_time_last_pps(h: uhd_usrp_handle, mboard: usize, full_secs_out: *mut i64, frac_secs_out: *mut f64) -> uhd_error;
         pub fn uhd_usrp_set_time_next_pps(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error;
-        pub fn uhd_usrp_set_time_unknown_pps(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64) -> uhd_error;
         pub fn uhd_usrp_set_command_time(h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error;
         pub fn uhd_usrp_clear_command_time(h: uhd_usrp_handle, mboard: usize) -> uhd_error;
         pub fn uhd_usrp_set_clock_source(h: uhd_usrp_handle, clock_source: *const c_char, mboard: usize) -> uhd_error;
@@ -868,16 +867,11 @@ impl Device for UhdDevice {
         }
     }
 
-    fn set_time_zero(&self, at_next_pps: bool) -> Result<(), DeviceError> {
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        let (full, frac) = to_time_spec(ticks, self.mcr);
         let _control = lock(&self.control);
-        // SAFETY: plain calls on the device handle.
-        unsafe {
-            if at_next_pps {
-                self.check_usrp("uhd_usrp_set_time_unknown_pps", uhd_usrp_set_time_unknown_pps(self.usrp, 0, 0.0), false)
-            } else {
-                self.check_usrp("uhd_usrp_set_time_now", uhd_usrp_set_time_now(self.usrp, 0, 0.0, 0), false)
-            }
-        }
+        // SAFETY: plain call on the device handle, under the control mutex through the error text's read.
+        unsafe { self.check_usrp("uhd_usrp_set_time_now", uhd_usrp_set_time_now(self.usrp, full, frac, 0), false) }
     }
 
     fn time_now(&self) -> Result<i64, DeviceError> {
@@ -1985,6 +1979,8 @@ mod ffi_tests {
     static PPS_GET_MBOARDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     /// The `(full, frac, mboard)` each replaced setter was called with.
     static PPS_SET_ARGS: Mutex<Vec<(i64, f64, usize)>> = Mutex::new(Vec::new());
+    /// The `(full, frac, mboard)` each replaced `uhd_usrp_set_time_now` was called with.
+    static TIME_NOW_SET_ARGS: Mutex<Vec<(i64, f64, usize)>> = Mutex::new(Vec::new());
     /// The `(full, frac)` the replaced getter writes when its scripted call succeeds.
     static PPS_GET_ANSWER: Mutex<(i64, f64)> = Mutex::new((0, 0.0));
     /// The code both replaced calls answer.
@@ -2005,6 +2001,7 @@ mod ffi_tests {
     fn reset_pps() {
         lock(&PPS_GET_MBOARDS).clear();
         lock(&PPS_SET_ARGS).clear();
+        lock(&TIME_NOW_SET_ARGS).clear();
         *lock(&PPS_GET_ANSWER) = (0, 0.0);
         PPS_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
         lock(&PPS_LOCK_RECORDS).clear();
@@ -2065,6 +2062,13 @@ mod ffi_tests {
     extern "C" fn uhd_usrp_set_time_next_pps(_h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error {
         lock(&PPS_SET_ARGS).push((full_secs, frac_secs, mboard));
         record_pps_lock("setter");
+        PPS_CODE.load(Ordering::SeqCst)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_usrp_set_time_now(_h: uhd_usrp_handle, full_secs: i64, frac_secs: f64, mboard: usize) -> uhd_error {
+        lock(&TIME_NOW_SET_ARGS).push((full_secs, frac_secs, mboard));
+        record_pps_lock("now");
         PPS_CODE.load(Ordering::SeqCst)
     }
 
@@ -2383,6 +2387,19 @@ mod ffi_tests {
         assert!(lock(&PPS_GET_MBOARDS).is_empty(), "the setter made no getter call");
     }
 
+    #[test]
+    fn ur_03_uhd_set_time_now_call_shape() {
+        // UR-3: the immediate setter's mboard is last (0) and a tick is sent as `full = t / mcr`, `frac = (t mod mcr) / mcr`: a `full` passed in `mboard`'s place would be recorded as 3,
+        // a dropped fraction as 0.0, and ticks passed as seconds as a huge `full`.
+        let _test = lock(&TEST_LOCK);
+        reset_pps();
+        let device = dummy(1);
+        device.set_time_now(3 * 200_000_000 + 50_000_000).unwrap();
+        device.set_time_now(0).unwrap();
+        assert_eq!(*lock(&TIME_NOW_SET_ARGS), [(3, 0.25, 0), (0, 0.0, 0)], "the setter's arguments");
+        assert!(lock(&PPS_SET_ARGS).is_empty() && lock(&PPS_GET_MBOARDS).is_empty(), "no PPS call was made");
+    }
+
     fn assert_pps_error(call: &str, code: uhd_error, lost: bool, error: &DeviceError) {
         assert!(error.message.contains(call), "{}", error.message);
         assert!(error.message.contains(&format!("UHD error {code}")), "{}", error.message);
@@ -2393,7 +2410,7 @@ mod ffi_tests {
 
     #[test]
     fn ur_03_uhd_pps_calls_report_the_handles_error_text_and_keep_lost() {
-        // UR-3: RUNTIME and EXCEPT are not a loss, IO is; both calls read the text from the
+        // UR-3: RUNTIME and EXCEPT are not a loss, IO is; the three calls read the text from the
         // handle they were made on, and a leaf names no device in its error.
         let _test = lock(&TEST_LOCK);
         reset_pps();
@@ -2402,12 +2419,13 @@ mod ffi_tests {
             PPS_CODE.store(code, Ordering::SeqCst);
             assert_pps_error("uhd_usrp_get_time_last_pps", code, lost, &device.time_last_pps().unwrap_err());
             assert_pps_error("uhd_usrp_set_time_next_pps", code, lost, &device.set_time_next_pps(0).unwrap_err());
+            assert_pps_error("uhd_usrp_set_time_now", code, lost, &device.set_time_now(0).unwrap_err());
         }
     }
 
     #[test]
     fn uhd_pps_calls_hold_the_control_mutex_through_the_error_read() {
-        // UR-3: both calls hold the device's control mutex through the C call and the
+        // UR-3: the three calls hold the device's control mutex through the C call and the
         // error-text read. Each replaced stub records the mutex's state from the calling
         // thread (`try_lock` fails while it is held); a second thread meets the error-text
         // stub at a barrier and probes the mutex while that stub's thread is parked (so its
@@ -2419,7 +2437,7 @@ mod ffi_tests {
         LAST_ERROR_PROBE.store(true, Ordering::SeqCst);
         PPS_CODE.store(UHD_ERROR_RUNTIME, Ordering::SeqCst);
         for round in 0..20 {
-            for call in ["getter", "setter"] {
+            for call in ["getter", "setter", "now"] {
                 lock(&PPS_LOCK_RECORDS).clear();
                 *lock(&PPS_OTHER_HELD) = None;
                 let meet = Arc::new(Barrier::new(2));
@@ -2444,7 +2462,8 @@ mod ffi_tests {
                 };
                 let (name, error) = match call {
                     "getter" => ("uhd_usrp_get_time_last_pps", device.time_last_pps().map(|_| ())),
-                    _ => ("uhd_usrp_set_time_next_pps", device.set_time_next_pps(0)),
+                    "setter" => ("uhd_usrp_set_time_next_pps", device.set_time_next_pps(0)),
+                    _ => ("uhd_usrp_set_time_now", device.set_time_now(0)),
                 };
                 assert!(error.unwrap_err().message.contains(name), "round {round}: {call}");
                 other.join().unwrap();

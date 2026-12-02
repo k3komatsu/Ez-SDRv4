@@ -503,15 +503,13 @@
  },
  {
   "id": "U07",
-  "name": "the device's time zeroed before its sources are set",
+  "name": "the one-edge time setting runs before the sources are set (UR-7: the procedure follows `set_sources`)",
   "file": "crates/ezsdr-radio-uhd/src/authority.rs",
-  "old": "        device.set_sources(clock_source, time_source).map_err(|e| {",
-  "new": "        device.set_time_zero(time_source != \"internal\").map_err(|e| format!(\"UR-7: {e}\"))?;\n        device.set_sources(clock_source, time_source).map_err(|e| {",
+  "old": "        for (i, one) in devices.iter().enumerate() {",
+  "new": "        crate::set_time::set_time_at_one_edge(&device)?;\n        for (i, one) in devices.iter().enumerate() {",
   "crate": "ezsdr-radio-uhd",
-  "test_bin": "fake",
-  "filter": "ur_07_the_time_is_set_at_the_next_pps_with_an_external_source",
-  "old2": "        device.set_time_zero(time_source != \"internal\").map_err(|e| format!(\"UR-7: {e}\"))?;\n        let mcr",
-  "new2": "        let mcr"
+  "test_bin": "lib",
+  "filter": "ur_07a_n2_healthy_passes_at_one_edge_and_both_devices_read_the_same_latch"
  },
  {
   "id": "U08",
@@ -862,8 +860,8 @@
   "id": "R09",
   "name": "the server's UHD Authority ignores the binding's time_source (L13)",
   "file": "crates/ezsdr-server/src/catalogue.rs",
-  "old": "&time_source, &args",
-  "new": "\"internal\", &args",
+  "old": "std::slice::from_ref(&one)",
+  "new": "&[ezsdr_radio_uhd::OneDevice::new(&one.args, &one.clock_source, \"internal\")]",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_the_uhd_authority_takes_the_binding_s_sources"
