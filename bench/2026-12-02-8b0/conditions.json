@@ -1,0 +1,18 @@
+{
+  "session": "2026-12-02-8b0",
+  "dates": ["2026-12-02"],
+  "commit": "ba1af1d7 (<COMMIT2>); sync_check and tx_packet_probe built from plan/phase8/tools/sync_check at ba1af1d7 into ~/.cache/ezsdr-bench/2026-12-02-8b0 (selftest ok)",
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    { "id": "#2", "role": "A1 (source in E-2)", "serial": "347D541", "fpga": "39.3", "slot_a": "UBX-160 v2 (32BC76F, moved back from #1 slot B in D)", "addr": "192.168.47.37", "nic": "enp1s0f0np0" },
+    { "id": "#1", "role": "A2", "serial": "347D545", "fpga": "39.3", "slot_a": "OBX", "slot_b": "empty", "addr": "192.168.40.36", "nic": "enp1s0f1np1" },
+    { "id": "X310 (third, transmitter)", "serial": "34AF695", "slot_a": "UBX-160 v2", "addr": "192.168.40.35", "nic": "enp1s0f2np2 (192.168.45.10/24 by bench-host.sh --apply; a /32 host route 192.168.40.35 via enp1s0f2np2 for the session, removed at the end)", "fpga": "found with a UHD 4.7 HG image (radio block revision 0, refused by UHD 4.10); written with UHD 4.10's usrp_x310_fpga_HG.bit for the session (owner OK), written back with UHD 4.7's HG image (x3xx_x310_fpga_default-gc37b318, sha256 from the v4.7.0.0 manifest) at the end and checked (UHD 4.10 refuses it again)", "notes": "TX and RX LO did not lock until the UBX was reseated (power cycle alone did not help); clock internal, no 10 MHz/PPS" }
+  ],
+  "reference": { "E-1": "OctoClock-G (internal GPSDO) 10 MHz and PPS -> #1 and #2 REF IN / PPS IN; X310 not connected", "E-2": "#2 REF OUT -> #1 REF IN, #2 PPS OUT -> #1 PPS IN; #2 inputs empty; OctoClock off", "cables": "SMA coax, 50 cm each (owner)" },
+  "rf": { "wiring": "X310 slot A TX/RX -> >=30 dB attenuator (before the splitter) -> 2-way splitter -> 50 cm each -> #1 OBX RX2 and #2 UBX RX2; no antenna; #1/#2 TX/RX unconnected", "attenuator_model": "not recorded (owner)", "splitter_model": "not recorded (owner)", "owner_confirmed": ["13:56 (E-1)", "after the UBX reseat (E-1)", "14:22 (E-2, after the 10 MHz/PPS change)"], "tx": { "frequency_hz": 1000000000, "gain_db": 0, "rate_sps": 50000000, "waveform": "Gaussian PN, |x| <= 0.45, 4 200 000 samples (bench.md E1)" } },
+  "levels": "lvl.log: at RX gain 0 dB the signal was 3.4-4.4x the floor (owner chose to raise the S6 receive gain); at RX gain 20 dB floor rms 0.00043/0.00049 (#1/#2), signal rms 0.0111-0.0151, peak <= 0.056 in E-1 and E-2. S6 ran at --gain 20 (bench.md said 0)",
+  "host_load": "1-min load < 0.3 throughout",
+  "power_cycles": "X310: after each FPGA write and once more (ref_locked false); UBX reseat",
+  "items": ["E-1: S3 --star x10, level, S6 --star x10", "E-2: S6 (daisy chain) x10"],
+  "invalid_logs": ["s6-tx-e1.log, s6-tx-e1b.log, s6-tx-e1c.log: TX LO unlocked, nothing transmitted", "lvl-e1-sig-*.fc32 (first): taken while TX had exited; equal to the floor"]
+}

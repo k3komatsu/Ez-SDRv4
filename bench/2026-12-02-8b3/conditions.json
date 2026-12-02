@@ -1,0 +1,11 @@
+{
+  "session": "2026-12-02-8b3",
+  "dates": ["2026-12-02"],
+  "commit": "33154920 (work/8b3, not on main): crates/ezsdr-radio-uhd/tests/hardware.rs hw_time_set_two_devices (D1); built from a git archive snapshot in ~/.cache/ezsdr-bench/2026-12-02-8b3src with its own cargo volume",
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [ { "device": 0, "id": "#2", "serial": "347D541", "addr": "192.168.47.37" }, { "device": 1, "id": "#1", "serial": "347D545", "addr": "192.168.40.36" } ],
+  "reference": { "distributor": "OctoClock-G (internal GPSDO) to both (same cabling as 2026-12-02-8b0 E-1)", "chain": "#2 REF/PPS OUT -> #1 REF/PPS IN (E-2 cabling)", "cables": "SMA coax, 50 cm" },
+  "transmit": "none (the test opens no transmit stream; tx_streams=0 in every line)",
+  "items": ["D1 distributor x10", "D1 chain x10", "negative control: #1 PPS IN unplugged by the owner, D1 x1 (expected FAIL), replugged, D1 x1"],
+  "invalid_logs": []
+}

@@ -485,3 +485,14 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - C7：両盤 13 cell とも PASS（contract）．S4：両盤とも全 cell が owner の基準を満たし，読み直しから再開まで約 68 ms（1 MS/s は約 74 ms），最大 74.6 ms で D5 の 140 ms 以下．S9：両盤 160 trial とも pass．
 - 8b：S3 10/10 PASS（lock 45〜123 ms，`tnow_delta` 0），S4b は PPS の出力なしで 10/10 REFUSED，S4c 10/10 PASS，S5a は源を開き直すと従が約 580 ms 後に lock を失い 31 ms〜3.3 s で戻る，S5b は従を先に開くと `ref_locked=0` のまま開く．H3 の `max_num_samps` は rate・channel 数・盤によらず 1996．
 - owner に：`overflow_restart_gap_ns` の 140 ms を実測（約 75 ms）に寄せるか．2 channel の duplex の DataLink の落ちは試験側で直すか．
+
+## 2026-12-02：2 日目（#1 の 65 536 block の S4，TXP B3，H4 の下の S4・S9，8b の S3・S6 を 2 つの参照の形で，8b-3 の D1．commit `ba1af1d7`，D1 だけ `33154920`）
+
+条件と機械で読める結果は [bench/2026-12-02-4b](../../bench/2026-12-02-4b/README.md)，[bench/2026-12-02-8b0](../../bench/2026-12-02-8b0/README.md)，[bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)（生の log は非公開の `k3komatsu/Ez-SDRv4-bench-raw` の release）．#1 の loopback の att は 30 dB（owner の確認 10:49）．S6 の送信は第 3 の装置 X310（34AF695，UBX，`internal`）：FPGA を UHD 4.10 の image に上げて使い，終わりに UHD 4.7 の image に戻した（owner）．S6 は受信 gain 20 dB（0 dB では床の 3〜4 倍しかなく，owner が上げた）．
+
+- (C) 65 536 sample の block の S4：全 cell 20/20．上がり方は block の時間に比例（1 MS/s 157.8 ms，10 MS/s 78.1 ms，50 MS/s 以上は 1 日目と同じ約 67〜68 ms）．**1 MS/s は 140 ms を超える**．
+- (A) B3a：受信の overflow 0（3/3），uhd-tx は SCHED_RR．B3b：`VERDICT b3 PASS 3/3`（Stop → 送信の終わり 0.5〜1.0 ms）．
+- (B) H4：S4 は 1〜100 MS/s の最大 118 ms で 140 ms 以下，200 MS/s は INCONCLUSIVE．S9 は target A の cell で FAIL（same 7/20・9/20，retune 1/20 ずつ．後続の最初の block が遅れて GAP_BEFORE と LATE_COMMAND）．1 日目（H0）は全 pass．
+- 8b：OctoClock-G（50 cm の SMA）で S3 `--star` 10/10 PASS，増分 60 個すべて 200 000 000 ちょうど，S6 の `lag_ticks` は 10/10 で 0．#2 → #1 の直結では −2 が 8 回，+3 と −10 が 1 回ずつ．
+- 8b-3 D1（Module の手順の初めての実機）：distributor 10/10，chain 11/11 PASS（全回 1 回目の試行）．#1 の PPS を抜くと device 1 を名指して拒む（X300 は PPS が無いとき `last_pps` を 0 でなく古い値のまま保つ）．
+- owner に：65 536 の block の 1 MS/s の 140 ms 超え（値か KL），H4 の下の S9 の FAIL，KL-5 の書き換え（B3），F1 の KL の文（chain の lag）．

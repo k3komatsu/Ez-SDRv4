@@ -1,0 +1,17 @@
+{
+  "session": "2026-12-02-4b",
+  "dates": ["2026-12-02"],
+  "commit": "ba1af1d7 (<COMMIT2>; bench tree ~/local_work/Ez-SDRv4-bench detached at ba1af1d7, clean). (C) compares with day 1 at 2a1e3d78; 8b-2, #124 and #128 landed between",
+  "tools": { "hardware tests": "crates/ezsdr-radio-uhd/tests/hardware.rs at ba1af1d7 (hw_s4_overflow_gap, hw_s2_throughput_repeats, hw_txp_b3_concurrent, hw_s9_restart_booked_after_an_overflow)", "runner": "plan/phase8/bench.md day 2: hw, h4run, txp_sample (as written there)" },
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    { "id": "#1", "board_arg": "36", "serial": "347D545", "fpga": "39.3", "slot_a": "OBX", "slot_b": "UBX-160 v2 (state B)", "addr": "192.168.40.36", "nic": "enp1s0f1np1" }
+  ],
+  "rf": { "wiring": "state B: #1 slot A TX/RX -> 30 dB attenuator -> slot A RX2 (unchanged since day 1)", "attenuation_db": 30, "attenuator_model": "not recorded (owner, 2026-12-02)", "owner_confirmed": "2026-12-02 10:49 (A1, A2)", "frequency_hz": 1000000000, "tx_gain_db": 0 },
+  "reference": "#1 follower of #2 (day-1 daisy chain cabling) during C, A, B",
+  "host": "usrp-lnx03; bench-host.sh per NIC (bench-host.36.txt)",
+  "host_load": "1-min load 0.0-0.7 outside B (load.log); B ran under h4-load.sh defaults (16 busy + 2 memory-copy), both helpers ended by signal",
+  "power_cycles": "none",
+  "items": ["C: S4 with EZSDR_S4_BLOCK_LEN=65536, 20 trials per cell, H0", "A1: B3a = S2 duplex rx100/tx100 x3 with the /proc sampler", "A2: B3b = hw_txp_b3_concurrent (3 trials x 30 s, update 1000 ms)", "B: S4 and S9 under H4"],
+  "invalid_logs": []
+}
