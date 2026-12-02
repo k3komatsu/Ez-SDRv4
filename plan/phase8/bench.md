@@ -2642,7 +2642,7 @@ records は置かない（`place_measurement.py` は 1 日目だけ）．**記�
 
 ## 8b-3 の実機の試験（D1 は 2026-12-02 に済，D2 は次の bench．送信なし）
 
-D1 の結果は [bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)．次の bench では D2（N = 1 の外部 PPS）を流す．2026-12-02 は `work/8b3` の snapshot を別の cargo volume で build した（着地の後は bench tree の `hw` に `-e EZSDR_UHD_ARGS1 -e EZSDR_UHD_TOPOLOGY` を足せばよい）．
+D1 の結果は [bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)．次の bench では D2（N = 1 の外部 PPS）を流す．もう一つ，負荷のある host（H4）で受信の start lead が何 ms 要るかを S9 の target A の cell で測る（owner 2026-12-02：H4 の下では 10 ms の lead で同じ rate の再開が 20 回中 7〜9 回遅れた．KL-15）．2026-12-02 は `work/8b3` の snapshot を別の cargo volume で build した（着地の後は bench tree の `hw` に `-e EZSDR_UHD_ARGS1 -e EZSDR_UHD_TOPOLOGY` を足せばよい）．
 
 D1 and D2 are the first runs of the Module's FFI wrappers `uhd_usrp_set_time_now` and the PPS calls on hardware, and of the procedure itself. **Nothing transmits**, so no attenuator question arises; the PPS and 10 MHz cabling is the owner's (the owner confirms it before the run).
 

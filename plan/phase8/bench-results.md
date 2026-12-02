@@ -496,3 +496,4 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - 8b：OctoClock-G（50 cm の SMA）で S3 `--star` 10/10 PASS，増分 60 個すべて 200 000 000 ちょうど，S6 の `lag_ticks` は 10/10 で 0．#2 → #1 の直結では −2 が 8 回，+3 と −10 が 1 回ずつ．
 - 8b-3 D1（Module の手順の初めての実機）：distributor 10/10，chain 11/11 PASS（全回 1 回目の試行）．#1 の PPS を抜くと device 1 を名指して拒む（X300 は PPS が無いとき `last_pps` を 0 でなく古い値のまま保つ）．
 - owner に：65 536 の block の 1 MS/s の 140 ms 超え（値か KL），H4 の下の S9 の FAIL，KL-5 の書き換え（B3），F1 の KL の文（chain の lag）．
+- owner の決定（2026-12-02）：(1) `overflow_restart_gap_ns` は「140 ms ＋ cut の無い受信の待ち一回分（block 一つ分＋配達の余裕，最大 100 ms．UR-17）」にし，両 Provider で同じ式を使う（step 0 の設計から．流れ 2 の #73 の後）．(2) H4 の下の S9 の FAIL は値もコードも変えず，KL-15 の `rx_start_lead_ns` の行に書き，負荷のある host で要る lead は次の bench で測る．(3) KL-5 を B3 の結果で書き直した（200 MS/s は落ちる，100 MS/s はまれに落ちる）．(4) F1 の KL の文は 8b-4 の着地で KL-50 として入れる．
