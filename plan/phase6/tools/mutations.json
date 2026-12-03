@@ -439,8 +439,8 @@
   "id": "G12",
   "name": "EA-13 read accepts a URI extending a reported one",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": ".filter(|_| self.readable.contains(uri));",
-  "new": ".filter(|_| self.readable.iter().any(|known| uri.starts_with(known.as_str())));",
+  "old": "strip_prefix(\"file://\").filter(|_| self.readable.contains(uri));",
+  "new": "strip_prefix(\"file://\").filter(|_| self.readable.iter().any(|known| uri.starts_with(known.as_str())));",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_13_read_serves_only_reported_artifacts"

@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 pub const VOCABULARY: &str = "sink";
 /// The sample-count key requested by the `capture` verb (HD-6).
 pub const CAPTURE_SAMPLES: &str = "sink.capture_samples";
+/// The sample-count key requested by the `capture_in_memory` verb (HD-6a).
+pub const CAPTURE_IN_MEMORY_SAMPLES: &str = "sink.capture_in_memory_samples";
 /// The kind of artifact written by the capture Sink (HD-6).
 pub const CAPTURE_ARTIFACT_KIND: &str = "sink.capture";
 /// The event kind emitted when a capture request cannot be served (HD-14).
@@ -42,21 +44,27 @@ pub fn vocabulary() -> VocabularyDescriptor {
         id: namespace.clone(),
         version: Version::new(1, 1, 0),
         prefix: namespace,
-        keys: vec![KeyDecl {
-            key: Key::parse(CAPTURE_SAMPLES).expect("a valid Sink key"),
-            indexed: None,
-            kind: ValueKind::Int,
-            coercible: false,
-            coercion_default: CoercionPolicy::Reject,
-            update_class: Some(UpdateClass::BlockBoundary),
-        }],
+        keys: [CAPTURE_SAMPLES, CAPTURE_IN_MEMORY_SAMPLES]
+            .into_iter()
+            .map(|key| KeyDecl {
+                key: Key::parse(key).expect("a valid Sink key"),
+                indexed: None,
+                kind: ValueKind::Int,
+                coercible: false,
+                coercion_default: CoercionPolicy::Reject,
+                update_class: Some(UpdateClass::BlockBoundary),
+            })
+            .collect(),
         event_kinds: event_kinds(),
-        verbs: vec![VerbDecl {
-            verb: Ident::parse("capture").expect("a valid Session verb"),
-            // RS-14, RS-52 (pre-freeze item 3): the rule names the key only; the
-            // update class comes from that key's own declaration at admission.
-            compiles_to: CompileRule::UpdateParameter { key: Key::parse(CAPTURE_SAMPLES).expect("a valid Sink key") },
-        }],
+        verbs: [("capture", CAPTURE_SAMPLES), ("capture_in_memory", CAPTURE_IN_MEMORY_SAMPLES)]
+            .into_iter()
+            .map(|(verb, key)| VerbDecl {
+                verb: Ident::parse(verb).expect("a valid Session verb"),
+                // RS-14, RS-52 (pre-freeze item 3): the rule names the key only; the
+                // update class comes from that key's own declaration at admission.
+                compiles_to: CompileRule::UpdateParameter { key: Key::parse(key).expect("a valid Sink key") },
+            })
+            .collect(),
         checks: Vec::new(),
     }
 }

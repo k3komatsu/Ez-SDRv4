@@ -1041,6 +1041,11 @@
           "type": "string"
         },
         {
+          "const": "not_held",
+          "description": "A capture in memory the server reported and no longer holds (EA-5a).",
+          "type": "string"
+        },
+        {
           "const": "io",
           "description": "A file could not be read or written.",
           "type": "string"
@@ -2326,6 +2331,12 @@
           "additionalProperties": false,
           "description": "The Session is open and stands at its T0 (EA-10).",
           "properties": {
+            "capture_memory_bytes": {
+              "description": "The capacity of the Session's capture memory in bytes that is in force (EA-10).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "channels": {
               "additionalProperties": {
                 "$ref": "#/$defs/DirectionNames"
@@ -2393,7 +2404,8 @@
             "profile",
             "effective",
             "root_rate",
-            "root_epoch"
+            "root_epoch",
+            "capture_memory_bytes"
           ],
           "type": "object"
         },

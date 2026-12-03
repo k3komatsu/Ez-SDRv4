@@ -127,13 +127,15 @@ pub fn channel_tables(profile: &BindingProfile) -> Result<BTreeMap<String, Direc
 /// a binding of `ezsdr.radio.uhd` its devices from `open_device` (UHD's when `None`), found
 /// first with `find_device` (UHD's when `open_device` is `None`; none when a test embedding
 /// gives an opener only) when the binding lists more than one device (EA-7). The refusal is a
-/// message naming the binding.
+/// message naming the binding. Every capture Sink of the Run gets a clone of `store`, the Session's capture memory (HD-8, HD-17); a Run built with none refuses
+/// in-memory requests (HD-14a).
 pub fn assemble(
     profile_doc: &serde_json::Value,
     inputs: BTreeMap<ContentHash, Vec<u8>>,
     implementations: Vec<Implementation>,
     open_device: Option<&OpenDevice>,
     find_device: Option<&FindDevice>,
+    store: Option<&ezsdr_sink_capture::CaptureStore>,
 ) -> Result<Assembly, String> {
     let profile = BindingProfile::from_json(profile_doc).map_err(|error| error.to_string())?;
     channel_tables(&profile)?;
@@ -159,7 +161,10 @@ pub fn assemble(
                 providers.insert(name.clone(), Box::new(radio.with_medium(medium.clone())));
             }
             SINK => {
-                let sink = ezsdr_sink_capture::CaptureSink::from_binding(binding).map_err(|e| built(&e))?;
+                let mut sink = ezsdr_sink_capture::CaptureSink::from_binding(binding).map_err(|e| built(&e))?;
+                if let Some(store) = store {
+                    sink = sink.with_store(store.clone());
+                }
                 sinks.insert(name.clone(), Box::new(sink));
             }
             EXECUTOR => {

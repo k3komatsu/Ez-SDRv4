@@ -21,8 +21,8 @@ use ezsdr_kernel::run::RunError;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, SinkFeed, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockFlags, BlockHeader, BlockRef, ChannelMask, DataLink, Direction, DropCarry, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomain, ClockRegistry, EpochRef, ManualTimeAuthority, Rational, TimePoint};
-use ezsdr_sink::{CAPTURE_ARTIFACT_KIND, CAPTURE_SAMPLES, CAPTURE_WRITTEN, REQUEST_REJECTED};
-use ezsdr_sink_capture::{CaptureSink, descriptor, sigmf_meta, sink_descriptor};
+use ezsdr_sink::{CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY_SAMPLES, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED};
+use ezsdr_sink_capture::{CHUNK_BYTES, CaptureSink, CaptureStore, MemKey, NotHeld, Peek, Take, descriptor, sigmf_meta, sink_descriptor};
 use serde_json::json;
 
 struct TempDir(PathBuf);
@@ -134,6 +134,18 @@ type Routes = Arc<Mutex<Vec<(String, Option<ActionId>)>>>;
 struct RouteSink {
     inner: Arc<EventCollector>,
     routes: Routes,
+    hook: Hook,
+}
+
+/// Called with each routed control event before the collector sees it (HD-16's order and lock checks).
+type Hook = Arc<Mutex<Option<Box<dyn Fn(&Event) + Send>>>>;
+
+impl RouteSink {
+    fn call_hook(&self, event: &Event) {
+        if let Some(hook) = self.hook.lock().unwrap().as_ref() {
+            hook(event);
+        }
+    }
 }
 
 impl EventSink for RouteSink {
@@ -147,11 +159,13 @@ impl EventSink for RouteSink {
 
     fn emit_control(&self, event: Event) -> Result<(), RunError> {
         self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), None));
+        self.call_hook(&event);
         self.inner.emit_control(event)
     }
 
     fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {
         self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), Some(action)));
+        self.call_hook(&event);
         self.inner.emit_answer(action, event)
     }
 }
@@ -173,6 +187,7 @@ struct Environment {
     time: Arc<ManualTimeAuthority>,
     events: Arc<EventCollector>,
     routes: Routes,
+    hook: Hook,
     actions: Arc<ActionQueue>,
     submitter: Arc<NoopSubmitter>,
 }
@@ -205,6 +220,7 @@ impl Environment {
             time,
             events,
             routes: Routes::default(),
+            hook: Hook::default(),
             actions: Arc::new(ActionQueue::default()),
             submitter: Arc::new(NoopSubmitter),
         }
@@ -215,7 +231,7 @@ impl Environment {
             source(),
             self.time.clone(),
             self.clocks.clone(),
-            Arc::new(RouteSink { inner: self.events.clone(), routes: self.routes.clone() }),
+            Arc::new(RouteSink { inner: self.events.clone(), routes: self.routes.clone(), hook: self.hook.clone() }),
             self.actions.clone(),
             self.submitter.clone(),
         );
@@ -230,6 +246,9 @@ struct Rig {
     link: Arc<TestLink>,
     sink: CaptureSink,
     pool: HostPool,
+    /// The output's id and the store its Sink shares, if any (HD-17).
+    output: &'static str,
+    store: Option<CaptureStore>,
 }
 
 impl Rig {
@@ -238,13 +257,30 @@ impl Rig {
     }
 
     fn with_link(name: &str, params: BTreeMap<Key, Value>, policy: BackPressure, capacity: usize) -> Rig {
+        Rig::build(name, "rec", params, policy, capacity, None)
+    }
+
+    /// A Rig whose Sink for `output` holds captures in `store`.
+    fn with_store(name: &str, output: &'static str, store: &CaptureStore) -> Rig {
+        Rig::build(name, output, BTreeMap::new(), BackPressure::DropOldest, 64, Some(store.clone()))
+    }
+
+    fn build(name: &str, output: &'static str, params: BTreeMap<Key, Value>, policy: BackPressure, capacity: usize, store: Option<CaptureStore>) -> Rig {
         let temp = TempDir::new(name);
         let env = Environment::new();
         let link = Arc::new(TestLink::new(policy, capacity));
         let mut sink = CaptureSink::from_binding(&binding(temp.path(), false, None)).expect("valid binding");
-        let attached = attached("rec", "in", Endpoint::StreamIn(link.clone()));
-        sink.prepare(&fragment(params), env.context(vec![attached])).expect("valid prepare");
-        Rig { _temp: temp, env, link, sink, pool: HostPool::new(80_000) }
+        if let Some(store) = &store {
+            sink = sink.with_store(store.clone());
+        }
+        let attached = attached(output, "in", Endpoint::StreamIn(link.clone()));
+        sink.prepare(&fragment_for(output, params), env.context(vec![attached])).expect("valid prepare");
+        Rig { _temp: temp, env, link, sink, pool: HostPool::new(80_000), output, store }
+    }
+
+    /// The key of this output's capture requested by Action `action` (the Rig's ActionQueue counts from 1).
+    fn mem(&self, action: u64) -> MemKey {
+        MemKey::new(ident(self.output), ActionId(action))
     }
 
     fn push_ramp(&mut self, first: i64, len: u32) -> PublishOutcome {
@@ -253,7 +289,11 @@ impl Rig {
     }
 
     fn step(&mut self) -> Result<bool, ModuleError> {
-        self.sink.step(TimePoint::new(self.env.root, 0)).map(|outcome| outcome.progressed)
+        let progressed = self.sink.step(TimePoint::new(self.env.root, 0)).map(|outcome| outcome.progressed);
+        if let Some(store) = &self.store {
+            store.audit().expect("the store stays consistent after every step");
+        }
+        progressed
     }
 
     fn stop(&mut self, mode: StopMode) -> Vec<ArtifactRef> {
@@ -288,15 +328,19 @@ fn refused_binding(binding: &Binding) -> ModuleError {
 }
 
 fn fragment(params: BTreeMap<Key, Value>) -> Fragment {
+    fragment_for("rec", params)
+}
+
+fn fragment_for(output: &str, params: BTreeMap<Key, Value>) -> Fragment {
     let descriptor = descriptor();
     let request = OutputReq {
-        id: ident("rec"),
+        id: ident(output),
         kind: Namespace::parse(CAPTURE_ARTIFACT_KIND).expect("artifact kind"),
         feed: SinkFeed { port: PortRef { component: ident("source"), port: ident("out") }, policy: BackPressure::DropOldest, capacity: 8 },
         params,
     };
     Fragment {
-        id: ident("rec"),
+        id: ident(output),
         instance: ModuleRef { id: descriptor.id, version: descriptor.version },
         role: ezsdr_kernel::module_api::Role::Sink,
         content: serde_json::to_value(request).expect("OutputReq JSON"),
@@ -1419,4 +1463,660 @@ fn hd_10_contract_changes_keep_drop_carry_on_the_outgoing_capture() {
             assert_eq!(rig.link.take_drop_carry().blocks, 0);
         }
     }
+}
+
+// ---- Captures in memory (HD-6a, HD-10, HD-14a, HD-16, HD-17) ----------------------------------
+
+/// Samples in one chunk of the store at one cf32 channel.
+const CHUNK_SAMPLES: i64 = (CHUNK_BYTES / ezsdr_hostmem::CF32_BYTES) as i64;
+const BIG: u64 = 1 << 30;
+
+fn chunks(n: i64) -> i64 {
+    n * CHUNK_SAMPLES
+}
+
+fn request_in_memory(n: Value, at: Option<AbsoluteDeadline>) -> Action {
+    Action::UpdateParameter { target: Target::Output { output: ident("rec") }, key: key(CAPTURE_IN_MEMORY_SAMPLES), value: n, class: UpdateClass::BlockBoundary, at }
+}
+
+fn host_now() -> TimePoint {
+    TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)
+}
+
+impl Rig {
+    /// Publishes ramp samples `from..to` in blocks of at most `block` samples, stepping after each.
+    fn feed(&mut self, from: i64, to: i64, block: i64) {
+        let mut first = from;
+        while first < to {
+            let len = block.min(to - first);
+            assert_eq!(self.push_ramp(first, len as u32), PublishOutcome::Accepted);
+            self.step().expect("step succeeds");
+            first += len;
+        }
+    }
+
+    /// Every `CAPTURE_WRITTEN` announced so far, in order; REQUEST_REJECTED events are returned separately.
+    fn announced(&mut self) -> (Vec<CaptureWrittenPayload>, Vec<serde_json::Value>) {
+        let (mut written, mut rejected) = (Vec::new(), Vec::new());
+        for event in self.env.events.drain(host_now()) {
+            if event.kind.as_str() == CAPTURE_WRITTEN {
+                written.push(serde_json::from_value(event.payload).expect("a CaptureWrittenPayload"));
+            } else {
+                rejected.push(event.payload);
+            }
+        }
+        (written, rejected)
+    }
+}
+
+fn held_bytes(store: &CaptureStore, key: &MemKey) -> Vec<u8> {
+    match store.take(key) {
+        Take::Bytes(taken) => {
+            let mut bytes = Vec::new();
+            taken.write_to(&mut bytes).expect("a Vec takes the body");
+            assert_eq!(bytes.len() as u64, taken.len());
+            bytes
+        }
+        other => panic!("{} should hold its bytes, got {other:?}", key.uri()),
+    }
+}
+
+fn is_held(store: &CaptureStore, key: &MemKey) -> bool {
+    matches!(store.peek(key), Peek::Held { .. })
+}
+
+fn data_files(dir: &Path, extension: &str) -> usize {
+    fs::read_dir(dir).map_or(0, |entries| entries.filter_map(Result::ok).filter(|entry| entry.path().to_string_lossy().ends_with(extension)).count())
+}
+
+#[test]
+fn hd_10_requests_in_memory_and_to_files_share_one_queue() {
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("memory-and-files", "rec", &store);
+    for (memory, n) in [(true, 20), (false, 12), (true, 20), (false, 12)] {
+        rig.env.actions.push(if memory { request_in_memory(Value::from(n), None) } else { request(Value::from(n), None) });
+    }
+    rig.feed(0, 64, 10);
+    let (written, rejected) = rig.announced();
+    assert!(rejected.is_empty());
+    assert_eq!(written.len(), 4);
+    let uris: Vec<&str> = written.iter().map(|w| w.artifact.uri.as_str()).collect();
+    assert_eq!(uris[0], "mem:rec/capture_1");
+    assert!(uris[1].starts_with("file://") && uris[3].starts_with("file://"));
+    assert_eq!(uris[2], "mem:rec/capture_3");
+    // Each starts where the previous ended: the queue is one FIFO for both keys.
+    for (index, (first, len)) in [(0, 20), (20, 12), (32, 20), (52, 12)].into_iter().enumerate() {
+        let map = &written[index].artifact.continuity[0];
+        assert_eq!(map.valid[0][0].start.ticks_in(rig.env.sample_clock).unwrap(), first, "capture {index} starts where the previous ended");
+        assert_eq!(map.valid[0][0].len, len);
+    }
+    assert_eq!(data_files(rig._temp.path(), ".sigmf-data"), 2, "only the two file captures have data files");
+    assert_eq!(data_files(rig._temp.path(), ".sigmf-meta"), 2);
+    for (index, (from, to)) in [(0, 0, 20), (2, 32, 52)].map(|(i, a, b)| (i, (a, b))) {
+        let artifact = &written[index].artifact;
+        let bytes = held_bytes(&store, &rig.mem(index as u64 + 1));
+        assert_eq!(bytes, ramp_bytes(from as usize, to as usize));
+        assert_eq!(artifact.hash, ContentHash::of_bytes(&bytes), "the hash is of the bytes the store holds");
+        assert_eq!(artifact.size_bytes, bytes.len() as u64);
+    }
+}
+
+/// One capture of `scenario`, requested on the file key or the memory key, on a fresh Rig.
+fn record_of(scenario: &str, memory: bool, cap: Option<u64>) -> ArtifactRef {
+    let store = CaptureStore::new(cap.unwrap_or(BIG));
+    let mut rig = if memory { Rig::with_store(&format!("record-{scenario}-{memory}-{cap:?}"), "rec", &store) } else { Rig::new(&format!("record-{scenario}-{memory}-{cap:?}"), BTreeMap::new()) };
+    let ask = |rig: &Rig, n: i64| rig.env.actions.push(if memory { request_in_memory(Value::from(n), None) } else { request(Value::from(n), None) });
+    match scenario {
+        "plain" => {
+            ask(&rig, 100);
+            rig.feed(0, 150, 40);
+        }
+        "partial" => {
+            ask(&rig, 1_000);
+            rig.feed(0, 300, 100);
+        }
+        "gap-and-clock" => {
+            ask(&rig, 12);
+            let first = ramp_block(&mut rig.pool, rig.env.sample_clock, 0, 0.0, 4, BlockFlags::NONE, None);
+            rig.link.publish(first);
+            rig.step().unwrap();
+            let overflow = ramp_block(&mut rig.pool, rig.env.sample_clock, 54, 54.0, 4, BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, Some(50));
+            rig.link.publish(overflow);
+            rig.step().unwrap();
+            let changed = ramp_block(&mut rig.pool, rig.env.changed_clock, 0, 58.0, 4, BlockFlags::NONE, None);
+            rig.link.publish(changed);
+            rig.step().unwrap();
+        }
+        other => panic!("unknown scenario {other}"),
+    }
+    rig.stop(StopMode::Orderly).remove(0)
+}
+
+#[test]
+fn hd_10_an_in_memory_capture_has_the_record_of_the_same_capture_in_a_file() {
+    for scenario in ["plain", "partial", "gap-and-clock"] {
+        let file = record_of(scenario, false, None);
+        let memory = record_of(scenario, true, None);
+        assert!(file.uri.starts_with("file://") && memory.uri == "mem:rec/capture_1", "{scenario}");
+        assert_eq!((memory.id.clone(), memory.kind.clone()), (file.id.clone(), file.kind.clone()));
+        assert_eq!(memory.hash, file.hash, "{scenario}: the hash covers the same bytes");
+        assert_eq!(memory.size_bytes, file.size_bytes, "{scenario}");
+        assert_eq!((memory.partial, &memory.marks, &memory.continuity), (file.partial, &file.marks, &file.continuity), "{scenario}");
+    }
+    assert!(record_of("partial", true, None).partial);
+    assert_eq!(record_of("gap-and-clock", true, None).continuity.len(), 2);
+    // A capture the store never holds (cap 0) still hashes and counts every byte it recorded.
+    let never = record_of("plain", true, Some(0));
+    let file = record_of("plain", false, None);
+    assert_eq!((never.hash, never.size_bytes), (file.hash, file.size_bytes));
+}
+
+#[test]
+fn hd_10_the_record_does_not_depend_on_the_store() {
+    // Three requests over 4 096-sample blocks; the third is cut by a Stop. c2 spans two chunks, so a later failure comes after a written prefix.
+    #[allow(clippy::type_complexity)]
+    fn run(cap: u64, fail_after: Option<u64>) -> (Vec<(String, Option<ActionId>)>, Vec<ArtifactRef>, Vec<serde_json::Value>, usize) {
+        let store = CaptureStore::new(cap);
+        if let Some(after) = fail_after {
+            store.inject_alloc_failure(after);
+        }
+        let mut rig = Rig::with_store(&format!("independent-{cap}-{fail_after:?}"), "rec", &store);
+        for n in [chunks(1), chunks(2), chunks(3)] {
+            rig.env.actions.push(request_in_memory(Value::from(n), None));
+        }
+        rig.feed(0, chunks(5), 4_096);
+        rig.env.actions.push(Action::Stop { target: own() });
+        rig.step().unwrap();
+        let held = (1..=3).filter(|n| is_held(&store, &rig.mem(*n))).count();
+        let routes = rig.env.routes.lock().unwrap().clone();
+        let (written, _) = rig.announced();
+        let events = written.iter().map(|w| serde_json::to_value(&w.artifact).unwrap()).collect();
+        (routes, rig.stop(StopMode::Orderly), events, held)
+    }
+    let runs = [run(BIG, None), run(3 * CHUNK_BYTES as u64, None), run(0, None), run(BIG, Some(0)), run(BIG, Some(2))];
+    let held: Vec<usize> = runs.iter().map(|r| r.3).collect();
+    assert_eq!(held[0], 3, "a large store holds all three");
+    assert_eq!(held[1], 1, "a store of three chunks keeps only the last");
+    assert_eq!(held[2], 0, "a store of no capacity holds nothing");
+    assert_eq!(held[3], 0, "no chunk can be made");
+    assert!(held[4] < 3, "a failure at the third chunk costs a capture whose prefix was written: held {}", held[4]);
+    for run in &runs[1..] {
+        assert_eq!(run.0, runs[0].0, "the routed events do not depend on the store");
+        assert_eq!(run.1, runs[0].1, "every ArtifactRef (hash, size, continuity, partial) does not depend on the store");
+        assert_eq!(run.2, runs[0].2, "the announced artifacts do not depend on the store");
+    }
+    assert!(runs[0].1[2].partial && runs[0].1.len() == 3);
+}
+
+/// The ramp samples a capture of `n` samples starting at `first` would hold, as a chunk-count slice.
+fn pipelined(store: &CaptureStore, take_r1: bool) {
+    let mut rig = Rig::with_store(&format!("pipelined-{take_r1}"), "rec", store);
+    rig.env.actions.push(request_in_memory(Value::from(chunks(5)), None));
+    rig.env.actions.push(request_in_memory(Value::from(chunks(6)), None));
+    let (r1, r2) = (rig.mem(1), rig.mem(2));
+    let block = chunks(2);
+    rig.feed(0, block, block);
+    rig.feed(block, 2 * block, block);
+    assert_eq!(store.peek(&r1), Peek::InProgress { chunks: 4 });
+    rig.feed(2 * block, 3 * block, block);
+    assert_eq!(store.peek(&r1), Peek::Held { bytes: 5 * CHUNK_BYTES as u64 }, "r1 completes in the block where r2 starts");
+    assert_eq!(store.peek(&r2), Peek::InProgress { chunks: 1 });
+    rig.feed(3 * block, 4 * block, block);
+    assert_eq!(store.peek(&r2), Peek::InProgress { chunks: 3 }, "nothing is evicted at b4: r1 held 5 + r2 in progress 3");
+    rig.feed(4 * block, 5 * block, block);
+    assert_eq!(store.peek(&r2), Peek::InProgress { chunks: 5 });
+    assert!(is_held(store, &r1), "held 5 + in progress 5 is exactly full: r1 is still held");
+    if take_r1 {
+        assert_eq!(held_bytes(store, &r1), ramp_bytes(0, chunks(5) as usize));
+    }
+    rig.feed(5 * block, 6 * block, block);
+    if take_r1 {
+        assert_eq!(store.stats().evicted, 0, "r1 was read, so the sixth chunk of r2 evicts nothing");
+    } else {
+        assert_eq!(store.peek(&r1), Peek::Evicted, "the sixth chunk needs r1's room: it is evicted at b6, not before");
+    }
+    assert_eq!(store.peek(&r2), Peek::Held { bytes: 6 * CHUNK_BYTES as u64 });
+}
+
+#[test]
+fn hd_10_a_pipelined_capture_does_not_evict_before_it_needs_memory() {
+    pipelined(&CaptureStore::new(10 * CHUNK_BYTES as u64), true);
+    pipelined(&CaptureStore::new(10 * CHUNK_BYTES as u64), false);
+}
+
+#[test]
+fn hd_10_captures_in_progress_over_the_cap_drop_the_one_that_crosses() {
+    let cap = 10 * CHUNK_BYTES as u64;
+    let store = CaptureStore::new(cap);
+    let mut a = Rig::with_store("crossing-a", "a", &store);
+    let mut b = Rig::with_store("crossing-b", "b", &store);
+    for rig in [&a, &b] {
+        rig.env.actions.push(request_in_memory(Value::from(chunks(8)), None));
+    }
+    let block = chunks(2);
+    let (a0, b0) = (0, 100_000);
+    for step in 0..4 {
+        a.feed(a0 + step * block, a0 + (step + 1) * block, block);
+        if step == 2 {
+            assert_eq!(store.stats().in_progress, 10);
+        }
+        b.feed(b0 + step * block, b0 + (step + 1) * block, block);
+    }
+    assert_eq!(
+        store.peek(&b.mem(1)),
+        Peek::NotHeld(NotHeld::Needed { bytes: 6 * CHUNK_BYTES as u64, cap }),
+        "B's third block would take the captures in progress to 12 of 10; the refusal states B's own 6 chunks"
+    );
+    assert!(is_held(&store, &a.mem(1)), "A completed and is held");
+    assert_eq!(store.stats().held, 8);
+    // Both requests finished and both records are whole.
+    let (a_written, _) = a.announced();
+    let (b_written, _) = b.announced();
+    assert_eq!(held_bytes(&store, &a.mem(1)), ramp_bytes(a0 as usize, (a0 + chunks(8)) as usize));
+    assert_eq!(a_written[0].artifact.hash, ContentHash::of_bytes(&ramp_bytes(a0 as usize, (a0 + chunks(8)) as usize)));
+    let reference = CaptureStore::new(BIG);
+    let mut big = Rig::with_store("crossing-b", "b", &reference);
+    big.env.actions.push(request_in_memory(Value::from(chunks(8)), None));
+    big.feed(b0, b0 + chunks(8), block);
+    assert_eq!(b_written[0].artifact, big.announced().0[0].artifact, "B's record is the one a large store gives");
+    assert_eq!(b_written[0].artifact.size_bytes, 8 * CHUNK_BYTES as u64);
+}
+
+#[test]
+fn hd_10_a_request_over_the_cap_is_recorded_and_never_held() {
+    let cap = 10 * CHUNK_BYTES as u64;
+    let store = CaptureStore::new(cap);
+    let mut rig = Rig::with_store("over-cap", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(chunks(1)), None));
+    rig.feed(0, chunks(1), chunks(1));
+    // One channel: n x 8 bytes over the cap.
+    let n = chunks(10) + 1;
+    rig.env.actions.push(request_in_memory(Value::from(n), None));
+    rig.feed(chunks(1), chunks(1) + n, chunks(2));
+    assert_eq!(store.peek(&rig.mem(2)), Peek::NotHeld(NotHeld::Needed { bytes: 11 * CHUNK_BYTES as u64, cap }));
+    assert!(is_held(&store, &rig.mem(1)), "the earlier capture is not evicted for a capture that cannot fit");
+    // Two channels: n x 2 x 8 bytes over the cap with n well under the one-channel limit.
+    let n = chunks(5) + 1;
+    rig.env.actions.push(request_in_memory(Value::from(n), None));
+    let first = chunks(1) + chunks(10) + 1;
+    let block = channel_block(&mut rig.pool, rig.env.sample_clock, first, n as u32, 2, ChannelMask::full(2), BlockFlags::NONE);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    assert_eq!(store.peek(&rig.mem(3)), Peek::NotHeld(NotHeld::Needed { bytes: 11 * CHUNK_BYTES as u64, cap }), "the estimate is n x channels x 8");
+    assert!(is_held(&store, &rig.mem(1)));
+    let (written, _) = rig.announced();
+    assert_eq!(written.len(), 3, "each request is announced all the same");
+    assert_eq!(written[2].artifact.size_bytes, n as u64 * 16);
+
+    // The same n at one channel that is exactly the cap is held.
+    let store = CaptureStore::new(cap);
+    let mut exact = Rig::with_store("exactly-cap", "rec", &store);
+    exact.env.actions.push(request_in_memory(Value::from(chunks(10)), None));
+    exact.feed(0, chunks(10), chunks(2));
+    assert!(is_held(&store, &exact.mem(1)));
+}
+
+#[test]
+fn hd_14_a_run_without_a_store_refuses_an_in_memory_request() {
+    let mut rig = Rig::new("no-store", BTreeMap::new());
+    rig.env.actions.push(request_in_memory(Value::from(10), None));
+    rig.env.actions.push(request(Value::from(10), None));
+    rig.push_ramp(0, 30);
+    rig.step().expect("a refused request is an event, not a failure");
+    let (written, rejected) = rig.announced();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["action"], json!(1));
+    assert_eq!(rejected[0]["reason"], "HD-14: this Run holds no capture in memory; use sink.capture");
+    assert_eq!(written.len(), 1, "the file request is served");
+    assert_eq!(written[0].action, Some(ActionId(2)));
+    assert_ramp(&written[0].artifact, 0, 10);
+    assert_eq!(*rig.env.routes.lock().unwrap(), [(REQUEST_REJECTED.to_owned(), Some(ActionId(1))), (CAPTURE_WRITTEN.to_owned(), Some(ActionId(2)))], "the refusal is an answer under the request's id");
+}
+
+#[test]
+fn hd_14_a_bad_in_memory_value_is_an_event_not_a_failure() {
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("bad-memory-values", "rec", &store);
+    for value in [Value::from(0), Value::from(-1), Value::Scalar(ezsdr_kernel::spec::Scalar::Bool(true)), Value::num(1.0).unwrap(), Value::from("x".to_owned())] {
+        rig.env.actions.push(request_in_memory(value, None));
+    }
+    assert!(rig.step().expect("bad values are rejected events"));
+    let (written, rejected) = rig.announced();
+    assert!(written.is_empty());
+    assert_eq!(rejected.len(), 5);
+    assert!(rejected.iter().all(|payload| payload["reason"] == "HD-14: sink.capture_in_memory_samples must be a positive Int"));
+    assert_eq!(rig.env.routes.lock().unwrap().iter().map(|route| route.1).collect::<Vec<_>>(), (1..=5).map(|n| Some(ActionId(n))).collect::<Vec<_>>(), "each refusal is answered under its own id");
+    store.quiesce();
+    assert_eq!(store.stats().refill_allocs, 0, "a refused request does not arm the store");
+    rig.env.actions.push(request_in_memory(Value::from(5), None));
+    rig.feed(0, 5, 5);
+    assert!(is_held(&store, &rig.mem(6)), "the Sink goes on");
+}
+
+#[test]
+fn hd_09_an_output_param_for_a_capture_in_memory_is_refused_at_prepare() {
+    let temp = TempDir::new("params-in-memory");
+    let env = Environment::new();
+    let link = Arc::new(TestLink::new(BackPressure::DropOldest, 4));
+    let mut sink = CaptureSink::from_binding(&binding(temp.path(), false, None)).expect("valid binding").with_store(CaptureStore::new(BIG));
+    let params = BTreeMap::from([(key(CAPTURE_IN_MEMORY_SAMPLES), Value::from(10))]);
+    let error = sink.prepare(&fragment(params), env.context(vec![attached("rec", "in", Endpoint::StreamIn(link))])).expect_err("a capture in memory is a request, not a param");
+    assert!(error.to_string().contains("HD-9: params may contain only sink.capture_samples"), "{error}");
+}
+
+#[test]
+fn hd_11_a_stop_discards_unstarted_in_memory_requests() {
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("stop-discards", "rec", &store);
+    for n in [100, 20, 20] {
+        rig.env.actions.push(request_in_memory(Value::from(n), None));
+    }
+    rig.push_ramp(0, 5);
+    rig.step().unwrap();
+    rig.env.actions.push(Action::Stop { target: own() });
+    rig.step().unwrap();
+    let (written, rejected) = rig.announced();
+    assert_eq!(written.len(), 1);
+    assert!(written[0].artifact.partial);
+    assert_eq!(written[0].artifact.size_bytes, 5 * 8);
+    assert_eq!(held_bytes(&store, &rig.mem(1)), ramp_bytes(0, 5));
+    assert_eq!(
+        rejected.iter().map(|p| (p["action"].clone(), p["reason"].clone())).collect::<Vec<_>>(),
+        [(json!(2), json!("HD-11: discarded by a Stop for the Sink")), (json!(3), json!("HD-11: discarded by a Stop for the Sink"))]
+    );
+    for n in [2, 3] {
+        assert_eq!(store.peek(&rig.mem(n)), Peek::Absent, "a discarded request leaves no entry");
+    }
+    rig.env.actions.push(request_in_memory(Value::from(4), None));
+    rig.feed(5, 9, 4);
+    assert_eq!(held_bytes(&store, &rig.mem(5)), ramp_bytes(5, 9), "a later request is served (the Stop was Action 4)");
+}
+
+#[test]
+fn hd_13_stop_finishes_an_in_memory_capture_as_partial() {
+    for mode in [StopMode::Orderly, StopMode::Abort] {
+        let store = CaptureStore::new(BIG);
+        let mut rig = Rig::with_store("stop-partial", "rec", &store);
+        rig.env.actions.push(request_in_memory(Value::from(1_000), None));
+        rig.feed(0, 300, 100);
+        assert_eq!(store.peek(&rig.mem(1)), Peek::InProgress { chunks: 1 });
+        let artifacts = rig.stop(mode);
+        assert_eq!(artifacts.len(), 1);
+        assert!(artifacts[0].partial);
+        assert_eq!(artifacts[0].uri, "mem:rec/capture_1");
+        assert_eq!(artifacts[0].hash, ContentHash::of_bytes(&ramp_bytes(0, 300)));
+        assert_eq!(store.stats().in_progress, 0, "stop moved the bytes out of progress");
+        assert_eq!(held_bytes(&store, &rig.mem(1)), ramp_bytes(0, 300));
+        rig.sink.cleanup();
+        rig.sink.cleanup();
+    }
+}
+
+#[test]
+fn hd_10_a_contract_change_finishes_an_in_memory_capture_partial() {
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("contract-change", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(100), None));
+    rig.env.actions.push(request_in_memory(Value::from(2), None));
+    rig.push_ramp(0, 4);
+    rig.step().unwrap();
+    let block = sc16_block(&mut rig.pool, rig.env.sample_clock, 4, 4, 1);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    let (written, _) = rig.announced();
+    assert_eq!(written.len(), 2);
+    assert!(written[0].artifact.partial, "the cf32 capture ends at the contract change");
+    assert_eq!(held_bytes(&store, &rig.mem(1)), ramp_bytes(0, 4), "its bytes are the cf32 samples only");
+    assert!(!written[1].artifact.partial, "the next request takes the sc16 block");
+    assert_eq!(held_bytes(&store, &rig.mem(2)), sc16_bytes(0, 2, 1));
+}
+
+/// A block of `channels` sc16 channels: sample `i` of channel `c` is I = i, Q = c (as `hd_15_an_sc16_capture_is_ci16_le` writes).
+fn sc16_block(pool: &mut HostPool, domain: ClockDomainId, first: i64, len: u32, channels: u16) -> BlockRef {
+    let len_usize = len as usize;
+    let bytes = pool.fill(len_usize * channels as usize * 4, |buf| {
+        for c in 0..channels as usize {
+            for i in 0..len_usize {
+                let at = (c * len_usize + i) * 4;
+                buf[at..at + 2].copy_from_slice(&(i as i16).to_le_bytes());
+                buf[at + 2..at + 4].copy_from_slice(&(c as i16).to_le_bytes());
+            }
+        }
+    });
+    let header = BlockHeader {
+        first_sample_time: TimePoint::new(domain, first),
+        len,
+        channels,
+        direction: Direction::Rx,
+        valid: ChannelMask::full(channels),
+        flags: BlockFlags::NONE,
+        lost: None,
+        contract: DataContractId::parse("ezsdr.stream.sc16").expect("sc16 contract"),
+    };
+    BlockRef::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, 4).expect("sc16 block"))
+}
+
+/// What a capture of samples `from..to` of an sc16 block holds, interleaved by sample then channel.
+fn sc16_bytes(from: usize, to: usize, channels: usize) -> Vec<u8> {
+    (from..to).flat_map(|i| (0..channels).flat_map(move |c| [(i as i16).to_le_bytes(), (c as i16).to_le_bytes()].concat())).collect()
+}
+
+/// What a capture of samples `from..to` of a cf32 `channel_block` holds: `(first + i, c)` for each channel, interleaved.
+fn cf32_channel_bytes(first: i64, from: usize, to: usize, channels: usize) -> Vec<u8> {
+    (from..to).flat_map(|i| (0..channels).flat_map(move |c| [((first + i as i64) as f32).to_le_bytes(), (c as f32).to_le_bytes()].concat())).collect()
+}
+
+#[test]
+fn hd_16_an_in_memory_capture_is_announced_after_the_store_has_it_and_outside_the_lock() {
+    // Each announcement is checked from inside `emit_answer`: the store's mutex is free, and the key is already Held or recorded as not held.
+    fn observed(cap: u64, fail_after: Option<u64>, stop_early: bool) -> Vec<(bool, Peek)> {
+        let store = CaptureStore::new(cap);
+        // No refill thread: it could hold the store's lock while the hook probes it, and a probe cannot tell that from the Sink's own hold.
+        store.inject_spawn_failure();
+        if let Some(after) = fail_after {
+            store.inject_alloc_failure(after);
+        }
+        let mut rig = Rig::with_store(&format!("announce-{cap}-{fail_after:?}-{stop_early}"), "rec", &store);
+        let seen: Arc<Mutex<Vec<(bool, Peek)>>> = Arc::default();
+        {
+            let (store, seen) = (store.clone(), seen.clone());
+            *rig.env.hook.lock().unwrap() = Some(Box::new(move |event: &Event| {
+                if event.kind.as_str() == CAPTURE_WRITTEN {
+                    let written: CaptureWrittenPayload = serde_json::from_value(event.payload.clone()).unwrap();
+                    // A locked store must fail the test, not hang it: `peek` takes the lock, so it runs only after the probe said free.
+                    let unlocked = store.is_unlocked();
+                    let peek = if unlocked { store.peek(&MemKey::parse(&written.artifact.uri).expect("a mem: URI")) } else { Peek::Absent };
+                    seen.lock().unwrap().push((unlocked, peek));
+                }
+            }));
+        }
+        rig.env.actions.push(request_in_memory(Value::from(if stop_early { 100 } else { 10 }), None));
+        rig.feed(0, if stop_early { 5 } else { 10 }, 5);
+        if stop_early {
+            rig.env.actions.push(Action::Stop { target: own() });
+            rig.step().unwrap();
+        }
+        seen.lock().unwrap().clone()
+    }
+    let routes_of_held = observed(BIG, None, false);
+    assert_eq!(routes_of_held, vec![(true, Peek::Held { bytes: 80 })]);
+    let partial = observed(BIG, None, true);
+    assert_eq!(partial, vec![(true, Peek::Held { bytes: 40 })], "a capture finished by a Stop is announced after the store holds it");
+    let never = observed(0, None, false);
+    assert!(never[0].0 && matches!(never[0].1, Peek::NotHeld(NotHeld::Needed { .. })), "{never:?}");
+    let late = observed(BIG, Some(0), false);
+    assert!(late[0].0 && matches!(late[0].1, Peek::NotHeld(NotHeld::Allocation { .. })), "{late:?}");
+    // The announcement is the request's answer (RS-34b).
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("announce-route", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(4), None));
+    rig.feed(0, 4, 4);
+    assert_eq!(*rig.env.routes.lock().unwrap(), [(CAPTURE_WRITTEN.to_owned(), Some(ActionId(1)))]);
+}
+
+#[test]
+fn hd_10_a_channel_count_or_width_change_mid_capture_grows_the_held_bytes() {
+    // (1) One cf32 capture over a one-channel and then a two-channel block: the held bytes are both, interleaved as the file's would be.
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("channels-grow", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(10), None));
+    let first = channel_block(&mut rig.pool, rig.env.sample_clock, 0, 4, 1, ChannelMask::full(1), BlockFlags::NONE);
+    rig.link.publish(first);
+    rig.step().unwrap();
+    let second = channel_block(&mut rig.pool, rig.env.sample_clock, 4, 6, 2, ChannelMask::full(2), BlockFlags::NONE);
+    rig.link.publish(second);
+    rig.step().unwrap();
+    let (written, _) = rig.announced();
+    let expected = [cf32_channel_bytes(0, 0, 4, 1), cf32_channel_bytes(4, 0, 6, 2)].concat();
+    let bytes = held_bytes(&store, &rig.mem(1));
+    assert_eq!(bytes, expected);
+    assert_eq!(bytes.len(), 4 * 8 + 6 * 16);
+    assert_eq!((written[0].artifact.size_bytes, written[0].artifact.hash.clone()), (expected.len() as u64, ContentHash::of_bytes(&expected)));
+    assert_eq!(written[0].artifact.continuity.len(), 2, "one continuity map per channel count");
+
+    // (2) A capture on sc16 only: four bytes a sample in the estimate and in the interleave. Cap one chunk, n x 1 x 4 = one chunk.
+    let store = CaptureStore::new(CHUNK_BYTES as u64);
+    let mut rig = Rig::with_store("sc16-only", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(CHUNK_SAMPLES * 2), None));
+    let block = sc16_block(&mut rig.pool, rig.env.sample_clock, 0, (CHUNK_SAMPLES * 2) as u32, 1);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    assert_eq!(held_bytes(&store, &rig.mem(1)), sc16_bytes(0, (CHUNK_SAMPLES * 2) as usize, 1), "sc16 counts four bytes a sample: the capture fits one chunk");
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("sc16-two-channels", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(6), None));
+    let block = sc16_block(&mut rig.pool, rig.env.sample_clock, 0, 6, 2);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    assert_eq!(held_bytes(&store, &rig.mem(1)), sc16_bytes(0, 6, 2), "two sc16 channels interleave sample by sample");
+
+    // (3) A cap that fits only the first part: the capture is dropped at the second block, its record is unchanged.
+    let cap = 2 * CHUNK_BYTES as u64;
+    let store = CaptureStore::new(cap);
+    let mut rig = Rig::with_store("channels-over-cap", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(CHUNK_SAMPLES * 2), None));
+    let first = channel_block(&mut rig.pool, rig.env.sample_clock, 0, CHUNK_SAMPLES as u32, 1, ChannelMask::full(1), BlockFlags::NONE);
+    rig.link.publish(first);
+    rig.step().unwrap();
+    assert_eq!(store.peek(&rig.mem(1)), Peek::InProgress { chunks: 1 }, "held at its first block: n x 1 channel x 8 fits");
+    let second = channel_block(&mut rig.pool, rig.env.sample_clock, CHUNK_SAMPLES, CHUNK_SAMPLES as u32, 2, ChannelMask::full(2), BlockFlags::NONE);
+    rig.link.publish(second);
+    rig.step().unwrap();
+    assert_eq!(store.peek(&rig.mem(1)), Peek::NotHeld(NotHeld::Needed { bytes: 3 * CHUNK_BYTES as u64, cap }), "the transition is checked at the second block");
+    let (written, _) = rig.announced();
+    assert_eq!(written[0].artifact.size_bytes, CHUNK_BYTES as u64 + 2 * CHUNK_BYTES as u64, "the record counts every byte");
+    let all = [cf32_channel_bytes(0, 0, CHUNK_SAMPLES as usize, 1), cf32_channel_bytes(CHUNK_SAMPLES, 0, CHUNK_SAMPLES as usize, 2)].concat();
+    assert_eq!(written[0].artifact.hash, ContentHash::of_bytes(&all), "the hash covers the bytes the store dropped too");
+    assert_eq!(written[0].artifact.continuity.len(), 2, "and so does the continuity");
+}
+
+#[test]
+fn hd_10_identical_captures_are_two_entries() {
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("identical", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(10), None));
+    rig.env.actions.push(request_in_memory(Value::from(10), None));
+    // Two blocks of the same silent samples.
+    let bytes: Vec<u8> = vec![0; 80];
+    for first in [0_i64, 10] {
+        let header = BlockHeader {
+            first_sample_time: TimePoint::new(rig.env.sample_clock, first),
+            len: 10,
+            channels: 1,
+            direction: Direction::Rx,
+            valid: ChannelMask::full(1),
+            flags: BlockFlags::NONE,
+            lost: None,
+            contract: DataContractId::parse("ezsdr.stream.cf32").unwrap(),
+        };
+        rig.link.publish(BlockRef::new(SampleBlock::new_host(header, HOST_MEMORY, bytes.clone().into(), 8).unwrap()));
+    }
+    rig.step().unwrap();
+    let (written, _) = rig.announced();
+    assert_eq!(written[0].artifact.hash, written[1].artifact.hash, "identical samples, identical hashes");
+    assert_ne!(written[0].artifact.uri, written[1].artifact.uri);
+    assert_eq!(held_bytes(&store, &rig.mem(1)), bytes);
+    assert_eq!(held_bytes(&store, &rig.mem(2)), bytes, "two keys, not one content-addressed entry");
+}
+
+#[test]
+fn hd_15_an_in_memory_capture_has_no_metadata() {
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("no-metadata", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(10), None));
+    rig.feed(0, 10, 10);
+    for extension in [".sigmf-data", ".sigmf-meta", ".partial"] {
+        assert_eq!(data_files(rig._temp.path(), extension), 0, "a capture in memory has no {extension} file");
+    }
+}
+
+#[test]
+fn hd_10_the_sink_arms_the_refill_only_for_an_accepted_in_memory_request() {
+    // A file request, refused values and a Run with no store arm nothing.
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("arm-nothing", "rec", &store);
+    rig.env.actions.push(request(Value::from(5), None));
+    rig.env.actions.push(request_in_memory(Value::from(0), None));
+    rig.env.actions.push(request_in_memory(Value::Scalar(ezsdr_kernel::spec::Scalar::Bool(true)), None));
+    rig.push_ramp(0, 10);
+    rig.step().unwrap();
+    store.quiesce();
+    assert_eq!(store.stats().refill_allocs, 0);
+    let bare = Rig::new("arm-no-store", BTreeMap::new());
+    drop(bare);
+    // An accepted request arms: the reserve is min(256, cap chunks).
+    rig.env.actions.push(request_in_memory(Value::from(5), None));
+    rig.step().unwrap();
+    store.quiesce();
+    assert_eq!(store.stats().refill_allocs, 256);
+    let small = CaptureStore::new(10 * CHUNK_BYTES as u64);
+    let mut rig = Rig::with_store("arm-small", "rec", &small);
+    rig.env.actions.push(request_in_memory(Value::from(5), None));
+    rig.step().unwrap();
+    small.quiesce();
+    assert_eq!(small.stats().refill_allocs, 10, "min(256, the effective capacity)");
+}
+
+#[test]
+fn hd_10_the_estimate_is_checked_for_samples_times_channels_times_width() {
+    // i64::MAX samples on a two-channel block: the product saturates, nothing panics, the capture is never held, and the request runs on until it is cut.
+    let cap = 4 * CHUNK_BYTES as u64;
+    let store = CaptureStore::new(cap);
+    let mut rig = Rig::with_store("estimate-saturates", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(i64::MAX), None));
+    let block = channel_block(&mut rig.pool, rig.env.sample_clock, 0, 100, 2, ChannelMask::full(2), BlockFlags::NONE);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    assert_eq!(store.peek(&rig.mem(1)), Peek::NotHeld(NotHeld::Needed { bytes: u64::MAX, cap }));
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert!(artifacts[0].partial);
+    assert_eq!(artifacts[0].size_bytes, 100 * 16);
+    // The same capture in a file, which has no estimate.
+    let mut rig = Rig::new("estimate-saturates-file", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(i64::MAX), None));
+    let block = channel_block(&mut rig.pool, rig.env.sample_clock, 0, 100, 2, ChannelMask::full(2), BlockFlags::NONE);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    let reference = rig.stop(StopMode::Orderly);
+    assert_eq!(
+        (&artifacts[0].hash, artifacts[0].size_bytes, artifacts[0].partial, &artifacts[0].marks, &artifacts[0].continuity),
+        (&reference[0].hash, reference[0].size_bytes, reference[0].partial, &reference[0].marks, &reference[0].continuity),
+        "the record is the one the same capture in a file gives"
+    );
+    // An ordinary n on four sc16 channels: n x 4 x 4 bytes, exactly one chunk.
+    let store = CaptureStore::new(CHUNK_BYTES as u64);
+    let mut rig = Rig::with_store("estimate-sc16", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(CHUNK_SAMPLES / 2), None));
+    let block = sc16_block(&mut rig.pool, rig.env.sample_clock, 0, (CHUNK_SAMPLES / 2) as u32, 4);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    assert!(is_held(&store, &rig.mem(1)), "four channels of sc16 are 16 bytes a sample");
+    // Two channels: the estimate n x 2 x 8 needs 11 chunks of a 10-chunk capacity, though n x 8 would fit; a first block of 100 samples shows only the estimate refusing it.
+    let store = CaptureStore::new(10 * CHUNK_BYTES as u64);
+    let mut rig = Rig::with_store("estimate-channels", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(chunks(5) + 1), None));
+    let block = channel_block(&mut rig.pool, rig.env.sample_clock, 0, 100, 2, ChannelMask::full(2), BlockFlags::NONE);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    assert_eq!(store.peek(&rig.mem(1)), Peek::NotHeld(NotHeld::Needed { bytes: 11 * CHUNK_BYTES as u64, cap: 10 * CHUNK_BYTES as u64 }), "the estimate counts the channels");
 }

@@ -329,6 +329,8 @@ S1 は単独で先に着地できる．S2・S3 は一つの risky step の二つ
 
 着地：AGENTS §6 の landing の検査（`land.sh`）で，commit の件名が名指す issue に `mech:` か `mech: none — <理由>` が要る．#97（bug）は orchestrator が着地のときに決める（案：`mech: none — a whole-file read with no streaming; no ledger mechanism fits`）．#73 は enhancement（案：`mech: none — an enhancement`）．
 
+S2・S3 は 2026-12-03 に着地（一つの squash commit．記録 `plan/phase8/reviews/n73-*`，gate `plan/phase8/reviews/n73-gate.json`，OQ1 の測定 `n73-oq1.md`．owner の決定：上限は capture ごとに 64 KiB の chunk の整数で数える〈(a)〉，`not_held` の文は案 A，KL-52）．S4（Python）が次．
+
 ## 7. Fable 5.2 のレビューの処置（orchestrator，2026-11-20）
 
 | 指摘 | 処置 | 理由（一行） |

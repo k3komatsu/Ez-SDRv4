@@ -28,13 +28,15 @@ fn hd_06_vocabulary() {
     assert_eq!(descriptor.version, Version::new(1, 1, 0));
     assert_eq!(descriptor.prefix, Namespace::parse("sink").unwrap());
     assert!(descriptor.checks.is_empty());
-    assert_eq!(descriptor.keys.len(), 1);
-    let key = &descriptor.keys[0];
-    assert_eq!(key.key.as_str(), "sink.capture_samples");
-    assert_eq!(key.kind, ValueKind::Int);
-    assert!(!key.coercible);
-    assert_eq!(key.coercion_default, CoercionPolicy::Reject);
-    assert_eq!(key.update_class, Some(UpdateClass::BlockBoundary));
+    // HD-6, HD-6a: two keys, one per verb; both Int, not coercible, rejected when wrong, applied at a block boundary.
+    assert_eq!(descriptor.keys.len(), 2);
+    for (key, name) in descriptor.keys.iter().zip(["sink.capture_samples", "sink.capture_in_memory_samples"]) {
+        assert_eq!(key.key.as_str(), name);
+        assert_eq!(key.kind, ValueKind::Int);
+        assert!(!key.coercible);
+        assert_eq!(key.coercion_default, CoercionPolicy::Reject);
+        assert_eq!(key.update_class, Some(UpdateClass::BlockBoundary));
+    }
     assert_eq!(descriptor.event_kinds.len(), 2);
     let event = &descriptor.event_kinds[0];
     assert_eq!(event.kind.as_str(), "sink.REQUEST_REJECTED");
@@ -48,13 +50,12 @@ fn hd_06_vocabulary() {
     assert_eq!(written.severity, Severity::Info);
     assert_eq!(kinds.get(&written.kind), Some(written));
     // RS-14, RS-52 (pre-freeze item 3): the verb names its key and states no class;
-    // the class comes from the `sink.capture_samples` declaration at admission.
-    assert_eq!(descriptor.verbs.len(), 1);
-    assert_eq!(descriptor.verbs[0].verb.as_str(), "capture");
-    assert!(matches!(
-        &descriptor.verbs[0].compiles_to,
-        CompileRule::UpdateParameter { key } if key.as_str() == "sink.capture_samples"
-    ));
+    // the class comes from the key's own declaration at admission.
+    assert_eq!(descriptor.verbs.len(), 2);
+    for (verb, (name, expected)) in descriptor.verbs.iter().zip([("capture", "sink.capture_samples"), ("capture_in_memory", "sink.capture_in_memory_samples")]) {
+        assert_eq!(verb.verb.as_str(), name);
+        assert!(matches!(&verb.compiles_to, CompileRule::UpdateParameter { key } if key.as_str() == expected));
+    }
 }
 
 /// What one dispatched Action carried, as the Sink read it (MA-14).
@@ -232,6 +233,16 @@ impl ezsdr_kernel::module_api::Provider for NullProvider {
 /// Sink was dispatched through a Run (KC-28, KC-25).
 #[test]
 fn hd_06_capture_reaches_the_sink_as_a_timed_update() {
+    capture_reaches_the_sink("capture", "sink.capture_samples");
+}
+
+/// HD-6a: `capture_in_memory` reaches the Sink as a timed update of its own key, with that key's class.
+#[test]
+fn hd_06_capture_in_memory_reaches_the_sink_as_a_timed_update() {
+    capture_reaches_the_sink("capture_in_memory", "sink.capture_in_memory_samples");
+}
+
+fn capture_reaches_the_sink(verb: &str, key: &str) {
     use ezsdr_kernel::coordinator::{Assembly, connect};
     use ezsdr_kernel::module_api::{AuthorityDescriptor, Pacing, Role};
     use ezsdr_kernel::run::Lease;
@@ -378,10 +389,10 @@ fn hd_06_capture_reaches_the_sink_as_a_timed_update() {
         .submit(
             SessionAction::Vocabulary {
                 ns: Namespace::parse("sink").unwrap(),
-                verb: Ident::parse("capture").unwrap(),
+                verb: Ident::parse(verb).unwrap(),
                 target: ezsdr_kernel::event::Target::Output { output: Ident::parse("rec").unwrap() },
                 at: Some(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 100)),
-                params: [(Key::parse("sink.capture_samples").unwrap(), Value::from(1000))].into_iter().collect(),
+                params: [(Key::parse(key).unwrap(), Value::from(1000))].into_iter().collect(),
             },
             None,
         )
@@ -391,8 +402,8 @@ fn hd_06_capture_reaches_the_sink_as_a_timed_update() {
     let received = received.lock().unwrap_or_else(|e| e.into_inner());
     let (action, _) = received.first().expect("the Sink was dispatched the capture");
     match action {
-        Action::UpdateParameter { key, value, at, class, .. } => {
-            assert_eq!(key.as_str(), "sink.capture_samples");
+        Action::UpdateParameter { key: sent, value, at, class, .. } => {
+            assert_eq!(sent.as_str(), key);
             assert_eq!(*value, Value::Scalar(Scalar::Int(1000)));
             assert_eq!(at.as_ref().map(|d| d.time_point), Some(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 100)), "capture(n, at:) keeps its instant (RS-19)");
             // RS-52 (review P2-2): the class the Action reaches the Sink with is the

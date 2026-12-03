@@ -209,6 +209,16 @@
           "additionalProperties": false,
           "description": "Opens the Session, with the default profile when `profile` is absent (EA-9, EA-10).",
           "properties": {
+            "capture_memory_bytes": {
+              "default": null,
+              "description": "The capacity of the Session's capture memory in bytes (EA-10); absent or `null` is 1 GiB.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "initial": {
               "additionalProperties": {
                 "$ref": "#/$defs/ResourceInit"

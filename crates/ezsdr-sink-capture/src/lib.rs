@@ -3,7 +3,11 @@
 #![warn(missing_docs)]
 
 mod sigmf;
+mod store;
 pub use sigmf::sigmf_meta;
+pub use store::{CHUNK_BYTES, CaptureStore, MemKey, NotHeld, Peek, StoreStats, Take, Taken};
+#[cfg(feature = "test-support")]
+pub use store::{LockHold, RefillGate, RefillPoint, StoreProbe};
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
@@ -25,7 +29,7 @@ use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ContinuityBuilder, ContinuityMap, DataLink, DropCarry, StreamError};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockRegistry, Converted, Duration, TimeAuthority, TimeError, TimePoint};
-use ezsdr_sink::{CAPTURE_ARTIFACT_KIND, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
+use ezsdr_sink::{CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY_SAMPLES, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
 
 const CF32_CONTRACT: &str = "ezsdr.stream.cf32";
 const SC16_CONTRACT: &str = "ezsdr.stream.sc16";
@@ -65,7 +69,9 @@ struct Capture {
     n: u64,
     at: Option<AbsoluteDeadline>,
     written: u64,
-    file: Option<(PathBuf, HashedFile<File>)>,
+    /// Requested on `sink.capture_in_memory_samples` (HD-17): its bytes go to the store, not a file.
+    memory: bool,
+    dest: Option<Dest>,
     bps: Option<usize>,
     contract: Option<DataContractId>,
     builders: Vec<ContinuityMap>,
@@ -73,6 +79,18 @@ struct Capture {
     started: bool,
     /// The request's ActionId (HD-16); none for the output's own capture.
     request: Option<ActionId>,
+}
+
+/// Where a started capture's bytes go: one fact, not a flag beside a file (HD-10, HD-17).
+enum Dest {
+    File(PathBuf, HashedFile<File>),
+    /// A capture in memory hashes and counts every byte it records, held by the store or not (HD-17).
+    Memory {
+        key: MemKey,
+        hasher: ContentHasher,
+        size: u64,
+        held: bool,
+    },
 }
 
 /// A capture's file, hashing exactly the bytes the file accepts, in order (HD-10): a
@@ -97,8 +115,8 @@ impl<W: Write> Write for HashedFile<W> {
 }
 
 impl Capture {
-    fn new(id: Option<Ident>, n: u64, at: Option<AbsoluteDeadline>, request: Option<ActionId>) -> Capture {
-        Capture { request, id, n, at, written: 0, file: None, bps: None, contract: None, builders: Vec::new(), builder: None, started: false }
+    fn new(id: Option<Ident>, n: u64, at: Option<AbsoluteDeadline>, request: Option<ActionId>, memory: bool) -> Capture {
+        Capture { request, id, n, at, written: 0, memory, dest: None, bps: None, contract: None, builders: Vec::new(), builder: None, started: false }
     }
 }
 
@@ -117,6 +135,8 @@ pub struct CaptureSink {
     link: Option<Arc<dyn DataLink>>,
     queue: VecDeque<Capture>,
     done: Vec<ArtifactRef>,
+    /// The Session's store of captures in memory (HD-8); none for a Run that holds nothing in memory.
+    store: Option<CaptureStore>,
 }
 
 impl CaptureSink {
@@ -150,7 +170,14 @@ impl CaptureSink {
             link: None,
             queue: VecDeque::new(),
             done: Vec::new(),
+            store: None,
         })
+    }
+
+    /// Gives the Sink the Session's `CaptureStore`, so it serves `sink.capture_in_memory_samples` (HD-8, HD-17).
+    pub fn with_store(mut self, store: CaptureStore) -> CaptureSink {
+        self.store = Some(store);
+        self
     }
 
     fn reject(&self, message: impl Into<String>) -> ModuleError {
@@ -178,12 +205,19 @@ impl CaptureSink {
     fn handle_action(&mut self, dispatched: Dispatched) -> Result<(), ModuleError> {
         let id = dispatched.id;
         match dispatched.action {
-            Action::UpdateParameter { key, value, at, .. } if key.as_str() == CAPTURE_SAMPLES => match value {
-                Value::Scalar(Scalar::Int(n)) if n >= 1 => {
-                    self.queue.push_back(Capture::new(None, n as u64, at, Some(id)));
+            Action::UpdateParameter { key, value, at, .. } if key.as_str() == CAPTURE_SAMPLES || key.as_str() == CAPTURE_IN_MEMORY_SAMPLES => {
+                let memory = key.as_str() == CAPTURE_IN_MEMORY_SAMPLES;
+                match value {
+                    _ if memory && self.store.is_none() => self.event_for_rejection(id, "update_parameter", "HD-14: this Run holds no capture in memory; use sink.capture".to_owned()),
+                    Value::Scalar(Scalar::Int(n)) if n >= 1 => {
+                        if let (true, Some(store)) = (memory, &self.store) {
+                            store.arm();
+                        }
+                        self.queue.push_back(Capture::new(None, n as u64, at, Some(id), memory));
+                    }
+                    _ => self.event_for_rejection(id, "update_parameter", format!("HD-14: {} must be a positive Int", key.as_str())),
                 }
-                _ => self.event_for_rejection(id, "update_parameter", "HD-14: sink.capture_samples must be a positive Int".to_owned()),
-            },
+            }
             Action::Stop { target: Some(Target::Output { output }) } if self.output.as_ref() == Some(&output) => {
                 if self.queue.front().is_some_and(|capture| capture.started) {
                     let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());
@@ -242,7 +276,7 @@ impl CaptureSink {
                 };
                 sample = start;
                 starting = Some(lower);
-                self.start_front(bps, header.contract.clone())?;
+                self.start_front(bps, header.contract.clone(), header.channels)?;
             }
 
             let same_contract = self.queue.front().is_some_and(|capture| capture.contract.as_ref() == Some(&header.contract));
@@ -285,8 +319,16 @@ impl CaptureSink {
                 return Err(self.reject("HD-10: block has no readable host bytes for its declared contract"));
             }
             let capture = self.queue.front_mut().expect("a capture is queued");
-            let (path, file) = capture.file.as_mut().ok_or_else(|| ModuleError::rejected("HD-10: capture file was not opened"))?;
-            file.write_all(&bytes).map_err(|error| ModuleError::rejected(format!("HD-10: cannot write {}: {error}", path.display())))?;
+            match capture.dest.as_mut().ok_or_else(|| ModuleError::rejected("HD-10: capture file was not opened"))? {
+                Dest::File(path, file) => file.write_all(&bytes).map_err(|error| ModuleError::rejected(format!("HD-10: cannot write {}: {error}", path.display())))?,
+                Dest::Memory { key, hasher, size, held } => {
+                    hasher.update(&bytes);
+                    *size += bytes.len() as u64;
+                    if *held {
+                        *held = self.store.as_ref().is_some_and(|store| store.append(key, &bytes));
+                    }
+                }
+            }
             capture.written = capture.written.saturating_add(take as u64);
             sample += take;
             if capture.written == capture.n {
@@ -296,7 +338,7 @@ impl CaptureSink {
         Ok(())
     }
 
-    fn start_front(&mut self, bps: usize, contract: DataContractId) -> Result<(), ModuleError> {
+    fn start_front(&mut self, bps: usize, contract: DataContractId, channels: u16) -> Result<(), ModuleError> {
         let output = self.output.as_ref().ok_or_else(|| ModuleError::rejected("HD-10: output id is missing"))?;
         // HD-16: a requested capture is named by its request's ActionId, the output's own
         // by the output; the Kernel files both under the output (RS-38).
@@ -310,15 +352,24 @@ impl CaptureSink {
             (None, Some(id)) => (id, output.to_string()),
             (None, None) => return Err(ModuleError::rejected("HD-10: a capture has neither a request nor an id")),
         };
-        let run = self.run.as_ref().ok_or_else(|| ModuleError::rejected("HD-10: Run id is missing"))?;
-        let safe_run: String = run.as_str().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-        // HD-15: the capture's file is a SigMF Dataset, whatever its contract.
-        let file_name = format!("{safe_run}_{stem}.sigmf-data");
-        let absolute = std::path::absolute(self.dir.join(file_name)).map_err(|error| ModuleError::rejected(format!("HD-10: cannot resolve capture path: {error}")))?;
-        let file = File::create_new(&absolute).map_err(|error| ModuleError::rejected(format!("HD-10: cannot create {}: {error}", absolute.display())))?;
+        let dest = if let (true, Some(request), Some(store)) = (front.memory, front.request, &self.store) {
+            // HD-17a: the first block's channel count and width estimate the capture; the store checks it against the capacity.
+            let estimate = front.n.saturating_mul(u64::from(channels)).saturating_mul(bps as u64);
+            let key = MemKey::new(output.clone(), request);
+            let held = store.begin(key.clone(), estimate);
+            Dest::Memory { key, hasher: ContentHasher::new(), size: 0, held }
+        } else {
+            let run = self.run.as_ref().ok_or_else(|| ModuleError::rejected("HD-10: Run id is missing"))?;
+            let safe_run: String = run.as_str().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+            // HD-15: the capture's file is a SigMF Dataset, whatever its contract.
+            let file_name = format!("{safe_run}_{stem}.sigmf-data");
+            let absolute = std::path::absolute(self.dir.join(file_name)).map_err(|error| ModuleError::rejected(format!("HD-10: cannot resolve capture path: {error}")))?;
+            let file = File::create_new(&absolute).map_err(|error| ModuleError::rejected(format!("HD-10: cannot create {}: {error}", absolute.display())))?;
+            Dest::File(absolute, HashedFile { file, hasher: ContentHasher::new(), size: 0 })
+        };
         let capture = self.queue.front_mut().expect("a capture is queued");
         capture.id = Some(id);
-        capture.file = Some((absolute, HashedFile { file, hasher: ContentHasher::new(), size: 0 }));
+        capture.dest = Some(dest);
         capture.bps = Some(bps);
         capture.contract = Some(contract);
         capture.started = true;
@@ -335,36 +386,50 @@ impl CaptureSink {
         if !capture.started {
             return Ok(());
         }
-        let Some((path, mut hashed)) = capture.file.take() else {
+        let Some(dest) = capture.dest.take() else {
             return Err(ModuleError::rejected("HD-10: started capture has no file"));
         };
-        hashed.flush().map_err(|error| ModuleError::rejected(format!("HD-10: cannot flush {}: {error}", path.display())))?;
-        let HashedFile { file, hasher, size } = hashed;
-        drop(file);
+        // A capture in memory is complete once the store has it or has recorded why not (HD-16); a file once it is closed.
+        let (uri, hash, size_bytes, file_path) = match dest {
+            Dest::File(path, mut hashed) => {
+                hashed.flush().map_err(|error| ModuleError::rejected(format!("HD-10: cannot flush {}: {error}", path.display())))?;
+                let HashedFile { file, hasher, size } = hashed;
+                drop(file);
+                (format!("file://{}", path.display()), hasher.finish(), size, Some(path))
+            }
+            Dest::Memory { key, hasher, size, held } => {
+                if let (true, Some(store)) = (held, &self.store) {
+                    store.finish(&key);
+                }
+                (key.uri(), hasher.finish(), size, None)
+            }
+        };
         let id = capture.id.take().ok_or_else(|| ModuleError::rejected("HD-10: started capture has no id"))?;
         self.done.push(ArtifactRef {
             id,
             kind: Namespace::parse(CAPTURE_ARTIFACT_KIND).expect("a valid artifact kind"),
-            uri: format!("file://{}", path.display()),
-            hash: hasher.finish(),
-            size_bytes: size,
+            uri,
+            hash,
+            size_bytes,
             partial,
             marks: Vec::new(),
             continuity: capture.builders,
         });
         // HD-15: a Recording has one sample rate and one channel count, so only a
-        // capture with a single ContinuityMap gets metadata. The data's ArtifactRef is
+        // capture with a single ContinuityMap gets metadata, and only a file has any. The data's ArtifactRef is
         // recorded first, so a failed metadata write cannot cost the capture, and the
         // metadata is renamed into place, so a reader never sees half of it.
-        let done = self.done.last().expect("the capture was just recorded");
-        if let ([map], Some(contract)) = (done.continuity.as_slice(), capture.contract.as_ref()) {
-            let clocks = self.clocks.as_ref().expect("prepare installs the ClockRegistry");
-            let rate = clocks.nominal_rate(map.domain).map_err(|error| ModuleError::rejected(format!("HD-15: {error}")))?;
-            let meta = sigmf_meta(map, rate, contract, partial).map_err(ModuleError::rejected)?;
-            let meta_path = path.with_extension("sigmf-meta");
-            let staged = path.with_extension("sigmf-meta.partial");
-            let text = serde_json::to_string_pretty(&meta).expect("SigMF metadata is JSON");
-            fs::write(&staged, text).and_then(|()| fs::rename(&staged, &meta_path)).map_err(|error| ModuleError::rejected(format!("HD-15: cannot write {}: {error}", meta_path.display())))?;
+        if let Some(path) = file_path {
+            let done = self.done.last().expect("the capture was just recorded");
+            if let ([map], Some(contract)) = (done.continuity.as_slice(), capture.contract.as_ref()) {
+                let clocks = self.clocks.as_ref().expect("prepare installs the ClockRegistry");
+                let rate = clocks.nominal_rate(map.domain).map_err(|error| ModuleError::rejected(format!("HD-15: {error}")))?;
+                let meta = sigmf_meta(map, rate, contract, partial).map_err(ModuleError::rejected)?;
+                let meta_path = path.with_extension("sigmf-meta");
+                let staged = path.with_extension("sigmf-meta.partial");
+                let text = serde_json::to_string_pretty(&meta).expect("SigMF metadata is JSON");
+                fs::write(&staged, text).and_then(|()| fs::rename(&staged, &meta_path)).map_err(|error| ModuleError::rejected(format!("HD-15: cannot write {}: {error}", meta_path.display())))?;
+            }
         }
         self.announce(self.done.last().expect("the capture was just recorded").clone(), capture.request);
         Ok(())
@@ -439,7 +504,7 @@ impl Sink for CaptureSink {
         self.queue.clear();
         self.done.clear();
         if let Some(n) = capture_samples {
-            self.queue.push_back(Capture::new(Some(request.id), n, None, None));
+            self.queue.push_back(Capture::new(Some(request.id), n, None, None, false));
         }
 
         Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })

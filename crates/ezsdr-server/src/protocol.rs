@@ -128,6 +128,9 @@ pub enum Request {
         /// (EA-10); absent means every channel in no stream (RM-30).
         #[serde(default)]
         initial: Option<BTreeMap<String, ResourceInit>>,
+        /// The capacity of the Session's capture memory in bytes (EA-10); absent or `null` is 1 GiB.
+        #[serde(default)]
+        capture_memory_bytes: Option<u64>,
     },
     /// Submits one Session Action; the body, if any, is its waveform (EA-11).
     Submit {
@@ -238,6 +241,8 @@ pub enum Response {
         /// entry per Provider radio of the profile, empty for a radio that names nothing.
         #[serde(default)]
         channels: BTreeMap<String, DirectionNames>,
+        /// The capacity of the Session's capture memory in bytes that is in force (EA-10).
+        capture_memory_bytes: u64,
     },
     /// The logged entry, admitted or rejected (EA-11).
     Submitted {
@@ -335,6 +340,8 @@ pub enum ErrorKind {
     NotOnPrimaryRoot,
     /// An artifact this server's Runs did not report.
     NotFound,
+    /// A capture in memory the server reported and no longer holds (EA-5a).
+    NotHeld,
     /// A file could not be read or written.
     Io,
 }

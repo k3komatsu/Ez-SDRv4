@@ -342,6 +342,13 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Evidence:** EA-15 and EA-16 (`design/16-easy-api.md`); KC-36 (`design/06-kernel-coordinator.md`); `plan/phase8/bench-results.md` "2026-11-09" (i) for a drop sshd sees; `plan/phase8/bench.md` "#89 の後" for the bench that measures the server's death; `crates/ezsdr-server/src/main.rs` (`Backstop`) and `ea_15_the_binary_exits_with_status_3_after_the_failstop_delay_when_it_cannot_finish` for the backstop.
 - **Status:** Ceiling (owner, 2026-11-11: a transport's liveness is the transport's; no heartbeat, no signal handler). INFERRED: sshd's behaviour on a silent partition. The server's fail-stop backstop (owner, 2026-11-12) covers a server that hangs after its input ended; it does not cover an input that never ends ((a), (c)).
 
+### KL-52 A capture kept in server memory is read once, and memory is counted in 64 KiB chunks
+- **Symptom:** a capture requested in memory (`sink.capture_in_memory_samples`) is served by the first `read` of its `mem:` URI and then forgotten: a second `read` is `not_held`. A capture can also be `not_held` because it was evicted (the oldest completed, unread capture goes first, only when a later one needs the room), because it did not fit, or because the server could not allocate its memory; its record (hash, size, continuity) in the event and the Manifest is the same either way. Each capture is charged in whole 64 KiB chunks, so a `capture_memory_bytes` below 64 KiB holds nothing and many small captures fill the capacity sooner than their bytes suggest. While a body is being written to the client its chunks are out of the capacity, so the server's capture chunks can reach about twice `capture_memory_bytes`, and the chunks allocated then stay with the server until the Session ends. Every capture, held or not, adds to the Session's records: about 4–5 kB of Manifest and at most about 12–15 kB of server memory per capture.
+- **When:** every Session (simulation and USRP) that requests captures in memory; the capacity is per Session and shared by its recorders (EA-10b). Until the Python client's `keep=` step, only a client that sends the verb itself uses it.
+- **Workaround:** read each result soon after its `sink.CAPTURE_WRITTEN` event; raise `connect(capture_memory_bytes=…)` for large or many captures; request a file (`sink.capture`) for anything to be read again or kept after the Session.
+- **Evidence:** HD-17 to HD-17d (`design/10-host-data-path.md`); EA-5a, EA-10b, EA-13a (`design/16-easy-api.md`); `crates/ezsdr-server/tests/capture_growth.rs` (ignored; one run on 2026-12-03: 300 captures of 100 samples, 1 and 2 channels, one MockRadio simulation Session, equal chunk pools; the memory figure is an upper bound that includes allocator retention, and the cost of an evicted capture's record could not be told from noise); `plan/phase8/53-capture-in-memory.md`.
+- **Status:** Ceiling (read once and chunked accounting, owner 2026-12-03). The memory figures are INFERRED beyond the measured shape (one run, one device, 100-sample captures). If the server cannot start its memory refill thread, the recorder allocates its own memory instead; captures are unchanged but slower to write, and nothing reports it.
+
 ## Specs, BindingProfiles and records
 
 ### KL-25 Spec resources are matched greedily
@@ -361,7 +368,7 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 ### KL-27 Re-using a capture as an input
 - **Symptom:** the input is refused (`Failed { plan }`, "KC-9: input <i>: …") when it is listed as its Manifest recorded it; two captures of two Runs can share an `id`.
 - **When:** listing a Run's capture (with `partial`, `marks` or `continuity`) in another Spec's `inputs`.
-- **Workaround:** list it with `partial: false` and empty `marks` and `continuity` (its `hash` still links it to the Manifest that made it), and rename one of two inputs that share an `id`.
+- **Workaround:** list it with `partial: false` and empty `marks` and `continuity` (its `hash` still links it to the Manifest that made it), and rename one of two inputs that share an `id`. A capture in memory (`mem:<output>/capture_<n>`) passes the scheme check but its bytes are looked up by `hash`, so read it once (EA-13a) and give those bytes to the Session with `waveform()`.
 - **Evidence:** KC-9 (`design/06-kernel-coordinator.md`); HD-10 (`design/10-host-data-path.md`).
 - **Status:** Ceiling.
 

@@ -165,8 +165,11 @@ fn ma_03_no_module_crate_depends_on_another() {
         let expected_dev = if package_name == "ezsdr-kernel" {
             BTreeSet::from(["ezsdr-kernel", "syn"])
         } else if package_name == "ezsdr-server" {
-            // Its own `test-support` seams, which only its tests enable (#89's watch; plan/phase2/00-overview.md §5).
-            BTreeSet::from(["ezsdr-kernel", "ezsdr-server"])
+            // Its own `test-support` seams (#89's watch) and `ezsdr-sink-capture`'s (the store of a Session, #73), which only its tests enable (plan/phase2/00-overview.md §5).
+            BTreeSet::from(["ezsdr-kernel", "ezsdr-server", "ezsdr-sink-capture"])
+        } else if package_name == "ezsdr-sink-capture" {
+            // Its own `test-support` seams, which only its tests enable (#73 S2).
+            BTreeSet::from(["ezsdr-kernel", "ezsdr-sink-capture"])
         } else if package_name == "ezsdr-radio-uhd" {
             // Spec 18 §6: tests/fake.rs assembles a Run as the server's catalogue does,
             // with the capture Sink and the host Link (Phase 7; workspace crates only).
@@ -209,8 +212,11 @@ fn po_11_no_hashmap_and_no_wall_clock_in_simulation_code() {
     let input = root.join("crates/ezsdr-server/src/transport.rs");
     // The binary's fail-stop timer (EA-15, A1) is a wall-clock thread by definition; it runs after the input ended.
     let backstop = root.join("crates/ezsdr-server/src/main.rs");
+    // The capture store's refill thread (HD-17c): this file reads no clock and holds no map, and no record depends on when the thread runs (HD-17).
+    // `store/seam.rs` (a timed wait, feature `test-support` only) is not in a default build.
+    let refill = root.join("crates/ezsdr-sink-capture/src/store/refill.rs");
     for source_root in source_roots {
-        for file in rust_files(&source_root).into_iter().filter(|file| *file != paced && *file != input && *file != backstop) {
+        for file in rust_files(&source_root).into_iter().filter(|file| *file != paced && *file != input && *file != backstop && *file != refill) {
             let source = fs::read_to_string(&file).unwrap();
             for (line_number, line) in source.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or_default();

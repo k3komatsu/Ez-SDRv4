@@ -35,3 +35,5 @@ test-support = []
 [dev-dependencies]
 ezsdr-kernel = { path = "../ezsdr-kernel", features = ["testing"] }
 ezsdr-server = { path = ".", features = ["test-support"] }
+# The seams of the capture store the server tests read counters and inject failures through (HD-17).
+ezsdr-sink-capture = { path = "../ezsdr-sink-capture", features = ["test-support"] }

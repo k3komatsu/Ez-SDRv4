@@ -149,8 +149,9 @@ fn frames(mut input: impl BufRead, mut output: impl Write, mut server: Server) -
     }
 }
 
-/// Writes the reply's frame, then its body: a file's through one 64 KiB buffer (EA-13). A file that ends
-/// or fails inside the body leaves the frame unfinished, so this returns the error (EA-15).
+/// Writes the reply's frame, then its body: a file's through one 64 KiB buffer, a capture in memory's one chunk at a time
+/// with no store lock held (EA-13, EA-13a). A body that ends or fails inside leaves the frame unfinished, so this
+/// returns the error (EA-15).
 pub fn write_reply(output: &mut impl Write, handled: &Handled) -> io::Result<()> {
     let frame = ReplyFrame { reply: handled.reply.clone(), body_bytes: handled.body.size() };
     let mut line = serde_json::to_vec(&frame).map_err(io::Error::other)?;
@@ -158,6 +159,7 @@ pub fn write_reply(output: &mut impl Write, handled: &Handled) -> io::Result<()>
     output.write_all(&line)?;
     match &handled.body {
         Body::Bytes(bytes) => output.write_all(bytes)?,
+        Body::Held(taken) => taken.write_to(output)?,
         Body::File { file, len } => {
             let mut file = file;
             let mut buffer = vec![0; 64 * 1024];

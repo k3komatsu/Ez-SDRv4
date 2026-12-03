@@ -202,6 +202,7 @@ dependencies = [
  "ezsdr-hostmem",
  "ezsdr-kernel",
  "ezsdr-sink",
+ "ezsdr-sink-capture",
  "serde_json",
 ]
 

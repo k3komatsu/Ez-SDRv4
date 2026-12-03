@@ -141,7 +141,7 @@ Allowed dependencies (PO-8 enforces the Module rows by test):
 | `ezsdr-sink-capture` | Module | `ezsdr-kernel`, `ezsdr-sink`, `ezsdr-hostmem`, `serde_json` |
 | `ezsdr-acceptance` | tests | every crate above |
 
-Every non-Kernel crate may take `ezsdr-kernel = { path = "../ezsdr-kernel", features = ["testing"] }` as a **dev**-dependency, for `ManualTimeAuthority`. `ezsdr-server` also takes itself as a dev-dependency, with its `test-support` feature, for its tests' seams of the input watch (EA-15, #89). No crate takes a Module crate as a dev-dependency except `ezsdr-acceptance` and the `ezsdr-radio-uhd` tests PO-8 names.
+Every non-Kernel crate may take `ezsdr-kernel = { path = "../ezsdr-kernel", features = ["testing"] }` as a **dev**-dependency, for `ManualTimeAuthority`. `ezsdr-server` also takes itself as a dev-dependency, with its `test-support` feature, for its tests' seams of the input watch (EA-15, #89). `ezsdr-sink-capture` does the same, for its store's seams (HD-17, #73). `ezsdr-server` takes `ezsdr-sink-capture` with that feature as a dev-dependency, to reach the store of a Session in its tests (EA-13a, #73). No crate takes a Module crate as a dev-dependency except `ezsdr-acceptance` and the `ezsdr-radio-uhd` tests PO-8 names.
 
 ## 6. Governance
 

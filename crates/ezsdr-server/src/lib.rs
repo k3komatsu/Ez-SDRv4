@@ -24,6 +24,11 @@ pub mod test_support {
     pub use crate::transport::write_reply;
     pub use crate::watch::{Watch, Watched, unwatched};
 
+    /// A server's capture memory, a clone for a test to read (counters, probe) and to inject failures into.
+    pub fn capture_store(server: &crate::Server) -> Option<ezsdr_sink_capture::CaptureStore> {
+        server.live.as_ref().map(|live| live.store.clone())
+    }
+
     /// A server whose Runs' disconnect signals `watch` holds while they run, as `serve_watched` builds it.
     pub fn watched_server(config: crate::Config, watch: std::sync::Arc<Watch>) -> crate::Server {
         crate::Server::watched(config, watch)
@@ -43,9 +48,13 @@ use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::Pacing;
 use ezsdr_kernel::run::{Lease, LeaseMode, RunState};
 use ezsdr_kernel::time::{ClockDomainKind, ClockRegistry, Duration, TimePoint};
+use ezsdr_sink_capture::{CaptureStore, MemKey, NotHeld, Take, Taken};
 
 pub use catalogue::{FindDevice, OpenDevice, assemble, default_profile};
 use protocol::{ErrorKind, ProtocolError, Reply, Request, Response, SUPPORTED};
+
+/// The capacity of a Session's capture memory when `connect` names none: 1 GiB (EA-10).
+const DEFAULT_CAPTURE_MEMORY_BYTES: u64 = 1 << 30;
 
 /// What a server is started with (EA-7, EA-8).
 #[derive(Clone)]
@@ -70,7 +79,7 @@ impl Config {
     }
 }
 
-/// A reply's body: bytes in memory, or a file the transport streams through one buffer (EA-13).
+/// A reply's body: bytes in memory, a file the transport streams through one buffer, or a capture taken from the store (EA-13).
 pub enum Body {
     /// The bytes themselves.
     Bytes(Vec<u8>),
@@ -81,6 +90,8 @@ pub enum Body {
         /// The number of bytes to send.
         len: u64,
     },
+    /// A capture in memory, taken from the store: the reply owns its chunks until it is dropped, written or not (EA-13a).
+    Held(Taken),
 }
 
 impl Body {
@@ -89,6 +100,7 @@ impl Body {
         match self {
             Body::Bytes(bytes) => bytes.len() as u64,
             Body::File { len, .. } => *len,
+            Body::Held(taken) => taken.len(),
         }
     }
 }
@@ -128,6 +140,8 @@ struct Live {
     /// declaration order, so on an unwind the signal leaves the watch before the Run can drop (N1).
     watched: Option<Watched>,
     run: RunHandle,
+    /// The Session's capture memory, shared by its Sinks (EA-10, HD-17). Declared after `run`: the Run drops first.
+    store: CaptureStore,
     clocks: Arc<ClockRegistry>,
     profile: serde_json::Value,
     /// Whether its Authority paces from a device (KG-12: no child Run).
@@ -197,7 +211,7 @@ impl Server {
         }
         match request {
             Request::Hello { .. } => fail(ErrorKind::Protocol, "EA-4: hello was already said"),
-            Request::Connect { profile, lease, initial } => self.connect(profile, lease, initial),
+            Request::Connect { profile, lease, initial, capture_memory_bytes } => self.connect(profile, lease, initial, capture_memory_bytes),
             request => {
                 let Some(live) = self.live.as_mut() else {
                     return fail(ErrorKind::Protocol, "EA-4: no Session is connected");
@@ -249,7 +263,7 @@ impl Server {
         }
     }
 
-    fn connect(&mut self, profile: Option<serde_json::Value>, lease: Option<Lease>, initial: Option<BTreeMap<String, protocol::ResourceInit>>) -> Handled {
+    fn connect(&mut self, profile: Option<serde_json::Value>, lease: Option<Lease>, initial: Option<BTreeMap<String, protocol::ResourceInit>>, capture_memory_bytes: Option<u64>) -> Handled {
         if self.live.is_some() {
             return fail(ErrorKind::Protocol, "EA-4: a Session is already connected");
         }
@@ -268,7 +282,10 @@ impl Server {
             },
             (None, None) => default_profile(&dir.to_string_lossy()),
         };
-        let assembly = match assemble(&profile, BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref()) {
+        // EA-10: the Session's capture memory; it allocates nothing until a Sink accepts an in-memory request (HD-17c).
+        let capture_memory_bytes = capture_memory_bytes.unwrap_or(DEFAULT_CAPTURE_MEMORY_BYTES);
+        let store = CaptureStore::new(capture_memory_bytes);
+        let assembly = match assemble(&profile, BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)) {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
@@ -316,13 +333,17 @@ impl Server {
             },
             streams,
             channels,
+            capture_memory_bytes,
         };
-        self.live = Some(Live { run, clocks, profile, device_paced, watched });
+        self.live = Some(Live { run, store, clocks, profile, device_paced, watched });
         Handled::ok(response)
     }
 
     fn read(&mut self, uri: &str) -> Handled {
         self.scan();
+        if uri.starts_with("mem:") {
+            return self.read_memory(uri);
+        }
         let path = uri.strip_prefix("file://").filter(|_| self.readable.contains(uri));
         let Some(path) = path else {
             return fail(ErrorKind::NotFound, format!("EA-13: {uri} is no artifact of this server's Runs"));
@@ -330,6 +351,18 @@ impl Server {
         match std::fs::File::open(path).and_then(|file| Ok((file.metadata()?.len(), file))) {
             Ok((len, file)) => Handled { reply: Reply::Result(Response::Read { size: len }), body: Body::File { file, len }, exit: false },
             Err(error) => fail(ErrorKind::Io, format!("EA-13: {path}: {error}")),
+        }
+    }
+
+    /// A `mem:` artifact: only one the Run reported (EA-13a), taken from the store once; its chunks stay out of the pool until the reply is dropped.
+    fn read_memory(&mut self, uri: &str) -> Handled {
+        let key = MemKey::parse(uri).filter(|_| self.readable.contains(uri));
+        let (Some(key), Some(live)) = (key, self.live.as_ref()) else {
+            return fail(ErrorKind::NotFound, format!("EA-13: {uri} is no artifact of this server's Runs"));
+        };
+        match live.store.take(&key) {
+            Take::Bytes(taken) => Handled { reply: Reply::Result(Response::Read { size: taken.len() }), body: Body::Held(taken), exit: false },
+            lost => fail(ErrorKind::NotHeld, not_held_message(uri, &lost, live.store.cap_bytes())),
         }
     }
 
@@ -356,7 +389,7 @@ impl Server {
         let assembled = if live.device_paced {
             Ok(catalogue::empty_assembly())
         } else {
-            assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref())
+            assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), None)
         };
         let assembly = match assembled {
             Ok(assembly) => assembly,
@@ -469,6 +502,30 @@ impl Drop for Server {
     /// live Session and writes its Manifest (EA-15; Review H, P0-4).
     fn drop(&mut self) {
         self.disconnect();
+    }
+}
+
+/// "1 chunk" or "n chunks" (EA-5a).
+fn chunks_of_64_kib(bytes: u64) -> String {
+    match bytes / 65_536 {
+        1 => "1 chunk of 64 KiB".to_owned(),
+        n => format!("{n} chunks of 64 KiB"),
+    }
+}
+
+/// What a `read` of a `mem:` capture the store no longer has says (EA-5a): the cause, the rounded charge and the capacity in whole chunks.
+fn not_held_message(uri: &str, lost: &Take, cap_bytes: u64) -> String {
+    match lost {
+        Take::Evicted => format!(
+            "EA-13: {uri} is no longer held: it was evicted, oldest first, to make room for later captures within this Session's capture_memory of {cap_bytes} bytes ({}); read results sooner, request with keep=True (sink.capture), or connect(capture_memory=...)",
+            chunks_of_64_kib(cap_bytes)
+        ),
+        Take::NotHeld(NotHeld::Needed { bytes, cap }) => format!(
+            "EA-13: {uri} was not held: it needed {bytes} bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of {cap} bytes ({}) had free for it; request with keep=True (sink.capture), or connect(capture_memory=...)",
+            chunks_of_64_kib(*cap)
+        ),
+        Take::NotHeld(NotHeld::Allocation { bytes }) => format!("EA-13: {uri} was not held: the server could not allocate {bytes} bytes; request with keep=True (sink.capture)"),
+        Take::Gone | Take::Bytes(_) => format!("EA-13: {uri} was read once and is no longer held; keep=True writes a file that can be read again"),
     }
 }
 
@@ -635,6 +692,36 @@ mod tests {
         // Running, or an Action that reached no Provider (a Session Stop or Abort ends the Run itself): the reply stands.
         assert!(ended_after_dispatch(true, RunState::Running {}).is_none());
         assert!(ended_after_dispatch(false, RunState::CleanedUp { termination }).is_none());
+    }
+
+    #[test]
+    fn ea_13_not_held_messages() {
+        use ezsdr_sink_capture::{NotHeld, Take};
+        let message = |lost: Take, cap| super::not_held_message("mem:rec/capture_7", &lost, cap);
+        let tail = "request with keep=True (sink.capture), or connect(capture_memory=...)";
+        assert_eq!(
+            message(Take::Evicted, 131_072),
+            format!(
+                "EA-13: mem:rec/capture_7 is no longer held: it was evicted, oldest first, to make room for later captures within this Session's capture_memory of 131072 bytes (2 chunks of 64 KiB); read results sooner, {tail}"
+            )
+        );
+        assert_eq!(
+            message(Take::NotHeld(NotHeld::Needed { bytes: 196_608, cap: 65_536 }), 65_536),
+            format!(
+                "EA-13: mem:rec/capture_7 was not held: it needed 196608 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 65536 bytes (1 chunk of 64 KiB) had free for it; {tail}"
+            )
+        );
+        assert_eq!(
+            message(Take::NotHeld(NotHeld::Needed { bytes: 65_536, cap: 0 }), 0),
+            format!(
+                "EA-13: mem:rec/capture_7 was not held: it needed 65536 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 0 bytes (0 chunks of 64 KiB) had free for it; {tail}"
+            )
+        );
+        assert_eq!(
+            message(Take::NotHeld(NotHeld::Allocation { bytes: 65_536 }), 1 << 30),
+            "EA-13: mem:rec/capture_7 was not held: the server could not allocate 65536 bytes; request with keep=True (sink.capture)"
+        );
+        assert_eq!(message(Take::Gone, 1 << 30), "EA-13: mem:rec/capture_7 was read once and is no longer held; keep=True writes a file that can be read again");
     }
 
     #[test]

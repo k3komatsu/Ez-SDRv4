@@ -15,3 +15,8 @@ serde_json = "1.0.151"
 
 [dev-dependencies]
 ezsdr-kernel = { path = "../ezsdr-kernel", features = ["testing"] }
+ezsdr-sink-capture = { path = ".", features = ["test-support"] }
+
+[features]
+# Seams of the store's own tests (a failing allocator, refill pauses, lock probes); only dev-dependencies enable it.
+test-support = []

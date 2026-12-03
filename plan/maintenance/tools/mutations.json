@@ -1870,8 +1870,8 @@
   "id": "J182",
   "name": "HD-16 (spec 27 §3): a capture request records a fixed id, not its own",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": ".push_back(Capture::new(None, n as u64, at, Some(id)));",
-  "new": ".push_back(Capture::new(None, n as u64, at, Some(ActionId(1))));",
+  "old": ".push_back(Capture::new(None, n as u64, at, Some(id), memory));",
+  "new": ".push_back(Capture::new(None, n as u64, at, Some(ActionId(1)), memory));",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_16_each_requester_gets_its_own_answer"
@@ -11329,8 +11329,8 @@
       "id": "P1373",
       "name": "EA-10: connected returns no channel names",
       "file": "crates/ezsdr-server/src/lib.rs",
-      "old": "streams, channels, };",
-      "new": "streams, channels: Default::default(), };",
+      "old": "streams, channels, capture_memory_bytes, };",
+      "new": "streams, channels: Default::default(), capture_memory_bytes, };",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_connected_carries_the_channel_name_table"
@@ -17096,8 +17096,8 @@
   "id": "C90-1-05",
   "name": "#90 (HD-10): the artifact's hash is not the accumulated one",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "hash: hasher.finish(),",
-  "new": "hash: ContentHash::of_bytes(&[]),",
+  "old": "(format!(\"file://{}\", path.display()), hasher.finish(), size, Some(path))",
+  "new": "(format!(\"file://{}\", path.display()), ContentHash::of_bytes(&[]), size, Some(path))",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_10_the_hash_is_over_every_written_byte_once_in_order"
@@ -17106,8 +17106,8 @@
   "id": "C90-1-06",
   "name": "#90 (HD-10): the artifact's size is not the accumulated one",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "size_bytes: size,",
-  "new": "size_bytes: 0,",
+  "old": "(format!(\"file://{}\", path.display()), hasher.finish(), size, Some(path))",
+  "new": "(format!(\"file://{}\", path.display()), hasher.finish(), 0, Some(path))",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_10_the_hash_is_over_every_written_byte_once_in_order"
@@ -37289,5 +37289,806 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_02_from_binding_refusals"
+ },
+ {
+  "id": "N73S2-01",
+  "name": "HD-17a: the cap counts bytes, not whole 64 KiB chunks",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "bytes.div_ceil(CHUNK_BYTES as u64)",
+  "new": "bytes / CHUNK_BYTES as u64",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_cap_counts_whole_chunks_and_the_refusal_states_the_rounded_charge"
+ },
+ {
+  "id": "N73S2-02",
+  "name": "HD-17a1: eviction takes one capture more than the block needs",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if freed >= over {",
+  "new": "if freed > over {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_eviction_takes_the_oldest_completed_capture_only_when_memory_is_needed"
+ },
+ {
+  "id": "N73S2-03",
+  "name": "HD-17a1: eviction starts at exactly full",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "let over = inner.held.saturating_add(inner.in_progress).saturating_add(extra).saturating_sub(core.cap_chunks);",
+  "new": "let over = inner.held.saturating_add(inner.in_progress).saturating_add(extra).saturating_sub(core.cap_chunks.saturating_sub(1));",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_eviction_takes_the_oldest_completed_capture_only_when_memory_is_needed"
+ },
+ {
+  "id": "N73S2-04",
+  "name": "HD-17a1: the newest completed capture is evicted first",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.order.pop_front()",
+  "new": "inner.order.pop_back()",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_eviction_takes_the_oldest_completed_capture_only_when_memory_is_needed"
+ },
+ {
+  "id": "N73S2-05",
+  "name": "HD-17a1: the eviction order is the reverse of completion",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.order.push_back(key.clone());",
+  "new": "inner.order.push_front(key.clone());",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_eviction_takes_the_oldest_completed_capture_only_when_memory_is_needed"
+ },
+ {
+  "id": "N73S2-07",
+  "name": "HD-17a1: the captures in progress are not checked against the capacity before eviction",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if inner.in_progress.saturating_add(extra) > core.cap_chunks {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_capture_in_progress_is_never_evicted_and_one_that_cannot_fit_is_dropped_without_evicting"
+ },
+ {
+  "id": "N73S2-08",
+  "name": "HD-17a1: a capture in progress is put on the eviction order at its start",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.live.insert(key, Entry::InProgress(Body { chunks: Vec::new(), len: 0 }));",
+  "new": "inner.order.push_back(key.clone());\n        inner.live.insert(key, Entry::InProgress(Body { chunks: Vec::new(), len: 0 }));",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_capture_in_progress_is_never_evicted_and_one_that_cannot_fit_is_dropped_without_evicting"
+ },
+ {
+  "id": "N73S2-09",
+  "name": "HD-17a2: a capture of exactly the capacity is not held",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if chunks > core.cap_chunks {",
+  "new": "if chunks >= core.cap_chunks {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_capture_over_the_cap_from_its_first_block_is_never_held_and_evicts_nothing"
+ },
+ {
+  "id": "N73S2-10",
+  "name": "HD-17a2: a refusal states the unrounded size",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "NotHeld::Needed { bytes: footprint(chunks), cap: core.cap_bytes }",
+  "new": "NotHeld::Needed { bytes: estimate_bytes, cap: core.cap_bytes }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_cap_counts_whole_chunks_and_the_refusal_states_the_rounded_charge"
+ },
+ {
+  "id": "N73S2-11",
+  "name": "HD-17a2: the test seam's failure check in `alloc_chunk` is bypassed",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if self.made.load(Ordering::SeqCst) >= self.seam.fail_after.load(Ordering::SeqCst) {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_failed_first_allocation_is_not_held"
+ },
+ {
+  "id": "N73S2-12",
+  "name": "HD-17a2: an allocation failure is recorded as a capacity refusal",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "NotHeld::Allocation { bytes: CHUNK_BYTES as u64 }",
+  "new": "NotHeld::Needed { bytes: CHUNK_BYTES as u64, cap: core.cap_bytes }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_failed_first_allocation_is_not_held"
+ },
+ {
+  "id": "N73S2-13",
+  "name": "HD-17a1: completed captures are evicted before an allocation that then fails",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "let Some(chunk) = core.alloc_chunk() else {",
+  "new": "let Some(chunk) = core.alloc_chunk() else {\n                    for _ in 0..planned {\n                        let oldest = inner.order.pop_front().expect(\"planned\");\n                        if let Some(Entry::Held(body)) = inner.live.remove(&oldest) {\n                            inner.held = inner.held.saturating_sub(body.chunks.len() as u64);\n                            inner.free.extend(body.chunks);\n                        }\n                        inner.evicted += 1;\n                        Core::tombstone(&mut inner, &oldest, Gone::Evicted);\n                    }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_late_allocation_failure_does_not_evict_and_keeps_the_earlier_capture"
+ },
+ {
+  "id": "N73S2-14",
+  "name": "HD-17c: the free list is not used before allocating",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "let missing = extra.saturating_sub((inner.free.len() as u64).saturating_add(freed));",
+  "new": "let missing = extra.saturating_sub(freed);",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_chunks_are_reused_and_the_pool_is_bounded_with_a_body_out_of_the_cap"
+ },
+ {
+  "id": "N73S2-15",
+  "name": "HD-17b: a body in hand is not counted as lent",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.out += chunks;",
+  "new": "();",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_body_in_hand_is_not_reused_until_it_is_dropped"
+ },
+ {
+  "id": "N73S2-16",
+  "name": "HD-17b: a taken capture stays on the completion order",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.order.retain(|queued| queued != key);",
+  "new": "();",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_take_gives_a_capture_once"
+ },
+ {
+  "id": "N73S2-17",
+  "name": "HD-17b: take accepts a capture in progress",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if matches!(inner.live.get(key), Some(Entry::Held(_))) {",
+  "new": "if matches!(inner.live.get(key), Some(Entry::Held(_) | Entry::InProgress(_))) {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_take_gives_a_capture_once"
+ },
+ {
+  "id": "N73S2-18",
+  "name": "HD-17: a mem: URI is accepted in any spelling that parses",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "(key.uri() == uri).then_some(key)",
+  "new": "Some(key)",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_mem_uri_round_trips_and_other_spellings_are_refused"
+ },
+ {
+  "id": "N73S2-18b",
+  "name": "HD-17: the mem: URI drops its output id",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "format!(\"mem:{}/capture_{}\", self.output.as_str(), self.action.0)",
+  "new": "format!(\"mem:{}capture_{}\", \"\", self.action.0)",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_same_action_id_on_two_outputs_is_two_entries"
+ },
+ {
+  "id": "N73S2-19",
+  "name": "HD-17b: begin overwrites a present key",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if inner.live.contains_key(&key) || inner.gone.contains_key(&key) {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_take_gives_a_capture_once"
+ },
+ {
+  "id": "N73S2-20",
+  "name": "HD-17c: the refill thread ignores the free chunks when it counts its room",
+  "file": "crates/ezsdr-sink-capture/src/store/refill.rs",
+  "old": "let room = core.cap_chunks.saturating_sub(inner.held.saturating_add(inner.in_progress).saturating_add(free));",
+  "new": "let room = core.cap_chunks.saturating_sub(inner.held.saturating_add(inner.in_progress));",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_thread_keeps_a_bounded_reserve_and_only_when_asked",
+  "kill": "bound"
+ },
+ {
+  "id": "N73S2-21",
+  "name": "HD-17c: the refill thread publishes a chunk without rechecking the room",
+  "file": "crates/ezsdr-sink-capture/src/store/refill.rs",
+  "old": "if inner.held.saturating_add(inner.in_progress).saturating_add(free) < core.cap_chunks && free < REFILL_HIGH {",
+  "new": "if true {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_chunk_the_refill_made_while_the_store_filled_is_discarded"
+ },
+ {
+  "id": "N73S2-22",
+  "name": "HD-17c: a writer that falls back does not count it",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "core.fallback_allocs.fetch_add(fresh.len() as u64, Ordering::SeqCst); for _ in 0..planned {",
+  "new": "for _ in 0..planned {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_writer_that_outruns_the_refill_falls_back_and_never_refuses"
+ },
+ {
+  "id": "N73S2-23",
+  "name": "HD-17c: a store whose refill thread never started wakes it as if it ran",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner: Mutex::new(Inner { quiet: true, ..Inner::default() }),",
+  "new": "inner: Mutex::new(Inner { armed: true, quiet: true, ..Inner::default() }),",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_thread_starts_at_the_first_arm_and_a_failed_start_leaves_the_store_working",
+  "kill": "bound"
+ },
+ {
+  "id": "N73S2-24",
+  "name": "HD-17c: the reserve is four thousand chunks, not the high mark",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "const REFILL_HIGH: u64 = 256;",
+  "new": "const REFILL_HIGH: u64 = 4096;",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_thread_keeps_a_bounded_reserve_and_only_when_asked"
+ },
+ {
+  "id": "N73S2-24b",
+  "name": "HD-17c: the refill target is an unchecked subtraction",
+  "file": "crates/ezsdr-sink-capture/src/store/refill.rs",
+  "old": "REFILL_HIGH.saturating_sub(free).min(room)",
+  "new": "(REFILL_HIGH - free).min(room)",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_returned_body_larger_than_the_reserve_does_not_overflow_the_refill",
+  "kill": "bound"
+ },
+ {
+  "id": "N73S2-25",
+  "name": "HD-17c: dropping the store does not end its refill thread",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.shutdown = true;",
+  "new": "inner.shutdown = false;",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_last_owner_ends_the_refill_thread_and_frees_the_pool",
+  "kill": "bound"
+ },
+ {
+  "id": "N73S2-26",
+  "name": "HD-17c: a chunk is made without counting its pages",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "self.pages_touched.fetch_add((CHUNK_BYTES / PAGE_BYTES) as u64, Ordering::SeqCst);",
+  "new": "();",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_every_chunk_is_pre_touched_by_the_path_that_allocates_it"
+ },
+ {
+  "id": "N73S2-27",
+  "name": "HD-17c: the refill room is an unchecked subtraction",
+  "file": "crates/ezsdr-sink-capture/src/store/refill.rs",
+  "old": "let room = core.cap_chunks.saturating_sub(inner.held.saturating_add(inner.in_progress).saturating_add(free));",
+  "new": "let room = core.cap_chunks - (inner.held.saturating_add(inner.in_progress).saturating_add(free));",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_chunks_are_reused_and_the_pool_is_bounded_with_a_body_out_of_the_cap",
+  "kill": "bound"
+ },
+ {
+  "id": "N73S2-28",
+  "name": "HD-17a: a refusal figure is an unchecked product",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "chunks.saturating_mul(CHUNK_BYTES as u64)",
+  "new": "chunks * CHUNK_BYTES as u64",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_arithmetic_is_checked_at_the_extremes"
+ },
+ {
+  "id": "N73S2-29",
+  "name": "HD-17d: a body is written under the store lock",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "let mut left = usize::try_from(self.len).unwrap_or(usize::MAX);",
+  "new": "let _g = self.core.inner.lock();\n        let mut left = usize::try_from(self.len).unwrap_or(usize::MAX);",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_no_store_lock_is_held_while_a_body_is_written_or_dropped"
+ },
+ {
+  "id": "N73S2-30",
+  "name": "HD-17b: dropping a body does not return it from the lent count",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.out = inner.out.saturating_sub(self.chunks.len() as u64);",
+  "new": "();",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_body_in_hand_is_not_reused_until_it_is_dropped"
+ },
+ {
+  "id": "N73S2-31",
+  "name": "HD-17b: the last chunk of a body is written whole",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "let n = left.min(CHUNK_BYTES);",
+  "new": "let n = CHUNK_BYTES;",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_capture_is_held_in_whole_chunks_and_read_back_exactly"
+ },
+ {
+  "id": "N73S2-32",
+  "name": "HD-17a2: a capture not held keeps its chunks",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.in_progress = inner.in_progress.saturating_sub(body.chunks.len() as u64);\n            inner.free.extend(body.chunks);",
+  "new": "inner.in_progress = inner.in_progress.saturating_sub(body.chunks.len() as u64);\n            drop(body.chunks);",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_capture_in_progress_is_never_evicted_and_one_that_cannot_fit_is_dropped_without_evicting"
+ },
+ {
+  "id": "N73S2-33",
+  "name": "HD-17a1: an evicted capture does not return its chunks to the pool",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.held = inner.held.saturating_sub(body.chunks.len() as u64);\n                    inner.free.extend(body.chunks);",
+  "new": "inner.held = inner.held.saturating_sub(body.chunks.len() as u64);\n                    drop(body.chunks);",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_chunks_are_reused_and_the_pool_is_bounded_with_a_body_out_of_the_cap"
+ },
+ {
+  "id": "N73S2-34",
+  "name": "HD-17b: a dropped body does not return its chunks",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.free.append(&mut self.chunks);",
+  "new": "self.chunks.clear();",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_body_in_hand_is_not_reused_until_it_is_dropped"
+ },
+ {
+  "id": "N73S2-35",
+  "name": "HD-17c: the data thread does not wake the refill thread when the reserve runs low",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if inner.armed && (inner.free.len() as u64) < REFILL_LOW {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_thread_keeps_a_bounded_reserve_and_only_when_asked"
+ },
+ {
+  "id": "N73S2-36",
+  "name": "HD-17c: the refill thread retries a failed allocation at once",
+  "file": "crates/ezsdr-sink-capture/src/store/refill.rs",
+  "old": "None => parked = Some(seen),",
+  "new": "None => {}",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_failed_first_allocation_is_not_held",
+  "kill": "bound"
+ },
+ {
+  "id": "N73S2-40",
+  "name": "HD-6a: capture_in_memory compiles to the file key",
+  "file": "crates/ezsdr-sink/src/lib.rs",
+  "old": "(\"capture_in_memory\", CAPTURE_IN_MEMORY_SAMPLES)",
+  "new": "(\"capture_in_memory\", CAPTURE_SAMPLES)",
+  "crate": "ezsdr-sink",
+  "test_bin": "sink_vocabulary",
+  "filter": "hd_06_vocabulary"
+ },
+ {
+  "id": "N73S2-41",
+  "name": "HD-10: a request on the in-memory key is written to a file",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "let memory = key.as_str() == CAPTURE_IN_MEMORY_SAMPLES;",
+  "new": "let memory = false;",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_requests_in_memory_and_to_files_share_one_queue"
+ },
+ {
+  "id": "N73S2-42",
+  "name": "HD-17: a capture in memory has a uri that names no capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "(key.uri(), hasher.finish(), size, None)",
+  "new": "(format!(\"mem:{}\", key.output().as_str()), hasher.finish(), size, None)",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_requests_in_memory_and_to_files_share_one_queue"
+ },
+ {
+  "id": "N73S2-43",
+  "name": "HD-17: a capture in memory hashes only the bytes the store holds",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "hasher.update(&bytes);",
+  "new": "if *held {\n                        hasher.update(&bytes);\n                    }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_an_in_memory_capture_has_the_record_of_the_same_capture_in_a_file"
+ },
+ {
+  "id": "N73S2-44",
+  "name": "HD-17: a capture in memory counts only the bytes the store holds",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "*size += bytes.len() as u64;",
+  "new": "if *held {\n                        *size += bytes.len() as u64;\n                    }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_an_in_memory_capture_has_the_record_of_the_same_capture_in_a_file"
+ },
+ {
+  "id": "N73S2-45",
+  "name": "HD-17: a capture the store does not hold is not announced",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "self.announce(self.done.last().expect(\"the capture was just recorded\").clone(), capture.request);",
+  "new": "if self.done.last().is_some_and(|artifact| MemKey::parse(&artifact.uri).is_none_or(|key| self.store.as_ref().is_some_and(|store| matches!(store.peek(&key), Peek::Held { .. })))) {\n            self.announce(self.done.last().expect(\"the capture was just recorded\").clone(), capture.request);\n        }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_the_record_does_not_depend_on_the_store"
+ },
+ {
+  "id": "N73S2-46",
+  "name": "HD-17: the size estimate ignores the channel count",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "front.n.saturating_mul(u64::from(channels)).saturating_mul(bps as u64)",
+  "new": "front.n.saturating_mul(bps as u64)",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_the_estimate_is_checked_for_samples_times_channels_times_width"
+ },
+ {
+  "id": "N73S2-47",
+  "name": "HD-14a: a request in memory with no store is queued",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "_ if memory && self.store.is_none() =>",
+  "new": "_ if false =>",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_14_a_run_without_a_store_refuses_an_in_memory_request"
+ },
+ {
+  "id": "N73S2-48",
+  "name": "HD-14a: a capture of zero samples is accepted",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "Value::Scalar(Scalar::Int(n)) if n >= 1 => {",
+  "new": "Value::Scalar(Scalar::Int(n)) if n >= 0 => {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_14_a_bad_in_memory_value_is_an_event_not_a_failure"
+ },
+ {
+  "id": "N73S2-49",
+  "name": "HD-13: finishing a capture in memory does not move its bytes out of progress",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "store.finish(&key);",
+  "new": "();",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_13_stop_finishes_an_in_memory_capture_as_partial"
+ },
+ {
+  "id": "N73S2-50",
+  "name": "HD-16: a capture in memory is announced before the store holds it",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "store.finish(&key);",
+  "new": "();",
+  "old2": "self.announce(self.done.last().expect(\"the capture was just recorded\").clone(), capture.request);",
+  "new2": "self.announce(self.done.last().expect(\"the capture was just recorded\").clone(), capture.request);\n        if let (Some(store), Some(key)) = (&self.store, MemKey::parse(&self.done.last().expect(\"the capture was just recorded\").uri)) {\n            store.finish(&key);\n        }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_16_an_in_memory_capture_is_announced_after_the_store_has_it_and_outside_the_lock"
+ },
+ {
+  "id": "N73S2-51",
+  "name": "HD-15: a capture in memory gets a metadata file",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "if let Some(path) = file_path {",
+  "new": "if let Some(path) = file_path.or_else(|| Some(PathBuf::from(\"/nonexistent-n73/x.sigmf-data\"))) {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_15_an_in_memory_capture_has_no_metadata"
+ },
+ {
+  "id": "N73S2-52",
+  "name": "HD-10: an accepted request in memory does not arm the refill thread",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "store.arm();",
+  "new": "();",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_the_sink_arms_the_refill_only_for_an_accepted_in_memory_request"
+ },
+ {
+  "id": "N73S2-60",
+  "name": "HD-17c: a failed allocation parks on the current wake, not the one it acted on",
+  "file": "crates/ezsdr-sink-capture/src/store/refill.rs",
+  "old": "None => parked = Some(seen),",
+  "new": "None => parked = Some(inner.wake_seq),",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_an_arm_between_a_failed_allocation_and_the_park_is_not_lost"
+ },
+ {
+  "id": "N73S2-61",
+  "name": "HD-17c: a failed start of the refill thread is not recorded",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "None => core.refill_spawn_failed.store(true, Ordering::SeqCst),",
+  "new": "None => {}",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_thread_starts_at_the_first_arm_and_a_failed_start_leaves_the_store_working"
+ },
+ {
+  "id": "N73S2-62",
+  "name": "HD-17c: arm wakes a refill thread that does not exist",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if slot.is_some() {",
+  "new": "if true {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_thread_starts_at_the_first_arm_and_a_failed_start_leaves_the_store_working",
+  "kill": "bound"
+ },
+ {
+  "id": "N73S2-63",
+  "name": "HD-17c: the first arm does not start the refill thread",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if !core.refill_started.swap(true, Ordering::SeqCst) {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_thread_starts_at_the_first_arm_and_a_failed_start_leaves_the_store_working"
+ },
+ {
+  "id": "N73S2-64",
+  "name": "HD-17c: a store that never started a thread reports it ended only after a join",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "None => self.ended.store(true, Ordering::SeqCst),",
+  "new": "None => {}",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_thread_starts_at_the_first_arm_and_a_failed_start_leaves_the_store_working"
+ },
+ {
+  "id": "N73S2-65",
+  "name": "HD-17d: the probe spins against its own hold",
+  "file": "crates/ezsdr-sink-capture/src/store/seam.rs",
+  "old": "if HELD_HERE.with(|held| held.borrow().contains(&self.id())) {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_no_store_lock_is_held_while_a_body_is_written_or_dropped"
+ },
+ {
+  "id": "N73S2-66",
+  "name": "HD-17d: the pool grows without reserving the free list",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if self.free.capacity() < pool {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_chunks_are_reused_and_the_pool_is_bounded_with_a_body_out_of_the_cap"
+ },
+ {
+  "id": "N73S2-67",
+  "name": "HD-17a: a refusal states the in-progress total, not the capture's own charge",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "Core::drop_capture(&mut inner, key, NotHeld::Needed { bytes: footprint(have + extra), cap: core.cap_bytes });",
+  "new": "{ let total = inner.in_progress.saturating_add(extra); Core::drop_capture(&mut inner, key, NotHeld::Needed { bytes: footprint(total), cap: core.cap_bytes }); }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_capture_in_progress_is_never_evicted_and_one_that_cannot_fit_is_dropped_without_evicting"
+ },
+ {
+  "id": "N73S2-68",
+  "name": "HD-17c: a chunk made before a late failure is not counted as the writer's",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "core.fallback_allocs.fetch_add(fresh.len() as u64, Ordering::SeqCst); inner.grow(fresh.len() as u64); inner.free.append(&mut fresh); Core::drop_capture(",
+  "new": "inner.grow(fresh.len() as u64); inner.free.append(&mut fresh); Core::drop_capture(",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_late_allocation_failure_does_not_evict_and_keeps_the_earlier_capture"
+ },
+ {
+  "id": "N73S2-69",
+  "name": "HD-17b: take also lists copies of the body's chunks as free",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "inner.out += chunks;",
+  "new": "inner.out += chunks; inner.free.extend(body.chunks.iter().cloned());",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_body_in_hand_is_not_reused_until_it_is_dropped"
+ },
+ {
+  "id": "N73S2-70",
+  "name": "HD-17: a late store failure takes the failing block out of the record's size",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "*held = self.store.as_ref().is_some_and(|store| store.append(key, &bytes));",
+  "new": "*held = self.store.as_ref().is_some_and(|store| store.append(key, &bytes)); if !*held { *size -= bytes.len() as u64; }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_the_record_does_not_depend_on_the_store"
+ },
+ {
+  "id": "N73S2-71",
+  "name": "HD-17c: the refill thread publishes past the high mark when a returned body refilled the reserve meanwhile",
+  "file": "crates/ezsdr-sink-capture/src/store/refill.rs",
+  "old": ".saturating_add(free) < core.cap_chunks && free < REFILL_HIGH {",
+  "new": ".saturating_add(free) < core.cap_chunks {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_the_refill_publishes_nothing_past_the_high_mark"
+ },
+ {
+  "id": "N73S2-72",
+  "name": "HD-17b: a second finish of a held capture removes it from the live map",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "if !matches!(inner.live.get(key), Some(Entry::InProgress(_))) {",
+  "new": "if !inner.live.contains_key(key) {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_second_finish_of_a_held_capture_changes_nothing"
+ },
+ {
+  "id": "N73S2-73",
+  "name": "HD-17c: a take that frees room does not wake the refill thread",
+  "file": "crates/ezsdr-sink-capture/src/store.rs",
+  "old": "self.core().wake_if_low(&mut inner);",
+  "new": "{}",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "capture_store",
+  "filter": "hd_17_a_take_that_frees_room_wakes_the_refill_before_the_next_writer"
+ },
+ {
+  "id": "N73S3-01",
+  "name": "EA-10b: the default capture memory is not 1 GiB",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "const DEFAULT_CAPTURE_MEMORY_BYTES: u64 = 1 << 30;",
+  "new": "const DEFAULT_CAPTURE_MEMORY_BYTES: u64 = 1 << 29;",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_10_capture_memory_defaults_and_is_echoed"
+ },
+ {
+  "id": "N73S3-02",
+  "name": "EA-10b: connect ignores the request's capture_memory_bytes",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "let capture_memory_bytes = capture_memory_bytes.unwrap_or(DEFAULT_CAPTURE_MEMORY_BYTES);",
+  "new": "let capture_memory_bytes = { let _ = capture_memory_bytes; DEFAULT_CAPTURE_MEMORY_BYTES };",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_10_capture_memory_defaults_and_is_echoed"
+ },
+ {
+  "id": "N73S3-03",
+  "name": "EA-10b: the store is built with the default, not the requested capacity (the echo is right)",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "let store = CaptureStore::new(capture_memory_bytes);",
+  "new": "let store = CaptureStore::new(DEFAULT_CAPTURE_MEMORY_BYTES);",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_an_evicted_capture_is_not_held"
+ },
+ {
+  "id": "N73S3-04",
+  "name": "EA-13a: the body of a capture in memory is not written",
+  "file": "crates/ezsdr-server/src/transport.rs",
+  "old": "Body::Held(taken) => taken.write_to(output)?,",
+  "new": "Body::Held(_) => {}",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_a_capture_in_memory_has_the_same_reply_frame_as_a_file"
+ },
+ {
+  "id": "N73S3-05",
+  "name": "EA-13a: the reply names no size for a capture in memory",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "Response::Read { size: taken.len() }",
+  "new": "Response::Read { size: 0 }",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_a_capture_in_memory_is_read_once"
+ },
+ {
+  "id": "N73S3-06",
+  "name": "EA-5a: an evicted capture reads as read once, and a read-once one as evicted",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "Take::Evicted => format!(",
+  "new": "Take::Gone => format!(",
+  "old2": "Take::Gone | Take::Bytes(_) =>",
+  "new2": "Take::Evicted | Take::Bytes(_) =>",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_an_evicted_capture_is_not_held"
+ },
+ {
+  "id": "N73S3-07",
+  "name": "EA-5a: an allocation failure reads as read once",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "Take::NotHeld(NotHeld::Allocation { bytes }) => format!(\"EA-13: {uri} was not held: the server could not allocate {bytes} bytes; request with keep=True (sink.capture)\"),",
+  "new": "Take::NotHeld(NotHeld::Allocation { bytes: _ }) => format!(\"EA-13: {uri} was read once and is no longer held; keep=True writes a file that can be read again\"),",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_an_allocation_failure_reads_as_not_held"
+ },
+ {
+  "id": "N73S3-08",
+  "name": "EA-5a: the never-held message swaps the charge and the capacity",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "Take::NotHeld(NotHeld::Needed { bytes, cap }) => format!(",
+  "new": "Take::NotHeld(NotHeld::Needed { bytes: cap, cap: bytes }) => format!(",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_a_capture_never_held_says_why"
+ },
+ {
+  "id": "N73S3-09",
+  "name": "EA-13a: the capture is copied and its chunks returned before the body is written",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "Take::Bytes(taken) => Handled { reply: Reply::Result(Response::Read { size: taken.len() }), body: Body::Held(taken), exit: false },",
+  "new": "Take::Bytes(taken) => { let mut copy = Vec::new(); taken.write_to(&mut copy).unwrap(); let size = copy.len() as u64; drop(taken); Handled { reply: Reply::Result(Response::Read { size }), body: Body::Bytes(copy), exit: false } }",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_a_full_cap_body_in_hand_neither_blocks_the_run_nor_is_reused"
+ },
+ {
+  "id": "N73S3-10",
+  "name": "EA-13a: a mem: URI is read without being reported",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "let key = MemKey::parse(uri).filter(|_| self.readable.contains(uri));",
+  "new": "let key = MemKey::parse(uri);",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_an_unreported_mem_uri_is_not_found"
+ },
+ {
+  "id": "N73S3-11",
+  "name": "EA-7: each Sink gets a store of its own, not the Session's",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "sink = sink.with_store(store.clone());",
+  "new": "sink = sink.with_store(ezsdr_sink_capture::CaptureStore::new(store.cap_bytes()));",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_two_recorders_share_one_capture_memory"
+ },
+ {
+  "id": "N73S3-12",
+  "name": "EA-14: a child's assembly gets the Session's store",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "self.config.find_device.as_ref(), None)",
+  "new": "self.config.find_device.as_ref(), Some(&live.store))",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_14_a_child_in_memory_capture_is_refused_and_parent_bytes_survive"
+ },
+ {
+  "id": "N73S3-13",
+  "name": "EA-13a: a write that fails after the header does not end the Session",
+  "file": "crates/ezsdr-server/src/transport.rs",
+  "old": "write_reply(&mut output, &handled)?;",
+  "new": "let _ = write_reply(&mut output, &handled);",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_13_a_body_that_cannot_be_written_ends_the_session_through_serve"
+ },
+ {
+  "id": "N73S3-14",
+  "name": "EA-5: not_held is serialised as not_found",
+  "file": "crates/ezsdr-server/src/protocol.rs",
+  "old": "NotHeld,",
+  "new": "#[serde(rename = \"not_found\")] NotHeld,",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_06_schema_freeze"
+ },
+ {
+  "id": "N73S3-15",
+  "name": "EA-7: the acceptance rig gives its Sinks a store",
+  "file": "crates/ezsdr-acceptance/src/rig.rs",
+  "old": "vec![crate::responder::implementation()], None, None, None)",
+  "new": "vec![crate::responder::implementation()], None, None, Some(&ezsdr_sink_capture::CaptureStore::new(1 << 30)))",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "capture_memory",
+  "filter": "ea_13_the_acceptance_rig_holds_no_store"
  }
 ]
