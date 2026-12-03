@@ -143,13 +143,50 @@ pub(crate) struct Control {
     /// The receive values of record: the Run's configuration and the values a stopped stream accepted,
     /// which a `start_rx` snapshots at its booking (RM-21, UR-26).
     pub staging: Staging,
-    pub reference_monitored: bool,
-    clock_lost: bool,
-    /// When the device reads began failing without a lost-device error (Review S, S-B1);
-    /// in the host clock's time (plan 30 §4.3).
-    failing_since: Option<Wall>,
+    /// What the poll knows of each device, in `args` order (UR-27, UR-29).
+    watch: Vec<Watch>,
+    /// When each device's turn in the poll falls (UR-14).
+    /// Set when the poll begins (`begin_poll`), so that the first turn is one period after that and not after the construction.
+    poller: Option<Poller>,
     /// The device's host clock (plan 30 §4.3): the control poll and its checks run on it.
     host: HostClock,
+}
+
+/// One device's facts in the control poll, kept with the device so that a read of another cannot change them.
+struct Watch {
+    /// Its `clock_source` is not `internal`: its reference is read at its turn (UR-27).
+    monitored: bool,
+    /// `CLOCK_LOST` was emitted for it, once.
+    clock_lost: bool,
+    /// When its time reads began failing without a lost-device error (Review S, S-B1); in the host clock's time (plan 30 §4.3).
+    failing_since: Option<Wall>,
+}
+
+/// When each device's turn of the control poll falls (UR-14): one device per turn, in rotation, a turn due once `CHECK / count` (rounded down to a nanosecond) has passed since the previous
+/// one; a loop that wakes late gets one turn, never the turns it missed. Pure: the instants are the caller's.
+pub(crate) struct Poller {
+    period: Wall,
+    last: Wall,
+    next: usize,
+    count: usize,
+}
+
+impl Poller {
+    /// The first turn is due one period after `start`.
+    pub(crate) fn new(start: Wall, count: usize) -> Poller {
+        Poller { period: CHECK / count.max(1) as u32, last: start, next: 0, count: count.max(1) }
+    }
+
+    /// The device whose turn it is at `now`, if a period has passed since the last turn.
+    pub(crate) fn due(&mut self, now: Wall) -> Option<usize> {
+        if now.saturating_sub(self.last) < self.period {
+            return None;
+        }
+        self.last = now;
+        let device = self.next;
+        self.next = (self.next + 1) % self.count;
+        Some(device)
+    }
 }
 
 /// How long the device reads may fail, whatever the error, before the device is lost: a
@@ -169,7 +206,7 @@ pub(crate) struct Start {
 
 impl Control {
     /// uhd-control, with the streams' timelines shared from the Run's start.
-    pub fn new(core: Arc<Core>, actions: Arc<dyn ActionReceiver>, config: BTreeMap<Key, Value>, reference_monitored: bool, start: Start) -> Control {
+    pub fn new(core: Arc<Core>, actions: Arc<dyn ActionReceiver>, config: BTreeMap<Key, Value>, monitored: Vec<bool>, start: Start) -> Control {
         let host = core.device.host();
         // RM-25, VH-4: this Module's terms — each direction's start lead, and, for a receive
         // segment after a cut, the receive call in progress there and the delivery
@@ -228,11 +265,12 @@ impl Control {
                 streams.lines.insert(stream_key(Dir::Tx, k), line.clone());
             }
         }
-        Control { core, actions, staging: Staging::new(config), reference_monitored, clock_lost: false, failing_since: None, host }
+        let watch = monitored.into_iter().map(|monitored| Watch { monitored, clock_lost: false, failing_since: None }).collect();
+        Control { core, actions, staging: Staging::new(config), watch, poller: None, host }
     }
 
     pub fn run(mut self) {
-        let mut last_check = self.host.now();
+        self.begin_poll();
         loop {
             if lock(&self.core.streams).stop.is_some() {
                 return;
@@ -243,11 +281,22 @@ impl Control {
                     self.book(dispatched);
                 }
             }
-            if self.host.now().saturating_sub(last_check) >= CHECK && !self.core.is_lost() {
-                last_check = self.host.now();
-                self.check_device();
-            }
+            self.poll();
             self.host.sleep(POLL);
+        }
+    }
+
+    /// The poll begins now: its first turn is one period from this instant (UR-14).
+    pub(super) fn begin_poll(&mut self) {
+        self.poller = Some(Poller::new(self.host.now(), self.watch.len()));
+    }
+
+    /// The device whose turn of the poll it is, if any, checked (UR-14).
+    pub(super) fn poll(&mut self) {
+        if !self.core.is_lost() {
+            if let Some(device) = self.poller.as_mut().and_then(|poller| poller.due(self.host.now())) {
+                self.check_device(device);
+            }
         }
     }
 
@@ -641,16 +690,15 @@ impl Control {
 
     // ------------------------------------------------------------ UR-27, UR-29
 
-    fn check_device(&mut self) {
-        if self.reference_monitored && !self.clock_lost {
-            // Device 0 until 8b-4 reads one device per poll (UR-27).
-            let polled = 0;
-            match self.core.device.ref_locked_of(polled) {
+    /// One device's turn (UR-27, UR-29): its reference, then its time.
+    fn check_device(&mut self, device: usize) {
+        if self.watch[device].monitored && !self.watch[device].clock_lost {
+            match self.core.device.ref_locked_of(device) {
                 Ok(Some(false)) => {
-                    self.clock_lost = true;
+                    self.watch[device].clock_lost = true;
                     let payload = serde_json::to_value(ClockLostPayload { reference: ClockReference::Frequency }).expect("a payload");
                     // The row first, as `device_lost`'s: a Policy that ends the Run on the event cannot reach the Manifest before it.
-                    self.core.timing(json!({ "what": "clock_lost", "device": polled, "at": self.core.now() }));
+                    self.core.timing(json!({ "what": "clock_lost", "device": device, "at": self.core.now() }));
                     self.core.probe("clock_lost_row_booked", None);
                     self.core.emit(&self.core.id, kinds::CLOCK_LOST, Severity::Fatal, payload);
                 }
@@ -660,21 +708,21 @@ impl Control {
                     return;
                 }
                 // Recorded only: a device whose time it can read is not gone (Review T, NB-T1).
-                Err(error) => self.core.timing(json!({ "what": "ref_locked_failed", "error": error.message })),
+                Err(error) => self.core.timing(json!({ "what": "ref_locked_failed", "device": device, "error": error.message })),
             }
         }
-        // Time reads failing for 1 s from the start of the first that failed: the device is
+        // Time reads failing for 1 s from the start of the first that failed on this device: the device is
         // gone, however UHD classified the error (one read on a dead link waits out UHD's
-        // timeouts); a read that succeeds starts the count again.
+        // timeouts); a read that succeeds starts this device's count again.
         let begun = self.host.now();
-        match self.core.device.time_now() {
-            Ok(_) => self.failing_since = None,
+        match self.core.device.time_now_of(device) {
+            Ok(_) => self.watch[device].failing_since = None,
             Err(error) if error.lost => {
                 self.core.publish_loss(&error);
             }
             Err(error) => {
-                self.core.timing(json!({ "what": "time_read_failed", "error": error.message }));
-                let since = *self.failing_since.get_or_insert(begun);
+                self.core.timing(json!({ "what": "time_read_failed", "device": device, "error": error.message }));
+                let since = *self.watch[device].failing_since.get_or_insert(begun);
                 if self.host.now().saturating_sub(since) >= FAILING_FOR {
                     self.core.device_lost(error.device, &format!("UR-29: the device time reads have failed for 1 s: {}", error.message));
                 }
@@ -756,6 +804,11 @@ mod tests {
     }
 
     fn control(core: &Arc<Core>, on: &[Dir]) -> Control {
+        control_monitoring(core, on, vec![false])
+    }
+
+    /// `control`, with one monitored flag per device (UR-27): the poll visits as many devices as the list has.
+    fn control_monitoring(core: &Arc<Core>, on: &[Dir], monitored: Vec<bool>) -> Control {
         let mut config = core.description.defaults();
         let mut start = Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
         config.insert(key("radio.rx.c0.stream"), Value::from(if on.contains(&Dir::Rx) { 0 } else { -1 }));
@@ -770,7 +823,7 @@ mod tests {
                 }
             }
         }
-        Control::new(core.clone(), Arc::new(NoActions), config, false, start)
+        Control::new(core.clone(), Arc::new(NoActions), config, monitored, start)
     }
 
     /// The plan of `dir`'s stream as its owner reads it.
@@ -1131,7 +1184,7 @@ mod tests {
         config.insert(key("radio.tx.c0.stream"), Value::from(0));
         let mut start = Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
         start.tx[0] = Some((core.register(Dir::Tx, 100, origin).unwrap(), Channels::first(1)));
-        Control::new(core.clone(), Arc::new(NoActions), config, false, start)
+        Control::new(core.clone(), Arc::new(NoActions), config, vec![false], start)
     }
 
     #[test]
@@ -1581,7 +1634,7 @@ mod tests {
             early: std::sync::Mutex::new(Vec::new()),
         });
         let start = Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
-        let control = Control::new(core.clone(), receiver.clone(), core.description.defaults(), false, start);
+        let control = Control::new(core.clone(), receiver.clone(), core.description.defaults(), vec![false], start);
         let handle = std::thread::spawn(move || control.run());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while lock(&core.rec).rejected.len() < 2 && std::time::Instant::now() < deadline {
@@ -1829,7 +1882,7 @@ mod tests {
         config.insert(key("radio.rx.c0.stream"), Value::from(0));
         config.insert(key("radio.rx.c1.stream"), Value::from(1));
         let start = Start { t0: 0, rx: vec![Some((Channels::first(0).with(0), 200)), Some((Channels::first(0).with(1), 200))], tx: vec![None; core.description.stream_count(Dir::Tx)] };
-        let mut control = Control::new(core.clone(), Arc::new(NoActions), config, false, start);
+        let mut control = Control::new(core.clone(), Arc::new(NoActions), config, vec![false], start);
         let calls = device.calls().len();
         control.book(Dispatched::new(
             ActionId(1),
@@ -2021,7 +2074,7 @@ mod tests {
         leaf.set_ref_locked(Ok(Some(false)));
         let (core, _time, events) = crate::provider::test_support::rig_on_bundle(Arc::new(crate::Bundle::new(vec![leaf.clone()]).unwrap()));
         let mut control = control(&core, &[]);
-        control.reference_monitored = true;
+        control.watch[0].monitored = true;
         let _drive = core.device.host().drive();
         let seen = Arc::new(std::sync::Mutex::new(None));
         let (probed, probe_core, probe_events) = (seen.clone(), core.clone(), events.clone());
@@ -2029,7 +2082,7 @@ mod tests {
             let rows = lock(&probe_core.rec).timing.iter().filter(|row| row["what"] == "clock_lost").count();
             *probed.lock().unwrap() = Some((rows, events_of(&probe_events, kinds::CLOCK_LOST).len()));
         });
-        control.check_device();
+        control.check_device(0);
         assert_eq!(*seen.lock().unwrap(), Some((1, 0)), "at the probe: one row, no event yet");
         assert_eq!(events_of(&events, kinds::CLOCK_LOST).len(), 1, "the event follows the row");
     }
@@ -2045,11 +2098,317 @@ mod tests {
         for _ in 0..2 {
             leaf.fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
         }
-        control.check_device();
+        control.check_device(0);
         assert!(!core.is_lost(), "one failed read is not a loss");
         core.device.host().sleep(FAILING_FOR);
-        control.check_device();
+        control.check_device(0);
         assert!(core.is_lost(), "reads that failed for a second are a loss");
         assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(0)), "the loss names the device whose read failed");
+    }
+
+    // ------------------------------------------------------------ UR-14: the poll of N devices
+
+    type PollSpy = Arc<crate::bundle::test_leaf::RecSpy>;
+    use crate::bundle::test_leaf::TimedLog;
+
+    /// A rig of `monitored.len()` spy leaves `d0`, `d1`, … on one manual clock with one timestamped log of their calls, a Core on their `Bundle` and uhd-control over it. The test thread is a participant of the clock
+    /// (`_driver`), so the clock stands still except where `step` moves it. A manual clock runs at real speed until a participant holds it, so its reading when the rig is built is not 0: `origin` is the reading at which
+    /// the poll began, and the instants a test reads are relative to it, exact whatever real time the build took.
+    struct PollRig {
+        leaves: Vec<PollSpy>,
+        core: Arc<Core>,
+        control: Control,
+        events: Arc<ezsdr_kernel::event::EventCollector>,
+        log: TimedLog,
+        origin: Wall,
+        _driver: crate::host::Driver,
+    }
+
+    fn poll_rig(monitored: &[bool]) -> PollRig {
+        use crate::bundle::test_leaf::RecSpy;
+        let clock = crate::host::HostClock::manual();
+        let driver = clock.drive();
+        let leaves: Vec<PollSpy> = (0..monitored.len()).map(|i| RecSpy::new(&format!("d{i}"), clock.clone(), 200_000_000, ezsdr_kernel::module_api::Fidelity::NONE, 2, 2)).collect();
+        let bundle = Arc::new(crate::Bundle::new(leaves.iter().map(|leaf| leaf.clone() as Arc<dyn Device>).collect()).unwrap());
+        let log: TimedLog = Arc::new(std::sync::Mutex::new(Vec::new()));
+        leaves.iter().for_each(|leaf| leaf.share_timed_log(log.clone()));
+        let (core, _time, events) = crate::provider::test_support::rig_on_bundle(bundle);
+        let mut control = control_monitoring(&core, &[], monitored.to_vec());
+        control.begin_poll();
+        PollRig { leaves, core, control, events, log, origin: clock.now(), _driver: driver }
+    }
+
+    impl PollRig {
+        /// One step of the poll: the clock moves by `by_ms` and the poll takes its turn.
+        fn step(&mut self, by_ms: u64) {
+            self.core.device.host().advance_for_test(Wall::from_millis(by_ms));
+            self.control.poll();
+        }
+
+        /// The `(instant in ms, device and call)` of every `ref_locked` and `time_now` read, in order.
+        fn reads(&self) -> Vec<(u128, String)> {
+            reads_in(&self.log).into_iter().map(|(at, line)| ((at - self.origin).as_millis(), line)).collect()
+        }
+    }
+
+    /// The clock reading and the line of every `ref_locked` and `time_now` call in `log`, in order.
+    fn reads_in(log: &TimedLog) -> Vec<(Wall, String)> {
+        lock_std(log).iter().filter(|(_, line)| line.ends_with("ref_locked") || line.ends_with("time_now")).cloned().collect()
+    }
+
+    fn lock_std<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn poller_due_instants() {
+        // UR-14: one device's turn every `CHECK / N` (first due one period after the start), in rotation; a loop that wakes late gets one turn, never the turns it missed. One-line wrong change: the period
+        // `CHECK` at every N, a catch-up burst, a cursor that stays, or a turn before the first period has passed.
+        let ms = Wall::from_millis;
+        let mut one = Poller::new(ms(100), 1);
+        assert_eq!(one.due(ms(599)), None, "N = 1: not before 500 ms after the start");
+        assert_eq!(one.due(ms(600)), Some(0));
+        assert_eq!(one.due(ms(1_099)), None);
+        assert_eq!(one.due(ms(1_100)), Some(0));
+
+        let mut two = Poller::new(ms(0), 2);
+        let turns: Vec<_> = (1..=8).filter_map(|step| two.due(ms(step * 250)).map(|device| (step * 250, device))).collect();
+        assert_eq!(turns, [(250, 0), (500, 1), (750, 0), (1_000, 1), (1_250, 0), (1_500, 1), (1_750, 0), (2_000, 1)], "N = 2: a device every 250 ms in rotation");
+        assert_eq!(two.due(ms(2_100)), None);
+
+        let mut three = Poller::new(ms(0), 3);
+        assert_eq!(three.due(ms(165)), None);
+        let turns: Vec<_> = (1..=7).filter_map(|step| three.due(ms(step * 167)).map(|device| (device, step))).collect();
+        assert_eq!(turns, [(0, 1), (1, 2), (2, 3), (0, 4), (1, 5), (2, 6), (0, 7)], "N = 3: device 2's turn is the third period, then the rotation wraps");
+
+        let mut late = Poller::new(ms(0), 2);
+        assert_eq!(late.due(ms(250 + 3 * 250)), Some(0), "a wake 3 periods late is one turn");
+        assert_eq!(late.due(ms(250 + 3 * 250)), None, "and not a second at the same instant");
+        assert_eq!(late.due(ms(1_000 + 249)), None, "the next is a period after the late one");
+        assert_eq!(late.due(ms(1_000 + 250)), Some(1), "and the rotation went on");
+    }
+
+    #[test]
+    fn ur_27_the_poll_alternates_devices_each_every_500_ms() {
+        // UR-27, UR-14: at N = 2 one device is read every 250 ms, device 0 at 250, 750, ..., device 1 at 500, 1000, ...; each device's reference before its own time, and never both in one turn. One-line wrong change: device 0
+        // polled every turn (`let polled = 0`), both every turn, or the period left at 500 ms.
+        let mut rig = poll_rig(&[true, true]);
+        for _ in 0..8 {
+            rig.step(250);
+        }
+        let expected: Vec<(u128, String)> = [(250, 0), (500, 1), (750, 0), (1_000, 1), (1_250, 0), (1_500, 1), (1_750, 0), (2_000, 1)]
+            .into_iter()
+            .flat_map(|(at, device)| [(at, format!("d{device} ref_locked")), (at, format!("d{device} time_now"))])
+            .collect();
+        assert_eq!(rig.reads(), expected);
+    }
+
+    #[test]
+    fn ur_27_n1_polls_every_500_ms_as_before() {
+        // UR-27: one device is read every 500 ms from the start, as before the Bundle: the turn's period is `CHECK / N`, N = 1.
+        let mut rig = poll_rig(&[true]);
+        for _ in 0..8 {
+            rig.step(250);
+        }
+        let expected: Vec<(u128, String)> = [500, 1_000, 1_500, 2_000].into_iter().flat_map(|at| [(at, "d0 ref_locked".to_owned()), (at, "d0 time_now".to_owned())]).collect();
+        assert_eq!(rig.reads(), expected);
+    }
+
+    #[test]
+    fn ur_14_the_first_turn_is_one_period_after_run_begins() {
+        // UR-14: uhd-control built long before it runs (the other owners start between) takes its first turn exactly one period after `run` begins: not at once because the period since its construction has passed, and not
+        // later. The clock stands still (this thread and the loop are busy) except while both wait, so the instants are exact; every wait is a count of that clock, and the observations are taken before any assertion so that a
+        // loop that never polls fails here and does not hang. One-line wrong change: the poller begun in `Control::new` only, or never.
+        // The verdict is on the manual clock; the real-time bound only stops a control thread that spins while busy (the clock then stands still) from hanging the suite.
+        crate::provider::test_support::bounded("the first turn of the poll", Wall::from_secs(30), || {
+            let rig = poll_rig(&[true]);
+            let host = rig.core.device.host();
+            host.advance_for_test(Wall::from_secs(10));
+            let (core, log) = (rig.core.clone(), rig.log.clone());
+            let control = rig.control;
+            let began = Arc::new(std::sync::Mutex::new(None));
+            let handle = {
+                let (began, host) = (began.clone(), host.clone());
+                host.clone().spawn("uhd-control", move || {
+                    *began.lock().unwrap() = Some(host.now());
+                    control.run()
+                })
+            }
+            .unwrap();
+            host.sleep(Wall::from_millis(499));
+            let early = reads_in(&log);
+            let mut first = None;
+            for _ in 0..2_000 {
+                host.sleep(Wall::from_millis(1));
+                if let Some((at, _)) = reads_in(&log).first() {
+                    first = Some(*at);
+                    break;
+                }
+            }
+            lock(&core.streams).stop = Some((core.now(), ezsdr_kernel::module_api::StopMode::Orderly));
+            for _ in 0..2_000 {
+                if handle.is_finished() {
+                    break;
+                }
+                host.sleep(Wall::from_millis(1));
+            }
+            assert!(handle.is_finished(), "uhd-control returns once the stop is booked");
+            handle.join().unwrap();
+            let began = began.lock().unwrap().expect("`run` began");
+            assert!(early.is_empty(), "no read before a period has passed since `run` began: {early:?}");
+            assert_eq!(first, Some(began + Wall::from_millis(500)), "the first read is one period after `run` began at {began:?}");
+        });
+    }
+
+    fn clock_lost_rows(core: &Core) -> Vec<serde_json::Value> {
+        lock(&core.rec).timing.iter().filter(|row| row["what"] == "clock_lost").cloned().collect()
+    }
+
+    #[test]
+    fn ur_27_an_unlocked_device_1_is_one_clock_lost_naming_it() {
+        // UR-27: device 1's reference unlocks from its first read: over 3 s exactly one `CLOCK_LOST` and one `clock_lost` row `{device: 1}`, the row booked before the event is emitted; device 0's reads never name it. One-line wrong
+        // change: the row without `device`, the report repeated at every poll of device 1, or the event emitted before the row.
+        let mut rig = poll_rig(&[true, true]);
+        rig.leaves[1].set_ref_locked(Ok(Some(false)));
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let (probed, probe_core, probe_events) = (seen.clone(), rig.core.clone(), rig.events.clone());
+        crate::provider::test_support::probe(&rig.core, "clock_lost_row_booked", move |_| {
+            *probed.lock().unwrap() = Some((clock_lost_rows(&probe_core).len(), events_of(&probe_events, kinds::CLOCK_LOST).len()));
+        });
+        for _ in 0..12 {
+            rig.step(250);
+        }
+        assert_eq!(*seen.lock().unwrap(), Some((1, 0)), "at the probe: the row is booked and the event is not yet emitted");
+        assert_eq!(events_of(&rig.events, kinds::CLOCK_LOST).len(), 1, "one event over 3 s, device 1 read six times");
+        let rows = clock_lost_rows(&rig.core);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["device"], 1);
+        assert!(!rig.core.is_lost(), "an unlocked reference is not a loss of the device");
+    }
+
+    #[test]
+    fn ur_27_each_device_loses_its_clock_once() {
+        // UR-27: device 0 unlocks at once and device 1 a second later: two events and two rows, devices 0 and 1, each once however long the Run goes on. One-line wrong change: one `clock_lost` flag for the radio (device 1's
+        // report swallowed by device 0's).
+        let mut rig = poll_rig(&[true, true]);
+        rig.leaves[0].set_ref_locked(Ok(Some(false)));
+        for step in 0..16 {
+            if step == 4 {
+                rig.leaves[1].set_ref_locked(Ok(Some(false)));
+            }
+            rig.step(250);
+        }
+        assert_eq!(events_of(&rig.events, kinds::CLOCK_LOST).len(), 2);
+        let devices: Vec<_> = clock_lost_rows(&rig.core).iter().map(|row| row["device"].clone()).collect();
+        assert_eq!(devices, [0, 1]);
+    }
+
+    #[test]
+    fn ur_27_a_chain_does_not_monitor_device_0_internal() {
+        // UR-27: a device on its own 10 MHz (`internal`) is not monitored: its `ref_locked` is never read, whatever it would say, while the follower's is. One-line wrong change: every device monitored by device 0's setting, or
+        // none by the follower's.
+        let mut rig = poll_rig(&[false, true]);
+        rig.leaves[0].set_ref_locked(Ok(Some(false)));
+        for _ in 0..8 {
+            rig.step(250);
+        }
+        assert!(events_of(&rig.events, kinds::CLOCK_LOST).is_empty());
+        let reads = rig.reads();
+        assert!(!reads.iter().any(|(_, line)| line == "d0 ref_locked"), "{reads:?}");
+        assert_eq!(reads.iter().filter(|(_, line)| line == "d1 ref_locked").count(), 4, "{reads:?}");
+        assert_eq!(reads.iter().filter(|(_, line)| line == "d0 time_now").count(), 4, "device 0's time is still read: {reads:?}");
+    }
+
+    #[test]
+    fn ur_27_a_failed_reference_read_is_recorded_with_its_device() {
+        // UR-27: a reference read that fails without a loss is recorded only, `ref_locked_failed {device, error}`, and the poll goes on to the device's time.
+        let mut rig = poll_rig(&[true, true]);
+        rig.leaves[1].fail_next("ref_locked", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
+        for _ in 0..2 {
+            rig.step(250);
+        }
+        let rows: Vec<_> = lock(&rig.core.rec).timing.iter().filter(|row| row["what"] == "ref_locked_failed").cloned().collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0]["device"].clone(), rows[0]["error"].clone()), (1.into(), "a read failed".into()));
+        assert!(!rig.core.is_lost());
+    }
+
+    fn time_read_failed_devices(core: &Core) -> Vec<serde_json::Value> {
+        lock(&core.rec).timing.iter().filter(|row| row["what"] == "time_read_failed").map(|row| row["device"].clone()).collect()
+    }
+
+    /// `n` reads of `leaf`'s time that fail without a loss, then its reads succeed.
+    fn fail_time_reads(leaf: &PollSpy, n: usize) {
+        (0..n).for_each(|_| leaf.fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None }));
+    }
+
+    #[test]
+    fn ur_29_device_0_successes_do_not_reset_device_1_failing_count() {
+        // UR-29: device 1's time reads fail from its first read (500 ms) while device 0's succeed: no loss at its 1000 ms read (500 ms of failing), the loss at 1500 ms (1.0 s), naming device 1, with a `time_read_failed` row
+        // `{device: 1}` per failed read; and the same run with one read that succeeds at 1000 ms: no loss through 3 s. One-line wrong change: the count shared by the radio (device 0's success at 750 clears it, so no loss at 1500), a loss at
+        // 1250 ms or 1750 ms, or a row without `device`.
+        let mut rig = poll_rig(&[false, false]);
+        fail_time_reads(&rig.leaves[1], 10);
+        for _ in 0..4 {
+            rig.step(250);
+        }
+        assert!(!rig.core.is_lost(), "device 1 has failed for 500 ms at its second read, at 1000 ms");
+        assert_eq!(time_read_failed_devices(&rig.core), [1, 1]);
+        for _ in 0..2 {
+            rig.step(250);
+        }
+        assert!(rig.core.is_lost(), "device 1's reads have failed for 1.0 s at 1500 ms");
+        assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(1)));
+        assert_eq!(events_of(&rig.events, ezsdr_kernel::event::EventKind::DEVICE_LOST).len(), 1);
+        assert_eq!(time_read_failed_devices(&rig.core), [1, 1, 1]);
+
+        // Recovery: device 1's second read succeeds, and its failures start a new count after it.
+        let mut rig = poll_rig(&[false, false]);
+        rig.leaves[1].fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
+        for _ in 0..12 {
+            rig.step(250);
+        }
+        assert!(!rig.core.is_lost(), "one failed read and then reads that succeed: no loss through 3 s");
+    }
+
+    #[test]
+    fn ur_29_a_success_resets_only_its_own_device() {
+        // UR-29: device 1 fails for 0.5 s (one read at 500 ms), succeeds at 1000 ms and fails again from 1500 ms: no loss for the second failing run's first second, and at 2500 ms (1.0 s since 1500 ms) the loss. One-line wrong
+        // change: the count not reset by the device's own success (the loss at 1500 ms, 1.0 s after the first failure).
+        let mut rig = poll_rig(&[false, false]);
+        rig.leaves[1].fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
+        for _ in 0..4 {
+            rig.step(250);
+        }
+        assert!(!rig.core.is_lost());
+        fail_time_reads(&rig.leaves[1], 10);
+        for _ in 0..5 {
+            rig.step(250);
+        }
+        assert!(!rig.core.is_lost(), "failing again since 1500 ms: 500 ms at 2000 ms, nothing at the 2250 ms turn of device 0");
+        for _ in 0..4 {
+            rig.step(250);
+        }
+        assert!(rig.core.is_lost(), "1.0 s after the second run began");
+        assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(1)));
+    }
+
+    #[test]
+    fn ur_29_the_clock_check_names_the_polled_device_at_n_3() {
+        // UR-29, UR-14: at N = 3 a turn falls every 167 ms and device 2's is the third: its reads fail from its first turn (501 ms), and the loss at its third read (1503 ms) names device 2. One-line wrong change: a cursor
+        // that wraps at 2, or a device named by the stream.
+        let mut rig = poll_rig(&[false, false, false]);
+        fail_time_reads(&rig.leaves[2], 10);
+        for _ in 0..4 {
+            rig.step(167);
+        }
+        assert_eq!(time_read_failed_devices(&rig.core), [2], "device 2's first turn is the third period");
+        for _ in 0..4 {
+            rig.step(167);
+        }
+        assert!(!rig.core.is_lost(), "device 2's second read, at 1002 ms, is 501 ms after its first");
+        rig.step(167);
+        assert!(rig.core.is_lost(), "its third read, at 1503 ms, is 1.0 s after the first");
+        assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(2)));
     }
 }

@@ -1338,7 +1338,7 @@ mod tests {
             core.clone(),
             Arc::new(NoActions),
             config,
-            false,
+            vec![false],
             super::super::control::Start { t0: 0, rx: vec![Some((Channels::first(1), 200)); core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] },
         );
         let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None };
@@ -5881,5 +5881,31 @@ mod tests {
         rx.receive(RxRecv::Timeout);
         assert!(core.is_lost(), "a second of silence is a loss");
         assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(1)), "the loss names the stream's device");
+    }
+
+    #[test]
+    fn ur_29_a_silent_stream_on_device_1_names_device_1_through_both_guards() {
+        // UR-29, UR-2: a stream silent on device 1 is a loss naming device 1 only when both strict guards of `timeout` hold: the device's time is more than 1 s past the stream's start, and more than 1 s of the host clock has passed since
+        // its last samples. At the boundary of either (time exactly 1 s past; silence exactly 1 s) no loss; one tick or 1 ms past both, the loss. One-line wrong change: either `>` made `>=` or dropped, or the device left unnamed.
+        use crate::bundle::test_leaf::RecSpy;
+        use ezsdr_kernel::module_api::Fidelity;
+        // `time_past` ticks of root time past the start, `silence` of the host clock since the stream's samples last arrived: the Core after the receive's timeout.
+        let silent = |time_past: i64, silence: Wall| {
+            let clock = crate::host::HostClock::manual();
+            let _drive = clock.drive();
+            let leaves: Vec<Arc<dyn Device>> = vec![RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 0, 1), RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 2, 1)];
+            let (core, time, _events) = super::super::test_support::rig_on_bundle(Arc::new(crate::Bundle::new(leaves).unwrap()));
+            rx_line_on(&core, 0, 1);
+            let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None };
+            let (mut rx, _) = rx_with_plan_on(&core, 0, &[segment]);
+            assert_eq!(core.device.stream_device(Dir::Rx, 0), Some(1), "stream 0's channel is on leaf 1");
+            time.advance_to(core.at(core.mcr as i64 + time_past)).unwrap();
+            core.device.host().sleep(silence);
+            rx.receive(RxRecv::Timeout);
+            (core.is_lost(), *core.lost_device.lock().unwrap())
+        };
+        assert_eq!(silent(0, Wall::from_millis(1_500)), (false, None), "the device's time is exactly 1 s past the start: the first guard is strict");
+        assert_eq!(silent(1, Wall::from_secs(1)), (false, None), "the silence is exactly 1 s: the second guard is strict");
+        assert_eq!(silent(1, Wall::from_millis(1_001)), (true, Some(Some(1))), "past both: the loss names device 1");
     }
 }

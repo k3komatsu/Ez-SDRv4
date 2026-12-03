@@ -44,7 +44,7 @@ use ezsdr_kernel::module_api::Pacing;
 use ezsdr_kernel::run::{Lease, LeaseMode, RunState};
 use ezsdr_kernel::time::{ClockDomainKind, ClockRegistry, Duration, TimePoint};
 
-pub use catalogue::{OpenDevice, assemble, default_profile};
+pub use catalogue::{FindDevice, OpenDevice, assemble, default_profile};
 use protocol::{ErrorKind, ProtocolError, Reply, Request, Response, SUPPORTED};
 
 /// What a server is started with (EA-7, EA-8).
@@ -56,6 +56,8 @@ pub struct Config {
     pub implementations: Vec<Implementation>,
     /// Opens a binding's USRP; `None` is UHD's, in a server built with `uhd` (EA-7).
     pub open_device: Option<OpenDevice>,
+    /// Finds a binding's devices before the open when it lists more than one; `None` is UHD's `find` when `open_device` is `None`, and no find when a test gives an opener (EA-7).
+    pub find_device: Option<FindDevice>,
     /// The BindingProfile document `connect` without a profile uses; `None` is the
     /// built-in simulated default (EA-9).
     pub default_profile: Option<PathBuf>,
@@ -64,7 +66,7 @@ pub struct Config {
 impl Config {
     /// A Config with `runs_dir` and nothing else configured.
     pub fn new(runs_dir: PathBuf) -> Config {
-        Config { runs_dir, implementations: Vec::new(), open_device: None, default_profile: None }
+        Config { runs_dir, implementations: Vec::new(), open_device: None, find_device: None, default_profile: None }
     }
 }
 
@@ -266,7 +268,7 @@ impl Server {
             },
             (None, None) => default_profile(&dir.to_string_lossy()),
         };
-        let assembly = match assemble(&profile, BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref()) {
+        let assembly = match assemble(&profile, BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref()) {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
@@ -351,7 +353,11 @@ impl Server {
         }
         let profile = profile.unwrap_or_else(|| without_feeds(&live.profile));
         // A device-paced Session's child would open the device again (EA-14, KG-12).
-        let assembled = if live.device_paced { Ok(catalogue::empty_assembly()) } else { assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref()) };
+        let assembled = if live.device_paced {
+            Ok(catalogue::empty_assembly())
+        } else {
+            assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref())
+        };
         let assembly = match assembled {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),

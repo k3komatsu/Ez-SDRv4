@@ -10,7 +10,7 @@ use ezsdr_kernel::stream::{Direction, LateOutcome, LatePolicy};
 use ezsdr_kernel::time::{Duration, Rational, TimeError};
 
 /// The Kernel's `ChannelMask` limit: a logical channel number is 0…63, one bit each (S1).
-const CHANNEL_LIMIT: u32 = 64;
+pub(crate) const CHANNEL_LIMIT: u32 = 64;
 
 /// The set of logical channels a stream holds (RM-21): channel numbers 0…63, each
 /// held at most once. Two configurations with the same number of channels are the same

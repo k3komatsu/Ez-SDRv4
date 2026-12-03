@@ -434,11 +434,11 @@ pub struct ProviderTerms {
     pub repeat_align_samples: u64,
 }
 
-/// RM-28 (design 33 D5): no `(slot, front end)` pair named twice in one direction's
+/// RM-28 (design 33 D5): no `(timekeeper, slot, front end)` triple named twice in one direction's
 /// layout; the one place the judgement and its wording live, read by
 /// `channels::check_layout`.
-pub(crate) fn check_repeat(direction: &str, position: usize, slot: Slot, frontend: u32, name: &str, seen: &[(Slot, u32)]) -> Result<(), String> {
-    if seen.contains(&(slot, frontend)) {
+pub(crate) fn check_repeat(direction: &str, position: usize, timekeeper: u32, slot: Slot, frontend: u32, name: &str, seen: &[(u32, Slot, u32)]) -> Result<(), String> {
+    if seen.contains(&(timekeeper, slot, frontend)) {
         return Err(format!("the layout's `{direction}` element at position {position} repeats `{name}` front end {frontend} in slot {slot:?}"));
     }
     Ok(())

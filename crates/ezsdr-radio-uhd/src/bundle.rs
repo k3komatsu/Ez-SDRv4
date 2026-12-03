@@ -1,7 +1,8 @@
 //! `Bundle`: the devices one radio drives, behind the one [`Device`] the Provider, the Authority and `Core` call (UR-2). Each leaf is one device of the binding's `args`, in `args`
 //! order; a radio of one device is a `Bundle` of one leaf and goes through the same code (design 8b §3.1).
 //!
-//! Instance channel `c` of a direction is the `c`-th channel of the leaves' channels laid end to end, leaf 0's first. The leaves' channel counts are read once, when the `Bundle` is
+//! Instance channel `c` of a direction is the layout's position `c` once `set_channel_map` has given the direction its map: the position's device, and the device's local channel is the
+//! position's rank among that device's positions of that direction; until then it is the `c`-th channel of the leaves' channels laid end to end, leaf 0's first. The leaves' channel counts are read once, when the `Bundle` is
 //! built, and again for a direction after a `set_subdev_spec` of it: a call never reads them from a leaf first, so a leaf that is gone answers its own call. A stream lives on one leaf (D-3): the `Bundle` remembers which in a table per direction, passes the stream id to the leaf unchanged, and does not
 //! hold the table across a leaf call. An error a leaf returns, and every `RxRecv::Failed` from one, carries that leaf's index in [`DeviceError::device`]; the `Bundle`'s own refusals carry none.
 
@@ -21,6 +22,8 @@ pub struct Bundle {
     leaves: Vec<Arc<dyn Device>>,
     /// Each leaf's channel count per direction (`Dir as usize`), as read at construction and after the last `set_subdev_spec` of that direction.
     counts: Mutex<Vec<[usize; 2]>>,
+    /// Each direction's channel map (`Dir as usize`): the device of each layout position; `None` until `set_channel_map`, which makes the leaves' channels lie end to end.
+    map: Mutex<[Option<Vec<usize>>; 2]>,
     /// Each direction's open streams and the leaf each lives on: the one place a stream's leaf is kept.
     streams: [Mutex<BTreeMap<usize, usize>>; 2],
     /// Whether every leaf has been marked lost: the marking is made once, by the first `lost: true` answer or by `mark_lost`.
@@ -94,7 +97,14 @@ impl Bundle {
                 leaves.iter().for_each(|leaf| leaf.mark_lost());
             }
         })?;
-        Ok(Bundle { leaves, counts: Mutex::new(counts), streams: [Mutex::new(BTreeMap::new()), Mutex::new(BTreeMap::new())], marked: AtomicBool::new(false), time: Mutex::new(TimeSetting::Unset) })
+        Ok(Bundle {
+            leaves,
+            counts: Mutex::new(counts),
+            map: Mutex::new([None, None]),
+            streams: [Mutex::new(BTreeMap::new()), Mutex::new(BTreeMap::new())],
+            marked: AtomicBool::new(false),
+            time: Mutex::new(TimeSetting::Unset),
+        })
     }
 
     /// A `Bundle` of one device (UR-4); panics if the device's channel count cannot be read, so only fakes and tests call it: the server builds with `new` and refuses.
@@ -162,6 +172,14 @@ impl Bundle {
         self.stamp(i, self.leaves[i].set_sources(clock, time))
     }
 
+    /// Sets device `i`'s subdev spec of `dir` and re-reads its channel count (UR-2). A failed read is the error, and the old count stays: a failure is never cached as "no channel".
+    pub fn set_subdev_spec_of(&self, i: usize, dir: Dir, markup: &str) -> Result<(), DeviceError> {
+        self.stamp(i, self.leaves[i].set_subdev_spec(dir, markup))?;
+        let count = self.stamp(i, self.leaves[i].channels(dir))?;
+        lock(&self.counts)[i][dir as usize] = count;
+        Ok(())
+    }
+
     /// Sets device `i`'s time to `ticks` at once (UR-2, UR-7).
     pub fn set_time_now_of(&self, i: usize, ticks: i64) -> Result<(), DeviceError> {
         self.stamp(i, self.leaves[i].set_time_now(ticks))
@@ -190,8 +208,24 @@ impl Bundle {
         }
     }
 
+    /// Gives `dir` its channel map: `devices[c]` is the device of layout position `c`, and a device's channels are numbered in the order of its positions (UR-2). A position naming a device the
+    /// `Bundle` does not hold has no channel.
+    pub fn set_channel_map(&self, dir: Dir, devices: Vec<usize>) {
+        lock(&self.map)[dir as usize] = Some(devices);
+    }
+
+    /// The device of instance channel `chan` of `dir`, `None` when there is no such channel (UR-2).
+    pub fn channel_device(&self, dir: Dir, chan: usize) -> Option<usize> {
+        self.channel(dir, chan).ok().map(|(leaf, _)| leaf)
+    }
+
     /// Instance channel `chan` of `dir` as (leaf, that leaf's channel).
     fn channel(&self, dir: Dir, chan: usize) -> Result<(usize, usize), DeviceError> {
+        let no_channel = || DeviceError::failed(format!("UR-2: no {} channel {chan} on these devices", dir.name()));
+        if let Some(map) = &lock(&self.map)[dir as usize] {
+            let leaf = *map.get(chan).filter(|leaf| **leaf < self.leaves.len()).ok_or_else(no_channel)?;
+            return Ok((leaf, map[..chan].iter().filter(|other| **other == leaf).count()));
+        }
         let mut base = 0;
         for (i, counts) in lock(&self.counts).iter().enumerate() {
             let n = counts[dir as usize];
@@ -200,7 +234,7 @@ impl Bundle {
             }
             base += n;
         }
-        Err(DeviceError::failed(format!("UR-2: no {} channel {chan} on these devices", dir.name())))
+        Err(no_channel())
     }
 
     /// The leaf a call on `stream` of `dir` goes to: the one it was opened on, else the only leaf, whose own answer for a stream it has no streamer for is UR-33's (a wait and
@@ -257,8 +291,11 @@ impl Device for Bundle {
         self.leaves[0].master_clock_rate()
     }
 
-    /// The instance's channels of `dir`: the leaves' laid end to end.
+    /// The instance's channels of `dir`: the layout's positions once the direction has a map, else the leaves' laid end to end.
     fn channels(&self, dir: Dir) -> Result<usize, DeviceError> {
+        if let Some(map) = &lock(&self.map)[dir as usize] {
+            return Ok(map.len());
+        }
         Ok(lock(&self.counts).iter().map(|counts| counts[dir as usize]).sum())
     }
 
@@ -273,12 +310,7 @@ impl Device for Bundle {
     }
 
     fn set_subdev_spec(&self, dir: Dir, markup: &str) -> Result<(), DeviceError> {
-        let i = self.only("set_subdev_spec")?;
-        self.stamp(i, self.leaves[i].set_subdev_spec(dir, markup))?;
-        // A failed read is the error, and the old count stays: a failure is never cached as "no channel" (UR-2).
-        let count = self.stamp(i, self.leaves[i].channels(dir))?;
-        lock(&self.counts)[i][dir as usize] = count;
-        Ok(())
+        self.set_subdev_spec_of(self.only("set_subdev_spec")?, dir, markup)
     }
 
     fn rates(&self, dir: Dir, chan: usize) -> Result<Vec<(f64, f64, f64)>, DeviceError> {
@@ -412,6 +444,9 @@ pub(crate) mod test_leaf {
 
     use super::*;
 
+    /// The clock's reading and the line of every call, for the leaves that share one.
+    pub(crate) type TimedLog = Arc<Mutex<Vec<(Duration, String)>>>;
+
     /// One leaf of a test `Bundle`: every `Device` method appends one line `"<method> <args>"` to
     /// its log, and a test can script the answers it needs (`fail_next`, `script_rx_recv`,
     /// `set_ref_locked`, `set_now`).
@@ -431,6 +466,8 @@ pub(crate) mod test_leaf {
         log: Mutex<Vec<String>>,
         /// A log several leaves write to, each line prefixed with the leaf's name: the order of calls across leaves.
         shared: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
+        /// A log several leaves write to, each entry the clock's reading, the leaf's name and the line: when each call was made.
+        timed: Mutex<Option<TimedLog>>,
     }
 
     impl RecSpy {
@@ -448,6 +485,7 @@ pub(crate) mod test_leaf {
                 failures: Mutex::new(Vec::new()),
                 log: Mutex::new(Vec::new()),
                 shared: Mutex::new(None),
+                timed: Mutex::new(None),
             })
         }
 
@@ -493,7 +531,15 @@ pub(crate) mod test_leaf {
             *lock(&self.shared) = Some(log);
         }
 
+        /// From now on every line this leaf logs is also pushed, with the clock's reading and the leaf's name, to `log`.
+        pub(crate) fn share_timed_log(&self, log: TimedLog) {
+            *lock(&self.timed) = Some(log);
+        }
+
         fn record(&self, line: String) {
+            if let Some(timed) = lock(&self.timed).as_ref() {
+                lock(timed).push((self.host.now(), format!("{} {line}", self.name)));
+            }
             if let Some(shared) = lock(&self.shared).as_ref() {
                 lock(shared).push(format!("{} {line}", self.name));
             }
@@ -1336,6 +1382,121 @@ mod tests {
         bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap();
         assert_eq!((bundle.channels(Dir::Rx).unwrap(), bundle.channels(Dir::Tx).unwrap()), (2, 2), "the direction set is read again, the other is not");
         assert_eq!(bundle.front_end(Dir::Rx, 1).unwrap(), "a Rx 1");
+    }
+
+    /// Two leaves of a `Bundle` with no calls logged.
+    fn two() -> (Arc<RecSpy>, Arc<RecSpy>, Bundle) {
+        let clock = HostClock::manual();
+        let a = RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
+        let b = RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 2, 2);
+        let bundle = Bundle::new(vec![a.clone(), b.clone()]).unwrap();
+        (a, b, bundle)
+    }
+
+    #[test]
+    fn bundle_set_channel_map_routes_by_the_layout() {
+        // UR-2: instance channel `c` is the layout's position `c`: its device is the map's entry and its local channel the position's rank among that device's positions of the direction.
+        // Receive `[1, 0, 0]` puts position 0 on device 1 and positions 1 and 2 on device 0 (locals 0 and 1); transmit `[1, 0]` interleaves the other way.
+        let (a, b, bundle) = two();
+        bundle.set_channel_map(Dir::Rx, vec![1, 0, 0]);
+        bundle.set_channel_map(Dir::Tx, vec![1, 0]);
+        assert_eq!((bundle.channels(Dir::Rx).unwrap(), bundle.channels(Dir::Tx).unwrap()), (3, 2), "the positions, not the leaves' channels");
+        for (dir, positions) in [(Dir::Rx, vec![(0, 1, 0), (1, 0, 0), (2, 0, 1)]), (Dir::Tx, vec![(0, 1, 0), (1, 0, 0)])] {
+            for (chan, leaf, local) in positions {
+                assert_eq!(bundle.channel_device(dir, chan), Some(leaf), "{dir:?} {chan}");
+                a.clear();
+                b.clear();
+                bundle.front_end(dir, chan).unwrap();
+                routing(&a, &b, &format!("front_end {dir:?} {local}"), leaf);
+                a.clear();
+                b.clear();
+                bundle.rates(dir, chan).unwrap();
+                routing(&a, &b, &format!("rates {dir:?} {local}"), leaf);
+                let settings = Settings { rate: Some(1.0), ..Settings::default() };
+                a.clear();
+                b.clear();
+                bundle.apply(dir, chan, &settings).unwrap();
+                routing(&a, &b, &format!("apply {dir:?} {local} {settings:?}"), leaf);
+            }
+        }
+        // No position 3 in receive and none 2 in transmit, whatever the leaves hold: no device is called.
+        a.clear();
+        b.clear();
+        assert_eq!((bundle.channel_device(Dir::Rx, 3), bundle.channel_device(Dir::Tx, 2)), (None, None));
+        bundle.front_end(Dir::Rx, 3).unwrap_err();
+        bundle.apply(Dir::Tx, 2, &Settings::default()).unwrap_err();
+        quiet(&a);
+        quiet(&b);
+        // A stream number is a direction's own: stream 0 is open in receive on device 1 and in transmit on device 0 (position 1), and each call finds its own device. Opening, closing and
+        // opening again follows the map.
+        bundle.rx_open(0, &[0]).unwrap();
+        bundle.tx_open(0, &[1]).unwrap();
+        assert_eq!((a.log(), b.log()), (vec!["tx_open 0 [0]".to_owned()], vec!["rx_open 0 [0]".to_owned()]));
+        assert_eq!((bundle.stream_device(Dir::Rx, 0), bundle.stream_device(Dir::Tx, 0)), (Some(1), Some(0)));
+        a.clear();
+        b.clear();
+        bundle.rx_start(0, 5).unwrap();
+        only(&b, "rx_start 0 5");
+        quiet(&a);
+        a.clear();
+        b.clear();
+        bundle.rx_close(0);
+        bundle.tx_close(0);
+        assert_eq!((a.log(), b.log()), (vec!["tx_close 0".to_owned()], vec!["rx_close 0".to_owned()]));
+        a.clear();
+        b.clear();
+        bundle.rx_open(0, &[1, 2]).unwrap();
+        only(&a, "rx_open 0 [0, 1]");
+        quiet(&b);
+        assert_eq!(bundle.stream_device(Dir::Rx, 0), Some(0));
+        // A stream across the map is refused by the `Bundle`, with no call and nothing remembered.
+        a.clear();
+        b.clear();
+        let error = bundle.rx_open(1, &[0, 1]).unwrap_err();
+        assert!(error.message.contains("spans devices"), "{}", error.message);
+        quiet(&a);
+        quiet(&b);
+        assert_eq!(bundle.open_streams(Dir::Rx), vec![0]);
+        // A map naming a device the `Bundle` does not hold gives that position no channel.
+        bundle.set_channel_map(Dir::Rx, vec![0, 2]);
+        assert_eq!((bundle.channel_device(Dir::Rx, 0), bundle.channel_device(Dir::Rx, 1)), (Some(0), None));
+    }
+
+    #[test]
+    fn bundle_an_unset_map_is_end_to_end() {
+        // UR-2: until a direction has a map its channels are the leaves' laid end to end; a map on one direction leaves the other alone.
+        let (a, b, bundle) = two();
+        assert_eq!((bundle.channels(Dir::Rx).unwrap(), bundle.channels(Dir::Tx).unwrap()), (3, 3));
+        assert_eq!((bundle.channel_device(Dir::Rx, 0), bundle.channel_device(Dir::Rx, 1), bundle.channel_device(Dir::Rx, 2)), (Some(0), Some(1), Some(1)));
+        bundle.set_channel_map(Dir::Rx, vec![1]);
+        assert_eq!((bundle.channels(Dir::Rx).unwrap(), bundle.channels(Dir::Tx).unwrap()), (1, 3));
+        assert_eq!((bundle.channel_device(Dir::Tx, 0), bundle.channel_device(Dir::Tx, 1), bundle.channel_device(Dir::Tx, 2)), (Some(0), Some(1), Some(1)));
+        a.clear();
+        b.clear();
+        bundle.front_end(Dir::Tx, 2).unwrap();
+        routing(&a, &b, "front_end Tx 1", 1);
+    }
+
+    #[test]
+    fn bundle_set_subdev_spec_of_reaches_its_device() {
+        // UR-2: the spec and the count re-read reach the device named and no other; a refusal carries that device; a refused spec changes no count; the singular call refuses on two devices.
+        let (a, b, bundle) = two();
+        a.clear();
+        b.clear();
+        b.set_channels(Dir::Tx, 4);
+        a.set_channels(Dir::Tx, 7);
+        bundle.set_subdev_spec_of(1, Dir::Tx, "A:0 B:0").unwrap();
+        assert_eq!(b.log(), vec!["set_subdev_spec Tx \"A:0 B:0\"".to_owned()]);
+        quiet(&a);
+        assert_eq!((b.channel_reads(), a.channel_reads()), (3, 2), "device 1's count is read again (after the two of the construction); device 0's is not");
+        assert_eq!(bundle.channels(Dir::Tx).unwrap(), 1 + 4, "device 1's new count, device 0's old one");
+        b.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        let error = bundle.set_subdev_spec_of(1, Dir::Rx, "A:0").unwrap_err();
+        assert_eq!((error.message.as_str(), error.device), ("refused", Some(1)));
+        assert_eq!(bundle.channels(Dir::Rx).unwrap(), 3, "a refused spec changes no count");
+        a.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        assert_eq!(bundle.set_subdev_spec_of(0, Dir::Rx, "A:0").unwrap_err().device, Some(0));
+        assert!(bundle.set_subdev_spec(Dir::Rx, "A:0").unwrap_err().message.contains("needs a device to ask"));
     }
 
     #[test]

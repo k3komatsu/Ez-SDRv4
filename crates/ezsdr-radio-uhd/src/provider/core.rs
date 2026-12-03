@@ -827,9 +827,8 @@ pub(crate) struct Core {
     /// UR-22's `m` in nanoseconds: the profile's 10 ms unless a measurement Run replaced it (`UhdRadio::with_measurement_resume_margin`).
     resume_margin_ns: i64,
     pub streams: Mutex<Streams>,
-    /// UR-13's rate-set comparison, once per direction: `None` until the direction's
-    /// first streamer opened, then the check's outcome (design 33 D5).
-    rates: Mutex<[Option<Result<(), String>>; 2]>,
+    /// UR-13's rate-set comparison, once per device and direction: `None` until the direction's first streamer opened on that device, then the check's outcome (design 33 D5).
+    rates: Mutex<Vec<[Option<RateOutcome>; 2]>>,
     /// `S`, the end of the device's start-up (UR-13).
     pub start_up: AtomicI64,
     lost: AtomicBool,
@@ -857,6 +856,9 @@ const T3_READ_CAP: Wall = Wall::from_secs(2);
 /// The loop's name in its texts: the open's flush refuses `arm` (UR-13); the recovery's fails the stream.
 const OPEN_FLUSH: &str = "UR-13: the open flush (UR-22)";
 const RECOVERY_FLUSH: &str = "UR-22: the recovery flush";
+
+/// UR-13's outcome of one rate comparison: a pass, or the refusal's text.
+type RateOutcome = Result<(), String>;
 
 /// One strict flush attempt: its number, and the first tick a `BurstAck` may carry besides the device time read before its send: the old
 /// burst's padded end plus one tick (`i64::MIN` without an old front).
@@ -908,6 +910,7 @@ impl Core {
                     .map_err(|error| ModuleError::rejected(format!("UR-12: the rx stream's event handle: {error}")))?,
             );
         }
+        let device_count = device.len();
         Ok(Core {
             mcr: device.master_clock_rate(),
             block_len: description.block_len as usize,
@@ -932,7 +935,7 @@ impl Core {
             rec: Mutex::new(Records::with_limit(record_rows)),
             resume_margin_ns,
             streams: Mutex::new(Streams::with_streams(rx_count, tx_count)),
-            rates: Mutex::new([None, None]),
+            rates: Mutex::new(vec![[None, None]; device_count]),
             start_up: AtomicI64::new(i64::MIN),
             lost: AtomicBool::new(false),
             #[cfg(test)]
@@ -1150,45 +1153,45 @@ impl Core {
         self.description.stream_node(&self.id, dir, k)
     }
 
-    /// UR-13, design 33 D5: the rate set the device reports for one channel of `dir` is the
-    /// profile's, compared by set once — after the direction's first streamer opens — and
-    /// the outcome held for every later open. A mismatch is the refusal `UR-13:`.
+    /// UR-13, design 33 D5: the rate set a device reports for one channel of `dir` is the profile's, compared by set once per device and direction (the device is the channel's, UR-2)
+    /// after the direction's first streamer opened on it, and the outcome held for every later open. A mismatch is the refusal `UR-13:`, naming the device when there are several.
     pub fn check_rates(&self, dir: Dir, chan: usize) -> Result<(), DeviceError> {
         self.probe("rates", None);
         if self.is_lost() {
             return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned(), device: None });
         }
-        {
-            let checks = lock(&self.rates);
-            if let Some(outcome) = &checks[dir as usize] {
-                return outcome.clone().map_err(DeviceError::failed);
-            }
+        let device = self.device.channel_device(dir, chan).unwrap_or(0);
+        if let Some(outcome) = &lock(&self.rates)[device][dir as usize] {
+            return outcome.clone().map_err(DeviceError::failed);
         }
-        // The device is read outside the lock: no device call is made under one (UR-25).
-        // Two directions never share a slot and a repeated read of one answers the same
-        // set, so the first outcome stored is the one every later open sees.
+        // The device is read outside the `rates` lock: no device call is made under one (UR-25).
         self.probe("rates_before_gate", None);
         let device_gate = self.lock_device_gate();
         if self.is_lost() {
             return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned(), device: None });
         }
+        // The outcome another owner stored while this one waited for the gate is the one every open sees: the set is read once.
+        if let Some(outcome) = &lock(&self.rates)[device][dir as usize] {
+            return outcome.clone().map_err(DeviceError::failed);
+        }
         let outcome = match self.device.rates(dir, chan) {
             Ok(ranges) if ezsdr_radio::device::rate_set_matches(&self.description.rates, &ranges) => Ok(()),
+            Ok(_) if self.device.len() > 1 => Err(format!("UR-13: the {} rates device {device} reports are not the profile's rate set", dir.name())),
             Ok(_) => Err(format!("UR-13: the {} rates the device reports are not the profile's rate set", dir.name())),
             // UR-29: a lost read is no outcome: nothing is held for it, and its caller publishes the loss.
             Err(error) if error.lost => return Err(error),
-            Err(error) => Err(format!("UR-13: {}", error.message)),
+            // A read that failed without a loss is no comparison either: it holds nothing, so `rates_checked` stays false; `arm` names its device in the refusal (UR-13b).
+            Err(error) => return Err(DeviceError { message: format!("UR-13: {}", error.message), ..error }),
         };
+        lock(&self.rates)[device][dir as usize] = Some(outcome.clone());
         drop(device_gate);
-        lock(&self.rates)[dir as usize] = Some(outcome.clone());
         self.probe("rates_returned", None);
         outcome.map_err(DeviceError::failed)
     }
 
-    /// UR-13, UR-30: whether a direction's rate set has been compared yet; the Manifest's
-    /// `device` section records it.
-    pub fn rates_checked(&self, dir: Dir) -> bool {
-        lock(&self.rates)[dir as usize].is_some()
+    /// UR-13, UR-30: whether `device`'s rate set of a direction has been compared yet, a mismatch included; the Manifest's `device` rows record it.
+    pub fn rates_checked_of(&self, device: usize, dir: Dir) -> bool {
+        lock(&self.rates)[device][dir as usize].is_some()
     }
 
     /// RM-37, UR-30: the Manifest is about to be written, so a boundary send the owner never reported is settled as a send whose result is
@@ -1300,10 +1303,12 @@ impl Core {
     /// (1 s of failing reads) never fires.
     fn t3_floor(&self, stream: usize, attempt: Attempt) -> Result<i64, DeviceError> {
         let host = self.device.host();
+        // The floor is the time of the device the stream is open on (UR-22): a follower's clock is not device 0's.
+        let device = self.device.stream_device(Dir::Tx, stream).unwrap_or(0);
         let mut failing_since = None;
         loop {
             let begun = host.now();
-            match self.device.time_now() {
+            match self.device.time_now_of(device) {
                 Ok(now) => {
                     // A Stop or a loss published while the read was in flight must not let the T3 go out.
                     self.probe("t3_time_read_returned", None);
@@ -2337,7 +2342,7 @@ mod tests {
     #[test]
     fn ur_34_a_rate_refusal_leaves_the_stream_record_unknown() {
         let (core, device) = two_by_two_with_device();
-        lock(&core.rates)[Dir::Rx as usize] = Some(Err("UR-13: test rate-set refusal".to_owned()));
+        lock(&core.rates)[0][Dir::Rx as usize] = Some(Err("UR-13: test rate-set refusal".to_owned()));
         assert!(core.open_streamer(Dir::Rx, 0, Channels::first(1)).is_err());
         let streams = lock(&core.streams);
         let state = streams.stream(stream_key(Dir::Rx, 0));
@@ -2364,7 +2369,7 @@ mod tests {
         let error = core.check_rates(Dir::Rx, 0).unwrap_err();
         assert!(error.lost);
         assert_eq!(error.message, "fake: the device is gone (lost on rates)");
-        assert!(!core.rates_checked(Dir::Rx), "a lost read compared nothing");
+        assert!(!core.rates_checked_of(0, Dir::Rx), "a lost read compared nothing");
         assert_eq!(spy.seen("rates"), 1);
         let again = core.check_rates(Dir::Rx, 0).unwrap_err();
         assert!(again.lost, "the loss is not held as a refusal: {again:?}");

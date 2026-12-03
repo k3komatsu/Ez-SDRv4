@@ -21,13 +21,52 @@ const AUTHORITY: &str = "ezsdr.sim-engine";
 const LINK: &str = "ezsdr.link.host";
 const UHD: &str = "ezsdr.radio.uhd";
 
-/// How the server opens the USRP a binding's `args` names (EA-7, VE-5). A test
+/// How the server opens the device an element of a binding's `args` names (EA-7, VE-5). A test
 /// embedding passes one returning a `FakeDevice`; no document can (GZ-9).
-pub type OpenDevice = Arc<dyn Fn(&str) -> Result<Arc<dyn ezsdr_radio_uhd::Device>, String> + Send + Sync>;
+pub type OpenDevice = Arc<dyn Fn(&str) -> Opened + Send + Sync>;
+
+/// What opening a device gives: the device, or the refusal's text.
+type Opened = Result<Arc<dyn ezsdr_radio_uhd::Device>, String>;
+
+/// How the server finds the devices an element of a binding's `args` names, before it opens them with more than one device (EA-7, UR-5): UHD's `find`, each result a
+/// `key=value,…` string. A test embedding passes one returning scripted strings; no document can.
+pub type FindDevice = Arc<dyn Fn(&str) -> Found + Send + Sync>;
+
+/// What a find gives: the devices' `key=value,…` strings, or the refusal's text.
+type Found = Result<Vec<String>, String>;
+
+/// The refusal of both native calls in a server built without the feature `uhd`.
+const NO_UHD: &str = "EA-7: ezsdr.radio.uhd: this server was built without UHD; rebuild ezsdr-server with --features uhd";
 
 /// The binary's device: UHD's, when the server is built with the feature `uhd` (VE-5).
 fn open_uhd(args: &str) -> Result<Arc<dyn ezsdr_radio_uhd::Device>, String> {
-    if cfg!(feature = "uhd") { ezsdr_radio_uhd::open(args) } else { Err("EA-7: ezsdr.radio.uhd: this server was built without UHD; rebuild ezsdr-server with --features uhd".to_owned()) }
+    if cfg!(feature = "uhd") { ezsdr_radio_uhd::open(args) } else { Err(NO_UHD.to_owned()) }
+}
+
+/// Opens every device of `devices` in list order, each with its element's explicit `internal` sources (UR-4); with `found` (the serials `identify` returned) each opened
+/// device must be the one found. A failure on one drops the leaves already opened, which is their release (UR-5). Refusals name the device when there are several.
+fn open_devices(name: &Ident, devices: &[ezsdr_radio_uhd::OneDevice], found: Option<&[String]>, open: &dyn Fn(&str) -> Opened) -> Result<Vec<Arc<dyn ezsdr_radio_uhd::Device>>, String> {
+    let refused = |i: usize, text: &str| format!("EA-7: {name}: {}", ezsdr_radio_uhd::at_device(devices.len(), i, text));
+    let mut leaves = Vec::with_capacity(devices.len());
+    for (i, device) in devices.iter().enumerate() {
+        let leaf = open(&ezsdr_radio_uhd::open_args(&device.args)).map_err(|e| if e.starts_with("EA-7") { e } else { refused(i, &e) })?;
+        if let Some(found) = found {
+            let actual = leaf.serial().map_err(|e| refused(i, &e.message))?;
+            if actual != found[i] {
+                return Err(format!(
+                    "EA-7: {name}: Rejected: UR-5: {}",
+                    ezsdr_radio_uhd::at_device(devices.len(), i, &format!("the opened device's serial is {actual} but the find named {}", found[i]))
+                ));
+            }
+        }
+        leaves.push(leaf);
+    }
+    Ok(leaves)
+}
+
+/// A `Bundle::new` refusal as text: the device a failed count read stamped is named at several devices, as `from_binding` names its own (UR-2, UR-5g).
+fn bundle_refusal(count: usize, error: &ezsdr_radio_uhd::DeviceError) -> String {
+    error.device.map_or_else(|| error.message.clone(), |i| ezsdr_radio_uhd::at_device(count, i, &error.message))
 }
 
 /// The registries with every Vocabulary and Module of the catalogue (EA-7).
@@ -85,9 +124,17 @@ pub fn channel_tables(profile: &BindingProfile) -> Result<BTreeMap<String, Direc
 
 /// Builds the Assembly of one Run from its BindingProfile document: every binding
 /// must name a Module of the catalogue, the native Executor gets `implementations`, and
-/// a binding of `ezsdr.radio.uhd` its device from `open_device` (UHD's when `None`)
-/// (EA-7). The refusal is a message naming the binding.
-pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, Vec<u8>>, implementations: Vec<Implementation>, open_device: Option<&OpenDevice>) -> Result<Assembly, String> {
+/// a binding of `ezsdr.radio.uhd` its devices from `open_device` (UHD's when `None`), found
+/// first with `find_device` (UHD's when `open_device` is `None`; none when a test embedding
+/// gives an opener only) when the binding lists more than one device (EA-7). The refusal is a
+/// message naming the binding.
+pub fn assemble(
+    profile_doc: &serde_json::Value,
+    inputs: BTreeMap<ContentHash, Vec<u8>>,
+    implementations: Vec<Implementation>,
+    open_device: Option<&OpenDevice>,
+    find_device: Option<&FindDevice>,
+) -> Result<Assembly, String> {
     let profile = BindingProfile::from_json(profile_doc).map_err(|error| error.to_string())?;
     channel_tables(&profile)?;
     let (registry, checks, kinds) = registries()?;
@@ -97,7 +144,7 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
         return Err(format!("EA-7: the authority must be {AUTHORITY} or {UHD}, not {}", authority_binding.module.id));
     }
     if profile.bindings.values().filter(|binding| binding.module.id.as_str() == UHD).count() > 1 {
-        return Err("EA-7: one USRP per Run in this server (Phase 7)".to_owned());
+        return Err("EA-7: one ezsdr.radio.uhd binding per Run in this server".to_owned());
     }
     let mut authority: Option<Box<dyn Authority>> = None;
     let medium = ezsdr_sim::channel::Medium::new();
@@ -125,23 +172,35 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
             }
             UHD => {
                 // UR-5: the device lists are checked, pure, before any device opens (an open takes seconds).
-                let one = ezsdr_radio_uhd::one_device(binding).map_err(|e| built(&e))?;
+                let devices = ezsdr_radio_uhd::devices(binding).map_err(|e| built(&e))?;
                 // UR-7's reopen (design-notes §18): an Authority refused because the X300's
-                // reference PLL did not lock is built again once on a new open of the device,
+                // reference PLL did not lock is built again once on a new open of every device,
                 // unless the binding's `reopen_on_unlock` is false; a second refusal stands.
                 let reopen = !matches!(binding.selector.get(&Ident::parse("reopen_on_unlock").expect("a selector key")), Some(Value::Scalar(Scalar::Bool(false))));
                 // UR-5, UR-30: a bad `record_rows_per_kind` is refused before the device opens (an open takes seconds).
                 ezsdr_radio_uhd::record_rows_per_kind(binding).map_err(|e| built(&e))?;
+                // UR-5, RM-28: so is the layout, which names the devices by number (a timekeeper the binding does not have).
+                ezsdr_radio_uhd::layout(binding, devices.len()).map_err(|e| built(&e))?;
+                let args: Vec<String> = devices.iter().map(|device| device.args.clone()).collect();
+                let open = |args: &str| match open_device {
+                    Some(open) => open(args),
+                    None => open_uhd(args),
+                };
+                // UR-5: with more than one device each element's device is found first, so that a bad or repeated identity refuses before any open; at one device there is no find.
+                let find: Option<&dyn Fn(&str) -> Found> = match (find_device, open_device) {
+                    _ if devices.len() < 2 => None,
+                    (Some(find), _) => Some(&**find),
+                    (None, None) if !cfg!(feature = "uhd") => return Err(NO_UHD.to_owned()),
+                    (None, None) => Some(&ezsdr_radio_uhd::find),
+                    (None, Some(_)) => None,
+                };
                 let mut first_error: Option<String> = None;
                 loop {
-                    let device = match open_device {
-                        Some(open) => open(&one.args),
-                        None => open_uhd(&one.args),
-                    }
-                    .map_err(|e| if e.starts_with("EA-7") { e } else { built(&e) })?;
+                    let found = find.map(|find| ezsdr_radio_uhd::identify(&args, find).map_err(|e| built(&e))).transpose()?;
+                    let leaves = open_devices(name, &devices, found.as_deref(), &open)?;
                     // One `Bundle` per open, shared by the Provider and the Authority (UR-4, UR-6).
-                    let device = Arc::new(ezsdr_radio_uhd::Bundle::new(vec![device]).map_err(|e| built(&e.message))?);
-                    let mut radio = ezsdr_radio_uhd::UhdRadio::from_binding(binding, device.clone()).map_err(|e| built(&e))?;
+                    let bundle = Arc::new(ezsdr_radio_uhd::Bundle::new(leaves).map_err(|e| built(&bundle_refusal(devices.len(), &e)))?);
+                    let mut radio = ezsdr_radio_uhd::UhdRadio::from_binding(binding, bundle.clone()).map_err(|e| built(&e))?;
                     if let Some(error) = &first_error {
                         radio = radio.with_reopened(error.clone());
                     }
@@ -149,7 +208,7 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
                         providers.insert(name.clone(), Box::new(radio));
                         break;
                     }
-                    match ezsdr_radio_uhd::DeviceAuthority::new(device, clocks.clone(), std::slice::from_ref(&one)) {
+                    match ezsdr_radio_uhd::DeviceAuthority::new(bundle, clocks.clone(), &devices) {
                         Ok(time) => {
                             // The radio was built before the Authority: its `time_check` rows are written now (UR-30).
                             radio.render_time_check();
@@ -157,7 +216,7 @@ pub fn assemble(profile_doc: &serde_json::Value, inputs: BTreeMap<ContentHash, V
                             authority = Some(Box::new(time));
                             break;
                         }
-                        // The radio and the device go here, before the next open.
+                        // The radio and every device go here, before the next open.
                         Err(error) if reopen && first_error.is_none() && error.starts_with(ezsdr_radio_uhd::REFERENCE_DID_NOT_LOCK) => {
                             first_error = Some(error);
                         }
@@ -239,4 +298,18 @@ pub fn default_profile(dir: &str) -> serde_json::Value {
             "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ur_02_a_failed_count_read_names_its_device_at_several_devices() {
+        // UR-2, UR-5g: `Bundle::new` stamps the index of the leaf whose count read failed; a refusal without an index (a rate or clock mismatch) is already worded with its devices.
+        let stamped = |device| ezsdr_radio_uhd::DeviceError { device, ..ezsdr_radio_uhd::DeviceError::failed("uhd_usrp_get_rx_num_channels: boom") };
+        assert_eq!(bundle_refusal(2, &stamped(Some(1))), "device 1: uhd_usrp_get_rx_num_channels: boom");
+        assert_eq!(bundle_refusal(1, &stamped(Some(0))), "uhd_usrp_get_rx_num_channels: boom");
+        assert_eq!(bundle_refusal(2, &stamped(None)), "uhd_usrp_get_rx_num_channels: boom");
+    }
 }

@@ -4304,19 +4304,34 @@ fn hw_pps_arm_applies_at_the_next_edge() {
     }
 }
 
+/// The two devices of D1 and the bundle test and their sources (`EZSDR_UHD_TOPOLOGY`): `chain` (the default: device 0 on its `internal` sources and device 1 on `external`, cabled from
+/// device 0's outputs) or `distributor` (both `external`), with the label the lines carry.
+fn two_device_list() -> (Vec<ezsdr_radio_uhd::OneDevice>, &'static str) {
+    match std::env::var("EZSDR_UHD_TOPOLOGY").as_deref() {
+        Ok("distributor") => (vec![ezsdr_radio_uhd::OneDevice::new(&args(), "external", "external"), ezsdr_radio_uhd::OneDevice::new(&args1(), "external", "external")], "topology=distributor"),
+        _ => (vec![ezsdr_radio_uhd::OneDevice::new(&args(), "internal", "internal"), ezsdr_radio_uhd::OneDevice::new(&args1(), "external", "external")], "topology=chain"),
+    }
+}
+
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_time_set_two_devices() {
     // UR-7a to UR-7e, UR-34, D1: two USRPs (`EZSDR_UHD_ARGS` is device 0, `EZSDR_UHD_ARGS1` device 1) on one 10 MHz and one PPS, their time set at one PPS edge by
-    // `DeviceAuthority::new` itself (not `from_binding`, which refuses more than one device until 8b-4). `EZSDR_UHD_TOPOLOGY` is `chain` (the default: device 0 on its
-    // `internal` sources and device 1 on `external`, cabled from device 0's outputs) or `distributor` (both `external`). Nothing transmits. The line printed ends in
+    // `DeviceAuthority::new` itself on a `Bundle` of the two. `EZSDR_UHD_TOPOLOGY` is `chain` (the default) or `distributor`. Nothing transmits. The line printed ends in
     // `VERDICT d1 PASS|FAIL <reason>|INCONCLUSIVE <reason>`; the test fails unless it is PASS.
-    let (list, label) = match std::env::var("EZSDR_UHD_TOPOLOGY").as_deref() {
-        Ok("distributor") => (vec![ezsdr_radio_uhd::OneDevice::new(&args(), "external", "external"), ezsdr_radio_uhd::OneDevice::new(&args1(), "external", "external")], "topology=distributor"),
-        _ => (vec![ezsdr_radio_uhd::OneDevice::new(&args(), "internal", "internal"), ezsdr_radio_uhd::OneDevice::new(&args1(), "external", "external")], "topology=chain"),
-    };
+    let (list, label) = two_device_list();
     let bundle = Arc::new(ezsdr_radio_uhd::Bundle::new(vec![usrp(), usrp_at(&args1())]).expect("the two devices form one Bundle"));
     common::set_time::run(&bundle, &list, "d1", label, false).finish();
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_bundle_receive_two_devices() {
+    // UR-2, UR-4, UR-5, UR-15, UR-34, TM-13: the two USRPs of D1 (`EZSDR_UHD_ARGS`, `EZSDR_UHD_ARGS1`, `EZSDR_UHD_TOPOLOGY`) are identified with `identify` before either is opened,
+    // opened as the server opens them, and received on, one channel each, from one `start(T0)`; each stream's first block, in root ticks, must lie in `[T0, T0 + one sample - 1]`. Nothing
+    // transmits: a `tx_open` on either device fails. One line per device and a last line `VERDICT bundle PASS|FAIL <reason>|INCONCLUSIVE <reason>`; the test fails unless it is PASS.
+    let (list, label) = two_device_list();
+    common::bundle::run(&list, &ezsdr_radio_uhd::find, &ezsdr_radio_uhd::open, label).finish();
 }
 
 #[test]

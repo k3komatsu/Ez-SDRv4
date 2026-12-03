@@ -119,9 +119,11 @@ pub fn judge(mcr: u64, r: &Reading) -> Result<(), String> {
     Ok(())
 }
 
-/// The root epoch the Authority must register for `list` (UR-7).
+/// The root epoch the Authority must register for `list` (UR-7): `pps` when the time is set at a PPS edge (two or more devices, or device 0's time source is not `internal`) and
+/// device 0's PPS comes from its 10 MHz's source (its time source is `internal` or its clock source), else `arbitrary`.
 pub fn expected_epoch(list: &[OneDevice]) -> &'static str {
-    if list.len() == 1 && list[0].clock_source == "internal" { "arbitrary" } else { "pps" }
+    let at_an_edge = list.len() > 1 || list[0].time_source != "internal";
+    if at_an_edge && (list[0].time_source == "internal" || list[0].time_source == list[0].clock_source) { "pps" } else { "arbitrary" }
 }
 
 fn epoch_name(clocks: &ClockRegistry, authority: &DeviceAuthority) -> &'static str {
@@ -177,6 +179,15 @@ fn transmit_open(bundle: &Bundle) -> Option<usize> {
     bundle.open_streams(Dir::Tx).first().copied()
 }
 
+/// The verdict of an Authority (or a radio built on it) that refused with `error`. The refusal's text is the same whether an attempt showed a failure or every attempt was void (a
+/// bracket too wide, a read too late): the `Bundle`'s record of the construction tells which, and a run that could not judge is INCONCLUSIVE, as is any error that is no refusal.
+pub fn refusal_verdict(bundle: &Bundle, error: String) -> Verdict {
+    match bundle.time_setting() {
+        TimeSetting::Refused { unjudged: false } => Verdict::Fail(error),
+        _ => Verdict::Inconclusive(error),
+    }
+}
+
 /// Runs the Authority's time setting for `list` on `bundle`, reads what the verdict needs and judges it. `name` (`d1`, `d2`) and `label` (the topology or the variant) head the
 /// printed line, which ends in `VERDICT <name> PASS|FAIL <reason>|INCONCLUSIVE <reason>`; `edges` adds D2's informational later-edge reads (`incr=[…]`, ticks between latches).
 pub fn run(bundle: &Arc<Bundle>, list: &[OneDevice], name: &str, label: &str, edges: bool) -> Report {
@@ -203,8 +214,8 @@ pub fn run_with(bundle: &Arc<Bundle>, list: &[OneDevice], name: &str, label: &st
         Ok(serials) => serials,
         Err(reason) => return finish(Verdict::Inconclusive(reason), String::new()),
     };
-    if let Some(serial) = serials.iter().enumerate().find_map(|(i, serial)| serials[..i].contains(serial).then_some(serial)) {
-        return finish(Verdict::Inconclusive(format!("the two args name one device: the motherboard serial {serial} is twice in the Bundle")), String::new());
+    if let Err(error) = ezsdr_radio_uhd::distinct_serials(&serials) {
+        return finish(Verdict::Inconclusive(error.message), String::new());
     }
     let clocks = Arc::new(ClockRegistry::new());
     let made = open_with_pll_retries(|| DeviceAuthority::new(bundle.clone(), clocks.clone(), list), 3, Wall::from_secs(1));
@@ -212,13 +223,7 @@ pub fn run_with(bundle: &Arc<Bundle>, list: &[OneDevice], name: &str, label: &st
         Ok(authority) => authority,
         Err(error) => {
             let middle = format!(" refusal={}", json!(error));
-            // The refusal's text is the same whether an attempt showed a failure or every attempt was void (a bracket too wide, a read too late): the `Bundle`'s record of the construction
-            // tells which, and a run that could not judge is INCONCLUSIVE, as is any error that is no refusal.
-            let verdict = match bundle.time_setting() {
-                TimeSetting::Refused { unjudged: false } => Verdict::Fail(error),
-                _ => Verdict::Inconclusive(error),
-            };
-            return finish(verdict, middle);
+            return finish(refusal_verdict(bundle, error), middle);
         }
     };
     after_new();

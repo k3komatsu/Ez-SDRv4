@@ -197,7 +197,7 @@ pub fn ping_pong_profile(profile: &str, pinger: &str, responder_radio: &str, jit
 /// Builds the real Modules named by a BindingProfile, with the server's catalogue (EA-7)
 /// and the Phase 5 responder handed to the native Executor.
 pub fn assemble(profile_doc: &JsonValue, inputs: BTreeMap<ContentHash, Vec<u8>>) -> Assembly {
-    ezsdr_server::assemble(profile_doc, inputs, vec![crate::responder::implementation()], None).expect("valid acceptance BindingProfile")
+    ezsdr_server::assemble(profile_doc, inputs, vec![crate::responder::implementation()], None, None).expect("valid acceptance BindingProfile")
 }
 
 /// Builds the BindingProfile of one USRP (`ezsdr.radio.uhd`, profile `x3xx`, device
@@ -240,7 +240,7 @@ pub fn uhd_profile(dir: &Path, session: bool, environment: JsonValue) -> JsonVal
 /// `device` (a `FakeDevice` in these tests; GZ-9).
 pub fn assemble_on(profile_doc: &JsonValue, inputs: BTreeMap<ContentHash, Vec<u8>>, device: Arc<dyn ezsdr_radio_uhd::Device>) -> Assembly {
     let open: ezsdr_server::OpenDevice = Arc::new(move |_: &str| Ok(device.clone()));
-    ezsdr_server::assemble(profile_doc, inputs, Vec::new(), Some(&open)).expect("valid acceptance BindingProfile")
+    ezsdr_server::assemble(profile_doc, inputs, Vec::new(), Some(&open), None).expect("valid acceptance BindingProfile")
 }
 
 /// Removes run-unique fields from a Manifest for deterministic comparisons.

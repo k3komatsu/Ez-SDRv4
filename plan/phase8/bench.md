@@ -2668,6 +2668,14 @@ Each prints one line per run, `key=value` fields and the verdict last: `D1 topol
 
 What the bench decides: the host-clock check of each device's fresh count against the time since the set edge's bracket (within 10 ms; the 10 ms is the procedure's own `BOUND`), the preset by `set_time_now(1000 s)` and its cancel of a pending arm on an X3xx, N = 1 with `internal`/`external` (epoch Arbitrary), and whether idle device 0 keeps its PPS output on (D2).
 
-D1 first requires two distinct motherboard serials (the two addresses may reach one device through UHD's cache): the line prints both, and an `INCONCLUSIVE the two args name one device` means the addresses must be fixed, not the procedure.
+D1 first requires two distinct motherboard serials (the two addresses may reach one device through UHD's cache): the line prints both, and an `INCONCLUSIVE UR-5: \`args\` elements 0 and 1 name one device (serial …); each element names its own device` means the addresses must be fixed, not the procedure.
 
 An INCONCLUSIVE `the set edge's bracket is … µs wide` or `device i's fresh time_now read took … µs` means a bracket wider than 10 ms (a slow control reply) made the count check unable to resolve 10 ms: repeat the run, and note the widths in the session record.
+
+## 8b-4 の実機の試験（次の bench．送信なし）
+
+8b-4 で一つの radio が N ≥ 2 台の X3xx を開けるようになった（UR-4，UR-5h，EA-7a〜d）．実機ではまだ一度も通っていないものが二つある．
+
+- **`hw_bundle_receive_two_devices`**（`crates/ezsdr-radio-uhd/tests/hardware.rs`，`EZSDR_UHD_ARGS`，`EZSDR_UHD_ARGS1`，`EZSDR_UHD_TOPOLOGY` = `chain`（既定）か `distributor`）：二台を `identify` で確かめてから開き，各台の受信 channel を一本ずつ，一つの `start(T0)` から受ける．**送信 stream は開かない**．device 0 は 1 MS/s，device 1 は 2 MS/s（二つの格子で，取り違えた clock で読めば判定がずれる）．各台の行 `BUNDLE <topology> device=<i> serial=… subdev_spec=… sources=… rates_checked=… time_check=… t0=… step=… first_block=… tx_opens=…` と，最後に `VERDICT bundle PASS|FAIL <reason>|INCONCLUSIVE <reason>`．判定は `tests/common/bundle.rs` の `judge` だけにあり，FakeDevice の予行（`rehearsal_hw_bundle_*`）が同じ `judge` を通る．各 topology で 10 回．INCONCLUSIVE（装置の呼び出しの失敗，client の stop でも受信の沈黙でもない Run の終わり）は数えずに繰り返す．PASS が示すのは「各台が自分の clock で T0 の格子の一歩の中に最初の block を出した」ことで，二台の sample の揃え（KL-50）ではない．2 MS/s の timed start が X310 で T0 ちょうどに出ることは INFERRED（2 MS/s の bench 記録はまだ無い）．
+- **N = 2 の server の connect**：Python client から `args` に二要素を与えて connect し，Manifest の `device` 行（serial，subdev_spec，sources，rates_checked，time_check）と，server が開く前に UHD の find で得た文字列（各要素の `uhd_find_devices --args <element>` の出力を並べて記録）を残す．server の N ≥ 2 の find の道と，見つけた serial と開いた serial の照合（UR-5h）は，FakeDevice と scripted find でしか通っていない（8b-4e O-m1）．connect 一回と Session の close で足りる（送信なし）．
+

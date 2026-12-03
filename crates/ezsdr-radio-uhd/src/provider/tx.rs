@@ -2412,7 +2412,7 @@ mod tests {
         let (_to_tx, handed) = std::sync::mpsc::channel();
         let mut start = super::super::control::Start { t0: clock.origin, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
         start.tx[0] = Some((clock, Channels::first(1)));
-        (Control::new(core.clone(), Arc::new(NoActions), core.description.defaults(), false, start), handed)
+        (Control::new(core.clone(), Arc::new(NoActions), core.description.defaults(), vec![false], start), handed)
     }
 
     fn waveform_input(name: &str, samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::ArtifactRef, Vec<u8>) {
@@ -2889,7 +2889,7 @@ mod tests {
         let (_to0, cmds0) = std::sync::mpsc::channel();
         let (_to1, cmds1) = std::sync::mpsc::channel();
         let start = super::super::control::Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![Some((c0, Channels::first(1))), Some((c1, Channels::first(1)))] };
-        let mut control = Control::new(core.clone(), Arc::new(NoActions), core.description.defaults(), false, start);
+        let mut control = Control::new(core.clone(), Arc::new(NoActions), core.description.defaults(), vec![false], start);
         let mut tx0 = Tx::new(core.clone(), 0, cmds0, Some(c0), Channels::first(1));
         let mut tx1 = Tx::new(core.clone(), 1, cmds1, Some(c1), Channels::first(1));
         book_burst_on(&mut control, &core, 1, 0, c0, 4_000, &a_wave, true, LatePolicy::DropAndFlag);
@@ -6765,7 +6765,7 @@ mod tests {
         config.insert(crate::provider::core::key("radio.tx.c0.stream"), ezsdr_kernel::spec::Value::from(0));
         let mut start = super::super::control::Start { t0: clock.origin, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
         start.tx[0] = Some((clock, Channels::first(1)));
-        let mut control = Control::new(core.clone(), Arc::new(NoActions), config, false, start);
+        let mut control = Control::new(core.clone(), Arc::new(NoActions), config, vec![false], start);
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
         book_frequency(&mut control, &core, 1, F2);
         book_burst_on(&mut control, &core, 2, 0, clock, 20_000, &wave, false, LatePolicy::SendAsapAndFlag);

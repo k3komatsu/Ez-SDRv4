@@ -125,7 +125,7 @@ fn control_rig_with(waves: Vec<Vec<Iq>>, faults: Vec<FakeFault>, wrap: impl FnOn
     config.insert(crate::provider::core::key("radio.tx.c0.stream"), ezsdr_kernel::spec::Value::from(0));
     let mut start = crate::provider::control::Start { t0: clock.origin, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
     start.tx[0] = Some((clock, Channels::first(1)));
-    let control = Control::new(core.clone(), Arc::new(NoActions), config, false, start);
+    let control = Control::new(core.clone(), Arc::new(NoActions), config, vec![false], start);
     let (_to_tx, cmds) = std::sync::mpsc::channel();
     let tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
     SwitchRig { core, device, time, events, control, tx, clock, waves: refs, _guard: guard }

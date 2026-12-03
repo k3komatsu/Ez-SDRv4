@@ -799,6 +799,18 @@ mod tests {
     }
 
     #[test]
+    fn ur_07a_a_lost_pps_setup_on_device_1_marks_every_leaf() {
+        // UR-29, UR-5h: device 1 is lost at its `set_time_next_pps`; the Authority refuses and its Bundle is dropped by the caller: every leaf is marked, so both are kept to the process end (F2).
+        // One-line wrong change: the stamp marking only the leaf that answered.
+        let rig = two(vec![], vec![FakeFault::LostOnCall("set_time_next_pps", 0)]);
+        rig.budget(7_000);
+        let (result, _clocks) = rig.run(&chain(2));
+        let error = result.err().unwrap();
+        assert!(error.starts_with("UR-7: device 1: ") && error.contains("lost on set_time_next_pps"), "{error}");
+        assert!(rig.fakes[0].marked_lost() && rig.fakes[1].marked_lost(), "every leaf is marked");
+    }
+
+    #[test]
     fn ur_07a_a_failed_call_is_not_retried() {
         let rig = two(vec![], vec![]);
         rig.budget(7_000);

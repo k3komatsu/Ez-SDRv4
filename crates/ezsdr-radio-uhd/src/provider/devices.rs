@@ -5,7 +5,7 @@ use ezsdr_kernel::binding::Binding;
 use ezsdr_kernel::module_api::ModuleError;
 use ezsdr_kernel::spec::{Ident, Scalar, Value};
 
-/// The one device of a binding, until a radio drives several (UR-5).
+/// One device of a binding (UR-5): an element of each of `args`, `clock_source` and `time_source`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OneDevice {
     /// UHD's device string (the one element of `args`).
@@ -48,21 +48,35 @@ fn strings(binding: &Binding, name: &str) -> Result<Option<Vec<String>>, ModuleE
     }
 }
 
+/// The `key=value` pairs of a UHD device string or of a find result, split on `,` and on each part's first `=`, both trimmed.
+fn key_values(text: &str) -> Vec<(&str, &str)> {
+    text.split(',').filter_map(|pair| pair.split_once('=')).map(|(key, value)| (key.trim(), value.trim())).collect()
+}
+
+/// Whether `key` ends in a digit: UHD's per-board index (`clock_source0`), and in a compound hint or result the device's (`addr1`, `serial0`).
+fn is_indexed(key: &str) -> bool {
+    key.ends_with(|c: char| c.is_ascii_digit())
+}
+
 /// `args`: UHD's device strings, one per device, none holding a source key.
 fn args_list(binding: &Binding) -> Result<Vec<String>, ModuleError> {
     let args = strings(binding, "args")?.ok_or_else(|| ModuleError::rejected("UR-5: the selector needs `args`"))?;
     if args.is_empty() {
-        return Err(ModuleError::rejected("UR-5: selector `args` is empty; it lists one UHD device string per device, one device for now"));
+        return Err(ModuleError::rejected("UR-5: selector `args` is empty; it lists one UHD device string per device"));
     }
     for (i, element) in args.iter().enumerate() {
         // UHD also reads a per-board index after the key (`clock_source0`, `time_source1`), so the digits are not part of the name.
         let base = |key: &str| key.trim_end_matches(|c: char| c.is_ascii_digit()).to_owned();
-        let key = element.split(',').filter_map(|pair| pair.split_once('=')).map(|(key, _)| key.trim()).find(|key| ["clock_source", "time_source"].contains(&base(key).as_str()));
-        if let Some(key) = key {
+        let pairs = key_values(element);
+        if let Some((key, _)) = pairs.iter().find(|(key, _)| ["clock_source", "time_source"].contains(&base(key).as_str())) {
             return Err(ModuleError::rejected(format!(
                 "UR-5: selector `args` element {i} sets `{key}`; give the sources in the selector's per-device `clock_source` and `time_source` lists, such as `\"{}\": [\"external\"]`",
                 base(key)
             )));
+        }
+        // A compound hint (`addr0=`, `serial1=`, or `addr=a b`) makes one handle of several motherboards, whose per-device calls address motherboard 0 only (UR-5).
+        if let Some((key, _)) = pairs.iter().find(|(key, value)| is_indexed(key) || (*key == "addr" && value.contains(' '))) {
+            return Err(ModuleError::rejected(format!("UR-5: `args` element {i} is a compound hint (`{key}`); give one element per device")));
         }
     }
     Ok(args)
@@ -80,16 +94,76 @@ fn source_list(binding: &Binding, name: &str, devices: usize) -> Result<Vec<Stri
     }
 }
 
-/// The device a binding names: one element of each list, until a radio drives several devices. Refuses a string, a non-string element, an empty
-/// list, a source key inside `args`, a source list of another length than `args`, and more than one device. A runtime that opens the device itself
-/// calls it before the open (the server's catalogue, EA-7).
-pub fn one_device(binding: &Binding) -> Result<OneDevice, ModuleError> {
+/// The devices a binding names, one per element of `args`, in list order (UR-5). Refuses a string, a non-string element, an empty list, a source key or a compound hint
+/// inside `args`, a source list of another length than `args`, and a device after the first whose `clock_source` or `time_source` is not `external`. Device 0's pair is
+/// never refused. A runtime that opens the devices itself calls it before the first open (the server's catalogue, EA-7).
+pub fn devices(binding: &Binding) -> Result<Vec<OneDevice>, ModuleError> {
     let args = args_list(binding)?;
-    // The device count first: two devices with one source each is "one device for now", not a length mismatch.
-    if args.len() > 1 {
-        return Err(ModuleError::rejected(format!("UR-5: selector `args` lists {} devices; one device for now", args.len())));
-    }
     let clock_source = source_list(binding, "clock_source", args.len())?;
     let time_source = source_list(binding, "time_source", args.len())?;
-    Ok(OneDevice { args: args[0].clone(), clock_source: clock_source[0].clone(), time_source: time_source[0].clone() })
+    let list: Vec<OneDevice> = args.iter().zip(&clock_source).zip(&time_source).map(|((args, clock_source), time_source)| OneDevice::new(args, clock_source, time_source)).collect();
+    for (i, device) in list.iter().enumerate().skip(1) {
+        for (key, value) in [("clock_source", &device.clock_source), ("time_source", &device.time_source)] {
+            if value != "external" {
+                return Err(ModuleError::rejected(format!(
+                    "UR-5: device {i}'s `{key}` is `{value}`; a device after the first must be `external` for both sources, so that it shares device 0's reference and PPS. Devices that do not share them belong in separate Sessions"
+                )));
+            }
+        }
+    }
+    Ok(list)
+}
+
+/// `message` of a refusal about device `i` of a binding of `count` devices: as it is at one device, and with `device {i}: ` in front at several (UR-5).
+pub fn at_device(count: usize, i: usize, message: &str) -> String {
+    if count == 1 { message.to_owned() } else { format!("device {i}: {message}") }
+}
+
+/// The element of `args` that opens device `i`'s handle: its string with both sources explicit `internal`, so that no UHD configuration-file default can make a device depend
+/// on an external reference while it is opened (UR-4, UR-7).
+pub fn open_args(args: &str) -> String {
+    format!("{args},clock_source=internal,time_source=internal")
+}
+
+/// Refuses two elements of `args` that name one device (UR-5): the first pair with one serial, the earlier element first. `serials` are the devices' serials in list order.
+pub fn distinct_serials(serials: &[String]) -> Result<(), ModuleError> {
+    for (i, serial) in serials.iter().enumerate() {
+        if let Some(j) = serials[..i].iter().position(|earlier| earlier == serial) {
+            return Err(ModuleError::rejected(format!("UR-5: `args` elements {j} and {i} name one device (serial {serial}); each element names its own device")));
+        }
+    }
+    Ok(())
+}
+
+/// What `find` returns for element `i`, held to what the radio can drive (UR-5): one string of one X3xx motherboard with a serial. `find` is UHD's device search over a hint
+/// (`ezsdr_radio_uhd::find` in the binary); each result string is `key=value,…`.
+fn identity(i: usize, found: Vec<String>) -> Result<String, ModuleError> {
+    let refuse = |what: String| ModuleError::rejected(format!("UR-5: `args` element {i} {what}"));
+    let [one] = found.as_slice() else {
+        return Err(refuse(if found.is_empty() { "finds no device".to_owned() } else { format!("finds {} devices; name one (`addr=` or `serial=`)", found.len()) }));
+    };
+    let pairs = key_values(one);
+    let get = |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
+    if pairs.iter().any(|(key, _)| is_indexed(key)) {
+        return Err(refuse("finds several motherboards in one handle; name one device per element".to_owned()));
+    }
+    match (get("type"), get("serial")) {
+        (Some("x300"), Some(serial)) if !serial.is_empty() => Ok(serial.to_owned()),
+        (Some("x300"), _) => Err(refuse("finds a device with no serial".to_owned())),
+        (Some(other), _) => Err(refuse(format!("finds a `{other}` device; ezsdr.radio.uhd drives X3xx motherboards"))),
+        (None, _) => Err(refuse("finds a device of no type; ezsdr.radio.uhd drives X3xx motherboards".to_owned())),
+    }
+}
+
+/// The serials of the devices `args` names, one per element in list order, from `find` (UR-5, UR-4): each element is searched in turn, and the first that finds no device,
+/// several, a device without a serial, a compound result or a type other than `x300` refuses before the next is searched; then no two elements may name one serial. The server
+/// and the bench helper (`tests/common/bundle.rs`) both call it before the first open.
+pub fn identify(args: &[String], find: &dyn Fn(&str) -> Result<Vec<String>, String>) -> Result<Vec<String>, ModuleError> {
+    let mut serials = Vec::with_capacity(args.len());
+    for (i, element) in args.iter().enumerate() {
+        let found = find(element).map_err(|e| ModuleError::rejected(format!("UR-5: `args` element {i}: {e}")))?;
+        serials.push(identity(i, found)?);
+    }
+    distinct_serials(&serials)?;
+    Ok(serials)
 }

@@ -172,7 +172,7 @@ fn run(sequence: &Sequence) -> Record {
     config.insert(key("radio.rx.c0.stream"), Value::from(0));
     config.insert(key("radio.tx.c0.stream"), Value::from(0));
     let start = super::Start { t0: T0, rx: vec![Some((ezsdr_radio::timeline::Channels::first(1), 200))], tx: vec![Some((tx, ezsdr_radio::timeline::Channels::first(1)))] };
-    let mut control = Control::new(core.clone(), Arc::new(NoActions), config, false, start);
+    let mut control = Control::new(core.clone(), Arc::new(NoActions), config, vec![false], start);
     let ticks = |ns: i64| ns / 5;
     let loss = loss_of(sequence);
     let mut rounds = sequence.rounds.iter().peekable();

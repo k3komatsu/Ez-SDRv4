@@ -1,5 +1,5 @@
 //! Ez-SDR v4 Module `ezsdr.radio.uhd` 0.4.0 (design/18-uhd-radio.md): a Radio
-//! Provider and a device-paced Time Authority for one USRP X310 per Run, on UHD's own
+//! Provider and a device-paced Time Authority for the USRP X3xx devices of one binding per Run, on UHD's own
 //! C API. Everything but [`open`]'s device runs on [`FakeDevice`] without hardware.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -26,7 +26,7 @@ pub use authority::{DeviceAuthority, REFERENCE_DID_NOT_LOCK};
 pub use bundle::{Bundle, TimeSetting};
 pub use device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, Iq, RxRecv, Settings, TxCode, TxReport, decimation, from_time_spec, to_time_spec};
 pub use host::{ClockMode, Driver, HostClock};
-pub use provider::{OneDevice, UhdRadio, one_device, record_rows_per_kind};
+pub use provider::{OneDevice, UhdRadio, at_device, devices, distinct_serials, identify, layout, open_args, record_rows_per_kind};
 pub use set_time::TimeCheck;
 /// UHD's own calls for the C API tests and the bench (feature `uhd`, UR-3).
 #[cfg(feature = "uhd")]
@@ -72,6 +72,19 @@ pub fn open(args: &str) -> Result<Arc<dyn Device>, String> {
     #[cfg(not(feature = "uhd"))]
     {
         let _ = args;
+        Err("ezsdr.radio.uhd: built without UHD (feature `uhd`)".to_owned())
+    }
+}
+
+/// The devices UHD finds for the device string `args` (UR-4), each as UHD's `key=value,…` string; [`identify`] reads them. A build without the feature refuses as [`open`] does.
+#[cfg_attr(not(feature = "uhd"), allow(unused_variables))]
+pub fn find(args: &str) -> Result<Vec<String>, String> {
+    #[cfg(feature = "uhd")]
+    {
+        uhd::find(args).map_err(|error| error.message)
+    }
+    #[cfg(not(feature = "uhd"))]
+    {
         Err("ezsdr.radio.uhd: built without UHD (feature `uhd`)".to_owned())
     }
 }

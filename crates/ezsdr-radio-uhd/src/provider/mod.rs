@@ -40,7 +40,7 @@ use serde_json::{Value as Json, json};
 
 use self::control::Control;
 use self::core::{Clock, Core, lock, stream_key};
-pub use self::devices::{OneDevice, one_device};
+pub use self::devices::{OneDevice, at_device, devices, distinct_serials, identify, open_args};
 use self::mode::DescriptionExt;
 use self::rx::{Rx, RxCmd};
 use self::tx::{Tx, TxCmd};
@@ -53,9 +53,10 @@ fn rejected(message: impl Into<String>) -> ModuleError {
 }
 
 /// The refusal `arm` gives a failed open (UR-13). A rate refusal from `check_rates` already
-/// carries its `UR-13:` label, so only an open's device error gets one here.
-fn open_refusal(error: crate::device::DeviceError) -> String {
-    if error.message.starts_with("UR-13:") { error.message } else { format!("UR-13: {}", error.message) }
+/// carries its `UR-13:` label, which is not doubled; the device is named after it at several devices when it is known (UR-13b).
+fn open_refusal(devices: usize, error: crate::device::DeviceError) -> String {
+    let reason = error.message.strip_prefix("UR-13: ").unwrap_or(&error.message);
+    format!("UR-13: {}", error.device.map_or_else(|| reason.to_owned(), |i| at_device(devices, i, reason)))
 }
 
 /// The refusal `prepare` and `arm` make from a device error, after a loss it carries is published (UR-29): `cleanup` then makes no device call.
@@ -158,7 +159,7 @@ fn serials() -> &'static std::sync::Mutex<BTreeSet<String>> {
     SERIALS.get_or_init(|| std::sync::Mutex::new(BTreeSet::new()))
 }
 
-/// One live instance's hold on the device's serial (UR-5): the check and the insert under
+/// One live instance's hold on a device's serial (UR-5): the check and the insert under
 /// one lock (`register_serial`, so that two threads cannot both pass), the release on
 /// drop — the device need not be reachable then.
 struct SerialGuard {
@@ -171,11 +172,11 @@ impl Drop for SerialGuard {
     }
 }
 
-/// Registers `serial` for one live `UhdRadio`, or refuses a second (UR-5, design 33 D5).
-fn register_serial(serial: &str) -> Result<SerialGuard, ModuleError> {
+/// Registers `serial` for one live `UhdRadio`, or refuses a second (UR-5, design 33 D5): the refusal without its `UR-5: ` prefix, which the caller gives the device's name.
+fn register_serial(serial: &str) -> Result<SerialGuard, String> {
     let mut live = serials().lock().unwrap_or_else(|e| e.into_inner());
     if !live.insert(serial.to_owned()) {
-        return Err(rejected(format!("UR-5: the serial {serial} is already bound by a live ezsdr.radio.uhd instance")));
+        return Err(format!("the serial {serial} is already bound by a live ezsdr.radio.uhd instance"));
     }
     drop(live);
     Ok(SerialGuard { serial: serial.to_owned() })
@@ -185,11 +186,6 @@ fn register_serial(serial: &str) -> Result<SerialGuard, ModuleError> {
 /// element, in the layout's order, one ASCII space between them (design 33 D5).
 fn subdev_markup(elements: &[(x3xx::Slot, u32)]) -> String {
     elements.iter().map(|(slot, fe)| format!("{}:{fe}", if *slot == x3xx::Slot::A { "A" } else { "B" })).collect::<Vec<_>>().join(" ")
-}
-
-/// The `(slot, front end)` pairs of a layout's direction, in its order (design 33 D5).
-fn layout_elements(elements: &[channels::Element]) -> Vec<(x3xx::Slot, u32)> {
-    elements.iter().map(|element| (element.slot, element.frontend)).collect()
 }
 
 /// UR-5 (design 33 D5): whether the device's front end name `found` is the layout's
@@ -215,7 +211,8 @@ fn front_end_matches(element: &channels::Element, found: &str) -> bool {
 pub struct UhdRadio {
     instance: ProviderInstance,
     device: Arc<Bundle>,
-    clock_source: String,
+    /// Each device's `clock_source`, in `args` order: which devices' references `arm` checks and the clock poll monitors (UR-13, UR-27).
+    clock_sources: Vec<String>,
     /// The epoch of the root its own Authority registers (UR-6).
     epoch: ezsdr_kernel::time::EpochRef,
     /// The description built from this binding's layout (RM-29).
@@ -224,8 +221,8 @@ pub struct UhdRadio {
     record_rows: usize,
     /// The margin `m` a measurement Run replaced UR-22's with (`with_measurement_resume_margin`); `None` is the profile's.
     resume_margin_ns: Option<i64>,
-    /// Its hold on the device's serial (UR-5): released when this instance drops.
-    _serial: SerialGuard,
+    /// Its hold on every device's serial (UR-5): released when this instance drops.
+    _serials: Vec<SerialGuard>,
     rx_stall: Option<(Wall, Wall)>,
     #[cfg(test)]
     fail_next_rx_spawn: bool,
@@ -252,10 +249,15 @@ pub fn record_rows_per_kind(binding: &Binding) -> Result<usize, ModuleError> {
     }
 }
 
+/// The layout the binding's selector describes for `devices` devices (UR-5, RM-28): pure and device-free, so that the server refuses a bad layout before it opens a device.
+pub fn layout(binding: &Binding, devices: usize) -> Result<channels::Layout, ModuleError> {
+    channels::from_selector_with(&binding.selector, devices).map_err(|why| rejected(format!("UR-5: {why}")))
+}
+
 impl UhdRadio {
-    /// Builds the Provider from its binding and the device the runtime opened for it
-    /// (UR-5, UR-6, UR-10). The order is the selector, the serial, the master clock, the
-    /// subdev spec and the front ends (design 33 D5's opening checks).
+    /// Builds the Provider from its binding and the devices the runtime opened for it
+    /// (UR-5, UR-6, UR-10). The order is the selector, the serials, the master clock, each
+    /// device's subdev spec and the front ends (design 33 D5's opening checks).
     pub fn from_binding(binding: &Binding, device: Arc<Bundle>) -> Result<UhdRadio, ModuleError> {
         if binding.module != crate::module_ref() {
             return Err(rejected("UR-5: the binding names another Module"));
@@ -279,11 +281,15 @@ impl UhdRadio {
             Some(Value::Scalar(Scalar::Str(s))) => Ok(Some(s.clone())),
             Some(_) => Err(rejected(format!("UR-5: selector `{name}` must be a string"))),
         };
-        let one = one_device(binding)?;
+        let devices = devices(binding)?;
+        let n = devices.len();
+        // The `Bundle` and the list have one length (UR-5): checked before any device call.
+        if device.len() != n {
+            return Err(rejected(format!("UR-5: the binding lists {n} devices but the Bundle holds {}", device.len())));
+        }
         let id = string("id")?.unwrap_or_else(|| "usrp".to_owned());
         let resource = ResourceId::parse(&id).ok().filter(|resource| resource.segments().count() == 1).ok_or_else(|| rejected("UR-5: selector `id` must be one resource segment"))?;
-        let epoch = crate::authority::epoch(std::slice::from_ref(&one));
-        let OneDevice { args, clock_source, time_source } = one;
+        let epoch = crate::authority::epoch(&devices);
         if get("reopen_on_unlock").is_some_and(|v| !matches!(v, Value::Scalar(Scalar::Bool(_)))) {
             return Err(rejected("UR-5: selector `reopen_on_unlock` must be a Bool"));
         }
@@ -293,58 +299,68 @@ impl UhdRadio {
             Some(_) => return Err(rejected("UR-5: selector `block_len` must be an Int in 1..=65536")),
         };
         let record_rows = record_rows_per_kind(binding)?;
-        let layout = channels::from_selector(&binding.selector).map_err(|why| rejected(format!("UR-5: {why}")))?;
-        // UR-5, design 33 D5: the serial is the device's identity and the first device
-        // call; a live instance already bound to it is refused before anything is written
-        // to the device (H4: a second binding would silently overwrite the first's spec).
-        let serial = device.serial().map_err(|e| rejected(format!("UR-5: {}", e.message)))?;
-        let registration = register_serial(&serial)?;
+        let layout = layout(binding, n)?;
+        // A refusal of a device call, naming the device when there are several (UR-5, UR-2: the `Bundle` stamps the device on every error it returns).
+        let refused = |e: crate::DeviceError| rejected(format!("UR-5: {}", at_device(n, e.device.unwrap_or(0), &e.message)));
+        // UR-5, design 33 D5: the serials are the devices' identity and their first calls: every serial is read, no two elements may name one device, and a serial a live instance
+        // already holds is refused before anything is written to a device (H4: a second binding would silently overwrite the first's spec). A refusal drops the guards taken.
+        let serials = (0..n).map(|i| device.serial_of(i).map_err(refused)).collect::<Result<Vec<_>, _>>()?;
+        distinct_serials(&serials)?;
+        let registrations = serials.iter().enumerate().map(|(i, serial)| register_serial(serial).map_err(|why| rejected(format!("UR-5: {}", at_device(n, i, &why))))).collect::<Result<Vec<_>, _>>()?;
         let mcr = device.master_clock_rate();
         if mcr != MASTER_CLOCK_HZ {
             return Err(rejected(format!("UR-5: profile {} needs a 200 MHz master clock; the device runs at {mcr} Hz", x3xx::PROFILE)));
         }
         let description = channels::Description::new(&layout, block_len, &profile::terms());
-        // UR-5, H1, H2: the device's channel map is set from the layout — one call per
-        // direction with elements, `<slot>:<front end>` in logical order — before its
-        // channels and front ends are read; a direction with no element keeps its map.
-        let (rx_elements, tx_elements) = match &layout {
-            channels::Layout::X3xx { rx, tx, .. } => (layout_elements(rx), layout_elements(tx)),
-            _ => unreachable!("UR-5: a UHD binding's layout is x3xx"),
-        };
-        let mut subdev_spec = BTreeMap::new();
-        for (dir, elements) in [(Dir::Rx, &rx_elements), (Dir::Tx, &tx_elements)] {
-            if elements.is_empty() {
-                subdev_spec.insert(dir.name().to_owned(), Json::Null);
-                continue;
+        let channels::Layout::X3xx { rx, tx, .. } = &layout else { unreachable!("UR-5: a UHD binding's layout is x3xx") };
+        // UR-5, H1, H2: each device's channel map is set from the layout — one call per direction with elements of that device, `<slot>:<front end>` in logical order — before the
+        // channels and front ends are read; a direction a device has no element in keeps its map, and a device no element names sets none and is admitted (a reference-only source).
+        let mut subdev_specs = vec![BTreeMap::new(); n];
+        for (i, specs) in subdev_specs.iter_mut().enumerate() {
+            for (dir, elements) in [(Dir::Rx, rx), (Dir::Tx, tx)] {
+                let own: Vec<_> = elements.iter().filter(|element| element.timekeeper as usize == i).map(|element| (element.slot, element.frontend)).collect();
+                if own.is_empty() {
+                    specs.insert(dir.name().to_owned(), Json::Null);
+                    continue;
+                }
+                let markup = subdev_markup(&own);
+                device.set_subdev_spec_of(i, dir, &markup).map_err(refused)?;
+                specs.insert(dir.name().to_owned(), json!(markup));
             }
-            let markup = subdev_markup(elements);
-            device.set_subdev_spec(dir, &markup).map_err(|e| rejected(format!("UR-5: {}", e.message)))?;
-            subdev_spec.insert(dir.name().to_owned(), json!(markup));
+        }
+        // The `Bundle` takes each direction's map from the layout: position `c` is on element `c`'s device (UR-2).
+        for (dir, elements) in [(Dir::Rx, rx), (Dir::Tx, tx)] {
+            if !elements.is_empty() {
+                device.set_channel_map(dir, elements.iter().map(|element| element.timekeeper as usize).collect());
+            }
         }
         // The layout's front ends must be the device's: UHD clips a tune outside its front
         // end's range without a warning, past the RF envelope's check. Only the layout's
         // channels: slot B empty is a channel on UHD's unknown board. The spec set from the
         // elements above is what makes the device's channels those elements' (H1): a device
         // with fewer refuses the spec itself, with UHD's text.
-        let channels::Layout::X3xx { rx, tx, .. } = &layout else { unreachable!("UR-5: a UHD binding's layout is x3xx") };
         for (dir, name, elements) in [(Dir::Rx, "rx", rx), (Dir::Tx, "tx", tx)] {
             for (chan, element) in elements.iter().enumerate() {
-                let front_end = device.front_end(dir, chan).map_err(|e| rejected(format!("UR-5: {}", e.message)))?;
+                let front_end = device.front_end(dir, chan).map_err(refused)?;
                 if !front_end_matches(element, &front_end) {
-                    return Err(rejected(format!("UR-5: the layout's {name} channel {chan} is `{front_end}`, not `{}` front end {}", element.front_end.name(), element.frontend)));
+                    let on = if n > 1 { format!(" (device {})", element.timekeeper) } else { String::new() };
+                    return Err(rejected(format!("UR-5: the layout's {name} channel {chan}{on} is `{front_end}`, not `{}` front end {}", element.front_end.name(), element.frontend)));
                 }
             }
         }
-        // UR-30: the `device` section is a list, one row per device in `args` order; a binding has one device for now (`one_device`), so row 0 is the row to complete.
+        // UR-30: the `device` section is a list, one row per device in `args` order, each completed from its own device.
         let mut rows = device.describe();
-        if let Some(row) = rows.get_mut(0).and_then(Json::as_object_mut) {
-            row.insert("args".to_owned(), json!(args));
-            row.insert("serial".to_owned(), json!(serial));
-            row.insert("subdev_spec".to_owned(), serde_json::to_value(subdev_spec).expect("a spec object"));
-            row.insert("sources".to_owned(), json!({ "clock_source": clock_source, "time_source": time_source }));
-            row.insert("rates_checked".to_owned(), json!({ "rx": false, "tx": false }));
-            // `time_check` is written by `render_time_check`, at the end of `from_binding`: `null` when no check was made.
+        for (i, row) in rows.as_array_mut().into_iter().flatten().enumerate() {
+            if let Some(row) = row.as_object_mut() {
+                row.insert("args".to_owned(), json!(devices[i].args));
+                row.insert("serial".to_owned(), json!(serials[i]));
+                row.insert("subdev_spec".to_owned(), serde_json::to_value(&subdev_specs[i]).expect("a spec object"));
+                row.insert("sources".to_owned(), json!({ "clock_source": devices[i].clock_source, "time_source": devices[i].time_source }));
+                row.insert("rates_checked".to_owned(), json!({ "rx": false, "tx": false }));
+                // `time_check` is written by `render_time_check`, at the end of `from_binding`: `null` when no check was made.
+            }
         }
+        let clock_sources = devices.iter().map(|device| device.clock_source.clone()).collect();
         let mut sections = BTreeMap::new();
         sections.insert(section("device"), rows);
         let (tree, min_command_lead, envelope) = description_surfaces(&description, &resource);
@@ -363,12 +379,12 @@ impl UhdRadio {
         let mut radio = UhdRadio {
             instance,
             device,
-            clock_source,
+            clock_sources,
             epoch,
             description,
             record_rows,
             resume_margin_ns: None,
-            _serial: registration,
+            _serials: registrations,
             rx_stall: None,
             #[cfg(test)]
             fail_next_rx_spawn: false,
@@ -537,6 +553,11 @@ impl UhdRadio {
         }
     }
 
+    /// Whether each device's reference is checked at `arm` and polled (UR-13, UR-27): the devices whose 10 MHz is not their own.
+    fn monitored(&self) -> Vec<bool> {
+        self.clock_sources.iter().map(|source| source != "internal").collect()
+    }
+
     fn write_sections(&mut self, core: &Core) {
         core.settle_unresolved_switches();
         core.settle_switches();
@@ -547,8 +568,10 @@ impl UhdRadio {
         }
         // UR-13, UR-30: whether each direction's rate set was compared; the section keeps
         // both fields whatever the answer.
-        if let Some(row) = sections.get_mut(&section("device")).and_then(|rows| rows.get_mut(0)).and_then(Json::as_object_mut) {
-            row.insert("rates_checked".to_owned(), json!({ "rx": core.rates_checked(Dir::Rx), "tx": core.rates_checked(Dir::Tx) }));
+        for (i, row) in sections.get_mut(&section("device")).and_then(Json::as_array_mut).into_iter().flatten().enumerate() {
+            if let Some(row) = row.as_object_mut() {
+                row.insert("rates_checked".to_owned(), json!({ "rx": core.rates_checked_of(i, Dir::Rx), "tx": core.rates_checked_of(i, Dir::Tx) }));
+            }
         }
     }
 }
@@ -675,17 +698,20 @@ impl Provider for UhdRadio {
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {
-        let clock_source = self.clock_source.clone();
+        let monitored = self.monitored();
         let prepared = self.prepared.as_mut().ok_or_else(|| rejected("UR-13: prepare must precede arm"))?;
         let core = prepared.core.clone();
         let a = core.now();
         let s = a + core.ticks(core.description.timing.startup_latency_ns);
         core.start_up.store(s, Ordering::Release);
-        if clock_source != "internal" {
-            match self.device.ref_locked() {
+        // UR-13: each device whose 10 MHz is not its own is checked locked, named when there are several; a lost read is published with its device before any streamer opens.
+        for i in (0..monitored.len()).filter(|&i| monitored[i]) {
+            let clock_source = &self.clock_sources[i];
+            match self.device.ref_locked_of(i) {
+                Ok(Some(false)) if self.clock_sources.len() > 1 => return Err(rejected(format!("UR-13: device {i}'s {clock_source} reference is not locked"))),
                 Ok(Some(false)) => return Err(rejected(format!("UR-13: the {clock_source} reference is not locked"))),
                 Ok(_) => {}
-                Err(error) => return Err(refuse(&core, error, |e| format!("UR-13: {e}"))),
+                Err(error) => return Err(refuse(&core, error, |e| format!("UR-13: {}", at_device(self.clock_sources.len(), i, &e.message)))),
             }
         }
         // UR-13: the receive streamer of every stream with channels, when its port has a
@@ -697,13 +723,13 @@ impl Provider for UhdRadio {
                 continue;
             }
             // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.
-            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, open_refusal))?;
+            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;
         }
         for stream in &mut prepared.tx {
             if stream.channels.is_empty() {
                 continue;
             }
-            core.open_streamer(Dir::Tx, stream.k, stream.channels).map_err(|e| refuse(&core, e, open_refusal))?;
+            core.open_streamer(Dir::Tx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;
             // RM-21: the open keeps the connect values the device was configured with, generation 0.
             lock(&core.streams).record_configured(stream_key(Dir::Tx, stream.k), Some(0));
             // RM-25: the first lattice instant at or after the arm instant.
@@ -762,7 +788,7 @@ impl Provider for UhdRadio {
         let mut from_control_rx: Vec<Option<_>> = from_control_rx.into_iter().map(Some).collect();
         self.running = Some(Running { to_tx, to_rx: to_rx.clone(), threads: Vec::new() });
         // The streams' timelines first, which uhd-rx and uhd-tx read from their first turn.
-        let control = Control::new(core.clone(), actions, config, self.clock_source != "internal", start);
+        let control = Control::new(core.clone(), actions, config, self.monitored(), start);
         let mut failed = None;
         for stream in &rx_streams {
             // UR-29, UR-15: a loss an earlier stream's owner has published stops the start
@@ -1213,9 +1239,9 @@ mod tests {
         .unwrap();
         let device: Arc<dyn Device> = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(device)).unwrap();
-        let (core, _device, _time, _events) = test_support::rig_with_links(vec![Arc::new(NoLink)]);
-        // The direction's first comparison, refused: `arm`'s own comparison re-enforces it.
-        assert!(core.check_rates(Dir::Rx, 99).is_err());
+        let (core, _device, _time, _events) = test_support::rig_with(FakeConfig { faults: vec![crate::device::FakeFault::RatesMismatch(0)], ..FakeConfig::default() }, vec![Arc::new(NoLink)]);
+        // The direction's first comparison, refused (a grid that is not the profile's): `arm`'s own comparison re-enforces it.
+        assert!(core.check_rates(Dir::Rx, 0).is_err());
         radio.prepared = Some(Prepared {
             core: core.clone(),
             actions: Arc::new(NoActions),
@@ -1360,7 +1386,7 @@ mod tests {
             let dir = if tx { Dir::Tx } else { Dir::Rx };
             let core = rig.core.clone();
             assert_loss_published_at_arm(rig, "rates");
-            assert!(!core.rates_checked(dir), "{dir:?}: a lost read compared nothing");
+            assert!(!core.rates_checked_of(0, dir), "{dir:?}: a lost read compared nothing");
         }
     }
 
@@ -1396,8 +1422,8 @@ mod tests {
         // UR-36: every successful open is a new streamer, so the generation moves on; the rate
         // comparison that follows is refused by the direction's stored outcome, and then the set
         // and the configuration are unknown.
-        let (core, _device, _time, _events) = test_support::rig_with_links(vec![Arc::new(NoLink)]);
-        assert!(core.check_rates(Dir::Tx, 99).is_err());
+        let (core, _device, _time, _events) = test_support::rig_with(FakeConfig { faults: vec![crate::device::FakeFault::RatesMismatch(0)], ..FakeConfig::default() }, vec![Arc::new(NoLink)]);
+        assert!(core.check_rates(Dir::Tx, 0).is_err());
         let before = lock(&core.streams).stream(stream_key(Dir::Tx, 0)).generation;
         assert!(core.open_streamer(Dir::Tx, 0, Channels::first(1)).is_err());
         let streams = lock(&core.streams);
@@ -1928,7 +1954,7 @@ mod tests {
         config.insert(super::core::key("radio.tx.c0.stream"), Value::from(0));
         let mut start = control::Start { t0: 0, rx: vec![None; 2], tx: vec![None; 2] };
         start.tx[0] = Some((core.register(Dir::Tx, 200, 0).unwrap(), Channels::first(1)));
-        Control::new(core.clone(), actions, config, false, start)
+        Control::new(core.clone(), actions, config, vec![false], start)
     }
 
     fn end_items(core: &Core) -> usize {
@@ -2330,7 +2356,17 @@ mod tests {
     }
 
     fn stage_rig() -> StageRig {
-        let (mut radio, radio_device, device, events) = prepared_rig(2, 2);
+        let (radio, radio_device, device, events) = prepared_rig(2, 2);
+        stage_rig_on(radio, radio_device, device, events)
+    }
+
+    /// `stage_rig` over a radio of two devices (`TwoRig`): `radio_device` is device 0's fake, `device` device 1's.
+    fn stage_rig_two() -> StageRig {
+        let TwoRig { radio, fakes, events, .. } = two_rig(["internal", "external"], &[0, 1], &[0, 1], [Vec::new(), Vec::new()]);
+        stage_rig_on(radio, fakes[0].clone(), fakes[1].clone(), events)
+    }
+
+    fn stage_rig_on(mut radio: UhdRadio, radio_device: Arc<FakeDevice>, device: Arc<FakeDevice>, events: Arc<ezsdr_kernel::event::EventCollector>) -> StageRig {
         let ((tx0, rx_tx0), (tx1, rx_tx1)) = (mpsc::channel(), mpsc::channel());
         let ((rx0, rx_rx0), (rx1, rx_rx1)) = (mpsc::channel(), mpsc::channel());
         radio.running = Some(Running { to_tx: vec![tx0, tx1], to_rx: vec![rx0, rx1], threads: Vec::new() });
@@ -2758,6 +2794,415 @@ mod tests {
             let log = rig.log();
             rig.radio.stop(StopMode::Orderly).unwrap();
             assert_eq!(rig.log(), log, "a stop after cleanup does nothing");
+        });
+    }
+
+    // ------------------------------------------------------------ 8b-4d: the run-time facts of a radio of two devices
+
+    /// `arm`'s rig at N = 2: two fakes on one manual clock under one `Bundle`, a radio bound to them by `from_binding` (`sources` their `clock_source` and `time_source` each; a device after the first is `external`, UR-5), and a `Core` on the same `Bundle` whose receive stream `k` holds
+    /// channel `k` of the layout, on the device `rx[k]` names (so does transmit stream `k` on `tx[k]`). A device's first element is in slot A, its second in slot B.
+    struct TwoRig {
+        radio: UhdRadio,
+        fakes: Vec<Arc<FakeDevice>>,
+        /// Device 1's leaf: its `tx_async` returns the reports a test gives it first, then the fake's.
+        feed: Arc<test_support::ReportFeed>,
+        core: Arc<Core>,
+        events: Arc<ezsdr_kernel::event::EventCollector>,
+    }
+
+    fn two_rig(sources: [&str; 2], rx: &[usize], tx: &[usize], faults: [Vec<crate::device::FakeFault>; 2]) -> TwoRig {
+        let elements =
+            |devices: &[usize]| -> Vec<String> { devices.iter().enumerate().map(|(at, device)| format!("{device}:{}:ubx:0", if devices[..at].contains(device) { "B" } else { "A" })).collect() };
+        let binding: Binding = serde_json::from_value(json!({
+            "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
+            "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
+            "selector": { "args": ["a", "b"], "clock_source": sources, "time_source": sources, "rx": elements(rx), "tx": elements(tx) }
+        }))
+        .unwrap();
+        let host = crate::host::HostClock::manual();
+        let [first, second] = faults;
+        let fakes: Vec<Arc<FakeDevice>> = [first, second].into_iter().map(|faults| Arc::new(FakeDevice::on_clock(FakeConfig { faults, ..FakeConfig::default() }, host.clone()))).collect();
+        let feed = Arc::new(test_support::ReportFeed::new(fakes[1].clone()));
+        let bundle = Arc::new(crate::Bundle::new(vec![fakes[0].clone() as Arc<dyn crate::Device>, feed.clone()]).unwrap());
+        let radio = UhdRadio::from_binding(&binding, bundle.clone()).unwrap();
+        let links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>> = (0..rx.len()).map(|_| vec![Arc::new(NoLink) as Arc<dyn ezsdr_kernel::stream::DataLink>]).collect();
+        let (core, _time, events) = test_support::rig_on_bundle_links(bundle, links, radio.description.clone());
+        // A stream with channels has declared its clock at `prepare`: here at 1 MS/s.
+        let streams = |dir: Dir, count: usize| {
+            let handle = |k: usize| core.clocks.declare_sample_clock(core.stream_node(dir, k), core.root, ezsdr_kernel::time::Rational::new(200, 1).unwrap()).unwrap();
+            (0..count).map(|k| PreparedStream { k, handle: Some(handle(k)), channels: Channels::first(0).with(k as u32), clock: None }).collect::<Vec<_>>()
+        };
+        let mut radio = radio;
+        radio.prepared = Some(Prepared { core: core.clone(), actions: Arc::new(NoActions), config: BTreeMap::new(), rx: streams(Dir::Rx, rx.len()), tx: streams(Dir::Tx, tx.len()) });
+        TwoRig { radio, fakes, feed, core, events }
+    }
+
+    impl TwoRig {
+        /// The calls device `i`'s fake recorded that start with `prefix`.
+        fn calls(&self, i: usize, prefix: &str) -> Vec<String> {
+            self.fakes[i].calls().into_iter().filter(|call| call.starts_with(prefix)).collect()
+        }
+
+        fn device_lost_events(&self) -> Vec<ezsdr_kernel::event::Event> {
+            let delivered = self.events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+            delivered.into_iter().filter(|event| event.kind.as_str() == ezsdr_kernel::event::EventKind::DEVICE_LOST).collect()
+        }
+    }
+
+    #[test]
+    fn ur_27_a_radio_monitors_the_devices_that_are_not_on_their_own_reference() {
+        // UR-27, UR-5: the poll monitors each device whose `clock_source` is not `internal`, by its own source: a chain `[internal, external]` monitors device 1 alone, and `[external, external]` both. One-line wrong
+        // change: every device monitored by device 0's source.
+        let rig = two_rig(["internal", "external"], &[0], &[], [Vec::new(), Vec::new()]);
+        assert_eq!(rig.radio.monitored(), [false, true]);
+        let rig = two_rig(["external", "external"], &[0], &[], [Vec::new(), Vec::new()]);
+        assert_eq!(rig.radio.monitored(), [true, true]);
+    }
+
+    #[test]
+    fn ur_27_the_running_poll_reaches_device_1_and_not_an_internal_device_0() {
+        // UR-27, UR-14: a Session `arm` + `start` on two devices (a transmit stream on device 0), `[internal, external]`, device 1's reference unlocked from an hour in: uhd-control as `start` builds it reads device 1 at its turn (500 ms on) and reports one `CLOCK_LOST`
+        // and one `clock_lost` row `{device: 1}`; device 0's reference is never read, at `arm` or after. The loss is of the clock, not of the device. One-line wrong change: `start` hands uhd-control only device 0's monitored flag.
+        use crate::device::FakeFault::Unlocked;
+        test_support::bounded("the running poll of two devices", Wall::from_secs(30), || {
+            let mut rig = two_rig(["internal", "external"], &[], &[0], [Vec::new(), vec![Unlocked(Wall::from_secs(3_600))]]);
+            let host = rig.core.device.host();
+            // The reference unlocks an hour in: still locked at `arm`, whatever real time the rig took; the clock then jumps past it before `start`.
+            rig.radio.arm().unwrap();
+            host.advance_for_test(Wall::from_secs(3_601));
+            rig.radio.start(Some(rig.core.at(rig.core.start_up.load(Ordering::Acquire)))).unwrap();
+            let seen = || rig.events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::CLOCK_LOST).count();
+            // Ten turns of device 1 on the device's clock; a poll that never reaches it ends the wait with a failure, not a hang.
+            let mut events = 0;
+            for _ in 0..500 {
+                host.sleep(Wall::from_millis(10));
+                events += seen();
+                if events > 0 {
+                    break;
+                }
+            }
+            assert_eq!(events, 1, "device 1's unlocked reference was reported once within 5 s");
+            let rows: Vec<_> = lock(&rig.core.rec).timing.iter().filter(|row| row["what"] == "clock_lost").cloned().collect();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0]["device"], 1);
+            assert!(!rig.core.is_lost(), "a clock lost is not a lost device");
+            assert!(rig.calls(0, "ref_locked").is_empty(), "device 0 is on its own 10 MHz: {:?}", rig.calls(0, "ref_locked"));
+            rig.radio.stop(StopMode::Orderly).unwrap();
+            rig.radio.cleanup();
+        });
+    }
+
+    #[test]
+    fn ur_13_arm_checks_each_monitored_device() {
+        // UR-13: `arm` checks each device whose 10 MHz is not its own, by its own source: in the chain `[internal, external]` device 1's unlocked reference is refused naming it, and device 0's reference (which would
+        // be a loss if read) is not read; with `[external, external]` device 0's is the refusal, the other unread. One-line wrong change: the check gated by device 0's source, or by none.
+        use crate::device::FakeFault::{LostOnCall, Unlocked};
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[], [vec![LostOnCall("ref_locked", 0)], vec![Unlocked(Wall::ZERO)]]);
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ModuleErrorKind::Rejected, "UR-13: device 1's external reference is not locked"));
+        assert!(!rig.core.is_lost(), "device 0's reference was not read");
+        assert!(rig.calls(0, "rx_open").is_empty() && rig.calls(1, "rx_open").is_empty(), "nothing opened after the refusal");
+
+        let mut rig = two_rig(["external", "external"], &[0, 1], &[], [vec![Unlocked(Wall::ZERO)], vec![LostOnCall("ref_locked", 0)]]);
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!(error.message, "UR-13: device 0's external reference is not locked");
+        assert!(!rig.core.is_lost(), "the check stops at device 0's refusal: device 1's reference was not read");
+    }
+
+    #[test]
+    fn ur_13_a_lost_follower_reference_read_at_arm_is_one_indexed_loss() {
+        // UR-13, UR-29: device 1's reference read finds it gone at `arm`: one `DEVICE_LOST` naming device 1 is published before any streamer opens (no `rx_open` on either device), every leaf is marked once, and `cleanup`
+        // makes no call. One-line wrong change: an open attempted after the read, or the loss unnamed.
+        use crate::device::FakeFault::LostOnCall;
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[], [Vec::new(), vec![LostOnCall("ref_locked", 0)]]);
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!(error.message, "UR-13: device 1: fake: the device is gone (lost on ref_locked)");
+        assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(1)));
+        rig.radio.cleanup();
+        rig.radio.cleanup();
+        for i in 0..2 {
+            let calls = rig.fakes[i].calls();
+            assert!(!calls.iter().any(|call| call.starts_with("rx_open") || call.starts_with("rx_close") || call == "close_streams"), "device {i}: {calls:?}");
+            assert_eq!(calls.iter().filter(|call| *call == "mark_lost").count(), 1, "device {i} is marked once: {calls:?}");
+        }
+        let lost = rig.device_lost_events();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].payload["message"], "device 1: fake: the device is gone (lost on ref_locked)");
+    }
+
+    #[test]
+    fn ur_13_a_follower_s_failed_reference_read_at_arm_names_the_device() {
+        // UR-13, C3: device 1's reference read fails without a loss at `arm`: the refusal names device 1 (at one device the text has no name, `ur_13_a_refusal_at_arm_that_is_not_a_loss_is_unchanged`), nothing is published and no
+        // streamer is opened. One-line wrong change: the device index dropped from the refusal.
+        use crate::device::FakeFault::RefLockedFails;
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[], [Vec::new(), vec![RefLockedFails(Wall::ZERO)]]);
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ModuleErrorKind::Rejected, "UR-13: device 1: fake: the reference sensor read failed"));
+        assert!(!rig.core.is_lost() && rig.device_lost_events().is_empty());
+        assert!(rig.calls(0, "rx_open").is_empty() && rig.calls(1, "rx_open").is_empty(), "nothing opened after the refusal");
+    }
+
+    #[test]
+    fn ur_13_a_non_lost_open_failure_on_device_1_names_the_device_at_arm() {
+        // UR-13b, UR-5g: device 1's transmit open fails without a loss at `arm`: the refusal names device 1 after its `UR-13:` label (at one device the text has no name, `ur_13_a_refusal_at_arm_that_is_not_a_loss_is_unchanged`),
+        // nothing is published. One-line wrong change: the name left out of an open's refusal, or put in front of the label.
+        use crate::device::FakeFault::TxOpenFails;
+        let mut rig = two_rig(["internal", "external"], &[0], &[1], [Vec::new(), vec![TxOpenFails(0)]]);
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ModuleErrorKind::Rejected, "UR-13: device 1: fake: scripted refusal of transmit open"));
+        assert!(!rig.core.is_lost() && rig.device_lost_events().is_empty());
+    }
+
+    #[test]
+    fn ur_13_a_follower_s_failed_rate_read_is_no_comparison_and_names_the_device() {
+        // UR-13, UR-30, C3: device 1's rate read fails without a loss: the refusal names device 1, nothing is published, and the Manifest's `rates_checked` for device 1's receive direction stays false while device 0's
+        // comparison is recorded (a grid mismatch, `ur_13_a_rate_mismatch_on_device_1_is_refused_and_closes_only_its_streamer`, is a comparison). One-line wrong change: the failed read held as the direction's outcome.
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[], [Vec::new(), Vec::new()]);
+        rig.feed.fail_next_rates(crate::DeviceError::failed("the rate query failed"));
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ModuleErrorKind::Rejected, "UR-13: device 1: the rate query failed"));
+        assert!(!rig.core.is_lost() && rig.device_lost_events().is_empty());
+        assert!(rig.core.rates_checked_of(0, Dir::Rx) && !rig.core.rates_checked_of(1, Dir::Rx), "device 0 compared, device 1's failed read compared nothing");
+    }
+
+    #[test]
+    fn ur_13_a_rate_mismatch_on_device_1_is_refused_and_closes_only_its_streamer() {
+        // UR-13: a receive stream on each device, device 1's rate grid wrong: device 0's open and comparison pass first, then device 1's is refused naming it, and only device 1's streamer is closed. Both directions' outcomes are
+        // recorded, the mismatched one as compared. One-line wrong change: device 0's pass held for device 1, or the rejected streamer's close going to every leaf.
+        use crate::device::FakeFault::RatesMismatch;
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[], [Vec::new(), vec![RatesMismatch(0)]]);
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ModuleErrorKind::Rejected, "UR-13: the rx rates device 1 reports are not the profile's rate set"));
+        assert!(!rig.core.is_lost());
+        assert_eq!((rig.calls(0, "rx_open").len(), rig.calls(0, "rx_close").len()), (1, 0), "device 0's streamer stays open: {:?}", rig.fakes[0].calls());
+        assert_eq!((rig.calls(1, "rx_open").len(), rig.calls(1, "rx_close").len()), (1, 1), "device 1's rejected streamer is closed: {:?}", rig.fakes[1].calls());
+        assert!(rig.core.rates_checked_of(0, Dir::Rx) && rig.core.rates_checked_of(1, Dir::Rx), "a mismatched direction was compared");
+        assert!(!rig.core.rates_checked_of(1, Dir::Tx));
+    }
+
+    #[test]
+    fn ur_13_a_lost_rate_read_on_device_1_caches_nothing_and_closes_neither_leaf() {
+        // UR-13, UR-29: device 1's rate read finds it gone: the loss names device 1, its direction is not recorded as compared, no streamer is closed on either leaf, and `cleanup` makes no further call. One-line wrong change:
+        // the lost read cached as an outcome, or a close sent after it.
+        use crate::device::FakeFault::LostOnCall;
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[], [Vec::new(), vec![LostOnCall("rates", 0)]]);
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!(error.message, "UR-13: device 1: fake: the device is gone (lost on rates)");
+        assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(1)));
+        assert!(rig.core.rates_checked_of(0, Dir::Rx) && !rig.core.rates_checked_of(1, Dir::Rx), "device 0 compared, device 1's lost read compared nothing");
+        rig.radio.cleanup();
+        for i in 0..2 {
+            let calls = rig.fakes[i].calls();
+            assert!(!calls.iter().any(|call| call.starts_with("rx_close") || call == "close_streams"), "device {i}: {calls:?}");
+            assert_eq!(calls.last().map(String::as_str), Some("mark_lost"), "device {i}: {calls:?}");
+        }
+        assert_eq!(rig.device_lost_events().len(), 1);
+    }
+
+    #[test]
+    fn ur_13_rates_are_read_once_per_device_and_direction() {
+        // UR-13: three receive streams (one on device 0, two on device 1) and a transmit stream on device 0: each (device, direction) is read once, the second stream of device 1 and a later check reusing the stored outcome.
+        // One-line wrong change: one outcome per direction (device 1 never read), or a read per open.
+        let mut rig = two_rig(["internal", "external"], &[0, 1, 1], &[0], [Vec::new(), Vec::new()]);
+        rig.radio.arm().unwrap();
+        assert_eq!(rig.calls(0, "rates"), ["rates rx 0", "rates tx 0"], "device 0: each direction once");
+        assert_eq!(rig.calls(1, "rates"), ["rates rx 0"], "device 1: one read for both its streams");
+        assert!(rig.core.check_rates(Dir::Rx, 2).is_ok() && rig.core.check_rates(Dir::Rx, 1).is_ok());
+        assert_eq!(rig.calls(1, "rates").len(), 1, "the stored outcome is used, not read again");
+        assert!(rig.core.rates_checked_of(0, Dir::Rx) && rig.core.rates_checked_of(0, Dir::Tx) && rig.core.rates_checked_of(1, Dir::Rx) && !rig.core.rates_checked_of(1, Dir::Tx));
+    }
+
+    #[test]
+    fn ur_13_two_owners_of_one_device_compare_once() {
+        // UR-13: two owners open device 1's two receive streams at once and both find no outcome before the gate (a barrier at the probe holds the first until the second arrives): the set is read once, the one that waited
+        // for the gate takes the stored outcome. One-line wrong change: the outcome read only before the gate (two reads).
+        let rig = two_rig(["internal", "external"], &[1, 1], &[], [Vec::new(), Vec::new()]);
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let hold = barrier.clone();
+        test_support::probe(&rig.core, "rates_before_gate", move |_| {
+            hold.wait();
+        });
+        let core = rig.core.clone();
+        let fake = rig.fakes[1].clone();
+        test_support::bounded("two owners of one device", Wall::from_secs(30), move || {
+            let owners: Vec<_> = (0..2u32).map(|k| (core.clone(), k)).map(|(core, k)| std::thread::spawn(move || core.open_streamer(Dir::Rx, k as usize, Channels::first(0).with(k)))).collect();
+            for owner in owners {
+                owner.join().unwrap().unwrap();
+            }
+            let reads: Vec<_> = fake.calls().into_iter().filter(|call| call.starts_with("rates")).collect();
+            assert_eq!(reads.len(), 1, "the set is read once: {reads:?}");
+        });
+    }
+
+    #[test]
+    fn ur_30_rates_checked_is_filled_per_row() {
+        // UR-30, UR-13: receive on both devices and transmit on device 0 alone, healthy, written as the Manifest's `device` section: row 0 `{rx: true, tx: true}`, row 1 `{rx: true, tx: false}`. One-line wrong change: every row
+        // copying device 0's.
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[0], [Vec::new(), Vec::new()]);
+        rig.radio.arm().unwrap();
+        let core = rig.core.clone();
+        rig.radio.write_sections(&core);
+        let rows = rig.radio.instance.sections.get(&section("device")).and_then(Json::as_array).unwrap().clone();
+        assert_eq!(rows.iter().map(|row| row["rates_checked"].clone()).collect::<Vec<_>>(), [json!({ "rx": true, "tx": true }), json!({ "rx": true, "tx": false })]);
+    }
+
+    #[test]
+    fn ur_22_a_follower_transmit_flush_is_floored_by_its_own_device_s_time() {
+        // UR-22: a transmit stream on device 1, whose clock stands 5 ms behind device 0's: the open's flush and the recovery reopen are confirmed by a fresh acknowledgement at device 1's own time, which is below device 0's;
+        // a floor above device 1's time (an older burst's padded end) still refuses it, as before. One-line wrong change: the floor read from device 0 (the fresh acknowledgement refused three times).
+        let rig = two_rig(["internal", "external"], &[], &[1], [Vec::new(), Vec::new()]);
+        rig.fakes[0].set_time_now(1_000_000).unwrap();
+        let set = Channels::first(1);
+        let confirmed = rig.core.open_tx_confirmed(0, set, i64::MIN).expect("the open is confirmed at device 1's time");
+        assert!(confirmed.ack_tick < 1_000_000, "the acknowledgement is device 1's, below device 0's time: {}", confirmed.ack_tick);
+        assert!(rig.core.reopen_tx_streamer(0, set, i64::MIN).is_ok(), "the reopen likewise");
+        assert!(lock(&rig.core.rec).rejected.iter().all(|row| row["call"] != "tx_flush"), "no flush attempt was refused: {:?}", lock(&rig.core.rec).rejected);
+        let error = rig.core.reopen_tx_streamer(0, set, rig.fakes[1].time_now().unwrap() + 2_000_000_000).err().expect("refused");
+        assert!(error.message.contains("was not confirmed"), "a floor above the acknowledgement refuses it: {error:?}");
+    }
+
+    #[test]
+    fn ur_22_a_follower_acknowledgement_below_its_own_floor_is_not_the_attempt_s() {
+        // UR-22: the flush's strict attempt on a transmit stream of device 1 takes only an acknowledgement at or above device 1's own time: an older one (an earlier burst's, below that floor) is set aside and the fresh one
+        // that follows confirms, at its own tick, although it is below device 0's time. One-line wrong change: the floor left out of the follower's attempt (the older acknowledgement confirms), or read from device 0 (the fresh one refused).
+        use crate::device::{FakeFault, TxCode, TxReport};
+        let rig = two_rig(["internal", "external"], &[], &[1], [Vec::new(), vec![FakeFault::DropAckOfSend(0)]]);
+        let _held = test_support::clock_guard(&rig.core.device.host());
+        rig.fakes[0].set_time_now(1_000_000).unwrap();
+        let p = rig.fakes[1].time_now().unwrap();
+        for tick in [p - 1_000, p + 1_000] {
+            rig.feed.give(TxReport { code: TxCode::BurstAck, tick: Some(tick), channel: 0 });
+        }
+        let confirmed = rig.core.open_tx_confirmed(0, Channels::first(1), i64::MIN).expect("the fresh acknowledgement confirms");
+        assert_eq!(confirmed.ack_tick, p + 1_000, "the older acknowledgement (p - 1000) is not the attempt's");
+        assert!(lock(&rig.core.rec).rejected.iter().all(|row| row["call"] != "tx_flush"), "no attempt was refused: {:?}", lock(&rig.core.rec).rejected);
+    }
+
+    /// uhd-control over every stream the layout declares, with the lines of the streams that have a link (and of every transmit stream), monitoring the devices `monitored` names.
+    fn control_over(core: &Arc<Core>, monitored: Vec<bool>) -> Control {
+        let start = control::Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
+        Control::new(core.clone(), Arc::new(NoActions), core.description.defaults(), monitored, start)
+    }
+
+    /// The instant of every `End` item of every stream line the Core holds, in stream order (receive, then transmit).
+    fn end_instants(core: &Core) -> Vec<Vec<i64>> {
+        let streams = lock(&core.streams);
+        [Dir::Rx, Dir::Tx]
+            .into_iter()
+            .flat_map(|dir| (0..core.description.stream_count(dir)).map(move |k| (dir, k)))
+            .filter_map(|(dir, k)| streams.line(stream_key(dir, k)))
+            .map(|line| line.items.iter().filter(|item| matches!(item.kind, ezsdr_radio::timeline::Kind::End { .. })).map(|item| item.e).collect())
+            .collect()
+    }
+
+    #[test]
+    fn ur_29_a_loss_on_device_1_ends_both_devices_streams_and_cleans_both_leaves() {
+        // UR-29, UR-2: one loss, named for device 1 by its receive call, ends the streams of both devices at one instant, marks every leaf lost once, and afterwards no device call reaches either leaf: an admission refuses, and `cleanup`
+        // closes nothing. The loss takes the owner's route: device 1's `rx_recv` fails lost and the receive owner of stream 1 publishes it. One-line wrong change: only device 1's streams ended, a leaf left unmarked, or a call made after the loss.
+        use crate::device::FakeFault::Lost;
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[0, 1], [Vec::new(), vec![Lost(Wall::from_secs(3_600))]]);
+        rig.radio.arm().unwrap();
+        let _control = control_over(&rig.core, rig.radio.monitored());
+        rig.core.device.host().advance_for_test(Wall::from_secs(3_601));
+        let error = match rig.core.device.rx_recv(1, 10, Wall::from_millis(1), false) {
+            crate::RxRecv::Failed(error) => error,
+            other => panic!("device 1's receive is lost: {other:?}"),
+        };
+        assert_eq!(error.device, Some(1));
+        let (_to_rx, commands) = mpsc::channel();
+        let stream = rig.radio.prepared.as_ref().unwrap().rx[1].clone();
+        rx::Rx::new(rig.core.clone(), 1, commands, Some((stream.handle.unwrap(), stream.channels, 0)), None).receive(crate::RxRecv::Failed(error));
+        test_support::assert_one_device_lost(&rig.core, &rig.events, "device 1: fake: the device is gone", Some(1));
+        let ends = end_instants(&rig.core);
+        assert_eq!(ends.len(), 4, "a line for each stream of both devices: {ends:?}");
+        assert!(ends.iter().all(|instants| instants.len() == 1 && instants[0] == ends[0][0]), "one End on each line, all at the loss's instant: {ends:?}");
+        for i in 0..2 {
+            assert_eq!(rig.calls(i, "mark_lost").len(), 1, "device {i} is marked once: {:?}", rig.fakes[i].calls());
+        }
+        let before = [rig.fakes[0].calls(), rig.fakes[1].calls()];
+        assert!(rig.core.rx_start_admitted(0, 0, "start_stream_first_start_before_gate").is_none(), "a start on device 0 is refused at the admission");
+        assert!(rig.core.rx_stop_admitted(1, "rx_stop_before_gate").is_none(), "and a stop on device 1");
+        rig.radio.cleanup();
+        rig.radio.cleanup();
+        assert_eq!([rig.fakes[0].calls(), rig.fakes[1].calls()], before, "no call after the loss's `mark_lost`");
+        assert_eq!(rig.fakes[0].calls().last().map(String::as_str), Some("mark_lost"));
+        assert_eq!(rig.fakes[1].calls().last().map(String::as_str), Some("mark_lost"));
+    }
+
+    #[test]
+    fn ur_29_a_lost_reference_only_source_ends_the_radio() {
+        // UR-29, UR-5: device 0 names no layout element (a reference-only source); its time read finds it gone at the poll: one `DEVICE_LOST` names device 0, the stream on device 1 ends and both leaves are marked. One-line wrong
+        // change: an idle device's loss ignored, or the loss named for the stream's device.
+        use crate::device::FakeFault::LostOnCall;
+        let rig = two_rig(["internal", "external"], &[1], &[], [vec![LostOnCall("time_now", 0)], Vec::new()]);
+        let mut control = control_over(&rig.core, rig.radio.monitored());
+        control.begin_poll();
+        rig.core.device.host().advance_for_test(Wall::from_millis(250));
+        control.poll();
+        assert!(rig.core.is_lost());
+        let lost = rig.device_lost_events();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].payload["message"], "device 0: fake: the device is gone (lost on time_now)");
+        assert_eq!(end_instants(&rig.core).iter().map(Vec::len).collect::<Vec<_>>(), [1], "device 1's stream ended");
+        for i in 0..2 {
+            assert_eq!(rig.calls(i, "mark_lost").len(), 1, "device {i} is marked once: {:?}", rig.fakes[i].calls());
+        }
+    }
+
+    #[test]
+    fn ur_16_stop_joins_every_transmit_of_both_devices_before_any_receive() {
+        // UR-16, UR-26: a radio of two devices stops control first, then every transmit stream's thread (device 0's and device 1's), and only then enqueues the receive shutdowns and joins the receive threads; no receive queue holds a
+        // Shutdown while the transmit stage is decided. One-line wrong change: the stages ordered per device, or a receive Shutdown enqueued with the transmit stage.
+        test_support::bounded("the order of the stages at two devices", Wall::from_secs(30), || {
+            let mut rig = stage_rig_two();
+            let _stuck: Vec<Hold> = FIVE.iter().map(|name| rig.gated(name)).collect();
+            let (clock, queues) = (rig.clock.clone(), rig.queues.clone());
+            rig.hook(move |point| {
+                advance(&clock, &["control", "tx", "rx"], point);
+                match point {
+                    JoinPoint::Enqueued { dir: Dir::Tx } => assert_eq!((queues.shutdowns(Dir::Tx), queues.shutdowns(Dir::Rx)), (vec![1, 1], vec![0, 0])),
+                    JoinPoint::Begun { names, .. } | JoinPoint::Noted { names, .. } if stage_of(names) == "tx" => assert_eq!(queues.shutdowns(Dir::Rx), [0, 0]),
+                    _ => {}
+                }
+            });
+            rig.radio.stop(StopMode::Orderly).unwrap();
+            let events: Vec<String> = rig.log().into_iter().filter(|line| ["Begun", "Noted", "Enqueued"].iter().any(|kind| line.starts_with(kind))).collect();
+            assert_eq!(
+                events,
+                [
+                    "Begun control uhd-control",
+                    "Noted control uhd-control",
+                    "Enqueued Tx",
+                    "Begun tx uhd-tx-s0,uhd-tx-s1",
+                    "Noted tx uhd-tx-s0",
+                    "Noted tx uhd-tx-s1",
+                    "Enqueued Rx",
+                    "Begun rx uhd-rx-s0,uhd-rx-s1",
+                    "Noted rx uhd-rx-s0",
+                    "Noted rx uhd-rx-s1"
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn ur_16_two_devices_share_one_second_per_stop_stage() {
+        // UR-16: one transmit thread per device is stuck: the stage waits one bound (1 s of the seam's clock) for both, not one each, then names both and leaves them detached; nothing is closed on either device after the detach.
+        // One-line wrong change: a bound per device (2 s), or `close_streams` after a detach.
+        test_support::bounded("a transmit stage of one stuck thread per device", Wall::from_secs(30), || {
+            let mut rig = stage_rig_two();
+            rig.done_except(&["uhd-tx-s0", "uhd-tx-s1"]);
+            let _stuck = [rig.gated("uhd-tx-s0"), rig.gated("uhd-tx-s1")];
+            rig.advance_in(&["tx"]);
+            rig.radio.stop(StopMode::Orderly).unwrap();
+            let log = rig.log();
+            assert_eq!(rig.clock.elapsed(), JOIN_BOUND, "one shared bound: {log:?}");
+            assert_eq!(count(&log, "Begun tx"), 1, "{log:?}");
+            assert_eq!(joined_notes(&rig.core), ["uhd-tx-s0", "uhd-tx-s1"]);
+            assert_eq!(rig.detached(), ["uhd-tx-s0", "uhd-tx-s1"]);
+            rig.radio.cleanup();
+            assert_eq!([rig.radio_device.calls(), rig.device.calls()].iter().flatten().filter(|call| *call == "close_streams").count(), 0, "nothing is closed after the detach");
+            assert_eq!(leaked_because(&rig.core).len(), 1);
         });
     }
 }

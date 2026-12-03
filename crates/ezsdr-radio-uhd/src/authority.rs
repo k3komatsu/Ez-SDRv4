@@ -341,16 +341,21 @@ pub(crate) fn sets_time_at_an_edge(devices: &[OneDevice]) -> bool {
 /// The verb the clock's `set_by` names (UR-7, owner item O2): the UHD call each device is given at the set edge.
 const SET_BY_EDGE: &str = "set_time_next_pps";
 
-/// UR-6, UR-7: the epoch of the root a device list's time sets, its `set_by` naming how, with the elements of `args` joined by `;`: its PPS edge when the list has several devices
-/// (D-4) or its one device's clock is not internal, so that every whole second of the root is a PPS edge; otherwise arbitrary, set at a PPS edge when the time source is not
-/// internal and at once when it is.
+/// Whether device 0's PPS comes from the source of its 10 MHz (UR-7): its `time_source` is `internal` (the X300 derives its PPS from its reference) or is its `clock_source`.
+fn shares_reference(device: &OneDevice) -> bool {
+    device.time_source == "internal" || device.time_source == device.clock_source
+}
+
+/// UR-6, UR-7: the epoch of the root a device list's time sets, its `set_by` naming how, with the elements of `args` joined by `;`: its PPS edge when the time is set at a PPS edge
+/// and device 0's PPS shares the source of its 10 MHz, so that every whole second of the root is a PPS edge; otherwise arbitrary. Set at a PPS edge when the list has several
+/// devices or device 0's time source is not internal, and at once otherwise.
 pub(crate) fn epoch(devices: &[OneDevice]) -> EpochRef {
     let args = devices.iter().map(|d| d.args.as_str()).collect::<Vec<_>>().join(";");
     if !sets_time_at_an_edge(devices) {
         return EpochRef::Arbitrary { set_by: format!("ezsdr.radio.uhd.set_time_now:{args}") };
     }
     let set_by = format!("ezsdr.radio.uhd.{SET_BY_EDGE}:{args}");
-    if devices.len() == 1 && devices[0].clock_source == "internal" { EpochRef::Arbitrary { set_by } } else { EpochRef::Pps { set_by } }
+    if shares_reference(&devices[0]) { EpochRef::Pps { set_by } } else { EpochRef::Arbitrary { set_by } }
 }
 
 /// What `new` refuses with when device `i`'s sources could not be set (UR-7): the X300's reference PLL not locking within UHD's 30 s, named for the client (a builder may open
@@ -860,19 +865,6 @@ mod tests {
         b.fail_next("set_sources", DeviceError::failed("refused"));
         assert_eq!(new(&bundle), "UR-7: device 1: refused", "any other source error names its device");
         assert_eq!(calls(&log).len(), 2);
-    }
-
-    #[test]
-    fn ur_07_the_epoch_of_two_devices_is_pps() {
-        // UR-7, D-4: a radio of several devices is set at one PPS edge whatever its sources say, so its root is a PPS root, `set_by` naming every device's `args`; a radio of one device
-        // keeps its own rule (its clock source decides).
-        let (a, b) = (OneDevice::new("a", "internal", "internal"), OneDevice::new("b", "external", "external"));
-        let pps = EpochRef::Pps { set_by: "ezsdr.radio.uhd.set_time_next_pps:a;b".to_owned() };
-        assert_eq!(epoch(&[a.clone(), b.clone()]), pps);
-        assert_eq!(epoch(&[b.clone(), b.clone()]), EpochRef::Pps { set_by: "ezsdr.radio.uhd.set_time_next_pps:b;b".to_owned() });
-        assert_eq!(epoch(&[a.clone(), a.clone()]), EpochRef::Pps { set_by: "ezsdr.radio.uhd.set_time_next_pps:a;a".to_owned() }, "even with every source internal");
-        assert_eq!(epoch(&[OneDevice::new("a", "internal", "external")]), EpochRef::Arbitrary { set_by: "ezsdr.radio.uhd.set_time_next_pps:a".to_owned() });
-        assert_eq!(epoch(&[a]), EpochRef::Arbitrary { set_by: "ezsdr.radio.uhd.set_time_now:a".to_owned() });
     }
 
     #[test]

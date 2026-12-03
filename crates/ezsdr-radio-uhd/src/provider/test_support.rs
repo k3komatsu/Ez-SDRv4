@@ -1139,11 +1139,18 @@ pub(super) struct ReportFeed {
     inner: Arc<FakeDevice>,
     given: Mutex<VecDeque<TxReport>>,
     reads: Mutex<[usize; 2]>,
+    /// The error the next `rates` read answers with (once).
+    rates_error: Mutex<Option<crate::DeviceError>>,
 }
 
 impl ReportFeed {
     pub fn new(inner: Arc<FakeDevice>) -> ReportFeed {
-        ReportFeed { inner, given: Mutex::new(VecDeque::new()), reads: Mutex::new([0, 0]) }
+        ReportFeed { inner, given: Mutex::new(VecDeque::new()), reads: Mutex::new([0, 0]), rates_error: Mutex::new(None) }
+    }
+
+    /// Makes the next `rates` read fail with `error`.
+    pub fn fail_next_rates(&self, error: crate::DeviceError) {
+        *self.rates_error.lock().unwrap() = Some(error);
     }
 
     /// Queues `report` for the next `tx_async`.
@@ -1180,6 +1187,9 @@ impl Device for ReportFeed {
         self.inner.set_subdev_spec(dir, markup)
     }
     fn rates(&self, dir: Dir, chan: usize) -> Result<Vec<(f64, f64, f64)>, DeviceError> {
+        if let Some(error) = self.rates_error.lock().unwrap().take() {
+            return Err(error);
+        }
         self.inner.rates(dir, chan)
     }
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {

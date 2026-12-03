@@ -714,10 +714,10 @@ class Session:
     def next_pps(self, k: int = 1, ahead: Any = 0.05) -> dict:
         """The ``k``-th PPS edge at least ``ahead`` seconds after the Run's current instant, as
         a ``TimePoint`` on the primary root (EA-16): every whole second of the root is a PPS edge
-        when its epoch is ``pps`` (USRPs whose time was set at one PPS edge, on an external clock
-        or as the leader of a daisy chain that runs on its internal reference, UR-7). Raises
-        ``Error`` when the epoch is not ``pps`` (an internal source, a simulation) or a second is
-        not a whole number of root ticks."""
+        when its epoch is ``pps`` (the USRPs' time was set at one PPS edge and device 0's PPS comes
+        from the source of its 10 MHz, UR-7f). Raises ``Error`` when the epoch is not ``pps`` (a
+        time set at once, a PPS that does not come from the source of device 0's 10 MHz, a
+        simulation) or a second is not a whole number of root ticks."""
         if int(k) != k or k < 1:
             raise Error(f"EA-16: next_pps needs k ≥ 1, not {k}")
         if (self._epoch or {}).get("kind") != "pps":

@@ -13,7 +13,7 @@ use ezsdr_kernel::module_api::{CoerceReport, ModuleError, ProfileRef, RejectedRe
 use ezsdr_kernel::spec::{CapabilityValue, Coercion, Constraint, Ident, Key, Namespace, Scalar, Value};
 
 use crate::device::{Grid, coerce_antenna, coerce_numeric, num, rejected};
-use crate::timeline::Channels;
+use crate::timeline::{CHANNEL_LIMIT, Channels};
 use crate::x3xx::{self, FrontEnd, Image, ProviderTerms, Slot};
 use crate::{Concrete, PerformanceEnvelope, RX_STREAM_KIND, RadioEnvelope, TX_STREAM_KIND, TimingEnvelope, keys};
 
@@ -27,7 +27,7 @@ pub const DEFAULT_SAMPLE_RATE_HZ: f64 = 1_000_000.0;
 /// One logical channel's front end in a layout (RM-28).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Element {
-    /// The timekeeper it belongs to; 0 in this stage.
+    /// The timekeeper it belongs to, below the count the caller of `from_selector_with` gave.
     pub timekeeper: u32,
     /// Its slot.
     pub slot: Slot,
@@ -43,13 +43,13 @@ pub struct Element {
 pub enum Layout {
     /// An `x3xx` layout of mixed daughterboards.
     X3xx {
-        /// The master clock; the only accepted value is [`x3xx::MASTER_CLOCK_HZ`].
+        /// The master clock; the only accepted value is [`x3xx::MASTER_CLOCK_HZ`], for every timekeeper.
         master_clock_hz: u64,
-        /// The FPGA image.
+        /// The FPGA image of timekeeper 0.
         image: Image,
-        /// The number of 10 GbE links.
+        /// The number of 10 GbE links of timekeeper 0.
         links: u8,
-        /// The speed of one link, 10 or 1 GbE.
+        /// The speed of one link, 10 or 1 GbE: the slowest timekeeper's (RM-32).
         link_gbps: u8,
         /// The receive channels, in order; the position is the logical channel number.
         rx: Vec<Element>,
@@ -122,41 +122,56 @@ fn ident(name: &str) -> Ident {
     Ident::parse(name).expect("a selector key")
 }
 
-/// The one-element integer list `selector[name]` holds, or `default` when absent
-/// (RM-28).
-fn one_int(selector: &BTreeMap<Ident, Value>, name: &str, allowed: &[i64], default: i64) -> Result<i64, String> {
+/// The list `selector[name]` holds, one entry per timekeeper: `None` when absent, and a refusal for a non-list or a list of another length (RM-28).
+fn per_timekeeper<'a>(selector: &'a BTreeMap<Ident, Value>, name: &str, of: &str, timekeepers: usize) -> Result<Option<&'a [Scalar]>, String> {
     match selector.get(&ident(name)) {
-        None => Ok(default),
-        Some(Value::List(values)) => match values.as_slice() {
-            [Scalar::Int(value)] if allowed.contains(value) => Ok(*value),
-            [Scalar::Int(value)] => Err(format!("the layout's `{name}` at timekeeper 0 must be one of {allowed:?}, not {value}")),
-            _ => Err(format!("the layout's `{name}` must be a one-element list, one entry per timekeeper")),
-        },
-        Some(_) => Err(format!("the layout's `{name}` must be a list of integers")),
+        None => Ok(None),
+        Some(Value::List(values)) if values.len() == timekeepers => Ok(Some(values)),
+        Some(Value::List(values)) => Err(format!("the layout's `{name}` has {} entries; this binding has {timekeepers} timekeepers, one entry each", values.len())),
+        Some(_) => Err(format!("the layout's `{name}` must be a list of {of}")),
     }
 }
 
-/// Reads the `x3xx` selector's layout and shared values (RM-28).
+/// The integers `selector[name]` holds, one per timekeeper, each one of `allowed`; `default` per timekeeper when absent (RM-28).
+fn ints_per_timekeeper(selector: &BTreeMap<Ident, Value>, name: &str, allowed: &[i64], default: &[i64]) -> Result<Vec<i64>, String> {
+    let Some(values) = per_timekeeper(selector, name, "integers", default.len())? else { return Ok(default.to_vec()) };
+    values
+        .iter()
+        .enumerate()
+        .map(|(k, value)| match value {
+            Scalar::Int(value) if allowed.contains(value) => Ok(*value),
+            Scalar::Int(value) => Err(format!("the layout's `{name}` at timekeeper {k} must be one of {allowed:?}, not {value}")),
+            _ => Err(format!("the layout's `{name}` must be a list of integers")),
+        })
+        .collect()
+}
+
+/// Reads the `x3xx` selector's layout and shared values for one timekeeper (RM-28); MockRadio's call.
 pub fn from_selector(selector: &BTreeMap<Ident, Value>) -> Result<Layout, String> {
-    let master_clock_hz = match selector.get(&ident("master_clock_hz")) {
-        None => x3xx::MASTER_CLOCK_HZ,
-        Some(Value::List(values)) => match values.as_slice() {
-            [Scalar::Int(other)] if *other == x3xx::MASTER_CLOCK_HZ as i64 => x3xx::MASTER_CLOCK_HZ,
-            [Scalar::Int(other)] => return Err(format!("the layout's `master_clock_hz` at timekeeper 0 must be {}, not {other}", x3xx::MASTER_CLOCK_HZ)),
-            _ => return Err(format!("the layout's `master_clock_hz` must be the one-element list [{}]", x3xx::MASTER_CLOCK_HZ)),
-        },
-        Some(_) => return Err("the layout's `master_clock_hz` must be a list of integers".to_owned()),
+    from_selector_with(selector, 1)
+}
+
+/// Reads the `x3xx` selector's layout and shared values for `timekeepers` timekeepers, numbered from 0 (RM-28): each of the shared lists is absent or has one entry
+/// per timekeeper, an element names a timekeeper below the count, and a direction holds at most 64 elements. `timekeepers` is at least 1.
+pub fn from_selector_with(selector: &BTreeMap<Ident, Value>, timekeepers: usize) -> Result<Layout, String> {
+    // Only the one master clock is accepted, so it is checked and not kept.
+    ints_per_timekeeper(selector, "master_clock_hz", &[x3xx::MASTER_CLOCK_HZ as i64], &vec![x3xx::MASTER_CLOCK_HZ as i64; timekeepers])?;
+    let images = match per_timekeeper(selector, "image", "strings", timekeepers)? {
+        None => vec![Image::Hg; timekeepers],
+        Some(values) => values
+            .iter()
+            .enumerate()
+            .map(|(k, value)| match value {
+                Scalar::Str(name) => Image::parse(name).ok_or_else(|| format!("`{name}` is not an FPGA image at timekeeper {k}; `hg` or `xg`")),
+                _ => Err("the layout's `image` must be a list of strings".to_owned()),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
     };
-    let image = match selector.get(&ident("image")) {
-        None => Image::Hg,
-        Some(Value::List(values)) => match values.as_slice() {
-            [Scalar::Str(name)] => Image::parse(name).ok_or_else(|| format!("`{name}` is not an FPGA image; `hg` or `xg`"))?,
-            _ => return Err("the layout's `image` must be the one-element list [`hg`|`xg`]".to_owned()),
-        },
-        Some(_) => return Err("the layout's `image` must be a list of strings".to_owned()),
-    };
-    let links = one_int(selector, "links", &[1, 2], 1)? as u8;
-    let link_gbps = one_int(selector, "link_gbps", &[1, 10], if image == Image::Hg { 1 } else { 10 })? as u8;
+    let links = ints_per_timekeeper(selector, "links", &[1, 2], &vec![1; timekeepers])?;
+    let by_image: Vec<i64> = images.iter().map(|image| if *image == Image::Hg { 1 } else { 10 }).collect();
+    let link_gbps = ints_per_timekeeper(selector, "link_gbps", &[1, 10], &by_image)?;
+    // The Layout holds timekeeper 0's `image` and `links` (no reader needs the rest) and the slowest link.
+    let (image, links, link_gbps) = (images[0], links[0] as u8, link_gbps.iter().copied().min().expect("at least one timekeeper") as u8);
 
     let list = |name: &str| -> Result<Vec<Element>, String> {
         let values = match selector.get(&ident(name)) {
@@ -164,19 +179,23 @@ pub fn from_selector(selector: &BTreeMap<Ident, Value>) -> Result<Layout, String
             Some(Value::List(values)) => values,
             Some(_) => return Err(format!("the layout's `{name}` must be a list of strings")),
         };
+        // The channel numbers a block's channel set can name (`timeline::Channels`).
+        if values.len() > CHANNEL_LIMIT as usize {
+            return Err(format!("the layout's `{name}` lists {} channels; at most {CHANNEL_LIMIT} are numbered", values.len()));
+        }
         values
             .iter()
             .enumerate()
             .map(|(position, value)| match value {
-                Scalar::Str(raw) => element(raw, name, position),
+                Scalar::Str(raw) => element(raw, name, position, timekeepers),
                 _ => Err(format!("the layout's `{name}` element at position {position} must be a string")),
             })
             .collect()
     };
     let rx = list("rx")?;
     let tx = list("tx")?;
-    let layout = Layout::X3xx { master_clock_hz, image, links, link_gbps, rx, tx };
-    check_layout(&layout)?;
+    let layout = Layout::X3xx { master_clock_hz: x3xx::MASTER_CLOCK_HZ, image, links, link_gbps, rx, tx };
+    check_layout(&layout, timekeepers)?;
     names_of(selector)?;
     Ok(layout)
 }
@@ -260,14 +279,17 @@ pub fn ideal_from_selector(selector: &BTreeMap<Ident, Value>) -> Result<Layout, 
 
 /// Parses one `"<timekeeper>:<slot>:<board>:<frontend>"` element, naming its position
 /// and value in every refusal (RM-28).
-fn element(raw: &str, direction: &str, position: usize) -> Result<Element, String> {
+fn element(raw: &str, direction: &str, position: usize, timekeepers: usize) -> Result<Element, String> {
     let fields: Vec<&str> = split_entry(raw).0.split(':').collect();
     let Ok([timekeeper, slot, board, frontend]) = <[&str; 4]>::try_from(fields.as_slice()) else {
         return Err(format!("the layout's `{direction}` element at position {position} `{raw}` is not `<timekeeper>:<slot>:<board>:<frontend>`"));
     };
     let timekeeper: u32 = timekeeper.parse().map_err(|_| format!("the layout's `{direction}` element at position {position} `{raw}` has no timekeeper number"))?;
-    if timekeeper != 0 {
-        return Err(format!("the layout's `{direction}` element at position {position} `{raw}` names timekeeper {timekeeper}; this stage has one device, 0"));
+    if timekeeper as usize >= timekeepers {
+        return Err(format!(
+            "the layout's `{direction}` element at position {position} `{raw}` names timekeeper {timekeeper}; this binding has {timekeepers} device(s), numbered 0 to {}",
+            timekeepers - 1
+        ));
     }
     let slot = Slot::parse(slot).ok_or_else(|| format!("the layout's `{direction}` element at position {position} `{raw}` names slot `{slot}`, not A or B"))?;
     let front_end = FrontEnd::parse(board).ok_or_else(|| format!("the layout's `{direction}` element at position {position} `{raw}` names the board `{board}`, which this stage does not describe"))?;
@@ -283,33 +305,36 @@ fn element(raw: &str, direction: &str, position: usize) -> Result<Element, Strin
     Ok(Element { timekeeper, slot, front_end, frontend })
 }
 
-/// RM-28's layout constraints: one board kind per slot and direction, no repeated
+/// RM-28's layout constraints: one board kind per slot of a timekeeper and direction, no repeated
 /// front end, no second board kind beside a duplex board, and the clock-compatibility
-/// table over every pair of board kinds on one timekeeper.
-fn check_layout(layout: &Layout) -> Result<(), String> {
+/// table over every pair of board kinds on one timekeeper. A refusal about a slot names its timekeeper
+/// when the binding has several.
+fn check_layout(layout: &Layout, timekeepers: usize) -> Result<(), String> {
     let Layout::X3xx { rx, tx, .. } = layout else {
         return Ok(());
     };
     if rx.is_empty() && tx.is_empty() {
         return Err("the layout names no front end".to_owned());
     }
+    let of = |timekeeper: u32| if timekeepers > 1 { format!(" of timekeeper {timekeeper}") } else { String::new() };
     for (direction, elements) in [("rx", rx), ("tx", tx)] {
-        let mut kinds: BTreeMap<Slot, FrontEnd> = BTreeMap::new();
-        let mut seen: Vec<(Slot, u32)> = Vec::new();
+        let mut kinds: BTreeMap<(u32, Slot), FrontEnd> = BTreeMap::new();
+        let mut seen: Vec<(u32, Slot, u32)> = Vec::new();
         for (position, element) in elements.iter().enumerate() {
-            if let Some(other) = kinds.insert(element.slot, element.front_end) {
+            if let Some(other) = kinds.insert((element.timekeeper, element.slot), element.front_end) {
                 if other != element.front_end {
                     return Err(format!(
-                        "the layout's `{direction}` element at position {position} `{}` front end {} sits in slot {:?}, which already carries `{}`",
+                        "the layout's `{direction}` element at position {position} `{}` front end {} sits in slot {:?}{}, which already carries `{}`",
                         element.front_end.name(),
                         element.frontend,
                         element.slot,
+                        of(element.timekeeper),
                         other.name()
                     ));
                 }
             }
-            x3xx::check_repeat(direction, position, element.slot, element.frontend, element.front_end.name(), &seen)?;
-            seen.push((element.slot, element.frontend));
+            x3xx::check_repeat(direction, position, element.timekeeper, element.slot, element.frontend, element.front_end.name(), &seen).map_err(|why| format!("{why}{}", of(element.timekeeper)))?;
+            seen.push((element.timekeeper, element.slot, element.frontend));
         }
     }
     for (position, rx_element) in rx.iter().enumerate() {
@@ -587,12 +612,14 @@ impl Description {
         }
     }
 
-    /// RM-31's and RM-32's judgement of a whole configuration (RM-30): each violation's
-    /// key and why, with no request. RM-31 names the receive channel's `antenna` key and
-    /// RM-32 the direction's first stream that holds a channel, its rate key.
+    /// RM-31's, RM-32's and RM-39's judgement of a whole configuration (RM-30): each violation's
+    /// key and why, with no request. RM-31 names the receive channel's `antenna` key,
+    /// RM-32 the direction's first stream that holds a channel, its rate key, and RM-39 the
+    /// `stream` key of the channel that puts a stream on a second timekeeper.
     pub fn violations(&self, configuration: &BTreeMap<Key, Value>) -> Vec<(Key, String)> {
         let mut violations = self.full_duplex(configuration);
         violations.extend(self.throughput(configuration));
+        violations.extend(self.one_timekeeper_streams(configuration));
         violations
     }
 
@@ -662,6 +689,27 @@ impl Description {
                 if !violations.iter().any(|(existing, _)| *existing == key) {
                     violations.push((key, reason));
                 }
+            }
+        }
+        violations
+    }
+
+    /// RM-39 on `configuration`: the channels of one stream share one timekeeper. The violation is charged to the `stream` key of the stream's lowest-numbered channel on
+    /// another timekeeper than the stream's first channel's.
+    fn one_timekeeper_streams(&self, configuration: &BTreeMap<Key, Value>) -> Vec<(Key, String)> {
+        let mut violations = Vec::new();
+        for direction in [Direction::Rx, Direction::Tx] {
+            let channels = direction.channels(self);
+            for k in 0..channels.len() {
+                let mut members =
+                    (0..channels.len()).filter(|number| stream_of(configuration, direction, *number as u32) == k as i64).filter_map(|number| Some((number, channels[number].element?.timekeeper)));
+                let Some((first, timekeeper)) = members.next() else { continue };
+                let Some((other, other_timekeeper)) = members.find(|(_, other)| *other != timekeeper) else { continue };
+                let reason = format!(
+                    "RM-39: {} stream s{k} holds channel c{first} of timekeeper {timekeeper} and channel c{other} of timekeeper {other_timekeeper}; a stream lives on one device",
+                    direction.name()
+                );
+                violations.push((channel_setting(direction, other as u32, "stream"), reason));
             }
         }
         violations

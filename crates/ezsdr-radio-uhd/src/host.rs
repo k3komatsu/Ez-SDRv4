@@ -308,8 +308,9 @@ impl HostClock {
     pub(crate) fn advance_for_test(&self, by: Duration) {
         let manual = self.inner.manual.as_ref().expect("test clock is manual");
         let real = Instant::now();
+        let me = self.my_id();
         let mut st = lock_state(manual);
-        assert!(st.busy.is_empty() && st.earliest.is_none(), "test clock has active participants");
+        assert!(st.busy.iter().all(|id| Some(*id) == me) && st.earliest.is_none(), "test clock has active participants other than the caller");
         commit(&mut st, real);
         st.vnow = st.vnow.saturating_add(by);
         st.last = real;

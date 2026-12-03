@@ -446,6 +446,10 @@ fn mr_02_from_binding_refusals() {
     b = binding("x3xx");
     b.selector.insert(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0"), Scalar::from("0:A:ubx:0")]));
     assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("position 1 repeats"), "the repeated pair is refused");
+    // The Mock has one timekeeper (RM-28): timekeeper 1 is refused with the count the parser was given.
+    b = binding("x3xx");
+    b.selector.insert(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("1:A:ubx:0")]));
+    assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("names timekeeper 1; this binding has 1 device(s), numbered 0 to 0"), "timekeeper 1 is refused");
     // A name after `#` (RM-28): a bad one, an empty one and a repeated one are refused with the entry, and no Run is needed.
     for (rx, tx) in [(&["0:A:ubx:0#"][..], &[][..]), (&["0:A:ubx:0#7"], &[]), (&["0:A:ubx:0#a b"], &[]), (&["0:A:ubx:0#a", "0:B:ubx:0#a"], &[]), (&["0:A:ubx:0#a"], &["0:A:ubx:0#a"])] {
         b = binding("x3xx");

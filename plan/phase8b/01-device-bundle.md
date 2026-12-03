@@ -266,6 +266,7 @@
 | 時刻の確認が PPS の欠けを捕まえる | INFERRED（手順） | S4b |
 | `last_pps` の増分は `mcr` から ±20 tick に収まる | INFERRED（Fable M4） | S3 の印字（item 6 の判断に使う） |
 | 装置の間の tick の差は配線で決まり，open をまたいで 20 tick 跳びうる | INFERRED（Fable M2） | S6（10 回） |
+| 装置 0 の `time_source` が `internal` のとき，その PPS は自分の参照から作られ，epoch は `pps`（UR-7f，owner の M4） | INFERRED（X300 の PPS 生成器が選んだ参照で動くこと．FPGA の source は読んでいない） | D2（`internal`/`internal` で，参照の上で 1 s 離れた縁が二つ） |
 | 喪失の後，健全な装置の受信は overflow で止まり，送信は黙る | INFERRED | 後の段（2 台で受信中に cable を抜く） |
 | 5 ms と 10 ms の lead は N = 2・複数 stream でも保たれる | INFERRED（KL-15） | 後の段 |
 

@@ -35,6 +35,7 @@ mod watchdog;
 pub use watchdog::infra::{creation_limit, infra, rig_delay, timing};
 pub use watchdog::watch;
 pub mod bench1115;
+pub mod bundle;
 pub mod c7;
 pub mod c7_cells;
 pub mod c7_rf;
@@ -60,6 +61,7 @@ pub mod s4bench;
 pub mod s9bench;
 pub mod set_time;
 pub mod tone;
+pub mod two;
 pub mod txp_b3;
 pub use run::{Declared, Expect, Run, capture_markers};
 
@@ -435,10 +437,32 @@ pub fn assembly_with_authority(
     adjust: impl FnOnce(UhdRadio) -> UhdRadio,
     wrap: impl FnOnce(DeviceAuthority) -> Box<dyn Authority>,
 ) -> Assembly {
+    assembly_on(profile_doc, ezsdr_radio_uhd::Bundle::one(device), inputs, adjust, wrap)
+}
+
+/// `assembly_with_authority` over a `Bundle` of the binding's devices, one leaf per element of `args` (UR-4).
+pub fn assembly_on(
+    profile_doc: &Json,
+    bundle: Arc<ezsdr_radio_uhd::Bundle>,
+    inputs: BTreeMap<ContentHash, Vec<u8>>,
+    adjust: impl FnOnce(UhdRadio) -> UhdRadio,
+    wrap: impl FnOnce(DeviceAuthority) -> Box<dyn Authority>,
+) -> Assembly {
+    try_assembly_on(profile_doc, bundle, inputs, adjust, wrap).unwrap()
+}
+
+/// `assembly_on` that returns the Authority's refusal (UR-7) instead of panicking on it.
+pub fn try_assembly_on(
+    profile_doc: &Json,
+    bundle: Arc<ezsdr_radio_uhd::Bundle>,
+    inputs: BTreeMap<ContentHash, Vec<u8>>,
+    adjust: impl FnOnce(UhdRadio) -> UhdRadio,
+    wrap: impl FnOnce(DeviceAuthority) -> Box<dyn Authority>,
+) -> Result<Assembly, String> {
     // A Run on the manual clock is the one a frozen clock can hang (R05); a real-clock device
     // is its own wall bound. The Assembly is built before the Run starts, so the watchdog is
     // armed before any wait a mutant could freeze.
-    if device.host().is_manual() {
+    if bundle.host().is_manual() {
         watch();
     }
     let profile = BindingProfile::from_json(profile_doc).unwrap();
@@ -454,21 +478,34 @@ pub fn assembly_with_authority(
     let sink = ezsdr_kernel::module_api::Factories { sink: true, ..Default::default() };
     registry.register(ezsdr_sink_capture::descriptor(), sink).unwrap();
     // One `Bundle` for the Authority and the radio, as the server builds it (UR-4).
-    let bundle = ezsdr_radio_uhd::Bundle::one(device);
     let clocks = Arc::new(ClockRegistry::new());
     let radio = &profile.bindings[&Ident::parse("radio").unwrap()];
-    let one = ezsdr_radio_uhd::one_device(radio).unwrap();
+    let list = ezsdr_radio_uhd::devices(radio).unwrap();
+    let one = list[0].clone();
     let authority_args = match profile.bindings[&profile.authority].selector.get(&Ident::parse("authority_args").unwrap()) {
         Some(Value::Scalar(Scalar::Str(s))) => s.clone(),
         _ => one.args.clone(),
     };
+    // A test of UR-6 gives the Authority another time source than the radio's.
+    let authority_time_source = match profile.bindings[&profile.authority].selector.get(&Ident::parse("authority_time_source").unwrap()) {
+        Some(Value::Scalar(Scalar::Str(s))) => s.clone(),
+        _ => one.time_source.clone(),
+    };
     // UR-7: the reference PLL misses its lock on about 4% of opens (handoff §6.2); try up to three more times, a second apart.
-    let authority =
-        open_with_pll_retries(|| DeviceAuthority::new(bundle.clone(), clocks.clone(), &[ezsdr_radio_uhd::OneDevice { args: authority_args.clone(), ..one.clone() }]), 3, Wall::from_secs(1)).unwrap();
+    let authority = open_with_pll_retries(
+        || {
+            let mut list = list.clone();
+            list[0] = ezsdr_radio_uhd::OneDevice { args: authority_args.clone(), time_source: authority_time_source.clone(), ..one.clone() };
+            DeviceAuthority::new(bundle.clone(), clocks.clone(), &list)
+        },
+        3,
+        Wall::from_secs(1),
+    )?;
     let mut clean = radio.clone();
     clean.selector.remove(&Ident::parse("authority_args").unwrap());
+    clean.selector.remove(&Ident::parse("authority_time_source").unwrap());
     let mut providers: BTreeMap<Ident, Box<dyn Provider>> = BTreeMap::new();
-    providers.insert(Ident::parse("radio").unwrap(), Box::new(adjust(UhdRadio::from_binding(&clean, bundle).unwrap())));
+    providers.insert(Ident::parse("radio").unwrap(), Box::new(adjust(UhdRadio::from_binding(&clean, bundle).map_err(|error| error.message)?)));
     let mut sinks: BTreeMap<Ident, Box<dyn Sink>> = BTreeMap::new();
     for (name, binding) in &profile.bindings {
         if binding.module.id.as_str() == "ezsdr.sink.capture" {
@@ -487,7 +524,7 @@ pub fn assembly_with_authority(
     assembly.sinks = sinks;
     assembly.links = links;
     assembly.inputs = inputs;
-    assembly
+    Ok(assembly)
 }
 
 /// Runs `open`, and again up to `retries` times after the reference clock's PLL failing to lock

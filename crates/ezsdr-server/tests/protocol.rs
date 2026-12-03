@@ -1962,7 +1962,7 @@ fn ea_07_two_uhd_bindings_are_refused() {
     profile["bindings"]["second"] = profile["bindings"]["radio"].clone();
     let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
-    assert_eq!(error.message, "EA-7: one USRP per Run in this server (Phase 7)");
+    assert_eq!(error.message, "EA-7: one ezsdr.radio.uhd binding per Run in this server");
     assert_eq!(opened.load(Ordering::SeqCst), 0, "refused before any device opens");
 }
 
@@ -1981,14 +1981,14 @@ fn ur_05_a_string_args_is_refused_with_the_list_form() {
 
 #[test]
 fn ur_05_a_one_entry_list_connects_as_today() {
-    // UR-5: a one-element `args` connects, and the opener receives the element's string — not the list text — once; the Manifest's device section keeps its shape.
+    // UR-5: a one-element `args` connects, and the opener receives the element's string, sources explicit (UR-4) — not the list text — once; the Manifest's device section keeps its shape.
     let temp = TempDir::new("uhd-one-entry");
     let (mut server, seen) = recording_server(&temp.0);
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["args"] = json!(["type=fake-rig"]);
     let Response::Connected { root_epoch, .. } = ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: loopback() }, Vec::new())) else { panic!("connect") };
     assert!(matches!(root_epoch, EpochRef::Arbitrary { .. }), "the root epoch keeps its form: {root_epoch:?}");
-    assert_eq!(seen.lock().unwrap().as_slice(), ["type=fake-rig"], "the opener receives the element's string, once");
+    assert_eq!(seen.lock().unwrap().as_slice(), ["type=fake-rig,clock_source=internal,time_source=internal"], "the opener receives the element's string with both sources explicit, once");
     assert!(matches!(submit(&mut server, repeat(), ramp(1_000)).outcome, Outcome::Admitted { .. }));
     let (manifest, _) = finish(&mut server);
     assert!(matches!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} }), "{:?}", manifest.termination.reason);
@@ -2035,13 +2035,16 @@ fn ur_05_a_source_key_inside_an_element_is_refused() {
 
 #[test]
 fn ur_05_args_that_name_no_device_or_many_are_refused_before_the_open() {
-    // UR-5: `args` is a non-empty list of one string in this version; every other shape is refused pure, before any device opens.
+    // UR-5: `args` is a non-empty list of strings; every other shape is refused pure, before any device opens.
     let temp = TempDir::new("uhd-args-list");
     let cases = [
-        (json!([]), "UR-5: selector `args` is empty; it lists one UHD device string per device, one device for now"),
+        (json!([]), "UR-5: selector `args` is empty; it lists one UHD device string per device"),
         (json!([1]), "UR-5: selector `args` must be a list of strings; element 0 is not a string"),
         (json!({ "a": "b" }), "UR-5: selector `args` must be a list of strings, one element per device"),
-        (json!(["a", "b"]), "UR-5: selector `args` lists 2 devices; one device for now"),
+        (
+            json!(["a", "b"]),
+            "UR-5: device 1's `clock_source` is `internal`; a device after the first must be `external` for both sources, so that it shares device 0's reference and PPS. Devices that do not share them belong in separate Sessions",
+        ),
     ];
     for (args, reason) in cases {
         let (mut server, seen) = recording_server(&temp.0);
@@ -2074,6 +2077,441 @@ fn ur_05_a_source_list_is_a_list_of_the_args_length() {
     assert_eq!(error.kind, ErrorKind::Refused);
     assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: selector `clock_source` has 2 elements but `args` has 1; one source per device");
     assert!(seen.lock().unwrap().is_empty(), "refused before the device opens: {:?}", seen.lock().unwrap());
+}
+
+// ---------------------------------------------------------------- Phase 8b (EA-7, UR-4, UR-5: a binding of several devices)
+
+/// The scripted pair of USRPs of the server's several-device path (EA-7, UR-4, UR-5): hint `addr=a0` finds serial `S0` and opens a `FakeDevice` of that serial, `addr=a1` `S1`; the
+/// devices of one open pass share one manual `HostClock`, which a new pass (the open of `a0`) starts. `trace` has one line per call in call order: `find <hint>`, and `open
+/// <args> (alive <n>)` with `n` the number of the devices opened before it that are still alive.
+struct Pair {
+    trace: Arc<Mutex<Vec<String>>>,
+    leaves: Arc<Mutex<Vec<std::sync::Weak<FakeDevice>>>>,
+    kept: Arc<Mutex<Vec<Arc<FakeDevice>>>>,
+}
+
+type Finder = fn(&str) -> Result<Vec<String>, String>;
+
+/// How a [`Pair`] misbehaves, by open ordinal (0-based over the whole connect): a fault, a failing open, a serial other than the device's own.
+struct PairScript {
+    faults: Vec<(usize, ezsdr_radio_uhd::FakeFault)>,
+    fail_open: Option<usize>,
+    serials: Vec<(usize, &'static str)>,
+    /// What the find answers a hint; `None` gives the server no finder.
+    finder: Option<Finder>,
+    /// Keep every opened device alive for the test to read its calls.
+    keep: bool,
+}
+
+fn found_pair(hint: &str) -> Result<Vec<String>, String> {
+    Ok(vec![format!("type=x300,serial=S{}", hint.chars().last().unwrap())])
+}
+
+fn script() -> PairScript {
+    PairScript { faults: Vec::new(), fail_open: None, serials: Vec::new(), finder: Some(found_pair), keep: false }
+}
+
+/// The live-serial registry is the process's (UR-5): the tests that open the pair's serials `S0` and `S1` take this one at a time.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static PAIRS: Mutex<()> = Mutex::new(());
+    PAIRS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn pair_server(dir: &Path, script: PairScript) -> (Server, Pair) {
+    let pair = Pair { trace: Arc::default(), leaves: Arc::default(), kept: Arc::default() };
+    let (trace, leaves, kept) = (pair.trace.clone(), pair.leaves.clone(), pair.kept.clone());
+    let host = Mutex::new(ezsdr_radio_uhd::HostClock::manual());
+    let opened = AtomicU64::new(0);
+    let PairScript { faults, fail_open, serials, finder, keep } = script;
+    let open: ezsdr_server::OpenDevice = Arc::new(move |args: &str| {
+        let n = opened.fetch_add(1, Ordering::SeqCst) as usize;
+        let alive = leaves.lock().unwrap().iter().filter(|leaf| leaf.upgrade().is_some()).count();
+        trace.lock().unwrap().push(format!("open {args} (alive {alive})"));
+        if fail_open == Some(n) {
+            return Err("boom".to_owned());
+        }
+        let device = usize::from(args.starts_with("addr=a1"));
+        let mut host = host.lock().unwrap();
+        if device == 0 {
+            *host = ezsdr_radio_uhd::HostClock::manual();
+        }
+        let serial = serials.iter().find(|(at, _)| *at == n).map_or(format!("S{device}"), |(_, serial)| (*serial).to_owned());
+        let faults = faults.iter().filter(|(at, _)| *at == n).map(|(_, fault)| fault.clone()).collect();
+        let fake = Arc::new(FakeDevice::on_clock(FakeConfig { serial, faults, ..FakeConfig::default() }, host.clone()));
+        leaves.lock().unwrap().push(Arc::downgrade(&fake));
+        if keep {
+            kept.lock().unwrap().push(fake.clone());
+        }
+        Ok(fake as Arc<dyn Device>)
+    });
+    let find_trace = pair.trace.clone();
+    let find_device = finder.map(|finder| -> ezsdr_server::FindDevice {
+        Arc::new(move |hint: &str| {
+            find_trace.lock().unwrap().push(format!("find {hint}"));
+            finder(hint)
+        })
+    });
+    let mut server = Server::new(Config { open_device: Some(open), find_device, ..config(dir) });
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    (server, pair)
+}
+
+impl Pair {
+    fn trace(&self) -> Vec<String> {
+        self.trace.lock().unwrap().clone()
+    }
+
+    fn opens(&self) -> usize {
+        self.trace().iter().filter(|line| line.starts_with("open ")).count()
+    }
+
+    fn alive(&self) -> usize {
+        self.leaves.lock().unwrap().iter().filter(|leaf| leaf.upgrade().is_some()).count()
+    }
+}
+
+/// A chain of the pair: device 0 on its own reference, device 1 following it (UR-5); receive channel 0 on device 0 and 1 on device 1, transmit on device 0.
+fn pair_profile(dir: &Path) -> serde_json::Value {
+    let mut profile = uhd_profile(dir);
+    let selector = &mut profile["bindings"]["radio"]["selector"];
+    selector["args"] = json!(["addr=a0", "addr=a1"]);
+    selector["clock_source"] = json!(["internal", "external"]);
+    selector["time_source"] = json!(["internal", "external"]);
+    selector["rx"] = json!(["0:A:ubx:0", "1:A:ubx:0"]);
+    profile
+}
+
+/// `pair_profile` with its one device 0 (a one-device binding).
+fn one_of_pair_profile(dir: &Path) -> serde_json::Value {
+    let mut profile = pair_profile(dir);
+    let selector = &mut profile["bindings"]["radio"]["selector"];
+    selector["args"] = json!(["addr=a0"]);
+    selector["clock_source"] = json!(["internal"]);
+    selector["time_source"] = json!(["internal"]);
+    selector["rx"] = json!(["0:A:ubx:0"]);
+    profile
+}
+
+fn connect_refused(server: &mut Server, profile: serde_json::Value, initial: Initial) -> ProtocolError {
+    err(handle(server, Request::Connect { profile: Some(profile), lease: None, initial }, Vec::new()))
+}
+
+const A0: &str = "open addr=a0,clock_source=internal,time_source=internal";
+const A1: &str = "open addr=a1,clock_source=internal,time_source=internal";
+
+#[test]
+fn ea_07_two_devices_open_in_list_order_with_explicit_internal_sources() {
+    let _alone = alone();
+    // EA-7, UR-4, UR-5: with two devices each element is found first, in list order, then opened in list order with both sources explicit `internal` (no configuration-file default can
+    // make the follower wait on a reference at its open); one Bundle of the two is the radio, whose Manifest names both.
+    let temp = TempDir::new("pair-order");
+    let (mut server, pair) = pair_server(&temp.0, script());
+    let Response::Connected { .. } = ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), lease: None, initial: rx0() }, Vec::new())) else { panic!("connect") };
+    assert_eq!(pair.trace(), ["find addr=a0", "find addr=a1", &format!("{A0} (alive 0)"), &format!("{A1} (alive 1)")]);
+    let (manifest, _) = finish(&mut server);
+    let usrp = EventSource::Node { node: ResourceId::parse("usrp").unwrap() };
+    let rows = manifest.section(&usrp, "ezsdr.radio.uhd.device").expect("the device section");
+    assert_eq!(rows.as_array().unwrap().iter().map(|row| row["args"].clone()).collect::<Vec<_>>(), [json!("addr=a0"), json!("addr=a1")], "{rows}");
+}
+
+#[test]
+fn ea_07_a_follower_not_external_never_calls_the_open_hook_or_the_find() {
+    let _alone = alone();
+    // UR-5: a device after the first must be `external` for both sources; the refusal is the list's, pure, before the first find and the first open.
+    for (clock, time, key, value) in [
+        (["internal", "internal"], ["internal", "external"], "clock_source", "internal"),
+        (["internal", "external"], ["internal", "gpsdo"], "time_source", "gpsdo"),
+        (["external", "internal"], ["internal", "external"], "clock_source", "internal"),
+    ] {
+        let temp = TempDir::new("pair-follower");
+        let (mut server, pair) = pair_server(&temp.0, script());
+        let mut profile = pair_profile(&temp.0);
+        profile["bindings"]["radio"]["selector"]["clock_source"] = json!(clock);
+        profile["bindings"]["radio"]["selector"]["time_source"] = json!(time);
+        let error = connect_refused(&mut server, profile, None);
+        assert_eq!(error.kind, ErrorKind::Refused, "{clock:?} {time:?}");
+        assert_eq!(
+            error.message,
+            format!(
+                "EA-7: radio: Rejected: UR-5: device 1's `{key}` is `{value}`; a device after the first must be `external` for both sources, so that it shares device 0's reference and PPS. Devices that do not share them belong in separate Sessions"
+            ),
+            "{clock:?} {time:?}"
+        );
+        assert!(pair.trace().is_empty(), "{clock:?} {time:?}: {:?}", pair.trace());
+    }
+}
+
+#[test]
+fn ea_07_wrong_length_lists_are_refused_before_any_open() {
+    let _alone = alone();
+    // UR-5: each per-device list has one entry per element of `args` and a timekeeper is a device of the binding; the refusals are the parser's, pure, before the first find.
+    let cases = [
+        ("clock_source", json!(["internal"]), "UR-5: selector `clock_source` has 1 elements but `args` has 2; one source per device"),
+        ("time_source", json!(["internal", "external", "external"]), "UR-5: selector `time_source` has 3 elements but `args` has 2; one source per device"),
+    ];
+    for (key, value, reason) in cases {
+        let temp = TempDir::new("pair-lengths");
+        let (mut server, pair) = pair_server(&temp.0, script());
+        let mut profile = pair_profile(&temp.0);
+        profile["bindings"]["radio"]["selector"][key] = value;
+        let error = connect_refused(&mut server, profile, None);
+        assert_eq!(error.kind, ErrorKind::Refused, "{key}");
+        assert_eq!(error.message, format!("EA-7: radio: Rejected: {reason}"), "{key}");
+        assert!(pair.trace().is_empty(), "{key}: {:?}", pair.trace());
+    }
+    let temp = TempDir::new("pair-timekeeper");
+    let (mut server, pair) = pair_server(&temp.0, script());
+    let mut profile = pair_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["rx"] = json!(["0:A:ubx:0", "2:A:ubx:0"]);
+    let error = connect_refused(&mut server, profile, None);
+    assert!(error.message.starts_with("EA-7: radio: Rejected: ") && error.message.contains("this binding has 2 device(s), numbered 0 to 1"), "{}", error.message);
+    assert!(pair.trace().is_empty(), "{:?}", pair.trace());
+}
+
+#[test]
+fn ea_07_an_identity_that_cannot_be_proved_is_refused_before_any_open() {
+    let _alone = alone();
+    // UR-5: with two devices a find that names no device, a device without a serial, a compound handle, a type other than `x300`, or two elements of one serial refuses before the first
+    // open, naming the element; the first bad element refuses before the next is searched.
+    let cases: [(Finder, &str, usize); 5] = [
+        (|_| Ok(Vec::new()), "UR-5: `args` element 0 finds no device", 1),
+        (|_| Ok(vec!["type=x300".to_owned()]), "UR-5: `args` element 0 finds a device with no serial", 1),
+        (|_| Ok(vec!["type=x300,serial0=S0,serial1=S1".to_owned()]), "UR-5: `args` element 0 finds several motherboards in one handle; name one device per element", 1),
+        (
+            |hint| if hint.ends_with("a0") { found_pair(hint) } else { Ok(vec!["type=b200,serial=B1".to_owned()]) },
+            "UR-5: `args` element 1 finds a `b200` device; ezsdr.radio.uhd drives X3xx motherboards",
+            2,
+        ),
+        (|_| Ok(vec!["type=x300,serial=SAME".to_owned()]), "UR-5: `args` elements 0 and 1 name one device (serial SAME); each element names its own device", 2),
+    ];
+    for (finder, reason, finds) in cases {
+        let temp = TempDir::new("pair-identity");
+        let (mut server, pair) = pair_server(&temp.0, PairScript { finder: Some(finder), ..script() });
+        let error = connect_refused(&mut server, pair_profile(&temp.0), None);
+        assert_eq!(error.kind, ErrorKind::Refused, "{reason}");
+        assert_eq!(error.message, format!("EA-7: radio: Rejected: {reason}"), "{reason}");
+        assert_eq!(pair.trace().iter().filter(|line| line.starts_with("find ")).count(), finds, "{reason}: {:?}", pair.trace());
+        assert_eq!(pair.opens(), 0, "{reason}: refused before the first open");
+    }
+}
+
+#[test]
+fn ea_07_a_live_radio_s_serial_is_refused_after_one_open_and_the_fake_is_dropped() {
+    let _alone = alone();
+    // UR-5: the device whose serial a live radio holds is refused by `from_binding` (the registry is the backstop after the opens; a duplicate within one binding is refused before
+    // any open by `identify`): one open of the held device's element, the refusal naming the serial, the opened fake dropped; the same binding connects once the live radio is gone.
+    let temp = TempDir::new("pair-live");
+    let (mut first, _held) = pair_server(&temp.0, script());
+    let Response::Connected { .. } = ok(handle(&mut first, Request::Connect { profile: Some(pair_profile(&temp.0)), lease: None, initial: rx0() }, Vec::new())) else { panic!("connect") };
+    let (mut second, probe) = pair_server(&temp.0, script());
+    let error = connect_refused(&mut second, one_of_pair_profile(&temp.0), rx0());
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: the serial S0 is already bound by a live ezsdr.radio.uhd instance");
+    assert_eq!(probe.opens(), 1);
+    assert_eq!(probe.alive(), 0, "the opened device was dropped by the refusal");
+    finish(&mut first);
+    let Response::Connected { .. } = ok(handle(&mut second, Request::Connect { profile: Some(one_of_pair_profile(&temp.0)), lease: None, initial: rx0() }, Vec::new())) else {
+        panic!("connect after the first radio dropped")
+    };
+    finish(&mut second);
+}
+
+#[test]
+fn ea_07_element_1_failing_to_open_names_device_1_and_releases_device_0() {
+    let _alone = alone();
+    // UR-5: an element that fails to open refuses the connect naming the device, and the devices opened before it are dropped (the release) before the refusal is returned;
+    // nothing of the binding stays alive.
+    let temp = TempDir::new("pair-open-fails");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { fail_open: Some(1), ..script() });
+    let error = connect_refused(&mut server, pair_profile(&temp.0), rx0());
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(error.message, "EA-7: radio: device 1: boom");
+    assert_eq!(pair.opens(), 2);
+    assert_eq!(pair.alive(), 0, "device 0 was released");
+}
+
+#[test]
+fn ea_07_an_opened_device_must_be_the_found_one() {
+    let _alone = alone();
+    // UR-5: the serial of an opened device is the one its element's find named; one that is not (another device answered the address) is refused naming the device and both
+    // serials, and the leaves are dropped.
+    let temp = TempDir::new("pair-serial");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { serials: vec![(1, "S9")], ..script() });
+    let error = connect_refused(&mut server, pair_profile(&temp.0), rx0());
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: device 1: the opened device's serial is S9 but the find named S1");
+    assert_eq!(pair.opens(), 2);
+    assert_eq!(pair.alive(), 0, "both leaves were released");
+}
+
+#[test]
+fn ea_07_one_device_is_not_found() {
+    let _alone = alone();
+    // UR-5: with one device there is no find: a finder that would refuse is never called and the open proceeds; the opener receives the element with explicit sources.
+    let temp = TempDir::new("pair-no-find-at-one");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { finder: Some(|_| Err("no search at one device".to_owned())), ..script() });
+    let Response::Connected { .. } = ok(handle(&mut server, Request::Connect { profile: Some(one_of_pair_profile(&temp.0)), lease: None, initial: rx0() }, Vec::new())) else { panic!("connect") };
+    assert_eq!(pair.trace(), [format!("{A0} (alive 0)")]);
+    finish(&mut server);
+}
+
+#[test]
+fn ea_07_the_find_is_skipped_only_by_a_test_embedding_without_a_finder() {
+    let _alone = alone();
+    // EA-7: an embedding that gives `open_device` and no `find_device` is an explicit fake-only bypass: two devices open with no find (and no serial check).
+    let temp = TempDir::new("pair-no-finder");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { finder: None, serials: vec![(1, "S9")], ..script() });
+    let Response::Connected { .. } = ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), lease: None, initial: rx0() }, Vec::new())) else { panic!("connect") };
+    assert_eq!(pair.trace(), [format!("{A0} (alive 0)"), format!("{A1} (alive 1)")]);
+    finish(&mut server);
+}
+
+#[cfg(not(feature = "uhd"))]
+#[test]
+fn ea_07_a_server_without_uhd_refuses_the_native_find_and_open_alike() {
+    let _alone = alone();
+    // EA-7: without the feature `uhd` the native find (two devices) and the native open (one) are refused with one text, after the lists' own checks.
+    let temp = TempDir::new("pair-no-uhd");
+    for profile in [one_of_pair_profile(&temp.0), pair_profile(&temp.0)] {
+        let mut server = greeted(&temp.0);
+        let error = connect_refused(&mut server, profile, rx0());
+        assert_eq!(error.kind, ErrorKind::Refused);
+        assert_eq!(error.message, "EA-7: ezsdr.radio.uhd: this server was built without UHD; rebuild ezsdr-server with --features uhd");
+    }
+}
+
+const UNLOCKED_1: &str = "EA-7: radio: UR-7: the reference clock did not lock to its external source within UHD's 30 s; connecting again usually succeeds (device 1: ";
+
+#[test]
+fn ea_07_the_reference_failing_to_lock_on_device_1_reopens_the_whole_bundle_once() {
+    let _alone = alone();
+    // UR-7, UR-5: device 1's reference does not lock on the first pass; the whole radio is dropped and every element is found and opened again, in list order, with explicit
+    // sources, the old pair dead before the first replacement opens (`alive 0` at its open); the Manifest records the reopen with the first error.
+    let temp = TempDir::new("pair-reopen");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { faults: vec![(1, ezsdr_radio_uhd::FakeFault::ReferenceDoesNotLock)], ..script() });
+    let Response::Connected { .. } = ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), lease: None, initial: rx0() }, Vec::new())) else { panic!("connect") };
+    let a0 = format!("{A0} (alive 0)");
+    let a1 = format!("{A1} (alive 1)");
+    assert_eq!(pair.trace(), ["find addr=a0", "find addr=a1", &a0, &a1, "find addr=a0", "find addr=a1", &a0, &a1]);
+    let (manifest, _) = finish(&mut server);
+    let usrp = EventSource::Node { node: ResourceId::parse("usrp").unwrap() };
+    let timing = manifest.section(&usrp, "ezsdr.radio.uhd.timing").expect("the UHD timing section");
+    let reopened = timing.as_array().unwrap().iter().find(|r| r["what"] == "reopened_on_unlock").unwrap_or_else(|| panic!("{timing}"));
+    assert!(reopened["first_error"].as_str().unwrap().starts_with("UR-7: the reference clock did not lock to its external source"), "{reopened}");
+    assert!(reopened["first_error"].as_str().unwrap().contains("(device 1: "), "{reopened}");
+}
+
+#[test]
+fn ea_07_the_reopen_finds_again_and_checks_the_serials_again() {
+    let _alone = alone();
+    // UR-5: the replacement pass is judged as the first: a device that answers its address with another serial on the second pass is refused by the serial check, naming the device.
+    let temp = TempDir::new("pair-reopen-serial");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { faults: vec![(1, ezsdr_radio_uhd::FakeFault::ReferenceDoesNotLock)], serials: vec![(3, "S9")], ..script() });
+    let error = connect_refused(&mut server, pair_profile(&temp.0), rx0());
+    assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: device 1: the opened device's serial is S9 but the find named S1");
+    assert_eq!(pair.trace().iter().filter(|line| line.starts_with("find ")).count(), 4, "{:?}", pair.trace());
+    assert_eq!(pair.opens(), 4);
+    assert_eq!(pair.alive(), 0);
+}
+
+#[test]
+fn ea_07_a_second_lock_failure_stands() {
+    let _alone = alone();
+    // UR-7: the reopen happens once: a reference that does not lock on the replacement either is refused with the device's reason, after four opens.
+    let temp = TempDir::new("pair-second-failure");
+    let faults = vec![(1, ezsdr_radio_uhd::FakeFault::ReferenceDoesNotLock), (3, ezsdr_radio_uhd::FakeFault::ReferenceDoesNotLock)];
+    let (mut server, pair) = pair_server(&temp.0, PairScript { faults, ..script() });
+    let error = connect_refused(&mut server, pair_profile(&temp.0), rx0());
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert!(error.message.starts_with(UNLOCKED_1), "{}", error.message);
+    assert_eq!(pair.opens(), 4);
+    assert_eq!(pair.alive(), 0);
+}
+
+#[test]
+fn ea_07_a_layout_of_65_receive_channels_on_33_devices_is_refused_before_any_find_or_open() {
+    // UR-5, RM-28: a direction holds at most 64 elements however many devices name them; the parser's refusal comes before the first find (33 devices, 65 receive elements).
+    let _alone = alone();
+    let temp = TempDir::new("pair-65");
+    let (mut server, pair) = pair_server(&temp.0, script());
+    let mut profile = pair_profile(&temp.0);
+    let selector = &mut profile["bindings"]["radio"]["selector"];
+    selector["args"] = json!((0..33).map(|i| format!("addr=a{i}")).collect::<Vec<_>>());
+    selector["clock_source"] = json!((0..33).map(|i| if i == 0 { "internal" } else { "external" }).collect::<Vec<_>>());
+    selector["time_source"] = selector["clock_source"].clone();
+    selector["rx"] = json!((0..65).map(|c| format!("{}:{}:ubx:0", c / 2, if c % 2 == 0 { "A" } else { "B" })).collect::<Vec<_>>());
+    let error = connect_refused(&mut server, profile, None);
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert!(error.message.starts_with("EA-7: radio: Rejected: UR-5: ") && error.message.contains("65"), "{}", error.message);
+    assert!(pair.trace().is_empty(), "{:?}", pair.trace());
+}
+
+#[test]
+fn ea_07_a_terminal_failure_on_the_second_pass_stands_with_its_own_reason() {
+    // UR-7, UR-5i: the first pass's reference does not lock; on the replacement device 1 sees no PPS, which is another reason: refused with that one, after four opens, nothing left alive.
+    let _alone = alone();
+    let temp = TempDir::new("pair-second-terminal");
+    let faults = vec![(1, ezsdr_radio_uhd::FakeFault::ReferenceDoesNotLock), (3, ezsdr_radio_uhd::FakeFault::NoPps)];
+    let (mut server, pair) = pair_server(&temp.0, PairScript { faults, ..script() });
+    let mut profile = pair_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external", "external"]);
+    let error = connect_refused(&mut server, profile, rx0());
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(error.message, "EA-7: radio: UR-7: the devices did not take one PPS edge after 3 attempts: device 1: no PPS edge by the check (its last_pps stayed 0)");
+    assert_eq!(pair.opens(), 4);
+    assert_eq!(pair.alive(), 0);
+}
+
+#[test]
+fn ea_07_no_reopen_after_a_terminal_failure_on_device_1() {
+    let _alone = alone();
+    // UR-7: only a reference that did not lock is opened again: device 1 seeing no PPS refuses with UR-7's text after one pass.
+    let temp = TempDir::new("pair-terminal");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { faults: vec![(1, ezsdr_radio_uhd::FakeFault::NoPps)], ..script() });
+    let mut profile = pair_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external", "external"]);
+    let error = connect_refused(&mut server, profile, rx0());
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(error.message, "EA-7: radio: UR-7: the devices did not take one PPS edge after 3 attempts: device 1: no PPS edge by the check (its last_pps stayed 0)");
+    assert_eq!(pair.opens(), 2, "no reopen");
+    assert_eq!(pair.alive(), 0, "every device was released");
+}
+
+#[test]
+fn ea_07_reopen_on_unlock_false_reopens_nothing_at_n_2() {
+    let _alone = alone();
+    // UR-7: `reopen_on_unlock: false` refuses at the first pass's failure, with two devices as with one.
+    let temp = TempDir::new("pair-no-reopen");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { faults: vec![(1, ezsdr_radio_uhd::FakeFault::ReferenceDoesNotLock)], ..script() });
+    let mut profile = pair_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["reopen_on_unlock"] = json!(false);
+    let error = connect_refused(&mut server, profile, rx0());
+    assert!(error.message.starts_with(UNLOCKED_1), "{}", error.message);
+    assert_eq!(pair.opens(), 2);
+    assert_eq!(pair.alive(), 0, "every device was released");
+}
+
+#[test]
+fn ea_07_rm_39_is_refused_at_connect_with_initial() {
+    let _alone = alone();
+    // RM-39: an initial stream that holds a channel of each device fails the Run at Validate, naming the key, before any `apply` or stream open reaches a device.
+    let temp = TempDir::new("pair-rm39");
+    let (mut server, pair) = pair_server(&temp.0, PairScript { keep: true, ..script() });
+    let initial = Some(BTreeMap::from([(
+        "radio".to_owned(),
+        ResourceInit { rx: vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0), ChannelRef::Number(1)], ..StreamInit::default() }], tx: Vec::new() },
+    )]));
+    let error = connect_refused(&mut server, pair_profile(&temp.0), initial);
+    assert_eq!(error.kind, ErrorKind::Ended);
+    let Some(Termination::Failed { stage: Stage::Validate, reason }) = &error.termination else { panic!("{:?}", error.termination) };
+    assert!(reason.contains("radio.rx.c1.stream") && reason.contains("RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c1 of timekeeper 1; a stream lives on one device"), "{reason}");
+    let kept = pair.kept.lock().unwrap();
+    assert_eq!(kept.len(), 2);
+    for fake in kept.iter() {
+        let calls = fake.calls();
+        assert!(calls.iter().any(|call| call.starts_with("set_subdev_spec ")), "the radio was built on this device: {calls:?}");
+        assert!(!calls.iter().any(|call| call.starts_with("apply ") || call.starts_with("rx_open ")), "{calls:?}");
+    }
 }
 
 #[test]
