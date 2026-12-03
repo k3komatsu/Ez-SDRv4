@@ -2514,6 +2514,71 @@ fn ea_07_rm_39_is_refused_at_connect_with_initial() {
     }
 }
 
+/// The default Mock profile over two X3xx devices: `devices: 2`, a receive layout on both and a recorder on each device's receive port. The four shared lists are removed (a one-entry list is refused with two devices, RM-28).
+fn two_device_mock_profile(dir: &Path) -> serde_json::Value {
+    let mut profile = ezsdr_server::default_profile(&dir.to_string_lossy());
+    let selector = profile["bindings"]["radio"]["selector"].as_object_mut().unwrap();
+    for key in ["master_clock_hz", "image", "links", "link_gbps"] {
+        selector.remove(key);
+    }
+    selector.insert("devices".to_owned(), json!(2));
+    selector.insert("rx".to_owned(), json!(["0:A:ubx:0", "1:A:ubx:0"]));
+    // A second recorder on receive port rx1: a stream with no link does not start (MR-7), so stream 1 runs only with one.
+    let mut rec1 = profile["bindings"]["rec"].clone();
+    rec1["selector"]["dir"] = json!(dir.join("rec1").to_string_lossy());
+    rec1["feed"]["port"]["port"] = json!("rx1");
+    profile["bindings"]["rec1"] = rec1;
+    let mut link1 = profile["placements"]["links"][0].clone();
+    link1["from"]["port"] = json!("rx1");
+    link1["to"]["component"] = json!("rec1");
+    profile["placements"]["links"].as_array_mut().unwrap().push(link1);
+    profile
+}
+
+#[test]
+fn ea_07_rm_39_is_refused_at_connect_with_initial_on_the_mock() {
+    // EA-7d, RM-39: the Mock twin of the UHD test above: with `devices: 2` a stream that holds a channel of each device fails the Run at Validate, naming the key. With one device the element
+    // `1:A:ubx:0` would be refused at assembly instead, so the Validate-stage reason also shows the count reached the parser.
+    let temp = TempDir::new("mock-rm39");
+    let mut server = greeted(&temp.0);
+    let error = connect_refused(&mut server, two_device_mock_profile(&temp.0), init_of("radio", vec![numbered(0, &[0, 1])], Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Ended);
+    let Some(Termination::Failed { stage: Stage::Validate, reason }) = &error.termination else { panic!("{:?}", error.termination) };
+    assert!(reason.contains("radio.rx.c1.stream") && reason.contains("RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c1 of timekeeper 1; a stream lives on one device"), "{reason}");
+}
+
+#[test]
+fn ea_07_a_mock_with_two_devices_runs_a_session() {
+    // MR-2, D-5: a Session on a Mock of two devices, one receive stream each, runs; its root is the simulation's `Arbitrary` epoch, the recorded profile holds the count and the layout, and the
+    // Mock writes no `device` section (that is the UHD Module's, UR-30).
+    let temp = TempDir::new("mock-two-devices");
+    let mut server = greeted(&temp.0);
+    let Response::Connected { now, root_epoch, effective, .. } = ok(handle(
+        &mut server,
+        Request::Connect { profile: Some(two_device_mock_profile(&temp.0)), lease: None, initial: init_of("radio", vec![numbered(0, &[0]), numbered(1, &[1])], Vec::new()) },
+        Vec::new(),
+    )) else {
+        panic!("connect")
+    };
+    assert_eq!(root_epoch, EpochRef::Arbitrary { set_by: "sim.run_start".to_owned() });
+    // Both initial streams were applied: stream 0 holds c0 (device 0) and stream 1 holds c1 (device 1).
+    assert_eq!(membership(&effective[&Ident::parse("radio").unwrap()], "rx"), vec![0, 1]);
+    ok(handle(&mut server, Request::Advance { to: None, by: Some(Duration::new(now.domain(), 60_000_000)) }, Vec::new()));
+    let (manifest, _) = finish(&mut server);
+    // Stream 1 ran: its SampleClock is registered with its first block (RM-25), and its segment holds c1 alone.
+    let streams: Vec<&str> = manifest.clocks.sample_clocks.iter().map(|record| record.stream.path()).collect();
+    assert_eq!(streams, ["radio/rx/s0", "radio/rx/s1"]);
+    let radio = EventSource::Node { node: ResourceId::parse("radio").unwrap() };
+    let segments = manifest.section(&radio, "ezsdr.radio.mock.segments").expect("the Mock's segments section").as_array().unwrap();
+    assert_eq!(
+        segments.iter().map(|row| (row["direction"].clone(), row["stream"].clone(), row["channels"].clone())).collect::<Vec<_>>(),
+        [(json!("rx"), json!(0), json!([0])), (json!("rx"), json!(1), json!([1]))]
+    );
+    let selector = &manifest.binding.body["bindings"]["radio"]["selector"];
+    assert_eq!((&selector["devices"], &selector["rx"]), (&json!(2), &json!(["0:A:ubx:0", "1:A:ubx:0"])), "{selector}");
+    assert!(!manifest.sections.iter().any(|section| section.name.as_str().ends_with("device")), "{:?}", manifest.sections.iter().map(|section| section.name.as_str()).collect::<Vec<_>>());
+}
+
 #[test]
 fn ea_09_the_configured_default_profile_is_used() {
     let temp = TempDir::new("configured-default");

@@ -146,7 +146,7 @@ fn ints_per_timekeeper(selector: &BTreeMap<Ident, Value>, name: &str, allowed: &
         .collect()
 }
 
-/// Reads the `x3xx` selector's layout and shared values for one timekeeper (RM-28); MockRadio's call.
+/// Reads the `x3xx` selector's layout and shared values for one timekeeper (RM-28): `from_selector_with` with one.
 pub fn from_selector(selector: &BTreeMap<Ident, Value>) -> Result<Layout, String> {
     from_selector_with(selector, 1)
 }

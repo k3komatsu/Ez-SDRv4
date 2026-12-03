@@ -3,7 +3,7 @@
 //! (design 33 D5). Board-derived values, and every comparable value but the repeat pair: the
 //! two Providers differ by design in their repeat constraints only, which are not the board's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ezsdr_kernel::binding::Binding;
 use ezsdr_kernel::id::{ModuleId, ResourceId};
@@ -309,4 +309,196 @@ fn s4a_both_providers_admit_what_one_10gbe_link_carries_and_refuse_the_rest_alik
             assert_eq!(reports[0], reports[1], "{direction} {first} + {second:?}: the Providers refuse alike");
         }
     }
+}
+
+// ------------------------------------------------ N = 2: MockRadio's `devices: 2` against the UHD Module over two fakes (8b-5b)
+
+/// The selector both Providers read, over `rx` and `tx`, with the extra keys `extra`.
+fn selector_of(rx: &[&str], tx: &[&str], extra: &[(&str, Value)]) -> BTreeMap<Ident, Value> {
+    let mut selector = ezsdr_acceptance::layout::x3xx_selector(rx, tx);
+    for (key, value) in extra {
+        selector.insert(Ident::parse(key).unwrap(), value.clone());
+    }
+    selector
+}
+
+fn ints(list: &[i64]) -> Value {
+    Value::List(list.iter().map(|n| Scalar::from(*n)).collect())
+}
+
+/// MockRadio's binding for `selector`, over two devices.
+fn mock_two(mut selector: BTreeMap<Ident, Value>) -> Binding {
+    selector.insert(Ident::parse("devices").unwrap(), Value::from(2));
+    mock_binding(selector)
+}
+
+/// The UHD Module's binding for `selector` over two devices `a` and `b`; device 1 is a follower, so both sources name it `external` (D-4).
+fn uhd_two(mut selector: BTreeMap<Ident, Value>) -> Binding {
+    let list = |values: [&str; 2]| Value::List(values.iter().map(|value| Scalar::from(*value)).collect());
+    selector.insert(Ident::parse("clock_source").unwrap(), list(["internal", "external"]));
+    selector.insert(Ident::parse("time_source").unwrap(), list(["internal", "external"]));
+    let mut binding = uhd_binding(selector);
+    binding.selector.insert(Ident::parse("args").unwrap(), list(["a", "b"]));
+    binding
+}
+
+/// The UHD Module over two fakes on one manual host clock, whose boards are `front_ends` (one slot each).
+fn uhd_radio(binding: &Binding, front_ends: [&'static str; 2]) -> Result<UhdRadio, ezsdr_kernel::module_api::ModuleError> {
+    let configs = front_ends.map(|front_end| FakeConfig { front_ends: vec![front_end], ..FakeConfig::default() }).to_vec();
+    let (_fakes, bundle) = FakeDevice::bundle_on(configs, &ezsdr_radio_uhd::HostClock::manual());
+    UhdRadio::from_binding(binding, bundle)
+}
+
+fn key_of(name: &str) -> Key {
+    Key::parse(name).unwrap()
+}
+
+/// The capability keys D3 compares, in the channel and stream forms of a layout with `channels` channels in each direction.
+fn two_device_keys(channels: usize) -> Vec<String> {
+    let mut keys: Vec<String> =
+        BOARD_KEYS.iter().filter(|name| !name.contains(".s0.")).flat_map(|name| (0..channels).map(move |c| name.replace(".c0.", &format!(".c{c}.")))).collect::<BTreeSet<_>>().into_iter().collect();
+    for c in 0..channels {
+        keys.extend(["rx", "tx"].map(|direction| format!("radio.{direction}.s{c}.sample_rate_hz")));
+        keys.extend(["rx", "tx"].map(|direction| format!("radio.{direction}.c{c}.stream")));
+    }
+    keys
+}
+
+/// Every key of `two_device_keys` is declared by both Providers, with one value; the children of the trees are equal but for the resource id.
+fn assert_described_alike(mock: &MockRadio, uhd: &UhdRadio, channels: usize, what: &str) {
+    for name in two_device_keys(channels) {
+        let (m, u) = (mock.instance().tree.capabilities.get(&key_of(&name)), uhd.instance().tree.capabilities.get(&key_of(&name)));
+        assert!(m.is_some() && u.is_some(), "{what}: `{name}` is declared by both Providers");
+        assert_eq!(m, u, "{what}: `{name}` differs between MockRadio and the UHD Module");
+    }
+    let shape = |provider: &dyn Provider| {
+        let tree = &provider.instance().tree;
+        tree.children.iter().map(|child| (child.id.path().strip_prefix(tree.id.path()).unwrap().to_owned(), child.kind.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(shape(mock), shape(uhd), "{what}: the stream nodes");
+}
+
+#[test]
+fn d3_two_devices_the_two_providers_describe_the_layout_alike() {
+    // RM-28: a UBX on device 0 and a CBX on device 1, receive listed in the reverse of device order. The board makes the numbering observable: the list position is the channel number,
+    // so receive c0 is device 1's CBX and c1 device 0's UBX, and transmit c0 is the UBX and c1 the CBX, on both Providers.
+    let selector = selector_of(&["1:A:cbx:0", "0:A:ubx:0"], &["0:A:ubx:0", "1:A:cbx:0"], &[]);
+    let mock = MockRadio::from_binding(&mock_two(selector.clone())).unwrap();
+    let uhd = uhd_radio(&uhd_two(selector), ["UBX", "CBX-120"]).unwrap();
+    assert_described_alike(&mock, &uhd, 2, "ubx + cbx");
+    for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
+        let capabilities = &provider.instance().tree.capabilities;
+        for (name, phase, hz) in [("rx.c0", "random", 2.45e9), ("rx.c1", "random_unless_timed_tune", 1e9), ("tx.c0", "random_unless_timed_tune", 1e9), ("tx.c1", "random", 2.45e9)] {
+            assert_eq!(capabilities[&key_of(&format!("radio.{name}.phase_behavior_on_retune"))], CapabilityValue::One { value: Scalar::from(phase) }, "{name}");
+            assert_eq!(default_of(provider, &format!("radio.{name}.frequency_hz")), Value::num(hz).unwrap(), "{name}");
+        }
+    }
+    // S12: a device that no element names. A fresh device 1 holds a UBX (the CBX above would not match this layout), and the layout is a UBX on device 1 in both directions.
+    let reference_only = selector_of(&["1:A:ubx:0"], &["1:A:ubx:0"], &[]);
+    let mock = MockRadio::from_binding(&mock_two(reference_only.clone())).unwrap();
+    let uhd = uhd_radio(&uhd_two(reference_only), ["UBX", "UBX"]).unwrap();
+    assert_described_alike(&mock, &uhd, 1, "device 0 named by no element");
+    for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
+        let capabilities = &provider.instance().tree.capabilities;
+        assert!(capabilities.contains_key(&key_of("radio.rx.c0.stream")) && !capabilities.contains_key(&key_of("radio.rx.c1.stream")));
+    }
+}
+
+/// `provider`'s `coerce` of `constraints`: the rejected `(key, reason)` pairs and the applied values.
+fn coerced(provider: &dyn Provider, constraints: &[(&str, Constraint)]) -> (Vec<(Key, String)>, BTreeMap<Key, Value>) {
+    let request = Requested { resource: provider.instance().id.clone(), constraints: constraints.iter().map(|(name, constraint)| (key_of(name), constraint.clone())).collect() };
+    let report = provider.coerce(&request).unwrap();
+    (report.rejected.iter().map(|refusal| (refusal.key.clone(), refusal.reason.clone())).collect(), report.applied)
+}
+
+fn is(value: Scalar) -> Constraint {
+    Constraint::Eq { value }
+}
+
+fn rate(hz: f64) -> Constraint {
+    is(Scalar::try_from(hz).unwrap())
+}
+
+#[test]
+fn d3_two_devices_the_two_providers_refuse_and_admit_alike() {
+    // RM-31, RM-32, RM-39 are one shared judgement, so equal answers alone would also pass a shared wrong one: each row names the expected rejections and applied values.
+    // Receive is listed in the reverse of device order: receive c0 is device 1's, c1 device 0's; transmit c0 is device 0's, c1 device 1's. A pairing of receive and transmit by channel number
+    // (rather than by device and slot) would give RM-31 the wrong answers below.
+    let (rx, tx) = (["1:A:ubx:0", "0:A:ubx:0"], ["0:A:ubx:0", "1:A:ubx:0"]);
+    let links = |gbps: &[i64]| selector_of(&rx, &tx, &[("link_gbps", ints(gbps))]);
+    let both = |selector: BTreeMap<Ident, Value>| (MockRadio::from_binding(&mock_two(selector.clone())).unwrap(), uhd_radio(&uhd_two(selector), ["UBX", "UBX"]).unwrap());
+    let (mock, uhd) = both(selector_of(&rx, &tx, &[]));
+    let rm39 = "RM-39: rx stream s0 holds channel c0 of timekeeper 1 and channel c1 of timekeeper 0; a stream lives on one device";
+    let rm31 = "RM-31: receive channel c0 of `ubx` cannot use antenna TX/RX while transmit channel c1 is in a stream";
+    type Case = (&'static str, Vec<(&'static str, Constraint)>, Vec<(&'static str, &'static str)>, Vec<(&'static str, Value)>);
+    let cases: Vec<Case> = vec![
+        // (a) one stream across the devices: refused on the key of the channel on the other device; c0's stream is applied.
+        ("a", vec![("radio.rx.c0.stream", is(Scalar::from(0))), ("radio.rx.c1.stream", is(Scalar::from(0)))], vec![("radio.rx.c1.stream", rm39)], vec![("radio.rx.c0.stream", Value::from(0))]),
+        // (b) one stream on each device: admitted.
+        (
+            "b",
+            vec![("radio.rx.c0.stream", is(Scalar::from(0))), ("radio.rx.c1.stream", is(Scalar::from(1)))],
+            vec![],
+            vec![("radio.rx.c0.stream", Value::from(0)), ("radio.rx.c1.stream", Value::from(1))],
+        ),
+        // (c) RM-31 on device 1 slot A: transmit c1 (device 1) in a stream, receive c0 (device 1) on `TX/RX`.
+        ("c", vec![("radio.tx.c1.stream", is(Scalar::from(0))), ("radio.rx.c0.antenna", is(Scalar::from("TX/RX")))], vec![("radio.rx.c0.antenna", rm31)], vec![("radio.tx.c1.stream", Value::from(0))]),
+        // (d) the same on device 0's receive channel c1: device 0's transmit is in no stream, so it is admitted (RM-31 is per device and slot).
+        (
+            "d",
+            vec![("radio.tx.c1.stream", is(Scalar::from(0))), ("radio.rx.c1.antenna", is(Scalar::from("TX/RX")))],
+            vec![],
+            vec![("radio.tx.c1.stream", Value::from(0)), ("radio.rx.c1.antenna", Value::from("TX/RX"))],
+        ),
+    ];
+    for (name, constraints, rejected, applied) in &cases {
+        let (m, u) = (coerced(&mock, constraints), coerced(&uhd, constraints));
+        assert_eq!(m, u, "{name}: the two Providers answer alike");
+        let want_rejected: Vec<(Key, String)> = rejected.iter().map(|(k, r)| (key_of(k), (*r).to_owned())).collect();
+        assert_eq!(m.0, want_rejected, "{name}: rejected");
+        for (k, v) in applied {
+            assert_eq!(m.1.get(&key_of(k)), Some(v), "{name}: applied `{k}`");
+        }
+        for (k, _) in rejected {
+            assert!(!m.1.contains_key(&key_of(k)), "{name}: `{k}` is not applied");
+        }
+    }
+    // (e) RM-32 over asymmetric links, both orders: the cap is the least link, 1 GbE = 100 MB/s. 20 MS/s on each of two streams is 160 MB/s; one stream alone is 80 MB/s.
+    for gbps in [[1, 10], [10, 1]] {
+        let (mock, uhd) = both(links(&gbps));
+        let two_streams =
+            [("radio.rx.c0.stream", is(Scalar::from(0))), ("radio.rx.c1.stream", is(Scalar::from(1))), ("radio.rx.s0.sample_rate_hz", rate(20e6)), ("radio.rx.s1.sample_rate_hz", rate(20e6))];
+        let alone = [("radio.rx.c0.stream", is(Scalar::from(0))), ("radio.rx.s0.sample_rate_hz", rate(20e6))];
+        for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
+            let (rejected, applied) = coerced(provider, &two_streams);
+            assert_eq!(rejected, [(key_of("radio.rx.s0.sample_rate_hz"), "RM-32: rx needs 160000000 B/s, one link carries 100000000".to_owned())], "{gbps:?}");
+            assert!(!applied.contains_key(&key_of("radio.rx.s0.sample_rate_hz")));
+            let (rejected, applied) = coerced(provider, &alone);
+            assert!(rejected.is_empty(), "{gbps:?}: {rejected:?}");
+            assert_eq!(applied[&key_of("radio.rx.s0.sample_rate_hz")], Value::num(20e6).unwrap(), "{gbps:?}");
+        }
+        assert_eq!(coerced(&mock, &two_streams), coerced(&uhd, &two_streams), "{gbps:?}");
+    }
+}
+
+#[test]
+fn d3_two_devices_the_two_providers_refuse_a_layout_alike() {
+    let layout = ["0:A:ubx:0", "1:A:ubx:0"];
+    let strip = |message: String| message.strip_prefix("MR-2: ").or_else(|| message.strip_prefix("UR-5: ")).unwrap_or_else(|| panic!("{message}")).to_owned();
+    let refusals = |selector: BTreeMap<Ident, Value>| {
+        let mock = MockRadio::from_binding(&mock_two(selector.clone())).err().expect("MockRadio refuses").message;
+        let uhd = uhd_radio(&uhd_two(selector), ["UBX", "UBX"]).err().expect("the UHD Module refuses").message;
+        (strip(mock), strip(uhd))
+    };
+    // An element that names device 2, and a shared list of one entry: one text, the count named.
+    let (mock, uhd) = refusals(selector_of(&["2:A:ubx:0"], &[], &[]));
+    assert_eq!(mock, uhd);
+    assert!(mock.contains("names timekeeper 2; this binding has 2 device(s), numbered 0 to 1"), "{mock}");
+    let (mock, uhd) = refusals(selector_of(&layout, &layout, &[("link_gbps", ints(&[10]))]));
+    assert_eq!(mock, uhd);
+    assert_eq!(mock, "the layout's `link_gbps` has 1 entries; this binding has 2 timekeepers, one entry each");
+    // The UHD Module has no `devices`: the device count is `args`.
+    let with_devices = selector_of(&layout, &layout, &[("devices", Value::from(2))]);
+    let message = uhd_radio(&uhd_two(with_devices), ["UBX", "UBX"]).err().expect("the UHD Module refuses `devices`").message;
+    assert_eq!(message, "UR-5: unsupported selector key `devices`");
 }

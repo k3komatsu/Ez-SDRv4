@@ -446,7 +446,7 @@ fn mr_02_from_binding_refusals() {
     b = binding("x3xx");
     b.selector.insert(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0"), Scalar::from("0:A:ubx:0")]));
     assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("position 1 repeats"), "the repeated pair is refused");
-    // The Mock has one timekeeper (RM-28): timekeeper 1 is refused with the count the parser was given.
+    // The Mock has one timekeeper by default (RM-28; `devices` raises it): timekeeper 1 is refused with the count the parser was given.
     b = binding("x3xx");
     b.selector.insert(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("1:A:ubx:0")]));
     assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("names timekeeper 1; this binding has 1 device(s), numbered 0 to 0"), "timekeeper 1 is refused");
@@ -524,6 +524,132 @@ fn mr_02_from_binding_refusals() {
     b = binding("x3xx");
     b.selector.clear();
     assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("needs `rx`"));
+}
+
+/// An `x3xx` Mock binding over the layout `rx`/`tx` with the extra selector keys `extra` (`devices` among them).
+fn devices_binding(rx: &[&str], tx: &[&str], extra: &[(&str, Value)]) -> Binding {
+    let mut b = binding("x3xx");
+    b.selector = layout_support::mock_x3xx_selector("mock", rx, tx);
+    for (name, value) in extra {
+        b.selector.insert(Ident::parse(name).unwrap(), value.clone());
+    }
+    b
+}
+
+fn texts(list: &[&str]) -> Value {
+    Value::List(list.iter().map(|text| Scalar::from(*text)).collect())
+}
+
+fn ints(list: &[i64]) -> Value {
+    Value::List(list.iter().map(|n| Scalar::from(*n)).collect())
+}
+
+fn refusal(b: &Binding) -> String {
+    MockRadio::from_binding(b).err().expect("the binding is refused").message
+}
+
+const TWO: [&str; 2] = ["0:A:ubx:0", "1:A:ubx:0"];
+
+#[test]
+fn mr_02_devices_2_admits_a_layout_over_two_devices() {
+    // MR-2, RM-28: `devices: 2` is the count the layout parser is given, so device 1 is named and the channels run across the devices in layout order.
+    let radio = MockRadio::from_binding(&devices_binding(&TWO, &TWO, &[("devices", Value::from(2))])).unwrap();
+    let capabilities = &radio.instance().tree.capabilities;
+    let stream = ezsdr_kernel::spec::CapabilityValue::Range { min: Scalar::from(-1), max: Scalar::from(1) };
+    for name in ["radio.rx.c0.stream", "radio.rx.c1.stream", "radio.tx.c0.stream", "radio.tx.c1.stream"] {
+        assert_eq!(capabilities[&key(name)], stream, "{name}");
+    }
+    assert!(!capabilities.contains_key(&key("radio.rx.c2.stream")) && !capabilities.contains_key(&key("radio.tx.c2.stream")));
+    // An element naming device 2 is refused with the count (the boundary is `>=`).
+    let message = refusal(&devices_binding(&["2:A:ubx:0"], &[], &[("devices", Value::from(2))]));
+    assert!(message.starts_with("MR-2: ") && message.contains("names timekeeper 2; this binding has 2 device(s), numbered 0 to 1"), "{message}");
+}
+
+#[test]
+fn mr_02_a_device_no_element_names_is_admitted() {
+    // RM-28: a device that no element names (a reference-only device) is admitted, as the UHD Module admits it.
+    let radio = MockRadio::from_binding(&devices_binding(&["1:A:ubx:0"], &[], &[("devices", Value::from(2))])).unwrap();
+    let capabilities = &radio.instance().tree.capabilities;
+    assert!(capabilities.contains_key(&key("radio.rx.c0.stream")) && !capabilities.contains_key(&key("radio.rx.c1.stream")));
+    let report = radio.coerce(&request(&[("radio.rx.c0.stream", eq(Scalar::from(0)))])).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    assert_eq!(report.applied[&key("radio.rx.c0.stream")], Value::from(0));
+    // Three devices, one front end on device 0 and a valid three-entry list: only the count the key gives admits the list (a count inferred from the elements is one).
+    let b = devices_binding(&["0:A:ubx:0"], &[], &[("devices", Value::from(3)), ("link_gbps", ints(&[1, 1, 10]))]);
+    assert!(MockRadio::from_binding(&b).is_ok(), "{:?}", MockRadio::from_binding(&b).err());
+}
+
+#[test]
+fn mr_02_devices_2_shared_lists_have_one_entry_per_device() {
+    // RM-28: each shared list is absent or has one entry per device; the reason is the shared parser's.
+    let with = |extra: &[(&str, Value)]| devices_binding(&TWO, &TWO, extra);
+    let devices = ("devices", Value::from(2));
+    let message = refusal(&with(&[devices.clone(), ("link_gbps", ints(&[10]))]));
+    assert_eq!(message, "MR-2: the layout's `link_gbps` has 1 entries; this binding has 2 timekeepers, one entry each");
+    for (name, list) in [("link_gbps", ints(&[10, 10])), ("image", texts(&["hg", "xg"])), ("links", ints(&[1, 2])), ("master_clock_hz", ints(&[200_000_000, 200_000_000]))] {
+        let b = with(&[devices.clone(), (name, list)]);
+        assert!(MockRadio::from_binding(&b).is_ok(), "{name}: {:?}", MockRadio::from_binding(&b).err());
+    }
+    // Without `devices` the same two-entry list is refused: the count is one.
+    let message = refusal(&with(&[("link_gbps", ints(&[10, 10]))]));
+    assert!(message.contains("`link_gbps` has 2 entries; this binding has 1 timekeepers"), "{message}");
+}
+
+#[test]
+fn mr_02_devices_2_still_refuses_the_uhd_keys() {
+    // MR-2, P4: the Mock models no source or `args`; `devices` does not admit them.
+    for (name, value) in [("args", texts(&["a", "b"])), ("clock_source", texts(&["internal", "external"])), ("time_source", texts(&["internal", "external"]))] {
+        let message = refusal(&devices_binding(&TWO, &TWO, &[("devices", Value::from(2)), (name, value)]));
+        assert_eq!(message, format!("MR-2: unsupported selector key `{name}`"));
+    }
+}
+
+#[test]
+fn mr_02_devices_is_an_int_1_to_64_on_x3xx_only() {
+    // MR-2: one Int in 1..=64, checked as an i64 before any cast. Every case carries the same valid front end, so only the key can be what is refused.
+    let layout = ["63:A:ubx:0"];
+    let build = |value: Value| devices_binding(&layout, &[], &[("devices", value)]);
+    assert!(MockRadio::from_binding(&build(Value::from(64))).is_ok());
+    for (what, value) in [
+        ("65", Value::from(65)),
+        ("0", Value::from(0)),
+        ("-1", Value::from(-1)),
+        ("i64::MAX", Value::from(i64::MAX)),
+        ("2^32 + 1", Value::from(4_294_967_297)),
+        ("\"2\"", Value::from("2")),
+        ("2.0", Value::num(2.0).unwrap()),
+        ("true", Value::from(true)),
+        ("[2]", ints(&[2])),
+    ] {
+        assert_eq!(refusal(&build(value)), "MR-2: selector `devices` must be an Int in 1..=64", "{what}");
+    }
+    // `devices: 1` is the default.
+    let one = ("link_gbps", ints(&[1]));
+    let (explicit, implicit) = (devices_binding(&["0:A:ubx:0"], &[], &[("devices", Value::from(1)), one.clone()]), devices_binding(&["0:A:ubx:0"], &[], &[one]));
+    assert_eq!(MockRadio::from_binding(&explicit).unwrap().instance(), MockRadio::from_binding(&implicit).unwrap().instance());
+    // `ideal` has no devices.
+    let mut ideal = binding("ideal");
+    ideal.selector.insert(Ident::parse("devices").unwrap(), Value::from(2));
+    assert!(refusal(&ideal).contains("unsupported selector key `devices`"));
+}
+
+#[test]
+fn rm_39_a_mock_with_two_devices_refuses_a_stream_across_them() {
+    // RM-39 through the Mock's own `coerce`: the refusal is on the key of the channel on the other device, with the shared text, and nothing of that stream is applied.
+    let radio = MockRadio::from_binding(&devices_binding(&TWO, &TWO, &[("devices", Value::from(2))])).unwrap();
+    let report = radio.coerce(&request(&[("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(0)))])).unwrap();
+    assert_eq!(report.rejected.len(), 1, "{:?}", report.rejected);
+    assert_eq!(report.rejected[0].key, key("radio.rx.c1.stream"));
+    assert_eq!(report.rejected[0].reason, "RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c1 of timekeeper 1; a stream lives on one device");
+    assert!(report.applied.contains_key(&key("radio.rx.c0.stream")) && !report.applied.contains_key(&key("radio.rx.c1.stream")));
+    // The same two channels in two streams are admitted.
+    let report = radio.coerce(&request(&[("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(1)))])).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    // Two channels of device 0 in one stream, device 1's in another: admitted (RM-39 is per device, not per channel pair).
+    let radio = MockRadio::from_binding(&devices_binding(&["0:A:ubx:0", "0:B:ubx:0", "1:A:ubx:0"], &[], &[("devices", Value::from(2))])).unwrap();
+    let report = radio.coerce(&request(&[("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(0))), ("radio.rx.c2.stream", eq(Scalar::from(1)))])).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    assert_eq!(report.applied[&key("radio.rx.c1.stream")], Value::from(0));
 }
 
 #[test]

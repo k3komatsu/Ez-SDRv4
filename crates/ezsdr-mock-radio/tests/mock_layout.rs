@@ -531,6 +531,53 @@ fn mr_39_each_receive_stream_declares_and_runs_its_own_clock() {
 }
 
 #[test]
+fn mr_02_streams_of_two_devices_start_at_one_instant_aligned() {
+    // MR-2, KL-16: the devices of one Mock share one clock exactly, so a stream on each device started at one instant begins at that instant and runs at the same sample positions.
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1)))];
+    let selector = [("devices", count(2)), ("rx_test_pattern", Value::from("ramp".to_owned()))];
+    let mut harness = built(Layout {
+        profile: "x3xx",
+        id: "mock",
+        rx: elements(&["0:A:ubx:0", "1:A:ubx:0"]),
+        tx: elements(&["0:A:ubx:0"]),
+        selector: &selector,
+        constraints: &constraints,
+        env: &[],
+        ports: &["rx0", "rx1"],
+    });
+    assert_ne!(T0, 0);
+    harness.arm_start(T0).unwrap();
+    harness.step(T0 + 3_999_001).unwrap();
+    let (first, second) = (harness.blocks("rx0"), harness.blocks("rx1"));
+    assert_eq!((first.len(), second.len()), (2, 2), "two blocks on each port");
+    let records = (harness.clocks_of("mock/rx/s0"), harness.clocks_of("mock/rx/s1"));
+    assert_eq!((records.0.len(), records.1.len()), (1, 1));
+    let (r0, r1) = (&records.0[0], &records.1[0]);
+    assert_ne!(r0.domain, r1.domain);
+    assert_eq!((r0.root_ticks_per_tick, r1.root_ticks_per_tick), (Rational::new(1000, 1).unwrap(), Rational::new(1000, 1).unwrap()));
+    // A header's ticks are in its own stream clock: convert each through its record to the root.
+    let on_root = |record: &SampleClockRecord, block: &BlockRef| {
+        let header = block.header();
+        assert_eq!(header.first_sample_time.domain(), record.domain);
+        record.origin.ticks_in(ROOT).unwrap() + header.first_sample_time.ticks_in(record.domain).unwrap() * 1_000
+    };
+    // Each clock's origin is the requested instant and each first block is at its tick 0 (a clock one sample early with the headers one sample late would convert alike).
+    let first_tick = |block: &BlockRef| block.header().first_sample_time.ticks_in(block.header().first_sample_time.domain()).unwrap();
+    assert_eq!((r0.origin.ticks_in(ROOT).unwrap(), r1.origin.ticks_in(ROOT).unwrap()), (T0, T0), "both clocks start at the requested instant");
+    assert_eq!((first_tick(&first[0]), first_tick(&second[0])), (0, 0));
+    assert_eq!((on_root(r0, &first[0]), on_root(r1, &second[0])), (T0, T0), "both streams begin at the requested instant");
+    // Each stream's second block follows its own first block.
+    let (len0, len1) = (first[0].header().len, second[0].header().len);
+    assert!(len0 != 0 && len1 != 0);
+    assert_eq!((first_tick(&first[1]), first_tick(&second[1])), (i64::from(len0), i64::from(len1)));
+    assert_eq!((on_root(r0, &first[1]), on_root(r1, &second[1])), (T0 + i64::from(len0) * 1_000, T0 + i64::from(len1) * 1_000), "each second block is one first-block length after the first");
+    // The ramp's `re` is the stream tick: the same nonzero value at the same instant on both devices.
+    let expected = len0 as f32 / 65_536.0;
+    assert_eq!((block_sample(&first[1], 0, 0).0, block_sample(&second[1], 0, 0).0), (expected, len1 as f32 / 65_536.0));
+    assert_eq!(len0, len1, "the two streams run at one rate");
+}
+
+#[test]
 fn mr_13_a_stream_s_block_channels_follow_its_channel_set() {
     // A stream of channels {0, 2}: its block has two channels, the set's smallest first
     // (RM-3), and the ramp pattern's `im` is the block position, not the logical number
@@ -771,6 +818,46 @@ fn mr_31_a_layout_instance_joins_simulation_channel() {
 }
 
 #[test]
+fn mr_31_a_coupling_names_logical_channels_across_devices() {
+    // CH-1, MR-31: a coupling names a logical channel, never a device. With `devices: 2`, transmit c0 (device 0) into receive c1 (device 1) is heard on c1 and not on c0.
+    let constraints = [
+        ("radio.rx.c0.stream", eq(Scalar::from(0))),
+        ("radio.rx.c1.stream", eq(Scalar::from(1))),
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(2_000_000.0).unwrap())),
+        ("radio.rx.s1.sample_rate_hz", eq(Scalar::try_from(2_000_000.0).unwrap())),
+        ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(2_000_000.0).unwrap())),
+    ];
+    let env = [("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":1,"gain_db":0.0,"delay_ns":0}]}))];
+    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 100]);
+    let devices = [("devices", count(2))];
+    let mut harness = built_with_inputs(
+        Layout {
+            profile: "x3xx",
+            id: "mock",
+            rx: elements(&["0:A:ubx:0", "1:A:ubx:0"]),
+            tx: elements(&["0:A:ubx:0", "1:A:ubx:0"]),
+            selector: &devices,
+            constraints: &constraints,
+            env: &env,
+            ports: &["rx0", "rx1"],
+        },
+        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+    );
+    harness.arm_start(T0).unwrap();
+    harness.step(T0 + 2_100_001).unwrap();
+    let origin = T0 + 20_000_000;
+    let tx = harness.clocks_of("mock/tx/s0").last().unwrap().domain;
+    harness.push(burst_with_waveform("mock/tx/s0", tx, origin / 500, waveform));
+    harness.step(T0 + 10_000_000).unwrap();
+    harness.step(origin + 10_000_000).unwrap();
+    let heard = |blocks: &[BlockRef]| blocks.iter().map(|block| (0..block.header().len as usize).filter(|&sample| block_sample(block, 0, sample) != (0.0, 0.0)).count()).sum::<usize>();
+    let (on_c0, on_c1) = (harness.blocks("rx0"), harness.blocks("rx1"));
+    assert!(!on_c0.is_empty() && !on_c1.is_empty(), "both receive streams delivered blocks");
+    assert_eq!((heard(&on_c0), heard(&on_c1)), (0, 100), "the transmission reaches receive c1 only");
+}
+
+#[test]
 fn mr_19_a_refusal_on_rx1_names_its_own_stream_node() {
     // RM-38, MR-28: the event's source is the stream node of the port whose link is full, and the
     // other stream keeps its gapless blocks.
@@ -816,7 +903,9 @@ fn mr_21_a_fault_cuts_the_lowest_running_receive_stream() {
         .map(|event| (event.source.clone(), RxOverflowPayload::from_payload(&event.payload).unwrap().lost))
         .collect();
     assert_eq!(overflows, [(node_src("mock/rx/s0"), gap_samples() as u64)]);
-    assert!(harness.headers("rx1").iter().all(|header| !header.flags.contains(BlockFlags::GAP_BEFORE)));
+    let slow = harness.headers("rx1");
+    assert!(!slow.is_empty(), "the unaffected stream delivered blocks");
+    assert!(slow.iter().all(|header| !header.flags.contains(BlockFlags::GAP_BEFORE)));
     // The lowest stream is not running there: the fault cuts the one that is.
     let mut alone =
         built(Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &[("radio.rx.c1.stream", eq(Scalar::from(1)))], env: &env, ports: &["rx1"] });
@@ -834,7 +923,9 @@ fn mr_21_a_fault_cuts_the_lowest_running_receive_stream() {
     let after = fast.iter().find(|header| header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap() == 3_000).expect("the block after the loss");
     assert!(after.flags.contains(BlockFlags::GAP_BEFORE | BlockFlags::SEQ_DISCONTINUITY));
     assert!(!after.flags.contains(BlockFlags::RESTARTED));
-    assert!(lost.headers("rx1").iter().all(|header| !header.flags.contains(BlockFlags::SEQ_DISCONTINUITY | BlockFlags::GAP_BEFORE)));
+    let slow = lost.headers("rx1");
+    assert!(!slow.is_empty(), "the unaffected stream delivered blocks");
+    assert!(slow.iter().all(|header| !header.flags.contains(BlockFlags::SEQ_DISCONTINUITY | BlockFlags::GAP_BEFORE)));
     alone.arm_start(T0).unwrap();
     alone.step(T0 + (1_000 + gap_samples() + 1_999) * 1_000 + 1).unwrap();
     let faults = alone.section("faults");
@@ -845,6 +936,47 @@ fn mr_21_a_fault_cuts_the_lowest_running_receive_stream() {
     // The overflow travels on the handle of the stream the fault cut (MR-37, MR-28).
     let overflows: Vec<_> = alone.events().into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).map(|event| event.source.clone()).collect();
     assert_eq!(overflows, [node_src("mock/rx/s1")]);
+}
+
+#[test]
+fn mr_21_a_fault_cuts_the_lowest_running_receive_stream_across_two_devices() {
+    // MR-21 with `devices: 2` and one receive stream on each device, device 1 holding the lower-numbered stream (c0): the fault cuts the lowest running stream, not the lowest device, and the
+    // other stream keeps delivering contiguous samples across it.
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1)))];
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" }]))];
+    let devices = [("devices", count(2))];
+    let mut harness = built(Layout {
+        profile: "x3xx",
+        id: "mock",
+        rx: elements(&["1:A:ubx:0", "0:A:ubx:0"]),
+        tx: elements(&["0:A:ubx:0"]),
+        selector: &devices,
+        constraints: &constraints,
+        env: &env,
+        ports: &["rx0", "rx1"],
+    });
+    harness.arm_start(T0).unwrap();
+    // The link keeps 64 blocks, so the ports are drained in 20 ms stages.
+    let end = T0 + (1_000 + gap_samples() + 1_999) * 1_000 + 1;
+    let (mut cut, mut kept, mut at) = (Vec::new(), Vec::new(), T0);
+    while at < end {
+        at = (at + 20_000_000).min(end);
+        harness.step(at).unwrap();
+        cut.extend(harness.headers("rx0"));
+        kept.extend(harness.headers("rx1"));
+    }
+    let faults = harness.section("faults");
+    assert_eq!((faults[0]["applied"].clone(), faults[0]["lost"].clone()), (serde_json::json!(true), serde_json::json!(gap_samples())));
+    assert!(cut.iter().any(|header| header.flags.contains(BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED)), "stream 0 (device 1) restarted");
+    let overflows: Vec<_> = harness.events().into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).map(|event| event.source.clone()).collect();
+    assert_eq!(overflows, [node_src("mock/rx/s0")]);
+    // Stream 1 (device 0) is one run of blocks from sample 0 to past the fault's restart, no gap.
+    let tick = |header: &BlockHeader| header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap();
+    assert_eq!(tick(&kept[0]), 0);
+    assert!(kept.windows(2).all(|pair| tick(&pair[1]) == tick(&pair[0]) + i64::from(pair[0].len)), "contiguous sample indices: {kept:?}");
+    assert!(kept.iter().all(|header| !header.flags.contains(BlockFlags::GAP_BEFORE)), "{kept:?}");
+    let last = kept.last().unwrap();
+    assert!(tick(last) + i64::from(last.len) > 1_000 + gap_samples(), "stream 1 delivered past the restart: {kept:?}");
 }
 
 #[test]

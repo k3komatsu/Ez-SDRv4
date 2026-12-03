@@ -385,6 +385,7 @@ A1=addr=192.168.40.36; A2=addr=192.168.47.37
 - 8b-2・#124・#128・TXP B3′ は 2026-12-01 に着地（記録 `plan/phase8b/reviews/8b2-*`，`n124-*`，`n128-*`，`plan/phase8/reviews/txpb3-*`）．
 - 8b-3 は 2026-12-02 に着地（一つの PPS の縁で全装置の時刻を入れる．記録 `plan/phase8b/reviews/8b3-*`，gate `plan/phase8/reviews/8b3-gate.json`，決定は §10.1．D1 は実機で PASS，D2 は次の bench）．
 - 8b-4 は 2026-12-03 に着地（一つの binding が N ≥ 2 台の X3xx を開く．記録 `plan/phase8b/reviews/8b4-*`，gate `plan/phase8/reviews/8b4-gate.json`．KL-49〜51 と KL-1/2/6/15 は owner の文．Sol の code review の major〈一台の喪失で健全な handle も保持される〉は F2〈§3.4〉で却下：Python client では拒否された connect で server の process が終わる．`hw_bundle_receive_two_devices` と N = 2 の server connect は次の bench：`plan/phase8/bench.md` の末尾）．
+- 8b-5 は 2026-12-03 に着地（MockRadio の `x3xx` binding が selector の鍵 `devices` で N 台を表す．時計は一つで共有，device_lost は Mock 全体を終える，`args`・`clock_source`・`time_source` は拒否のまま，root は任意（owner Q1〜Q5，m4，m6，C5）．RM-32 は全装置の和を最も遅い link と比べる〈装置ごとの比較は #130〉．記録 `plan/phase8b/reviews/8b5-*`，gate `plan/phase8/reviews/8b5-gate.json`．KL-14 と KL-16 は owner の文．1 回目の gate は 8b-4 の rehearsal の競合（#131）で FAIL，カウンタと一度の 200 ms の待ちで直して再 gate PASS）．
 
 ## 11. Fable の指摘の扱い
 

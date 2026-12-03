@@ -6980,8 +6980,18 @@ struct ReadFails {
     front_end: bool,
     /// Once this many receive calls have returned samples, every later one answers `lost: true` (0: never).
     lost_after_blocks: usize,
-    blocks: std::sync::atomic::AtomicUsize,
+    /// The receive calls that have returned samples (shared, so that another device's wrapper can wait on it).
+    blocks: Arc<std::sync::atomic::AtomicUsize>,
+    /// When set, the loss waits for this device's `blocks` to hold at least two: its reader has then published its first block (it is back in `rx_recv` for the next), so the order of a loss and
+    /// that first block is made by construction, not by which thread runs first.
+    peer_blocks: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    /// Whether the one pause before a gated loss has been made.
+    waited: std::sync::atomic::AtomicBool,
 }
+
+/// How long a gated loss pauses for the peer's recorder to read what the peer's reader published (a thread no device wrapper can observe).
+// shortcut: a heuristic pause, not an observed order; if this test flakes under load again, give the rehearsal harness a recorder-count hook and wait on it instead (#131).
+const PEER_RECORDER_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Device for ReadFails {
     fn describe(&self) -> Json {
@@ -7051,7 +7061,12 @@ impl Device for ReadFails {
         self.inner.rx_stop(s)
     }
     fn rx_recv(&self, s: usize, n: usize, t: Wall, one_packet: bool) -> ezsdr_radio_uhd::RxRecv {
-        if self.lost_after_blocks > 0 && self.blocks.load(std::sync::atomic::Ordering::SeqCst) >= self.lost_after_blocks {
+        let peer_delivered = self.peer_blocks.as_ref().is_none_or(|peer| peer.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        if self.lost_after_blocks > 0 && peer_delivered && self.blocks.load(std::sync::atomic::Ordering::SeqCst) >= self.lost_after_blocks {
+            // The peer's reader has published its blocks; its recorder reads them on another thread, which this device cannot see, so the loss waits that thread out (the wait is bounded: one pause).
+            if self.peer_blocks.is_some() && !self.waited.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(PEER_RECORDER_PAUSE);
+            }
             return ezsdr_radio_uhd::RxRecv::Failed(ezsdr_radio_uhd::DeviceError { lost: true, message: "fake: the device is gone (after its first blocks)".to_owned(), device: None });
         }
         let got = self.inner.rx_recv(s, n, t, one_packet);
@@ -7091,7 +7106,8 @@ fn ur_05_a_serial_read_that_fails_refuses() {
     // UR-5: a serial that cannot be read is refused with the device's own reason, and the
     // refusal comes before any write — the sound device behind the wrapper sees nothing.
     let inner = fake(FakeConfig { serial: "DUP5-T4".to_owned(), ..FakeConfig::default() });
-    let device: Arc<dyn Device> = Arc::new(ReadFails { inner: inner.clone(), serial: true, front_end: false, lost_after_blocks: 0, blocks: Default::default() });
+    let device: Arc<dyn Device> =
+        Arc::new(ReadFails { inner: inner.clone(), serial: true, front_end: false, lost_after_blocks: 0, blocks: Default::default(), peer_blocks: None, waited: Default::default() });
     let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device)).err().unwrap();
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
     assert!(error.message.starts_with("UR-5:"), "{}", error.message);
@@ -13850,10 +13866,13 @@ fn rehearsal_hw_bundle_a_stream_that_never_starts_on_device_1_is_a_fail_naming_i
 
 #[test]
 fn rehearsal_hw_bundle_a_device_lost_after_both_first_blocks_is_inconclusive() {
-    // UR-29, UR-34: device 1 is lost by a lost call after it has delivered three blocks (its capture holds more): both recorders hold a block, the Run ends by the loss, and the verdict is INCONCLUSIVE with
-    // the end, not a PASS from blocks that are in their windows. One-line wrong change: a reading with every block in its window judged PASS whatever ended the Run.
+    // UR-29, UR-34: device 1 is lost by a lost call after it has delivered three blocks (its capture holds more) and after device 0 has delivered two (a shared count: its reader has then published its first, so the order does not
+    // depend on which reader thread runs first): both recorders hold a block, the Run ends by the loss, and the verdict is INCONCLUSIVE with the end, not a PASS from blocks that are in their
+    // windows. One-line wrong change: a reading with every block in its window judged PASS whatever ended the Run.
+    let device_0_blocks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let wrap = |i: usize, fake: Arc<FakeDevice>| {
-        if i == 1 { Arc::new(ReadFails { inner: fake, serial: false, front_end: false, lost_after_blocks: 3, blocks: Default::default() }) as Arc<dyn Device> } else { fake }
+        let (blocks, lost_after_blocks, peer_blocks) = if i == 1 { (Default::default(), 3, Some(device_0_blocks.clone())) } else { (device_0_blocks.clone(), 0, None) };
+        Arc::new(ReadFails { inner: fake, serial: false, front_end: false, lost_after_blocks, blocks, peer_blocks, waited: Default::default() }) as Arc<dyn Device>
     };
     let (_, _, report) = bundle_run(vec![faulted(vec![]), faulted(vec![])], None, &wrap, &|_| {});
     println!("{}", report.line);
@@ -13867,7 +13886,11 @@ fn rehearsal_hw_bundle_a_device_lost_after_both_first_blocks_is_inconclusive() {
 fn rehearsal_hw_bundle_a_front_end_read_that_fails_is_inconclusive() {
     // UR-34: the helper reads each device's receive front end itself; an error of that read is INCONCLUSIVE naming device 1, not a panic. One-line wrong change: the read unwrapped.
     let wrap = |i: usize, fake: Arc<FakeDevice>| {
-        if i == 1 { Arc::new(ReadFails { inner: fake, serial: false, front_end: true, lost_after_blocks: 0, blocks: Default::default() }) as Arc<dyn Device> } else { fake }
+        if i == 1 {
+            Arc::new(ReadFails { inner: fake, serial: false, front_end: true, lost_after_blocks: 0, blocks: Default::default(), peer_blocks: None, waited: Default::default() }) as Arc<dyn Device>
+        } else {
+            fake
+        }
     };
     let (_, _, report) = bundle_run(vec![faulted(vec![]), faulted(vec![])], None, &wrap, &|_| {});
     let common::set_time::Verdict::Inconclusive(reason) = &report.verdict else { panic!("{}", report.line) };
@@ -13907,7 +13930,11 @@ fn rehearsal_hw_bundle_a_device_call_error_is_inconclusive() {
     // UR-34: a device whose serial cannot be read (an error that is not a loss) leaves nothing judged: INCONCLUSIVE naming device 1, and no write reached either device.
     // One-line wrong change: a device error a FAIL.
     let wrap = |i: usize, fake: Arc<FakeDevice>| {
-        if i == 1 { Arc::new(ReadFails { inner: fake, serial: true, front_end: false, lost_after_blocks: 0, blocks: Default::default() }) as Arc<dyn Device> } else { fake }
+        if i == 1 {
+            Arc::new(ReadFails { inner: fake, serial: true, front_end: false, lost_after_blocks: 0, blocks: Default::default(), peer_blocks: None, waited: Default::default() }) as Arc<dyn Device>
+        } else {
+            fake
+        }
     };
     let (fakes, _, report) = bundle_run(vec![faulted(vec![]), faulted(vec![])], None, &wrap, &|_| {});
     let common::set_time::Verdict::Inconclusive(reason) = &report.verdict else { panic!("{}", report.line) };
@@ -13943,7 +13970,11 @@ fn rehearsal_hw_bundle_a_transmit_open_is_a_fail_even_when_closed() {
     assert_eq!(calls(&fakes[1], "tx_open"), ["tx_open 0 [0]"]);
     // A helper that ends before it judges (here a front end read that fails) is a FAIL all the same once a device saw a `tx_open`, not an INCONCLUSIVE.
     let wrap = |i: usize, fake: Arc<FakeDevice>| {
-        if i == 0 { Arc::new(ReadFails { inner: fake, serial: false, front_end: true, lost_after_blocks: 0, blocks: Default::default() }) as Arc<dyn Device> } else { fake }
+        if i == 0 {
+            Arc::new(ReadFails { inner: fake, serial: false, front_end: true, lost_after_blocks: 0, blocks: Default::default(), peer_blocks: None, waited: Default::default() }) as Arc<dyn Device>
+        } else {
+            fake
+        }
     };
     let (_, _, report) = bundle_run(vec![faulted(vec![]), faulted(vec![])], None, &wrap, &touch);
     assert_eq!(report.verdict, common::set_time::Verdict::Fail("device 1 saw 1 tx_open: the bundle test never transmits".to_owned()), "{}", report.line);

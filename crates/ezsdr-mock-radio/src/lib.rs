@@ -379,8 +379,12 @@ impl MockRadio {
         if binding.feed.is_some() {
             return Err(reject("Provider binding cannot carry a feed"));
         }
-        let allowed: Vec<&str> =
-            ["id", "block_len_jitter", "rx_test_pattern", "arm_after"].into_iter().chain(x3xx::SELECTOR_KEYS.into_iter().filter(|_| kind == ProfileKind::X3xx)).chain(["rx", "tx"]).collect();
+        let allowed: Vec<&str> = ["id", "block_len_jitter", "rx_test_pattern", "arm_after"]
+            .into_iter()
+            .chain(x3xx::SELECTOR_KEYS.into_iter().filter(|_| kind == ProfileKind::X3xx))
+            .chain(["devices"].into_iter().filter(|_| kind == ProfileKind::X3xx))
+            .chain(["rx", "tx"])
+            .collect();
         if let Some(name) = binding.selector.keys().find(|name| !allowed.contains(&name.as_str())) {
             return Err(reject(&format!("unsupported selector key `{name}`")));
         }
@@ -411,8 +415,14 @@ impl MockRadio {
                 .collect::<Result<Vec<_>, _>>()?,
             _ => return Err(reject("selector `arm_after` must be a list")),
         };
+        // MR-2: the number of X3xx devices the one radio holds (an `ideal` binding is refused the key above).
+        let devices = match selector_value("devices") {
+            None => 1,
+            Some(Value::Scalar(Scalar::Int(n))) if (1..=64).contains(n) => *n as usize,
+            _ => return Err(reject("selector `devices` must be an Int in 1..=64")),
+        };
         let layout = match kind {
-            ProfileKind::X3xx => channels::from_selector(&binding.selector).map_err(|why| reject(&why))?,
+            ProfileKind::X3xx => channels::from_selector_with(&binding.selector, devices).map_err(|why| reject(&why))?,
             ProfileKind::Ideal => channels::ideal_from_selector(&binding.selector).map_err(|why| reject(&why))?,
         };
         let profile = Profile::new(kind, layout);

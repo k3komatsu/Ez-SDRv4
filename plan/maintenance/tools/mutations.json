@@ -37229,5 +37229,65 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_13_a_non_lost_open_failure_on_device_1_names_the_device_at_arm"
+ },
+ {
+  "id": "N8B5-1",
+  "name": "MockRadio hands the layout parser one timekeeper whatever `devices` says (MR-2, RM-28)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "channels::from_selector_with(&binding.selector, devices)",
+  "new": "channels::from_selector_with(&binding.selector, 1)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_devices_2_admits_a_layout_over_two_devices"
+ },
+ {
+  "id": "N8B5-2",
+  "name": "the `devices` bound admits 65 (MR-2)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(1..=64).contains(n)",
+  "new": "(1..=65).contains(n)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_devices_is_an_int_1_to_64_on_x3xx_only"
+ },
+ {
+  "id": "N8B5-3",
+  "name": "the `devices` bound admits 0, which the parser cannot take (MR-2)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(1..=64).contains(n)",
+  "new": "(0..=64).contains(n)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_devices_is_an_int_1_to_64_on_x3xx_only"
+ },
+ {
+  "id": "N8B5-4",
+  "name": "`devices` is not an allowed selector key (MR-2)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".chain([\"devices\"].into_iter().filter(|_| kind == ProfileKind::X3xx))",
+  "new": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_devices_2_admits_a_layout_over_two_devices"
+ },
+ {
+  "id": "N8B5-5",
+  "name": "an `ideal` binding may carry `devices` (MR-2)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".chain([\"devices\"].into_iter().filter(|_| kind == ProfileKind::X3xx))",
+  "new": ".chain([\"devices\"])",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_devices_is_an_int_1_to_64_on_x3xx_only"
+ },
+ {
+  "id": "N8B5-6",
+  "name": "`devices` defaults to two (MR-2, RM-28)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "None => 1, Some(Value::Scalar(Scalar::Int(n))) if (1..=64).contains(n) => *n as usize,",
+  "new": "None => 2, Some(Value::Scalar(Scalar::Int(n))) if (1..=64).contains(n) => *n as usize,",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_from_binding_refusals"
  }
 ]
