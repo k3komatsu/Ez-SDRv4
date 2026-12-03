@@ -380,6 +380,12 @@ A1=addr=192.168.40.36; A2=addr=192.168.47.37
 - **owner の決定**：`BOUND` は 10 ms のまま（確かめるのは connect のときの一度だけ），`time_check` は `{ method, attempts, retried, time_delta_ticks }`，`set_by` は `ezsdr.radio.uhd.set_time_next_pps:<args>`（N ≥ 2 は `;` でつなぐ），拒否の文は実装のとおり．
 - **実機**：D1（Module の手順，2 台）は 2026-12-02 に分配器 10/10・daisy chain 11/11 PASS，従の PPS を抜くと device 1 を名指して拒む（[bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)）．X300 は PPS が無いとき `last_pps` を古い値のまま保つ．D2（N = 1 の外部 PPS）は次の bench．
 
+### 10.2 8b-2〜8b-4 の着地（handoff から移した，2026-12-03）
+
+- 8b-2・#124・#128・TXP B3′ は 2026-12-01 に着地（記録 `plan/phase8b/reviews/8b2-*`，`n124-*`，`n128-*`，`plan/phase8/reviews/txpb3-*`）．
+- 8b-3 は 2026-12-02 に着地（一つの PPS の縁で全装置の時刻を入れる．記録 `plan/phase8b/reviews/8b3-*`，gate `plan/phase8/reviews/8b3-gate.json`，決定は §10.1．D1 は実機で PASS，D2 は次の bench）．
+- 8b-4 は 2026-12-03 に着地（一つの binding が N ≥ 2 台の X3xx を開く．記録 `plan/phase8b/reviews/8b4-*`，gate `plan/phase8/reviews/8b4-gate.json`．KL-49〜51 と KL-1/2/6/15 は owner の文．Sol の code review の major〈一台の喪失で健全な handle も保持される〉は F2〈§3.4〉で却下：Python client では拒否された connect で server の process が終わる．`hw_bundle_receive_two_devices` と N = 2 の server connect は次の bench：`plan/phase8/bench.md` の末尾）．
+
 ## 11. Fable の指摘の扱い
 
 | 指摘 | 扱い |
