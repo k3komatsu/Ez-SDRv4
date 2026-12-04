@@ -2674,6 +2674,32 @@
         },
         {
           "additionalProperties": false,
+          "description": "The Manifest of the top-level Spec Run, which has ended (EA-14).",
+          "properties": {
+            "manifest": {
+              "$ref": "#/$defs/Manifest",
+              "description": "The Run's Manifest."
+            },
+            "op": {
+              "const": "spec_ran",
+              "type": "string"
+            },
+            "path": {
+              "description": "Where it was written; absent when it could not be.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "manifest"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The Session's Manifest (EA-15).",
           "properties": {
             "manifest": {

@@ -1,4 +1,4 @@
-"""Vision §54's loop: one child Run per gain, each with its own Manifest (EA-19)."""
+"""Vision §54's sweep: one `ezsdr.run` per gain, each a Run of its own with its Manifest, on the default profile or a USRP's (EA-19)."""
 
 import ezsdr
 
@@ -28,8 +28,7 @@ def build_experiment(gain_db):
     }
 
 
-with ezsdr.connect() as sdr:
-    for gain in (0.0, 10.0, 20.0):
-        result = sdr.run(build_experiment(gain), duration=0.02)
+for gain in (0.0, 10.0, 20.0):
+    with ezsdr.run(build_experiment(gain), duration=0.02) as result:
         y = result.capture("rec")
         print(f"gain {gain:4.1f} dB: {len(y)} samples, Manifest {result.path}")

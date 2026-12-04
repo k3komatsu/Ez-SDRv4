@@ -1,23 +1,26 @@
 //! The server's half of `connect`'s initial streams (EA-10, RS-12): expands what a client
 //! wrote into the radio-independent `InitialRequests` the Kernel's Session entry takes.
-//! It runs after the Modules are built and before the Kernel is entered, because only
-//! then are a layout's channel and stream counts known, so a request for a channel the
-//! layout lacks is refused here and no Run exists. A channel name is resolved here too, from
+//! It runs before any Module is built, from the channel counts the bindings' layouts give
+//! (`catalogue::channel_counts`), so a request for a channel the layout lacks is refused
+//! here, no device has opened and no Run exists. A channel name is resolved here too, from
 //! the radios' selectors (RM-28): a stream of names goes to the radio that owns them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ezsdr_kernel::coordinator::Assembly;
 use ezsdr_kernel::session::InitialRequests;
 use ezsdr_kernel::spec::{Finite, Ident, Key, Scalar};
 use ezsdr_radio::channels::{canonical_number, name_error};
-use ezsdr_radio::{Concrete, keys};
+use ezsdr_radio::keys;
 
 use crate::protocol::{ChannelRef, DirectionNames, ResourceInit, StreamInit};
 
-/// The requests for every named resource and the numbers given to stream names. `tables` are
-/// the radios' channel names (`catalogue::channel_tables`).
-pub(crate) fn expand(initial: &BTreeMap<String, ResourceInit>, assembly: &Assembly, tables: &BTreeMap<String, DirectionNames>) -> Result<(InitialRequests, BTreeMap<String, DirectionNames>), String> {
+/// The requests for every named resource and the numbers given to stream names. `counts` are
+/// each radio's receive and transmit channels (`catalogue::channel_counts`), `tables` its channel names (`catalogue::channel_tables`).
+pub(crate) fn expand(
+    initial: &BTreeMap<String, ResourceInit>,
+    counts: &BTreeMap<String, (u32, u32)>,
+    tables: &BTreeMap<String, DirectionNames>,
+) -> Result<(InitialRequests, BTreeMap<String, DirectionNames>), String> {
     let mut requests = InitialRequests::new();
     let mut names = BTreeMap::new();
     let mut taken_names = BTreeSet::new();
@@ -25,17 +28,11 @@ pub(crate) fn expand(initial: &BTreeMap<String, ResourceInit>, assembly: &Assemb
     for (resource, init) in &route(initial, tables)? {
         let table = tables.get(resource).unwrap_or(&empty);
         let ident = Ident::parse(resource).map_err(|e| format!("EA-10: {resource}: {e}"))?;
-        let provider = assembly.providers.get(&ident).ok_or_else(|| format!("EA-10: initial streams name {resource}, which is no radio of this profile"))?;
+        let (rx_count, tx_count) = *counts.get(resource).ok_or_else(|| format!("EA-10: initial streams name {resource}, which is no radio of this profile"))?;
         let mut keys_of = BTreeMap::new();
         let mut given = DirectionNames::default();
         for (direction, streams) in [("rx", &init.rx), ("tx", &init.tx)] {
-            let count = provider
-                .instance()
-                .tree
-                .capabilities
-                .keys()
-                .filter(|key| matches!(ezsdr_radio::concrete(key), Some(Concrete::Channel { rx, leaf: "stream", .. }) if rx == (direction == "rx")))
-                .count() as u32;
+            let count = if direction == "rx" { rx_count } else { tx_count };
             let numbers = number_streams(direction, streams, count, &mut taken_names)?;
             let mut in_stream = BTreeSet::new();
             let by_name = if direction == "rx" { &table.rx } else { &table.tx };

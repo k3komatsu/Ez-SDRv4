@@ -46,6 +46,12 @@ def _raise(error: dict) -> None:
     raise ServerError(kind, message, error)
 
 
+def encode_header(request: dict, body: bytes) -> bytes:
+    """The header line's bytes of a request (EA-2): what ``Connection.call`` writes, and what ``ezsdr.run`` tries before it
+    spawns a server, so a document that cannot be encoded raises before any process exists."""
+    return json.dumps({"request": request, "body_bytes": len(body)}, separators=(",", ":"), allow_nan=False, ensure_ascii=False).encode("utf-8")
+
+
 def find_server(server: Optional[str] = None) -> str:
     """``server``, else ``EZSDR_SERVER``, else ``ezsdr-server`` on ``PATH`` (A8)."""
     path = server or os.environ.get("EZSDR_SERVER") or shutil.which("ezsdr-server")
@@ -67,6 +73,7 @@ class Connection:
         if runs_dir is not None:
             args += ["--runs-dir", os.fspath(runs_dir)]
         self.abandoned = False
+        # shortcut: an interrupt between `Popen` returning and the `try` below leaves the server unwaited; it ends when the lost `Popen` is collected and its input pipe closes.
         self._process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
         try:
             self.call({"op": "hello", "protocol": PROTOCOL})
@@ -84,9 +91,7 @@ class Connection:
         # Encoded after the closed check (a later call raises ProtocolError, EA-16) and before the exchange: a string
         # that is not Unicode text (a lone surrogate) raises UnicodeEncodeError here and the Session stays; escaped,
         # it would end the server (#112).
-        header = json.dumps(
-            {"request": request, "body_bytes": len(body)}, separators=(",", ":"), allow_nan=False, ensure_ascii=False
-        ).encode("utf-8")
+        header = encode_header(request, body)
         try:
             try:
                 stdin.write(header + b"\n" + body)
@@ -126,12 +131,19 @@ class Connection:
                 pass
 
     def close(self) -> Optional[int]:
-        """Closes the server's input and waits for it to exit."""
-        if self._process.stdin is not None and not self._process.stdin.closed:
-            try:
-                self._process.stdin.close()
-            except BrokenPipeError:
-                pass
+        """Closes the server's input and waits for it to exit, whatever closing the input raises (an ``OSError`` that is
+        not a broken pipe then propagates after the wait)."""
+        try:
+            if self._process.stdin is not None and not self._process.stdin.closed:
+                try:
+                    self._process.stdin.close()
+                except BrokenPipeError:
+                    pass
+        finally:
+            code = self._wait()
+        return code
+
+    def _wait(self) -> Optional[int]:
         try:
             return self._process.wait(timeout=30)
         except subprocess.TimeoutExpired:

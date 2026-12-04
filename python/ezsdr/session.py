@@ -12,6 +12,7 @@ import json
 import math
 import os
 import unicodedata
+import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -20,12 +21,15 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 
 import numpy as np
 
-from ._client import Connection, Error, ProtocolError
+from ._client import Connection, Error, ProtocolError, ServerError, encode_header
 
 CAPTURE_WRITTEN = "sink.CAPTURE_WRITTEN"
 REQUEST_REJECTED = "sink.REQUEST_REJECTED"
 # The server holds a capture in memory in chunks of this many bytes and counts it whole (HD-17a).
 CHUNK_BYTES = 64 << 10
+# What the server says when a device is held by another process, and the line `run` adds to that refusal (EA-16).
+CLAIM = "Failed to claim device"
+CLAIM_HINT = "an earlier RunResult or Session of this process may still be open"
 
 
 class Rejected(Error):
@@ -689,30 +693,134 @@ class Radio:
         return self._first_stream("tx")
 
 
-class RunResult:
-    """What ``Session.run`` returns: the Session's log entry and the child's Manifest."""
+class _Readers:
+    """The reading of artifacts over a connection: one set of readers for ``Session`` and for the owning result of ``ezsdr.run`` (EA-13, EA-17)."""
 
-    def __init__(self, session: "Session", entry: dict, manifest: dict, path: Optional[str]):
+    def _call(self, request: dict, body: bytes = b"", into: Optional[bytearray] = None) -> Tuple[dict, Any]:
+        raise NotImplementedError
+
+    def _read_into(self, artifact: dict) -> bytearray:
+        """The bytes of ``artifact`` in a buffer of its ``size_bytes``, allocated before ``read`` is sent, so an
+        allocation that fails sends nothing and the connection stays (EA-16). A body of another size is read through
+        and raises ``Error``; the connection continues (EA-13)."""
+        size = int(artifact["size_bytes"])
+        buffer = _allocate(size)
+        data = self._call({"op": "read", "uri": artifact["uri"]}, into=buffer)[1]
+        # A body of another size comes back as its advertised byte count, already drained.
+        if data is not buffer:
+            raise Error(f"EA-13: the server sent {data} bytes of {artifact['uri']}, and the artifact says {size}")
+        return buffer
+
+    def _read_capture(self, artifact: dict) -> np.ndarray:
+        """The samples of a whole capture, the array of more than one channel allocated before ``read`` is sent: an
+        allocation that fails sends nothing and a capture in memory stays held (EA-16)."""
+        channels = int(artifact["continuity"][0]["channels"])
+        out = None if channels == 1 else np.empty((channels, int(artifact["size_bytes"]) // (8 * channels)), dtype=np.complex64)
+        return samples(self._read_into(artifact), artifact, out)
+
+    def read(self, artifact: Any) -> bytes:
+        """The bytes of an artifact (an ``ArtifactRef`` document or its URI) this Run produced. A ``file://`` artifact
+        can be read again; a ``mem:`` one only once (``ServerError`` of kind ``not_held`` after that, or when it was evicted)."""
+        uri = artifact["uri"] if isinstance(artifact, dict) else artifact
+        return self._call({"op": "read", "uri": uri})[1]
+
+    def pieces(self, artifact: dict) -> List[Piece]:
+        """A capture's runs without a gap, read once (EA-17): one ``Piece`` for each run of its continuity on one SampleClock
+        and channel count, with the channels it did not receive validly marked (``Piece.invalid``). ``Error`` before
+        anything is sent when the continuity does not account for ``size_bytes``; the bytes of a capture in memory are
+        read once (``not_held`` after that), a file's again and again."""
+        runs = _runs(artifact)
+        accounted = sum((end - begin) * channels * 8 for _, begin, end, _, channels in runs)
+        if accounted != int(artifact["size_bytes"]):
+            raise Error(
+                f"EA-17: {artifact['id']}: its continuity accounts for {accounted} bytes of cf32, its size is {artifact['size_bytes']}; "
+                "read its bytes with read()"
+            )
+        outs = [None if channels == 1 else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read
+        buffer = self._read_into(artifact)
+        pieces, walks = [], {}
+        for (m, begin, end, offset, channels), out in zip(runs, outs):
+            n = end - begin
+            flat = np.frombuffer(buffer, dtype="<c8", count=n * channels, offset=offset).reshape(n, channels)
+            if out is not None:
+                np.copyto(out, flat.T)
+            marks = []
+            for c in range(channels):
+                if (id(m), c) not in walks:
+                    walks[(id(m), c)] = _Validity(m, c)
+                marks.append(walks[(id(m), c)].invalid(begin, end))
+            pieces.append(Piece({**m["first"], "ticks": begin}, flat[:, 0] if out is None else out, marks))
+        return pieces
+
+
+class _Held(_Readers):
+    """The readers of a Spec Run that owns its server, over that server's connection (EA-16)."""
+
+    def __init__(self, connection: Connection):
+        self._connection = connection
+
+    def _call(self, request: dict, body: bytes = b"", into: Optional[bytearray] = None) -> Tuple[dict, Any]:
+        return self._connection.call(request, body, into)
+
+
+def _close_quietly(connection: Connection) -> None:
+    """Ends a server and waits for it; what closing raises is not for the caller (the Manifest is in hand, EA-16)."""
+    try:
+        connection.close()
+    except Exception:
+        pass
+
+
+class RunResult:
+    """What ``Session.run`` and ``ezsdr.run`` return: the Run's Manifest (and, for a child, the Session's log entry).
+    The result of ``ezsdr.run`` has no entry and owns its server until ``close()``, the end of its ``with`` block or its
+    collection (EA-16)."""
+
+    def __init__(self, session: _Readers, entry: Optional[dict], manifest: dict, path: Optional[str], connection: Optional[Connection] = None):
         self._session = session
         self.entry = entry
         self.manifest = manifest
         self.path = path
+        self._connection = connection
+        # The finalizer holds the connection, never the result, so a dropped result closes its server once; it stays alive until a ``close()`` has waited.
+        self._finalizer = None if connection is None else weakref.finalize(self, _close_quietly, connection)
 
     @property
     def termination(self) -> dict:
         return self.manifest["termination"]["reason"]
 
+    def read(self, artifact: Any) -> bytes:
+        """The bytes of an artifact, as ``Session.read`` returns them; a child's result reads through its Session, which serves any artifact it holds."""
+        return self._session.read(artifact)
+
+    def pieces(self, artifact: dict) -> List[Piece]:
+        """The runs of a capture without a gap, as ``Session.pieces`` returns them."""
+        return self._session.pieces(artifact)
+
     def capture(self, output: str) -> np.ndarray:
-        """The artifact the child's output ``output`` wrote, as ``Rx.capture`` returns one:
+        """The artifact the Run's output ``output`` wrote, as ``Rx.capture`` returns one:
         the output's own capture, whose id is the output's (HD-10)."""
         for artifact in self.manifest["artifacts"].get(output, []):
             if artifact["id"] == output:
                 _whole_capture(artifact)
                 return self._session._read_capture(artifact)
-        raise Error(f"the child Run wrote no artifact {output}")
+        raise Error(f"the Run wrote no artifact {output}")
+
+    def close(self) -> None:
+        """Ends the server of a Spec Run and waits for it to exit (``kill`` after 30 s); raises nothing but an interrupt of the wait,
+        after which a second ``close()`` waits again, and does nothing once it has waited or for a child's result."""
+        if self._finalizer is not None and self._finalizer.alive:
+            _close_quietly(self._connection)
+            self._finalizer.detach()
+
+    def __enter__(self) -> "RunResult":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
 
 
-class Session:
+class Session(_Readers):
     """A Session: a Run whose Spec is implicit and whose Manifest records an action log
     (Vision §3). Leaving the ``with`` block ends it and keeps its Manifest. A call that ends
     while its reply is awaited (an exception such as ``KeyboardInterrupt``) closes the server's
@@ -753,18 +861,6 @@ class Session:
             self._now = result["now"]
         return result, data
 
-    def _read_into(self, artifact: dict) -> bytearray:
-        """The bytes of ``artifact`` in a buffer of its ``size_bytes``, allocated before ``read`` is sent, so an
-        allocation that fails sends nothing and the Session stays (EA-16). A body of another size is read through
-        and raises ``Error``; the Session continues (EA-13)."""
-        size = int(artifact["size_bytes"])
-        buffer = _allocate(size)
-        data = self._call({"op": "read", "uri": artifact["uri"]}, into=buffer)[1]
-        # A body of another size comes back as its advertised byte count, already drained.
-        if data is not buffer:
-            raise Error(f"EA-13: the server sent {data} bytes of {artifact['uri']}, and the artifact says {size}")
-        return buffer
-
     @property
     def capture_memory(self) -> int:
         """The bytes of capture memory the server holds for this Session, as ``connected`` returned them (EA-10b, EA-17b)."""
@@ -780,13 +876,6 @@ class Session:
                 f"capture_memory of {self.capture_memory} bytes ({_counted(self.capture_memory // CHUNK_BYTES, 'chunk')} of 64 KiB) can hold; "
                 "pass keep=True to write it to a file, or connect(capture_memory=...)"
             )
-
-    def _read_capture(self, artifact: dict) -> np.ndarray:
-        """The samples of a whole capture, the array of more than one channel allocated before ``read`` is sent: an
-        allocation that fails sends nothing and a capture in memory stays held (EA-16)."""
-        channels = int(artifact["continuity"][0]["channels"])
-        out = None if channels == 1 else np.empty((channels, int(artifact["size_bytes"]) // (8 * channels)), dtype=np.complex64)
-        return samples(self._read_into(artifact), artifact, out)
 
     def _status(self) -> dict:
         return self._call({"op": "status"})[0]
@@ -967,40 +1056,6 @@ class Session:
 
     # -- artifacts and child Runs
 
-    def read(self, artifact: Any) -> bytes:
-        """The bytes of an artifact (an ``ArtifactRef`` document or its URI) this Session produced. A ``file://`` artifact
-        can be read again; a ``mem:`` one only once (``ServerError`` of kind ``not_held`` after that, or when it was evicted)."""
-        uri = artifact["uri"] if isinstance(artifact, dict) else artifact
-        return self._call({"op": "read", "uri": uri})[1]
-
-    def pieces(self, artifact: dict) -> List[Piece]:
-        """A capture's runs without a gap, read once (EA-17): one ``Piece`` for each run of its continuity on one SampleClock
-        and channel count, with the channels it did not receive validly marked (``Piece.invalid``). ``Error`` before
-        anything is sent when the continuity does not account for ``size_bytes``; the bytes of a capture in memory are
-        read once (``not_held`` after that), a file's again and again."""
-        runs = _runs(artifact)
-        accounted = sum((end - begin) * channels * 8 for _, begin, end, _, channels in runs)
-        if accounted != int(artifact["size_bytes"]):
-            raise Error(
-                f"EA-17: {artifact['id']}: its continuity accounts for {accounted} bytes of cf32, its size is {artifact['size_bytes']}; "
-                "read its bytes with Session.read"
-            )
-        outs = [None if channels == 1 else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read
-        buffer = self._read_into(artifact)
-        pieces, walks = [], {}
-        for (m, begin, end, offset, channels), out in zip(runs, outs):
-            n = end - begin
-            flat = np.frombuffer(buffer, dtype="<c8", count=n * channels, offset=offset).reshape(n, channels)
-            if out is not None:
-                np.copyto(out, flat.T)
-            marks = []
-            for c in range(channels):
-                if (id(m), c) not in walks:
-                    walks[(id(m), c)] = _Validity(m, c)
-                marks.append(walks[(id(m), c)].invalid(begin, end))
-            pieces.append(Piece({**m["first"], "ticks": begin}, flat[:, 0] if out is None else out, marks))
-        return pieces
-
     def run(
         self,
         spec: dict,
@@ -1010,13 +1065,8 @@ class Session:
     ) -> RunResult:
         """Runs ``spec`` as a child Run under this Session's Lease (Vision §54): for
         ``duration`` seconds after its start, or until its schedule stops it."""
-        pairs = list(inputs)
-        request: Dict[str, Any] = {"op": "run_child", "spec": spec, "inputs": [len(data) for _, data in pairs]}
-        if profile is not None:
-            request["profile"] = profile
-        if duration is not None:
-            request["duration_ns"] = _count(duration, 10**9, 2**64 - 1)
-        result, _ = self._call(request, b"".join(data for _, data in pairs))
+        request, body = _run_request("run_child", spec, profile, inputs, duration)
+        result, _ = self._call(request, body)
         entry = _admitted(result["entry"])
         return RunResult(self, entry, result["manifest"], result["path"])
 
@@ -1158,6 +1208,48 @@ def _text(value: Any, what: str) -> str:
     if not isinstance(value, str):
         raise Error(f"EA-16: {what} must be a string, not {value!r}")
     return value
+
+
+def _run_request(op: str, spec: dict, profile: Optional[dict], inputs: Iterable[Tuple[dict, bytes]], duration: Optional[float]) -> Tuple[dict, bytes]:
+    """The request of a Run (``run_child`` or ``run``, EA-14) and its body, the one place that reads ``duration`` and the input pairs."""
+    pairs = list(inputs)
+    request: Dict[str, Any] = {"op": op, "spec": spec, "inputs": [len(data) for _, data in pairs]}
+    if profile is not None:
+        request["profile"] = profile
+    if duration is not None:
+        request["duration_ns"] = _count(duration, 10**9, 2**64 - 1)
+    return request, b"".join(data for _, data in pairs)
+
+
+def run(
+    spec: dict,
+    profile: Optional[dict] = None,
+    inputs: Iterable[Tuple[dict, bytes]] = (),
+    duration: Optional[float] = None,
+    *,
+    server: Optional[str] = None,
+    runs_dir: Optional[str] = None,
+) -> RunResult:
+    """Runs ``spec`` as a Run of its own in a server of its own (EA-14a): for ``duration`` seconds after its start, or until
+    its schedule stops it. ``profile`` is used as written and has no ``feed``; without it the server's default profile is used,
+    its ``feed`` removed. The result owns the server until ``close()``, the end of its ``with`` block or its collection; the
+    device is released before this returns, unless it was lost during the Run: a lost device's handle is kept until the server exits (UR-29), so close the result to free it. No Run (a document the server refuses, a device it cannot open) raises
+    ``ServerError``; an exception while the Run is awaited ends it ``Stopped { client_disconnect }``, and the server has exited
+    when it propagates (EA-16)."""
+    request, body = _run_request("run", spec, profile, inputs, duration)
+    encode_header(request, body)  # an argument that cannot be sent raises before a server is spawned
+    # shortcut: an interrupt between the constructor returning and the assignment below leaves `connection` unset and the server unwaited (a window of bytecode, not closable without masking signals); it ends when the lost `Connection` is collected.
+    connection = None
+    try:
+        connection = Connection(server, runs_dir)
+        result, _ = connection.call(request, body)
+        return RunResult(_Held(connection), None, result["manifest"], result.get("path"), connection)
+    except BaseException as error:
+        if connection is not None:
+            _close_quietly(connection)
+        if isinstance(error, ServerError) and error.kind == "refused" and CLAIM in error.message:
+            raise ServerError(error.kind, f"{error.message}\n{CLAIM_HINT}", error.reply) from None
+        raise
 
 
 def connect(

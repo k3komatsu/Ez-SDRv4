@@ -65,6 +65,16 @@ pub enum Layout {
     },
 }
 
+impl Layout {
+    /// The number of receive and of transmit channels (RM-4): the stream count of each direction, one stream per channel. It is what `Description::new` builds its channels from, so a request checked against it before a device opens meets the same bound the Provider declares afterwards.
+    pub fn counts(&self) -> (usize, usize) {
+        match self {
+            Layout::X3xx { rx, tx, .. } => (rx.len(), tx.len()),
+            Layout::Ideal { rx, tx } => (*rx as usize, *tx as usize),
+        }
+    }
+}
+
 /// One logical channel's front end values (RM-29).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Channel {

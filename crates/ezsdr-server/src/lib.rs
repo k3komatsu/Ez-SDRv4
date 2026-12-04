@@ -42,11 +42,12 @@ use std::sync::Arc;
 
 use ezsdr_exec_native::Implementation;
 use ezsdr_kernel::binding::BindingProfile;
-use ezsdr_kernel::coordinator::{self, RunHandle, RunHandleError};
+use ezsdr_kernel::coordinator::{self, Assembly, RunHandle, RunHandleError};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::Pacing;
 use ezsdr_kernel::run::{Lease, LeaseMode, RunState};
+use ezsdr_kernel::spec::ExperimentSpec;
 use ezsdr_kernel::time::{ClockDomainKind, ClockRegistry, Duration, TimePoint};
 use ezsdr_sink_capture::{CaptureStore, MemKey, NotHeld, Take, Taken};
 
@@ -160,12 +161,14 @@ pub struct Server {
     scanned: usize,
     /// The watch on the input, under `serve_watched` (EA-15).
     watch: Option<Arc<Watch>>,
+    /// Whether the server has run its top-level Spec Run, which ends its work: no Session after it, no second Run (EA-14).
+    ran: bool,
 }
 
 impl Server {
     /// A server that has not yet been greeted.
     pub fn new(config: Config) -> Server {
-        Server { config, greeted: false, dir: None, live: None, readable: BTreeSet::new(), scanned: 0, watch: None }
+        Server { config, greeted: false, dir: None, live: None, readable: BTreeSet::new(), scanned: 0, watch: None, ran: false }
     }
 
     /// A server whose Runs' disconnect signals `watch` holds while they run (EA-15).
@@ -205,13 +208,21 @@ impl Server {
                 _ => fail(ErrorKind::Protocol, "EA-3: the first request must be hello").exiting(),
             };
         }
-        let needs_body = matches!(request, Request::Submit { .. } | Request::RunChild { .. });
+        let needs_body = matches!(request, Request::Submit { .. } | Request::RunChild { .. } | Request::Run { .. });
         if !needs_body && !body.is_empty() {
             return fail(ErrorKind::Protocol, "EA-4: this request carries no body");
         }
         match request {
             Request::Hello { .. } => fail(ErrorKind::Protocol, "EA-4: hello was already said"),
-            Request::Connect { profile, lease, initial, capture_memory_bytes } => self.connect(profile, lease, initial, capture_memory_bytes),
+            Request::Connect { profile, lease, initial, capture_memory_bytes } => match self.order_error() {
+                Some(refused) => refused,
+                None => ends_on_error(self.connect(profile, lease, initial, capture_memory_bytes)),
+            },
+            Request::Run { spec, profile, inputs, duration_ns } => match self.order_error() {
+                Some(refused) => refused,
+                None => ends_on_error(self.run(spec, profile, inputs, duration_ns, body)),
+            },
+            Request::Read { uri } => self.read(&uri),
             request => {
                 let Some(live) = self.live.as_mut() else {
                     return fail(ErrorKind::Protocol, "EA-4: no Session is connected");
@@ -240,12 +251,11 @@ impl Server {
                         events: live.run.event_count(),
                         sample_clocks: live.clocks.sample_clock_records(),
                     }),
-                    Request::Read { uri } => return self.read(&uri),
                     Request::RunChild { spec, profile, inputs, duration_ns } => {
                         return self.run_child(spec, profile, inputs, duration_ns, body);
                     }
                     Request::Finish {} => return self.finish(),
-                    Request::Hello { .. } | Request::Connect { .. } => unreachable!("handled above"),
+                    Request::Hello { .. } | Request::Connect { .. } | Request::Run { .. } | Request::Read { .. } => unreachable!("handled above"),
                 };
                 self.scan();
                 handled
@@ -263,10 +273,29 @@ impl Server {
         }
     }
 
-    fn connect(&mut self, profile: Option<serde_json::Value>, lease: Option<Lease>, initial: Option<BTreeMap<String, protocol::ResourceInit>>, capture_memory_bytes: Option<u64>) -> Handled {
+    /// EA-4: a server serves one Session or one Spec Run, once; the refusal is the one error of a `connect` or `run` that does not end the server.
+    fn order_error(&self) -> Option<Handled> {
         if self.live.is_some() {
-            return fail(ErrorKind::Protocol, "EA-4: a Session is already connected");
+            return Some(fail(ErrorKind::Protocol, "EA-4: a Session is already connected"));
         }
+        self.ran.then(|| fail(ErrorKind::Protocol, "EA-4: this server has run its Spec Run, which ended its work"))
+    }
+
+    /// EA-9: the profile a request names, else the configured default's document; `None` is the built-in default, which needs the Session directory.
+    fn named_profile(&self, profile: Option<serde_json::Value>) -> Result<Option<serde_json::Value>, Box<Handled>> {
+        match (profile, &self.config.default_profile) {
+            (Some(profile), _) => Ok(Some(profile)),
+            (None, Some(path)) => match std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string())) {
+                Ok(profile) => Ok(Some(profile)),
+                Err(error) => Err(Box::new(fail(ErrorKind::Refused, format!("EA-9: {}: {error}", path.display())))),
+            },
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn connect(&mut self, profile: Option<serde_json::Value>, lease: Option<Lease>, initial: Option<BTreeMap<String, protocol::ResourceInit>>, capture_memory_bytes: Option<u64>) -> Handled {
+        // Read first: whatever comes after (the documents, the directory, the open) is the time in which the input can end (`abandoned`).
+        let ended_before = self.input_ended();
         if lease.as_ref().is_some_and(|lease| matches!(lease.mode, LeaseMode::Detached { .. })) {
             return fail(ErrorKind::Refused, "EA-10: this server ends its Session when its input ends (EA-15), so nothing could adopt a Detached Lease");
         }
@@ -274,13 +303,19 @@ impl Server {
             Ok(dir) => dir,
             Err(error) => return fail(ErrorKind::Io, format!("EA-8: {error}")),
         };
-        let profile = match (profile, &self.config.default_profile) {
-            (Some(profile), _) => profile,
-            (None, Some(path)) => match std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string())) {
-                Ok(profile) => profile,
-                Err(error) => return fail(ErrorKind::Refused, format!("EA-9: {}: {error}", path.display())),
-            },
-            (None, None) => default_profile(&dir.to_string_lossy()),
+        let profile = match self.named_profile(profile) {
+            Ok(named) => named.unwrap_or_else(|| default_profile(&dir.to_string_lossy())),
+            Err(refused) => return *refused,
+        };
+        // EA-10: a request for a channel or stream the layouts lack is refused before any device opens, from the bindings alone.
+        let (channels, counts) = match BindingProfile::from_json(&profile).map_err(|e| e.to_string()).and_then(|parsed| Ok((catalogue::channel_tables(&parsed)?, catalogue::channel_counts(&parsed)?)))
+        {
+            Ok(tables) => tables,
+            Err(message) => return fail(ErrorKind::Refused, message),
+        };
+        let (requests, streams) = match initial::expand(&initial.unwrap_or_default(), &counts, &channels) {
+            Ok(expanded) => expanded,
+            Err(message) => return fail(ErrorKind::Refused, message),
         };
         // EA-10: the Session's capture memory; it allocates nothing until a Sink accepts an in-memory request (HD-17c).
         let capture_memory_bytes = capture_memory_bytes.unwrap_or(DEFAULT_CAPTURE_MEMORY_BYTES);
@@ -289,16 +324,9 @@ impl Server {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
-        // EA-10: the radios' channel counts are known only now, so a request for a channel or
-        // stream the layout lacks is refused here, before the Kernel creates a Run.
-        let channels = match BindingProfile::from_json(&profile).map_err(|e| e.to_string()).and_then(|parsed| catalogue::channel_tables(&parsed)) {
-            Ok(channels) => channels,
-            Err(message) => return fail(ErrorKind::Refused, message),
-        };
-        let (requests, streams) = match initial::expand(&initial.unwrap_or_default(), &assembly, &channels) {
-            Ok(expanded) => expanded,
-            Err(message) => return fail(ErrorKind::Refused, message),
-        };
+        if self.input_ended() && !ended_before {
+            return abandoned();
+        }
         let clocks = assembly.clocks.clone();
         let device_paced = assembly.authority.descriptor().pacing == Pacing::Device;
         let mut run = match coordinator::connect(&profile, &requests, assembly, lease.unwrap_or_default()) {
@@ -370,19 +398,12 @@ impl Server {
         let Some(live) = self.live.as_mut() else {
             return fail(ErrorKind::Protocol, "EA-4: no Session is connected");
         };
-        let total = sizes.iter().try_fold(0u64, |sum, size| sum.checked_add(*size));
-        if total != Some(body.len() as u64) {
-            return fail(ErrorKind::Protocol, "EA-14: the inputs' sizes do not add up to the body");
-        }
-        let mut inputs = BTreeMap::new();
-        let mut rest = body.as_slice();
-        for size in sizes {
-            let (bytes, tail) = rest.split_at(size as usize);
-            inputs.insert(ContentHash::of_bytes(bytes), bytes.to_vec());
-            rest = tail;
-        }
-        if duration_ns.is_none() && !schedules_a_stop(&spec) {
-            return fail(ErrorKind::Refused, "EA-14: a child Run needs duration_ns or a scheduled Stop {}, or it would never end");
+        let inputs = match split_inputs(sizes, &body) {
+            Ok(inputs) => inputs,
+            Err(refused) => return *refused,
+        };
+        if let Err(refused) = require_an_end(&spec, duration_ns, "a child Run") {
+            return *refused;
         }
         let profile = profile.unwrap_or_else(|| without_feeds(&live.profile));
         // A device-paced Session's child would open the device again (EA-14, KG-12).
@@ -395,35 +416,16 @@ impl Server {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
+        if let Err(refused) = require_a_fit(&assembly, duration_ns, "the child's clock") {
+            return *refused;
+        }
         let clocks = assembly.clocks.clone();
         let watch = self.watch.clone();
-        if let Some(ns) = duration_ns {
-            // A duration that does not fit the child's clock would run nothing (Review H, P2-3).
-            let root = assembly.authority.time().primary_root();
-            // T0 + duration must be an instant: T0 is the start lead (seconds of a root that
-            // counts from 0), so half the tick range leaves it room (Review I, P2-4).
-            let fits = ticks(&clocks, TimePoint::new(root, 0), ns).is_some_and(|ticks| ticks <= i64::MAX / 2);
-            if !fits {
-                return fail(ErrorKind::Refused, "EA-14: duration_ns does not fit the child's clock");
-            }
-        }
-        let mut drive = |child: &mut RunHandle| {
-            let Some(t0) = child.start_instant() else {
-                return;
-            };
-            let horizon = match duration_ns {
-                Some(ns) => match ticks(&clocks, t0, ns) {
-                    Some(ticks) => t0.checked_add(Duration::new(t0.domain(), ticks)).unwrap_or(TimePoint::new(t0.domain(), i64::MAX)),
-                    None => return,
-                },
-                None => TimePoint::new(t0.domain(), i64::MAX),
-            };
-            // RS-25: an input that ends while the child runs ends the child too (EA-15).
-            let watched = watch.as_ref().map(|watch| watch.add(child.disconnect_signal()));
-            let _ = child.run_until_end(horizon);
-            unwatched(watched, ());
+        // The child's reply is `ran` whatever the drive returns: its Manifest is in the log (EA-14).
+        let mut driven = |child: &mut RunHandle| {
+            let _ = drive(watch.as_ref(), &clocks, duration_ns, child);
         };
-        let (entry, manifest) = match live.run.run_child(&spec, &profile, assembly, &mut drive) {
+        let (entry, manifest) = match live.run.run_child(&spec, &profile, assembly, &mut driven) {
             Ok(result) => result,
             Err(error) => return run_error(error),
         };
@@ -438,6 +440,71 @@ impl Server {
         };
         self.scan();
         Handled::ok(Response::Ran { entry, manifest: manifest.map(Box::new), path })
+    }
+
+    /// EA-14: the one top-level Spec Run of this server. Before the Session directory is made and any device opens, the server refuses what the request and the bindings' documents alone answer: the Spec and the profile parse, the Spec has an end, a profile the client names has no `feed` (SB-22g, the Kernel's own refusal at `validation.rs`, repeated here so that it comes before the open and in its words), and the radios' selector keys, device lists and layouts are valid; the Run is driven to its end, its device is released, and only then is the reply sent. The server keeps no handle: after the reply it serves only `read`.
+    fn run(&mut self, spec: serde_json::Value, profile: Option<serde_json::Value>, sizes: Vec<u64>, duration_ns: Option<u64>, body: Vec<u8>) -> Handled {
+        // Read first, before the inputs are copied and hashed, the profile read and the directory made: all of that is time in which the input can end (`abandoned`).
+        let ended_before = self.input_ended();
+        let inputs = match split_inputs(sizes, &body) {
+            Ok(inputs) => inputs,
+            Err(refused) => return *refused,
+        };
+        if let Err(error) = ExperimentSpec::from_json(&spec) {
+            return fail(ErrorKind::Refused, error.to_string());
+        }
+        if let Err(refused) = require_an_end(&spec, duration_ns, "a Spec Run") {
+            return *refused;
+        }
+        let explicit = profile.is_some();
+        let named = match self.named_profile(profile) {
+            Ok(named) => named,
+            Err(refused) => return *refused,
+        };
+        // The bindings' documents alone answer: the profile parses, a profile the client names has no `feed`, and its radios' selector keys, device lists and layouts are valid (`channel_counts`, as EA-10 uses it).
+        if let Some(named) = &named {
+            let checked = BindingProfile::from_json(named).map_err(|e| e.to_string()).and_then(|parsed| {
+                // SB-22g: a profile the client names is used as written, so a `feed` in it is refused here, before any device opens; the default's feeds are removed (EA-9).
+                match parsed.bindings.iter().find(|(_, binding)| explicit && binding.feed.is_some()) {
+                    Some((name, _)) => Err(format!("SB-22g: binding {name} carries `feed`, which only a Session profile may; a Spec Run declares it in `outputs[]`")),
+                    None => catalogue::channel_counts(&parsed).map(drop),
+                }
+            });
+            if let Err(message) = checked {
+                return fail(ErrorKind::Refused, message);
+            }
+        }
+        let dir = match self.session_dir() {
+            Ok(dir) => dir,
+            Err(error) => return fail(ErrorKind::Io, format!("EA-8: {error}")),
+        };
+        // A Spec Run's profile has no feed (SB-22g): a profile the client names is its own, the default is the Session's default without its feeds (EA-9).
+        let profile = match named {
+            Some(named) if explicit => named,
+            named => without_feeds(&named.unwrap_or_else(|| default_profile(&dir.to_string_lossy()))),
+        };
+        let assembly = match assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), None) {
+            Ok(assembly) => assembly,
+            Err(message) => return fail(ErrorKind::Refused, message),
+        };
+        if let Err(refused) = require_a_fit(&assembly, duration_ns, "the Run's clock") {
+            return *refused;
+        }
+        if self.input_ended() && !ended_before {
+            return abandoned();
+        }
+        let clocks = assembly.clocks.clone();
+        let mut run = match coordinator::start_spec_run(&spec, &profile, assembly) {
+            Ok(run) => run,
+            Err(error) => return fail(ErrorKind::Refused, error.to_string()),
+        };
+        let failure = drive_failure(drive(self.watch.as_ref(), &clocks, duration_ns, &mut run));
+        let manifest = run.finish();
+        self.ran = true;
+        self.readable.extend(manifest.artifacts.values().flatten().map(|artifact| artifact.uri.clone()));
+        // The Run has ended: a Manifest that cannot be written is still returned, with no path (EA-14, as EA-15).
+        let path = self.write_manifest("manifest.json", &manifest).ok();
+        failure.unwrap_or_else(|| Handled::ok(Response::SpecRan { manifest: Box::new(manifest), path }))
     }
 
     fn finish(&mut self) -> Handled {
@@ -643,6 +710,77 @@ fn wait_for(live: &mut Live, kinds: &[ezsdr_kernel::event::EventKind], from: usi
     }
 }
 
+/// EA-15: the input ended while the request's device was opening (an open cannot be cancelled), so nothing is started: the caller drops its Assembly, which releases the device, and the server exits as at the end of input. An input already ended when the request was taken is the drive's sticky case, not this one.
+fn abandoned() -> Handled {
+    fail(ErrorKind::Refused, "EA-15: the client's input ended before the Run started; nothing was started").exiting()
+}
+
+/// EA-10, EA-14: a `connect` or `run` that fails ends the server, since nothing else could follow it; the order error is the one it does not end (`order_error`).
+fn ends_on_error(handled: Handled) -> Handled {
+    if matches!(handled.reply, Reply::Error(_)) { handled.exiting() } else { handled }
+}
+
+/// The inputs of a body, by hash, each `sizes` long in order (EA-14).
+fn split_inputs(sizes: Vec<u64>, body: &[u8]) -> Result<BTreeMap<ContentHash, Vec<u8>>, Box<Handled>> {
+    let total = sizes.iter().try_fold(0u64, |sum, size| sum.checked_add(*size));
+    if total != Some(body.len() as u64) {
+        return Err(Box::new(fail(ErrorKind::Protocol, "EA-14: the inputs' sizes do not add up to the body")));
+    }
+    let mut inputs = BTreeMap::new();
+    let mut rest = body;
+    for size in sizes {
+        let (bytes, tail) = rest.split_at(size as usize);
+        inputs.insert(ContentHash::of_bytes(bytes), bytes.to_vec());
+        rest = tail;
+    }
+    Ok(inputs)
+}
+
+/// EA-14: a Run with no `duration_ns` and no scheduled `Stop {}` would never end.
+fn require_an_end(spec: &serde_json::Value, duration_ns: Option<u64>, what: &str) -> Result<(), Box<Handled>> {
+    if duration_ns.is_none() && !schedules_a_stop(spec) {
+        return Err(Box::new(fail(ErrorKind::Refused, format!("EA-14: {what} needs duration_ns or a scheduled Stop {{}}, or it would never end"))));
+    }
+    Ok(())
+}
+
+/// EA-14: a duration that does not fit the Run's clock would run nothing (Review H, P2-3); it needs the Authority's root, so it is checked once the Assembly exists.
+fn require_a_fit(assembly: &Assembly, duration_ns: Option<u64>, whose: &str) -> Result<(), Box<Handled>> {
+    let Some(ns) = duration_ns else {
+        return Ok(());
+    };
+    let root = assembly.authority.time().primary_root();
+    // T0 + duration must be an instant: T0 is the start lead (seconds of a root that
+    // counts from 0), so half the tick range leaves it room (Review I, P2-4).
+    let fits = ticks(&assembly.clocks, TimePoint::new(root, 0), ns).is_some_and(|ticks| ticks <= i64::MAX / 2);
+    if fits { Ok(()) } else { Err(Box::new(fail(ErrorKind::Refused, format!("EA-14: duration_ns does not fit {whose}")))) }
+}
+
+/// Drives a Spec Run to its end or `duration_ns` after its T0, and ends it too when the client's input ends (EA-14, EA-15, RS-25). A Run that ended before its T0 is left as it is.
+fn drive(watch: Option<&Arc<Watch>>, clocks: &ClockRegistry, duration_ns: Option<u64>, run: &mut RunHandle) -> Result<(), RunHandleError> {
+    let Some(t0) = run.start_instant() else {
+        return Ok(());
+    };
+    let horizon = match duration_ns {
+        Some(ns) => match ticks(clocks, t0, ns) {
+            Some(ticks) => t0.checked_add(Duration::new(t0.domain(), ticks)).unwrap_or(TimePoint::new(t0.domain(), i64::MAX)),
+            None => return Ok(()),
+        },
+        None => TimePoint::new(t0.domain(), i64::MAX),
+    };
+    let watched = watch.map(|watch| watch.add(run.disconnect_signal()));
+    let result = run.run_until_end(horizon);
+    unwatched(watched, result)
+}
+
+/// What a drive's result means for the request: `Ended` is the routine end of a Run that ended inside it; any other error (a refused horizon, say) is the client's to see, not a Run that ended well (EA-14).
+fn drive_failure(result: Result<(), RunHandleError>) -> Option<Handled> {
+    match result {
+        Ok(()) | Err(RunHandleError::Ended { .. }) => None,
+        Err(error) => Some(run_error(error)),
+    }
+}
+
 /// Whether a Spec document schedules `Stop {}`, which ends a Run (EA-14, KC-33).
 fn schedules_a_stop(spec: &serde_json::Value) -> bool {
     spec["schedule"].as_array().is_some_and(|entries| entries.iter().any(|entry| entry["action"]["kind"] == "stop" && entry["action"].get("target").is_none_or(serde_json::Value::is_null)))
@@ -692,6 +830,23 @@ mod tests {
         // Running, or an Action that reached no Provider (a Session Stop or Abort ends the Run itself): the reply stands.
         assert!(ended_after_dispatch(true, RunState::Running {}).is_none());
         assert!(ended_after_dispatch(false, RunState::CleanedUp { termination }).is_none());
+    }
+
+    #[test]
+    fn ea_14_a_drive_ends_normally_only_when_the_run_ended() {
+        use super::{ErrorKind, Reply, drive_failure};
+        use ezsdr_kernel::coordinator::RunHandleError;
+        use ezsdr_kernel::run::{StopCause, Termination};
+        // `Ended` is the routine end of a Run that ended inside the drive; nothing is reported.
+        assert!(drive_failure(Ok(())).is_none());
+        assert!(drive_failure(Err(RunHandleError::Ended { termination: Termination::Stopped { cause: StopCause::Client {} } })).is_none());
+        // Any other error is the client's to see.
+        let kind = |error| match drive_failure(Err(error)).expect("an error reply").reply {
+            Reply::Error(error) => error.kind,
+            Reply::Result(_) => panic!("an error reply"),
+        };
+        assert_eq!(kind(RunHandleError::NotOnPrimaryRoot { t: TimePoint::new(ClockDomainId::local(1), 0) }), ErrorKind::NotOnPrimaryRoot);
+        assert_eq!(kind(RunHandleError::NotSession), ErrorKind::Protocol);
     }
 
     #[test]

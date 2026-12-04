@@ -2679,3 +2679,13 @@ An INCONCLUSIVE `the set edge's bracket is … µs wide` or `device i's fresh ti
 - **`hw_bundle_receive_two_devices`**（`crates/ezsdr-radio-uhd/tests/hardware.rs`，`EZSDR_UHD_ARGS`，`EZSDR_UHD_ARGS1`，`EZSDR_UHD_TOPOLOGY` = `chain`（既定）か `distributor`）：二台を `identify` で確かめてから開き，各台の受信 channel を一本ずつ，一つの `start(T0)` から受ける．**送信 stream は開かない**．device 0 は 1 MS/s，device 1 は 2 MS/s（二つの格子で，取り違えた clock で読めば判定がずれる）．各台の行 `BUNDLE <topology> device=<i> serial=… subdev_spec=… sources=… rates_checked=… time_check=… t0=… step=… first_block=… tx_opens=…` と，最後に `VERDICT bundle PASS|FAIL <reason>|INCONCLUSIVE <reason>`．判定は `tests/common/bundle.rs` の `judge` だけにあり，FakeDevice の予行（`rehearsal_hw_bundle_*`）が同じ `judge` を通る．各 topology で 10 回．INCONCLUSIVE（装置の呼び出しの失敗，client の stop でも受信の沈黙でもない Run の終わり）は数えずに繰り返す．PASS が示すのは「各台が自分の clock で T0 の格子の一歩の中に最初の block を出した」ことで，二台の sample の揃え（KL-50）ではない．2 MS/s の timed start が X310 で T0 ちょうどに出ることは INFERRED（2 MS/s の bench 記録はまだ無い）．
 - **N = 2 の server の connect**：Python client から `args` に二要素を与えて connect し，Manifest の `device` 行（serial，subdev_spec，sources，rates_checked，time_check）と，server が開く前に UHD の find で得た文字列（各要素の `uhd_find_devices --args <element>` の出力を並べて記録）を残す．server の N ≥ 2 の find の道と，見つけた serial と開いた serial の照合（UR-5h）は，FakeDevice と scripted find でしか通っていない（8b-4e O-m1）．connect 一回と Session の close で足りる（送信なし）．
 
+
+## #122 S4 の実機の試験（次の bench．受信のみ，送信なし）
+
+#122 で `ezsdr.run(spec, …)` が一つの Spec を自分の server process の top-level Run として流すようになった（EA-14a，EA-16）．実機ではまだ通っていない．
+
+- **`sweep.py` を X310 で**：`EZSDR_PROFILE` に X310 の profile を置き，`python/examples/sweep.py` をそのまま流す（3 回の `ezsdr.run`，それぞれ装置を開く）．各 run の open・run・close の壁時計の時間を別々に記録し（後の「装置を開いたまま続けて流す」案 C の要否を数字で決める），KL-1 のロック失敗と自動の再オープンを数える．同じ Spec を Mock でも流し，`spec.hash` が等しく，capture が要求した位置から始まることを見る．
+- **先に Session が装置を持っているとき**：`ezsdr.connect()` で Session を開いたまま，同じ装置に `ezsdr.run` → `refused`（UHD の claim の文と Python のヒント行），Session は乱されない（E8 の INFERRED を閉じる）．
+- **結果を開いたまま次の run**：一つ目の `RunResult` を閉じずに二つ目の `ezsdr.run` → 二つ目が流れる（装置は返事の前に手放されている，Fable M1）．
+
+送信はないので減衰器の確認は要らない．送信の Spec を足すときは，その前に owner が減衰器を確かめる．

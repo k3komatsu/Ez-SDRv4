@@ -6,6 +6,8 @@
 #[path = "../../ezsdr-radio-uhd/tests/common/watchdog.rs"]
 mod watchdog;
 
+#[path = "protocol/spec_run.rs"]
+mod spec_run;
 mod support;
 
 use ezsdr_kernel::spec::Scalar;
@@ -332,11 +334,11 @@ fn ea_07_a_profile_naming_an_unknown_module_is_refused() {
     let mut profile = ezsdr_server::default_profile(&temp.0.to_string_lossy());
     profile["bindings"]["radio"]["module"]["id"] = json!("ezsdr.radio.nonexistent");
     let mut server = greeted(&temp.0);
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, capture_memory_bytes: None }, Vec::new()));
+    let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, capture_memory_bytes: None }, Vec::new());
+    assert!(handled.exit, "a refused connect ends the server (#132)");
+    let error = err(handled);
     assert_eq!(error.kind, ErrorKind::Refused);
     assert_eq!(error.message, "EA-7: radio: no Module ezsdr.radio.nonexistent in this server");
-    ok(handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, capture_memory_bytes: None }, Vec::new()));
-    finish(&mut server);
 }
 
 /// A Spec Run on the default profile's radio recording `n` samples from its receive port.
@@ -486,7 +488,7 @@ fn membership(effective: &BTreeMap<Key, Value>, direction: &str) -> Vec<i64> {
 
 /// That no Run was made: the server wrote no Manifest, which every failed Run it makes does (EA-10).
 fn assert_no_run(server: &Server) {
-    assert!(!server.dir().unwrap().join("manifest.json").exists(), "a Run was created and sealed");
+    assert!(server.dir().is_none_or(|dir| !dir.join("manifest.json").exists()), "a Run was created and sealed");
 }
 
 #[test]
@@ -3094,14 +3096,14 @@ fn ea_10_a_detached_lease_is_refused() {
     let temp = TempDir::new("detached");
     let mut server = greeted(&temp.0);
     let lease = ezsdr_kernel::run::Lease::detached(5_000, false, "t", &ezsdr_kernel::run::SystemHostClock::new()).unwrap();
-    let error = err(handle(&mut server, Request::Connect { profile: None, lease: Some(lease), initial: None, capture_memory_bytes: None }, Vec::new()));
+    let handled = handle(&mut server, Request::Connect { profile: None, lease: Some(lease), initial: None, capture_memory_bytes: None }, Vec::new());
+    assert!(handled.exit, "a refused connect ends the server (#132)");
+    let error = err(handled);
     assert_eq!(error.kind, ErrorKind::Refused);
     assert!(error.message.starts_with("EA-10:"), "{}", error.message);
     // Refused before the Session directory, or any Run, exists.
     assert!(server.dir().is_none());
     assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
-    assert!(matches!(ok(handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, capture_memory_bytes: None }, Vec::new())), Response::Connected { .. }));
-    finish(&mut server);
 }
 
 #[test]

@@ -254,52 +254,78 @@ pub fn layout(binding: &Binding, devices: usize) -> Result<channels::Layout, Mod
     channels::from_selector_with(&binding.selector, devices).map_err(|why| rejected(format!("UR-5: {why}")))
 }
 
+/// The selector's keys are all keys of this Module (UR-5): pure and device-free, so that the server refuses a typo before it opens the device.
+pub fn check_selector(binding: &Binding) -> Result<(), ModuleError> {
+    let allowed: Vec<&str> = x3xx::SELECTOR_KEYS.into_iter().chain(["args", "id", "clock_source", "time_source", "block_len", "reopen_on_unlock", "record_rows_per_kind"]).collect();
+    match binding.selector.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(name) => Err(rejected(format!("UR-5: unsupported selector key `{name}`"))),
+        None => Ok(()),
+    }
+}
+
+/// What a binding's document alone says (UR-5).
+struct Parsed {
+    devices: Vec<OneDevice>,
+    resource: ResourceId,
+    block_len: u32,
+    record_rows: usize,
+    layout: channels::Layout,
+}
+
+/// Every check of a binding that needs no device, in `from_binding`'s order: the Module and profile, no feed, the selector's keys and the types and bounds of its values, the device list and the layout.
+fn parse_binding(binding: &Binding) -> Result<Parsed, ModuleError> {
+    if binding.module != crate::module_ref() {
+        return Err(rejected("UR-5: the binding names another Module"));
+    }
+    let Some(profile_ref) = binding.profile.as_ref() else {
+        return Err(rejected("UR-5: the profile must be x3xx 0.1.0"));
+    };
+    if profile_ref != &profile::profile_ref() {
+        return Err(rejected("UR-5: the profile must be x3xx 0.1.0"));
+    }
+    if binding.feed.is_some() {
+        return Err(rejected("UR-5: a Provider binding carries no feed"));
+    }
+    check_selector(binding)?;
+    let get = |name: &str| binding.selector.get(&Ident::parse(name).expect("a selector key"));
+    let string = |name: &str| match get(name) {
+        None => Ok(None),
+        Some(Value::Scalar(Scalar::Str(s))) => Ok(Some(s.clone())),
+        Some(_) => Err(rejected(format!("UR-5: selector `{name}` must be a string"))),
+    };
+    let devices = devices(binding)?;
+    let id = string("id")?.unwrap_or_else(|| "usrp".to_owned());
+    let resource = ResourceId::parse(&id).ok().filter(|resource| resource.segments().count() == 1).ok_or_else(|| rejected("UR-5: selector `id` must be one resource segment"))?;
+    if get("reopen_on_unlock").is_some_and(|v| !matches!(v, Value::Scalar(Scalar::Bool(_)))) {
+        return Err(rejected("UR-5: selector `reopen_on_unlock` must be a Bool"));
+    }
+    let block_len = match get("block_len") {
+        None => profile::DEFAULT_BLOCK_LEN,
+        Some(Value::Scalar(Scalar::Int(n))) if (1..=65_536).contains(n) => *n as u32,
+        Some(_) => return Err(rejected("UR-5: selector `block_len` must be an Int in 1..=65536")),
+    };
+    let record_rows = record_rows_per_kind(binding)?;
+    let layout = layout(binding, devices.len())?;
+    Ok(Parsed { devices, resource, block_len, record_rows, layout })
+}
+
+/// The checks of `from_binding` that need no device, pure, so that the server refuses a bad document before it opens the device (UR-5): the device list and the layout that names them.
+pub fn check_binding(binding: &Binding) -> Result<(Vec<OneDevice>, channels::Layout), ModuleError> {
+    parse_binding(binding).map(|parsed| (parsed.devices, parsed.layout))
+}
+
 impl UhdRadio {
     /// Builds the Provider from its binding and the devices the runtime opened for it
     /// (UR-5, UR-6, UR-10). The order is the selector, the serials, the master clock, each
     /// device's subdev spec and the front ends (design 33 D5's opening checks).
     pub fn from_binding(binding: &Binding, device: Arc<Bundle>) -> Result<UhdRadio, ModuleError> {
-        if binding.module != crate::module_ref() {
-            return Err(rejected("UR-5: the binding names another Module"));
-        }
-        let Some(profile_ref) = binding.profile.as_ref() else {
-            return Err(rejected("UR-5: the profile must be x3xx 0.1.0"));
-        };
-        if profile_ref != &profile::profile_ref() {
-            return Err(rejected("UR-5: the profile must be x3xx 0.1.0"));
-        }
-        if binding.feed.is_some() {
-            return Err(rejected("UR-5: a Provider binding carries no feed"));
-        }
-        let allowed: Vec<&str> = x3xx::SELECTOR_KEYS.into_iter().chain(["args", "id", "clock_source", "time_source", "block_len", "reopen_on_unlock", "record_rows_per_kind"]).collect();
-        if let Some(name) = binding.selector.keys().find(|k| !allowed.contains(&k.as_str())) {
-            return Err(rejected(format!("UR-5: unsupported selector key `{name}`")));
-        }
-        let get = |name: &str| binding.selector.get(&Ident::parse(name).expect("a selector key"));
-        let string = |name: &str| match get(name) {
-            None => Ok(None),
-            Some(Value::Scalar(Scalar::Str(s))) => Ok(Some(s.clone())),
-            Some(_) => Err(rejected(format!("UR-5: selector `{name}` must be a string"))),
-        };
-        let devices = devices(binding)?;
+        let Parsed { devices, resource, block_len, record_rows, layout } = parse_binding(binding)?;
         let n = devices.len();
+        let epoch = crate::authority::epoch(&devices);
         // The `Bundle` and the list have one length (UR-5): checked before any device call.
         if device.len() != n {
             return Err(rejected(format!("UR-5: the binding lists {n} devices but the Bundle holds {}", device.len())));
         }
-        let id = string("id")?.unwrap_or_else(|| "usrp".to_owned());
-        let resource = ResourceId::parse(&id).ok().filter(|resource| resource.segments().count() == 1).ok_or_else(|| rejected("UR-5: selector `id` must be one resource segment"))?;
-        let epoch = crate::authority::epoch(&devices);
-        if get("reopen_on_unlock").is_some_and(|v| !matches!(v, Value::Scalar(Scalar::Bool(_)))) {
-            return Err(rejected("UR-5: selector `reopen_on_unlock` must be a Bool"));
-        }
-        let block_len = match get("block_len") {
-            None => profile::DEFAULT_BLOCK_LEN,
-            Some(Value::Scalar(Scalar::Int(n))) if (1..=65_536).contains(n) => *n as u32,
-            Some(_) => return Err(rejected("UR-5: selector `block_len` must be an Int in 1..=65536")),
-        };
-        let record_rows = record_rows_per_kind(binding)?;
-        let layout = layout(binding, n)?;
         // A refusal of a device call, naming the device when there are several (UR-5, UR-2: the `Bundle` stamps the device on every error it returns).
         let refused = |e: crate::DeviceError| rejected(format!("UR-5: {}", at_device(n, e.device.unwrap_or(0), &e.message)));
         // UR-5, design 33 D5: the serials are the devices' identity and their first calls: every serial is read, no two elements may name one device, and a serial a live instance

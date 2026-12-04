@@ -225,3 +225,29 @@ fn ea_15_finish_removes_the_session_s_signal_before_it_finishes_the_run() {
     assert_eq!(manifest.termination.reason, client_disconnect());
     let _ = std::fs::remove_dir_all(runs);
 }
+
+/// A top-level Spec Run on the default profile: a child's Spec, 1 s of virtual time (EA-14).
+fn spec_run() -> Request {
+    let Request::RunChild { spec, .. } = child(1.0e6) else { unreachable!() };
+    request(serde_json::json!({ "op": "run", "spec": spec, "duration_ns": 1_000_000_000u64 }))
+}
+
+#[test]
+fn ea_15_a_spec_run_after_the_input_ended_ends_as_client_disconnect_and_every_run_leaves_no_signal() {
+    let watch = Arc::new(Watch::default());
+    let (mut server, runs) = server("run-unwatched", &watch);
+    let Response::SpecRan { manifest, .. } = result(server.handle(spec_run(), Vec::new())) else { panic!("a Spec Run ran") };
+    assert!(matches!(manifest.termination.reason, Termination::Stopped { .. }), "{:?}", manifest.termination.reason);
+    assert_eq!(watch.len(), 0, "the end of the drive removes the Run's signal");
+    // The input ended before the Run started: its signal is called at once, and the Run ends at its start.
+    watch.fire();
+    let (mut server, ended) = self::server("run-ended", &watch);
+    let Response::SpecRan { manifest, path } = result(server.handle(spec_run(), Vec::new())) else { panic!("a Spec Run ran") };
+    assert_eq!(manifest.termination.reason, client_disconnect());
+    let written: Manifest = serde_json::from_str(&std::fs::read_to_string(path.expect("written")).unwrap()).unwrap();
+    assert_eq!(written.termination.reason, client_disconnect());
+    assert_eq!(watch.len(), 0);
+    for dir in [runs, ended] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -399,8 +399,8 @@
   "id": "V08",
   "name": "Config.default_profile ignored",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "let profile = match (profile, &self.config.default_profile) {",
-  "new": "let profile = match (profile, &None::<PathBuf>) {",
+  "old": "match (profile, &self.config.default_profile) {",
+  "new": "match (profile, &None::<PathBuf>) {",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_09_the_configured_default_profile_is_used"

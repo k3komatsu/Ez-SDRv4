@@ -245,8 +245,8 @@
   "id": "F25",
   "name": "EA-14 a child without duration or stop is not refused, and one with a stop is",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "if duration_ns.is_none() && !schedules_a_stop(&spec) {",
-  "new": "if duration_ns.is_none() && schedules_a_stop(&spec) {",
+  "old": "if duration_ns.is_none() && !schedules_a_stop(spec) {",
+  "new": "if duration_ns.is_none() && schedules_a_stop(spec) {",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_14_run_child"
@@ -329,8 +329,8 @@
   "id": "P08",
   "name": "EA-16 run does not pass the duration",
   "file": "python/ezsdr/session.py",
-  "old": "            request[\"duration_ns\"] = _count(duration, 10**9, 2**64 - 1)",
-  "new": "            pass",
+  "old": "        request[\"duration_ns\"] = _count(duration, 10**9, 2**64 - 1)",
+  "new": "        pass",
   "python": "test_easy_api.EasyApi.test_v54_a_sweep_of_child_runs"
  },
  {
@@ -479,8 +479,8 @@
   "id": "G16",
   "name": "EA-14 a duration that does not fit is admitted",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "            if !fits {",
-  "new": "            if !fits && false {",
+  "old": "if fits { Ok(()) } else {",
+  "new": "if fits || true { Ok(()) } else {",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_14_refusals_before_a_child_runs"

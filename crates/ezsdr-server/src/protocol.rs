@@ -187,6 +187,20 @@ pub enum Request {
         #[serde(default)]
         duration_ns: Option<u64>,
     },
+    /// Runs the one top-level Spec Run of this server and ends its work: no Session (EA-14); the body is the inputs' bytes, concatenated.
+    Run {
+        /// The ExperimentSpec document.
+        spec: serde_json::Value,
+        /// The BindingProfile document; the default profile with every `feed` removed when absent (EA-9).
+        #[serde(default)]
+        profile: Option<serde_json::Value>,
+        /// The size of each input in the body, in order.
+        #[serde(default)]
+        inputs: Vec<u64>,
+        /// How long the Run lasts after its T0, in nanoseconds; absent, the Spec's scheduled `Stop {}` ends it.
+        #[serde(default)]
+        duration_ns: Option<u64>,
+    },
     /// Ends the Session and returns its Manifest (EA-15).
     Finish {},
 }
@@ -313,6 +327,13 @@ pub enum Response {
         /// The child's Manifest.
         manifest: Option<Box<Manifest>>,
         /// Where it was written.
+        path: Option<String>,
+    },
+    /// The Manifest of the top-level Spec Run, which has ended (EA-14).
+    SpecRan {
+        /// The Run's Manifest.
+        manifest: Box<Manifest>,
+        /// Where it was written; absent when it could not be.
         path: Option<String>,
     },
     /// The Session's Manifest (EA-15).

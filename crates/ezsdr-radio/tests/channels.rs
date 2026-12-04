@@ -1192,3 +1192,16 @@ fn rm_8_a_transmit_rate_below_one_msps_is_rejected_on_x3xx() {
     let report = ideal.coerce(&id, &request(&[(tx, eq_num(500_000.0))])).unwrap();
     assert_eq!(value_of(&report, tx), Value::from(num(500_000.0)));
 }
+
+#[test]
+fn rm_04_a_layout_s_counts_are_the_description_s_channels_in_each_direction() {
+    // The server checks an `initial` against `Layout::counts` before a device opens; the Provider declares its streams from the Description built of the same layout.
+    let owner = owner_layout();
+    assert_eq!(owner.counts(), (3, 2));
+    let description = Description::new(&owner, 2_000, &terms());
+    assert_eq!((description.rx.len(), description.tx.len()), owner.counts());
+    let ideal = Layout::Ideal { rx: 2, tx: 5 };
+    assert_eq!(ideal.counts(), (2, 5));
+    let description = Description::new(&ideal, 2_000, &terms());
+    assert_eq!((description.rx.len(), description.tx.len()), ideal.counts());
+}

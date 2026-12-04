@@ -153,7 +153,7 @@ for snr in snrs:
     ber = analyze(result)
 ```
 
-The Easy API and Experiment API must map to the same underlying Core semantics. The Easy API does so through Sessions (§3): every call is a typed Action in a Session Run's log, and `sdr.run(spec)` opens a child Run.
+The Easy API and Experiment API must map to the same underlying Core semantics. The Easy API does so through Sessions (§3): every call is a typed Action in a Session Run's log, and `sdr.run(spec)` opens a child Run. `ezsdr.run(spec)` is the Experiment API's entry from Python: it runs a Spec as a Run of its own, on MockRadio or a USRP alike.
 
 The Python client provides `sdr.sleep(d)`, defined as `run.wait_until(now + d)` in the Run's time. On hardware it coincides with a wall-clock sleep; in simulation it is the only sleep that means anything. `time.sleep` is documented as wall-clock-only, and the client never uses it itself.
 

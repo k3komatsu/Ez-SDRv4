@@ -122,6 +122,27 @@ pub fn channel_tables(profile: &BindingProfile) -> Result<BTreeMap<String, Direc
     Ok(tables)
 }
 
+/// What a UHD binding's document says before any device opens, pure and device-free (an open takes seconds): every check of the Provider's binding that needs no device (UR-5: selector keys and values, `block_len`, `id`), its device list and the layout that names those devices by number (RM-28).
+fn uhd_layout(name: &Ident, binding: &ezsdr_kernel::binding::Binding) -> Result<(Vec<ezsdr_radio_uhd::OneDevice>, ezsdr_radio::channels::Layout), String> {
+    ezsdr_radio_uhd::check_binding(binding).map_err(|error| format!("EA-7: {name}: {error}"))
+}
+
+/// The number of receive and transmit channels of each radio binding, from its binding alone (RM-4): pure and device-free, so that `connect` refuses a request for a channel or stream the layout lacks, and `run` a binding whose document is wrong (a UHD binding's selector, an unknown Module), before any device opens (EA-10, EA-14a).
+pub fn channel_counts(profile: &BindingProfile) -> Result<BTreeMap<String, (u32, u32)>, String> {
+    let mut counts = BTreeMap::new();
+    for (name, binding) in &profile.bindings {
+        let built = |error: &dyn std::fmt::Display| format!("EA-7: {name}: {error}");
+        let (rx, tx) = match binding.module.id.as_str() {
+            RADIO => ezsdr_mock_radio::MockRadio::from_binding(binding).map_err(|e| built(&e))?.channel_counts(),
+            UHD => uhd_layout(name, binding)?.1.counts(),
+            SINK | EXECUTOR | AUTHORITY => continue,
+            other => return Err(format!("EA-7: {name}: no Module {other} in this server")),
+        };
+        counts.insert(name.to_string(), (rx as u32, tx as u32));
+    }
+    Ok(counts)
+}
+
 /// Builds the Assembly of one Run from its BindingProfile document: every binding
 /// must name a Module of the catalogue, the native Executor gets `implementations`, and
 /// a binding of `ezsdr.radio.uhd` its devices from `open_device` (UHD's when `None`), found
@@ -148,12 +169,21 @@ pub fn assemble(
     if profile.bindings.values().filter(|binding| binding.module.id.as_str() == UHD).count() > 1 {
         return Err("EA-7: one ezsdr.radio.uhd binding per Run in this server".to_owned());
     }
+    let link_modules: BTreeSet<ModuleRef> = profile.placements.links.iter().map(|placement| placement.link.clone()).collect();
+    let mut links: BTreeMap<ModuleRef, Box<dyn Link>> = BTreeMap::new();
+    for module in link_modules {
+        if module.id.as_str() != LINK {
+            return Err(format!("EA-7: no Link Module {} in this server", module.id));
+        }
+        links.insert(module, Box::new(ezsdr_link_host::HostLinkModule::new()));
+    }
     let mut authority: Option<Box<dyn Authority>> = None;
     let medium = ezsdr_sim::channel::Medium::new();
     let mut providers: BTreeMap<Ident, Box<dyn Provider>> = BTreeMap::new();
     let mut sinks: BTreeMap<Ident, Box<dyn Sink>> = BTreeMap::new();
     let mut executors: BTreeMap<Ident, Box<dyn Executor>> = BTreeMap::new();
-    for (name, binding) in &profile.bindings {
+    // The UHD binding last: whatever refuses without a device (another binding's Module, selector or document) comes before the open.
+    for (name, binding) in profile.bindings.iter().filter(|(_, binding)| binding.module.id.as_str() != UHD).chain(profile.bindings.iter().filter(|(_, binding)| binding.module.id.as_str() == UHD)) {
         let built = |error: &dyn std::fmt::Display| format!("EA-7: {name}: {error}");
         match binding.module.id.as_str() {
             RADIO => {
@@ -176,16 +206,12 @@ pub fn assemble(
                 authority = Some(Box::new(engine));
             }
             UHD => {
-                // UR-5: the device lists are checked, pure, before any device opens (an open takes seconds).
-                let devices = ezsdr_radio_uhd::devices(binding).map_err(|e| built(&e))?;
+                // UR-5: the document's own checks (selector keys, device list, layout) come before any device opens.
+                let (devices, _) = uhd_layout(name, binding)?;
                 // UR-7's reopen (design-notes §18): an Authority refused because the X300's
                 // reference PLL did not lock is built again once on a new open of every device,
                 // unless the binding's `reopen_on_unlock` is false; a second refusal stands.
                 let reopen = !matches!(binding.selector.get(&Ident::parse("reopen_on_unlock").expect("a selector key")), Some(Value::Scalar(Scalar::Bool(false))));
-                // UR-5, UR-30: a bad `record_rows_per_kind` is refused before the device opens (an open takes seconds).
-                ezsdr_radio_uhd::record_rows_per_kind(binding).map_err(|e| built(&e))?;
-                // UR-5, RM-28: so is the layout, which names the devices by number (a timekeeper the binding does not have).
-                ezsdr_radio_uhd::layout(binding, devices.len()).map_err(|e| built(&e))?;
                 let args: Vec<String> = devices.iter().map(|device| device.args.clone()).collect();
                 let open = |args: &str| match open_device {
                     Some(open) => open(args),
@@ -231,14 +257,6 @@ pub fn assemble(
             }
             other => return Err(format!("EA-7: {name}: no Module {other} in this server")),
         }
-    }
-    let link_modules: BTreeSet<ModuleRef> = profile.placements.links.iter().map(|placement| placement.link.clone()).collect();
-    let mut links: BTreeMap<ModuleRef, Box<dyn Link>> = BTreeMap::new();
-    for module in link_modules {
-        if module.id.as_str() != LINK {
-            return Err(format!("EA-7: no Link Module {} in this server", module.id));
-        }
-        links.insert(module, Box::new(ezsdr_link_host::HostLinkModule::new()));
     }
     let mut assembly = Assembly::new(authority.expect("the authority's binding was built above"), clocks);
     assembly.registry = registry;

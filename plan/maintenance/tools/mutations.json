@@ -11027,8 +11027,8 @@
       "id": "P1340",
       "name": "EA-10: initial requests for a resource are checked against the first radio",
       "file": "crates/ezsdr-server/src/initial.rs",
-      "old": "assembly.providers.get(&ident)",
-      "new": "assembly.providers.values().next()",
+      "old": "counts.get(resource)",
+      "new": "counts.values().next()",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_initial_requests_name_their_resource"
@@ -11317,8 +11317,8 @@
       "id": "P1372",
       "name": "EA-10a: connect expands initial against no names",
       "file": "crates/ezsdr-server/src/lib.rs",
-      "old": "initial::expand(&initial.unwrap_or_default(), &assembly, &channels)",
-      "new": "initial::expand(&initial.unwrap_or_default(), &assembly, &Default::default())",
+      "old": "initial::expand(&initial.unwrap_or_default(), &counts, &channels)",
+      "new": "initial::expand(&initial.unwrap_or_default(), &counts, &Default::default())",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_a_channel_name_is_resolved_to_its_number"
@@ -16818,7 +16818,7 @@
   "id": "C89-2-07",
   "name": "#89 (EA-15): run_child's drive does not add the child's disconnect signal to the watch",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "let watched = watch.as_ref().map(|watch| watch.add(child.disconnect_signal()));",
+  "old": "let watched = watch.map(|watch| watch.add(run.disconnect_signal()));",
   "new": "let watched = None;",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
@@ -26341,8 +26341,8 @@
   "id": "N106-33",
   "name": "the device is called before record_rows_per_kind is checked (UR-5, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "let record_rows = record_rows_per_kind(binding)?;",
-  "new": "let _ = device.serial(); let record_rows = record_rows_per_kind(binding)?;",
+  "old": "let Parsed { devices, resource, block_len, record_rows, layout } = parse_binding(binding)?;",
+  "new": "let _ = device.serial(); let Parsed { devices, resource, block_len, record_rows, layout } = parse_binding(binding)?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_05_from_binding_refusals"
@@ -26359,10 +26359,10 @@
  },
  {
   "id": "N106-35",
-  "name": "the catalogue opens the device before it refuses a bad record_rows_per_kind (UR-5, EA-7, #106)",
+  "name": "the server checks no value of the UHD binding before it opens the device, so a bad record_rows_per_kind is refused after the open (UR-5, EA-7, #106)",
   "file": "crates/ezsdr-server/src/catalogue.rs",
-  "old": "ezsdr_radio_uhd::record_rows_per_kind(binding).map_err(|e| built(&e))?;",
-  "new": "let _ = binding;",
+  "old": "ezsdr_radio_uhd::check_binding(binding).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
+  "new": "ezsdr_radio_uhd::devices(binding).and_then(|devices| ezsdr_radio_uhd::layout(binding, devices.len()).map(|layout| (devices, layout))).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_a_bad_record_rows_per_kind_is_refused_with_the_ur_5_text_before_the_device_opens"
@@ -27119,8 +27119,8 @@
   "id": "N112-2",
   "name": "#112 (EA-16): the header is encoded before the closed-connection check, so a call after the departure reports UnicodeEncodeError",
   "file": "python/ezsdr/_client.py",
-  "old": "        stdin, stdout = self._process.stdin, self._process.stdout\n        if stdin is None or stdout is None or stdin.closed:\n            raise ProtocolError(\"protocol\", \"the connection is closed\", {})\n        # Encoded after the closed check (a later call raises ProtocolError, EA-16) and before the exchange: a string\n        # that is not Unicode text (a lone surrogate) raises UnicodeEncodeError here and the Session stays; escaped,\n        # it would end the server (#112).\n        header = json.dumps(\n            {\"request\": request, \"body_bytes\": len(body)}, separators=(\",\", \":\"), allow_nan=False, ensure_ascii=False\n        ).encode(\"utf-8\")",
-  "new": "        # Encoded before the closed check: a string that is not Unicode text (a lone surrogate) raises\n        # UnicodeEncodeError here and the Session stays (EA-16); escaped, it would end the server (#112).\n        header = json.dumps(\n            {\"request\": request, \"body_bytes\": len(body)}, separators=(\",\", \":\"), allow_nan=False, ensure_ascii=False\n        ).encode(\"utf-8\")\n        stdin, stdout = self._process.stdin, self._process.stdout\n        if stdin is None or stdout is None or stdin.closed:\n            raise ProtocolError(\"protocol\", \"the connection is closed\", {})",
+  "old": "        stdin, stdout = self._process.stdin, self._process.stdout\n        if stdin is None or stdout is None or stdin.closed:\n            raise ProtocolError(\"protocol\", \"the connection is closed\", {})\n        # Encoded after the closed check (a later call raises ProtocolError, EA-16) and before the exchange: a string\n        # that is not Unicode text (a lone surrogate) raises UnicodeEncodeError here and the Session stays; escaped,\n        # it would end the server (#112).\n        header = encode_header(request, body)",
+  "new": "        # Encoded before the closed check: a string that is not Unicode text (a lone surrogate) raises\n        # UnicodeEncodeError here and the Session stays (EA-16); escaped, it would end the server (#112).\n        header = encode_header(request, body)\n        stdin, stdout = self._process.stdin, self._process.stdout\n        if stdin is None or stdout is None or stdin.closed:\n            raise ProtocolError(\"protocol\", \"the connection is closed\", {})",
   "python": "test_easy_api.Departure.test_ea_16_a_lone_surrogate_after_an_abandoned_exchange_raises_protocol_error"
  },
  {
@@ -32619,10 +32619,10 @@
  },
  {
   "id": "N8B2B-14",
-  "name": "the server reads the device lists after the open, over a valid two-device layout (UR-5)",
-  "file": "crates/ezsdr-server/src/catalogue.rs",
-  "old": "ezsdr_radio_uhd::devices(binding).map_err(|e| built(&e))?",
-  "new": "ezsdr_radio_uhd::devices(binding).unwrap_or_else(|_| vec![ezsdr_radio_uhd::OneDevice::new(\"addr=a0\", \"internal\", \"internal\"), ezsdr_radio_uhd::OneDevice::new(\"addr=a1\", \"external\", \"external\")])",
+  "name": "the device list of a binding that does not parse is replaced by a valid two-device list (UR-5)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "let devices = devices(binding)?;",
+  "new": "let devices = devices(binding).unwrap_or_else(|_| vec![OneDevice::new(\"addr=a0\", \"internal\", \"internal\"), OneDevice::new(\"addr=a1\", \"external\", \"external\")]);",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_a_follower_not_external_never_calls_the_open_hook_or_the_find"
@@ -36894,10 +36894,10 @@
  },
  {
   "id": "N8B4E-11",
-  "name": "the layout is read only after the devices are opened (UR-5, RM-28)",
-  "file": "crates/ezsdr-server/src/catalogue.rs",
-  "old": "ezsdr_radio_uhd::layout(binding, devices.len()).map_err(|e| built(&e))?;",
-  "new": "let _ = binding;",
+  "name": "a layout that does not parse is replaced by an ideal one (UR-5, RM-28)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "let layout = layout(binding, devices.len())?;",
+  "new": "let layout = layout(binding, devices.len()).unwrap_or(channels::Layout::Ideal { rx: 1, tx: 1 });",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_wrong_length_lists_are_refused_before_any_open"
@@ -38041,6 +38041,7 @@
   "id": "N73S3-12",
   "name": "EA-14: a child's assembly gets the Session's store",
   "file": "crates/ezsdr-server/src/lib.rs",
+  "scope": "fn run_child",
   "old": "self.config.find_device.as_ref(), None)",
   "new": "self.config.find_device.as_ref(), Some(&live.store))",
   "crate": "ezsdr-server",
@@ -38910,5 +38911,378 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "n99_u7b"
+ },
+ {
+   "id": "N122-01",
+   "name": "#122: the Spec is parsed before the directory and the open",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if let Err(error) = ExperimentSpec::from_json(&spec) {",
+   "new": "if let (Err(error), true) = (ExperimentSpec::from_json(&spec), false) {",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_run_that_cannot_exist_is_refused_before_the_device_opens_and_ends_the_server"
+ },
+ {
+   "id": "N122-02",
+   "name": "#122: the presence rule runs in run (a Run with no end is refused before the open)",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if let Err(refused) = require_an_end(&spec, duration_ns, \"a Spec Run\") {",
+   "new": "if let (Err(refused), true) = (require_an_end(&spec, duration_ns, \"a Spec Run\"), false) {",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_run_that_cannot_exist_is_refused_before_the_device_opens_and_ends_the_server"
+ },
+ {
+   "id": "N122-03",
+   "name": "#122: a run that fails ends the server",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "None => ends_on_error(self.run(spec, profile, inputs, duration_ns, body)),",
+   "new": "None => self.run(spec, profile, inputs, duration_ns, body),",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_run_that_cannot_exist_is_refused_before_the_device_opens_and_ends_the_server"
+ },
+ {
+   "id": "N122-04a",
+   "name": "#122: a finished Spec Run sets the order flag",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "self.ran = true;",
+   "new": "",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_04_a_run_replaces_connect_and_ends_every_other_request_but_read"
+ },
+ {
+   "id": "N122-04b",
+   "name": "#122: the order check does not read the flag",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "self.ran.then(|| fail(",
+   "new": "false.then(|| fail(",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_04_a_run_replaces_connect_and_ends_every_other_request_but_read"
+ },
+ {
+   "id": "N122-04c",
+   "name": "#122: the order check does not see a live Session",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if self.live.is_some() { return Some(fail(ErrorKind::Protocol, \"EA-4: a Session is already connected\"));",
+   "new": "if false { return Some(fail(ErrorKind::Protocol, \"EA-4: a Session is already connected\"));",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_04_a_run_replaces_connect_and_ends_every_other_request_but_read"
+ },
+ {
+   "id": "N122-05a",
+   "name": "#122: a device stays held after its Run (a leaked Bundle; proves retention, not reply ordering)",
+   "file": "crates/ezsdr-server/src/catalogue.rs",
+   "old": "let bundle = Arc::new(ezsdr_radio_uhd::Bundle::new(leaves).map_err(|e| built(&bundle_refusal(devices.len(), &e)))?);",
+   "new": "let bundle = Arc::new(ezsdr_radio_uhd::Bundle::new(leaves).map_err(|e| built(&bundle_refusal(devices.len(), &e)))?); std::mem::forget(bundle.clone());",
+   "scope": "pub fn assemble(",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_the_device_is_released_before_a_spec_run_s_reply"
+ },
+ {
+   "id": "N122-05b",
+   "name": "#122: a refusal after the open keeps the assembly through its reply",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if let Err(refused) = require_a_fit(&assembly, duration_ns, \"the Run's clock\") {",
+   "new": "if let Err(refused) = require_a_fit(&assembly, duration_ns, \"the Run's clock\") { std::mem::forget(assembly);",
+   "scope": "fn run(",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_refusal_after_one_open_releases_the_device_before_its_reply"
+ },
+ {
+   "id": "N122-06a",
+   "name": "#122: a Run that ended inside the drive is an error",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "Ok(()) | Err(RunHandleError::Ended { .. }) => None,",
+   "new": "Ok(()) => None,",
+   "crate": "ezsdr-server",
+   "test_bin": "lib",
+   "filter": "ea_14_a_drive_ends_normally_only_when_the_run_ended"
+ },
+ {
+   "id": "N122-06b",
+   "name": "#122: a drive error other than the end is dropped",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "Err(error) => Some(run_error(error)),",
+   "new": "Err(_) => None,",
+   "scope": "fn drive_failure(",
+   "crate": "ezsdr-server",
+   "test_bin": "lib",
+   "filter": "ea_14_a_drive_ends_normally_only_when_the_run_ended"
+ },
+ {
+   "id": "N122-07",
+   "name": "#132: a refused connect ends the server",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "None => ends_on_error(self.connect(profile, lease, initial, capture_memory_bytes)),",
+   "new": "None => self.connect(profile, lease, initial, capture_memory_bytes),",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10_a_refused_connect_ends_the_server"
+ },
+ {
+   "id": "N122-08",
+   "name": "#132: the Mock's channel counts are not read from its binding",
+   "file": "crates/ezsdr-server/src/catalogue.rs",
+   "old": ".channel_counts(),",
+   "new": ".channel_counts().max((usize::MAX / 2, usize::MAX / 2)),",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10_a_request_the_layout_cannot_meet_is_refused_before_any_run"
+ },
+ {
+   "id": "N122-09",
+   "name": "#122: a run carries a body",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "Request::Submit { .. } | Request::RunChild { .. } | Request::Run { .. }",
+   "new": "Request::Submit { .. } | Request::RunChild { .. }",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_run_takes_the_inputs_of_its_body"
+ },
+ {
+   "id": "N122-10",
+   "name": "#122: read waits behind the live-Session check",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "Request::Read { uri } => self.read(&uri),",
+   "new": "Request::Read { uri } => if self.live.is_none() { fail(ErrorKind::Protocol, \"EA-4: no Session is connected\") } else { self.read(&uri) },",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_13_read_serves_a_spec_run_s_artifacts_and_only_those"
+ },
+ {
+   "id": "N122-11",
+   "name": "#122: a Spec Run's default profile keeps its feeds",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "named => without_feeds(&named.unwrap_or_else(|| default_profile(&dir.to_string_lossy()))),",
+   "new": "named => named.unwrap_or_else(|| default_profile(&dir.to_string_lossy())),",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_top_level_spec_run_on_the_default_profile"
+ },
+ {
+   "id": "N122-12",
+   "name": "#122: a Run with only a Stop has no horizon",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "None => TimePoint::new(t0.domain(), i64::MAX),",
+   "new": "None => t0,",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_scheduled_stop_ends_a_device_paced_spec_run_as_completed"
+ },
+ {
+   "id": "N122-13",
+   "name": "#122: a Spec Run's Manifest is not written",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "let path = self.write_manifest(\"manifest.json\", &manifest).ok(); failure.unwrap_or_else",
+   "new": "let path = Some(String::new()); failure.unwrap_or_else",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_top_level_spec_run_on_the_default_profile"
+ },
+ {
+   "id": "N122-15",
+   "name": "#132: the UHD selector keys are not checked",
+   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+   "old": "check_selector(binding)?;",
+   "new": "",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens"
+ },
+ {
+   "id": "N122-16",
+   "name": "#132: the UHD layout's channel counts are not read before the open",
+   "file": "crates/ezsdr-server/src/catalogue.rs",
+   "old": "uhd_layout(name, binding)?.1.counts()",
+   "new": "(usize::MAX / 2, usize::MAX / 2)",
+    "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens"
+ },
+ {
+   "id": "N122-18",
+   "name": "#122: the duration is read as root ticks, not nanoseconds",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "match ticks(clocks, t0, ns) {",
+   "new": "match Some(ns as i64) {",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_the_duration_is_the_horizon_not_a_tick_count"
+ },
+ {
+   "id": "N122-P1",
+   "name": "#122: ezsdr.run raises before it has waited for the server",
+   "file": "python/ezsdr/session.py",
+   "old": "        if connection is not None:\n            _close_quietly(connection)\n",
+   "new": "        if connection is not None:\n            pass\n",
+   "python": "test_run.RunRefusal.test_every_exception_waits_for_the_exit_before_it_propagates"
+ },
+ {
+   "id": "N122-P1b",
+   "name": "#122: a cleanup error replaces the request's exception",
+   "file": "python/ezsdr/session.py",
+   "old": "    try:\n        connection.close()\n    except Exception:\n        pass\n",
+   "new": "    connection.close()\n",
+   "python": "test_run.RunRefusal.test_every_exception_waits_for_the_exit_before_it_propagates"
+ },
+ {
+   "id": "N122-P2",
+   "name": "#122: a dropped RunResult does not close its server",
+   "file": "python/ezsdr/session.py",
+   "old": "weakref.finalize(self, _close_quietly, connection)",
+   "new": "weakref.finalize(self, lambda: None)",
+   "python": "test_run.RunOwnership.test_close_with_and_the_finalizer"
+ },
+ {
+   "id": "N122-P3a",
+   "name": "#122: the claim hint is added to every refusal",
+   "file": "python/ezsdr/session.py",
+   "old": " and CLAIM in error.message:",
+   "new": ":",
+   "python": "test_run.RunRefusal.test_a_refusal_waits_for_the_exit_then_raises_with_the_claim_hint"
+ },
+ {
+   "id": "N122-P3b",
+   "name": "#122: the claim refusal carries no hint",
+   "file": "python/ezsdr/session.py",
+   "old": "raise ServerError(error.kind, f\"{error.message}\\n{CLAIM_HINT}\", error.reply) from None",
+   "new": "raise",
+   "python": "test_run.RunRefusal.test_a_refusal_waits_for_the_exit_then_raises_with_the_claim_hint"
+ },
+ {
+   "id": "N122-P4",
+   "name": "#122: ezsdr.run spawns the server before it reads its arguments",
+   "file": "python/ezsdr/session.py",
+   "old": "    request, body = _run_request(\"run\", spec, profile, inputs, duration)\n",
+   "new": "    connection = Connection(server, runs_dir)\n    request, body = _run_request(\"run\", spec, profile, inputs, duration)\n",
+   "old2": "    connection = None\n    try:\n        connection = Connection(server, runs_dir)\n",
+   "new2": "    try:\n",
+   "python": "test_run.RunRequests.test_bad_arguments_raise_before_any_server_starts"
+ },
+ {
+   "id": "N122-P5",
+   "name": "#122: leaving the with block does not close the result",
+   "file": "python/ezsdr/session.py",
+   "old": "-> \"RunResult\":\n        return self\n\n    def __exit__(self, *exc: Any) -> None:\n        self.close()",
+   "new": "-> \"RunResult\":\n        return self\n\n    def __exit__(self, *exc: Any) -> None:\n        pass",
+   "python": "test_run.RunOwnership.test_close_with_and_the_finalizer"
+ },
+ {
+   "id": "N122-P6",
+   "name": "#122: Connection.close waits only when closing the input raised nothing",
+   "file": "python/ezsdr/_client.py",
+   "old": "        finally:\n            code = self._wait()\n        return code",
+   "new": "        except Exception:\n            raise\n        code = self._wait()\n        return code",
+   "python": "test_run.ConnectionClose.test_wait_runs_whatever_stdin_close_raises"
+ },
+ {
+   "id": "N122-21",
+   "name": "#122: a run refuses a profile it names that carries a feed before the open",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "match parsed.bindings.iter().find(|(_, binding)| explicit && binding.feed.is_some()) {",
+   "new": "match parsed.bindings.iter().find(|(_, binding)| false && explicit && binding.feed.is_some()) {",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_run_that_cannot_exist_is_refused_before_the_device_opens_and_ends_the_server"
+ },
+ {
+   "id": "N122-P4b",
+   "name": "#122: ezsdr.run does not try the request encoding before it spawns the server",
+   "file": "python/ezsdr/session.py",
+   "old": "    encode_header(request, body)  # an argument that cannot be sent raises before a server is spawned\n",
+   "new": "",
+   "python": "test_run.RunRequests.test_bad_arguments_raise_before_any_server_starts"
+ },
+ {
+   "id": "N122-22",
+   "name": "#122 review: a run starts after the input ended while the device opened",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if self.input_ended() && !ended_before { return abandoned(); } let clocks = assembly.clocks.clone(); let mut run",
+   "new": "let clocks = assembly.clocks.clone(); let mut run",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_15_an_input_that_ends_while_the_device_opens_starts_nothing"
+ },
+ {
+   "id": "N122-23",
+   "name": "#122 review: a connect starts its Session after the input ended while the device opened",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if self.input_ended() && !ended_before { return abandoned(); } let clocks = assembly.clocks.clone(); let device_paced",
+   "new": "let clocks = assembly.clocks.clone(); let device_paced",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_15_an_input_that_ends_while_the_device_opens_starts_nothing"
+ },
+ {
+   "id": "N122-24",
+   "name": "#122 review: a run abandons an input that had ended before its request was taken",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if self.input_ended() && !ended_before { return abandoned(); } let clocks = assembly.clocks.clone(); let mut run",
+   "new": "if self.input_ended() { return abandoned(); } let clocks = assembly.clocks.clone(); let mut run",
+   "crate": "ezsdr-server",
+   "test_bin": "watch",
+   "filter": "ea_15_a_spec_run_after_the_input_ended_ends_as_client_disconnect_and_every_run_leaves_no_signal"
+ },
+ {
+   "id": "N122-25",
+   "name": "#122 review: a connect abandons an input that had ended before its request was taken",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if self.input_ended() && !ended_before { return abandoned(); } let clocks = assembly.clocks.clone(); let device_paced",
+   "new": "if self.input_ended() { return abandoned(); } let clocks = assembly.clocks.clone(); let device_paced",
+   "crate": "ezsdr-server",
+   "test_bin": "watch",
+   "filter": "ea_15_a_connect_after_the_input_ended_ends_on_its_way_to_t0_and_leaves_no_signal"
+ },
+ {
+   "id": "N122-26",
+   "name": "#122 review: the UHD binding is checked for its selector keys only before the open",
+   "file": "crates/ezsdr-server/src/catalogue.rs",
+   "old": "ezsdr_radio_uhd::check_binding(binding).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
+   "new": "ezsdr_radio_uhd::check_selector(binding).and_then(|()| ezsdr_radio_uhd::devices(binding)).and_then(|devices| ezsdr_radio_uhd::layout(binding, devices.len()).map(|layout| (devices, layout))).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens"
+ },
+ {
+   "id": "N122-27",
+   "name": "#122 review: a run does not refuse an unknown Module before its directory",
+   "file": "crates/ezsdr-server/src/catalogue.rs",
+   "old": "SINK | EXECUTOR | AUTHORITY => continue,",
+   "new": "_ => continue,",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_14_a_run_that_cannot_exist_is_refused_before_the_device_opens_and_ends_the_server"
+ },
+ {
+   "id": "N122-28",
+   "name": "#122 review: the UHD binding is built in profile order, so another binding refuses after its open",
+   "file": "crates/ezsdr-server/src/catalogue.rs",
+   "old": "profile.bindings.iter().filter(|(_, binding)| binding.module.id.as_str() != UHD).chain(profile.bindings.iter().filter(|(_, binding)| binding.module.id.as_str() == UHD))",
+   "new": "profile.bindings.iter()",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens"
+ },
+ {
+   "id": "N122-P7",
+   "name": "#122 review: a second close() acts again after the server was waited for",
+   "file": "python/ezsdr/session.py",
+   "old": "if self._finalizer is not None and self._finalizer.alive:",
+   "new": "if self._finalizer is not None:",
+   "python": "test_run.RunOwnership.test_close_with_and_the_finalizer"
+ },
+ {
+   "id": "N122-P8",
+   "name": "#122 review: close() consumes the finalizer before it has waited",
+   "file": "python/ezsdr/session.py",
+   "old": "_close_quietly(self._connection)\n            self._finalizer.detach()",
+   "new": "self._finalizer.detach()\n            _close_quietly(self._connection)",
+   "python": "test_run.RunOwnership.test_an_interrupted_close_leaves_the_next_one_able_to_wait"
  }
 ]

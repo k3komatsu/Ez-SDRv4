@@ -464,6 +464,48 @@
         },
         {
           "additionalProperties": false,
+          "description": "Runs the one top-level Spec Run of this server and ends its work: no Session (EA-14); the body is the inputs' bytes, concatenated.",
+          "properties": {
+            "duration_ns": {
+              "default": null,
+              "description": "How long the Run lasts after its T0, in nanoseconds; absent, the Spec's scheduled `Stop {}` ends it.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "inputs": {
+              "default": [],
+              "description": "The size of each input in the body, in order.",
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "run",
+              "type": "string"
+            },
+            "profile": {
+              "default": null,
+              "description": "The BindingProfile document; the default profile with every `feed` removed when absent (EA-9)."
+            },
+            "spec": {
+              "description": "The ExperimentSpec document."
+            }
+          },
+          "required": [
+            "op",
+            "spec"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Ends the Session and returns its Manifest (EA-15).",
           "properties": {
             "op": {

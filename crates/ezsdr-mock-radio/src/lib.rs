@@ -486,6 +486,11 @@ impl MockRadio {
         self
     }
 
+    /// The number of receive and of transmit channels (RM-4), known from the binding alone: the stream count of each direction, which `connect` checks a request against before any device opens.
+    pub fn channel_counts(&self) -> (usize, usize) {
+        (self.profile.channel_count(Direction::Rx), self.profile.channel_count(Direction::Tx))
+    }
+
     fn reject(&self, reason: impl Into<String>) -> ModuleError {
         ModuleError::rejected(reason)
     }

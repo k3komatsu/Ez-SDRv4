@@ -25,6 +25,7 @@ from .session import (
     Target,
     Tx,
     connect,
+    run,
     samples,
     waveform,
 )
@@ -49,6 +50,7 @@ __all__ = [
     "Target",
     "Tx",
     "connect",
+    "run",
     "samples",
     "waveform",
 ]

@@ -26,7 +26,7 @@ pub use authority::{DeviceAuthority, REFERENCE_DID_NOT_LOCK};
 pub use bundle::{Bundle, TimeSetting};
 pub use device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, Iq, RxRecv, Settings, TxCode, TxReport, decimation, from_time_spec, to_time_spec};
 pub use host::{ClockMode, Driver, HostClock};
-pub use provider::{OneDevice, UhdRadio, at_device, devices, distinct_serials, identify, layout, open_args, record_rows_per_kind};
+pub use provider::{OneDevice, UhdRadio, at_device, check_binding, check_selector, devices, distinct_serials, identify, layout, open_args, record_rows_per_kind};
 pub use set_time::TimeCheck;
 /// UHD's own calls for the C API tests and the bench (feature `uhd`, UR-3).
 #[cfg(feature = "uhd")]
