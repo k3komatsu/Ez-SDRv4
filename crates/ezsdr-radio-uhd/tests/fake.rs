@@ -4245,7 +4245,7 @@ fn ur_29_a_loss_at_prepare_or_arm_ends_the_run_as_a_lost_receive_open_does() {
 fn ur_29_a_lost_device_is_found_while_idle() {
     let dir = TempDir::new();
     let device = fake(FakeConfig { faults: vec![FakeFault::Lost(Wall::from_millis(2_500))], ..FakeConfig::default() });
-    let mut doc = profile(&dir, json!({}), json!({}), true);
+    let mut doc = profile(&dir, json!({ "tx": [] }), json!({}), true);
     doc["bindings"]["rec"].as_object_mut().unwrap().remove("feed");
     doc.as_object_mut().unwrap().remove("placements");
     doc["bindings"].as_object_mut().unwrap().remove("rec");
@@ -4254,7 +4254,8 @@ fn ur_29_a_lost_device_is_found_while_idle() {
     let result = run.run_until_end(after(&run, ms(5_000)));
     assert!(matches!(result, Err(RunHandleError::Ended { .. })), "{result:?}");
     let manifest = run.finish();
-    // Nothing is streaming, with the internal reference: uhd-control's time read is the only call that can find the loss (control.rs, the `time_now` arm).
+    // Nothing is streaming and no transmit owner polls `tx_async`, with the internal reference: the Bundle refuses every later call with the first lost answer, so a transmit owner would publish
+    // that loss at its next report poll too. uhd-control's time read is then the only call that can publish it (control.rs, the `time_now` arm).
     assert_loss_named(&events_of(&manifest, EventKind::DEVICE_LOST), section(&manifest, "timing"), "device 0: fake: the device is gone", json!(0));
     assert_marked_lost_before_closed(&device);
 }
@@ -10591,11 +10592,11 @@ fn ur_23_p1b_a_provider_run_raises_the_priority_of_each_transmit_thread_once() {
     assert_eq!(section(&manifest, "stats")["tx_realtime"], 1);
 }
 
-/// A refused priority behind the measurement's guard: no latch, the burst plays, one row in `rejected`.
+/// A refused priority behind the measurement's guard: no latch, the burst plays, one row in `rejected`. The answer is `lost: false` as the real device maps it; a `lost: true` one would close the Bundle (UR-29, #129).
 #[test]
 fn ur_23_g1_a_refused_priority_does_not_latch_the_measurement_guard() {
     let device = recording(ClockMode::Manual);
-    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None });
+    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: false, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None });
     let guard = Arc::new(measurement::GuardedDevice::new(device.clone(), measurement::Latch::new()));
     let (mut run, _dir) = tx_session_on(guard.clone());
     let at = tx_at(&run, ms(20));

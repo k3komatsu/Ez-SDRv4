@@ -924,6 +924,58 @@ mod tests {
     }
 
     #[test]
+    fn ur_07_a_read_after_the_bundle_is_closed_makes_no_device_read_and_counts_a_failed_one() {
+        // UR-7, UR-29, #129: `uhd-clock` reads the device only through the `Bundle`, so once it is closed (here by a lost answer to another call) a re-anchor makes no leaf call and
+        // is counted as a failed read, as a read that failed is. One re-anchor is driven with the pause hook and a held clock, so no other re-anchor runs beside the counters read.
+        use crate::bundle::test_leaf::RecSpy;
+        // Returns the leaf's log, the failed reads and the refusals of the one re-anchor, and the cause a later read carries.
+        let one_reanchor = |close: bool| {
+            let spy = RecSpy::new("d0", crate::host::HostClock::manual(), 200_000_000, ezsdr_kernel::module_api::Fidelity::NONE, 1, 1);
+            let bundle = Arc::new(crate::Bundle::new(vec![spy.clone()]).unwrap());
+            let (reached_tx, reached) = channel();
+            let (release, release_rx) = channel();
+            hooks::pause_before_first_reanchor(reached_tx, release_rx);
+            let authority = DeviceAuthority::new(bundle.clone(), Arc::new(ClockRegistry::new()), &[OneDevice::internal("test")]).unwrap();
+            bounded(&reached, "uhd-clock held before its first re-anchor");
+            // The clock stands still for as long as this participant is blocked: the released uhd-clock makes one re-anchor and naps.
+            let (hold, gate) = channel::<()>();
+            let holder = spy
+                .host()
+                .spawn("busy", move || {
+                    let _ = gate.recv();
+                })
+                .expect("a participant thread");
+            if close {
+                spy.fail_next("serial", DeviceError { lost: true, message: "UR-29: the link went down".to_owned(), device: None });
+                assert!(bundle.serial().unwrap_err().lost);
+            }
+            spy.clear();
+            let _ = release.send(());
+            // The re-anchor is over once it reached the leaf or was refused, whichever the code under test does: the assertions below then judge it, not this wait. A bound that expires is infrastructure.
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while authority.failed_reads() == 0 && !spy.log().iter().any(|line| line == "time_now") {
+                if Instant::now() >= deadline {
+                    std::io::Write::write_all(&mut std::io::stderr(), b"EZSDR-INFRA: ur_07_a_read_after_the_bundle_is_closed: uhd-clock made no re-anchor within 3 s\n").unwrap();
+                    panic!("the re-anchor was made or refused within 3 s");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let seen = (spy.log(), authority.failed_reads(), bundle.refusals(), bundle.time_now().err());
+            let _ = hold.send(());
+            holder.join().unwrap();
+            seen
+        };
+        let (log, failed, refused, _) = one_reanchor(false);
+        assert_eq!((log.iter().filter(|line| *line == "time_now").count(), failed, refused), (1, 0, 0), "twin: the open Bundle's re-anchor reads the device: {log:?}");
+        let (log, failed, refused, cause) = one_reanchor(true);
+        assert!(!log.iter().any(|line| line == "time_now"), "no device read after the close: {log:?}");
+        // The counters were read before the later `time_now` below, which is refused too.
+        assert_eq!((failed, refused), (1, 1), "one re-anchor: one failed read, one refusal");
+        let cause = cause.expect("a read after the close is refused");
+        assert!(cause.lost && cause.message == "UR-29: the link went down", "the kept cause: {cause:?}");
+    }
+
+    #[test]
     fn ur_07_uhd_clock_re_anchors_follow_a_drifting_device() {
         // UR-7 (plan 30 §4.5, row U35): `uhd-clock` re-reads the device every 100 ms, so a
         // device drifting 100 ppm against the host clock is followed to within one period's

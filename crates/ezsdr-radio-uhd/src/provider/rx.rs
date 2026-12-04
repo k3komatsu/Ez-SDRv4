@@ -5471,6 +5471,7 @@ mod tests {
         let starts = spy.seen("rx_start");
         rx.receive(RxRecv::LateCommand);
         assert_eq!(spy.seen("rx_start"), starts, "a restart call after the loss: {:?}", spy.order());
+        assert_eq!(core.device.refusals(), 0, "the Provider's own gate stopped the call: the Bundle refused nothing (UR-29, #129)");
     }
 
     #[test]
@@ -5501,6 +5502,7 @@ mod tests {
         let order = spy.order();
         let marked = order.iter().position(|call| *call == "mark_lost").expect("the loss was published");
         assert!(!order[marked + 1..].contains(&"apply"), "an apply after the loss: {order:?}");
+        assert_eq!(core.device.refusals(), 0, "the Provider stopped the second apply itself: the Bundle refused nothing (UR-29, #129)");
     }
 
     #[test]
@@ -5578,6 +5580,7 @@ mod tests {
         assert!(core.is_lost(), "the pre-gate hook published the loss");
         assert!(!device.calls().iter().any(|call| call.starts_with("rx_start")), "the loss before the gate makes no start call: {:?}", device.calls());
         assert!(rx.stream.is_none());
+        assert_eq!(core.device.refusals(), 0, "the Provider's own gate stopped the call: the Bundle refused nothing (UR-29, #129)");
         assert_eq!(core.rx_chain[0].lock().device(), RxDevice::Lost);
     }
 
@@ -5605,6 +5608,7 @@ mod tests {
         assert!(core.is_lost(), "the pre-gate hook published the loss");
         assert!(device.calls().iter().any(|call| call.starts_with("rx_start")), "the start was made: {:?}", device.calls());
         assert!(!device.calls()[at_loss..].iter().any(|call| call.starts_with("rx_stop")), "the loss before the gate makes no stop call: {:?}", device.calls());
+        assert_eq!(core.device.refusals(), 0, "the Provider's own gate stopped the call: the Bundle refused nothing (UR-29, #129)");
         assert_eq!(core.rx_chain[0].lock().device(), RxDevice::Lost);
         assert!(rx.stream.is_none());
         let delivered = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));

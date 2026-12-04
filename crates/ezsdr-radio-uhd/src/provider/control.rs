@@ -692,6 +692,7 @@ impl Control {
 
     /// One device's turn (UR-27, UR-29): its reference, then its time.
     fn check_device(&mut self, device: usize) {
+        self.core.probe("poll_device_begins", None);
         if self.watch[device].monitored && !self.watch[device].clock_lost {
             match self.core.device.ref_locked_of(device) {
                 Ok(Some(false)) => {
@@ -714,6 +715,7 @@ impl Control {
         // Time reads failing for 1 s from the start of the first that failed on this device: the device is
         // gone, however UHD classified the error (one read on a dead link waits out UHD's
         // timeouts); a read that succeeds starts this device's count again.
+        self.core.probe("poll_between_reads", None);
         let begun = self.host.now();
         match self.core.device.time_now_of(device) {
             Ok(_) => self.watch[device].failing_since = None,
@@ -2410,5 +2412,117 @@ mod tests {
         rig.step(167);
         assert!(rig.core.is_lost(), "its third read, at 1503 ms, is 1.0 s after the first");
         assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(2)));
+    }
+
+    /// Makes `rig`'s probe `name` publish a loss at its `nth` (0-based) call: another owner's publication at the poll's seam.
+    fn publish_loss_at_probe(rig: &PollRig, name: &'static str, nth: usize, message: &'static str) {
+        let (core, seen) = (rig.core.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        crate::provider::test_support::probe(&rig.core, name, move |_| {
+            if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == nth {
+                core.device_lost(Some(0), message);
+            }
+        });
+    }
+
+    #[test]
+    fn ur_29_a_loss_published_after_the_polls_check_makes_no_device_read() {
+        // UR-29: the loss is published after `poll` checked `is_lost` and before its first read: the read is refused by the Bundle, no leaf is called, and the one loss is the other owner's. Twin: the
+        // first turn, before any loss, reads both. One-line wrong change: no admission check (the read goes out on a dead link).
+        let mut rig = poll_rig(&[true]);
+        publish_loss_at_probe(&rig, "poll_device_begins", 1, "another owner");
+        rig.step(500);
+        let first = rig.reads();
+        assert_eq!(first.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>(), ["d0 ref_locked", "d0 time_now"], "the twin: a turn before the loss reads both");
+        rig.step(500);
+        assert_eq!(rig.reads(), first, "the turn the loss came before made no read: {:?}", rig.leaves[0].log());
+        assert_eq!(rig.leaves[0].log().iter().filter(|line| *line == "mark_lost").count(), 1);
+        crate::provider::test_support::assert_one_device_lost(&rig.core, &rig.events, "device 0: another owner", Some(0));
+    }
+
+    #[test]
+    fn ur_29_a_loss_published_between_the_polls_two_reads_makes_no_time_read() {
+        // UR-29: the loss comes after the reference read and before the time read: that read is refused. One-line wrong change: `is_lost` re-checked at the top of `check_device` only (it passes the
+        // first seam and fails this one).
+        let mut rig = poll_rig(&[true]);
+        publish_loss_at_probe(&rig, "poll_between_reads", 1, "another owner");
+        rig.step(500);
+        rig.step(500);
+        let lines: Vec<String> = rig.reads().into_iter().map(|(_, line)| line).collect();
+        assert_eq!(lines, ["d0 ref_locked", "d0 time_now", "d0 ref_locked"], "the second turn's reference read was made, its time read was not");
+        crate::provider::test_support::assert_one_device_lost(&rig.core, &rig.events, "device 0: another owner", Some(0));
+    }
+
+    #[test]
+    fn ur_29_an_unmonitored_device_s_time_read_after_a_published_loss_is_not_made() {
+        // UR-29: an unmonitored device's turn is its time read alone; a loss published before it refuses it. One-line wrong change: the check inside the monitored branch only.
+        let mut rig = poll_rig(&[false]);
+        publish_loss_at_probe(&rig, "poll_device_begins", 1, "another owner");
+        rig.step(500);
+        rig.step(500);
+        let lines: Vec<String> = rig.reads().into_iter().map(|(_, line)| line).collect();
+        assert_eq!(lines, ["d0 time_now"], "the twin's read only");
+        crate::provider::test_support::assert_one_device_lost(&rig.core, &rig.events, "device 0: another owner", Some(0));
+    }
+
+    #[test]
+    fn ur_29_device_1_s_turn_after_device_0_s_lost_answer_makes_no_call_and_names_device_0() {
+        // UR-29, D2: a leaf answers `lost` to a call of another owner, which has not published it yet; the poll's next turn (device 1's) is refused with that answer, publishes first, and the event and the
+        // row name device 0 and its message, not device 1 or a generic text. One-line wrong change: a refusal stamped with the polled device, or one that carries the generic text.
+        let mut rig = poll_rig(&[true, true]);
+        rig.step(250);
+        let first: Vec<String> = rig.reads().into_iter().map(|(_, line)| line).collect();
+        assert_eq!(first, ["d0 ref_locked", "d0 time_now"], "the twin: device 0's turn");
+        rig.leaves[0].fail_next("time_now", crate::DeviceError { lost: true, message: "d0 link down".to_owned(), device: None });
+        assert!(rig.core.device.time_now_of(0).unwrap_err().lost, "owner A's call: the Bundle is closed, nothing is published");
+        assert!(!rig.core.is_lost());
+        let reads = rig.reads();
+        rig.leaves[0].clear();
+        rig.leaves[1].clear();
+        rig.step(250);
+        assert_eq!(rig.reads(), reads, "device 1's turn made no read");
+        assert_eq!(rig.leaves[1].log(), Vec::<String>::new(), "and no call of any kind on leaf 1");
+        crate::provider::test_support::assert_one_device_lost(&rig.core, &rig.events, "device 0: d0 link down", Some(0));
+    }
+
+    #[test]
+    fn ur_29_a_poll_during_a_paused_publication_is_refused_and_the_publication_goes_on() {
+        // UR-29: the publication has closed the Bundle but not yet set the Provider's flag (it is parked in the probe); the poll, which still sees `is_lost` false, is refused, and publishing that refusal waits at the
+        // gate for the parked publisher, whose waiting probe lets it go. One-line wrong change: the Bundle closed after the flag is stored (the poll's reads reach the leaf and it returns without ever waiting).
+        use std::sync::mpsc::channel;
+        let mut rig = poll_rig(&[true]);
+        let (latched, parked) = channel::<()>();
+        let (release, resume) = channel::<()>();
+        let resume = std::sync::Mutex::new(resume);
+        crate::provider::test_support::probe(&rig.core, "device_lost_admission_closed", move |_| {
+            let _ = latched.send(());
+            let _ = resume.lock().unwrap().recv();
+        });
+        /// Lets the parked publisher go when the test ends, however it ends.
+        struct Release(std::sync::mpsc::Sender<()>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let guard = Release(release.clone());
+        crate::provider::test_support::probe(&rig.core, "device_gate_waiting", move |_| {
+            let _ = release.send(());
+        });
+        // The clock moves before the publisher exists: it is a participant, and the test clock cannot be advanced while another one is active.
+        rig.core.device.host().advance_for_test(Wall::from_millis(500));
+        let publisher = {
+            let core = rig.core.clone();
+            rig.core.device.host().spawn("publisher", move || core.device_lost(Some(0), "the publisher")).unwrap()
+        };
+        if parked.recv_timeout(Wall::from_secs(10)).is_err() {
+            crate::provider::test_support::infra("the publisher did not park in the admission probe within 10 s");
+            panic!("the publisher closed the Bundle and parked");
+        }
+        assert!(!rig.core.is_lost(), "the flag is not yet set");
+        rig.control.poll();
+        assert_eq!(rig.reads(), Vec::new(), "the poll was refused: no leaf read; the leaf's log: {:?}", rig.leaves[0].log());
+        drop(guard);
+        publisher.join().unwrap();
+        crate::provider::test_support::assert_one_device_lost(&rig.core, &rig.events, "device 0: the publisher", Some(0));
     }
 }

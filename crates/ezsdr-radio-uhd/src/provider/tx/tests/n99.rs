@@ -229,10 +229,33 @@ fn n99_u7_a_stop_or_a_loss_that_comes_during_the_send_is_not_undone_by_its_aband
             });
         }
         turns(&core, &time, &device, &mut tx, 0, 1, 1);
-        let closed: &[(usize, bool, bool)] = if loss { &[(500, true, false)] } else { &[(500, true, false), (2, false, true)] };
+        // A loss published before the send (#129) closes the Bundle, so that send is refused and no send reaches the device.
+        let closed: &[(usize, bool, bool)] = if loss { &[] } else { &[(500, true, false), (2, false, true)] };
         assert_eq!(sends(&device), closed, "{case}: {:?}", device.calls());
         assert_eq!(receipt_runs(&core, clock, 11_990, 12_100), "E11990..=12013 .12014..=12099", "{case}: the halt's record stands");
     }
+}
+
+#[test]
+fn n99_u7b_a_loss_published_inside_an_admitted_short_send_is_not_undone_by_its_abandon() {
+    // #129: u7's loss case publishes before the send, which the Bundle then refuses, so the send is not made. Here the loss is published inside the send the Bundle admitted (the fake's leaf-side
+    // checkpoint), which then comes up short: the abandon that follows changes nothing, as after a Stop.
+    let rig = abc(vec![FakeFault::ShortSend(0)]);
+    let SwitchRig { core, device, time, mut control, mut tx, clock, waves, _guard, .. } = rig;
+    for (id, wave, k) in [(1, 0, 10_000), (2, 1, 12_000)] {
+        book_with(&mut control, &core, id, 0, clock, k, &waves[wave], false, LatePolicy::DropAndFlag, BTreeMap::new());
+    }
+    CONTROL.with(|slot| *slot.borrow_mut() = Some(control));
+    {
+        let (c, t, d) = (core.clone(), time.clone(), device.clone());
+        probe(&core, "tx_send_planned", move |_| device_at(&c, &t, &d, c.ticks(500_000_000)));
+        let c = core.clone();
+        device.on_next_send(move || c.device_lost(Some(0), "n99"));
+    }
+    turns(&core, &time, &device, &mut tx, 0, 1, 1);
+    assert!(core.is_lost());
+    assert_eq!(sends(&device), [(500, true, false)], "the admitted send was made and nothing after it: {:?}", device.calls());
+    assert_eq!(receipt_runs(&core, clock, 11_990, 12_100), "E11990..=12013 .12014..=12099", "the halt's record stands");
 }
 
 #[test]

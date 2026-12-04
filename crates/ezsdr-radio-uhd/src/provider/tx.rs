@@ -6408,8 +6408,9 @@ mod tests {
 
     #[test]
     fn ur_23_p4_a_refused_priority_is_recorded_and_the_burst_still_goes_out() {
+        // The real device maps a priority error to `lost: false`; a `lost: true` answer would close the Bundle (UR-29, #129) and the burst could not go out.
         let (core, device, spy, events) =
-            txp_owners(1, |spy| spy.refuse_priority(crate::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None }, None));
+            txp_owners(1, |spy| spy.refuse_priority(crate::DeviceError { lost: false, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None }, None));
         assert!(!core.is_lost(), "a refused priority is not a lost device");
         let rejected = lock(&core.rec).rejected.clone();
         let rows: Vec<_> = rejected.iter().filter(|row| row["call"] == "set_thread_priority").collect();

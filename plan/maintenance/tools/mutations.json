@@ -728,13 +728,11 @@
   "id": "J58",
   "name": "note 23 round 2: the device is taken as lost before its loss is booked",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-  "old": "        streams.end(self, at, false, true);\n        self.lost.store(true, Ordering::Release);\n",
-  "new": "        self.lost.store(true, Ordering::Release);\n        streams.end(self, at, false, true);\n",
+  "old": "streams.end(self, at, false, true);\n        self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n        self.lost.store(true, Ordering::Release);\n",
+  "new": "self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n        self.lost.store(true, Ordering::Release);\n        streams.end(self, at, false, true);\n",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "provider::",
-  "equivalent": "note 23 round 2: both happen under the plans' lock, and every thread that acts on the loss's cut after it sees the flag reads the plan under that lock (uhd-rx's finish(), pinned by J53), so it waits until both are done; no test can order them. The `\"kill\": \"bound\"` declaration only classifies the filter: `provider::` selects tests whose subject is a real deadline (`ur_22_t3` x2, `ur_75`), so the row is marked; nothing is killed.",
-  "kill": "bound"
+  "filter": "ur_29_the_bundle_admits_no_call_before_the_loss_shows"
  },
  {
   "id": "J60",
@@ -5811,8 +5809,8 @@
   "new": "                    failed = Some(format!(\"UR-15: {error}\"));",
   "scope": "fn start",
   "crate": "ezsdr-radio-uhd",
-  "test_bin": "fake",
-  "filter": "ur_29_a_lost_later_start_is_published_before_the_owners_are_stopped"
+  "test_bin": "lib",
+  "filter": "ur_29_a_lost_later_start_is_published_by_start_itself"
  },
  {
   "id": "P477",
@@ -17416,8 +17414,8 @@
    "id": "N92-8b",
    "name": "#92: the thread that finds the device lost does not end the streams (UR-16, UR-29)",
    "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-   "old": "streams.end(self, at, false, true);\n        self.lost.store(true, Ordering::Release);",
-   "new": "self.lost.store(true, Ordering::Release);",
+   "old": "streams.end(self, at, false, true);\n        self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n        self.lost.store(true, Ordering::Release);",
+   "new": "self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n        self.lost.store(true, Ordering::Release);",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "fake",
    "filter": "ur_16_a_uhd_control_panic_under_a_continuing_policy"
@@ -23120,8 +23118,8 @@
   "id": "N67F-29",
   "name": "a loss found by the open's stop at arm is not published before the refusal (UR-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-  "old": "pub fn publish_loss(&self, error: &DeviceError) -> bool { if error.lost { self.device_lost(error.device, &error.message);",
-  "new": "pub fn publish_loss(&self, error: &DeviceError) -> bool { if error.lost && false { self.device_lost(error.device, &error.message);",
+  "old": "pub fn publish_loss(&self, error: &DeviceError) -> bool { if error.lost { self.probe(\"publish_loss_of_a_lost_error\", None); self.device_lost(error.device, &error.message);",
+  "new": "pub fn publish_loss(&self, error: &DeviceError) -> bool { if error.lost && false { self.probe(\"publish_loss_of_a_lost_error\", None); self.device_lost(error.device, &error.message);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_29_a_loss_found_by_the_stop_on_open_at_arm_is_published_once_and_cleanup_closes_nothing"
@@ -23883,7 +23881,7 @@
   "id": "N101-02",
   "name": "a lost ref_locked read at arm is refused without publishing the loss (UR-29, UR-13, #101)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "Err(error) => return Err(refuse(&core, error, |e| format!(\"UR-13: {}\", at_device(self.clock_sources.len(), i, &e.message)))),",
+  "old": "Err(error) => return Err(refuse(&core, error, |e| format!(\"UR-13: {}\", at_device(self.clock_sources.len(), e.device.unwrap_or(i), &e.message)))),",
   "new": "Err(error) => return Err(rejected(format!(\"UR-13: {error}\"))),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -32050,8 +32048,8 @@
   "id": "N8B2A-13",
   "name": "an RX stream call is routed to device 0 whatever the stream's leaf (UR-2, D-3)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.leaves[leaf].rx_start(stream, at)",
-  "new": "self.leaves[0].rx_start(stream, at)",
+  "old": "self.call(leaf, |leaf| leaf.rx_start(stream, at))",
+  "new": "self.call(leaf, |_| self.leaves[0].rx_start(stream, at))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_routes_channel_and_stream_calls_by_handle"
@@ -32060,8 +32058,8 @@
   "id": "N8B2A-14",
   "name": "a TX stream call is routed to device 0 whatever the stream's leaf (UR-2, D-3)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.leaves[leaf].tx_send(stream, samples, at, sob, eob, timeout)",
-  "new": "self.leaves[0].tx_send(stream, samples, at, sob, eob, timeout)",
+  "old": "self.call(leaf, |leaf| leaf.tx_send(stream, samples, at, sob, eob, timeout))",
+  "new": "self.call(leaf, |_| self.leaves[0].tx_send(stream, samples, at, sob, eob, timeout))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_routes_channel_and_stream_calls_by_handle"
@@ -32270,8 +32268,8 @@
   "id": "N8B2A-37",
   "name": "a Bundle caches a count UHD failed to read as 0 after a set_subdev_spec (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "let count = self.stamp(i, self.leaves[i].channels(dir))?;",
-  "new": "let count = self.leaves[i].channels(dir).unwrap_or(0);",
+  "old": "let count = self.call(i, |leaf| leaf.channels(dir))?;",
+  "new": "let count = self.call(i, |leaf| leaf.channels(dir)).unwrap_or(0);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_returns_a_failed_channel_count_reread_and_keeps_the_old_count"
@@ -32333,8 +32331,8 @@
   "id": "N8B2A-43",
   "name": "the Bundle's stamping point does not mark the leaves lost on a lost answer (UR-29, UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "if error.lost { self.mark_lost(); }",
-  "new": "let _ = error;",
+  "old": "let _ = self.cause.set(error.clone()); self.close_admission(); self.mark_leaves();",
+  "new": "let _ = self.cause.set(error.clone()); self.close_admission();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_marks_every_leaf_lost_once_on_the_first_lost_answer_of_any_call"
@@ -34955,8 +34953,8 @@
   "id": "N8B3A-1",
   "name": "`Bundle::set_sources_of` indexes device 0 whatever device it is asked for (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.stamp(i, self.leaves[i].set_sources(clock, time))",
-  "new": "self.stamp(i, self.leaves[0].set_sources(clock, time))",
+  "old": "self.call(i, |leaf| leaf.set_sources(clock, time))",
+  "new": "self.call(i, |_| self.leaves[0].set_sources(clock, time))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_per_device_methods_reach_their_device"
@@ -34965,8 +34963,8 @@
   "id": "N8B3A-2",
   "name": "`Bundle::time_last_pps_of` stamps its error with device 0 (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.stamp(i, self.leaves[i].time_last_pps())",
-  "new": "self.stamp(0, self.leaves[i].time_last_pps())",
+  "old": "self.call(i, |leaf| leaf.time_last_pps())",
+  "new": "self.call(0, |_| self.leaves[i].time_last_pps())",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_per_device_methods_reach_their_device"
@@ -34975,8 +34973,8 @@
   "id": "N8B3A-3",
   "name": "`Bundle::set_time_next_pps_of` does not stamp its error nor mark a loss (UR-2, UR-29)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.stamp(i, self.leaves[i].set_time_next_pps(ticks))",
-  "new": "self.leaves[i].set_time_next_pps(ticks)",
+  "old": "self.call(i, |leaf| leaf.set_time_next_pps(ticks))",
+  "new": "{ self.admit()?; self.leaves[i].set_time_next_pps(ticks) }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_per_device_methods_reach_their_device"
@@ -35555,8 +35553,8 @@
   "id": "N8B3C-33",
   "name": "a forwarded `set_time_now` adds a tick (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.stamp(i, self.leaves[i].set_time_now(ticks))",
-  "new": "self.stamp(i, self.leaves[i].set_time_now(ticks + 1))",
+  "old": "self.call(i, |leaf| leaf.set_time_now(ticks))",
+  "new": "self.call(i, |leaf| leaf.set_time_now(ticks + 1))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_of_one_forwards_every_trait_method_to_handle_0"
@@ -36424,8 +36422,8 @@
   "id": "N8B4B-3",
   "name": "`set_subdev_spec_of` sets device 0's spec whatever the device (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.stamp(i, self.leaves[i].set_subdev_spec(dir, markup))?;",
-  "new": "self.stamp(i, self.leaves[0].set_subdev_spec(dir, markup))?;",
+  "old": "self.call(i, |leaf| leaf.set_subdev_spec(dir, markup))?;",
+  "new": "self.call(i, |_| self.leaves[0].set_subdev_spec(dir, markup))?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "bundle_set_subdev_spec_of_reaches_its_device"
@@ -36574,8 +36572,8 @@
   "id": "N8B4C-1",
   "name": "`Bundle::rx_start` sends every stream's start to device 0 (UR-2)",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.stamp(leaf, self.leaves[leaf].rx_start(stream, at))",
-  "new": "self.stamp(leaf, self.leaves[0].rx_start(stream, at))",
+  "old": "self.call(leaf, |leaf| leaf.rx_start(stream, at))",
+  "new": "self.call(leaf, |_| self.leaves[0].rx_start(stream, at))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "two_devices_receive_from_one_start_on_both"
@@ -37192,7 +37190,7 @@
   "id": "N8B4G-7",
   "name": "a failed reference read at arm is refused without the device's name (UR-13a)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "|e| format!(\"UR-13: {}\", at_device(self.clock_sources.len(), i, &e.message))",
+  "old": "|e| format!(\"UR-13: {}\", at_device(self.clock_sources.len(), e.device.unwrap_or(i), &e.message))",
   "new": "|e| format!(\"UR-13: {}\", e.message)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -38682,5 +38680,235 @@
   "old": "return f\"{k} {noun}\" if k == 1 else f\"{k} {noun}s\"",
   "new": "return f\"{k} {noun}s\"",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_over_the_memory_is_refused_before_it_is_sent"
+ },
+ {
+  "id": "N129-1",
+  "name": "#129: the Bundle admits a call to a leaf after it is closed (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.admit()?;\n        self.stamp(handle, f(&*self.leaves[handle]))",
+  "new": "self.stamp(handle, f(&*self.leaves[handle]))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_closed_bundle_makes_no_leaf_call"
+ },
+ {
+  "id": "N129-2",
+  "name": "#129: rx_recv does not check admission (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "if let Err(refusal) = self.admit() {\n            return RxRecv::Failed(refusal);\n        }",
+  "new": "let _ = self.admit();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_closed_bundle_makes_no_leaf_call"
+ },
+ {
+  "id": "N129-3",
+  "name": "#129: the channel count re-read of set_subdev_spec_of is made outside the admission check (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "let count = self.call(i, |leaf| leaf.channels(dir))?;",
+  "new": "let count = self.stamp(i, self.leaves[i].channels(dir))?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_close_between_a_subdev_spec"
+ },
+ {
+  "id": "N129-4",
+  "name": "#129: a refused call returns the generic cause even when a leaf answered the loss (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "Err(self.cause.get().cloned().unwrap_or_else(|| DeviceError { lost: true, message: \"UR-29: the device was lost before the call\".to_owned(), device: None }))",
+  "new": "Err(DeviceError { lost: true, message: \"UR-29: the device was lost before the call\".to_owned(), device: None })",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_refused_call_returns_the_first_lost_answer"
+ },
+ {
+  "id": "N129-5",
+  "name": "#129: the first lost answer is not kept as the cause (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "let _ = self.cause.set(error.clone());",
+  "new": "let _ = &error;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_refused_call_returns_the_first_lost_answer"
+ },
+ {
+  "id": "N129-6",
+  "name": "#129: the generic refusal names device 0 (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "Err(self.cause.get().cloned().unwrap_or_else(|| DeviceError { lost: true, message: \"UR-29: the device was lost before the call\".to_owned(), device: None }))",
+  "new": "Err(self.cause.get().cloned().unwrap_or_else(|| DeviceError { lost: true, message: \"UR-29: the device was lost before the call\".to_owned(), device: Some(0) }))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_closed_by_a_bare_mark_lost_refuses_with_the_generic_cause"
+ },
+ {
+  "id": "N129-7",
+  "name": "#129: a failure that is not a loss closes admission (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "let error = stamped(handle, error);\n        if error.lost {",
+  "new": "let error = stamped(handle, error);\n        if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_failure_that_is_not_a_loss_closes_nothing"
+ },
+ {
+  "id": "N129-8",
+  "name": "#129: the Provider closes admission after its lost flag shows (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n        self.lost.store(true, Ordering::Release);\n",
+  "new": "self.lost.store(true, Ordering::Release);\n        self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_the_bundle_admits_no_call_before_the_loss_shows"
+ },
+ {
+  "id": "N129-9",
+  "name": "#129: the leaves are marked under the stream lock at the latch (UR-29, UR-16)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n",
+  "new": "self.device.mark_lost();\n        self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_the_bundle_admits_no_call_before_the_loss_shows"
+ },
+ {
+  "id": "N129-10",
+  "name": "#129: the Provider does not close admission when it publishes a loss (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n",
+  "new": "self.probe(\"device_lost_admission_closed\", Some(&streams));\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_poll_during_a_paused_publication"
+ },
+ {
+  "id": "N129-11",
+  "name": "#129: raise_thread_priority is refused after a loss (UR-29: it touches no device)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.stamp(0, self.leaves[0].raise_thread_priority())",
+  "new": "self.call(0, |leaf| leaf.raise_thread_priority())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_closed_bundle_still_forwards_the_calls_that_touch_no_device"
+ },
+ {
+  "id": "N129-12",
+  "name": "#129: the Provider closes admission only after its probe window, so a poll in it is admitted (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "self.device.close_admission();\n        self.probe(\"device_lost_admission_closed\", Some(&streams));\n",
+  "new": "self.probe(\"device_lost_admission_closed\", Some(&streams));\n        self.device.close_admission();\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_poll_during_a_paused_publication"
+ },
+ {
+  "id": "N129-13",
+  "name": "#129: rx_close is refused after a loss (UR-29: close is forwarded as today)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "fn rx_close(&self, stream: usize) {\n        self.close(Dir::Rx, stream);\n    }",
+  "new": "fn rx_close(&self, stream: usize) {\n        if self.admit().is_ok() {\n            self.close(Dir::Rx, stream);\n        }\n    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_closed_bundle_still_forwards_the_calls_that_touch_no_device"
+ },
+ {
+  "id": "N129-14",
+  "name": "#129: the Bundle admits a call after it is closed (the poll's two reads) (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.admit()?;\n        self.stamp(handle, f(&*self.leaves[handle]))",
+  "new": "self.stamp(handle, f(&*self.leaves[handle]))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_loss_published"
+ },
+ {
+  "id": "N129-15",
+  "name": "#129: the Bundle admits a call after it is closed (device 1's poll turn after device 0's answer) (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.admit()?;\n        self.stamp(handle, f(&*self.leaves[handle]))",
+  "new": "self.stamp(handle, f(&*self.leaves[handle]))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_device_1_s_turn"
+ },
+ {
+  "id": "N129-16",
+  "name": "#129: the Bundle admits a call after it is closed (an unmonitored device's time read) (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.admit()?;\n        self.stamp(handle, f(&*self.leaves[handle]))",
+  "new": "self.stamp(handle, f(&*self.leaves[handle]))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_an_unmonitored"
+ },
+ {
+  "id": "N129-17",
+  "name": "#129: the Bundle admits a call after it is closed (the T3 floor read) (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.admit()?;\n        self.stamp(handle, f(&*self.leaves[handle]))",
+  "new": "self.stamp(handle, f(&*self.leaves[handle]))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_t3_floor"
+ },
+ {
+  "id": "N129-18",
+  "name": "#129: the Bundle admits a call after it is closed (the Authority's re-anchor) (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.admit()?;\n        self.stamp(handle, f(&*self.leaves[handle]))",
+  "new": "self.stamp(handle, f(&*self.leaves[handle]))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_07_a_read_after_the_bundle_is_closed"
+ },
+ {
+  "id": "N129-19",
+  "name": "#129: the Bundle admits a call after it is closed (a rate read behind the lost answer) (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.admit()?;\n        self.stamp(handle, f(&*self.leaves[handle]))",
+  "new": "self.stamp(handle, f(&*self.leaves[handle]))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_a_lost_rate_read"
+ },
+ {
+  "id": "N129-20",
+  "name": "#129: arm's refusal names the device it was reading, not the device the refused answer carries (UR-13, UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "|e| format!(\"UR-13: {}\", at_device(self.clock_sources.len(), e.device.unwrap_or(i), &e.message))",
+  "new": "|e| format!(\"UR-13: {}\", at_device(self.clock_sources.len(), i, &e.message))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_13_arm_names_the_device_a_refused_reference_read_carries"
+ },
+ {
+  "id": "N129-21",
+  "name": "#129: the stamping thread marks the leaves without closing admission first (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "let _ = self.cause.set(error.clone()); self.close_admission(); self.mark_leaves();",
+  "new": "let _ = self.cause.set(error.clone()); self.mark_leaves();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_a_lost_answer_closes_admission_before_it_marks_the_leaves"
+ },
+ {
+  "id": "N129-23",
+  "name": "#129: a bare `mark_lost` marks the leaves without closing admission (UR-29)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "fn mark_lost(&self) { self.close_admission(); self.mark_leaves(); }",
+  "new": "fn mark_lost(&self) { self.mark_leaves(); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_closed_by_a_bare_mark_lost_refuses_with_the_generic_cause"
+ },
+ {
+  "id": "N129-22",
+  "name": "#129: the abandon passes its end for a lost device after a loss inside an admitted short send (#99 F1, N99-17 on u7b alone)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "finite_end.filter(|_| !self.core.is_lost())",
+  "new": "finite_end",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "n99_u7b"
  }
 ]

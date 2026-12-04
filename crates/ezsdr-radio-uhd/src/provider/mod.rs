@@ -711,7 +711,7 @@ impl Provider for UhdRadio {
                 Ok(Some(false)) if self.clock_sources.len() > 1 => return Err(rejected(format!("UR-13: device {i}'s {clock_source} reference is not locked"))),
                 Ok(Some(false)) => return Err(rejected(format!("UR-13: the {clock_source} reference is not locked"))),
                 Ok(_) => {}
-                Err(error) => return Err(refuse(&core, error, |e| format!("UR-13: {}", at_device(self.clock_sources.len(), i, &e.message)))),
+                Err(error) => return Err(refuse(&core, error, |e| format!("UR-13: {}", at_device(self.clock_sources.len(), e.device.unwrap_or(i), &e.message)))),
             }
         }
         // UR-13: the receive streamer of every stream with channels, when its port has a
@@ -1702,17 +1702,15 @@ mod tests {
         assert!(!calls.iter().any(|call| call == "close_streams"), "a lost device's streamers are not closed: {calls:?}");
     }
 
-    #[test]
-    fn ur_29_a_loss_published_just_before_a_later_stream_s_first_start_gate_makes_no_call() {
-        // UR-29, UR-15: stream 0 is begun and its owner runs; a loss published after `start` read `!is_lost()` and before stream 1's first start's gate makes no start call for stream 1, the start is refused with UR-15's message, stream 0's owner is joined, and no receive call follows the loss.
-        // One-line wrong change: no gate on that start: `rx_start 1` is called after the loss.
+    /// A radio of two receive streams over a FakeDevice with `faults`, prepared and not started, with its Core and device.
+    fn two_rx_prepared(faults: Vec<crate::device::FakeFault>) -> (UhdRadio, Arc<Core>, Arc<FakeDevice>) {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
             "selector": { "args": ["type=fake-rig"],  "rx": ["0:A:ubx:0", "0:B:ubx:0"], "tx": ["0:A:ubx:0"] }
         }))
         .unwrap();
-        let inner = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
+        let inner = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults, ..FakeConfig::default() }));
         let device: Arc<dyn Device> = inner.clone();
         let bundle = crate::Bundle::one(device.clone());
         let mut radio = UhdRadio::from_binding(&binding, bundle.clone()).unwrap();
@@ -1728,6 +1726,14 @@ mod tests {
             rx: (0..2).map(|k| PreparedStream { k, handle: Some(handle(k)), channels: Channels::first(1), clock: None }).collect(),
             tx: Vec::new(),
         });
+        (radio, core, inner)
+    }
+
+    #[test]
+    fn ur_29_a_loss_published_just_before_a_later_stream_s_first_start_gate_makes_no_call() {
+        // UR-29, UR-15: stream 0 is begun and its owner runs; a loss published after `start` read `!is_lost()` and before stream 1's first start's gate makes no start call for stream 1, the start is refused with UR-15's message, stream 0's owner is joined, and no receive call follows the loss.
+        // One-line wrong change: no gate on that start: `rx_start 1` is called after the loss.
+        let (mut radio, core, inner) = two_rx_prepared(Vec::new());
         // Stream 0's owner passes this probe on its own thread at each turn it finds the device alive: a count above 0 is that it ran before the loss.
         let owner_turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let turns = owner_turns.clone();
@@ -1755,7 +1761,8 @@ mod tests {
         assert!(calls[mark..].iter().all(|call| call == "mark_lost"), "no device call follows the loss: {calls:?}");
         let error = result.unwrap_err();
         assert_eq!(error.kind, ModuleErrorKind::Rejected, "{error:?}");
-        assert!(error.message.starts_with("UR-15:"), "{}", error.message);
+        // The gate's own refusal, not the Bundle's: a start made through the latched Bundle would carry its refusal text after "UR-15:".
+        assert_eq!(error.message, "UR-15: the device was lost before stream 1 was started");
         assert!(core.is_lost(), "the pre-gate hook published the loss");
         let joined_at = owner_turns.load(Ordering::SeqCst);
         assert!(joined_at > 0, "stream 0's owner ran before the loss");
@@ -1763,6 +1770,23 @@ mod tests {
         assert_eq!(owner_turns.load(Ordering::SeqCst), joined_at, "stream 0's owner was joined by the refused start: it makes no turn after it");
         let calls = inner.calls();
         assert!(calls[calls.iter().position(|call| call == "mark_lost").unwrap()..].iter().all(|call| call == "mark_lost"), "cleanup makes no device call after the loss: {calls:?}");
+    }
+
+    #[test]
+    fn ur_29_a_lost_later_start_is_published_by_start_itself() {
+        // UR-29, UR-15 (P1a): stream 1's `rx_start` answers lost after stream 0's owner began. `start` hands that error to `publish_loss` itself, on its own thread, before it refuses. Which thread's
+        // publication wins is not promised: the Bundle refuses stream 0's owner's next receive with the same answer, so the owner can publish the same event first. The call is what is observed.
+        let (mut radio, core, _inner) = two_rx_prepared(vec![crate::device::FakeFault::LostOnCall("rx_start", 1)]);
+        let callers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = callers.clone();
+        test_support::probe(&core, "publish_loss_of_a_lost_error", move |_| seen.lock().unwrap().push(std::thread::current().id()));
+        let error = radio.start(None).unwrap_err();
+        assert_eq!(error.kind, ModuleErrorKind::Rejected, "{error:?}");
+        assert!(error.message.starts_with("UR-15:"), "{}", error.message);
+        assert!(core.is_lost(), "the loss was published before start refused");
+        let here = std::thread::current().id();
+        assert_eq!(callers.lock().unwrap().iter().filter(|caller| **caller == here).count(), 1, "start passed the lost error to publish_loss once");
+        radio.cleanup();
     }
 
     #[test]
@@ -2907,6 +2931,25 @@ mod tests {
         let error = rig.radio.arm().unwrap_err();
         assert_eq!(error.message, "UR-13: device 0's external reference is not locked");
         assert!(!rig.core.is_lost(), "the check stops at device 0's refusal: device 1's reference was not read");
+    }
+
+    #[test]
+    fn ur_13_arm_names_the_device_a_refused_reference_read_carries_not_the_one_it_read() {
+        // UR-13, UR-29: device 0 answers lost to another call (what `uhd-clock` can do) before `arm`; `arm`'s read of device 1's reference is then refused with that first answer, which names device 0. The
+        // rejection, the event and the row all name device 0, not the device `arm` was reading. One-line wrong change: the rejection names the loop's index.
+        use crate::device::FakeFault::LostOnCall;
+        let mut rig = two_rig(["internal", "external"], &[0, 1], &[], [vec![LostOnCall("time_now", 0)], Vec::new()]);
+        assert!(rig.core.device.time_now_of(0).unwrap_err().lost);
+        let error = rig.radio.arm().unwrap_err();
+        assert_eq!(error.message, "UR-13: device 0: fake: the device is gone (lost on time_now)");
+        assert!(rig.calls(1, "ref_locked").is_empty(), "device 1 was not read: {:?}", rig.calls(1, "ref_locked"));
+        assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(0)));
+        let lost = rig.device_lost_events();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].payload["message"], "device 0: fake: the device is gone (lost on time_now)");
+        let rows: Vec<_> = lock(&rig.core.rec).timing.iter().filter(|row| row["what"] == "device_lost").cloned().collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["device"], 0);
     }
 
     #[test]

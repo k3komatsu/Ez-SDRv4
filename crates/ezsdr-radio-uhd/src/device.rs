@@ -318,7 +318,7 @@ pub enum FakeFault {
     DropAckOfSend(usize),
     /// Every call fails with `lost: true`.
     Lost(Duration),
-    /// The `nth` (0-based) call of the named `Device` method — `"apply"`, `"rates"`, `"ref_locked"`, `"rx_open"`, `"tx_open"`, `"time_now"`, `"time_last_pps"` or `"set_time_next_pps"` — fails with
+    /// The `nth` (0-based) call of the named `Device` method — `"apply"`, `"rates"`, `"ref_locked"`, `"rx_open"`, `"rx_start"`, `"tx_open"`, `"time_now"`, `"time_last_pps"` or `"set_time_next_pps"` — fails with
     /// `lost: true`, and so does every later call that checks for a lost device: the link is gone from that call on (UR-29).
     LostOnCall(&'static str, usize),
     /// `tx_async` fails from this instant on, with this `lost` (UR-28).
@@ -1096,6 +1096,9 @@ pub struct FakeDevice {
     slow_every_read: Mutex<Option<Duration>>,
     #[cfg(test)]
     fail_next_time_now: Mutex<Option<DeviceError>>,
+    /// `on_next_send`: runs once, inside the next `tx_send` that carries samples, after the send is counted and before it is cut: a test's way to publish a loss while the send is in the device.
+    #[cfg(test)]
+    on_next_send: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     poll_budget: Mutex<Option<(usize, usize)>>,
     /// `step_back_on_read`: the `time_now` call of this ordinal first steps the count back by these ticks, once. `ignore_set_time_now`: how many of the next `set_time_now` calls answer
@@ -1203,6 +1206,8 @@ impl FakeDevice {
             #[cfg(test)]
             fail_next_time_now: Mutex::new(None),
             #[cfg(test)]
+            on_next_send: Mutex::new(None),
+            #[cfg(test)]
             poll_budget: Mutex::new(None),
             #[cfg(test)]
             step_back_read: Mutex::new(None),
@@ -1233,6 +1238,12 @@ impl FakeDevice {
     #[cfg(test)]
     pub(crate) fn slow_every_read(&self, d: Duration) {
         *self.slow_every_read.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
+    }
+
+    /// `f` runs once, inside the next `tx_send` that carries samples (UR-29): a loss published there reaches a send the `Bundle` already admitted.
+    #[cfg(test)]
+    pub(crate) fn on_next_send(&self, f: impl FnOnce() + Send + 'static) {
+        *self.on_next_send.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
     }
 
     /// The next `time_now` fails with `error` (a failure that is not a loss), once.
@@ -1581,7 +1592,7 @@ impl FakeDevice {
             return Err(self.timed_out());
         }
         let mut st = self.lock();
-        self.lost(&st)?;
+        self.lost_at(&mut st, "rx_start")?;
         st.calls.push(format!("rx_start {stream} {at}"));
         if !st.rx.contains_key(&stream) {
             return Err(DeviceError::failed(format!("fake: receive stream {stream} is not open")));
@@ -2356,6 +2367,13 @@ impl Device for FakeDevice {
             st.tx_sends += 1;
             st.tx_sends - 1
         });
+        #[cfg(test)]
+        if nth.is_some() {
+            let hook = self.on_next_send.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         let cut = nth.and_then(|nth| {
             self.config.faults.iter().find_map(|fault| match fault {
                 FakeFault::ShortSend(k) if *k == nth => Some((n / 2, false)),

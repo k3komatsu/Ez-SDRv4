@@ -1118,10 +1118,12 @@ impl Core {
         {
             *lock(&self.lost_device) = Some(device);
         }
-        // D2 (4): the loss's own instant, read once, is the end's `S`.
+        // D2 (4): the loss's own instant, read once, is the end's `S`. Then the `Bundle` is closed before the flag shows the loss to a thread past its own check (UR-29): a store with no leaf callback, so it is safe under `streams`.
         let at = self.now();
         streams.lost_at = streams.lost_at.or(Some(at));
         streams.end(self, at, false, true);
+        self.device.close_admission();
+        self.probe("device_lost_admission_closed", Some(&streams));
         self.lost.store(true, Ordering::Release);
         self.release_streams(streams);
         // Before anything can free it: a lost device is never freed (F4).
@@ -1135,6 +1137,7 @@ impl Core {
     /// turns an error's `lost` into the event, for a refusal of `prepare` or `arm` and for an owner's failure alike.
     pub fn publish_loss(&self, error: &DeviceError) -> bool {
         if error.lost {
+            self.probe("publish_loss_of_a_lost_error", None);
             self.device_lost(error.device, &error.message);
         }
         error.lost
@@ -1308,6 +1311,7 @@ impl Core {
         let mut failing_since = None;
         loop {
             let begun = host.now();
+            self.probe("t3_time_read_begins", None);
             match self.device.time_now_of(device) {
                 Ok(now) => {
                     // A Stop or a loss published while the read was in flight must not let the T3 go out.
@@ -2335,7 +2339,11 @@ mod tests {
         core.device_lost(Some(0), "test loss");
         let _ = resume.send(());
         reader.join().unwrap();
-        assert!(result_rx.recv_timeout(Wall::from_secs(10)).unwrap().unwrap_err().lost);
+        // The refusal is the Provider's own (UR-29): the read never reached the Bundle, whose admission would also have refused it (#129).
+        let error = result_rx.recv_timeout(Wall::from_secs(10)).unwrap().unwrap_err();
+        assert!(error.lost);
+        assert_eq!(error.message, "UR-29: the device is lost before the rate comparison");
+        assert_eq!(core.device.refusals(), 0, "the Bundle refused nothing: the read was stopped before it");
         assert!(!spy.log().iter().any(|call| call.starts_with("rates ")), "the rate read called a lost device: {:?}", spy.log());
     }
 
@@ -2371,13 +2379,16 @@ mod tests {
         assert_eq!(error.message, "fake: the device is gone (lost on rates)");
         assert!(!core.rates_checked_of(0, Dir::Rx), "a lost read compared nothing");
         assert_eq!(spy.seen("rates"), 1);
+        // The Bundle closed on that answer: a later read is refused with the same answer and no device call, and still compares nothing.
         let again = core.check_rates(Dir::Rx, 0).unwrap_err();
         assert!(again.lost, "the loss is not held as a refusal: {again:?}");
-        assert_eq!(spy.seen("rates"), 2, "and the read is made again");
+        assert_eq!(again.message, error.message, "the refused read returns the first lost answer");
+        assert!(!core.rates_checked_of(0, Dir::Rx), "a refused read compared nothing");
+        assert_eq!(spy.seen("rates"), 1, "and the read is not made again");
         core.device_lost(Some(0), "test: published");
         let published = core.check_rates(Dir::Rx, 0).unwrap_err();
         assert_eq!(published.message, "UR-29: the device is lost before the rate comparison");
-        assert_eq!(spy.seen("rates"), 2, "a published loss makes no device call");
+        assert_eq!(spy.seen("rates"), 1, "a published loss makes no device call");
     }
 
     #[test]
@@ -2668,8 +2679,11 @@ mod tests {
             other => panic!("the receive's failure: {other:?}"),
         };
         assert_eq!(first.device, Some(1), "stream 0's leaf is leaf 1");
+        // The Bundle closed on that answer: the next call, on the other leaf, is refused with that answer and reaches no leaf.
         let second = bundle.rx_start(1, 0).unwrap_err();
-        assert_eq!(second.device, Some(0), "stream 1's leaf is leaf 0");
+        assert_eq!(second.device, Some(1), "a refused call returns the first lost answer, whose leaf is leaf 1");
+        assert_eq!(second.message, first.message);
+        assert!(!a.log().iter().any(|line| line.starts_with("rx_start")), "leaf 0 was not called: {:?}", a.log());
 
         assert!(core.publish_loss(&first));
         assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(1)), "the published loss names leaf 1");
@@ -2680,6 +2694,79 @@ mod tests {
         for spy in [&a, &b] {
             assert_eq!(spy.log().iter().filter(|line| *line == "mark_lost").count(), 1, "both leaves are marked lost once: {:?}", spy.log());
         }
+    }
+
+    /// UR-29, #129: a call refused after a loss carries the first lost answer, so whichever of the two errors the Provider publishes first, the event and the row name that answer.
+    #[test]
+    fn ur_29_a_refusal_that_publishes_first_names_the_first_lost_answer() {
+        use crate::RxRecv;
+        use crate::bundle::test_leaf::RecSpy;
+        use crate::host::HostClock;
+        use ezsdr_kernel::module_api::Fidelity;
+
+        let clock = HostClock::manual();
+        let a = RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
+        let b = RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 2, 1);
+        let bundle = Arc::new(crate::Bundle::new(vec![a.clone(), b.clone()]).unwrap());
+        let (core, _time, events) = crate::provider::test_support::rig_on_bundle(bundle.clone());
+        bundle.rx_open(0, &[1]).unwrap();
+        bundle.rx_open(1, &[0]).unwrap();
+        b.fail_next("rx_recv", DeviceError { lost: true, message: "UR-29: the receive failed".to_owned(), device: None });
+        a.clear();
+        let first = match bundle.rx_recv(0, 10, Wall::from_millis(1), false) {
+            RxRecv::Failed(error) => error,
+            other => panic!("the receive's failure: {other:?}"),
+        };
+        let second = bundle.rx_start(1, 0).unwrap_err();
+        assert_eq!(second.device, Some(1));
+        assert_eq!(second.message, "UR-29: the receive failed");
+        assert!(!a.log().iter().any(|line| line.starts_with("rx_start")), "leaf 0 was not called: {:?}", a.log());
+        // The refused call's error is published first; the first answer after it changes nothing.
+        assert!(core.publish_loss(&second));
+        assert!(core.publish_loss(&first));
+        assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(1)));
+        crate::provider::test_support::assert_one_device_lost(&core, &events, "device 1: UR-29: the receive failed", Some(1));
+    }
+
+    /// UR-29, #129: the loss closes the `Bundle` after the end is booked and before the flag shows it; the latch is a store, so no leaf is called under `streams`, and the leaves are marked after.
+    #[test]
+    fn ur_29_the_bundle_admits_no_call_before_the_loss_shows_and_after_the_end_is_booked() {
+        use crate::bundle::test_leaf::RecSpy;
+        use crate::host::HostClock;
+        use ezsdr_kernel::module_api::Fidelity;
+
+        let clock = HostClock::manual();
+        let a = RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
+        let bundle = Arc::new(crate::Bundle::new(vec![a.clone()]).unwrap());
+        let (core, _time, _events) = crate::provider::test_support::rig_on_bundle(bundle.clone());
+        a.clear();
+        let seen = Arc::new(Mutex::new(None));
+        {
+            let (seen, core, a) = (seen.clone(), core.clone(), a.clone());
+            crate::provider::test_support::probe(&core.clone(), "device_lost_admission_closed", move |streams| {
+                let before = a.log().len();
+                let refused = core.device.time_now_of(0).is_err_and(|error| error.lost);
+                *seen.lock().unwrap() = Some((
+                    {
+                        let streams = streams.expect("the probe is given the streams");
+                        streams.lost_at.is_some() && streams.ended
+                    },
+                    core.is_lost(),
+                    refused,
+                    core.device.refusals(),
+                    a.log().len() == before,
+                    a.log(),
+                ));
+            });
+        }
+        core.device_lost(Some(0), "the loss");
+        let (booked, flag, refused, refusals, no_leaf_call, log) = seen.lock().unwrap().take().expect("the probe ran");
+        assert!(booked, "the loss's instant and the streams' end are booked before the latch");
+        assert!(!flag, "the Provider's flag shows the loss only after the latch");
+        assert!(refused && refusals == 1, "a read made at the latch is refused by the Bundle");
+        assert!(no_leaf_call && !log.iter().any(|line| line == "mark_lost" || line == "time_now"), "no leaf call under `streams`: {log:?}");
+        assert!(core.is_lost());
+        assert_eq!(a.log().iter().filter(|line| *line == "mark_lost").count(), 1, "the leaf is marked once, after the publication: {:?}", a.log());
     }
 
     #[test]

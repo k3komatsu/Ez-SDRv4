@@ -4,11 +4,11 @@
 //! Instance channel `c` of a direction is the layout's position `c` once `set_channel_map` has given the direction its map: the position's device, and the device's local channel is the
 //! position's rank among that device's positions of that direction; until then it is the `c`-th channel of the leaves' channels laid end to end, leaf 0's first. The leaves' channel counts are read once, when the `Bundle` is
 //! built, and again for a direction after a `set_subdev_spec` of it: a call never reads them from a leaf first, so a leaf that is gone answers its own call. A stream lives on one leaf (D-3): the `Bundle` remembers which in a table per direction, passes the stream id to the leaf unchanged, and does not
-//! hold the table across a leaf call. An error a leaf returns, and every `RxRecv::Failed` from one, carries that leaf's index in [`DeviceError::device`]; the `Bundle`'s own refusals carry none.
+//! hold the table across a leaf call. An error a leaf returns, and every `RxRecv::Failed` from one, carries that leaf's index in [`DeviceError::device`]; the `Bundle`'s own mapping refusals carry none, and a call refused after a loss (UR-29) carries the first lost answer's device, or none after a bare `mark_lost`.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use ezsdr_kernel::module_api::Fidelity;
@@ -28,6 +28,13 @@ pub struct Bundle {
     streams: [Mutex<BTreeMap<usize, usize>>; 2],
     /// Whether every leaf has been marked lost: the marking is made once, by the first `lost: true` answer or by `mark_lost`.
     marked: AtomicBool,
+    /// The admission latch (UR-29): once set, every call that would reach a leaf is refused. One atomic store, no lock and no leaf callback, so the Provider sets it under its stream lock.
+    closed: AtomicBool,
+    /// The first `lost: true` answer a leaf gave, set (by `stamp_error` only, never under the Provider's locks) before `closed` is stored: a refused call returns it, and reading it never blocks.
+    cause: OnceLock<DeviceError>,
+    /// How many calls the latch has refused: what a test reads to tell a call the Provider's own gate stopped from one the `Bundle` refused.
+    #[cfg(test)]
+    refused: std::sync::atomic::AtomicUsize,
     /// How the last Authority construction on this `Bundle` set the devices' time: the one record the Manifest's `time_check` rows and a hardware test's verdict are read from (UR-30).
     time: Mutex<TimeSetting>,
 }
@@ -60,16 +67,56 @@ fn stamped(handle: usize, error: DeviceError) -> DeviceError {
 }
 
 impl Bundle {
-    /// `result` as leaf `handle` returned it: an error carries the leaf's index, and a `lost: true` one marks every leaf lost (UR-2, UR-29), the one place it is done, so no call needs to remember.
+    /// `result` as leaf `handle` returned it: an error carries the leaf's index, and a `lost: true` one closes admission and marks every leaf lost (UR-2, UR-29), the one place it is done, so no call needs to remember.
     fn stamp<T>(&self, handle: usize, result: Result<T, DeviceError>) -> Result<T, DeviceError> {
         result.map_err(|error| self.stamp_error(handle, error))
     }
 
     fn stamp_error(&self, handle: usize, error: DeviceError) -> DeviceError {
+        let error = stamped(handle, error);
         if error.lost {
-            self.mark_lost();
+            // The cause first, then the latch (a caller that sees the latch reads the cause), then the leaves: no call is admitted while they are marked.
+            let _ = self.cause.set(error.clone());
+            self.close_admission();
+            self.mark_leaves();
         }
-        stamped(handle, error)
+        error
+    }
+
+    /// Marks every leaf lost, once (UR-2): the first call does it, a later one finds it done.
+    fn mark_leaves(&self) {
+        if !self.marked.swap(true, Ordering::AcqRel) {
+            for leaf in &self.leaves {
+                leaf.mark_lost();
+            }
+        }
+    }
+
+    /// Closes admission: from now on every call that would reach a leaf is refused (UR-29). One atomic store, no lock and no leaf callback, so the Provider may call it under its stream lock; the leaves are marked by `mark_lost`.
+    pub(crate) fn close_admission(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    /// Refuses a call once admission is closed: `lost: true` with the first lost answer a leaf gave, or, when none was given (a bare `mark_lost` or Provider publication), the generic text with no device (UR-29). Never blocks.
+    fn admit(&self) -> Result<(), DeviceError> {
+        if !self.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.refused.fetch_add(1, Ordering::SeqCst);
+        Err(self.cause.get().cloned().unwrap_or_else(|| DeviceError { lost: true, message: "UR-29: the device was lost before the call".to_owned(), device: None }))
+    }
+
+    /// How many calls admission has refused (tests).
+    #[cfg(test)]
+    pub(crate) fn refusals(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
+    }
+
+    /// The one place a leaf call is made (UR-29): refused once admission is closed, else the leaf's answer stamped with its index.
+    fn call<T>(&self, handle: usize, f: impl FnOnce(&dyn Device) -> Result<T, DeviceError>) -> Result<T, DeviceError> {
+        self.admit()?;
+        self.stamp(handle, f(&*self.leaves[handle]))
     }
 
     /// The leaves in `args` order. At least one, all running one master clock rate and reading one host clock (UR-2); a mismatch is refused, so a `Bundle` of one is never refused.
@@ -103,6 +150,10 @@ impl Bundle {
             map: Mutex::new([None, None]),
             streams: [Mutex::new(BTreeMap::new()), Mutex::new(BTreeMap::new())],
             marked: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            cause: OnceLock::new(),
+            #[cfg(test)]
+            refused: std::sync::atomic::AtomicUsize::new(0),
             time: Mutex::new(TimeSetting::Unset),
         })
     }
@@ -114,12 +165,12 @@ impl Bundle {
 
     /// Device `i`'s motherboard serial (UR-2): the per-device read a hardware test tells two addresses of one device by.
     pub fn serial_of(&self, i: usize) -> Result<String, DeviceError> {
-        self.stamp(i, self.leaves[i].serial())
+        self.call(i, |leaf| leaf.serial())
     }
 
     /// Whether device `i`'s reference is locked; the per-device read the clock check makes and names the device by (UR-27).
     pub fn ref_locked_of(&self, i: usize) -> Result<Option<bool>, DeviceError> {
-        self.stamp(i, self.leaves[i].ref_locked())
+        self.call(i, |leaf| leaf.ref_locked())
     }
 
     /// The device stream `stream` of `dir` was opened on, while it is open (the Provider names a stream's device by it, UR-29).
@@ -169,35 +220,35 @@ impl Bundle {
 
     /// Sets device `i`'s reference sources (UR-2, UR-7).
     pub fn set_sources_of(&self, i: usize, clock: &str, time: &str) -> Result<(), DeviceError> {
-        self.stamp(i, self.leaves[i].set_sources(clock, time))
+        self.call(i, |leaf| leaf.set_sources(clock, time))
     }
 
     /// Sets device `i`'s subdev spec of `dir` and re-reads its channel count (UR-2). A failed read is the error, and the old count stays: a failure is never cached as "no channel".
     pub fn set_subdev_spec_of(&self, i: usize, dir: Dir, markup: &str) -> Result<(), DeviceError> {
-        self.stamp(i, self.leaves[i].set_subdev_spec(dir, markup))?;
-        let count = self.stamp(i, self.leaves[i].channels(dir))?;
+        self.call(i, |leaf| leaf.set_subdev_spec(dir, markup))?;
+        let count = self.call(i, |leaf| leaf.channels(dir))?;
         lock(&self.counts)[i][dir as usize] = count;
         Ok(())
     }
 
     /// Sets device `i`'s time to `ticks` at once (UR-2, UR-7).
     pub fn set_time_now_of(&self, i: usize, ticks: i64) -> Result<(), DeviceError> {
-        self.stamp(i, self.leaves[i].set_time_now(ticks))
+        self.call(i, |leaf| leaf.set_time_now(ticks))
     }
 
     /// Device `i`'s time in ticks (UR-2, UR-7).
     pub fn time_now_of(&self, i: usize) -> Result<i64, DeviceError> {
-        self.stamp(i, self.leaves[i].time_now())
+        self.call(i, |leaf| leaf.time_now())
     }
 
     /// Device `i`'s time latched at its last PPS edge (UR-2, UR-7).
     pub fn time_last_pps_of(&self, i: usize) -> Result<i64, DeviceError> {
-        self.stamp(i, self.leaves[i].time_last_pps())
+        self.call(i, |leaf| leaf.time_last_pps())
     }
 
     /// Arms device `i`'s time `ticks` from its next PPS edge (UR-2, UR-7).
     pub fn set_time_next_pps_of(&self, i: usize, ticks: i64) -> Result<(), DeviceError> {
-        self.stamp(i, self.leaves[i].set_time_next_pps(ticks))
+        self.call(i, |leaf| leaf.set_time_next_pps(ticks))
     }
 
     /// The only device, for a method that has one answer per device: with several leaves the caller must name a device, so it is an error rather than a silent device 0 (UR-2). The singular trait calls that have an indexed twin are that twin on this device, so the two cannot route differently.
@@ -249,7 +300,7 @@ impl Bundle {
 
     /// Opens `stream` on the one leaf all of `channels` are on (D-3), and remembers the leaf.
     fn open(&self, dir: Dir, stream: usize, channels: &[usize]) -> Result<(), DeviceError> {
-        let call = |leaf: &Arc<dyn Device>, local: &[usize]| match dir {
+        let call = |leaf: &dyn Device, local: &[usize]| match dir {
             Dir::Rx => leaf.rx_open(stream, local),
             Dir::Tx => leaf.tx_open(stream, local),
         };
@@ -259,7 +310,7 @@ impl Bundle {
             return Err(DeviceError::failed(format!("UR-2: {} stream {stream} spans devices: a stream lives on one device", dir.name())));
         }
         let local: Vec<usize> = mapped.iter().map(|(_, local)| *local).collect();
-        self.stamp(leaf, call(&self.leaves[leaf], &local))?;
+        self.call(leaf, |leaf| call(leaf, &local))?;
         lock(&self.streams[dir as usize]).insert(stream, leaf);
         Ok(())
     }
@@ -301,12 +352,12 @@ impl Device for Bundle {
 
     fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
         let (leaf, local) = self.channel(dir, chan)?;
-        self.stamp(leaf, self.leaves[leaf].front_end(dir, local))
+        self.call(leaf, |leaf| leaf.front_end(dir, local))
     }
 
     fn serial(&self) -> Result<String, DeviceError> {
         let i = self.only("serial")?;
-        self.stamp(i, self.leaves[i].serial())
+        self.call(i, |leaf| leaf.serial())
     }
 
     fn set_subdev_spec(&self, dir: Dir, markup: &str) -> Result<(), DeviceError> {
@@ -315,7 +366,7 @@ impl Device for Bundle {
 
     fn rates(&self, dir: Dir, chan: usize) -> Result<Vec<(f64, f64, f64)>, DeviceError> {
         let (leaf, local) = self.channel(dir, chan)?;
-        self.stamp(leaf, self.leaves[leaf].rates(dir, local))
+        self.call(leaf, |leaf| leaf.rates(dir, local))
     }
 
     fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
@@ -354,7 +405,7 @@ impl Device for Bundle {
 
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         let (leaf, local) = self.channel(dir, chan)?;
-        self.stamp(leaf, self.leaves[leaf].apply(dir, local, s))
+        self.call(leaf, |l| l.apply(dir, local, s))
     }
 
     fn rx_open(&self, stream: usize, channels: &[usize]) -> Result<(), DeviceError> {
@@ -363,7 +414,7 @@ impl Device for Bundle {
 
     fn rx_start(&self, stream: usize, at: i64) -> Result<(), DeviceError> {
         let leaf = self.stream_leaf(Dir::Rx, stream)?;
-        self.stamp(leaf, self.leaves[leaf].rx_start(stream, at))
+        self.call(leaf, |leaf| leaf.rx_start(stream, at))
     }
 
     fn rx_packet_samples(&self, stream: usize) -> usize {
@@ -372,13 +423,16 @@ impl Device for Bundle {
 
     fn rx_stop(&self, stream: usize) -> Result<(), DeviceError> {
         let leaf = self.stream_leaf(Dir::Rx, stream)?;
-        self.stamp(leaf, self.leaves[leaf].rx_stop(stream))
+        self.call(leaf, |leaf| leaf.rx_stop(stream))
     }
 
     fn rx_recv(&self, stream: usize, n: usize, timeout: Duration, one_packet: bool) -> RxRecv {
         let Ok(leaf) = self.stream_leaf(Dir::Rx, stream) else {
             return RxRecv::Failed(DeviceError::failed(format!("UR-2: rx stream {stream} is not open on any device")));
         };
+        if let Err(refusal) = self.admit() {
+            return RxRecv::Failed(refusal);
+        }
         match self.leaves[leaf].rx_recv(stream, n, timeout, one_packet) {
             RxRecv::Failed(error) => RxRecv::Failed(self.stamp_error(leaf, error)),
             other => other,
@@ -391,12 +445,12 @@ impl Device for Bundle {
 
     fn tx_send(&self, stream: usize, samples: &[&[Iq]], at: Option<i64>, sob: bool, eob: bool, timeout: Duration) -> Result<usize, DeviceError> {
         let leaf = self.stream_leaf(Dir::Tx, stream)?;
-        self.stamp(leaf, self.leaves[leaf].tx_send(stream, samples, at, sob, eob, timeout))
+        self.call(leaf, |leaf| leaf.tx_send(stream, samples, at, sob, eob, timeout))
     }
 
     fn tx_async(&self, stream: usize, timeout: Duration) -> Result<Option<TxReport>, DeviceError> {
         let leaf = self.stream_leaf(Dir::Tx, stream)?;
-        self.stamp(leaf, self.leaves[leaf].tx_async(stream, timeout))
+        self.call(leaf, |leaf| leaf.tx_async(stream, timeout))
     }
 
     fn rx_close(&self, stream: usize) {
@@ -422,11 +476,8 @@ impl Device for Bundle {
     }
 
     fn mark_lost(&self) {
-        if !self.marked.swap(true, Ordering::AcqRel) {
-            for leaf in &self.leaves {
-                leaf.mark_lost();
-            }
-        }
+        self.close_admission();
+        self.mark_leaves();
     }
 
     /// Applies to the calling thread whatever the device, so it is one call, on device 0 (UR-2).
@@ -446,6 +497,9 @@ pub(crate) mod test_leaf {
 
     /// The clock's reading and the line of every call, for the leaves that share one.
     pub(crate) type TimedLog = Arc<Mutex<Vec<(Duration, String)>>>;
+
+    /// A hook and the method whose next call runs it.
+    type OnCall = (&'static str, Box<dyn FnOnce() + Send>);
 
     /// One leaf of a test `Bundle`: every `Device` method appends one line `"<method> <args>"` to
     /// its log, and a test can script the answers it needs (`fail_next`, `script_rx_recv`,
@@ -468,6 +522,8 @@ pub(crate) mod test_leaf {
         shared: Mutex<Option<Arc<Mutex<Vec<String>>>>>,
         /// A log several leaves write to, each entry the clock's reading, the leaf's name and the line: when each call was made.
         timed: Mutex<Option<TimedLog>>,
+        /// Runs when the next call of the named method begins (after it is recorded, outside every lock of the leaf), once: a test's way to close the `Bundle` while a call is in flight (UR-29).
+        on_call: Mutex<Option<OnCall>>,
     }
 
     impl RecSpy {
@@ -486,6 +542,7 @@ pub(crate) mod test_leaf {
                 log: Mutex::new(Vec::new()),
                 shared: Mutex::new(None),
                 timed: Mutex::new(None),
+                on_call: Mutex::new(None),
             })
         }
 
@@ -536,6 +593,11 @@ pub(crate) mod test_leaf {
             *lock(&self.timed) = Some(log);
         }
 
+        /// `f` runs once, when the next call of `method` (the trait's name) begins.
+        pub(crate) fn on_call(&self, method: &'static str, f: impl FnOnce() + Send + 'static) {
+            *lock(&self.on_call) = Some((method, Box::new(f)));
+        }
+
         fn record(&self, line: String) {
             if let Some(timed) = lock(&self.timed).as_ref() {
                 lock(timed).push((self.host.now(), format!("{} {line}", self.name)));
@@ -546,9 +608,21 @@ pub(crate) mod test_leaf {
             lock(&self.log).push(line);
         }
 
+        /// Runs the hook `on_call` set for `method`, once, outside every lock of the leaf.
+        fn run_hook(&self, method: &'static str) {
+            let hook = {
+                let mut slot = lock(&self.on_call);
+                if slot.as_ref().is_some_and(|(name, _)| *name == method) { slot.take().map(|(_, f)| f) } else { None }
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+
         /// Records the call and takes the test's error for it, if it scripted one.
         fn call(&self, method: &'static str, line: String) -> Option<DeviceError> {
             self.record(line);
+            self.run_hook(method);
             let mut failures = lock(&self.failures);
             let at = failures.iter().position(|(one, _)| *one == method)?;
             Some(failures.remove(at).1)
@@ -716,6 +790,7 @@ pub(crate) mod test_leaf {
 
         fn mark_lost(&self) {
             self.record("mark_lost".to_owned());
+            self.run_hook("mark_lost");
         }
 
         fn raise_thread_priority(&self) -> Result<(), DeviceError> {
@@ -927,7 +1002,6 @@ mod tests {
 
     #[test]
     fn bundle_of_one_stamps_device_0_on_every_error() {
-        let (spy, bundle, _clock) = solo("a");
         let empty: [Iq; 0] = [];
         let some: [Iq; 1] = [[1.0, 2.0]];
         let samples: [&[Iq]; 2] = [&empty, &some];
@@ -952,8 +1026,9 @@ mod tests {
             "tx_async",
             "raise_thread_priority",
         ];
-        let mut marked_yet = false;
         for (i, method) in methods.iter().enumerate() {
+            // A fresh Bundle for each method: a lost answer closes admission (UR-29), so the next call on the same Bundle would be refused.
+            let (spy, bundle, _clock) = solo("a");
             let lost = i % 2 == 0;
             let error = DeviceError { lost, message: format!("{method} failed"), device: None };
             spy.clear();
@@ -962,18 +1037,18 @@ mod tests {
             assert_eq!(got.device, Some(0), "{method}: the leaf's index is stamped");
             assert_eq!(got.lost, lost, "{method}: the leaf's `lost` is kept");
             assert_eq!(got.message, error.message, "{method}: the leaf's message is kept");
-            // The first lost answer also marks the leaf (UR-29), by the Bundle's stamp; the Bundle marks once.
-            let marked = if lost && !std::mem::replace(&mut marked_yet, lost) { vec![expected_line(method), "mark_lost".to_owned()] } else { vec![expected_line(method)] };
+            // A lost answer also marks the leaf (UR-29), by the Bundle's stamp.
+            let marked = if lost { vec![expected_line(method), "mark_lost".to_owned()] } else { vec![expected_line(method)] };
             assert_eq!(spy.log(), marked, "{method}: one call, once");
         }
 
         // A leaf's own `device` is the Bundle's: the stamp wins.
-        spy.clear();
+        let (spy, bundle, _clock) = solo("a");
         spy.fail_next("serial", DeviceError { lost: false, message: "nine".to_owned(), device: Some(9) });
         assert_eq!(bundle.serial().unwrap_err().device, Some(0));
 
         // A `rx_recv` failure is an `RxRecv::Failed` with the stamp; a non-failure passes through as it is.
-        spy.clear();
+        let (spy, bundle, _clock) = solo("a");
         spy.fail_next("rx_recv", DeviceError { lost: true, message: "rx_recv failed".to_owned(), device: None });
         match bundle.rx_recv(5, 10, Duration::from_millis(1), false) {
             RxRecv::Failed(error) => {
@@ -983,11 +1058,11 @@ mod tests {
             }
             other => panic!("a failed receive: {other:?}"),
         }
+        let (spy, bundle, _clock) = solo("a");
         spy.script_rx_recv(RxRecv::Alignment);
         assert_eq!(bundle.rx_recv(5, 10, Duration::from_millis(1), false), RxRecv::Alignment);
 
         // A successful call's value is the leaf's.
-        spy.clear();
         spy.set_now(7);
         assert_eq!(bundle.front_end(Dir::Tx, 0), Ok("a Tx 0".to_owned()));
         assert_eq!(bundle.time_now(), Ok(7));
@@ -1223,15 +1298,6 @@ mod tests {
         only(&a, "rx_stop 7");
         quiet(&b);
 
-        // The failing call names its own leaf.
-        b.fail_next("rx_start", DeviceError { lost: true, message: "b's start".to_owned(), device: None });
-        let error = bundle.rx_start(5, 1).unwrap_err();
-        assert_eq!(error.device, Some(1));
-        assert_eq!(error.message, "b's start");
-        a.fail_next("rx_start", DeviceError { lost: true, message: "a's start".to_owned(), device: None });
-        let error = bundle.rx_start(7, 1).unwrap_err();
-        assert_eq!(error.device, Some(0));
-
         assert_eq!(bundle.stream_device(Dir::Rx, 5), Some(1));
         assert_eq!(bundle.stream_device(Dir::Rx, 7), Some(0));
         assert_eq!(bundle.stream_device(Dir::Rx, 99), None);
@@ -1342,18 +1408,33 @@ mod tests {
         assert_eq!(one.stream_device(Dir::Rx, 123), Some(0), "an opened stream of one leaf is device 0's");
         one.rx_close(123);
         assert_eq!(one.stream_device(Dir::Rx, 123), None, "a closed stream is forgotten");
+
+        // The failing call names its own leaf; the call after it, on the other leaf, is refused with that first answer (UR-29), last because a lost answer closes the Bundle.
+        let (a, b, bundle) = two();
+        bundle.rx_open(5, &[1]).unwrap();
+        bundle.rx_open(7, &[0]).unwrap();
+        b.fail_next("rx_start", DeviceError { lost: true, message: "b's start".to_owned(), device: None });
+        let error = bundle.rx_start(5, 1).unwrap_err();
+        assert_eq!(error.device, Some(1));
+        assert_eq!(error.message, "b's start");
+        a.clear();
+        a.fail_next("rx_start", DeviceError { lost: true, message: "a's start".to_owned(), device: None });
+        let error = bundle.rx_start(7, 1).unwrap_err();
+        assert_eq!((error.lost, error.device, error.message.as_str()), (true, Some(1), "b's start"), "refused with the first answer, not leaf a's");
+        quiet(&a);
+        assert_eq!(bundle.stream_device(Dir::Rx, 5), Some(1));
+        assert_eq!(bundle.stream_device(Dir::Rx, 7), Some(0));
     }
 
     #[test]
     fn bundle_reads_no_channel_count_before_a_call_so_a_lost_leaf_answers_its_own() {
         // UR-29: a device that is gone answers its channel count with 0 (`UhdDevice::channels` ignores the return code). A call that read the count first would refuse with
         // "no channel" and a plain failure; it must reach the leaf, whose own error says `lost`.
-        let (spy, bundle, _) = solo("a");
-        spy.set_channels(Dir::Tx, 0);
         let gone = || DeviceError { lost: true, message: "the link is gone".to_owned(), device: None };
-        let mut marked_yet = false;
         for (method, line) in [("apply", format!("apply Tx 1 {:?}", Settings::default())), ("rates", "rates Tx 1".to_owned()), ("front_end", "front_end Tx 1".to_owned())] {
-            spy.clear();
+            // A fresh Bundle for each: a lost answer closes admission (UR-29).
+            let (spy, bundle, _) = solo("a");
+            spy.set_channels(Dir::Tx, 0);
             spy.fail_next(method, gone());
             let error = match method {
                 "apply" => bundle.apply(Dir::Tx, 1, &Settings::default()).map(|_| ()),
@@ -1363,8 +1444,7 @@ mod tests {
             .unwrap_err();
             assert!(error.lost, "{method}: the leaf's own error, not a refusal: {error:?}");
             assert_eq!(error.device, Some(0), "{method}");
-            let marked = if std::mem::replace(&mut marked_yet, true) { vec![line.clone()] } else { vec![line.clone(), "mark_lost".to_owned()] };
-            assert_eq!(spy.log(), marked, "{method}: the call, then the first lost answer's one marking");
+            assert_eq!(spy.log(), vec![line, "mark_lost".to_owned()], "{method}: the call, then the first lost answer's one marking");
         }
     }
 
@@ -1548,9 +1628,13 @@ mod tests {
         b.fail_next("front_end", DeviceError { lost: true, message: "gone".to_owned(), device: None });
         bundle.front_end(Dir::Rx, 1).unwrap_err();
         assert_eq!((marks(&a), marks(&b)), (1, 1), "every leaf is marked by one leaf's loss");
+        // A closed Bundle refuses the next call (UR-29), so a second lost answer never comes: the second marking is an explicit one, and marks nothing again.
         a.fail_next("rates", DeviceError { lost: true, message: "gone too".to_owned(), device: None });
-        bundle.rates(Dir::Rx, 0).unwrap_err();
-        assert_eq!((marks(&a), marks(&b)), (1, 1), "the second loss marks nothing again");
+        let error = bundle.rates(Dir::Rx, 0).unwrap_err();
+        assert!(error.lost && error.message == "gone", "refused with the first answer: {error:?}");
+        assert!(!a.log().iter().any(|line| line.starts_with("rates")), "the refused call did not reach the leaf: {:?}", a.log());
+        bundle.mark_lost();
+        assert_eq!((marks(&a), marks(&b)), (1, 1), "the second marking marks nothing again");
         // A lost `set_subdev_spec` of a Bundle of one: the Provider's construction refuses on it and drops the Bundle.
         let (spy, solo_bundle, _) = solo("c");
         spy.fail_next("set_subdev_spec", DeviceError { lost: true, message: "gone".to_owned(), device: None });
@@ -1571,6 +1655,15 @@ mod tests {
         assert_eq!(bundle.channels(Dir::Rx).unwrap(), 1, "a failed read caches nothing");
         assert!(spy.log().contains(&"mark_lost".to_owned()), "a lost leaf is marked before its Bundle can be dropped: {:?}", spy.log());
         assert!(!spy.log().iter().any(|line| line.contains("close")), "nothing is closed: {:?}", spy.log());
+        // The loss closed the Bundle (UR-29): the next call is refused with that answer, not made.
+        let again = bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap_err();
+        assert_eq!((again.lost, again.device, again.message.as_str()), (true, Some(0), "gone"));
+        // A failure that is not a loss: the old count stays and the next read is taken.
+        let (spy, bundle, _) = solo("b");
+        spy.set_channels(Dir::Rx, 2);
+        spy.fail_next("channels", DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        assert!(!bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap_err().lost);
+        assert_eq!(bundle.channels(Dir::Rx).unwrap(), 1, "a failed read caches nothing");
         bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap();
         assert_eq!(bundle.channels(Dir::Rx).unwrap(), 2, "the next read is taken");
     }
@@ -1643,8 +1736,12 @@ mod tests {
         assert_eq!((error.lost, error.device), (true, Some(1)));
         assert_eq!((marks(&a), marks(&b)), (1, 1), "one device's loss marks every device");
         a.fail_next("set_time_next_pps", DeviceError { lost: true, message: "gone too".to_owned(), device: None });
-        bundle.set_time_next_pps_of(0, 1).unwrap_err();
-        assert_eq!((marks(&a), marks(&b)), (1, 1), "the second loss marks nothing again");
+        let before = a.log();
+        let error = bundle.set_time_next_pps_of(0, 1).unwrap_err();
+        assert_eq!((error.lost, error.device, error.message.as_str()), (true, Some(1), "gone"), "refused with the first answer");
+        assert_eq!(a.log(), before, "the refused call did not reach the leaf");
+        bundle.mark_lost();
+        assert_eq!((marks(&a), marks(&b)), (1, 1), "the second marking marks nothing again");
     }
 
     #[test]
@@ -1710,5 +1807,310 @@ mod tests {
             "set_time_next_pps" => bundle.set_time_next_pps(1),
             other => panic!("no call for {other}"),
         }
+    }
+
+    /// A one-leaf Bundle with a valid receive stream 5 and transmit stream 3, closed by a lost answer `"gone"` to a `serial` call; the leaf's log is cleared.
+    fn closed_solo() -> (Arc<RecSpy>, Arc<Bundle>) {
+        let (spy, bundle, _) = solo("a");
+        bundle.rx_open(5, &[0]).unwrap();
+        bundle.tx_open(3, &[0]).unwrap();
+        spy.fail_next("serial", DeviceError { lost: true, message: "gone".to_owned(), device: None });
+        assert_eq!(bundle.serial().unwrap_err().message, "gone");
+        spy.clear();
+        (spy, bundle)
+    }
+
+    #[test]
+    fn bundle_a_refused_call_returns_the_first_lost_answer() {
+        // UR-29: after the first lost answer every call is refused with that answer's device and message, whichever leaf the call names, and no leaf is called; a later `mark_lost` changes neither.
+        let (a, b, bundle) = two();
+        b.fail_next("time_now", DeviceError { lost: true, message: "link down".to_owned(), device: None });
+        let first = bundle.time_now_of(1).unwrap_err();
+        assert_eq!((first.lost, first.device, first.message.as_str()), (true, Some(1), "link down"));
+        let marks = |spy: &Arc<RecSpy>| spy.log().iter().filter(|line| *line == "mark_lost").count();
+        a.clear();
+        b.clear();
+        for call in [bundle.ref_locked_of(0).map(|_| ()), bundle.serial_of(0).map(|_| ())] {
+            let error = call.unwrap_err();
+            assert_eq!((error.lost, error.device, error.message.as_str()), (true, Some(1), "link down"));
+        }
+        bundle.mark_lost();
+        let error = bundle.ref_locked_of(0).unwrap_err();
+        assert_eq!((error.lost, error.device, error.message.as_str()), (true, Some(1), "link down"), "a later mark_lost does not replace the cause");
+        assert_eq!(bundle.refusals(), 3);
+        assert_eq!(a.log(), Vec::<String>::new(), "leaf a was not called");
+        assert_eq!(b.log(), Vec::<String>::new(), "leaf b was not called");
+        assert_eq!((marks(&a), marks(&b)), (0, 0), "the marking was made once, by the first answer");
+    }
+
+    #[test]
+    fn bundle_closed_by_a_bare_mark_lost_refuses_with_the_generic_cause() {
+        // UR-29: a close with no answer (the Provider's publication, `mark_lost`) refuses with the generic text and no device.
+        let (a, _b, bundle) = two();
+        bundle.mark_lost();
+        a.clear();
+        let error = bundle.time_now_of(0).unwrap_err();
+        assert_eq!((error.lost, error.device, error.message.as_str()), (true, None, "UR-29: the device was lost before the call"));
+        assert_eq!(a.log(), Vec::<String>::new());
+        // `close_admission` alone (what Core calls under its stream lock) refuses as well and calls no leaf.
+        let (a, _b, bundle) = two();
+        a.clear();
+        bundle.close_admission();
+        assert!(bundle.serial_of(0).unwrap_err().lost);
+        assert_eq!(a.log(), Vec::<String>::new(), "no leaf callback: a bare close marks no leaf");
+    }
+
+    #[test]
+    fn bundle_a_lost_answer_closes_admission_before_it_marks_the_leaves() {
+        // UR-29: the thread that stamps a lost answer closes admission before it marks the leaves, so a call made while the leaves are being marked (here from leaf a's `mark_lost`, on the
+        // stamping thread) is refused with the answer and reaches no leaf.
+        let (a, b, bundle) = two();
+        let bundle = Arc::new(bundle);
+        b.fail_next("time_now", DeviceError { lost: true, message: "link down".to_owned(), device: None });
+        let during = Arc::new(Mutex::new(None));
+        {
+            let (bundle, during) = (Arc::downgrade(&bundle), during.clone());
+            a.on_call("mark_lost", move || {
+                let bundle = bundle.upgrade().expect("the bundle is alive");
+                *lock(&during) = Some(bundle.ref_locked_of(0).map(|_| ()));
+            });
+        }
+        let first = bundle.time_now_of(1).unwrap_err();
+        assert_eq!((first.lost, first.device), (true, Some(1)));
+        let refused = lock(&during).take().expect("leaf a was marked").unwrap_err();
+        assert_eq!((refused.lost, refused.device, refused.message.as_str()), (true, Some(1), "link down"), "the call made while the leaves were being marked was refused with the answer");
+        assert!(!a.log().iter().any(|line| line.starts_with("ref_locked")), "it reached no leaf: {:?}", a.log());
+    }
+
+    #[test]
+    fn bundle_a_lost_answer_to_a_call_admitted_before_a_bare_close_becomes_the_cause() {
+        // UR-29: a call admitted before the latch runs to its end; its lost answer, arriving after a bare close, is kept as the cause the later refusals carry.
+        let (spy, bundle, _) = solo("a");
+        let slot = Arc::new(Mutex::new(Arc::downgrade(&bundle)));
+        let hook_slot = slot.clone();
+        spy.on_call("time_now", move || {
+            if let Some(bundle) = lock(&hook_slot).upgrade() {
+                bundle.close_admission();
+            }
+        });
+        spy.fail_next("time_now", DeviceError { lost: true, message: "in flight".to_owned(), device: None });
+        assert_eq!(bundle.time_now_of(0).unwrap_err().message, "in flight", "the admitted call ran to its end");
+        let error = bundle.serial_of(0).unwrap_err();
+        assert_eq!((error.lost, error.device, error.message.as_str()), (true, Some(0), "in flight"));
+    }
+
+    #[test]
+    fn bundle_a_refusal_never_waits_for_a_cause_being_set() {
+        // UR-29: the latch is closed by a bare store; a refused call reads the cause with `get`, which does not wait for an initialisation in progress (it sees none and the generic text). The cause's
+        // initialiser is held open on another thread while the refusal is made here.
+        let (_spy, bundle, _) = solo("a");
+        let (inside, entered) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let bundle = bundle.clone();
+            std::thread::spawn(move || {
+                bundle.cause.get_or_init(|| {
+                    inside.send(()).unwrap();
+                    let _ = held.recv();
+                    DeviceError { lost: true, message: "late cause".to_owned(), device: Some(0) }
+                });
+            })
+        };
+        if entered.recv_timeout(Duration::from_secs(10)).is_err() {
+            std::io::Write::write_all(&mut std::io::stderr(), b"EZSDR-INFRA: bundle_a_refusal_never_waits_for_a_cause_being_set: the initialiser did not run within 10 s\n").unwrap();
+            panic!("the initialiser ran");
+        }
+        bundle.close_admission();
+        let (done, refused) = std::sync::mpsc::channel();
+        let caller = {
+            let bundle = bundle.clone();
+            std::thread::spawn(move || {
+                let _ = done.send(bundle.serial_of(0).unwrap_err());
+            })
+        };
+        let error = match refused.recv_timeout(Duration::from_secs(10)) {
+            Ok(error) => error,
+            Err(_) => {
+                // Straight to stderr, which libtest does not capture: `mutate.py` reads the marker to count a bound, not a kill.
+                std::io::Write::write_all(&mut std::io::stderr(), b"EZSDR-INFRA: bundle_a_refusal_never_waits_for_a_cause_being_set: the refusal waited for the cause's initialiser\n").unwrap();
+                let _ = release.send(());
+                panic!("a refusal waited for the cause being set");
+            }
+        };
+        assert!(error.lost && error.message == "UR-29: the device was lost before the call", "{error:?}");
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        caller.join().unwrap();
+        assert_eq!(bundle.serial_of(0).unwrap_err().message, "late cause", "once set, the cause is returned");
+    }
+
+    #[test]
+    fn bundle_a_failure_that_is_not_a_loss_closes_nothing_and_the_next_call_is_made() {
+        // UR-29, UR-27: only `lost: true` closes the Bundle; a read that fails otherwise is followed by one that is made (the 1 s rule needs it).
+        let (spy, bundle, _) = solo("a");
+        spy.fail_next("time_now", DeviceError { lost: false, message: "late".to_owned(), device: None });
+        assert!(!bundle.time_now_of(0).unwrap_err().lost);
+        spy.set_now(9);
+        assert_eq!(bundle.time_now_of(0), Ok(9));
+        assert_eq!(spy.log(), ["time_now", "time_now"]);
+        assert_eq!(bundle.refusals(), 0);
+    }
+
+    /// Every method that reaches a leaf, called once on `bundle`: its result must be a refusal and the leaves' logs must not change. `indexed`: also the `_of` methods and the routed ones of device 1.
+    fn assert_every_call_refused(bundle: &Bundle, leaves: &[&Arc<RecSpy>], stream_calls: &[(&str, usize)], expected: (bool, Option<usize>, &str), indexed: bool) {
+        let empty: [Iq; 0] = [];
+        let some: [Iq; 1] = [[1.0, 2.0]];
+        let samples: [&[Iq]; 2] = [&empty, &some];
+        let one: [Iq; 1] = [[1.0, 2.0]];
+        let routed: [&[Iq]; 1] = [&one];
+        let before: Vec<Vec<String>> = leaves.iter().map(|leaf| leaf.log()).collect();
+        let mut refused = bundle.refusals();
+        let mut check = |name: String, error: DeviceError| {
+            assert_eq!((error.lost, error.device, error.message.as_str()), expected, "{name}");
+            refused += 1;
+            assert_eq!(bundle.refusals(), refused, "{name}: one refusal");
+            assert_eq!(leaves.iter().map(|leaf| leaf.log()).collect::<Vec<_>>(), before, "{name}: no leaf was called");
+        };
+        if !indexed {
+            for method in [
+                "front_end",
+                "serial",
+                "set_subdev_spec",
+                "rates",
+                "set_sources",
+                "set_time_now",
+                "time_now",
+                "time_last_pps",
+                "set_time_next_pps",
+                "ref_locked",
+                "apply",
+                "rx_open",
+                "rx_start",
+                "rx_stop",
+                "tx_open",
+                "tx_send",
+                "tx_async",
+            ] {
+                check(method.to_owned(), failing(bundle, method, &samples).unwrap_err());
+            }
+        } else {
+            type Call<'a> = Box<dyn Fn() -> Result<(), DeviceError> + 'a>;
+            let calls: Vec<(&str, Call)> = vec![
+                ("serial_of", Box::new(|| bundle.serial_of(1).map(|_| ()))),
+                ("ref_locked_of", Box::new(|| bundle.ref_locked_of(1).map(|_| ()))),
+                ("set_sources_of", Box::new(|| bundle.set_sources_of(1, "internal", "internal"))),
+                ("set_subdev_spec_of", Box::new(|| bundle.set_subdev_spec_of(1, Dir::Rx, "A:0"))),
+                ("set_time_now_of", Box::new(|| bundle.set_time_now_of(1, 1))),
+                ("time_now_of", Box::new(|| bundle.time_now_of(1).map(|_| ()))),
+                ("time_last_pps_of", Box::new(|| bundle.time_last_pps_of(1).map(|_| ()))),
+                ("set_time_next_pps_of", Box::new(|| bundle.set_time_next_pps_of(1, 1))),
+                ("front_end", Box::new(|| bundle.front_end(Dir::Rx, 1).map(|_| ()))),
+                ("rates", Box::new(|| bundle.rates(Dir::Tx, 2).map(|_| ()))),
+                ("apply", Box::new(|| bundle.apply(Dir::Rx, 2, &Settings::default()).map(|_| ()))),
+                ("rx_open", Box::new(|| bundle.rx_open(9, &[0]))),
+                ("tx_open", Box::new(|| bundle.tx_open(9, &[0]))),
+            ];
+            for (name, call) in calls {
+                check(name.to_owned(), call().unwrap_err());
+            }
+        }
+        for (method, stream) in stream_calls {
+            let result = match *method {
+                "rx_start" => bundle.rx_start(*stream, 1),
+                "rx_stop" => bundle.rx_stop(*stream),
+                "tx_send" => bundle.tx_send(*stream, &routed, None, true, true, Duration::from_millis(1)).map(|_| ()),
+                "tx_async" => bundle.tx_async(*stream, Duration::from_millis(1)).map(|_| ()),
+                _ => match bundle.rx_recv(*stream, 10, Duration::from_millis(1), false) {
+                    RxRecv::Failed(error) => Err(error),
+                    other => panic!("rx_recv on a closed Bundle: {other:?}"),
+                },
+            };
+            check(format!("{method} {stream}"), result.unwrap_err());
+        }
+    }
+
+    #[test]
+    fn bundle_a_closed_bundle_makes_no_leaf_call_in_any_method_that_reaches_one() {
+        // UR-29: N = 1, closed by a lost answer, with valid streams open: every call that would reach the leaf is refused with the first answer, and the leaf's log does not change. Singular calls only at N = 1.
+        let (spy, bundle) = closed_solo();
+        assert_every_call_refused(&bundle, &[&spy], &[("rx_recv", 5), ("rx_start", 5), ("rx_stop", 5), ("tx_send", 3), ("tx_async", 3)], (true, Some(0), "gone"), false);
+        // N = 2, closed by a bare `mark_lost`: the indexed and routed calls, the generic cause.
+        let (a, b, bundle) = two();
+        bundle.rx_open(5, &[1]).unwrap();
+        bundle.tx_open(3, &[2]).unwrap();
+        bundle.mark_lost();
+        a.clear();
+        b.clear();
+        assert_every_call_refused(
+            &bundle,
+            &[&a, &b],
+            &[("rx_recv", 5), ("rx_start", 5), ("rx_stop", 5), ("tx_send", 3), ("tx_async", 3)],
+            (true, None, "UR-29: the device was lost before the call"),
+            true,
+        );
+        // The Bundle's own mapping refusals are not losses and come first, as before.
+        for method in ["serial", "set_sources", "set_time_now", "set_subdev_spec", "time_last_pps", "set_time_next_pps"] {
+            let error = singular(&bundle, method).unwrap_err();
+            assert!(!error.lost, "{method}: {error:?}");
+        }
+        assert!(!bundle.rx_start(99, 1).unwrap_err().lost, "a stream no leaf opened");
+        assert!(!bundle.front_end(Dir::Rx, 7).unwrap_err().lost, "no such channel");
+        quiet(&a);
+        quiet(&b);
+    }
+
+    #[test]
+    fn bundle_a_closed_bundle_still_forwards_the_calls_that_touch_no_device_or_only_release() {
+        // UR-29, F4: what the closing does not change: these reach the leaf as before (the leaf decides what a lost device keeps). Asserts no more than today's forwarding.
+        let (a, b, bundle) = two();
+        bundle.rx_open(5, &[1]).unwrap();
+        bundle.tx_open(3, &[2]).unwrap();
+        bundle.mark_lost();
+        a.clear();
+        b.clear();
+        assert_eq!(bundle.rx_packet_samples(5), 11);
+        only(&b, "rx_packet_samples 5");
+        b.clear();
+        bundle.rx_close(5);
+        only(&b, "rx_close 5");
+        b.clear();
+        bundle.tx_close(3);
+        only(&b, "tx_close 3");
+        b.clear();
+        assert_eq!(bundle.describe(), serde_json::json!([{ "leaf": "a" }, { "leaf": "b" }]));
+        only(&a, "describe");
+        only(&b, "describe");
+        a.clear();
+        b.clear();
+        bundle.raise_thread_priority().unwrap();
+        only(&a, "raise_thread_priority");
+        quiet(&b);
+        assert_eq!(bundle.refusals(), 0, "none of them is refused");
+    }
+
+    #[test]
+    fn bundle_a_close_between_a_subdev_spec_and_its_count_reread_refuses_the_reread() {
+        // UR-29: `set_subdev_spec_of` is two leaf calls; a close that lands between them refuses the second (the count read is not in the leaf's log, so its counter is read).
+        let (spy, bundle, _) = solo("a");
+        spy.set_channels(Dir::Rx, 2);
+        let slot = Arc::new(Mutex::new(Arc::downgrade(&bundle)));
+        let hook_slot = slot.clone();
+        spy.on_call("set_subdev_spec", move || {
+            if let Some(bundle) = lock(&hook_slot).upgrade() {
+                bundle.mark_lost();
+            }
+        });
+        let reads = spy.channel_reads();
+        let error = bundle.set_subdev_spec_of(0, Dir::Rx, "A:0 B:0").unwrap_err();
+        assert!(error.lost, "{error:?}");
+        assert_eq!(spy.channel_reads(), reads, "the count was not re-read");
+        assert_eq!(bundle.channels(Dir::Rx).unwrap(), 1, "the old count stays");
+        // Twin: not closed, the count is re-read and cached.
+        let (spy, bundle, _) = solo("b");
+        spy.set_channels(Dir::Rx, 2);
+        let reads = spy.channel_reads();
+        bundle.set_subdev_spec_of(0, Dir::Rx, "A:0 B:0").unwrap();
+        assert_eq!(spy.channel_reads(), reads + 1);
+        assert_eq!(bundle.channels(Dir::Rx).unwrap(), 2);
     }
 }

@@ -549,6 +549,38 @@ fn ur_75_a_stop_or_loss_published_around_a_successful_pre_send_time_read_sends_n
     }
 }
 
+#[test]
+fn ur_29_t3_floor_reads_no_device_time_after_a_loss_published_before_the_indexed_floor_read() {
+    // #129: a loss published as attempt 2's floor read begins, the first thing the retry does after the publication: the Bundle refuses that read, so the device is not asked for its time, no
+    // T3 is sent and the attempt is interrupted as today. Attempt 1's read, the twin, was made. The leaf is a `LockSpy`, which counts `tx_async`; the fake logs neither it nor `time_now`.
+    let spy = Arc::new(LockSpy::new(config(vec![FakeFault::DropAckOfSend(0)])));
+    let (core, _time, _events) = rig_on(spy.clone(), Vec::new(), 2_000);
+    spy.watch(&core);
+    let _guard = clock_guard(&spy.host());
+    let begun = Arc::new(AtomicUsize::new(0));
+    let at_publication = Arc::new(Mutex::new(None));
+    let (owner, count, mark, leaf) = (core.clone(), begun.clone(), at_publication.clone(), spy.clone());
+    probe(&core, "t3_time_read_begins", move |_| {
+        if count.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+            *mark.lock().unwrap() = Some((owner.device.refusals(), leaf.seen("tx_async")));
+            publish(&owner, false);
+        }
+    });
+    let returned = Arc::new(AtomicUsize::new(0));
+    let counted = returned.clone();
+    probe(&core, "t3_time_read_returned", move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let error = core.open_tx_confirmed(0, Channels::first(1), i64::MIN).map(|_| ()).expect_err("interrupted");
+    assert!(error.lost, "{}", error.message);
+    let (refusals_before, async_reads) = at_publication.lock().unwrap().take().expect("attempt 2's floor read began");
+    assert_eq!(refusals_before, 0, "attempt 1's read was made, not refused");
+    assert_eq!(core.device.refusals(), 1, "attempt 2's floor read was refused by the Bundle, and nothing after it reached it");
+    assert_eq!(spy.seen("tx_async"), async_reads, "no report was read after the publication: {:?}", spy.order());
+    assert_eq!(spy.order().iter().filter(|call| **call == "tx_send").count(), 1, "no second T3: {:?}", spy.order());
+    assert_eq!(returned.load(Ordering::SeqCst), 1, "only attempt 1's read returned");
+}
+
 /// The transmit reopen on a device with `fault`, after the rig's own open; the reopen's result and the device's calls, in order.
 fn reopen_on(fault: FakeFault) -> (Result<(), DeviceError>, Vec<&'static str>) {
     let spy = Arc::new(LockSpy::new(config(vec![fault])));
