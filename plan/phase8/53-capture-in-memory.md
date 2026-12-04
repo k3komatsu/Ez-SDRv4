@@ -246,7 +246,7 @@ child Run は simulation だけ（KC-37a，origin/main `design/06-kernel-coordin
 | Q41 | simulation の fault（link drop）で gap のある capture → `result()` → `pieces(e.artifact)` | `result()` が `CaptureGap`（`.artifact`）．`read` は送られていない．続く `pieces()` が bytes を返す（store に残っていた証） | D7；`test_ea_17_a_capture_across_a_gap_is_refused` の fault の作り方 |
 | Q42 | **R4**：`request(n)`，recorder への targeted `Stop`，`result(h)` → `pieces(e.artifact)` | `result()` が `CaptureGap`（partial）．`pieces()` が取った分の一つの piece | R4，HD-11 |
 | Q43 | gap と restart（`rx.stop()`/`rx.start()`）のある capture の `pieces()` | piece が gap と SampleClock の変化で分かれる．各 `start` がその domain の最初に届いた sample．値が bytes と一致．末尾の長さ 0 の gap（SC-30c）は空の piece を作らない | R2；SC-30b/c（`design/02-stream-contract.md:269-271`）VERIFIED |
-| Q44 | 分ける関数を手で作った artifact で呼ぶ：2 channel，channel 1 が 1 000 sample invalid | piece は一つ．`invalid[1] == [(b, b + 1000)]`，`invalid[0] == []`．値は変えない．builder が作った map では `valid` の補集合と `channel_gaps` が一致 | R2；`ChannelGap`・`valid`（`crates/ezsdr-kernel/src/stream/continuity.rs:63-73,94-95`）VERIFIED |
+| Q44 | 分ける関数を手で作った artifact で呼ぶ：2 channel，channel 1 が 1 000 sample invalid | piece は一つ．`invalid[1] == [(b, b + 1000)]`，`invalid[0] == []`．値は変えない．builder が作った map では `valid` の補集合と `channel_gaps` が一致（ただし SC-31c により，channel が初めて valid になる前の区間には channel gap が出ない．EA-17d） | R2；`ChannelGap`・`valid`（`crates/ezsdr-kernel/src/stream/continuity.rs:63-73,94-95`）VERIFIED |
 | Q45 | `mem:` の capture に `pieces()` を二度．file の capture に二度 | `mem:` の二度目は `not_held`（一度読まれた）．file は二度とも同じ | D6 |
 | Q46 | **Fable m1**：`CaptureGap` の後，読まない capture を重ねて追い出させ，`pieces(e.artifact)` | `not_held`（追い出しの message） | D7「subject to D5 eviction」 |
 | Q47 | `capture(n, timeout=小)` が `CaptureTimeout`，続けて `capture(n)` | `CaptureTimeout` に `.request` は無い．次の capture は通る．放った capture は取られ，追い出されるまで持たれる | D6；EA-17 の「still served first」（`design/16-easy-api.md:142`）VERIFIED |
@@ -330,6 +330,7 @@ S1 は単独で先に着地できる．S2・S3 は一つの risky step の二つ
 着地：AGENTS §6 の landing の検査（`land.sh`）で，commit の件名が名指す issue に `mech:` か `mech: none — <理由>` が要る．#97（bug）は orchestrator が着地のときに決める（案：`mech: none — a whole-file read with no streaming; no ledger mechanism fits`）．#73 は enhancement（案：`mech: none — an enhancement`）．
 
 S2・S3 は 2026-12-03 に着地（一つの squash commit．記録 `plan/phase8/reviews/n73-*`，gate `plan/phase8/reviews/n73-gate.json`，OQ1 の測定 `n73-oq1.md`．owner の決定：上限は capture ごとに 64 KiB の chunk の整数で数える〈(a)〉，`not_held` の文は案 A，KL-52）．S4（Python）が次．
+S4 は 2026-12-04 に着地（記録 `plan/phase8/reviews/n73s4-*`，gate `plan/phase8/reviews/n73s4-gate.json`．送る前の検査は server と同じく 64 KiB の chunk の整数で数え，その文は server の `not_held` の文に揃えた〈owner 2026-12-04〉．KL-5・KL-21・KL-22・KL-52 の文も owner が 2026-12-04 に決めた）．Q53（実機）は次の bench．
 
 ## 7. Fable 5.2 のレビューの処置（orchestrator，2026-11-20）
 

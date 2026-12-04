@@ -103,7 +103,7 @@ class EasyApi(unittest.TestCase):
         log = manifest["action_log"]
         self.assertEqual([entry["seq"] for entry in log], [0, 1])
         self.assertEqual([entry["action"]["kind"] for entry in log], ["vocabulary", "vocabulary"])
-        self.assertEqual([entry["action"].get("verb") for entry in log], ["start_repeat", "capture"])
+        self.assertEqual([entry["action"].get("verb") for entry in log], ["start_repeat", "capture_in_memory"])
         # The waveform hash.
         digest = "sha256:" + hashlib.sha256(x.astype("<c8").tobytes()).hexdigest()
         self.assertEqual([item["hash"] for item in manifest["inputs"]], [digest])
@@ -556,9 +556,11 @@ class EasyApi(unittest.TestCase):
             self.assertEqual((len(allocated), len(allocated[0])), (1, artifact["size_bytes"]))
             self.assertTrue(np.shares_memory(array, np.frombuffer(allocated[0], dtype=np.uint8)), "one channel is a view of the buffer")
             self.assertEqual("sha256:" + hashlib.sha256(allocated[0]).hexdigest(), artifact["hash"])
-            read = sdr.read(artifact)
+            sdr.rx.capture(100, keep=True)
+            kept = self.written_artifact(sdr)
+            read = sdr.read(kept)
             self.assertIs(type(read), bytes)
-            self.assertEqual(read, bytes(allocated[0]))
+            self.assertEqual("sha256:" + hashlib.sha256(read).hexdigest(), kept["hash"])
 
     def test_ea_16_a_failed_allocation_sends_no_read(self) -> None:
         with self.connect() as sdr:
@@ -575,7 +577,7 @@ class EasyApi(unittest.TestCase):
 
     def test_ea_13_a_body_of_another_size_raises_and_keeps_the_session(self) -> None:
         with self.connect() as sdr:
-            sdr.rx.capture(100)
+            sdr.rx.capture(100, keep=True)  # a capture in memory is read once, and the body of another size takes it
             artifact = self.written_artifact(sdr)
             for wrong in (artifact["size_bytes"] + 8, artifact["size_bytes"] - 8, 0):
                 with self.subTest(size_bytes=wrong):
@@ -590,7 +592,7 @@ class EasyApi(unittest.TestCase):
         # The mismatched body is read through in chunks of at most 64 KiB and discarded: no allocation in proportion to what
         # the header advertises, so the Session continues and the error names the advertised count.
         with self.connect() as sdr:
-            sdr.rx.capture(100)
+            sdr.rx.capture(100, keep=True)  # the file is made longer
             artifact = self.written_artifact(sdr)
             os.truncate(artifact["uri"].removeprefix("file://"), 4 << 20)
             process = sdr._connection._process
@@ -1108,7 +1110,7 @@ class EasyApi(unittest.TestCase):
             self.assertEqual((channel.frequency, channel.gain, channel.antenna, channel.stream), (2.45e9, 10.0, "TX/RX", 0))
             self.assertEqual(sdr.rx.sample_rate, 20e6, "19.5 Msps is coerced to the x3xx grid, as a SetParameter's would be")
             self.assertEqual(len(sdr.rx.capture(100)), 100)
-        self.assertEqual([entry["action"].get("verb") for entry in sdr.manifest["action_log"]], ["capture"])
+        self.assertEqual([entry["action"].get("verb") for entry in sdr.manifest["action_log"]], ["capture_in_memory"])
         preview = sdr.manifest["admission"]["coercions_preview"]
         self.assertTrue(any(p["coercion"]["key"] == "radio.rx.s0.sample_rate_hz" and p["coercion"]["requested"] == 19.5e6 and p["coercion"]["applied"] == 20e6 for p in preview), preview)
 
@@ -1194,7 +1196,7 @@ class EasyApi(unittest.TestCase):
         # MR-35: a receive start begins with the head of its rate (1 MS/s: 24 exact zeros); the repeat is heard after it, on its own samples.
         np.testing.assert_array_equal(y[:24], 0)
         rotation(y[24:], x)
-        kinds = [(entry["action"]["kind"], entry["action"].get("key") or entry["action"].get("verb")) for entry in sdr.manifest["action_log"] if entry["action"].get("verb") != "capture"]
+        kinds = [(entry["action"]["kind"], entry["action"].get("key") or entry["action"].get("verb")) for entry in sdr.manifest["action_log"] if not str(entry["action"].get("verb")).startswith("capture")]
         self.assertEqual(kinds[-3:], [("stop", None), ("set_parameter", "radio.rx.c0.frequency_hz"), ("vocabulary", "start_rx")])
 
     def test_ea_16_a_value_for_a_streaming_stream_is_rejected_and_admitted_value_differs(self) -> None:
@@ -1258,7 +1260,7 @@ class EasyApi(unittest.TestCase):
             sdr.rx.start()
             y = sdr.rx.capture(1000)
         rotation(y[0] if y.ndim == 2 else y, x)
-        log = [(entry["action"]["kind"], entry["outcome"]["kind"]) for entry in sdr.manifest["action_log"] if entry["action"].get("verb") != "capture"]
+        log = [(entry["action"]["kind"], entry["outcome"]["kind"]) for entry in sdr.manifest["action_log"] if not str(entry["action"].get("verb")).startswith("capture")]
         self.assertEqual(log[-4:], [("stop", "admitted"), ("set_parameter", "admitted"), ("set_parameter", "rejected"), ("vocabulary", "admitted")], "start_rx only after the corrected start")
 
     def test_ea_16_the_channel_setters_send_one_update_on_a_stopped_stream(self) -> None:
@@ -1311,7 +1313,7 @@ class ConnectRequests(unittest.TestCase):
     def frame(self, **kwargs: object) -> dict:
         """The request ``connect`` makes for ``kwargs``, with the connection mocked."""
         at = {"domain": self.ROOT, "ticks": 0}
-        connected = {"run": "test", "dir": "", "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1}}
+        connected = {"run": "test", "dir": "", "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {}}
         with unittest.mock.patch("ezsdr.session.Connection") as connection:
             connection.return_value.call.return_value = (connected, b"")
             connection.return_value.abandoned = False
@@ -1423,7 +1425,7 @@ class ConnectRequests(unittest.TestCase):
     def test_ea_16_a_channel_is_reached_by_its_name(self) -> None:
         at = {"domain": self.ROOT, "ticks": 0}
         session = ezsdr.Session(Mock(), {
-            "run": "test", "dir": "", "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1},
+            "run": "test", "dir": "", "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {},
             "channels": {"radio": {"rx": {"loop-rx": 0, "late": 2}, "tx": {"loop-tx": 1}}, "second": {"rx": {}, "tx": {}}},
         })
         effective = {f"radio.{d}.c{n}.stream": -1 for d in ("rx", "tx") for n in range(3)}
@@ -1444,7 +1446,7 @@ class ConnectRequests(unittest.TestCase):
     def test_ea_16_a_name_is_looked_up_in_its_own_direction(self) -> None:
         session = ezsdr.Session(Mock(), {
             "run": "test", "dir": "", "profile": {"bindings": {}}, "start_instant": {"domain": self.ROOT, "ticks": 0}, "now": {"domain": self.ROOT, "ticks": 0},
-            "root_rate": {"num": 1, "den": 1}, "streams": {"radio": {"rx": {"main": 1}, "tx": {"main": 0}}},
+            "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {}, "streams": {"radio": {"rx": {"main": 1}, "tx": {"main": 0}}},
         })
         session._call = Mock(return_value=({"effective": {"radio": {
             "radio.rx.c0.stream": 0, "radio.rx.s0.sample_rate_hz": 1e6, "radio.rx.s1.sample_rate_hz": 1e6,
@@ -1467,7 +1469,7 @@ class DurationRequests(unittest.TestCase):
         at = {"domain": self.ROOT, "ticks": 0}
         connected = {
             "run": "test", "dir": "", "profile": {"bindings": {"radio": {}, "rec": fed}},
-            "start_instant": at, "now": at, "root_rate": {"num": rate[0], "den": rate[1]},
+            "start_instant": at, "now": at, "root_rate": {"num": rate[0], "den": rate[1]}, "capture_memory_bytes": 1 << 30, "effective": {},
         }
         if epoch is not None:
             connected["root_epoch"] = epoch
@@ -1670,7 +1672,7 @@ class StartValues(unittest.TestCase):
 
         connection = Mock()
         connection.call.side_effect = call
-        sdr = ezsdr.Session(connection, {"run": "t", "dir": "", "profile": {"bindings": {}}, "start_instant": self.AT, "now": self.AT, "root_rate": {"num": 1_000_000_000, "den": 1},
+        sdr = ezsdr.Session(connection, {"run": "t", "dir": "", "profile": {"bindings": {}}, "start_instant": self.AT, "now": self.AT, "root_rate": {"num": 1_000_000_000, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {},
                                          "channels": {"radio": {"rx": {"loop-rx": 1}, "tx": {"loop-tx": 0}}}})
         return sdr, sent
 
@@ -1820,17 +1822,17 @@ class RecorderChoice(unittest.TestCase):
         ]:
             with self.subTest(bindings=list(bindings)):
                 connection = Mock()
-                connection.call.return_value = ({"events": 0, "entry": {"outcome": {"kind": "admitted"}}}, b"")
+                connection.call.return_value = ({"events": 0, "effective": {"radio": {"radio.rx.c0.stream": 0}}, "entry": {"outcome": {"kind": "admitted"}}}, b"")
                 at = {"domain": {"node": 0, "local": 1}, "ticks": 0}
                 sdr = ezsdr.Session(connection, {
                     "run": "test", "dir": "", "profile": {"bindings": bindings}, "start_instant": at, "now": at,
-                    "root_rate": {"num": 1_000_000_000, "den": 1},
+                    "root_rate": {"num": 1_000_000_000, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {},
                 })
                 rx = ezsdr.session.Rx(sdr, "radio", 0)
                 if error is None:
                     self.assertEqual(rx.request(100).recorder, "rec_a")
                     action = connection.call.call_args.args[0]["action"]
-                    self.assertEqual((action["ns"], action["verb"], action["target"]), ("sink", "capture", {"kind": "output", "output": "rec_a"}))
+                    self.assertEqual((action["ns"], action["verb"], action["target"]), ("sink", "capture_in_memory", {"kind": "output", "output": "rec_a"}))
                 else:
                     with self.assertRaises(ezsdr.Error) as raised:
                         rx.request(100)
@@ -1843,10 +1845,13 @@ class ChildCapture(unittest.TestCase):
         # HD-10: the output's own capture has the output's id; a Reactor's request under
         # the same output (`capture_<n>`) is not it, so the call raises without reading.
         session = Mock()
-        manifest = {"artifacts": {"rec": [{"id": "capture_7", "kind": "sink.capture"}]}}
+        domain = {"node": 0, "local": 7}
+        t = lambda k: {"domain": domain, "ticks": k}  # noqa: E731
+        whole = {"domain": domain, "channels": 1, "first": t(0), "end": t(5), "valid": [[{"start": t(0), "len": 5}]], "gaps": [], "channel_gaps": []}
+        manifest = {"artifacts": {"rec": [{"id": "capture_7", "kind": "sink.capture", "continuity": [whole]}]}}  # a whole capture: only its id says it is not the output's own
         with self.assertRaises(ezsdr.Error):
             ezsdr.session.RunResult(session, {}, manifest, None).capture("rec")
-        session._read_into.assert_not_called()
+        session._read_capture.assert_not_called()
 
 
 class SampleValidity(unittest.TestCase):
@@ -2067,7 +2072,7 @@ class Departure(unittest.TestCase):
 
     def test_ea_16_an_interruption_while_the_reply_body_is_read_abandons(self) -> None:
         sdr = self.connect()
-        sdr.rx.capture(100)
+        sdr.rx.capture(100, keep=True)  # a file can be read again; a capture in memory was read by `capture`
         written = [e for e in sdr.events() if e["kind"] == ezsdr.session.CAPTURE_WRITTEN]
         stdin, stdout = sdr._connection._process.stdin, self.interrupt(sdr, "stdout", "read")
         with self.assertRaises(KeyboardInterrupt):
@@ -2149,7 +2154,7 @@ class DepartureClose(unittest.TestCase):
 
     def session(self, connection: object) -> ezsdr.Session:
         at = {"domain": self.ROOT, "ticks": 0}
-        connected = {"run": "test", "dir": self.dir, "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1}}
+        connected = {"run": "test", "dir": self.dir, "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {}}
         return ezsdr.Session(connection, connected)
 
     def writing(self, text: str) -> Mock:

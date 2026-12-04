@@ -523,8 +523,8 @@
   "id": "P13",
   "name": "EA-17 capture drops at",
   "file": "python/ezsdr/session.py",
-  "old": "            \"at\": at if at is not None else self._session._aligned,\n            \"params\": {\"sink.capture_samples\"",
-  "new": "            \"at\": None,\n            \"params\": {\"sink.capture_samples\"",
+  "old": "            \"at\": at if at is not None else self._session._aligned,\n            \"params\": {(\"sink.capture_samples\"",
+  "new": "            \"at\": None,\n            \"params\": {(\"sink.capture_samples\"",
   "python": "test_easy_api.EasyApi.test_ea_17_capture_at_an_instant"
  },
  {
@@ -597,8 +597,8 @@
   "id": "P21",
   "name": "EA-17 a capture across a gap returned",
   "file": "python/ezsdr/session.py",
-  "old": "    if broken:",
-  "new": "    if False:",
+  "old": "    return \"has a gap or an invalid stretch\" if broken else None",
+  "new": "    return None",
   "python": "test_easy_api.EasyApi.test_ea_17_a_capture_across_a_gap_is_refused"
  }
 ]

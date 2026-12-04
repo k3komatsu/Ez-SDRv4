@@ -24,6 +24,8 @@ from ._client import Connection, Error, ProtocolError
 
 CAPTURE_WRITTEN = "sink.CAPTURE_WRITTEN"
 REQUEST_REJECTED = "sink.REQUEST_REJECTED"
+# The server holds a capture in memory in chunks of this many bytes and counts it whole (HD-17a).
+CHUNK_BYTES = 64 << 10
 
 
 class Rejected(Error):
@@ -44,6 +46,27 @@ class Rejected(Error):
 
 class CaptureTimeout(Error):
     """No capture was written within the timeout, in Run time."""
+
+
+class CaptureGap(Error):
+    """A capture that one array would hide something of (a gap, an invalid stretch, a restart, a change of channel
+    count, or a partial capture), refused before any of its bytes is read (EA-17): ``artifact`` is its
+    ``ArtifactRef``, and ``Session.pieces(artifact)`` returns what it holds."""
+
+    def __init__(self, message: str, artifact: dict):
+        super().__init__(message)
+        self.artifact = artifact
+
+
+@dataclass(frozen=True)
+class Piece:
+    """One run of a capture without a gap on one SampleClock (EA-17): ``start`` is the ``TimePoint`` of its first sample,
+    ``samples`` ``(n,)`` for one channel, ``(channels, n)`` otherwise, and ``invalid`` per channel the stretches
+    ``(begin, end)`` of the piece (sample numbers, ``end`` excluded) that channel did not receive validly: empty when valid."""
+
+    start: dict
+    samples: np.ndarray
+    invalid: List[List[Tuple[int, int]]]
 
 
 class Target:
@@ -155,19 +178,17 @@ def _allocate(size: int) -> bytearray:
     return bytearray(size)
 
 
-def samples(data: bytes, artifact: dict) -> np.ndarray:
-    """A capture artifact's bytes as ``complex64``: ``(n,)`` for one channel, ``(channels, n)``
-    otherwise, with the channel count its continuity records (EA-17)."""
+def _hides(artifact: dict) -> Optional[str]:
+    """Why one array would hide something of ``artifact`` (EA-17), or ``None`` when it is one whole capture: the one
+    judgement of ``Rx.result``, ``samples``, ``RunResult.capture`` and, before ``read``, of each of them."""
     maps = artifact.get("continuity", [])
-    counts = {int(m["channels"]) for m in maps}
-    if len(counts) != 1:
-        raise Error(f"artifact {artifact['id']} does not have one channel count: {sorted(counts)}")
+    if artifact.get("partial"):
+        return "is partial (cut short by a Stop or the Run's end)"
+    if len({int(m["channels"]) for m in maps}) != 1:
+        return "does not have one channel count"
     domains = {json.dumps(m["domain"], sort_keys=True) for m in maps}
     if len(domains) != 1:
-        raise Error(
-            f"artifact {artifact['id']} spans {len(domains)} SampleClocks (a rate change, §23): "
-            "one array would hide it; read its bytes with Session.read and split them by its continuity"
-        )
+        return f"spans {len(domains)} SampleClocks"
     broken = any(
         m.get("gaps") or m.get("channel_gaps")
         or len(m.get("valid", [])) != int(m["channels"])
@@ -179,18 +200,81 @@ def samples(data: bytes, artifact: dict) -> np.ndarray:
         )
         for m in maps
     )
-    if broken:
-        raise Error(
-            f"artifact {artifact['id']} has a gap or an invalid stretch (§23: a gap is a flag and a time jump): "
-            "one array would hide it; read its bytes with Session.read and split them by its continuity"
+    return "has a gap or an invalid stretch" if broken else None
+
+
+def _counted(k: int, noun: str) -> str:
+    """``1 chunk`` or ``k chunks``, as the server writes its counts (EA-5a)."""
+    return f"{k} {noun}" if k == 1 else f"{k} {noun}s"
+
+
+def _whole_capture(artifact: dict) -> None:
+    """Raises ``CaptureGap`` unless ``artifact`` is one whole capture (EA-17)."""
+    reason = _hides(artifact)
+    if reason is not None:
+        raise CaptureGap(
+            f"EA-17: {artifact['id']} {reason}: one array would hide it; sdr.pieces(e.artifact) returns its pieces (once, for a capture in memory)",
+            artifact,
         )
-    channels = counts.pop()
+
+
+def samples(data: bytes, artifact: dict, _out: Optional[np.ndarray] = None) -> np.ndarray:
+    """A capture artifact's bytes as ``complex64``: ``(n,)`` for one channel, ``(channels, n)``
+    otherwise, with the channel count its continuity records (EA-17). ``CaptureGap`` when ``artifact`` is not one
+    whole capture. ``_out`` is the ``(channels, n)`` array ``Session`` allocated before it read (EA-16)."""
+    _whole_capture(artifact)
+    channels = int(artifact["continuity"][0]["channels"])
     frames = np.frombuffer(data, dtype="<c8").reshape(-1, channels).T
     if channels != 1:
-        return frames.copy()
+        if _out is None:
+            return frames.copy()
+        np.copyto(_out, frames)
+        return _out
     # One channel is a view of ``data`` when ``data`` is writable (a ``bytearray``, as ``result`` reads into): no copy (EA-17).
     row = frames[0]
     return row if row.flags.writeable else row.copy()
+
+
+def _runs(artifact: dict) -> List[Tuple[dict, int, int, int, int]]:
+    """The runs of ``artifact`` without a gap, in the order of its bytes, as ``(map, begin, end, offset, channels)``:
+    ticks ``[begin, end)`` of the map's SampleClock, held from byte ``offset`` (EA-17, HD-15: a gap's samples are not in the
+    file, so a run starts at the map's first tick and after each gap, and an empty run is no run)."""
+    runs, offset = [], 0
+    for m in artifact.get("continuity", []):
+        channels, begin, end = int(m["channels"]), m["first"]["ticks"], m["end"]["ticks"]
+        for gap in sorted(m.get("gaps", []), key=lambda g: g["start"]["ticks"]) + [None]:
+            stop = end if gap is None else gap["start"]["ticks"]
+            if stop > begin:
+                runs.append((m, begin, stop, offset, channels))
+                offset += (stop - begin) * channels * 8
+            if gap is not None:
+                begin = gap["start"]["ticks"] + gap["len"]
+    return runs
+
+
+class _Validity:
+    """The valid stretches of one channel of a map, walked once from the first run to the last (the runs of a map are in order)."""
+
+    def __init__(self, m: dict, channel: int):
+        valid = m.get("valid", [])
+        self._stretches = sorted((v["start"]["ticks"], v["start"]["ticks"] + v["len"]) for v in (valid[channel] if channel < len(valid) else []))
+        self._next = 0
+
+    def invalid(self, begin: int, end: int) -> List[Tuple[int, int]]:
+        """The stretches of ticks ``[begin, end)`` the valid ones do not cover, as numbers in the run (each call is for a later run than the last)."""
+        stretches = self._stretches
+        while self._next < len(stretches) and stretches[self._next][1] <= begin:
+            self._next += 1
+        gaps, at, i = [], begin, self._next
+        while i < len(stretches) and stretches[i][0] < end:
+            first, last = stretches[i]
+            if first > at:
+                gaps.append((at - begin, first - begin))
+            at = max(at, last)
+            i += 1
+        if at < end:
+            gaps.append((at - begin, end - begin))
+        return gaps
 
 
 _PARAMS = {
@@ -314,11 +398,13 @@ class _Stream:
         if not self.channels:
             raise Error(f"EA-16: {self._direction} stream s{self._number} holds no channel; give connect({self._direction}=...) the channels it uses")
 
+    def _members(self, radio_effective: Dict[str, Any]) -> List[int]:
+        return [number for number in _indices(radio_effective, self._direction, "c", "stream")
+                if radio_effective[f"radio.{self._direction}.c{number}.stream"] == self._number]
+
     @property
     def channels(self) -> List[int]:
-        effective = self._session.effective[self._radio]
-        return [number for number in _indices(effective, self._direction, "c", "stream")
-                if effective[f"radio.{self._direction}.c{number}.stream"] == self._number]
+        return self._members(self._session.effective[self._radio])
 
     def stop(self) -> dict:
         """Submits ``Stop`` for this stream: a receive stream stays stopped through every
@@ -411,30 +497,37 @@ class Rx(_Stream):
         index = first + max(0, math.ceil(Fraction(earliest - first, int(period)))) * int(period)
         return {"domain": start["domain"], "ticks": origin + math.ceil(index * per)}
 
-    def capture(self, n: int, at: Optional[dict] = None, timeout: Optional[float] = None) -> np.ndarray:
+    def capture(self, n: int, at: Optional[dict] = None, timeout: Optional[float] = None, *, keep: bool = False) -> np.ndarray:
         """Captures ``n`` samples from this stream's recorder and returns them (EA-17).
-        ``at`` is a ``TimePoint``; ``timeout`` is in seconds of Run time. An exception that ends
-        the call while it waits (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
+        ``at`` is a ``TimePoint``; ``timeout`` is in seconds of Run time. The capture is held in the Session's
+        memory and read once (``keep=False``); ``keep=True`` writes it to a file instead, which can be read again.
+        An exception that ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as
+        ``close`` says."""
         if self._session._aligned is not None:
             raise Error("EA-16: capture waits, so it is refused inside aligned; use request, and result after the block")
         if timeout is not None:
             # Read before the request, which would otherwise be sent first (EA-16).
             self._session._duration(timeout)
-        return self.result(self.request(n, at), timeout)
+        return self.result(self.request(n, at, keep=keep), timeout)
 
-    def request(self, n: int, at: Optional[dict] = None) -> CaptureRequest:
+    def request(self, n: int, at: Optional[dict] = None, *, keep: bool = False) -> CaptureRequest:
         """Asks the recorder for ``n`` samples and returns at once (EA-17). Requests are
         served one after another, each from the end of the one before it (HD-10), so
-        requests made before the earlier ones are answered capture contiguous samples."""
+        requests made before the earlier ones are answered capture contiguous samples.
+        Held in the Session's memory unless ``keep=True`` (a file); a capture that alone is more than the Session's
+        ``capture_memory`` raises ``Error`` before anything is sent."""
         recorder = self._session._recorder(self._radio, self._number)
+        if not keep:
+            # The stream's channels are fixed for the Run (EA-16): the check sends nothing, not even `status`.
+            self._session._fits_memory(int(n), len(self._members(self._session._connected_effective.get(self._radio, {}))))
         start = self._session._status()["events"]
         action = {
             "kind": "vocabulary",
             "ns": "sink",
-            "verb": "capture",
+            "verb": "capture" if keep else "capture_in_memory",
             "target": Target.output(recorder),
             "at": at if at is not None else self._session._aligned,
-            "params": {"sink.capture_samples": int(n)},
+            "params": {("sink.capture_samples" if keep else "sink.capture_in_memory_samples"): int(n)},
         }
         entry = _admitted(*self._session._submit(action))
         return CaptureRequest(recorder, int(n), start, entry)
@@ -463,7 +556,8 @@ class Rx(_Stream):
             if event["kind"] == REQUEST_REJECTED:
                 raise Rejected(entry, event)
             artifact = event["payload"]["artifact"]
-            return samples(self._session._read_into(artifact), artifact)
+            _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it
+            return self._session._read_capture(artifact)
 
 
 class Tx(_Stream):
@@ -613,7 +707,8 @@ class RunResult:
         the output's own capture, whose id is the output's (HD-10)."""
         for artifact in self.manifest["artifacts"].get(output, []):
             if artifact["id"] == output:
-                return samples(self._session._read_into(artifact), artifact)
+                _whole_capture(artifact)
+                return self._session._read_capture(artifact)
         raise Error(f"the child Run wrote no artifact {output}")
 
 
@@ -640,6 +735,10 @@ class Session:
         self._stream_names: Dict[str, Dict[str, Dict[str, int]]] = connected.get("streams", {})
         # The channels the selectors name, per radio: name -> number by direction (RM-28, EA-10).
         self._channel_names: Dict[str, Dict[str, Dict[str, int]]] = connected.get("channels", {})
+        # The bytes of the Session's capture memory, as `connected` returns them (EA-10b).
+        self._capture_memory: int = connected["capture_memory_bytes"]
+        # The effective configuration at connect, from which a request counts the channels of its stream (EA-17b).
+        self._connected_effective: Dict[str, Dict[str, Any]] = connected["effective"]
         self._waited = 0
         # The instant `aligned` gives the timed calls in its block (EA-16).
         self._aligned: Optional[dict] = None
@@ -665,6 +764,29 @@ class Session:
         if data is not buffer:
             raise Error(f"EA-13: the server sent {data} bytes of {artifact['uri']}, and the artifact says {size}")
         return buffer
+
+    @property
+    def capture_memory(self) -> int:
+        """The bytes of capture memory the server holds for this Session, as ``connected`` returned them (EA-10b, EA-17b)."""
+        return self._capture_memory
+
+    def _fits_memory(self, n: int, channels: int) -> None:
+        """Raises ``Error`` when ``n`` samples of ``channels`` channels, charged in whole chunks, are more than
+        the Session's capture memory can hold (EA-17): the server would not hold such a capture."""
+        need = n * channels * 8
+        if (need + CHUNK_BYTES - 1) // CHUNK_BYTES > self.capture_memory // CHUNK_BYTES:
+            raise Error(
+                f"EA-17: a capture of {_counted(n, 'sample')} × {_counted(channels, 'channel')} needs {need} bytes, counted in whole 64 KiB chunks, more than this Session's "
+                f"capture_memory of {self.capture_memory} bytes ({_counted(self.capture_memory // CHUNK_BYTES, 'chunk')} of 64 KiB) can hold; "
+                "pass keep=True to write it to a file, or connect(capture_memory=...)"
+            )
+
+    def _read_capture(self, artifact: dict) -> np.ndarray:
+        """The samples of a whole capture, the array of more than one channel allocated before ``read`` is sent: an
+        allocation that fails sends nothing and a capture in memory stays held (EA-16)."""
+        channels = int(artifact["continuity"][0]["channels"])
+        out = None if channels == 1 else np.empty((channels, int(artifact["size_bytes"]) // (8 * channels)), dtype=np.complex64)
+        return samples(self._read_into(artifact), artifact, out)
 
     def _status(self) -> dict:
         return self._call({"op": "status"})[0]
@@ -846,9 +968,38 @@ class Session:
     # -- artifacts and child Runs
 
     def read(self, artifact: Any) -> bytes:
-        """The bytes of an artifact (an ``ArtifactRef`` document or its URI) this Session produced."""
+        """The bytes of an artifact (an ``ArtifactRef`` document or its URI) this Session produced. A ``file://`` artifact
+        can be read again; a ``mem:`` one only once (``ServerError`` of kind ``not_held`` after that, or when it was evicted)."""
         uri = artifact["uri"] if isinstance(artifact, dict) else artifact
         return self._call({"op": "read", "uri": uri})[1]
+
+    def pieces(self, artifact: dict) -> List[Piece]:
+        """A capture's runs without a gap, read once (EA-17): one ``Piece`` for each run of its continuity on one SampleClock
+        and channel count, with the channels it did not receive validly marked (``Piece.invalid``). ``Error`` before
+        anything is sent when the continuity does not account for ``size_bytes``; the bytes of a capture in memory are
+        read once (``not_held`` after that), a file's again and again."""
+        runs = _runs(artifact)
+        accounted = sum((end - begin) * channels * 8 for _, begin, end, _, channels in runs)
+        if accounted != int(artifact["size_bytes"]):
+            raise Error(
+                f"EA-17: {artifact['id']}: its continuity accounts for {accounted} bytes of cf32, its size is {artifact['size_bytes']}; "
+                "read its bytes with Session.read"
+            )
+        outs = [None if channels == 1 else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read
+        buffer = self._read_into(artifact)
+        pieces, walks = [], {}
+        for (m, begin, end, offset, channels), out in zip(runs, outs):
+            n = end - begin
+            flat = np.frombuffer(buffer, dtype="<c8", count=n * channels, offset=offset).reshape(n, channels)
+            if out is not None:
+                np.copyto(out, flat.T)
+            marks = []
+            for c in range(channels):
+                if (id(m), c) not in walks:
+                    walks[(id(m), c)] = _Validity(m, c)
+                marks.append(walks[(id(m), c)].invalid(begin, end))
+            pieces.append(Piece({**m["first"], "ticks": begin}, flat[:, 0] if out is None else out, marks))
+        return pieces
 
     def run(
         self,
@@ -1018,6 +1169,7 @@ def connect(
     radio: Optional[str] = None,
     rx: Optional[Mapping[Union[int, str], Union[Stream, Sequence[int]]]] = None,
     tx: Optional[Mapping[Union[int, str], Union[Stream, Sequence[int]]]] = None,
+    capture_memory: Optional[int] = None,
 ) -> Session:
     """Opens a Session (Vision §3): the server's default profile when ``profile`` is
     ``None``. The Session stands at T0, the instant its devices start. The server runs in a
@@ -1030,8 +1182,15 @@ def connect(
     ``rx`` and ``tx`` set the radio ``radio`` (default ``"radio"``) up: each maps a stream,
     by number or by name, to a ``Stream`` or a plain list of channels, and a direction's map
     is its whole channel set — a channel it leaves out is in no stream, and so is every channel
-    of a direction left out (RM-30). ``sdr.rx_streams["main"]`` reaches a named stream."""
+    of a direction left out (RM-30). ``sdr.rx_streams["main"]`` reaches a named stream.
+
+    ``capture_memory`` is the bytes the Session holds of the captures ``capture`` and ``request`` take in memory
+    (a positive ``int``; ``None`` is the server's, 1 GiB); ``sdr.capture_memory`` is the value in force (EA-10b, EA-16)."""
     request: Dict[str, Any] = {"op": "connect"}
+    if capture_memory is not None:
+        if isinstance(capture_memory, (bool, np.bool_)) or not isinstance(capture_memory, (int, np.integer)) or not 0 < capture_memory < 2**64:
+            raise Error(f"EA-16: capture_memory must be a positive int of bytes, not {capture_memory!r}")
+        request["capture_memory_bytes"] = int(capture_memory)
     if radio is not None and (not isinstance(radio, str) or not radio):
         raise Error(f"EA-16: radio names a resource, a non-empty string, not {radio!r}")
     if radio is not None and rx is None and tx is None:

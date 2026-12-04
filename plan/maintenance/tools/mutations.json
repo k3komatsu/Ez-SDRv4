@@ -2018,8 +2018,8 @@
   "id": "J199",
   "name": "HD-10 (spec 27 §3): RunResult.capture returns any artifact under the output, not its own capture",
   "file": "python/ezsdr/session.py",
-  "old": "            if artifact[\"id\"] == output:\n                return samples(",
-  "new": "            if True:\n                return samples(",
+  "old": "            if artifact[\"id\"] == output:\n                _whole_capture(artifact)",
+  "new": "            if True:\n                _whole_capture(artifact)",
   "python": "test_easy_api.ChildCapture.test_run_result_capture_is_the_output_s_own_capture"
  },
  {
@@ -3533,8 +3533,8 @@
   "id": "T30",
   "name": "EA-17: a continuity whose channel count changes takes its first map's count",
   "file": "python/ezsdr/session.py",
-  "old": "    counts = {int(m[\"channels\"]) for m in maps}",
-  "new": "    counts = {int(maps[0][\"channels\"])}",
+  "old": "    if len({int(m[\"channels\"]) for m in maps}) != 1:",
+  "new": "    if len({int(maps[0][\"channels\"])}) != 1:",
   "python": "test_easy_api.SampleValidity.test_ea_17_a_channel_count_change_is_refused"
  },
  {
@@ -6046,8 +6046,8 @@
    "id": "P533",
    "name": "stream channels compare the same effective snapshot to the stream number (EA-16)",
    "file": "python/ezsdr/session.py",
-   "old": "if effective[f\"radio.{self._direction}.c{number}.stream\"] == self._number",
-   "new": "if effective[f\"radio.{self._direction}.c{number}.stream\"] == 0",
+   "old": "if radio_effective[f\"radio.{self._direction}.c{number}.stream\"] == self._number",
+   "new": "if radio_effective[f\"radio.{self._direction}.c{number}.stream\"] == 0",
    "python": "test_easy_api.EasyApi.test_ea_16_channel_keys_and_stream_membership"
   },
   {
@@ -6166,8 +6166,8 @@
    "id": "P548",
    "name": "a stream membership list reads one effective snapshot (EA-16, EA-18)",
    "file": "python/ezsdr/session.py",
-   "old": "        effective = self._session.effective[self._radio]\n        return [number for number in _indices(effective, self._direction, \"c\", \"stream\")\n                if effective[f\"radio.{self._direction}.c{number}.stream\"] == self._number]",
-   "new": "        return [number for number in _indices(self._session.effective[self._radio], self._direction, \"c\", \"stream\")\n                if _effective(self._session, self._radio, f\"radio.{self._direction}.c{number}.stream\") == self._number]",
+   "old": "        return [number for number in _indices(radio_effective, self._direction, \"c\", \"stream\")\n                if radio_effective[f\"radio.{self._direction}.c{number}.stream\"] == self._number]",
+   "new": "        return [number for number in _indices(radio_effective, self._direction, \"c\", \"stream\")\n                if _effective(self._session, self._radio, f\"radio.{self._direction}.c{number}.stream\") == self._number]",
    "python": "test_easy_api.DurationRequests.test_ea_16_collections_follow_effective_keys_without_selector"
   },
   {
@@ -36120,8 +36120,8 @@
   "id": "N97-9",
   "name": "EA-17 one channel of bytes keeps its channel axis",
   "file": "python/ezsdr/session.py",
-  "old": "    if channels != 1:\n        return frames.copy()",
-  "new": "    if True:\n        return frames.copy()",
+  "old": "    if channels != 1:\n        if _out is None:",
+  "new": "    if True:\n        if _out is None:",
   "python": "test_easy_api.SampleValidity.test_ea_17_a_channel_count_decides_the_copy"
  },
  {
@@ -38458,5 +38458,229 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "s9_trial_row_prints_the_result_stamps_and_the_window"
+ },
+ {
+  "id": "N73S4-1",
+  "name": "S4 the pre-send check is never made",
+  "file": "python/ezsdr/session.py",
+  "old": "if (need + CHUNK_BYTES - 1) // CHUNK_BYTES > self.capture_memory // CHUNK_BYTES:",
+  "new": "if False:",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_over_the_memory_is_refused_before_it_is_sent"
+ },
+ {
+  "id": "N73S4-2",
+  "name": "S4 the pre-send check ignores the stream's channels",
+  "file": "python/ezsdr/session.py",
+  "old": "need = n * channels * 8",
+  "new": "need = n * 8",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_over_the_memory_is_refused_before_it_is_sent"
+ },
+ {
+  "id": "N73S4-3",
+  "name": "S4 the pre-send check charges bytes, not whole chunks",
+  "file": "python/ezsdr/session.py",
+  "old": "if (need + CHUNK_BYTES - 1) // CHUNK_BYTES > self.capture_memory // CHUNK_BYTES:",
+  "new": "if need // CHUNK_BYTES > self.capture_memory // CHUNK_BYTES:",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_over_the_memory_is_refused_before_it_is_sent"
+ },
+ {
+  "id": "N73S4-4",
+  "name": "S4 keep=True is checked against the memory too",
+  "file": "python/ezsdr/session.py",
+  "old": "        if not keep:\n            # The stream's channels",
+  "new": "        if True:\n            # The stream's channels",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_same_capture_is_sent_with_keep"
+ },
+ {
+  "id": "N73S4-5",
+  "name": "S4 result reads before it judges the capture whole",
+  "file": "python/ezsdr/session.py",
+  "old": "            _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it",
+  "new": "            pass",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_gap_is_a_capture_gap_and_nothing_is_read"
+ },
+ {
+  "id": "N73S4-6",
+  "name": "S4 RunResult.capture reads before it judges the capture whole",
+  "file": "python/ezsdr/session.py",
+  "old": "                _whole_capture(artifact)\n                return self._session._read_capture(",
+  "new": "                return self._session._read_capture(",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_a_partial_run_result_capture_is_refused_before_its_read"
+ },
+ {
+  "id": "N73S4-7",
+  "name": "S4 a partial capture is whole",
+  "file": "python/ezsdr/session.py",
+  "old": "    if artifact.get(\"partial\"):",
+  "new": "    if False:",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_every_reason_a_capture_is_not_whole_is_a_capture_gap"
+ },
+ {
+  "id": "N73S4-10",
+  "name": "S4 a piece starts where the gap starts, not after it",
+  "file": "python/ezsdr/session.py",
+  "old": "begin = gap[\"start\"][\"ticks\"] + gap[\"len\"]",
+  "new": "begin = gap[\"start\"][\"ticks\"]",
+  "python": "test_capture_memory.Pieces.test_ea_17_pieces_are_the_runs_between_gaps_and_between_clocks"
+ },
+ {
+  "id": "N73S4-11",
+  "name": "S4 an empty run is a piece",
+  "file": "python/ezsdr/session.py",
+  "old": "            if stop > begin:",
+  "new": "            if True:",
+  "python": "test_capture_memory.Pieces.test_ea_17_pieces_are_the_runs_between_gaps_and_between_clocks"
+ },
+ {
+  "id": "N73S4-12",
+  "name": "S4 a map's runs do not end at its gaps",
+  "file": "python/ezsdr/session.py",
+  "old": "stop = end if gap is None else gap[\"start\"][\"ticks\"]",
+  "new": "stop = end",
+  "python": "test_capture_memory.Pieces.test_ea_17_pieces_are_the_runs_between_gaps_and_between_clocks"
+ },
+ {
+  "id": "N73S4-13",
+  "name": "S4 a run's bytes are counted for one channel",
+  "file": "python/ezsdr/session.py",
+  "old": "offset += (stop - begin) * channels * 8",
+  "new": "offset += (stop - begin) * 8",
+  "python": "test_capture_memory.Pieces.test_ea_17_pieces_are_the_runs_between_gaps_and_between_clocks"
+ },
+ {
+  "id": "N73S4-14",
+  "name": "S4 an invalid stretch before a valid one is not marked",
+  "file": "python/ezsdr/session.py",
+  "old": "        if first > at:",
+  "new": "        if False:",
+  "python": "test_capture_memory.Pieces.test_ea_17_a_channel_that_was_not_valid_is_marked_and_the_values_are_not_changed"
+ },
+ {
+  "id": "N73S4-15",
+  "name": "S4 an invalid stretch at the end of a piece is not marked",
+  "file": "python/ezsdr/session.py",
+  "old": "    if at < end:",
+  "new": "    if False:",
+  "python": "test_capture_memory.Pieces.test_ea_17_a_channel_that_was_not_valid_is_marked_and_the_values_are_not_changed"
+ },
+ {
+  "id": "N73S4-16",
+  "name": "S4 a channel with no valid list is valid",
+  "file": "python/ezsdr/session.py",
+  "old": "valid[channel] if channel < len(valid) else []",
+  "new": "valid[channel] if channel < len(valid) else [{\"start\": {\"ticks\": -2**62}, \"len\": 2**63}]",
+  "python": "test_capture_memory.Pieces.test_ea_17_a_valid_list_missing_for_a_channel_marks_it_all"
+ },
+ {
+  "id": "N73S4-17",
+  "name": "S4 pieces reads a capture whose size its continuity does not account for",
+  "file": "python/ezsdr/session.py",
+  "old": "if accounted != int(artifact[\"size_bytes\"]):",
+  "new": "if False:",
+  "python": "test_capture_memory.Pieces.test_ea_17_pieces_refuses_a_size_the_continuity_does_not_account_for_before_the_read"
+ },
+ {
+  "id": "N73S4-18",
+  "name": "S4 a request is in a file by default",
+  "file": "python/ezsdr/session.py",
+  "old": "def request(self, n: int, at: Optional[dict] = None, *, keep: bool = False)",
+  "new": "def request(self, n: int, at: Optional[dict] = None, *, keep: bool = True)",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_gap_is_a_capture_gap_and_nothing_is_read"
+ },
+ {
+  "id": "N73S4-19",
+  "name": "S4 a capture is in a file by default",
+  "file": "python/ezsdr/session.py",
+  "old": "timeout: Optional[float] = None, *, keep: bool = False)",
+  "new": "timeout: Optional[float] = None, *, keep: bool = True)",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_is_held_in_memory_by_default"
+ },
+ {
+  "id": "N73S4-20",
+  "name": "S4 capture does not pass keep to request",
+  "file": "python/ezsdr/session.py",
+  "old": "self.result(self.request(n, at, keep=keep), timeout)",
+  "new": "self.result(self.request(n, at), timeout)",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_keep_writes_a_file"
+ },
+ {
+  "id": "N73S4-21",
+  "name": "S4 a request in memory sends the verb of a file",
+  "file": "python/ezsdr/session.py",
+  "old": "\"capture\" if keep else \"capture_in_memory\"",
+  "new": "\"capture\"",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_is_held_in_memory_by_default"
+ },
+ {
+  "id": "N73S4-22",
+  "name": "S4 connect does not send capture_memory",
+  "file": "python/ezsdr/session.py",
+  "old": "        request[\"capture_memory_bytes\"] = int(capture_memory)\n",
+  "new": "",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_16_capture_memory_is_what_the_session_reports"
+ },
+ {
+  "id": "N73S4-23",
+  "name": "S4 connect takes any capture_memory",
+  "file": "python/ezsdr/session.py",
+  "old": "or not 0 < capture_memory < 2**64:",
+  "new": "or False:",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_16_capture_memory_is_a_positive_int_checked_before_the_server_starts"
+ },
+ {
+  "id": "N73S4-24",
+  "name": "S4 connect takes a bool as capture_memory",
+  "file": "python/ezsdr/session.py",
+  "old": "isinstance(capture_memory, (bool, np.bool_)) or ",
+  "new": "",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_16_capture_memory_is_a_positive_int_checked_before_the_server_starts"
+ },
+ {
+  "id": "N73S4-25",
+  "name": "S4 a multi-channel result allocates its array after the read",
+  "file": "python/ezsdr/session.py",
+  "old": "        out = None if channels == 1 else np.empty((channels, int(artifact[\"size_bytes\"]) // (8 * channels)), dtype=np.complex64)\n        return samples(self._read_into(artifact), artifact, out)",
+  "new": "        buffer = self._read_into(artifact)\n        out = None if channels == 1 else np.empty((channels, int(artifact[\"size_bytes\"]) // (8 * channels)), dtype=np.complex64)\n        return samples(buffer, artifact, out)",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_a_multi_channel_capture_to_be_read"
+ },
+ {
+  "id": "N73S4-26",
+  "name": "S4 pieces allocates its multi-channel arrays after the read",
+  "file": "python/ezsdr/session.py",
+  "old": "outs = [None if channels == 1 else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read\n        buffer = self._read_into(artifact)",
+  "new": "buffer = self._read_into(artifact)\n        outs = [None if channels == 1 else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_the_pieces_of_a_capture_to_be_read"
+ },
+ {
+  "id": "N73S4-27",
+  "name": "S4 the check is made after a status frame",
+  "file": "python/ezsdr/session.py",
+  "old": "        recorder = self._session._recorder(self._radio, self._number)\n        if not keep:",
+  "new": "        recorder = self._session._recorder(self._radio, self._number)\n        self._session._status()\n        if not keep:",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_over_the_memory_is_refused_before_it_is_sent"
+ },
+ {
+  "id": "N73S4-28",
+  "name": "S4 capture_memory can be assigned",
+  "file": "python/ezsdr/session.py",
+  "old": "        return self._capture_memory\n",
+  "new": "        return self._capture_memory\n\n    @capture_memory.setter\n    def capture_memory(self, value: int) -> None:\n        self._capture_memory = value\n",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_capture_memory_is_read_only"
+ },
+ {
+  "id": "N73S4-29",
+  "name": "S4 the check counts no channel of the stream",
+  "file": "python/ezsdr/session.py",
+  "old": "self._members(self._session._connected_effective.get(self._radio, {}))",
+  "new": "self._members({})",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_check_charges_the_stream_the_capture_is_taken_from"
+ },
+ {
+  "id": "N73S4-30",
+  "name": "S4 the refusal's counts are always plural, unlike the server's",
+  "file": "python/ezsdr/session.py",
+  "old": "return f\"{k} {noun}\" if k == 1 else f\"{k} {noun}s\"",
+  "new": "return f\"{k} {noun}s\"",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_over_the_memory_is_refused_before_it_is_sent"
  }
 ]

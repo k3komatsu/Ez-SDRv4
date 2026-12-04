@@ -12,8 +12,10 @@ profile binds hardware; the Session's Manifest is ``sdr.manifest`` afterwards.
 
 from ._client import Error, ProtocolError, RunEnded, ServerError
 from .session import (
+    CaptureGap,
     CaptureRequest,
     CaptureTimeout,
+    Piece,
     Radio,
     Rejected,
     RunResult,
@@ -30,9 +32,11 @@ from .session import (
 __version__ = "0.8.0"
 
 __all__ = [
+    "CaptureGap",
     "CaptureRequest",
     "CaptureTimeout",
     "Error",
+    "Piece",
     "ProtocolError",
     "Radio",
     "Rejected",
