@@ -41,9 +41,9 @@ fn rid(name: &str) -> ResourceId {
     ResourceId::parse(name).unwrap()
 }
 
-/// MR-17's overflow restart gap from the x3xx profile, at the tests' 1 MS/s on a 1 GHz root.
+/// RM-17's bound G + w at the tests' 1 MS/s on a 1 GHz root (140 000 + 4 996 samples), a literal pinned by `rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait`.
 fn gap_samples() -> i64 {
-    ezsdr_radio::x3xx::timing().overflow_restart_gap_ns / 1_000
+    144_996
 }
 fn key(name: &str) -> Key {
     Key::parse(name).unwrap()
@@ -936,6 +936,22 @@ fn mr_21_a_fault_cuts_the_lowest_running_receive_stream() {
     // The overflow travels on the handle of the stream the fault cut (MR-37, MR-28).
     let overflows: Vec<_> = alone.events().into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).map(|event| event.source.clone()).collect();
     assert_eq!(overflows, [node_src("mock/rx/s1")]);
+}
+
+/// T19 (OVR A2): a stream of two channels loses the same G + w as one of one: the receive wait has no channel parameter. The real second channel's packet wait (up to one more packet
+/// interval, Fable M1) is not modelled and stays INFERRED (KL-15).
+#[test]
+fn mr_21_a_two_channel_stream_loses_the_same_bound() {
+    let constraints = [("radio.rx.c2.stream", eq(Scalar::from(0)))];
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" }]))];
+    let mut harness = built(Layout { profile: "x3xx", id: "mock", rx: mixed(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] });
+    harness.arm_start(T0).unwrap();
+    harness.step(T0 + (1_000 + gap_samples() + 1_999) * 1_000 + 1).unwrap();
+    let faults = harness.section("faults");
+    assert_eq!((faults[0]["applied"].clone(), faults[0]["lost"].clone()), (serde_json::json!(true), serde_json::json!(144_996)));
+    let headers = harness.headers("rx0");
+    let restarted = headers.iter().find(|header| header.flags.contains(BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED)).expect("the restarted block");
+    assert_eq!((restarted.channels, restarted.first_sample_time.ticks_in(restarted.first_sample_time.domain()).unwrap(), restarted.lost), (2, 145_996, Some(144_996)));
 }
 
 #[test]

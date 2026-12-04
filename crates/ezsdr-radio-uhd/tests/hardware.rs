@@ -138,7 +138,7 @@ fn hw_b5_overflow() {
         match result {
             Ok(manifest) => {
                 println!("B5 overflowed with a {stall} ms stall: {}", section(&manifest, "stats"));
-                // The restart gap is the profile's `overflow_restart_gap_ns` (x3xx::timing()); at 10 Msps a sample is 100 ns.
+                // The restart is at the latest G + w after the reader resumes (RM-17): G is the profile's `overflow_restart_gap_ns` (x3xx::timing()), w the stream's receive wait; at 10 Msps a sample is 100 ns.
                 let map = &capture_of(&manifest, "rec").continuity[0];
                 let drops: Vec<_> = map.gaps.iter().filter(|g| g.cause == ezsdr_kernel::stream::GapCause::LinkDrop {}).collect();
                 println!(
@@ -4102,8 +4102,9 @@ fn hw_s5_rx_start_lead() {
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_s4_overflow_gap() {
     // S4 (stage 4, D5): the record's overflow Run (`overflow_trial`: a reader stall, then the restart) at 1/10/25/50/100/200 MS/s with the record's stall for each rate, `EZSDR_S4_TRIALS` (20)
-    // each, then the stall-length sweep at `EZSDR_S4_STALL_RATE_HZ` (100 MS/s): `EZSDR_S4_STALLS_MS` (100,500,2000) ms. A row per trial with its restart-after-resume time (the record's
-    // INFERRED high-side estimate) and a decision line per cell against the owner's stability criterion, then D5's bound and the stall figures. Receive only: no attenuator.
+    // each, then the stall-length sweep at `EZSDR_S4_STALL_RATE_HZ` (100 MS/s): `EZSDR_S4_STALLS_MS` (100,500,2000) ms. A row per trial with its restart-after-resume time (from the reader's
+    // recorded resume instant, the `rx_stall` row) and the packet and block its Run recorded, a decision line per cell against the owner's stability criterion, then D5's bound (each trial against its
+    // own cell's G + w, RM-17, from those two recorded values) and the stall figures. Receive only: no attenuator.
     // `EZSDR_S4_BLOCK_LEN` (absent: the Module's default) sets the receive block length of every Run; 65 536 at a low rate is the cell KL-15 names (all rate cells then run at
     // that block length, so read the 1 and 10 MS/s ones).
     // At most `OVERFLOW_CAPTURE_SAMPLES` = 1 sample is written; the gap is read from the published headers.

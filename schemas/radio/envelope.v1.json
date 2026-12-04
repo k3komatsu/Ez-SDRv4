@@ -56,7 +56,7 @@
           "type": "integer"
         },
         "overflow_restart_gap_ns": {
-          "description": "Receive restart gap after overrun (RM-20).",
+          "description": "The fixed part G of RM-17's restart bound after an overrun: the restart comes at the latest G plus the\nstream's receive wait (`x3xx::rx_wait_ticks`) after the reader resumes (RM-17, RM-20).",
           "format": "int64",
           "type": "integer"
         },

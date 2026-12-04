@@ -5,6 +5,7 @@
 use std::sync::OnceLock;
 
 use ezsdr_kernel::module_api::{ProfileRef, Version};
+use ezsdr_kernel::time::Rational;
 
 use crate::device::Grid;
 use crate::{PerformanceEnvelope, TimingEnvelope};
@@ -411,6 +412,26 @@ impl Image {
 
 /// The `x3xx` delivery allowance in nanoseconds (RM-14, MR-3, UR-14): the declared command lead less this is the device lead. One value for both Providers.
 pub const DELIVERY_ALLOWANCE_NS: i64 = 3_000_000;
+
+/// The receive packet of the bench X300 at MTU 9000, in samples: UHD's `max_num_samps`, which the UHD Module reads from its streamer and the MockRadio plays (RM-17, MR-3, UR-17).
+pub const RX_PACKET_SAMPLES: u64 = 1_996;
+
+/// The longest receive wait, in nanoseconds (UR-17): the cap of [`rx_wait_ticks`] and the idle wait of a receive owner with no stream.
+pub const RX_WAIT_MAX_NS: i64 = 100_000_000;
+
+/// `samples` samples at `ratio` root ticks a sample, rounded up, plus `allowance_ticks`: the one arithmetic of the receive wait (RM-17, UR-17). Saturates at `i64::MAX`.
+pub fn rx_span_ticks(samples: u64, ratio: Rational, allowance_ticks: i64) -> i64 {
+    let ticks = (u128::from(samples) * u128::from(ratio.num())).div_ceil(u128::from(ratio.den()));
+    i64::try_from(ticks).unwrap_or(i64::MAX).saturating_add(allowance_ticks)
+}
+
+/// The receive wait `w` of RM-17 in root ticks: one packet at the stream's rate (the shorter of `block_len` and `packet_samples`; the block when the packet is 0, unknown) plus
+/// `allowance_ticks`, at most `cap_ticks`. The restart after an overrun is bounded by G + `w`. One definition for the UHD Module's receive wait, the MockRadio profile and the bench tools; a caller
+/// converts the allowance and the cap from nanoseconds to its root's ticks.
+pub fn rx_wait_ticks(block_len: u64, packet_samples: u64, ratio: Rational, allowance_ticks: i64, cap_ticks: i64) -> i64 {
+    let samples = if packet_samples == 0 { block_len } else { block_len.min(packet_samples) };
+    rx_span_ticks(samples, ratio, allowance_ticks).min(cap_ticks)
+}
 
 /// The TimingEnvelope every `x3xx` description declares (RM-6, RM-20): one set of values for both Providers.
 pub fn timing() -> TimingEnvelope {

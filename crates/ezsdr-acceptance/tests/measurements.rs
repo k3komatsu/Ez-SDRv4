@@ -11,6 +11,27 @@ fn descriptions(record: &Record) -> (Description, Description) {
     (Description::new(&layout, BLOCK_LEN, &ezsdr_mock_radio::Profile::terms()), Description::new(&layout, DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()))
 }
 
+/// The commits whose `hw_measurements_record` read the overflow group's restart from the capture's first sample (the old estimate: the first sample plus the configured delay and stall, not the reader's resume,
+/// and without `w` subtracted), so their `radio.timing.overflow_restart_gap_ns` row is a historical observation, not a lower bound for G (RM-17). A new record's commit is not listed.
+const OLD_RESTART_ESTIMATE_COMMITS: &[&str] = &["2a1e3d783606a1755a1f79dbcf7ace4e72ea5063"];
+
+/// The record as the current G comparison reads it: the overflow row of an old-estimate record is `Unmeasured` (the archived file keeps its number).
+fn without_old_restart_estimate(mut record: Record) -> Record {
+    if OLD_RESTART_ESTIMATE_COMMITS.contains(&record.commit.as_str()) {
+        for value in &mut record.values {
+            if let measurement::ValueRecord::Measured { key, .. } = value
+                && key.as_str() == ezsdr_radio::keys::OVERFLOW_RESTART_GAP_NS
+            {
+                *value = measurement::ValueRecord::Unmeasured {
+                    key: key.clone(),
+                    reason: "Measured from the capture's first sample by the pre-RM-17-bound tools; remeasure with the recorded resume instant.".to_owned(),
+                };
+            }
+        }
+    }
+    record
+}
+
 struct FileComparison {
     file: PathBuf,
     mock_violations: Vec<measurement::Violation>,
@@ -34,7 +55,7 @@ fn compare_files(directory: &Path) -> Vec<FileComparison> {
     let mut comparisons = Vec::with_capacity(files.len());
     for file in files {
         let bytes = std::fs::read(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
-        let record: Record = serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{}: invalid measurement record: {error}", file.display()));
+        let record = without_old_restart_estimate(serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{}: invalid measurement record: {error}", file.display())));
         let (mock, uhd) = descriptions(&record);
         comparisons.push(FileComparison { file, mock_violations: measurement::compare(&record, &mock), uhd_violations: measurement::compare(&record, &uhd) });
     }
@@ -102,4 +123,26 @@ fn fake_source_is_rejected_by_both_providers_only_for_source() {
         assert_eq!(violations.len(), 1, "{provider}: {violations:?}");
         assert_eq!(violations[0].key, "source", "{provider}: {violations:?}");
     }
+}
+
+#[test]
+fn an_old_estimate_overflow_row_is_not_a_lower_bound_for_g() {
+    // V6 (Sol): the archived 2026-11-30 overflow rows were counted from the capture's first sample. One of them, raised above G, passes the comparison as `Unmeasured` and fails as a measurement; a record of
+    // another commit with the same number is a measurement.
+    let path = records_dir().join("2026-11-30-347D541-a-ubx.json");
+    let mut record: Record = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for value in &mut record.values {
+        if let measurement::ValueRecord::Measured { key, worst, .. } = value
+            && key.as_str() == ezsdr_radio::keys::OVERFLOW_RESTART_GAP_NS
+        {
+            *worst = serde_json::from_value(serde_json::json!(900_000_000.0)).unwrap();
+        }
+    }
+    let (_, uhd) = descriptions(&record);
+    assert!(measurement::compare(&record, &uhd).iter().any(|violation| violation.key == ezsdr_radio::keys::OVERFLOW_RESTART_GAP_NS), "a measured 900 ms is above G");
+    let current = without_old_restart_estimate(record.clone());
+    assert!(measurement::compare(&current, &uhd).is_empty(), "the old estimate is not compared: {:?}", measurement::compare(&current, &uhd));
+    let mut new = record;
+    new.commit = "0".repeat(40);
+    assert!(!measurement::compare(&without_old_restart_estimate(new), &uhd).is_empty(), "a record of another commit keeps its row");
 }

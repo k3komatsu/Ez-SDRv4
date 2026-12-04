@@ -111,9 +111,9 @@ fn gap_ns() -> i64 {
     ezsdr_radio::x3xx::timing().overflow_restart_gap_ns
 }
 
-/// The gap at the tests' 1 MS/s (1 000 root ticks a sample).
+/// RM-17's bound G + w at the tests' 1 MS/s (1 000 root ticks a sample), 140 000 + 4 996 samples: a literal, pinned by `rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait`.
 fn gap_samples() -> i64 {
-    gap_ns() / 1_000
+    144_996
 }
 
 /// A resource target written as the node path the test resolves it to: the double plays
@@ -1103,13 +1103,14 @@ fn mr_12_jitter_draws_belong_to_blocks_after_a_receive_cut() {
     let mut harness = Harness::new("x3xx", &[], &selector, &env, Some((BackPressure::DropOldest, 8)));
     harness.arm_start(2_000_000_000).unwrap();
     harness.step(2_003_100_000).unwrap();
-    harness.step(2_000_000_000 + gap_ns() + 6_000_000).unwrap();
-    let blocks: Vec<_> = std::iter::from_fn(|| harness.link.as_ref().unwrap().receive().map(|(b, _)| b)).collect();
     let mut rng = ezsdr_sim::SimRng::new(7, "mock/rx/s0");
     let first_len = 1 + rng.below(4_000) as i64;
     let second_len = 1 + rng.below(4_000) as i64;
     let third_len = 1 + rng.below(4_000) as i64;
     let fault_sample = 3_100;
+    // To the end of the third block, the one at the restart sample (RM-17: G + w after the fault), and not into the fourth.
+    harness.step(2_000_000_000 + (fault_sample + gap_samples() + third_len) * 1_000).unwrap();
+    let blocks: Vec<_> = std::iter::from_fn(|| harness.link.as_ref().unwrap().receive().map(|(b, _)| b)).collect();
     assert!(first_len < fault_sample && first_len + second_len > fault_sample);
     assert_eq!(blocks.len(), 3);
     assert_eq!(i64::from(blocks[0].header().len), first_len);
@@ -2922,12 +2923,12 @@ fn mr_37_pending_reports_keep_the_first_sample_the_causes_and_the_gaps() {
     // (2) A sequence report and an overrun report, in the two orders the fault generator can list
     // them, around one discarded block. The event is an overrun at the smallest first sample and
     // states the device loss only (Q1): the discarded block is not in it, but it is in the header.
-    // Sequence first: the sequence error loses [1 000, 3 000) (2 000), the overrun restarts at
-    // 2 000 + G (losing G - 1 000 = 139 000), so the device loss is 141 000; the block at 2 000 + G
-    // is discarded and the next is accepted at 142 000, carrying 2 000 + 141 000 = 143 000.
-    // Overrun first: [1 000, 1 000 + G) (140 000), then the sequence error's [1 000 + G, 3 000 + G)
-    // (2 000), so the device loss is 142 000; the block at 1 000 + G + 2 000 = 143 000 is discarded
-    // and the next is accepted at 145 000, carrying 142 000 + 2 000 = 144 000.
+    // With `gap` = G + w = 144 996 (RM-17). Sequence first: the sequence error loses [1 000, 3 000) (2 000), the overrun restarts at
+    // 2 000 + gap (losing gap - 1 000 = 143 996), so the device loss is 145 996; the block at 2 000 + gap = 146 996
+    // is discarded and the next is accepted at 148 996, carrying 2 000 + 145 996 = 147 996.
+    // Overrun first: [1 000, 1 000 + gap) (144 996), then the sequence error's [1 000 + gap, 3 000 + gap)
+    // (2 000), so the device loss is 146 996; the block at 1 000 + gap + 2 000 = 147 996 is discarded
+    // and the next is accepted at 149 996, carrying 146 996 + 2 000 = 148 996.
     let gap = gap_samples();
     for (early, late, restart, device_loss, overflow_lost, sequence_lost) in
         [("rx_sequence_error", "rx_overflow", 2_000 + gap, 2_000 + gap - 1_000, gap - 1_000, 2_000), ("rx_overflow", "rx_sequence_error", 1_000 + gap + 2_000, gap + 2_000, gap, 2_000)]
@@ -3097,7 +3098,7 @@ fn mr_20_faults_fire_at_their_instants() {
     harness.step(2_002_000_000).unwrap();
     // RM-17: the overrun's event comes with the block at 1 ms + the gap, which carries its loss, and
     // its row was written when it fired (MR-20; spec 22, VH-5).
-    harness.step(2_000_000_000 + gap_ns() + 3_000_000).unwrap();
+    harness.step(2_000_000_000 + (1_000 + gap_samples() + 1_999) * 1_000 + 1).unwrap();
     let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
     assert_eq!(events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).count(), 1);
     let overflow = events.iter().find(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).unwrap();
@@ -3565,12 +3566,12 @@ fn mr_21_overrun_shape() {
         "sim.faults",
         serde_json::json!([
             { "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" },
-            { "at_ns": gap_ns() + 10_000_000, "fault": "rx_sequence_error", "target": "radio" }
+            { "at_ns": (gap_samples() + 10_000) * 1_000, "fault": "rx_sequence_error", "target": "radio" }
         ]),
     )];
     let mut later = Harness::new("x3xx", &[], &[], &env, Some((BackPressure::DropOldest, 8)));
     later.arm_start(2_000_000_000).unwrap();
-    later.step(2_000_000_000 + gap_ns() + 17_000_000).unwrap();
+    later.step(2_000_000_000 + (gap_samples() + 17_000) * 1_000).unwrap();
     let events = rx_overflows(&later);
     assert_eq!(
         events.iter().map(|(at, payload)| (at.ticks_in(at.domain()).unwrap(), payload.cause, payload.lost)).collect::<Vec<_>>(),
@@ -3615,6 +3616,42 @@ fn mr_21_overrun_shape() {
     // RM-17: no block carries the report, so the Stop's cut makes it one tail: 20 000 - 1 000 = 19 000 samples lost, stamped at the first sample no block was accepted for, in the segment's clock.
     let domain = received(&cut).first().expect("the block before the fault").first_sample_time.domain();
     assert_eq!(rx_overflows(&cut), [(TimePoint::new(domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 19_000 })]);
+}
+
+/// T9b (OVR A2): a second overrun inside the first one's gap restarts at its own target, G + w after its own instant, and the loss is incremental: the first restart sample is
+/// 144 996, the second target 100 000 + 144 996, so the one restart block loses 244 996 in all and the one event names it. A `w` added twice would give 249 992, none added 240 000.
+#[test]
+fn mr_21_a_second_overrun_inside_the_gap_restarts_at_its_own_target() {
+    let env = [(
+        "sim.faults",
+        serde_json::json!([
+            { "at_ns": 0, "fault": "rx_overflow", "target": "radio" },
+            { "at_ns": 100_000_000, "fault": "rx_overflow", "target": "radio" }
+        ]),
+    )];
+    let mut harness = Harness::new("x3xx", &[], &[], &env, Some((BackPressure::DropOldest, 8)));
+    harness.arm_start(2_000_000_000).unwrap();
+    harness.step(2_000_000_000 + (244_996 + 1_999) * 1_000 + 1).unwrap();
+    let headers = received(&harness);
+    let restarted: Vec<_> = headers.iter().filter(|header| header.flags.contains(BlockFlags::GAP_BEFORE)).collect();
+    assert_eq!(restarted.len(), 1, "one restart block: {headers:?}");
+    assert_eq!((restarted[0].first_sample_time.ticks_in(restarted[0].first_sample_time.domain()).unwrap(), restarted[0].lost), (244_996, Some(244_996)));
+    assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(144_996)), (serde_json::json!(true), serde_json::json!(100_000))]);
+    let domain = restarted[0].first_sample_time.domain();
+    assert_eq!(rx_overflows(&harness), [(TimePoint::new(domain, 0), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 244_996 })]);
+}
+
+/// T5i (OVR A2; guards OVR-08): `ideal` has no receive wait and no gap, so an overrun loses nothing and sets no flag; the hook's zero is not the x3xx wait.
+#[test]
+fn mr_21_an_ideal_overrun_loses_nothing_and_has_no_wait() {
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" }]))];
+    let mut harness = Harness::new("ideal", &[("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap()))], &[], &env, Some((BackPressure::DropOldest, 64)));
+    harness.arm_start(0).unwrap();
+    harness.step(20_000_000).unwrap();
+    assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(0))]);
+    assert!(rx_overflows(&harness).is_empty(), "nothing was lost, so no RX_OVERFLOW");
+    let headers = received(&harness);
+    assert!(!headers.is_empty() && headers.iter().all(|header| header.flags == BlockFlags::NONE && header.lost.is_none()), "no flag after the overrun: {headers:?}");
 }
 
 #[test]

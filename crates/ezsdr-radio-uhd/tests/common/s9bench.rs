@@ -15,8 +15,9 @@ use ezsdr_kernel::module_api::{Link, LinkDescriptor, ModuleError};
 use ezsdr_kernel::session::SessionAction;
 use ezsdr_kernel::spec::Scalar;
 use ezsdr_kernel::stream::{BackPressure, BlockFlags, BlockRef, DataLink, DataLinkDecl, DropCarry, PublishOutcome};
-use ezsdr_kernel::time::TimePoint;
+use ezsdr_kernel::time::{Rational, TimePoint};
 use ezsdr_radio::payloads::{RxOverflowCause, RxOverflowPayload};
+use ezsdr_radio::x3xx;
 use ezsdr_radio_uhd::Device;
 use serde_json::{Value as Json, json};
 
@@ -113,8 +114,16 @@ pub const S9_NEAR_RESTART: &str = "booked within a receive wait of the device's 
 pub const S9_UNSTAMPED: &str = "an rx_recv row has no host stamps";
 /// No `rx_stop` row (with host stamps) after the booking: the stop that cleared UHD's restart cannot be placed in time.
 pub const S9_NO_STOP: &str = "no rx_stop row with host stamps after the booking";
+
+/// The overrun's stop is a pair (the second stop clears the restart, `rx_stop_overrun_clear`); one successful stop is not the premise of cell A.
+pub const S9_ONE_STOP: &str = "only one rx_stop row after the booking: the overrun's stop pair is incomplete";
+
+/// The call before the overflow result does not record how many samples it asked for, so the trace cannot tell whether UHD requested the restart in it.
+pub const S9_NO_REQUEST: &str = "the call before the overflow result records no request size";
 /// A row of the booking's stop pair recorded an error: the physical stop that cell A's premise needs did not take effect.
 pub const S9_STOP_FAILED: &str = "a stop of the booking's pair failed";
+/// No `rx_recv` row records the stream's packet size: the booking window (one receive wait) cannot be computed.
+pub const S9_NO_PACKET: &str = "no rx_recv row records the stream's packet size";
 
 /// UHD 4.10.0.0 queues its restart `START_CONTINUOUS` at `get_time_now() + OVERRUN_RESTART_DELAY` with `OVERRUN_RESTART_DELAY` = 0.05 s
 /// (`host/lib/rfnoc/radio_control_impl.cpp:48` the constant, `:105-125` the restart-request handler, `time_spec` at `:117`). The request
@@ -127,9 +136,10 @@ pub const UHD_OVERRUN_RESTART_DELAY_NS: u64 = 50_000_000;
 /// stream can overshoot the span by up to 1 ms; one more millisecond covers the `rx_stop` pair and `get_time_now()`'s read latency.
 pub const S9_RESTART_MARGIN_NS: u64 = 2_000_000;
 
-/// The Module's receive wait: one block plus the delivery allowance (`rx.rs` `quiet_span`), in ns (rounded up).
-pub fn s9_span_ns(block_len: u64, rate_hz: u64) -> u64 {
-    block_len.saturating_mul(1_000_000_000).div_ceil(rate_hz.max(1)).saturating_add(ezsdr_radio_uhd::profile::DELIVERY_ALLOWANCE_NS.unsigned_abs())
+/// The restart delay a rehearsal plan on the FakeDevice judges against (RM-17, UR-33): the fake restarts at G plus the wait the finding call was handed, which is the stream's receive wait. `packet_samples` is the
+/// fake's `rx_packet` (0 for `None`: unknown, the block is the wait); the block is the Module's default. Hardware plans use UHD's own 50 ms (`UHD_OVERRUN_RESTART_DELAY_NS`).
+pub fn fake_restart_after_ns(rate_hz: u64, packet_samples: u64) -> u64 {
+    x3xx::timing().overflow_restart_gap_ns as u64 + measurement::receive_wait_ns(u64::from(ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN), packet_samples, rate_hz)
 }
 
 /// How long after the overflow result's call began a booking may end and still have certainly come before the device's restart
@@ -156,6 +166,8 @@ pub struct Recv {
     pub out_of_sequence: bool,
     pub first_tick: Option<i64>,
     pub samples: Option<u64>,
+    /// How many samples the call asked for (`request_samples`).
+    pub requested: Option<u64>,
 }
 
 /// One row as the classifier reads it, or `None` for another call or a row without unsigned host stamps.
@@ -172,6 +184,7 @@ pub fn recv_row(row: &Json) -> Option<Recv> {
         out_of_sequence: row["outcome"]["out_of_sequence"].as_bool().unwrap_or(false),
         first_tick: row["outcome"]["first_tick"].as_i64(),
         samples: row["outcome"]["samples"].as_u64(),
+        requested: row["request_samples"].as_u64(),
     })
 }
 
@@ -190,6 +203,24 @@ fn locate(rows: &[Recv], stall_ns: u64) -> Result<(usize, usize), &'static str> 
     let resume = (1..rows.len()).find(|&index| is_resume(rows[index - 1].after, rows[index].before, stall_ns)).ok_or("no gap of the stall's length in the trace")?;
     let result = rows[resume..].iter().position(is_result).ok_or("no overflow result after the stall")?;
     Ok((resume, resume + result))
+}
+
+/// The start of the call UHD may have requested the restart in (cell A's window counts from it): UHD can request the restart while it fills a multi-packet receive, return the partial samples and cache the
+/// overflow for the next call (`rx_streamer_impl.hpp`), so it is the start of the call before the result when that call returned fewer samples than it asked for, otherwise the result call's. `None` when
+/// that call is a `samples` call that records no request size or no sample count: the trace cannot tell.
+fn requested_stamp(recvs: &[Recv], result_index: usize) -> Option<u64> {
+    match &recvs[result_index - 1] {
+        previous if previous.kind != "samples" => Some(recvs[result_index].before),
+        Recv { samples: Some(got), requested: Some(asked), before, .. } => Some(if got < asked { *before } else { recvs[result_index].before }),
+        _ => None,
+    }
+}
+
+/// The stamp S9's window counts from (`requested_stamp`), as the classifier finds the result call; for the output row.
+pub fn s9_requested_stamp(rows: &[Json], stall_ns: u64) -> Option<u64> {
+    let rows = recv_rows(rows);
+    let (_, result) = locate(&rows, stall_ns).ok()?;
+    requested_stamp(&rows, result)
 }
 
 /// The overflow result row's host stamps `(before, after)`, as the classifier finds it.
@@ -271,6 +302,19 @@ pub fn s9_tail_judgement(old: &SegClock, ticks_per_sample: i64, first_undelivere
     TailJudgement { expected, fault: None, cut_verified }
 }
 
+/// The packet size the probe recorded: the first `rx_recv` row's `packet_samples` (the old stream's, whose wait is the one that matters), or `None` when no such row carries one.
+pub fn s9_recorded_packet(rows: &[Json]) -> Option<u64> {
+    rows.iter().find(|row| row["call"] == "rx_recv").and_then(|row| row["packet_samples"].as_u64())
+}
+
+/// The booking window and the cell of one trial: the window is one receive wait short of the device's restart, the wait is the stream's own (its recorded packet), so both are known only once the trace exists. A trace that
+/// records no packet size leaves the window at 0 and the cell `Inconclusive(S9_NO_PACKET)`.
+pub fn s9_judge(pre_stamp_ns: u64, post_stamp_ns: u64, rows: &[Json], stall_ns: u64, block_len: u64, plan: &S9Plan, rows_complete: bool) -> (u64, Cell) {
+    let Some(packet) = s9_recorded_packet(rows) else { return (0, Cell::Inconclusive(S9_NO_PACKET)) };
+    let window_ns = s9_booking_window_ns(plan.restart_after_ns, measurement::receive_wait_ns(block_len, packet, plan.rate_hz));
+    (window_ns, s9_classify(pre_stamp_ns, post_stamp_ns, rows, stall_ns, window_ns, plan.restart_after_ns, rows_complete))
+}
+
 /// The cell the booking's host stamps and the trace fall in. A is certain only when the pre-stamp is strictly after the overflow
 /// result's `after`, no `samples` call from the old stream began before the booking completed (one that began earlier may have
 /// returned the restart's data), the booking ended inside `window_ns` of the result call, and the physical stop pair ended at least
@@ -293,6 +337,11 @@ pub fn s9_classify(pre_stamp_ns: u64, post_stamp_ns: u64, rows: &[Json], stall_n
     };
     let result = &recvs[result_index];
     if pre_stamp_ns > result.after {
+        // The call the restart may have been requested in (only cell A is judged from it).
+        let requested_at = match requested_stamp(&recvs, result_index) {
+            Some(requested_at) => requested_at,
+            None => return Cell::Inconclusive(S9_NO_REQUEST),
+        };
         // A `samples` call that began before the booking was complete may have returned the restart's data in the meantime; the
         // successor's own calls (those from its `rx_start` call on) are not the old stream's.
         let successor_start = rows.iter().filter(|row| row["call"] == "rx_start").filter_map(|row| row["host_before_ns"].as_u64()).find(|&before| before >= pre_stamp_ns);
@@ -314,8 +363,11 @@ pub fn s9_classify(pre_stamp_ns: u64, post_stamp_ns: u64, rows: &[Json], stall_n
         if recvs[result_index + 1..].iter().any(|row| row.kind == "samples" && row.before < resumed_before) {
             return Cell::Inconclusive(S9_RESUMED);
         }
-        // The Module's stop at the cut must come before UHD's own restart reached it: the booking ended inside `window_ns` of the result call, and the physical stop pair's end is at least the margin before the earliest restart after the result call began.
-        return if post_stamp_ns < result.before.saturating_add(window_ns) && stop_end < result.before.saturating_add(restart_after_ns).saturating_sub(S9_RESTART_MARGIN_NS) {
+        if pair.len() < 2 {
+            return Cell::Inconclusive(S9_ONE_STOP);
+        }
+        // The Module's stop at the cut must come before UHD's own restart reached it: the booking ended inside `window_ns` of the call that may have requested the restart, and the physical stop pair's end is at least the margin before the earliest restart after that call began.
+        return if post_stamp_ns < requested_at.saturating_add(window_ns) && stop_end < requested_at.saturating_add(restart_after_ns).saturating_sub(S9_RESTART_MARGIN_NS) {
             Cell::A
         } else {
             Cell::Inconclusive(S9_NEAR_RESTART)
@@ -529,6 +581,8 @@ pub struct S9Outcome {
     pub post_stamp_ns: u64,
     pub window_ns: u64,
     pub result_ns: Option<(u64, u64)>,
+    /// The start of the call the window counts from: the result call's, or the call before it when that returned fewer samples than it asked for (`s9_requested_stamp`).
+    pub requested_ns: Option<u64>,
     pub rows: usize,
 }
 
@@ -560,7 +614,6 @@ pub fn s9_trial_with(device: Arc<dyn Device>, plan: &S9Plan, before_booking: imp
     let dir = super::TempDir::new();
     let profile = super::bench_profile(&*probe, &dir, json!({}), json!({}), true);
     let block_len = profile["bindings"]["radio"]["selector"]["block_len"].as_u64().unwrap_or(u64::from(ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN));
-    let window_ns = s9_booking_window_ns(plan.restart_after_ns, s9_span_ns(block_len, plan.rate_hz));
     let initial = s9_initial(&profile, plan.rate_hz)?;
     let mut assembly = super::assembly(&profile, probe.clone(), BTreeMap::new(), |radio| radio.with_rx_stall(Wall::from_millis(plan.after_ms), Wall::from_millis(plan.stall_ms)));
     // D1: the links a test creates through the Assembly are the objects the Kernel attaches to the Provider's ports, so a recording
@@ -596,6 +649,7 @@ pub fn s9_trial_with(device: Arc<dyn Device>, plan: &S9Plan, before_booking: imp
             post_stamp_ns: 0,
             window_ns: 0,
             result_ns: None,
+            requested_ns: None,
             rows,
         });
     }
@@ -614,10 +668,10 @@ pub fn s9_trial_with(device: Arc<dyn Device>, plan: &S9Plan, before_booking: imp
     super::wait(&mut run, super::ms(100));
     let manifest = run.finish();
     let rows = probe.rows();
-    let cell = s9_classify(pre_stamp_ns, post_stamp_ns, &rows, stall_ns, window_ns, plan.restart_after_ns, probe.rows_complete().is_ok());
+    let (window_ns, cell) = s9_judge(pre_stamp_ns, post_stamp_ns, &rows, stall_ns, block_len, plan, probe.rows_complete().is_ok());
     let trial = s9_extract(&manifest, &probe, start_index, pre_stamp_ns, plan, device.master_clock_rate(), &seen)?;
     let verdict = s9_verdict(&cell, &trial);
-    Ok(S9Outcome { cell, trial, verdict, pre_stamp_ns, post_stamp_ns, window_ns, result_ns: s9_result_stamps(&rows, stall_ns), rows: rows.len() })
+    Ok(S9Outcome { cell, trial, verdict, pre_stamp_ns, post_stamp_ns, window_ns, result_ns: s9_result_stamps(&rows, stall_ns), requested_ns: s9_requested_stamp(&rows, stall_ns), rows: rows.len() })
 }
 
 /// The successor's first sample, the old segment's tail and the reports one finished S9 Run delivered. Only an `rx_start` row issued
@@ -822,7 +876,7 @@ fn trial_row(plan: &S9Plan, outcome: &S9Outcome) -> Json {
         "late_command": outcome.trial.late_command, "rx_before_origin": outcome.trial.rx_before_origin,
         "pre_stamp_ns": outcome.pre_stamp_ns, "post_stamp_ns": outcome.post_stamp_ns, "rows": outcome.rows,
         "result_before_ns": outcome.result_ns.map(|(before, _)| before), "result_after_ns": outcome.result_ns.map(|(_, after)| after),
-        "window_ns": outcome.window_ns,
+        "requested_ns": outcome.requested_ns, "window_ns": outcome.window_ns,
     })
 }
 
@@ -868,7 +922,8 @@ mod tests {
     const RESTART_NS: u64 = 2_010_000;
 
     fn recv(before: u64, after: u64, outcome: Json) -> Json {
-        json!({ "call": "rx_recv", "host_before_ns": before, "host_after_ns": after, "outcome": outcome })
+        // A call asks for what it returns unless a case says otherwise (`request_samples`).
+        json!({ "call": "rx_recv", "request_samples": outcome["samples"].as_u64().unwrap_or(1_000), "host_before_ns": before, "host_after_ns": after, "outcome": outcome })
     }
 
     fn samples(before: u64, after: u64) -> Json {
@@ -902,6 +957,7 @@ mod tests {
     /// row's end (pre + 2) is far below the 11 100 the restart rule allows.
     fn classify(pre: u64, post: u64, rows: &[Json]) -> Cell {
         let mut rows = rows.to_vec();
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": pre + 1, "host_after_ns": pre + 2, "result": null }));
         rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": pre + 1, "host_after_ns": pre + 2, "result": null }));
         s9_classify(pre, post, &rows, STALL_NS, WINDOW_NS, RESTART_NS, true)
     }
@@ -1167,12 +1223,148 @@ mod tests {
         let mut rows = trace();
         let _ = rows.pop();
         rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 11_100, "result": null }));
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 11_100, "result": null }));
         // Post 1 250 < 1 100 + 5 000 = 6 100 (the booking's window passes); 11 100 < 11 100 is false: the stop may have cleared the restart too late.
         assert_eq!(classify_raw(1_200, 1_250, &rows, 5_000), Cell::Inconclusive(S9_NEAR_RESTART), "a stop pair ending at the earliest restart is inconclusive");
         // 11 099 < 11 100: the stop was certainly before the restart, and the booking is inside the window.
         let mut before = rows.clone();
         before.last_mut().unwrap()["host_after_ns"] = json!(11_099);
         assert_eq!(classify_raw(1_200, 1_250, &before, 5_000), Cell::A, "a stop pair ending one ns before the bound is cell A");
+    }
+
+    /// The base trace without its resumed row, the overflow result's predecessor `samples(1_050, 1_060)` asking for `request` samples and returning 1 000, and a complete stop pair after the booking.
+    fn trace_with_stop_pair(request: u64) -> Vec<Json> {
+        let mut rows = trace();
+        let _ = rows.pop();
+        rows[3]["request_samples"] = json!(request);
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_202, "result": null }));
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_203, "host_after_ns": 1_204, "result": null }));
+        rows
+    }
+
+    #[test]
+    fn s9_measures_its_window_from_the_call_that_may_have_requested_the_restart() {
+        // V2 (Sol): UHD can request the restart while it fills a multi-packet receive, return the partial samples and cache the overflow for the next call. The call before the overflow result asked for 2 000 and
+        // returned 1 000: the restart may be dated from its start (1 050), not from the result call's (1 100). A booking ending at 1 780 is inside the window of the result call (1 100 + 700 = 1 800)
+        // and not inside the window of the earlier call (1 050 + 700 = 1 750).
+        assert_eq!(classify_raw(1_200, 1_780, &trace_with_stop_pair(1_000), 700), Cell::A, "a full predecessor: the result call dates the restart");
+        assert_eq!(classify_raw(1_200, 1_749, &trace_with_stop_pair(2_000), 700), Cell::A, "a partial predecessor: a booking inside its window is still A");
+        assert_eq!(
+            classify_raw(1_200, 1_780, &trace_with_stop_pair(2_000), 700),
+            Cell::Inconclusive(S9_NEAR_RESTART),
+            "a partial predecessor dates the restart, and the booking ends after its window"
+        );
+        // The stop pair's own deadline follows the same anchor: restart 2 010 000 less the margin 2 000 000 is 10 000 after the call began.
+        let mut late_stop = trace_with_stop_pair(2_000);
+        late_stop.last_mut().unwrap()["host_after_ns"] = json!(1_050 + 10_000);
+        assert_eq!(classify_raw(1_200, 1_249, &late_stop, 5_000), Cell::Inconclusive(S9_NEAR_RESTART), "the stop pair ends at the earliest restart dated from the partial call");
+        late_stop.last_mut().unwrap()["host_after_ns"] = json!(1_050 + 9_999);
+        assert_eq!(classify_raw(1_200, 1_249, &late_stop, 5_000), Cell::A);
+    }
+
+    #[test]
+    fn s9_a_predecessor_that_records_no_request_size_cannot_be_placed() {
+        // V2 (Sol): a `samples` call before the overflow result with no `request_samples` cannot be shown to be a full call.
+        let mut rows = trace_with_stop_pair(1_000);
+        rows[3].as_object_mut().unwrap().remove("request_samples");
+        assert_eq!(classify_raw(1_200, 1_210, &rows, 500), Cell::Inconclusive(S9_NO_REQUEST));
+        // A predecessor that is not a `samples` call (a timeout, which UHD caches nothing from) leaves the result call as the date.
+        let mut timeout = trace_with_stop_pair(1_000);
+        timeout[3] = recv(1_050, 1_060, json!({ "kind": "timeout" }));
+        assert_eq!(classify_raw(1_200, 1_780, &timeout, 700), Cell::A);
+    }
+
+    #[test]
+    fn s9_a_booking_inside_the_backlog_is_b_whatever_the_predecessor_records_and_the_row_names_the_requesting_call() {
+        // W2: only cell A is judged from the requesting call, so a B trace whose predecessor records no request size is still B.
+        let mut rows = trace();
+        rows[3].as_object_mut().unwrap().remove("request_samples");
+        assert_eq!(classify(1_040, 1_050, &rows), Cell::B);
+        // W6: the stamp the window counts from, for the output row: the result call's (1 100) after a full predecessor, the predecessor's (1 050) after a short one, none without a request size.
+        assert_eq!(s9_requested_stamp(&trace_with_stop_pair(1_000), STALL_NS), Some(1_100));
+        assert_eq!(s9_requested_stamp(&trace_with_stop_pair(2_000), STALL_NS), Some(1_050));
+        assert_eq!(s9_requested_stamp(&rows, STALL_NS), None);
+    }
+
+    #[test]
+    fn s9_a_resumed_stream_is_named_before_an_incomplete_stop_pair() {
+        // W3: a samples call begun before the booking ended, and one stop: the restart had resumed, which is the reason to read.
+        let mut rows = trace_with_stop_pair(1_000);
+        let _ = rows.pop();
+        rows.push(samples(1_300, 1_310));
+        assert_eq!(classify_raw(1_200, 1_350, &rows, 500), Cell::Inconclusive(S9_RESUMED));
+    }
+
+    #[test]
+    fn s9_a_stop_pair_of_one_stop_is_not_cell_a() {
+        // V5 (Sol): the overrun's stop is a pair (the second clears the restart: `rx_stop_overrun_clear`); one successful stop does not establish it.
+        let mut rows = trace_with_stop_pair(1_000);
+        assert_eq!(classify_raw(1_200, 1_210, &rows, 500), Cell::A, "the pair");
+        let _ = rows.pop();
+        assert_eq!(classify_raw(1_200, 1_210, &rows, 500), Cell::Inconclusive(S9_ONE_STOP), "one stop");
+    }
+
+    #[test]
+    fn s9_the_booking_window_boundary_decides_cell_a_through_the_verdict_path() {
+        // OVR T5b, through the judge: at 10 MS/s with UHD's 50 ms restart and the recorded packet 1 996 the window is
+        // 50 000 000 - 3 199 600 - 2 000 000 = 44 800 400 ns after the result call began. A booking that ends one nanosecond inside
+        // it is cell A and one that ends on it is `Inconclusive(S9_NEAR_RESTART)` (the classifier's rule is strict: `post < before +
+        // window`), each with a successful stop pair inside its own deadline and no intervening samples. The packet and the
+        // synthetic restart come in as the production path hands them; the fake rehearsal that obtains the packet from a run is A3's.
+        let restart_after = UHD_OVERRUN_RESTART_DELAY_NS;
+        let plan = S9Plan { rate_hz: 10_000_000, stall_ms: 0, after_ms: 0, restart_after_ns: restart_after, retune: false, target: S9Target::A };
+        let mut rows = trace();
+        let _ = rows.pop(); // the resumed row would begin before the stop pair's end
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_210, "result": null }));
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_210, "result": null }));
+        for row in rows.iter_mut().filter(|row| row["call"] == "rx_recv") {
+            row["packet_samples"] = json!(1_996);
+        }
+        let result_before = 1_100;
+        // Through `s9_judge`, which computes the window from the recorded packet: a window one ns too large would call the edge booking A.
+        let (window, inside) = s9_judge(1_200, result_before + 44_800_399, &rows, STALL_NS, 2_000, &plan, true);
+        assert_eq!(window, 44_800_400, "the window the judge computed");
+        assert_eq!(inside, Cell::A, "a booking one ns inside the window");
+        assert!(!matches!(s9_verdict(&inside, &S9Trial::default()), Verdict::Inconclusive(_)), "a cell A is judged, not open");
+        for post in [result_before + 44_800_400, result_before + 44_800_401] {
+            let (_, beyond) = s9_judge(1_200, post, &rows, STALL_NS, 2_000, &plan, true);
+            assert_eq!(beyond, Cell::Inconclusive(S9_NEAR_RESTART), "a booking ending on or past the window is near the restart (post {post})");
+            assert_eq!(s9_verdict(&beyond, &S9Trial::default()), Verdict::Inconclusive(S9_NEAR_RESTART.to_owned()), "an open cell is an INCONCLUSIVE verdict, not a FAIL");
+        }
+    }
+
+    #[test]
+    fn s9_the_window_is_judged_from_the_recorded_packet_and_a_trace_without_one_is_open() {
+        // `s9_judge` is the production path from the probe's rows to the window and the cell. A 1 000-sample packet at 1 MS/s with a 2 000-sample block is a
+        // 4 ms wait, so the window against the fake's 140 ms restart is 140 000 000 - 4 000 000 - 2 000 000 = 134 000 000 ns (the constant 1 996 gives 133 004 000).
+        let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 0, after_ms: 0, restart_after_ns: 140_000_000, retune: false, target: S9Target::A };
+        let mut rows = trace();
+        let _ = rows.pop();
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_210, "result": null }));
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_210, "result": null }));
+        for row in rows.iter_mut().filter(|row| row["call"] == "rx_recv") {
+            row["packet_samples"] = json!(1_000);
+        }
+        // The first row is the one read: a later `rx_recv` row naming another packet does not move the window.
+        rows.iter_mut().rfind(|row| row["call"] == "rx_recv").unwrap()["packet_samples"] = json!(1_996);
+        assert_eq!(s9_recorded_packet(&rows), Some(1_000));
+        let (window, cell) = s9_judge(1_200, 1_250, &rows, STALL_NS, 2_000, &plan, true);
+        assert_eq!(window, 134_000_000, "the window follows the recorded packet");
+        assert_eq!(cell, Cell::A);
+        // No row records a packet size: the window cannot be computed and the cell is open, whatever the stamps say.
+        let mut bare = rows.clone();
+        for row in bare.iter_mut() {
+            if let Some(object) = row.as_object_mut() {
+                object.remove("packet_samples");
+            }
+        }
+        assert_eq!(s9_recorded_packet(&bare), None);
+        assert_eq!(s9_judge(1_200, 1_250, &bare, STALL_NS, 2_000, &plan, true), (0, Cell::Inconclusive(S9_NO_PACKET)));
+        // A recorded 0 is a packet size (unknown: the block is the wait), not a missing one.
+        for row in rows.iter_mut().filter(|row| row["call"] == "rx_recv") {
+            row["packet_samples"] = json!(0);
+        }
+        assert_eq!(s9_judge(1_200, 1_250, &rows, STALL_NS, 2_000, &plan, true).0, 133_000_000, "an unknown packet: the 5 ms block wait");
     }
 
     #[test]
@@ -1211,6 +1403,7 @@ mod tests {
         let mut outside = trace();
         outside.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_199, "host_after_ns": 1_205, "result": "an earlier stop" }));
         outside.push(ok.clone());
+        outside.push(ok.clone());
         outside.push(json!({ "call": "rx_start", "stream": 0, "at": 0, "host_before_ns": 1_290, "host_after_ns": 1_295, "result": null }));
         outside.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_300, "host_after_ns": 1_310, "result": "a later stop" }));
         assert_eq!(classify_raw(1_200, 1_210, &outside, WINDOW_NS), Cell::A, "a failed stop outside the pair is not the pair's");
@@ -1223,6 +1416,7 @@ mod tests {
         let mut rows = trace();
         *rows.last_mut().unwrap() = samples(1_260, 1_270);
         rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_280, "result": null }));
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_280, "result": null }));
         // Post 1 210 < 1 100 + 5 000 = 6 100 and stop end 1 280 < 11 100: without the resumed rule this would be A; the samples row's before
         // 1 260 < max(1 210, 1 280) = 1 280 decides it RESUMED.
         assert_eq!(classify_raw(1_200, 1_210, &rows, 5_000), Cell::Inconclusive(S9_RESUMED), "a samples call begun before the stop pair ended is the restart resuming");
@@ -1234,6 +1428,7 @@ mod tests {
         // row at 1 300 begins after the stop end: the resumed rule does not read the successor's own data.
         let mut rows = trace();
         let _ = rows.pop();
+        rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_280, "result": null }));
         rows.push(json!({ "call": "rx_stop", "stream": 0, "host_before_ns": 1_201, "host_after_ns": 1_280, "result": null }));
         rows.push(json!({ "call": "rx_start", "stream": 0, "at": 0, "host_before_ns": 1_290, "host_after_ns": 1_295, "result": null }));
         rows.push(samples(1_300, 1_310));
@@ -1484,18 +1679,25 @@ mod tests {
 
     #[test]
     fn s9_window_and_span_come_from_the_block_the_rate_and_the_restart_delay() {
-        // span = block * 1e9 / rate, rounded up, plus the 3 ms delivery allowance (rx.rs `quiet_span`).
-        // 2 000 * 1e9 / 10e6 = 200 000; + 3 000 000 = 3 200 000.
-        assert_eq!(s9_span_ns(2_000, 10_000_000), 3_200_000, "2 000 samples at 10 MS/s");
-        // 2 000 * 1e9 / 100e6 = 20 000; + 3 000 000 = 3 020 000.
-        assert_eq!(s9_span_ns(2_000, 100_000_000), 3_020_000, "2 000 samples at 100 MS/s");
-        // 65 536 * 1e9 / 1e6 = 65 536 000; + 3 000 000 = 68 536 000.
-        assert_eq!(s9_span_ns(65_536, 1_000_000), 68_536_000, "65 536 samples at 1 MS/s");
+        // span = the Module's receive wait (RM-17's w): min(block, packet) samples at the rate, rounded up, plus the 3 ms delivery
+        // allowance, at most 100 ms; the block alone when the recorded packet is 0 (unknown).
+        // 1 996 * 1e9 / 10e6 = 199 600; + 3 000 000 = 3 199 600.
+        assert_eq!(measurement::receive_wait_ns(2_000, 1_996, 10_000_000), 3_199_600, "a 1 996-sample packet at 10 MS/s");
+        // 1 996 * 1e9 / 100e6 = 19 960; + 3 000 000 = 3 019 960.
+        assert_eq!(measurement::receive_wait_ns(2_000, 1_996, 100_000_000), 3_019_960, "a 1 996-sample packet at 100 MS/s");
+        // the block drops out with a known packet: 1 996 * 1e9 / 1e6 = 1 996 000; + 3 000 000 = 4 996 000.
+        assert_eq!(measurement::receive_wait_ns(65_536, 1_996, 1_000_000), 4_996_000, "65 536 samples at 1 MS/s, packet 1 996");
+        assert_eq!(measurement::receive_wait_ns(500, 1_996, 1_000_000), 3_500_000, "a 500-sample block is shorter than the packet");
+        assert_eq!(measurement::receive_wait_ns(2_000, 1_000, 1_000_000), 4_000_000, "a device reporting a 1 000-sample packet");
+        assert_eq!(measurement::receive_wait_ns(2_000, 0, 10_000_000), 3_200_000, "an unknown packet falls back to the block: 2 000 samples at 10 MS/s");
+        assert_eq!(measurement::receive_wait_ns(65_536, 0, 1_000_000), 68_536_000, "an unknown packet, 65 536 samples at 1 MS/s");
         // the window = restart - span - the 2 ms margin.
-        // 50 000 000 - 3 020 000 - 2 000 000 = 44 980 000.
-        assert_eq!(s9_booking_window_ns(50_000_000, 3_020_000), 44_980_000, "UHD's 50 ms restart less a 100 MS/s span");
-        // 140 000 000 - 5 000 000 - 2 000 000 = 133 000 000.
-        assert_eq!(s9_booking_window_ns(140_000_000, 5_000_000), 133_000_000, "the fake's 140 ms restart less a 5 ms span");
+        // 50 000 000 - 3 019 960 - 2 000 000 = 44 980 040.
+        assert_eq!(s9_booking_window_ns(50_000_000, 3_019_960), 44_980_040, "UHD's 50 ms restart less a 100 MS/s span");
+        // 50 000 000 - 3 199 600 - 2 000 000 = 44 800 400.
+        assert_eq!(s9_booking_window_ns(50_000_000, 3_199_600), 44_800_400, "UHD's 50 ms restart less a 10 MS/s span");
+        // 144 996 000 - 4 996 000 - 2 000 000 = 138 000 000.
+        assert_eq!(s9_booking_window_ns(144_996_000, 4_996_000), 138_000_000, "the fake's restart (G + w) less its span");
         // 5 000 000 - 3 000 000 - 2 000 000 = 0: the margin exactly uses up the slack.
         assert_eq!(s9_booking_window_ns(5_000_000, 3_000_000), 0, "a restart one span plus the margin away leaves no window");
         // 5 000 001 - 3 000 000 - 2 000 000 = 1: one nanosecond of slack is the window.
@@ -1659,12 +1861,14 @@ mod tests {
             post_stamp_ns: 1_210,
             window_ns: 500,
             result_ns: Some((1_100, 1_110)),
+            requested_ns: Some(1_050),
             rows: 6,
         };
         let row = trial_row(&plan, &outcome);
         assert_eq!(row["result_before_ns"], 1_100, "the row prints the result's before stamp: {row}");
         assert_eq!(row["result_after_ns"], 1_110, "the row prints the result's after stamp: {row}");
         assert_eq!(row["window_ns"], 500, "the row prints the booking window it was judged against: {row}");
+        assert_eq!(row["requested_ns"], 1_050, "and the start of the call the window counts from: {row}");
         assert_eq!(row["sequence_events"], 3, "the row prints every sequence event the Run delivered: {row}");
         assert_eq!(row["sequence_overflows"], 1, "the row prints the successor's first-block sequence count: {row}");
         let none = S9Outcome { result_ns: None, ..outcome };

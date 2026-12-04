@@ -1499,7 +1499,7 @@ grep -h 'S2 trial' ~/.cache/ezsdr-bench/$(date +%F)/hw_s2_throughput_repeats.$BO
 
 ### 4. S4 `hw_s4_overflow_gap`（D5．受信のみ，att 不要．約 30 分 / 台，estimate．期限は計画の 1.25 倍 + 15 分）
 
-問い：overflow からの再開後の時間（restart-after-resume：record の INFERRED の高め側の推定）は rate 1/10/25/50/100/200 MS/s で安定か（owner の基準 (max − min)/max ≤ 0.5），最大は D5 の 140 ms を超えるか，stall の長さ（0.1/0.5/2 s，100 MS/s）に依存するか．各 cell は 20 trial．stall は record と同じ（1 MS/s 20 s，10 MS/s 2 s，25 MS/s 1 s，50・100・200 MS/s 0.5 s）．
+問い：overflow からの再開後の時間（restart-after-resume：reader が再開した instant（Provider が stall の sleep の後に書く `rx_stall` の行の `resumed`）から，gap の次の最初の sample まで）は rate 1/10/25/50/100/200 MS/s で安定か（owner の基準 (max − min)/max ≤ 0.5），各 cell の最大はその cell 自身の D5 の bound（G = 140 ms に，その stream の receive wait w を足したもの：1 packet と 3 ms の allowance，100 ms まで．RM-17）を超えるか，stall の長さ（0.1/0.5/2 s，100 MS/s）に依存するか．各 cell は 20 trial．stall は record と同じ（1 MS/s 20 s，10 MS/s 2 s，25 MS/s 1 s，50・100・200 MS/s 0.5 s）．
 
 ```sh
 hw hw_s4_overflow_gap
@@ -1507,12 +1507,12 @@ grep -h 'S4 decision\|S4 stop\|EZSDR-INFRA' ~/.cache/ezsdr-bench/$(date +%F)/hw_
 grep -h 'S4 trial' ~/.cache/ezsdr-bench/$(date +%F)/hw_s4_overflow_gap.$BOARD.log                            # trial ごと
 ```
 
-- trial の行：rate，stall，outcome，overflow の数，gap（`gap_ns`：stall 中の損失も含む全体），`restart_after_resume_ns`（無ければ理由）．
-- 決定の行：cell ごとに min・median・max と (max − min)/max と基準を満たしたか；`D5 bound`（rate の cell 全体の最大，整数 ms への切り上げ，140 ms 以下か超えるか）；`D5 bound (sweep cells)`（stall の掃引の cell 全体の最大，同じ判定：140 ms 以下か超えるか，掃引の cell が incomplete なら `INCONCLUSIVE`）；`stall length at <sweep の rate> MS/s`（既定は 100 MS/s，`EZSDR_S4_STALL_RATE_HZ` で変えるとその rate．その rate の cell ごとの stall の median・max）．計画した 20 trial が complete（overflow がちょうど 1 回，gap が全部読めた，restart の時間がある）でない cell は `INCONCLUSIVE`．**100 MS/s の 0.1 s の stall は socket buffer（INFERRED で 50 MB）の fill 時間（約 125 ms）より短く，overflow しない（Incomplete → INCONCLUSIVE）かもしれない**：それ自体が結果で，stall の長さの行にそう出る．
+- trial の行：rate，stall，outcome，overflow の数，gap（`gap_ns`：stall 中の損失も含む全体），`restart_after_resume_ns`（無ければ理由），`packet_samples` と `block_len`（その Run の `first_rx_block` の行が記録した値．cell の w はこの 2 つから作る．記録が無い trial は Incomplete）．
+- 決定の行：cell ごとに min・median・max と (max − min)/max と基準を満たしたか；`D5 bound`（rate の cell 全体の最大と整数 ms への切り上げ，そして**各 trial をその cell 自身の bound（G + w）と比べて余裕が最も小さい cell**とその値（ns まで）：bound 以下か超えるか．最大の値が大きい cell が通っても，小さい値の cell が自分の bound を超えていれば `above`）；`D5 bound (sweep cells)`（stall の掃引の cell 全体，同じ判定．掃引の cell が incomplete なら `INCONCLUSIVE`）；`stall length at <sweep の rate> MS/s`（既定は 100 MS/s，`EZSDR_S4_STALL_RATE_HZ` で変えるとその rate．その rate の cell ごとの stall の median・max）．計画した 20 trial が complete（overflow がちょうど 1 回，gap が全部読めた，restart の時間がある）でない cell は `INCONCLUSIVE`．**100 MS/s の 0.1 s の stall は socket buffer（INFERRED で 50 MB）の fill 時間（約 125 ms）より短く，overflow しない（Incomplete → INCONCLUSIVE）かもしれない**：それ自体が結果で，stall の長さの行にそう出る．
 - 証拠の読み方：S4 の gap は capture の file からではなく，test 専用の記録 link を通して公表済み block header から読む（S9 と同じ形．Sink と同じ kernel の `ContinuityBuilder` で，Run 中に公表された header 全部を畳む．Sink の map と違い，1 sample の capture が終わった後も Run の終わりまで続き，link の drop は入らない：Provider が公表したものを測るため）．Spec の Sink が書くのは 1 sample（`OVERFLOW_CAPTURE_SAMPLES`）だけなので，どの rate でも大きい file は書かれず，既定の 4 GB の `--tmpfs` は遥かに足りる（`EZSDR_BENCH_TMPFS=12g` は要らない）．
-- trial が Incomplete（cell の決定の行は `INCONCLUSIVE`．failed の Run ではない）になるのは，Run の期限までに `overflow_restart` の gap が 1 つも公表されなかったとき，overrun の報告がちょうど 1 つでないとき，または gap と報告が一致しないとき．`restart_after_resume_reason` に理由が出るのは restart-after-resume の推定そのものが作れなかったときだけで，それ以外は trial の `class`，`overflow_count`，`gaps` を読む．
+- trial が Incomplete（cell の決定の行は `INCONCLUSIVE`．failed の Run ではない）になるのは，Run の期限までに `overflow_restart` の gap が 1 つも公表されなかったとき，overrun の報告がちょうど 1 つでないとき，gap と報告が一致しないとき，または Run の `timing` に `rx_stall` の行（`resumed`）が無いか，その行や `first_rx_block` の行に必要な欄（`packet_samples`，`block_len`）が欠けているとき．`restart_after_resume_reason` に理由が出るのは restart-after-resume の推定そのものが作れなかったときだけで，それ以外は trial の `class`，`overflow_count`，`gaps` を読む．
 - どの rate でも `EZSDR-INFRA: ... RS-8a` が出たら止める：盤の電源を入れ直し owner へ．2026-11-16 と 2026-11-18 の run では，2 回の RS-8a の timeout のあと process が SIGSEGV で終わった（観測）．kernel log は fault を libuhd の `multi_usrp_rfnoc.cpp` の 1 つの ip に置く（INFERRED：abandoned の step の後の UHD の exit 時の teardown の crash で，Sink や Module の欠陥ではない）．
-- 条件を超えて一般化しない：1 channel，1 GHz，受信のみ，host は H0．**restart-after-resume は stall の始まりを推定で置く高め側の値で，RM-17 の定義（overrun の instant `f` から）ではない**．140 ms は profile の `overflow_restart_gap_ns` で，4b の後の bench まで provisional（KL-15）：owner Q4 により，140 ms を超えた cell は owner へ戻し，値を上げるか KL を書く．
+- 条件を超えて一般化しない：1 channel，1 GHz，受信のみ，host は H0．**restart-after-resume は reader が再開した instant（記録された `rx_stall` の行）から測る**（以前は最初の sample から stall の長さを足して推定しており，block 長の分だけ高め側にずれた：2026-12-02 の bench の 157.8 ms などの値はその推定で，この runbook で取り直す）．RM-17 の bound は G + w（再開の後，最も遅くて）で，record の値は各 trial の restart-after-resume から**その cell の w を引いた**最大（0 で飽和）．140 ms は profile の `overflow_restart_gap_ns` = G で，bench の再実行まで provisional（KL-15）：owner Q4 により，自分の bound（G + w）を超えた cell は owner へ戻し，値を上げるか KL を書く．
 
 ### 5. T200：200 MS/s の送信，bare UHD と Module（D2・KL-5．TX あり．約 50 分 / 設定 / 台，estimate）
 

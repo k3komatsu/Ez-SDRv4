@@ -683,7 +683,7 @@ class EasyApi(unittest.TestCase):
         return profile
 
     def spaced_overflows(self) -> dict:
-        """Four ``rx_overflow`` faults 1, 300, 600 and 900 ms into the Run, far enough apart that each is reported on its own block (x3xx's restart gap is 140 ms)."""
+        """Four ``rx_overflow`` faults 1, 300, 600 and 900 ms into the Run, far enough apart that each is reported on its own block (x3xx's restart bound is 140 ms plus one packet's wait, 145 ms at 1 MS/s)."""
         return {"sim.faults": [{"at_ns": ms * 1_000_000, "fault": "rx_overflow", "target": "radio"} for ms in (1, 300, 600, 900)]}
 
     def counted(self, manifest: dict, kind: str) -> list:

@@ -281,7 +281,7 @@ pub fn decimation(mcr: u64, rate: f64) -> Option<u64> {
 /// its time was set.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FakeFault {
-    /// An overrun: the receive stream skips the profile's `overflow_restart_gap_ns` (`x3xx::timing`) and reports `Overflow`.
+    /// An overrun: the receive stream skips the profile's `overflow_restart_gap_ns` (`x3xx::timing`) plus the wait the call that finds it was handed (RM-17: G + w, UR-33) and reports `Overflow`.
     Overflow(Duration),
     /// UHD's queued restart overtakes the stop (UR-17, UR-18): after an overrun (a scripted `Overflow` or a behind overflow), until a sample of its restart
     /// has been returned, the first `rx_stop` leaves the stream running from its restart, and the next `rx_stop` clears it, as does any stop once the
@@ -544,6 +544,15 @@ impl RxStreamer {
 /// UR-33, MR-35: the tick the head of a receive start (or an overrun restart) at `at` runs to. The decimation is the master-clock ticks a sample.
 fn rx_head_until(at: i64, ratio: i64) -> i64 {
     at + ezsdr_radio::x3xx::rx_fill_samples(ratio as u64) as i64 * ratio
+}
+
+/// An overrun's restart (RM-17, UR-33) and the tick its head runs to: `gap_ticks` after `from` (the stream's next sample for a scripted overrun, the device's now for a reader far behind), rounded up to a
+/// whole sample from `next`. `None` when any of it is past the range of a tick count, so that the caller refuses the call before it changes the stream.
+fn overflow_restart(next: i64, from: i64, gap_ticks: i64, ratio: i64) -> Option<(i64, i64)> {
+    let whole_samples = from.checked_add(gap_ticks)?.checked_sub(next)?.checked_add(ratio - 1)? / ratio;
+    let restart = next.checked_add(whole_samples.checked_mul(ratio)?)?;
+    let head = restart.checked_add((ezsdr_radio::x3xx::rx_fill_samples(ratio as u64) as i64).checked_mul(ratio)?)?;
+    Some((restart, head))
 }
 
 /// One chain's DDC (receive) or DUC (transmit) frequency state in the fake (UR-33): every change
@@ -1006,6 +1015,7 @@ struct Fake {
     tx_drains: BTreeMap<usize, Drain>,
     /// The shortest timeout an `rx_recv` was given.
     rx_min_timeout: Duration,
+    rx_max_timeout: Duration,
     /// What the device transmitted per transmit channel: at each start instant, its ratio
     /// and samples.
     tx_samples: BTreeMap<usize, BTreeMap<i64, (i64, Vec<Iq>)>>,
@@ -1160,6 +1170,7 @@ impl FakeDevice {
                 tx: BTreeMap::new(),
                 tx_drains: BTreeMap::new(),
                 rx_min_timeout: Duration::MAX,
+                rx_max_timeout: Duration::ZERO,
                 tx_samples: BTreeMap::new(),
                 tx_sends: 0,
                 tx_opens: 0,
@@ -1335,6 +1346,11 @@ impl FakeDevice {
         self.lock().rx_min_timeout
     }
 
+    /// The longest timeout any `rx_recv` was given.
+    pub fn max_recv_timeout(&self) -> Duration {
+        self.lock().rx_max_timeout
+    }
+
     /// Starts of burst without a time spec inside a burst (UR-22, RM-13's CORDIC reset).
     pub fn restarts(&self) -> u64 {
         self.lock().restarts
@@ -1377,7 +1393,7 @@ impl FakeDevice {
         (duration.as_nanos() as i128 * self.config.master_clock_rate as i128 / 1_000_000_000) as i64
     }
 
-    /// The profile's overflow restart gap in master-clock ticks (`x3xx::timing`).
+    /// The profile's overflow restart gap G in master-clock ticks (`x3xx::timing`); an overflow restart adds the wait of the call that found it (RM-17: G + w).
     fn restart_gap_ticks(&self) -> i64 {
         self.ticks_of(Duration::from_nanos(ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64))
     }
@@ -2048,6 +2064,7 @@ impl Device for FakeDevice {
             return RxRecv::Failed(DeviceError::failed(format!("fake: receive stream {stream} is not open")));
         }
         st.rx_min_timeout = st.rx_min_timeout.min(timeout);
+        st.rx_max_timeout = st.rx_max_timeout.max(timeout);
         let now = self.now(&st);
         // The stream's ratio: its first channel's rate (UHD's one rate per streamer).
         let ratio0 = st.rx[&stream].channels.first().and_then(|chan| st.settings[0].get(*chan)).map_or(1, |channel| self.ratio(channel.rate));
@@ -2096,11 +2113,16 @@ impl Device for FakeDevice {
             let block = n as i64 * ratio;
             match fault {
                 FakeFault::Overflow(_) => {
-                    let skip = (self.restart_gap_ticks() + ratio - 1) / ratio * ratio;
+                    // RM-17, UR-33: G plus the wait this call was handed, to the stream's next sample (UHD restarts after the call's packet wait, which `recv_timeout` hands as w).
+                    let Some((restart, head_until)) = overflow_restart(next, next, self.restart_gap_ticks().saturating_add(self.ticks_of(timeout)), ratio) else {
+                        // Past the range of a tick count: refused before the stream changes, and the fault stays armed.
+                        st.fired[index] = false;
+                        return RxRecv::Failed(DeviceError::failed("fake: an overflow restart past the end of the device's tick range"));
+                    };
                     let streamer = st.rx.get_mut(&stream).expect("checked");
-                    streamer.next = Some(next + skip);
+                    streamer.next = Some(restart);
                     streamer.restart = true;
-                    streamer.head_until = rx_head_until(next + skip, ratio);
+                    streamer.head_until = head_until;
                     return RxRecv::Overflow { out_of_sequence: false };
                 }
                 FakeFault::SequenceError(_) => {
@@ -2136,12 +2158,14 @@ impl Device for FakeDevice {
         }
         let end = next + n * ratio;
         if now - end > behind {
-            let gap_ticks = self.restart_gap_ticks();
-            let restart = next + ((now + gap_ticks - next + ratio - 1) / ratio) * ratio;
+            let gap_ticks = self.restart_gap_ticks().saturating_add(self.ticks_of(timeout));
+            let Some((restart, head_until)) = overflow_restart(next, now, gap_ticks, ratio) else {
+                return RxRecv::Failed(DeviceError::failed("fake: an overflow restart past the end of the device's tick range"));
+            };
             let streamer = st.rx.get_mut(&stream).expect("checked");
             streamer.next = Some(restart);
             streamer.restart = true;
-            streamer.head_until = rx_head_until(restart, ratio);
+            streamer.head_until = head_until;
             return RxRecv::Overflow { out_of_sequence: false };
         }
         drop(st);
@@ -2550,12 +2574,13 @@ impl Device for FakeDevice {
     }
 }
 
-/// The fake's restart after an overrun: the first tick of the stream's grid at or after `now` plus the profile's gap, from its cursor `next` (the fake's own formula).
+/// The fake's restart after an overrun: the first tick of the stream's grid at or after `now` plus the profile's gap plus the wait the call that found the overflow was handed (`timeout_ticks`),
+/// from its cursor `next` (the fake's own formula; RM-17: G + w).
 #[cfg(test)]
-pub(crate) fn restart_from(next: i64, now: i64) -> i64 {
+pub(crate) fn restart_from(next: i64, now: i64, timeout_ticks: i64) -> i64 {
     let ratio = 200; // 200 MHz master clock / 1 MS/s: one sample is 200 ticks.
     let gap_ticks = ezsdr_radio::x3xx::timing().overflow_restart_gap_ns * 200_000_000 / 1_000_000_000;
-    next + (now + gap_ticks - next + ratio - 1) / ratio * ratio
+    next + (now + gap_ticks + timeout_ticks - next + ratio - 1) / ratio * ratio
 }
 
 #[cfg(test)]
@@ -3080,7 +3105,8 @@ mod tests {
             device.rx_open(0, &[0]).unwrap();
             let at = ms(5);
             device.rx_start(0, at).unwrap();
-            let gap_ticks = ezsdr_radio::x3xx::timing().overflow_restart_gap_ns * 200_000_000 / 1_000_000_000;
+            // G + the 100 ms the call that finds the overflow is handed (RM-17, UR-33).
+            let gap_ticks = ezsdr_radio::x3xx::timing().overflow_restart_gap_ns * 200_000_000 / 1_000_000_000 + ms(100);
             let mut seen = 0;
             let mut cursor = at;
             let mut overrun_now = None;
@@ -3129,6 +3155,97 @@ mod tests {
         overrun_case(true);
     }
 
+    /// T8 (OVR A2): the fake restarts at the first sample of the stream's grid at or after `next + G + the timeout the call was handed` (scripted overflow) or `now + G + that timeout`
+    /// (the reader behind), at 1 MS/s on the 200 MHz root (200 ticks a sample, G = 28 000 000 ticks). The literals are G + the timeout in ticks, rounded up to a sample: 1 ms 28 200 000, 5 ms
+    /// 29 000 000, 100 ms 48 000 000, 1.0001 ms (200 020 ticks) 28 200 200; behind at 300 ms (60 000 000 ticks): + 28 200 000, + 48 000 000. The head follows the restart sample.
+    #[test]
+    fn ur_33_the_fakes_restart_is_the_gap_plus_the_wait_the_call_was_handed() {
+        let cases: [(bool, Duration, i64); 6] = [
+            (true, Duration::from_millis(1), 28_200_000),
+            (true, Duration::from_millis(5), 29_000_000),
+            (true, Duration::from_millis(100), 48_000_000),
+            (true, Duration::from_nanos(1_000_100), 28_200_200),
+            (false, Duration::from_millis(1), 88_200_000),
+            (false, Duration::from_millis(100), 108_000_000),
+        ];
+        for (scripted, timeout, restart) in cases {
+            let faults = if scripted { vec![FakeFault::Overflow(Duration::ZERO)] } else { Vec::new() };
+            let device = manual(FakeConfig { faults, ..FakeConfig::default() });
+            participant(&device, move |device| {
+                zero_start(&device, &[0]);
+                if !scripted {
+                    device.set_time(ms(300));
+                }
+                assert_eq!(device.rx_recv(0, 100, timeout, false), RxRecv::Overflow { out_of_sequence: false }, "scripted {scripted}, timeout {timeout:?}: the overflow");
+                device.set_time(restart + ms(5));
+                match device.rx_recv(0, 100, Duration::from_millis(1), false) {
+                    RxRecv::Samples { first_tick, .. } => assert_eq!(first_tick, restart, "scripted {scripted}, timeout {timeout:?}: the first sample after the restart"),
+                    other => panic!("scripted {scripted}, timeout {timeout:?}: the restart's samples: {other:?}"),
+                }
+            });
+        }
+    }
+
+    /// T22 (OVR A2, the fake half): the wait reaches the fake as nanoseconds, floored to ticks. At 1.92 MS/s on a 184.32 MHz root (96 ticks a sample, G = 25 804 800 ticks) the 4 039 584 ns that
+    /// `recv_timeout` hands for w = 744 576 ticks (4 039 583 1/3 ns, rounded up) is exactly 744 576 ticks, so the restart is G + w = 26 549 376 ticks = sample 276 556.
+    #[test]
+    fn ur_33_the_fakes_restart_comes_from_the_handed_wait_at_184_32_mhz() {
+        let device = manual(FakeConfig { master_clock_rate: 184_320_000, rx_packet: Some(1_996), faults: vec![FakeFault::Overflow(Duration::ZERO)], ..FakeConfig::default() });
+        participant(&device, |device| {
+            device.set_time_now(0).unwrap();
+            device.apply(Dir::Rx, 0, &Settings { rate: Some(1.92e6), ..Settings::default() }).unwrap();
+            device.rx_open(0, &[0]).unwrap();
+            device.rx_start(0, 0).unwrap();
+            assert_eq!(device.rx_recv(0, 100, Duration::from_nanos(4_039_584), false), RxRecv::Overflow { out_of_sequence: false });
+            device.set_time(26_549_376 + 96 * 4_000);
+            match device.rx_recv(0, 100, Duration::from_millis(1), false) {
+                RxRecv::Samples { first_tick, .. } => assert_eq!(first_tick, 26_549_376, "G + w on the 184.32 MHz root, sample 276 556"),
+                other => panic!("the restart's samples: {other:?}"),
+            }
+        });
+    }
+
+    /// T19 (OVR A2, the fake half): a two-channel streamer restarts at the same bound as a one-channel one, `G + w` = 144 996 samples at 1 MS/s with the 4 996 000 ns the wait is
+    /// (the packet 1 996). The real second channel's packet wait is not modelled (INFERRED, KL-15).
+    #[test]
+    fn ur_33_a_two_channel_overflow_restarts_at_the_same_bound() {
+        let device = manual(FakeConfig { rx_packet: Some(1_996), faults: vec![FakeFault::Overflow(Duration::ZERO)], ..FakeConfig::default() });
+        participant(&device, |device| {
+            zero_start(&device, &[0, 1]);
+            assert_eq!(device.rx_recv(0, 100, Duration::from_nanos(4_996_000), false), RxRecv::Overflow { out_of_sequence: false });
+            let restart = 144_996 * 200;
+            device.set_time(restart + ms(5));
+            match device.rx_recv(0, 100, Duration::from_millis(1), false) {
+                RxRecv::Samples { first_tick, samples } => assert_eq!((first_tick, samples.len()), (restart, 2), "both channels restart at G + w"),
+                other => panic!("the restart's samples: {other:?}"),
+            }
+        });
+    }
+
+    /// The paired device test of S12 (OVR A2): packets come one at a time, each waited for up to the timeout it was handed, so a second packet later than that timeout cuts a 4 000-sample
+    /// request after the first packet's 1 996 samples (UHD's `recv`; the fake's own per-packet model: `rx_latency` and the packet grid are per packet). The next call continues from sample 1 996.
+    #[test]
+    fn ur_33_a_late_second_packet_ends_the_call_at_the_handed_timeout() {
+        let device = manual(FakeConfig { rx_packet: Some(1_996), ..FakeConfig::default() });
+        participant(&device, |device| {
+            device.set_time_now(0).unwrap();
+            device.apply(Dir::Rx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
+            device.rx_open(0, &[0]).unwrap();
+            device.rx_start(0, 0).unwrap();
+            // At 2 ms the first packet (complete at 1.996 ms) is there; the second completes at 3.992 ms, 1.992 ms later than a 1 ms wait allows.
+            device.set_time(ms(2));
+            match device.rx_recv(0, 4_000, Duration::from_millis(1), false) {
+                RxRecv::Samples { first_tick, samples } => assert_eq!((first_tick, samples[0].len()), (0, 1_996), "the first packet only, not the whole request"),
+                other => panic!("the first packet: {other:?}"),
+            }
+            device.set_time(ms(4));
+            match device.rx_recv(0, 4_000, Duration::from_millis(1), false) {
+                RxRecv::Samples { first_tick, samples } => assert_eq!((first_tick, samples[0].len()), (1_996 * 200, 1_996), "the next call continues from sample 1 996"),
+                other => panic!("the second packet: {other:?}"),
+            }
+        });
+    }
+
     /// Sets `device`'s time to zero, opens `channels` as stream 0 at 1 MS/s and starts it at tick 0.
     fn zero_start(device: &FakeDevice, channels: &[usize]) {
         device.set_time_now(0).unwrap();
@@ -3140,11 +3257,36 @@ mod tests {
     }
 
     #[test]
+    fn ur_33_an_overflow_restart_past_the_end_of_device_time_fails_the_call_and_changes_nothing() {
+        // V4 (Sol): at 1 MS/s on the 200 MHz root G is 28 000 000 ticks and a 5 ms wait 1 000 000 more; a stream 28 500 000 ticks below the top of the tick range has room for G alone.
+        let near = (i64::MAX - 28_500_000) / 200 * 200;
+        // The scripted overrun: the restart is the stream's next sample plus G plus the wait the call was handed.
+        let device = manual(FakeConfig { faults: vec![FakeFault::Overflow(Duration::ZERO)], ..FakeConfig::default() });
+        participant(&device, move |device| {
+            device.set_time_now(near).unwrap();
+            device.apply(Dir::Rx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
+            device.rx_open(0, &[0]).unwrap();
+            device.rx_start(0, near).unwrap();
+            assert!(matches!(device.rx_recv(0, 100, Duration::from_millis(5), false), RxRecv::Failed(_)), "a restart past the range fails the call");
+            // Nothing changed: the fault is still armed, and a call handed 1 ms gets its overrun, restarted inside the range.
+            assert_eq!(device.rx_recv(0, 100, Duration::from_millis(1), false), RxRecv::Overflow { out_of_sequence: false });
+        });
+        // The reader far behind: the restart is dated from the device's now.
+        let device = manual(FakeConfig::default());
+        participant(&device, move |device| {
+            zero_start(&device, &[0]);
+            device.set_time(near);
+            assert!(matches!(device.rx_recv(0, 100, Duration::from_millis(5), false), RxRecv::Failed(_)), "a late reader's restart past the range fails the call");
+            assert_eq!(device.rx_recv(0, 100, Duration::from_millis(1), false), RxRecv::Overflow { out_of_sequence: false });
+        });
+    }
+
+    #[test]
     fn ur_33_a_restart_that_overtakes_the_first_stop_survives_it_and_the_second_clears_it() {
         // UR-17, UR-18: UHD posts an overrun's restart asynchronously and a stop synchronously into one action queue; a
         // stop that overtakes the queued START leaves the stream running from its restart, and the next stop clears it.
         let ratio = 200; // 200 MHz master clock / 1 MS/s: one sample is 200 ticks.
-        let restart = restart_from(0, 0); // The restart of a stream at tick 0, whole samples.
+        let restart = restart_from(0, 0, ms(1)); // The restart of a stream at tick 0, whole samples, after a call handed 1 ms.
         // 1. No knob: the stop clears the queued restart, and no sample follows it.
         {
             let device = manual(FakeConfig { faults: vec![FakeFault::Overflow(Duration::ZERO)], ..FakeConfig::default() });
@@ -3257,7 +3399,7 @@ mod tests {
             let device = manual(FakeConfig { faults: vec![FakeFault::RestartOvertakesStop], ..FakeConfig::default() });
             participant(&device, move |device| {
                 zero_start(&device, &[0]);
-                let restart = restart_from(0, ms(300)); // nothing was read before: the cursor is still 0, the reader 300 ms behind.
+                let restart = restart_from(0, ms(300), ms(1)); // nothing was read before: the cursor is still 0, the reader 300 ms behind.
                 device.set_time(ms(300));
                 assert_eq!(device.rx_recv(0, 100, Duration::from_millis(1), false), RxRecv::Overflow { out_of_sequence: false }, "the reader is behind");
                 device.rx_stop(0).unwrap();

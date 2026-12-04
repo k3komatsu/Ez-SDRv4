@@ -701,7 +701,7 @@ fn uhd_59_a_cut_overflow_reaches_the_manifest_and_marks_no_capture_alike() {
     // The shape first: the overrun reached each Provider, the Mock's row with the profile's
     // restart gap, and the UHD's counter once.
     let rows = section(&mock, "mock", "ezsdr.radio.mock.faults").as_array().expect("the Mock's fault rows");
-    assert_eq!((rows.len(), rows[0]["applied"].as_bool(), rows[0]["lost"].as_u64()), (1, Some(true), Some(gap_ns() as u64 / 1_000)), "the Mock's overrun applied with the profile's restart gap");
+    assert_eq!((rows.len(), rows[0]["applied"].as_bool(), rows[0]["lost"].as_u64()), (1, Some(true), Some(144_996)), "the Mock's overrun applied with the bound G + w (RM-17)");
     assert_eq!(section(&uhd, "usrp", "ezsdr.radio.uhd.stats")["rx_overflows"], 1, "the UHD received the report");
     assert_cut_overflow(&mock, "mock/rx/s0", 1_000, 20_000, true, "the Mock");
     assert_cut_overflow(&uhd, "usrp/rx/s0", 20_000, 40_000, false, "the UHD");

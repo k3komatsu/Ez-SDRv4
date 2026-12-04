@@ -279,7 +279,8 @@ fn s4a_an_injected_overflow_restart_begins_with_the_head() {
         let waveform = world.waveform(&ramp(WAVE));
         radio.push(burst(&radio, &world, waveform, TX_AT / 5, true));
         step(&world, &mut [&mut radio], T0);
-        step(&world, &mut [&mut radio], T0 + gap_ns() + 5_000_000 + 20_000 * 5 * d as i64);
+        // The fault at 5 ms restarts G + w later (RM-17: one 1 996-sample packet plus 3 ms), then a block: 9 ms past G and 100 us a D cover both at D 200 and D 25.
+        step(&world, &mut [&mut radio], T0 + gap_ns() + 9_000_000 + 20_000 * 5 * d as i64);
         let got = blocks(&radio, &world);
         let after = got.iter().find(|block| block.flags.bits() & BlockFlags::RESTARTED.bits() != 0).expect("a restarted block");
         assert!(after.flags.bits() & BlockFlags::GAP_BEFORE.bits() != 0 && after.first > 0, "the gap accounting is as before");

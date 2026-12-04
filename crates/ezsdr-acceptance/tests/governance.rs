@@ -1146,3 +1146,50 @@ mod rehearsal_wiring_tests {
         assert!(findings(&source(2, "let o = a_verdict_helper(&t); let p = trial_run(&t);", "rehearsal.finish();"), &[TWO]).is_empty(), "only names ending in _verdict or _outcome");
     }
 }
+
+/// OVR T23: the receive wait (RM-17's w, UR-17's wait) has one definition, `ezsdr_radio::x3xx::rx_wait_ticks` over `rx_span_ticks`. A private formula that
+/// every literal test would accept (the same arithmetic written twice) is found here; this scan is kept only beside the behavioural caller tests
+/// (`ur_17_the_receive_wait_without_a_cut_is_one_packet_plus_the_allowance`, `s9_window_and_span_come_from_the_block_the_rate_and_the_restart_delay`, `mr_3_the_x3xx_receive_wait_is_the_vocabulary_s_and_ideal_s_is_zero`, `mr_21_overrun_shape`,
+/// and for the tools `s4_decisions_judge_each_cell_against_its_own_bound_in_nanoseconds`, `an_overflow_record_reads_the_resume_and_w_from_a_completed_fake_run`, `s9_the_window_follows_the_recorded_packet_through_the_run_path_on_the_fake`).
+/// Each row: file, fn, the call its body must contain, the token sequences it must not.
+type WaitSite<'a> = (&'a str, &'a str, &'a [&'a str], &'a [&'a [&'a str]]);
+const WAIT_SITES: &[WaitSite<'static>] = &[
+    ("crates/ezsdr-radio/src/x3xx.rs", "rx_wait_ticks", &["rx_span_ticks", "("], &[&["div_ceil"], &["num", "(", ")"]]),
+    ("crates/ezsdr-radio/src/x3xx.rs", "rx_span_ticks", &["div_ceil"], &[]),
+    ("crates/ezsdr-radio-uhd/src/provider/rx.rs", "recv_timeout", &["x3xx", ":", ":", "rx_wait_ticks", "("], &[&["*", "stream", ".", "clock", ".", "n"]]),
+    ("crates/ezsdr-radio-uhd/src/provider/rx.rs", "quiet_span", &["x3xx", ":", ":", "rx_span_ticks", "("], &[&["*", "stream", ".", "clock", ".", "n"]]),
+    // A3: the bench tools take w from one function on a 1 ns root (`measurement::receive_wait_ns`), and every tool site calls it: S4's per-cell bound, the record's value (through the trial's `wait_ns`), S9's window
+    // (`s9_judge`) and the S9 plan the fake rehearses.
+    ("crates/ezsdr-radio-uhd/tests/common/measurement.rs", "receive_wait_ns", &["x3xx", ":", ":", "rx_wait_ticks", "("], &[&["div_ceil"]]),
+    ("crates/ezsdr-radio-uhd/tests/common/measurement.rs", "wait_ns", &["receive_wait_ns", "("], &[&["div_ceil"]]),
+    ("crates/ezsdr-radio-uhd/tests/common/measurement.rs", "summarize_overflow_gaps", &[".", "wait_ns", "("], &[&["div_ceil"]]),
+    ("crates/ezsdr-radio-uhd/tests/common/s4bench.rs", "s4_bound_ns", &["measurement", ":", ":", "receive_wait_ns", "("], &[&["div_ceil"]]),
+    ("crates/ezsdr-radio-uhd/tests/common/s9bench.rs", "s9_judge", &["measurement", ":", ":", "receive_wait_ns", "("], &[&["div_ceil"]]),
+    ("crates/ezsdr-radio-uhd/tests/common/s9bench.rs", "fake_restart_after_ns", &["measurement", ":", ":", "receive_wait_ns", "("], &[&["div_ceil"]]),
+    // A2: the Mock's profile hook and its one caller, the overrun branch (the Mock passes its own block and the X300's packet; `ideal` is 0).
+    ("crates/ezsdr-mock-radio/src/profile.rs", "rx_wait_ticks", &["x3xx", ":", ":", "rx_wait_ticks", "("], &[&["div_ceil"], &["*", "ratio"]]),
+    ("crates/ezsdr-mock-radio/src/lib.rs", "apply_rx_fault", &["profile", ".", "rx_wait_ticks", "("], &[&["div_ceil"]]),
+];
+
+#[test]
+fn the_receive_wait_has_one_definition() {
+    let root = workspace_root();
+    let mut found = Vec::new();
+    for (file, name, must, must_not) in WAIT_SITES {
+        let toks = tokens(&blank(&fs::read_to_string(root.join(file)).unwrap()));
+        let Some(body) = fn_body(&toks, name) else {
+            found.push(format!("{file}: no fn {name}"));
+            continue;
+        };
+        let body = &toks[body];
+        if !(0..body.len()).any(|i| must.iter().enumerate().all(|(k, text)| body.get(i + k).is_some_and(|tok| tok.text == *text))) {
+            found.push(format!("{file}: fn {name} does not contain `{}`", must.join(" ")));
+        }
+        for pattern in *must_not {
+            if (0..body.len()).any(|i| pattern.iter().enumerate().all(|(k, text)| body.get(i + k).is_some_and(|tok| tok.text == *text))) {
+                found.push(format!("{file}: fn {name} contains the private formula `{}`", pattern.join(" ")));
+            }
+        }
+    }
+    assert!(found.is_empty(), "the receive wait is defined once, in ezsdr_radio::x3xx:\n{}", found.join("\n"));
+}

@@ -19,7 +19,7 @@ use ezsdr_kernel::run::{Lease, RunState};
 use ezsdr_kernel::session::SessionAction;
 use ezsdr_kernel::spec::{Ident, Key};
 use ezsdr_kernel::stream::{BackPressure, BlockHeader, BlockRef, BurstEnd, ContinuityBuilder, ContinuityMap, DataLink, DataLinkDecl, Direction, DropCarry, PublishOutcome, StreamError};
-use ezsdr_kernel::time::{SampleClockRecord, TimePoint};
+use ezsdr_kernel::time::{Rational, SampleClockRecord, TimePoint};
 use ezsdr_radio::channels;
 use ezsdr_radio::device::Grid;
 use ezsdr_radio::measurement::{self as model, Condition, Device as DeviceRecord, Host, Load, Observation, Record, Rule, Source, StreamCondition, StreamRef, ValueRecord};
@@ -2579,7 +2579,17 @@ pub struct OverflowTrialEvidence {
     gaps: Vec<OverflowGap>,
     pub gap_ns: Option<u64>,
     pub restart_after_resume: OverflowRestartEstimate,
+    /// The packet and the block length the stream's first block was read with, as the Run recorded them (`first_rx_block`); `None` when it recorded none, which makes the trial `Incomplete`.
+    pub packet_samples: Option<u64>,
+    pub block_len: Option<u64>,
     sample_clock_rate_matches: bool,
+}
+
+impl OverflowTrialEvidence {
+    /// The receive wait of this trial's own stream (`receive_wait_ns` of its recorded packet and block) at `rate_hz`: the term RM-17's bound adds to G. `None` without a recorded packet or block.
+    pub fn wait_ns(&self, rate_hz: u64) -> Option<u64> {
+        Some(receive_wait_ns(self.block_len?, self.packet_samples?, rate_hz))
+    }
 }
 
 fn samples_to_ns_ceil(samples: u64, rate_hz: u64) -> Option<u64> {
@@ -2589,31 +2599,66 @@ fn samples_to_ns_ceil(samples: u64, rate_hz: u64) -> Option<u64> {
     u64::try_from((u128::from(samples) * 1_000_000_000).div_ceil(u128::from(rate_hz))).ok()
 }
 
-fn restart_after_resume_estimate(first_sample: i64, gap_start_sample: i64, gap_len: u64, rate_hz: u64, after_ms: u64, stall_ms: u64) -> OverflowRestartEstimate {
+/// The restart-after-resume time of one overflow trial (RM-17): the root tick of the first sample after the gap, less the root tick at which the reader resumed (the `rx_stall` row's `resumed`, UR-34),
+/// in ns and rounded up once, at the end; the stream's own SampleClock (`clock`: its origin and root ticks a sample) places the gap's end on the root. `reader_resume_sample` is the first sample at or
+/// after the resume, for the record only. A resume after the gap's end is `None` with its reason.
+fn restart_after_resume_estimate(gap_start_sample: i64, gap_len: u64, rate_hz: u64, resumed: i64, clock: &SampleClockRecord) -> OverflowRestartEstimate {
     let unavailable = |reason: String, gap_end_sample, reader_resume_sample| OverflowRestartEstimate { gap_end_sample, reader_resume_sample, nanoseconds: None, reason: Some(reason) };
-    let Some(duration_ms) = after_ms.checked_add(stall_ms) else {
-        return unavailable("reader-resume estimate duration overflow".to_owned(), None, None);
-    };
-    let Some(resume_offset) = u128::from(rate_hz).checked_mul(u128::from(duration_ms)).map(|samples| samples.div_ceil(1_000)).and_then(|samples| i64::try_from(samples).ok()) else {
-        return unavailable("reader-resume estimate sample conversion overflow".to_owned(), None, None);
-    };
     let Some(gap_end_sample) = i64::try_from(gap_len).ok().and_then(|len| gap_start_sample.checked_add(len)) else {
         return unavailable("overflow gap end sample overflow".to_owned(), None, None);
     };
-    let Some(reader_resume_sample) = first_sample.checked_add(resume_offset) else {
-        return unavailable("reader-resume estimate sample overflow".to_owned(), Some(gap_end_sample), None);
+    let Ok(origin) = clock.origin.ticks_in(clock.root) else {
+        return unavailable("the sample clock's origin is not on its root".to_owned(), Some(gap_end_sample), None);
     };
-    let Some(restart_samples) = gap_end_sample.checked_sub(reader_resume_sample) else {
-        return unavailable("restart-after-resume sample difference overflow".to_owned(), Some(gap_end_sample), Some(reader_resume_sample));
+    // A sample is num/den root ticks, so the gap's end is (origin * den + gap_end * num) / den on the root; the first sample at or after the resume is ceil((resumed - origin) * den / num).
+    let (num, den) = (i128::from(clock.root_ticks_per_tick.num()), i128::from(clock.root_ticks_per_tick.den()));
+    let resume_scaled = (i128::from(resumed) - i128::from(origin)) * den;
+    let Some(reader_resume_sample) = i64::try_from(-(-resume_scaled).div_euclid(num)).ok() else {
+        return unavailable("reader-resume sample conversion overflow".to_owned(), Some(gap_end_sample), None);
     };
-    if restart_samples < 0 {
-        // The stall starts after the first block is received, so this early estimate overstates restart-after-resume.
-        return unavailable(format!("gap ends {0} samples before the estimated reader resume", restart_samples.unsigned_abs()), Some(gap_end_sample), Some(reader_resume_sample));
+    // The difference in root ticks, times den; negative when the reader resumed after the gap's end.
+    let difference = i128::from(gap_end_sample) * num - resume_scaled;
+    if difference < 0 {
+        let samples_before = i128::from(reader_resume_sample) - i128::from(gap_end_sample);
+        return unavailable(format!("gap ends {samples_before} samples before the reader resume"), Some(gap_end_sample), Some(reader_resume_sample));
     }
-    match samples_to_ns_ceil(restart_samples as u64, rate_hz) {
+    // ns = root ticks * (1e9 / rate_hz) * den / num: a sample is 1e9 / rate_hz ns.
+    let nanoseconds = (rate_hz != 0).then(|| (difference as u128 * 1_000_000_000).div_ceil(rate_hz as u128 * num as u128)).and_then(|ns| u64::try_from(ns).ok());
+    match nanoseconds {
         Some(nanoseconds) => OverflowRestartEstimate { gap_end_sample: Some(gap_end_sample), reader_resume_sample: Some(reader_resume_sample), nanoseconds: Some(nanoseconds), reason: None },
         None => unavailable("restart-after-resume time conversion overflow".to_owned(), Some(gap_end_sample), Some(reader_resume_sample)),
     }
+}
+
+/// What the Provider's `timing` rows record of the stream and its stall (UR-17, UR-34): the root tick at which the reader resumed (the `rx_stall` row, written after the sleep), and the packet and
+/// the block length the stream's first block was read with (`first_rx_block`). A missing row or a field that is not an unsigned number is `None`; a recorded packet of 0 is a value (the packet is
+/// unknown, the block is the wait), a missing one is not.
+struct StallRows {
+    resumed: Option<i64>,
+    packet_samples: Option<u64>,
+    block_len: Option<u64>,
+}
+
+fn stall_rows(timing: &Json) -> StallRows {
+    let rows = timing.as_array().map(Vec::as_slice).unwrap_or_default();
+    let first = |what: &str| rows.iter().find(|row| row["what"] == what);
+    StallRows {
+        resumed: first("rx_stall").and_then(|row| row["resumed"].as_i64()),
+        packet_samples: first("first_rx_block").and_then(|row| row["packet_samples"].as_u64()),
+        block_len: first("first_rx_block").and_then(|row| row["block_len"].as_u64()),
+    }
+}
+
+/// The Provider's `timing` rows of a Run's Manifest; none when the Run never reached the Provider (a refused Run), so that a row-less Manifest is an `Incomplete` trial, not a panic.
+fn timing_rows(manifest: &Manifest) -> Json {
+    manifest.section(&super::usrp(), "ezsdr.radio.uhd.timing").cloned().unwrap_or_else(|| json!([]))
+}
+
+/// The receive wait `w` (RM-17, UR-17) in ns, rounded up: one packet at the rate plus the delivery allowance, at most 100 ms. `packet_samples` is the stream's packet as the Run recorded it (0, unknown,
+/// falls back to the block); the arithmetic is `x3xx::rx_wait_ticks` on a 1 ns root. The one definition of w for the bench tools (S4's bound, the record's value, S9's window).
+pub fn receive_wait_ns(block_len: u64, packet_samples: u64, rate_hz: u64) -> u64 {
+    let ratio = Rational::new(1_000_000_000, rate_hz.max(1)).expect("a positive ratio");
+    ezsdr_radio::x3xx::rx_wait_ticks(block_len, packet_samples, ratio, ezsdr_radio::x3xx::DELIVERY_ALLOWANCE_NS, ezsdr_radio::x3xx::RX_WAIT_MAX_NS).max(0) as u64
 }
 
 /// S6: the overrun event and the `overflow_restart` gap name one stream, one clock and one first lost sample.
@@ -2628,7 +2673,9 @@ fn overflow_event_agrees(event: &Json, gap: &OverflowGap, clocks: &[SampleClockR
     same_domain && stream_agrees && tick_agrees && source_agrees
 }
 
-fn extract_overflow_trial(events: &Json, artifacts: &Json, clocks: &[SampleClockRecord], rate_hz: u64, after_ms: u64, stall_ms: u64) -> OverflowTrialEvidence {
+/// One overflow Run's evidence: the delivered events, the published headers' map, the Run's sample clocks and the Provider's `timing` rows (`timing_rows`), which give the reader's resume instant and the
+/// stream's packet and block (UR-34, UR-17). A trial without the resume row, the packet or the block is `Incomplete`.
+fn extract_overflow_trial(events: &Json, artifacts: &Json, clocks: &[SampleClockRecord], rate_hz: u64, timing: &Json) -> OverflowTrialEvidence {
     let overflow_rows: Vec<_> = events.as_array().into_iter().flatten().filter(|event| event["kind"] == "radio.RX_OVERFLOW").collect();
     let payloads: Vec<_> = overflow_rows.iter().map(|event| ezsdr_radio::payloads::RxOverflowPayload::from_payload(&event["payload"]).ok()).collect();
     let overflow_causes = payloads
@@ -2667,28 +2714,24 @@ fn extract_overflow_trial(events: &Json, artifacts: &Json, clocks: &[SampleClock
         .first()
         .is_some_and(|clock| clocks.iter().filter(|candidate| candidate.stream.to_string().ends_with("usrp/rx/s0")).count() == 1 && clock_rate_matches(clock, rate_hz));
     let overflow_gaps: Vec<_> = gaps.iter().filter(|gap| gap.cause == "overflow_restart").collect();
-    let capture_first_sample = maps.and_then(|maps| {
-        if maps.len() != 1 {
-            return None;
-        }
-        let map = &maps[0];
-        let domain = serde_json::from_value::<ClockDomainId>(map["domain"].clone()).ok()?;
-        let first = serde_json::from_value::<TimePoint>(map["first"].clone()).ok()?;
-        (first.domain() == domain).then(|| first.ticks_in(domain).ok()).flatten()
-    });
-    let restart_after_resume = match (capture_first_sample, overflow_gaps.as_slice()) {
-        (Some(first), [gap]) => gap.start_sample.map_or_else(
+    let rows = stall_rows(timing);
+    let gap_clock = overflow_gaps.first().and_then(|gap| gap.domain).and_then(|domain| clocks.iter().find(|clock| clock.domain == domain));
+    let restart_after_resume = match (overflow_gaps.as_slice(), rows.resumed, gap_clock) {
+        ([gap], Some(resumed), Some(clock)) => gap.start_sample.map_or_else(
             || OverflowRestartEstimate { gap_end_sample: None, reader_resume_sample: None, nanoseconds: None, reason: Some("overflow gap has no sample-clock start".to_owned()) },
-            |start| restart_after_resume_estimate(first, start, gap.len, rate_hz, after_ms, stall_ms),
+            |start| restart_after_resume_estimate(start, gap.len, rate_hz, resumed, clock),
         ),
         _ => OverflowRestartEstimate {
             gap_end_sample: None,
             reader_resume_sample: None,
             nanoseconds: None,
-            reason: Some("restart estimate needs one capture map and one overflow_restart gap".to_owned()),
+            reason: Some("restart estimate needs one overflow_restart gap, its sample clock and the rx_stall row's resume instant".to_owned()),
         },
     };
     let valid = one_complete_capture
+        && rows.resumed.is_some()
+        && rows.packet_samples.is_some()
+        && rows.block_len.is_some()
         && maps.is_some_and(|maps| maps.len() == 1)
         && rate_matches
         && overflow_rows.len() == 1
@@ -2706,6 +2749,8 @@ fn extract_overflow_trial(events: &Json, artifacts: &Json, clocks: &[SampleClock
         gap_ns: valid.then(|| overflow_gaps[0].nanoseconds).flatten(),
         gaps,
         restart_after_resume,
+        packet_samples: rows.packet_samples,
+        block_len: rows.block_len,
         sample_clock_rate_matches: rate_matches,
     }
 }
@@ -2717,6 +2762,9 @@ struct OverflowSummary {
     maximum_restart_after_resume_ns: Option<u64>,
     maximum_restart_rate_hz: Option<u64>,
     maximum_restart_by_rate: BTreeMap<u64, Option<u64>>,
+    /// The record's value (RM-17, C6): the largest restart-after-resume less its own cell's receive wait (saturating at 0), and the rate cell that holds it.
+    worst_less_wait_ns: Option<u64>,
+    worst_less_wait_rate_hz: Option<u64>,
     successful_by_rate: BTreeMap<u64, usize>,
     unmeasured_reason: Option<String>,
 }
@@ -2731,13 +2779,14 @@ fn summarize_overflow_gaps(candidates: &BTreeMap<u64, Vec<OverflowTrialEvidence>
     let mut successful_by_rate = BTreeMap::new();
     let mut maximum = None::<(u64, u64)>;
     let mut maximum_restart = None::<(u64, u64)>;
+    let mut worst_less_wait = None::<(u64, u64)>;
     let mut maximum_restart_by_rate = BTreeMap::new();
     let mut insufficient = Vec::new();
     for (rate, trials) in candidates {
         if *rate == 0 || trials.is_empty() {
             return Err("overflow rates and trial lists must be nonempty and positive".to_owned());
         }
-        let successful: Vec<_> = trials.iter().filter(|trial| overflow_trial_complete(trial.class, trial.restart_after_resume.nanoseconds)).collect();
+        let successful: Vec<_> = trials.iter().filter(|trial| overflow_trial_complete(trial.class, trial.restart_after_resume.nanoseconds, trial.wait_ns(*rate).is_some())).collect();
         successful_by_rate.insert(*rate, successful.len());
         if successful.len() < required_trials {
             insufficient.push(format!("{rate} Hz: {} complete overflow trials, need {required_trials}", successful.len()));
@@ -2756,38 +2805,49 @@ fn summarize_overflow_gaps(candidates: &BTreeMap<u64, Vec<OverflowTrialEvidence>
                 if maximum_restart.is_none_or(|(_, current)| restart_ns > current) {
                     maximum_restart = Some((*rate, restart_ns));
                 }
+                // The wait is this trial's own (its recorded packet and block); a complete trial always has them.
+                let Some(wait_ns) = trial.wait_ns(*rate) else { continue };
+                let less_wait = restart_ns.saturating_sub(wait_ns);
+                if worst_less_wait.is_none_or(|(_, current)| less_wait > current) {
+                    worst_less_wait = Some((*rate, less_wait));
+                }
             }
         }
         maximum_restart_by_rate.insert(*rate, rate_restart_maximum);
     }
     let (worst_gap_ns, limiting_rate_hz) = maximum.map_or((None, None), |(rate, gap)| (Some(gap), Some(rate)));
     let (maximum_restart_after_resume_ns, maximum_restart_rate_hz) = maximum_restart.map_or((None, None), |(rate, gap)| (Some(gap), Some(rate)));
+    let (worst_less_wait_ns, worst_less_wait_rate_hz) = worst_less_wait.map_or((None, None), |(rate, gap)| (Some(gap), Some(rate)));
     Ok(OverflowSummary {
         worst_gap_ns,
         limiting_rate_hz,
         maximum_restart_after_resume_ns,
         maximum_restart_rate_hz,
         maximum_restart_by_rate,
+        worst_less_wait_ns,
+        worst_less_wait_rate_hz,
         successful_by_rate,
         unmeasured_reason: (!insufficient.is_empty()).then(|| format!("Insufficient complete overflow trials: {}.", insufficient.join("; "))),
     })
 }
 
 /// A trial that counts for the overflow value and for S4: one complete overflow, and a restart-after-resume estimate (S21).
-pub fn overflow_trial_complete(class: TrialClass, restart_ns: Option<u64>) -> bool {
-    class == TrialClass::Success && restart_ns.is_some()
+/// A trial also needs its bound's inputs (the recorded packet and block, `has_wait`): without them it has no w, and S4 and the record could not judge it.
+pub fn overflow_trial_complete(class: TrialClass, restart_ns: Option<u64>, has_wait: bool) -> bool {
+    class == TrialClass::Success && restart_ns.is_some() && has_wait
 }
 
 const OVERFLOW_GAP_KEY: &str = "radio.timing.overflow_restart_gap_ns";
 
-/// The overflow group's one value row: `Measured` only when `summary` has no `unmeasured_reason` (every rate cell complete) and a maximum restart-after-resume exists; the
-/// `worst` is that maximum in nanoseconds, the condition is the rate cell that holds it, `trials` the complete trials in that cell. Otherwise `Unmeasured` with the reason.
+/// The overflow group's one value row: `Measured` only when `summary` has no `unmeasured_reason` (every rate cell complete) and a restart-after-resume exists; the `worst` is the largest
+/// restart-after-resume less its cell's receive wait, in nanoseconds (the lower bound the profile's fixed part G must reach, RM-17), the condition is the rate cell that holds it, `trials` the
+/// complete trials in that cell. Otherwise `Unmeasured` with the reason.
 fn overflow_value(summary: &OverflowSummary) -> Result<ValueRecord, String> {
     let key = Key::parse(OVERFLOW_GAP_KEY).map_err(|error| error.to_string())?;
     if let Some(reason) = &summary.unmeasured_reason {
         return Ok(ValueRecord::Unmeasured { key, reason: reason.clone() });
     }
-    if let (Some(ns), Some(rate)) = (summary.maximum_restart_after_resume_ns, summary.maximum_restart_rate_hz) {
+    if let (Some(ns), Some(rate)) = (summary.worst_less_wait_ns, summary.worst_less_wait_rate_hz) {
         let trials = summary.successful_by_rate[&rate];
         return Ok(ValueRecord::Measured {
             key,
@@ -2973,7 +3033,7 @@ pub fn measure_overflow_restart_gap_with_tx(device: Arc<dyn Device>, plan: &Meas
     for _ in 0..plan.overflow_trials {
         let (manifest, rejection, artifacts) = overflow_manifest(device.clone(), rate_hz, plan.overflow_after_ms, stall_ms, true)?;
         let events = serde_json::to_value(super::delivered(&manifest)?).map_err(|error| error.to_string())?;
-        let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, plan.overflow_after_ms, stall_ms);
+        let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, &timing_rows(&manifest));
         evidence.class = if rejection.is_some() { TrialClass::AdmissionRejection } else { evidence.class };
         trials.push((evidence, rejection, companion_observation(&manifest, Direction::Tx, COMPANION_RATE_HZ)?));
     }
@@ -2992,6 +3052,7 @@ pub fn measure_overflow_restart_gap_with_tx(device: Arc<dyn Device>, plan: &Meas
                 "trials": trials.iter().enumerate().map(|(index, (evidence, rejection, companion))| json!({
                     "trial": index, "class": trial_class_name(evidence.class), "run_termination": rejection, "companion": companion,
                     "overflow_count": evidence.overflow_count, "payload_lost": evidence.payload_lost, "gap_ns": evidence.gap_ns,
+                    "restart_after_resume_ns": evidence.restart_after_resume.nanoseconds, "packet_samples": evidence.packet_samples, "block_len": evidence.block_len,
                     "gaps": evidence.gaps.iter().map(|gap| json!({ "cause": gap.cause, "len_samples": gap.len, "lost": gap.lost, "gap_ns": gap.nanoseconds })).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
             }),
@@ -3004,7 +3065,7 @@ pub fn measure_overflow_restart_gap_with_tx(device: Arc<dyn Device>, plan: &Meas
 pub fn overflow_trial(device: &Arc<dyn Device>, rate_hz: u64, stall_ms: u64, after_ms: u64) -> Result<(OverflowTrialEvidence, Option<String>), String> {
     let (manifest, rejection, artifacts) = overflow_manifest(device.clone(), rate_hz, after_ms, stall_ms, false)?;
     let events = serde_json::to_value(super::delivered(&manifest)?).map_err(|error| error.to_string())?;
-    let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, after_ms, stall_ms);
+    let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, &timing_rows(&manifest));
     if rejection.is_some() {
         evidence.class = TrialClass::AdmissionRejection;
     }
@@ -3050,7 +3111,8 @@ fn overflow_group(plan: &MeasurementPlan, by_rate: &BTreeMap<u64, Vec<OverflowTr
                         "restart_after_resume_ns": trial.restart_after_resume.nanoseconds,
                         "restart_after_resume_reason": trial.restart_after_resume.reason,
                         "gap_end_sample": trial.restart_after_resume.gap_end_sample,
-                        "estimated_reader_resume_sample": trial.restart_after_resume.reader_resume_sample,
+                        "reader_resume_sample": trial.restart_after_resume.reader_resume_sample,
+                        "packet_samples": trial.packet_samples, "block_len": trial.block_len,
                         "gaps": trial.gaps.iter().map(|gap| json!({ "cause": gap.cause, "len_samples": gap.len, "lost": gap.lost, "gap_ns": gap.nanoseconds })).collect::<Vec<_>>(),
                     })).collect::<Vec<_>>(),
             })
@@ -3069,8 +3131,11 @@ fn overflow_group(plan: &MeasurementPlan, by_rate: &BTreeMap<u64, Vec<OverflowTr
                 "after_ms": plan.overflow_after_ms,
                 "gap_rule": "gap_ns = ceil(lost_samples * 1e9 / sample_rate_hz)",
                 "gap_scope": "the full RM-17 continuity gap includes loss during the configured reader stall and socket-backlog drain; it is not UHD recovery time alone",
-                "restart_after_resume_rule": "restart_after_resume_ns = ceil((gap_end_sample - ceil(capture_first_sample + (after_ms + stall_ms) * rate_hz / 1000)) * 1e9 / rate_hz); negative results are null",
-                "restart_after_resume_interpretation": "INFERRED: the stall begins after the host receives the first block, so the estimated resume sample is early and this value is high-side; it includes draining buffered samples",
+                "restart_after_resume_rule": "restart_after_resume_ns = ceil((gap_end_root_tick - resumed) * 1e9 / (rate_hz * root_ticks_per_sample)) with gap_end_root_tick = clock_origin + gap_end_sample * root_ticks_per_sample, rounded once at the end, `resumed` being the rx_stall row's root tick written after the reader's sleep; negative results are null",
+                "restart_after_resume_interpretation": "the reader's recorded resume instant, not the first sample; it includes draining buffered samples",
+                "value_rule": "the row's worst = the largest (restart_after_resume_ns - receive_wait_ns of that trial's recorded packet and block), saturating at 0: the lower bound for the profile's G (RM-17: restart <= G + w)",
+                "maximum_less_wait_ns": summary.worst_less_wait_ns,
+                "maximum_less_wait_rate_hz": summary.worst_less_wait_rate_hz,
                 "maximum_gap_ns": summary.worst_gap_ns,
                 "maximum_rate_hz": summary.limiting_rate_hz,
                 "maximum_restart_after_resume_ns": summary.maximum_restart_after_resume_ns,
@@ -4314,6 +4379,20 @@ mod tests {
         assert_eq!(throughput_trial_class(1_100, Some(expected), 100, true), TrialClass::DeviceFailure, "an overflow fails even with the expected sample count");
     }
 
+    /// The Provider's `timing` rows of an overflow Run: the reader resumed at root tick `resumed` (`rx_stall`, UR-34) and the first block was read with the X300's 1 996-sample packet and a 2 000-sample block
+    /// (`first_rx_block`, UR-17).
+    fn stall_timing(resumed: i64) -> Json {
+        json!([
+            { "what": "first_rx_block", "index": 0, "host_delay_ms": 1, "packet_samples": 1_996, "block_len": 2_000 },
+            { "what": "rx_stall", "ms": 1, "resumed": resumed },
+        ])
+    }
+
+    /// A sample clock `ratio` root ticks a sample, its sample zero at root tick `origin`.
+    fn clock_at(origin: i64, ratio: (u64, u64)) -> SampleClockRecord {
+        SampleClockRecord { root_ticks_per_tick: ezsdr_kernel::time::Rational::new(ratio.0, ratio.1).unwrap(), ..synthetic_clock(ClockDomainId::local(21), "usrp/rx/s0", origin, None) }
+    }
+
     #[test]
     fn overflow_evidence_requires_one_overrun_one_matching_gap_and_the_measured_rate() {
         let domain = ClockDomainId::local(21);
@@ -4334,7 +4413,7 @@ mod tests {
             "domain": domain, "first": TimePoint::new(domain, 0), "end": TimePoint::new(domain, 3_000), "gaps": gaps, "channel_gaps": []
         }] }] })
         };
-        let extract = |events: &Json, artifacts: &Json, rate| extract_overflow_trial(events, artifacts, &clocks, rate, 1, 1);
+        let extract = |events: &Json, artifacts: &Json, rate| extract_overflow_trial(events, artifacts, &clocks, rate, &stall_timing(2_000));
         let complete = extract(&event("overrun", 50), &artifacts(json!([gap(50, json!(50))])), 1_000_000);
         assert_eq!(complete.class, TrialClass::Success);
         assert_eq!(complete.gap_ns, Some(50_000));
@@ -4376,7 +4455,7 @@ mod tests {
             "domain": domain, "first": TimePoint::new(domain, 0), "end": TimePoint::new(domain, 3_000),
             "gaps": [{ "start": TimePoint::new(domain, 2_000), "cause": { "kind": "overflow_restart" }, "len": 50, "lost": 50 }], "channel_gaps": []
         }] }] });
-        let extract = |events: &Json, clocks: &[SampleClockRecord]| extract_overflow_trial(events, &artifacts, clocks, 1_000_000, 1, 1);
+        let extract = |events: &Json, clocks: &[SampleClockRecord]| extract_overflow_trial(events, &artifacts, clocks, 1_000_000, &stall_timing(2_000));
         let complete = extract(&matching(), &clocks);
         assert_eq!(complete.class, TrialClass::Success);
 
@@ -4407,14 +4486,91 @@ mod tests {
     }
 
     #[test]
-    fn overflow_restart_after_resume_estimate_uses_gap_end_and_nulls_negative_results() {
-        let estimate = restart_after_resume_estimate(100, 1_050, 250, 1_000, 500, 500);
+    fn overflow_restart_after_resume_estimate_uses_the_resume_row_and_nulls_negative_results() {
+        // T18: the gap's end tick less the row's resume instant, in ns rounded up once. One root tick a sample, origin 100: resume tick 1 200 is sample 1 100.
+        let estimate = restart_after_resume_estimate(1_050, 250, 1_000, 1_200, &clock_at(100, (1, 1)));
         assert_eq!((estimate.gap_end_sample, estimate.reader_resume_sample, estimate.nanoseconds), (Some(1_300), Some(1_100), Some(200_000_000)));
-        let zero = restart_after_resume_estimate(0, 1, 0, 3, 1, 0);
-        assert_eq!((zero.reader_resume_sample, zero.nanoseconds), (Some(1), Some(0)), "fractional sample durations round up to the first sample at or after resume");
-        let negative = restart_after_resume_estimate(100, 500, 100, 1_000, 500, 500);
+        // 1e9 / 3 root ticks a sample (a 3 Hz stream on a 1 GHz root): the resume sample (for the record) rounds up, so one tick past sample 0 is sample 1, and a tick past sample 1's own tick is sample 2; the
+        // time is the root-tick difference rounded up once: sample 1 is at 333 333 333.33 ns and the reader resumed 1 ns after the origin, 333 333 332.33 ns before it.
+        let third = clock_at(0, (1_000_000_000, 3));
+        let (zero, one, two) = (restart_after_resume_estimate(1, 0, 3, 0, &third), restart_after_resume_estimate(1, 0, 3, 1, &third), restart_after_resume_estimate(2, 0, 3, 333_333_334, &third));
+        assert_eq!((zero.reader_resume_sample, zero.nanoseconds), (Some(0), Some(333_333_334)), "resume at the origin is sample 0: a sample a third of a second later");
+        assert_eq!((one.reader_resume_sample, one.nanoseconds), (Some(1), Some(333_333_333)), "the difference of the root ticks, rounded up once, not of the samples");
+        assert_eq!((two.reader_resume_sample, two.nanoseconds), (Some(2), Some(333_333_333)), "333 333 334 ticks is 1.000000002 samples (sample 2 for the record): 666 666 666.67 less 333 333 334 ns");
+        // The result follows the row: a resume a block (65 536 samples) later gives a restart shorter by that block (the first-sample estimate on A2 was 129 ms more than G + w at this block: 274.336 ms against 144.996 ms).
+        let block = clock_at(0, (1, 1));
+        let early = restart_after_resume_estimate(40_000, 144_996, 1_000_000, 30_000, &block);
+        let late = restart_after_resume_estimate(40_000, 144_996, 1_000_000, 30_000 + 65_536, &block);
+        assert_eq!((early.nanoseconds, late.nanoseconds), (Some(154_996_000), Some(89_460_000)));
+        // A resume after the gap's end is not a restart-after-resume: None with its reason.
+        let negative = restart_after_resume_estimate(500, 100, 1_000, 1_200, &clock_at(100, (1, 1)));
         assert_eq!((negative.gap_end_sample, negative.reader_resume_sample, negative.nanoseconds), (Some(600), Some(1_100), None));
-        assert!(negative.reason.as_deref().is_some_and(|reason| reason.contains("before the estimated reader resume")));
+        assert!(negative.reason.as_deref().is_some_and(|reason| reason.contains("before the reader resume")));
+        // A resume before the clock's origin is a negative sample.
+        let before = restart_after_resume_estimate(10, 0, 1_000, 99, &clock_at(100, (1, 1)));
+        assert_eq!(before.reader_resume_sample, Some(-1));
+    }
+
+    #[test]
+    fn the_restart_after_resume_is_the_root_tick_difference_rounded_once_at_the_end() {
+        // V1 (Sol): 1 MS/s on a 200 MHz root, 200 root ticks (1 000 ns) a sample. The reader resumed one root tick (5 ns) after sample 1 000; the restart is sample 1 000 + 144 997. The elapsed time is
+        // 144 997 samples less 5 ns = 144 996 995 ns: above G + w = 144 996 000 ns. Rounding the resume up to sample 1 001 first would read exactly the bound.
+        let clock = clock_at(0, (200, 1));
+        let resumed = 1_000 * 200 + 1;
+        let above = restart_after_resume_estimate(1_000, 144_997, 1_000_000, resumed, &clock);
+        assert_eq!(above.nanoseconds, Some(144_996_995), "{above:?}");
+        // The resume on the sample's own tick and one tick before it: the whole samples, and 5 ns more.
+        assert_eq!(restart_after_resume_estimate(1_000, 144_996, 1_000_000, 1_000 * 200, &clock).nanoseconds, Some(144_996_000));
+        assert_eq!(restart_after_resume_estimate(1_000, 144_996, 1_000_000, 1_000 * 200 - 1, &clock).nanoseconds, Some(144_996_005));
+        // A gap that ends exactly at the resume is 0 ns; one tick before it is not a restart after resume.
+        assert_eq!(restart_after_resume_estimate(1_000, 0, 1_000_000, 1_000 * 200, &clock).nanoseconds, Some(0));
+        assert_eq!(restart_after_resume_estimate(1_000, 0, 1_000_000, 1_000 * 200 + 1, &clock).nanoseconds, None);
+    }
+
+    #[test]
+    fn an_overflow_trial_without_its_resume_row_is_incomplete_and_unmeasured() {
+        // T18c: otherwise valid evidence loses its class when the `rx_stall` row, the packet or the block is missing; there is no fallback to the first sample or to a constant. A recorded packet of 0 is a value
+        // (the default fake: unknown, the block is the wait), not a missing one.
+        let domain = ClockDomainId::local(21);
+        let mut clock = synthetic_clock(domain, "usrp/rx/s0", 0, None);
+        clock.nominal_rate = ezsdr_kernel::time::Rational::new(1_000_000, 1).unwrap();
+        let clocks = [clock];
+        let events = json!([{
+            "source": { "kind": "node", "node": { "node": 0, "path": "usrp/rx/s0" } },
+            "time": TimePoint::new(domain, 2_000), "kind": "radio.RX_OVERFLOW", "payload": { "cause": "overrun", "lost": 50 },
+        }]);
+        let artifacts = json!({ "rec": [{ "partial": false, "continuity": [{
+            "domain": domain, "first": TimePoint::new(domain, 0), "end": TimePoint::new(domain, 3_000),
+            "gaps": [{ "start": TimePoint::new(domain, 2_000), "cause": { "kind": "overflow_restart" }, "len": 50, "lost": 50 }], "channel_gaps": []
+        }] }] });
+        let extract = |timing: &Json| extract_overflow_trial(&events, &artifacts, &clocks, 1_000_000, timing);
+        let whole = extract(&stall_timing(2_000));
+        assert_eq!((whole.class, whole.restart_after_resume.nanoseconds, whole.packet_samples, whole.block_len), (TrialClass::Success, Some(50_000), Some(1_996), Some(2_000)));
+        let without = |what: &str| json!(stall_timing(2_000).as_array().unwrap().iter().filter(|row| row["what"] != what).collect::<Vec<_>>());
+        let no_resume = extract(&without("rx_stall"));
+        assert_eq!((no_resume.class, no_resume.restart_after_resume.nanoseconds), (TrialClass::Incomplete, None), "no rx_stall row: the first sample does not stand in for the resume");
+        let no_block_row = extract(&without("first_rx_block"));
+        assert_eq!((no_block_row.class, no_block_row.packet_samples, no_block_row.block_len), (TrialClass::Incomplete, None, None), "no first_rx_block row: no packet and no block");
+        let mut no_packet = stall_timing(2_000);
+        no_packet[0].as_object_mut().unwrap().remove("packet_samples");
+        assert_eq!(extract(&no_packet).class, TrialClass::Incomplete, "a missing packet is not a packet of 0");
+        let mut no_block = stall_timing(2_000);
+        no_block[0].as_object_mut().unwrap().remove("block_len");
+        assert_eq!(extract(&no_block).class, TrialClass::Incomplete, "a missing block length is not a value");
+        let mut unknown = stall_timing(2_000);
+        unknown[0]["packet_samples"] = json!(0);
+        let zero = extract(&unknown);
+        assert_eq!(
+            (zero.class, zero.packet_samples, zero.wait_ns(1_000_000)),
+            (TrialClass::Success, Some(0), Some(5_000_000)),
+            "a recorded packet of 0 is the unknown-packet case: the block's 5 ms wait"
+        );
+        assert_eq!(extract(&json!([])).class, TrialClass::Incomplete, "a Run with no timing rows");
+        // At the record boundary an Incomplete trial is no complete trial: the overflow value is unmeasured.
+        let summary = summarize_overflow_gaps(&BTreeMap::from([(1_000_000, vec![no_resume])]), 1).unwrap();
+        assert!(matches!(overflow_value(&summary).unwrap(), ValueRecord::Unmeasured { .. }), "a trial without its resume row leaves the row unmeasured");
+        let summary = summarize_overflow_gaps(&BTreeMap::from([(1_000_000, vec![whole])]), 1).unwrap();
+        assert!(matches!(overflow_value(&summary).unwrap(), ValueRecord::Measured { .. }), "the same evidence with its row is measured");
     }
 
     #[test]
@@ -4485,7 +4641,7 @@ mod tests {
             "kind": "radio.RX_OVERFLOW",
             "payload": { "cause": "overrun", "lost": 50 },
         }]);
-        let evidence = extract_overflow_trial(&event, &artifacts, &[clock.clone()], 1_000_000, 0, 0);
+        let evidence = extract_overflow_trial(&event, &artifacts, &[clock.clone()], 1_000_000, &stall_timing(200));
         assert_eq!(evidence.class, TrialClass::Success, "{evidence:?}");
         assert!(evidence.restart_after_resume.nanoseconds.is_some(), "{evidence:?}");
 
@@ -4497,7 +4653,7 @@ mod tests {
         }
         let artifacts = overflow_artifacts(&changed);
         assert_eq!(artifacts["rec"][0]["continuity"].as_array().map(Vec::len), Some(2), "{artifacts}");
-        assert_eq!(extract_overflow_trial(&json!([]), &artifacts, &[clock], 1_000_000, 0, 0).class, TrialClass::Incomplete);
+        assert_eq!(extract_overflow_trial(&json!([]), &artifacts, &[clock], 1_000_000, &stall_timing(200)).class, TrialClass::Incomplete);
 
         // Nothing published, or a refused push: no evidence.
         let empty: HeaderMaps = Default::default();
@@ -4527,41 +4683,55 @@ mod tests {
             gaps: vec![],
             gap_ns: Some(gap_ns),
             restart_after_resume: OverflowRestartEstimate { gap_end_sample: None, reader_resume_sample: None, nanoseconds: Some(restart_ns), reason: None },
+            packet_samples: Some(1_996),
+            block_len: Some(2_000),
             sample_clock_rate_matches: true,
         };
-        // The worst gap (60 000 ns at 25 MS/s) and the worst restart (9 000 ns at 10 MS/s) are at different rates.
+        // A restart is its cell's receive wait plus some extra: w is 4 996 000 ns at 1 MS/s, 3 199 600 ns at 10 MS/s and 3 079 840 ns at 25 MS/s (a 1 996-sample packet and the 3 ms allowance).
+        // The worst gap (60 000 ns at 25 MS/s), the largest raw restart (1 MS/s, w + 6 000 ns) and the largest restart less w (9 000 ns at 10 MS/s) are at three different rates.
+        const W1: u64 = 4_996_000;
+        const W10: u64 = 3_199_600;
+        const W25: u64 = 3_079_840;
         let candidates = BTreeMap::from([
-            (1_000_000, vec![complete(50_000, 5_000), complete(51_000, 6_000)]),
-            (10_000_000, vec![complete(52_000, 9_000), complete(53_000, 7_000)]),
-            (25_000_000, vec![complete(60_000, 4_000), complete(55_000, 3_000)]),
+            (1_000_000, vec![complete(50_000, W1 + 5_000), complete(51_000, W1 + 6_000)]),
+            (10_000_000, vec![complete(52_000, W10 + 9_000), complete(53_000, W10 + 7_000)]),
+            (25_000_000, vec![complete(60_000, W25 + 4_000), complete(55_000, W25 + 3_000)]),
         ]);
         let summary = summarize_overflow_gaps(&candidates, 2).unwrap();
         assert_eq!((summary.worst_gap_ns, summary.limiting_rate_hz), (Some(60_000), Some(25_000_000)), "the worst gap is at its own rate, not the worst restart's rate");
-        assert_eq!((summary.maximum_restart_after_resume_ns, summary.maximum_restart_rate_hz), (Some(9_000), Some(10_000_000)), "the largest restart-after-resume names the rate that holds it");
+        assert_eq!(
+            (summary.maximum_restart_after_resume_ns, summary.maximum_restart_rate_hz),
+            (Some(W1 + 6_000), Some(1_000_000)),
+            "the largest raw restart-after-resume names the rate that holds it"
+        );
+        assert_eq!((summary.worst_less_wait_ns, summary.worst_less_wait_rate_hz), (Some(9_000), Some(10_000_000)), "the value is the largest restart less its own cell's w, at the rate that holds it");
         assert_eq!(
             summary.maximum_restart_by_rate,
-            BTreeMap::from([(1_000_000, Some(6_000)), (10_000_000, Some(9_000)), (25_000_000, Some(4_000))]),
-            "each rate keeps its own largest restart-after-resume"
+            BTreeMap::from([(1_000_000, Some(W1 + 6_000)), (10_000_000, Some(W10 + 9_000)), (25_000_000, Some(W25 + 4_000))]),
+            "each rate keeps its own largest raw restart-after-resume"
         );
         let row = overflow_value(&summary).unwrap();
         assert!(matches!(&row, ValueRecord::Measured { key, .. } if key.as_str() == "radio.timing.overflow_restart_gap_ns"), "a complete summary is one measured lower-bound row: {row:?}");
         let ValueRecord::Measured { worst, condition, trials, test, .. } = row else { panic!("a complete summary must be Measured") };
-        assert_eq!(worst, model::Worst::Number(9_000.0), "the row's worst is the maximum restart-after-resume, not the worst gap");
-        assert_eq!(condition, "rx-10msps", "the condition is the rate cell that holds the maximum restart-after-resume");
+        assert_eq!(worst, model::Worst::Number(9_000.0), "the row's worst is the maximum restart-after-resume less w, not the worst gap and not the raw maximum");
+        assert_eq!(condition, "rx-10msps", "the condition is the rate cell that holds the value");
         assert_eq!(trials, 2, "the trials are the complete trials of that cell");
         assert_eq!(test, "tests/hardware.rs::hw_measurements_record", "the row names the hardware record test");
+        // A restart below its cell's w saturates at 0 (a late read the first time it is seen cannot make the bound negative).
+        let below = summarize_overflow_gaps(&BTreeMap::from([(1_000_000, vec![complete(50_000, W1 - 1)])]), 1).unwrap();
+        assert_eq!(below.worst_less_wait_ns, Some(0), "saturating at 0");
 
-        let mut incomplete = complete(58_000, 10_000);
+        let mut incomplete = complete(58_000, W25 + 10_000);
         incomplete.class = TrialClass::Incomplete;
         incomplete.gap_ns = None;
         let under_trialed = BTreeMap::from([
-            (1_000_000, vec![complete(50_000, 5_000), complete(51_000, 6_000)]),
-            (10_000_000, vec![complete(52_000, 9_000), complete(53_000, 7_000)]),
-            (25_000_000, vec![complete(60_000, 4_000), incomplete]),
+            (1_000_000, vec![complete(50_000, W1 + 5_000), complete(51_000, W1 + 6_000)]),
+            (10_000_000, vec![complete(52_000, W10 + 9_000), complete(53_000, W10 + 7_000)]),
+            (25_000_000, vec![complete(60_000, W25 + 4_000), incomplete]),
         ]);
         let summary = summarize_overflow_gaps(&under_trialed, 2).unwrap();
         assert_eq!(summary.worst_gap_ns, Some(60_000), "observations retain the maximum even when the required trial count is short");
-        assert_eq!(summary.maximum_restart_after_resume_ns, Some(9_000), "an incomplete trial's estimate is not included in the summary");
+        assert_eq!(summary.worst_less_wait_ns, Some(9_000), "an incomplete trial's estimate is not included in the summary");
         let reason = summary.unmeasured_reason.clone().unwrap_or_else(|| panic!("one incomplete rate cell must state a reason"));
         assert!(reason.contains("25000000 Hz") && reason.contains("need 2"), "the reason names the under-trialed rate and its count: {reason}");
         let row = overflow_value(&summary).unwrap();
@@ -4581,6 +4751,8 @@ mod tests {
             gaps: vec![],
             gap_ns: Some(gap_ns),
             restart_after_resume: OverflowRestartEstimate { gap_end_sample: None, reader_resume_sample: None, nanoseconds: restart_ns, reason: None },
+            packet_samples: Some(1_996),
+            block_len: Some(2_000),
             sample_clock_rate_matches: true,
         };
         // 1 MS/s has both trials `Success`, but one carries no restart-after-resume estimate: one complete trial.
@@ -4593,10 +4765,11 @@ mod tests {
         let reason = summary.unmeasured_reason.clone().unwrap_or_else(|| panic!("a Success trial without an estimate is not a complete overflow trial"));
         assert!(reason.contains("1000000 Hz") && reason.contains("1 complete overflow trials, need 2"), "the reason names the rate whose estimate is missing: {reason}");
         assert!(matches!(&overflow_value(&summary).unwrap(), ValueRecord::Unmeasured { .. }), "the value stays unmeasured although the other rate has estimates");
-        assert!(overflow_trial_complete(TrialClass::Success, Some(1)), "a Success trial with an estimate is complete");
-        assert!(!overflow_trial_complete(TrialClass::Success, None), "a Success trial without an estimate is not complete");
-        assert!(!overflow_trial_complete(TrialClass::Incomplete, Some(1)), "an Incomplete trial is not complete even with an estimate");
-        assert!(!overflow_trial_complete(TrialClass::DeviceFailure, Some(1)), "a DeviceFailure trial is not complete even with an estimate");
+        assert!(overflow_trial_complete(TrialClass::Success, Some(1), true), "a Success trial with an estimate and its bound's inputs is complete");
+        assert!(!overflow_trial_complete(TrialClass::Success, None, true), "a Success trial without an estimate is not complete");
+        assert!(!overflow_trial_complete(TrialClass::Success, Some(1), false), "a Success trial without its recorded packet or block has no bound and is not complete");
+        assert!(!overflow_trial_complete(TrialClass::Incomplete, Some(1), true), "an Incomplete trial is not complete even with an estimate");
+        assert!(!overflow_trial_complete(TrialClass::DeviceFailure, Some(1), true), "a DeviceFailure trial is not complete even with an estimate");
     }
 
     #[test]
@@ -4609,17 +4782,22 @@ mod tests {
             gaps: vec![],
             gap_ns: Some(gap_ns),
             restart_after_resume: OverflowRestartEstimate { gap_end_sample: None, reader_resume_sample: None, nanoseconds: restart_ns, reason: None },
+            packet_samples: Some(1_996),
+            block_len: Some(2_000),
             sample_clock_rate_matches: true,
         };
         let plan = MeasurementPlan { overflow_rates_hz: vec![1_000_000, 10_000_000], overflow_stall_ms: vec![20_000, 2_000], overflow_trials: 2, ..MeasurementPlan::rehearsal() };
         let rejection_by_rate = BTreeMap::from([(1_000_000, vec![None, None]), (10_000_000, vec![None, None])]);
-        let by_rate =
-            BTreeMap::from([(1_000_000, vec![evidence(50_000, Some(5_000)), evidence(51_000, Some(6_000))]), (10_000_000, vec![evidence(52_000, Some(7_000)), evidence(53_000, Some(9_000))])]);
+        // w: 4 996 000 ns at 1 MS/s, 3 199 600 ns at 10 MS/s.
+        let by_rate = BTreeMap::from([
+            (1_000_000, vec![evidence(50_000, Some(4_996_000 + 5_000)), evidence(51_000, Some(4_996_000 + 6_000))]),
+            (10_000_000, vec![evidence(52_000, Some(3_199_600 + 7_000)), evidence(53_000, Some(3_199_600 + 9_000))]),
+        ]);
         let group = overflow_group(&plan, &by_rate, &rejection_by_rate).unwrap();
         assert_eq!(group.values.len(), 1, "the overflow group emits exactly one value row");
         assert!(
             matches!(&group.values[0], ValueRecord::Measured { worst: model::Worst::Number(worst), condition, .. } if *worst == 9_000.0 && condition == "rx-10msps"),
-            "complete evidence at both rates is measured with the cross-rate maximum: {:?}",
+            "complete evidence at both rates is measured with the cross-rate maximum less w: {:?}",
             group.values[0]
         );
         assert!(group.conditions.iter().any(|condition| condition.id == "rx-10msps"), "the value's condition is among the group's conditions");
@@ -4632,7 +4810,10 @@ mod tests {
             "the complete group's observation keeps its restart maximum and rate measurements"
         );
 
-        let missing = BTreeMap::from([(1_000_000, vec![evidence(50_000, Some(5_000)), evidence(51_000, None)]), (10_000_000, vec![evidence(52_000, Some(7_000)), evidence(53_000, Some(9_000))])]);
+        let missing = BTreeMap::from([
+            (1_000_000, vec![evidence(50_000, Some(4_996_000 + 5_000)), evidence(51_000, None)]),
+            (10_000_000, vec![evidence(52_000, Some(3_199_600 + 7_000)), evidence(53_000, Some(3_199_600 + 9_000))]),
+        ]);
         let group = overflow_group(&plan, &missing, &rejection_by_rate).unwrap();
         assert_eq!(group.values.len(), 1, "the overflow group still emits exactly one value row");
         assert!(matches!(&group.values[0], ValueRecord::Unmeasured { reason, .. } if reason.contains("1000000 Hz")), "one missing estimate at 1 MS/s withholds the row: {:?}", group.values[0]);
@@ -4645,8 +4826,9 @@ mod tests {
 
     #[test]
     fn an_overflow_group_with_synthetic_evidence_is_compared_in_a_hardware_record() {
-        let profile_ns = ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64;
-        let evidence = |restart_ns| OverflowTrialEvidence {
+        // T15 (OVR-13): the record's value is the largest restart-after-resume less its own cell's w, compared with the profile's G (140 ms). w is 4 996 000 ns at 1 MS/s and 3 199 600 ns at 10 MS/s with the
+        // X300's 1 996-sample packet, so G + w passes (143 199 600 ns at 10 MS/s) and one ns more is the one violation.
+        let evidence = |packet: u64, restart_ns| OverflowTrialEvidence {
             class: TrialClass::Success,
             overflow_count: 1,
             overflow_causes: vec!["overrun".to_owned()],
@@ -4654,6 +4836,8 @@ mod tests {
             gaps: vec![],
             gap_ns: Some(1),
             restart_after_resume: OverflowRestartEstimate { gap_end_sample: None, reader_resume_sample: None, nanoseconds: Some(restart_ns), reason: None },
+            packet_samples: Some(packet),
+            block_len: Some(2_000),
             sample_clock_rate_matches: true,
         };
         let plan = MeasurementPlan { overflow_rates_hz: vec![1_000_000, 10_000_000], overflow_stall_ms: vec![20_000, 2_000], overflow_trials: 2, ..MeasurementPlan::rehearsal() };
@@ -4662,22 +4846,97 @@ mod tests {
         let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = radio_binding(&document).unwrap();
         let uhd = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
-        let build = |restarts: [u64; 2]| {
-            let by_rate = BTreeMap::from([(1_000_000, vec![evidence(profile_ns / 2), evidence(profile_ns / 2)]), (10_000_000, vec![evidence(restarts[0]), evidence(restarts[1])])]);
+        let violations = |one_m: [(u64, u64); 2], ten_m: [u64; 2]| {
+            let by_rate =
+                BTreeMap::from([(1_000_000, vec![evidence(one_m[0].0, one_m[0].1), evidence(one_m[1].0, one_m[1].1)]), (10_000_000, vec![evidence(1_996, ten_m[0]), evidence(1_996, ten_m[1])])]);
             let group = overflow_group(&plan, &by_rate, &rejection_by_rate).unwrap();
-            build_record_with_identity(Source::Hardware, &binding, json!({ "uhd_version": "4.10.0.0" }), "SERIAL".to_owned(), &rehearsal_metadata(), group, &uhd).unwrap()
+            let record = build_record_with_identity(Source::Hardware, &binding, json!({ "uhd_version": "4.10.0.0" }), "SERIAL".to_owned(), &rehearsal_metadata(), group, &uhd).unwrap();
+            let key = Key::parse(OVERFLOW_GAP_KEY).unwrap();
+            let value = record.values.iter().find(|value| match value {
+                ValueRecord::Measured { key: found, .. } | ValueRecord::Unmeasured { key: found, .. } => found == &key,
+            });
+            assert!(value.is_some_and(|value| matches!(value, ValueRecord::Measured { .. })), "the measured overflow row survives merge_values in a hardware record");
+            model::compare(&record, &uhd).into_iter().filter(|violation| violation.key == OVERFLOW_GAP_KEY).collect::<Vec<_>>()
         };
-        let key = Key::parse(OVERFLOW_GAP_KEY).unwrap();
-        let record = build([profile_ns / 2, profile_ns / 2]);
-        let value = record.values.iter().find(|value| match value {
-            ValueRecord::Measured { key: found, .. } | ValueRecord::Unmeasured { key: found, .. } => found == &key,
-        });
-        assert!(value.is_some_and(|value| matches!(value, ValueRecord::Measured { .. })), "the measured overflow row survives merge_values in a hardware record");
-        let violations: Vec<_> = model::compare(&record, &uhd).into_iter().filter(|violation| violation.key == OVERFLOW_GAP_KEY).collect();
-        assert!(violations.is_empty(), "a maximum at or below the profile's value is no violation: {violations:?}");
-        let record = build([profile_ns / 2, profile_ns + 1]);
-        let violations: Vec<_> = model::compare(&record, &uhd).into_iter().filter(|violation| violation.key == OVERFLOW_GAP_KEY).collect();
-        assert_eq!(violations.len(), 1, "a maximum above the profile's value is the one violation: {violations:?}");
+        let calm = [(1_996, 70_000_000); 2];
+        assert!(violations(calm, [70_000_000, 70_000_000]).is_empty(), "a maximum at or below the profile's value is no violation");
+        // G + w at both rates passes; 10 MS/s one ns above G + w is the one violation (the 1 MS/s cell, at G + 4 996 000 ns, stays within).
+        assert!(violations([(1_996, 144_996_000); 2], [143_199_600, 143_199_600]).is_empty(), "restart-after-resume of exactly G + w at 1 and 10 MS/s is no violation");
+        assert_eq!(violations([(1_996, 144_996_000); 2], [143_199_600, 143_199_601]).len(), 1, "one ns above G + w at 10 MS/s is the one violation");
+        // The recorded packet decides w: a device that reported 1 000 samples has w = 4 ms, so 144.5 ms is 140.5 ms above G (the constant 1 996 would read 139.504 ms and pass).
+        assert_eq!(violations([(1_000, 144_500_000), (1_000, 144_000_000)], [70_000_000, 70_000_000]).len(), 1, "w from the recorded packet, not from a constant");
+        assert!(violations([(1_000, 144_000_000), (1_000, 144_000_000)], [70_000_000, 70_000_000]).is_empty(), "G + 4 ms with the recorded packet of 1 000 passes");
+    }
+
+    /// A completed FakeDevice overflow Run's Manifest (a 1 MS/s stream stalled for 300 ms from 200 ms after its first block), its published headers and the root ticks a sample (200 on the fake's 200 MHz root).
+    fn overflow_run_on_the_fake(packet: usize, companion: bool) -> (Manifest, Json) {
+        let device: Arc<dyn Device> = super::super::fake(ezsdr_radio_uhd::FakeConfig { rx_packet: Some(packet), ..super::super::one_obx() });
+        let (manifest, rejection, artifacts) = overflow_manifest(device, 1_000_000, 200, 300, companion).unwrap();
+        assert_eq!(rejection, None, "the Run was admitted");
+        (manifest, artifacts)
+    }
+
+    /// The Run's evidence with its `rx_stall` row's `resumed` moved by `shift` root ticks.
+    fn overflow_evidence_shifted(manifest: &Manifest, artifacts: &Json, shift: i64) -> OverflowTrialEvidence {
+        let events = serde_json::to_value(super::super::delivered(manifest).unwrap()).unwrap();
+        let mut timing = timing_rows(manifest);
+        for row in timing.as_array_mut().unwrap().iter_mut().filter(|row| row["what"] == "rx_stall") {
+            // The clock model's two anchors can put the reader's read a tick or two below the device's now at the finding call (`within_one_sample_of`), and the fake restarts on the grid:
+            // the row is snapped up to the 200-tick sample grid (1 MS/s on the 200 MHz root, stream origin 0) before it is moved, so that the Run's figure is G + w exactly and a moved row is a whole sample.
+            row["resumed"] = json!((row["resumed"].as_i64().unwrap() + 199).div_euclid(200) * 200 + shift);
+        }
+        extract_overflow_trial(&events, artifacts, &manifest.clocks.sample_clocks, 1_000_000, &timing)
+    }
+
+    #[test]
+    fn an_overflow_record_reads_the_resume_and_w_from_a_completed_fake_run() {
+        // T15b (OVR-13, OVR-20b): the Manifest is a completed FakeDevice Run's, not a hand-built one. Its unmodified extraction first: the resume row, the packet and the block it recorded, and a restart-after-resume
+        // of exactly G + w (the fake restarts G plus the wait handed to the finding call after the reader's resume). Then only the `rx_stall` row moves, by one sample (200 root ticks, 1 us at 1 MS/s): later is
+        // inside the bound, earlier is one sample above it, which the record reports as the one violation. With a device that reported 1 000 samples w is 4 ms, so a constant 1 996 (w 4.996 ms) would pass it.
+        let plan = MeasurementPlan { overflow_rates_hz: vec![1_000_000], overflow_stall_ms: vec![300], overflow_trials: 1, ..MeasurementPlan::rehearsal() };
+        let dir = super::super::TempDir::new();
+        let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
+        let binding = radio_binding(&document).unwrap();
+        let uhd = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let violations = |evidence: OverflowTrialEvidence| {
+            let group = overflow_group(&plan, &BTreeMap::from([(1_000_000, vec![evidence])]), &BTreeMap::from([(1_000_000, vec![None])])).unwrap();
+            let record = build_record_with_identity(Source::Hardware, &binding, json!({ "uhd_version": "4.10.0.0" }), "SERIAL".to_owned(), &rehearsal_metadata(), group, &uhd).unwrap();
+            model::compare(&record, &uhd).into_iter().filter(|violation| violation.key == OVERFLOW_GAP_KEY).count()
+        };
+        for (packet, bound_ns) in [(1_996, 144_996_000), (1_000, 144_000_000)] {
+            let (manifest, artifacts) = overflow_run_on_the_fake(packet, false);
+            let whole = overflow_evidence_shifted(&manifest, &artifacts, 0);
+            assert_eq!((whole.class, whole.packet_samples, whole.block_len), (TrialClass::Success, Some(packet as u64), Some(2_000)), "packet {packet}: what the Run recorded: {whole:?}");
+            assert_eq!(whole.restart_after_resume.nanoseconds, Some(bound_ns), "packet {packet}: G + w from the recorded resume: {whole:?}");
+            assert_eq!(violations(whole), 0, "packet {packet}: a restart at G + w is no violation");
+            let later = overflow_evidence_shifted(&manifest, &artifacts, 200);
+            assert_eq!((later.restart_after_resume.nanoseconds, violations(later)), (Some(bound_ns - 1_000), 0), "packet {packet}: a resume one sample later is inside the bound");
+            let earlier = overflow_evidence_shifted(&manifest, &artifacts, -200);
+            assert_eq!(earlier.restart_after_resume.nanoseconds, Some(bound_ns + 1_000), "packet {packet}: a resume one sample earlier");
+            assert_eq!(violations(earlier), 1, "packet {packet}: one sample above G + w is the one violation (w from the recorded packet)");
+        }
+    }
+
+    #[test]
+    fn the_companion_transmit_group_reads_the_resume_row_and_stays_observation_only() {
+        // T15c: `measure_overflow_restart_gap_with_tx` reads the same rows through the same extraction. Its group is an observation that decides no value; its trial rows carry the recorded packet and block and the
+        // restart-after-resume. A Run whose `rx_stall` row is missing is Incomplete (no fallback to the first sample), and a moved row moves the figure by its sample.
+        let device: Arc<dyn Device> = super::super::fake(ezsdr_radio_uhd::FakeConfig { rx_packet: Some(1_000), ..super::super::one_obx() });
+        let group = measure_overflow_restart_gap_with_tx(device, &MeasurementPlan::rehearsal()).unwrap();
+        assert!(group.values.is_empty(), "the companion group decides no value");
+        let observation = group.observations.iter().find(|row| row.name == "provider_overflow_restart_gap_with_tx").expect("the companion observation");
+        let trial = &observation.result["trials"][0];
+        assert_eq!((trial["class"].as_str(), trial["packet_samples"].as_u64(), trial["block_len"].as_u64()), (Some("Success"), Some(1_000), Some(2_000)), "the recorded packet and block: {trial}");
+        // The same G + w as the receive-only Run, up to the clock model's tick (`within_one_sample_of`).
+        assert!(super::super::within_one_sample_of(trial["restart_after_resume_ns"].as_u64(), 144_000_000, 1_000_000), "G + w from the recorded resume: {trial}");
+        let (manifest, artifacts) = overflow_run_on_the_fake(1_000, true);
+        let whole = overflow_evidence_shifted(&manifest, &artifacts, 0);
+        assert_eq!((whole.class, whole.restart_after_resume.nanoseconds), (TrialClass::Success, Some(144_000_000)), "the companion Run's unmodified extraction: {whole:?}");
+        assert_eq!(overflow_evidence_shifted(&manifest, &artifacts, -200).restart_after_resume.nanoseconds, Some(144_001_000), "the resume row moves the figure by one sample");
+        let events = serde_json::to_value(super::super::delivered(&manifest).unwrap()).unwrap();
+        let rows: Vec<Json> = timing_rows(&manifest).as_array().unwrap().iter().filter(|row| row["what"] != "rx_stall").cloned().collect();
+        let without = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, 1_000_000, &json!(rows));
+        assert_eq!((without.class, without.restart_after_resume.nanoseconds), (TrialClass::Incomplete, None), "no resume row: Incomplete, nothing computed from the first sample");
     }
 
     #[test]

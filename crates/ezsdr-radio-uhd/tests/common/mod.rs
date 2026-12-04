@@ -568,6 +568,14 @@ pub fn set_sources_with_pll_retries_every(device: &dyn Device, clock: &str, time
     )
 }
 
+/// Whether a restart-after-resume read from a fake Run is `exact_ns` up to the clock model's tick: the root Authority extrapolates device time from its anchor (`authority.rs` `extrapolate`) and the FakeDevice
+/// floors the host clock from its own zero (`count_at`), so the reader's `resumed` can be a tick or two below the device's now at the finding call, and the fake restarts on the sample grid: the figure is `exact_ns`
+/// plus less than one sample period at `rate_hz`. shortcut: no bound on the tick's size is shown, only that a whole sample would be a different rule; upgrade: one anchor for the fake's Authority and device,
+/// which makes the figure exact.
+pub fn within_one_sample_of(actual: Option<u64>, exact_ns: u64, rate_hz: u64) -> bool {
+    actual.is_some_and(|ns| (exact_ns..exact_ns + 1_000_000_000_u64.div_ceil(rate_hz)).contains(&ns))
+}
+
 pub fn fake(config: FakeConfig) -> Arc<FakeDevice> {
     // The smoke set runs on the manual clock (plan 30 §4.4): the device's time stops while
     // a Provider thread is busy, so host load cannot miss a device deadline.

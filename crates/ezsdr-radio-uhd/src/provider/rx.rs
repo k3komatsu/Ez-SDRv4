@@ -18,6 +18,7 @@ use ezsdr_radio::kinds;
 use ezsdr_radio::payloads::{AlignmentErrorPayload, LateCommandPayload, RxOverflowCause};
 use ezsdr_radio::rx_link::{self, LossReport};
 use ezsdr_radio::timeline::{Channels, Config, StreamKey};
+use ezsdr_radio::x3xx;
 use serde_json::json;
 
 use super::control::Planned;
@@ -84,13 +85,15 @@ struct Stream {
     one_packet: bool,
     /// The timed start's instant: the segment's origin (UR-17).
     start: i64,
+    /// The streamer's packet in samples as this segment's open reported it, 0 when unknown (UR-17): the receive wait reads it, and a reopen reads the new streamer's.
+    packet: usize,
     /// Blocks before this root tick are the previous stream's, still in flight after its
     /// untimed stop, whatever this stream's origin (Review N, B1).
     not_before: i64,
 }
 
 impl Stream {
-    fn new(clock: Clock, handle: SampleClockHandle, channels: Channels, not_before: Option<i64>) -> Stream {
+    fn new(clock: Clock, handle: SampleClockHandle, channels: Channels, packet: usize, not_before: Option<i64>) -> Stream {
         Stream {
             clock,
             handle: Some(handle),
@@ -104,6 +107,7 @@ impl Stream {
             stale_overrun: false,
             one_packet: false,
             start: clock.origin,
+            packet,
             not_before: not_before.unwrap_or(i64::MIN),
         }
     }
@@ -141,8 +145,6 @@ pub(crate) struct Rx {
     successor: bool,
 }
 
-const RECV_TIMEOUT: Wall = Wall::from_millis(100);
-
 impl Rx {
     /// uhd-rx for stream `k`, with the stream `start` started at T0, its clock declared
     /// (UR-15).
@@ -151,7 +153,7 @@ impl Rx {
         let pool = HostPool::new(core.block_len * channels.count().max(1) as usize * 8);
         let stream = first.map(|(handle, channels, t0)| {
             let clock = Clock { domain: handle.id(), origin: t0, n: handle.root_ticks_per_tick().num() as i64 };
-            Stream::new(clock, handle, channels, None)
+            Stream::new(clock, handle, channels, core.device.rx_packet_samples(k), None)
         });
         let key = stream_key(Dir::Rx, k);
         if let Some(stream) = stream.as_ref() {
@@ -255,8 +257,9 @@ impl Rx {
             if self.stall_at.is_some_and(|at| self.host.now().saturating_sub(at) >= after) {
                 // UR-34's B5 builder: stop reading once, to provoke a real overflow.
                 self.stall = None;
-                self.core.timing(json!({ "what": "rx_stall", "ms": duration.as_millis() as u64 }));
                 self.host.sleep(duration);
+                // UR-34: the instant the reader resumed, in root ticks, for the bench tools' restart-after-resume.
+                self.core.timing(json!({ "what": "rx_stall", "ms": duration.as_millis() as u64, "resumed": self.core.now() }));
             }
         }
         // A cut booked during the wait cuts this block too: `samples` reads the plan (RM-16).
@@ -487,7 +490,7 @@ impl Rx {
             Ok(handle) => {
                 let clock = Clock { domain: handle.id(), origin, n: next.n() };
                 self.pool = HostPool::new(self.core.block_len * channels.count().max(1) as usize * 8);
-                self.stream = Some(Stream::new(clock, handle, channels, self.last_stop.take()));
+                self.stream = Some(Stream::new(clock, handle, channels, self.core.device.rx_packet_samples(self.k), self.last_stop.take()));
                 let mut streams = lock(&self.core.streams);
                 streams.started(key, origin, next.segment.config);
                 drop(streams);
@@ -542,19 +545,19 @@ impl Rx {
         left.clamp(1, block as i64) as usize
     }
 
-    /// How long `rx_recv` may wait: with a cut pending, to the cut plus `quiet_span`; with no cut
-    /// pending, one block plus the delivery allowance, so that a Stop and a start booked during
-    /// that wait are read within one block plus the allowance. Each wait is clamped to 1 ms ..
-    /// 100 ms (UHD truncates the timeout to whole milliseconds).
+    /// How long `rx_recv` may wait (UR-17): one wait `w` (RM-17: one packet at the stream's rate plus the delivery allowance, at most 100 ms) and, with a cut pending, no
+    /// longer than to the cut plus `quiet_span`, at least 1 ms (UHD truncates the timeout to whole milliseconds). The conversion from root ticks rounds up to whole nanoseconds, so
+    /// the device is never handed less than the ticks computed (a pending cut or the 1 ms floor sets those ticks).
     fn recv_timeout(&self) -> Wall {
-        let Some(stream) = self.stream.as_ref() else { return RECV_TIMEOUT };
+        let Some(stream) = self.stream.as_ref() else { return Wall::from_nanos(x3xx::RX_WAIT_MAX_NS as u64) };
         let chain = self.core.rx_chain[self.k].lock();
-        let span = i128::from(quiet_span(&self.core, stream));
+        let wait =
+            i128::from(x3xx::rx_wait_ticks(self.core.block_len as u64, stream.packet as u64, stream.config.ratio, self.core.ticks(DELIVERY_ALLOWANCE_NS), self.core.ticks(x3xx::RX_WAIT_MAX_NS)));
         let left = match chain.cut() {
-            Some(cut) => i128::from(cut) + span - i128::from(self.core.now()),
-            None => span,
+            Some(cut) => wait.min(i128::from(cut) + i128::from(quiet_span(&self.core, stream)) - i128::from(self.core.now())),
+            None => wait,
         };
-        let ns = (left.max(0) * 1_000_000_000 / i128::from(self.core.mcr)).clamp(1_000_000, RECV_TIMEOUT.as_nanos() as i128);
+        let ns = ((left.max(0) * 1_000_000_000 + i128::from(self.core.mcr) - 1) / i128::from(self.core.mcr)).max(1_000_000);
         Wall::from_nanos(ns.min(u64::MAX as i128) as u64)
     }
 
@@ -811,6 +814,7 @@ impl Rx {
                 self.stall_at = Some(self.host.now());
                 self.core.timing(json!({
                     "what": "first_rx_block", "index": k, "host_delay_ms": self.started.elapsed().as_millis() as u64,
+                    "packet_samples": stream.packet, "block_len": self.core.block_len,
                 }));
             }
         }
@@ -839,7 +843,7 @@ fn refresh_intent(chain: &mut RxChain, streams: &super::core::Streams, key: Stre
 /// the delivery allowance, so that a slow link's last samples before the cut are waited
 /// for (Review N, B2).
 fn quiet_span(core: &Core, stream: &Stream) -> i64 {
-    core.block_len as i64 * stream.clock.n + core.ticks(DELIVERY_ALLOWANCE_NS)
+    x3xx::rx_span_ticks(core.block_len as u64, stream.config.ratio, core.ticks(DELIVERY_ALLOWANCE_NS))
 }
 
 /// The causes of the loss reports among `pending`, in arrival order: an alignment report or a missed start is not a loss (RM-17).
@@ -3910,7 +3914,8 @@ mod tests {
         plan(&core, &[(0, Some(i64::MAX.div_euclid(200)), None)]);
         rx.poll();
         assert_eq!(rx.recv_len(), core.block_len);
-        assert_eq!(rx.recv_timeout(), super::RECV_TIMEOUT);
+        // UR-17 (a): a cut booked far ahead leaves the wait at one wait (5 ms with the packet unknown), not at the 100 ms cap.
+        assert_eq!(rx.recv_timeout(), Wall::from_millis(5));
         rx.receive(crate::device::RxRecv::Timeout);
         assert!(rx.stream.is_some());
     }
@@ -3985,7 +3990,7 @@ mod tests {
         // The module's own host clock, moved by the test: the device's is held for `device_at`.
         rx.host = crate::host::HostClock::manual();
         let ms = |n: i64| core.ticks(n * 1_000_000);
-        let restart = crate::device::restart_from(0, 0); // The overrun's restart, whole samples.
+        let restart = crate::device::restart_from(0, 0, 1_000_000); // The overrun's restart, whole samples, after the 5 ms wait of a 2 000-sample block (packet unknown).
         assert_eq!(rx.turn(), Turn::Busy);
         // The overrun came from the fake's own `rx_recv`, which armed the knob.
         assert!(rx.stream.as_ref().unwrap().pending == [Pending::Overrun], "the overrun is pending");
@@ -4066,7 +4071,7 @@ mod tests {
             let (mut rx, _clock) = rx(&core, channels);
             rx.host = crate::host::HostClock::manual();
             let ms = |n: i64| core.ticks(n * 1_000_000);
-            let restart = crate::device::restart_from(0, 0);
+            let restart = crate::device::restart_from(0, 0, 1_000_000);
             assert_eq!(rx.turn(), Turn::Busy, "{case}");
             assert!(rx.stream.as_ref().unwrap().pending == [Pending::Overrun], "{case}: the overrun is pending");
             assert_eq!(lock(&core.rec).stats["rx_overflows"], 1, "{case}");
@@ -4116,7 +4121,7 @@ mod tests {
             ("a gated bad packet", Vec::new(), "badpacket"),
         ] {
             let origin = lock_ticks(25);
-            let restart = origin + crate::device::restart_from(0, 0); // the scripted fault fires at B's cursor, which is its origin
+            let restart = origin + crate::device::restart_from(0, 0, 1_000_000); // the scripted fault fires at B's cursor, which is its origin
             let mut q = queued(origin, faults);
             let armed = matches!(stop, "abort" | "plan");
             match stop {
@@ -4186,43 +4191,264 @@ mod tests {
     }
 
     #[test]
-    fn ur_17_the_receive_wait_without_a_cut_is_one_block_plus_the_allowance() {
-        // S12, #108: with no cut pending the wait is one block at the stream's rate plus the
-        // 3 ms delivery allowance, capped at 100 ms, so a Stop and Start booked during it are
-        // seen within a block. Each expectation is a literal, not read from the code under test.
-        let shapes = [(2_000u32, 200u64, Wall::from_millis(5)), (65_536, 200, Wall::from_nanos(68_536_000)), (65_536, 512, Wall::from_millis(100))];
-        for (block_len, ratio, expected) in shapes {
-            let config = crate::device::FakeConfig { faults: vec![crate::device::FakeFault::Silence(Wall::ZERO)], ..Default::default() };
-            let (core, device) = if ratio == 200 && block_len == 2_000 {
-                let (core, device, _, _) = super::super::test_support::rig_with(config, vec![link()]);
-                (core, device)
-            } else {
-                let fake = Arc::new(crate::device::FakeDevice::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, ..config }));
-                let (core, _, _) = super::super::test_support::rig_on(fake.clone(), vec![link()], block_len);
-                (core, fake)
-            };
+    fn ur_17_the_receive_wait_without_a_cut_is_one_packet_plus_the_allowance() {
+        // UR-17, RM-17, #108: with no cut pending the wait is one packet at the stream's rate (the shorter of the block and the
+        // packet; the block when the packet is unknown) plus the 3 ms delivery allowance, capped at 100 ms. Each expectation is a
+        // literal, not read from the code under test.
+        let shapes = [
+            (2_000u32, 200u64, None, 5_000_000u64),
+            (65_536, 200, None, 68_536_000),
+            (65_536, 512, None, 100_000_000),
+            (2_000, 200, Some(1_996usize), 4_996_000),
+            (65_536, 200, Some(1_996), 4_996_000),
+            (500, 200, Some(1_996), 3_500_000),
+        ];
+        for (block_len, ratio, packet, expected_ns) in shapes {
+            let expected = Wall::from_nanos(expected_ns);
+            let config = crate::device::FakeConfig { faults: vec![crate::device::FakeFault::Silence(Wall::ZERO)], rx_packet: packet, ..Default::default() };
+            let fake = Arc::new(crate::device::FakeDevice::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, ..config }));
+            let (core, _, _) = super::super::test_support::rig_on(fake.clone(), vec![link()], block_len);
             let mut rx = if ratio == 200 {
                 rx(&core, 1).0
             } else {
                 let _ = rx_setup(&core, 1);
                 rx_with_plan(&core, &[Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(512, 1).unwrap() }, by: None }]).0
             };
-            assert_eq!(rx.recv_timeout(), expected, "block {block_len}, ratio {ratio}");
+            assert_eq!(rx.recv_timeout(), expected, "block {block_len}, ratio {ratio}, packet {packet:?}");
             // The value reaches `rx_recv`: a silent fake returns at once and records the wait.
             rx.host = crate::host::HostClock::manual();
             rx.turn();
-            assert_eq!(device.min_recv_timeout(), expected, "block {block_len}, ratio {ratio}");
+            assert_eq!(fake.min_recv_timeout(), expected, "block {block_len}, ratio {ratio}, packet {packet:?}");
         }
     }
 
     #[test]
+    fn ur_17_the_wait_follows_the_stream_s_own_packet_size() {
+        // UR-17 (P4): stream 1's wait is read from stream 1's own streamer. Only stream 1 is open on a plain fake (packet 500), so
+        // `rx_packet_samples(0)` answers 0 and a read of stream 0 would fall back to the block: 5 ms against the right 3.5 ms.
+        let device = Arc::new(crate::device::FakeDevice::new(crate::device::FakeConfig {
+            clock: crate::ClockMode::Manual,
+            rx_packet: Some(500),
+            faults: vec![crate::device::FakeFault::Silence(Wall::ZERO)],
+            ..Default::default()
+        }));
+        let (core, _time, _events) = super::super::test_support::rig_on_description_links(device.clone(), vec![vec![link()], vec![link()]], BTreeMap::new(), layout_description());
+        let (mut rx1, _clock) = rx_stream(&core, 1, Channels::first(0).with(1));
+        assert_eq!(rx1.recv_timeout(), Wall::from_nanos(3_500_000), "min(2 000, 500) samples at 1 MS/s plus 3 ms");
+        rx1.host = crate::host::HostClock::manual();
+        rx1.turn();
+        assert_eq!(device.min_recv_timeout(), Wall::from_nanos(3_500_000), "the wait reaches stream 1's rx_recv");
+    }
+
+    #[test]
+    fn ur_17_the_wait_is_read_again_after_a_reopen() {
+        // UR-17 (P4): each segment reads its streamer's packet size: 500, then 1 996, then 1 000 give 3.5, 4.996 and 4 ms with the
+        // block at 2 000 samples; a value cached from an earlier segment would repeat.
+        let spy = Arc::new(super::super::test_support::LockSpy::new(crate::device::FakeConfig {
+            clock: crate::ClockMode::Manual,
+            faults: vec![crate::device::FakeFault::Silence(Wall::ZERO)],
+            ..Default::default()
+        }));
+        let (core, time, _events) = super::super::test_support::rig_on(spy.clone(), vec![link()], 2_000);
+        spy.watch(&core);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        spy.report_rx_packet_max(500);
+        let (mut rx, _clock) = rx(&core, 1);
+        rx.host = crate::host::HostClock::manual();
+        plan(&core, &[(0, Some(10_000), None), (ms(60), Some(10_000), Some(1)), (ms(200), None, Some(2))]);
+        rx.poll();
+        assert_eq!(rx.recv_timeout(), Wall::from_nanos(3_500_000), "the first segment: packet 500");
+        rx.turn();
+        assert_eq!(spy.rx_timeouts().last(), Some(&Wall::from_nanos(3_500_000)), "the first segment's rx_recv is handed its wait");
+        end_quietly(&mut rx, &core, &time);
+        assert!(rx.stream.is_none(), "the first segment ended");
+        spy.report_rx_packet_max(1_996);
+        assert!(rx.begin(), "the second segment begins");
+        assert_eq!(rx.recv_timeout(), Wall::from_nanos(4_996_000), "the second segment: packet 1 996");
+        rx.turn();
+        assert_eq!(spy.rx_timeouts().last(), Some(&Wall::from_nanos(4_996_000)), "the second segment's rx_recv is handed the new streamer's wait");
+        time.advance_to(core.at(ms(100))).unwrap();
+        rx.last_samples = rx.host.now();
+        rx.host.sleep(Wall::from_millis(10));
+        rx.receive(RxRecv::Timeout);
+        assert!(rx.stream.is_none(), "the second segment ended");
+        spy.report_rx_packet_max(1_000);
+        assert!(rx.begin(), "the third segment begins");
+        assert_eq!(rx.recv_timeout(), Wall::from_nanos(4_000_000), "the third segment: packet 1 000");
+        rx.turn();
+        assert_eq!(spy.rx_timeouts().last(), Some(&Wall::from_nanos(4_000_000)), "the third segment's rx_recv is handed the third streamer's wait");
+    }
+
+    #[test]
+    fn ur_17_the_packet_is_read_after_the_streamer_is_open() {
+        // UR-17 (P4), on the fake's own `rx_packet` (the spy answers before open): a read before the streamer is open gives 0 and the
+        // 68.536 ms fallback of a 65 536-sample block. Both ways a segment begins read it after the open: the first segment
+        // (`Rx::new`) and a later one (`begin`, whose configure may reopen the streamer).
+        let fake = Arc::new(crate::device::FakeDevice::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, rx_packet: Some(1_996), ..Default::default() }));
+        let (core, _time, _events) = super::super::test_support::rig_on(fake, vec![link()], 65_536);
+        let (mut rx, clock) = rx(&core, 1);
+        assert_eq!(rx.recv_timeout(), Wall::from_nanos(4_996_000), "the first segment's wait is one packet's");
+        rx.receive(samples(clock.instant(0), 1_996));
+        let row = lock(&core.rec).timing.iter().find(|row| row["what"] == "first_rx_block").cloned().expect("the first block's row");
+        assert_eq!((row["packet_samples"].as_u64(), row["block_len"].as_u64()), (Some(1_996), Some(65_536)), "the row records what the wait used: {row}");
+
+        let fake = Arc::new(crate::device::FakeDevice::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, rx_packet: Some(1_996), ..Default::default() }));
+        let (core, _time, _events) = super::super::test_support::rig_on(fake, vec![link()], 65_536);
+        let (mut rx, _) = rx_unopened(&core, 1);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        plan(&core, &[(ms(60), None, Some(1))]);
+        assert!(rx.begin(), "the segment begins");
+        assert_eq!(rx.recv_timeout(), Wall::from_nanos(4_996_000), "a segment begun after its streamer was opened reads the packet");
+    }
+
+    #[test]
+    fn ur_17_a_cut_booked_far_ahead_leaves_the_wait_at_one_packet_plus_the_allowance() {
+        // UR-17 (a): with a cut a second away the wait is the no-cut wait, not min(cut + span - now, 100 ms): 4.996 ms with a 65 536
+        // block and a 1 996-sample packet, and the overflow call is handed it.
+        let spy = Arc::new(super::super::test_support::LockSpy::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, rx_packet: Some(1_996), ..Default::default() }));
+        let (core, _time, _events) = super::super::test_support::rig_on(spy.clone(), vec![link()], 65_536);
+        spy.watch(&core);
+        let (mut rx, _clock) = rx(&core, 1);
+        rx.host = crate::host::HostClock::manual();
+        plan(&core, &[(0, Some(1_000_000), None)]);
+        rx.poll();
+        assert_eq!(rx.recv_timeout(), Wall::from_nanos(4_996_000));
+        spy.script_rx_recv(|_| RxRecv::Overflow { out_of_sequence: false });
+        rx.turn();
+        assert_eq!(spy.rx_timeouts().last(), Some(&Wall::from_nanos(4_996_000)), "the call that returned the overflow was handed one wait");
+    }
+
+    #[test]
+    fn ur_17_a_wait_before_a_cut_is_the_lesser_of_one_wait_and_the_time_to_its_span() {
+        // UR-17 (a): 1 MS/s on the 200 MHz root (1 tick = 5 ns), block 2 000, packet 1 996: one wait 4 996 000 ns, quiet span
+        // 5 000 000 ns. The wait at `now` is the lesser of the wait and cut + span - now, at least 1 ms: both sides of the minimum
+        // (the tie at c + 4 000 ns and the first point below it, c + 4 005 ns: a tick is 5 ns, so 4 001 ns is not on the grid) and
+        // of the floor (c + 4.5 ms is 0.5 ms left, c + 6 ms is past the span).
+        let (core, _device, time, _) = super::super::test_support::rig_with(crate::device::FakeConfig { rx_packet: Some(1_996), ..Default::default() }, vec![link()]);
+        let (mut rx, _clock) = rx(&core, 1);
+        let c = 1_010_000i64 * 200;
+        plan(&core, &[(0, Some(1_010_000), None)]);
+        rx.poll();
+        let points: [(i64, u64); 7] = [(-1_000_000_000, 4_996_000), (0, 4_996_000), (4_000, 4_996_000), (4_005, 4_995_995), (1_000_000, 4_000_000), (4_500_000, 1_000_000), (6_000_000, 1_000_000)];
+        for (from_cut_ns, expected_ns) in points {
+            time.advance_to(core.at(c + from_cut_ns / 5)).unwrap();
+            assert_eq!(rx.recv_timeout(), Wall::from_nanos(expected_ns), "now = cut + {from_cut_ns} ns");
+        }
+    }
+
+    #[test]
+    fn ur_17_the_silence_test_after_a_cut_stays_one_block_plus_the_allowance() {
+        // UR-17, UR-25: a stream past its cut is ended only after one block (65 536 samples) plus the allowance of silence, 68.536 ms,
+        // not after one wait (4.996 ms): a slow link's last samples before the cut are waited for (Review N, B2). The cut is at
+        // 1 ms; the quiet span ends at 69.536 ms.
+        let fake = Arc::new(crate::device::FakeDevice::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, rx_packet: Some(1_996), ..Default::default() }));
+        let (core, time, _events) = super::super::test_support::rig_on(fake, vec![link()], 65_536);
+        let (mut rx, clock) = rx(&core, 1);
+        rx.host = crate::host::HostClock::manual();
+        plan(&core, &[(0, Some(1_000), None)]);
+        rx.poll();
+        rx.receive(samples(clock.instant(0), 500));
+        let mut at = 0i64;
+        for (ns, ended) in [(11_000_000i64, false), (69_500_000, false), (69_537_000, true)] {
+            let to = core.ticks(ns);
+            time.advance_to(core.at(to)).unwrap();
+            rx.host.advance_for_test(Wall::from_nanos(core.ns(to - at) as u64));
+            at = to;
+            rx.receive(RxRecv::Timeout);
+            assert_eq!(rx.stream.is_none(), ended, "silent until {ns} ns: the stream ends only past the block's quiet span");
+        }
+    }
+
+    #[test]
+    fn ur_17_a_late_second_packet_with_a_long_block_cuts_the_call_short_and_loses_nothing() {
+        // UR-17: the wait is per packet, so with a 65 536-sample block and 1 996-sample packets a packet later than the wait ends
+        // the call with what it has: the first call returns its 1 996 samples at first packet + 4.996 ms (the second packet is 8 ms
+        // behind the first), the next call returns the second packet and the following ones contiguously: no gap flag, no overflow.
+        let link = link();
+        let spy = Arc::new(super::super::test_support::LockSpy::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, rx_packet: Some(1_996), ..Default::default() }));
+        let (core, time, events) = super::super::test_support::rig_on(spy.clone(), vec![link.clone()], 65_536);
+        spy.watch(&core);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let (mut rx, clock) = rx(&core, 1);
+        rx.host = crate::host::HostClock::manual();
+        let first_at = ms(2);
+        let late = first_at + ms(8);
+        // (device instant the call returns at, first sample of what it returns)
+        let calls = [(first_at + core.ticks(4_996_000), 0i64), (late, 1_996), (late + ms(2), 3_992)];
+        for (returns_at, first) in calls {
+            let (hook_core, hook_time, hook_host) = (core.clone(), time.clone(), rx.host.clone());
+            spy.script_rx_recv(move |timeout| {
+                assert_eq!(timeout, Wall::from_nanos(4_996_000), "every call is handed one wait");
+                advance_both(&hook_core, &hook_time, &hook_host, returns_at);
+                samples(clock.instant(first), 1_996)
+            });
+            assert_eq!(rx.turn(), Turn::Busy);
+        }
+        let mut blocks = Vec::new();
+        while let Some((block, _)) = link.receive() {
+            blocks.push(block);
+        }
+        let published: Vec<_> = blocks.iter().map(|block| (block.header().first_sample_time.ticks_in(clock.domain).unwrap(), block.header().len, block.header().flags)).collect();
+        assert_eq!(published, [(0, 1_996, BlockFlags::NONE), (1_996, 1_996, BlockFlags::NONE), (3_992, 1_996, BlockFlags::NONE)], "short non-empty blocks, contiguous, no flag");
+        assert_eq!(spy.rx_timeouts(), [Wall::from_nanos(4_996_000); 3]);
+        let delivered = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        assert!(delivered.iter().all(|event| event.kind.as_str() != kinds::RX_OVERFLOW && event.kind.as_str() != kinds::LATE_COMMAND), "{delivered:?}");
+        assert_eq!(lock(&core.rec).stats.get("rx_overflows").copied().unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn ur_17_the_wait_conversion_rounds_up_at_184_32_mhz() {
+        // UR-17 (T22): 1.92 MS/s on a 184.32 MHz root is 96 ticks a sample, so the wait is 1 996 * 96 + 552 960 = 744 576 ticks =
+        // 4 039 583 1/3 ns; the handed `Duration` is rounded up to 4 039 584 ns (a floor would hand 4 039 583 ns, one tick short).
+        let device = Arc::new(crate::device::FakeDevice::new(crate::device::FakeConfig {
+            clock: crate::ClockMode::Manual,
+            master_clock_rate: 184_320_000,
+            rx_packet: Some(1_996),
+            faults: vec![crate::device::FakeFault::Silence(Wall::ZERO)],
+            ..Default::default()
+        }));
+        let (core, _time, _events) = super::super::test_support::rig_on(device.clone(), vec![link()], 2_000);
+        let _ = rx_setup(&core, 1);
+        let (mut rx, _) = rx_with_plan(&core, &[Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(96, 1).unwrap() }, by: None }]);
+        assert_eq!(rx.recv_timeout(), Wall::from_nanos(4_039_584));
+        rx.host = crate::host::HostClock::manual();
+        rx.turn();
+        assert_eq!(device.min_recv_timeout(), Wall::from_nanos(4_039_584), "the rounded wait reaches rx_recv");
+    }
+
+    #[test]
+    fn ur_34_the_stall_row_has_its_length_and_the_resume_instant_and_follows_the_first_block() {
+        // UR-34 (b): the stall builder writes one `rx_stall` row after its sleep, with `resumed` (root ticks) beside `ms`, and after the
+        // stream's first block (the stall is counted from it). The value of `resumed` cannot tell a row before the sleep from one
+        // after it on this rig (the manual root clock does not follow `host.sleep`): `s4_overflow_trial_with_a_65536_block_...` on the
+        // fake does, through the stall's own shift of the restart.
+        let (core, _device, _time, _) =
+            super::super::test_support::rig_with(crate::device::FakeConfig { faults: vec![crate::device::FakeFault::Silence(Wall::ZERO)], ..Default::default() }, vec![link()]);
+        let (mut rx, clock) = rx(&core, 1);
+        rx.host = crate::host::HostClock::manual();
+        rx.stall = Some((Wall::ZERO, Wall::from_millis(10)));
+        rx.receive(samples(clock.instant(0), 1_000));
+        let before = core.now();
+        assert_eq!(rx.turn(), Turn::Busy);
+        let timing = lock(&core.rec).timing.clone();
+        let stalls: Vec<_> = timing.iter().enumerate().filter(|(_, row)| row["what"] == "rx_stall").collect();
+        assert_eq!(stalls.len(), 1, "one stall row: {timing:?}");
+        assert_eq!(stalls[0].1["ms"].as_u64(), Some(10), "{}", stalls[0].1);
+        assert!(stalls[0].1["resumed"].as_i64().is_some_and(|resumed| resumed >= before), "{}", stalls[0].1);
+        let first = timing.iter().position(|row| row["what"] == "first_rx_block").expect("the first block's row");
+        assert!(first < stalls[0].0, "the stall row follows the first block's: {timing:?}");
+    }
+
+    #[test]
     fn ur_17_a_stop_and_start_booked_during_a_no_cut_receive_start_at_their_origin() {
-        // S2a, S3, #108: the receive wait with no cut pending is one block plus the 3 ms
-        // allowance, so a Stop and Start booked during it reach the owner within a block and
-        // the successor is begun with its lead. The lateness is what is asserted, not only the end.
-        for (block_len, wait_ns) in [(2_000u32, 5_000_000i64), (65_536, 68_536_000)] {
+        // S2a, S3, #108: the receive wait with no cut pending is one packet (1 996 samples at 1 MS/s) plus the 3 ms allowance, 4.996 ms
+        // at either block length; the first turn after the booking observes it, the physical stop lies in
+        // [cut + quiet span, cut + quiet span + one wait], and the successor begins at its RM-25 origin with its lead.
+        // Later waits are min(wait, cut + quiet span - now), at least 1 ms, computed here from literals.
+        let wait_ns = 4_996_000i64;
+        for (block_len, span_ns) in [(2_000u32, 5_000_000i64), (65_536, 68_536_000)] {
             let link = link();
-            let spy = Arc::new(super::super::test_support::LockSpy::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, ..Default::default() }));
+            let spy = Arc::new(super::super::test_support::LockSpy::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, rx_packet: Some(1_996), ..Default::default() }));
             let (core, time, events) = super::super::test_support::rig_on(spy.clone(), vec![link.clone()], block_len);
             spy.watch(&core);
             let ms = |n: i64| core.ticks(n * 1_000_000);
@@ -4253,11 +4479,18 @@ mod tests {
             rx.turn();
             assert_eq!(spy.rx_timeouts()[2], Wall::from_nanos(wait_ns as u64), "the no-cut wait of block {block_len}");
 
-            // Every later wait runs the controlled clocks on by what the call was given.
+            // (i) The first turn after the booking reads it: the chain's cut is set and the next wait comes from the plan.
+            rx.poll();
+            assert_eq!(core.rx_chain[0].lock().cut(), Some(e), "block {block_len}: the booking's Stop is the chain's cut");
+
+            // Every later wait is the lesser of one wait and the time to cut + quiet span (at least 1 ms) and runs the controlled clocks on by what the call was given.
+            let expected_wait = |now: i64| (((e - now) * 5 + span_ns).min(wait_ns)).max(1_000_000) as u64;
             let mut turns = 0;
             while rx.stream.is_some() {
-                assert!(turns < 10, "block {block_len}: the stream did not end within 10 turns");
+                assert!(turns < 25, "block {block_len}: the stream did not end within 25 turns");
                 turns += 1;
+                let expected = Wall::from_nanos(expected_wait(core.now()));
+                assert_eq!(rx.recv_timeout(), expected, "block {block_len}, turn {turns}: a wait is the lesser of one wait and the time to the quiet span");
                 let (hook_core, hook_time, hook_host) = (core.clone(), time.clone(), rx.host.clone());
                 spy.script_rx_recv(move |timeout| {
                     hook_time.advance_to(hook_core.at(hook_core.now() + hook_core.ticks(timeout.as_nanos() as i64))).unwrap();
@@ -4265,6 +4498,7 @@ mod tests {
                     RxRecv::Timeout
                 });
                 rx.turn();
+                assert_eq!(spy.rx_timeouts().last(), Some(&expected), "block {block_len}, turn {turns}: the wait reaches rx_recv");
             }
             rx.turn();
             assert!(rx.stream.is_some(), "block {block_len}: the successor is the active stream");
@@ -4273,8 +4507,8 @@ mod tests {
             let stops: Vec<_> = applied.iter().filter(|row| row["key"] == "rx_stop").collect();
             assert_eq!(stops.len(), 1, "block {block_len}: {applied:?}");
             let issued = stops[0]["issued"]["ticks"].as_i64().expect("the stop's issued instant");
-            let span = core.ticks(wait_ns);
-            assert!(issued >= e && issued <= e + span + ms(1), "block {block_len}: the stop was issued at {issued}, e={e}, span={span}");
+            let (span, wait) = (core.ticks(span_ns), core.ticks(wait_ns));
+            assert!(issued >= e + span && issued <= e + span + wait, "block {block_len}: the stop was issued at {issued}, cut={e}, quiet span={span}, wait={wait}");
 
             let call = spy.rx_packet_samples(0).max(block_len as usize) as i64 * 200;
             let origin = e + call + core.ticks(3_000_000) + core.ticks(10_000_000);
@@ -4313,99 +4547,110 @@ mod tests {
         }
     }
 
+    /// Moves the device clock and the owner's controlled host clock together to the root tick `to` (the template every scripted receive uses).
+    fn advance_both(core: &Core, time: &ezsdr_kernel::time::ManualTimeAuthority, host: &crate::host::HostClock, to: i64) {
+        let by = core.ns(to - core.now()).max(0) as u64;
+        time.advance_to(core.at(to)).unwrap();
+        host.advance_for_test(Wall::from_nanos(by));
+    }
+
     #[test]
     fn ur_17_an_overrun_silence_receive_returns_at_its_first_packet() {
-        // UR-17, #108: after an overrun UHD is silent for its restart delay (about 50 ms) and
-        // then returns every packet of the request with a fresh wait for each, so one packet
-        // bounds the no-cut call by its wait. At 1 MS/s on the 200 MHz root the call under test
-        // begins at 20 ms; a Stop and a start_rx booked at 21 ms cut at sample 21 000 and make
-        // the successor due at 21 + 65.536 + 3 + 10 = 99.536 ms. The restart's first
-        // 2 000-sample packet completes at 72 ms (52 ms into the 68.536 ms wait), while a
-        // multi-packet call would collect to 70 ms + 65.536 ms = 135.536 ms.
-        let spy = Arc::new(super::super::test_support::LockSpy::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, ..Default::default() }));
-        let (core, time, events) = super::super::test_support::rig_on(spy.clone(), vec![link()], 65_536);
-        spy.watch(&core);
-        let ms = |n: i64| core.ticks(n * 1_000_000);
-        let t_call = ms(20);
-        let e = t_call + ms(1);
-        let (mut rx, clock) = rx(&core, 1);
-        rx.host = crate::host::HostClock::manual();
+        // UR-17, #108, S12: after an overrun UHD is silent for its restart delay and then returns packets, each waited for up to the
+        // wait; the calls before t0 stand for that silence and time out at 4.996 ms each. The call under test is entered at t0 = 14.988 ms
+        // and a Stop and a start_rx are booked at t0 + 1 ms, inside it, so the stop cuts at sample 15 988 and the successor is due at
+        // 15.988 + 65.536 + 3 + 10 = 94.524 ms. Case one: the restart's first 1 996-sample packet completes at t0 + 3 ms (inside the
+        // wait), so the call returns it as one packet. Case two: it completes at t0 + 6 ms (past the wait): the call times out at
+        // t0 + 4.996 ms, the next call returns the packet, and nothing is lost. A multi-packet call would collect to the whole 65 536.
+        for packet_at_ms in [3i64, 6] {
+            let spy = Arc::new(super::super::test_support::LockSpy::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, rx_packet: Some(1_996), ..Default::default() }));
+            let (core, time, events) = super::super::test_support::rig_on(spy.clone(), vec![link()], 65_536);
+            spy.watch(&core);
+            let ms = |n: i64| core.ticks(n * 1_000_000);
+            let wait = core.ticks(4_996_000);
+            let t0 = 3 * wait;
+            let e = t0 + ms(1);
+            let (mut rx, clock) = rx(&core, 1);
+            rx.host = crate::host::HostClock::manual();
 
-        spy.script_rx_recv(move |_| samples(clock.instant(0), 1_000));
-        assert_eq!(rx.turn(), Turn::Busy);
-        spy.script_rx_recv(|_| RxRecv::Overflow { out_of_sequence: false });
-        rx.turn();
+            spy.script_rx_recv(move |_| samples(clock.instant(0), 1_000));
+            assert_eq!(rx.turn(), Turn::Busy);
+            spy.script_rx_recv(|_| RxRecv::Overflow { out_of_sequence: false });
+            rx.turn();
+            // UHD's restart silence: three calls that time out after the wait they were given.
+            for _ in 0..3 {
+                let (hook_core, hook_time, hook_host) = (core.clone(), time.clone(), rx.host.clone());
+                spy.script_rx_recv(move |timeout| {
+                    advance_both(&hook_core, &hook_time, &hook_host, hook_core.now() + hook_core.ticks(timeout.as_nanos() as i64));
+                    RxRecv::Timeout
+                });
+                rx.turn();
+            }
+            assert_eq!(core.now(), t0, "case {packet_at_ms}: the silence calls end at t0");
 
-        time.advance_to(core.at(t_call)).unwrap();
-        rx.host.advance_for_test(Wall::from_millis(20));
-
-        // The wait under test: the Stop and Start are booked while the receive call is open,
-        // then UHD answers as it does after an overrun — a restart 50 ms after the call began.
-        let restart = t_call + ms(50);
-        let (hook_core, hook_time, hook_host, hook_spy) = (core.clone(), time.clone(), rx.host.clone(), spy.clone());
-        spy.script_rx_recv(move |_| {
-            hook_time.advance_to(hook_core.at(e)).unwrap();
-            hook_host.advance_for_test(Wall::from_millis(1));
-            book(&hook_core, e, 1, Kind::Stop);
-            book(&hook_core, e, 2, Kind::Start);
-            // 1 MS/s: `len` samples complete that many µs after the restart at 70 ms.
-            let (returns, len) = match hook_spy.rx_packet_modes().last().copied().expect("the mode") {
-                true => (restart + hook_core.ticks(2_000 * 1_000), 2_000),
-                false => {
-                    let n = hook_spy.rx_requests().last().copied().expect("the request");
-                    (restart + hook_core.ticks(n as i64 * 1_000), n)
-                }
-            };
-            hook_time.advance_to(hook_core.at(returns)).unwrap();
-            // The host clock moves by the same delta as the device's.
-            hook_host.advance_for_test(Wall::from_nanos(hook_core.ns(returns - e) as u64));
-            samples(clock.instant(70_000), len)
-        });
-        rx.turn();
-
-        // Every later wait runs the controlled clocks on by what the call was given, as the template does.
-        let mut turns = 0;
-        while rx.stream.is_some() {
-            assert!(turns < 10, "the stream did not end within 10 turns");
-            turns += 1;
+            // The call under test: the Stop and Start are booked inside it; the packet completes `packet_at_ms` after t0.
+            let packet_at = t0 + ms(packet_at_ms);
+            let first = packet_at.div_euclid(200) - 1_996;
             let (hook_core, hook_time, hook_host) = (core.clone(), time.clone(), rx.host.clone());
             spy.script_rx_recv(move |timeout| {
-                hook_time.advance_to(hook_core.at(hook_core.now() + hook_core.ticks(timeout.as_nanos() as i64))).unwrap();
-                hook_host.advance_for_test(timeout);
-                RxRecv::Timeout
+                advance_both(&hook_core, &hook_time, &hook_host, e);
+                book(&hook_core, e, 1, Kind::Stop);
+                book(&hook_core, e, 2, Kind::Start);
+                if packet_at - t0 > hook_core.ticks(timeout.as_nanos() as i64) {
+                    advance_both(&hook_core, &hook_time, &hook_host, t0 + hook_core.ticks(timeout.as_nanos() as i64));
+                    return RxRecv::Timeout;
+                }
+                advance_both(&hook_core, &hook_time, &hook_host, packet_at);
+                samples(clock.instant(first), 1_996)
             });
             rx.turn();
+            if packet_at_ms == 6 {
+                assert!(rx.stream.is_some(), "case 6: the packet is past the wait: the call timed out and the stream goes on");
+                assert_eq!(core.now(), t0 + wait, "case 6: the call returned at its wait");
+                let hook_first = first;
+                let (hook_core, hook_time, hook_host) = (core.clone(), time.clone(), rx.host.clone());
+                spy.script_rx_recv(move |_| {
+                    advance_both(&hook_core, &hook_time, &hook_host, packet_at);
+                    samples(clock.instant(hook_first), 1_996)
+                });
+                rx.turn();
+            }
+            // Either way the packet ended the stream (it lies past the cut) and the call that returned it was the last before the successor.
+            assert!(rx.stream.is_none(), "case {packet_at_ms}: the packet past the cut ended the stream");
+            rx.turn();
+            assert!(rx.stream.is_some(), "case {packet_at_ms}: the successor is the active stream");
+
+            let mut modes = vec![false, false];
+            modes.extend(std::iter::repeat_n(true, if packet_at_ms == 6 { 5 } else { 4 }));
+            assert_eq!(spy.rx_packet_modes(), modes, "case {packet_at_ms}: the silence calls and the calls under test are one-packet; the first two are not");
+            assert!(spy.rx_timeouts().iter().all(|timeout| *timeout == Wall::from_nanos(4_996_000)), "case {packet_at_ms}: {:?}", spy.rx_timeouts());
+
+            let applied = lock(&core.rec).applied.clone();
+            let stops: Vec<_> = applied.iter().filter(|row| row["key"] == "rx_stop").collect();
+            assert_eq!(stops.len(), 1, "case {packet_at_ms}: {applied:?}");
+            let issued = stops[0]["issued"]["ticks"].as_i64().expect("the stop's issued instant");
+            // The silence rule's boundary is the latest (cut + quiet span: 68.536 ms); the packet ends the stream at its return.
+            assert!(issued >= e && issued <= e + core.ticks(68_536_000), "case {packet_at_ms}: the stop was issued at {issued}, e={e}");
+            assert!(issued <= packet_at, "case {packet_at_ms}: the stop is issued by the first packet, not after the whole block: {issued}");
+
+            let call = spy.rx_packet_samples(0).max(65_536) as i64 * 200;
+            let origin = e + call + core.ticks(3_000_000) + core.ticks(10_000_000);
+            assert!(spy.log().iter().any(|call| *call == format!("rx_start 0 {origin}")), "case {packet_at_ms}: {:?}", spy.log());
+            let timing = lock(&core.rec).timing.clone();
+            let switch = timing.iter().find(|row| row["what"] == "rx_segment").unwrap_or_else(|| panic!("no switch: {timing:?}"));
+            assert_eq!(switch["origin"].as_i64(), Some(origin), "case {packet_at_ms}: the successor's origin");
+            let at = switch["at"].as_i64().expect("the start's instant");
+            assert!(origin - at >= core.ticks(DEVICE_LEAD_NS), "case {packet_at_ms}: the start was issued at {at}, origin {origin}");
+
+            let delivered = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+            let late: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == kinds::LATE_COMMAND).collect();
+            assert_eq!(late.len(), 0, "case {packet_at_ms}: {late:?}");
+            assert_eq!(lock(&core.rec).stats.get("rx_before_origin").copied().unwrap_or(0), 0, "case {packet_at_ms}: no old-stream packet reaches the successor");
+            // The Stop at 15.988 ms cuts at sample 15 988; the first sample not delivered is 1 000; the packet came back whole, so nothing is lost beyond the one tail.
+            let overflow: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == kinds::RX_OVERFLOW).collect();
+            assert_eq!(overflow.len(), 1, "case {packet_at_ms}: {delivered:?}");
+            assert_tail(overflow[0], &core, TimePoint::new(clock.domain, 1_000), RxOverflowCause::Overrun, 14_988);
         }
-        rx.turn();
-        assert!(rx.stream.is_some(), "the successor is the active stream");
-
-        assert_eq!(spy.rx_packet_modes(), [false, false, true], "the silence call is one-packet and the earlier two are not");
-
-        let applied = lock(&core.rec).applied.clone();
-        let stops: Vec<_> = applied.iter().filter(|row| row["key"] == "rx_stop").collect();
-        assert_eq!(stops.len(), 1, "{applied:?}");
-        let issued = stops[0]["issued"]["ticks"].as_i64().expect("the stop's issued instant");
-        let span = core.ticks(68_536_000);
-        assert!(issued >= e && issued <= e + span + ms(1), "the stop was issued at {issued}, e={e}, span={span}");
-        assert!(issued <= ms(75), "the stop is issued by the first packet, not after the whole block: {issued}");
-
-        let call = spy.rx_packet_samples(0).max(65_536) as i64 * 200;
-        let origin = e + call + core.ticks(3_000_000) + core.ticks(10_000_000);
-        assert!(spy.log().iter().any(|call| *call == format!("rx_start 0 {origin}")), "{:?}", spy.log());
-        let timing = lock(&core.rec).timing.clone();
-        let switch = timing.iter().find(|row| row["what"] == "rx_segment").unwrap_or_else(|| panic!("no switch: {timing:?}"));
-        assert_eq!(switch["origin"].as_i64(), Some(origin), "the successor's origin");
-        let at = switch["at"].as_i64().expect("the start's instant");
-        assert!(origin - at >= core.ticks(DEVICE_LEAD_NS), "the start was issued at {at}, origin {origin}");
-
-        let delivered = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
-        let late: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == kinds::LATE_COMMAND).collect();
-        assert_eq!(late.len(), 0, "{late:?}");
-        assert_eq!(lock(&core.rec).stats.get("rx_before_origin").copied().unwrap_or(0), 0, "no old-stream packet reaches the successor");
-        // The Stop at 21 ms cuts at sample 21 000; the first sample not delivered is 1 000.
-        let overflow: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == kinds::RX_OVERFLOW).collect();
-        assert_eq!(overflow.len(), 1, "{delivered:?}");
-        assert_tail(overflow[0], &core, TimePoint::new(clock.domain, 1_000), RxOverflowCause::Overrun, 20_000);
     }
 
     #[test]

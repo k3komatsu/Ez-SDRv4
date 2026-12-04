@@ -18,9 +18,9 @@ fn gap_ns() -> i64 {
     ezsdr_radio::x3xx::timing().overflow_restart_gap_ns
 }
 
-/// The gap at the tests' 1 MS/s.
+/// RM-17's bound G + w at the tests' 1 MS/s: 140 000 + 4 996 samples (one 1 996-sample packet plus the 3 ms allowance), a literal pinned by `rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait`.
 fn gap_samples() -> i64 {
-    gap_ns() / 1_000
+    144_996
 }
 
 fn complete(spec: &serde_json::Value, profile_name: &str, selector: serde_json::Value, environment: serde_json::Value, test: &str, horizon: i64) -> Manifest {

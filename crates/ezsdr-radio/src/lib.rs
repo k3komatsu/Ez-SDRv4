@@ -551,7 +551,8 @@ pub struct TimingEnvelope {
     pub min_timed_command_lead_ns: i64,
     /// Time from arm to stream start (RM-20).
     pub startup_latency_ns: i64,
-    /// Receive restart gap after overrun (RM-20).
+    /// The fixed part G of RM-17's restart bound after an overrun: the restart comes at the latest G plus the
+    /// stream's receive wait (`x3xx::rx_wait_ticks`) after the reader resumes (RM-17, RM-20).
     pub overflow_restart_gap_ns: i64,
     /// From a receive stream's previous cut, and from the instant its Provider is ready for
     /// it, to a new segment's first sample (RM-20, RM-25).

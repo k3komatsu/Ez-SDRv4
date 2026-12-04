@@ -6,6 +6,7 @@ use ezsdr_kernel::id::{MemoryDomainId, ResourceId};
 use ezsdr_kernel::module_api::{CoerceReport, CoercionFidelity, EnvelopeFidelity, Fidelity, ModuleError, ProfileRef, Requested, Resource, RfFidelity, TransportFidelity};
 use ezsdr_kernel::spec::{Key, Value};
 use ezsdr_kernel::stream::Direction;
+use ezsdr_kernel::time::Rational;
 use ezsdr_radio::channels;
 use ezsdr_radio::x3xx::{self, ProviderTerms};
 use ezsdr_radio::{PerformanceEnvelope, RadioEnvelope, TimingEnvelope};
@@ -137,12 +138,21 @@ impl Profile {
     }
 
     /// One receive call, in samples, for RM-25's ready instant after a cut: on `x3xx` the
-    /// longer of `block_len` and the X300's packet of 1 996 samples (UHD's
+    /// longer of `block_len` and the X300's packet (`x3xx::RX_PACKET_SAMPLES`, UHD's
     /// `max_num_samps` at MTU 9000), as the UHD Module's; none on `ideal`, ready at receipt
     /// (MR-3, MR-18; spec 22, VH-4).
     pub(crate) fn rx_call_samples(&self) -> i64 {
         match self.kind {
-            ProfileKind::X3xx => i64::from(self.block_len()).max(1_996),
+            ProfileKind::X3xx => i64::from(self.block_len()).max(x3xx::RX_PACKET_SAMPLES as i64),
+            ProfileKind::Ideal => 0,
+        }
+    }
+
+    /// RM-17's receive wait `w` in root ticks at `ratio` root ticks a sample, `x3xx::rx_wait_ticks` over the Mock's own block and the X300's packet; `allowance_ticks` and `cap_ticks` are the
+    /// delivery allowance and `x3xx::RX_WAIT_MAX_NS` in the caller's root ticks. `ideal` has no wait: an overrun on it loses nothing (MR-3, MR-21).
+    pub(crate) fn rx_wait_ticks(&self, ratio: Rational, allowance_ticks: i64, cap_ticks: i64) -> i64 {
+        match self.kind {
+            ProfileKind::X3xx => x3xx::rx_wait_ticks(u64::from(self.block_len()), x3xx::RX_PACKET_SAMPLES, ratio, allowance_ticks, cap_ticks),
             ProfileKind::Ideal => 0,
         }
     }
@@ -180,5 +190,25 @@ impl Profile {
 
     pub(crate) fn envelope(&self) -> RadioEnvelope {
         RadioEnvelope { profile: self.profile_ref(), timing: self.timing(), performance: self.performance() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T4 (OVR A2): the profile's receive wait is the vocabulary's on `x3xx` (one packet of 1 996 samples at the stream's rate plus the 3 ms allowance, at most 100 ms) and zero on `ideal`,
+    /// in root ticks of a 1 GHz root: 1 MS/s 4 996 000, 10 MS/s 3 199 600, the grid's bottom (98 039.2 S/s, 10 200 ticks a sample) 23 359 200 (RM-17, MR-3).
+    #[test]
+    fn mr_3_the_x3xx_receive_wait_is_the_vocabulary_s_and_ideal_s_is_zero() {
+        let element = || Value::List(vec![ezsdr_kernel::spec::Scalar::from("0:A:ubx:0")]);
+        let selector = BTreeMap::from([(ezsdr_kernel::spec::Ident::parse("rx").unwrap(), element()), (ezsdr_kernel::spec::Ident::parse("tx").unwrap(), element())]);
+        let x3xx = Profile::new(ProfileKind::X3xx, channels::from_selector_with(&selector, 1).unwrap());
+        let ideal = Profile::new(ProfileKind::Ideal, channels::ideal_from_selector(&BTreeMap::new()).unwrap());
+        for (ratio, expected) in [(1_000, 4_996_000), (100, 3_199_600), (10_200, 23_359_200)] {
+            let ratio = Rational::new(ratio, 1).unwrap();
+            assert_eq!(x3xx.rx_wait_ticks(ratio, 3_000_000, 100_000_000), expected, "x3xx at {ratio:?} ticks a sample");
+            assert_eq!(ideal.rx_wait_ticks(ratio, 0, 100_000_000), 0, "ideal at {ratio:?} ticks a sample");
+        }
     }
 }

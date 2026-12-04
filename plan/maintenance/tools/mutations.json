@@ -8059,21 +8059,21 @@
    "id": "P795",
    "name": "overflow restart estimate subtracts resume from gap end",
    "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
-   "old": "let Some(restart_samples) = gap_end_sample.checked_sub(reader_resume_sample) else {",
-   "new": "let Some(restart_samples) = reader_resume_sample.checked_sub(gap_end_sample) else {",
+   "old": "let difference = i128::from(gap_end_sample) * num - resume_scaled;",
+   "new": "let difference = resume_scaled - i128::from(gap_end_sample) * num;",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "fake",
-   "filter": "overflow_restart_after_resume_estimate_uses_gap_end_and_nulls_negative_results"
+   "filter": "overflow_restart_after_resume_estimate_uses_the_resume_row_and_nulls_negative_results"
   },
   {
    "id": "P796",
    "name": "zero overflow restart estimate is made null",
    "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
-   "old": "if restart_samples < 0 {",
-   "new": "if restart_samples <= 0 {",
+   "old": "if difference < 0 {",
+   "new": "if difference <= 0 {",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "fake",
-   "filter": "overflow_restart_after_resume_estimate_uses_gap_end_and_nulls_negative_results"
+   "filter": "the_restart_after_resume_is_the_root_tick_difference_rounded_once_at_the_end"
   },
   {
    "id": "P797",
@@ -8117,13 +8117,13 @@
   },
   {
    "id": "P801",
-   "name": "overflow estimate rounds reader resume down",
+   "name": "overflow estimate rounds the reader's resume sample down (the first sample at or after the recorded instant)",
    "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
-   "old": "samples.div_ceil(1_000)",
-   "new": "samples / 1_000",
+   "old": "-(-resume_scaled).div_euclid(num)",
+   "new": "resume_scaled.div_euclid(num)",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "fake",
-   "filter": "overflow_restart_after_resume_estimate_uses_gap_end_and_nulls_negative_results"
+   "filter": "overflow_restart_after_resume_estimate_uses_the_resume_row_and_nulls_negative_results"
   },
   {
    "id": "P802",
@@ -23171,17 +23171,17 @@
   "id": "S4B-04",
   "name": "bench 2026-11-15 stage-4 tools: D5's bound excludes the value itself (s4_decisions)",
   "file": "crates/ezsdr-radio-uhd/tests/common/s4bench.rs",
-  "old": "max <= bound",
-  "new": "max < bound",
+  "old": "self.restart_ns > self.bound_ns",
+  "new": "self.restart_ns >= self.bound_ns",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
-  "filter": "s4_decisions_state_the_spread_the_bound_and_the_stall_figures"
+  "filter": "s4_decisions_judge_each_cell_against_its_own_bound_in_nanoseconds"
  },
  {
   "id": "S4B-05",
   "name": "bench 2026-11-15 stage-4 tools: an S4 trial counts without a restart-after-resume time (S4Trial::complete)",
   "file": "crates/ezsdr-radio-uhd/tests/common/s4bench.rs",
-  "old": "measurement::overflow_trial_complete(self.class, self.restart_ns)",
+  "old": "measurement::overflow_trial_complete(self.class, self.restart_ns, self.packet_samples.is_some() && self.block_len.is_some())",
   "new": "self.class == TrialClass::Success",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -26743,8 +26743,8 @@
   "id": "S4A-42",
   "name": "FakeDevice's scripted overflow restart has no head (UR-33, stage 4a)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "streamer.head_until = rx_head_until(next + skip, ratio);",
-  "new": "let _ = rx_head_until(next + skip, ratio);",
+  "old": "st.fired[index] = false; return RxRecv::Failed(DeviceError::failed(\"fake: an overflow restart past the end of the device's tick range\")); }; let streamer = st.rx.get_mut(&stream).expect(\"checked\"); streamer.next = Some(restart); streamer.restart = true; streamer.head_until = head_until;",
+  "new": "st.fired[index] = false; return RxRecv::Failed(DeviceError::failed(\"fake: an overflow restart past the end of the device's tick range\")); }; let streamer = st.rx.get_mut(&stream).expect(\"checked\"); streamer.next = Some(restart); streamer.restart = true; let _ = head_until;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_33_the_fakes_overflow_restart_begins_with_the_head"
@@ -26753,8 +26753,8 @@
   "id": "S4A-43",
   "name": "FakeDevice's late-reader overrun restart has no head (UR-33, stage 4a)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "streamer.head_until = rx_head_until(restart, ratio);",
-  "new": "let _ = rx_head_until(restart, ratio);",
+  "old": "let gap_ticks = self.restart_gap_ticks().saturating_add(self.ticks_of(timeout)); let Some((restart, head_until)) = overflow_restart(next, now, gap_ticks, ratio) else { return RxRecv::Failed(DeviceError::failed(\"fake: an overflow restart past the end of the device's tick range\")); }; let streamer = st.rx.get_mut(&stream).expect(\"checked\"); streamer.next = Some(restart); streamer.restart = true; streamer.head_until = head_until;",
+  "new": "let gap_ticks = self.restart_gap_ticks().saturating_add(self.ticks_of(timeout)); let Some((restart, head_until)) = overflow_restart(next, now, gap_ticks, ratio) else { return RxRecv::Failed(DeviceError::failed(\"fake: an overflow restart past the end of the device's tick range\")); }; let streamer = st.rx.get_mut(&stream).expect(\"checked\"); streamer.next = Some(restart); streamer.restart = true; let _ = head_until;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_33_the_fakes_overflow_restart_begins_with_the_head"
@@ -27219,31 +27219,21 @@
   "id": "N108-01",
   "name": "the receive wait with no cut pending is the full 100 ms again (#108)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "None => span,",
+  "old": "None => wait,",
   "new": "None => i128::from(self.core.mcr) / 10,",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "ur_17_the_receive_wait_without_a_cut_is_one_block_plus_the_allowance"
+  "filter": "ur_17_the_receive_wait_without_a_cut_is_one_packet_plus_the_allowance"
  },
  {
   "id": "N108-01b",
   "name": "a Stop and Start booked during a no-cut receive are seen only after the full 100 ms (#108)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "None => span,",
+  "old": "None => wait,",
   "new": "None => i128::from(self.core.mcr) / 10,",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_a_stop_and_start_booked_during_a_no_cut_receive_start_at_their_origin"
- },
- {
-  "id": "N108-03",
-  "name": "the no-cut receive wait loses the delivery allowance (#108)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "stream.clock.n + core.ticks(DELIVERY_ALLOWANCE_NS)",
-  "new": "stream.clock.n",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "ur_17_the_receive_wait_without_a_cut_is_one_block_plus_the_allowance"
  },
  {
   "id": "N108-04",
@@ -27269,7 +27259,7 @@
   "id": "N108-02",
   "name": "the receive wait with no cut pending is the full 100 ms again, seen by the rig (#108)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "None => span,",
+  "old": "None => wait,",
   "new": "None => i128::from(self.core.mcr) / 10,",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -27289,8 +27279,8 @@
   "id": "N108-11",
   "name": "FakeDevice's scripted overflow skips 50 ms again (UR-33, stage 4b)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "let skip = (self.restart_gap_ticks() + ratio - 1) / ratio * ratio;",
-  "new": "let skip = (self.ticks_of(Duration::from_millis(50)) + ratio - 1) / ratio * ratio;",
+  "old": "overflow_restart(next, next, self.restart_gap_ticks().saturating_add(self.ticks_of(timeout)), ratio)",
+  "new": "overflow_restart(next, next, self.ticks_of(Duration::from_millis(50)), ratio)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_33_the_fakes_overflow_restart_begins_with_the_head"
@@ -27299,8 +27289,8 @@
   "id": "N108-15",
   "name": "the same 50 ms scripted skip, seen by the parity run: the reported overrun misses the block jump (VH-8, stage 4b; the parity kill of N108-11)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "let skip = (self.restart_gap_ticks() + ratio - 1) / ratio * ratio;",
-  "new": "let skip = (self.ticks_of(Duration::from_millis(50)) + ratio - 1) / ratio * ratio;",
+  "old": "overflow_restart(next, next, self.restart_gap_ticks().saturating_add(self.ticks_of(timeout)), ratio)",
+  "new": "overflow_restart(next, next, self.ticks_of(Duration::from_millis(50)), ratio)",
   "crate": "ezsdr-acceptance",
   "test_bin": "parity",
   "filter": "vh_8_a_reported_overrun_matches_the_block_jump"
@@ -27309,10 +27299,8 @@
   "id": "N108-12",
   "name": "FakeDevice's behind-reader restart has no gap (UR-33, stage 4b)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "let restart = next + ((now + gap_ticks - next + ratio - 1) / ratio) * ratio;",
-  "new": "let restart = next + ((now - next) / ratio + 1) * ratio;",
-  "old2": "let gap_ticks = self.restart_gap_ticks();",
-  "new2": "",
+  "old": "overflow_restart(next, now, gap_ticks, ratio)",
+  "new": "overflow_restart(next, now, 0, ratio)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_33_the_fakes_overflow_restart_begins_with_the_head"
@@ -27751,8 +27739,8 @@
   "id": "N108-80",
   "name": "the FakeDevice's restart knob is never armed by an overrun (UR-33; stage 4b)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "streamer.next = Some(next + skip);\n                    streamer.restart = true;",
-  "new": "streamer.next = Some(next + skip);",
+  "old": "st.fired[index] = false; return RxRecv::Failed(DeviceError::failed(\"fake: an overflow restart past the end of the device's tick range\")); }; let streamer = st.rx.get_mut(&stream).expect(\"checked\"); streamer.next = Some(restart); streamer.restart = true;",
+  "new": "st.fired[index] = false; return RxRecv::Failed(DeviceError::failed(\"fake: an overflow restart past the end of the device's tick range\")); }; let streamer = st.rx.get_mut(&stream).expect(\"checked\"); streamer.next = Some(restart);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_33_a_restart_that_overtakes_the_first_stop_survives_it_and_the_second_clears_it"
@@ -27851,8 +27839,8 @@
   "id": "N108-90",
   "name": "the FakeDevice's behind overflow does not arm the restart knob (UR-33; stage 4b)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "streamer.next = Some(restart);\n            streamer.restart = true;",
-  "new": "streamer.next = Some(restart);",
+  "old": "let gap_ticks = self.restart_gap_ticks().saturating_add(self.ticks_of(timeout)); let Some((restart, head_until)) = overflow_restart(next, now, gap_ticks, ratio) else { return RxRecv::Failed(DeviceError::failed(\"fake: an overflow restart past the end of the device's tick range\")); }; let streamer = st.rx.get_mut(&stream).expect(\"checked\"); streamer.next = Some(restart); streamer.restart = true;",
+  "new": "let gap_ticks = self.restart_gap_ticks().saturating_add(self.ticks_of(timeout)); let Some((restart, head_until)) = overflow_restart(next, now, gap_ticks, ratio) else { return RxRecv::Failed(DeviceError::failed(\"fake: an overflow restart past the end of the device's tick range\")); }; let streamer = st.rx.get_mut(&stream).expect(\"checked\"); streamer.next = Some(restart);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_33_a_restart_that_overtakes_the_first_stop_survives_it_and_the_second_clears_it"
@@ -27971,8 +27959,8 @@
   "id": "N108-60",
   "name": "the overflow value row takes the wrong figure (S21)",
   "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
-  "old": "if let (Some(ns), Some(rate)) = (summary.maximum_restart_after_resume_ns, summary.maximum_restart_rate_hz)",
-  "new": "if let (Some(ns), Some(rate)) = (summary.worst_gap_ns, summary.maximum_restart_rate_hz)",
+  "old": "if let (Some(ns), Some(rate)) = (summary.worst_less_wait_ns, summary.worst_less_wait_rate_hz)",
+  "new": "if let (Some(ns), Some(rate)) = (summary.worst_gap_ns, summary.worst_less_wait_rate_hz)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "an_overflow_summary_makes_one_lower_bound_row_or_says_why_not"
@@ -28333,8 +28321,8 @@
   "id": "N108-105",
   "name": "S9: a booking at the window's bound counts as A",
   "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
-  "old": "post_stamp_ns < result.before.saturating_add(window_ns)",
-  "new": "post_stamp_ns <= result.before.saturating_add(window_ns)",
+  "old": "post_stamp_ns < requested_at.saturating_add(window_ns)",
+  "new": "post_stamp_ns <= requested_at.saturating_add(window_ns)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "s9_classifies_a_booking_by_its_stamps_and_the_overflow_result"
@@ -28343,7 +28331,7 @@
   "id": "N108-106",
   "name": "S9: the window is measured from the result's after stamp",
   "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
-  "old": "result.before.saturating_add(window_ns)",
+  "old": "requested_at.saturating_add(window_ns)",
   "new": "result.after.saturating_add(window_ns)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -28353,7 +28341,7 @@
   "id": "N108-107",
   "name": "S9: the booking window is ignored and every post-result booking is A",
   "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
-  "old": "return if post_stamp_ns < result.before.saturating_add(window_ns) && stop_end < result.before.saturating_add(restart_after_ns).saturating_sub(S9_RESTART_MARGIN_NS) { Cell::A } else { Cell::Inconclusive(S9_NEAR_RESTART) };",
+  "old": "return if post_stamp_ns < requested_at.saturating_add(window_ns) && stop_end < requested_at.saturating_add(restart_after_ns).saturating_sub(S9_RESTART_MARGIN_NS) { Cell::A } else { Cell::Inconclusive(S9_NEAR_RESTART) };",
   "new": "return Cell::A;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -28382,9 +28370,9 @@
  {
   "id": "N108-110",
   "name": "S9: the receive span drops the delivery allowance",
-  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
-  "old": "block_len.saturating_mul(1_000_000_000).div_ceil(rate_hz.max(1)).saturating_add(ezsdr_radio_uhd::profile::DELIVERY_ALLOWANCE_NS.unsigned_abs())",
-  "new": "block_len.saturating_mul(1_000_000_000).div_ceil(rate_hz.max(1))",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "ezsdr_radio::x3xx::DELIVERY_ALLOWANCE_NS, ezsdr_radio::x3xx::RX_WAIT_MAX_NS",
+  "new": "0, ezsdr_radio::x3xx::RX_WAIT_MAX_NS",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "s9_window_and_span_come_from_the_block_the_rate_and_the_restart_delay"
@@ -28683,7 +28671,7 @@
   "id": "N108-139",
   "name": "S9: the stop pair's end is not compared with the restart",
   "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
-  "old": "&& stop_end < result.before.saturating_add(restart_after_ns).saturating_sub(S9_RESTART_MARGIN_NS)",
+  "old": "&& stop_end < requested_at.saturating_add(restart_after_ns).saturating_sub(S9_RESTART_MARGIN_NS)",
   "new": "",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -34111,8 +34099,8 @@
   "id": "N128-84",
   "name": "RS-34a: an overflow trial reads a cut list",
   "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
-  "old": "let events = serde_json::to_value(super::delivered(&manifest)?).map_err(|error| error.to_string())?; let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, after_ms, stall_ms);",
-  "new": "let events = serde_json::to_value(&manifest.events.delivered).map_err(|error| error.to_string())?; let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, after_ms, stall_ms);",
+  "old": "let events = serde_json::to_value(super::delivered(&manifest)?).map_err(|error| error.to_string())?; let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, &timing_rows(&manifest)); if rejection.is_some() {",
+  "new": "let events = serde_json::to_value(&manifest.events.delivered).map_err(|error| error.to_string())?; let mut evidence = extract_overflow_trial(&events, &artifacts, &manifest.clocks.sample_clocks, rate_hz, &timing_rows(&manifest)); if rejection.is_some() {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "rs_34a_the_overflow_gap_trials_refuse_a_cut_list"
@@ -38090,5 +38078,385 @@
   "crate": "ezsdr-acceptance",
   "test_bin": "capture_memory",
   "filter": "ea_13_the_acceptance_rig_holds_no_store"
+ },
+ {
+  "id": "OVR-01",
+  "name": "the receive wait is not capped at 100 ms (RM-17)",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "rx_span_ticks(samples, ratio, allowance_ticks).min(cap_ticks)",
+  "new": "rx_span_ticks(samples, ratio, allowance_ticks)",
+  "crate": "ezsdr-radio",
+  "test_bin": "overflow_bound",
+  "filter": "rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait"
+ },
+ {
+  "id": "OVR-02",
+  "name": "the receive wait loses the delivery allowance (RM-17)",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": ".saturating_add(allowance_ticks)",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "overflow_bound",
+  "filter": "rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait"
+ },
+ {
+  "id": "OVR-03",
+  "name": "the receive wait is a whole block, not one packet (RM-17)",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "else { block_len.min(packet_samples) }",
+  "new": "else { block_len }",
+  "crate": "ezsdr-radio",
+  "test_bin": "overflow_bound",
+  "filter": "rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait"
+ },
+ {
+  "id": "OVR-04",
+  "name": "an unknown packet is no fallback to the block: the wait is the allowance alone (RM-17)",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "if packet_samples == 0 { block_len }",
+  "new": "if packet_samples == 0 { 0 }",
+  "crate": "ezsdr-radio",
+  "test_bin": "overflow_bound",
+  "filter": "rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait"
+ },
+ {
+  "id": "OVR-05",
+  "name": "a cut booked far ahead leaves the wait at the time to the cut plus the quiet span (UR-17 (a))",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "Some(cut) => wait.min(",
+  "new": "Some(cut) => (",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_wait_before_a_cut_is_the_lesser_of_one_wait_and_the_time_to_its_span"
+ },
+ {
+  "id": "OVR-16",
+  "name": "uhd-rx keeps the packet 0 instead of the streamer's (UR-17)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "packet, not_before: not_before.unwrap_or(i64::MIN)",
+  "new": "packet: 0, not_before: not_before.unwrap_or(i64::MIN)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_the_receive_wait_without_a_cut_is_one_packet_plus_the_allowance"
+ },
+ {
+  "id": "OVR-17",
+  "name": "the silence test after a cut uses one wait instead of one block (UR-17)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "x3xx::rx_span_ticks(core.block_len as u64, stream.config.ratio, core.ticks(DELIVERY_ALLOWANCE_NS))",
+  "new": "x3xx::rx_wait_ticks(core.block_len as u64, stream.packet as u64, stream.config.ratio, core.ticks(DELIVERY_ALLOWANCE_NS), core.ticks(x3xx::RX_WAIT_MAX_NS))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_the_silence_test_after_a_cut_stays_one_block_plus_the_allowance"
+ },
+ {
+  "id": "OVR-21",
+  "name": "the first_rx_block row omits the packet and block it used (UR-30)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "\"packet_samples\": stream.packet, \"block_len\": self.core.block_len,",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_the_packet_is_read_after_the_streamer_is_open"
+ },
+ {
+  "id": "OVR-22",
+  "name": "the quiet span is a private formula, equal in value (RM-17: one definition of the wait)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "x3xx::rx_span_ticks(core.block_len as u64, stream.config.ratio, core.ticks(DELIVERY_ALLOWANCE_NS))",
+  "new": "core.block_len as i64 * stream.clock.n + core.ticks(DELIVERY_ALLOWANCE_NS)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "governance",
+  "filter": "the_receive_wait_has_one_definition"
+ },
+ {
+  "id": "OVR-23",
+  "name": "the wait is converted to nanoseconds with a floor (UR-17)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "+ i128::from(self.core.mcr) - 1",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_the_wait_conversion_rounds_up_at_184_32_mhz"
+ },
+ {
+  "id": "OVR-24",
+  "name": "S9 computes its window from the constant 1 996 instead of the recorded packet",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
+  "old": "measurement::receive_wait_ns(block_len, packet, plan.rate_hz)",
+  "new": "measurement::receive_wait_ns(block_len, 1_996, plan.rate_hz)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s9_the_window_follows_the_recorded_packet_through_the_run_path_on_the_fake"
+ },
+ {
+  "id": "OVR-25",
+  "name": "S9 judges a trace that records no packet size instead of calling it open",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
+  "old": "let Some(packet) = s9_recorded_packet(rows) else { return (0, Cell::Inconclusive(S9_NO_PACKET)) };",
+  "new": "let packet = s9_recorded_packet(rows).unwrap_or(0);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s9_the_window_is_judged_from_the_recorded_packet_and_a_trace_without_one_is_open"
+ },
+ {
+  "id": "OVR-26",
+  "name": "the S9 judge hands the classifier a window one nanosecond too large",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
+  "old": "window_ns, s9_classify(pre_stamp_ns, post_stamp_ns, rows, stall_ns, window_ns, plan.restart_after_ns, rows_complete)",
+  "new": "window_ns, s9_classify(pre_stamp_ns, post_stamp_ns, rows, stall_ns, window_ns + 1, plan.restart_after_ns, rows_complete)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s9_the_booking_window_boundary_decides_cell_a_through_the_verdict_path"
+ },
+ {
+  "id": "OVR-07",
+  "name": "the Mock's overrun restart loses the receive wait w (RM-17, MR-21)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".and_then(|target| target.checked_add(wait))",
+  "new": ".and_then(|target| target.checked_add(0))",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_21_overrun_shape"
+ },
+ {
+  "id": "OVR-08",
+  "name": "the ideal profile's receive wait is the x3xx one instead of 0 (RM-17, MR-3)",
+  "file": "crates/ezsdr-mock-radio/src/profile.rs",
+  "old": "ProfileKind::X3xx => x3xx::rx_wait_ticks(u64::from(self.block_len()), x3xx::RX_PACKET_SAMPLES, ratio, allowance_ticks, cap_ticks), ProfileKind::Ideal => 0,",
+  "new": "ProfileKind::X3xx | ProfileKind::Ideal => x3xx::rx_wait_ticks(u64::from(self.block_len()), x3xx::RX_PACKET_SAMPLES, ratio, allowance_ticks, cap_ticks),",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_21_an_ideal_overrun_loses_nothing_and_has_no_wait"
+ },
+ {
+  "id": "OVR-09",
+  "name": "FakeDevice's scripted overflow restart loses the wait the call was handed (UR-33, RM-17)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "overflow_restart(next, next, self.restart_gap_ticks().saturating_add(self.ticks_of(timeout)), ratio)",
+  "new": "overflow_restart(next, next, self.restart_gap_ticks(), ratio)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_33_the_fakes_restart_is_the_gap_plus_the_wait_the_call_was_handed"
+ },
+ {
+  "id": "OVR-10",
+  "name": "FakeDevice's behind-reader restart loses the wait the call was handed (UR-33, RM-17)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "let gap_ticks = self.restart_gap_ticks().saturating_add(self.ticks_of(timeout));",
+  "new": "let gap_ticks = self.restart_gap_ticks();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_33_the_fakes_restart_is_the_gap_plus_the_wait_the_call_was_handed"
+ },
+ {
+  "id": "OVR-18",
+  "name": "the differential harness's scripted device restarts without the wait it was handed (RM-17, layer 3)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx/differential.rs",
+  "old": "((f + gap() + wait - origin + step - 1) / step).max(kf)",
+  "new": "((f + gap() - origin + step - 1) / step).max(kf)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_26_the_timeline_against_uhd_rx"
+ },
+ {
+  "id": "OVR-11",
+  "name": "the rx_stall row is written before the reader's sleep, so `resumed` is the stall's start (UR-34, RM-17)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.host.sleep(duration);\n// UR-34: the instant the reader resumed, in root ticks, for the bench tools' restart-after-resume.\nself.core.timing(json!({ \"what\": \"rx_stall\", \"ms\": duration.as_millis() as u64, \"resumed\": self.core.now() }));",
+  "new": "self.core.timing(json!({ \"what\": \"rx_stall\", \"ms\": duration.as_millis() as u64, \"resumed\": self.core.now() }));\n// UR-34: the instant the reader resumed, in root ticks, for the bench tools' restart-after-resume.\nself.host.sleep(duration);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s4_overflow_trial_with_a_65536_block_reaches_a_complete_trial_on_the_fake"
+ },
+ {
+  "id": "OVR-12",
+  "name": "a trial without the rx_stall row stays Success (the tools no longer require the resume row)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "&& rows.resumed.is_some()",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "an_overflow_trial_without_its_resume_row_is_incomplete_and_unmeasured"
+ },
+ {
+  "id": "OVR-13",
+  "name": "the record's value is the restart-after-resume without its cell's w subtracted (RM-17, C6)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "let less_wait = restart_ns.saturating_sub(wait_ns);",
+  "new": "let less_wait = restart_ns;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "an_overflow_group_with_synthetic_evidence_is_compared_in_a_hardware_record"
+ },
+ {
+  "id": "OVR-14",
+  "name": "S4's per-cell bound is G without the cell's w",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s4bench.rs",
+  "old": "measurement::receive_wait_ns(trial.block_len?, trial.packet_samples?, cell.rate_hz)",
+  "new": "0",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s4_decisions_judge_each_cell_against_its_own_bound_in_nanoseconds"
+ },
+ {
+  "id": "OVR-19",
+  "name": "the S9 plan helper for the fake returns G only, not G + w",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
+  "old": "+ measurement::receive_wait_ns(u64::from(ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN), packet_samples, rate_hz)",
+  "new": "+ 0",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s9_the_fake_rehearsal_window_is_one_wait_short_of_the_fakes_restart_at_the_x300_packet"
+ },
+ {
+  "id": "OVR-20a",
+  "name": "S4's per-cell bound uses the constant 1 996 instead of the trial's recorded packet",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s4bench.rs",
+  "old": "trial.block_len?, trial.packet_samples?, cell.rate_hz",
+  "new": "trial.block_len?, 1_996, cell.rate_hz",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s4_the_verdict_uses_the_recorded_packet_and_block_of_each_cell"
+ },
+ {
+  "id": "OVR-20b",
+  "name": "the record's w uses the constant 1 996 instead of the trial's recorded packet",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "self.block_len?, self.packet_samples?, rate_hz",
+  "new": "self.block_len?, 1_996, rate_hz",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "an_overflow_record_reads_the_resume_and_w_from_a_completed_fake_run"
+ },
+ {
+  "id": "OVR-27",
+  "name": "a trial without the recorded packet stays Success (the tools no longer require it)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "&& rows.packet_samples.is_some()",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "an_overflow_trial_without_its_resume_row_is_incomplete_and_unmeasured"
+ },
+ {
+  "id": "OVR-28",
+  "name": "a trial without the recorded block length stays Success (the tools no longer require it)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "&& rows.block_len.is_some()",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "an_overflow_trial_without_its_resume_row_is_incomplete_and_unmeasured"
+ },
+ {
+  "id": "OVR-29",
+  "name": "`overflow_trial` hands the extraction no timing rows (no resume, no packet, no block)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "&timing_rows(&manifest)); if rejection.is_some() {",
+  "new": "&json!([])); if rejection.is_some() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s4_overflow_manifest_reads_the_gap_from_the_headers_and_captures_one_sample"
+ },
+ {
+  "id": "OVR-30",
+  "name": "the companion-transmit caller hands the extraction no timing rows",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "&timing_rows(&manifest)); evidence.class = if rejection.is_some()",
+  "new": "&json!([])); evidence.class = if rejection.is_some()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_companion_transmit_group_reads_the_resume_row_and_stays_observation_only"
+ },
+ {
+  "id": "OVR-31",
+  "name": "an S4 trial counts without its recorded packet and block, so it has no bound (RM-17, A3 U4)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s4bench.rs",
+  "old": "self.restart_ns, self.packet_samples.is_some() && self.block_len.is_some())",
+  "new": "self.restart_ns, true)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "an_s4_trial_without_its_recorded_packet_or_block_has_no_bound_and_does_not_count"
+ },
+ {
+  "id": "OVR-32",
+  "name": "the restart-after-resume rounds the recorded resume to a whole sample before it subtracts (V1: a restart above the bound reads on it)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
+  "old": "let difference = i128::from(gap_end_sample) * num - resume_scaled;",
+  "new": "let difference = (i128::from(gap_end_sample) - i128::from(reader_resume_sample)) * num;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_restart_after_resume_is_the_root_tick_difference_rounded_once_at_the_end"
+ },
+ {
+  "id": "OVR-33",
+  "name": "the fake's overflow restart adds G and the wait with a wrapping add (V4)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "from.checked_add(gap_ticks)?",
+  "new": "from.wrapping_add(gap_ticks)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_33_an_overflow_restart_past_the_end_of_device_time_fails_the_call_and_changes_nothing"
+ },
+ {
+  "id": "OVR-34",
+  "name": "a refused scripted overflow restart leaves the fault spent (V4)",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.fired[index] = false;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_33_an_overflow_restart_past_the_end_of_device_time_fails_the_call_and_changes_nothing"
+ },
+ {
+  "id": "OVR-35",
+  "name": "S9 dates the restart from the overflow call although the call before it returned fewer samples than it asked for (V2)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
+  "old": "if got < asked { *before } else { recvs[result_index].before }",
+  "new": "recvs[result_index].before",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s9_measures_its_window_from_the_call_that_may_have_requested_the_restart"
+ },
+ {
+  "id": "OVR-36",
+  "name": "S9 places a predecessor that records no request size at the result call (V2)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
+  "old": "recvs[result_index].before }), _ => None,",
+  "new": "recvs[result_index].before }), _ => Some(recvs[result_index].before),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s9_a_predecessor_that_records_no_request_size_cannot_be_placed"
+ },
+ {
+  "id": "OVR-37",
+  "name": "S9 accepts one stop as the overrun's stop pair (V5)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
+  "old": "if pair.len() < 2 {",
+  "new": "if pair.len() < 1 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s9_a_stop_pair_of_one_stop_is_not_cell_a"
+ },
+ {
+  "id": "OVR-38",
+  "name": "the G comparison reads an old-estimate overflow row as a measurement (V6)",
+  "file": "crates/ezsdr-acceptance/tests/measurements.rs",
+  "old": "OLD_RESTART_ESTIMATE_COMMITS.contains(&record.commit.as_str())",
+  "new": "false",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "measurements",
+  "filter": "an_old_estimate_overflow_row_is_not_a_lower_bound_for_g"
+ },
+ {
+  "id": "OVR-39",
+  "name": "the S9 output row prints no requesting-call stamp (W6)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/s9bench.rs",
+  "old": "\"requested_ns\": outcome.requested_ns,",
+  "new": "\"requested_ns\": 0,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "s9_trial_row_prints_the_result_stamps_and_the_window"
  }
 ]

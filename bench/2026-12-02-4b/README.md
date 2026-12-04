@@ -10,4 +10,6 @@ Code `ba1af1d7` (`<COMMIT2>`: the first hardware run through 8b-2's `Bundle`), #
 | (B) S4 under H4 | 1–100 MS/s cells 20/20, medians 91–95 ms, max 118 ms (25 MS/s): at or below 140 ms. 200 MS/s INCONCLUSIVE (no complete trial: the receive cannot keep up under the load, as bench.md allowed) |
 | (B) S9 under H4 | target B cells 20/20 pass. Target A: same 10 MS/s 13 pass / 7 FAIL, same 100 MS/s 11 / 9, retune 19 / 1 each. Every FAIL: the successor's first block is late and carries GAP_BEFORE, LATE_COMMAND (the test names the stop-at-the-cut fallback). Day 1 (H0) was 20/20 in every cell |
 
+Correction (2026-12-03, overflow_restart): the restart-after-resume values of (C) were estimated from the capture's first sample plus the configured delay before the stall and the stall's length, not from the reader's resume, so each is about one block high and none is comparable with RM-17's bound G + w (design 07 RM-17, design 18 UR-34). The tools now read the resume instant the Provider records; the next bench re-run replaces these numbers.
+
 Decisions it feeds (not taken here; values unchanged on the day): `overflow_restart_gap_ns` and KL-15 for a 65 536-sample block at 1 MS/s (owner); S9 under load (orchestrator, then owner if a user-visible limit); KL-5's rewrite from B3 (owner).

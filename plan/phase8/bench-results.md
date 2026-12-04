@@ -491,6 +491,7 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 条件と機械で読める結果は [bench/2026-12-02-4b](../../bench/2026-12-02-4b/README.md)，[bench/2026-12-02-8b0](../../bench/2026-12-02-8b0/README.md)，[bench/2026-12-02-8b3](../../bench/2026-12-02-8b3/README.md)（生の log は非公開の `k3komatsu/Ez-SDRv4-bench-raw` の release）．#1 の loopback の att は 30 dB（owner の確認 10:49）．S6 の送信は第 3 の装置 X310（34AF695，UBX，`internal`）：FPGA を UHD 4.10 の image に上げて使い，終わりに UHD 4.7 の image に戻した（owner）．S6 は受信 gain 20 dB（0 dB では床の 3〜4 倍しかなく，owner が上げた）．
 
 - (C) 65 536 sample の block の S4：全 cell 20/20．上がり方は block の時間に比例（1 MS/s 157.8 ms，10 MS/s 78.1 ms，50 MS/s 以上は 1 日目と同じ約 67〜68 ms）．**1 MS/s は 140 ms を超える**．
+  - 訂正（2026-12-03，overflow_restart）：この日の restart-after-resume は capture の最初の sample に，stall の前の設定の遅れと stall の長さを足して推定した値（reader の再開より前から数えるので，block 1 つ分ほど大きい）で，reader の再開から測った値ではない．RM-17 の bound は G + w（design 07 RM-17）．再開の instant を記録する新しい tool（design 18 UR-34）で取り直すまで，157.8 ms などの値は bound と比べない．
 - (A) B3a：受信の overflow 0（3/3），uhd-tx は SCHED_RR．B3b：`VERDICT b3 PASS 3/3`（Stop → 送信の終わり 0.5〜1.0 ms）．
 - (B) H4：S4 は 1〜100 MS/s の最大 118 ms で 140 ms 以下，200 MS/s は INCONCLUSIVE．S9 は target A の cell で FAIL（same 7/20・9/20，retune 1/20 ずつ．後続の最初の block が遅れて GAP_BEFORE と LATE_COMMAND）．1 日目（H0）は全 pass．
 - 8b：OctoClock-G（50 cm の SMA）で S3 `--star` 10/10 PASS，増分 60 個すべて 200 000 000 ちょうど，S6 の `lag_ticks` は 10/10 で 0．#2 → #1 の直結では −2 が 8 回，+3 と −10 が 1 回ずつ．

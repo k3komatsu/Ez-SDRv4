@@ -38,10 +38,19 @@ use super::super::generator;
 const T0: i64 = 400_000_000;
 /// Root ticks per millisecond.
 const MS: i64 = 200_000;
-/// What an overrun loses, in root ticks: the profile's `overflow_restart_gap_ns`, shared with
-/// MockRadio and the hardware.
+/// What an overrun loses before the receive wait, in root ticks: the profile's `overflow_restart_gap_ns` (RM-17's G), shared with MockRadio and the hardware.
 fn gap() -> i64 {
     (ezsdr_radio::x3xx::timing().overflow_restart_gap_ns + 4) / 5
+}
+/// The receive wait w of RM-17 in root ticks for a `block`-sample request on this rig: the device reports no packet size (0), so one block plus the allowance, at most 100 ms, from
+/// `ezsdr_radio::x3xx::rx_wait_ticks` (this layer does not exercise w below the block: unit tests T3, T12, T20 and S12 do).
+fn wait(block: i64) -> i64 {
+    let ticks = |ns: i64| (ns + 4) / 5;
+    ezsdr_radio::x3xx::rx_wait_ticks(block as u64, 0, Rational::new(200, 1).unwrap(), ticks(DELIVERY_ALLOWANCE_NS), ticks(ezsdr_radio::x3xx::RX_WAIT_MAX_NS))
+}
+/// What an overrun loses in all, in root ticks: G + w (RM-17).
+fn bound(block: i64) -> i64 {
+    gap() + wait(block)
 }
 /// The arrival order of `Provider::stop`, after every command of a sequence.
 const STOP_SEQ: u64 = 1_000;
@@ -88,7 +97,7 @@ fn extra(seed: u64, sequence: &Sequence) -> Extra {
     // profile's gap grows.
     let segments = plan(&terms(block).stream, &sequence.items(&terms(block))).unwrap();
     let last = segments.iter().map(|s| s.cut.map_or(s.origin, |cut| s.instant(cut).unwrap())).max().unwrap_or(T0);
-    let horizon = last.max(T0 + 90_000_000 + (gap() - 50 * MS)) + 20 * MS + 2 * block * 500;
+    let horizon = last.max(T0 + 90_000_000 + (bound(block) - 50 * MS)) + 20 * MS + 2 * block * 500;
     Extra { latency, lag, block, stop, refuse: rate.filter(|_| draw(seed, 4, 2) == 0), horizon, survivor: draw(seed, 7, 2) == 1 }
 }
 
@@ -212,6 +221,8 @@ struct Observed {
     abort: bool,
     /// The stops that left a restart streaming, by their index in `calls`: the device's log of survivors.
     survived: Vec<usize>,
+    /// The wait (root ticks) each receive call that returned an overrun was handed.
+    overflow_waits: Vec<i64>,
     /// The device still streams at the end, unstopped.
     streaming: bool,
     /// Timed starts of segments the plan dropped before their origin (#67).
@@ -314,7 +325,7 @@ fn compare(sequence: &Sequence, extra: &Extra, observed: &Observed) -> (Vec<Stri
     let mut faults: Vec<(i64, Fault)> = sequence.faults.iter().filter(|(_, fault)| *fault != Fault::Loss).map(|(at, fault)| (terms.t0 + terms.ticks(*at), *fault)).collect();
     faults.sort_by_key(|(f, _)| *f);
     for (f, fault) in faults {
-        let skipped = (0..all.len()).find(|index| hits[*index].iter().any(|(f1, kind)| *kind == Fault::Overrun && fired.contains(&(*index, *f1)) && *f1 <= f && f < *f1 + gap()));
+        let skipped = (0..all.len()).find(|index| hits[*index].iter().any(|(f1, kind)| *kind == Fault::Overrun && fired.contains(&(*index, *f1)) && *f1 <= f && f < *f1 + bound(extra.block)));
         if let Some(index) = skipped.or_else(|| all.iter().rposition(|s| s.origin <= f)) {
             if fault == Fault::Overrun && (skipped == Some(index) || planned_cut(&all[index]).is_none_or(|cut| all[index].sample_at_or_after(f).unwrap() < cut)) {
                 fired.insert((index, f));
@@ -488,6 +499,15 @@ fn compare(sequence: &Sequence, extra: &Extra, observed: &Observed) -> (Vec<Stri
     if observed.stops.len() + second_stops != stopped_calls {
         problems.push(format!("{} rx_stop rows and {second_stops} second stops for {stopped_calls} stops", observed.stops.len()));
     }
+    // C8, RM-17: the wait each overrun-finding call was handed is the function's w; with a cut or a stop in the run it may be the lesser of w and the time to the cut's span, at least 1 ms
+    // (this rig records the wait, not the cut then pending, so it holds that bound and the equality only where no cut was ever booked).
+    let any_cut = stop.is_some() || all.iter().any(|segment| planned_cut(segment).is_some());
+    for handed in &observed.overflow_waits {
+        let w = wait(extra.block);
+        if *handed > w || *handed < w.min(MS) || (!any_cut && *handed != w) {
+            problems.push(format!("an overrun was found by a call handed {handed} ticks, the wait is {w} (a cut in the run: {any_cut})"));
+        }
+    }
     // A survivor the device's log shows must be cleared by the next stop: the second stop (UR-17, UR-26).
     if !observed.lost {
         for i in &observed.survived {
@@ -616,7 +636,7 @@ fn blocks(segment: &Segment, hits: &[(i64, Fault)], extra: &Extra) -> Vec<Block>
         let Some((f, fault)) = hits.next() else { return out };
         let kf = k(*f).max(next);
         let (kg, flag) = match fault {
-            Fault::Overrun => (k(f + gap()).max(kf), BlockFlags::RESTARTED),
+            Fault::Overrun => (k(f + bound(extra.block)).max(kf), BlockFlags::RESTARTED),
             _ => (kf + extra.block, BlockFlags::SEQ_DISCONTINUITY),
         };
         flags = flags | BlockFlags::GAP_BEFORE | flag;
@@ -721,6 +741,8 @@ struct World {
     restart: bool,
     /// The index in `calls` of each stop that left a survivor.
     survived: Vec<usize>,
+    /// The wait each receive call that returned an overrun was handed.
+    overflow_waits: Vec<i64>,
     latency: i64,
     lag: i64,
     block: i64,
@@ -1012,7 +1034,11 @@ impl Device for Scripted {
                     world.restart = true;
                 }
                 let kg = match fault {
-                    Fault::Overrun => ((f + gap() - origin + step - 1) / step).max(kf),
+                    Fault::Overrun => {
+                        // The scripted device restarts G + the wait this call was handed after the fault (RM-17); the harness checks the wait against the function.
+                        world.overflow_waits.push(wait);
+                        ((f + gap() + wait - origin + step - 1) / step).max(kf)
+                    }
                     _ => kf + world.block,
                 };
                 world.runs[0].next = origin + kg * step;
@@ -1107,6 +1133,7 @@ fn run(sequence: &Sequence, extra: &Extra) -> Observed {
         survive: extra.survivor,
         restart: false,
         survived: Vec::new(),
+        overflow_waits: Vec::new(),
         latency: extra.latency,
         lag: extra.lag,
         block: extra.block,
@@ -1242,6 +1269,7 @@ fn run(sequence: &Sequence, extra: &Extra) -> Observed {
         lost: core.is_lost(),
         abort: w.abort,
         survived: w.survived.clone(),
+        overflow_waits: w.overflow_waits.clone(),
         streaming: !w.lost && w.runs.iter().any(|run| run.end.is_none()),
         dropped: w.calls.iter().filter_map(|(_, call)| call.strip_prefix("rx_start ")).filter(|at| !final_plan.iter().any(|s| s.origin.to_string() == *at)).count(),
         straddled: w.straddled,

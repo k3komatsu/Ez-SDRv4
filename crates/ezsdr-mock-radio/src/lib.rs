@@ -777,9 +777,13 @@ impl MockRadio {
         let kf = time::k_at_or_after(origin, ratio, f).unwrap_or(next).max(next);
         let (kg, cause) = match self.faults[index].entry.fault {
             FaultKind::RxOverflow => {
-                let gap_ns = self.profile.timing().overflow_restart_gap_ns;
-                let gap = time::ns_to_v(self.clocks.as_ref().expect("prepared clocks"), self.root.expect("prepared root"), gap_ns).map_err(|error| self.reject(format!("MR-21: {error}")))?;
-                let target = f.checked_add(gap).ok_or_else(|| self.reject("MR-21: restart time overflow"))?;
+                // RM-17: G plus the receive wait w at this stream's rate (`x3xx::rx_wait_ticks` through the profile: one packet plus the allowance; `ideal` has none).
+                let clocks = self.clocks.as_ref().expect("prepared clocks");
+                let root = self.root.expect("prepared root");
+                let ticks = |ns: i64| time::ns_to_v(clocks, root, ns).map_err(|error| self.reject(format!("MR-21: {error}")));
+                let gap = ticks(self.profile.timing().overflow_restart_gap_ns)?;
+                let wait = self.profile.rx_wait_ticks(ratio, ticks(self.profile.delivery_allowance_ns())?, ticks(x3xx::RX_WAIT_MAX_NS)?);
+                let target = f.checked_add(gap).and_then(|target| target.checked_add(wait)).ok_or_else(|| self.reject("MR-21: restart time overflow"))?;
                 (time::k_at_or_after(origin, ratio, target).unwrap_or(kf).max(kf), ezsdr_radio::payloads::RxOverflowCause::Overrun)
             }
             FaultKind::RxSequenceError => (kf.saturating_add(i64::from(self.profile.block_len())), ezsdr_radio::payloads::RxOverflowCause::Sequence),

@@ -961,8 +961,8 @@
   "id": "B01",
   "name": "the receive wait not bounded by a pending cut (§11 F2)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-   "old": "        let result = self.core.device.rx_recv(self.k, len, timeout, one_packet);",
-   "new": "        let result = self.core.device.rx_recv(self.k, len, RECV_TIMEOUT, one_packet);",
+  "old": "Some(cut) => wait.min(i128::from(cut) + i128::from(quiet_span(&self.core, stream)) - i128::from(self.core.now())),",
+  "new": "Some(_) => wait,",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_25_a_stream_silent_before_e1_switches_before_e2"
@@ -1031,11 +1031,11 @@
   "id": "B12",
   "name": "the bounded receive wait allowed under 1 ms (Review N, T4)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": ".clamp(1_000_000, RECV_TIMEOUT.as_nanos() as i128);",
-  "new": ".min(RECV_TIMEOUT.as_nanos() as i128);",
+  "old": ".max(1_000_000);",
+  "new": ".max(0);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "ur_25_a_stream_silent_before_e1_switches_before_e2"
+  "filter": "ur_17_a_wait_before_a_cut_is_the_lesser_of_one_wait_and_the_time_to_its_span"
  },
  {
   "id": "B14",

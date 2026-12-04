@@ -961,8 +961,13 @@ impl Started {
 
     /// Both carried to relative `at` ms with no Stop: the run ends where the test stops it.
     fn to(&mut self, at: i64) {
-        self.mock.step(self.t0 + ms(at));
-        self.uhd.wait_until(self.uhd_t0 + ms(at));
+        self.run_to_us(at * 1_000);
+    }
+
+    /// As `to`, at `at_us` microseconds.
+    fn run_to_us(&mut self, at_us: i64) {
+        self.mock.step(self.t0 + at_us * ROOT_HZ / 1_000_000);
+        self.uhd.wait_until(self.uhd_t0 + at_us * ROOT_HZ / 1_000_000);
     }
 
     /// Pushes a receive Stop to both Providers; each takes it at its own next step or poll.
@@ -997,18 +1002,23 @@ fn rx_fault_pair(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>) -> Started
     rx_fault_pair_uhd(faults, fake_faults, BTreeMap::new())
 }
 
-/// As `rx_fault_pair`, the UHD binding's selector given `uhd` beside the shared layout keys.
+/// As `rx_fault_pair`, the UHD binding's selector given `uhd` beside the shared layout keys, at 1 MS/s. A fault's instant is in nanoseconds.
 fn rx_fault_pair_uhd(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, uhd: BTreeMap<Ident, Value>) -> Started {
+    rx_fault_pair_at(faults, fake_faults, uhd, 1e6)
+}
+
+/// As `rx_fault_pair_uhd`, at `rate_hz`. The fake reports the bench X300's 1 996-sample packet, so its restart is G + w with the same w (one packet at the rate plus the allowance) the Mock plays (RM-17).
+fn rx_fault_pair_at(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, uhd: BTreeMap<Ident, Value>, rate_hz: f64) -> Started {
     let selector = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
-    let constraints = [("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap()))];
+    let constraints = [("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(rate_hz).unwrap()))];
     let environment = BTreeMap::from([(
         Namespace::parse("sim.faults").unwrap(),
         serde_json::Value::Array(
             faults
                 .iter()
-                .map(|(fault, at_ms)| {
+                .map(|(fault, at_ns)| {
                     json!({
-                        "at_ns": at_ms * 1_000_000,
+                        "at_ns": at_ns,
                         "fault": fault,
                         "target": "radio",
                     })
@@ -1016,7 +1026,7 @@ fn rx_fault_pair_uhd(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, uhd: B
                 .collect(),
         ),
     )]);
-    Started::build(selector, &constraints, &["rx0"], FakeConfig { faults: fake_faults, ..FakeConfig::default() }, uhd, environment, None, false)
+    Started::build(selector, &constraints, &["rx0"], FakeConfig { faults: fake_faults, rx_packet: Some(1_996), ..FakeConfig::default() }, uhd, environment, None, false)
 }
 
 fn assert_rx_overflow_output(events: Vec<Event>, blocks: Vec<BlockRef>, cause: RxOverflowCause, flags: BlockFlags, refused: &[(i64, u32)]) -> (i64, u64) {
@@ -1104,7 +1114,23 @@ fn assert_fault_rows(pair: &Started, expected_lost: &[u64]) {
 }
 
 fn compare_rx_overflow(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, until_ms: i64, cause: RxOverflowCause, flags: BlockFlags, row_lost: &[u64], waits_for_gap: bool) {
-    let mut pair = rx_fault_pair(faults, fake_faults);
+    compare_rx_overflow_with(faults, fake_faults, BTreeMap::new(), 1e6, until_ms, cause, flags, row_lost, waits_for_gap);
+}
+
+/// As `compare_rx_overflow`, the UHD binding's selector `uhd` and the stream's rate given.
+#[allow(clippy::too_many_arguments)]
+fn compare_rx_overflow_with(
+    faults: &[(&str, i64)],
+    fake_faults: Vec<FakeFault>,
+    uhd: BTreeMap<Ident, Value>,
+    rate_hz: f64,
+    until_ms: i64,
+    cause: RxOverflowCause,
+    flags: BlockFlags,
+    row_lost: &[u64],
+    waits_for_gap: bool,
+) {
+    let mut pair = rx_fault_pair_at(faults, fake_faults, uhd, rate_hz);
     if waits_for_gap {
         assert_eq!(pair.mock.events().iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).count(), 0, "the Mock waits for the block");
         assert_eq!(pair.uhd.events().iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).count(), 0, "UHD waits for the block");
@@ -1120,10 +1146,10 @@ fn compare_rx_overflow(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, unti
     pair.uhd.finish();
 }
 
-/// The profile's receive restart gap, in whole milliseconds and in samples at these tests' 1 MS/s.
+/// RM-17's bound G + w at these tests' 1 MS/s: the next whole millisecond (the horizons' unit) and the samples. A literal pinned by `rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait`:
+/// G = 140 000 and w = 4 996 samples (one packet of 1 996 at 1 MS/s plus the 3 ms allowance).
 fn overflow_gap() -> (i64, u64) {
-    let ns = ezsdr_radio::x3xx::timing().overflow_restart_gap_ns;
-    (ns / 1_000_000, (ns / 1_000) as u64)
+    (145, 144_996)
 }
 
 #[test]
@@ -1149,7 +1175,9 @@ fn vh_8_a_reported_sequence_error_matches_the_block_jump() {
 fn vh_8_reports_before_one_block_make_one_overrun_summary() {
     let (gap_ms, gap_samples) = overflow_gap();
     compare_rx_overflow(
-        &[("rx_overflow", 0), ("rx_sequence_error", gap_ms)],
+        // The sequence error at the restart sample itself, 144 996 us: the Mock's `max(k_f, next)` and the fake's cursor are both the restart, so one summary is the same on both; a fault at 144 ms
+        // would fall inside the gap on the Mock (a jump of 288 996) and not on the fake (289 992).
+        &[("rx_overflow", 0), ("rx_sequence_error", gap_samples as i64 * 1_000)],
         vec![FakeFault::Overflow(Wall::ZERO), FakeFault::SequenceError(Wall::ZERO)],
         gap_ms + 10,
         RxOverflowCause::Overrun,
@@ -1163,7 +1191,8 @@ fn vh_8_reports_before_one_block_make_one_overrun_summary() {
 fn vh_8_repeated_overruns_before_one_block_make_one_summary() {
     let (gap_ms, gap_samples) = overflow_gap();
     compare_rx_overflow(
-        &[("rx_overflow", 0), ("rx_overflow", gap_ms)],
+        // The second overrun at the restart sample 144 996 us, for the same reason: the Mock (`f2 + G + w`) and the fake (cursor + G + w) both lose a second 144 996.
+        &[("rx_overflow", 0), ("rx_overflow", gap_samples as i64 * 1_000)],
         vec![FakeFault::Overflow(Wall::ZERO), FakeFault::Overflow(Wall::ZERO)],
         2 * gap_ms + 10,
         RxOverflowCause::Overrun,
@@ -1171,6 +1200,31 @@ fn vh_8_repeated_overruns_before_one_block_make_one_summary() {
         &[gap_samples, gap_samples],
         true,
     );
+}
+
+/// T10 (OVR A2): at 10 MS/s the bound is G + w = 140 ms + 3.1996 ms = 143.1996 ms = 1 431 996 samples on both Providers; a constant 5 ms wait would give 1 450 000.
+#[test]
+fn vh_8_a_reported_overrun_at_10_msps_matches_the_block_jump() {
+    // The UHD block is 20 000 samples so that the fake's run to the horizon (and the settle) stays inside the harness link's 64 blocks; w is one packet (1 996) either way.
+    let uhd = BTreeMap::from([(Ident::parse("block_len").unwrap(), Value::from(20_000i64))]);
+    compare_rx_overflow_with(
+        &[("rx_overflow", 0)],
+        vec![FakeFault::Overflow(Wall::ZERO)],
+        uhd,
+        10e6,
+        150,
+        RxOverflowCause::Overrun,
+        BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED,
+        &[1_431_996],
+        true,
+    );
+}
+
+/// T11 (OVR A2): the UHD Module's 65 536-sample block does not stretch the wait: one packet plus the allowance, so G + w = 144 996 samples as on the Mock (a block-based wait would lose 208 536).
+#[test]
+fn vh_8_a_long_block_overrun_matches_the_mock() {
+    let uhd = BTreeMap::from([(Ident::parse("block_len").unwrap(), Value::from(65_536i64))]);
+    compare_rx_overflow_with(&[("rx_overflow", 0)], vec![FakeFault::Overflow(Wall::ZERO)], uhd, 1e6, 240, RxOverflowCause::Overrun, BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, &[144_996], true);
 }
 
 #[test]
@@ -1259,12 +1313,12 @@ fn vh_8_an_abort_in_a_gap_cuts_both_providers_at_the_first_undelivered_sample() 
     // or after the fault's instant, which it does at `next` = T0 + 10 000 samples.
     let device_ns = |ticks: i64| Wall::from_nanos((i128::from(ticks) * 1_000_000_000 / i128::from(ROOT_HZ)) as u64);
     let uhd_selector = BTreeMap::from([(Ident::parse("block_len").unwrap(), Value::from(10_000i64))]);
-    let mut probe = rx_fault_pair_uhd(&[("rx_overflow", 10)], vec![], uhd_selector.clone());
+    let mut probe = rx_fault_pair_uhd(&[("rx_overflow", 10_000_000)], vec![], uhd_selector.clone());
     let probe_t0 = probe.uhd_t0;
     let _ = probe.mock.finish_abort_in_place();
     let _ = probe.uhd.finish_abort_in_place();
     let half_a_call = ms(5);
-    let mut pair = rx_fault_pair_uhd(&[("rx_overflow", 10)], vec![FakeFault::Overflow(device_ns(probe_t0 + half_a_call))], uhd_selector);
+    let mut pair = rx_fault_pair_uhd(&[("rx_overflow", 10_000_000)], vec![FakeFault::Overflow(device_ns(probe_t0 + half_a_call))], uhd_selector);
     // The margin is what makes the fault's placement a derivation, not a measurement: on either
     // side of the probe's T0, the fault still falls inside the first call's 10 ms.
     // A drift past the margin is a missed timing precondition, not a verdict on the code under test: the runners re-run the test alone.
@@ -1418,10 +1472,10 @@ struct FullCase {
     refuse: Vec<(i64, i64)>,
     /// An overrun at device/sim time 0 (s5), so no block precedes the report.
     overrun_at_zero: bool,
-    /// An orderly Stop submitted at this relative millisecond (s4); the run then goes to `to_ms`.
+    /// An orderly Stop submitted at this relative millisecond (s4); the run then goes to `to_us`.
     stop_at: Option<i64>,
-    /// How far both Providers run, in relative milliseconds.
-    to_ms: i64,
+    /// How far both Providers run, in relative microseconds.
+    to_us: i64,
     /// The accepted blocks both Providers must deliver; empty where the length is not assumed (s5).
     accepted: Vec<(i64, u32, BlockFlags, Option<u64>)>,
     /// The sample RM-38's one event names.
@@ -1429,7 +1483,7 @@ struct FullCase {
 }
 
 /// The plan's table with the profile's restart gap (`G`, never stated as a number).
-fn cases(gap_ms: i64, gap_samples: i64) -> Vec<FullCase> {
+fn cases(gap_samples: i64) -> Vec<FullCase> {
     let gap = gap_samples;
     let prefix = [(0, 2_000, BlockFlags::NONE, None), (2_000, 2_000, BlockFlags::NONE, None)];
     vec![
@@ -1438,7 +1492,7 @@ fn cases(gap_ms: i64, gap_samples: i64) -> Vec<FullCase> {
             refuse: vec![(4_000, 8_000)],
             overrun_at_zero: false,
             stop_at: None,
-            to_ms: 10,
+            to_us: 10_000,
             accepted: prefix.iter().copied().chain([(8_000, 2_000, BlockFlags::GAP_BEFORE, Some(4_000))]).collect(),
             backpressure_at: 4_000,
         },
@@ -1447,7 +1501,7 @@ fn cases(gap_ms: i64, gap_samples: i64) -> Vec<FullCase> {
             refuse: vec![(4_000, 8_000), (14_000, 16_000)],
             overrun_at_zero: false,
             stop_at: None,
-            to_ms: 18,
+            to_us: 18_000,
             accepted: prefix
                 .iter()
                 .copied()
@@ -1460,9 +1514,9 @@ fn cases(gap_ms: i64, gap_samples: i64) -> Vec<FullCase> {
                 .collect(),
             backpressure_at: 4_000,
         },
-        FullCase { name: "s4", refuse: vec![(4_000, i64::MAX)], overrun_at_zero: false, stop_at: Some(12), to_ms: 40, accepted: prefix.to_vec(), backpressure_at: 4_000 },
-        FullCase { name: "s5", refuse: vec![(gap, gap + 1)], overrun_at_zero: true, stop_at: None, to_ms: gap_ms + 4, accepted: Vec::new(), backpressure_at: gap },
-        FullCase { name: "s6", refuse: vec![(0, 2_000)], overrun_at_zero: false, stop_at: None, to_ms: 4, accepted: vec![(2_000, 2_000, BlockFlags::GAP_BEFORE, Some(2_000))], backpressure_at: 0 },
+        FullCase { name: "s4", refuse: vec![(4_000, i64::MAX)], overrun_at_zero: false, stop_at: Some(12), to_us: 40_000, accepted: prefix.to_vec(), backpressure_at: 4_000 },
+        FullCase { name: "s5", refuse: vec![(gap, gap + 1)], overrun_at_zero: true, stop_at: None, to_us: 150_990, accepted: Vec::new(), backpressure_at: gap },
+        FullCase { name: "s6", refuse: vec![(0, 2_000)], overrun_at_zero: false, stop_at: None, to_us: 4_000, accepted: vec![(2_000, 2_000, BlockFlags::GAP_BEFORE, Some(2_000))], backpressure_at: 0 },
     ]
 }
 
@@ -1471,12 +1525,19 @@ fn vh_8_a_full_block_link_discards_alike_on_both_providers() {
     // RM-38, SC-20a, Q1: while the only link is full the Provider reads on and discards; the next
     // block it accepts carries the whole jump, the event names the first discarded sample, and the
     // stats count the discards — the same row for both Providers.
-    let (gap_ms, gap_samples) = overflow_gap();
-    for case in cases(gap_ms, gap_samples as i64) {
+    let (_, gap_samples) = overflow_gap();
+    for case in cases(gap_samples as i64) {
         let constraints = [("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap()))];
         let fake = if case.overrun_at_zero { vec![FakeFault::Overflow(Wall::ZERO)] } else { Vec::new() };
         let environment = if case.overrun_at_zero { fault_environment(&[("rx_overflow", 0)]) } else { BTreeMap::new() };
-        let mut pair = Started::booted(selector(&["0:A:ubx:0"], &["0:A:ubx:0"]), &constraints, &["rx0"], FakeConfig { faults: fake, ..FakeConfig::default() }, environment, &case.refuse);
+        let mut pair = Started::booted(
+            selector(&["0:A:ubx:0"], &["0:A:ubx:0"]),
+            &constraints,
+            &["rx0"],
+            FakeConfig { faults: fake, rx_packet: case.overrun_at_zero.then_some(1_996), ..FakeConfig::default() },
+            environment,
+            &case.refuse,
+        );
         let (t0, uhd_t0) = (pair.t0, pair.uhd_t0);
         if let Some(at) = case.stop_at {
             pair.to(at);
@@ -1486,12 +1547,12 @@ fn vh_8_a_full_block_link_discards_alike_on_both_providers() {
             pair.mock.step(t0 + ms(at));
             pair.take_uhd_actions();
         }
-        pair.to(case.to_ms);
+        pair.run_to_us(case.to_us);
         let (mock_blocks, uhd_blocks) = (pair.mock.rx_links[0].take_blocks(), pair.uhd.rx_links[0].take_blocks());
         let (mock_refused, uhd_refused) = (pair.mock.rx_links[0].refused(), pair.uhd.rx_links[0].refused());
         let (mock_accepted, uhd_accepted) = (pair.mock.rx_links[0].accepted(), pair.uhd.rx_links[0].accepted());
         if !case.overrun_at_zero {
-            // The last expected block ends at `to_ms`, so the list is exact on both sides.
+            // The last expected block ends at `to_us`, so the list is exact on both sides.
             assert_eq!(shape(&mock_blocks), case.accepted, "{}: the Mock's accepted blocks", case.name);
             assert_eq!(shape(&uhd_blocks), case.accepted, "{}: the UHD's accepted blocks", case.name);
         }
@@ -1529,7 +1590,7 @@ fn vh_8_a_full_block_link_discards_alike_on_both_providers() {
         } else {
             assert_eq!(mock_stat, mock_refused_samples, "{}: the Mock's stat is what its link refused", case.name);
             assert_eq!(uhd_stat, uhd_refused_samples, "{}: the UHD's stat is what its link refused", case.name);
-            assert_eq!(mock_segment_cut(&mock, t0), case.to_ms * 1_000, "{}: the Mock's segment ends where the test stopped it", case.name);
+            assert_eq!(mock_segment_cut(&mock, t0), case.to_us, "{}: the Mock's segment ends where the test stopped it", case.name);
             if case.overrun_at_zero {
                 // s5: one overrun before any sample; the restart block is the one the link refuses,
                 // and the next accepted block is one jump of the device's loss plus the discard.
@@ -1617,18 +1678,19 @@ fn vh_8_a_discarded_restart_block_is_one_jump_on_both_providers() {
     // RM-38, Q1 (§4.6): an overrun before any sample makes a restart block; with that block
     // discarded the next accepted one carries the whole jump and the event states the device's
     // loss only, at its own first lost sample.
-    let (gap_ms, gap_samples) = overflow_gap();
+    let (_, gap_samples) = overflow_gap();
     let gap = gap_samples as i64;
     let constraints = [("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap()))];
     let mut pair = Started::booted(
         selector(&["0:A:ubx:0"], &["0:A:ubx:0"]),
         &constraints,
         &["rx0"],
-        FakeConfig { faults: vec![FakeFault::Overflow(Wall::ZERO)], ..FakeConfig::default() },
+        FakeConfig { faults: vec![FakeFault::Overflow(Wall::ZERO)], rx_packet: Some(1_996), ..FakeConfig::default() },
         fault_environment(&[("rx_overflow", 0)]),
         &[(gap, gap + 1)],
     );
-    pair.to(gap_ms + 4);
+    // The UHD's second block (samples 2 000..4 000 after the restart) ends in its third 1 996-sample packet, at 144.996 + 5.988 = 150.984 ms; the Mock's third block ends at 150.996 ms.
+    pair.run_to_us(150_990);
     let (mock_blocks, uhd_blocks) = (pair.mock.rx_links[0].take_blocks(), pair.uhd.rx_links[0].take_blocks());
     let (mock_refused, uhd_refused) = (pair.mock.rx_links[0].refused(), pair.uhd.rx_links[0].refused());
     pair.uhd.settle(Wall::from_millis(20));
@@ -1671,7 +1733,7 @@ fn vh_8_an_abort_after_a_discarded_restart_block_counts_the_device_loss_to_its_c
         selector(&["0:A:ubx:0"], &["0:A:ubx:0"]),
         &constraints,
         &["rx0"],
-        FakeConfig { faults: vec![FakeFault::Overflow(Wall::ZERO)], ..FakeConfig::default() },
+        FakeConfig { faults: vec![FakeFault::Overflow(Wall::ZERO)], rx_packet: Some(1_996), ..FakeConfig::default() },
         fault_environment(&[("rx_overflow", 0)]),
         &[(gap, i64::MAX)],
     );

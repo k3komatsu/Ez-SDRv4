@@ -197,9 +197,10 @@ fn terms(profile: &str, direction: Direction, channels: Channels) -> Terms {
     Terms { t0: T0, root_hz: 1_000_000_000, stream: Stream { direction, origin, config, lead, call, allowance } }
 }
 
-/// MR-17's overflow restart gap in this file's root ticks; `ideal`'s profile has none.
+/// RM-17's bound G + w in this file's root ticks (1 GHz, 1 MS/s): G = 140 000 000 and w = 4 996 000 (one 1 996-sample packet plus the 3 ms allowance), literals pinned by
+/// `rm_17_the_restart_bound_is_the_gap_plus_the_receive_wait`; `ideal`'s profile has none.
 fn restart_gap(profile: &str) -> i64 {
-    if profile == "ideal" { 0 } else { terms(profile, Direction::Rx, Channels::first(0)).ticks(ezsdr_radio::x3xx::timing().overflow_restart_gap_ns) }
+    if profile == "ideal" { 0 } else { 144_996_000 }
 }
 
 fn line_key(direction: Direction, stream: u32) -> StreamKey {

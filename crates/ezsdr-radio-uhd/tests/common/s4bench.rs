@@ -26,6 +26,11 @@ fn ms(ns: u64) -> String {
     format!("{:.3}", ns as f64 / 1e6)
 }
 
+/// A time in milliseconds to the nanosecond, for the figures a bound is judged on at that precision.
+fn ms_ns(ns: u64) -> String {
+    format!("{:.6}", ns as f64 / 1e6)
+}
+
 fn secs_list(values: impl Iterator<Item = i64>) -> String {
     let list: Vec<String> = values.map(secs).collect();
     if list.is_empty() { "none".to_owned() } else { format!("[{}] s", list.join(", ")) }
@@ -560,9 +565,10 @@ pub const S4_STALL_SWEEP_MS: [u64; 3] = [100, 500, 2_000];
 pub const S4_STALL_SWEEP_RATE_HZ: u64 = 100_000_000;
 /// The owner's stability criterion (41 §8, 2026-10-27): (max - min) / max of the restart-after-resume times at a rate is at most this (here 1/2).
 pub const S4_STABILITY_NUM_DEN: (u64, u64) = (1, 2);
-/// The bound the D5 decision line compares the maximum with: the profile's `overflow_restart_gap_ns`.
-pub fn s4_bound_ns() -> u64 {
-    ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64
+/// The bound the D5 decision line compares a trial's restart-after-resume with (RM-17): the profile's fixed part G plus the receive wait of the trial's own stream, from the packet and the block its Run
+/// recorded at the cell's rate. `None` for a trial without them (it is `Incomplete` and has no verdict).
+pub fn s4_bound_ns(cell: &S4Cell, trial: &S4Trial) -> Option<u64> {
+    Some(ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64 + measurement::receive_wait_ns(trial.block_len?, trial.packet_samples?, cell.rate_hz))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -598,6 +604,9 @@ pub struct S4Trial {
     pub restart_ns: Option<u64>,
     pub reason: Option<String>,
     pub run_termination: Option<String>,
+    /// The packet and the block the trial's Run recorded (`first_rx_block`): the only source of a cell's receive wait.
+    pub packet_samples: Option<u64>,
+    pub block_len: Option<u64>,
 }
 
 impl S4Trial {
@@ -609,18 +618,21 @@ impl S4Trial {
             restart_ns: evidence.restart_after_resume.nanoseconds,
             reason: evidence.restart_after_resume.reason.clone(),
             run_termination: rejection,
+            packet_samples: evidence.packet_samples,
+            block_len: evidence.block_len,
         }
     }
 
     /// A trial that counts: one overflow, the whole gap read, and a restart-after-resume time.
     pub fn complete(&self) -> bool {
-        measurement::overflow_trial_complete(self.class, self.restart_ns)
+        measurement::overflow_trial_complete(self.class, self.restart_ns, self.packet_samples.is_some() && self.block_len.is_some())
     }
 
     pub fn row(&self, cell: &S4Cell, index: usize) -> String {
         let json = json!({
             "rate_hz": cell.rate_hz, "stall_ms": cell.stall_ms, "trial": index, "outcome": trial_class_name(self.class), "overflow_count": self.overflow_count,
             "gap_ns": self.gap_ns, "restart_after_resume_ns": self.restart_ns, "restart_after_resume_reason": self.reason, "run_termination": self.run_termination,
+            "packet_samples": self.packet_samples, "block_len": self.block_len,
         });
         format!("S4 trial {json}")
     }
@@ -709,14 +721,44 @@ pub fn s4_cell_decision(cell: &S4Cell, trials: &[S4Trial], stopped: Option<&str>
     format!("S4 decision {name}: {observed}; owner's criterion (max - min)/max <= 0.5: {met} ({} of {} trials)", times.len(), cell.trials)
 }
 
-/// The `S4 decision {label}` bound line over `cells`: the maximum restart-after-resume, and whether every cell has its planned complete trials.
+/// The complete trial of `cells` with the least room under its own bound: its cell, its restart-after-resume and that cell's bound (G + the receive wait of the trial's recorded packet and block).
+/// Each trial is judged against its own cell's bound, so a cell with a short wait is not excused by another's long one.
+pub struct S4Tightest {
+    pub cell: String,
+    pub restart_ns: u64,
+    pub bound_ns: u64,
+}
+
+impl S4Tightest {
+    /// A trial exactly at its bound is within it (RM-17: the restart comes at the latest G + w after the resume).
+    pub fn above(&self) -> bool {
+        self.restart_ns > self.bound_ns
+    }
+}
+
+pub fn s4_tightest(cells: &[&(S4Cell, Vec<S4Trial>)]) -> Option<S4Tightest> {
+    cells
+        .iter()
+        .flat_map(|(cell, trials)| {
+            trials.iter().filter(|trial| trial.complete()).filter_map(move |trial| Some(S4Tightest { cell: s4_cell_name(cell), restart_ns: trial.restart_ns?, bound_ns: s4_bound_ns(cell, trial)? }))
+        })
+        .min_by_key(|tightest| i128::from(tightest.bound_ns) - i128::from(tightest.restart_ns))
+}
+
+/// The `S4 decision {label}` bound line over `cells`: the maximum restart-after-resume, and the cell with the least room under its own bound (D5's G + w); INCONCLUSIVE unless every cell has its planned complete trials.
 fn bound_line(label: &str, cells: &[&(S4Cell, Vec<S4Trial>)], what: &str) -> String {
     let max_of = |cells: &[&(S4Cell, Vec<S4Trial>)]| cells.iter().flat_map(|(_, trials)| trials.iter().filter(|trial| trial.complete()).filter_map(|trial| trial.restart_ns)).max();
     let complete = cells.iter().all(|(cell, trials)| trials.iter().filter(|trial| trial.complete()).count() == cell.trials);
-    if let Some(max) = max_of(cells) {
-        let bound = s4_bound_ns();
-        let (rounded, side) = (max.div_ceil(1_000_000), if max <= bound { "at or below" } else { "above" });
-        let text = format!("max restart-after-resume over the {what} {} ms (whole ms: {rounded} ms), {side} D5's {} ms", ms(max), bound / 1_000_000);
+    if let (Some(max), Some(tightest)) = (max_of(cells), s4_tightest(cells)) {
+        let rounded = max.div_ceil(1_000_000);
+        let side = if tightest.above() { "above" } else { "at or below" };
+        let text = format!(
+            "max restart-after-resume over the {what} {} ms (whole ms: {rounded} ms); the cell with the least room is {} at {} ms, {side} its D5 bound {} ms (G + one receive wait of its recorded packet and block)",
+            ms(max),
+            tightest.cell,
+            ms_ns(tightest.restart_ns),
+            ms_ns(tightest.bound_ns)
+        );
         return if complete { format!("S4 decision {label}: {text}") } else { format!("S4 decision {label}: INCONCLUSIVE: a {} is incomplete; observed: {text}", what.trim_end_matches('s')) };
     }
     format!("S4 decision {label}: INCONCLUSIVE: no complete trial")
@@ -957,6 +999,13 @@ mod tests {
     }
 
     #[test]
+    fn an_s4_trial_without_its_recorded_packet_or_block_has_no_bound_and_does_not_count() {
+        assert!(s4_with(Some(70), Some(1_996), Some(2_000)).complete());
+        assert!(!s4_with(Some(70), None, Some(2_000)).complete(), "no recorded packet: no w, no bound");
+        assert!(!s4_with(Some(70), Some(1_996), None).complete(), "no recorded block: no w, no bound");
+    }
+
+    #[test]
     fn lead_stages_and_rows_are_read_from_a_groups_observation() {
         let result = json!({ "candidates": [
             { "condition": "restart-same", "candidate": 5_000_000, "classes": { "Success": 1, "ProviderFailure": 1, "DeviceFailure": 0, "Incomplete": 0 },
@@ -976,54 +1025,71 @@ mod tests {
         assert_eq!(lead_stages(&failed_too)[0].failed, 4, "both failure classes count");
     }
 
+    /// D5's bound for a cell at `rate_hz` with the X300's 1 996-sample packet and the default 2 000-sample block (RM-17: G 140 ms plus one packet at the rate and the 3 ms allowance), as literals:
+    /// 1 MS/s 144 996 000 ns, 10 MS/s 143 199 600 ns, 100 MS/s 143 019 960 ns.
+    const BOUND_1M: u64 = 144_996_000;
+    const BOUND_10M: u64 = 143_199_600;
+    const BOUND_100M: u64 = 143_019_960;
+
     #[test]
     fn d5s_bound_is_inconclusive_while_a_rate_cell_is_incomplete() {
-        let bound_ms = (ezsdr_radio::x3xx::timing().overflow_restart_gap_ns / 1_000_000) as u64;
         let cell = |rate_hz| S4Cell { rate_hz, stall_ms: 500, trials: 2, sweep: false };
-        let run = S4Run { cells: vec![(cell(1_000_000), vec![s4(Some(bound_ms / 2)), s4(Some(80))]), (cell(10_000_000), vec![s4(Some(bound_ms / 2)), s4(None)])], stopped: None };
+        let run = S4Run { cells: vec![(cell(1_000_000), vec![s4(Some(70)), s4(Some(80))]), (cell(10_000_000), vec![s4(Some(70)), s4(None)])], stopped: None };
         let lines = s4_decisions(&run, S4_STALL_SWEEP_RATE_HZ);
         assert!(lines.last().unwrap().contains("D5 bound: INCONCLUSIVE: a rate cell is incomplete") && lines.last().unwrap().contains("80.000 ms"), "{lines:?}");
     }
 
-    fn s4(restart_ms: Option<u64>) -> S4Trial {
+    /// A trial that restarted `restart_ns` after the resume, with the packet and the block its Run recorded.
+    fn s4_with(restart_ns: Option<u64>, packet_samples: Option<u64>, block_len: Option<u64>) -> S4Trial {
         S4Trial {
-            class: if restart_ms.is_some() { TrialClass::Success } else { TrialClass::Incomplete },
+            class: if restart_ns.is_some() { TrialClass::Success } else { TrialClass::Incomplete },
             overflow_count: 1,
             gap_ns: Some(1),
-            restart_ns: restart_ms.map(|ms| ms * 1_000_000),
+            restart_ns,
             reason: None,
             run_termination: None,
+            packet_samples,
+            block_len,
         }
+    }
+
+    fn s4_ns(restart_ns: Option<u64>) -> S4Trial {
+        s4_with(restart_ns, Some(1_996), Some(2_000))
+    }
+
+    fn s4(restart_ms: Option<u64>) -> S4Trial {
+        s4_ns(restart_ms.map(|ms| ms * 1_000_000))
     }
 
     #[test]
     fn s4_decisions_state_the_spread_the_bound_and_the_stall_figures() {
-        let bound_ms = (ezsdr_radio::x3xx::timing().overflow_restart_gap_ns / 1_000_000) as u64;
         let cell = |rate_hz, stall_ms, sweep| S4Cell { rate_hz, stall_ms, trials: 2, sweep };
         let run = S4Run {
             cells: vec![
-                (cell(1_000_000, 20_000, false), vec![s4(Some(bound_ms / 2)), s4(Some(bound_ms))]),
-                (cell(100_000_000, 500, false), vec![s4(Some(bound_ms / 2)), s4(Some(bound_ms + 1))]),
+                // Half of the bound apart from the minimum: (max - min) / max is exactly 0.5 at 1 MS/s, and above it at 100 MS/s.
+                (cell(1_000_000, 20_000, false), vec![s4_ns(Some(BOUND_1M / 2)), s4_ns(Some(BOUND_1M))]),
+                (cell(100_000_000, 500, false), vec![s4(Some(70)), s4_ns(Some(BOUND_100M + 1))]),
                 (cell(100_000_000, 100, true), vec![s4(Some(80)), s4(None)]),
             ],
             stopped: None,
         };
         let lines = s4_decisions(&run, S4_STALL_SWEEP_RATE_HZ);
-        assert!(lines[0].contains(&format!("max {bound_ms}.000 ms")) && lines[0].contains("<= 0.5: met"), "{}", lines[0]);
-        assert!(lines[1].contains(&format!("max {}.000 ms", bound_ms + 1)) && lines[1].contains("not met"), "{}", lines[1]);
+        assert!(lines[0].contains("max 144.996 ms") && lines[0].contains("<= 0.5: met"), "{}", lines[0]);
+        assert!(lines[1].contains("max 143.020 ms") && lines[1].contains("not met"), "{}", lines[1]);
         assert!(lines[2].contains("INCONCLUSIVE") && lines[2].contains("1 complete of 2"), "{}", lines[2]);
+        // The 1 MS/s cell sits on its own bound; the 100 MS/s cell is one ns above its own, though 143.02 ms is below the 1 MS/s cell's 144.996 ms: each trial is judged against its own cell.
         assert!(
-            lines[3].contains(&format!("max restart-after-resume over the rate cells {}.000 ms (whole ms: {} ms), above D5's {bound_ms} ms", bound_ms + 1, bound_ms + 1))
+            lines[3].contains("max restart-after-resume over the rate cells 144.996 ms (whole ms: 145 ms)")
+                && lines[3].contains("the cell with the least room is 100 MS/s stall 500 ms at 143.019961 ms, above its D5 bound 143.019960 ms")
                 && !lines[3].contains("INCONCLUSIVE"),
             "{}",
             lines[3]
         );
-        // The sweep bound now covers every cell at the sweep's rate: the shared 100 MS/s 500 ms rate cell (max bound_ms + 1)
-        // as well as the 100 MS/s 100 ms sweep cell (max 80), and the sweep cell is incomplete.
-        assert!(lines[4].contains("D5 bound (sweep cells): INCONCLUSIVE: a sweep cell is incomplete") && lines[4].contains(&format!("over the sweep cells {}.000 ms", bound_ms + 1)), "{}", lines[4]);
+        // The sweep bound covers every cell at the sweep's rate: the shared 100 MS/s 500 ms rate cell (one ns above its bound) as well as the 100 MS/s 100 ms sweep cell, which is incomplete.
+        assert!(lines[4].contains("D5 bound (sweep cells): INCONCLUSIVE: a sweep cell is incomplete") && lines[4].contains("over the sweep cells 143.020 ms"), "{}", lines[4]);
         assert!(lines[5].contains("stall length at 100 MS/s: INCONCLUSIVE") && lines[5].contains("stall 100 ms") && lines[5].contains("stall 500 ms"), "{}", lines[5]);
-        let at = S4Run { cells: vec![(cell(1_000_000, 20_000, false), vec![s4(Some(bound_ms)), s4(Some(bound_ms))])], stopped: None };
-        assert!(s4_decisions(&at, S4_STALL_SWEEP_RATE_HZ)[1].contains(&format!("at or below D5's {bound_ms} ms")), "the bound is inclusive");
+        let at = S4Run { cells: vec![(cell(1_000_000, 20_000, false), vec![s4_ns(Some(BOUND_1M)), s4_ns(Some(BOUND_1M))])], stopped: None };
+        assert!(s4_decisions(&at, S4_STALL_SWEEP_RATE_HZ)[1].contains("at or below its D5 bound 144.996000 ms"), "the bound is inclusive");
         let at_50 = S4Run {
             cells: vec![
                 (cell(50_000_000, 500, false), vec![s4(Some(70)), s4(Some(90))]),
@@ -1037,24 +1103,68 @@ mod tests {
     }
 
     #[test]
+    fn s4_decisions_judge_each_cell_against_its_own_bound_in_nanoseconds() {
+        // T17 (OVR-14, S4B-04): a trial exactly at its cell's bound is within it, one nanosecond more is above; a trial at 144.5 ms is above at 10 MS/s (bound 143.1996 ms) and within at 1 MS/s (144.996 ms),
+        // so the largest raw time passing does not excuse the lower one that violates its own cell; a 500-sample block shortens the wait (1 MS/s: 143.5 ms).
+        let cell = |rate_hz| S4Cell { rate_hz, stall_ms: 500, trials: 1, sweep: false };
+        let tightest = |cells: &[(S4Cell, Vec<S4Trial>)]| s4_tightest(&cells.iter().collect::<Vec<_>>()).expect("a complete trial");
+        for (rate_hz, bound) in [(1_000_000, BOUND_1M), (10_000_000, BOUND_10M), (100_000_000, BOUND_100M)] {
+            let at = tightest(&[(cell(rate_hz), vec![s4_ns(Some(bound))])]);
+            assert_eq!((at.bound_ns, at.restart_ns, at.above()), (bound, bound, false), "a trial exactly at the {rate_hz} Hz bound is within it");
+            let over = tightest(&[(cell(rate_hz), vec![s4_ns(Some(bound + 1))])]);
+            assert_eq!((over.bound_ns, over.above()), (bound, true), "one nanosecond more at {rate_hz} Hz is above it");
+        }
+        let at_500 = tightest(&[(cell(1_000_000), vec![s4_with(Some(143_500_000), Some(1_996), Some(500))])]);
+        assert_eq!((at_500.bound_ns, at_500.above()), (143_500_000, false), "a 500-sample block: G + 3.5 ms");
+        assert!(tightest(&[(cell(1_000_000), vec![s4_with(Some(143_500_001), Some(1_996), Some(500))])]).above(), "one ns past the 500-sample block's bound");
+        let mixed = [(cell(1_000_000), vec![s4_ns(Some(144_500_000))]), (cell(10_000_000), vec![s4_ns(Some(144_000_000))])];
+        let worst = tightest(&mixed);
+        assert_eq!((worst.cell.as_str(), worst.restart_ns, worst.bound_ns, worst.above()), ("10 MS/s stall 500 ms", 144_000_000, BOUND_10M, true), "the lower raw time violates its own cell");
+        let lines = s4_decisions(&S4Run { cells: mixed.to_vec(), stopped: None }, S4_STALL_SWEEP_RATE_HZ);
+        assert!(
+            lines[2].contains("max restart-after-resume over the rate cells 144.500 ms") && lines[2].contains("is 10 MS/s stall 500 ms at 144.000000 ms, above its D5 bound 143.199600 ms"),
+            "{}",
+            lines[2]
+        );
+        let inside = tightest(&[(cell(1_000_000), vec![s4_ns(Some(144_500_000))])]);
+        assert!(!inside.above(), "144.5 ms at 1 MS/s is inside its 144.996 ms");
+    }
+
+    #[test]
+    fn s4_the_verdict_uses_the_recorded_packet_and_block_of_each_cell() {
+        // T17b (OVR-20a): the bound follows the packet the trial's Run recorded; a device reporting 1 000 samples has the bound G + 4 ms = 144 ms, where the constant 1 996 would say 144.996 ms.
+        let cell = S4Cell { rate_hz: 1_000_000, stall_ms: 500, trials: 1, sweep: false };
+        let small_packet = |restart_ns| s4_with(Some(restart_ns), Some(1_000), Some(2_000));
+        assert_eq!(s4_bound_ns(&cell, &small_packet(1)), Some(144_000_000), "packet 1 000 at 1 MS/s");
+        let tightest = s4_tightest(&[&(cell.clone(), vec![small_packet(144_500_000)])]).unwrap();
+        assert!(tightest.above(), "144.5 ms is above 144.000 ms (the constant 1 996 would say within)");
+        // A recorded packet of 0 is a value (unknown: the block is the wait): 2 000 samples, 5 ms, 145 ms.
+        assert_eq!(s4_bound_ns(&cell, &s4_with(Some(1), Some(0), Some(2_000))), Some(145_000_000), "an unknown packet falls back to the block");
+        // A trial without the packet or the block has no bound and no verdict (it is Incomplete with the Run's evidence).
+        assert_eq!(s4_bound_ns(&cell, &s4_with(Some(1), None, Some(2_000))), None);
+        assert_eq!(s4_bound_ns(&cell, &s4_with(Some(1), Some(1_996), None)), None);
+        let run = S4Run { cells: vec![(cell, vec![s4_with(None, None, None)])], stopped: None };
+        assert!(s4_decisions(&run, S4_STALL_SWEEP_RATE_HZ)[1].contains("INCONCLUSIVE: no complete trial"), "{:?}", s4_decisions(&run, S4_STALL_SWEEP_RATE_HZ));
+    }
+
+    #[test]
     fn s4_decisions_report_a_sweep_cell_above_the_bound() {
-        let bound_ms = (ezsdr_radio::x3xx::timing().overflow_restart_gap_ns / 1_000_000) as u64;
         let cell = |rate_hz, stall_ms, sweep| S4Cell { rate_hz, stall_ms, trials: 2, sweep };
         let decide = |sweep_trials: Vec<S4Trial>| {
-            let run = S4Run { cells: vec![(cell(1_000_000, 20_000, false), vec![s4(Some(bound_ms / 2)), s4(Some(bound_ms))]), (cell(100_000_000, 100, true), sweep_trials)], stopped: None };
+            let run = S4Run { cells: vec![(cell(1_000_000, 20_000, false), vec![s4(Some(70)), s4_ns(Some(BOUND_1M))]), (cell(100_000_000, 100, true), sweep_trials)], stopped: None };
             s4_decisions(&run, S4_STALL_SWEEP_RATE_HZ)
         };
         let sweep_line =
             |lines: &[String]| lines.iter().find(|line| line.starts_with("S4 decision D5 bound (sweep cells):")).cloned().unwrap_or_else(|| panic!("no sweep-cell bound line in {lines:?}"));
         let rate_line = |lines: &[String]| lines.iter().find(|line| line.starts_with("S4 decision D5 bound:")).cloned().unwrap_or_else(|| panic!("no rate-cell bound line in {lines:?}"));
-        let above = decide(vec![s4(Some(bound_ms / 2)), s4(Some(bound_ms + 1))]);
-        assert!(sweep_line(&above).contains(&format!("above D5's {bound_ms} ms")), "a sweep trial above the bound: {}", sweep_line(&above));
+        let above = decide(vec![s4(Some(70)), s4_ns(Some(BOUND_100M + 1))]);
+        assert!(sweep_line(&above).contains("above its D5 bound 143.019960 ms"), "a sweep trial above its bound: {}", sweep_line(&above));
         assert!(rate_line(&above).contains("at or below"), "the rate cells stay at or below: {}", rate_line(&above));
-        let at = decide(vec![s4(Some(bound_ms / 2)), s4(Some(bound_ms))]);
+        let at = decide(vec![s4(Some(70)), s4_ns(Some(BOUND_100M))]);
         assert!(sweep_line(&at).contains("at or below"), "the bound is inclusive for a sweep cell: {}", sweep_line(&at));
-        let incomplete = decide(vec![s4(Some(bound_ms / 2)), s4(None)]);
+        let incomplete = decide(vec![s4(Some(70)), s4(None)]);
         assert!(
-            sweep_line(&incomplete).contains("INCONCLUSIVE: a sweep cell is incomplete") && sweep_line(&incomplete).contains(&format!("over the sweep cells {}.000 ms", bound_ms / 2)),
+            sweep_line(&incomplete).contains("INCONCLUSIVE: a sweep cell is incomplete") && sweep_line(&incomplete).contains("over the sweep cells 70.000 ms"),
             "a sweep cell without its second trial: {}",
             sweep_line(&incomplete)
         );
@@ -1062,21 +1172,20 @@ mod tests {
 
     #[test]
     fn s4_decisions_sweep_bound_counts_the_shared_rate_cell() {
-        let bound_ms = (ezsdr_radio::x3xx::timing().overflow_restart_gap_ns / 1_000_000) as u64;
         let cell = |rate_hz, stall_ms, sweep| S4Cell { rate_hz, stall_ms, trials: 2, sweep };
         let with_sweep = S4Run {
             cells: vec![
-                (cell(1_000_000, 20_000, false), vec![s4(Some(bound_ms / 2)), s4(Some(bound_ms))]),
-                (cell(100_000_000, 500, false), vec![s4(Some(bound_ms / 2)), s4(Some(bound_ms + 1))]),
-                (cell(100_000_000, 100, true), vec![s4(Some(bound_ms / 2)), s4(Some(bound_ms))]),
+                (cell(1_000_000, 20_000, false), vec![s4(Some(70)), s4_ns(Some(BOUND_1M))]),
+                (cell(100_000_000, 500, false), vec![s4(Some(70)), s4_ns(Some(BOUND_100M + 1))]),
+                (cell(100_000_000, 100, true), vec![s4(Some(70)), s4_ns(Some(BOUND_100M))]),
             ],
             stopped: None,
         };
         let sweep_line =
             |lines: &[String]| lines.iter().find(|line| line.starts_with("S4 decision D5 bound (sweep cells)")).cloned().unwrap_or_else(|| panic!("no sweep-cell bound line in {lines:?}"));
         assert!(
-            sweep_line(&s4_decisions(&with_sweep, S4_STALL_SWEEP_RATE_HZ)).contains(&format!("above D5's {bound_ms} ms")),
-            "the shared rate cell's bound_ms + 1 exceeds D5: {:?}",
+            sweep_line(&s4_decisions(&with_sweep, S4_STALL_SWEEP_RATE_HZ)).contains("above its D5 bound 143.019960 ms"),
+            "the shared rate cell's one ns above its bound exceeds D5: {:?}",
             s4_decisions(&with_sweep, S4_STALL_SWEEP_RATE_HZ)
         );
         let without_sweep = S4Run { cells: with_sweep.cells.iter().filter(|(cell, _)| !cell.sweep).cloned().collect(), stopped: None };

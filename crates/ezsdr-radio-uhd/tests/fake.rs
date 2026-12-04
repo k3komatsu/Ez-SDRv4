@@ -4445,7 +4445,7 @@ fn rs_34a_the_overflow_gap_trials_refuse_a_cut_list() {
 #[test]
 fn rs_34a_the_s9_trial_refuses_a_cut_list() {
     use common::s9bench::*;
-    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64, retune: false, target: S9Target::A };
+    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: fake_restart_after_ns(1_000_000, 0), retune: false, target: S9Target::A };
     let device: Arc<dyn Device> = fake(overflows_often(FakeConfig::default()));
     refuses_a_cut_list(|| s9_trial(device, &plan));
 }
@@ -8325,6 +8325,24 @@ fn ur_17_a_restart_in_an_overflow_s_gap_starts_on_time_at_the_fakes_manual_clock
     assert!(start <= cut && cut < start + gap_root, "the cut {cut} is outside the overflow's gap [{start}, {})", start + gap_root);
     let old = rx.iter().find(|record| record.origin.ticks_in(record.root).unwrap() == start);
     assert!(old.is_none(), "the first segment registered a clock, which a clock does only with its first block");
+}
+
+/// T12 (OVR A2): with a 65 536-sample block (65.5 ms at 1 MS/s) and the X300's 1 996-sample packet, no call is handed more than one packet plus the allowance, 4 996 000 ns, and the overflow
+/// restarts G + 4.996 ms = 144 996 samples after the cursor (a block-based wait, 68.536 ms, would be handed 68 536 000 ns and restart at 208 536). The restart block is the first block the
+/// Run publishes (the overflow comes before any sample) and states the loss.
+#[test]
+fn ur_33_a_long_block_overflow_restart_is_g_plus_one_packet() {
+    let (port, link) = attached_reading("rx0");
+    let config = FakeConfig { rx_packet: Some(1_996), faults: vec![FakeFault::Overflow(Wall::from_millis(5))], ..FakeConfig::default() };
+    let mut direct = Direct::build(config, &[("radio.rx.s0.sample_rate_hz", Scalar::try_from(1_000_000.0).unwrap())], vec![port], json!({ "block_len": 65_536 }));
+    direct.settle(Wall::from_millis(600));
+    let device = direct.device.clone();
+    let instance = direct.finish();
+    assert_eq!(section_of(&instance, "stats")["rx_overflows"], 1, "the overflow was received");
+    assert_eq!((device.min_recv_timeout(), device.max_recv_timeout()), (Wall::from_nanos(4_996_000), Wall::from_nanos(4_996_000)), "every call is handed one packet plus the allowance");
+    let headers: Vec<_> = std::iter::from_fn(|| link.receive()).map(|(block, _)| block.header().clone()).collect();
+    let first = headers.first().expect("the restart block");
+    assert_eq!((first.first_sample_time.ticks_in(first.first_sample_time.domain()).unwrap(), first.lost), (144_996, Some(144_996)), "G + w samples lost: {headers:?}");
 }
 
 #[test]
@@ -12352,7 +12370,7 @@ fn s9_attempt_a(make: impl Fn() -> Arc<dyn Device>, plan: &common::s9bench::S9Pl
 fn s9_rehearses_on_the_fake_cell_a_and_the_inconclusive_path() {
     use common::s9bench::*;
     let device = fake(FakeConfig::default());
-    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64, retune: false, target: S9Target::A };
+    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: fake_restart_after_ns(1_000_000, 0), retune: false, target: S9Target::A };
     let outcome = s9_attempt_a(|| device.clone(), &S9Plan { retune: false, ..plan.clone() });
     assert_eq!(outcome.cell, Cell::A, "the booking met the restart gap: {outcome:?}");
     assert!(matches!(outcome.verdict, Verdict::Pass(_)), "cell A passes: {outcome:?}");
@@ -12392,12 +12410,41 @@ fn s9_rehearses_on_the_fake_cell_a_and_the_inconclusive_path() {
     assert!(matches!(outcome.verdict, Verdict::Inconclusive(_)), "the verdict stays open: {outcome:?}");
 }
 
+/// OVR T5c: the booking window follows the packet the Run recorded, through the real run path (`s9_trial` reads the probe's `rx_recv` rows): a fake whose streamer reports a 1 000-sample packet
+/// makes a 4 ms wait at 1 MS/s with 2 000-sample blocks and restarts G + 4 ms = 144 ms after the finding call (`fake_restart_after_ns`), so the window is 144 - 4 - 2 = 138 ms; a window from the constant
+/// 1 996 would be 144 - 4.996 - 2 = 137.004 ms and one from the block alone 144 - 5 - 2 = 137 ms. Only `window_ns` is asserted: the cell depends on the schedule (a late booking is the classifier's
+/// `S9_RESUMED` / `S9_NEAR_RESTART`, not a defect of the read), so the cell is not judged here.
+#[test]
+fn s9_the_window_follows_the_recorded_packet_through_the_run_path_on_the_fake() {
+    use common::s9bench::*;
+    let device = fake(FakeConfig { rx_packet: Some(1_000), ..FakeConfig::default() });
+    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: fake_restart_after_ns(1_000_000, 1_000), retune: false, target: S9Target::A };
+    assert_eq!(plan.restart_after_ns, 144_000_000, "G + the 4 ms wait of a 1 000-sample packet");
+    let outcome = s9_trial(device, &plan).unwrap_or_else(|error| panic!("S9 rehearsal trial failed: {error}"));
+    assert_ne!(outcome.cell, Cell::Inconclusive(S9_NO_PACKET), "the probe recorded the fake's packet: {outcome:?}");
+    assert_eq!(outcome.window_ns, 138_000_000, "the window is the restart less the recorded packet's wait (4 ms) and the margin: {outcome:?}");
+}
+
+/// OVR T5b (fake half): the X300's 1 996-sample packet and the fake's restart at G + w = 144.996 ms: the plan is `fake_restart_after_ns(1 MS/s, 1 996)`, the window through the real run path is 144.996 - 4.996 - 2 =
+/// 138.000 ms (a plan at G alone would give 133.004 ms), and both stops of the trial's pair after the booking are in the trace (a booking with no stop row is `S9_NO_STOP`, with one `S9_ONE_STOP`; the fake's second stop is the overrun's clear, which `RestartOvertakesStop` is not needed for). The classifier's own boundary is T5b's
+/// unit half in `s9bench.rs`; a late booking on a loaded host is retried by `s9_attempt_a` and ends in an `EZSDR-INFRA:` panic, never in a verdict failure.
+#[test]
+fn s9_the_fake_rehearsal_window_is_one_wait_short_of_the_fakes_restart_at_the_x300_packet() {
+    use common::s9bench::*;
+    let device = fake(FakeConfig { rx_packet: Some(1_996), ..FakeConfig::default() });
+    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: fake_restart_after_ns(1_000_000, 1_996), retune: false, target: S9Target::A };
+    assert_eq!(plan.restart_after_ns, 144_996_000, "G + w at 1 MS/s with a 1 996-sample packet");
+    let outcome = s9_attempt_a(|| device.clone(), &plan);
+    assert_eq!(outcome.window_ns, 138_000_000, "the restart less one wait and the margin: {outcome:?}");
+    assert_eq!(outcome.cell, Cell::A, "the booking met the restart gap, and the stop pair that cell A needs is in the trace: {outcome:?}");
+}
+
 /// A sequence error the Module reports before the stall is a host drop, not the cascade race: the Run delivers it (one `sequence_events`) and the
 /// verdict does not FAIL it (`sequence_overflows` stays 0, because the drop is on the old segment's clock, not at the successor's first block).
 #[test]
 fn s9_a_host_drop_before_the_stall_is_reported_and_is_not_the_cascade_race_on_the_fake() {
     use common::s9bench::*;
-    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64, retune: false, target: S9Target::A };
+    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: fake_restart_after_ns(1_000_000, 0), retune: false, target: S9Target::A };
     // The fault is a device-time instant: `device.rs` fires it at the first `rx_recv` whose `next` tick is at or after it, once (around line 1752).
     // The stream's first block is at device time near 0 (its origin) and the reader's stall begins `after_ms` = 100 ms after that block, so 50 ms
     // falls between the two, in the old segment: the drop is reported before the stall, not at the successor's first block.
@@ -12417,7 +12464,7 @@ fn s9_a_host_drop_before_the_stall_is_reported_and_is_not_the_cascade_race_on_th
 fn s9_run_rehearses_the_runner_the_decision_lines_and_the_target_b_exit_on_the_fake() {
     use common::s9bench::*;
     let device: Arc<dyn Device> = fake(FakeConfig::default());
-    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: ezsdr_radio::x3xx::timing().overflow_restart_gap_ns as u64, retune: false, target: S9Target::A };
+    let plan = S9Plan { rate_hz: 1_000_000, stall_ms: 300, after_ms: 100, restart_after_ns: fake_restart_after_ns(1_000_000, 0), retune: false, target: S9Target::A };
     // The latch stops the run after the first completed trial: cell 0 keeps 1 of its 2 trials, cell 1 none of its 1.
     let cells = vec![(plan.clone(), 2), (S9Plan { retune: true, ..plan.clone() }, 1)];
     let run = s9_run(&device, &cells, || Some("test latch".to_owned()));
@@ -13116,12 +13163,14 @@ fn s4bench_s4_runs_the_overflow_trials_and_prints_the_restart_after_resume() {
     assert!(stopped.is_some_and(|reason| reason.contains("a control timeout")));
 }
 
-/// KL-15's 65 536-sample block through one S4 overflow trial: a rehearsal, so it needs no mutation row (the block-length knob's path has
-/// `N108-123`/`N108-124`, and the profile path is `s4_block_len_reaches_the_bench_profile`).
+/// KL-15's 65 536-sample block through one S4 overflow trial (OVR T16): a fake with the X300's 1 996-sample packet restarts G + one packet's wait after the finding call, so from the reader's recorded resume the
+/// restart is exactly G + w = 140 ms + 4.996 ms = 144.996 ms (a block-based wait would give 208.536 ms, the first-sample estimate 129 ms more at this block: 274.336 ms on A2, a row written before the 300 ms sleep
+/// 300 ms more). The equality is exact: between the resume row and the overflow call the reader thread is busy and the manual clock advances only while every participant is idle, so both read the same device
+/// tick; a miss is a finding, not a reason to relax it. The trial reads the packet and block it recorded (`first_rx_block`).
 #[test]
 fn s4_overflow_trial_with_a_65536_block_reaches_a_complete_trial_on_the_fake() {
     use common::s4bench::*;
-    let probe = Arc::new(common::probe_device::ProbeDevice::new(fake(one_obx())));
+    let probe = Arc::new(common::probe_device::ProbeDevice::new(fake(FakeConfig { rx_packet: Some(1_996), ..one_obx() })));
     let device: Arc<dyn Device> = probe.clone();
     let cells = vec![S4Cell { rate_hz: 1_000_000, stall_ms: 300, trials: 1, sweep: false }];
     // A 65 536-sample block at 1 MS/s is 65.536 ms, and the stall begins 200 ms after the first block: the first block is read well before
@@ -13129,9 +13178,46 @@ fn s4_overflow_trial_with_a_65536_block_reaches_a_complete_trial_on_the_fake() {
     let run = common::with_selector(with_block_len(common::selector_override(), 65_536), || s4_run(&device, &cells, 200, || None));
     assert_eq!(run.stopped, None, "the trial ran to its end: {run:?}");
     assert_eq!(run.cells.iter().map(|(_, trials)| trials.len()).collect::<Vec<_>>(), [1], "one cell with one trial: {run:?}");
-    assert!(run.cells[0].1[0].complete(), "the trial reached a complete restart-after-resume estimate at the KL-15 cell's block length: {:?}", run.cells[0].1[0]);
+    let trial = &run.cells[0].1[0];
+    assert!(trial.complete(), "the trial reached a complete restart-after-resume estimate at the KL-15 cell's block length: {trial:?}");
+    assert_eq!((trial.packet_samples, trial.block_len), (Some(1_996), Some(65_536)), "the Run recorded its packet and block: {trial:?}");
+    // G + w from the recorded resume, up to the clock model's tick (`within_one_sample_of`).
+    assert!(common::within_one_sample_of(trial.restart_ns, 144_996_000, 1_000_000), "G + w from the recorded resume: {trial:?}");
+    assert_eq!(s4_bound_ns(&run.cells[0].0, trial), Some(144_996_000), "the cell's bound is the same G + w");
+    // The D5 line judges the Run's own trial (its recorded packet and block) at the literal bound less and plus a microsecond: a bound the code computes too loose or too tight fails one side.
+    let mut run = run;
+    run.cells[0].1[0].restart_ns = Some(144_995_000);
+    let lines = s4_decisions(&run, S4_STALL_SWEEP_RATE_HZ);
+    assert!(lines.iter().any(|line| line.starts_with("S4 decision D5 bound: ") && line.contains("at or below its D5 bound 144.996000 ms")), "{lines:?}");
+    let mut later = run;
+    later.cells[0].1[0].restart_ns = Some(144_997_000);
+    assert!(s4_decisions(&later, S4_STALL_SWEEP_RATE_HZ).iter().any(|line| line.starts_with("S4 decision D5 bound: ") && line.contains("above its D5 bound 144.996000 ms")));
     let requests: Vec<u64> = probe.rows().iter().filter(|row| row["call"] == "rx_recv").filter_map(|row| row["request_samples"].as_u64()).collect();
     assert!(!requests.is_empty() && requests.iter().all(|samples| *samples == 65_536), "the Run's receive calls asked for its 65 536-sample blocks: {requests:?}");
+}
+
+/// The block deciding w through a real Run (OVR T17, the plan's block-500 case): with the X300's 1 996-sample packet and a 500-sample block the wait is the block, 0.5 ms + 3 ms, so the restart from the
+/// recorded resume is G + 3.5 ms = 143.5 ms (up to the clock model's tick); the Run's trial one microsecond under that bound reads "at or below" and one microsecond over it "above".
+#[test]
+fn s4_overflow_trial_with_a_500_block_is_judged_against_g_plus_the_blocks_wait_on_the_fake() {
+    use common::s4bench::*;
+    let device: Arc<dyn Device> = fake(FakeConfig { rx_packet: Some(1_996), ..one_obx() });
+    let cells = vec![S4Cell { rate_hz: 1_000_000, stall_ms: 300, trials: 1, sweep: false }];
+    let run = common::with_selector(with_block_len(common::selector_override(), 500), || s4_run(&device, &cells, 200, || None));
+    assert_eq!(run.stopped, None, "the trial ran to its end: {run:?}");
+    let trial = &run.cells[0].1[0];
+    assert!(trial.complete(), "{trial:?}");
+    assert_eq!((trial.packet_samples, trial.block_len), (Some(1_996), Some(500)), "the Run recorded its packet and block: {trial:?}");
+    assert!(common::within_one_sample_of(trial.restart_ns, 143_500_000, 1_000_000), "G + the block's wait from the recorded resume, up to the clock model's tick: {trial:?}");
+    assert_eq!(s4_bound_ns(&run.cells[0].0, trial), Some(143_500_000));
+    // The Run's own trial at the literal bound less and plus a microsecond (a packet-based bound of 144.996 ms would read the second as "at or below").
+    let mut run = run;
+    run.cells[0].1[0].restart_ns = Some(143_499_000);
+    let lines = s4_decisions(&run, S4_STALL_SWEEP_RATE_HZ);
+    assert!(lines.iter().any(|line| line.starts_with("S4 decision D5 bound: ") && line.contains("at or below its D5 bound 143.500000 ms")), "{lines:?}");
+    let mut later = run;
+    later.cells[0].1[0].restart_ns = Some(143_501_000);
+    assert!(s4_decisions(&later, S4_STALL_SWEEP_RATE_HZ).iter().any(|line| line.starts_with("S4 decision D5 bound: ") && line.contains("above its D5 bound 143.500000 ms")));
 }
 
 /// S4's evidence from the published headers through the real path: the map carries the stall's one `overflow_restart` gap and the
@@ -13141,6 +13227,11 @@ fn s4_overflow_manifest_reads_the_gap_from_the_headers_and_captures_one_sample()
     let device: Arc<dyn Device> = fake(one_obx());
     let (manifest, rejection, artifacts) = measurement::overflow_manifest(device.clone(), 1_000_000, 200, 300, false).unwrap();
     assert_eq!(rejection, None, "the Run was admitted");
+    // T18b: the Provider's timing section carries the reader's resume instant (UR-34) for the tools' restart-after-resume, one `rx_stall` row for the one stall.
+    let stalls: Vec<_> = common::section_unchecked(&manifest, "timing").as_array().unwrap().iter().filter(|row| row["what"] == "rx_stall").collect();
+    assert_eq!(stalls.len(), 1, "one stall, one row: {stalls:?}");
+    assert_eq!(stalls[0]["ms"], 300, "the row keeps the stall's length: {:?}", stalls[0]);
+    assert!(stalls[0]["resumed"].as_i64().is_some_and(|resumed| resumed > 0), "and the root tick at which the reader resumed: {:?}", stalls[0]);
     let maps = artifacts["rec"][0]["continuity"].as_array().unwrap_or_else(|| panic!("the headers form one capture-shaped map: {artifacts}"));
     assert_eq!(maps.len(), 1, "{artifacts}");
     let gaps = maps[0]["gaps"].as_array().unwrap();
