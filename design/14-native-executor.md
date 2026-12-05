@@ -4,7 +4,7 @@
 |---|---|
 | Status | Accepted at Gate X (owner, 2026-09-26, as recommended; [`plan/phase5/00-overview.md`](../plan/phase5/00-overview.md) §11) and moved here at Step X. Normative for `crates/ezsdr-exec-native`. Its record — the prototype, the reviews and the mutations — stays in [`plan/phase5/`](../plan/phase5). Amended by maintenance spec 20: KH-2 (NX-4; issue #39; [`plan/maintenance/20-amendments.md`](../plan/maintenance/20-amendments.md)). |
 | Scope | The Executor Module `ezsdr.exec.native` 1.0.0: its descriptors, how it loads a component by its `impl` identity, `prepare`, the stepping of its components, how it submits their Actions and handles refusals, the Actions addressed to it, `stop` and `cleanup`; and its component ABI (`Component`, `ComponentContext`, `Implementation`). |
-| Not in scope | Components that apply Actions (Phase 10). Threaded execution, RealtimeEmulation and hardware (KC-2; Phase 7 onwards). A component's processing time in virtual time (`plan/phase5/00-overview.md` R4; Phase 10). WASM and GPU Executors (Phase 11). Event edges (`plan/phase5/00-overview.md` §3). |
+| Not in scope | Components that apply Actions: not yet. The device-paced classes (KC-2): not yet. A component's processing time in virtual time: withdrawn. A run-time check of a budget: not yet. WASM and GPU Executors: none. Event edges: none. |
 | Crate | `crates/ezsdr-exec-native`, library `ezsdr_exec_native`. Depends on `ezsdr-kernel` and `serde_json`. Dev-dependency: `ezsdr-kernel` with `testing`. |
 | Vision § covered | §19 ("Concrete execution engines remain Modules"; the Executor owns its ABI); §20 (placement validated, never selected); §32's driving model for the Simulation class. |
 | Modal verbs | "must" and "must not" are normative (OV-4a). |
@@ -15,7 +15,7 @@
 
 Vision §19 puts the descriptor of a component and the Actions it speaks in the Kernel and the way it is called in an Executor: "The execution ABI — how a native, WASM or GPU component is invoked, how buffers are handed to it — belongs to each Executor." Phases 1–4 built the Kernel side and tested it with doubles; MA-19b's producer obligation — "the Executor loads each component by its `impl` identity and returns a `PrepareReport` for the Island" — was left "tested by the Phase 5 Reactor Executor". This document is that Executor: the smallest one that runs a Reactor in a deterministic Simulation Run.
 
-It is deliberately small. It runs compiled-in Rust components, step-driven, in the Simulation class only, and applies no Action. Phase 10's execution engines are where budgets, threads and applied parameters belong.
+It is deliberately small. It runs compiled-in Rust components, step-driven, in the Simulation class only, and applies no Action. Budgets, threads and applied parameters are not part of it.
 
 ## 2. Evidence
 
@@ -82,7 +82,7 @@ A `ComponentContext` carries no `ActionSubmitter`: a component's Actions go thro
 ### `prepare`
 
 - **NX-4** `prepare(island, ctx)`, which receives each component's memory domain with its Island — an entry of `island.components` is `{ component, memory_domain }` (MA-38; spec 20, KH-2; issue #39):
-  1. `ctx.class` other than Simulation returns `Unsupported` ("NX-4: … runs the Simulation class only"): the components are stepped on the calling thread, as the Simulation class steps them; the device-paced classes step Executors on the data thread (MA-30's table as Phase 7's KG-2 amends it), which this Executor does not yet accept (Phase 7, Review L, NONBLOCKING 15).
+  1. `ctx.class` other than Simulation returns `Unsupported` ("NX-4: … runs the Simulation class only"): the components are stepped on the calling thread, as the Simulation class steps them; the device-paced classes step Executors on the data thread (MA-30's table as Phase 7's KG-2 amends it), which this Executor does not yet accept.
   2. Every `ctx.links` entry must name the `component` of an entry of `island.components` (spec 20, KH-2; issue #39); one that does not is `Rejected`.
   3. For the `component` of each entry of `island.components` (spec 20, KH-2; issue #39), in the Island's order: a component this Executor already holds (from another Island) is `Rejected`; its descriptor is `ctx.components[id]`, and a missing one is `Rejected`; it is loaded (NX-3); `(implementation.make)()` builds it, and the Executor keeps it **before** calling its `prepare`, so that `stop` and `cleanup` reach a component whose `prepare` failed, as MA-7 has them reach every instance that reached `prepare`; its `prepare` receives a `ComponentContext` whose `descriptor` is the Spec's, whose `links` are exactly the `ctx.links` entries naming it, whose `source` is `ctx.source` (the Kernel gives an Executor `{island}`, KC-8), and whose other handles are `ctx`'s. A component's error is `prepare`'s error.
   4. The Executor keeps `ctx.actions` and `ctx.actions_out` (MA-5a).
@@ -107,8 +107,8 @@ A `ComponentContext` carries no `ActionSubmitter`: a component's Actions go thro
 |---|---|---|---|---|
 | N1 | How components are found | A table of compiled-in `Implementation`s handed to `new`, checked against `impl.kind`, `impl.id` and `impl.hash` (NX-3) | Dynamic loading (Rust has no stable ABI, Vision §62; it is the Plugin path); a global registry filled at link time (MA-32 rejects it for Modules for the same reasons) | Phase 10's native engine may add a loader; the table stays the explicit form |
 | N2 | How a component emits an Action | Pushes it onto `out`; the Executor submits (NX-5, NX-6) | Each component holding `actions_out` (`plan/phase5/00-overview.md` R6: each would have to know KC-24's refusal checks) | A component that must learn an admission result |
-| N3 | Actions addressed to a component | Refused, failing the step (NX-7) | Applying them (no Phase 5 path sends one); dropping them (MA-14) | Phase 10 |
-| N4 | Execution classes | Simulation only (NX-4) | Accepting any class and stepping anyway (the other classes run Executors on threads, MA-30's table) | Phase 7 onwards, with KC-2's threaded driver |
+| N3 | Actions addressed to a component | Refused, failing the step (NX-7) | Applying them (no Phase 5 path sends one); dropping them (MA-14) | when an Executor applies Actions |
+| N4 | Execution classes | Simulation only (NX-4) | Accepting any class and stepping anyway (a device-paced class steps Executors on the coordinator's data thread, KC-46) | when this Executor accepts the device-paced classes: not yet |
 | N5 | `PrepareReport.effective` | Empty | The components' parameter defaults (two components of one Island may share a key, and the Spec already records every descriptor, KC-45) | An Executor that applies parameters reports what it applied |
 | N6 | Where a component's `prepare` error goes | It is `prepare`'s error, so the Run fails `Failed { prepare }` naming the Island (KC-12) | Skipping the component (a Run would lack a component its Spec declares) | none |
 
@@ -144,7 +144,7 @@ The end-to-end carriers, which run this Executor with the responder through the 
 
 ## 9. Deferred
 
-Applying Actions to components, including updates of component parameters under their classes (Phase 10). A component's processing time charged in virtual time (Phase 10). Threads, and the classes other than Simulation (Phase 7 onwards). Event edges and their queue (Phase 10). A Manifest section of an Executor's own (when one needs it).
+Applying Actions to components, including updates of component parameters under their classes: not yet. A component's processing time charged in virtual time: withdrawn. Threads, and the classes other than Simulation: not yet. Event edges and their queue: none. A Manifest section of an Executor's own (when one needs it).
 
 ## Changes
 
@@ -156,3 +156,4 @@ Applying Actions to components, including updates of component parameters under 
 | 2026-10-16 | NX-3 and the §6 row for `nx_03_a_component_is_loaded_by_its_impl_identity` | test added for a condition the Test-line sweep found unpinned (the components loaded before a refused one, kept so `stop` and `cleanup` reach them): `nx_03_a_component_is_loaded_by_its_impl_identity`, whose §6 row is amended; no change of behaviour | plan 32, triage A1 |
 | 2026-10-25 | NX-1, NX-3, NX-4, NX-5, NX-6, NX-8 | Test lines narrowed to what their tests assert, tests that pin a condition named, and conditions no test asserts listed under none named (second test-line sweep); no change of behaviour | [plan 32](../plan/maintenance/32-test-line-sweep.md) |
 | 2026-11-15 | NX-4, NX-8 | Test lines narrowed to what their tests assert, tests that pin a condition named, and conditions no test asserts listed under none named (third test-line sweep); no change of behaviour | [plan 32](../plan/maintenance/32-test-line-sweep.md) |
+| 2026-12-05 | §0 Not in scope, §1, N3, §9 | the Phase 10 labels leave: what is not built is stated as not yet, and the processing time in virtual time is withdrawn | Phase 10 stage A (owner decision P10-4) |

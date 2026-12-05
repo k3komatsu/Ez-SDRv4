@@ -243,7 +243,7 @@ fn device_paced_refusal(shared: &Shared) -> Option<String> {
                 } else {
                     continue;
                 };
-                return Some(format!("KC-2a: {} declares {field}, which a device-paced class does not apply before Phase 10", fragment.id));
+                return Some(format!("KC-2a: {} declares {field}, which a device-paced class does not apply in v4.0", fragment.id));
             }
             _ => {}
         }
@@ -314,7 +314,7 @@ impl RunHandle {
         let routing = build_routing(plan, self.admission.matched.clone(), &self.shared);
         let _ = self.shared.routing.set(routing);
         if plan_class == ExecutionClass::RealtimeEmulation {
-            self.fail(Stage::Plan, "KC-2: RealtimeEmulation needs a wall-paced Simulation Engine, which no phase has built yet (Phase 10)".to_owned());
+            self.fail(Stage::Plan, "KC-2: RealtimeEmulation is not in v4.0: it needs a wall-paced Simulation Engine".to_owned());
             return;
         }
         if let Some(reason) = device_paced_refusal(&self.shared) {

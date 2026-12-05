@@ -99,7 +99,7 @@ Spike findings that need no amendment, and why:
 
 | Item | Why not now | Owner |
 |---|---|---|
-| RealtimeEmulation (a wall-paced Simulation Engine) | KG-1 admits the device-paced classes only. A wall-paced Engine is a Simulation Engine change with no Phase 7 consumer; its first consumer is an Executor with real deadlines | Phase 10 (KC-2 keeps refusing it) |
+| RealtimeEmulation (a wall-paced Simulation Engine) | KG-1 admits the device-paced classes only. A wall-paced Engine is a Simulation Engine change with no Phase 7 consumer; its first consumer is an Executor with real deadlines | not in v4.0 (KC-2 keeps refusing it) |
 | A second USRP in one Run, and v3 behaviour 4 on hardware (10 MHz + PPS aligned start, PPS source armed first; v61_04 on a USRP) | The second device's root must relate to the Authority's root (TM-18's first sentence: each device publishes a relation to `host.monotonic`), and claiming them equal because they share a PPS is a coherence claim the owning Provider must declare and the bench must measure. One device is enough for §59's claim | after Phase 8, owner decision (§11) |
 | A USRP2 / N2x0 profile | The bench has a USRP2 whose daughterboard is not recorded anywhere in the repository; a profile needs its tuning range and gain table. Bench step B9 records its `pp_string` so that the profile can be written | when the daughterboard is known (§11) |
 | RFNoC Replay for `tx.repeat`, DDC/DUC and device FFT capabilities, `extensions.uhd.rfnoc.*` | §35 names them; the host-side repeat of UR-22 already satisfies RM-13 and v3 behaviour 1, and nothing in §58 needs device memory | a later phase, when a Spec needs a waveform longer than host streaming sustains |
@@ -107,8 +107,8 @@ Spike findings that need no amendment, and why:
 | Device refusals raised as Python exceptions | The Phase 6 design question stands unchanged: a refusal arrives as an event after admission, on hardware as in Simulation; `sdr.events()` shows it | when asked |
 | Session replay and the artifact store | Phase 6 Gate X: after Phase 7, in the frontend | after Phase 7 |
 | The v4.0 freeze items (`Endpoint::EventIn` / `EventOut`, optional `ParamDecl.update_class`, the Manifest's `spec.source`) | Freeze prerequisites, not Phase 7's; nothing here depends on them | before the v4.0 freeze |
-| Per-Island threads with affinity and real-time policy | KG-1 refuses an Island that declares either in a device-paced class; KG-2's one data thread steps Executors and Sinks in MA-30's order. No Phase 7 Run has an Executor (the native Executor refuses every class but Simulation, NX-4) | Phase 10 |
-| A transmit port and link-fed transmission | RM-2 reserves `tx`; the UHD Provider transmits `TxBurst`s only, as MockRadio does | Phase 10 |
+| Per-Island threads with affinity and real-time policy | KG-1 refuses an Island that declares either in a device-paced class; KG-2's one data thread steps Executors and Sinks in MA-30's order. No Phase 7 Run has an Executor (the native Executor refuses every class but Simulation, NX-4) | not in v4.0 (KC-2a keeps refusing it) |
+| A transmit port and link-fed transmission | RM-2 reserves `tx`; the UHD Provider transmits `TxBurst`s only, as MockRadio does | after the v4.0 freeze |
 | Changing the Mock `x310-like` values | §59: profile values change only from a measurement. Where spec 18's `x310-ubx` differs (the command lead), the difference is recorded as a Phase 8 input | Phase 8 |
 | A blocking `ActionReceiver` receive (K7) | Decision T6 | when a measurement shows the poll matters |
 | The ClockRelation of a second device's root (TM-18's first sentence, for a Provider that owns a timekeeper other than the Authority's) | With one device the Authority's relations are the Run's (KG-11); a second timekeeper's relation matters when a second device joins the Run | with multi-device |
@@ -214,7 +214,7 @@ OV-1…OV-23b, PO-1…PO-12, GV-1…GV-6, GW-1…GW-5, GX-1…GX-6 and GY-1…GY
 | §61 v3 behaviour 4 | several devices on 10 MHz + PPS | — | after Phase 8 (§3) |
 | §35 | a narrow bridge; typed status; async errors as events; `DEVICE_LOST`; in-process | spec 18 UR-2…UR-4, UR-28, UR-29; `ur_29_a_lost_device_aborts_the_run` | — |
 | §15, TM-16a1, TM-18 | the device timekeeper; its relation to UTC | `ur_07_*` (the Authority), `kg_11_a_device_paced_run_records_its_root_s_relations` | — |
-| §32, MA-30 | Executors and Sinks on threads in HIL and Hardware | `kg_02_*` | per-Island threads: Phase 10 |
+| §32, MA-30 | Executors and Sinks on threads in HIL and Hardware | `kg_02_*` | per-Island threads: not in v4.0 |
 | §13 rule 2 | timing checked at the owning layer, Mock and hardware alike | `ur_21_*`, `ur_24_*` (the UHD Provider enforces its own lead and queue depth) | — |
 
 ### Earlier deferrals → Phase 7

@@ -71,7 +71,7 @@ VB-4…VB-6 and VB-8 are Phase 2 defects that the channel or its Session carrier
 | Python client | Vision §67 | Phase 6 |
 | RealtimeEmulation, hardware | Phase 2 Y1 | first phase with real deadlines; Phase 7 |
 | Measuring the X310's path delays | Phase 8's parity test | Phase 8 |
-| Link-fed transmission, `TX_UNDERFLOW` | Needs a Processor | Phase 10 |
+| Link-fed transmission, `TX_UNDERFLOW` | Needs a Processor | after the v4.0 freeze |
 | Cross-platform bit-exact reproduction | CH-11's ceiling | when asked |
 | Phase 2's named Gate X risks (MA-8 timeout enforcement untested, the static review) | Recorded as Phase 2 ceilings; nothing in Phase 3 depends on them | unchanged |
 
@@ -134,7 +134,7 @@ OV-1…OV-23b and PO-1…PO-12 bind Phase 3 as they bound Phase 2. The rules bel
 |---|---|---|---|
 | 3 | Deterministic with a seed | `v58_03_channel_noise_reproduces_with_its_seed`, `v58_03_a_run_reproduces_from_its_own_manifest` (Phase 2's two remain) | Reactor decisions (Phase 5) |
 | 8 | Two MockRadios through a SimulationChannel | `v58_08_two_mock_radios_communicate_through_the_channel` (the Spec carries no `sim.` key; the capture equals the waveform at −6 dB and 1 µs), `v58_08_a_session_hears_a_burst_from_its_first_sample_in_either_instance_order` (a Session of two radios: a burst submitted at the instant of the receiver's last sample of a block, and a stop mid-block, heard exactly and identically whichever radio is stepped first) | — |
-| 12 | Block-size independence | `v58_12_the_channel_output_does_not_depend_on_block_lengths` (Phase 2's remains) | a Processor (Phase 10) |
+| 12 | Block-size independence | `v58_12_the_channel_output_does_not_depend_on_block_lengths` (Phase 2's remains) | a Processor (Phase 10, stage D) |
 | 14 | Environment portability | `v58_08_without_a_channel_the_same_spec_hears_nothing`: the same Spec with and without `sim.channel` (Phase 2's remains) | — |
 
 The other rows of Phase 2's table are unchanged, and their Phase 2 carriers still pass after every patch.

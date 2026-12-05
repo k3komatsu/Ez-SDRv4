@@ -28,7 +28,7 @@
 
 | 項目 | 中身 | いつ・どこで |
 |---|---|---|
-| 汎用性の点検の続き | 判断1〜4は決定（owner 2026-10-25）：1 instance ごとの宣言と新しい update class `untimed`，2 HackRF を受け入れ，時刻を持たない装置の模型は設計メモで（故障の時刻は厳密でなくてよい），3 bladeRF の Run の中の rate の変更は許し，変更の後の時刻は同じメモの模型で保証の外，4 UC-6 の command の格子を広げる．どれも Kernel に触れ，凍結前に amendment が要る | 凍結前（Phase 10 の前後，順番は owner と決める）．[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6 |
+| 汎用性の点検の続き | 判断1は取り下げ（owner 2026-12-05：note 47 で radio の key はすべて `cold` になり，狭める key が無い）．判断4（UC-6 の文言）は Phase 10 の段 A で済む．判断2〜4は決定（owner 2026-10-25）：2 HackRF を受け入れ，時刻を持たない装置の模型は設計メモで（故障の時刻は厳密でなくてよい），3 bladeRF の Run の中の rate の変更は許し，変更の後の時刻は同じメモの模型で保証の外，4 UC-6 の command の格子を広げる．2 と 3 は凍結前に設計メモが要る | 凍結前（Phase 10 の前後，順番は owner と決める）．[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6 |
 | H1〜H5 | H1：開始が遅れた複数 packet の burst．H2：burst 途中の Underflow（再開時刻，ずれ）．H3：TX の `max_num_samps`．H4：負荷下の uhd-tx・uhd-control の起床遅延．H5：保持した最後のサンプルの 2 ms 期限 | Phase 8 の bench |
 | 受信の start lead | `rx_start_lead_ns` は 10 ms（段階 4a）．2026-11-18 に両盤の 10・100 MS/s で全 trial 成功（周波数を変える再開は 7.5 ms 要る．[bench/2026-11-18-mt3](bench/2026-11-18-mt3/README.md)）．200 MS/s は INFERRED．overflow と再開が重なると遅れる（#108，KL-7） | #108 は段階 4b |
 | 測って決め直す値 | 受信の start lead の 200 MS/s（上の行），overflow の gap（`overflow_restart_gap_ns`，段階 4b），UR-17 の受信要求長の上限（残すと決定済み，実測で見直す） | 次の bench・段階 4b |
@@ -58,6 +58,12 @@
 - [ ] Kernel API を 4.0.0 に，`SCHEMA_CHANGELOG.md` の見出しを凍結後の形式に．凍結までは版を上げず changelog も書かない（AGENTS.md §6）．
 - [ ] 凍結後の OV-12 を道具で守る：`EZSDR_UPDATE_SCHEMAS=1` は形の変わった `*.v1.json` を書き換えず拒否する（説明文の修正だけ許す）．
 - [ ] 生成器の見渡し：workspace 全体は流さない（D1 の試し 2026-11-20，`reviews/tools2-*`：約 14.7 時間で一晩に入らない．owner）．純粋な規則の crate（`ezsdr-radio` など）を crate ごとに `sweep_mutants.py`（`simq` の下）で流し，生き残りを仕分ける（テストを足す／同値と理由／受け入れる）．
+- [ ] 凍結の定義に，Kernel の major なしで凍結の後に外してよい拒否の一覧を入れる（Phase 10 の Fable のレビューの must-have 6）．外してよい拒否は少なくとも次の 5 つ（網羅ではない．一覧にない拒否を外すときは Kernel major が要るかを凍結のレビューで決める）：
+  - `cross_process: true` の Link（`crates/ezsdr-kernel/src/plan/islands.rs`，MA-28）．
+  - Island の `affinity` と `rt_policy`（KC-2a）．
+  - RealtimeEmulation（KC-2）．
+  - 装置に律速される子 Run（KC-37a）．
+  - MA-22 の resource 単位の循環の node（同じ radio への link-fed TX に要る）．
 - [ ] 将来の設定エディタ（GUI，[34-future-config-editor.md](plan/maintenance/34-future-config-editor.md)）のために Kernel の型を変える必要がないことを確かめる．
 
 ## 5. 進め方と道具

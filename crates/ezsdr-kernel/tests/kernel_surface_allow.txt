@@ -192,8 +192,6 @@ plan::CompileInputs = NEW: what SB-37's pipeline needs beyond the two documents.
 plan::IslandContext = ExecutionIsland admission
 plan::admit_islands = ExecutionIsland admission
 plan::check_cycles = NEW: MA-22's cycle rule, which no §13 line names.
-plan::EdgeKind = NEW: MA-22 needs to tell a stream edge from an Event or Action edge.
-plan::GraphEdge = NEW: MA-22's edge, with whether it crosses an Island boundary.
 plan::check_effective_narrows = NEW: MA-12's rule that `effective` may narrow and must not widen.
 
 # --- run, ownership and cleanup (audit §13 `lifecycle`, `ownership`) ---------

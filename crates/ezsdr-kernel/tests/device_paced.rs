@@ -249,7 +249,7 @@ fn kg_01_an_island_with_an_rt_policy_is_refused() {
         let run = start_spec_run(&spec, &profile, assembly).unwrap();
         assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Plan, .. } }), "{field}");
         let reason = failure(&manifest_of(run));
-        assert_eq!(reason, format!("KC-2a: island_0 declares {field}, which a device-paced class does not apply before Phase 10"));
+        assert_eq!(reason, format!("KC-2a: island_0 declares {field}, which a device-paced class does not apply in v4.0"));
     }
 }
 

@@ -5,8 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::module_api::ModuleError;
 use crate::spec::{Ident, SpecError};
 
-use super::{EdgeKind, GraphEdge};
-
 pub(super) fn arm_order(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<Vec<Ident>, SpecError> {
     let mut indegree: BTreeMap<&Ident, usize> = nodes.iter().map(|node| (node, 0)).collect();
     if indegree.len() != nodes.len() {
@@ -53,16 +51,6 @@ pub(super) fn release_order(arm_order: &[Ident]) -> Vec<Ident> {
     arm_order.iter().rev().cloned().collect()
 }
 
-pub(super) fn check_cycles(nodes: &[Ident], edges: &[GraphEdge]) -> Result<(), ModuleError> {
-    let closing: Vec<(Ident, Ident)> = edges
-        .iter()
-        .filter(|e| {
-            // Only an Event or Action edge crossing an Island boundary may close a cycle.
-            !(matches!(e.kind, EdgeKind::Event | EdgeKind::Action) && e.crosses_island)
-        })
-        .map(|e| (e.from.clone(), e.to.clone()))
-        .collect();
-    arm_order(nodes, &closing)
-        .map(|_| ())
-        .map_err(|_| ModuleError::rejected("MA-22: a cycle is legal only when every edge that closes it is an Event or Action edge crossing an Island boundary".to_owned()))
+pub(super) fn check_cycles(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<(), ModuleError> {
+    arm_order(nodes, edges).map(|_| ()).map_err(|_| ModuleError::rejected("MA-22: a graph link closes a cycle".to_owned()))
 }

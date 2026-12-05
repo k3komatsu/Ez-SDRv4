@@ -99,15 +99,17 @@ The Kernel owns the **descriptor** of a component and the **vocabulary** it spea
 
 A ComponentDescriptor declares its kind (Processor or Reactor), its ports (§21), its params, each with the update class under which it may change or none when it is fixed for the Run (§27), its timing (a processing budget), its requirements — never a placement — and the identity and hash of its implementation ([design/05-module-api.md](../05-module-api.md) §4, rules MA-36, MA-37).
 
-The execution ABI — how a native, WASM or GPU component is invoked, how buffers are handed to it — belongs to each Executor (§20). Executors interoperate through DataLinks carrying `SampleBlock`s and through Event/Action queues, never through a shared call signature. This keeps the Kernel out of the block-API business that GNU Radio carries in its core and lets a GPU batch executor and a WASM block executor coexist without a lowest common denominator.
+The execution ABI — how a native, WASM or GPU component is invoked, how buffers are handed to it — belongs to each Executor (§20). Executors interoperate through DataLinks carrying `SampleBlock`s and the Kernel's Action path, never through a shared call signature. This keeps the Kernel out of the block-API business that GNU Radio carries in its core and lets a GPU batch executor and a WASM block executor coexist without a lowest common denominator.
 
 ## Cycles
 
-A Reactor that receives a decoded packet and schedules a TxBurst forms a cycle through the radio. Such cycles are allowed **only across Execution Island boundaries and only through Event/Action edges**, which are asynchronous and queued. `SampleStream` edges never form cycles. Adaptive feedback inside a Processor (filter coefficients updated from its own output) is internal state, not graph structure.
+A Reactor that receives a decoded packet and schedules a TxBurst forms a cycle through the radio. In v4.0 the graph has no Event or Action edges: every graph link is a `SampleStream` link, and a cycle of them is refused (a resource is one node). The Reactor's Action reaches the radio through the Kernel's Action path, which is not an edge of the graph, and Actions that cycle at one instant end in `STEP_LIVELOCK`. `SampleStream` edges never form cycles. Adaptive feedback inside a Processor (filter coefficients updated from its own output) is internal state, not graph structure.
+
+Normative: [design/05-module-api.md](../05-module-api.md), rules MA-22, MA-30.
 
 ## Two kinds of deadline
 
-There are two kinds of deadline, and they are distinct types. A RelativeBudget is a processing time per block, measured from block arrival; it is always in `host.monotonic`, because a static descriptor cannot name a domain created at `prepare`, and a missed one is the Kernel event `PROCESSOR_DEADLINE_MISS`, handled by the Policy table. An AbsoluteDeadline is a TxBurst or Command target in a device ClockDomain — for a TxBurst, the transmit stream's SampleClock — and a missed one follows the burst's late policy (§22). Admission compares budgets with block periods exactly across domains; envelope checks compare absolute deadlines.
+There are two kinds of deadline, and they are distinct types. A RelativeBudget is a processing time, measured in host time over each `step` of a component; it is always in `host.monotonic`, because a static descriptor cannot name a domain created at `prepare`. It is meant to be checked at run time on hardware only, a miss being a counted event, `PROCESSOR_DEADLINE_MISS`, bounded like every event row and not an end of the Run unless the Policy says so; no Executor checks it yet. An AbsoluteDeadline is a TxBurst or Command target in a device ClockDomain — for a TxBurst, the transmit stream's SampleClock — and a missed one follows the burst's late policy (§22). Admission does not compare budgets with block periods. Envelope checks compare absolute deadlines.
 
 Normative: [design/01-time-model.md](../01-time-model.md), rules TM-15, TM-21; [design/04-run-and-session.md](../04-run-and-session.md), rules RS-27, RS-49, RS-51; [design/02-stream-contract.md](../02-stream-contract.md), SC-23.
 
@@ -236,7 +238,7 @@ The target is an AbsoluteDeadline in the transmit stream's SampleClock: a target
 
 Normative: [design/04-run-and-session.md](../04-run-and-session.md), rules RS-49, RS-51; [design/02-stream-contract.md](../02-stream-contract.md), rules SC-23, SC-23a, SC-23b, SC-26…SC-29a; [design/05-module-api.md](../05-module-api.md), MA-14.
 
-MockRadio applies the same policy with the same envelope, so a Reactor whose response leaves the device too little lead — counted from when the device delivered the samples it reacts to — fails in simulation as on hardware. Simulation charges a component no processing time of its own; RealtimeEmulation and a component's declared budget are where that is exposed.
+MockRadio applies the same policy with the same envelope, so a Reactor whose response leaves the device too little lead — counted from when the device delivered the samples it reacts to — fails in simulation as on hardware. Simulation charges a component no processing time of its own; a component's declared budget, once an Executor checks it at run time on hardware, is where that is exposed.
 
 A TxBurst is **one burst** of the TX stream (§23), and `repeat` is an attribute of the burst, not a stream of re-sent blocks.
 

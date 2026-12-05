@@ -75,14 +75,14 @@ KA-1…KA-22 are applied in the first implementation steps, before any Module is
 | MockRadio clipping at full scale (Vision §23) | With no channel, no RX sample depends on any input, so there is nothing to clip | Phase 3 |
 | Random LO phase after an untimed retune (§26) | Only observable through a channel | Phase 3 (the behaviour is **declared** now, RM-9) |
 | RealtimeEmulation, HardwareInLoop, Hardware classes | Need a wall-paced Engine, Executor and Sink threads (MA-30's table), or a device timekeeper | first phase that needs real deadlines; Phase 7 for hardware |
-| Link-fed TX (a Processor feeding a radio's TX port), `TX_UNDERFLOW` and the Provider half of `TX_DISCONTINUITY` (SC-24a, SC-25) | Needs a Processor that produces TX blocks | Phase 10, or the first Provider with a TX port |
+| Link-fed TX (a Processor feeding a radio's TX port), `TX_UNDERFLOW` and the Provider half of `TX_DISCONTINUITY` (SC-24a, SC-25) | Needs a Processor that produces TX blocks | after the v4.0 freeze |
 | Reactor and Processor executors | Vision §67 Phases 5 and 10. The coordinator implements `ActionSubmitter` and Executor stepping, tested with doubles | Phases 5, 10 |
 | Child Runs (`RunChild`, RS-25, RS-25a) | A child Run needs its Spec and profile by hash, which needs a document store nothing in Phase 2 produces | Phase 6 (`sdr.run(spec)`) |
 | Python client, YAML | Vision §67 Phase 6 | Phase 6 |
 | SigMF and raw-IQ Sinks, an artifact store beyond `mem:` and `file://` | Vision §67 Phase 4 | Phase 4 |
 | Fault kinds other than `rx_overflow`, `rx_sequence_error`, `device_lost` | These three are what SC-18, MA-9 and §58 #5, #6 need now; spec 04's scope line is amended accordingly (KA-22) | Phase 4 |
 | Session replay (RS-20's re-application) | Needs the waveform bytes by hash, i.e. the artifact store | Phase 6 |
-| MA-39's budget-feasibility arithmetic | Needs a Processor with declared port rates | Phase 10 |
+| MA-39's budget-feasibility arithmetic | Needs a Processor with declared port rates | withdrawn (Phase 10, P10-4): a budget is checked at run time on hardware |
 | Peripheral timing classes and latency emulation (§38, MA-17) | No Peripheral exists | Phase 9 |
 
 A request to add any of these during Phase 2 is scope creep and is refused (AGENTS.md §6).
@@ -100,7 +100,7 @@ Each row is open to reversal at Gate P. A reversal is recorded in §11.
 | Y5 | The resource a Spec binds | A **device**: one `radio.device` node per Provider instance, whose ports are `rx` (and, later, `tx`); the streams are sub-paths `<device>/rx`, `<device>/tx` (RM-2) | A resource per stream (a Session's implicit Spec binds the instance's root, SB-T2 row 3, so a Spec and a Session would name different nodes for one radio); a resource per channel (per-channel keys would need 64 key declarations each) | Per-channel configuration is an additive key later (RM-5's ceiling) |
 | Y6 | Where the TimingEnvelope and PerformanceEnvelope live | As **capabilities** of the device node under `radio.timing.*` and `radio.perf.*`, so that `validate()` sees them and a Spec may constrain them with the generic matcher; enforced by the Provider's `coerce` (validate), `prepare` (prepare), the Kernel's runtime coerce (KA-6) and the Provider itself (runtime). The Kernel reads exactly one envelope number, `ProviderInstance.min_command_lead` (KA-7) | An envelope admission check (SB-29 checks see an environment section and a configuration, never a Provider's declaration, so the check could not know the envelope); the Kernel reading `radio.timing.*` (OV-21) | The one Kernel number is what RS-19 and SC-27's plan-time rule need; nothing else |
 | Y7 | What MockRadio receives when no channel exists | A deterministic **test pattern**: zeros by default, or an index ramp on request (MR-13); RF fidelity `none` | Noise (needs a model; Phase 3); refusing to stream (then no Phase 2 test has data) | Phase 3's SimulationChannel replaces the pattern as the RX source |
-| Y8 | How MockRadio transmits | `TxBurst` Actions only, whose waveform length it reads from `ArtifactRef.size_bytes`; the waveform's bytes are not read (MR-16) | A TX port fed by a link (needs a producer, Phase 10) | Phase 3 reads the bytes when the channel needs them |
+| Y8 | How MockRadio transmits | `TxBurst` Actions only, whose waveform length it reads from `ArtifactRef.size_bytes`; the waveform's bytes are not read (MR-16) | A TX port fed by a link (needs a producer, after the v4.0 freeze) | Phase 3 reads the bytes when the channel needs them |
 | Y9 | Fault injection | Three faults in the `sim.faults` environment section, read by MockRadio for its own resource (SE-4, MR-20) | A separate FaultInjector Module (it would have to reach MockRadio, which MA-3 forbids); faults in the selector (Vision §17 and §58 #14 put them in `environment`) | Phase 4 adds kinds to the same section |
 | Y10 | Determinism | One logical thread; ordered maps only; one PRNG (SplitMix64) seeded from `sim.seed` and the stream name (SE-6, PO-11) | Threads per Module in Simulation (MA-30 forbids); `HashMap` anywhere in output-affecting code | none |
 | Y11 | Virtual time | One virtual Root at 1 GHz; `host.monotonic` advanced in lockstep, tick for tick (SE-10) | A root per simulated device (two MockRadios would then be related only by a `ClockRelation`, with uncertainty, and Phase 3's channel could not place a TX sample on another device's RX grid exactly) | Per-device drifting roots are Phase 3+ (TM-16b allows them) |
@@ -184,10 +184,10 @@ OV-1…OV-23b bind Phase 2's documents and crates exactly as they bound Phase 1'
 | 9 | Reactive TxBurst | — | Phase 5 |
 | 10 | No Mock-specific API in application logic | `v58_10_experiments_name_no_mock_type` (source scan of `ezsdr-acceptance/src/experiments.rs`) | — |
 | 11 | Mock enforces the envelope | `v58_11_short_lead_burst_is_a_time_error`, `v58_11_19_5_msps_is_coerced_to_20`, `v58_11_beyond_the_performance_envelope_is_rejected_at_validate` | — |
-| 12 | Block-size independence | `v58_12_jitter_leaves_the_capture_unchanged` (the capture Sink is the consumer) | a Processor (Phase 10) |
+| 12 | Block-size independence | `v58_12_jitter_leaves_the_capture_unchanged` (the capture Sink is the consumer) | a Processor (Phase 10, stage D) |
 | 13 | Sessions leave provenance | `v58_13_session_manifest_has_log_waveform_and_capture` | Python (Phase 6) |
 | 14 | Environment portability | `v58_14_profiles_differing_only_in_environment_both_run` | — |
-| 15 | TX bursts closed and contiguous | `v58_15_repeat_wraps_without_a_gap` (acceptance), `mr_24_a_bypassing_provider_gets_time_error` (MockRadio crate) | a time jump inside a burst needs link-fed TX (Phase 10) |
+| 15 | TX bursts closed and contiguous | `v58_15_repeat_wraps_without_a_gap` (acceptance), `mr_24_a_bypassing_provider_gets_time_error` (MockRadio crate) | a time jump inside a burst needs link-fed TX (after the v4.0 freeze) |
 | 16 | Session Actions are admitted | `v58_16_runtime_retune_outside_the_rf_envelope_is_rejected`, `v58_16_runtime_rate_beyond_the_envelope_is_rejected` | hardware (Phase 7) |
 
 ### Vision §61 v3 behaviours → Phase 2
@@ -243,7 +243,7 @@ Every Phase 1 rule whose marker names Phase 2, MockRadio or "the Phase 2 coordin
 | MA-13 | producer (orderly tail) | MR-25 |
 | MA-24 (applying) | producer | UC-2…UC-6, MR-18 |
 | MA-28a | producer (Link implements its policy) | HD-5 |
-| MA-39 | forward (budget arithmetic) | *re-marked* to Phase 10 (§3) |
+| MA-39 | forward (budget arithmetic) | withdrawn in Phase 10 (P10-4) |
 | D20 | `Lease::validate` has no caller | KC-35 |
 
 ### Audit §14.1 item 4 (TimingEnvelope, coercion, late policy, fidelity vector — "envelope contents are Phase 2")

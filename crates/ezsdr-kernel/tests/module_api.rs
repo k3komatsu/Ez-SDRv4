@@ -16,7 +16,7 @@ use ezsdr_kernel::module_api::{
     LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy, Sink, SinkDescriptor, StepOutcome,
     SteppedInstance, SteppedRef, StopMode, UpdateClass, Version, VersionReq, step_until_quiescent,
 };
-use ezsdr_kernel::plan::{EdgeKind, GraphEdge, IslandContext, PrepareReport, admit_islands, check_cycles, check_effective_narrows};
+use ezsdr_kernel::plan::{IslandContext, PrepareReport, admit_islands, check_cycles, check_effective_narrows};
 use ezsdr_kernel::policy::EventKindRegistry;
 use ezsdr_kernel::spec::{CapabilityValue, CoercionPolicy, Constraint, Ident, KeyDecl, Value, ValueKind};
 use ezsdr_kernel::stream::{BackPressure, DataLinkDecl, LatePolicy};
@@ -978,17 +978,13 @@ fn place(link: &ModuleRef, from: (&str, &str), to: (&str, &str)) -> LinkPlacemen
 #[test]
 fn ma_22_cycle_rules() {
     let nodes = vec![id("a"), id("b")];
-    // A stream.* cycle is rejected.
-    let stream = vec![GraphEdge { from: id("a"), to: id("b"), kind: EdgeKind::Stream, crosses_island: false }, GraphEdge { from: id("b"), to: id("a"), kind: EdgeKind::Stream, crosses_island: false }];
-    assert!(check_cycles(&nodes, &stream).is_err());
+    // A cycle of graph links is rejected.
+    let cycle = vec![(id("a"), id("b")), (id("b"), id("a"))];
+    assert!(check_cycles(&nodes, &cycle).is_err());
 
-    // An Event cycle across Islands is accepted.
-    let across = vec![GraphEdge { from: id("a"), to: id("b"), kind: EdgeKind::Stream, crosses_island: true }, GraphEdge { from: id("b"), to: id("a"), kind: EdgeKind::Event, crosses_island: true }];
-    assert!(check_cycles(&nodes, &across).is_ok());
-
-    // An Event cycle inside one Island is rejected.
-    let inside = vec![GraphEdge { from: id("a"), to: id("b"), kind: EdgeKind::Stream, crosses_island: false }, GraphEdge { from: id("b"), to: id("a"), kind: EdgeKind::Event, crosses_island: false }];
-    assert!(check_cycles(&nodes, &inside).is_err());
+    // A chain is accepted.
+    let chain = vec![(id("a"), id("b"))];
+    assert!(check_cycles(&nodes, &chain).is_ok());
 }
 
 #[test]

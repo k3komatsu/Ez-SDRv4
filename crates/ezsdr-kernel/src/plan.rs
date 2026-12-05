@@ -167,45 +167,20 @@ pub struct IslandContext<'a> {
 /// Admission **rejects**; it never creates, merges or moves an Island, and a
 /// rejection names the rule it failed.
 ///
-/// *The arithmetic feasibility check, that the sum of the budgets fits the block
-/// period, needs declared port rates from the Radio Model; Phase 1 checks presence
-/// only. Forward obligation, Phase 2.*
+/// Admission checks only that a budget is declared; nothing at admission compares it
+/// with a block period, and no Executor checks a budget at run time yet (spec 14).
 ///
 /// Rule: MA-39, MA-40.
 pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
     islands::admit_islands(ctx)
 }
 
-/// What kind of edge joins two components (MA-22).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum EdgeKind {
-    /// A `stream.*` link carrying blocks (SC-19).
-    Stream,
-    /// An Event edge (RS-31).
-    Event,
-    /// An Action edge (RS-48).
-    Action,
-}
-
-/// One edge of the plan's graph (MA-22).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct GraphEdge {
-    /// The producing component.
-    pub from: Ident,
-    /// The consuming component.
-    pub to: Ident,
-    /// What it carries (MA-22).
-    pub kind: EdgeKind,
-    /// Whether it crosses an Island boundary (MA-22).
-    pub crosses_island: bool,
-}
-
-/// Plan admission rejects a cycle formed by `stream.*` links. A cycle is legal only
-/// when every edge that closes it is an Event or Action edge crossing an Island
-/// boundary. Adaptive feedback inside a component is state, not structure.
+/// Plan admission rejects a cycle of graph links: every graph link is a `stream.*`
+/// edge, and a resource is one node. Adaptive feedback inside a component is state,
+/// not structure.
 ///
 /// Rule: MA-22. Vision §19.
-pub fn check_cycles(nodes: &[Ident], edges: &[GraphEdge]) -> Result<(), ModuleError> {
+pub fn check_cycles(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<(), ModuleError> {
     graph::check_cycles(nodes, edges)
 }
 

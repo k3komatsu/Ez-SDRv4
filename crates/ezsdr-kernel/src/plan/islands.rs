@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::binding::LinkPlacement;
 use crate::contract::PortRef;
-use crate::id::{IslandId, MemoryDomainId};
+use crate::id::MemoryDomainId;
 use crate::module_api::ModuleError;
 use crate::spec::Ident;
 
-use super::{EdgeKind, GraphEdge, IslandContext};
+use super::IslandContext;
 
 pub(super) fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
     // SB-25 / D76: a placement names its data link by its two ends. Coverage is
@@ -85,21 +85,10 @@ pub(super) fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> 
         }
     }
 
-    let island_by_component: BTreeMap<&Ident, IslandId> = ctx.islands.iter().flat_map(|island| island.components.iter().map(move |entry| (&entry.component, island.id))).collect();
-
     // MA-22's cycle rule, which MA-39 names as one of its own checks. Every graph
-    // link is a `stream.*` edge in Phase 1, so none of them may close a cycle.
+    // link is a `stream.*` edge, so none of them may close a cycle.
     let nodes: Vec<Ident> = ctx.components.keys().chain(ctx.resource_domains.keys()).cloned().collect();
-    let edges: Vec<GraphEdge> = ctx
-        .graph_links
-        .iter()
-        .map(|(from, to, _)| GraphEdge {
-            from: from.component.clone(),
-            to: to.component.clone(),
-            kind: EdgeKind::Stream,
-            crosses_island: island_by_component.get(&from.component) != island_by_component.get(&to.component),
-        })
-        .collect();
+    let edges: Vec<(Ident, Ident)> = ctx.graph_links.iter().map(|(from, to, _)| (from.component.clone(), to.component.clone())).collect();
     super::graph::check_cycles(&nodes, &edges)?;
 
     // Every producer domain must reach at least one consumer domain, directly or

@@ -426,7 +426,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 113 of 293: the count no longer includes the `FEATURE:testing` line, which is
     // exclusion metadata and not a public item (OV-23b); no item was added or removed.
     // 114 of 294: the applied-value tolerance added `spec::close` (SB-6a), NEW:.
-    assert_eq!((new.len(), total), (114, 294), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 112 of 292: Phase 10 stage A removed `plan::EdgeKind` and `plan::GraphEdge` (MA-22), both NEW:.
+    assert_eq!((new.len(), total), (112, 292), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]
