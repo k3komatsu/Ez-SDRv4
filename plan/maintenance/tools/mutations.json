@@ -43081,5 +43081,75 @@
  "crate": "ezsdr-kernel",
  "test_bin": "stream_contract",
  "filter": "sc_33_a_stream_block_keeps_its_flags"
+ },
+{
+ "id": "N141S1-1",
+ "name": "#141 S1: the one-channel copy starts at the block's first sample",
+ "old": "bytes[from * bytes_per_sample..to * bytes_per_sample].to_vec()",
+ "new": "bytes[..to * bytes_per_sample].to_vec()",
+ "crate": "ezsdr-hostmem",
+ "test_bin": "hostmem",
+ "filter": "hd_03_interleave_equals_the_per_sample_definition",
+ "file": "crates/ezsdr-hostmem/src/lib.rs"
+ },
+{
+ "id": "N141S1-2",
+ "name": "#141 S1: the bounds check ignores the channels below the last (a short buffer is copied or panics)",
+ "old": "(channels - 1).checked_mul(len)",
+ "new": "(channels - 1).checked_mul(1)",
+ "crate": "ezsdr-hostmem",
+ "test_bin": "hostmem",
+ "filter": "hd_03_the_bound_is_exact_and_an_overflowing_one_is_refused",
+ "file": "crates/ezsdr-hostmem/src/lib.rs"
+ },
+{
+ "id": "N141S1-3",
+ "name": "#141 S1: the bounds check refuses a buffer that is exactly long enough",
+ "old": "bytes.len() < needed",
+ "new": "bytes.len() <= needed",
+ "crate": "ezsdr-hostmem",
+ "test_bin": "hostmem",
+ "filter": "hd_03_the_bound_is_exact_and_an_overflowing_one_is_refused",
+ "file": "crates/ezsdr-hostmem/src/lib.rs"
+ },
+{
+ "id": "N141S1-4",
+ "name": "#141 S1: file_index does not count a gap that ends exactly at the tick",
+ "old": "ends.partition_point(|(end, _)| *end <= tick)",
+ "new": "ends.partition_point(|(end, _)| *end < tick)",
+ "filter": "hd_15_gap_fields_carry_the_continuity_causes",
+ "crate": "ezsdr-sink-capture",
+ "test_bin": "sink_capture",
+ "file": "crates/ezsdr-sink-capture/src/sigmf.rs"
+ },
+{
+ "id": "N141S1-5",
+ "name": "#141 S1: the running total of gap lengths adds 1 per gap instead of the length",
+ "old": "total += len;",
+ "new": "total += 1;",
+ "filter": "hd_15_many_gaps_give_the_defined_file_indices",
+ "crate": "ezsdr-sink-capture",
+ "test_bin": "sink_capture",
+ "file": "crates/ezsdr-sink-capture/src/sigmf.rs"
+ },
+{
+ "id": "N141S1-6",
+ "name": "#141 S1: the interleave bound wraps on overflow instead of refusing",
+ "old": ".and_then(|n| n.checked_mul(bytes_per_sample))",
+ "new": ".map(|n| n.wrapping_mul(bytes_per_sample))",
+ "crate": "ezsdr-hostmem",
+ "test_bin": "hostmem",
+ "filter": "hd_03_the_bound_is_exact_and_an_overflowing_one_is_refused",
+ "file": "crates/ezsdr-hostmem/src/lib.rs"
+ },
+{
+ "id": "N141S1-7",
+ "name": "#141 S1: file_index does not sort the gap ends",
+ "old": "ends.sort_by_key(|(end, _)| *end);",
+ "new": "",
+ "crate": "ezsdr-sink-capture",
+ "test_bin": "sink_capture",
+ "filter": "hd_15_file_index_counts_the_gaps_ending_at_or_before_the_tick_in_any_order",
+ "file": "crates/ezsdr-sink-capture/src/sigmf.rs"
  }
 ]

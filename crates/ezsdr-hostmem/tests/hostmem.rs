@@ -84,6 +84,53 @@ fn hd_03_layout_round_trip() {
     assert!(interleave(&no_host_bytes, CF32_BYTES, 0, 1).is_empty());
 }
 
+/// HD-3: the result is, per sample, each channel's bytes in channel order. The fast paths
+/// (one channel: a slice copy; several: a presized buffer) equal that definition, and a
+/// buffer short for the last channel is refused whole, never half-copied.
+#[test]
+fn hd_03_interleave_equals_the_per_sample_definition() {
+    let (len, bps) = (7_usize, 4_usize);
+    for channels in 1_u16..=3 {
+        let bytes: Arc<[u8]> = (0..channels as usize * len * bps).map(|i| (i * 31 + 7) as u8).collect();
+        let block = SampleBlock::new_host(header(0, len as u32, channels), HOST_MEMORY, bytes.clone(), bps as u32).unwrap();
+        for (from, to) in [(0, len), (0, 1), (2, 5), (6, 7), (3, 3), (0, 0), (len, len)] {
+            let mut expected = Vec::new();
+            for sample in from..to {
+                for channel in 0..channels as usize {
+                    let at = (channel * len + sample) * bps;
+                    expected.extend_from_slice(&bytes[at..at + bps]);
+                }
+            }
+            assert_eq!(interleave(&block, bps, from, to), expected, "{channels} channels, {from}..{to}");
+        }
+        assert!(interleave(&block, bps, 0, len + 1).is_empty());
+        assert!(interleave(&block, bps, 5, 4).is_empty());
+        // Read at twice the width the buffer was built for: with several channels the last one
+        // runs past the end, so the whole result is refused, though channel 0 alone could serve it.
+        let wide = interleave(&block, 2 * bps, 0, 1);
+        assert_eq!(wide.is_empty(), channels > 1);
+    }
+}
+
+/// A buffer one byte short of the last byte the range reads is refused whole, a range that
+/// stops before `len` needs only its own end (HD-3), and a contract whose bounds overflow
+/// `usize` is refused, not wrapped into a pass or a panic.
+#[test]
+fn hd_03_the_bound_is_exact_and_an_overflowing_one_is_refused() {
+    let (len, bps, to) = (4_usize, 4_usize, 2_usize);
+    for channels in 1_u16..=2 {
+        let needed = ((channels as usize - 1) * len + to) * bps;
+        let at = |n: usize| SampleBlock::new_host(header(0, len as u32, channels), HOST_MEMORY, vec![0u8; n].into(), 0).unwrap();
+        assert_eq!(interleave(&at(needed), bps, 0, to).len(), to * channels as usize * bps, "{channels} channels");
+        assert!(interleave(&at(needed - 1), bps, 0, to).is_empty(), "{channels} channels");
+    }
+    let one = SampleBlock::new_host(header(0, 2, 1), HOST_MEMORY, vec![1u8; 16].into(), 0).unwrap();
+    for huge in [1_usize << 63, (1 << 63) + 1] {
+        assert!(interleave(&one, huge, 0, 2).is_empty(), "bytes_per_sample {huge}");
+        assert!(interleave(&one, huge, 1, 2).is_empty(), "bytes_per_sample {huge}");
+    }
+}
+
 /// HD-3, and the check `interleave` keeps after the arithmetic guards were dropped:
 /// SC-10a sizes the buffer against the **producer's** `bytes_per_sample`, which the
 /// block does not store, so a producer that under-declares it yields a block that is

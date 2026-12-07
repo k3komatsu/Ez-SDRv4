@@ -1170,6 +1170,59 @@ fn hd_15_gap_fields_carry_the_continuity_causes() {
     );
 }
 
+/// HD-15 at scale: the file indices come from one sorted pass, not a sum per call. A map of
+/// 10 000 gaps equals the definition (a tick's index is its offset less every gap that ends at
+/// or before it), and a small map of the same shape has the literal values.
+#[test]
+fn hd_15_many_gaps_give_the_defined_file_indices() {
+    let none = DropCarry::default();
+    // Blocks of 10 at every 15 ticks: a gap of 5 between each pair.
+    let n = 10_000_i64;
+    let headers: Vec<_> = (0..n).map(|i| (i * 15, 10, BlockFlags::NONE, None, none)).collect();
+    let map = map_of(&headers, none);
+    let meta = sigmf_meta(&map, Rational::integer(1).unwrap(), &cf32(), false).unwrap();
+    let gaps = meta["global"]["ezsdr:gaps"].as_array().unwrap();
+    let captures = meta["captures"].as_array().unwrap();
+    assert_eq!((gaps.len() as i64, captures.len() as i64), (n - 1, n));
+    for (i, gap) in gaps.iter().enumerate() {
+        let i = i as i64;
+        // Gap i starts at 15 i + 10; the file holds 10 (i + 1) samples before it.
+        assert_eq!((gap["global_index"].as_i64(), gap["sample_start"].as_i64()), (Some(15 * i + 10), Some(10 * (i + 1))));
+    }
+    for (i, capture) in captures.iter().enumerate() {
+        assert_eq!((capture["core:global_index"].as_i64(), capture["core:sample_start"].as_i64()), (Some(15 * i as i64), Some(10 * i as i64)));
+    }
+    // The same shape, small, spelled out.
+    let small = map_of(&[(0, 10, BlockFlags::NONE, None, none), (15, 10, BlockFlags::NONE, None, none), (30, 10, BlockFlags::NONE, None, none)], none);
+    let meta = sigmf_meta(&small, Rational::integer(1).unwrap(), &cf32(), false).unwrap();
+    assert_eq!(
+        meta["captures"],
+        json!([{ "core:sample_start": 0, "core:global_index": 0 }, { "core:sample_start": 10, "core:global_index": 15 }, { "core:sample_start": 20, "core:global_index": 30 }])
+    );
+}
+
+/// A hand-built map whose gaps are out of order, of different lengths, two ending on the same
+/// tick: each capture's file index is its tick less the lengths of the gaps ending at or before it.
+#[test]
+fn hd_15_file_index_counts_the_gaps_ending_at_or_before_the_tick_in_any_order() {
+    let none = DropCarry::default();
+    let blocks = [(0, 10, BlockFlags::NONE, None, none), (13, 10, BlockFlags::NONE, None, none), (30, 5, BlockFlags::NONE, None, none), (37, 10, BlockFlags::NONE, None, none)];
+    let mut map = map_of(&blocks, none);
+    assert_eq!(map.gaps.iter().map(|g| g.len).collect::<Vec<_>>(), [3, 7, 2]);
+    let mut tied = map.gaps[1].clone();
+    tied.start = TimePoint::new(map.domain, 28);
+    tied.len = 2; // ends on 30 with the 7-gap
+    map.gaps = vec![map.gaps[2].clone(), tied, map.gaps[1].clone(), map.gaps[0].clone()];
+    let meta = sigmf_meta(&map, Rational::integer(1).unwrap(), &cf32(), false).unwrap();
+    let ends: Vec<(i64, i64)> = map.gaps.iter().map(|g| (g.start.ticks_in(map.domain).unwrap() + g.len as i64, g.len as i64)).collect();
+    let gaps = meta["global"]["ezsdr:gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 4);
+    for (gap, (end, _)) in gaps.iter().zip(&ends) {
+        let skipped: i64 = ends.iter().filter(|(e, _)| e <= end).map(|(_, len)| len).sum();
+        assert_eq!(gap["sample_start"].as_i64(), Some(end - skipped), "gap ending at {end}");
+    }
+}
+
 #[test]
 fn hd_15_annotations_are_sorted_by_index_then_channel() {
     // The builder emits a break when it closes: channel 2's [20, 30) closes before

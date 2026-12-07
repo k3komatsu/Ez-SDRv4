@@ -25,9 +25,23 @@ pub fn sigmf_meta(map: &ContinuityMap, rate: Rational, contract: &DataContractId
     let tick = |t: ezsdr_kernel::time::TimePoint| t.ticks_in(map.domain).map_err(|e| format!("HD-15: {e}"));
     let first = i128::from(tick(map.first)?);
     let gap_end = |gap: &ezsdr_kernel::stream::Gap| -> Result<i128, String> { Ok(i128::from(tick(gap.start)?) + i128::from(gap.len)) };
+    // Gap ends sorted, with the running total of lengths: a tick's skipped extent is the
+    // total of the gaps ending at or before it, one binary search per index (O(gaps log gaps)
+    // for the whole metadata, whatever order the ticks are asked in).
+    let mut ends: Vec<(i128, i128)> = map.gaps.iter().filter_map(|gap| gap_end(gap).ok().map(|end| (end, i128::from(gap.len)))).collect();
+    ends.sort_by_key(|(end, _)| *end);
+    let mut total = 0;
+    let cumulative: Vec<i128> = ends
+        .iter()
+        .map(|(_, len)| {
+            total += len;
+            total
+        })
+        .collect();
     let file_index = |tick: i64| -> Result<u64, String> {
         let tick = i128::from(tick);
-        let skipped: i128 = map.gaps.iter().filter(|gap| gap_end(gap).is_ok_and(|end| end <= tick)).map(|gap| i128::from(gap.len)).sum();
+        let covered = ends.partition_point(|(end, _)| *end <= tick);
+        let skipped = if covered == 0 { 0 } else { cumulative[covered - 1] };
         u64::try_from(tick - first - skipped).ok().filter(|index| *index <= i64::MAX as u64).ok_or_else(|| format!("HD-15: tick {tick} has no file index in this map"))
     };
     let segment = |tick: i64| -> Result<serde_json::Value, String> { Ok(serde_json::json!({ "core:sample_start": file_index(tick)?, "core:global_index": tick })) };
