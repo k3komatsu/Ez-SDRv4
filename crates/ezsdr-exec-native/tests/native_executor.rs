@@ -1,217 +1,31 @@
 //! Spec 14's tests (design/14-native-executor.md §6): the Executor driven directly,
-//! with a harness in the style of spec 09's and a scripted test component.
+//! with the harness of `common` (a manual Time Authority, a queue, a recording submitter) and
+//! its scripted `Reader` component.
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+mod common;
 
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, descriptor, executor_descriptor};
-use ezsdr_kernel::binding::Violation;
-use ezsdr_kernel::contract::{DataContractId, Port, PortDirection};
-use ezsdr_kernel::event::{Action, ActionId, EventCollector, EventSource, Target};
+use std::sync::Arc;
+
+use common::{Harness, ROOT, SCRIPT, island, link_end, log, reader, refusal, script_step};
+use ezsdr_exec_native::{NativeExecutor, descriptor, executor_descriptor};
+use ezsdr_kernel::event::{Action, ComponentActionRefusedPayload, EventHandle, EventKind, EventSink, EventSource, Severity, Target};
 use ezsdr_kernel::hash::ContentHash;
-use ezsdr_kernel::id::{ClockDomainId, IslandId, MemoryDomainId};
-use ezsdr_kernel::module_api::{
-    ActionReceiver, ActionSubmitter, AttachedPort, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Endpoint, ExecutionClass, Executor,
-    Factories, IslandDecl, ModuleError, ModuleRegistry, Pacing, PrepareContext, StepOutcome, StopMode, UpdateClass,
-};
-use ezsdr_kernel::policy::Policy;
-use ezsdr_kernel::run::StopCause;
-use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
-use ezsdr_kernel::stream::{BackPressure, BlockRef, DataLink, DropCarry, PublishOutcome};
-use ezsdr_kernel::time::{ClockDomain, ClockRegistry, Duration, EpochRef, ManualTimeAuthority, Rational, RelativeBudget, TimePoint};
-
-const ROOT: ClockDomainId = ClockDomainId::local(7);
-const SCRIPTED: &str = "test.scripted";
+use ezsdr_kernel::id::{IslandId, MemoryDomainId};
+use ezsdr_kernel::module_api::{ComponentDescriptor, ExecutionClass, Executor, Factories, ModuleRegistry, StepOutcome, StopMode};
+use ezsdr_kernel::run::{RunError, StopCause};
+use ezsdr_kernel::spec::{Ident, Namespace};
+use ezsdr_kernel::time::TimePoint;
 
 fn id(name: &str) -> Ident {
     Ident::parse(name).unwrap()
 }
 
-fn scripted_hash() -> ContentHash {
-    ContentHash::of_bytes(b"test.scripted 1.0.0")
-}
-
-// ------------------------------------------------------------ the scripted component
-
-#[derive(Default)]
-struct Script {
-    log: Vec<String>,
-    /// Per component id: what each successive `step` pushes and reports.
-    steps: BTreeMap<String, VecDeque<(Vec<Action>, bool)>>,
-    failing_stop: Vec<String>,
-    failing_prepare: Vec<String>,
-}
-
-thread_local! {
-    static SCRIPT: RefCell<Script> = RefCell::new(Script::default());
-}
-
-fn log() -> Vec<String> {
-    SCRIPT.with(|s| s.borrow().log.clone())
-}
-
-fn record(line: String) {
-    SCRIPT.with(|s| s.borrow_mut().log.push(line));
-}
-
-fn script_step(component: &str, actions: Vec<Action>, progressed: bool) {
-    SCRIPT.with(|s| s.borrow_mut().steps.entry(component.to_owned()).or_default().push_back((actions, progressed)));
-}
-
-#[derive(Default)]
-struct Scripted {
-    id: String,
-}
-
-impl Component for Scripted {
-    fn prepare(&mut self, ctx: ComponentContext) -> Result<(), ModuleError> {
-        self.id = ctx.descriptor.id.to_string();
-        let ports: Vec<String> = ctx.links.iter().map(|l| format!("{}.{}", l.component, l.port)).collect();
-        record(format!("prepare:{}:links={}:source={}", self.id, ports.join(","), ctx.source));
-        if SCRIPT.with(|s| s.borrow().failing_prepare.contains(&self.id)) {
-            return Err(ModuleError::rejected(format!("test: {} fails its prepare", self.id)));
-        }
-        Ok(())
-    }
-
-    fn step(&mut self, until: TimePoint, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
-        record(format!("step:{}@{}", self.id, until.ticks_in(until.domain()).unwrap()));
-        let next = SCRIPT.with(|s| s.borrow_mut().steps.get_mut(&self.id).and_then(VecDeque::pop_front));
-        let (actions, progressed) = next.unwrap_or_default();
-        out.extend(actions);
-        Ok(StepOutcome { progressed })
-    }
-
-    fn stop(&mut self, mode: StopMode) -> Result<(), ModuleError> {
-        record(format!("stop:{}:{mode:?}", self.id));
-        if SCRIPT.with(|s| s.borrow().failing_stop.contains(&self.id)) {
-            return Err(ModuleError::rejected(format!("test: {} fails its stop", self.id)));
-        }
-        Ok(())
-    }
-
-    fn cleanup(&mut self) {
-        record(format!("cleanup:{}", self.id));
-    }
-}
-
-fn scripted() -> Implementation {
-    Implementation { id: SCRIPTED.to_owned(), hash: scripted_hash(), make: || Box::new(Scripted::default()) }
-}
-
-// ------------------------------------------------------------ the harness
-
-#[derive(Default)]
-struct Queue(Mutex<VecDeque<Action>>);
-
-impl ActionReceiver for Queue {
-    fn recv(&self) -> Option<ezsdr_kernel::module_api::Dispatched> {
-        self.0.lock().unwrap().pop_front().map(|action| ezsdr_kernel::module_api::Dispatched::new(ActionId(1), action, None))
-    }
-}
-
-/// Records every submitted Action and answers each with the next scripted result, `Ok`
-/// once the script is empty.
-#[derive(Default)]
-struct Submitter {
-    submitted: Mutex<Vec<Action>>,
-    answers: Mutex<VecDeque<Result<ActionId, Vec<Violation>>>>,
-}
-
-impl ActionSubmitter for Submitter {
-    fn submit(&self, action: Action) -> Result<ActionId, Vec<Violation>> {
-        record(format!("submit:{}", action.target().map_or_else(String::new, ToString::to_string)));
-        self.submitted.lock().unwrap().push(action);
-        self.answers.lock().unwrap().pop_front().unwrap_or(Ok(ActionId(1)))
-    }
-}
-
-struct NullLink;
-
-impl DataLink for NullLink {
-    fn publish(&self, _b: BlockRef) -> PublishOutcome {
-        PublishOutcome::Accepted
-    }
-    fn receive(&self) -> Option<(BlockRef, DropCarry)> {
-        None
-    }
-    fn drops(&self) -> u64 {
-        0
-    }
-    fn take_drop_carry(&self) -> DropCarry {
-        DropCarry::default()
-    }
-    fn policy(&self) -> BackPressure {
-        BackPressure::DropOldest
-    }
-}
-
-struct Harness {
-    clocks: Arc<ClockRegistry>,
-    time: Arc<ManualTimeAuthority>,
-    events: Arc<EventCollector>,
-    actions: Arc<Queue>,
-    out: Arc<Submitter>,
-}
-
-impl Harness {
-    fn new() -> Harness {
-        SCRIPT.with(|s| *s.borrow_mut() = Script::default());
-        let clocks = Arc::new(ClockRegistry::new());
-        clocks.register(ClockDomain::root(ROOT, Rational::new(1_000_000_000, 1).unwrap(), EpochRef::Arbitrary { set_by: "test".to_owned() })).unwrap();
-        let time = Arc::new(ManualTimeAuthority::new(clocks.clone(), ROOT, &[], Pacing::FreeRunning).unwrap());
-        // A real collector: `resolve` mints handles and refuses nothing the Kernel
-        // itself resolves; a hand-written sink cannot mint one (item 3).
-        let events = Arc::new(EventCollector::new(&[], &[], 16, &Policy::default()));
-        Harness { clocks, time, events, actions: Arc::new(Queue::default()), out: Arc::new(Submitter::default()) }
-    }
-
-    /// A context for Island `island`, whose source is deliberately not that Island's:
-    /// an Executor uses the source it is given and formats none (KC-8).
-    fn ctx(&self, island: u32, class: ExecutionClass, links: Vec<AttachedPort>, components: &[ComponentDescriptor]) -> PrepareContext {
-        let source = EventSource::Island { island: IslandId::local(island + 100) };
-        let mut ctx = PrepareContext::testing(source, self.time.clone(), self.clocks.clone(), self.events.clone(), self.actions.clone(), self.out.clone());
-        ctx.class = class;
-        ctx.links = links;
-        ctx.components = components.iter().map(|c| (c.id.clone(), c.clone())).collect();
-        ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
-        ctx
-    }
-
-    fn answer(&self, answer: Result<ActionId, Vec<Violation>>) {
-        self.out.answers.lock().unwrap().push_back(answer);
-    }
+fn at(ticks: i64) -> TimePoint {
+    TimePoint::new(ROOT, ticks)
 }
 
 fn component(name: &str) -> ComponentDescriptor {
-    ComponentDescriptor {
-        id: id(name),
-        kind: ComponentKind::Reactor,
-        ports: vec![Port { name: id("rx"), direction: PortDirection::In, contract: DataContractId::parse("ezsdr.stream.cf32").unwrap() }],
-        params: Vec::new(),
-        timing: ComponentTiming::default(),
-        requires: ComponentRequires { executor_kind: Namespace::parse("ezsdr.exec.native").unwrap() },
-        implementation: ComponentImpl { kind: Namespace::parse("ezsdr.impl.native").unwrap(), id: SCRIPTED.to_owned(), hash: scripted_hash() },
-    }
-}
-
-fn island(local: u32, components: &[&str]) -> IslandDecl {
-    IslandDecl {
-        id: IslandId::local(local),
-        executor: id("exec"),
-        components: components.iter().map(|c| ComponentPlacement { component: id(c), memory_domain: MemoryDomainId::local(0) }).collect(),
-        affinity: None,
-        rt_policy: None,
-    }
-}
-
-fn link_end(component: &str) -> AttachedPort {
-    AttachedPort::new(id(component), id("rx"), Endpoint::StreamIn(Arc::new(NullLink)))
-}
-
-fn at(ticks: i64) -> TimePoint {
-    TimePoint::new(ROOT, ticks)
+    common::component(name, Vec::new())
 }
 
 fn stop_action(target: &str) -> Action {
@@ -219,15 +33,8 @@ fn stop_action(target: &str) -> Action {
     Action::Stop { target: Some(Target::Resource { resource: id(resource), path: path.to_owned() }) }
 }
 
-fn refusal(check: &str, reason: &str) -> Violation {
-    Violation { check: Namespace::parse(check).unwrap(), key: None, requested: None, reason: reason.to_owned() }
-}
-
 fn prepared(h: &Harness, components: &[&str]) -> NativeExecutor {
-    let mut executor = NativeExecutor::new(vec![scripted()]).unwrap();
-    let descriptors: Vec<_> = components.iter().map(|c| component(c)).collect();
-    executor.prepare(&island(0, components), h.ctx(0, ExecutionClass::Simulation, components.iter().map(|c| link_end(c)).collect(), &descriptors)).unwrap();
-    executor
+    common::prepared(h, ExecutionClass::Simulation, components, &[])
 }
 
 // ------------------------------------------------------------ the tests
@@ -255,8 +62,8 @@ fn nx_01_descriptor_registers() {
 fn nx_03_a_component_is_loaded_by_its_impl_identity() {
     let h = Harness::new();
     let refused = |descriptor: ComponentDescriptor| {
-        let mut executor = NativeExecutor::new(vec![scripted()]).unwrap();
-        let error = executor.prepare(&island(0, &["c"]), h.ctx(0, ExecutionClass::Simulation, Vec::new(), &[descriptor])).unwrap_err();
+        let mut executor = NativeExecutor::new(vec![reader()]).unwrap();
+        let error = executor.prepare(&island(0, &["c"]), h.ctx_links(0, ExecutionClass::Simulation, Vec::new(), &[descriptor])).unwrap_err();
         assert!(error.message.starts_with("NX-3: component c "), "{}", error.message);
         error.message
     };
@@ -271,7 +78,7 @@ fn nx_03_a_component_is_loaded_by_its_impl_identity() {
     assert!(refused(wrong_kind).contains("ezsdr.impl.wasm"));
     assert!(log().is_empty(), "nothing is built for a refused identity: {:?}", log());
 
-    let duplicate = NativeExecutor::new(vec![scripted(), scripted()]).err().expect("two implementations with one id");
+    let duplicate = NativeExecutor::new(vec![reader(), reader()]).err().expect("two implementations with one id");
     assert!(duplicate.message.starts_with("NX-3: two implementations"), "{}", duplicate.message);
 
     let _ = prepared(&h, &["c"]);
@@ -280,10 +87,10 @@ fn nx_03_a_component_is_loaded_by_its_impl_identity() {
     // NX-3: the components loaded before a refused one are kept, so `stop` and
     // `cleanup` reach them (NX-4, MA-7).
     let h = Harness::new();
-    let mut executor = NativeExecutor::new(vec![scripted()]).unwrap();
+    let mut executor = NativeExecutor::new(vec![reader()]).unwrap();
     let mut unknown_d = component("d");
     unknown_d.implementation.id = "test.other".to_owned();
-    let error = executor.prepare(&island(0, &["c", "d"]), h.ctx(0, ExecutionClass::Simulation, Vec::new(), &[component("c"), unknown_d])).unwrap_err();
+    let error = executor.prepare(&island(0, &["c", "d"]), h.ctx_links(0, ExecutionClass::Simulation, Vec::new(), &[component("c"), unknown_d])).unwrap_err();
     assert!(error.message.starts_with("NX-3: component d "), "{}", error.message);
     executor.stop(StopMode::Orderly).expect("the kept component stops");
     executor.cleanup();
@@ -293,32 +100,29 @@ fn nx_03_a_component_is_loaded_by_its_impl_identity() {
 #[test]
 fn nx_04_prepare_cases() {
     let h = Harness::new();
-    let mut executor = NativeExecutor::new(vec![scripted()]).unwrap();
-    let other_class = executor.prepare(&island(0, &["a"]), h.ctx(0, ExecutionClass::RealtimeEmulation, Vec::new(), &[component("a")])).unwrap_err();
-    assert_eq!(other_class.kind, ezsdr_kernel::module_api::ModuleErrorKind::Unsupported);
-    assert!(other_class.message.starts_with("NX-4:"), "{}", other_class.message);
-
-    let foreign = executor.prepare(&island(0, &["a"]), h.ctx(0, ExecutionClass::Simulation, vec![link_end("z")], &[component("a")])).unwrap_err();
+    let mut executor = NativeExecutor::new(vec![reader()]).unwrap();
+    // The classes it accepts and refuses are budget.rs's (NX-4).
+    let foreign = executor.prepare(&island(0, &["a"]), h.ctx_links(0, ExecutionClass::Simulation, vec![link_end("z")], &[component("a")])).unwrap_err();
     assert!(foreign.message.contains("z, which is not in this Island"), "{}", foreign.message);
     assert!(log().is_empty());
 
     // Two Islands on one Executor: each component sees only its own link ends and its
     // own Island's source; the Kernel files each report under the Island it invoked.
-    let mut executor = NativeExecutor::new(vec![scripted()]).unwrap();
-    let first = executor.prepare(&island(3, &["a", "b"]), h.ctx(3, ExecutionClass::Simulation, vec![link_end("a"), link_end("b"), link_end("b")], &[component("a"), component("b")])).unwrap();
-    executor.prepare(&island(4, &["c"]), h.ctx(4, ExecutionClass::Simulation, vec![link_end("c")], &[component("c")])).unwrap();
+    let mut executor = NativeExecutor::new(vec![reader()]).unwrap();
+    let first = executor.prepare(&island(3, &["a", "b"]), h.ctx_links(3, ExecutionClass::Simulation, vec![link_end("a"), link_end("b"), link_end("b")], &[component("a"), component("b")])).unwrap();
+    executor.prepare(&island(4, &["c"]), h.ctx_links(4, ExecutionClass::Simulation, vec![link_end("c")], &[component("c")])).unwrap();
     assert!(first.effective.is_empty() && first.coercions.is_empty() && first.warnings.is_empty());
     assert_eq!(log(), vec!["prepare:a:links=a.rx:source=island 103", "prepare:b:links=b.rx,b.rx:source=island 103", "prepare:c:links=c.rx:source=island 104",]);
 
-    let twice = executor.prepare(&island(5, &["a"]), h.ctx(5, ExecutionClass::Simulation, Vec::new(), &[component("a")])).unwrap_err();
+    let twice = executor.prepare(&island(5, &["a"]), h.ctx_links(5, ExecutionClass::Simulation, Vec::new(), &[component("a")])).unwrap_err();
     assert!(twice.message.contains("component a is placed twice"), "{}", twice.message);
 
     // A component whose `prepare` fails fails the Island's, and is still cleaned up
     // (MA-7: every instance that reached `prepare`).
     let h = Harness::new();
     SCRIPT.with(|s| s.borrow_mut().failing_prepare.push("f".to_owned()));
-    let mut executor = NativeExecutor::new(vec![scripted()]).unwrap();
-    let failed = executor.prepare(&island(0, &["f"]), h.ctx(0, ExecutionClass::Simulation, Vec::new(), &[component("f")])).unwrap_err();
+    let mut executor = NativeExecutor::new(vec![reader()]).unwrap();
+    let failed = executor.prepare(&island(0, &["f"]), h.ctx_links(0, ExecutionClass::Simulation, Vec::new(), &[component("f")])).unwrap_err();
     assert_eq!(failed.message, "test: f fails its prepare");
     executor.cleanup();
     assert_eq!(log(), vec!["prepare:f:links=:source=island 100", "cleanup:f"]);
@@ -342,51 +146,138 @@ fn nx_05_components_step_in_id_order_and_their_actions_follow_each_step() {
     assert!(executor.step(at(30)).unwrap().progressed, "a component's own progress is reported");
 }
 
+fn update_action(target: &str) -> Action {
+    common::update(target, "x", 1, ezsdr_kernel::module_api::UpdateClass::AtomicRealtime, None)
+}
+
 #[test]
-fn nx_06_a_refusal_because_the_run_is_ending_is_not_a_failure() {
-    let h = Harness::new();
+fn nx_06_a_refusal_is_dropped_counted_and_reported() {
+    let h = Harness::with_rows(&[(0, "a")]);
     let mut executor = prepared(&h, &["a"]);
-    for check in ["ezsdr.dispatch", "ezsdr.run_state"] {
-        h.answer(Err(vec![refusal(check, "the Run is ending")]));
-        script_step("a", vec![stop_action("radio/tx")], false);
-        assert!(executor.step(at(10)).is_ok(), "{check} says the Run is ending (KE-3)");
+    // One refusal per check the Run answers a component with, a mix, and a refusal that names no check: each Action is dropped, the step is Ok, and exactly one event reports it.
+    let cases: Vec<(Action, Vec<ezsdr_kernel::binding::Violation>, u8, &str)> = vec![
+        (stop_action("nowhere"), vec![refusal("ezsdr.target", "KC-23: nowhere names no resource")], 5, "ezsdr.target"),
+        (update_action("a"), vec![refusal("ezsdr.input", "RS-44a: not an input")], 2, "ezsdr.input"),
+        (stop_action("radio/tx"), vec![refusal("ezsdr.update_class", "RS-52")], 5, "ezsdr.update_class"),
+        (stop_action("radio/tx"), vec![refusal("ezsdr.dispatch", "RS-6: dispatch is frozen")], 5, "ezsdr.dispatch"),
+        (update_action("a"), vec![refusal("ezsdr.run_state", "RS-18: not running")], 2, "ezsdr.run_state"),
+        (stop_action("radio/tx"), vec![refusal("ezsdr.dispatch", "RS-6: dispatch is frozen"), refusal("ezsdr.input", "RS-44a: not an input")], 5, "ezsdr.dispatch"),
+        (stop_action("radio/tx"), Vec::new(), 5, ""),
+    ];
+    for (i, (action, violations, _, _)) in cases.iter().enumerate() {
+        h.answer(Err(violations.clone()));
+        script_step("a", vec![action.clone()], false);
+        let outcome = executor.step(at(10 * (i as i64 + 1))).unwrap_or_else(|e| panic!("case {i}: {}", e.message));
+        assert!(outcome.progressed, "case {i}: a pushed Action is progress, refused or not (NX-5)");
     }
-    assert_eq!(h.out.submitted.lock().unwrap().len(), 2);
+    let events = h.refusals();
+    assert_eq!(events.len(), cases.len(), "one event per refused Action: {events:?}");
+    for (i, (event, (_, violations, code, check))) in events.iter().zip(&cases).enumerate() {
+        assert_eq!(event.source, EventSource::Component { island: IslandId::local(100), component: id("a") }, "case {i}: the component's own source, not the Island's");
+        assert_eq!((event.time, event.severity), (at(10 * (i as i64 + 1)), Severity::Warning), "case {i}: stamped with the step's `until`");
+        let payload = ComponentActionRefusedPayload::from_payload(&event.payload).unwrap();
+        assert_eq!((payload.action, payload.violations as usize, payload.check.as_str()), (*code, violations.len(), *check), "case {i}");
+    }
+    assert_eq!(h.refused_count(0, "a"), Some(cases.len() as u64), "counted on the component's own row");
 }
 
 #[test]
-fn nx_06_any_other_refusal_fails_the_step() {
-    let h = Harness::new();
-    let mut executor = prepared(&h, &["a"]);
-    h.answer(Err(vec![refusal("ezsdr.target", "KC-23: nowhere names no resource")]));
-    script_step("a", vec![stop_action("nowhere")], false);
-    let error = executor.step(at(10)).unwrap_err();
-    assert_eq!(error.message, "NX-6: component a's Stop was refused: ezsdr.target: KC-23: nowhere names no resource");
-
-    h.answer(Err(vec![refusal("ezsdr.dispatch", "RS-6: dispatch is frozen"), refusal("ezsdr.input", "RS-44a: not an input")]));
-    script_step("a", vec![stop_action("radio/tx")], false);
-    let mixed = executor.step(at(20)).unwrap_err();
-    assert!(mixed.message.contains("ezsdr.dispatch: RS-6") && mixed.message.contains("ezsdr.input: RS-44a"), "{}", mixed.message);
-
-    h.answer(Err(Vec::new()));
-    script_step("a", vec![stop_action("radio/tx")], false);
-    assert!(executor.step(at(30)).is_err(), "a refusal that names no check says nothing about the Run ending");
+fn nx_06_the_rest_of_the_turn_and_the_next_components_still_run() {
+    let h = Harness::with_rows(&[(0, "a"), (0, "b")]);
+    let mut executor = prepared(&h, &["a", "b"]);
+    for answer in [Err(vec![refusal("ezsdr.input", "no")]), Ok(ezsdr_kernel::event::ActionId(1)), Err(vec![refusal("ezsdr.input", "no")]), Ok(ezsdr_kernel::event::ActionId(1))] {
+        h.answer(answer);
+    }
+    script_step("a", vec![stop_action("t/a1"), stop_action("t/a2"), stop_action("t/a3")], false);
+    script_step("b", vec![stop_action("t/b1")], false);
+    executor.step(at(10)).unwrap();
+    let submitted: Vec<_> = log().into_iter().filter(|l| l.starts_with("submit:")).collect();
+    assert_eq!(submitted, vec!["submit:resource t/a1", "submit:resource t/a2", "submit:resource t/a3", "submit:resource t/b1"], "a refusal ends neither the turn nor the step");
+    assert!(log().iter().any(|l| l == "step:b@10"), "b's turn ran");
+    assert_eq!((h.refused_count(0, "a"), h.refused_count(0, "b")), (Some(2), Some(0)));
+    assert_eq!(h.refusals().len(), 2, "a1 and a3 only");
 }
 
 #[test]
-fn nx_07_an_action_addressed_to_the_executor_fails_the_step() {
-    let h = Harness::new();
+fn nx_06_an_emit_the_sink_refuses_fails_the_step_with_internal() {
+    let h = Harness::with_rows(&[(0, "a")]);
+    let mut executor = NativeExecutor::new(vec![reader()]).unwrap();
+    let mut ctx = h.ctx(0, ExecutionClass::Simulation, &[component("a")]);
+    ctx.events = Arc::new(RefusingSink(ctx.events.clone()));
+    executor.prepare(&island(0, &["a"]), ctx).unwrap();
+    // An accepted Action reports nothing, so the sink is not asked.
+    script_step("a", vec![stop_action("radio/tx")], false);
+    executor.step(at(10)).unwrap();
+    // A refusal the sink cannot take is the Executor's own fault, not the Run's answer (KC-30).
+    h.answer(Err(vec![refusal("ezsdr.input", "no")]));
+    script_step("a", vec![stop_action("radio/tx")], false);
+    let error = executor.step(at(20)).unwrap_err();
+    assert_eq!(error.kind, ezsdr_kernel::module_api::ModuleErrorKind::Internal);
+    assert!(error.message.starts_with("NX-6:") && error.message.contains("component a"), "{}", error.message);
+}
+
+/// Resolves a handle, and refuses every hot-path emission as a view that lost its collector would.
+struct RefusingSink(Arc<dyn EventSink>);
+
+impl EventSink for RefusingSink {
+    fn resolve(&self, source: &EventSource, kind: &EventKind) -> Result<EventHandle, RunError> {
+        self.0.resolve(source, kind)
+    }
+    fn emit(&self, _handle: EventHandle, _time: TimePoint, _severity: Severity, _payload: &[u8]) -> Result<(), RunError> {
+        Err(RunError::ForeignEventHandle)
+    }
+    fn emit_control(&self, event: ezsdr_kernel::event::Event) -> Result<(), RunError> {
+        self.0.emit_control(event)
+    }
+    fn emit_answer(&self, action: ezsdr_kernel::event::ActionId, event: ezsdr_kernel::event::Event) -> Result<(), RunError> {
+        self.0.emit_answer(action, event)
+    }
+}
+
+#[test]
+fn nx_06_a_prepare_without_an_island_source_is_refused() {
+    let h = Harness::with_rows(&[(0, "a")]);
+    let mut ctx = h.ctx(0, ExecutionClass::Simulation, &[component("a")]);
+    ctx.source = EventSource::Kernel {};
+    let refused = NativeExecutor::new(vec![reader()]).unwrap().prepare(&island(0, &["a"]), ctx).unwrap_err();
+    assert_eq!(refused.kind, ezsdr_kernel::module_api::ModuleErrorKind::Rejected);
+    assert!(refused.message.starts_with("NX-6:") && refused.message.contains("component a"), "{}", refused.message);
+    // An Island's source prepares, and each component has its own row to report on (RS-33): a refusal of `b` is not counted on `a`'s.
+    let h = Harness::with_rows(&[(0, "a"), (0, "b")]);
+    let mut executor = prepared(&h, &["a", "b"]);
+    h.answer(Err(vec![refusal("ezsdr.input", "no")]));
+    script_step("b", vec![stop_action("radio/tx")], false);
+    executor.step(at(10)).unwrap();
+    assert_eq!((h.refused_count(0, "a"), h.refused_count(0, "b")), (Some(0), Some(1)));
+}
+
+#[test]
+fn nx_05_a_refused_action_is_progress_as_an_admitted_one_is() {
+    let h = Harness::with_rows(&[(0, "a")]);
     let mut executor = prepared(&h, &["a"]);
-    h.actions.0.lock().unwrap().push_back(Action::UpdateParameter {
-        target: Target::Component { component: id("a") },
-        key: Key::parse("ext.ezsdr.exec.native.x").unwrap(),
-        value: Value::from(1),
-        class: UpdateClass::Cold,
-        at: None,
-    });
-    let error = executor.step(at(10)).unwrap_err();
-    assert_eq!(error.message, "NX-7: ezsdr.exec.native 1.0.0 applies no Action, and UpdateParameter for component a reached it");
-    assert!(!log().iter().any(|l| l.starts_with("step:")), "no component is stepped: {:?}", log());
+    h.answer(Err(vec![refusal("ezsdr.input", "no")]));
+    script_step("a", vec![stop_action("radio/tx")], false);
+    assert!(executor.step(at(10)).unwrap().progressed, "a refused push");
+    script_step("a", vec![stop_action("radio/tx")], false);
+    assert!(executor.step(at(20)).unwrap().progressed, "an admitted push");
+    assert!(!executor.step(at(30)).unwrap().progressed, "no push");
+}
+
+#[test]
+fn nx_06_one_executor_on_two_islands_emits_through_each_islands_own_view() {
+    let h = Harness::with_rows(&[(0, "a"), (1, "b")]);
+    let mut executor = NativeExecutor::new(vec![reader()]).unwrap();
+    for (local, name) in [(0, "a"), (1, "b")] {
+        executor.prepare(&island(local, &[name]), h.ctx(local, ExecutionClass::Simulation, &[component(name)])).unwrap();
+    }
+    h.answer(Err(vec![refusal("ezsdr.input", "no")]));
+    h.answer(Err(vec![refusal("ezsdr.target", "no")]));
+    script_step("a", vec![stop_action("radio/tx")], false);
+    script_step("b", vec![stop_action("radio/tx")], false);
+    executor.step(at(10)).expect("each refusal goes out through the view of the Island that prepared its component");
+    let sources: Vec<_> = h.refusals().into_iter().map(|e| e.source).collect();
+    assert_eq!(sources, vec![EventSource::Component { island: IslandId::local(100), component: id("a") }, EventSource::Component { island: IslandId::local(101), component: id("b") }]);
+    assert_eq!((h.refused_count(0, "a"), h.refused_count(1, "b")), (Some(1), Some(1)));
 }
 
 #[test]
@@ -402,7 +293,7 @@ fn nx_08_stop_reaches_every_component_and_cleanup_is_idempotent() {
     // Every kept handle is dropped (MA-5a, MA-7): the queues are the harness's alone, and an
     // Action that arrives now reaches nothing (Review F, P2-7).
     assert_eq!((Arc::strong_count(&h.out), Arc::strong_count(&h.actions)), (1, 1));
-    h.actions.0.lock().unwrap().push_back(stop_action("a"));
+    h.actions.push(stop_action("a"));
     assert!(executor.step(at(10)).unwrap() == StepOutcome { progressed: false });
     let ending: Vec<_> = log().into_iter().filter(|l| !l.starts_with("prepare:")).collect();
     assert_eq!(ending, vec!["stop:a:Orderly", "stop:b:Orderly", "cleanup:a", "cleanup:b"]);

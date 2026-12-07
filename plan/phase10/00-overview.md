@@ -1,6 +1,6 @@
 # Phase 10 — Processor/Reactor の実行エンジンと最小の PDU 経路
 
-| 状態 | 設計の決定は済み（owner 2026-12-05，P10-1〜P10-7 と Fable のレビューの後の 5 点）．段 A は済（2026-12-05，記録 `reviews/a-*`，gate `reviews/p10a-gate.json`）．次は段 B．Phase 8 と並行し，lane 2（worktree `~/local_work/Ez-SDRv4-p10`，branch `work/p10`）で進める（owner 2026-12-05） |
+| 状態 | 設計の決定は済み（owner 2026-12-05，P10-1〜P10-7 と Fable のレビューの後の 5 点）．段 A は済（2026-12-05，記録 `reviews/a-*`，gate `reviews/p10a-gate.json`）．段 B〜D1 は 2026-12-07 に #74 の後へ rebase して一つの commit で着地（記録 `reviews/{b,c,cp,cpp,cpp2,d1,land}-*`，gate `reviews/p10bd1-gate.json`）．次は D2．Phase 8 と並行し，lane 2（worktree `~/local_work/Ez-SDRv4-p10`，branch `work/p10`）で進める（owner 2026-12-05） |
 |---|---|
 
 - 設計の草稿（AGENTS §9 step 0，Opus）：[01-design.md](01-design.md)．§8 の推奨のうち，P10-3，P10-4，P10-6 は下の表のとおり改めた．草稿の本文は直していない．決定はこの表と草稿の末尾の Orchestrator log．
@@ -34,14 +34,15 @@ owner の使い方の例（段 D の試験の筋書きに）：受信で信号�
 | 段 | 中身 | risky | #74 の着地を待つ |
 |---|---|---|---|
 | **A** 文言と小さな整理（**済** 2026-12-05） | P10-1 の取り下げの記録，UC-6 の文言，MA-22 の文と `EdgeKind::{Event, Action}` の削除，MA-28・Vision §15・§19・§32 の文，MA-30 の Ceiling，KC-2・KC-2a の「Phase 10」，MA-39・TM-15・§19 の budget の算術の取り下げ，spec 14 の範囲外の節，持ち越しの行の付け替え（P2-3 を閉じる），凍結の定義に「Kernel major なしで外せる拒否」の一覧（Fable must-have 6） | いいえ | いいえ |
-| **B** 実機の class の native Executor と `PROCESSOR_DEADLINE_MISS` | NX-4 を外す，step ごとの測定，`EventSource::Component`，payload と schema，FakeDevice と手動の clock の rehearsal，`#[ignore]` の実機の試験（Phase 5 の responder が X310 の loopback で PING に PONG），遅い component の下の `submit`（Fable），KL-24 と新しい KL | はい | いいえ |
-| **C** Executor が Action を適用する | 草稿 5.4 と Q2，NX-5〜NX-8，MA-24 | はい | いいえ |
-| **C′** Session の component（Kernel） | RS-12・SB-22c の `session_spec`，NX-6 の改め（F-1），EA-14 の子の既定（M2）．`RunHandle` だけで試す | はい | いいえ |
-| **D1** PDU | `ezsdr.pdu.bytes`，SC-34，PDU の block に SC-12 の時刻の算術を当てない，`DropCarry.blocks` | はい | 要確認（schema の再生成が server に及ぶか） |
-| **D2** SampleClock の持ち主と OMITTED | 型（TM-13a），M5 の規則，OMITTED の flag と SC の文，Python の `pieces` が新しい cause を受ける | はい | **はい**（`schemas/server/reply_frame.v1.json` が変わる） |
-| **E** 動的な waveform | 一時の置き場と `generated_waveforms` の 3 mode，`waveform_len`，両 Provider の `BurstOpen` の 4 か所，RS-44a・MA-5a・SC-28・SC-29a の文．`keep` の上限と重複は段の設計で Fable が見てから | はい | **はい** |
+| **B** 実機の class の native Executor と `PROCESSOR_DEADLINE_MISS`（**済** 2026-12-07） | NX-4 を外す，step ごとの測定，`EventSource::Component`，payload と schema，FakeDevice と手動の clock の rehearsal，`#[ignore]` の実機の試験（Phase 5 の responder が X310 の loopback で PING に PONG），遅い component の下の `submit`（Fable），KL-24 と新しい KL | はい | いいえ |
+| **C** Executor が Action を適用する（**済** 2026-12-07） | 草稿 5.4 と Q2，NX-5〜NX-8，MA-24．C-4 で #135（Simulation の後始末の drain が consumer の起床で Run 時刻を進める）：coordinator が Executor と Sink の起床を持ち，RS-6 の手順 1 で取り消す（orchestrator 2026-12-05） | はい | いいえ |
+| **C′** Session の component（Kernel）（**済** 2026-12-07） | RS-12・SB-22c の `session_spec`，NX-6 の改め（F-1），EA-14 の子の既定（M2）．`RunHandle` だけで試す | はい | いいえ |
+| **C″** component 宛ての Session の Command と Emit（**済** 2026-12-07，C″-2 を含む） | Session から component への `Command`・`Emit` は受け付けで断り，Session は続く（NX-7 の改め．owner 2026-12-05） | いいえ | いいえ |
+| **D1** PDU（**済** 2026-12-07．spec と KL の文は着地の時に） | `ezsdr.pdu.bytes`，SC-34，PDU の block に SC-12 の時刻の算術を当てない，`DropCarry.blocks` | はい | いいえ（D1 の型はどれも `schemas/server/` に届かない．`Gap.link_dropped` の説明文を変えるときだけ届く．orchestrator 2026-12-05，Haiku の下調べ） |
+| **D2** SampleClock の持ち主と OMITTED（試験の計画は確定 2026-12-06，owner の OD6・OD14・OD7 は 01-design の log） | 型（TM-13a），M5 の規則，OMITTED の flag と SC の文，Python の `pieces` が新しい cause を受ける | はい | **はい**（`schemas/server/reply_frame.v1.json` が変わる） |
+| **E** 動的な waveform（設計の方向は決定 2026-12-06：Fable のレビューと owner の Q1〜Q6・F-Q1〜F-Q6 は 01-design の log） | 一時の置き場と `generated_waveforms` の 3 mode，`waveform_len`，両 Provider の `BurstOpen` の 4 か所，RS-44a・MA-5a・SC-28・SC-29a の文．`keep` の上限と重複は段の設計で Fable が見てから | はい | **はい** |
 | **F** Session の graph（server と Python） | protocol と Python の `session_spec`，間欠出力の capture の timeout と取り消し，例 | はい | **はい** |
 
-順：A → B → C → C′ → D1 → D2 → E → F．B と C は同じ crate（exec-native）なので順に．D2・E・F は #74 の着地の後．
+順：A → B → C → C′ → C″ → D1 → D2 → E → F．B と C は同じ crate（exec-native）なので順に．D2・E・F は #74 の着地の後．
 
 **出口（案）**：§58 #9 の全部（detector → PDU → Reactor → 内容の変わる timed PONG を Simulation と FakeDevice で），§58 #12，§66 の reactive packet radio を simulation で，B の実機の試験，新しい schema が `schema_freeze` に入っていること，Module API が外部 process の Executor を妨げないことの確認（P10-6），Fable の must-have 8 点．

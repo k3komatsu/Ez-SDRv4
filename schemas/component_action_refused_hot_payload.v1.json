@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`COMPONENT_ACTION_REFUSED`'s payload as a Manifest holds it, since the refusal is emitted on the hot\npath: the drain turns the record's 32 bytes into this array (RS-34). RS-32c gives the layout, which\n[`ComponentActionRefusedPayload::from_payload`] reads.\n\nRule: RS-32c.",
+  "items": {
+    "format": "uint8",
+    "maximum": 255,
+    "minimum": 0,
+    "type": "integer"
+  },
+  "maxItems": 32,
+  "minItems": 32,
+  "title": "ComponentActionRefusedHotPayload",
+  "type": "array"
+}

@@ -200,7 +200,7 @@ pub fn ping_pong(
     let mut resources = serde_json::Map::new();
     resources.insert(pinger.to_owned(), radio());
     resources.insert(responder_radio.to_owned(), radio());
-    let param = |key: &str, default: Value| json!({ "key": key, "schema": {}, "update_class": "cold", "default": default });
+    let param = |key: &str, default: Value| json!({ "key": key, "schema": {}, "default": default });
     let ping_target = json!({ "kind": "resource", "resource": pinger, "path": "tx/s0" });
     json!({
         "version": 1,

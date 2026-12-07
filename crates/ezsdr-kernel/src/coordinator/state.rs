@@ -205,16 +205,16 @@ pub(super) struct Delivered {
     pub(super) rows: Vec<CounterRow>,
 }
 
-/// A wake whose `schedule` returned its handle (KC-46a).
+/// A wake whose `schedule` returned its handle: the data thread's wake (KC-46a) or an Executor's or Sink's own (KC-24b, `consumer_time.rs`).
 pub(super) struct PendingWake {
     #[cfg(feature = "testing")]
     pub(super) generation: u64,
     pub(super) handle: ScheduleHandle,
-    /// Set by the wake's callback: a fired wake needs no cancel and leaves the list at the next publish.
+    /// Set by the wake's callback. The data thread's entry leaves at its next publish; a consumer's entry leaves when it fires or is cancelled.
     pub(super) fired: Arc<AtomicBool>,
 }
 
-/// The wake handles the coordinator holds (KC-46a, RS-6 step 1): a performance of step 1 takes the whole list; the cleanup's performance, the last, also closes it, and a wake whose `schedule` returns after that holds no handle and leaves its callback scheduled as a no-op.
+/// The wake handles the coordinator holds (KC-46a, RS-6 step 1): a performance of step 1 takes the whole list; the cleanup's performance, the last, also closes it, and a data-thread wake whose `schedule` returns after that holds no handle and leaves its callback scheduled as a no-op (`paced.rs`), while a consumer's booking after that is cancelled at once (`consumer_time.rs`).
 #[derive(Default)]
 pub(super) struct WakeList {
     pub(super) handles: Vec<PendingWake>,
@@ -238,6 +238,8 @@ pub(super) struct Shared {
     pub(super) configuration: Locked<BTreeMap<Ident, BTreeMap<Key, Value>>>,
     pub(super) next_action: AtomicU64,
     pub(super) frozen: AtomicBool,
+    /// Set when the cleanup's performance of RS-6 step 1 has tried every cancel it holds; a Simulation drain advances virtual time only after it (KC-24b).
+    pub(super) wakes_cancelled: AtomicBool,
     pub(super) delivered: Locked<Delivered>,
     pub(super) marks: Locked<Vec<(EventKind, TimePoint)>>,
     pub(super) end: Locked<Option<EndRequest>>,
@@ -272,6 +274,9 @@ pub(super) struct Shared {
     /// A hook a test installs to watch the Run's cut after it returned, on the thread that made it (testing builds only).
     #[cfg(feature = "testing")]
     pub(super) cut_done_hook: Locked<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    /// A hook a test installs to watch RS-6 step 3 enter its drain, before the data thread is joined, on the thread that performs it (testing builds only).
+    #[cfg(feature = "testing")]
+    pub(super) drain_cleanup_hook: Locked<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     /// Drains that returned, and the first two threads that completed one (testing builds only; read by `Probe::read`).
     #[cfg(feature = "testing")]
     pub(super) drains_completed: AtomicU64,
@@ -287,6 +292,10 @@ pub(super) struct Shared {
     pub(super) appender_second: AtomicU64,
     /// The device-paced data thread, while it runs (KC-46).
     pub(super) data: Locked<Option<super::paced::DataThread>>,
+    /// Whether the data thread may still step an instance: set `Running` when it starts and
+    /// `Joined` only after a `join` returned, never inferred from `data` being empty, which
+    /// also holds while the worker that took the handle is still inside `join` (RS-6 step 3).
+    pub(super) data_state: Locked<super::paced::DataState>,
     /// The generation of the wake not yet fired, 0 for none, and the last one
     /// issued (KC-46a).
     pub(super) wake_pending: Arc<AtomicU64>,
@@ -474,7 +483,7 @@ impl Shared {
 
     /// HardwareInLoop or Hardware: an Authority whose pacing is `Device` (KC-2).
     pub(super) fn device_paced(&self) -> bool {
-        self.routing().is_some_and(|routing| matches!(routing.plan.class, crate::module_api::ExecutionClass::HardwareInLoop | crate::module_api::ExecutionClass::Hardware))
+        self.routing().is_some_and(|routing| routing.plan.class.device_paced())
     }
 
     pub(super) fn queue(&self, i: Inst) -> &Arc<Queue> {

@@ -958,6 +958,44 @@ fn sb_31_unregistered_section_is_informational() {
     }
 }
 
+/// A check on `section` that never refuses.
+struct SectionCheck(ezsdr_kernel::spec::Namespace);
+
+impl ezsdr_kernel::binding::AdmissionCheck for SectionCheck {
+    fn section(&self) -> &ezsdr_kernel::spec::Namespace {
+        &self.0
+    }
+
+    fn stages(&self) -> &[CheckStage] {
+        &[CheckStage::Runtime]
+    }
+
+    fn check(
+        &self,
+        _: &serde_json::Value,
+        _: &BTreeMap<ezsdr_kernel::spec::Ident, BTreeMap<ezsdr_kernel::spec::Key, ezsdr_kernel::spec::Value>>,
+        _: &BTreeMap<ezsdr_kernel::spec::Ident, BTreeMap<ezsdr_kernel::spec::Key, ezsdr_kernel::spec::Value>>,
+        _: CheckStage,
+    ) -> Vec<ezsdr_kernel::binding::Violation> {
+        Vec::new()
+    }
+}
+
+#[test]
+#[should_panic(expected = "SB-29: a check cannot be registered against the Kernel's section ezsdr.arm_order")]
+fn sb_29_a_check_cannot_be_registered_against_a_kernel_section() {
+    // `ezsdr.arm_order` is one of SB-26's five sections: RS-25a keeps a child's copy of a section a runtime check reads equal to its parent's, and `for_child_run` edits this one.
+    AdmissionCheckRegistry::new().register(std::sync::Arc::new(SectionCheck(ns("ezsdr.arm_order"))));
+}
+
+#[test]
+fn sb_29_a_check_on_a_vocabulary_section_registers() {
+    let mut checks = AdmissionCheckRegistry::new();
+    checks.register(std::sync::Arc::new(SectionCheck(ns("vendor.thing"))));
+    let environment: BTreeMap<Namespace, serde_json::Value> = [(ns("vendor.thing"), serde_json::json!({}))].into_iter().collect();
+    assert!(checks.run(&environment, &BTreeMap::new(), &BTreeMap::new(), CheckStage::Runtime).is_empty());
+}
+
 // ---------------------------------------------------------------- the pipeline
 
 #[test]
@@ -4265,6 +4303,47 @@ fn sb_16_a_schedule_entry_may_target_a_component() {
     validate(&with_component("test.gain", Some(UpdateClass::BlockBoundary)), &profile, &fx.inputs(&providers)).expect("the Vocabulary's declaration is the one that counts");
 }
 #[test]
+fn sb_16_a_scheduled_command_to_a_component_is_refused() {
+    // SB-16, NX-7: a component applies no Command, and the ActionTemplate has no Emit, so a scheduled Command addressed to a component is refused here, with the one text admission gives a Session's,
+    // rather than failing the Run at its first step. The refusal stands in `plan()` too (SB-39). Controls: a Command to a resource, and an UpdateParameter, a SetTimer and a Stop of a component, validate.
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &p);
+    let profile = profile_binding(&["radio"]);
+    let fx = Fixture::new();
+    let cf32 = ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("id");
+    let scheduled = |action: ActionTemplate| {
+        let mut spec = minimal_spec();
+        let mut c = support::recorder_component(cf32.clone());
+        c.params[0].key = key("proc.threshold");
+        c.params[0].update_class = Some(UpdateClass::BlockBoundary);
+        c.params[0].default = Value::from(false);
+        c.params[0].schema = serde_json::json!({ "type": "boolean" });
+        spec.graph.components.insert(id("proc"), c);
+        spec.schedule.push(ScheduleEntry { at: SpecTime { clock: id("radio"), offset_ticks: 0 }, action });
+        spec
+    };
+    let component = || Target::Component { component: id("proc") };
+    let command = |target: Target| ActionTemplate::Command { target, verb: id("go"), params: BTreeMap::new() };
+    let spec = scheduled(command(component()));
+    let err = validate(&spec, &profile, &fx.inputs(&providers)).expect_err("a component applies no Command");
+    assert!(matches!(&err, SpecError::Structural { reason } if reason == "NX-7: a component applies no Command or Emit, and proc is a component"), "{err:?}");
+    // plan() reruns the structural checks against a Spec that has changed since validate (SB-39).
+    let admission = validate(&scheduled(command(Target::Resource { resource: id("radio"), path: String::new() })), &profile, &fx.inputs(&providers)).expect("a Command to a resource validates");
+    let err = plan(&spec, &profile, &admission, &fx.inputs(&providers)).expect_err("plan() refuses it too");
+    assert!(matches!(&err, SpecError::Structural { reason } if reason.starts_with("NX-7: ")), "{err:?}");
+    // An undeclared component is still SB-16's refusal, found first.
+    let err = validate(&scheduled(command(Target::Component { component: id("ghost") })), &profile, &fx.inputs(&providers)).expect_err("an undeclared component");
+    assert!(matches!(&err, SpecError::Structural { reason } if reason.contains("SB-16")), "{err:?}");
+    for action in [
+        ActionTemplate::UpdateParameter { target: component(), key: key("proc.threshold"), value: Value::from(true) },
+        ActionTemplate::SetTimer { target: component(), token: 1 },
+        ActionTemplate::Stop { target: Some(component()) },
+    ] {
+        validate(&scheduled(action), &profile, &fx.inputs(&providers)).expect("an Action a component applies validates");
+    }
+}
+
+#[test]
 fn sb_02_a_component_value_is_not_checked_against_the_vocabulary_kind() {
     // P1-3 (review, item 3): a component's `schema` is opaque, so the key's
     // Vocabulary kind does not apply to a value it is updated with. `test.gain` is a
@@ -4534,6 +4613,116 @@ fn sb_15a_link_direction_is_checked() {
     let providers: BTreeMap<Ident, &dyn Provider> = [(id("radio"), &p as &dyn Provider), (id("line0"), &p as &dyn Provider)].into_iter().collect();
     let err = validate(&spec, &profile, &fx.inputs(&providers)).expect_err("a resource's `tx` is where samples arrive, not where they leave");
     assert!(matches!(&err, SpecError::Structural { reason } if reason.contains("SB-15a")), "{err:?}");
+}
+
+// ---------------------------------------------------------------- the PDU contract in the graph (Phase 10 stage D1, SC-4)
+
+fn pdu_contract() -> ezsdr_kernel::contract::DataContractId {
+    ezsdr_kernel::contract::DataContractId::parse("ezsdr.pdu.bytes").expect("id")
+}
+
+/// A component `detect` whose one `out` port, `frames`, carries `contract`.
+fn frames_source(contract: ezsdr_kernel::contract::DataContractId) -> ezsdr_kernel::module_api::ComponentDescriptor {
+    let mut c = support::source_component(contract);
+    c.ports[0].name = id("frames");
+    c
+}
+
+/// A Spec linking `detect.frames` (carrying `from`) to `answer.in` (taking `to`), with
+/// the Island and the link placement a plan needs.
+fn pdu_edge(from: ezsdr_kernel::contract::DataContractId, to: ezsdr_kernel::contract::DataContractId) -> (ExperimentSpec, BindingProfile) {
+    let mut spec = minimal_spec();
+    spec.graph.components.insert(id("detect"), frames_source(from));
+    let mut answer = support::recorder_component(to);
+    answer.id = id("answer");
+    spec.graph.components.insert(id("answer"), answer);
+    spec.graph.links.push(ezsdr_kernel::spec::LinkReq {
+        from: PortRef { component: id("detect"), port: id("frames") },
+        to: PortRef { component: id("answer"), port: id("in") },
+        policy: BackPressure::Block,
+        capacity: 4,
+    });
+    let mut profile = profile_binding(&["radio"]);
+    bind_exec(&mut profile);
+    profile.placements.islands.push(IslandDecl { id: IslandId::local(0), executor: id("exec"), components: vec![member("detect"), member("answer")], affinity: None, rt_policy: None });
+    select_test_links(&spec, &mut profile);
+    (spec, profile)
+}
+
+#[test]
+fn sb_15_a_pdu_port_does_not_link_to_a_cf32_port() {
+    // SC-3 is the only contract check, and it reads the registry: the PDU contract
+    // takes only itself, and no sample-stream contract takes it.
+    let cf32 = ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("id");
+    let fx = Fixture::new();
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &p);
+
+    let (spec, profile) = pdu_edge(pdu_contract(), pdu_contract());
+    let planned = validate_then_plan(&spec, &profile, &fx.inputs(&providers)).expect("a PDU port links to a PDU port");
+    assert_eq!(planned.links.len(), 1, "the one graph link is planned");
+
+    for (from, to, producer, consumer) in [(pdu_contract(), cf32.clone(), "ezsdr.pdu.bytes", "ezsdr.stream.cf32"), (cf32, pdu_contract(), "ezsdr.stream.cf32", "ezsdr.pdu.bytes")] {
+        let (spec, profile) = pdu_edge(from, to);
+        let reason = refusal(validate(&spec, &profile, &fx.inputs(&providers)));
+        assert!(reason.starts_with("Structural") && reason.contains(&format!("contract {producer} is not accepted by {consumer}")), "{reason}");
+    }
+}
+
+#[test]
+fn sb_17_a_pdu_sink_is_admitted_when_its_descriptor_lists_the_contract() {
+    // P10-7: a PDU Sink is not in v4.0, but the contract admits one as a Module whose
+    // descriptor lists it; nothing in the Kernel names the contract.
+    let feed = |policy| {
+        let (mut spec, mut profile) = pdu_edge(pdu_contract(), pdu_contract());
+        spec.outputs.push(ezsdr_kernel::spec::OutputReq { feed: ezsdr_kernel::spec::SinkFeed { port: PortRef { component: id("detect"), port: id("frames") }, policy, capacity: 4 }, ..output("rec") });
+        profile.bindings.insert(id("rec"), bind("ezsdr.test.sink"));
+        select_test_links(&spec, &mut profile);
+        (spec, profile)
+    };
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &p);
+    let with = |sink: &TestSink, policy| {
+        let (spec, profile) = feed(policy);
+        let mut fx = Fixture::new();
+        fx.sinks = [(id("rec"), sink as &dyn ezsdr_kernel::module_api::Sink)].into_iter().collect();
+        validate(&spec, &profile, &fx.inputs(&providers)).map(|_| ())
+    };
+    let pdu_sink = TestSink::new(pdu_contract());
+    with(&pdu_sink, BackPressure::DropOldest).expect("a Sink listing ezsdr.pdu.bytes takes a PDU feed");
+    with(&pdu_sink, BackPressure::DropNewest).expect("and so does the other drop-class policy");
+    let reason = refusal(with(&cf32_sink(), BackPressure::DropOldest));
+    assert!(reason.contains("SB-17, SC-3") && reason.contains("ezsdr.pdu.bytes") && reason.contains("does not consume"), "{reason}");
+    // SC-21 does not depend on the contract.
+    let reason = refusal(with(&pdu_sink, BackPressure::Block));
+    assert!(reason.contains("SC-21"), "{reason}");
+}
+
+#[test]
+fn ma_37_a_component_with_a_pdu_port_is_a_valid_descriptor() {
+    let ids = ContractRegistry::with_standard_contracts().ids();
+    frames_source(pdu_contract()).validate(&ids).expect("a registered PDU contract is a valid port contract");
+    let ghost = ezsdr_kernel::contract::DataContractId::parse("vendor.unregistered").expect("id");
+    let err = frames_source(ghost).validate(&ids).expect_err("an unregistered contract is still refused");
+    assert!(err.message.contains("MA-37") && err.message.contains("vendor.unregistered"), "{err:?}");
+}
+
+#[test]
+fn sb_39_plan_refuses_a_pdu_to_cf32_edge_on_its_own() {
+    // `plan` runs the endpoint checks again (SB-39), so a Spec whose edge `validate`
+    // never saw is refused by SC-3 there too, beside an admission from the valid one.
+    let cf32 = ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("id");
+    let fx = Fixture::new();
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &p);
+    let (valid, profile) = pdu_edge(pdu_contract(), pdu_contract());
+    let admission = validate(&valid, &profile, &fx.inputs(&providers)).expect("the PDU to PDU baseline validates");
+    plan(&valid, &profile, &admission, &fx.inputs(&providers)).expect("and plans with its own admission");
+    for (from, to, producer, consumer) in [(pdu_contract(), cf32.clone(), "ezsdr.pdu.bytes", "ezsdr.stream.cf32"), (cf32, pdu_contract(), "ezsdr.stream.cf32", "ezsdr.pdu.bytes")] {
+        let (malformed, _) = pdu_edge(from, to);
+        let reason = refusal(plan(&malformed, &profile, &admission, &fx.inputs(&providers)));
+        assert!(reason.starts_with("Structural") && reason.contains(&format!("contract {producer} is not accepted by {consumer}")), "{reason}");
+    }
 }
 
 // ---------------------------------------------------------------- bindings and roles (SB-22…SB-22h, SB-24, D95–D99)

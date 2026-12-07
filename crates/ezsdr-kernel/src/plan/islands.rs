@@ -86,7 +86,7 @@ pub(super) fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> 
     }
 
     // MA-22's cycle rule, which MA-39 names as one of its own checks. Every graph
-    // link is a `stream.*` edge, so none of them may close a cycle.
+    // link is a DataLink edge, so none of them may close a cycle.
     let nodes: Vec<Ident> = ctx.components.keys().chain(ctx.resource_domains.keys()).cloned().collect();
     let edges: Vec<(Ident, Ident)> = ctx.graph_links.iter().map(|(from, to, _)| (from.component.clone(), to.component.clone())).collect();
     super::graph::check_cycles(&nodes, &edges)?;

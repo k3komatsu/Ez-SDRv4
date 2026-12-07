@@ -117,6 +117,32 @@ fn se_10_time_authority_contract() {
     assert_eq!(engine.next_wakeup(), None);
 }
 
+/// A callback's captured value whose `Drop` reads the Authority's clock, as a Module's closure may.
+struct ReadsNowOnDrop(Arc<dyn TimeAuthority>, ClockDomainId);
+
+impl Drop for ReadsNowOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.now(self.1);
+    }
+}
+
+#[test]
+fn se_10_cancel_drops_the_callback_outside_the_engine_lock() {
+    // KC-24a, #135: cancelling a pending callback whose captured value reads `now()` when dropped returns; the closure is dropped after the Engine's state lock is released. A watchdog thread turns
+    // the self-deadlock of the old order into a failure.
+    let (engine, _) = engine();
+    let time = engine.time();
+    let root = engine.root();
+    let guard = ReadsNowOnDrop(time.clone(), root);
+    let handle = time.schedule(TimePoint::new(root, 5), Box::new(move |_| drop(guard))).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let cancelling = time.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(cancelling.cancel(handle));
+    });
+    assert_eq!(finished.recv_timeout(std::time::Duration::from_secs(10)), Ok(true), "cancel did not return: the closure was dropped under the Engine's lock");
+}
+
 #[test]
 fn se_10_cancel_does_not_remove_another_roots_callback() {
     let clocks = Arc::new(ClockRegistry::new());

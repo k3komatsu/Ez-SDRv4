@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`ezsdr.PROCESSOR_DEADLINE_MISS`'s payload: the component's declared budget and the time its\n`step` took, both in host nanoseconds. The component is the event's source, so it is not\nrepeated here (RS-27, RS-32, TM-15).\n\nRule: RS-27, RS-32.",
+  "properties": {
+    "budget_ns": {
+      "description": "The budget the component declared, in nanoseconds of `host.monotonic` (TM-15).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "elapsed_ns": {
+      "description": "How long the `step` took, in nanoseconds of `host.monotonic`.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "budget_ns",
+    "elapsed_ns"
+  ],
+  "title": "ProcessorDeadlineMissPayload",
+  "type": "object"
+}

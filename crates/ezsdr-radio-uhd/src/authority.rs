@@ -312,15 +312,16 @@ impl TimeAuthority for DeviceTime {
 
     /// MA-29 as KG-3 amends it: a cancel wakes a waiting `next_wakeup`.
     fn cancel(&self, h: ScheduleHandle) -> bool {
+        // The removed closure is dropped after the schedule lock is released: its `Drop` may call back into the Authority.
         let removed = if h.root == self.root {
-            lock(&self.schedule).root.pending.remove(&(h.ticks, h.seq)).is_some()
+            lock(&self.schedule).root.pending.remove(&(h.ticks, h.seq))
         } else if h.root == ClockDomainId::HOST_MONOTONIC {
-            lock(&self.schedule).host.pending.remove(&(h.ticks, h.seq)).is_some()
+            lock(&self.schedule).host.pending.remove(&(h.ticks, h.seq))
         } else {
-            false
+            None
         };
         self.host.notify_all();
-        removed
+        removed.is_some()
     }
 }
 
@@ -733,6 +734,27 @@ mod tests {
         holder.join().unwrap();
         assert!(time.cancel(far));
         let _ = waiter.join();
+    }
+
+    #[test]
+    fn ur_07_cancel_drops_the_removed_callback_outside_the_schedule_lock() {
+        // KC-24a, #135: a removed callback whose `Drop` calls `schedule` (the root's queue and the host's each) is dropped after the schedule lock is released, so `cancel` returns instead of waiting for the lock it holds.
+        struct SchedulesOnDrop(Arc<dyn TimeAuthority>, TimePoint);
+        impl Drop for SchedulesOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.schedule(self.1, Box::new(|_| {}));
+            }
+        }
+        let (authority, _device, _clocks, root) = authority(ClockMode::Manual, "internal");
+        let time = authority.time();
+        let far = ticks(&*time, root) + ms(10_000);
+        let host_far = ticks(&*time, host()) + 10_000_000_000;
+        for at in [TimePoint::new(root, far), TimePoint::new(host(), host_far)] {
+            let guard = SchedulesOnDrop(time.clone(), TimePoint::new(at.domain(), if at.domain() == root { far } else { host_far } + 1));
+            let handle = time.schedule(at, Box::new(move |_| drop(guard))).unwrap();
+            let cancelling = time.clone();
+            assert!(within("cancel returned while its removed callback's Drop scheduled", move || cancelling.cancel(handle)));
+        }
     }
 
     #[test]

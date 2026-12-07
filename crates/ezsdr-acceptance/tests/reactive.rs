@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ezsdr_acceptance::{experiments, responder, rig};
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Params};
 use ezsdr_kernel::event::Action;
 use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
 use ezsdr_kernel::module_api::{ModuleError, StepOutcome, StopMode};
@@ -73,6 +73,10 @@ struct Ping<'a> {
     stop_at: Option<i64>,
     /// The responder's implementation, when a test wraps it.
     implementation: Option<Implementation>,
+    /// The Spec's `policies.failure`: the reaction table of the Run.
+    failure: Option<serde_json::Value>,
+    /// Wraps the recorder Sink so that the mode of every `stop` it gets is kept in `SINK_STOPS`.
+    spy_sink: bool,
 }
 
 impl Default for Ping<'_> {
@@ -88,6 +92,8 @@ impl Default for Ping<'_> {
             seed: 0,
             stop_at: None,
             implementation: None,
+            failure: None,
+            spy_sink: false,
         }
     }
 }
@@ -98,6 +104,9 @@ fn ping_pong(temp: &rig::TempDir, ping: Ping<'_>) -> (Manifest, Vec<(f32, f32)>)
     let ((ping_bytes, ping_ref), (pong_bytes, pong_ref)) = waveforms();
     let hash = responder::impl_hash();
     let mut spec = experiments::ping_pong(ping.pinger, ping.responder, 1.0e6, &ping_ref, &pong_ref, ping.pings[0], ping.turnaround_ns, ping.late_policy, 20_000, (responder::IMPL_ID, &hash));
+    if let Some(failure) = &ping.failure {
+        spec["policies"]["failure"] = failure.clone();
+    }
     for offset in &ping.pings[1..] {
         let mut entry = spec["schedule"][0].clone();
         entry["at"]["offset_ticks"] = json!(offset);
@@ -109,6 +118,11 @@ fn ping_pong(temp: &rig::TempDir, ping: Ping<'_>) -> (Manifest, Vec<(f32, f32)>)
     let mut assembly = rig::assemble(&profile, inputs);
     if let Some(implementation) = ping.implementation {
         assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(NativeExecutor::new(vec![implementation]).unwrap()));
+    }
+    if ping.spy_sink {
+        let key = Ident::parse("rec").unwrap();
+        let inner = assembly.sinks.remove(&key).expect("the recorder is a Sink");
+        assembly.sinks.insert(key, Box::new(StopSpy(inner)));
     }
     let mut run = ezsdr_kernel::coordinator::start_spec_run(&spec, &profile, assembly).expect("Spec Run starts");
     let clock = root(&run);
@@ -313,6 +327,36 @@ fn v58_12_a_reactor_answers_whatever_the_block_lengths() {
     assert_eq!(bursts(&straddling, "dev_b").iter().map(decision).collect::<Vec<_>>(), vec![(TX_AT_T0 + 18_046, None, None, 500, 1)]);
 }
 
+/// The mode of every `stop` the spied recorder Sink got (`Ping::spy_sink`), for `ke_03`, the only test that spies (a cleanup step runs on a thread of its own, RS-8a).
+static SINK_STOPS: std::sync::Mutex<Vec<StopMode>> = std::sync::Mutex::new(Vec::new());
+
+struct StopSpy(Box<dyn ezsdr_kernel::module_api::Sink>);
+
+impl ezsdr_kernel::module_api::Sink for StopSpy {
+    fn descriptor(&self) -> &ezsdr_kernel::module_api::SinkDescriptor {
+        self.0.descriptor()
+    }
+    fn prepare(&mut self, f: &ezsdr_kernel::plan::Fragment, ctx: ezsdr_kernel::module_api::PrepareContext) -> Result<ezsdr_kernel::plan::PrepareReport, ModuleError> {
+        self.0.prepare(f, ctx)
+    }
+    fn arm(&mut self) -> Result<(), ModuleError> {
+        self.0.arm()
+    }
+    fn start(&mut self) -> Result<(), ModuleError> {
+        self.0.start()
+    }
+    fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> {
+        self.0.step(until)
+    }
+    fn stop(&mut self, mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
+        SINK_STOPS.lock().unwrap_or_else(|e| e.into_inner()).push(mode);
+        self.0.stop(mode)
+    }
+    fn cleanup(&mut self) {
+        self.0.cleanup()
+    }
+}
+
 /// How many Actions the wrapped responder decided, for `ke_03`, the only test that wraps it
 /// (a cleanup step runs on a thread of its own, RS-8a, so a thread-local would miss it).
 static DECIDED: AtomicUsize = AtomicUsize::new(0);
@@ -323,9 +367,9 @@ impl Component for Counting {
     fn prepare(&mut self, ctx: ComponentContext) -> Result<(), ModuleError> {
         self.0.prepare(ctx)
     }
-    fn step(&mut self, until: TimePoint, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
         let before = out.len();
-        let outcome = self.0.step(until, out);
+        let outcome = self.0.step(until, params, out);
         DECIDED.fetch_add(out.len() - before, Ordering::SeqCst);
         outcome
     }
@@ -339,22 +383,51 @@ impl Component for Counting {
 
 #[test]
 fn ke_03_a_decision_after_the_stop_is_not_an_abort() {
+    // Under the defaults, and under a Policy that stops or aborts on every COMPONENT_ACTION_REFUSED: the refusal caused by the frozen dispatch takes no Policy reaction (NX-6, RS-26), so the client's stop stays the
+    // Run's cause, `also` stays empty and the cleanup stays orderly in all three.
+    for failure in [
+        None,
+        Some(json!({ "ezsdr.COMPONENT_ACTION_REFUSED": "abort" })),
+        Some(json!({ "ezsdr.COMPONENT_ACTION_REFUSED": "stop" })),
+        Some(json!({ "ezsdr.COMPONENT_ACTION_REFUSED": "mark_artifact" })),
+    ] {
+        ke_03_run(failure);
+    }
+}
+
+fn ke_03_run(failure: Option<serde_json::Value>) {
+    DECIDED.store(0, Ordering::SeqCst);
+    SINK_STOPS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     // The PING starts at 25 960 µs and the Run is stopped at 26 040 µs. The x3xx Mock's
     // 10 ms in-flight window carries the whole burst through its EOB at 26 960 µs; those
     // samples reach the responder during the orderly drain (KA-12; RM-16). Dispatch is
     // frozen by then, admit() refuses the PONG with ezsdr.dispatch, and that refusal must
     // not become an abort (KE-3, NX-6).
     let counting = Implementation { id: responder::IMPL_ID.to_owned(), hash: responder::impl_hash(), make: || Box::new(Counting((responder::implementation().make)())) };
-    let (manifest, _) = ping_pong(&rig::TempDir::new("ke-03-drain"), Ping { pings: &[25_960], stop_at: Some(T0 + 26_040_000), implementation: Some(counting), ..Ping::default() });
+    let (manifest, _) =
+        ping_pong(&rig::TempDir::new("ke-03-drain"), Ping { pings: &[25_960], stop_at: Some(T0 + 26_040_000), implementation: Some(counting), failure, spy_sink: true, ..Ping::default() });
     // The responder did decide — in the drain, the one place it heard the PING — and the
     // refusal left the stop clean (Review F, P2-6: without the count the test would pass
     // with no decision at all).
     assert_eq!(DECIDED.load(Ordering::SeqCst), 1);
     clean_stop(&manifest);
+    assert_eq!(*SINK_STOPS.lock().unwrap(), [StopMode::Orderly], "the recorder Sink got the orderly stop, once");
+    assert!(manifest.artifacts[&Ident::parse("rec").unwrap()].iter().all(|artifact| artifact.marks.is_empty()), "a refusal the frozen dispatch caused marks no artifact: {:?}", manifest.artifacts);
     let pinged = bursts(&manifest, "dev_a");
     assert_eq!((pinged.len(), pinged[0].samples, pinged[0].end), (1, 1_000, BurstEnd::Eob), "{pinged:?}");
     assert!(section(&manifest, "dev_b", "ezsdr.radio.mock.stats")["rx_samples"].as_u64().unwrap() > 26_006, "the PING's first sample was delivered");
     assert!(bursts(&manifest, "dev_b").is_empty());
+    // NX-6, no special case for a Run that is ending: the refusal is dropped, counted and reported like any other. The PONG decided in the drain is refused by the frozen
+    // dispatch, so the responder's row counts exactly 1 and exactly one body of it is delivered, naming `ezsdr.dispatch`; the count is the bodies and the drops together (RS-34a).
+    let kind = ezsdr_kernel::event::EventKind::parse(ezsdr_kernel::event::EventKind::COMPONENT_ACTION_REFUSED).unwrap();
+    let responder_row = |source: &ezsdr_kernel::event::EventSource| matches!(source, ezsdr_kernel::event::EventSource::Component { component, .. } if component.as_str() == "responder");
+    let rows: Vec<_> = manifest.events.counters.iter().filter(|row| row.kind == kind && responder_row(&row.source)).collect();
+    assert_eq!(rows.len(), 1, "{:?}", manifest.events.counters);
+    assert_eq!((rows[0].count, rows[0].dropped, rows[0].omitted), (1, 0, 0), "{:?}", rows[0]);
+    let bodies: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind == kind && event.source == rows[0].source).collect();
+    assert_eq!(bodies.len(), 1, "{:?}", manifest.events.delivered);
+    let payload = ezsdr_kernel::event::ComponentActionRefusedPayload::from_payload(&bodies[0].payload).unwrap();
+    assert_eq!((payload.action, payload.violations, payload.check.as_str()), (0, 1, "ezsdr.dispatch"), "a TxBurst refused once, by the frozen dispatch");
 }
 
 #[test]

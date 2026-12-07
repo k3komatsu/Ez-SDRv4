@@ -4,7 +4,7 @@
 |---|---|
 | Status | Accepted 2026-09-23 (Gate A; Phase 1 Step 5). Normative for `ezsdr-kernel::stream` and `::contract`. Its amendments are listed in the closing Changes table. |
 | Scope | The DataContract registry and Port; `MemoryDomainId` and BufferRef; SampleBlock, its flags and its construction invariants; DataLink identity and back-pressure policy; the TX burst state machine and late policy; the derivation of ContinuityMap and ValidityMap. |
-| Not in scope | Block pools and real link implementations (spec 10); the MockRadio device model (spec 09); TimingEnvelope values, which supply `min_lead` (the Radio Model, spec 07); the SigMF writer; `pdu.*` and `tensor.*` contracts, registered later; their Vocabulary specs define what SC-33 leaves to them. |
+| Not in scope | Block pools and real link implementations (spec 10); the MockRadio device model (spec 09); TimingEnvelope values, which supply `min_lead` (the Radio Model, spec 07); the SigMF writer; `tensor.*` contracts, registered later; a contract's Vocabulary spec defines what SC-33 leaves to it (SC-34 does so for `ezsdr.pdu.bytes`). |
 | Vision § covered | §21; §22's burst and late-policy parts; §23 in full, including the RX rules 1–8, the TX rules 1–5, the overflow paragraph and the ContinuityMap paragraph; §28; §30's link policy; §31's `MemoryDomainId` identity and BufferRef (domain kinds are Vocabulary content); §34's wire-format note; §46's TX-tap note; §17's fault-equivalence requirement. |
 | Audit §14.1 items | 3 in full (F3, F21); 9 in full (F9); 12 in part (link drop counters, F16). Also F28 (taint as a convention) and F29 (Probe is not a Kernel concept). |
 | Re-review | R12 (language-neutral shapes). |
@@ -37,7 +37,7 @@ producer                                                            consumer
   builds SampleBlock { header, BufferRef } in its own pool
         │  publish(BlockRef)                 receive()
         └────────────────▶ DataLink { policy, capacity } ─────────────▶
-  header names: a TimePoint in the stream's SampleClock, len, channels,
+  header names: a TimePoint (in the stream's SampleClock for a sample-stream contract, SC-33), len, channels,
                 a per-channel validity mask, flags, an optional lost count,
                 the DataContract id
   payload:      BufferRef { memory_domain, opaque handle, len_bytes };
@@ -130,7 +130,7 @@ struct HostBytes(std::sync::Arc<[u8]>);   // host bytes a producer attached; the
 impl SampleBlock {
     // bytes_per_sample comes from the producing Port's DataContract, resolved at prepare
     pub fn new(h: BlockHeader, buffer: BufferRef, bytes_per_sample: u32)
-        -> Result<SampleBlock, StreamError>;                                  // enforces SC-10
+        -> Result<SampleBlock, StreamError>;                                  // enforces SC-10, SC-33, SC-34
     pub fn new_host(h: BlockHeader, memory_domain: MemoryDomainId, bytes: std::sync::Arc<[u8]>,
                     bytes_per_sample: u32) -> Result<SampleBlock, StreamError>;   // SC-8, SC-10a
     pub fn host_bytes(&self) -> Option<&[u8]>;    // the bytes new_host attached; None after new (SC-8)
@@ -177,12 +177,15 @@ impl ContinuityBuilder {
   *Test:* `sc_02_scalar_equality_is_exact_across_int_and_float`, `sc_02_contract_registry_conflict`.
 - **SC-3** A link from a producer contract P to a consumer contract C is admissible if and only if P equals C, or P is a member of `compatible_from` for C. The check is directional, and it is the only contract check the Kernel performs. (Vision §21: "the Kernel does not become a type system".)
   *Test:* `sc_03_contract_identity_or_compat`.
-- **SC-4** The contracts registered at v4.0, whose definitions belong to the contracts Vocabulary and serve as test fixtures, are `ezsdr.stream.cf32 { bytes_per_sample: 8, full_scale: 1.0, layout: "planar" }`, `ezsdr.stream.sc16 { bytes_per_sample: 4, full_scale: 32767, layout: "planar" }` and `ezsdr.control {}`. All have an empty `compatible_from`. `full_scale` is the converter full-scale convention of Vision §23 rule 4, and `layout: "planar"` means channel c occupies the byte range `[c · len · bytes_per_sample, (c+1) · len · bytes_per_sample)` of the buffer.
-  *Test:* `sc_04_standard_contracts_fixture`, for cf32 and for sc16 except its `layout`; none named for sc16's `layout` and for `ezsdr.control`.
+- **SC-4** The contracts registered at v4.0, whose definitions belong to the contracts Vocabulary and serve as test fixtures, are `ezsdr.stream.cf32 { bytes_per_sample: 8, full_scale: 1.0, layout: "planar" }`, `ezsdr.stream.sc16 { bytes_per_sample: 4, full_scale: 32767, layout: "planar" }`, `ezsdr.pdu.bytes { bytes_per_sample: 1 }` (SC-34) and `ezsdr.control {}`. All have an empty `compatible_from`. `full_scale` is the converter full-scale convention of Vision §23 rule 4, and `layout: "planar"` means channel c occupies the byte range `[c · len · bytes_per_sample, (c+1) · len · bytes_per_sample)` of the buffer.
+  *Test:* `sc_04_standard_contracts_fixture`, for cf32 and for sc16 except its `layout`; `sc_04_a_pdu_contract_is_registered`, for `ezsdr.pdu.bytes`; none named for sc16's `layout` and for `ezsdr.control`.
 - **SC-5** The host-to-device wire format (`sc16`, `sc8`, `sc12`) is never a Port contract. The Provider converts and reports it in its PerformanceEnvelope. Here `sc16` means the device wire format, distinct from SC-4's `ezsdr.stream.sc16` host-memory DataContract. (Vision §34.)
   *Test:* on MockRadio, `mr_03_profile_values_reach_the_capabilities_and_the_envelope_section` (MR-3) for the PerformanceEnvelope, and `mr_02_the_tree_has_the_radio_model_shape` for the Port contracts being `ezsdr.stream.cf32` and `ezsdr.stream.sc16`.
-- **SC-33** SC-12, SC-13, SC-18 and SC-23…SC-32, and the receive and transmit meanings SC-16 gives `direction`, apply to the blocks of a sample-stream contract (`ezsdr.stream.*`). For the blocks of another contract, that contract's Vocabulary spec defines the domain of `first_sample_time`, the unit of `len` and the meaning of `direction`; a block of another contract carrying a gap flag (`GAP_BEFORE` and its qualifiers) or a burst flag (`START_OF_BURST`, `END_OF_BURST`) is a producer defect. SC-10, SC-10a, SC-11, SC-14, SC-15 and SC-19…SC-22 apply to every block.
-  *Test:* none named.
+- **SC-33** SC-12, SC-13, SC-18 and SC-23…SC-32, and the receive and transmit meanings SC-16 gives `direction`, apply to the blocks of a sample-stream contract (`ezsdr.stream.*`). For the blocks of another contract, that contract's Vocabulary spec defines the domain of `first_sample_time`, the unit of `len` and the meaning of `direction`; a block of another contract carrying a gap flag (`GAP_BEFORE` and its qualifiers) or a burst flag (`START_OF_BURST`, `END_OF_BURST`) is refused at construction (`SampleBlock::new`, `InvalidBlock`). SC-10, SC-10a, SC-11, SC-14, SC-15 and SC-19…SC-22 apply to every block.
+  *Test:* `sc_33_a_stream_block_keeps_its_flags` and `sc_33_a_non_stream_block_is_refused_a_gap_or_burst_flag`; none named for a contract's Vocabulary spec defining `first_sample_time`, `len` and `direction`.
+
+- **SC-34** A block of `ezsdr.pdu.bytes` is one PDU: `len` is its octets (at least 1, SC-10), `channels` is 1, `valid` is the full mask and `flags` is empty. `first_sample_time` is the instant the PDU refers to, in any domain the Run's Authority governs (TM-16a); for a PDU decoded from reception it is the instant of its first sample on that SampleClock. `direction` is `Rx` for a PDU from reception and `Tx` for one going to transmission, as its producer states. The constructor refuses a PDU block with another `channels`, `valid` or `flags`. No rule of SC-12, SC-13 or SC-23…SC-32 applies to a PDU, and the PDUs of one link carry no order and no uniqueness on `first_sample_time`. A drop-class link carrying PDUs counts one dropped block per PDU (`DropCarry.blocks`, `LinkRecord.drops`).
+  *Test:* `sc_34_a_pdu_block_shape` and `sc_10_a_zero_length_pdu_is_unrepresentable` for the block; `hd_05_a_pdu_link_counts_blocks_and_does_no_time_arithmetic` for the link; `sc_34_the_reactor_receives_exactly_the_detectors_pdus_in_order` and `sc_34_the_reactor_takes_pdus_at_equal_backward_and_overlapping_instants` for the instants; `hd_10_a_pdu_block_is_refused_by_the_capture_sink` and `sb_17_a_pdu_sink_is_admitted_when_its_descriptor_lists_the_contract` for a Sink.
 
 ### Buffers and memory domains (Vision §23 rules 5 and 6, §31)
 
@@ -385,6 +388,11 @@ finish(carry):
 | `sc_03_contract_identity_or_compat` | cf32 to cf32; cf32 to sc16; a fixture whose `compatible_from` holds Y, in both directions | accepted; `Incompatible`; accepted; `Incompatible` | SC-3 |
 | `sc_02_contract_registry_conflict` | register cf32 twice identically, then with a different full scale | accepted, then error | SC-2 |
 | `sc_04_standard_contracts_fixture` | cf32 and sc16 | cf32's `bytes_per_sample`, `full_scale` and `layout`, sc16's `bytes_per_sample` and `full_scale`, and both contracts' empty `compatible_from` | SC-4 |
+| `sc_04_a_pdu_contract_is_registered` | `ezsdr.pdu.bytes` in the standard registry; a link between it and cf32, both ways, and from it to itself | registered with `bytes_per_sample` 1 as its only attribute and an empty `compatible_from`; `Incompatible` both ways; accepted | SC-4, SC-3 |
+| `sc_33_a_stream_block_keeps_its_flags` | cf32 blocks: a receive block with `GAP_BEFORE` and `lost`; a transmit block with `START_OF_BURST` and `LATE`, then one with `END_OF_BURST`; two channels with one valid | each accepted, `PARTIAL_CHANNELS` derived in the last | SC-33, SC-10 |
+| `sc_33_a_non_stream_block_is_refused_a_gap_or_burst_flag` | `ezsdr.control` blocks carrying `GAP_BEFORE` alone and with each of `RESTARTED`, `SEQ_DISCONTINUITY` and `ALIGNMENT`, `START_OF_BURST` alone and `END_OF_BURST` alone; `GAP_BEFORE` on `ezsdr.streamx.bytes` and on `vendor.x`; an unflagged control block in each direction | `InvalidBlock` naming SC-33 in each flagged case; each unflagged block accepted | SC-33 |
+| `sc_34_a_pdu_block_shape` | PDU blocks in both directions at instants 0 and 2^50; a PDU with two channels, an empty mask, `LATE`, `GAP_BEFORE`, `START_OF_BURST`, `END_OF_BURST` and `GAP_BEFORE｜RESTARTED` | the shape accepted with its bytes returned unchanged; `InvalidBlock` naming SC-34 for the first three and SC-33 for the rest | SC-34, SC-33 |
+| `sc_10_a_zero_length_pdu_is_unrepresentable` | a PDU of len 0 with no bytes, len 1 with no bytes, len 2 with one byte, then len 1 with one byte | `InvalidBlock` in the first three; accepted | SC-10, SC-10a, SC-34 |
 | `sc_08_host_bytes_only_for_a_block_that_carries_them` | a block built with `new`, a 32 000-byte `new_host` block, and a `new_host` block with too few bytes | `new` returns no host bytes; `new_host` returns a slice of the attached length (the attached bytes' content by `hd_02_a_released_slot_is_reused_and_a_held_one_is_not`); the short block is refused by SC-10a | SC-8, SC-10a, KA-3 |
 | `sc_30_continuity_contiguous` | t = 0 len 100, then t = 100 len 100 | one segment covering 0 to 200, no gaps | SC-12, SC-30 |
 | `sc_13_continuity_gap_before_known_lost` | t = 0 len 100, then t = 250 with `GAP_BEFORE` and lost 150 | a gap at 100 of length 150, cause `Stream` | SC-12, SC-13 |
@@ -448,7 +456,7 @@ finish(carry):
 
 | Vision | This spec |
 |---|---|
-| §21 Port, DataContract registry, explicit format conversion | SC-1…SC-5, SC-33, decisions S7 and S8 |
+| §21 Port, DataContract registry, explicit format conversion | SC-1…SC-5, SC-33, SC-34, decisions S7 and S8 |
 | §22 a TxBurst is one burst, `repeat` is an attribute, late policy | SC-23, SC-26, SC-27 |
 | §23 the SampleBlock shape | §4, SC-10 |
 | §23 RX rule 1: monotonic time, gaps never filled | SC-12, SC-13 |
@@ -466,7 +474,7 @@ finish(carry):
 | §23 TX rule 3: continuous transmission is one burst, underflow | SC-25 |
 | §23 TX rule 4: `repeat` | SC-26 |
 | §23 TX rule 5: record what was transmitted | SC-28 |
-| §28 ContinuityMap, validity, Gap, taint as a convention | SC-17, SC-30, SC-30a, SC-30b, SC-31 |
+| §28 ContinuityMap, validity, Gap, taint as a convention | SC-17, SC-30, SC-30a, SC-30b, SC-31, SC-33, SC-34 |
 | §28 "multi-channel alignment failure" as a describable outcome | SC-13, SC-31 (`Alignment`), SC-31d |
 | §30 a Probe is a lossy link plus a Sink | SC-21, SC-22 |
 | §31 MemoryDomain and BufferRef | SC-6, SC-7 |
@@ -491,7 +499,7 @@ finish(carry):
 
 ## 11. Deferred
 
-Link Modules beyond spec 10's pool (SC-9, HD-2) and `HostLink` (HD-5): a single-producer single-consumer ring and shared memory. The host-loop versus device-memory implementation of `repeat` and its capability constraints. A transmit-as-radiated monitor port for self-interference cancellation. The `pdu.*` and `tensor.*` contracts. The payload schema of `LINK_BACKPRESSURE`, a Kernel kind (spec 04 RS-27); the Radio Model's kinds' payloads are spec 07's (RM-22). Taint conventions for Processors whose mapping is not one-to-one.
+Link Modules beyond spec 10's pool (SC-9, HD-2) and `HostLink` (HD-5): a single-producer single-consumer ring and shared memory. The host-loop versus device-memory implementation of `repeat` and its capability constraints. A transmit-as-radiated monitor port for self-interference cancellation. The `tensor.*` contracts. The payload schema of `LINK_BACKPRESSURE`, a Kernel kind (spec 04 RS-27); the Radio Model's kinds' payloads are spec 07's (RM-22). Taint conventions for Processors whose mapping is not one-to-one.
 
 ---
 
@@ -519,3 +527,4 @@ Link Modules beyond spec 10's pool (SC-9, HD-2) and `HostLink` (HD-5): a single-
 | 2026-11-19 | SC-18, SC-20a, §2 | stage 4b: SC-18 states the jump RM-17 bounds, not a fixed 50 ms; SC-20a: the refused block's loss is an RM-17 report (MR-19) and a cut at or before its first sample loses nothing before the cut; §2's overflow line says UHD's restart runs 0.05 s after the host has read the samples buffered before the overflow | [stage 4 proposal](../plan/phase8/reviews/stage4-proposal.md) (K3), owner decisions 2026-11-18 (Q1–Q4) |
 | 2026-11-20 | SC-18, SC-20a | a `Block` link's `Full` on a radio receive port is a discard (RM-38), not an overrun report: the next block carries `GAP_BEFORE` and the discarded span, `LINK_BACKPRESSURE` is raised once per segment, and a cut under `abort` is the first sample no accepted block carries (or the end of a block being discarded when the abort was booked); before, the refused block was the device's overrun (MR-19) | issue #126 |
 | 2026-12-05 | SC-5 | #74 S2: a radio's receive ports are of both host contracts, `rx<k>` `ezsdr.stream.cf32` and `rx<k>_sc16` `ezsdr.stream.sc16` (RM-2); SC-5's rule that a device wire format is never a Port contract is unchanged, its Test line names both | #74 |
+| 2026-12-07 | SC-4, SC-33, SC-34, §3, §4, §8, §9, §11 | Phase 10 stage D1: `ezsdr.pdu.bytes` is registered and SC-34 defines its block (one PDU, one channel, no flag, any governed domain, no order or uniqueness on instants, one counted drop per PDU); SC-33's gap or burst flag on a block of another contract is refused at construction, not a producer defect; the Test lines name the tests; `pdu.*` leaves the not-in-scope and deferred lists | [plan/phase10/00-overview.md](../plan/phase10/00-overview.md) (D1) |

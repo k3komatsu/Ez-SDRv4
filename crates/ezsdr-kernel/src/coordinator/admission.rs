@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use crate::binding::{CheckStage, Violation};
-use crate::event::{Action, ActionId, PendingAction};
+use crate::event::{Action, ActionId, PendingAction, Target};
 use crate::module_api::Requested;
 use crate::spec::{Coercion, Constraint, Ident, Key, Value, Warning};
 use crate::time::AbsoluteDeadline;
@@ -39,11 +39,18 @@ pub(super) fn admit_with(
 ) -> Result<AdmittedAction, Vec<Violation>> {
     // 1. dispatch is not frozen (RS-6 step 1)
     if shared.frozen.load(Ordering::Acquire) {
-        return Err(vec![violation("ezsdr.dispatch", "RS-6: dispatch is frozen")]);
+        return Err(vec![violation(crate::event::DISPATCH_FROZEN_CHECK, "RS-6: dispatch is frozen")]);
     }
-    // 2. for a Session or Module origin, the Run is Running (RS-18)
-    if origin != Origin::Schedule && shared.lock_machine().check_running().is_err() {
-        return Err(vec![violation("ezsdr.run_state", "RS-18: the Run is not Running")]);
+    // 2. for a Session or Module origin, the Run is Running (RS-18); once the Run has
+    // entered its ending the refusal is the freeze's (RS-6), so the Policy takes none
+    if origin != Origin::Schedule {
+        let machine = shared.lock_machine();
+        if machine.is_ending() {
+            return Err(vec![violation(crate::event::DISPATCH_FROZEN_CHECK, "RS-6: the Run is ending")]);
+        }
+        if machine.check_running().is_err() {
+            return Err(vec![violation("ezsdr.run_state", "RS-18: the Run is not Running")]);
+        }
     }
     // 3. the target resolves in its own role (KC-23), and a Module's `Stop { target:
     // None }` is refused here. A class-pending request states its own target, so it is
@@ -60,6 +67,12 @@ pub(super) fn admit_with(
         }
         None => (None, None, None),
     };
+    // 3a. NX-7: a component applies no Command and no Emit, so a Session's is refused here and the Session goes on. A Spec's scheduled one never gets here (`validate()` refuses it); a Module's reaches the Executor, which fails the step.
+    if origin == Origin::Session {
+        if let PendingAction::Action(Action::Command { target: Target::Component { component }, .. } | Action::Emit { target: Target::Component { component }, .. }) = &input {
+            return Err(vec![violation("ezsdr.target", crate::event::component_command_refusal(component))]);
+        }
+    }
     // 4. (withdrawn: SB-9a; the number stays so that SB-6's citations of steps 5-13 hold)
     // 5. the declaration's update class, and for a Module's finished Action the
     // class it states (RS-52, SB-2, MA-35). A class-pending request is completed

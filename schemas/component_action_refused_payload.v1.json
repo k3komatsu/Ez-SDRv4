@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`ezsdr.COMPONENT_ACTION_REFUSED`'s payload: which kind of Action the Run refused, how many\nviolations refused it, and the first violation's `check`. The component is the event's source, so\nit is not repeated here (RS-27, RS-32c, NX-6).\n\nRule: RS-27, RS-32c.",
+  "properties": {
+    "action": {
+      "description": "The refused Action's kind: `TxBurst` 0, `SetTimer` 1, `UpdateParameter` 2, `Command` 3, `Emit` 4, `Stop` 5, `Abort` 6 (RS-48).",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "check": {
+      "description": "The first violation's `check` (KC-24), cut at 30 bytes on a character boundary; empty when the refusal named none.",
+      "type": "string"
+    },
+    "violations": {
+      "description": "How many violations refused it, saturating at 255.",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "action",
+    "violations",
+    "check"
+  ],
+  "title": "ComponentActionRefusedPayload",
+  "type": "object"
+}

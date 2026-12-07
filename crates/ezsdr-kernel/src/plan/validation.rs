@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::binding::{AdmissionResult, BindingProfile, CheckStage, Violation, check_constraint_kind, check_value_kind};
+use crate::binding::{AdmissionResult, BindingProfile, CheckStage, Violation, check_constraint_kind, check_value_kind, island_fragment};
 use crate::event::Target;
 use crate::id::ResourceId;
 use crate::module_api::{ModuleRef, ModuleRegistry, Role};
@@ -141,7 +141,7 @@ pub(super) fn check_bindings(spec: &ExperimentSpec, profile: &BindingProfile, in
     // is `island_<local>` and a dedicated Authority's is its name, so those are taken
     // too (D85; the Authority's since D96). One executor may serve several Islands, and
     // `authority` may be a resource, which the Authority then rides on (SB-24).
-    let island_ids: Vec<Ident> = profile.placements.islands.iter().filter_map(|i| Ident::parse(&format!("island_{}", i.id.local)).ok()).collect();
+    let island_ids: Vec<Ident> = profile.placements.islands.iter().map(island_fragment).collect();
     let own_authority = (!rides).then_some(authority);
     let mut names: BTreeMap<&Ident, &str> = BTreeMap::new();
     let sets = spec
@@ -347,6 +347,11 @@ pub(super) fn check_structure(spec: &ExperimentSpec, profile: &BindingProfile, i
         // validated plan (review P2-4).
         if let Some(target) = entry.action.target() {
             spec.classify_target(target).map_err(|reason| SpecError::Structural { reason: format!("SB-16: schedule entry's target {reason}") })?;
+        }
+        // NX-7: a component applies no Command (the template has no Emit), so a scheduled one to a component would fail the Run at its first step. `classify_target` above has
+        // already refused a component the Spec does not declare.
+        if let crate::event::ActionTemplate::Command { target: Target::Component { component }, .. } = &entry.action {
+            return Err(SpecError::Structural { reason: crate::event::component_command_refusal(component) });
         }
         // RS-52 (item 3): a scheduled `UpdateParameter` states no class — the
         // ActionTemplate has no `class` field — so there is no equality for

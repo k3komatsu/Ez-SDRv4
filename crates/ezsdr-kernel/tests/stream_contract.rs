@@ -119,6 +119,23 @@ fn sc_04_standard_contracts_fixture() {
 }
 
 #[test]
+fn sc_04_a_pdu_contract_is_registered() {
+    let reg = ContractRegistry::with_standard_contracts();
+    let pdu_id = DataContractId::parse("ezsdr.pdu.bytes").unwrap();
+    let pdu = reg.get(&pdu_id).expect("the PDU contract is registered");
+    assert_eq!(pdu.bytes_per_sample(), Some(1));
+    assert_eq!(pdu.attributes.keys().collect::<Vec<_>>(), ["bytes_per_sample"], "one attribute and no other");
+    assert!(pdu.compatible_from.is_empty(), "a PDU port takes only a PDU");
+    assert!(reg.ids().contains(&pdu_id));
+    // Registered after cf32: `sc_02_contract_registry_conflict` reads the first entry as cf32.
+    assert_eq!(standard_contracts().first().map(|c| c.id.clone()), Some(cf32()));
+    // cf32 does not take a PDU, and a PDU port does not take cf32 (SC-3).
+    assert!(matches!(reg.check_link(&pdu_id, &cf32()), Err(StreamError::Incompatible { .. })));
+    assert!(matches!(reg.check_link(&cf32(), &pdu_id), Err(StreamError::Incompatible { .. })));
+    assert!(reg.check_link(&pdu_id, &pdu_id).is_ok());
+}
+
+#[test]
 fn sc_02_contract_registry_conflict() {
     let reg = ContractRegistry::new();
     let mut c = standard_contracts().into_iter().next().expect("cf32 first");
@@ -251,6 +268,134 @@ fn sc_10_block_flag_implications() {
     h.flags = BlockFlags::GAP_BEFORE;
     h.lost = Some(0);
     assert!(matches!(SampleBlock::new(h, buf, CF32_BPS), Err(StreamError::InvalidBlock { .. })));
+}
+
+/// A block of `contract` over `payload`, built through `new_host` (the producers' path), with one byte per sample unless the contract is cf32.
+fn contract_block(contract: &str, mut h: BlockHeader, payload: &[u8]) -> Result<SampleBlock, StreamError> {
+    h.contract = DataContractId::parse(contract).expect("a test contract id");
+    let bps = if contract == "ezsdr.stream.cf32" { CF32_BPS } else { 1 };
+    SampleBlock::new_host(h, support::HOST_MEM, payload.into(), bps)
+}
+
+fn invalid_reason(result: Result<SampleBlock, StreamError>) -> String {
+    match result {
+        Err(StreamError::InvalidBlock { reason }) => reason,
+        other => panic!("expected InvalidBlock, got {:?}", other.map(|b| b.header().clone())),
+    }
+}
+
+#[test]
+fn sc_33_a_stream_block_keeps_its_flags() {
+    // Separate cases: a gap and a burst flag cannot share one block (SC-10).
+    let cf32_block = |h: BlockHeader, channels: usize| contract_block("ezsdr.stream.cf32", h, &vec![0u8; channels * 80]);
+    let mut rx = header(t(0), 10, 1);
+    rx.flags = BlockFlags::GAP_BEFORE;
+    rx.lost = Some(5);
+    let b = cf32_block(rx, 1).expect("a receive gap on a sample stream");
+    assert_eq!((b.header().flags, b.header().lost), (BlockFlags::GAP_BEFORE, Some(5)));
+
+    let mut tx = header(t(0), 10, 1);
+    tx.direction = Direction::Tx;
+    tx.flags = BlockFlags::START_OF_BURST | BlockFlags::LATE;
+    cf32_block(tx.clone(), 1).expect("a transmit start of burst with LATE");
+    tx.flags = BlockFlags::END_OF_BURST;
+    cf32_block(tx, 1).expect("a transmit end of burst");
+
+    let mut two = header(t(0), 10, 2);
+    two.valid = ChannelMask::from_bits(0b01);
+    let b = cf32_block(two, 2).expect("a partial-channel stream block");
+    assert!(b.header().flags.contains(BlockFlags::PARTIAL_CHANNELS), "derived, not refused");
+}
+
+#[test]
+fn sc_33_a_non_stream_block_is_refused_a_gap_or_burst_flag() {
+    let control = |h: BlockHeader| contract_block("ezsdr.control", h, &[0]);
+    let rx = |flags: BlockFlags, lost: Option<u64>| {
+        let mut h = header(t(0), 1, 1);
+        h.flags = flags;
+        h.lost = lost;
+        h
+    };
+    let tx = |flags: BlockFlags| {
+        let mut h = header(t(0), 1, 1);
+        h.direction = Direction::Tx;
+        h.flags = flags;
+        h
+    };
+    // Each qualifier case carries GAP_BEFORE: the bare qualifiers are already SC-10's.
+    let cases = [
+        ("gap", rx(BlockFlags::GAP_BEFORE, Some(5))),
+        ("gap + restarted", rx(BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, None)),
+        ("gap + seq", rx(BlockFlags::GAP_BEFORE | BlockFlags::SEQ_DISCONTINUITY, None)),
+        ("gap + alignment", rx(BlockFlags::GAP_BEFORE | BlockFlags::ALIGNMENT, None)),
+        ("start of burst", tx(BlockFlags::START_OF_BURST)),
+        ("end of burst", tx(BlockFlags::END_OF_BURST)),
+    ];
+    for (name, h) in cases {
+        let reason = invalid_reason(control(h));
+        assert!(reason.contains("SC-33"), "{name}: the reason names the rule, got {reason}");
+    }
+    // Ids at the namespace's edge: `ezsdr.streamx` is not under `ezsdr.stream.`.
+    for id in ["ezsdr.streamx.bytes", "vendor.x"] {
+        let reason = invalid_reason(contract_block(id, rx(BlockFlags::GAP_BEFORE, Some(5)), &[0]));
+        assert!(reason.contains("SC-33"), "{id}: {reason}");
+    }
+    control(rx(BlockFlags::NONE, None)).expect("an unflagged receive control block");
+    control(tx(BlockFlags::NONE)).expect("an unflagged transmit control block");
+}
+
+#[test]
+fn sc_34_a_pdu_block_shape() {
+    let pdu = |h: BlockHeader, payload: &[u8]| contract_block("ezsdr.pdu.bytes", h, payload);
+    let h = |ticks: i64, len: u32, direction: Direction| {
+        let mut h = header(t(ticks), len, 1);
+        h.direction = direction;
+        h
+    };
+    // The shape: one channel, full validity, no flag, either direction, any instant.
+    for direction in [Direction::Rx, Direction::Tx] {
+        for ticks in [0, 1 << 50] {
+            let b = pdu(h(ticks, 3, direction), &[9, 8, 7]).expect("a PDU");
+            assert_eq!((b.header().channels, b.header().flags, b.header().len, b.header().direction), (1, BlockFlags::NONE, 3, direction));
+            assert_eq!(b.header().first_sample_time, t(ticks));
+            assert_eq!(b.host_bytes(), Some(&[9u8, 8, 7][..]), "the attached bytes come back unchanged");
+        }
+    }
+
+    // The clauses only SC-34 makes, one case each.
+    let mut two_channels = h(0, 3, Direction::Rx);
+    two_channels.channels = 2;
+    two_channels.valid = ChannelMask::full(2);
+    assert!(invalid_reason(pdu(two_channels, &[0; 6])).contains("SC-34"));
+    let mut empty_mask = h(0, 3, Direction::Rx);
+    empty_mask.valid = ChannelMask::from_bits(0);
+    assert!(invalid_reason(pdu(empty_mask, &[0; 3])).contains("SC-34"), "a partial mask derives PARTIAL_CHANNELS, a flag");
+    let mut late = h(0, 3, Direction::Tx);
+    late.flags = BlockFlags::LATE;
+    assert!(invalid_reason(pdu(late, &[0; 3])).contains("SC-34"), "LATE is a flag SC-33's generic clause does not list");
+    // A PDU is refused the generic cases too.
+    let mut gap = h(0, 3, Direction::Rx);
+    gap.flags = BlockFlags::GAP_BEFORE;
+    gap.lost = Some(1);
+    assert!(invalid_reason(pdu(gap, &[0; 3])).contains("SC-33"));
+    let mut sob = h(0, 3, Direction::Tx);
+    sob.flags = BlockFlags::START_OF_BURST;
+    assert!(invalid_reason(pdu(sob, &[0; 3])).contains("SC-33"));
+    let mut eob = h(0, 3, Direction::Tx);
+    eob.flags = BlockFlags::END_OF_BURST;
+    assert!(invalid_reason(pdu(eob, &[0; 3])).contains("SC-33"));
+    let mut restarted = h(0, 3, Direction::Rx);
+    restarted.flags = BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED;
+    assert!(invalid_reason(pdu(restarted, &[0; 3])).contains("SC-33"));
+}
+
+#[test]
+fn sc_10_a_zero_length_pdu_is_unrepresentable() {
+    let pdu = |len: u32, payload: &[u8]| contract_block("ezsdr.pdu.bytes", header(t(0), len, 1), payload);
+    assert!(matches!(pdu(0, &[]), Err(StreamError::InvalidBlock { .. })), "len 0, no bytes: len >= 1");
+    assert!(matches!(pdu(1, &[]), Err(StreamError::InvalidBlock { .. })), "len 1, empty bytes: SC-10a");
+    assert!(matches!(pdu(2, &[0]), Err(StreamError::InvalidBlock { .. })), "len 2, one byte: SC-10a");
+    pdu(1, &[0]).expect("one octet is a PDU");
 }
 
 #[test]

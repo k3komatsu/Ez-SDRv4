@@ -25,3 +25,7 @@ serde_json = "1.0.151"
 
 [dev-dependencies]
 ezsdr-kernel = { path = "../ezsdr-kernel", features = ["testing"] }
+
+[features]
+# GZ-8: compiles `tests/hardware_reactor.rs` (B10), which needs the Provider with its libuhd driver; off by default, so no build needs UHD installed.
+uhd = ["ezsdr-radio-uhd/uhd"]

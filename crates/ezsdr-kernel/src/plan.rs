@@ -175,8 +175,8 @@ pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
     islands::admit_islands(ctx)
 }
 
-/// Plan admission rejects a cycle of graph links: every graph link is a `stream.*`
-/// edge, and a resource is one node. Adaptive feedback inside a component is state,
+/// Plan admission rejects a cycle of graph links: every graph link is a DataLink
+/// edge (MA-22), and a resource is one node. Adaptive feedback inside a component is state,
 /// not structure.
 ///
 /// Rule: MA-22. Vision §19.

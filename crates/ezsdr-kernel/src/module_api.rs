@@ -185,6 +185,12 @@ impl ExecutionClass {
     pub fn may_claim_determinism(self) -> bool {
         self == ExecutionClass::Simulation
     }
+
+    /// HardwareInLoop and Hardware: the classes whose Authority paces the Run by the device and
+    /// whose Executors and Sinks the coordinator's one data thread steps (KC-2, KC-46).
+    pub fn device_paced(self) -> bool {
+        matches!(self, ExecutionClass::HardwareInLoop | ExecutionClass::Hardware)
+    }
 }
 
 /// The value set MA-42 gives timing and continuity: `none < envelope <

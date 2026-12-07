@@ -15,9 +15,12 @@ use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::stream::DataLink;
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, ClockRelation, EpochRef, ManualTimeAuthority, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimeError, TimePoint};
 
+use ezsdr_kernel::coordinator::Assembly;
+use ezsdr_kernel::spec::Ident;
+
 use super::doubles::TestProvider;
-use super::run_doubles::Probe;
-use super::{block, header};
+use super::run_doubles::{Probe, RecordingSink, TestLinkModule};
+use super::{block, cf32, header, mref, recorder_component, run_checks, run_kinds, run_registry};
 
 type WallCallback = Box<dyn FnOnce(TimePoint) + Send>;
 
@@ -728,4 +731,131 @@ impl Provider for ThreadedProvider {
         self.record("cleanup");
         self.ctx = None;
     }
+}
+
+// ---------------------------------------------------------------- the Spec and Profile fixtures of the device-paced tests
+
+pub struct Paced {
+    pub root: ClockDomainId,
+    pub relations: Vec<ezsdr_kernel::time::ClockRelation>,
+    pub assembly: Assembly,
+}
+
+pub fn assembly_with(authority: Box<dyn ezsdr_kernel::module_api::Authority>, clocks: Arc<ClockRegistry>) -> Assembly {
+    let mut assembly = Assembly::new(authority, clocks);
+    assembly.registry = run_registry();
+    assembly.checks = run_checks(false);
+    assembly.kinds = run_kinds();
+    assembly
+}
+
+pub fn paced_with(adjust: impl FnOnce(WallAuthority) -> WallAuthority) -> Paced {
+    let clocks = Arc::new(ClockRegistry::new());
+    let (authority, root) = WallAuthority::new(&clocks, mref("ezsdr.test.provider"));
+    let authority = adjust(authority);
+    let relations = authority.measured_relations();
+    Paced { root, relations, assembly: assembly_with(Box::new(authority), clocks) }
+}
+
+/// `paced_with`, plus the probe that sees the control loop park in `next_wakeup`.
+pub fn paced_parked(adjust: impl FnOnce(WallAuthority) -> WallAuthority) -> (Paced, WallPark) {
+    let mut park = None;
+    let rig = paced_with(|authority| {
+        park = Some(authority.park_probe());
+        adjust(authority)
+    });
+    (rig, park.unwrap())
+}
+
+pub fn paced() -> Paced {
+    paced_with(|a| a)
+}
+
+pub fn provider(mut assembly: Assembly, name: &str, provider: impl Provider + 'static) -> Assembly {
+    assembly.providers.insert(Ident::parse(name).unwrap(), Box::new(provider));
+    assembly
+}
+
+pub fn sink(mut assembly: Assembly, sink: RecordingSink, probe: &Probe) -> Assembly {
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(sink));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(probe)));
+    assembly
+}
+
+pub fn environment(class: &str, rf: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ezsdr.time": { "class": class, "start_lead_ns": 10_000_000 },
+        "ezsdr.rf_path": { "path": rf }
+    })
+}
+
+pub fn spec_one() -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "requirements": { "vocabularies": [{ "id": "test", "major": 1 }] },
+        "resources": {
+            "radio": { "kind": "test.device", "requires": { "test.count": { "kind": "eq", "value": 2 } } }
+        }
+    })
+}
+
+pub fn binding() -> serde_json::Value {
+    serde_json::json!({ "module": { "id": "ezsdr.test.provider", "version": { "major": 1, "minor": 0, "patch": 0 } } })
+}
+
+pub fn profile_one() -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "bindings": { "radio": binding() },
+        "authority": "radio",
+        "environment": environment("hardware_in_loop", "cabled")
+    })
+}
+
+/// A Spec Run whose `radio` feeds the output `rec` through a drop-oldest link.
+pub fn output_docs(capacity: u32) -> (serde_json::Value, serde_json::Value) {
+    let mut spec = spec_one();
+    spec["outputs"] = serde_json::json!([{
+        "id": "rec", "kind": "test.capture", "params": {},
+        "feed": { "port": { "component": "radio", "port": "rx" }, "policy": "drop_oldest", "capacity": capacity }
+    }]);
+    let mut profile = profile_one();
+    profile["bindings"]["rec"] = serde_json::json!({
+        "module": { "id": "ezsdr.test.sink", "version": { "major": 1, "minor": 0, "patch": 0 } }
+    });
+    profile["placements"] = serde_json::json!({ "links": [{
+        "link": { "id": "ezsdr.test.link", "version": { "major": 1, "minor": 0, "patch": 0 } },
+        "from": { "component": "radio", "port": "rx" },
+        "to": { "component": "rec", "port": "in" }
+    }] });
+    (spec, profile)
+}
+
+/// The Session form of `output_docs`: the Sink binding carries the feed (SB-22c).
+pub fn session_sink_profile() -> serde_json::Value {
+    let (_, mut profile) = output_docs(64);
+    profile["bindings"]["rec"]["feed"] = serde_json::json!({
+        "port": { "component": "radio", "port": "rx" }, "policy": "drop_oldest", "capacity": 64
+    });
+    profile
+}
+
+/// A Spec Run with one component `c1` on an Island of the Executor `exec`.
+pub fn executor_docs() -> (serde_json::Value, serde_json::Value) {
+    let mut spec = spec_one();
+    let mut component = recorder_component(cf32());
+    component.id = Ident::parse("c1").unwrap();
+    component.implementation.id = "c1".to_owned();
+    // MA-39: an Island with a real-time policy needs a budget on every component.
+    component.timing.budget = Some(ezsdr_kernel::time::RelativeBudget::new(ezsdr_kernel::time::Duration::new(ClockDomainId::HOST_MONOTONIC, 1_000_000)).unwrap());
+    spec["graph"] = serde_json::json!({ "components": { "c1": component } });
+    let mut profile = profile_one();
+    profile["bindings"]["exec"] = serde_json::json!({
+        "module": { "id": "ezsdr.test.executor", "version": { "major": 1, "minor": 0, "patch": 0 } }
+    });
+    profile["placements"] = serde_json::json!({
+        "islands": [{ "id": { "node": 0, "local": 0 }, "executor": "exec",
+                      "components": [{ "component": "c1", "memory_domain": { "node": 0, "local": 0 } }] }]
+    });
+    (spec, profile)
 }

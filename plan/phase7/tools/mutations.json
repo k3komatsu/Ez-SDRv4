@@ -84,7 +84,7 @@
   "name": "drain_and_react applies its stop reactions after the delivered lock is released, the bodies, marks and notices being appended under it as before",
   "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
   "old": "    let mut guard = shared.delivered.lock();\n    let Delivered { events, bound, .. } = &mut *guard;\n    let Some(bound) = bound.as_mut() else {\n        return (0, false);\n    };\n    // The cut was made: what is still queued is counted nowhere in the Manifest, so it is not drained (RS-34a).\n    if bound.is_sealed() {\n        return (0, false);\n    }\n    admit_and_react(shared, collector, policy, events, bound, collector.drain_tagged(at))\n}",
-  "new": "    let mut guard = shared.delivered.lock();\n    let Delivered { events, bound, .. } = &mut *guard;\n    let Some(bound) = bound.as_mut() else {\n        return (0, false);\n    };\n    if bound.is_sealed() {\n        return (0, false);\n    }\n    let stop_of = |event: &Event| match policy.reaction_for_event(&event.kind, event.severity) {\n        Reaction::Stop => Some((Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } }, CleanupMode::Orderly)),\n        Reaction::Abort => Some((Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } }, CleanupMode::Abort)),\n        Reaction::Continue | Reaction::MarkArtifact => None,\n    };\n    let mut stops = Vec::new();\n    let mut appended = 0;\n    for body in collector.drain_tagged(at) {\n        let verdict = bound.admit(body.row, body.answer, false);\n        if let Verdict::Omit { first: true } = verdict {\n            let notice = collector.omitted_notice(body.row, body.event.time);\n            bound.admit(notice.row, None, false);\n            stops.extend(stop_of(&notice.event));\n            events.push(notice.event);\n            appended += 1;\n        }\n        stops.extend(stop_of(&body.event));\n        if verdict == Verdict::Deliver {\n            if policy.reaction_for_event(&body.event.kind, body.event.severity) == Reaction::MarkArtifact {\n                shared.marks.lock().push((body.event.kind.clone(), body.event.time));\n            }\n            events.push(body.event);\n            appended += 1;\n        }\n    }\n    if let Some((kind, reaction)) = collector.escalation() {\n        stops.push((Termination::Stopped { cause: StopCause::Policy { event: kind } }, if reaction == Reaction::Abort { CleanupMode::Abort } else { CleanupMode::Orderly }));\n    }\n    drop(guard);\n    std::thread::yield_now();\n    let mut ended = false;\n    for (cause, mode) in stops {\n        ended |= super::ending::request(shared, cause, mode);\n    }\n    (appended, ended)\n}",
+  "new": "    let mut guard = shared.delivered.lock();\n    let Delivered { events, bound, .. } = &mut *guard;\n    let Some(bound) = bound.as_mut() else {\n        return (0, false);\n    };\n    // The cut was made: what is still queued is counted nowhere in the Manifest, so it is not drained (RS-34a).\n    if bound.is_sealed() {\n        return (0, false);\n    }\n    let stop_of = |event: &Event| match if crate::event::takes_no_reaction(event) { Reaction::Continue } else { policy.reaction_for_event(&event.kind, event.severity) } {\n        Reaction::Stop => Some((Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } }, CleanupMode::Orderly)),\n        Reaction::Abort => Some((Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } }, CleanupMode::Abort)),\n        Reaction::Continue | Reaction::MarkArtifact => None,\n    };\n    let mut stops = Vec::new();\n    let mut appended = 0;\n    let taken = collector.drain_tagged(at);\n    for body in taken.bodies {\n        let verdict = bound.admit(body.row, body.answer, false);\n        if let Verdict::Omit { first: true } = verdict {\n            let notice = collector.omitted_notice(body.row, body.event.time);\n            bound.admit(notice.row, None, false);\n            stops.extend(stop_of(&notice.event));\n            events.push(notice.event);\n            appended += 1;\n        }\n        stops.extend(stop_of(&body.event));\n        if verdict == Verdict::Deliver {\n            if !crate::event::takes_no_reaction(&body.event) && policy.reaction_for_event(&body.event.kind, body.event.severity) == Reaction::MarkArtifact {\n                shared.marks.lock().push((body.event.kind.clone(), body.event.time));\n            }\n            events.push(body.event);\n            appended += 1;\n        }\n    }\n    if let Some((kind, reaction)) = taken.escalation {\n        stops.push((Termination::Stopped { cause: StopCause::Policy { event: kind } }, if reaction == Reaction::Abort { CleanupMode::Abort } else { CleanupMode::Orderly }));\n    }\n    drop(guard);\n    std::thread::yield_now();\n    let mut ended = false;\n    for (cause, mode) in stops {\n        ended |= super::ending::request(shared, cause, mode);\n    }\n    (appended, ended)\n}",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
   "filter": "kg_02_the_first_delivered_stopping_event_is_the_termination_cause"
@@ -113,8 +113,8 @@
   "id": "G12",
   "name": "the device-paced step 3 skips the final round",
   "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
-  "old": "        round(shared, shared.now(), true);\n        return true;",
-  "new": "        return true;",
+  "old": "        round(shared, shared.now(), true);\n        return Ok(true);",
+  "new": "        return Ok(true);",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
   "filter": "kg_03_step_3_runs_a_final_round_over_the_sinks"
@@ -1406,7 +1406,7 @@
   "name": "a control-path stopping event raises the escalation flag again (design-notes §21)",
   "file": "crates/ezsdr-kernel/src/event.rs",
   "old": "        // The control path never drops a body, so it raises no escalation flag (RS-36).\n",
-  "new": "        self.escalate(handle.kind as usize, event.severity);\n",
+  "new": "        self.escalate(handle.kind as usize, event.severity, &[]);\n",
   "crate": "ezsdr-kernel",
   "test_bin": "run_session",
   "filter": "rs_36_a_delivered_body_raises_no_escalation_flag"
@@ -1416,7 +1416,7 @@
   "name": "a queued hot-path stopping event raises the escalation flag again (design-notes §21)",
   "file": "crates/ezsdr-kernel/src/event.rs",
   "old": "        row.fetch_add(1, Ordering::Relaxed);\n        if ring.len == ring.slots.len() {",
-  "new": "        row.fetch_add(1, Ordering::Relaxed);\n        self.escalate(handle.kind as usize, severity);\n        if ring.len == ring.slots.len() {",
+  "new": "        row.fetch_add(1, Ordering::Relaxed);\n        self.escalate(handle.kind as usize, severity, payload);\n        if ring.len == ring.slots.len() {",
   "crate": "ezsdr-kernel",
   "test_bin": "run_session",
   "filter": "rs_36_a_delivered_body_raises_no_escalation_flag"
@@ -1425,8 +1425,8 @@
   "id": "D03",
   "name": "the coordinator ignores the escalation flag (Review U, E-2)",
   "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
-  "old": "    if let Some((kind, reaction)) = collector.escalation() {",
-  "new": "    if let Some((kind, reaction)) = collector.escalation().filter(|_| false) {",
+  "old": "    if let Some((kind, reaction)) = taken.escalation {",
+  "new": "    if let Some((kind, reaction)) = taken.escalation.filter(|_| false) {",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_36_a_dropped_stopping_body_ends_the_run"

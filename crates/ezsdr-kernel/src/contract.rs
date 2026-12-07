@@ -187,6 +187,9 @@ impl ContractRegistry {
     }
 }
 
+/// The PDU contract's id, which SC-34's constructor check also reads.
+pub(crate) const PDU_BYTES: &str = "ezsdr.pdu.bytes";
+
 /// The contracts registered at v4.0. Their definitions belong to the contracts
 /// Vocabulary; they are listed here because Phase 1 needs them as fixtures.
 /// `layout: "planar"` means channel `c` occupies the byte range
@@ -208,5 +211,6 @@ pub fn standard_contracts() -> Vec<DataContract> {
             compatible_from: BTreeSet::new(),
         },
         DataContract { id: id("ezsdr.control"), attributes: BTreeMap::new(), compatible_from: BTreeSet::new() },
+        DataContract { id: id(PDU_BYTES), attributes: attrs(&[("bytes_per_sample", Scalar::Int(1))]), compatible_from: BTreeSet::new() },
     ]
 }

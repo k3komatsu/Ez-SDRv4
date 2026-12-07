@@ -104,7 +104,7 @@ def check_build(counts):
 
 
 def check_hw(counts):
-    return check_build(counts) + ([] if counts["executables"] else ["no test executable built"])
+    return check_build(counts) + ([] if counts["executables"] >= 2 else [f"{counts['executables']} test executable(s) built, want hardware and hardware_reactor"])
 
 
 def parse_rules(text):
@@ -319,14 +319,17 @@ def show(argv, env=None):
 def remote_commands_for(name, ctx):
     rdev = ["python3", "plan/maintenance/tools/remote/rdev.py", "--host", ctx.remote, "--"]
     feature = ["-p", "ezsdr-radio-uhd", "--features", "uhd"]
+    reactor = ["-p", "ezsdr-acceptance", "--features", "uhd", "--test", "hardware_reactor"]  # GZ-8's second hardware file
     py = "python -m unittest discover -s python/tests"
     table = {
         "fmt": [(rdev + ["cargo", "fmt", "--all", "--check"], {})],
         "test": [(rdev + ["cargo", "test", "--workspace", "--no-fail-fast"], {})],
         "clippy": [(rdev + ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {})],
-        "uhd-clippy": [(rdev + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {})],
+        "uhd-clippy": [(rdev + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {}),
+                       (rdev + ["cargo", "clippy", *reactor, "--", "-D", "warnings"], {})],
         "uhd-test": [(rdev + ["cargo", "test", *feature, "--lib", "--test", "uhd_api"], {})],
-        "hw-build": [(rdev + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {})],
+        "hw-build": [(rdev + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
+                     (rdev + ["cargo", "test", *reactor, "--no-run"], {})],
         "py314": [(rdev + ["sh", "-c", "cargo build -p ezsdr-server && python3 -m unittest discover -s python/tests"], {})],
         "py39": [(rdev[:-1] + ["--image", "python:3.9-slim", "--", "sh", "-c",
                                f"pip -q install --user numpy && EZSDR_SERVER=/cargo-target/debug/ezsdr-server PYTHONDONTWRITEBYTECODE=1 {py}"], {})],
@@ -342,15 +345,18 @@ def local_commands_for(name, ctx):
     uid = f"{os.getuid()}:{os.getgid()}"
     uhd = ["docker", "run", "--rm", "--user", uid, "-v", f"{ROOT}:/work", "-v", f"{ctx.volume}:/cargo-target", "-w", "/work", IMAGE]
     feature = ["-p", "ezsdr-radio-uhd", "--features", "uhd"]
+    reactor = ["-p", "ezsdr-acceptance", "--features", "uhd", "--test", "hardware_reactor"]  # GZ-8's second hardware file
     table = {
         "fmt": [(["cargo", "fmt", "--all", "--check"], {})],
         "test": [(["cargo", "test", "--workspace", "--no-fail-fast"], {})],
         "clippy": [(["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {})],
         "rules": [(["python3", "plan/maintenance/tools/rules.py", "--base", ctx.base, *(["--renames", ctx.renames] if getattr(ctx, "renames", None) else [])], {})],
         "rules-self-test": [(["python3", "plan/maintenance/tools/rules.py", "--self-test"], {})],
-        "uhd-clippy": [(uhd + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {})],
+        "uhd-clippy": [(uhd + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {}),
+                       (uhd + ["cargo", "clippy", *reactor, "--", "-D", "warnings"], {})],
         "uhd-test": [(uhd + ["cargo", "test", *feature, "--lib", "--test", "uhd_api"], {})],
-        "hw-build": [(uhd + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {})],
+        "hw-build": [(uhd + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
+                     (uhd + ["cargo", "test", *reactor, "--no-run"], {})],
         "py314": [(["cargo", "build", "-p", "ezsdr-server"], {}),
                   ([VENV_PYTHON, "-m", "unittest", "discover", "-s", "python/tests"], {"EZSDR_SERVER": ctx.server})],
         "py39": [(["docker", "run", "--rm", "--user", uid, "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",

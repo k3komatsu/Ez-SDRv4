@@ -364,7 +364,10 @@ mod manual {
 
         fn cancel(&self, h: ScheduleHandle) -> bool {
             let mut state = self.lock();
-            state.roots.get_mut(&h.root).is_some_and(|rs| rs.pending.remove(&(h.ticks, h.seq)).is_some())
+            // The removed closure is dropped after the lock is released: its `Drop` may call back into the Authority.
+            let removed = state.roots.get_mut(&h.root).and_then(|rs| rs.pending.remove(&(h.ticks, h.seq)));
+            drop(state);
+            removed.is_some()
         }
     }
 
@@ -387,6 +390,30 @@ mod manual {
                 .expect("the root registers");
             let auth = ManualTimeAuthority::new(reg, root, &[], Pacing::FreeRunning).expect("an authority over a registered root");
             (root, auth)
+        }
+
+        /// A captured value whose `Drop` schedules on the Authority, as a Module's callback state may.
+        struct SchedulesOnDrop(Arc<ManualTimeAuthority>, ClockDomainId);
+
+        impl Drop for SchedulesOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.schedule(TimePoint::new(self.1, 7), Box::new(|_| {}));
+            }
+        }
+
+        #[test]
+        fn tm_17a_cancel_drops_the_removed_callback_outside_the_state_lock() {
+            // KC-24a, #135: the removed closure is dropped after the state mutex is released, so a `Drop` that calls `schedule` returns instead of waiting for the mutex its own thread holds.
+            let (root, auth) = sim_authority();
+            let auth = Arc::new(auth);
+            let guard = SchedulesOnDrop(auth.clone(), root);
+            let handle = auth.schedule(TimePoint::new(root, 5), Box::new(move |_| drop(guard))).expect("the instant is in the future");
+            let (done, finished) = mpsc::channel();
+            let cancelling = auth.clone();
+            std::thread::spawn(move || {
+                let _ = done.send(cancelling.cancel(handle));
+            });
+            assert_eq!(finished.recv_timeout(Duration::from_secs(10)), Ok(true), "cancel did not return: the closure was dropped under the state mutex");
         }
 
         #[test]

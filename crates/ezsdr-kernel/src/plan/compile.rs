@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::binding::{AdmissionResult, Binding, BindingProfile};
+use crate::binding::{AdmissionResult, Binding, BindingProfile, arm_order_entry, island_fragment};
 use crate::contract::{DataContractId, PortRef};
 use crate::id::{DataLinkId, MemoryDomainId, ResourceId};
 use crate::module_api::{ExecutionClass, ExecutorDescriptor, ModuleRef, Pacing, Requested, RfPath, Role, SinkDescriptor};
@@ -101,10 +101,10 @@ pub(super) fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &
             // One fragment per Island, not per Executor instance: two Islands may
             // share one Executor (an affinity split), and a fragment id must be
             // unique (SB-22a, SB-39).
-            id: Ident::parse(&format!("island_{}", island.id.local)).map_err(|_| SpecError::Structural { reason: "MA-38: island id is not a valid Ident".to_owned() })?,
+            id: island_fragment(island),
             instance: bound(&island.executor)?,
             role: Role::Executor,
-            content: serde_json::to_value(island).map_err(|e| SpecError::Structural { reason: format!("SB-39: island_{}'s fragment: {e}", island.id.local) })?,
+            content: serde_json::to_value(island).map_err(|e| SpecError::Structural { reason: format!("SB-39: {}'s fragment: {e}", island_fragment(island)) })?,
             after: Vec::new(),
         });
     }
@@ -158,7 +158,7 @@ pub(super) fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &
     if let Some(section) = profile.section("ezsdr.arm_order") {
         let items = section.as_array().ok_or_else(|| SpecError::Structural { reason: "SB-39: ezsdr.arm_order is present and is not an array".to_owned() })?;
         for item in items {
-            let (Some(b), Some(a)) = (item.get("before").and_then(|v| v.as_str()), item.get("after").and_then(|v| v.as_str())) else {
+            let Some((b, a)) = arm_order_entry(item) else {
                 return Err(SpecError::Structural {
                     reason: format!(
                         "SB-39: ezsdr.arm_order entry {item} does not name both `before` and \

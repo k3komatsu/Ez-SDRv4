@@ -18,7 +18,7 @@ use ezsdr_kernel::coordinator::{Assembly, RunHandle, RunHandleError, connect, st
 use ezsdr_kernel::event::{Action, EventKind, Target};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::Manifest;
-use ezsdr_kernel::module_api::{ActionSubmitter, ExecutionClass, ModuleErrorKind, Pacing, Provider, UpdateClass};
+use ezsdr_kernel::module_api::{ActionSubmitter, ExecutionClass, ModuleErrorKind, Pacing, UpdateClass};
 use ezsdr_kernel::policy::{EventKindDecl, EventKindRegistry, Reaction};
 use ezsdr_kernel::run::{CleanupMode, CleanupStep, Lease, RunState, Stage, StopCause, SystemHostClock, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
@@ -29,116 +29,11 @@ use support::start_window::{
     wait_end_requested, wait_or_panicked, with_seen,
 };
 use support::{
-    FakeHostClock, FinishChecked, Probe, RecordingSink, SimAuthority, SteppedProvider, TestLinkModule, TestProvider, ThreadedProvider, WallAuthority, WallPark, mref, ns, release, release_one,
-    run_checks, run_kinds, run_registry,
+    BookOn, FakeHostClock, FinishChecked, Probe, RecordingSink, SimAuthority, SteppedProvider, TestLinkModule, TestProvider, ThreadedProvider, WakeBooker, WallAuthority, WallPark, assembly_with,
+    binding, environment, executor_docs, mref, ns, output_docs, paced, paced_parked, paced_with, profile_one, provider, release, release_one, run_kinds, session_sink_profile, sink, spec_one,
 };
 
 // ---------------------------------------------------------------- fixtures
-
-struct Paced {
-    root: ClockDomainId,
-    relations: Vec<ezsdr_kernel::time::ClockRelation>,
-    assembly: Assembly,
-}
-
-fn assembly_with(authority: Box<dyn ezsdr_kernel::module_api::Authority>, clocks: Arc<ClockRegistry>) -> Assembly {
-    let mut assembly = Assembly::new(authority, clocks);
-    assembly.registry = run_registry();
-    assembly.checks = run_checks(false);
-    assembly.kinds = run_kinds();
-    assembly
-}
-
-fn paced_with(adjust: impl FnOnce(WallAuthority) -> WallAuthority) -> Paced {
-    let clocks = Arc::new(ClockRegistry::new());
-    let (authority, root) = WallAuthority::new(&clocks, mref("ezsdr.test.provider"));
-    let authority = adjust(authority);
-    let relations = authority.measured_relations();
-    Paced { root, relations, assembly: assembly_with(Box::new(authority), clocks) }
-}
-
-/// `paced_with`, plus the probe that sees the control loop park in `next_wakeup`.
-fn paced_parked(adjust: impl FnOnce(WallAuthority) -> WallAuthority) -> (Paced, WallPark) {
-    let mut park = None;
-    let rig = paced_with(|authority| {
-        park = Some(authority.park_probe());
-        adjust(authority)
-    });
-    (rig, park.unwrap())
-}
-
-fn paced() -> Paced {
-    paced_with(|a| a)
-}
-
-fn provider(mut assembly: Assembly, name: &str, provider: impl Provider + 'static) -> Assembly {
-    assembly.providers.insert(Ident::parse(name).unwrap(), Box::new(provider));
-    assembly
-}
-
-fn sink(mut assembly: Assembly, sink: RecordingSink, probe: &Probe) -> Assembly {
-    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(sink));
-    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(probe)));
-    assembly
-}
-
-fn environment(class: &str, rf: &str) -> serde_json::Value {
-    serde_json::json!({
-        "ezsdr.time": { "class": class, "start_lead_ns": 10_000_000 },
-        "ezsdr.rf_path": { "path": rf }
-    })
-}
-
-fn spec_one() -> serde_json::Value {
-    serde_json::json!({
-        "version": 1,
-        "requirements": { "vocabularies": [{ "id": "test", "major": 1 }] },
-        "resources": {
-            "radio": { "kind": "test.device", "requires": { "test.count": { "kind": "eq", "value": 2 } } }
-        }
-    })
-}
-
-fn binding() -> serde_json::Value {
-    serde_json::json!({ "module": { "id": "ezsdr.test.provider", "version": { "major": 1, "minor": 0, "patch": 0 } } })
-}
-
-fn profile_one() -> serde_json::Value {
-    serde_json::json!({
-        "version": 1,
-        "bindings": { "radio": binding() },
-        "authority": "radio",
-        "environment": environment("hardware_in_loop", "cabled")
-    })
-}
-
-/// A Spec Run whose `radio` feeds the output `rec` through a drop-oldest link.
-fn output_docs(capacity: u32) -> (serde_json::Value, serde_json::Value) {
-    let mut spec = spec_one();
-    spec["outputs"] = serde_json::json!([{
-        "id": "rec", "kind": "test.capture", "params": {},
-        "feed": { "port": { "component": "radio", "port": "rx" }, "policy": "drop_oldest", "capacity": capacity }
-    }]);
-    let mut profile = profile_one();
-    profile["bindings"]["rec"] = serde_json::json!({
-        "module": { "id": "ezsdr.test.sink", "version": { "major": 1, "minor": 0, "patch": 0 } }
-    });
-    profile["placements"] = serde_json::json!({ "links": [{
-        "link": { "id": "ezsdr.test.link", "version": { "major": 1, "minor": 0, "patch": 0 } },
-        "from": { "component": "radio", "port": "rx" },
-        "to": { "component": "rec", "port": "in" }
-    }] });
-    (spec, profile)
-}
-
-/// The Session form of `output_docs`: the Sink binding carries the feed (SB-22c).
-fn session_sink_profile() -> serde_json::Value {
-    let (_, mut profile) = output_docs(64);
-    profile["bindings"]["rec"]["feed"] = serde_json::json!({
-        "port": { "component": "radio", "port": "rx" }, "policy": "drop_oldest", "capacity": 64
-    });
-    profile
-}
 
 fn manifest_of(run: RunHandle) -> Manifest {
     run.finish_checked()
@@ -211,26 +106,6 @@ fn kg_01_a_stepped_provider_is_refused_in_a_device_paced_class() {
     let manifest = manifest_of(run);
     assert!(failure(&manifest).starts_with("KC-2a: radio is a stepped Provider"), "{}", failure(&manifest));
     assert!(!probe.lines().iter().any(|line| line.starts_with("p:prepare")));
-}
-
-/// A Spec Run with one component `c1` on an Island of the Executor `exec`.
-fn executor_docs() -> (serde_json::Value, serde_json::Value) {
-    let mut spec = spec_one();
-    let mut component = support::recorder_component(support::cf32());
-    component.id = Ident::parse("c1").unwrap();
-    component.implementation.id = "c1".to_owned();
-    // MA-39: an Island with a real-time policy needs a budget on every component.
-    component.timing.budget = Some(ezsdr_kernel::time::RelativeBudget::new(ezsdr_kernel::time::Duration::new(ClockDomainId::HOST_MONOTONIC, 1_000_000)).unwrap());
-    spec["graph"] = serde_json::json!({ "components": { "c1": component } });
-    let mut profile = profile_one();
-    profile["bindings"]["exec"] = serde_json::json!({
-        "module": { "id": "ezsdr.test.executor", "version": { "major": 1, "minor": 0, "patch": 0 } }
-    });
-    profile["placements"] = serde_json::json!({
-        "islands": [{ "id": { "node": 0, "local": 0 }, "executor": "exec",
-                      "components": [{ "component": "c1", "memory_domain": { "node": 0, "local": 0 } }] }]
-    });
-    (spec, profile)
 }
 
 fn island_docs(field: &str, value: serde_json::Value) -> (serde_json::Value, serde_json::Value) {
@@ -3184,6 +3059,32 @@ fn kc_24a_sweep_a_paced_orderly_finish_makes_no_supplied_call_under_a_lock() {
     assert!(phases.stopping.contains(&drops[0].0), "RS-6 step 6: the drops() call is not in the Stopping window; phases: {phases:?}; calls: {calls:?}");
     assert_eq!(drops[0].1.held, Held::default(), "KC-24a: drops() ran under a lock; calls: {calls:?}");
     assert!(manifest.termination.cleanup_failures.is_empty(), "the cleanup recorded failures: {:?}", manifest.termination.cleanup_failures);
+}
+
+#[test]
+fn rs_06_step_1_a_device_paced_run_keeps_the_raw_time_handle_for_its_consumers() {
+    // #135: the coordinator's hold on consumer wakes is the Simulation class's. A device-paced Run's step-3 drain is one round at the current instant, a consumer's wake drives no pass, and a cancel
+    // of it outside the freeze gate could overlap a Provider `stop` (RS-7); so a Sink's wake booked on the data thread is the Authority's alone, and no step 1 cancels it.
+    let (mut spec, profile) = output_docs(64);
+    spec["schedule"] = serde_json::json!([{
+        "at": { "clock": "radio", "offset_ticks": 3_600_000_000i64 },
+        "action": { "kind": "stop", "target": null }
+    }]);
+    let probe = Probe::new();
+    let rig = paced();
+    let booker = WakeBooker::new("rec", &probe, BookOn::FirstStep, &[1_800_000_000_000]);
+    let booked = booker.handle_cell();
+    let mut assembly = sink(rig.assembly, RecordingSink::new("rec", &probe).booking(booker), &probe);
+    let log = ClockLog::default();
+    assembly.authority = Box::new(WatchedAuthority::new(assembly.authority, log.clone()));
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(ThreadedProvider::new("radio", "radio", &probe).publishing(100, Wall::from_millis(1))));
+    let run = start_spec_run(&spec, &profile, assembly).expect("the fixture Run starts");
+    let manifest = run.finish_checked();
+    let wake = booked.lock().unwrap().first().copied().unwrap_or_else(|| panic!("the Sink booked nothing: {:?}", probe.lines()));
+    let calls = log.calls();
+    assert!(calls.iter().any(|call| call.kind == CallKind::Schedule && call.handle == Some(wake)), "the Sink's wake reached the Authority: {calls:?}");
+    assert!(!calls.iter().any(|call| call.kind == CallKind::Cancel && call.handle == Some(wake)), "a device-paced consumer's wake was cancelled by the coordinator: {calls:?}");
+    assert!(manifest.termination.cleanup_failures.is_empty(), "{:?}", manifest.termination.cleanup_failures);
 }
 
 #[test]

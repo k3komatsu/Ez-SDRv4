@@ -35,7 +35,7 @@ pub enum Severity {
 }
 
 /// What kind of event this is, matching `^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`:
-/// every kind is namespaced. The Kernel owns the six of RS-28, under `ezsdr.`, and
+/// every kind is namespaced. The Kernel owns the seven of RS-28, under `ezsdr.`, and
 /// every other kind belongs to the Vocabulary or Module that emits it.
 ///
 /// Rule: SB-1, RS-27.
@@ -62,6 +62,8 @@ impl EventKind {
     pub const DEVICE_LOST: &'static str = "ezsdr.DEVICE_LOST";
     /// The stepping loop failed to quiesce (MA-30).
     pub const STEP_LIVELOCK: &'static str = "ezsdr.STEP_LIVELOCK";
+    /// A component's Action the Run refused; the Executor dropped it and the Run went on (NX-6).
+    pub const COMPONENT_ACTION_REFUSED: &'static str = "ezsdr.COMPONENT_ACTION_REFUSED";
     /// RS-33's fallback row reports every unforeseen kind under this one.
     pub const UNFORESEEN: &'static str = "ezsdr.unforeseen";
 
@@ -82,15 +84,23 @@ impl EventKind {
         &self.0
     }
 
-    /// The six kinds the Kernel registers, because it emits them itself or owns
+    /// The seven kinds the Kernel registers, because it emits them itself or owns
     /// the policy for them. Every other kind belongs to its emitter's namespace: a
     /// Kernel holding a dozen radio kinds would make the thirteenth a Kernel change
     /// (RS-27).
     pub fn kernel_kinds() -> Vec<EventKind> {
-        [EventKind::EVENTS_DROPPED, EventKind::EVENTS_OMITTED, EventKind::LINK_BACKPRESSURE, EventKind::PROCESSOR_DEADLINE_MISS, EventKind::DEVICE_LOST, EventKind::STEP_LIVELOCK]
-            .into_iter()
-            .map(|s| EventKind(s.to_owned()))
-            .collect()
+        [
+            EventKind::EVENTS_DROPPED,
+            EventKind::EVENTS_OMITTED,
+            EventKind::LINK_BACKPRESSURE,
+            EventKind::PROCESSOR_DEADLINE_MISS,
+            EventKind::DEVICE_LOST,
+            EventKind::STEP_LIVELOCK,
+            EventKind::COMPONENT_ACTION_REFUSED,
+        ]
+        .into_iter()
+        .map(|s| EventKind(s.to_owned()))
+        .collect()
     }
 }
 
@@ -123,6 +133,15 @@ pub enum EventSource {
         /// The Island.
         island: IslandId,
     },
+    /// One graph component, by the Island that places it: the source of a per-component
+    /// event such as `PROCESSOR_DEADLINE_MISS`, so RS-34a bounds each component's row on its own
+    /// (RS-31, RS-32).
+    Component {
+        /// The Island that places the component (MA-39).
+        island: IslandId,
+        /// The component's Spec name.
+        component: Ident,
+    },
     /// The Kernel itself (RS-35, KC-22).
     // Written as an empty struct variant, not a unit variant: serde ignores a unit
     // variant's unknown fields even under `deny_unknown_fields`, so `{"kind":
@@ -139,6 +158,7 @@ impl fmt::Display for EventSource {
             EventSource::Node { node } => write!(f, "node {}", node.path()),
             EventSource::Output { output } => write!(f, "output {output}"),
             EventSource::Island { island } => write!(f, "island {}", island.local),
+            EventSource::Component { island, component } => write!(f, "component {component} of island {}", island.local),
             EventSource::Kernel {} => f.write_str("kernel"),
             EventSource::Unforeseen {} => f.write_str("unforeseen"),
         }
@@ -208,6 +228,183 @@ pub struct Event {
 /// Largest inline payload a hot-path record carries. A larger payload is produced
 /// on the control path only (RS-32).
 pub const HOT_PAYLOAD_BYTES: usize = 32;
+
+/// The length of [`ProcessorDeadlineMissPayload`]'s hot-path form (RS-32).
+const PROCESSOR_DEADLINE_MISS_HOT_BYTES: usize = 16;
+
+/// `ezsdr.PROCESSOR_DEADLINE_MISS`'s payload: the component's declared budget and the time its
+/// `step` took, both in host nanoseconds. The component is the event's source, so it is not
+/// repeated here (RS-27, RS-32, TM-15).
+///
+/// Rule: RS-27, RS-32.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessorDeadlineMissPayload {
+    /// The budget the component declared, in nanoseconds of `host.monotonic` (TM-15).
+    pub budget_ns: u64,
+    /// How long the `step` took, in nanoseconds of `host.monotonic`.
+    pub elapsed_ns: u64,
+}
+
+/// `PROCESSOR_DEADLINE_MISS`'s payload as a Manifest holds it, since the component's miss is
+/// emitted on the hot path: the drain turns the record's bytes into this array (RS-34). Its
+/// schema gives a Manifest reader the shape; RS-32 gives the layout, which
+/// [`ProcessorDeadlineMissPayload::from_payload`] reads.
+///
+/// Rule: RS-32.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct ProcessorDeadlineMissHotPayload(pub [u8; PROCESSOR_DEADLINE_MISS_HOT_BYTES]);
+
+impl ProcessorDeadlineMissPayload {
+    /// The hot-path form: `budget_ns` then `elapsed_ns`, each a little-endian u64 (RS-32).
+    pub fn to_hot(&self) -> [u8; PROCESSOR_DEADLINE_MISS_HOT_BYTES] {
+        let mut out = [0; PROCESSOR_DEADLINE_MISS_HOT_BYTES];
+        out[..8].copy_from_slice(&self.budget_ns.to_le_bytes());
+        out[8..].copy_from_slice(&self.elapsed_ns.to_le_bytes());
+        out
+    }
+
+    /// Reads the hot-path form, refusing another length (RS-32).
+    pub fn from_hot(bytes: &[u8]) -> Result<ProcessorDeadlineMissPayload, String> {
+        let bytes: &[u8; PROCESSOR_DEADLINE_MISS_HOT_BYTES] = bytes.try_into().map_err(|_| format!("RS-32: the hot-path form is {PROCESSOR_DEADLINE_MISS_HOT_BYTES} bytes, not {}", bytes.len()))?;
+        Ok(ProcessorDeadlineMissPayload { budget_ns: u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")), elapsed_ns: u64::from_le_bytes(bytes[8..].try_into().expect("eight bytes")) })
+    }
+
+    /// Reads a delivered event's payload in either form: the object, or the array of byte
+    /// values the drain makes of a hot-path record (RS-34).
+    pub fn from_payload(payload: &serde_json::Value) -> Result<ProcessorDeadlineMissPayload, String> {
+        match payload {
+            serde_json::Value::Array(values) => {
+                let bytes = values
+                    .iter()
+                    .map(|value| value.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+                    .collect::<Option<Vec<u8>>>()
+                    .ok_or_else(|| "RS-32: the hot-path form holds byte values only".to_owned())?;
+                ProcessorDeadlineMissPayload::from_hot(&bytes)
+            }
+            serde_json::Value::Object(_) => serde_json::from_value(payload.clone()).map_err(|error| format!("RS-32: {error}")),
+            _ => Err("RS-32: a payload is an object or an array of bytes".to_owned()),
+        }
+    }
+}
+
+/// The longest `check` a hot-path [`ComponentActionRefusedPayload`] carries, in bytes (RS-32c).
+const REFUSED_CHECK_BYTES: usize = HOT_PAYLOAD_BYTES - 2;
+
+/// `ezsdr.COMPONENT_ACTION_REFUSED`'s payload: which kind of Action the Run refused, how many
+/// violations refused it, and the first violation's `check`. The component is the event's source, so
+/// it is not repeated here (RS-27, RS-32c, NX-6).
+///
+/// Rule: RS-27, RS-32c.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentActionRefusedPayload {
+    /// The refused Action's kind: `TxBurst` 0, `SetTimer` 1, `UpdateParameter` 2, `Command` 3, `Emit` 4, `Stop` 5, `Abort` 6 (RS-48).
+    pub action: u8,
+    /// How many violations refused it, saturating at 255.
+    pub violations: u8,
+    /// The first violation's `check` (KC-24), cut at 30 bytes on a character boundary; empty when the refusal named none.
+    pub check: String,
+}
+
+/// The `check` of the refusal admission makes while dispatch is frozen (KC-24 step 1, RS-6 step 1).
+pub(crate) const DISPATCH_FROZEN_CHECK: &str = "ezsdr.dispatch";
+
+/// Whether a refusal of `kind` with the hot-path payload `hot` is one RS-6 step 1's freeze caused, which takes no Policy reaction (NX-6, RS-26): decided from the body's own content, so it is the same
+/// wherever and whenever the body is read. The control side's [`takes_no_reaction`] and the emission's drop escalation both ask this.
+pub(crate) fn is_frozen_dispatch_refusal(kind: &str, hot: &[u8]) -> bool {
+    // The exact hot layout of RS-32c, the length rule `from_hot` applies to a delivered body and the NUL padding `encode` writes: anything else is not a refusal admission made, so it is not exempt.
+    let Some(padded) = hot.get(2..).filter(|_| hot.len() == HOT_PAYLOAD_BYTES) else {
+        return false;
+    };
+    let end = padded.iter().position(|&byte| byte == 0).unwrap_or(padded.len());
+    kind == EventKind::COMPONENT_ACTION_REFUSED && &padded[..end] == DISPATCH_FROZEN_CHECK.as_bytes() && padded[end..].iter().all(|&byte| byte == 0)
+}
+
+/// [`is_frozen_dispatch_refusal`] for a drained event, whose payload is the array of the record's bytes or, from the control path, the object.
+pub(crate) fn takes_no_reaction(event: &Event) -> bool {
+    if event.kind.as_str() != EventKind::COMPONENT_ACTION_REFUSED {
+        return false;
+    }
+    match &event.payload {
+        // The array's own bytes, not a decode and re-encode of them: a malformed array is no more exempt than a malformed record.
+        serde_json::Value::Array(values) => byte_values(values).is_some_and(|bytes| is_frozen_dispatch_refusal(event.kind.as_str(), &bytes)),
+        payload => ComponentActionRefusedPayload::from_payload(payload).is_ok_and(|payload| is_frozen_dispatch_refusal(event.kind.as_str(), &payload.to_hot())),
+    }
+}
+
+/// The bytes of a delivered hot-path array, or `None` when a value is not a byte.
+fn byte_values(values: &[serde_json::Value]) -> Option<Vec<u8>> {
+    values.iter().map(|value| value.as_u64().and_then(|byte| u8::try_from(byte).ok())).collect()
+}
+
+/// `COMPONENT_ACTION_REFUSED`'s payload as a Manifest holds it, since the refusal is emitted on the hot
+/// path: the drain turns the record's 32 bytes into this array (RS-34). RS-32c gives the layout, which
+/// [`ComponentActionRefusedPayload::from_payload`] reads.
+///
+/// Rule: RS-32c.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct ComponentActionRefusedHotPayload(pub [u8; HOT_PAYLOAD_BYTES]);
+
+impl ComponentActionRefusedPayload {
+    /// The code of `action`'s kind in byte 0 of the hot-path form (RS-32c).
+    pub fn action_code(action: &Action) -> u8 {
+        match action {
+            Action::TxBurst { .. } => 0,
+            Action::SetTimer { .. } => 1,
+            Action::UpdateParameter { .. } => 2,
+            Action::Command { .. } => 3,
+            Action::Emit { .. } => 4,
+            Action::Stop { .. } => 5,
+            Action::Abort { .. } => 6,
+        }
+    }
+
+    /// The hot-path form of the refusal of an Action with code `action` (`action_code`), written from the borrowed
+    /// violations: it allocates nothing (RS-32).
+    pub fn hot_of(action: u8, violations: &[crate::binding::Violation]) -> [u8; HOT_PAYLOAD_BYTES] {
+        Self::encode(action, u8::try_from(violations.len()).unwrap_or(u8::MAX), violations.first().map_or("", |violation| violation.check.as_str()))
+    }
+
+    /// The hot-path form: the action code, the violation count, then the check, cut to 30 bytes at a
+    /// character boundary and padded with NUL (RS-32c).
+    pub fn to_hot(&self) -> [u8; HOT_PAYLOAD_BYTES] {
+        Self::encode(self.action, self.violations, &self.check)
+    }
+
+    fn encode(action: u8, violations: u8, check: &str) -> [u8; HOT_PAYLOAD_BYTES] {
+        let mut out = [0; HOT_PAYLOAD_BYTES];
+        out[0] = action;
+        out[1] = violations;
+        let cut = (0..=check.len().min(REFUSED_CHECK_BYTES)).rev().find(|&n| check.is_char_boundary(n)).unwrap_or(0);
+        out[2..2 + cut].copy_from_slice(&check.as_bytes()[..cut]);
+        out
+    }
+
+    /// Reads the hot-path form, refusing another length or a check that is not UTF-8 (RS-32c).
+    pub fn from_hot(bytes: &[u8]) -> Result<ComponentActionRefusedPayload, String> {
+        let bytes: &[u8; HOT_PAYLOAD_BYTES] = bytes.try_into().map_err(|_| format!("RS-32c: the hot-path form is {HOT_PAYLOAD_BYTES} bytes, not {}", bytes.len()))?;
+        let padded = &bytes[2..];
+        let end = padded.iter().position(|&byte| byte == 0).unwrap_or(padded.len());
+        let check = std::str::from_utf8(&padded[..end]).map_err(|_| "RS-32c: the check is not UTF-8".to_owned())?.to_owned();
+        Ok(ComponentActionRefusedPayload { action: bytes[0], violations: bytes[1], check })
+    }
+
+    /// Reads a delivered event's payload in either form: the object, or the array of byte
+    /// values the drain makes of a hot-path record (RS-34).
+    pub fn from_payload(payload: &serde_json::Value) -> Result<ComponentActionRefusedPayload, String> {
+        match payload {
+            serde_json::Value::Array(values) => {
+                let bytes = byte_values(values).ok_or_else(|| "RS-32c: the hot-path form holds byte values only".to_owned())?;
+                ComponentActionRefusedPayload::from_hot(&bytes)
+            }
+            serde_json::Value::Object(_) => serde_json::from_value(payload.clone()).map_err(|error| format!("RS-32c: {error}")),
+            _ => Err("RS-32c: a payload is an object or an array of bytes".to_owned()),
+        }
+    }
+}
 
 /// A fixed-size hot-path record: pre-resolved source and kind indices rather than
 /// strings, a `TimePoint`, a severity, and an inline payload.
@@ -281,7 +478,9 @@ impl EventSource {
     /// Whether this source root (KC-8) admits `source`: for a Provider's node, the
     /// node itself or a descendant on a segment boundary (SB-33); for a Sink's output
     /// or an Executor's Island, exactly itself. `kernel` and `unforeseen` are inside
-    /// no root, so a Module naming one is refused (RS-32, RS-33; item 3).
+    /// no root, so a Module naming one is refused (RS-32, RS-33; item 3). A `component`
+    /// is inside no root here: an Island's view admits its own placed components through
+    /// its member set (RS-32).
     fn covers(&self, source: &EventSource) -> bool {
         match (self, source) {
             // `radio/rx` covers `radio/rx/0` and not `radio/rxx` or `radio2` (SB-33).
@@ -324,6 +523,13 @@ pub(crate) struct Tagged {
     pub(crate) event: Event,
     pub(crate) row: usize,
     pub(crate) answer: Option<(ActionId, usize)>,
+}
+
+/// What one drain took: the bodies, and the strongest escalation raised by a drop that the same hold of the ring's lock
+/// saw, which reacts after the bodies (RS-36).
+pub(crate) struct Taken {
+    pub(crate) bodies: Vec<Tagged>,
+    pub(crate) escalation: Option<(EventKind, Reaction)>,
 }
 
 /// A control-path body waiting in the queue, with the row and kind index its handle resolved to.
@@ -462,6 +668,9 @@ pub struct EventCollector {
     /// an emitter is at the lock (the snapshot's forced-interleaving tests).
     #[cfg(test)]
     pre_lock_reached: AtomicU64,
+    /// Test only: called by every ordinary drain right after it took the ring's bodies, with no lock held, so a test can park a drain there while an emitter runs.
+    #[cfg(feature = "testing")]
+    drain_hook: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl EventCollector {
@@ -567,6 +776,8 @@ impl EventCollector {
             control: Mutex::new(Vec::new()),
             #[cfg(test)]
             pre_lock_reached: AtomicU64::new(0),
+            #[cfg(feature = "testing")]
+            drain_hook: Mutex::new(None),
         };
         // RS-32: on some platforms `Mutex` boxes its OS primitive at the first
         // lock, so the first `emit` would allocate once. Warm it here, at `prepare`,
@@ -634,8 +845,11 @@ impl EventCollector {
     }
 
     /// Raises the escalation flag when the reaction is `stop` or `abort`, for a body the
-    /// full ring drops (RS-36).
-    fn escalate(&self, kind: usize, severity: Severity) {
+    /// full ring drops (RS-36); a refusal the dispatch freeze caused raises none (NX-6).
+    fn escalate(&self, kind: usize, severity: Severity, payload: &[u8]) {
+        if is_frozen_dispatch_refusal(self.kinds[kind].as_str(), payload) {
+            return;
+        }
         let code = match self.reaction(kind, severity) {
             Reaction::Stop => 1,
             Reaction::Abort => 2,
@@ -656,16 +870,48 @@ impl EventCollector {
     ///
     /// Rule: RS-34, RS-35.
     pub fn drain(&self, at: TimePoint) -> Vec<Event> {
-        self.drain_tagged(at).into_iter().map(|t| t.event).collect()
+        self.drain_tagged(at).bodies.into_iter().map(|t| t.event).collect()
     }
 
     /// [`drain`](Self::drain) with each body's counter row and answer tag, which the delivery
-    /// bound decides on (RS-34a, RS-34b).
-    pub(crate) fn drain_tagged(&self, at: TimePoint) -> Vec<Tagged> {
+    /// bound decides on (RS-34a, RS-34b), and the escalation the same instant held.
+    ///
+    /// The ring's bodies, the drops since the last drain and the escalation flags are taken under
+    /// one hold of the ring's lock: a drop or a flag that a later emission adds belongs to a later
+    /// drain, which also takes the bodies queued before it, so a stopping body queued first reacts
+    /// before the stop of a drop that followed it (RS-36, KC-31).
+    pub(crate) fn drain_tagged(&self, at: TimePoint) -> Taken {
         // Each lock is held only for the copy, so an emitter never waits on the conversion.
-        let records = Self::take_records(&mut self.ring.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let records = Self::take_records(&mut ring);
+        let dropped = self.take_dropped(&ring);
+        let escalation = self.escalation();
+        drop(ring);
+        #[cfg(feature = "testing")]
+        self.reach_drain_hook();
         let queued = std::mem::take(&mut *self.control.lock().unwrap_or_else(|e| e.into_inner()));
-        self.tag(at, records, queued)
+        Taken { bodies: self.tag(at, records, queued, dropped), escalation }
+    }
+
+    /// Takes every kind's drops since the last drain. The ring's guard is the proof that the emitters
+    /// that add to them are held off.
+    fn take_dropped(&self, _ring: &Ring) -> Vec<u64> {
+        self.dropped.iter().map(|d| d.swap(0, Ordering::Relaxed)).collect()
+    }
+
+    /// Test only: installs the hook an ordinary drain calls after it took the ring's bodies.
+    #[cfg(feature = "testing")]
+    pub(crate) fn set_drain_hook(&self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        *self.drain_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// The hook is cloned out of its slot first, so a hook that parks never holds the slot's lock.
+    #[cfg(feature = "testing")]
+    fn reach_drain_hook(&self) {
+        let hook = self.drain_hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     /// Empties the ring into a vector, in queue order.
@@ -679,7 +925,7 @@ impl EventCollector {
 
     /// The drained bodies as events with their rows and tags, then one `EVENTS_DROPPED` per kind
     /// that dropped since the last drain.
-    fn tag(&self, at: TimePoint, records: Vec<EventRecord>, queued: Vec<Queued>) -> Vec<Tagged> {
+    fn tag(&self, at: TimePoint, records: Vec<EventRecord>, queued: Vec<Queued>, dropped: Vec<u64>) -> Vec<Tagged> {
         let mut out: Vec<Tagged> = records
             .into_iter()
             .map(|r| Tagged {
@@ -696,8 +942,7 @@ impl EventCollector {
             .collect();
         out.extend(queued.into_iter().map(|q| Tagged { row: q.row as usize, answer: q.answer.map(|id| (id, q.kind as usize)), event: q.event }));
         let dropped_kind = EventKind(EventKind::EVENTS_DROPPED.to_owned());
-        for (i, d) in self.dropped.iter().enumerate() {
-            let count = d.swap(0, Ordering::Relaxed);
+        for (i, count) in dropped.into_iter().enumerate() {
             if count > 0 {
                 // RS-35's invariant is stated "for every kind", so the meta-event is
                 // counted like any other body it is delivered beside (RS-33, RS-38).
@@ -734,23 +979,24 @@ impl EventCollector {
     /// bodies are converted and admitted under the ring's lock, which stalls a hot emitter once
     /// per Run. The identity of the two Kernel rows (`EVENTS_DROPPED`, `EVENTS_OMITTED`) and the
     /// seal assume one consumer: the one that holds the coordinator's `delivered` lock.
-    pub(crate) fn snapshot(&self, at: TimePoint, bound: &mut DeliveryBound, admit: &mut dyn FnMut(&mut DeliveryBound, Vec<Tagged>)) -> Vec<RowTally> {
+    pub(crate) fn snapshot(&self, at: TimePoint, bound: &mut DeliveryBound, admit: &mut dyn FnMut(&mut DeliveryBound, Taken)) -> Vec<RowTally> {
         self.snapshot_inner(at, bound, &mut || {}, admit)
     }
 
     /// [`snapshot`](Self::snapshot) with a hook that runs under the locks, before the drain.
     #[cfg(test)]
-    fn snapshot_with(&self, at: TimePoint, bound: &mut DeliveryBound, held: &mut dyn FnMut(), admit: &mut dyn FnMut(&mut DeliveryBound, Vec<Tagged>)) -> Vec<RowTally> {
+    fn snapshot_with(&self, at: TimePoint, bound: &mut DeliveryBound, held: &mut dyn FnMut(), admit: &mut dyn FnMut(&mut DeliveryBound, Taken)) -> Vec<RowTally> {
         self.snapshot_inner(at, bound, held, admit)
     }
 
-    fn snapshot_inner(&self, at: TimePoint, bound: &mut DeliveryBound, held: &mut dyn FnMut(), admit: &mut dyn FnMut(&mut DeliveryBound, Vec<Tagged>)) -> Vec<RowTally> {
+    fn snapshot_inner(&self, at: TimePoint, bound: &mut DeliveryBound, held: &mut dyn FnMut(), admit: &mut dyn FnMut(&mut DeliveryBound, Taken)) -> Vec<RowTally> {
         let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         let mut control = self.control.lock().unwrap_or_else(|e| e.into_inner());
         held();
         let records = Self::take_records(&mut ring);
-        let bodies = self.tag(at, records, std::mem::take(&mut *control));
-        admit(bound, bodies);
+        let dropped = self.take_dropped(&ring);
+        let taken = Taken { bodies: self.tag(at, records, std::mem::take(&mut *control), dropped), escalation: self.escalation() };
+        admit(bound, taken);
         bound.seal();
         self.tallies(&ring, &control)
     }
@@ -849,7 +1095,7 @@ impl EventCollector {
             // (KC-31), not a flag raised before its body arrives (design-notes §21). The flag
             // is raised under the ring's lock with the drop tallies, so a snapshot that counts
             // the drop also sees the flag.
-            self.escalate(handle.kind as usize, severity);
+            self.escalate(handle.kind as usize, severity, payload);
             drop(ring);
             return Ok(());
         }
@@ -870,7 +1116,14 @@ impl EventCollector {
     /// the counters, ring and queues stay here, and the view adds this instance's
     /// source root and one scope id of its own.
     pub fn view(self: &Arc<Self>, root: EventSource) -> Arc<dyn EventSink> {
-        Arc::new(SinkView { collector: Arc::clone(self), scope: next_scope(), root })
+        Arc::new(SinkView { collector: Arc::clone(self), scope: next_scope(), root, members: BTreeSet::new() })
+    }
+
+    /// [`view`](Self::view) for an Executor's Island: besides the Island itself it admits the
+    /// `component` source of each of `components`, the components the Island places and no
+    /// other (RS-32).
+    pub fn view_of_island(self: &Arc<Self>, island: IslandId, components: BTreeSet<Ident>) -> Arc<dyn EventSink> {
+        Arc::new(SinkView { collector: Arc::clone(self), scope: next_scope(), root: EventSource::Island { island }, members: components })
     }
 }
 
@@ -882,13 +1135,13 @@ struct SinkView {
     collector: Arc<EventCollector>,
     scope: u64,
     root: EventSource,
+    /// The components an Island root places, whose `component` sources it admits (RS-32); empty for every other root.
+    members: BTreeSet<Ident>,
 }
 
 impl EventSink for SinkView {
     fn resolve(&self, source: &EventSource, kind: &EventKind) -> Result<EventHandle, RunError> {
-        if !self.root.covers(source) {
-            return Err(RunError::EventSourceOutsideRoot { root: self.root.clone(), source: source.clone() });
-        }
+        self.check(source)?;
         Ok(self.collector.mint(self.scope, source, kind))
     }
 
@@ -911,10 +1164,17 @@ impl SinkView {
     /// Root-bound like `resolve` (MA-5, MA-9a): a Module's control event carries its own root
     /// or, for a Provider, a node below it; `kernel` and `unforeseen` are no Module's to name.
     fn check_root(&self, event: &Event) -> Result<(), RunError> {
-        if !self.root.covers(&event.source) {
-            return Err(RunError::EventSourceOutsideRoot { root: self.root.clone(), source: event.source.clone() });
+        self.check(&event.source)
+    }
+
+    /// The one admission decision (RS-32): the root covers the source, or an Island root's own
+    /// placed component names it.
+    fn check(&self, source: &EventSource) -> Result<(), RunError> {
+        let own_component = matches!((&self.root, source), (EventSource::Island { island: root }, EventSource::Component { island, component }) if root == island && self.members.contains(component));
+        if self.root.covers(source) || own_component {
+            return Ok(());
         }
-        Ok(())
+        Err(RunError::EventSourceOutsideRoot { root: self.root.clone(), source: source.clone() })
     }
 }
 
@@ -1136,6 +1396,11 @@ pub enum ActionTemplate {
         /// The resource, or the Run when absent.
         target: Option<Target>,
     },
+}
+
+/// NX-7's refusal of a `Command` or an `Emit` addressed to a component, one text for the schedule's `validate()` refusal and a Session's admission refusal (KC-24 step 3a).
+pub(crate) fn component_command_refusal(component: &Ident) -> String {
+    format!("NX-7: a component applies no Command or Emit, and {component} is a component")
 }
 
 impl ActionTemplate {
@@ -1399,15 +1664,57 @@ mod tests {
         Event { source: source.clone(), time: t(time), severity: Severity::Info, kind: k.clone(), payload: serde_json::json!([marker]) }
     }
 
-    /// What the coordinator does with each drained body when nothing ends the Run: the bound
-    /// decides; a first omission delivers its notice, which the bound admits as a delivered body.
+    #[test]
+    fn nx_06_only_the_exact_hot_layout_of_a_frozen_dispatch_refusal_takes_no_reaction() {
+        // NX-6: the exemption is decided from the body's content, on the exact RS-32c layout: 32 bytes, the check exactly `ezsdr.dispatch` and NUL padding after it, on the refusal kind.
+        let refused = EventKind::COMPONENT_ACTION_REFUSED;
+        let hot = |check: &str| ComponentActionRefusedPayload { action: 0, violations: 1, check: check.to_owned() }.to_hot();
+        assert!(is_frozen_dispatch_refusal(refused, &hot("ezsdr.dispatch")));
+        for lookalike in ["ezsdr.dispatch_x", "ezsdr.dispatc", "ezsdr.dispatch.", "ezsdr.input", ""] {
+            assert!(!is_frozen_dispatch_refusal(refused, &hot(lookalike)), "{lookalike:?}");
+        }
+        assert!(!is_frozen_dispatch_refusal(EventKind::PROCESSOR_DEADLINE_MISS, &hot("ezsdr.dispatch")), "another kind with the same bytes");
+        let exact = hot("ezsdr.dispatch");
+        assert!(!is_frozen_dispatch_refusal(refused, &exact[..31]) && !is_frozen_dispatch_refusal(refused, &exact[..14]), "a short body is not the layout `from_hot` reads");
+        let mut junk = exact;
+        junk[20] = b'x';
+        assert!(!is_frozen_dispatch_refusal(refused, &junk), "bytes after the check's NUL are not padding");
+        // The control side reads the delivered form through the same predicate: the array of the record's bytes, or the object, whose check may carry a NUL.
+        let event = |payload: serde_json::Value| Event { source: EventSource::Kernel {}, time: t(0), severity: Severity::Warning, kind: kind(refused), payload };
+        assert!(takes_no_reaction(&event(serde_json::json!(exact.to_vec()))));
+        assert!(takes_no_reaction(&event(serde_json::json!({ "action": 0, "violations": 1, "check": "ezsdr.dispatch" }))));
+        assert!(!takes_no_reaction(&event(serde_json::json!({ "action": 0, "violations": 1, "check": "ezsdr.dispatch\u{0}x" }))));
+        assert!(!takes_no_reaction(&event(serde_json::json!(exact[..31].to_vec()))), "a delivered array of another length is not a refusal body");
+        assert!(!takes_no_reaction(&event(serde_json::json!(junk.to_vec()))), "a delivered array with bytes after the check's NUL is not exempt, as the same record is not on a drop");
+    }
+
+    #[test]
+    fn rs_34a_components_of_one_island_have_rows_of_their_own() {
+        // Two budgeted components of one Island: each pair has its own counter row, so each has its own N (RS-34a).
+        let island = crate::id::IslandId::local(0);
+        let component = |name: &str| EventSource::Component { island, component: Ident::parse(name).expect("an Ident") };
+        let miss = kind(EventKind::PROCESSOR_DEADLINE_MISS);
+        let c = collector_of(&[(component("a"), miss.clone()), (component("b"), miss.clone())], 8);
+        let (row_a, row_b) = (row_of(&c, &component("a"), &miss), row_of(&c, &component("b"), &miss));
+        assert_ne!(row_a, row_b, "one row per component");
+        let mut b = c.bound(3);
+        assert_eq!(ask(&mut b, row_a, 8), [DELIVER, DELIVER, DELIVER, FIRST, LATER, LATER, LATER, LATER], "A: three delivered, then one announcement and four more omissions");
+        assert_eq!(b.omitted(row_a), 5);
+        assert_eq!(b.admit(row_b, None, false), DELIVER, "B's first body is delivered although A's row is full");
+        assert_eq!(b.omitted(row_b), 0);
+        let notice = c.omitted_notice(row_a, t(7)).event;
+        assert_eq!(notice.payload, serde_json::json!({ "source": component("a"), "kind": EventKind::PROCESSOR_DEADLINE_MISS }), "the notice names A's row");
+    }
+
     /// How many of the delivered bodies were credited to `row`.
     fn delivered_on(delivered: &[Tagged], row: usize) -> u64 {
         delivered.iter().filter(|body| body.row == row).count() as u64
     }
 
-    fn admit_all(c: &EventCollector, bound: &mut DeliveryBound, bodies: Vec<Tagged>, delivered: &mut Vec<Tagged>) {
-        for body in bodies {
+    /// What the coordinator does with each drained body when nothing ends the Run: the bound
+    /// decides; a first omission delivers its notice, which the bound admits as a delivered body.
+    fn admit_all(c: &EventCollector, bound: &mut DeliveryBound, taken: Taken, delivered: &mut Vec<Tagged>) {
+        for body in taken.bodies {
             match bound.admit(body.row, body.answer, false) {
                 Verdict::Deliver => delivered.push(body),
                 Verdict::Omit { first: false } => {}
@@ -1534,7 +1841,7 @@ mod tests {
                         std::thread::yield_now();
                     }
                 },
-                &mut |_, bodies| admitted += bodies.len(),
+                &mut |_, taken| admitted += taken.bodies.len(),
             );
             emitter.expect("held ran").join().expect("the emitter returns");
             tallies[row]
@@ -1550,7 +1857,7 @@ mod tests {
         let view = c.view(a.clone());
         view.emit_answer(ActionId(3), control_event(&a, &k, 0, 1)).expect("emits");
         view.emit_control(control_event(&a, &k, 0, 2)).expect("emits");
-        let drained = c.drain_tagged(t(1));
+        let drained = c.drain_tagged(t(1)).bodies;
         assert_eq!(drained.iter().map(|b| b.answer).collect::<Vec<_>>(), [Some((ActionId(3), c.kind_index[&k])), None], "the view keeps the answer's tag, and tags a control event with none");
     }
 
@@ -1563,7 +1870,7 @@ mod tests {
         let (tally, admitted) = cut_by_snapshot(&c, || c.emit(h, t(7), Severity::Info, &[0xA1]).expect("emits"), row);
         assert_eq!((tally.count, admitted), (0, 0), "the snapshot holds the ring's lock: neither the count nor the body is on its side");
         assert_eq!(c.counters()[row].count, 1);
-        let late = c.drain_tagged(t(1));
+        let late = c.drain_tagged(t(1)).bodies;
         assert_eq!(late.len(), 1, "the body is on the other side of the cut");
         assert_eq!(late[0].event.payload, serde_json::json!([0xA1]));
     }
@@ -1577,7 +1884,7 @@ mod tests {
         let (tally, admitted) = cut_by_snapshot(&c, || c.emit_control(control_event(&a, &k, 7, 0xB2)).expect("emits"), row);
         assert_eq!((tally.count, admitted), (0, 0), "the snapshot holds the queue's lock: neither the count nor the body is on its side");
         assert_eq!(c.counters()[row].count, 1);
-        let late = c.drain_tagged(t(1));
+        let late = c.drain_tagged(t(1)).bodies;
         assert_eq!((late.len(), late[0].answer), (1, None));
         assert_eq!(late[0].event.payload, serde_json::json!([0xB2]));
     }
@@ -1593,7 +1900,7 @@ mod tests {
         let (tally, admitted) = cut_by_snapshot(&c, || c.emit_answer(ActionId(5), control_event(&a, &k, 7, 0xC3)).expect("emits"), row);
         assert_eq!((tally.count, admitted), (0, 0), "the snapshot holds the queue's lock: neither the count nor the answer is on its side");
         assert_eq!(c.counters()[row].count, 1);
-        let late = c.drain_tagged(t(1));
+        let late = c.drain_tagged(t(1)).bodies;
         assert_eq!(late.len(), 1);
         assert_eq!(late[0].answer, Some((ActionId(5), c.kind_index[&k])), "the answer keeps its tag through the queue");
         assert_eq!(late[0].event.payload, serde_json::json!([0xC3]));

@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod beacon;
 pub mod experiments;
 pub mod layout;
+pub mod pdu_chain;
 pub mod responder;
 pub mod rig;

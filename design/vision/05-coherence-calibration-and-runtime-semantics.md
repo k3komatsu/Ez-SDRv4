@@ -171,7 +171,7 @@ ValidityMap     per-channel validity over the whole artifact
 Gap             { start_time, lost: optional count, cause }   cause from a closed set, derived from the flags
 ```
 
-Propagation of invalidity through Processors ("taint") is a documented convention for Processor authors, not a Kernel type. Executors propagate block flags by default whenever a component maps input blocks to output blocks one-to-one; where the mapping is not one-to-one (an FFT taints its whole output block, a FIR only a tail), the Processor author decides and documents it. There is no `Taint` type in the Kernel.
+Propagation of invalidity through Processors ("taint") is a documented convention for Processor authors, not a Kernel type. Executors propagate block flags by default whenever a component maps input blocks to output blocks one-to-one between sample-stream contracts (an output block of another contract carries no gap or burst flag, and a PDU none at all); where the mapping is not one-to-one (an FFT taints its whole output block, a FIR only a tail), the Processor author decides and documents it. There is no `Taint` type in the Kernel.
 
 A capture should be able to describe:
 
@@ -186,7 +186,7 @@ This information should propagate into Artifacts and Run provenance.
 
 SigMF interoperability should be considered for captured IQ datasets.
 
-Normative: [design/02-stream-contract.md](../02-stream-contract.md), rules SC-30…SC-32; [design/10-host-data-path.md](../10-host-data-path.md), rule HD-15.
+Normative: [design/02-stream-contract.md](../02-stream-contract.md), rules SC-30…SC-32, SC-33, SC-34; [design/05-module-api.md](../05-module-api.md), rule MA-23; [design/10-host-data-path.md](../10-host-data-path.md), rule HD-15.
 
 ---
 
@@ -235,7 +235,7 @@ Event storms and event-queue loss must themselves be observable.
 
 An Event carries a node-qualified source, a TimePoint in a named domain, a severity, a kind and a schema-versioned payload. The hot path emits a fixed-size record with at most 32 bytes inline and allocates nothing. The bytes are the owning Vocabulary's layout, which it also decodes; the Kernel counts and queues them without interpreting them (`radio.RX_OVERFLOW` is the first, RM-24). Every `(source, kind)` pair reachable in the plan has a **never-dropping counter**, incremented before the body is queued. Bodies travel through a bounded ring and are dropped, not sampled, when it is full; each drain emits, outside the ring, one `EVENTS_DROPPED { kind, count }` per kind that dropped, so every counter equals the delivered bodies plus the reported drops and the omissions the Manifest reports, and a ten-minute Run with thirty thousand overflows through a queue of four thousand records thirty thousand, not four thousand. A kind whose reaction is `stop` or `abort` also raises an escalation flag that survives a dropped body.
 
-A Run delivers at most N ordinary bodies of each counter row (1 000 unless its profile asks for up to 100 000): the later ones are counted, still reacted to, and told once per row by `EVENTS_OMITTED`; the first answer per Action and kind to an Action the Session or the schedule dispatched, and the drained body that ends the Run, are delivered besides. The Kernel registers only the kinds it emits or owns the policy for — `EVENTS_DROPPED`, `EVENTS_OMITTED`, `LINK_BACKPRESSURE`, `PROCESSOR_DEADLINE_MISS`, `DEVICE_LOST`, `STEP_LIVELOCK` — and every other kind is registered by its Vocabulary or Module.
+A Run delivers at most N ordinary bodies of each counter row (1 000 unless its profile asks for up to 100 000): the later ones are counted, still reacted to, and told once per row by `EVENTS_OMITTED`; the first answer per Action and kind to an Action the Session or the schedule dispatched, and the drained body that ends the Run, are delivered besides. The Kernel registers only the kinds it emits or owns the policy for — `EVENTS_DROPPED`, `EVENTS_OMITTED`, `LINK_BACKPRESSURE`, `PROCESSOR_DEADLINE_MISS`, `COMPONENT_ACTION_REFUSED`, `DEVICE_LOST`, `STEP_LIVELOCK` — and every other kind is registered by its Vocabulary or Module.
 
 Normative: [design/04-run-and-session.md](../04-run-and-session.md), rules RS-27…RS-36.
 

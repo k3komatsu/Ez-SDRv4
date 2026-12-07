@@ -1619,6 +1619,7 @@ mod tests {
     use ezsdr_radio::staging::{DeviceChain, Recovery};
     use ezsdr_radio::timeline::Channels;
 
+    mod b10;
     mod c2;
     mod e1;
     mod e2a;

@@ -75,6 +75,7 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     "burst_record"          => crate::stream::BurstRecord,
     // Spec and binding (SB-9, SB-21).
     "experiment_spec"       => crate::spec::ExperimentSpec,
+    "session_spec"          => crate::session::SessionSpec,
     "binding_profile"       => crate::binding::BindingProfile,
     "admission_result"      => crate::binding::AdmissionResult,
     "violation"             => crate::binding::Violation,
@@ -105,6 +106,10 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     "action"                => crate::event::Action,
     "action_template"       => crate::event::ActionTemplate,
     "event"                 => crate::event::Event,
+    "processor_deadline_miss_payload" => crate::event::ProcessorDeadlineMissPayload,
+    "processor_deadline_miss_hot_payload" => crate::event::ProcessorDeadlineMissHotPayload,
+    "component_action_refused_payload" => crate::event::ComponentActionRefusedPayload,
+    "component_action_refused_hot_payload" => crate::event::ComponentActionRefusedHotPayload,
     "log_entry"             => crate::session::LogEntry,
     "lease"                 => crate::run::LeaseRecord,
     "policy"                => crate::policy::Policy,

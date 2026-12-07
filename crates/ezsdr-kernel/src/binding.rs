@@ -1,7 +1,7 @@
 //! The BindingProfile, the generic matcher and the admission-check hook —
 //! `03-spec-and-binding.md` SB-6…SB-8, SB-21…SB-36 (Vision §8, §31, §52).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,17 @@ pub struct BindingProfile {
     pub environment: BTreeMap<Namespace, serde_json::Value>,
 }
 
+/// The fragment `island` is in a plan: `island_<local>` (SB-22a, SB-39). Its numeric local id always forms an `Ident`.
+pub(crate) fn island_fragment(island: &IslandDecl) -> Ident {
+    Ident::parse(&format!("island_{}", island.id.local)).expect("an Island's numeric local id forms an Ident")
+}
+
+/// An `ezsdr.arm_order` entry's `before` and `after`, or `None` when the entry does not name both as strings: the one reading of the entry,
+/// by `plan()` (SB-39, which refuses the entry) and by [`BindingProfile::for_child_run`] (which leaves such a section alone).
+pub(crate) fn arm_order_entry(entry: &serde_json::Value) -> Option<(&str, &str)> {
+    Some((entry.get("before")?.as_str()?, entry.get("after")?.as_str()?))
+}
+
 /// Top-level fields a [`BindingProfile`] may carry (SB-21).
 pub const BINDING_TOP_LEVEL: &[&str] = &["version", "bindings", "authority", "placements", "environment"];
 
@@ -125,6 +136,32 @@ impl BindingProfile {
         check_version(doc)?;
         check_top_level(doc, BINDING_TOP_LEVEL)?;
         serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-21: {e}") })
+    }
+
+    /// The Kernel's rule for the profile of a child Run of a Session whose profile this is (EA-14; the server adopts it in stage F): the
+    /// Session's, minus what only the Session's own Run uses. Every output `feed` goes (the child's Spec declares its own outputs), and so
+    /// does every Island, with the binding of an Island's `executor`, every link placement that names a component an Island placed, at
+    /// either end, and every `ezsdr.arm_order` entry that names an Island's fragment at either end, whatever its other end. Everything
+    /// else, including every other `environment` section, is kept as it is. An `ezsdr.arm_order` whose shape is not an array of entries
+    /// naming `before` and `after` as strings is left alone, as is every identifier in it: the child's `plan` refuses it (SB-39). An order
+    /// that held only through a removed Island is not kept.
+    ///
+    /// Rule: RS-25a.
+    pub fn for_child_run(&self) -> BindingProfile {
+        let mut child = self.clone();
+        child.bindings.values_mut().for_each(|binding| binding.feed = None);
+        let islands = std::mem::take(&mut child.placements.islands);
+        let executors: BTreeSet<&Ident> = islands.iter().map(|island| &island.executor).collect();
+        let components: BTreeSet<&Ident> = islands.iter().flat_map(|island| island.components.iter().map(|placed| &placed.component)).collect();
+        let fragments: BTreeSet<String> = islands.iter().map(|island| island_fragment(island).to_string()).collect();
+        child.bindings.retain(|name, _| !executors.contains(name));
+        child.placements.links.retain(|link| !components.contains(&link.from.component) && !components.contains(&link.to.component));
+        if let Some(serde_json::Value::Array(entries)) = Namespace::parse("ezsdr.arm_order").ok().and_then(|ns| child.environment.get_mut(&ns)) {
+            if entries.iter().all(|entry| arm_order_entry(entry).is_some()) {
+                entries.retain(|entry| arm_order_entry(entry).is_some_and(|(before, after)| !fragments.contains(before) && !fragments.contains(after)));
+            }
+        }
+        child
     }
 
     /// One `environment` section, or `None`. The Kernel reads the five of
@@ -366,7 +403,13 @@ impl AdmissionCheckRegistry {
     }
 
     /// Registers a check (SB-29).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the check's section is one of [`KERNEL_SECTIONS`]: a registration is code, not a document, so a refusal there is a programming error (SB-29).
     pub fn register(&mut self, check: Arc<dyn AdmissionCheck>) {
+        let section = check.section();
+        assert!(!KERNEL_SECTIONS.contains(&section.as_str()), "SB-29: a check cannot be registered against the Kernel's section {section}");
         self.checks.push(check);
     }
 

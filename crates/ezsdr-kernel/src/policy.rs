@@ -48,7 +48,7 @@ pub struct EventKindDecl {
 
 /// Which kinds exist, who owns them and what each defaults to.
 ///
-/// The Kernel registers only the six it emits itself or owns the policy for; every
+/// The Kernel registers only the seven it emits itself or owns the policy for; every
 /// other kind is registered by the Vocabulary or Module that emits it, under that
 /// owner's namespace.
 ///
@@ -65,9 +65,9 @@ impl EventKindRegistry {
         EventKindRegistry::default()
     }
 
-    /// A registry holding the Kernel's six and nothing else. `EVENTS_OMITTED` continues;
-    /// `EVENTS_DROPPED` and `LINK_BACKPRESSURE` continue and mark the artifact,
-    /// `PROCESSOR_DEADLINE_MISS` marks the artifact, and `DEVICE_LOST` and `STEP_LIVELOCK`
+    /// A registry holding the Kernel's seven and nothing else. `EVENTS_OMITTED` and
+    /// `COMPONENT_ACTION_REFUSED` continue; `EVENTS_DROPPED` and `LINK_BACKPRESSURE` continue and
+    /// mark the artifact, `PROCESSOR_DEADLINE_MISS` marks the artifact, and `DEVICE_LOST` and `STEP_LIVELOCK`
     /// abort, both at `fatal` severity (RS-28).
     pub fn with_kernel_kinds() -> EventKindRegistry {
         let mut reg = EventKindRegistry::new();
@@ -79,6 +79,7 @@ impl EventKindRegistry {
             (EventKind::PROCESSOR_DEADLINE_MISS, Reaction::MarkArtifact, Severity::Warning),
             (EventKind::DEVICE_LOST, Reaction::Abort, Severity::Fatal),
             (EventKind::STEP_LIVELOCK, Reaction::Abort, Severity::Fatal),
+            (EventKind::COMPONENT_ACTION_REFUSED, Reaction::Continue, Severity::Warning),
         ] {
             reg.register(None, EventKindDecl { kind: kind(k), default, severity }).expect("the Kernel's own kinds do not collide");
         }

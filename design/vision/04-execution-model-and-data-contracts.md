@@ -103,15 +103,15 @@ The execution ABI — how a native, WASM or GPU component is invoked, how buffer
 
 ## Cycles
 
-A Reactor that receives a decoded packet and schedules a TxBurst forms a cycle through the radio. In v4.0 the graph has no Event or Action edges: every graph link is a `SampleStream` link, and a cycle of them is refused (a resource is one node). The Reactor's Action reaches the radio through the Kernel's Action path, which is not an edge of the graph, and Actions that cycle at one instant end in `STEP_LIVELOCK`. `SampleStream` edges never form cycles. Adaptive feedback inside a Processor (filter coefficients updated from its own output) is internal state, not graph structure.
+A Reactor that receives a decoded packet and schedules a TxBurst forms a cycle through the radio. In v4.0 the graph has no Event or Action edges: every graph link is a DataLink, a `SampleStream` or a PDU stream (§21), and a cycle of them is refused (a resource is one node). The Reactor's Action reaches the radio through the Kernel's Action path, which is not an edge of the graph, and Actions that cycle at one instant end in `STEP_LIVELOCK`. Graph links never form cycles. Adaptive feedback inside a Processor (filter coefficients updated from its own output) is internal state, not graph structure.
 
 Normative: [design/05-module-api.md](../05-module-api.md), rules MA-22, MA-30.
 
 ## Two kinds of deadline
 
-There are two kinds of deadline, and they are distinct types. A RelativeBudget is a processing time, measured in host time over each `step` of a component; it is always in `host.monotonic`, because a static descriptor cannot name a domain created at `prepare`. It is meant to be checked at run time on hardware only, a miss being a counted event, `PROCESSOR_DEADLINE_MISS`, bounded like every event row and not an end of the Run unless the Policy says so; no Executor checks it yet. An AbsoluteDeadline is a TxBurst or Command target in a device ClockDomain — for a TxBurst, the transmit stream's SampleClock — and a missed one follows the burst's late policy (§22). Admission does not compare budgets with block periods. Envelope checks compare absolute deadlines.
+There are two kinds of deadline, and they are distinct types. A RelativeBudget is a processing time, measured in host time over each `step` of a component; it is always in `host.monotonic`, because a static descriptor cannot name a domain created at `prepare`. It is checked at run time on hardware only (the device-paced classes), by the native Executor around each component's `step`, a miss being a counted event, `PROCESSOR_DEADLINE_MISS`, bounded like every event row and not an end of the Run unless the Policy says so; Simulation never checks it. An AbsoluteDeadline is a TxBurst or Command target in a device ClockDomain — for a TxBurst, the transmit stream's SampleClock — and a missed one follows the burst's late policy (§22). Admission does not compare budgets with block periods. Envelope checks compare absolute deadlines.
 
-Normative: [design/01-time-model.md](../01-time-model.md), rules TM-15, TM-21; [design/04-run-and-session.md](../04-run-and-session.md), rules RS-27, RS-49, RS-51; [design/02-stream-contract.md](../02-stream-contract.md), SC-23.
+Normative: [design/01-time-model.md](../01-time-model.md), rules TM-15, TM-21; [design/14-native-executor.md](../14-native-executor.md), rule NX-10; [design/04-run-and-session.md](../04-run-and-session.md), rules RS-27, RS-49, RS-51; [design/02-stream-contract.md](../02-stream-contract.md), SC-23.
 
 Multi-rate behaviour (a decimator producing fewer samples than it consumes) is the Executor's concern inside an Island; the Kernel only uses declared port rates for validation.
 
@@ -155,9 +155,9 @@ The graph model must not assume every edge carries raw IQ.
 
 Ports do not carry a closed enum of data kinds. A Port names a **DataContract**, and DataContracts live in an **open registry**:
 
-A Port is a name, a direction and a DataContract id, and nothing more. DataContracts live in an open registry under namespaced ids, each with fixed attributes and a declared `compatible_from` set, and the Kernel's only contract check is directional: a link is admissible when the producer's contract equals the consumer's or is in its `compatible_from`. The contracts available at v4.0 belong to the contracts Vocabulary — `ezsdr.stream.cf32` and `ezsdr.stream.sc16`, planar, each with its full-scale convention; `ezsdr.control` — and `pdu.*` and `tensor.*` contracts are added later without changing Port. The host-to-device wire format is never a Port contract.
+A Port is a name, a direction and a DataContract id, and nothing more. DataContracts live in an open registry under namespaced ids, each with fixed attributes and a declared `compatible_from` set, and the Kernel's only contract check is directional: a link is admissible when the producer's contract equals the consumer's or is in its `compatible_from`. The contracts available at v4.0 belong to the contracts Vocabulary — `ezsdr.stream.cf32` and `ezsdr.stream.sc16`, planar, each with its full-scale convention; `ezsdr.control`; `ezsdr.pdu.bytes`, a PDU (SC-34) — and `tensor.*` contracts are added later without changing Port. The host-to-device wire format is never a Port contract.
 
-Normative: [design/02-stream-contract.md](../02-stream-contract.md), rules SC-1…SC-5, SC-33.
+Normative: [design/02-stream-contract.md](../02-stream-contract.md), rules SC-1…SC-5, SC-33, SC-34.
 
 Tensor shape algebra, PDU framing rules and similar checks belong to the Executor or to a validation plugin of the Vocabulary that defines the contract. The Kernel does not become a type system.
 
@@ -238,7 +238,7 @@ The target is an AbsoluteDeadline in the transmit stream's SampleClock: a target
 
 Normative: [design/04-run-and-session.md](../04-run-and-session.md), rules RS-49, RS-51; [design/02-stream-contract.md](../02-stream-contract.md), rules SC-23, SC-23a, SC-23b, SC-26…SC-29a; [design/05-module-api.md](../05-module-api.md), MA-14.
 
-MockRadio applies the same policy with the same envelope, so a Reactor whose response leaves the device too little lead — counted from when the device delivered the samples it reacts to — fails in simulation as on hardware. Simulation charges a component no processing time of its own; a component's declared budget, once an Executor checks it at run time on hardware, is where that is exposed.
+MockRadio applies the same policy with the same envelope, so a Reactor whose response leaves the device too little lead — counted from when the device delivered the samples it reacts to — fails in simulation as on hardware. Simulation charges a component no processing time of its own; a component's declared budget, which the native Executor checks at run time on hardware (§19), is where that is exposed.
 
 A TxBurst is **one burst** of the TX stream (§23), and `repeat` is an attribute of the burst, not a stream of re-sent blocks.
 
@@ -266,9 +266,9 @@ A packet detected at sample offset `k` must retain a precise relationship to dev
 
 Every Radio, Processing, Host-I/O and Simulation contract exchanges sample data as `SampleBlock`s. The contract is normative: it says what a producer guarantees and what it is forbidden to do. v3 had no such contract; its UHD bridge discarded the receive error code and the receive timestamp, so overflows produced silently gapped, untimed arrays.
 
-A SampleBlock is an immutable, reference-counted header plus a buffer handle. The header holds the first sample's TimePoint in the stream's SampleClock, a length, a channel count, a per-channel validity mask, a direction, fixed-position flags — `GAP_BEFORE` with an optional lost count, `SEQ_DISCONTINUITY`, `RESTARTED`, `LATE`, `PARTIAL_CHANNELS`, `ALIGNMENT`, `START_OF_BURST`, `END_OF_BURST` — and the DataContract id; the block's constructor refuses an inconsistent header. The handle is a BufferRef naming a memory domain, whose kinds (host, pinned, GPU, …) are Vocabulary content: the Kernel compares domain identities and never dereferences a handle.
+A SampleBlock is an immutable, reference-counted header plus a buffer handle. The header holds the first sample's TimePoint (in the stream's SampleClock, for a sample-stream contract), a length, a channel count, a per-channel validity mask, a direction, fixed-position flags — `GAP_BEFORE` with an optional lost count, `SEQ_DISCONTINUITY`, `RESTARTED`, `LATE`, `PARTIAL_CHANNELS`, `ALIGNMENT`, `START_OF_BURST`, `END_OF_BURST` — and the DataContract id; the block's constructor refuses an inconsistent header. The handle is a BufferRef naming a memory domain, whose kinds (host, pinned, GPU, …) are Vocabulary content: the Kernel compares domain identities and never dereferences a handle.
 
-Normative: [design/02-stream-contract.md](../02-stream-contract.md), rules SC-6…SC-18 (blocks), SC-19…SC-22 (links), SC-23…SC-29a (transmit), SC-30…SC-32 (derivation).
+Normative: [design/02-stream-contract.md](../02-stream-contract.md), rules SC-6…SC-18 (blocks), SC-33, SC-34 (blocks of another contract), SC-19…SC-22 (links), SC-23…SC-29a (transmit), SC-30…SC-32 (derivation).
 
 The numbered rules below are cited by number; each is now stated by the rules it names.
 

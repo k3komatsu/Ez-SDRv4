@@ -1,6 +1,7 @@
 //! One Run from its documents to its sealed Manifest (KC-1…KC-45).
 
 mod admission;
+mod consumer_time;
 mod ending;
 mod paced;
 mod pipeline;
@@ -170,6 +171,20 @@ pub mod start_probe {
             }
         }
 
+        /// Installs the hook every ordinary drain of the Run's collector calls right after it took the ring's bodies, with no lock of the collector held (RS-36). It may park its thread; the drain holds the `delivered` lock while it is parked.
+        pub fn on_drain_taken(&self, hook: impl Fn() + Send + Sync + 'static) {
+            if let Some(collector) = self.0.upgrade().and_then(|shared| shared.collector.get().cloned()) {
+                collector.set_drain_hook(Arc::new(hook));
+            }
+        }
+
+        /// Installs the hook every call of RS-6 step 3's `drain_cleanup` makes as its first act (once per fragment, each on its own cleanup thread), before the first one joins the device-paced data thread, until the Run is gone. It may park its thread; the Run holds no lock while it runs.
+        pub fn on_drain_cleanup(&self, hook: impl Fn() + Send + Sync + 'static) {
+            if let Some(shared) = self.0.upgrade() {
+                *shared.drain_cleanup_hook.lock() = Some(Arc::new(hook));
+            }
+        }
+
         /// Installs the hook every performance of RS-6 step 1 calls at each [`FreezePoint`], on whichever thread performs it (the data thread, a cleanup step thread). It may park its thread; the Run holds no lock of the hook's while it runs.
         pub fn on_freeze(&self, hook: impl Fn(FreezePoint, FreezeReading) + Send + Sync + 'static) {
             if let Some(shared) = self.0.upgrade() {
@@ -246,6 +261,14 @@ pub mod start_probe {
 
     pub(super) fn reach_cut_done(shared: &Shared) {
         let hook = shared.cut_done_hook.lock().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub(super) fn reach_drain_cleanup(shared: &Shared) {
+        // The Arc is cloned out of the slot first, so a hook that parks never holds the slot's lock.
+        let hook = shared.drain_cleanup_hook.lock().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -486,18 +509,39 @@ fn start_parsed(
 /// Derives and starts an implicit Session Spec after validating the Lease (KC-1, KC-35);
 /// `initial` enters the Spec's `requires` before it is hashed (RS-12).
 pub fn connect(profile_doc: &serde_json::Value, initial: &crate::session::InitialRequests, assembly: Assembly, lease: Lease) -> Result<RunHandle, SpecError> {
+    connect_session_spec(profile_doc, initial, None, assembly, lease)
+}
+
+/// [`connect`] with a `session_spec`: the Session's graph, inputs, policies and extensions are merged into the derived Spec before it is hashed (KC-1, RS-12,
+/// SB-22c). `None` is the implicit Spec unchanged, byte for byte. A `session_spec` that does not parse is an `Err` with no Run; every other refusal of
+/// the merged Spec (a name collision, an Island and a component that do not match, an input without bytes) is a started Run that failed, with its Manifest.
+pub fn connect_session_spec(
+    profile_doc: &serde_json::Value,
+    initial: &crate::session::InitialRequests,
+    session_spec: Option<&serde_json::Value>,
+    assembly: Assembly,
+    lease: Lease,
+) -> Result<RunHandle, SpecError> {
     let profile = BindingProfile::from_json(profile_doc)?;
     lease.validate().map_err(|e| SpecError::Structural { reason: format!("KC-1: RS-21: {e}") })?;
+    let fragment = session_spec.map(crate::session::SessionSpec::from_json).transpose()?.unwrap_or_default();
     let providers: BTreeMap<Ident, &dyn Provider> = assembly.providers.iter().map(|(name, provider)| (name.clone(), &**provider)).collect();
     let sinks: BTreeMap<Ident, &dyn Sink> = assembly.sinks.iter().map(|(name, sink)| (name.clone(), &**sink)).collect();
     let spec = state::contain_all(|| crate::session::implicit_spec(&profile, &assembly.registry, &providers, &sinks, initial))
         .map_err(|_| SpecError::Structural { reason: "KC-30: a Module panicked during validate".to_owned() })??;
     drop((providers, sinks));
+    let spec = crate::session::merge_session_spec(spec, &fragment, &assembly.registry);
     let (spec_section, binding_section) = sections(&spec, &profile, assembly.spec_source.clone())?;
+    Ok(start_session(spec, profile, (spec_section, binding_section), assembly, lease))
+}
+
+/// Starts a Session Run from its parsed documents' sections (KC-1).
+fn start_session(spec: ExperimentSpec, profile: BindingProfile, sections: (crate::manifest::SpecSection, crate::manifest::BindingSection), assembly: Assembly, lease: Lease) -> RunHandle {
+    let (spec_section, binding_section) = sections;
     let mut run = pipeline::assemble(RunKind::Session, spec, spec_section, profile, binding_section, assembly, lease);
     run.pipeline();
     run.settle();
-    Ok(run)
+    run
 }
 
 /// The Manifest's `spec` and `binding` sections of the parsed documents (KC-45, RS-45).

@@ -25,6 +25,19 @@ fn host_budget() -> Duration {
     Duration::from_nanos(DEFAULT_HOST_BUDGET_NS as u64)
 }
 
+/// Where the data thread is (RS-6 step 3, KC-46): `Running` until a `join` has returned.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DataState {
+    Idle,
+    Running,
+    Joined,
+}
+
+/// Whether the data thread has stopped stepping: it never ran, or a `join` returned. A cleanup step that calls or stops an instance the data thread steps requires it (RS-6 steps 3 and 4).
+pub(super) fn data_thread_ended(shared: &Shared) -> bool {
+    *shared.data_state.lock() != DataState::Running
+}
+
 pub(super) struct DataThread {
     stop: Arc<AtomicBool>,
     handle: JoinHandle<()>,
@@ -35,7 +48,10 @@ pub(super) fn start_data_thread(shared: &Arc<Shared>) {
     let stop = Arc::new(AtomicBool::new(false));
     let (thread_shared, thread_stop) = (shared.clone(), stop.clone());
     match std::thread::Builder::new().name("ezsdr-data".to_owned()).spawn(move || run(thread_shared, thread_stop)) {
-        Ok(handle) => *shared.data.lock() = Some(DataThread { stop, handle }),
+        Ok(handle) => {
+            *shared.data_state.lock() = DataState::Running;
+            *shared.data.lock() = Some(DataThread { stop, handle });
+        }
         Err(error) => {
             super::ending::request(shared, Termination::Failed { stage: crate::run::Stage::Run, reason: format!("KC-46: the data thread could not start: {error}") }, CleanupMode::Abort);
         }
@@ -53,6 +69,7 @@ pub(super) fn stop_data_thread(shared: &Shared) {
     data.stop.store(true, Ordering::Release);
     data.handle.thread().unpark();
     let _ = data.handle.join();
+    *shared.data_state.lock() = DataState::Joined;
 }
 
 fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {

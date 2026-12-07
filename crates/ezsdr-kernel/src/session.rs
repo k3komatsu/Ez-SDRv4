@@ -492,14 +492,71 @@ pub fn implicit_spec(
             return Err(SpecError::Structural { reason: format!("RS-12: initial requests name {name}, which is no Provider resource") });
         }
         for key in requests.keys() {
-            if let Some(v) = registry.vocabulary_of(key)
-                && !spec.requirements.vocabularies.iter().any(|r| r.id == v.id)
-            {
-                spec.requirements.vocabularies.push(crate::spec::VocabularyReq { id: v.id.clone(), major: v.version.major });
-            }
+            declare_vocabulary_of(&mut spec, registry, key);
         }
     }
     Ok(spec)
+}
+
+/// Declares, once, the Vocabulary that declares `key`, at its registered major, so `validate` judges the key like any other (RS-12, SB-11).
+fn declare_vocabulary_of(spec: &mut ExperimentSpec, registry: &ModuleRegistry, key: &Key) {
+    if let Some(v) = registry.vocabulary_of(key)
+        && !spec.requirements.vocabularies.iter().any(|r| r.id == v.id)
+    {
+        spec.requirements.vocabularies.push(crate::spec::VocabularyReq { id: v.id.clone(), major: v.version.major });
+    }
+}
+
+// ---------------------------------------------------------------- the session_spec
+
+/// What a Session adds to its implicit Spec at `connect`: the four Spec members a Session may state, in one closed document (RS-12a, KC-1). It carries
+/// no `resources`, `schedule`, `outputs` or `requirements` (the derivation owns the first three; `requirements` follows from the keys), and no placement
+/// (SB-13): an Island is the BindingProfile's.
+///
+/// Rule: RS-12a, SB-22c.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSpec {
+    /// Mandatory positive integer, as a Spec's (SB-10).
+    pub version: u32,
+    /// Components and links (SB-15).
+    #[serde(default)]
+    pub graph: crate::spec::SpecGraph,
+    /// Artifacts the Session's components transmit, verified like a Spec's (SB-20a, KC-9).
+    #[serde(default)]
+    pub inputs: Vec<crate::manifest::ArtifactRef>,
+    /// Failure and coercion tables (SB-18, SB-19).
+    #[serde(default)]
+    pub policies: crate::spec::SpecPolicies,
+    /// Namespaced opaque content (SB-20).
+    #[serde(default)]
+    pub extensions: BTreeMap<Namespace, serde_json::Value>,
+}
+
+const SESSION_SPEC_TOP_LEVEL: &[&str] = &["version", "graph", "inputs", "policies", "extensions"];
+
+impl SessionSpec {
+    /// Parses a `session_spec` document as a Spec is parsed: the version (SB-10), the closed top-level set (SB-9), the placement scan (SB-13), then the shapes.
+    pub fn from_json(doc: &serde_json::Value) -> Result<SessionSpec, SpecError> {
+        crate::spec::check_version(doc)?;
+        crate::spec::check_top_level(doc, SESSION_SPEC_TOP_LEVEL)?;
+        crate::spec::check_no_placement(doc)?;
+        serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })
+    }
+}
+
+/// Puts the `session_spec`'s members into the derived Spec (SB-22c): `graph`, `inputs`, `policies` and `extensions` as stated, and the Vocabulary of every
+/// `policies.coercion` key declared once beside the initial requests' (RS-12). No check of its own: a name collision is `validate`'s (SB-22a), an Island
+/// that places no component or a component placed twice is `plan`'s (MA-39), an input without bytes is KC-9's.
+pub(crate) fn merge_session_spec(mut spec: ExperimentSpec, fragment: &SessionSpec, registry: &ModuleRegistry) -> ExperimentSpec {
+    spec.graph = fragment.graph.clone();
+    spec.inputs = fragment.inputs.clone();
+    spec.policies = fragment.policies.clone();
+    spec.extensions = fragment.extensions.clone();
+    for key in fragment.policies.coercion.keys() {
+        declare_vocabulary_of(&mut spec, registry, key);
+    }
+    spec
 }
 
 // ---------------------------------------------------------------- tests

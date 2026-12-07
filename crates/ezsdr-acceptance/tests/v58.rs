@@ -72,8 +72,13 @@ fn v58_10_experiments_name_no_mock_type() {
     let sources = [
         ("experiments.rs", include_str!("../src/experiments.rs"), &["use ezsdr_kernel", "use serde_json", "use std"][..]),
         ("responder.rs", include_str!("../src/responder.rs"), &["use ezsdr_kernel", "use ezsdr_exec_native", "use serde_json", "use std"][..]),
+        ("beacon.rs", include_str!("../src/beacon.rs"), &["use ezsdr_kernel", "use ezsdr_exec_native", "use serde_json", "use std"][..]),
+        ("pdu_chain.rs", include_str!("../src/pdu_chain.rs"), &["use ezsdr_kernel", "use ezsdr_exec_native", "use ezsdr_hostmem", "use serde_json", "use std"][..]),
     ];
     for (file, source, allowed) in sources {
+        // The chain's detector and Reactor reuse the responder's helpers: a path to another piece of application logic, not to the rig.
+        let source = source.replace("crate::responder::", "responder::");
+        let source = source.as_str();
         // `crate::` and `super::` would reach the rig, which builds the simulated radios
         // (Review G, P2-4).
         for forbidden in ["mock", "Mock", "x310", "ideal", "sim-engine", "sim_engine", "ezsdr_mock_radio", "pub use", "crate::", "super::"] {

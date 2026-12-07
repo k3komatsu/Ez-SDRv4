@@ -157,6 +157,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         configuration: Locked::new(BTreeMap::new()),
         next_action: AtomicU64::new(1),
         frozen: AtomicBool::new(false),
+        wakes_cancelled: AtomicBool::new(false),
         delivered: Locked::new(Delivered { events: Vec::new(), bound: None, rows: Vec::new() }),
         marks: Locked::new(Vec::new()),
         end: Locked::new(None),
@@ -175,6 +176,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         store: Arc::new(Mutex::new(assembly.inputs.into_iter().map(|(hash, bytes)| (hash, Arc::from(bytes))).collect())),
         admission: Locked::serial(Which::Admission, ()),
         data: Locked::new(None),
+        data_state: Locked::new(super::paced::DataState::Idle),
         wake_pending: Arc::new(AtomicU64::new(0)),
         wake_next: AtomicU64::new(0),
         wake_list: Locked::new(WakeList::default()),
@@ -187,6 +189,8 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         cut_hook: Locked::new(None),
         #[cfg(feature = "testing")]
         cut_done_hook: Locked::new(None),
+        #[cfg(feature = "testing")]
+        drain_cleanup_hook: Locked::new(None),
         #[cfg(feature = "testing")]
         drains_completed: AtomicU64::new(0),
         #[cfg(feature = "testing")]
@@ -547,6 +551,22 @@ impl RunHandle {
             let source = self.shared.source_root(instance, &self.shared.first_fragment(instance));
             pairs.insert((source, device_lost.clone()));
         }
+        // RS-34a: every placed component has a counter row of its own for the actions its Executor
+        // drops (NX-6), whatever the class, and a budgeted one has another for its deadline misses in a
+        // device-paced class, the only place its Executor checks the budget (NX-10); a pair not planned would
+        // share RS-33's fallback row.
+        let refused = EventKind::parse(EventKind::COMPONENT_ACTION_REFUSED).expect("Kernel event kind");
+        let miss = EventKind::parse(EventKind::PROCESSOR_DEADLINE_MISS).expect("Kernel event kind");
+        for (component, fragment) in &routing.island_of {
+            let Some(island) = routing.islands.get(fragment) else {
+                continue;
+            };
+            pairs.insert((EventSource::Component { island: *island, component: component.clone() }, refused.clone()));
+            let budgeted = self.shared.ctx.spec.graph.components.get(component).is_some_and(|c| c.timing.budget.is_some());
+            if budgeted && self.shared.device_paced() {
+                pairs.insert((EventSource::Component { island: *island, component: component.clone() }, miss.clone()));
+            }
+        }
         for kind in EventKind::kernel_kinds() {
             pairs.insert((EventSource::Kernel {}, kind));
         }
@@ -608,9 +628,17 @@ impl RunHandle {
                 run: self.shared.ctx.id.clone(),
                 source: source.clone(),
                 class: plan_class,
-                time: self.shared.time.clone(),
+                // #135, KC-24b: `!device_paced()` is the Simulation class, since KC-2 refuses RealtimeEmulation. A Simulation Run's Executors and Sinks book their wakes through the coordinator's hold; every other Module, and every Module of a device-paced Run, has the Authority's handle itself.
+                time: if !plan_class.device_paced() && matches!(fragment.role, crate::module_api::Role::Executor | crate::module_api::Role::Sink) {
+                    Arc::new(super::consumer_time::ConsumerTime::new(self.shared.time.clone(), Arc::downgrade(&self.shared)))
+                } else {
+                    self.shared.time.clone()
+                },
                 clocks: self.shared.ctx.clocks.clone(),
-                events: collector.view(source),
+                events: match &island {
+                    Some(island) => collector.view_of_island(island.id, components.keys().cloned().collect()),
+                    None => collector.view(source),
+                },
                 actions: self.shared.queue(instance).clone(),
                 actions_out: submitter.clone(),
                 environment: self.shared.ctx.environment.clone(),
@@ -995,7 +1023,11 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
         let reference = if let Some(existing) = run.inputs.iter().find(|input| input.hash == hash) {
             existing.clone()
         } else {
-            let id = Ident::parse(&format!("input_{}", run.inputs.len())).expect("generated input id is valid");
+            // KC-28 step 2: an ingest takes the first `input_<n>` (n from the held count upward) that neither the sealed Spec's declared inputs nor an earlier ingest uses,
+            // whether or not hash dedup kept a declared input in `run.inputs`.
+            let taken = |name: &str| run.inputs.iter().chain(run.shared.ctx.spec.inputs.iter()).any(|input| input.id.as_str() == name);
+            let id = (run.inputs.len()..).map(|n| format!("input_{n}")).find(|name| !taken(name)).expect("an unbounded range has a free name");
+            let id = Ident::parse(&id).expect("generated input id is valid");
             let reference = crate::manifest::ingest_input(id, Namespace::parse("ezsdr.input").expect("input namespace is valid"), format!("mem:{hash}"), bytes);
             run.inputs.push(reference.clone());
             reference

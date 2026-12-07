@@ -3,7 +3,7 @@
 use std::cmp::Ordering::{Equal, Less};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::binding::{AdmissionResult, BindingProfile, CheckStage, Violation, satisfies, satisfies_applied};
+use crate::binding::{AdmissionResult, BindingProfile, CheckStage, Violation, island_fragment, satisfies, satisfies_applied};
 use crate::module_api::ModuleError;
 use crate::spec::{CapabilityValue, Constraint, ExperimentSpec, Ident, Key, Namespace, Scalar, Value};
 
@@ -70,13 +70,7 @@ pub(super) fn collect_prepare(
         }
     }
     // Authority fragments have no lifecycle (MA-2); every other fragment reports.
-    let expected: BTreeSet<_> = spec
-        .resources
-        .keys()
-        .cloned()
-        .chain(spec.outputs.iter().map(|output| output.id.clone()))
-        .chain(profile.placements.islands.iter().map(|island| Ident::parse(&format!("island_{}", island.id.local)).expect("an Island's numeric local id forms an Ident")))
-        .collect();
+    let expected: BTreeSet<_> = spec.resources.keys().cloned().chain(spec.outputs.iter().map(|output| output.id.clone())).chain(profile.placements.islands.iter().map(island_fragment)).collect();
     let violations: Vec<Violation> = expected
         .iter()
         .filter(|fragment| !ok.contains_key(*fragment))

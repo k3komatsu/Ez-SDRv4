@@ -33,7 +33,7 @@ impl RunHandle {
         let outcome = run_cleanup(Arc::new(Ops { shared: self.shared.clone() }), &order, request.mode, &|| {
             self.shared.end.lock().as_ref().is_some_and(|end| end.mode == CleanupMode::Abort).then_some(CleanupMode::Abort)
         });
-        // Step 3 joined the data thread; a Run with no fragment never ran step 3.
+        // Step 3 joined the data thread, unless a worker RS-8a abandoned took the join: then this returns at once, the thread may still run and the Manifest is assembled without its end. A Run with no fragment never ran step 3.
         super::paced::stop_data_thread(&self.shared);
         self.shared.closing.store(true, Ordering::Release);
         self.lease.released = true;
@@ -304,9 +304,12 @@ impl Ops {
         let pending: Vec<_> = self.shared.scheduled.lock().drain(..).chain(wake).collect();
         // Every handle is tried: `scheduled` is already drained, so stopping at
         // one panic would leave the rest neither cancelled nor kept. The panics
-        // are reported together (F25).
+        // are reported together (F25). `wakes_cancelled` is set only when every cancel returned: one that panicked may have left its wake pending in the Authority, and the Simulation drain must not advance to it (KC-24b).
         let total = pending.len();
         let panicked = pending.into_iter().filter(|handle| self.shared.cancel(*handle).is_err()).count();
+        if last && panicked == 0 {
+            self.shared.wakes_cancelled.store(true, Ordering::Release);
+        }
         #[cfg(feature = "testing")]
         super::start_probe::reach_freeze(&self.shared, super::start_probe::FreezePoint::Done);
         if panicked > 0 {
@@ -334,6 +337,10 @@ impl CleanupOps for Ops {
                 let Some(instance) = self.routed(fragment) else {
                     return Ok(());
                 };
+                // RS-6 step 4: it stops and cleans a consumer step 3 did not reach; never while the data thread may still step it.
+                if matches!(instance, Inst::Sink(_) | Inst::Executor(_)) && !super::paced::data_thread_ended(&self.shared) {
+                    return Err(crate::module_api::ModuleError::rejected("RS-6 step 3: the join of the data thread has not returned"));
+                }
                 let mut done = self.shared.done.lock();
                 if !done.insert((step as u8, instance)) {
                     return Ok(());
@@ -394,7 +401,11 @@ impl CleanupOps for Ops {
                 result
             }
             CleanupStep::DrainAndStopConsumers => {
-                let drain_owner = super::stepping::drain_cleanup(&self.shared);
+                let drain_owner = match super::stepping::drain_cleanup(&self.shared) {
+                    Ok(owner) => owner,
+                    // Only a consumer's fragment records it: a Provider's step 3 touches nothing the data thread steps.
+                    Err(error) => return if matches!(self.routed(fragment), Some(Inst::Executor(_) | Inst::Sink(_))) { Err(error) } else { Ok(()) },
+                };
                 if drain_owner && self.shared.closing.load(Ordering::Acquire) {
                     return Ok(());
                 }

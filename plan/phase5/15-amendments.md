@@ -162,10 +162,10 @@ The list is [`tools/mutations.json`](tools/mutations.json), run with `python3 pl
 | E04 | KE-1 `inputs` missing from the top-level set | `ezsdr-kernel` | `sb_09_inputs_is_a_top_level_field` |
 | E05 | KE-2 no waveform check at admission | `ezsdr-kernel` | `ke_02_a_module_burst_must_name_a_run_input` |
 | E06 | KE-2 the stored length is not compared | `ezsdr-kernel` | `ke_02_a_module_burst_must_name_a_run_input` |
-| E07 | NX-6 every refusal fails the step | `ezsdr-exec-native` | `nx_06_a_refusal_because_the_run_is_ending_is_not_a_failure` |
-| E08 | NX-6 every refusal fails the step, end to end | `ezsdr-exec-native` | `ke_03_a_decision_after_the_stop_is_not_an_abort` |
-| E09 | NX-6 any Run-ending check in a refusal drops it | `ezsdr-exec-native` | `nx_06_any_other_refusal_fails_the_step` |
-| E10 | NX-6 every refusal is dropped | `ezsdr-exec-native` | `nx_06_any_other_refusal_fails_the_step` |
+| E07 (withdrawn, Phase 10 C′-2) | NX-6 every refusal fails the step | `ezsdr-exec-native` | `nx_06_a_refusal_because_the_run_is_ending_is_not_a_failure` |
+| E08 (withdrawn, Phase 10 C′-2) | NX-6 every refusal fails the step, end to end | `ezsdr-exec-native` | `ke_03_a_decision_after_the_stop_is_not_an_abort` |
+| E09 (withdrawn, Phase 10 C′-2) | NX-6 any Run-ending check in a refusal drops it | `ezsdr-exec-native` | `nx_06_any_other_refusal_fails_the_step` |
+| E10 (withdrawn, Phase 10 C′-2) | NX-6 every refusal is dropped | `ezsdr-exec-native` | `nx_06_any_other_refusal_fails_the_step` |
 | E11 | NX-3 the implementation hash is not compared | `ezsdr-exec-native` | `nx_03_a_component_is_loaded_by_its_impl_identity` |
 | E12 | NX-3 the implementation kind is not compared | `ezsdr-exec-native` | `nx_03_a_component_is_loaded_by_its_impl_identity` |
 | E13 | NX-4 a component receives every link end of the Island | `ezsdr-exec-native` | `nx_04_prepare_cases` |

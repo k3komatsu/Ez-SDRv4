@@ -103,6 +103,7 @@ pub struct SimAuthority {
     next_wakeup_calls: Arc<AtomicUsize>,
     next_wakeup_after_gate_returned: AtomicBool,
     panic_next_wakeup: bool,
+    wakeup_domain: Option<ClockDomainId>,
 }
 
 impl SimAuthority {
@@ -128,6 +129,7 @@ impl SimAuthority {
                 next_wakeup_calls: Arc::new(AtomicUsize::new(0)),
                 next_wakeup_after_gate_returned: AtomicBool::new(false),
                 panic_next_wakeup: false,
+                wakeup_domain: None,
             },
             root,
         )
@@ -155,6 +157,12 @@ impl SimAuthority {
         self.next_wakeup_gate = Some(gate);
         self.next_wakeup_after_gate = Some(after_release);
         self.next_wakeup_probe = Some(probe.clone());
+        self
+    }
+
+    /// Makes its `next_wakeup` return its instants as ticks of `domain` instead of the primary root (MA-29).
+    pub fn waking_on(mut self, domain: ClockDomainId) -> SimAuthority {
+        self.wakeup_domain = Some(domain);
         self
     }
 
@@ -220,6 +228,10 @@ impl Authority for SimAuthority {
         let wakeup = self.inner.next_due().inspect(|t| {
             let _ = self.inner.advance_to(*t);
         });
+        let wakeup = match self.wakeup_domain {
+            Some(domain) => wakeup.map(|t| TimePoint::new(domain, t.ticks_in(t.domain()).unwrap_or(0))),
+            None => wakeup,
+        };
         if let Some(probe) = &self.next_wakeup_probe {
             let call = self.next_wakeup_calls.fetch_add(1, Ordering::SeqCst) + 1;
             probe.record(format!("a:next_wakeup_returned:{call}"));
@@ -705,6 +717,10 @@ impl SteppedProvider {
             if !matches!(&action, Action::UpdateParameter { .. }) {
                 self.probe.record(format!("id:{}:{}:{variant}", self.name, id.0));
             }
+            // The waveform the Kernel handed over, by its reference id (RS-44a).
+            if let Action::TxBurst { waveform, .. } = &action {
+                self.probe.record(format!("waveform:{}:{}", self.name, waveform.id));
+            }
             match action {
                 Action::UpdateParameter { key, value, .. } => {
                     let value = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_owned());
@@ -1017,6 +1033,8 @@ pub struct RecordingSink {
     actions: Option<Arc<dyn ActionReceiver>>,
     /// Every step waits on this gate first, so a test holds the thread that steps the Sink (the data thread, device-paced) before its drain.
     pub step_gate: Option<Gate>,
+    /// Books wakes through `ctx.time` (#135).
+    pub booker: Option<WakeBooker>,
 }
 
 impl RecordingSink {
@@ -1047,7 +1065,14 @@ impl RecordingSink {
             clock_spans: None,
             clocks: None,
             actions: None,
+            booker: None,
         }
+    }
+
+    /// Books wakes through `ctx.time` (#135, KC-46a).
+    pub fn booking(mut self, booker: WakeBooker) -> RecordingSink {
+        self.booker = Some(booker);
+        self
     }
 
     /// Every step waits on `gate` first.
@@ -1127,6 +1152,9 @@ impl Sink for RecordingSink {
     fn prepare(&mut self, f: &Fragment, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> {
         self.record(format!("prepare:{}", f.id));
         self.primary = Some(ctx.time.primary_root());
+        if let Some(booker) = &mut self.booker {
+            booker.prepare(&ctx.time);
+        }
         self.clocks = Some(ctx.clocks.clone());
         self.probe.record(format!("source:{}:{}", self.name, ctx.source));
         if self.view_checks {
@@ -1179,6 +1207,7 @@ impl Sink for RecordingSink {
             panic!("test: panic in sink step");
         }
         let mut progressed = self.always_progress | record_actions(&self.probe, &self.name, &self.actions);
+        let mut received_block = false;
         for link in &self.ins {
             while let Some((block, _)) = link.receive() {
                 let header = block.header().clone();
@@ -1186,7 +1215,11 @@ impl Sink for RecordingSink {
                 self.record(format!("block:{}", t.ticks_in(t.domain()).unwrap()));
                 self.received.push(header);
                 progressed = true;
+                received_block = true;
             }
+        }
+        if let Some(booker) = &mut self.booker {
+            booker.step(until, received_block);
         }
         Ok(StepOutcome { progressed })
     }
@@ -1247,6 +1280,104 @@ impl Sink for RecordingSink {
     }
 }
 
+/// When a consumer double books its wakes (#135, KC-46a).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BookOn {
+    /// In its first step.
+    FirstStep,
+    /// In the first step that received a block (a tail block, in a drain).
+    FirstBlock,
+}
+
+/// What a consumer double does with the `ctx.time` it was given: books wakes `deltas` primary-root ticks ahead of its step's `until` on its trigger, each with a callback that records
+/// `<name>:wake_fired:<tick>`; may cancel the n-th booking at once; and, with `reentrant`, its first callback books one more wake and cancels the last booking from inside the callback (MA-29).
+pub struct WakeBooker {
+    name: String,
+    probe: Probe,
+    on: BookOn,
+    deltas: Vec<i64>,
+    cancel: Option<usize>,
+    reentrant: bool,
+    time: Option<Arc<dyn TimeAuthority>>,
+    done: bool,
+    handles: Arc<Mutex<Vec<ScheduleHandle>>>,
+}
+
+impl WakeBooker {
+    /// A booker that books `deltas` on `on`.
+    pub fn new(name: &str, probe: &Probe, on: BookOn, deltas: &[i64]) -> WakeBooker {
+        WakeBooker { name: name.to_owned(), probe: probe.clone(), on, deltas: deltas.to_vec(), cancel: None, reentrant: false, time: None, done: false, handles: Arc::default() }
+    }
+
+    /// Cancels the `index`-th booking right after the last one.
+    pub fn cancelling(mut self, index: usize) -> WakeBooker {
+        self.cancel = Some(index);
+        self
+    }
+
+    /// The first wake's callback books one more wake 5 ticks later and cancels the last booking, from inside the callback.
+    pub fn reentrant(mut self) -> WakeBooker {
+        self.reentrant = true;
+        self
+    }
+
+    /// Keeps the Run's time handle (from `prepare`).
+    pub fn prepare(&mut self, time: &Arc<dyn TimeAuthority>) {
+        self.time = Some(time.clone());
+    }
+
+    /// The cell the booked handles go into, kept by a test before the double moves into the Run.
+    pub fn handle_cell(&self) -> Arc<Mutex<Vec<ScheduleHandle>>> {
+        self.handles.clone()
+    }
+
+    /// The handles booked so far.
+    pub fn handles(&self) -> Vec<ScheduleHandle> {
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Called from `step`; books once, when the trigger holds.
+    pub fn step(&mut self, until: TimePoint, received_block: bool) {
+        let triggered = match self.on {
+            BookOn::FirstStep => true,
+            BookOn::FirstBlock => received_block,
+        };
+        if self.done || !triggered {
+            return;
+        }
+        self.done = true;
+        let time = self.time.clone().expect("prepared");
+        let root = time.primary_root();
+        let now = until.ticks_in(root).expect("a primary-root step");
+        for (index, delta) in self.deltas.iter().enumerate() {
+            let (name, probe, handles, inner_time) = (self.name.clone(), self.probe.clone(), self.handles.clone(), time.clone());
+            let reentrant = self.reentrant && index == 0;
+            let at = now + delta;
+            let callback = move |_| {
+                probe.record(format!("{name}:wake_fired:{at}"));
+                if reentrant {
+                    let again = inner_time.schedule(TimePoint::new(root, at + 5), Box::new(|_| {})).expect("a booking from inside a callback");
+                    let last = *handles.lock().unwrap_or_else(|e| e.into_inner()).last().expect("booked");
+                    inner_time.cancel(last);
+                    probe.record(format!("{name}:rebooked:{}", again.ticks));
+                }
+            };
+            match time.schedule(TimePoint::new(root, at), Box::new(callback)) {
+                Ok(handle) => {
+                    self.handles.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
+                    self.probe.record(format!("{}:booked:{at}", self.name));
+                }
+                Err(error) => self.probe.record(format!("{}:book_err:{at}:{error}", self.name)),
+            }
+        }
+        if let Some(index) = self.cancel {
+            let handle = self.handles()[index];
+            let cancelled = time.cancel(handle);
+            self.probe.record(format!("{}:cancelled:{index}:{cancelled}", self.name));
+        }
+    }
+}
+
 /// An Executor that can submit one Action through the supplied Run interface.
 pub struct ProbeExecutor {
     pub name: String,
@@ -1281,6 +1412,8 @@ pub struct ProbeExecutor {
     /// The effective configuration and coercions its report carries (SB-6, SB-41).
     effective: BTreeMap<Key, Value>,
     coercions: Vec<Coercion>,
+    /// Books wakes through `ctx.time` (#135).
+    booker: Option<WakeBooker>,
 }
 
 impl ProbeExecutor {
@@ -1310,7 +1443,14 @@ impl ProbeExecutor {
             prev_handle: None,
             effective: BTreeMap::new(),
             coercions: Vec::new(),
+            booker: None,
         }
+    }
+
+    /// Books wakes through `ctx.time` (#135, KC-46a).
+    pub fn booking(mut self, booker: WakeBooker) -> ProbeExecutor {
+        self.booker = Some(booker);
+        self
     }
 
     /// Adds a value to the effective configuration its report carries (SB-6, SB-41).
@@ -1416,6 +1556,9 @@ impl Executor for ProbeExecutor {
     fn prepare(&mut self, island: &IslandDecl, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> {
         let names = ctx.components.keys().map(ToString::to_string).collect::<Vec<_>>().join(",");
         self.record(format!("prepare:island_{}:{names}", island.id.local));
+        if let Some(booker) = &mut self.booker {
+            booker.prepare(&ctx.time);
+        }
         self.out = Some(ctx.actions_out.clone());
         if let Some(slot) = &self.submitter_slot {
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx.actions_out.clone());
@@ -1525,6 +1668,9 @@ impl Executor for ProbeExecutor {
             self.submitted = true;
         }
         let received = !self.deaf && record_actions(&self.probe, &self.name, &self.actions);
+        if let Some(booker) = &mut self.booker {
+            booker.step(until, false);
+        }
         Ok(StepOutcome { progressed: due || received })
     }
 

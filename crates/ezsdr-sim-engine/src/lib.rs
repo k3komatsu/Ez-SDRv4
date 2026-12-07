@@ -102,7 +102,9 @@ impl TimeAuthority for EngineTime {
         if handle.root != self.root {
             return false;
         }
-        lock(&self.state).pending.remove(&(handle.ticks, handle.seq)).is_some()
+        // The removed closure is Module code: it is dropped after the state lock is released, since its `Drop` may call `now()` (KC-24a).
+        let removed = lock(&self.state).pending.remove(&(handle.ticks, handle.seq));
+        removed.is_some()
     }
 }
 

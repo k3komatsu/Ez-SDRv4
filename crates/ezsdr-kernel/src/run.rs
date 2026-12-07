@@ -673,6 +673,11 @@ impl RunStateMachine {
         Ok(())
     }
 
+    /// Whether the Run has entered its ending: `Stopping` or `CleanedUp` (RS-2, RS-6).
+    pub fn is_ending(&self) -> bool {
+        matches!(self.state, RunState::Stopping { .. } | RunState::CleanedUp { .. })
+    }
+
     /// Refuses an Action while the Run is not `Running` (RS-18).
     pub fn check_running(&self) -> Result<(), RunError> {
         if matches!(self.state, RunState::Running {}) { Ok(()) } else { Err(RunError::RunNotRunning) }

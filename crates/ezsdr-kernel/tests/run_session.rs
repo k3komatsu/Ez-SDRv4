@@ -142,6 +142,9 @@ fn rs_27_a_second_declaration_of_one_kind_is_refused() {
     let decl = test_vocabulary().event_kinds.into_iter().next().expect("the test Vocabulary declares a kind");
     let kind = decl.kind.to_string();
     assert_eq!(k.register(Some(ns("test")), decl), Err(RunError::EventKindAlreadyRegistered { kind }));
+    // The Kernel's own seventh kind is no exception.
+    let kernel = ezsdr_kernel::policy::EventKindDecl { kind: EventKind::parse(EventKind::COMPONENT_ACTION_REFUSED).unwrap(), default: Reaction::Abort, severity: Severity::Fatal };
+    assert_eq!(k.register(None, kernel), Err(RunError::EventKindAlreadyRegistered { kind: EventKind::COMPONENT_ACTION_REFUSED.to_owned() }));
 }
 
 #[test]
@@ -443,13 +446,17 @@ fn rs_28_policy_defaults_table() {
     assert_eq!(policy.reaction_for(&k(EventKind::PROCESSOR_DEADLINE_MISS)), Reaction::MarkArtifact);
     assert_eq!(policy.reaction_for(&k(EventKind::DEVICE_LOST)), Reaction::Abort);
     assert_eq!(policy.reaction_for(&k(EventKind::STEP_LIVELOCK)), Reaction::Abort);
+    // A component's refused Action is the Run's answer to it, so it neither marks an artifact nor ends the Run unless the Spec says so (NX-6).
+    assert_eq!(policy.reaction_for(&k(EventKind::COMPONENT_ACTION_REFUSED)), Reaction::Continue);
+    assert_eq!(kinds.get(&k(EventKind::COMPONENT_ACTION_REFUSED)).map(|decl| decl.severity), Some(Severity::Warning));
     // The test Module's own kind keeps its declared default.
     assert_eq!(policy.reaction_for(&k("test.custom")), Reaction::Continue);
     // No radio kind is registered by the Kernel.
     for radio in ["RX_OVERFLOW", "TX_UNDERFLOW", "TX_DISCONTINUITY", "TIME_ERROR", "ALIGNMENT_ERROR"] {
         assert!(kinds.get(&k(&format!("ezsdr.{radio}"))).is_none(), "{radio} is the Radio Model's, not the Kernel's");
     }
-    assert_eq!(EventKind::kernel_kinds().len(), 6);
+    assert_eq!(EventKind::kernel_kinds().len(), 7);
+    assert!(EventKind::kernel_kinds().iter().any(|kind| kind.as_str() == EventKind::COMPONENT_ACTION_REFUSED));
 }
 
 #[test]
@@ -774,6 +781,26 @@ fn rs_36_abort_survives_a_drop() {
     assert_eq!(reaction, Reaction::Abort);
     let row = c.counters().into_iter().find(|r| r.kind == fatal).expect("present");
     assert_eq!(row.count, 1);
+}
+
+#[test]
+fn nx_06_a_dropped_refusal_the_dispatch_freeze_caused_raises_no_escalation_and_any_other_does() {
+    // RS-36 with NX-6: Policy `COMPONENT_ACTION_REFUSED = abort`, a ring of one that a body fills. A refusal whose check is `ezsdr.dispatch` is dropped, counted, and raises no flag; the same refusal
+    // naming another check, dropped the same way, raises the abort's.
+    let refused = EventKind::parse(EventKind::COMPONENT_ACTION_REFUSED).expect("parses");
+    let policy = kinds().compile(&BTreeMap::from([(refused.clone(), Reaction::Abort)])).expect("compiles");
+    let source = support::node_source("radio");
+    let noise = EventKind::parse("test.custom").expect("parses");
+    let c = collector(1, &policy, &[(source.clone(), noise.clone()), (source.clone(), refused.clone())]);
+    let (hn, hr) = (c.resolve(&source, &noise).expect("resolves"), c.resolve(&source, &refused).expect("resolves"));
+    let refusal = |check: &str| ezsdr_kernel::event::ComponentActionRefusedPayload { action: 0, violations: 1, check: check.to_owned() }.to_hot();
+    c.emit(hn, t(0), Severity::Info, &[]).expect("fills the ring");
+    c.emit(hr, t(1), Severity::Warning, &refusal("ezsdr.dispatch")).expect("emits");
+    assert!(c.escalation().is_none(), "a refusal the freeze caused raises no flag");
+    c.emit(hr, t(2), Severity::Warning, &refusal("ezsdr.input")).expect("emits");
+    assert_eq!(c.escalation(), Some((refused.clone(), Reaction::Abort)), "a refusal for another reason does");
+    let row = c.counters().into_iter().find(|r| r.kind == refused).expect("present");
+    assert_eq!((row.count, row.dropped), (2, 2), "both are counted and dropped");
 }
 
 #[test]

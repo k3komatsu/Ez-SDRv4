@@ -933,6 +933,26 @@ fn hd_10_unknown_contract_is_rejected() {
     assert!(error.message.starts_with("HD-10: contract test.unknown"));
 }
 
+#[test]
+fn hd_10_a_pdu_block_is_refused_by_the_capture_sink() {
+    // A PDU is not a sample stream: the Sink's contract gate refuses it before any continuity is built (SC-34).
+    let mut rig = Rig::new("pdu-contract", sample_count(4));
+    let header = BlockHeader {
+        first_sample_time: TimePoint::new(rig.env.sample_clock, 0),
+        len: 2,
+        channels: 1,
+        direction: Direction::Rx,
+        valid: ChannelMask::full(1),
+        flags: BlockFlags::NONE,
+        lost: None,
+        contract: DataContractId::parse("ezsdr.pdu.bytes").expect("the PDU contract"),
+    };
+    let bytes: Arc<[u8]> = vec![1, 2].into();
+    rig.link.publish(BlockRef::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, 1).expect("a PDU block")));
+    let error = rig.step().expect_err("a PDU block is a Module defect for the capture Sink");
+    assert!(error.message.starts_with("HD-10: contract ezsdr.pdu.bytes"), "{}", error.message);
+}
+
 /// A block of `channels` channels whose sample `i` of channel `c` is `(first + i, c)`,
 /// with the valid mask and flags given (HD-15's per-channel cases).
 fn channel_block(pool: &mut HostPool, domain: ClockDomainId, first: i64, len: u32, channels: u16, valid: ChannelMask, flags: BlockFlags) -> BlockRef {

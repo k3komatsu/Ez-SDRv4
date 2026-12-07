@@ -248,24 +248,28 @@ fn rust_files(root: &Path) -> Vec<PathBuf> {
 #[test]
 fn gz_08_hardware_tests_are_gated() {
     let root = workspace_root();
-    let hardware = root.join("crates/ezsdr-radio-uhd/tests/hardware.rs");
-    let source = fs::read_to_string(&hardware).unwrap();
-    assert!(source.contains("#![cfg(feature = \"uhd\")]"), "GZ-8: hardware.rs compiles only with the feature `uhd`");
-    assert!(source.contains("EZSDR_UHD_ARGS"), "GZ-8: the device comes from EZSDR_UHD_ARGS");
-    let lines: Vec<&str> = source.lines().map(str::trim).collect();
-    let tests: Vec<usize> = (0..lines.len()).filter(|at| lines[*at] == "#[test]").collect();
-    assert!(!tests.is_empty());
-    for at in tests {
-        assert_eq!(lines.get(at + 1).copied(), Some("#[ignore = \"needs a USRP: see plan/phase7/bench.md\"]"), "GZ-8: hardware.rs:{} is not ignored", at + 1);
+    // The two hardware files: radio-uhd's for Provider tests, acceptance's for tests that need the native Executor (which radio-uhd's tests cannot depend on).
+    let hardware = [root.join("crates/ezsdr-radio-uhd/tests/hardware.rs"), root.join("crates/ezsdr-acceptance/tests/hardware_reactor.rs")];
+    for file in &hardware {
+        let name = file.file_name().unwrap().to_string_lossy();
+        let source = fs::read_to_string(file).unwrap();
+        assert!(source.contains("#![cfg(feature = \"uhd\")]"), "GZ-8: {name} compiles only with the feature `uhd`");
+        assert!(source.contains("EZSDR_UHD_ARGS"), "GZ-8: the device comes from EZSDR_UHD_ARGS ({name})");
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        let tests: Vec<usize> = (0..lines.len()).filter(|at| lines[*at] == "#[test]").collect();
+        assert!(!tests.is_empty());
+        for at in tests {
+            assert_eq!(lines.get(at + 1).copied(), Some("#[ignore = \"needs a USRP: see plan/phase7/bench.md\"]"), "GZ-8: {name}:{} is not ignored", at + 1);
+        }
     }
-    // No other test reads the device string: the hardware tests live in hardware.rs only.
+    // No other test reads the device string: the hardware tests live in those two files only.
     let this = root.join("crates/ezsdr-acceptance/tests/governance.rs");
     for member in fs::read_dir(root.join("crates")).unwrap().map(Result::unwrap) {
         let tests = member.path().join("tests");
         if !tests.is_dir() {
             continue;
         }
-        for file in rust_files(&tests).into_iter().filter(|file| *file != hardware && *file != this) {
+        for file in rust_files(&tests).into_iter().filter(|file| !hardware.contains(file) && *file != this) {
             assert!(!fs::read_to_string(&file).unwrap().contains("EZSDR_UHD_ARGS"), "GZ-8: {} reads EZSDR_UHD_ARGS", file.display());
         }
     }
@@ -385,7 +389,8 @@ fn at_pattern(toks: &[Tok], i: usize, pattern: &[&str]) -> bool {
 }
 
 /// Files of `ezsdr-acceptance`'s tests that create no FakeDevice Run: Mock or stepped Runs, a Provider-direct rig, or this scan.
-const ACCEPTANCE_EXEMPT: [&str; 9] = ["v58.rs", "v61.rs", "reactive.rs", "parity.rs", "measurements.rs", "x3xx.rs", "o1_oracle.rs", "repeat_switch.rs", "governance.rs"];
+const ACCEPTANCE_EXEMPT: [&str; 11] =
+    ["v58.rs", "v61.rs", "reactive.rs", "component_actions.rs", "pdu_path.rs", "parity.rs", "measurements.rs", "x3xx.rs", "o1_oracle.rs", "repeat_switch.rs", "governance.rs"];
 const ACCEPTANCE_EXEMPT_DIRS: [&str; 2] = ["support/", "oracle/"];
 
 /// `(file, fn, reason)`: a `#[test]` fn that reads time itself. Most are Authority, `Direct`-rig or device tests with no Run; one drives a Run and
@@ -515,7 +520,7 @@ fn scan_used(path: &str, source: &str, used: &mut BTreeSet<String>) -> Vec<Strin
             if text == "RunHandle" {
                 violation("a raw RunHandle: use the wrapper `Run`");
             }
-            if (text == "connect" || text == "start_spec_run") && !(i >= 3 && at_pattern(&toks, i - 3, &["Run", ":", ":"])) && !(i >= 1 && toks[i - 1].text == "fn") {
+            if (text == "connect" || text == "connect_session_spec" || text == "start_spec_run") && !(i >= 3 && at_pattern(&toks, i - 3, &["Run", ":", ":"])) && !(i >= 1 && toks[i - 1].text == "fn") {
                 violation(&format!("a raw `{text}`, called, imported or aliased: create the Run through `Run::connect` / `Run::start_spec`"));
             }
             if at_pattern(&toks, i, &["Expect", ":", ":", "Any"]) {
@@ -582,6 +587,8 @@ fn run_scan_finds_a_raw_run_creation_however_it_is_written() {
     assert_eq!(hits("fn t() { let run = connect(&p, &i, a, l); }"), 1);
     assert_eq!(hits("fn t() { let run = ezsdr_kernel::coordinator::connect(&p, &i, a, l); }"), 1);
     assert_eq!(hits("fn t() { let run = start_spec_run(&s, &p, a); }"), 1);
+    assert_eq!(hits("fn t() { let run = connect_session_spec(&p, &i, None, a, l); }"), 1, "the session_spec entry point");
+    assert_eq!(hits("fn t() { let run = ezsdr_kernel::coordinator::connect_session_spec(&p, &i, Some(&f), a, l); }"), 1);
     assert_eq!(hits("fn t() { connect (&p); }"), 1, "whitespace before the parenthesis");
     assert_eq!(hits("fn t() { connect\n(&p); }"), 1, "a line break before the parenthesis");
     assert_eq!(hits("fn t() { coordinator::\nstart_spec_run(&s); }"), 1, "a line break inside the path");

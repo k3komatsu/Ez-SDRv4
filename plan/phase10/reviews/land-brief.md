@@ -1,0 +1,36 @@
+# Brief: Phase 10 stages B–D1 — make lane 2 land on main after #74 (sc16), and write the text deferred to landing
+
+Worktree ~/local_work/Ez-SDRv4-p10, branch work/p10 (one squashed commit 955708ce on main 3007730a, plus an uncommitted one-line fix in crates/ezsdr-radio-uhd/src/provider/tx/tests/b10.rs). Do not switch branches, commit or push. Read AGENTS.md (§2 accepted-spec format, §6, §7, §9) and plan/phase10/00-overview.md and 01-design.md first. Main now has #74 (host sc16): read `git show 3007730a --stat` and design/07 RM-2/RM-13, design/09 MR-13/MR-36, design/18 UR-3/UR-21 for what changed: a transmitted component is sent as Q(x) = clamp(rne(fl32(x*32767))) and every received value is D(q) (on the 1/32767 grid, |x| ≤ 1 after saturation); the FakeDevice works in i16 codes and its idle receive ramp is now the wrapping i16 code (see `FakeDevice::sample_at` / the ramp in crates/ezsdr-radio-uhd/src/device.rs on main); MockRadio quantizes too.
+
+## Part A — 7 tests fail after the rebase (cargo test --workspace through rdev: 4421 passed, 7 failed)
+- pdu_path: v58_09_a_pdu_reactor_answers_a_ping_with_a_pong_whose_content_follows_the_pdu ("sample 15092: 0.2506128418593571")
+- uhd_component_actions: nx_11_the_fake_device_cuts_blocks_where_the_fixtures_assume, nx_11_the_responder_s_turnaround_changes_after_a_scheduled_update_on_the_data_thread (onsets [10040, 10042, 10044, 10048, …])
+- uhd_pdu: uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for, uhd_d1_the_pdu_hop_decides_with_the_device_clock_held_class_0 and _class_1 ("KC-9: input 0: another input is also called pong")
+- uhd_reactor: nx_04_the_responder_answers_a_ping_and_the_pong_is_booked_at_its_target_from_the_received_onset (mask_fake_ramp: "the FakeDevice's ramp model does not describe capture sample 24 ((-0.82647175, 0.0))")
+Known contributing changes: (1) #74's sc16 (saturation at |x| = 1, values on the grid, the Fake's ramp now in codes); (2) the orchestrator's commit e9f0a45e (now inside the squash) made the reactor PING and PONG complex tones at +fs/8 (`reactor::tone` in crates/ezsdr-acceptance/tests/reactor/mod.rs) instead of constants, for the X310's DC-offset correction (bench/2026-12-07-p10-b10). `FAKE_LEVELS` is ping 2.0, pong 1.0, threshold 2.0 (a power): a tone of amplitude 2 now saturates and its power falls under the threshold on some samples.
+Rules:
+- For each failing test find the root cause first and state it (path:line). Fix the test or fixture, not production code, unless the cause is a production defect: then stop and report it before changing anything.
+- Keep the tone shape (the hardware needs it). Choose Fake levels within full scale (amplitudes ≤ 0.5 suggested) with the same ratios the tests rely on (PONG under the responder's threshold, PING over it, the threshold a power), and write the reason in the constant's comment.
+- Expected values that are compared exactly must be computed as D(Q(x)) (use ezsdr_hostmem::quantize/dequantize or the helpers main's tests use; search how #74's S3a/S5b rewrote similar tests) — never loosen a tolerance to absorb quantization.
+- `fake_ramp_at` / `mask_fake_ramp` must model the FakeDevice's ramp as main defines it now; prefer one shared definition over a copy (look in crates/ezsdr-radio-uhd/tests/common and src/device.rs).
+- KC-9 "another input is also called pong": find why two inputs now share the id (e.g. two waveforms whose bytes or ids now coincide) and fix the fixture so each input is distinct by construction.
+- No test may be weakened, deleted or marked ignored. Each test asserts what it asserted before.
+- Mutation rows: every row in plan/maintenance/tools/mutations.json whose anchor, file or filter you change must still match exactly once (`python3 plan/maintenance/tools/rules.py --base main --renames ~/.cache/ezsdr-fixes/2026-12-06-p10d1/renames-all.txt`); list every row whose killer test you changed. Do not run mutate.py; the orchestrator runs remote_mutate.py.
+
+## Part B — text deferred to landing (it touches files lane 1 owned until #74 landed)
+Each item's source note is in ~/.cache/ezsdr-fixes/ (orchestrator-notes.md and *dispositions.md of 2026-12-05-p10b, -p10c, -p10cp, 2026-12-06-p10cpp, -p10cpp2, -p10d1). Read those notes for each item's intent; where an item is already done on this branch, say so.
+1. `EventKind` doc at crates/ezsdr-kernel/src/event.rs (~:38) still says "six" kinds: correct it.
+2. Schemas: stage B added `EventSource::Component` (embedded in schemas/server/reply_frame.v1.json, action, dispatched, event, manifest, schemas/action.v1.json) and C′ added session_spec and payload schemas. Regenerate every schema the code generates (find the mechanism in crates/ezsdr-kernel/src/schema.rs, tests/schema_freeze.rs, crates/ezsdr-server/tests/protocol.rs) and keep schema_freeze and the protocol tests green. No SCHEMA_CHANGELOG entry, no version bump (AGENTS §6).
+3. design/02 (stream contract): the SC-4 list and its Test line for `ezsdr.pdu.bytes`, the Not-in-scope row, §11; SC-33's `*Test:*` names `sc_33_a_stream_block_keeps_its_flags` and `sc_33_a_non_stream_block_is_refused_a_gap_or_burst_flag`; the §9 coverage row for §21 adds SC-34. Changes-table row(s) in design/02's closing table.
+4. Vision: §21 (the line near part 04/05 ~:158 the D1 S1 report names), §19 (part 04 ~:106, "every graph link is a SampleStream") and §28 (part 05 ~:174, default flag propagation for every one-to-one mapping) made consistent with MA-22/MA-23 (keep section numbers, the Normative: line, and add a revision-history row in Ez-SDR_v4_ARCHITECTURE_VISION.md).
+5. NX-7 / any other spec text the notes mark "at landing" (search the notes for "landing", "deferred", "after #74", "rebase").
+Format: AGENTS §2 (design/ rules are normative text only, with *Test:* lines; history in the Changes table). rules.py must pass.
+
+## Part C — KNOWN_LIMITATIONS.md (the owner approves the wording)
+Write the three drafts into KNOWN_LIMITATIONS.md: 2026-12-05-p10b/kl-draft.md (KL-24 replaced, and a new entry), 2026-12-05-p10c/kl-draft.md (KL-24's component-Action half), 2026-12-06-p10d1/kl-draft.md (a new entry "A PDU, or what a component decided, cannot leave the graph"). KL-52 is the highest today: new entries are KL-53 and KL-54. Merge the two KL-24 drafts into one entry. Keep the drafts' content; tighten wording only. Make the KL entry format match the file's (symptom, when, workaround, evidence, status). Put the final text of every new or changed entry, verbatim, in your report.
+
+## Checks before you report
+`cargo fmt --all`; through `python3 plan/maintenance/tools/remote/rdev.py -- <cmd>`: `cargo test --workspace` (all pass), `cargo clippy --workspace --all-targets -- -D warnings`, the same clippy with `-p ezsdr-radio-uhd --features uhd`; the Python suite if Part B touched anything Python reads (`PYTHONDONTWRITEBYTECODE=1`, venv ~/.cache/ezsdr-venv, EZSDR_SERVER built from this tree); rules.py as above. Test temp files on /tmp; build output never in the tree. Self-review is waived; the orchestrator and an independent reviewer review.
+
+## Report
+Per failing test: root cause (path:line) and fix. Part B: each item done (file:line) or already present. Part C: the KL texts verbatim. The rows whose anchors or killers changed. Test, clippy and rules.py results. Anything you could not do.

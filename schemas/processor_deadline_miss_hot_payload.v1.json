@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`PROCESSOR_DEADLINE_MISS`'s payload as a Manifest holds it, since the component's miss is\nemitted on the hot path: the drain turns the record's bytes into this array (RS-34). Its\nschema gives a Manifest reader the shape; RS-32 gives the layout, which\n[`ProcessorDeadlineMissPayload::from_payload`] reads.\n\nRule: RS-32.",
+  "items": {
+    "format": "uint8",
+    "maximum": 255,
+    "minimum": 0,
+    "type": "integer"
+  },
+  "maxItems": 16,
+  "minItems": 16,
+  "title": "ProcessorDeadlineMissHotPayload",
+  "type": "array"
+}

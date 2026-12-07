@@ -60,46 +60,6 @@
   "filter": "ke_02_a_module_burst_must_name_a_run_input"
  },
  {
-  "id": "E07",
-  "name": "NX-6 every refusal fails the step",
-  "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "                    Err(violations)\n                        if !violations.is_empty()\n                            && violations.iter().all(|v| ENDING.contains(&v.check.as_str())) => {}\n",
-  "new": "",
-  "crate": "ezsdr-exec-native",
-  "test_bin": "native_executor",
-  "filter": "nx_06_a_refusal_because_the_run_is_ending_is_not_a_failure"
- },
- {
-  "id": "E08",
-  "name": "NX-6 every refusal fails the step, end to end",
-  "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "                    Err(violations)\n                        if !violations.is_empty()\n                            && violations.iter().all(|v| ENDING.contains(&v.check.as_str())) => {}\n",
-  "new": "",
-  "crate": "ezsdr-acceptance",
-  "test_bin": "reactive",
-  "filter": "ke_03_a_decision_after_the_stop_is_not_an_abort"
- },
- {
-  "id": "E09",
-  "name": "NX-6 any Run-ending check in a refusal drops it",
-  "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "&& violations.iter().all(|v| ENDING.contains(&v.check.as_str())) => {}",
-  "new": "&& violations.iter().any(|v| ENDING.contains(&v.check.as_str())) => {}",
-  "crate": "ezsdr-exec-native",
-  "test_bin": "native_executor",
-  "filter": "nx_06_any_other_refusal_fails_the_step"
- },
- {
-  "id": "E10",
-  "name": "NX-6 every refusal is dropped",
-  "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "                        if !violations.is_empty()\n                            && violations.iter().all(|v| ENDING.contains(&v.check.as_str())) => {}",
-  "new": "                        if !violations.is_empty() || violations.is_empty() => {}",
-  "crate": "ezsdr-exec-native",
-  "test_bin": "native_executor",
-  "filter": "nx_06_any_other_refusal_fails_the_step"
- },
- {
   "id": "E11",
   "name": "NX-3 the implementation hash is not compared",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
@@ -133,8 +93,8 @@
   "id": "E14",
   "name": "NX-5 components stepped in reverse id order",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "for (id, component) in &mut self.components {",
-  "new": "for (id, component) in self.components.iter_mut().rev() {",
+  "old": "for (id, slot) in components.iter_mut().filter(|(_, slot)| !slot.stopped) {",
+  "new": "for (id, slot) in components.iter_mut().rev().filter(|(_, slot)| !slot.stopped) {",
   "crate": "ezsdr-exec-native",
   "test_bin": "native_executor",
   "filter": "nx_05_components_step_in_id_order_and_their_actions_follow_each_step"
@@ -151,20 +111,20 @@
  },
  {
   "id": "E16",
-  "name": "NX-7 an Action in the queue is ignored",
+  "name": "NX-7 an Action in the queue is ignored (stage C: the queue is applied)",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "            if let Some(dispatched) = actions.recv() {",
-  "new": "            if let Some(dispatched) = actions.recv().filter(|_| false) {",
+  "old": "while let Some(dispatched) = actions.recv() {",
+  "new": "while let Some(dispatched) = actions.recv().filter(|_| false) {",
   "crate": "ezsdr-exec-native",
-  "test_bin": "native_executor",
-  "filter": "nx_07_an_action_addressed_to_the_executor_fails_the_step"
+  "test_bin": "apply",
+  "filter": "nx_07_every_queued_action_is_applied_in_one_step"
  },
  {
   "id": "E17",
   "name": "NX-8 `stop` returns at the first error",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "            if let Err(error) = component.stop(mode) {\n                first.get_or_insert(error);\n            }",
-  "new": "            if let Err(error) = component.stop(mode) {\n                return Err(error);\n            }",
+  "old": "            if let Err(error) = slot.component.stop(mode) {\n                first.get_or_insert(error);\n            }",
+  "new": "            if let Err(error) = slot.component.stop(mode) {\n                return Err(error);\n            }",
   "crate": "ezsdr-exec-native",
   "test_bin": "native_executor",
   "filter": "nx_08_stop_reaches_every_component_and_cleanup_is_idempotent"

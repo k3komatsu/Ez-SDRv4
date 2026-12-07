@@ -446,6 +446,8 @@ pub struct Hooks {
     pub on_cancel_return: Option<CallHook>,
     /// Runs after `Authority::next_wakeup` returned, with its result.
     pub on_next_wakeup_return: Option<Arc<dyn Fn(Option<TimePoint>) + Send + Sync>>,
+    /// Every `schedule` runs its callback at once, on the calling thread, before it returns the handle (an Authority may fire a callback before `schedule` returns, TM-16c); the inner Authority is given a no-op.
+    pub fire_at_once: bool,
 }
 
 /// A `HostClock` that forwards to a `FakeHostClock` and records every call with the
@@ -580,7 +582,13 @@ impl TimeAuthority for WatchedTime {
         if let Some(hook) = &self.hooks.on_schedule {
             hook(&call);
         }
-        let result = self.inner.schedule(t, f);
+        let result = if self.hooks.fire_at_once {
+            let handle = self.inner.schedule(t, Box::new(|_| {}));
+            f(t);
+            handle
+        } else {
+            self.inner.schedule(t, f)
+        };
         if let Ok(handle) = &result {
             self.log.fill(index, |call| call.handle = Some(*handle));
             if let Some(hook) = &self.hooks.on_schedule_return {

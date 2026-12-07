@@ -427,7 +427,11 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // exclusion metadata and not a public item (OV-23b); no item was added or removed.
     // 114 of 294: the applied-value tolerance added `spec::close` (SB-6a), NEW:.
     // 112 of 292: Phase 10 stage A removed `plan::EdgeKind` and `plan::GraphEdge` (MA-22), both NEW:.
-    assert_eq!((new.len(), total), (112, 292), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 113 of 293: Phase 10 stage B added `event::ProcessorDeadlineMissPayload` (RS-27), NEW:.
+    // 114 of 294: and its Manifest form `event::ProcessorDeadlineMissHotPayload` (RS-32), NEW:.
+    // 116 of 296: Phase 10 stage C′ added `session::SessionSpec` (RS-12) and `coordinator::connect_session_spec` (KC-1), both NEW:; `connect_explicit` was `testing`-only and is no public item.
+    // 118 of 298: Phase 10 stage C′ added `event::ComponentActionRefusedPayload` and `event::ComponentActionRefusedHotPayload` (RS-32c), both NEW:.
+    assert_eq!((new.len(), total), (118, 298), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

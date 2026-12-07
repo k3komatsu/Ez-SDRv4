@@ -80,7 +80,8 @@ pub struct DropCarry {
     pub flags: BlockFlags,
     /// The sum of the `lost` counts that were present (SC-20b).
     pub lost: Option<u64>,
-    /// How many blocks were dropped (SC-20b).
+    /// How many blocks were dropped, one per block whatever its `len`: a dropped PDU
+    /// counts 1 (SC-20b, SC-34).
     pub blocks: u32,
 }
 

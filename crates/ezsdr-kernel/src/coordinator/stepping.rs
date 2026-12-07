@@ -1,6 +1,6 @@
 use std::sync::MutexGuard;
 
-use crate::event::{Action, DeliveryBound, Event, EventCollector, EventKind, EventSink, Tagged, Verdict};
+use crate::event::{Action, DeliveryBound, Event, EventCollector, EventKind, EventSink, Tagged, Taken, Verdict};
 use crate::manifest::ArtifactRef;
 use crate::module_api::{
     CoerceReport, Executor, ExecutorDescriptor, ModuleError, ModuleErrorKind, PrepareContext, Provider, ProviderInstance, Requested, Sink, StepOutcome, SteppedInstance, SteppedRef, StopMode,
@@ -277,8 +277,8 @@ fn seal_inner(shared: &Shared, at: Option<TimePoint>) -> usize {
         return 0;
     }
     let mut appended = 0;
-    let tallies = collector.snapshot(at, bound, &mut |bound, bodies| {
-        appended = admit_and_react(shared, collector, policy, events, bound, bodies).0;
+    let tallies = collector.snapshot(at, bound, &mut |bound, taken| {
+        appended = admit_and_react(shared, collector, policy, events, bound, taken).0;
     });
     *rows = collector.rows(&tallies, |row| bound.omitted(row));
     appended
@@ -289,17 +289,17 @@ fn seal_inner(shared: &Shared, at: Option<TimePoint>) -> usize {
 /// to set the Run's end (no side effect when it loses), then the bound decides; a delivered body
 /// is appended, marked and reacted to; an omitted body is not appended or marked, its row's first
 /// omission delivers the notice, which reacts like any delivered event before the body's own
-/// reaction applies (KC-31, KC-32). Then the ring's escalation flag is read. Returns how many
+/// reaction applies (KC-31, KC-32). Then the escalation the drain took with its bodies applies (RS-36). Returns how many
 /// bodies were appended and whether a reaction set the end.
 ///
 /// It runs under the ring's and the control queue's locks in the cut, so it calls no Module,
 /// emits nothing, reads no clock and takes neither the collector's counters nor a drain.
-fn admit_and_react(shared: &Shared, collector: &EventCollector, policy: &Policy, events: &mut Vec<Event>, bound: &mut DeliveryBound, bodies: Vec<Tagged>) -> (usize, bool) {
+fn admit_and_react(shared: &Shared, collector: &EventCollector, policy: &Policy, events: &mut Vec<Event>, bound: &mut DeliveryBound, taken: Taken) -> (usize, bool) {
     let mut admission = Admission { shared, collector, policy, events, bound, appended: 0, ended: false };
-    for body in bodies {
+    for body in taken.bodies {
         admission.one(body);
     }
-    if let Some((kind, reaction)) = collector.escalation() {
+    if let Some((kind, reaction)) = taken.escalation {
         let mode = match reaction {
             Reaction::Abort => CleanupMode::Abort,
             Reaction::Continue | Reaction::MarkArtifact | Reaction::Stop => CleanupMode::Orderly,
@@ -322,7 +322,8 @@ struct Admission<'a> {
 impl Admission<'_> {
     fn one(&mut self, body: Tagged) {
         let Tagged { event, row, answer } = body;
-        let reaction = self.policy.reaction_for_event(&event.kind, event.severity);
+        // NX-6: a refusal the dispatch freeze caused takes no Policy reaction, decided from its own content like the drop escalation's.
+        let reaction = if crate::event::takes_no_reaction(&event) { Reaction::Continue } else { self.policy.reaction_for_event(&event.kind, event.severity) };
         let stop = match reaction {
             Reaction::Continue | Reaction::MarkArtifact => None,
             Reaction::Stop => Some(CleanupMode::Orderly),
@@ -375,22 +376,33 @@ fn emit_livelock(shared: &Shared, at: TimePoint) {
     });
 }
 
-pub(super) fn drain_cleanup(shared: &Shared) -> bool {
+pub(super) fn drain_cleanup(shared: &Shared) -> Result<bool, crate::module_api::ModuleError> {
+    #[cfg(feature = "testing")]
+    super::start_probe::reach_drain_cleanup(shared);
     // KA-12 step 3 as KG-3 amends it: the data thread is joined before any Executor or
     // Sink stops, whatever the mode.
     let device_paced = shared.device_paced();
     if device_paced {
         super::paced::stop_data_thread(shared);
+        // An earlier worker that took the handle and was abandoned inside `join` leaves it empty with the thread still stepping: this step then fails with no call on any instance (RS-6 step 3).
+        if !super::paced::data_thread_ended(shared) {
+            return Err(crate::module_api::ModuleError::rejected("RS-6 step 3: the join of the data thread has not returned"));
+        }
+        // The abandoned worker whose join returns late finds the cleanup finished (`closing`, with no drain done): it touches no instance, in either mode, once the Manifest has been returned.
+        if shared.closing.load(std::sync::atomic::Ordering::Acquire) && !shared.drained.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(crate::module_api::ModuleError::rejected("RS-6 step 3: the cleanup finished before the join returned"));
+        }
     }
     let mode = shared.end.lock().as_ref().map(|end| end.mode);
     if mode != Some(CleanupMode::Orderly) || shared.drained.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        return false;
+        return Ok(false);
     }
-    if device_paced {
+    // KC-24b: a Simulation drain moves virtual time to every wake still pending, so it waits for step 1 to have cancelled every one; when RS-8a abandoned step 1 first, or a cancel panicked, it makes the one round of a device-paced drain.
+    if device_paced || !shared.wakes_cancelled.load(std::sync::atomic::Ordering::Acquire) {
         // The Providers stopped in step 2, so their tails are in the links and one
         // round at the current instant is finite.
         round(shared, shared.now(), true);
-        return true;
+        return Ok(true);
     }
     // Read on both sides of `next_wakeup()`, which is a Module call: a later abort or a
     // `closing` flag must break the drain even if it arrives while the Authority runs.
@@ -403,9 +415,12 @@ pub(super) fn drain_cleanup(shared: &Shared) -> bool {
         }
         // A panic here fails the Run as it does in `run_loop`, rather than reading as
         // "no wakeup" and ending the drain unrecorded (F25).
-        let Ok(wakeup) = contain_all(|| shared.authority.next_wakeup()) else {
-            super::ending::request(shared, Termination::Failed { stage: Stage::Run, reason: "KC-30: authority panicked during next_wakeup".to_owned() }, CleanupMode::Abort);
-            break;
+        let wakeup = match read_wakeup(shared) {
+            Ok(wakeup) => wakeup,
+            Err(reason) => {
+                super::ending::request(shared, Termination::Failed { stage: Stage::Run, reason }, CleanupMode::Abort);
+                break;
+            }
         };
         if interrupted() {
             break;
@@ -422,7 +437,19 @@ pub(super) fn drain_cleanup(shared: &Shared) -> bool {
         }
         round(shared, at, true);
     }
-    true
+    Ok(true)
+}
+
+/// The one place a round's instant is read from the Authority (KC-20, RS-6 step 3). Err is the reason that fails the Run (KC-30): the Authority panicked, or, in the Simulation class, returned an instant that is not on the primary root (MA-29), which the Executor would otherwise meet as an unrelated-domain error.
+fn read_wakeup(shared: &Shared) -> Result<Option<TimePoint>, String> {
+    let wakeup = contain_all(|| shared.authority.next_wakeup()).map_err(|()| "KC-30: authority panicked during next_wakeup".to_owned())?;
+    let root = shared.primary;
+    match wakeup {
+        Some(at) if !shared.device_paced() && at.domain() != root => {
+            Err(format!("KC-30: MA-29: in the Simulation class next_wakeup returns an instant on the primary root {root}, and the Authority returned {at}"))
+        }
+        wakeup => Ok(wakeup),
+    }
 }
 
 impl RunHandle {
@@ -432,10 +459,10 @@ impl RunHandle {
             if self.shared.end.lock().is_some() || !matches!(self.state(), RunState::Running {}) {
                 return;
             }
-            let wakeup = match contain_all(|| self.shared.authority.next_wakeup()) {
+            let wakeup = match read_wakeup(&self.shared) {
                 Ok(wakeup) => wakeup,
-                Err(()) => {
-                    super::ending::request(&self.shared, Termination::Failed { stage: Stage::Run, reason: "KC-30: authority panicked during next_wakeup".to_owned() }, CleanupMode::Abort);
+                Err(reason) => {
+                    super::ending::request(&self.shared, Termination::Failed { stage: Stage::Run, reason }, CleanupMode::Abort);
                     return;
                 }
             };

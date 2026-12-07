@@ -135,10 +135,11 @@ impl fmt::Display for BlockFlags {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BlockHeader {
     /// Time of the first sample, in the stream's SampleClock for a sample-stream
-    /// contract; another contract's Vocabulary sets its domain (TM-10, SC-12, SC-33).
+    /// contract; for a PDU the instant it refers to, in any domain the Run's Authority
+    /// governs; another contract's Vocabulary sets its domain (TM-10, SC-12, SC-33, SC-34).
     pub first_sample_time: TimePoint,
-    /// Samples per channel for a sample-stream contract; another contract's
-    /// Vocabulary sets the unit (SC-33). At least 1, because zero-length blocks are
+    /// Samples per channel for a sample-stream contract, the octets of a PDU
+    /// (SC-34); another contract's Vocabulary sets the unit (SC-33). At least 1, because zero-length blocks are
     /// never published (SC-10, decision S14).
     pub len: u32,
     /// Channel count, 1..=64 (SC-10, decision S1).
@@ -158,6 +159,8 @@ pub struct BlockHeader {
 
 impl BlockHeader {
     /// Time just past the block's last sample: `first_sample_time + len`, checked (SC-12).
+    /// A sample-stream helper: a PDU's `len` is octets, not ticks, and no rule of SC-12
+    /// applies to it (SC-34).
     pub fn end_time(&self) -> Result<TimePoint, TimeError> {
         self.first_sample_time.checked_add(Duration::new(self.first_sample_time.domain(), self.len.into()))
     }
@@ -211,7 +214,7 @@ impl SampleBlock {
     /// publishing four channels of 2 000 samples over a buffer sized for two
     /// produces a consumer-side panic or a garbage read rather than a Kernel error.
     ///
-    /// Rule: SC-10, SC-10a, SC-14, SC-16, SC-16a.
+    /// Rule: SC-10, SC-10a, SC-14, SC-16, SC-16a, SC-33, SC-34.
     pub fn new(header: BlockHeader, buffer: BufferRef, bytes_per_sample: u32) -> Result<SampleBlock, StreamError> {
         let bad = |reason: &str| StreamError::InvalidBlock { reason: reason.to_owned() };
         let f = header.flags;
@@ -244,6 +247,10 @@ impl SampleBlock {
         if f.intersects(BlockFlags::START_OF_BURST | BlockFlags::END_OF_BURST) && f.intersects(BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY) {
             return Err(bad("a burst flag never accompanies GAP_BEFORE, RESTARTED or SEQ_DISCONTINUITY"));
         }
+        // SC-33: a gap or burst flag belongs to a sample stream; another contract's block never carries one.
+        if !header.contract.as_str().starts_with("ezsdr.stream.") && f.intersects(BlockFlags::GAP_BEFORE | BlockFlags::START_OF_BURST | BlockFlags::END_OF_BURST) {
+            return Err(bad("SC-33: a block of a contract outside ezsdr.stream.* carries no gap or burst flag"));
+        }
         // SC-16: the direction rules.
         match header.direction {
             Direction::Rx if f.intersects(BlockFlags::START_OF_BURST | BlockFlags::END_OF_BURST) => {
@@ -269,6 +276,10 @@ impl SampleBlock {
         // SC-10, SC-14, decision S3: derived here so the flag and the mask cannot drift apart.
         if header.valid != ChannelMask::full(header.channels) {
             header.flags = header.flags | BlockFlags::PARTIAL_CHANNELS;
+        }
+        // SC-34: a PDU is one channel, fully valid, with no flag at all (tested after the derivation above).
+        if header.contract.as_str() == crate::contract::PDU_BYTES && (header.channels != 1 || !header.flags.is_empty()) {
+            return Err(bad("SC-34: a PDU block has one channel, a full valid mask and no flag"));
         }
         Ok(SampleBlock { header, buffer, host: None })
     }

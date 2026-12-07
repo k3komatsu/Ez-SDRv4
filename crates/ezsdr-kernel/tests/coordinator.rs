@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ezsdr_kernel::binding::BindingProfile;
-use ezsdr_kernel::coordinator::{Assembly, connect, start_probe, start_spec_run};
+use ezsdr_kernel::coordinator::{Assembly, connect, connect_session_spec, start_probe, start_spec_run};
 use ezsdr_kernel::event::{Action, ActionId, CounterRow, Event, EventKind, EventSource, Severity, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
@@ -17,11 +17,11 @@ use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::{ExperimentSpec, Ident, Key, SpecError, Value};
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, Duration, EpochRef, ManualTimeAuthority, Rational, TimePoint};
 use support::start_window::{
-    Call, CallKind, ClockLog, Hooks, LogEvent, OpenOnDrop, StartTrace, WatchedAuthority, WatchedClock, far_future_stop, gate, infra, open, seen_for, start_on_worker, sweep, wait, with_seen,
+    Call, CallKind, ClockLog, Held, Hooks, LogEvent, OpenOnDrop, StartTrace, WatchedAuthority, WatchedClock, far_future_stop, gate, infra, open, seen_for, start_on_worker, sweep, wait, with_seen,
 };
 use support::{
-    Emission, FakeHostClock, FinishChecked, Probe, ProbeExecutor, RecordingSink, ScalarOnlyCheck, SimAuthority, SteppedProvider, TestLimitsCheck, TestLinkModule, TestProvider, mref, ns, run_checks,
-    run_kinds, run_registry, run_registry_classed, run_registry_non_namespace_provider,
+    BookOn, Emission, FakeHostClock, FinishChecked, Probe, ProbeExecutor, RecordingSink, ScalarOnlyCheck, SimAuthority, SteppedProvider, TestLimitsCheck, TestLinkModule, TestProvider, WakeBooker,
+    mref, ns, run_checks, run_kinds, run_registry, run_registry_classed, run_registry_non_namespace_provider,
 };
 
 #[allow(dead_code)]
@@ -1943,6 +1943,29 @@ fn kc_30_a_next_wakeup_panic_in_the_cleanup_drain_is_recorded() {
     assert_eq!(manifest.termination.also, vec![Termination::Failed { stage: Stage::Run, reason: "KC-30: authority panicked during next_wakeup".to_owned() }]);
     let lines = probe.lines();
     assert!(lines.iter().any(|line| line == "rec:stop:Abort"), "{lines:?}");
+}
+
+#[test]
+fn kc_30_a_simulation_authority_waking_on_another_root_fails_the_run_naming_ma_29() {
+    // MA-29, KC-30: in the Simulation class `next_wakeup` returns an instant on the primary root. One on another root fails the Run `Failed { run }` with that reason, in the loop (`advance_to`) and in the
+    // cleanup drain, not later with the Executor's NX-11 "cannot be ordered" error.
+    let other = ClockDomainId::local(4_000);
+    let (spec, profile) = output_docs();
+    let probe = Probe::new();
+    let mut assembly = rig_with_faulting_time(|authority| authority.waking_on(other)).assembly;
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe)));
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe)));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+    let mut run = start_spec_run(&spec, &profile, assembly).unwrap();
+    let domain = run.now().domain();
+    let error = run.advance_to(TimePoint::new(domain, 10)).expect_err("the loop must end the Run");
+    let ezsdr_kernel::coordinator::RunHandleError::Ended { termination: Termination::Failed { stage: Stage::Run, reason } } = error else {
+        panic!("advance_to must report Ended with a failed Run: {error:?}");
+    };
+    assert!(reason.starts_with("KC-30: MA-29:") && reason.contains(&other.to_string()), "{reason}");
+    assert!(!probe.lines().iter().any(|line| line.contains("cannot be ordered")), "{:?}", probe.lines());
+    let manifest = run.finish_checked();
+    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Run, .. }), "{:?}", manifest.termination);
 }
 
 #[test]
@@ -5291,7 +5314,10 @@ fn kc_24a_sweep_an_orderly_run_makes_no_supplied_call_under_a_lock() {
         .providers
         .insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/rx", 10, 1).registering_at_arm("radio/rx")));
     let slot: Arc<Mutex<Option<Arc<dyn ActionSubmitter>>>> = Arc::new(Mutex::new(None));
-    rig.assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).sharing_submitter(slot.clone()).submitting(sweep_module_update())));
+    // #135: the Executor also books three wakes through the coordinator's hold and cancels the second, so the sweep sees the wrapper's `schedule` and `cancel` too.
+    let booker = WakeBooker::new("x", &probe, BookOn::FirstStep, &[1_000, 2_000, 3_000]).cancelling(1);
+    let booked = booker.handle_cell();
+    rig.assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).sharing_submitter(slot.clone()).submitting(sweep_module_update()).booking(booker)));
     let run = start_spec_run(&spec, &profile, rig.assembly).expect("the fixture Run starts");
     let start = run.start_instant().expect("the Run was armed").ticks_in(rig.root).expect("the start is on the primary root");
     let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
@@ -5307,6 +5333,19 @@ fn kc_24a_sweep_an_orderly_run_makes_no_supplied_call_under_a_lock() {
     let cancels: Vec<(usize, &Call)> = calls.iter().enumerate().filter(|(_, call)| call.kind == CallKind::Cancel && call.handle == Some(handle)).collect();
     assert_eq!(cancels.len(), 1, "RS-6 step 1: H is cancelled exactly once; calls: {calls:?}");
     assert!(phases.stopping.contains(&cancels[0].0), "KC-24a: the Cancel of H is not in the Stopping window; phases: {phases:?}; calls: {calls:?}");
+    // The wrapper's own calls run under no lock at all, the freeze's exemption being the coordinator's (#135): the consumer's cancel carries none, and the two kept wakes are cancelled under the gate.
+    let wakes = booked.lock().unwrap().clone();
+    assert_eq!(wakes.len(), 3, "the Executor booked three wakes; calls: {calls:?}");
+    let cancels_of = |handle| calls.iter().filter(|call| call.kind == CallKind::Cancel && call.handle == Some(handle)).collect::<Vec<_>>();
+    assert!(
+        wakes.iter().all(|wake| calls.iter().any(|call| call.kind == CallKind::Schedule && call.handle == Some(*wake) && call.held == Held::default())),
+        "a consumer's schedule ran under a lock; calls: {calls:?}"
+    );
+    assert_eq!(cancels_of(wakes[1]).len(), 1, "the consumer's cancel is the only one; calls: {calls:?}");
+    assert_eq!(cancels_of(wakes[1])[0].held, Held::default(), "the consumer's own cancel ran under a lock; calls: {calls:?}");
+    for kept in [wakes[0], wakes[2]] {
+        assert!(cancels_of(kept).iter().any(|call| call.held == Held { freeze: true, ..Held::default() }), "step 1 cancels a kept wake under the freeze gate; calls: {calls:?}");
+    }
     let lines = probe.lines();
     assert!(lines.iter().any(|line| line == "p:update:test.gain=1.0"), "the timed Action did not reach the Provider; lines: {lines:?}");
     assert!(lines.iter().any(|line| line == "x:submit:ok:2"), "the Executor's Module update was not admitted; lines: {lines:?}");
@@ -6995,4 +7034,782 @@ fn rs_36_a_dropped_stopping_body_at_the_cut_still_reaches_the_termination() {
     assert!(bodies(&manifest, EventKind::DEVICE_LOST).is_empty(), "the body was dropped by the full ring");
     assert_eq!(tally(counter(&manifest, &support::node_source("radio"), EventKind::DEVICE_LOST)), (1, 1, 0));
     support::assert_row_identity(&manifest);
+}
+
+// ---- #135: the coordinator holds every consumer wake of a Simulation Run (KC-46a, RS-6 steps 1 and 3) ----
+
+/// `(state, at)` of each transition of a Run, `at` in primary-root ticks: where the Run's time stood at each.
+fn transition_ticks(manifest: &Manifest) -> Vec<(String, Option<i64>)> {
+    manifest
+        .run
+        .transitions
+        .iter()
+        .map(|row| (format!("{:?}", row.state).split(|c: char| !c.is_alphanumeric()).next().unwrap().to_owned(), row.at.map(|at| at.ticks_in(at.domain()).unwrap())))
+        .collect()
+}
+
+/// A Run being started with the pieces a consumer-wake test reads: the Run, the coordinator's probe, the Authority's call log, the manual clock and the primary root.
+struct Started {
+    run: ezsdr_kernel::coordinator::RunHandle,
+    probe: start_probe::Probe,
+    log: ClockLog,
+    manual: Arc<ManualTimeAuthority>,
+    root: ClockDomainId,
+}
+
+fn started_with(spec: &serde_json::Value, profile: &serde_json::Value, rig: Rig, hooks: Hooks) -> Started {
+    let (mut assembly, manual, root) = (rig.assembly, rig.manual, rig.root);
+    let log = ClockLog::default();
+    assembly.authority = Box::new(WatchedAuthority::new(assembly.authority, log.clone()).with_hooks(hooks));
+    let cell: std::rc::Rc<std::cell::RefCell<Option<start_probe::Probe>>> = Default::default();
+    let hook_cell = cell.clone();
+    let _installed = start_probe::install(move |point, probe| {
+        if point == start_probe::Point::Entered {
+            *hook_cell.borrow_mut() = Some(probe.clone());
+        }
+    });
+    let run = start_spec_run(spec, profile, assembly).expect("the fixture Run starts");
+    let probe = cell.borrow().clone().expect("the start's hook saw the Run");
+    Started { run, probe, log, manual, root }
+}
+
+/// A Run of a Provider that publishes `tail` blocks after its `stop` (wakes booked through the raw handle) and a Sink `rec` with `booker`, started.
+fn consumer_wake_start(probe: &Probe, booker: Option<WakeBooker>, tail: u32, hooks: Hooks) -> Started {
+    let (spec, profile) = output_docs();
+    let mut rig = rig(Pacing::FreeRunning);
+    rig.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), probe).with_tail(tail)));
+    let mut sink = RecordingSink::new("rec", probe);
+    if let Some(booker) = booker {
+        sink = sink.booking(booker);
+    }
+    rig.assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(sink));
+    rig.assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(probe)));
+    started_with(&spec, &profile, rig, hooks)
+}
+
+/// [`consumer_wake_start`], finished at once (orderly).
+fn consumer_wake_run(probe: &Probe, booker: Option<WakeBooker>, tail: u32, hooks: Hooks) -> (Manifest, ClockLog) {
+    let started = consumer_wake_start(probe, booker, tail, hooks);
+    (started.run.finish_checked(), started.log)
+}
+
+/// An Executor `x` with `booker` on a Provider-less Run of `executor_docs`, started; `abort` makes it submit an `Abort` in the same step.
+fn executor_wake_start(probe: &Probe, booker: WakeBooker, abort: bool) -> Started {
+    let (spec, profile) = executor_docs();
+    let mut rig = rig(Pacing::FreeRunning);
+    rig.assembly = with_provider(rig.assembly, "radio", "radio");
+    let mut executor = ProbeExecutor::new("x", probe).booking(booker);
+    if abort {
+        executor = executor.submitting(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } });
+    }
+    rig.assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(executor));
+    started_with(&spec, &profile, rig, Hooks::default())
+}
+
+/// The primary-root instants at which a consumer named `name` was stepped, from the probe.
+fn steps_of(probe: &Probe, name: &str) -> Vec<i64> {
+    probe.with_prefix(&format!("{name}:step:")).iter().map(|line| line.rsplit(':').next().unwrap().parse().unwrap()).collect()
+}
+
+#[test]
+fn rs_06_step_3_a_sinks_pending_wake_does_not_move_run_time() {
+    // #135: a Sink books a wake 10 s ahead in its first step; the Run is finished at once. RS-6 step 1 cancels the wake, so step 3's drain has nothing to advance to and the Run ends where the same
+    // Run without the booking ends. Without the hold the drain advances to the wake, steps the Sink there, and `CleanedUp` is stamped 10 s later.
+    let twin_probe = Probe::new();
+    let (twin, _) = consumer_wake_run(&twin_probe, None, 0, Hooks::default());
+    let probe = Probe::new();
+    let (manifest, _) = consumer_wake_run(&probe, Some(WakeBooker::new("rec", &probe, BookOn::FirstStep, &[10_000_000_000])), 0, Hooks::default());
+    assert_eq!(probe.with_prefix("rec:booked:").len(), 1, "the Sink booked its wake: {:?}", probe.lines());
+    assert_eq!(transition_ticks(&manifest), transition_ticks(&twin), "the booking moved the Run's time");
+    let stop = twin.termination.at.map(|at| at.ticks_in(at.domain()).unwrap()).unwrap_or(0);
+    assert!(steps_of(&probe, "rec").iter().all(|tick| *tick <= stop), "the Sink was stepped after the stop: {:?}", probe.lines());
+    assert!(probe.with_prefix("rec:wake_fired:").is_empty(), "the Sink's callback ran: {:?}", probe.lines());
+    assert_eq!(manifest.termination.at, twin.termination.at);
+}
+
+#[test]
+fn rs_06_step_3_an_executors_pending_wake_does_not_move_run_time() {
+    // #135, as for a Sink: an Executor's wake (the native Executor's timer) is a consumer's.
+    let twin = {
+        let (spec, profile) = executor_docs();
+        let mut assembly = with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio");
+        assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &Probe::new())));
+        start_spec_run(&spec, &profile, assembly).expect("the fixture Run starts").finish_checked()
+    };
+    let probe = Probe::new();
+    let manifest = executor_wake_start(&probe, WakeBooker::new("x", &probe, BookOn::FirstStep, &[10_000_000_000]), false).run.finish_checked();
+    assert_eq!(probe.with_prefix("x:booked:").len(), 1, "the Executor booked its wake: {:?}", probe.lines());
+    assert_eq!(transition_ticks(&manifest), transition_ticks(&twin), "the booking moved the Run's time");
+    assert!(probe.with_prefix("x:wake_fired:").is_empty(), "the Executor's callback ran: {:?}", probe.lines());
+    assert!(steps_of(&probe, "x").iter().all(|tick| *tick == 0), "the Executor was stepped after the stop: {:?}", probe.lines());
+}
+
+#[test]
+fn rs_06_step_3_a_providers_tail_wakes_are_kept_beside_a_consumers_pending_wake() {
+    // #135, MA-13: the Provider books its tail wakes through the raw handle, at `stop` and in each tail step, after step 1 (kc_39's fixture). Both tail blocks reach the Sink before its stop, the Run ends at
+    // the last tail instant and not at the Sink's 10 s wake, and no Provider wake is cancelled: the hold is the consumers'.
+    let probe = Probe::new();
+    let booker = WakeBooker::new("rec", &probe, BookOn::FirstStep, &[10_000_000_000]);
+    let booked = booker.handle_cell();
+    let (manifest, log) = consumer_wake_run(&probe, Some(booker), 2, Hooks::default());
+    let lines = probe.lines();
+    let position = |what: &str| lines.iter().position(|line| line == what).unwrap_or_else(|| panic!("{what} is not in {lines:?}"));
+    assert!(position("rec:block:10") < position("rec:stop:Orderly") && position("rec:block:20") < position("rec:stop:Orderly"), "{lines:?}");
+    let cleaned_up = transition_ticks(&manifest).into_iter().find(|(state, _)| state == "CleanedUp").and_then(|(_, at)| at);
+    assert_eq!(cleaned_up, Some(20), "the Run ends at the Provider's last tail instant: {:?}", transition_ticks(&manifest));
+    let calls = log.calls();
+    let sink_wake = booked.lock().unwrap()[0];
+    let provider_tail: Vec<_> = calls.iter().filter(|call| call.kind == CallKind::Schedule && matches!(call.sample, Some(10 | 20))).map(|call| call.handle.expect("accepted")).collect();
+    assert_eq!(provider_tail.len(), 2, "the Provider scheduled its two tail wakes: {calls:?}");
+    assert!(calls.iter().any(|call| call.kind == CallKind::Cancel && call.handle == Some(sink_wake)), "the Sink's wake was cancelled at step 1: {calls:?}");
+    assert!(!calls.iter().any(|call| call.kind == CallKind::Cancel && call.handle.is_some_and(|handle| provider_tail.contains(&handle))), "a Provider's tail wake was cancelled: {calls:?}");
+}
+
+#[test]
+fn rs_06_step_3_a_wake_a_consumer_books_while_draining_is_cancelled_at_once() {
+    // #135: the Sink books its 10 s wake on the first block it receives, a tail block, in step 3's drain, after step 1 closed the list. The booking is cancelled at once, on the Sink's own thread and
+    // under no lock, so the drain never reaches it: the Run ends at the last tail instant, no failure is recorded, and the Sink's callback never runs.
+    let probe = Probe::new();
+    let booker = WakeBooker::new("rec", &probe, BookOn::FirstBlock, &[10_000_000_000]);
+    let booked = booker.handle_cell();
+    let (manifest, log) = consumer_wake_run(&probe, Some(booker), 2, Hooks::default());
+    let sink_wake = booked.lock().unwrap().first().copied().unwrap_or_else(|| panic!("the Sink booked nothing: {:?}", probe.lines()));
+    let calls = log.calls();
+    let scheduled = calls.iter().position(|call| call.kind == CallKind::Schedule && call.handle == Some(sink_wake)).expect("the booking reached the Authority");
+    let cancel = calls.iter().position(|call| call.kind == CallKind::Cancel && call.handle == Some(sink_wake)).unwrap_or_else(|| panic!("the late booking was not cancelled: {calls:?}"));
+    assert!(cancel > scheduled && calls[cancel].thread == calls[scheduled].thread, "the cancel follows the booking on its thread: {calls:?}");
+    assert_eq!(calls[cancel].held, Held::default(), "KC-24a: the wrapper's cancel ran under a lock: {calls:?}");
+    let cleaned_up = transition_ticks(&manifest).into_iter().find(|(state, _)| state == "CleanedUp").and_then(|(_, at)| at);
+    assert_eq!(cleaned_up, Some(20), "{:?}", transition_ticks(&manifest));
+    assert!(steps_of(&probe, "rec").iter().all(|tick| *tick <= 20), "the Sink was stepped past the last tail instant: {:?}", probe.lines());
+    assert!(probe.with_prefix("rec:wake_fired:").is_empty(), "the late booking's callback ran: {:?}", probe.lines());
+    assert!(manifest.termination.cleanup_failures.is_empty(), "{:?}", manifest.termination.cleanup_failures);
+    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} });
+}
+
+#[test]
+fn rs_06_step_3_a_consumer_wake_that_fires_after_step_1_runs_no_callback() {
+    // #135, KC-24b: a booking made after step 1 whose wake the Authority fires before the wrapper can cancel it (an in-flight booking; the hook fires it inside `schedule`) does not run its consumer's
+    // callback: the Sink books on its first drain block, after the list closed, and `wake_fired` never appears. Run time stays at the last tail instant because the hook's own wake is cancelled.
+    let probe = Probe::new();
+    let booker = WakeBooker::new("rec", &probe, BookOn::FirstBlock, &[10_000_000_000]);
+    let booked = booker.handle_cell();
+    let (manifest, log) = consumer_wake_run(&probe, Some(booker), 2, Hooks { fire_at_once: true, ..Hooks::default() });
+    let wake = booked.lock().unwrap().first().copied().unwrap_or_else(|| panic!("the Sink booked nothing: {:?}", probe.lines()));
+    assert!(log.calls().iter().any(|call| call.kind == CallKind::Cancel && call.handle == Some(wake)), "the booking was cancelled at once: {:?}", log.calls());
+    assert!(probe.with_prefix("rec:wake_fired:").is_empty(), "a consumer callback ran after step 1: {:?}", probe.lines());
+    let cleaned_up = transition_ticks(&manifest).into_iter().find(|(state, _)| state == "CleanedUp").and_then(|(_, at)| at);
+    assert_eq!(cleaned_up, Some(20), "{:?}", transition_ticks(&manifest));
+}
+
+#[test]
+fn rs_06_step_3_an_abandoned_step_1_leaves_no_consumer_wake_to_move_run_time() {
+    // #135, KC-24b: the Authority's `cancel` of the Sink's 10 s wake is parked, so RS-8a abandons step 1 with that wake still pending in the Authority (its list entry was taken and the list is closed).
+    // Step 3's drain then makes one round at the current instant and does not advance to the wake: `CleanedUp` stays at the stop's instant, and the callback does not run.
+    let probe = Probe::new();
+    let booker = WakeBooker::new("rec", &probe, BookOn::FirstStep, &[10_000_000_000]);
+    let booked = booker.handle_cell();
+    let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let (parked, hook_gate, hook_booked) = (Arc::new(AtomicBool::new(false)), gate.clone(), booked.clone());
+    let hook_parked = parked.clone();
+    let on_cancel: support::start_window::CallHook = Arc::new(move |call| {
+        if call.handle.is_some() && hook_booked.lock().unwrap().first().copied() == call.handle {
+            hook_parked.store(true, Ordering::SeqCst);
+            let (released, changed) = &*hook_gate;
+            let mut released = released.lock().unwrap_or_else(|e| e.into_inner());
+            while !*released {
+                released = changed.wait(released).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    });
+    let started = consumer_wake_start(&probe, Some(booker), 0, Hooks { on_cancel: Some(on_cancel), ..Hooks::default() });
+    let manifest = started.run.finish_checked();
+    assert!(parked.load(Ordering::SeqCst), "the Authority's cancel of the Sink's wake was never reached: {:?}", started.log.calls());
+    assert!(
+        manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::FreezeDispatch && failure.timed_out),
+        "{:?}",
+        manifest.termination.cleanup_failures
+    );
+    let ticks = transition_ticks(&manifest);
+    let at = |state: &str| ticks.iter().find(|(name, _)| name == state).and_then(|(_, at)| *at);
+    assert_eq!(at("CleanedUp"), at("Stopping"), "the drain advanced to the Sink's wake: {ticks:?}");
+    assert!(probe.with_prefix("rec:wake_fired:").is_empty(), "the Sink's callback ran: {:?}", probe.lines());
+    let (released, changed) = &*gate;
+    *released.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    changed.notify_all();
+}
+
+#[test]
+fn rs_06_step_3_a_cancel_that_panics_leaves_no_consumer_wake_to_move_run_time() {
+    // #135, KC-24b: the Authority's `cancel` of the Sink's 10 s wake panics before it removes it, so the wake is still pending in the Authority when step 1 ends with a recorded failure. Step 3's drain makes
+    // one round at the current instant and does not advance to the wake: `CleanedUp` stays at the stop's instant.
+    let probe = Probe::new();
+    let booker = WakeBooker::new("rec", &probe, BookOn::FirstStep, &[10_000_000_000]);
+    let booked = booker.handle_cell();
+    let on_cancel: support::start_window::CallHook = Arc::new(move |call| {
+        if call.handle.is_some() && booked.lock().unwrap().first().copied() == call.handle {
+            panic!("the Authority's cancel panics");
+        }
+    });
+    let started = consumer_wake_start(&probe, Some(booker), 0, Hooks { on_cancel: Some(on_cancel), ..Hooks::default() });
+    let manifest = started.run.finish_checked();
+    assert!(
+        manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::FreezeDispatch && !failure.timed_out),
+        "{:?}",
+        manifest.termination.cleanup_failures
+    );
+    let ticks = transition_ticks(&manifest);
+    let at = |state: &str| ticks.iter().find(|(name, _)| name == state).and_then(|(_, at)| *at);
+    assert_eq!(at("CleanedUp"), at("Stopping"), "the drain advanced to the Sink's wake: {ticks:?}");
+    assert!(probe.with_prefix("rec:wake_fired:").is_empty(), "the Sink's callback ran: {:?}", probe.lines());
+}
+
+#[test]
+fn rs_06_step_1_a_consumer_wake_that_fires_between_the_freeze_and_the_close_runs_no_callback() {
+    // #135, KC-24b: step 1 is paused after dispatch is frozen and before the wake list closes (the freeze hook at `BeforeDrop`, on the step's own thread); the manual clock then passes the Sink's wake. The callback does
+    // not run: it is inert from the freeze, not from the close.
+    let probe = Probe::new();
+    let started = consumer_wake_start(&probe, Some(WakeBooker::new("rec", &probe, BookOn::FirstStep, &[10])), 0, Hooks::default());
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 1);
+    let (manual, root) = (started.manual.clone(), started.root);
+    started.probe.on_freeze(move |point, reading| {
+        if point == start_probe::FreezePoint::BeforeDrop {
+            assert!(reading.dispatch_frozen, "the hook is meant to run after the freeze");
+            manual.advance_to(TimePoint::new(root, 100)).expect("the manual clock passes the wake");
+        }
+    });
+    let _ = started.run.finish_checked();
+    assert!(probe.with_prefix("rec:wake_fired:").is_empty(), "a consumer callback ran between the freeze and the close: {:?}", probe.lines());
+}
+
+#[test]
+fn kc_46a_a_consumers_cancelled_wake_leaves_the_list() {
+    // #135: a Sink books three wakes and cancels the second. The list holds the two others (the coordinator's probe reads it); at step 1 the two are cancelled under the freeze gate and the cancelled
+    // one is not cancelled again, because its entry left the list with the consumer's own cancel.
+    let probe = Probe::new();
+    let booker = WakeBooker::new("rec", &probe, BookOn::FirstStep, &[100, 200, 300]).cancelling(1);
+    let booked = booker.handle_cell();
+    let started = consumer_wake_start(&probe, Some(booker), 0, Hooks::default());
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 2, "{:?}", probe.lines());
+    let (log, run) = (started.log, started.run);
+    let _ = run.finish_checked();
+    let handles = booked.lock().unwrap().clone();
+    let calls = log.calls();
+    let cancels = |handle| calls.iter().filter(|call| call.kind == CallKind::Cancel && call.handle == Some(handle)).collect::<Vec<_>>();
+    assert_eq!(cancels(handles[1]).len(), 1, "the consumer's own cancel is the only one: {calls:?}");
+    for kept in [handles[0], handles[2]] {
+        assert!(cancels(kept).iter().any(|call| call.held == Held { freeze: true, ..Held::default() }), "step 1 cancelled the kept wake under the freeze gate: {calls:?}");
+    }
+}
+
+#[test]
+fn kc_46a_the_list_holds_exactly_the_pending_consumer_wakes() {
+    // #135: an Executor books 100 wakes and the clock passes them all with no further booking. The list holds 100 and then none: a fired wake removes its own entry, so nothing waits for a later booking.
+    let probe = Probe::new();
+    let deltas: Vec<i64> = (1..=100).collect();
+    let started = executor_wake_start(&probe, WakeBooker::new("x", &probe, BookOn::FirstStep, &deltas), false);
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 100);
+    started.manual.advance_to(TimePoint::new(started.root, 1_000)).expect("the manual clock advances");
+    assert_eq!(probe.with_prefix("x:wake_fired:").len(), 100);
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 0, "fired wakes stayed in the list");
+    let _ = started.run.finish_checked();
+}
+
+#[test]
+fn kc_46a_a_callback_may_book_and_cancel_from_inside_itself() {
+    // #135, MA-29: the first wake's callback books one more wake and cancels the third, from inside the callback. No lock is held while a consumer's callback runs, so there is no deadlock; the
+    // booked wake fires, the cancelled one does not, and the list ends empty.
+    let probe = Probe::new();
+    let started = executor_wake_start(&probe, WakeBooker::new("x", &probe, BookOn::FirstStep, &[10, 20, 30]).reentrant(), false);
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 3);
+    started.manual.advance_to(TimePoint::new(started.root, 100)).expect("the manual clock advances");
+    let fired = probe.with_prefix("x:wake_fired:");
+    assert_eq!(fired, vec!["x:wake_fired:10", "x:wake_fired:20"], "{:?}", probe.lines());
+    assert_eq!(probe.with_prefix("x:rebooked:"), vec!["x:rebooked:15"]);
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 0);
+    let _ = started.run.finish_checked();
+}
+
+#[test]
+fn kc_46a_a_wake_that_fires_before_schedule_returns_leaves_no_entry() {
+    // #135, TM-16c: an Authority may fire a callback before `schedule` returns. The consumer's callback runs once and the wake is not left in the list.
+    let probe = Probe::new();
+    let started = consumer_wake_start(&probe, Some(WakeBooker::new("rec", &probe, BookOn::FirstStep, &[10])), 0, Hooks { fire_at_once: true, ..Hooks::default() });
+    assert_eq!(probe.with_prefix("rec:wake_fired:"), vec!["rec:wake_fired:10"], "{:?}", probe.lines());
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 0, "a wake that had fired was kept");
+    let _ = started.run.finish_checked();
+}
+
+#[test]
+fn rs_06_step_1_an_orderly_end_and_an_abort_end_each_cancel_a_consumers_wake() {
+    // #135: a pending 10 s wake of an Executor is cancelled by RS-6 step 1 in both modes, by the coordinator, under the freeze gate (a consumer's own cancel holds no lock), and its callback never runs.
+    for abort in [false, true] {
+        let probe = Probe::new();
+        let booker = WakeBooker::new("x", &probe, BookOn::FirstStep, &[10_000_000_000]);
+        let booked = booker.handle_cell();
+        let started = executor_wake_start(&probe, booker, abort);
+        let (log, run) = (started.log, started.run);
+        let manifest = run.finish_checked();
+        let wake = booked.lock().unwrap().first().copied().expect("the Executor booked its wake");
+        let calls = log.calls();
+        assert!(
+            calls.iter().any(|call| call.kind == CallKind::Cancel && call.handle == Some(wake) && call.held == Held { freeze: true, ..Held::default() }),
+            "abort={abort}: step 1 did not cancel the wake: {calls:?}"
+        );
+        assert!(probe.with_prefix("x:wake_fired:").is_empty(), "abort={abort}: {:?}", probe.lines());
+        assert!(steps_of(&probe, "x").iter().all(|tick| *tick == 0), "abort={abort}: {:?}", probe.lines());
+        assert_eq!(matches!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Abort { .. } }), abort, "{:?}", manifest.termination.reason);
+    }
+}
+
+#[test]
+fn kc_46a_a_consumer_wake_before_the_end_fires_and_a_refusal_passes_through() {
+    // #135: the wrapper does not change what a wake does before the end: the callback runs once at its instant, and the Authority's refusal of a booking in the past comes back to the consumer unchanged
+    // and leaves nothing in the list.
+    let probe = Probe::new();
+    let started = consumer_wake_start(&probe, Some(WakeBooker::new("rec", &probe, BookOn::FirstStep, &[10, -1])), 0, Hooks::default());
+    assert_eq!(probe.with_prefix("rec:booked:"), vec!["rec:booked:10"], "{:?}", probe.lines());
+    let refused = probe.with_prefix("rec:book_err:-1:");
+    assert_eq!(refused.len(), 1, "{:?}", probe.lines());
+    assert!(refused[0].contains("precedes now"), "the Authority's own error: {refused:?}");
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 1);
+    started.manual.advance_to(TimePoint::new(started.root, 50)).expect("the manual clock advances");
+    assert_eq!(probe.with_prefix("rec:wake_fired:"), vec!["rec:wake_fired:10"]);
+    assert_eq!(started.probe.read().expect("the Run is alive").wake_handles, 0);
+    let _ = started.run.finish_checked();
+}
+
+// ---------------------------------------------------------------- Phase 10 stage C′: session_spec (RS-12)
+
+/// A Session profile with a Provider, a fed Sink and no Island (T1's layout).
+fn fed_profile() -> serde_json::Value {
+    let (_, mut profile) = output_docs();
+    profile["bindings"]["rec"]["feed"] = serde_json::json!({ "port": { "component": "radio", "port": "rx" }, "policy": "drop_oldest", "capacity": 4 });
+    profile
+}
+
+/// A Session profile with a Provider, a fed Sink and one Island on `exec` placing `c1` (the graph comes from the `session_spec`, RS-12).
+fn island_profile() -> serde_json::Value {
+    let mut profile = fed_profile();
+    let (_, executor) = executor_docs();
+    profile["bindings"]["exec"] = executor["bindings"]["exec"].clone();
+    profile["placements"]["islands"] = executor["placements"]["islands"].clone();
+    profile
+}
+
+fn island_assembly(probe: &Probe) -> Assembly {
+    let mut assembly = output_assembly(probe, None, None);
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", probe)));
+    assembly
+}
+
+fn c1_graph() -> serde_json::Value {
+    executor_docs().0["graph"].clone()
+}
+
+/// An input of `bytes` under `id`, as a `session_spec` declares it (SB-20a).
+fn named_input(id: &str, bytes: &[u8]) -> ezsdr_kernel::manifest::ArtifactRef {
+    ezsdr_kernel::manifest::ingest_input(Ident::parse(id).unwrap(), ns("ezsdr.input"), format!("mem:{}", ContentHash::of_bytes(bytes)), bytes)
+}
+
+fn initial_count() -> ezsdr_kernel::session::InitialRequests {
+    [(Ident::parse("radio").unwrap(), [(Key::parse("test.count").unwrap(), Scalar::Int(2))].into_iter().collect())].into_iter().collect()
+}
+
+/// The Manifest of a Session on `profile` with `fragment` as its `session_spec`, ended at once.
+fn session_manifest(profile: &serde_json::Value, initial: &ezsdr_kernel::session::InitialRequests, fragment: Option<&serde_json::Value>, assembly: Assembly) -> Manifest {
+    connect_session_spec(profile, initial, fragment, assembly, Lease::attached()).expect("the session_spec parses").finish_checked()
+}
+
+fn parse_error(fragment: &serde_json::Value) -> SpecError {
+    let probe = Probe::new();
+    connect_session_spec(&fed_profile(), &Default::default(), Some(fragment), output_assembly(&probe, None, None), Lease::attached()).err().expect("a refused session_spec is no Run")
+}
+
+// T1: the goldens were captured from HEAD (75131d34) through `connect`, before `session_spec` existed.
+const GOLDEN_PLAIN_HASH: &str = "sha256:841cb62fca59a85bed5289c08d69eced3884ebcec535a7dd305f96b4337997e1";
+const GOLDEN_PLAIN_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{}},"requirements":{"vocabularies":[]},"resources":{"radio":{"extensions":{},"kind":"test.device","needs":{},"requires":{}}},"schedule":[],"version":1}"#;
+const GOLDEN_INITIAL_HASH: &str = "sha256:ebd35271bccb62d9eb3055df4e04a252ed7ef780399fa384772323d7826efae0";
+const GOLDEN_INITIAL_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{}},"requirements":{"vocabularies":[{"id":"test","major":1}]},"resources":{"radio":{"extensions":{},"kind":"test.device","needs":{},"requires":{"test.count":{"kind":"eq","value":2}}}},"schedule":[],"version":1}"#;
+
+#[test]
+fn rs_12_a_session_without_session_spec_hashes_as_it_did() {
+    let empty = serde_json::json!({ "version": 1, "graph": { "components": {}, "links": [] }, "inputs": [], "policies": {}, "extensions": {} });
+    for (initial, hash, body) in [(Default::default(), GOLDEN_PLAIN_HASH, GOLDEN_PLAIN_BODY), (initial_count(), GOLDEN_INITIAL_HASH, GOLDEN_INITIAL_BODY)] {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        let probe = Probe::new();
+        let mut manifests = vec![("connect", connect(&fed_profile(), &initial, output_assembly(&probe, None, None), Lease::attached()).unwrap().finish_checked())];
+        for form in [None, Some(serde_json::json!({ "version": 1 })), Some(empty.clone())] {
+            manifests.push(("entry point", session_manifest(&fed_profile(), &initial, form.as_ref(), output_assembly(&probe, None, None))));
+        }
+        for (what, manifest) in manifests {
+            assert_eq!(manifest.spec.hash.as_str(), hash, "{what}");
+            assert_eq!(manifest.spec.body, body, "{what}");
+        }
+    }
+}
+
+/// The fragment of T2 and T3: component `c1` fed by a graph link from `radio.rx`, one input, a failure policy and an extension (RS-12).
+fn full_fragment(bytes: &[u8]) -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "graph": {
+            "components": c1_graph()["components"],
+            "links": [{ "from": { "component": "radio", "port": "rx" }, "to": { "component": "c1", "port": "in" }, "policy": "drop_oldest", "capacity": 1 }]
+        },
+        "inputs": [named_input("waveform", bytes)],
+        "policies": { "failure": { "ezsdr.DEVICE_LOST": "continue" } },
+        "extensions": { "ext.session": { "n": 1 } }
+    })
+}
+
+/// `island_profile` with the link placement `full_fragment`'s graph link needs (SB-25).
+fn linked_island_profile() -> serde_json::Value {
+    let mut profile = island_profile();
+    profile["placements"]["links"].as_array_mut().unwrap().insert(
+        0,
+        serde_json::json!({
+            "link": { "id": "ezsdr.test.link", "version": { "major": 1, "minor": 0, "patch": 0 } },
+            "from": { "component": "radio", "port": "rx" },
+            "to": { "component": "c1", "port": "in" }
+        }),
+    );
+    profile
+}
+
+/// A Session on the linked Island profile with `fragment`, ended at once; the Executor's probe lines come with it.
+fn island_session(fragment: &serde_json::Value, bytes: &[u8]) -> (Manifest, Vec<String>) {
+    let probe = Probe::new();
+    let mut assembly = island_assembly(&probe);
+    assembly.inputs.insert(ContentHash::of_bytes(bytes), bytes.to_vec());
+    let manifest = session_manifest(&linked_island_profile(), &Default::default(), Some(fragment), assembly);
+    (manifest, probe.lines())
+}
+
+/// `full_fragment` with one member changed at a time, each with the bytes its input needs.
+fn member_variants(bytes: &[u8]) -> Vec<(&'static str, serde_json::Value, Vec<u8>)> {
+    let base = full_fragment(bytes);
+    let vary = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut fragment = base.clone();
+        edit(&mut fragment);
+        fragment
+    };
+    let other = vec![1u8; 80];
+    vec![
+        ("a component's default", vary(&|f| f["graph"]["components"]["c1"]["params"][0]["default"] = serde_json::json!(true)), bytes.to_vec()),
+        ("a graph link", vary(&|f| f["graph"]["links"][0]["capacity"] = serde_json::json!(2)), bytes.to_vec()),
+        ("an input", vary(&|f| f["inputs"] = serde_json::json!([named_input("waveform", &other)])), other.clone()),
+        ("a policy", vary(&|f| f["policies"]["failure"]["ezsdr.DEVICE_LOST"] = serde_json::json!("stop")), bytes.to_vec()),
+        ("an extension", vary(&|f| f["extensions"]["ext.session"]["n"] = serde_json::json!(2)), bytes.to_vec()),
+    ]
+}
+
+/// The Spec the merge must produce for a fragment: the derived resource and output, and each member as stated.
+fn expected_spec(fragment: &serde_json::Value) -> ExperimentSpec {
+    ExperimentSpec::from_json(&serde_json::json!({
+        "version": 1,
+        "resources": { "radio": { "kind": "test.device" } },
+        "outputs": [{ "id": "rec", "kind": "test.capture", "params": {}, "feed": { "port": { "component": "radio", "port": "rx" }, "policy": "drop_oldest", "capacity": 4 } }],
+        "graph": fragment["graph"], "inputs": fragment["inputs"], "policies": fragment["policies"], "extensions": fragment["extensions"]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn rs_12_each_session_spec_member_enters_the_spec_and_its_hash() {
+    let bytes = vec![0u8; 80];
+    let hash_of = |fragment: &serde_json::Value, bytes: &[u8]| {
+        let (manifest, _) = island_session(fragment, bytes);
+        assert!(matches!(manifest.termination.reason, Termination::Stopped { .. }), "{:?}", manifest.termination.reason);
+        manifest.spec.hash
+    };
+    let base = full_fragment(&bytes);
+    let first = hash_of(&base, &bytes);
+    assert_eq!(first, hash_of(&base, &bytes), "the same fragment hashes alike");
+    assert_ne!(first.as_str(), GOLDEN_PLAIN_HASH);
+    let changed: Vec<_> = member_variants(&bytes).into_iter().map(|(what, fragment, body)| (what, hash_of(&fragment, &body))).collect();
+    for (what, hash) in &changed {
+        assert_ne!(*hash, first, "changing only {what} changes the hash");
+    }
+    let mut all: Vec<_> = changed.iter().map(|(_, hash)| hash.clone()).chain([first]).collect();
+    all.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    all.dedup();
+    assert_eq!(all.len(), 6, "each member moves the hash its own way");
+}
+
+#[test]
+fn rs_12_connect_hashes_the_session_spec_into_the_manifest() {
+    let bytes = vec![0u8; 80];
+    let base = full_fragment(&bytes);
+    let (manifest, lines) = island_session(&base, &bytes);
+    assert_eq!(manifest.run.kind, RunKind::Session);
+    assert!(lines.iter().any(|line| line == "x:prepare:island_0:c1"), "the component is placed and prepared: {lines:?}");
+    // For the base and for each member changed alone: the whole recorded body is the merged Spec, every member (the graph's link included), and its hash is the hash of that body.
+    let every = std::iter::once(("the base fragment", base, bytes.clone())).chain(member_variants(&bytes));
+    for (what, fragment, body) in every {
+        let (manifest, _) = island_session(&fragment, &body);
+        let expected = expected_spec(&fragment);
+        assert_eq!(manifest.spec.body, serde_json::to_value(&expected).unwrap(), "{what}");
+        assert_eq!(manifest.spec.hash, ContentHash::of(&expected).unwrap(), "{what}");
+        assert_eq!(manifest.spec.body["graph"]["links"].as_array().map(Vec::len), Some(1), "{what}: the graph's link is in the recorded Spec");
+    }
+}
+
+#[test]
+fn sb_9_a_session_spec_member_outside_the_four_is_refused() {
+    let with = |member: &str, value: serde_json::Value| {
+        let mut fragment = serde_json::json!({ "version": 1 });
+        fragment[member] = value;
+        fragment
+    };
+    for member in ["resources", "schedule", "outputs", "requirements", "bogus", "environment", "placements"] {
+        assert_eq!(parse_error(&with(member, serde_json::json!({}))), SpecError::UnknownField { path: member.to_owned() }, "{member}");
+    }
+    assert_eq!(parse_error(&serde_json::json!({ "graph": {} })), SpecError::UnknownField { path: "version".to_owned() }, "no version");
+    assert!(matches!(parse_error(&serde_json::json!({ "version": 2 })), SpecError::UnsupportedVersion { found: 2, .. }));
+    let mut graph = c1_graph();
+    graph["components"]["c1"]["island"] = serde_json::json!({ "node": 0, "local": 0 });
+    assert_eq!(parse_error(&with("graph", graph)), SpecError::PlacementInSpec { path: "graph.components.c1.island".to_owned() }, "SB-13 names the placement, not serde's unknown field");
+    let mut graph = c1_graph();
+    graph["environment"] = serde_json::json!({});
+    assert_eq!(parse_error(&with("graph", graph)), SpecError::EnvironmentInSpec { path: "graph.environment".to_owned() });
+}
+
+#[test]
+fn sb_22a_a_graph_component_named_like_a_binding_fails_validate() {
+    // The Island profile binds `radio` (a resource), `rec` (an output) and `exec` (an Island's executor); each name, given to the graph's component, collides.
+    for name in ["radio", "rec", "exec"] {
+        let mut graph = c1_graph();
+        let mut component = graph["components"]["c1"].clone();
+        component["id"] = serde_json::json!(name);
+        graph = serde_json::json!({ "components": { name: component } });
+        let mut profile = island_profile();
+        profile["placements"]["islands"][0]["components"][0]["component"] = serde_json::json!(name);
+        let probe = Probe::new();
+        let manifest = session_manifest(&profile, &Default::default(), Some(&serde_json::json!({ "version": 1, "graph": graph })), island_assembly(&probe));
+        assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate, .. }), "{name}: {:?}", manifest.termination.reason);
+        let reason = failure(&manifest);
+        assert!(reason.contains("SB-22a") && reason.contains(name), "{name}: {reason}");
+    }
+}
+
+#[test]
+fn ma_39_an_island_and_its_component_come_from_two_documents() {
+    let fragment = serde_json::json!({ "version": 1, "graph": c1_graph() });
+    let plan_failure = |profile: &serde_json::Value, fragment: Option<&serde_json::Value>, with_executor: bool| {
+        let probe = Probe::new();
+        let assembly = if with_executor { island_assembly(&probe) } else { output_assembly(&probe, None, None) };
+        let manifest = session_manifest(profile, &Default::default(), fragment, assembly);
+        (manifest.termination.reason.clone(), manifest)
+    };
+    // The Island in the profile, no session_spec: the graph has no component for it. The profile has no link placement for `c1`, so SB-25 does not come first.
+    let (reason, _) = plan_failure(&island_profile(), None, true);
+    assert!(matches!(&reason, Termination::Failed { stage: Stage::Plan, reason } if reason.contains("MA-39") && reason.contains("places unknown component c1")), "{reason:?}");
+    // The component in the session_spec, no Island: an Executor bound and named by no Island is refused first (KC-4 / SB-22d), so the control drops the binding too.
+    let mut profile = island_profile();
+    profile["placements"]["islands"] = serde_json::json!([]);
+    profile["bindings"].as_object_mut().unwrap().remove("exec");
+    let (reason, _) = plan_failure(&profile, Some(&fragment), false);
+    assert!(matches!(&reason, Termination::Failed { stage: Stage::Plan, reason } if reason.contains("MA-39: component c1 is placed 0 times, not exactly once")), "{reason:?}");
+    // Kept as a named control: the `exec` binding left with no Island is the validate refusal, not MA-39.
+    let mut profile = island_profile();
+    profile["placements"]["islands"] = serde_json::json!([]);
+    let (reason, _) = plan_failure(&profile, Some(&fragment), true);
+    assert!(matches!(&reason, Termination::Failed { stage: Stage::Validate, .. }), "{reason:?}");
+    // Both documents: the component is placed and the Run goes on.
+    let (reason, manifest) = plan_failure(&island_profile(), Some(&fragment), true);
+    assert!(matches!(reason, Termination::Stopped { .. }), "{:?}", manifest.termination.reason);
+}
+
+#[test]
+fn sb_22c_a_coercion_policy_key_declares_its_vocabulary() {
+    let test_one = serde_json::json!([{ "id": "test", "major": 1 }]);
+    let vocabularies = |initial: &ezsdr_kernel::session::InitialRequests, coercion: serde_json::Value| {
+        let probe = Probe::new();
+        let manifest = session_manifest(&fed_profile(), initial, Some(&serde_json::json!({ "version": 1, "policies": { "coercion": coercion } })), output_assembly(&probe, None, None));
+        manifest.spec.body["requirements"]["vocabularies"].clone()
+    };
+    assert_eq!(vocabularies(&Default::default(), serde_json::json!({ "test.count": "warn" })), test_one, "declared at its registered major");
+    assert_eq!(vocabularies(&Default::default(), serde_json::json!({ "test.count": "warn", "test.grid": "accept" })), test_one, "two keys of one Vocabulary: once");
+    assert_eq!(vocabularies(&initial_count(), serde_json::json!({ "test.grid": "accept" })), test_one, "an initial request and an override of one Vocabulary: one entry");
+    assert_eq!(vocabularies(&Default::default(), serde_json::json!({ "nobody.key": "warn" })), serde_json::json!([]), "a key no Vocabulary owns declares nothing");
+    let probe = Probe::new();
+    let manifest =
+        session_manifest(&fed_profile(), &Default::default(), Some(&serde_json::json!({ "version": 1, "policies": { "coercion": { "nobody.key": "warn" } } })), output_assembly(&probe, None, None));
+    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate, .. }), "validate answers UnknownKeyPrefix: {:?}", manifest.termination.reason);
+    assert!(failure(&manifest).contains("no declared Vocabulary owns"), "{}", failure(&manifest));
+}
+
+#[test]
+fn sb_45_a_session_spec_reject_beats_the_session_default_warn() {
+    // `test.grid` is coercible; a Session's default is `warn` (applied and recorded), and a `reject` in the session_spec overrides it (SB-19, SB-45).
+    let grid = [(Ident::parse("radio").unwrap(), [(Key::parse("test.grid").unwrap(), Scalar::Num(ezsdr_kernel::spec::Finite::new(19.0).unwrap()))].into_iter().collect())].into_iter().collect();
+    let run = |fragment: serde_json::Value| {
+        let mut assembly = rig(Pacing::FreeRunning).assembly;
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_grid(20.0)));
+        connect_session_spec(&profile_one(), &grid, Some(&fragment), assembly, Lease::attached()).unwrap()
+    };
+    let warned = run(serde_json::json!({ "version": 1 }));
+    assert!(matches!(warned.state(), RunState::Running {}), "{:?}", warned.state());
+    let _ = warned.finish_checked();
+    let rejected = run(serde_json::json!({ "version": 1, "policies": { "coercion": { "test.grid": "reject" } } }));
+    assert!(matches!(rejected.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Validate, .. } }), "{:?}", rejected.state());
+    let _ = rejected.finish_checked();
+}
+
+#[test]
+fn rs_26_a_session_spec_policy_is_in_the_spec_and_the_hash() {
+    let probe = Probe::new();
+    let hash = |fragment: serde_json::Value| session_manifest(&fed_profile(), &Default::default(), Some(&fragment), output_assembly(&probe, None, None));
+    let stop = hash(serde_json::json!({ "version": 1, "policies": { "failure": { "ezsdr.DEVICE_LOST": "stop" } } }));
+    assert_eq!(stop.spec.body["policies"]["failure"], serde_json::json!({ "ezsdr.DEVICE_LOST": "stop" }));
+    let go_on = hash(serde_json::json!({ "version": 1, "policies": { "failure": { "ezsdr.DEVICE_LOST": "continue" } } }));
+    assert_ne!(stop.spec.hash, go_on.spec.hash, "changing only the policy changes the hash");
+    let unknown = hash(serde_json::json!({ "version": 1, "policies": { "failure": { "ezsdr.NO_SUCH_KIND": "stop" } } }));
+    assert!(matches!(unknown.termination.reason, Termination::Failed { stage: Stage::Validate, .. }), "SB-18: {:?}", unknown.termination.reason);
+}
+
+#[test]
+fn sb_20a_a_session_declares_its_inputs() {
+    let bytes = vec![7u8; 80];
+    let run = |inputs: Vec<ezsdr_kernel::manifest::ArtifactRef>, supplied: Vec<Vec<u8>>| {
+        let probe = Probe::new();
+        let mut assembly = output_assembly(&probe, None, None);
+        for body in supplied {
+            assembly.inputs.insert(ContentHash::of_bytes(&body), body);
+        }
+        session_manifest(&fed_profile(), &Default::default(), Some(&serde_json::json!({ "version": 1, "inputs": inputs })), assembly)
+    };
+    let declared = named_input("waveform", &bytes);
+    // Bytes for the declared input and for another body the Spec does not declare: only the declared one is the Run's.
+    let manifest = run(vec![declared.clone()], vec![bytes.clone(), vec![9u8; 40]]);
+    assert!(matches!(manifest.termination.reason, Termination::Stopped { .. }), "{:?}", manifest.termination.reason);
+    assert_eq!(manifest.inputs, vec![declared.clone()]);
+    let missing = run(vec![declared.clone()], vec![]);
+    assert!(matches!(&missing.termination.reason, Termination::Failed { stage: Stage::Plan, reason } if reason.contains("KC-9: input 0: no bytes were supplied")), "{:?}", missing.termination.reason);
+    let mut wrong_size = declared.clone();
+    wrong_size.size_bytes = 40;
+    let refused = run(vec![wrong_size], vec![bytes.clone()]);
+    assert!(
+        matches!(&refused.termination.reason, Termination::Failed { stage: Stage::Plan, reason } if reason.contains("size is 80, but the ArtifactRef declares 40")),
+        "{:?}",
+        refused.termination.reason
+    );
+    let other = vec![8u8; 80];
+    let doubled = run(vec![declared, named_input("waveform", &other)], vec![bytes, other]);
+    assert!(matches!(&doubled.termination.reason, Termination::Failed { stage: Stage::Plan, reason } if reason.contains("another input is also called waveform")), "{:?}", doubled.termination.reason);
+}
+
+/// A Session whose Provider has a transmit stream `radio/tx`, declaring `inputs` and holding their bytes (T10).
+/// `stale` is `(body, bytes)`: wrong `bytes` the assembly holds under the hash of a `body` the Spec does not declare.
+fn tx_session(inputs: &[(&str, Vec<u8>)], stale: &[(&[u8], Vec<u8>)]) -> (ezsdr_kernel::coordinator::RunHandle, Probe) {
+    let probe = Probe::new();
+    let mut rig = rig(Pacing::FreeRunning);
+    rig.assembly
+        .providers
+        .insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
+    for (_, bytes) in inputs {
+        rig.assembly.inputs.insert(ContentHash::of_bytes(bytes), bytes.clone());
+    }
+    for (body, wrong) in stale {
+        rig.assembly.inputs.insert(ContentHash::of_bytes(body), wrong.clone());
+    }
+    let declared: Vec<_> = inputs.iter().map(|(id, bytes)| named_input(id, bytes)).collect();
+    let run = connect_session_spec(&profile_one(), &Default::default(), Some(&serde_json::json!({ "version": 1, "inputs": declared })), rig.assembly, Lease::attached()).unwrap();
+    assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
+    (run, probe)
+}
+
+/// Submits `bytes` as a transmit and returns the id of the waveform reference the Provider was handed (read from its probe: the Action it took, not the Kernel's log).
+fn transmit(run: &mut ezsdr_kernel::coordinator::RunHandle, probe: &Probe, bytes: &[u8]) -> String {
+    let action = SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() };
+    let entry = run.submit(action, Some(bytes)).unwrap();
+    assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "the transmit was not admitted: {entry:?}");
+    probe.lines().iter().rev().find_map(|line| line.strip_prefix("waveform:p:")).expect("the Provider took the burst").to_owned()
+}
+
+#[test]
+fn sb_20a_a_session_s_input_store_keeps_only_the_declared_bytes() {
+    // The assembly holds 3 wrong bytes under the hash of a body the Spec does not declare; KC-9's `retain` drops them, so the later ingest of that body is the Provider's 80 bytes.
+    let body = vec![4u8; 80];
+    let (mut run, probe) = tx_session(&[("waveform", vec![2u8; 80])], &[(&body, vec![1, 2, 3])]);
+    transmit(&mut run, &probe, &body);
+    assert_eq!(probe.with_prefix("p:burst_input:"), vec!["p:burst_input:80".to_owned()], "an undeclared entry kept in the store would be read as 3 bytes");
+    run.finish_checked();
+}
+
+#[test]
+fn rs_44a_a_session_ingest_never_takes_a_declared_input_s_id() {
+    let (a, b) = (vec![2u8; 80], vec![3u8; 80]);
+    let (mut run, probe) = tx_session(&[("input_2", a.clone()), ("input_3", b)], &[]);
+    let fresh = transmit(&mut run, &probe, &[4u8; 80]);
+    assert_eq!(fresh, "input_4", "neither declared id, whatever the held count says: a one-skip allocator gives input_3");
+    assert_eq!(transmit(&mut run, &probe, &a), "input_2", "bytes the Run already holds are its own reference");
+    assert_eq!(transmit(&mut run, &probe, &[5u8; 80]), "input_5", "the next ingest skips the earlier ingest as well");
+    let manifest = run.finish_checked();
+    let ids: Vec<_> = manifest.inputs.iter().map(|input| input.id.as_str().to_owned()).collect();
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    assert_eq!(manifest.inputs.iter().find(|input| input.id.as_str() == "input_2").map(|input| input.hash.clone()), Some(ContentHash::of_bytes(&a)));
+}
+
+#[test]
+fn rs_44a_a_declared_id_hash_dedup_dropped_stays_reserved() {
+    // One body under two ids: KC-9 keeps `foo` in the Run's inputs, and the sealed Spec still names it `input_1`.
+    let a = vec![2u8; 80];
+    let (mut run, probe) = tx_session(&[("foo", a.clone()), ("input_1", a.clone())], &[]);
+    let fresh = transmit(&mut run, &probe, &[6u8; 80]);
+    assert_ne!(fresh, "input_1", "the id the Spec gives A is still A's");
+    assert_ne!(fresh, "foo");
+    let manifest = run.finish_checked();
+    let declared: Vec<_> = manifest.spec.body["inputs"].as_array().unwrap().iter().map(|input| (input["id"].as_str().unwrap().to_owned(), input["hash"].as_str().unwrap().to_owned())).collect();
+    assert!(declared.contains(&("input_1".to_owned(), ContentHash::of_bytes(&a).to_string())), "{declared:?}");
+    let ingested = manifest.inputs.iter().find(|input| input.id.as_str() == fresh).expect("the ingest is in the Manifest's inputs");
+    assert_eq!(ingested.hash, ContentHash::of_bytes(&[6u8; 80]));
+    assert!(manifest.inputs.iter().all(|input| input.id.as_str() != "input_1"), "dedup keeps one entry per hash");
+}
+
+#[test]
+fn rs_12_connect_is_the_session_spec_entry_point_with_none() {
+    let section = |manifest: &Manifest| {
+        (
+            manifest.spec.clone(),
+            manifest.binding.clone(),
+            serde_json::to_value(&manifest.prepare).unwrap(),
+            manifest.events.counters.iter().map(|row| (row.source.clone(), row.kind.clone())).collect::<Vec<_>>(),
+        )
+    };
+    let run_with = |entry_point: bool| {
+        let probe = Probe::new();
+        let assembly = output_assembly(&probe, None, None);
+        let mut run = if entry_point {
+            connect_session_spec(&fed_profile(), &initial_count(), None, assembly, Lease::attached()).unwrap()
+        } else {
+            connect(&fed_profile(), &initial_count(), assembly, Lease::attached()).unwrap()
+        };
+        let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap() }, None).unwrap();
+        assert_eq!(entry.seq, 0);
+        assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{entry:?}");
+        let id = run.id();
+        let manifest = run.finish_checked();
+        assert_eq!(manifest.run.kind, RunKind::Session);
+        assert_eq!(manifest.action_log.len(), 1, "the client Action is logged");
+        (id, manifest)
+    };
+    let ((id_a, a), (id_b, b)) = (run_with(false), run_with(true));
+    assert_ne!(id_a, id_b, "two Runs");
+    assert_eq!(section(&a), section(&b), "the named sections agree: spec, binding, prepare, counter kinds");
+}
+
+#[test]
+fn rs_12_the_none_pair_with_a_placed_component_fails_alike() {
+    // The Island is in the profile and the graph is nowhere: `connect` and the entry point's `None` fail the same way. The profile has no link placement for `c1`, so MA-39 is reached.
+    let probe = Probe::new();
+    let a = connect(&island_profile(), &Default::default(), island_assembly(&probe), Lease::attached()).unwrap().finish_checked();
+    let b = connect_session_spec(&island_profile(), &Default::default(), None, island_assembly(&probe), Lease::attached()).unwrap().finish_checked();
+    assert!(matches!(&a.termination.reason, Termination::Failed { stage: Stage::Plan, reason } if reason.contains("MA-39: island")), "{:?}", a.termination.reason);
+    assert_eq!(a.termination.reason, b.termination.reason);
+    assert_eq!((a.spec, a.binding), (b.spec, b.binding));
 }
