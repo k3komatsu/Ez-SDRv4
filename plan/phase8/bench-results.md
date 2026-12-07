@@ -512,6 +512,7 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - P10-B10：**20 ms で FAIL**．turnaround によらず PONG のつもりの energy が PING の直後（index 11 048）から始まる．予約の時刻は正しい（`on_time`）．PONG がすぐ出たのか，PING の後の別の energy かは capture が残っておらず未決．同じ日の 13:09 に capture を残して流し直し：PONG は予約の時刻ちょうど（端が target＋44，誤差 0）に出ている．PING の直後の energy は受信の DC offset 自動補正（UHD の既定で有効）が PING の直流を忘れていく尾（時定数約 5 ms）で，FAIL は試験の側（直流の波形と，PING の終わりから探す検出）．試験の直し方は lane 2 で決める．
 - host：朝，両 NIC の設定が戻っていた（link down）．`bench-host.sh --apply` は administratively down の link を carrier なしとして拒むので，先に `ip link set … up` が要った．
 - owner に（まとめて，一つずつ）：H4 の下の受信 start lead（KL-15），同じ装置を二つ目の process が開いたときの扱い，Q53 の 200 MS/s と設計 53，#74 の着地と 200 MS/s の cell．
+- owner の決定（2026-12-07 夜）：H4 の下の受信 start lead は値を変えない（`rx_start_lead_ns` 10 ms のまま）．50 ms でも負荷の下の 100 MS/s の再開は全部は間に合わず，遅れは `LATE_COMMAND` と gap で見えるので，KL-15 の行に結果と回避策（負荷のある host では start を先に取る，host を静かにする）を書いた．
 
 ## 2026-12-07：2 日目の (0)〜(3)（8c の probe B1〜B10．手順では 12-08．#1 OBX・#2 UBX は 1 日目のまま，probe は `work/8c` の `c3e02518`，途中で直した `9848fe23`）
 
