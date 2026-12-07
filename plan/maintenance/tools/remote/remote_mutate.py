@@ -3,14 +3,18 @@
 Usage (from the repository root):
     python3 plan/maintenance/tools/remote/remote_mutate.py <lists> <host:shards>[,<host:shards>...] [ID ...]
     python3 plan/maintenance/tools/remote/remote_mutate.py --e2e <host:shards>[,...]
+    python3 plan/maintenance/tools/remote/remote_mutate.py --self-test
 
 <lists> is `maintenance`, `phaseN`, a comma-separated set of them, or `all` (the six lists);
 every list is run by plan/maintenance/tools/mutate.py with its own mutations.json. Every
 selected row (all when no ID is given; an ID selects that row in every named list that has
-it) is dealt round-robin to the shards; each shard is one container, with its own scratch
-copy and its own Cargo target directory, that runs its rows list by list, so a shard builds
-the workspace once for all the lists it runs and no two shards share a build directory
-(AGENTS.md §7). Each run uploads into a directory of its own on each host
+it) is assigned to a shard by `pack_shards`: rows that share a baseline stay together, and
+the rows of one test target go to as few shards as the balance allows. Each shard is one
+container, with its own scratch copy and its own Cargo target directory, that runs all its
+rows of every list in one `mutate.py --batch` (one baseline cache, one build of the workspace;
+each list's rows go to `/out/<shard>-<list>.log`, a crash of the batch to `/out/<shard>-batch.log`,
+which is printed when it is not empty), and no two shards share a build directory
+(AGENTS.md §7). `--self-test` checks `pack_shards`; `--e2e` runs it too. Each run uploads into a directory of its own on each host
 (`~/ezsdr-mut/<tag>`), builds the image under its own tag (`ezsdr-mut-<tag>`) and deletes both at the end, so two
 runs, or two checkouts, never overwrite each other's files or image.
 The tree is copied as it is on disk, uncommitted changes included. Prints each shard's log
@@ -21,6 +25,7 @@ mutate.py prints per row, never from the free-text line (#91). `--e2e` runs `mut
 `mutate.py --e2e` (the infra fixtures, through the same `cargo_test()` the rows use) in one container of
 the first host, and prints `e2e: N/M ok; failed: [...]; self-test: ok`. Standard library only.
 """
+import base64
 import json
 import os
 import re
@@ -28,6 +33,9 @@ import subprocess
 import sys
 import time
 import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from mutate import baseline_key, target_key  # one spelling of what a baseline and a build serve (`features` included)
 
 REMOTE = "ezsdr-mut"
 SSH = os.environ.get("REMOTE_SSH", "ssh").split()  # e.g. "ssh -F tunnels.conf"
@@ -124,7 +132,7 @@ def e2e(spec):
     print(out, end="")
     cases = [c for c in (fixed_field(E2E_LINE, line) for line in out.splitlines()) if c and "id" in c]
     bad = [c["id"] for c in cases if c.get("ok") is not True]
-    selftest = "mutate.py self-test: ok" in out.splitlines()
+    selftest = "mutate.py self-test: ok" in out.splitlines() and "remote_mutate.py self-test: ok" in out.splitlines()
     print(f"e2e: {len(cases) - len(bad)}/{len(cases)} ok; failed: {bad}; self-test: {'ok' if selftest else 'FAILED'}")
     return 0 if cases and not bad and selftest else 1
 
@@ -132,12 +140,57 @@ def e2e(spec):
 def e2e_run(host, work):
     image = upload(host, work)
     inner = ("cd /src && export EZSDR_PYTHON=python3; python3 plan/maintenance/tools/mutate.py --self-test; "
-             "python3 plan/maintenance/tools/mutate.py --e2e /tmp/scratch")
+             "python3 plan/maintenance/tools/remote/remote_mutate.py --self-test; python3 plan/maintenance/tools/mutate.py --e2e /tmp/scratch")
     return subprocess.run([*SSH, host, f"docker run --rm --cpus={CPUS} --name {REMOTE}-{work.split('/')[-1]} -v ~/{work}/src:/src:ro {image} bash -c {json.dumps(inner)}"],
                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
 
 
+# Relative cost of one row of a heavy test target, and of a target's first build on a shard. They are estimates and
+# only balance the shards: a wrong value costs wall time, never a verdict.
+HEAVY = {("ezsdr-radio-uhd", "None", "fake"): 1.2, ("ezsdr-radio-uhd", "None", "lib"): 0.35, ("ezsdr-server", "None", "protocol"): 1.5,
+         ("ezsdr-acceptance", "None", "parity"): 1.5, ("ezsdr-kernel", "None", "device_paced"): 0.8}
+ROW_COST, COLD_COST = 0.22, 40.0
+
+
+def pack_shards(records, slots):
+    """`{slot: [(list, id), ...]}` for `records` (`(list, row)`). The unit is a baseline group (rows with the same crate, features,
+    test target and filter, or Python test, of any list), never split, so a baseline runs on one shard only. Largest unit first,
+    each goes to the shard where it ends earliest, a target's first build on the shard included (LPT), which keeps a
+    target on few shards unless its size asks for more."""
+    units = {}
+    for name, row in records:
+        units.setdefault(baseline_key(row), []).append((name, row))
+    shards, load, built = {slot: [] for slot in slots}, {slot: 0.0 for slot in slots}, {slot: set() for slot in slots}
+    cost = lambda rows: HEAVY.get(target_key(rows[0][1]), ROW_COST) * (1 + len(rows))  # the baseline counts as a row
+    for rows in sorted(units.values(), key=lambda rows: -cost(rows)):
+        t = target_key(rows[0][1])
+        slot = min(slots, key=lambda slot: load[slot] + (0 if t in built[slot] else COLD_COST))
+        load[slot] += cost(rows) + (0 if t in built[slot] else COLD_COST)
+        built[slot].add(t)
+        shards[slot] += [(name, row["id"]) for name, row in rows]
+    return shards
+
+
+def self_test():
+    row = lambda id, crate="c", test_bin="t", filter="f", **kw: dict(id=id, crate=crate, test_bin=test_bin, filter=filter, **kw)
+    records = [("m", row("A")), ("p", row("A")), ("m", row("B", filter="g")), ("m", row("C", crate="d")), ("p", {"id": "P", "python": "x.Y"}),
+               ("m", row("U", features=["uhd"])), ("m", row("U2", features=["uhd"]))]
+    slots = [("h", 0), ("h", 1), ("h", 2)]
+    packed = pack_shards(records, slots)
+    assert sorted(x for v in packed.values() for x in v) == sorted((n, r["id"]) for n, r in records), f"self-test: every row once, ids of two lists kept apart: {packed}"
+    assert any([("m", "A"), ("p", "A")] == [x for x in v if x[1] == "A"] for v in packed.values()), "self-test: a baseline group stays on one shard"
+    assert any(("m", "U") in v and ("m", "U2") in v for v in packed.values()), "self-test: a target stays together when it is small"
+    many = [("m", row(f"R{i}", filter=f"f{i}", crate="big")) for i in range(60)]
+    spread = pack_shards(many, slots)
+    assert sorted(len(v) for v in spread.values()) == [20, 20, 20], f"self-test: a large target is split evenly: {spread}"
+    assert pack_shards([], slots) == {slot: [] for slot in slots}, "self-test: no rows"
+    print("remote_mutate.py self-test: ok")
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--self-test"]:
+        return self_test()
     if sys.argv[1:2] == ["--e2e"] and len(sys.argv) == 3:
         return e2e(sys.argv[2])
     if len(sys.argv) < 3:
@@ -148,11 +201,12 @@ def main():
     wanted = set(sys.argv[3:])
     # Rows are keyed by (list, id): an id can occur in two lists (maintenance's G rows and
     # phase7's, for example).
-    rows = [(name, r["id"]) for name in names
-            for r in json.load(open(f"plan/{name}/tools/mutations.json", encoding="utf-8"))
-            if not wanted or r["id"] in wanted]
+    records = [(name, r) for name in names
+               for r in json.load(open(f"plan/{name}/tools/mutations.json", encoding="utf-8"))
+               if not wanted or r["id"] in wanted]
+    rows = [(name, r["id"]) for name, r in records]
     slots = [(host, i) for host, n in hosts for i in range(n)]
-    shards = {slot: rows[k::len(slots)] for k, slot in enumerate(slots)}
+    shards = pack_shards(records, slots)
     tag = new_tag('-'.join(names) if len(names) < 3 else 'multi')
     work = f"{REMOTE}/{tag}"
     image = image_of(work)
@@ -164,13 +218,11 @@ def main():
         for (host, i), chunk in shards.items():
             if not chunk:
                 continue
-            steps = []
-            for name in names:
-                ids = [rid for n, rid in chunk if n == name]
-                if ids:
-                    steps.append(f"python3 plan/maintenance/tools/mutate.py plan/{name}/tools/mutations.json "
-                                 f"/tmp/scratch {' '.join(ids)} > /out/{i}-{name}.log 2>&1")
-            inner = "cd /src && export EZSDR_PYTHON=python3; " + "; ".join(steps)
+            manifest = [{"json": f"plan/{name}/tools/mutations.json", "ids": ids, "log": f"/out/{i}-{name}.log"}
+                        for name in names if (ids := [rid for n, rid in chunk if n == name])]
+            batch = base64.b64encode(json.dumps(manifest).encode()).decode()
+            inner = (f"cd /src && export EZSDR_PYTHON=python3; echo {batch} | base64 -d > /tmp/batch.json && "
+                     f"python3 plan/maintenance/tools/mutate.py --batch /tmp/batch.json /tmp/scratch > /out/{i}-batch.log 2>&1")
             run(*SSH, host, f"docker run -d --rm --cpus={CPUS} --name {REMOTE}-{tag}-{i} -v ~/{work}/src:/src:ro "
                              f"-v ~/{work}/out:/out {image} bash -c {json.dumps(inner)} >/dev/null")
         print(f"{len(rows)} rows of {', '.join(names)} on {len(slots)} shards ({tag})", flush=True)
@@ -178,6 +230,10 @@ def main():
             while run(*SSH, host, f"docker ps -q --filter name={REMOTE}-{tag}", capture_output=True).stdout.strip():
                 time.sleep(20)
         for host in uniq:
+            # `tail -v` heads each shard's file with its name (the shard index); not a `--- name (host)` line, which gate.py reads as a list header.
+            crash = run(*SSH, host, f"tail -v -n +1 {work}/out/*-batch.log 2>/dev/null || true", capture_output=True).stdout
+            if crash:
+                print(f"batch log on {host}:\n{crash}", end="" if crash.endswith("\n") else "\n")
             for name in names:
                 out = run(*SSH, host, f"cat {work}/out/*-{name}.log 2>/dev/null || true", capture_output=True).stdout
                 if out:

@@ -17,6 +17,14 @@ one) and the scratch copy's `ezsdr-server`, built first.
 
 Usage (from the repository root):
     python3 plan/maintenance/tools/mutate.py plan/maintenance/tools/mutations.json <scratch-dir> [H01 H02 ...]
+    python3 plan/maintenance/tools/mutate.py --batch <manifest.json> <scratch-dir>
+
+`--batch` runs the rows of several lists in one scratch copy, with one baseline cache and one Cargo target
+(`remote_mutate.py` starts one per shard). The manifest is a JSON list of `{"json": <mutations.json>,
+"ids": [<row id>, ...] (all rows when absent; an empty list is refused), "log": <file>}`; each list's `EZSDR-ROW` lines and free-text lines
+go to its own `log`, in the form the single-list run prints. Rows are grouped by test target; for each target
+every baseline runs first, on the unmutated tree, and then its rows run grouped by file: it is the baselines-first order, not the
+file grouping, that avoids a rebuild (a restored file is newer than its build) before each baseline. Every write of a file bumps its mtime, as always.
 
 The scratch directory must lie outside the repository. If it exists it must be one this
 script created (it holds the marker file `.ezsdr-mutation-scratch`); anything else is
@@ -48,13 +56,15 @@ the mutant's doing); an `ERROR` that has another reason keeps it, and `BASELINE 
 the baseline key and the declaration to the row, so two rows that share a baseline are judged each by its own declaration. On an
 `equivalent` row the declaration only classifies its filter: nothing is killed. The baseline is judged like a mutated run: a failure whose tests all
 carry an `EZSDR-TIMING:` marker is re-run alone (at most twice each) and the baseline is good when a re-run passes marker-free;
-its re-runs are counted in the `reruns` of the first row that uses it.
+its re-runs are counted in the `reruns` of the first row that uses it. A build runs with `CARGO_PROFILE_DEV_DEBUG=0` (no test reads debug info).
 
 `--self-test` checks the verdict table and the re-run rule on strings. `--e2e <scratch-dir>` runs the
 `infra_fixture_*` tests of `crates/ezsdr-radio-uhd/tests/infra_fixtures/` through the same `cargo_test()`
 and prints `EZSDR-E2E {...}` per case; run it through `remote_mutate.py --e2e`, in the mutation image.
 Standard library only.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -281,7 +291,7 @@ def row_line(row_id, outcome, real_clock, reruns, reason="", declared=False):
     return "EZSDR-ROW " + json.dumps(dict(fields, why=reason) if reason else fields)
 
 
-BASELINES = {}
+BASELINES = {}  # key -> [good, real_clock, re-runs not yet counted in a row]
 ORIGINALS = {}
 
 
@@ -289,22 +299,47 @@ def exact_rerun(scratch, env, features=None):
     return lambda package, binary, path: cargo_test(scratch, env, {"crate": package, "test_bin": binary, "filter": path, "exact": True, "features": features})
 
 
-def run_one(scratch, env, mutation):
-    """`(outcome, real_clock, reruns, why, declared)` for one row (`declared`: it says `"kill": "bound"`). The baseline goes through `judge` like a mutated run (a timing-marked
-    baseline is re-run alone); its re-runs are added to the first row that uses it."""
+def check_row(mutation):
+    """The `NOT FOUND` outcome of a malformed row, or None."""
     if mutation.get("kill") not in (None, "bound"):
-        return f"NOT FOUND: unknown \"kill\" value {mutation['kill']!r}", False, 0, "", False
+        return f"NOT FOUND: unknown \"kill\" value {mutation['kill']!r}"
     features = mutation.get("features")
     if features is not None and not (isinstance(features, list) and features and all(isinstance(f, str) for f in features)):
-        return f"NOT FOUND: \"features\" must be a non-empty list of cargo features, not {features!r}", False, 0, "", False
-    declared = mutation.get("kill") == "bound"
-    key = mutation.get("python") or (mutation["crate"], mutation["test_bin"], mutation["filter"], tuple(features or ()))
-    baseline_reruns = 0
+        return f"NOT FOUND: \"features\" must be a non-empty list of cargo features, not {features!r}"
+    return None
+
+
+def target_key(mutation):
+    """What one build serves: rows with the same key share a cargo test target (`run_rows` groups by it)."""
+    return "python" if "python" in mutation else (mutation["crate"], str(mutation.get("features")), mutation["test_bin"])
+
+
+def baseline_key(mutation):
+    """What one baseline serves: a Python test, or crate, features, test target and filter (`remote_mutate.py` packs shards by it)."""
+    return mutation["python"] if "python" in mutation else (*target_key(mutation), mutation["filter"])
+
+
+def baseline(scratch, env, mutation):
+    """The row's baseline, `[good, real_clock, pending re-runs]`, run once per key. It goes through `judge` like a mutated run
+    (a timing-marked baseline is re-run alone); `run_one` adds its pending re-runs to the first row that uses it."""
+    features = mutation.get("features")
+    key = baseline_key(mutation)
     if key not in BASELINES:
-        baseline = cargo_test(scratch, dict(env, EZSDR_REAL_CLOCK_PROBE="1"), mutation, show_output=True)
-        outcome, baseline_reruns, _ = judge(baseline, False, exact_rerun(scratch, env, features))
-        BASELINES[key] = (outcome == "SURVIVED" and (baseline_reruns > 0 or ran_tests(baseline.output)), REAL_CLOCK in baseline.output)
-    ok, real_clock = BASELINES[key]
+        ran = cargo_test(scratch, dict(env, EZSDR_REAL_CLOCK_PROBE="1"), mutation, show_output=True)
+        outcome, reruns, _ = judge(ran, False, exact_rerun(scratch, env, features))
+        BASELINES[key] = [outcome == "SURVIVED" and (reruns > 0 or ran_tests(ran.output)), REAL_CLOCK in ran.output, reruns]
+    return BASELINES[key]
+
+
+def run_one(scratch, env, mutation):
+    """The one verdict function of a row, `(outcome, real_clock, reruns, why, declared)` (`declared`: it says `"kill": "bound"`):
+    its baseline (cached; `run_rows` has run it already), the mutated run, `judge`, the real-clock rule."""
+    if bad := check_row(mutation):
+        return bad, False, 0, "", False
+    declared = mutation.get("kill") == "bound"
+    entry = baseline(scratch, env, mutation)
+    ok, real_clock, baseline_reruns = entry
+    entry[2] = 0
     if not ok:
         return "BASELINE FAILED", real_clock, baseline_reruns, "", declared
     path = os.path.join(scratch, mutation["file"])
@@ -318,12 +353,27 @@ def run_one(scratch, env, mutation):
     open(path, "w", encoding="utf-8").write(mutated)
     try:
         ran = cargo_test(scratch, env, mutation)
-        outcome, reruns, reason = judge(ran, declared, exact_rerun(scratch, env, features))
+        outcome, reruns, reason = judge(ran, declared, exact_rerun(scratch, env, mutation.get("features")))
         if real_clock and not declared and outcome in ("killed", "SURVIVED"):
             outcome, reason = "ERROR", UNDECLARED
         return outcome, real_clock, baseline_reruns + reruns, reason, declared
     finally:
         open(path, "w", encoding="utf-8").write(original)
+
+
+def run_rows(scratch, env, items, emit):
+    """Runs `items` (`{"mutation": row, ...}`) through `run_one`, calling `emit(item, result)` for each. Grouped by `target_key`:
+    a group's baselines first, while its tree is unmutated (a restored file is newer than its build, so a baseline run after a
+    mutant would rebuild), then its rows by file."""
+    groups = {}
+    for item in items:
+        groups.setdefault(target_key(item["mutation"]), []).append(item)
+    for group in groups.values():
+        for item in group:
+            if not check_row(item["mutation"]):
+                baseline(scratch, env, item["mutation"])
+        for item in sorted(group, key=lambda item: item["mutation"].get("file", "")):
+            emit(item, run_one(scratch, env, item["mutation"]))
 
 
 # The end-to-end cases (note 51 §6.4): fixture, extra environment, whether the row declares `"kill": "bound"`,
@@ -355,6 +405,12 @@ E2E = [
 ]
 
 
+def default_env():
+    """The environment of every build and test: the Cargo target forced shared by every review copy (AGENTS.md §7; a per-scratch
+    target cost ~2 GB each), and no debug info (-23 % cold build, -56 % disk; no test reads it)."""
+    return dict(os.environ, CARGO_TARGET_DIR=os.path.expanduser("~/.cache/cargo-target/Ez-SDRv4-review"), CARGO_PROFILE_DEV_DEBUG="0")
+
+
 def e2e_seen(case, ran, outcome, reruns):
     """What an e2e case checks in a run's output: the outcome, the counts it names, every `has` pattern present and no `lacks` pattern."""
     seen = {"markers": ran.output.count(INFRA), "panics": ran.output.count("panicked at"), "signal": SIGNAL in ran.output, "reruns": reruns}
@@ -376,7 +432,7 @@ def e2e_case(scratch, env, case, state):
 def e2e(scratch_arg):
     root = os.getcwd()
     scratch = prepare_scratch(root, os.path.abspath(scratch_arg))
-    env = dict(os.environ, CARGO_TARGET_DIR=os.path.expanduser("~/.cache/cargo-target/Ez-SDRv4-review"))
+    env = default_env()
     failures = 0
     with tempfile.TemporaryDirectory() as state:
         for case in E2E:
@@ -548,6 +604,52 @@ def self_test():
     finally:
         cargo_test = real_cargo_test
         BASELINES.clear(), ORIGINALS.clear()
+    # `run_rows` groups by target, runs a target's baselines before its mutated runs, and emits every row once.
+    seen = []
+
+    def ordered(scratch, env, mutation, show_output=False):
+        seen.append(("base" if "EZSDR_REAL_CLOCK_PROBE" in env else "mut", mutation["filter"]))
+        return Ran(0, ok) if "EZSDR_REAL_CLOCK_PROBE" in env else Ran(101, fails("t::a"))
+    cargo_test = ordered
+    emitted = []
+    try:
+        with tempfile.TemporaryDirectory() as dir_:
+            for name in ("x.txt", "y.txt"):
+                open(os.path.join(dir_, name), "w").write("aaa")
+            rows = [dict(row, filter="t1", file="x.txt"), dict(row, crate="q", filter="t3", file="x.txt"), dict(row, filter="t2", file="y.txt")]
+            BASELINES.clear(), ORIGINALS.clear()
+            run_rows(dir_, {}, [{"mutation": r} for r in rows], lambda item, result: emitted.append((item["mutation"]["filter"], result[0])))
+        assert seen == [("base", "t1"), ("base", "t2"), ("mut", "t1"), ("mut", "t2"), ("base", "t3"), ("mut", "t3")], f"self-test: run_rows order: {seen}"
+        assert sorted(emitted) == [("t1", "killed"), ("t2", "killed"), ("t3", "killed")], f"self-test: run_rows emits each row once: {emitted}"
+    finally:
+        cargo_test = real_cargo_test
+        BASELINES.clear(), ORIGINALS.clear()
+    # `run_lists` (the production path of `--batch`): two lists with the same row id write to their own streams, a Python row runs, and a
+    # failing baseline is reported as before.
+    def by_probe(scratch, env, mutation, show_output=False):
+        if "EZSDR_REAL_CLOCK_PROBE" in env:
+            return Ran(101, failed) if mutation.get("crate") == "bad" else Ran(0, ok)
+        return Ran(101, failed)
+    cargo_test = by_probe
+    streams = [io.StringIO(), io.StringIO()]
+    try:
+        with tempfile.TemporaryDirectory() as dir_:
+            open(os.path.join(dir_, "x.txt"), "w").write("aaa")
+            base = {"name": "n", "crate": "p", "test_bin": "b", "file": "x.txt", "old": "aaa", "new": "bbb"}
+            lists = [[dict(base, id="A", filter="t1"), {"id": "P", "name": "n", "python": "m.T", "file": "x.txt", "old": "aaa", "new": "bbb"}],
+                     [dict(base, id="A", filter="t2"), dict(base, id="B", crate="bad", filter="t3"), dict(base, id="C", filter="t4")]]
+            paths = []
+            for n, rows in enumerate(lists):
+                paths.append(os.path.join(dir_, f"{n}.json"))
+                json.dump(rows, open(paths[-1], "w"))
+            BASELINES.clear(), ORIGINALS.clear()
+            failures = run_lists(dir_, {}, [(paths[0], set(), streams[0]), (paths[1], {"A", "B"}, streams[1])])
+        got = [{f["id"]: f["outcome"] for f in (json.loads(l[len("EZSDR-ROW "):]) for l in s.getvalue().splitlines() if l.startswith("EZSDR-ROW "))} for s in streams]
+        assert got == [{"A": "killed", "P": "killed"}, {"A": "killed", "B": "BASELINE FAILED"}] and failures == 1, f"self-test: run_lists: {got}, {failures}"
+        assert "B n: BASELINE FAILED" in streams[1].getvalue() and "P n: killed" in streams[0].getvalue(), "self-test: run_lists writes the free-text line to the row's list"
+    finally:
+        cargo_test = real_cargo_test
+        BASELINES.clear(), ORIGINALS.clear()
     # `features` reach the row's cargo command, its serial re-run and its baseline key; a malformed list is refused.
     plain, uhd = {"crate": "p", "test_bin": "b", "filter": "t"}, {"crate": "p", "test_bin": "lib", "filter": "t", "features": ["uhd", "x"]}
     assert test_command(plain) == ["cargo", "+stable", "test", "-q", "-p", "p", "--test", "b", "t"], "self-test: a row without features runs as before"
@@ -581,10 +683,28 @@ def settle(mutation, outcome):
     return outcome, not outcome.startswith("killed")
 
 
+def run_lists(scratch, env, entries):
+    """Runs the rows of `entries` (`(mutations.json path, selected ids or empty, output stream)`) and writes each row's `EZSDR-ROW`
+    line and free-text line to its list's stream; the number of rows that did not pass."""
+    items = [{"mutation": m, "out": out} for path, ids, out in entries for m in json.load(open(path, encoding="utf-8")) if not ids or m["id"] in ids]
+    failures = 0
+
+    def emit(item, result):
+        nonlocal failures
+        mutation, out = item["mutation"], item["out"]
+        outcome, real_clock, reruns, reason, declared = result
+        outcome, failed = settle(mutation, outcome)  # recorded as equivalent: a kill means the record is wrong, not the code
+        print(row_line(mutation["id"], outcome, real_clock, reruns, reason, declared), file=out)
+        print(f"{mutation['id']} {mutation['name']}: {outcome}", file=out, flush=True)
+        failures += failed
+    run_rows(scratch, env, items, emit)
+    return failures
+
+
 def main():
     if sys.argv[1:2] == ["--self-test"]:
         return self_test()
-    if len(sys.argv) < 3:
+    if len(sys.argv) < 3 or (sys.argv[1] == "--batch" and len(sys.argv) != 4):
         print(__doc__)
         return 2
     if sys.argv[1] == "--e2e":
@@ -592,22 +712,16 @@ def main():
     root = os.getcwd()
     if not os.path.isfile(os.path.join(root, "Cargo.toml")) or not os.path.isdir(os.path.join(root, "plan", "maintenance")):
         refuse("run from the repository root")
-    mutations = json.load(open(sys.argv[1], encoding="utf-8"))
-    selected = set(sys.argv[3:])
+    if sys.argv[1] == "--batch":
+        manifest = json.load(open(sys.argv[2], encoding="utf-8"))
+        scratch = prepare_scratch(root, os.path.abspath(sys.argv[3]))
+        with contextlib.ExitStack() as stack:
+            if any("ids" in e and not e["ids"] for e in manifest):
+                refuse('a manifest entry with "ids": [] selects nothing; leave "ids" out to run every row')
+            entries = [(e["json"], set(e.get("ids") or ()), stack.enter_context(open(e["log"], "w", encoding="utf-8"))) for e in manifest]
+            return 1 if run_lists(scratch, default_env(), entries) else 0
     scratch = prepare_scratch(root, os.path.abspath(sys.argv[2]))
-    # Shared by every review copy (AGENTS.md §7); a per-scratch target cost ~2 GB each.
-    env = dict(os.environ, CARGO_TARGET_DIR=os.path.expanduser("~/.cache/cargo-target/Ez-SDRv4-review"))
-    failures = 0
-    for mutation in mutations:
-        if selected and mutation["id"] not in selected:
-            continue
-        outcome, real_clock, reruns, reason, declared = run_one(scratch, env, mutation)
-        outcome, failed = settle(mutation, outcome)  # recorded as equivalent: a kill means the record is wrong, not the code
-        print(row_line(mutation["id"], outcome, real_clock, reruns, reason, declared))
-        print(f"{mutation['id']} {mutation['name']}: {outcome}", flush=True)
-        if failed:
-            failures += 1
-    return 1 if failures else 0
+    return 1 if run_lists(scratch, default_env(), [(sys.argv[1], set(sys.argv[3:]), sys.stdout)]) else 0
 
 
 if __name__ == "__main__":
