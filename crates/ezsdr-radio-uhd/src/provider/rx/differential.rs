@@ -1070,7 +1070,7 @@ impl Device for Scripted {
         world.straddled |= world.booked > booked;
         world.runs[0].next = origin + stop * step;
         let channels = world.calls.iter().rev().find_map(|(_, call)| call.strip_prefix("rx_open ")).map_or(1, |c| c.parse().unwrap());
-        let samples: Vec<Vec<Iq>> = vec![vec![[0.0, 0.0]; (stop - k) as usize]; channels];
+        let samples: Vec<Vec<Iq>> = vec![vec![[0, 0]; (stop - k) as usize]; channels];
         // A sample of the restart has been returned: after a report the run's next sample is its `kg`, so any later samples are at or after it.
         world.restart = false;
         RxRecv::Samples { first_tick: origin + k * step, samples }

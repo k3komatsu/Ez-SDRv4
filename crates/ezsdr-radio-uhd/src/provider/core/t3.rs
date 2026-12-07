@@ -729,6 +729,17 @@ fn ur_75_an_open_flush_that_is_confirmed_takes_one_attempt() {
 }
 
 #[test]
+fn ur_22_n74_the_recovery_flush_sends_four_sc16_zeros() {
+    // #74 S3b: the flush is one untimed SOB+EOB send of four sc16 zeros on every channel position.
+    for channels in [1_usize, 2] {
+        let (core, device, _guard, _events) = held_rig(Vec::new());
+        device.trace_sends(8);
+        core.open_streamer(Dir::Tx, 0, Channels::first(channels as u32)).unwrap();
+        assert_eq!(device.sends(), vec![crate::device::SendRecord { stream: 0, at: None, sob: true, eob: true, samples: vec![vec![[0, 0]; 4]; channels] }], "{channels} channel(s)");
+    }
+}
+
+#[test]
 fn ur_75_an_open_flush_recovered_on_the_second_attempt_leaves_one_row_and_no_event() {
     // F2: a recovered attempt is a row, never a `COMMAND_REJECTED`, whichever way the first attempt failed (a failed send included).
     for fault in [FakeFault::DropAckOfSend(0), FakeFault::StalledSend(0), FakeFault::ShortSend(0), FakeFault::FailSend(0)] {

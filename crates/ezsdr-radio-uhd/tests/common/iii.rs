@@ -128,7 +128,7 @@ pub struct Fill {
 
 /// The fill of a span of `samples` (tick, sample) at `per` ticks a sample. None when the span has a gap or holds no non-zero
 /// sample. The steady magnitude is the median over the last half, so the ramp always reaches 90 % of it.
-pub fn restart_fill(samples: &[(i64, Iq)], per: i64) -> Option<Fill> {
+pub fn restart_fill(samples: &[(i64, crate::common::Cf32)], per: i64) -> Option<Fill> {
     if samples.len() < 4 || samples.windows(2).any(|pair| pair[1].0 - pair[0].0 != per) {
         return None;
     }
@@ -278,7 +278,7 @@ fn restart_fill_trials(device: Arc<dyn Device>, rate: f64, restarts: usize) -> (
             got
         });
         let (ack, _) = wait_burst_ack(&*device, Wall::from_secs(3));
-        let span_samples: Vec<(i64, Iq)> = got.samples.iter().copied().filter(|(tick, _)| *tick >= planned && *tick < planned + span).collect();
+        let span_samples: Vec<(i64, crate::common::Cf32)> = got.samples.iter().copied().filter(|(tick, _)| *tick >= planned && *tick < planned + span).collect();
         let first_tick = got.blocks.first().map(|(tick, _)| *tick);
         let contiguous = span_samples.windows(2).all(|pair| pair[1].0 - pair[0].0 == per);
         let covered = first_tick.is_some() && contiguous && span_samples.len() as i64 == span / per && got.other.iter().all(|(_, other)| other == "Timeout");
@@ -786,7 +786,7 @@ pub struct Window {
 }
 
 /// The windows of `samples` (root ticks, `ticks_per_sample` apart) that the capture holds whole.
-pub fn windows(samples: &[(i64, Iq)], ticks_per_sample: i64) -> Vec<Window> {
+pub fn windows(samples: &[(i64, crate::common::Cf32)], ticks_per_sample: i64) -> Vec<Window> {
     contiguous_windows_at(samples, ticks_per_sample)
         .map(|w| {
             let (coherence, hz) = window_tone_at(w, ticks_per_sample);
@@ -1297,7 +1297,7 @@ mod tests {
     use super::super::tone::PER_1MSPS;
     use super::*;
 
-    fn span(values: &[(f32, f32)], per: i64) -> Vec<(i64, Iq)> {
+    fn span(values: &[(f32, f32)], per: i64) -> Vec<(i64, crate::common::Cf32)> {
         values.iter().enumerate().map(|(i, (re, im))| (1_000 + i as i64 * per, [*re, *im])).collect()
     }
 
@@ -1916,7 +1916,7 @@ mod stage5_tests {
 
     #[test]
     fn samples_of_separate_spans_keep_their_own_first_ticks() {
-        let samples: Vec<Iq> = (0..5).map(|k| [k as f32, 0.0]).collect();
+        let samples: Vec<crate::common::Cf32> = (0..5).map(|k| [k as f32, 0.0]).collect();
         let spanned = span_samples(&samples, &[(1_000, 2), (9_000, 3)], 200).unwrap();
         let ticks: Vec<i64> = spanned.iter().map(|(t, _)| *t).collect();
         assert_eq!(ticks, vec![1_000, 1_200, 9_000, 9_200, 9_400], "the second span does not continue the first");
@@ -1996,7 +1996,7 @@ mod stage5_tests {
 
     #[test]
     fn the_windows_of_a_capture_carry_their_tone_and_power() {
-        let tone: Vec<(i64, Iq)> =
+        let tone: Vec<(i64, crate::common::Cf32)> =
             (0..50).map(|i| (i * 200, [0.4 * (2.0 * std::f32::consts::PI * 100e3 * i as f32 / 1e6).cos(), 0.4 * (2.0 * std::f32::consts::PI * 100e3 * i as f32 / 1e6).sin()])).collect();
         let found = windows(&tone, 200);
         assert_eq!(found.len(), 2);

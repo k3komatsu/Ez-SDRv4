@@ -240,6 +240,56 @@ pub fn canonical_number(text: &str) -> Option<u32> {
     if canonical { text.parse().ok() } else { None }
 }
 
+/// The two views of a receive stream (RM-2): `rx<k>` is `cf32`, `rx<k>_sc16` is `sc16`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RxView {
+    /// `ezsdr.stream.cf32`, 8 B per sample.
+    Cf32,
+    /// `ezsdr.stream.sc16`, 4 B per sample: the wire's codes.
+    Sc16,
+}
+
+impl RxView {
+    /// The view's DataContract (RM-2, SC-4).
+    pub fn contract(self) -> DataContractId {
+        DataContractId::parse(match self {
+            RxView::Cf32 => "ezsdr.stream.cf32",
+            RxView::Sc16 => "ezsdr.stream.sc16",
+        })
+        .expect("a stream contract")
+    }
+
+    /// The view's bytes per sample (HD-3, SC-4).
+    pub fn bytes_per_sample(self) -> u32 {
+        match self {
+            RxView::Cf32 => 8,
+            RxView::Sc16 => 4,
+        }
+    }
+}
+
+/// The suffix of the `sc16` view's port name (RM-2).
+const SC16_SUFFIX: &str = "_sc16";
+
+/// Receive stream `k`'s port name in `view` (RM-2, RM-29).
+pub fn rx_port(k: usize, view: RxView) -> String {
+    match view {
+        RxView::Cf32 => format!("rx{k}"),
+        RxView::Sc16 => format!("rx{k}{SC16_SUFFIX}"),
+    }
+}
+
+/// The stream and view a port name names among `streams` receive streams (RM-2): exactly `rx<k>` or `rx<k>_sc16`, `k` canonical decimal and below `streams`.
+pub fn rx_view_of(port: &str, streams: usize) -> Option<(usize, RxView)> {
+    let rest = port.strip_prefix("rx")?;
+    let (digits, view) = match rest.strip_suffix(SC16_SUFFIX) {
+        Some(digits) => (digits, RxView::Sc16),
+        None => (rest, RxView::Cf32),
+    };
+    let k = canonical_number(digits)? as usize;
+    (k < streams).then_some((k, view))
+}
+
 /// The part of a layout entry before its `#name`, and the name (RM-28). The one place `#` is read.
 pub fn split_entry(raw: &str) -> (&str, Option<&str>) {
     match raw.split_once('#') {
@@ -432,8 +482,8 @@ impl Description {
         RadioEnvelope { profile: self.profile.clone(), timing: self.timing, performance: self.performance }
     }
 
-    /// RM-29's tree: one stream node per channel and direction, and one receive port per
-    /// receive stream. Channel and timekeeper nodes are not built.
+    /// RM-29's tree: one stream node per channel and direction, and two receive ports per
+    /// receive stream, `rx<k>` and `rx<k>_sc16` (RM-2). Channel and timekeeper nodes are not built.
     pub fn tree(&self, device: &ResourceId, memory_domain: MemoryDomainId) -> Resource {
         let stream = |direction: &str, k: usize, kind: &str| Resource {
             id: device.child(&format!("{direction}/s{k}")).expect("a valid stream id"),
@@ -450,11 +500,8 @@ impl Description {
             capabilities: self.capabilities(),
             children: (0..self.rx.len()).map(|k| stream("rx", k, RX_STREAM_KIND)).chain((0..self.tx.len()).map(|k| stream("tx", k, TX_STREAM_KIND))).collect(),
             ports: (0..self.rx.len())
-                .map(|k| Port {
-                    name: Ident::parse(&format!("rx{k}")).expect("a receive port name"),
-                    direction: PortDirection::Out,
-                    contract: DataContractId::parse("ezsdr.stream.cf32").expect("cf32"),
-                })
+                .flat_map(|k| [RxView::Cf32, RxView::Sc16].map(|view| (k, view)))
+                .map(|(k, view)| Port { name: Ident::parse(&rx_port(k, view)).expect("a receive port name"), direction: PortDirection::Out, contract: view.contract() })
                 .collect(),
             memory_domains: vec![memory_domain],
             shareable: false,

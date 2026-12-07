@@ -187,13 +187,19 @@ fn v58_09_a_reactor_answers_a_ping_with_a_timed_pong() {
     assert!(time_errors(&manifest).is_empty());
 
     // The pinger hears the PONG from sample 15 092 for 500 samples, at −6 dB; x3xx
-    // rotates it by the two radios' LO phases (MR-34), so its magnitude is what is exact.
+    // rotates it by the two radios' LO phases (MR-34), so its magnitude is what is checked. The sent 0.5 is code 16384 (D(16384) = 16384 * fl32(1/32767), written out here);
+    // the receive quantization moves each component by at most half a step, h = 0.5 / 32767, so the magnitude by at most sqrt(2) h = 2.16e-5 (2.2e-5 with float slack).
     assert_eq!(heard(&capture), Some(15_092));
-    let expected = 0.5 * 10f64.powf(-6.0 / 20.0);
+    let expected = f64::from(16_384.0f32 * f32::from_bits(0x3800_0100)) * 10f64.powf(-6.0 / 20.0);
     for (k, (re, im)) in capture.iter().enumerate() {
         let magnitude = (f64::from(*re).powi(2) + f64::from(*im).powi(2)).sqrt();
         if (15_092..15_592).contains(&k) {
-            assert!((magnitude - expected).abs() < 1e-6, "sample {k}: {magnitude}");
+            assert!((magnitude - expected).abs() < 2.2e-5, "sample {k}: {magnitude}");
+            // RX quantizes after the rotation (RM-2): each component is on the grid, the bits of D(code) (an unquantized rotation has the same magnitude but is off it).
+            let scale = f32::from_bits(0x3800_0100);
+            for component in [*re, *im] {
+                assert_eq!(component.to_bits(), ((component / scale).round() * scale).to_bits(), "sample {k}: {component} is off the grid");
+            }
         } else {
             assert_eq!((*re, *im), (0.0, 0.0), "sample {k}");
         }

@@ -10,11 +10,10 @@ use super::e1::{MS, at, book, rows};
 use super::e2a::closing_sends;
 use super::mt3::{go, report, unit};
 use super::*;
-use crate::provider::tx::oracle as o;
 
 /// W0 (the ramp 1) and a finite 100-sample burst (the ramp 2).
 fn repeat_rig() -> SwitchRig {
-    switch_rig(vec![o::ramp(1, 1_000), o::ramp(2, 100)])
+    switch_rig(vec![ramp(1, 1_000), ramp(2, 100)])
 }
 
 /// `(tag, resumes_at)` of every `late_at_device` and `TX_UNDERFLOW` event since the last call: `resumes_at` is the sample.
@@ -81,7 +80,7 @@ fn late_repeat() -> SwitchRig {
 }
 
 fn late_repeat_with(faults: Vec<FakeFault>) -> SwitchRig {
-    let mut rig = switch_rig_with(vec![o::ramp(1, 1_000), o::ramp(2, 100)], faults);
+    let mut rig = switch_rig_with(vec![ramp(1, 1_000), ramp(2, 100)], faults);
     book_repeat(&mut rig, 1, 20_000, 0);
     at(&rig, 11 * MS);
     rig.device.set_time(21 * MS);
@@ -135,7 +134,7 @@ fn mt3d_a_late_started_repeat_resumes_on_its_lattice_after_busy_plus_m() {
     let part = tx_sends(&rig.device).into_iter().find(|send| send.2 && send.1 == Some(rig.clock.instant(32_000))).expect("the part's start of burst at R");
     assert!(part.0 >= 32 && !part.3, "{part:?}");
     assert!(rig.device.transmitted(rig.clock.instant(20_000), 12_000).iter().all(Option::is_none), "silent from 20 000 to R: {:?}", rig.device.calls());
-    assert_eq!(rig.device.transmitted(rig.clock.instant(32_000), 1_000), o::ramp(1, 1_000).into_iter().map(Some).collect::<Vec<_>>(), "W0 from its first sample at R");
+    assert_eq!(rig.device.transmitted(rig.clock.instant(32_000), 1_000), ramp(1, 1_000).into_iter().map(Some).collect::<Vec<_>>(), "W0 from its first sample at R");
     // Split records: the first ends in a discontinuity with what was handed; the second opens at R and is still open.
     let rows = rows(&rig);
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -339,7 +338,7 @@ fn mt3d_what_still_ends_a_repeat() {
     report(&mut rig.tx, TxCode::SeqError, &rig.clock, 0, 0);
     assert_eq!((ended_notes(&rig.core), resumes(&rig.core).len(), rig.tx.open_next()), (1, 0, None), "{:?}", lock(&rig.core.rec).rejected);
     for code in [TxCode::Underflow, TxCode::TimeError] {
-        let mut rig = switch_rig(vec![o::ramp(1, 20_000)]);
+        let mut rig = switch_rig(vec![ramp(1, 20_000)]);
         book(&mut rig, 1, 0, 20_000);
         at(&rig, 11 * MS);
         go(&mut rig);
@@ -604,7 +603,7 @@ fn mt3d_the_margin_is_ten_milliseconds_and_the_lattice_rounds_up() {
     // drain, where the fake is expected to refuse it (not run: the row that drops `m`, MT3D-02, is killed by the exact `R`); the part plays at 33 030.
     // Case B (period 12 502, k0 = 20 030): busy + m = 32 532 is the lattice point itself, so R = 32 532 and R - busy = m exactly.
     for (wave, period, expected) in [(0, 1_000, 33_030), (2, 12_502, 32_532)] {
-        let mut rig = switch_rig(vec![o::ramp(1, 1_000), o::ramp(2, 100), o::ramp(3, 12_502)]);
+        let mut rig = switch_rig(vec![ramp(1, 1_000), ramp(2, 100), ramp(3, 12_502)]);
         book_repeat(&mut rig, 1, 20_030, wave);
         at(&rig, 17 * MS);
         rig.device.set_time(21 * MS);
@@ -633,7 +632,7 @@ fn mt3d_a_core_margin_sets_r_and_the_fakes_drain_limit_lies_between_the_998_and_
     // m = 10 000 us: busy + m = 32 532, R = 32 630 (the first lattice point at or after it). m = 1 000: 23 532 -> 23 630. m = 999: 23 531 -> 23 630. m = 998: 23 530 is a
     // lattice point and past the decision bound, R = 23 530 (the margin binds), inside the drain. m = 200: busy + m = 22 732 < 23 000, R = 23 030 (the lead binds), inside it.
     for (margin_us, r, plays) in [(10_000, 32_630, true), (1_000, 23_630, true), (999, 23_630, true), (998, 23_530, false), (200, 23_030, false)] {
-        let mut rig = switch_rig_with_margin(vec![o::ramp(1, 100)], Vec::new(), 200, margin_us * 1_000);
+        let mut rig = switch_rig_with_margin(vec![ramp(1, 100)], Vec::new(), 200, margin_us * 1_000);
         book_repeat(&mut rig, 1, 20_030, 0);
         at(&rig, 17 * MS);
         rig.device.set_time(21 * MS);
@@ -961,7 +960,7 @@ fn sweep(rig: &mut SwitchRig, from: i64, to: i64) {
 /// (`now + lead` below `busy + m`) closes at `H` (busy 9 502) and resumes at the first W0 lattice point at or after 19 502. The second wave is NEW (100 samples), the
 /// third a later switch's (300).
 fn gap_rig(old: Vec<Iq>) -> SwitchRig {
-    let mut rig = switch_rig(vec![old, o::ramp(2, 100), o::ramp(3, 300)]);
+    let mut rig = switch_rig(vec![old, ramp(2, 100), ramp(3, 300)]);
     book_repeat(&mut rig, 1, 2_000, 0);
     rig.device.set_time(3 * MS);
     go(&mut rig);
@@ -975,7 +974,7 @@ fn mt3d_a_switch_held_across_a_late_first_send_moves_to_the_resume_point_and_pla
     // owner's 3 ms, so its boundary is the first W0 lattice point at or after 3 000 + 12 000 = 15 000: 15 000, inside the dropped span [H, R) = [9 500, 20 000). The
     // report is read at 3 ms (busy 9 502, R = the first 2 000 + 1 000 j at or after 19 502 = 20 000): the switch takes effect at R, with NEW, flagged late by
     // R - b = 5 000 samples. (Before D2 this was the `stale` branch: a debug panic, and in release a refused switch whose row stayed pending.)
-    let mut rig = gap_rig(o::ramp(1, 1_000));
+    let mut rig = gap_rig(ramp(1, 1_000));
     owner_at(&rig, 3 * MS);
     book_switch(&mut rig, 2, 15_000, 2);
     drain_tx(&mut rig.tx);
@@ -989,7 +988,7 @@ fn mt3d_a_switch_held_across_a_late_first_send_moves_to_the_resume_point_and_pla
     sweep(&mut rig, 13, 23);
     assert_eq!(part_start(&rig), Some(20_000), "{:?}", rig.device.calls());
     assert!(rig.device.transmitted(rig.clock.instant(9_500), 10_500).iter().all(Option::is_none), "silent in the gap");
-    assert_eq!(rig.device.transmitted(rig.clock.instant(20_000), 300), o::ramp(3, 300).into_iter().map(Some).collect::<Vec<_>>(), "NEW from R, from its first sample: its lattice starts at R");
+    assert_eq!(rig.device.transmitted(rig.clock.instant(20_000), 300), ramp(3, 300).into_iter().map(Some).collect::<Vec<_>>(), "NEW from R, from its first sample: its lattice starts at R");
     // The switch is told late once, for its own target, by its distance from R; the record's row follows it.
     let events = drained(&rig.events);
     assert_eq!(send_asaps(&events), [(15_000, 5_000_000)], "{events:#?}");
@@ -1013,7 +1012,7 @@ fn mt3d_a_switch_held_across_a_late_first_send_moves_to_the_resume_point_and_pla
 fn mt3d_a_switch_received_in_the_gap_is_accepted_and_moves_late() {
     // V17 (b), arriving: the same gap with the report already read (R = 20 000); the switch is booked at the owner's 3 ms, boundary 15 000 < R. The record accepts it
     // (there is no refusal in a gap: EA-16 is unchanged), and it replaces the repeat at R.
-    let mut rig = gap_rig(o::ramp(1, 1_000));
+    let mut rig = gap_rig(ramp(1, 1_000));
     owner_at(&rig, 3 * MS);
     rig.tx.reports(Wall::ZERO);
     assert_eq!(emitted(&rig.events), [("late", Some(20_000))]);
@@ -1021,7 +1020,7 @@ fn mt3d_a_switch_received_in_the_gap_is_accepted_and_moves_late() {
     assert!(refusals(&rig.events).is_empty(), "{:?}", lock(&rig.core.rec).rejected);
     sweep(&mut rig, 13, 23);
     assert_eq!(part_start(&rig), Some(20_000), "{:?}", rig.device.calls());
-    assert_eq!(rig.device.transmitted(rig.clock.instant(20_000), 100), o::ramp(2, 100).into_iter().map(Some).collect::<Vec<_>>());
+    assert_eq!(rig.device.transmitted(rig.clock.instant(20_000), 100), ramp(2, 100).into_iter().map(Some).collect::<Vec<_>>());
     assert_eq!(send_asaps(&drained(&rig.events)), [(4_000, 5_000_000)]);
     assert_eq!(switch_row(&rig.core, 0)["outcome"], "applied");
 }
@@ -1030,7 +1029,7 @@ fn mt3d_a_switch_received_in_the_gap_is_accepted_and_moves_late() {
 fn mt3d_a_switch_at_the_resume_point_replaces_the_repeat_there_and_is_not_late() {
     // V17 (UR-22): the owner reads the report at 3 ms (R = 20 000), then moves to 8 ms: a switch booked then has the bound 8 000 + 12 000 = 20 000 and the boundary
     // 20 000 = R. It replaces the repeat at R as it would on time: told nothing, its row's boundary R, its waveform from R. (A boundary one past R would be moved.)
-    let mut rig = gap_rig(o::ramp(1, 1_000));
+    let mut rig = gap_rig(ramp(1, 1_000));
     owner_at(&rig, 3 * MS);
     rig.tx.reports(Wall::ZERO);
     assert_eq!(emitted(&rig.events), [("late", Some(20_000))]);
@@ -1038,7 +1037,7 @@ fn mt3d_a_switch_at_the_resume_point_replaces_the_repeat_there_and_is_not_late()
     book_switch(&mut rig, 2, 9_000, 1);
     sweep(&mut rig, 13, 23);
     assert_eq!(part_start(&rig), Some(20_000), "{:?}", rig.device.calls());
-    assert_eq!(rig.device.transmitted(rig.clock.instant(20_000), 100), o::ramp(2, 100).into_iter().map(Some).collect::<Vec<_>>(), "NEW from R: {:?}", rig.device.calls());
+    assert_eq!(rig.device.transmitted(rig.clock.instant(20_000), 100), ramp(2, 100).into_iter().map(Some).collect::<Vec<_>>(), "NEW from R: {:?}", rig.device.calls());
     assert!(send_asaps(&drained(&rig.events)).is_empty());
     let row = switch_row(&rig.core, 0);
     assert_eq!((row["outcome"].as_str(), row["boundary"].as_i64()), (Some("applied"), Some(20_000)), "{row:?}");
@@ -1049,7 +1048,7 @@ fn mt3d_a_switch_within_32_samples_after_the_resume_point_moves_to_the_next_safe
     // V17 (b), within 32: W0 has a period of 20, so its lattice is 2 000 + 20 j and R = the first point at or after 19 502 = 19 520. The owner reads the report at 3 ms,
     // then moves to 7.521 ms: a switch booked then has the bound 7 521 + 12 000 = 19 521 and the boundary 19 540, which is 20 samples after R, inside the first send's
     // 32 samples. It moves to the first lattice point at or after R + 32 = 19 552: 19 560. The repeat plays from R, the switch joins it there, flagged late by 20 samples.
-    let mut rig = gap_rig(o::ramp(1, 20));
+    let mut rig = gap_rig(ramp(1, 20));
     owner_at(&rig, 3 * MS);
     rig.tx.reports(Wall::ZERO);
     assert_eq!(emitted(&rig.events), [("late", Some(19_520))]);
@@ -1061,11 +1060,7 @@ fn mt3d_a_switch_within_32_samples_after_the_resume_point_moves_to_the_next_safe
     assert_eq!(held_keys(&rig.tx), [19_560], "the switch waits at the first safe boundary");
     sweep(&mut rig, 12, 22);
     assert_eq!(part_start(&rig), Some(19_520), "{:?}", rig.device.calls());
-    assert_eq!(
-        rig.device.transmitted(rig.clock.instant(19_558), 4),
-        vec![Some(o::ramp(1, 20)[18]), Some(o::ramp(1, 20)[19]), Some(o::ramp(2, 100)[0]), Some(o::ramp(2, 100)[1])],
-        "W0 to 19 559, NEW from 19 560"
-    );
+    assert_eq!(rig.device.transmitted(rig.clock.instant(19_558), 4), vec![Some(ramp(1, 20)[18]), Some(ramp(1, 20)[19]), Some(ramp(2, 100)[0]), Some(ramp(2, 100)[1])], "W0 to 19 559, NEW from 19 560");
     assert_eq!(send_asaps(&drained(&rig.events)), [(12_000, 20_000)], "told once, from its own boundary");
     let row = switch_row(&rig.core, 0);
     assert_eq!((row["outcome"].as_str(), row["boundary"].as_i64()), (Some("applied"), Some(19_560)), "{row:?}");
@@ -1075,7 +1070,7 @@ fn mt3d_a_switch_within_32_samples_after_the_resume_point_moves_to_the_next_safe
 fn mt3d_a_switch_at_or_past_32_samples_after_the_resume_point_is_kept() {
     // V17 (c): after the report (R = 20 000) a switch booked at the owner's 11 ms has the boundary 23 000, 1 000 after R: kept as it is. W0 plays from R, the switch joins
     // it at its boundary, nothing is told late and nothing is cancelled.
-    let mut rig = gap_rig(o::ramp(1, 1_000));
+    let mut rig = gap_rig(ramp(1, 1_000));
     owner_at(&rig, 3 * MS);
     rig.tx.reports(Wall::ZERO);
     emitted(&rig.events);
@@ -1085,7 +1080,7 @@ fn mt3d_a_switch_at_or_past_32_samples_after_the_resume_point_is_kept() {
     assert_eq!(held_keys(&rig.tx), [23_000]);
     sweep(&mut rig, 13, 24);
     assert_eq!(part_start(&rig), Some(20_000), "{:?}", rig.device.calls());
-    assert_eq!(rig.device.transmitted(rig.clock.instant(22_999), 2), vec![Some(o::ramp(1, 1_000)[999]), Some(o::ramp(2, 100)[0])]);
+    assert_eq!(rig.device.transmitted(rig.clock.instant(22_999), 2), vec![Some(ramp(1, 1_000)[999]), Some(ramp(2, 100)[0])]);
     assert!(send_asaps(&drained(&rig.events)).is_empty());
     let row = switch_row(&rig.core, 0);
     assert_eq!((row["outcome"].as_str(), row["boundary"].as_i64()), (Some("applied"), Some(23_000)), "{row:?}");
@@ -1183,7 +1178,7 @@ fn mt3d_a_missed_resume_point_reruns_the_switch_rule() {
     // R', so it replaces the repeat at R' (no `stale` branch, no refusal, no row left pending), late by R' - b = 19 000 samples from its own boundary. A second miss
     // before its part is sent (the owner at 50.5 ms: `now + lead` = 52 500) moves it again on W0's lattice, 53 000 (the replaced repeat's lattice, not the switch's own
     // from 42 000, which would give 52 500), with the boundary of the switch and its lattice following; still told once, now late by 30 000 samples.
-    let mut rig = gap_rig(o::ramp(1, 1_000));
+    let mut rig = gap_rig(ramp(1, 1_000));
     owner_at(&rig, 3 * MS);
     rig.tx.reports(Wall::ZERO);
     emitted(&rig.events);
@@ -1203,7 +1198,7 @@ fn mt3d_a_missed_resume_point_reruns_the_switch_rule() {
     assert_eq!(rig.tx.open_next(), Some(53_000), "the replaced repeat's lattice: 52 500 would be the switch's own");
     go(&mut rig);
     assert_eq!(part_start(&rig), Some(53_000), "{:?}", rig.device.calls());
-    assert_eq!(rig.device.transmitted(rig.clock.instant(53_000), 300), o::ramp(3, 300).into_iter().map(Some).collect::<Vec<_>>(), "NEW (300 samples) from its first sample at R''");
+    assert_eq!(rig.device.transmitted(rig.clock.instant(53_000), 300), ramp(3, 300).into_iter().map(Some).collect::<Vec<_>>(), "NEW (300 samples) from its first sample at R''");
     assert_eq!(send_asaps(&drained(&rig.events)), [(12_000, 30_000_000)], "late by R'' - b, once");
     assert!(refusals(&rig.events).is_empty(), "{:?}", lock(&rig.core.rec).rejected);
     sweep(&mut rig, 54, 55);
@@ -1219,7 +1214,7 @@ fn mt3d_a_switch_moved_within_32_is_told_from_its_own_boundary_when_the_resume_p
     // V17, V19 (UR-22): the 20-sample repeat's switch at 19 540 moves to 19 560 (the test above). The owner is then not scheduled until 40.01 ms: R = 19 520 is missed and
     // moves to the first 2 000 + 20 j at or after `now + lead` = 42 010: 42 020. The switch (now at 21 060, before R') replaces the repeat at R'; it is told once, late by
     // R' - 19 540 = 22 480 samples, measured from the boundary it had at receipt, not the one the gap moved it to (19 560).
-    let mut rig = gap_rig(o::ramp(1, 20));
+    let mut rig = gap_rig(ramp(1, 20));
     owner_at(&rig, 3 * MS);
     rig.tx.reports(Wall::ZERO);
     emitted(&rig.events);
@@ -1295,7 +1290,7 @@ fn mt3d_a_halt_in_the_gap_after_a_switch_replaced_the_repeat_sends_nothing_and_c
     // V15, V17 (UR-22, RM-37): the switch replaced the paused repeat (nothing of it sent); a Stop, `Provider::stop` or a loss before R sends nothing, the record of the
     // repeat ends `stop`, and the switch is cancelled (its row, and for a Stop its Action's rejection).
     for halt in ["stop", "provider_stop", "loss"] {
-        let mut rig = gap_rig(o::ramp(1, 1_000));
+        let mut rig = gap_rig(ramp(1, 1_000));
         owner_at(&rig, 3 * MS);
         book_switch(&mut rig, 2, 4_000, 1);
         drain_tx(&mut rig.tx);
@@ -1329,7 +1324,7 @@ fn mt3d_a_switch_part_resumes_like_any_part() {
     // V11, V17 (UR-22, #106): the part that carries a switch across a gap is a part like any other: after the switch replaced the repeat at R = 20 000 an Underflow
     // after 1, 10 001 (the old stall part less one) or 10 002 samples of it resumes the repeat again; nothing ends it.
     for played in [1, 10_001, 10_002] {
-        let mut rig = gap_rig(o::ramp(1, 1_000));
+        let mut rig = gap_rig(ramp(1, 1_000));
         owner_at(&rig, 3 * MS);
         book_switch(&mut rig, 2, 4_000, 1);
         drain_tx(&mut rig.tx);
@@ -1379,7 +1374,7 @@ fn mt3d_a_repeat_joined_behind_a_finite_burst_is_not_resumed_by_a_report_in_the_
     // V22 (UR-22): carry (c) follows a *switch* held at the device burst's cursor, as `abandon` does, not any held repeat. A finite burst of 1 000 samples (6 000..7 000)
     // is booked first and a plain repeat is held at its end, 7 000, where the owner joins it. A report between the finite burst's end and the repeat's open ends the device burst as it did:
     // a note, no resume, no `resumes_at` on the event (the repeat has not played, so nothing of it is paused).
-    let mut rig = switch_rig(vec![o::ramp(1, 1_000), o::ramp(2, 100)]);
+    let mut rig = switch_rig(vec![ramp(1, 1_000), ramp(2, 100)]);
     book(&mut rig, 1, 0, 6_000);
     // The record would refuse the repeat's booking (it meets the finite burst's front); the owner's state is what is tested, so the repeat is held directly.
     let mut repeat = super::held(&rig.clock, 7_000, 100, LatePolicy::DropAndFlag);
@@ -1441,7 +1436,7 @@ fn mt3d_a_switch_the_gap_moved_and_a_report_then_resumed_is_told_from_its_receip
     // V17, V22 (UR-22): the 20-sample repeat's switch at 19 540 moves to 19 560 (R + 40, joining the part sent at R = 19 520). When the part's first send is done the
     // switch joins its device burst, and an Underflow between the join and the switch's open resumes the repeat with the switch as the paused booking. It is told once,
     // late by its new start less the boundary it was received at (19 540), not the 19 560 the first gap moved it to.
-    let mut rig = gap_rig(o::ramp(1, 20));
+    let mut rig = gap_rig(ramp(1, 20));
     owner_at(&rig, 3 * MS);
     rig.tx.reports(Wall::ZERO);
     emitted(&rig.events);
@@ -1607,7 +1602,7 @@ fn mt3d_a_switch_that_replaced_a_paused_repeat_is_a_booked_record() {
     // W4b (UR-22, UR-30): N = 1. The switch S replaced the paused repeat A at R (`first` while paused), so S's record is a booked burst's. S is dropped (Underflow) and
     // its part P resumes the repeat; P is dropped and P2 resumes; then a Stop. A and S are kept, P is the first intermediate part (kept), P2 the closing record: nothing
     // is left out of `bursts`. (A switch counted as a part would spend the budget on S and leave P out.)
-    let mut rig = gap_rig(o::ramp(1, 1_000));
+    let mut rig = gap_rig(ramp(1, 1_000));
     with_limit(&rig, 1);
     owner_at(&rig, 3 * MS);
     book_switch(&mut rig, 2, 4_000, 1);
@@ -1637,7 +1632,7 @@ fn mt3d_a_resumed_part_that_a_switch_replaces_is_bounded_like_any_part_a_resume_
     // W4c (UR-22, UR-30; decided by the orchestrator, OQ-3): A's drop resumes the repeat at R1 = 20 000 and its part P1 is dropped in turn: the repeat waits for R2, and a
     // switch S booked in that gap replaces it there. S's start of burst closes P1's record, which a resume opened, so it is an intermediate part: with its budget spent,
     // it is counted and left out; A's record (a booked burst's) and S's are kept.
-    let mut rig = gap_rig(o::ramp(1, 1_000));
+    let mut rig = gap_rig(ramp(1, 1_000));
     spend_resumed_part_budget(&rig);
     owner_at(&rig, 3 * MS);
     rig.tx.reports(Wall::ZERO);

@@ -68,6 +68,59 @@ pub fn read_cf32(buf: &[u8], len: usize, channel: usize, index: usize) -> (f32, 
     (re, im)
 }
 
+/// Bytes of one `sc16` sample (I and Q, little-endian `i16` each).
+pub const SC16_BYTES: usize = 4;
+
+/// Writes one planar `sc16` sample, I then Q, each a little-endian `i16` (HD-3, SC-4).
+pub fn write_sc16(buf: &mut [u8], len: usize, channel: usize, index: usize, i: i16, q: i16) {
+    let offset = (channel * len + index) * SC16_BYTES;
+    buf[offset..offset + 2].copy_from_slice(&i.to_le_bytes());
+    buf[offset + 2..offset + SC16_BYTES].copy_from_slice(&q.to_le_bytes());
+}
+
+/// Reads one planar `sc16` sample, I then Q, each a little-endian `i16` (HD-3, SC-4).
+pub fn read_sc16(buf: &[u8], len: usize, channel: usize, index: usize) -> (i16, i16) {
+    let offset = (channel * len + index) * SC16_BYTES;
+    (i16::from_le_bytes(buf[offset..offset + 2].try_into().expect("two I bytes")), i16::from_le_bytes(buf[offset + 2..offset + SC16_BYTES].try_into().expect("two Q bytes")))
+}
+
+/// `cf32 -> sc16` component quantizer `Q(x) = clamp(rne(fl32(x * 32767)), -32768, 32767)`; NaN maps to 0 (RM-13 refuses it earlier) (#74, RM-2, RM-13).
+pub fn quantize(x: f32) -> i16 {
+    rounded(x) as i16
+}
+
+/// `rne(fl32(x * 32767))`, before the saturating cast: the one rounding rule of `quantize` and `saturates`.
+fn rounded(x: f32) -> f32 {
+    (x * 32767.0).round_ties_even()
+}
+
+/// True when `Q` saturates `x`: the rounded product is outside `[-32768, 32767]` (MR-36). NaN is not saturated (RM-13 refuses it earlier).
+pub fn saturates(x: f32) -> bool {
+    let r = rounded(x);
+    r > 32767.0 || r < -32768.0
+}
+
+/// `sc16 -> cf32` component inverse `D(q) = q * fl32(1/32767)`, UHD's conversion (#74, RM-2, RM-13).
+pub fn dequantize(q: i16) -> f32 {
+    q as f32 * (1.0f64 / 32767.0) as f32
+}
+
+/// `quantize` over a slice; the lengths must be equal (#74, RM-2, RM-13).
+pub fn quantize_into(src: &[f32], dst: &mut [i16]) {
+    assert_eq!(src.len(), dst.len(), "quantize_into: slice lengths differ");
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d = quantize(s);
+    }
+}
+
+/// `dequantize` over a slice; the lengths must be equal (#74, RM-2, RM-13).
+pub fn dequantize_into(src: &[i16], dst: &mut [f32]) {
+    assert_eq!(src.len(), dst.len(), "dequantize_into: slice lengths differ");
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d = dequantize(s);
+    }
+}
+
 /// Copies a sample range from planar host bytes into channel-interleaved order (HD-3).
 pub fn interleave(block: &SampleBlock, bytes_per_sample: usize, from: usize, to: usize) -> Vec<u8> {
     let header = block.header();

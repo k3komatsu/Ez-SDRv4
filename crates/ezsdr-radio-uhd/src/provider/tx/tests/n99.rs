@@ -8,7 +8,6 @@ use super::e1::{at, book, stop_receipt};
 use super::e3b::{accepted, at_nth_lock, dev_front, evs, receipt_runs};
 use super::*;
 use crate::provider::test_support::probe;
-use crate::provider::tx::oracle as o;
 use ezsdr_radio::staging::Overlap;
 
 const UR_21_OVERLAP: &str = "radio.COMMAND_REJECTED \"UR-21: the burst overlaps an accepted booking\"";
@@ -25,7 +24,7 @@ fn seq_error(rig: &mut SwitchRig) {
 
 /// A 2 000 sample burst A at 10 000, a 10 sample B and a 4 sample C (the ramps 5, 6 and 7), the device faulting as `faults` says.
 fn abc(faults: Vec<FakeFault>) -> SwitchRig {
-    switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 10), o::ramp(7, 4)], faults)
+    switch_rig_with(vec![ramp(5, 2_000), ramp(6, 10), ramp(7, 4)], faults)
 }
 
 #[test]
@@ -139,7 +138,7 @@ fn n99_u3_a_piece_accepted_before_the_abandon_is_a_chain_of_its_own() {
 fn n99_u4_the_abandoned_middle_piece_leaves_the_pieces_before_and_behind_it() {
     // S5: A (2 000), B (2 000) and C (10) are joined; a short send abandons B. A and B stay one chain that takes no join at 14 000; C is a chain of its own
     // and the record fronts it at 14 025 (its padded end plus the gap), where it was 14 014 (before: C's end plus four, and a booking there was dropped).
-    let mut rig = switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 2_000), o::ramp(7, 10), o::ramp(8, 4), o::ramp(9, 4)], vec![FakeFault::ShortSend(2)]);
+    let mut rig = switch_rig_with(vec![ramp(5, 2_000), ramp(6, 2_000), ramp(7, 10), ramp(8, 4), ramp(9, 4)], vec![FakeFault::ShortSend(2)]);
     book(&mut rig, 1, 0, 10_000);
     book(&mut rig, 2, 1, 12_000);
     book(&mut rig, 3, 2, 14_000);
@@ -161,7 +160,7 @@ fn n99_u4_the_abandoned_middle_piece_leaves_the_pieces_before_and_behind_it() {
 fn n99_u5_a_tail_that_comes_up_short_abandons_the_piece_that_waits_for_it() {
     // S6: A (2 000) is sent with its held tail, B (2 000) is booked at its end and its first send is the tail's: the tail send is short, B is abandoned unsent.
     // A and B stay one chain, which takes no join at 14 000.
-    let mut rig = switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 2_000), o::ramp(7, 10)], vec![FakeFault::ShortSend(2)]);
+    let mut rig = switch_rig_with(vec![ramp(5, 2_000), ramp(6, 2_000), ramp(7, 10)], vec![FakeFault::ShortSend(2)]);
     book(&mut rig, 1, 0, 10_000);
     run(&mut rig, 0, 3);
     assert_eq!(sends(&rig.device), [(1000, true, false), (999, false, false)], "{:?}", rig.device.calls());
@@ -282,7 +281,7 @@ fn n99_u8_a_halt_the_owner_has_not_read_is_not_undone_by_a_report_driven_abandon
 fn n99_u9_a_receipt_between_the_sends_and_the_abandon_does_not_hide_the_abandoned_chain() {
     // F2: A (2 000), B (2 000) and C (10) are joined; device time passes B's start before the owner runs again, and a receipt (D, far ahead) prunes the
     // record at 12.5 ms: B's join point is gone from the chain. The report that abandons A still ends A's chain and frames B and C behind it.
-    let mut rig = switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 2_000), o::ramp(7, 10), o::ramp(8, 4)], vec![]);
+    let mut rig = switch_rig_with(vec![ramp(5, 2_000), ramp(6, 2_000), ramp(7, 10), ramp(8, 4)], vec![]);
     book(&mut rig, 1, 0, 10_000);
     book(&mut rig, 2, 1, 12_000);
     book(&mut rig, 3, 2, 14_000);
@@ -328,7 +327,7 @@ fn n99_u10_a_receipt_at_the_seam_is_decided_by_the_record_it_finds() {
 #[test]
 fn n99_u11_what_the_abandon_leaves_to_a_later_booking_and_a_later_stop() {
     // S3: a long B at A's end is refused like a short one, and a long booking at A's footprint end is a plain booking.
-    let mut rig = switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 200), o::ramp(7, 200)], vec![FakeFault::ShortSend(0)]);
+    let mut rig = switch_rig_with(vec![ramp(5, 2_000), ramp(6, 200), ramp(7, 200)], vec![FakeFault::ShortSend(0)]);
     book(&mut rig, 1, 0, 10_000);
     run(&mut rig, 0, 1);
     book(&mut rig, 2, 1, 12_000);

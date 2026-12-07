@@ -1,0 +1,7 @@
+{
+  "about": "timed_loopback.py: a channel that delays what the radio sends by 25 us, with a little receive noise. 'expect' is what the example compares its results with; it means something only in simulation.",
+  "environment": {
+    "sim.channel": {"couplings": [{"tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0, "delay_ns": 25000}], "noise_dbfs": {"radio": -30}}
+  },
+  "expect": {"delay_ns": 25000, "radio_path_delay_samples": 45}
+}

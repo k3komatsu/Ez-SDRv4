@@ -1,0 +1,3 @@
+{"log": "hw_n74_s2_both_views.36.log", "gaps": 269, "link_dropped_blocks": 273, "first_gap_ticks": 358000, "last_gap_ticks": 1542000, "causes": ["LinkDrop"]}
+{"log": "hw_n74_s3_sc16_receive_grid.pair.2.log", "gaps": 205, "link_dropped_blocks": 346, "first_gap_ticks": 116000, "last_gap_ticks": 1682000, "causes": ["LinkDrop"]}
+{"log": "hw_n74_s3_sc16_receive_grid.pair.log", "gaps": 269, "link_dropped_blocks": 401, "first_gap_ticks": 136000, "last_gap_ticks": 1790000, "causes": ["LinkDrop"]}

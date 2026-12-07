@@ -1765,34 +1765,29 @@ fn attached(policy: ezsdr_kernel::stream::BackPressure) -> AttachedPort {
     attached_on("rx0", policy)
 }
 
-/// A receive link on a layout stream's port — `rx0`, `rx1` (RM-29).
+/// A receive link on a layout stream's port — `rx0`, `rx1`, and each stream's sc16 view `rx0_sc16` (RM-29, RM-2).
 fn attached_on(port: &str, policy: ezsdr_kernel::stream::BackPressure) -> AttachedPort {
-    let decl = DataLinkDecl {
-        id: ezsdr_kernel::id::DataLinkId::local(0),
-        from: ezsdr_kernel::contract::PortRef { component: Ident::parse("radio").unwrap(), port: Ident::parse(port).unwrap() },
-        to: ezsdr_kernel::contract::PortRef { component: Ident::parse("rec").unwrap(), port: Ident::parse("in").unwrap() },
-        contract: ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").unwrap(),
-        policy,
-        capacity: 4,
-    };
-    let link = ezsdr_link_host::HostLinkModule::new().create(&decl).unwrap();
-    AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(port).unwrap(), Endpoint::StreamOut(link))
+    attached_linked(port, policy, 4).0
 }
 
-/// `attached_on`, with the test's own handle of the link, so that it can read the blocks a
-/// stream publishes (the fake's per-channel loopback, UR-33).
-fn attached_reading(port: &str) -> (AttachedPort, Arc<dyn ezsdr_kernel::stream::DataLink>) {
+/// `attached_on` with `capacity` blocks and the test's own handle of the link, so that it can read the blocks a port publishes: its decl carries the port's contract (a name that is no view keeps cf32).
+fn attached_linked(port: &str, policy: ezsdr_kernel::stream::BackPressure, capacity: u32) -> (AttachedPort, Arc<dyn ezsdr_kernel::stream::DataLink>) {
     let decl = DataLinkDecl {
         id: ezsdr_kernel::id::DataLinkId::local(0),
         from: ezsdr_kernel::contract::PortRef { component: Ident::parse("radio").unwrap(), port: Ident::parse(port).unwrap() },
         to: ezsdr_kernel::contract::PortRef { component: Ident::parse("rec").unwrap(), port: Ident::parse("in").unwrap() },
-        contract: ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").unwrap(),
-        policy: ezsdr_kernel::stream::BackPressure::DropOldest,
-        // Every block of the Run, so that a test can read each segment's own.
-        capacity: 4096,
+        contract: ezsdr_radio::channels::rx_view_of(port, 8).map_or_else(|| ezsdr_radio::channels::RxView::Cf32.contract(), |(_, view)| view.contract()),
+        policy,
+        capacity,
     };
     let link = ezsdr_link_host::HostLinkModule::new().create(&decl).unwrap();
     (AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(port).unwrap(), Endpoint::StreamOut(link.clone())), link)
+}
+
+/// `attached_on`, with the test's own handle of the link, so that it can read the blocks a
+/// stream publishes (the fake's per-channel loopback, UR-33), every block of the Run.
+fn attached_reading(port: &str) -> (AttachedPort, Arc<dyn ezsdr_kernel::stream::DataLink>) {
+    attached_linked(port, ezsdr_kernel::stream::BackPressure::DropOldest, 4096)
 }
 
 /// A queue the test pushes Actions into, as the coordinator dispatches them: stamped with the device clock at the push, so that an Action is received at the first poll strictly after it
@@ -1927,8 +1922,19 @@ impl Direct {
     /// Starts the armed Provider at T0 and waits a millisecond past it (UR-15).
     fn start(&mut self) {
         let t0 = self.time.now(self.root).unwrap().ticks_in(self.root).unwrap() + ms(2_000) + ms(1);
+        self.start_at(t0);
+    }
+
+    fn start_at(&mut self, t0: i64) {
         self.radio.start(Some(TimePoint::new(self.root, t0))).unwrap();
         self.wait_until(t0 + ms(1));
+    }
+
+    /// As `start`, at a T0 on the 200-tick lattice that the streams of these tests share (RM-25), so a receive and a transmit stream of one rate sample the same instants: the Fake's loopback joins a
+    /// transmitted sample to a receive sample only there.
+    fn start_on_lattice(&mut self) {
+        let lattice = ezsdr_radio::timeline::lattice(self.now(), ezsdr_kernel::time::Rational::new(200, 1).unwrap()).unwrap();
+        self.start_at(lattice + ms(2_000) + ms(1));
     }
 
     /// Advances the device clock to `tick` as an idle participant, then ends the wait (R1).
@@ -2089,9 +2095,9 @@ fn ur_12_prepare_refusals() {
 }
 
 #[test]
-fn ur_12_a_block_link_must_be_its_ports_only_link() {
-    // UR-12, RM-38: a `Block` link is admitted when it is its receive port's only link, and a
-    // port that holds one beside another link is refused with RM-38's reason; two ports may
+fn ur_12_a_block_link_must_be_its_streams_only_link() {
+    // UR-12, RM-38: a `Block` link is admitted when it is its receive stream's only link, and a
+    // stream that holds one beside another link is refused with RM-38's reason; two streams may
     // each hold one.
     let mut radio = provider();
     direct_prepare(&mut radio, fake(FakeConfig::default()), ExecutionClass::HardwareInLoop, vec![attached(ezsdr_kernel::stream::BackPressure::Block)], &[]).unwrap();
@@ -2105,7 +2111,7 @@ fn ur_12_a_block_link_must_be_its_ports_only_link() {
     )
     .unwrap_err();
     assert_eq!(refused.kind, ModuleErrorKind::Rejected);
-    assert_eq!(refused.message, "RM-38: a Block link must be its receive port's only link", "the reason is RM-38's, written out here");
+    assert_eq!(refused.message, "RM-38: a Block link must be its receive stream's only link", "the reason is RM-38's, written out here");
     let mut radio = provider();
     direct_prepare(
         &mut radio,
@@ -2345,11 +2351,83 @@ fn ur_17_blocks_carry_the_device_timestamps() {
     assert_eq!(samples.len(), 10_000);
     // UR-33, MR-35: the segment begins with the head of its rate (1 MS/s: 24 exact zeros); the ramp's own values follow.
     let head = ezsdr_radio::x3xx::rx_fill_samples(200) as usize;
-    for (k, (re, _)) in samples.iter().enumerate() {
+    for (k, (re, im)) in samples.iter().enumerate() {
         let tick = origin + k as i64 * 200;
-        let want = if k < head { 0.0 } else { ((tick / 200).rem_euclid(65_536)) as f32 / 65_536.0 };
-        assert_eq!(*re, want, "sample {k}");
+        // The wire model (UR-33): the real part is the lattice index modulo 65 536 as a wrapping int16, delivered as its cf32 view.
+        let want = if k < head { 0.0 } else { sc16::g(((tick / 200).rem_euclid(65_536)) as u16 as i16) };
+        assert_eq!((*re, *im), (want, 0.0), "sample {k}");
     }
+}
+
+#[test]
+fn n74_s3_the_fake_delivers_its_idle_ramp_as_codes_and_the_view_is_their_dequantization() {
+    // #74 S3b: the idle ramp is the code `lattice mod 65 536` as a wrapping int16 on the real part, read at the device's sample lattice `t_root / ratio`
+    // (`sample_at`), which is not the capture's index `k`: the Run's origin sits `origin / 200` lattice steps in. The interesting places are chosen on the
+    // lattice, from the origin, never as literal capture indices, and the test first asserts that the capture spans them (a precondition, so an unlucky
+    // origin fails loudly, not vacuously). The cf32 view is `code * SCALE`, written out in the test.
+    const SCALE: f32 = f32::from_bits(0x3800_0100);
+    let (manifest, _dir) = receive_run(FakeConfig::default(), 1, 70_000);
+    let capture = capture_of(&manifest, "rec");
+    let origin = manifest.clocks.sample_clocks[0].origin.ticks_in(manifest.clocks.sample_clocks[0].root).unwrap();
+    assert_eq!(origin % 200, 0, "1 MS/s on the 200 MHz root: the origin is on the lattice");
+    let samples = read_capture(&capture, 1).remove(0);
+    let lattice = |k: usize| origin / 200 + k as i64;
+    let head = ezsdr_radio::x3xx::rx_fill_samples(200) as usize;
+    assert!(capture.continuity[0].gaps.is_empty(), "{:?}", capture.continuity[0].gaps);
+    for (k, sample) in samples.iter().enumerate().skip(head) {
+        let code = lattice(k).rem_euclid(65_536) as u16 as i16;
+        assert_eq!((sample.0.to_bits(), sample.1.to_bits()), ((f32::from(code) * SCALE).to_bits(), 0), "sample {k} (lattice {})", lattice(k));
+    }
+    // The signed wrap: 32 767 is followed by -32 768 (the cf32 view reaches -1.0000305).
+    let top = (head + 8..samples.len() - 8).find(|&k| lattice(k).rem_euclid(65_536) == 32_767).expect("the capture spans the lattice index 32 767 (mod 65 536) with samples on both sides");
+    assert_eq!((samples[top - 1].0, samples[top].0.to_bits(), samples[top + 1].0.to_bits()), (sc16::g(32_766), 0x3F80_0000, 0xBF80_0100), "32 766, 32 767, then -32 768 at lattice {}", lattice(top));
+    assert_eq!(samples[top + 2].0, -1.0, "-32 767 follows");
+    // The unsigned wrap at a multiple of 65 536: code -1 then code 0.
+    let wrap = (head + 8..samples.len() - 8).find(|&k| lattice(k).rem_euclid(65_536) == 0).expect("the capture spans a lattice multiple of 65 536");
+    assert_eq!((samples[wrap - 1].0.to_bits(), samples[wrap].0.to_bits()), (0xB800_0100, 0x0000_0000), "-1 then 0 at lattice {}", lattice(wrap));
+}
+
+#[test]
+fn n74_s3_sc16_receive_smoke_rehearsal_on_the_fake() {
+    // D8's receive cell (`hw_n74_s3_sc16_receive_grid`) on the Fake at the bench's two rates: its grid check, completeness, start index and verdict.
+    // 200 MS/s on the manual clock outruns the Run's link (the host would drop blocks, LinkDrop): the Fake's 200 MS/s cell is short enough to fit it.
+    // A third cell at the bench's own 200 MS/s length is judged as the bench's is (D8, owner 2026-12-07): link drops accepted, the samples that arrived on the grid. Whether the Fake drops there depends
+    // on the host's timing; the rule itself is pinned by `sc16`'s unit tests.
+    for (rate, n, drops) in [(1e6, 200_000, sc16::Drops::None), (200e6, 20_000, sc16::Drops::None), (200e6, 1_000_000, sc16::drops_at(200e6))] {
+        let (report, (gaps, dropped, _)) = sc16::rehearse_sc16_receive(fake(FakeConfig::default()), rate, n, drops);
+        assert_eq!((report.n as i64, report.off_grid, report.first_off), (2 * n, 0, None), "{rate} S/s ({gaps} link drops of {dropped} samples)");
+        assert!(report.nonzero > 0 && report.max_abs <= sc16::MAX_ABS, "{rate} S/s: {report:?}");
+        assert!(matches!(sc16::receive_verdict(&report), common::tone::Verdict::Pass(_)), "{report:?}");
+    }
+}
+
+#[test]
+fn n74_s2_two_views_rehearsal_on_the_fake() {
+    // The cell `hw_n74_s2_both_views` repeats on the X300 (receive only): one Run captures `rx0` and `rx0_sc16` of the one stream, and the two captures are the same samples, each cf32 component the bits of
+    // `code * SCALE` of the sc16 code, `8 n` and `4 n` bytes, equal continuity, some nonzero code. At the bench's two rates; 200 MS/s on the manual clock outruns the Run's link, so its cell is short.
+    // The third cell is the bench's 200 MS/s length with link drops accepted (D8, owner 2026-12-07); each view's link drops are its own, so only the samples both hold are compared. Where the Fake drops
+    // depends on the host's timing (one view can drop its whole head, so that the two hold no sample in common): that cell checks the accepted drops and the comparison, not the verdict. The alignment
+    // itself is pinned by `sc16`'s unit tests.
+    for (rate, n, drops) in [(1e6, 200_000, sc16::Drops::None), (200e6, 20_000, sc16::Drops::None), (200e6, 1_000_000, sc16::drops_at(200e6))] {
+        let report = sc16::rehearse_two_views(fake(FakeConfig::default()), rate, n, drops);
+        assert_eq!((report.n as i64, report.mismatches, report.first_mismatch, report.size_ratio_ok, report.continuity_equal), (n, 0, None, true, true), "{rate} S/s: {report:?}");
+        if drops == sc16::Drops::None {
+            assert_eq!(report.compared as i64, n, "{rate} S/s: {report:?}");
+            assert!(report.nonzero > 0, "{rate} S/s: {report:?}");
+            assert!(matches!(sc16::two_view_verdict(&report), common::tone::Verdict::Pass(_)), "{rate} S/s: {report:?}");
+        }
+    }
+}
+
+#[test]
+fn n74_s3_the_loopback_level_cell_on_the_fake_has_its_ack_no_fault_and_the_burst_s_own_level() {
+    // The cell `hw_n74_s3_tx_loopback_level` repeats on the X300: one finite burst, its own BurstAck, no fault, the capture at the requested index
+    // (asserted inside), the burst at delay 0 and its level that of 0.35 + 0.35i on the grid (11 468 codes: 10 log10 (2 x 11 468^2 / 32 767^2)).
+    let row = n74smoke::level_cell(fake(FakeConfig::default()));
+    let code = f64::from(sc16::g(11_468));
+    assert!((row.rms_db - 10.0 * (2.0 * code * code).log10()).abs() < 1e-4, "{row:?}");
+    assert_eq!((row.delay, row.acks), (0, 1), "{row:?}");
+    assert_eq!(row.faults, iii::Faults { time_errors: 0, underflows: 0, async_faults: 0 });
 }
 
 #[test]
@@ -2387,6 +2465,294 @@ fn ur_17_blocks_reach_every_link() {
     let a = read_capture(&capture_of(&manifest, "rec"), 1);
     let b = read_capture(&capture_of(&manifest, "rec2"), 1);
     assert_eq!(a, b);
+}
+
+// ---------------------------------------------------------------- the two receive views (RM-2, #74 S2)
+
+/// Every block `link` holds, drained once, in order.
+fn drain(link: &Arc<dyn ezsdr_kernel::stream::DataLink>) -> Vec<ezsdr_kernel::stream::BlockRef> {
+    std::iter::from_fn(|| link.receive().map(|(block, _)| block)).collect()
+}
+
+/// A block's first sample, in its own clock.
+fn first_of(block: &ezsdr_kernel::stream::BlockRef) -> i64 {
+    let first = block.header().first_sample_time;
+    first.ticks_in(first.domain()).unwrap() // own domain: the block's sample index
+}
+
+/// Channel `channel`'s plane of every block in `blocks` as the sc16 codes `(I, Q)`, read with `i16::from_le_bytes` (not through hostmem); it asserts each block's contract and size first.
+fn sc16_plane(blocks: &[ezsdr_kernel::stream::BlockRef], channel: usize) -> Vec<(i16, i16)> {
+    let mut out = Vec::new();
+    for block in blocks {
+        let (header, bytes) = (block.header(), block.host_bytes().unwrap());
+        assert_eq!(header.contract.as_str(), "ezsdr.stream.sc16");
+        let len = header.len as usize;
+        assert!(bytes.len() >= len * header.channels as usize * 4, "the block's bytes hold its samples");
+        for i in 0..len {
+            let at = (channel * len + i) * 4;
+            out.push((i16::from_le_bytes([bytes[at], bytes[at + 1]]), i16::from_le_bytes([bytes[at + 2], bytes[at + 3]])));
+        }
+    }
+    out
+}
+
+/// As `sc16_plane`, a cf32 block's plane as the bit patterns of `(re, im)`.
+fn cf32_plane(blocks: &[ezsdr_kernel::stream::BlockRef], channel: usize) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for block in blocks {
+        let (header, bytes) = (block.header(), block.host_bytes().unwrap());
+        assert_eq!(header.contract.as_str(), "ezsdr.stream.cf32");
+        let len = header.len as usize;
+        assert!(bytes.len() >= len * header.channels as usize * 8, "the block's bytes hold its samples");
+        for i in 0..len {
+            let at = (channel * len + i) * 8;
+            out.push((u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap())));
+        }
+    }
+    out
+}
+
+/// Where `needle` occurs in `hay`, every start.
+fn occurrences(hay: &[(i16, i16)], needle: &[(i16, i16)]) -> Vec<usize> {
+    (0..=hay.len().saturating_sub(needle.len())).filter(|&at| hay[at..].starts_with(needle)).collect()
+}
+
+/// Two distinct 64-sample vectors of sc16 codes, their waveform artifacts (the codes' grid values) and the inputs that hold them: what a per-channel transmit loopback gives a receive stream to hear (UR-33).
+#[allow(clippy::type_complexity)]
+fn two_code_vectors() -> (Vec<(i16, i16)>, Vec<(i16, i16)>, ezsdr_kernel::manifest::ArtifactRef, ezsdr_kernel::manifest::ArtifactRef, BTreeMap<ContentHash, Vec<u8>>) {
+    let w0: Vec<(i16, i16)> = (0..64).map(|i| (1_000 + i, -(2_000 + i))).collect();
+    let w1: Vec<(i16, i16)> = (0..64).map(|i| (5_000 + 3 * i, 7_000 - 5 * i)).collect();
+    let wave = |codes: &[(i16, i16)]| waveform_of(&codes.iter().map(|&(re, im)| (sc16::g(re), sc16::g(im))).collect::<Vec<_>>());
+    let ((bytes0, wave0), (bytes1, wave1)) = (wave(&w0), wave(&w1));
+    let inputs = BTreeMap::from([(wave0.hash.clone(), bytes0), (wave1.hash.clone(), bytes1)]);
+    (w0, w1, wave0, wave1, inputs)
+}
+
+/// The Fake's idle ramp as the cf32 view carries it (UR-33): sample `i` of a block that starts at `first` in a clock whose origin is `lattice` (the origin / 200) is `D` of the code `lattice + first + i` modulo 65 536
+/// on the real part and 0 on the imaginary; the segment's first `head` samples are zeros. Checks every sample of `blocks`, the head included.
+fn assert_cf32_ramp(blocks: &[ezsdr_kernel::stream::BlockRef], lattice: i64, what: &str) {
+    let head = ezsdr_radio::x3xx::rx_fill_samples(200) as usize;
+    assert_eq!(blocks.first().map(first_of), Some(0), "{what}: the first block read is the segment's first, at sample 0 (a skipped first read would start the check later)");
+    for block in blocks {
+        let first = first_of(block);
+        for (i, code) in cf32_plane(std::slice::from_ref(block), 0).into_iter().enumerate() {
+            let expected = if first == 0 && i < head { (0.0f32.to_bits(), 0) } else { (sc16::g(((lattice + first + i as i64).rem_euclid(65_536)) as u16 as i16).to_bits(), 0) };
+            assert_eq!(code, expected, "{what}: sample {i} of the block at {first} (len {})", block.header().len);
+        }
+    }
+}
+
+#[test]
+fn ur_12_n74_s2_a_block_link_must_be_its_streams_only_link_across_views() {
+    // UR-12, RM-38, RM-2: a `Block` link on either view is admitted when it is its stream's only link across both views; beside any other link of the stream it is refused with the stream's reason, after the
+    // port checks (a bad port in the same set is named first, as the per-port refusal was); one `Block` per stream and drop-class links on both views are admitted.
+    use ezsdr_kernel::stream::BackPressure::{Block, DropNewest, DropOldest};
+    let (reason, port) = ("RM-38: a Block link must be its receive stream's only link", "UR-12: only a StreamOut link on this fragment's rx port may be attached");
+    #[allow(clippy::type_complexity)]
+    let cases: [(&str, Vec<(&str, ezsdr_kernel::stream::BackPressure)>, Option<&str>); 11] = [
+        ("a Block on rx0 and a drop link on rx0_sc16", vec![("rx0", Block), ("rx0_sc16", DropOldest)], Some(reason)),
+        ("a drop link on rx0 and a Block on rx0_sc16", vec![("rx0", DropOldest), ("rx0_sc16", Block)], Some(reason)),
+        ("a Block and a drop link on rx0_sc16", vec![("rx0_sc16", Block), ("rx0_sc16", DropOldest)], Some(reason)),
+        ("a Block on each view of one stream", vec![("rx0", Block), ("rx0_sc16", Block)], Some(reason)),
+        ("a Block on rx0_sc16 alone", vec![("rx0_sc16", Block)], None),
+        ("a Block on rx0 alone", vec![("rx0", Block)], None),
+        ("a Block on rx0 and one on stream 1's sc16 view", vec![("rx0", Block), ("rx1_sc16", Block)], None),
+        ("drop links on both views", vec![("rx0", DropOldest), ("rx0_sc16", DropOldest)], None),
+        ("three drop links over both views", vec![("rx0", DropNewest), ("rx0_sc16", DropOldest), ("rx0_sc16", DropNewest)], None),
+        ("the port check comes first", vec![("rx0", Block), ("rx0_sc16", DropOldest), ("tx", DropOldest)], Some(port)),
+        ("a port that is no view of a stream", vec![("rx0_sc17", DropOldest)], Some(port)),
+    ];
+    for (name, links, expected) in cases {
+        let mut radio = provider();
+        let result = direct_prepare(&mut radio, fake(FakeConfig::default()), ExecutionClass::HardwareInLoop, links.iter().map(|(port, policy)| attached_on(port, *policy)).collect(), &[]);
+        match (result, expected) {
+            (Ok(()), None) => {}
+            (Err(error), Some(text)) => assert_eq!((error.kind, error.message.as_str()), (ModuleErrorKind::Rejected, text), "{name}"),
+            (Ok(()), Some(text)) => panic!("{name}: admitted, expected `{text}`"),
+            (Err(error), None) => panic!("{name}: refused with `{}`", error.message),
+        }
+    }
+}
+
+#[test]
+fn n74_s2_linking_the_sc16_view_leaves_the_cf32_view_unchanged_on_the_uhd_module() {
+    // RM-2, UR-17: the same Run on the Fake's manual clock with `rx0` alone and with `rx0` and `rx0_sc16`: in both, the cf32 view is the device's idle ramp as the test computes it (sample `k` is `D` of the code
+    // `origin / 200 + k` modulo 65 536, after the segment's head of zeros; the origin differs between the Runs, so the values are checked against each Run's own), the blocks have one shape in the two Runs,
+    // and the stream counts each block once. A consumer of the sc16 view changes nothing the cf32 view carries.
+    let run = |sc16: bool| {
+        let (cf32, wide) = attached_reading("rx0");
+        let (links, narrow) = if sc16 {
+            let (port, link) = attached_reading("rx0_sc16");
+            (vec![cf32, port], Some(link))
+        } else {
+            (vec![cf32], None)
+        };
+        let mut direct = Direct::armed(FakeConfig::default(), &[("radio.rx.s0.sample_rate_hz", Scalar::try_from(1e6).unwrap())], links, layout_selector());
+        direct.start_on_lattice();
+        direct.settle(Wall::from_millis(60));
+        let record = clock_of(&direct, "usrp/rx/s0");
+        let instance = direct.finish();
+        let stats = section_of(&instance, "stats");
+        let origin = record.origin.ticks_in(record.root).unwrap();
+        assert_eq!(origin % 200, 0, "1 MS/s on the 200 MHz root: the origin is on the lattice");
+        (drain(&wide), narrow.map(|link| drain(&link)), (stats["rx_blocks"].as_u64().unwrap(), stats["rx_samples"].as_u64().unwrap()), origin / 200)
+    };
+    let (alone, _, alone_stats, alone_lattice) = run(false);
+    let (both, narrow, both_stats, both_lattice) = run(true);
+    let narrow = narrow.unwrap();
+    assert!(alone.len() >= 20, "{} blocks", alone.len());
+    assert_eq!((both.len(), narrow.len()), (alone.len(), alone.len()), "one block per view per read");
+    assert_eq!(alone_stats, (alone.len() as u64, alone.iter().map(|block| u64::from(block.header().len)).sum()), "the stream counts each block once");
+    assert_eq!(both_stats, alone_stats, "a second view counts nothing more");
+    for (blocks, lattice, what) in [(&alone, alone_lattice, "rx0 alone"), (&both, both_lattice, "rx0 and rx0_sc16")] {
+        assert_cf32_ramp(blocks, lattice, what);
+    }
+    for (left, right) in alone.iter().zip(&both) {
+        assert_eq!((first_of(left), left.header().len, left.header().flags, left.header().lost), (first_of(right), right.header().len, right.header().flags, right.header().lost));
+    }
+}
+
+#[test]
+fn n74_s2_a_stalled_view_does_not_touch_the_other_on_the_uhd_module() {
+    // RM-2, SC-20b: a drop-class sc16 link of capacity 2 that is never drained drops its own blocks and nothing else: the cf32 view's blocks are gapless and unflagged (every one starts where the last ended, no
+    // `lost`) and carry the device's idle ramp sample for sample (the Run's own origin is the oracle's), the stalled link counts its drops and the Module counts them (`link_drops_seen`), and no `RX_OVERFLOW` or `LINK_BACKPRESSURE` is raised (a drop-class link's drop is the link's business).
+    let (cf32, wide) = attached_reading("rx0");
+    let (sc16, narrow) = attached_linked("rx0_sc16", ezsdr_kernel::stream::BackPressure::DropOldest, 2);
+    let mut direct = Direct::armed(FakeConfig::default(), &[("radio.rx.s0.sample_rate_hz", Scalar::try_from(1e6).unwrap())], vec![cf32, sc16], layout_selector());
+    direct.start_on_lattice();
+    direct.settle(Wall::from_millis(120));
+    let overflow = (direct.of("radio.RX_OVERFLOW").len(), direct.of("ezsdr.LINK_BACKPRESSURE").len());
+    let record = clock_of(&direct, "usrp/rx/s0");
+    let instance = direct.finish();
+    let blocks = drain(&wide);
+    assert!(blocks.len() >= 20, "{} blocks", blocks.len());
+    let origin = record.origin.ticks_in(record.root).unwrap();
+    assert_eq!(origin % 200, 0, "1 MS/s on the 200 MHz root: the origin is on the lattice");
+    assert_cf32_ramp(&blocks, origin / 200, "the cf32 view beside a stalled sc16 link carries the device's samples, payload included");
+    let mut end = first_of(&blocks[0]);
+    for block in &blocks {
+        let header = block.header();
+        assert_eq!((first_of(block), header.flags, header.lost), (end, BlockFlags::NONE, None), "the cf32 view stays gapless");
+        end += i64::from(header.len);
+    }
+    assert!(narrow.drops() as usize >= blocks.len() - 2, "the stalled link dropped all but its capacity: {} drops of {} blocks", narrow.drops(), blocks.len());
+    assert_eq!(drain(&narrow).len(), 2, "the stalled link kept its capacity");
+    let stats = section_of(&instance, "stats");
+    assert_eq!(stats["link_drops_seen"].as_u64().unwrap(), narrow.drops(), "the Module counts the link's drops");
+    assert_eq!(stats["rx_blocks"].as_u64().unwrap(), blocks.len() as u64, "every block was counted once, whatever a link did with it");
+    assert_eq!(overflow, (0, 0), "no overflow and no discard event");
+}
+
+#[test]
+fn n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_after_a_stop_on_the_uhd_module() {
+    // RM-2, RM-21, UR-13: a stream whose only link is `rx0_sc16` has its streamer (opened once at arm and never reopened), runs, stops and restarts from a booked `start_rx` like a cf32-linked one: a second `rx_start`
+    // at the restart's origin, a second clock registration, and the blocks after it are the device's codes on the sc16 link in the new clock (the idle ramp: the lattice index modulo 65 536 as a wrapping int16 on the real part).
+    let (port, link) = attached_reading("rx0_sc16");
+    let mut direct = Direct::build(FakeConfig::default(), &[("radio.rx.s0.sample_rate_hz", Scalar::try_from(1e6).unwrap())], vec![port], layout_selector());
+    direct.settle(Wall::from_millis(30));
+    let first = drain(&link);
+    assert!(!first.is_empty(), "the sc16-only stream runs from its first start");
+    assert_eq!(calls(&direct.device, "rx_open"), ["rx_open 0 [0]"], "{:?}", direct.device.calls());
+    assert_eq!(calls(&direct.device, "rx_start 0").len(), 1);
+    direct.stop_at("usrp/rx/s0");
+    direct.settle(Wall::from_millis(60));
+    let stopped_blocks = drain(&link);
+    direct.start_rx_at("usrp/rx/s0", None);
+    direct.settle(Wall::from_millis(200));
+    let starts = calls(&direct.device, "rx_start 0");
+    assert_eq!(starts.len(), 2, "the booked start is a second `rx_start`: {:?}", direct.device.calls());
+    assert_eq!(calls(&direct.device, "rx_open"), ["rx_open 0 [0]"], "the streamer stays open across the stop");
+    let records: Vec<_> = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream.path() == "usrp/rx/s0").collect();
+    assert_eq!(records.len(), 2, "a second clock registration: {records:?}");
+    let (old, restarted) = (&records[0], &records[1]);
+    assert!(restarted.ended_at.is_none());
+    // The first clock ended at the Stop's cut, and the sc16 link's samples of that clock end there.
+    let cut = (old.ended_at.expect("the stopped clock ended").ticks_in(old.root).unwrap() - old.origin.ticks_in(old.root).unwrap()) / old.root_ticks_per_tick.num() as i64;
+    let delivered = first.iter().chain(&stopped_blocks).map(|block| first_of(block) + i64::from(block.header().len)).max();
+    assert_eq!(delivered, Some(cut), "the stopped stream's samples end at its cut");
+    let origin = restarted.origin.ticks_in(restarted.root).unwrap();
+    assert_eq!(starts[1].rsplit(' ').next().unwrap().parse::<i64>().unwrap(), origin, "the second `rx_start` is at the new clock's origin: {starts:?}");
+    assert_eq!(origin % 200, 0, "1 MS/s on the 200 MHz root: the origin is on the lattice");
+    let blocks = drain(&link);
+    assert!(blocks.len() >= 20 && blocks.iter().all(|block| block.header().first_sample_time.domain() == restarted.domain), "blocks of the restarted clock: {}", blocks.len());
+    let codes = sc16_plane(&blocks, 0);
+    // The segment begins with its head; the ramp follows (UR-33): sample `k` of the clock is lattice index `origin / 200 + k`.
+    let head = ezsdr_radio::x3xx::rx_fill_samples(200) as usize;
+    assert_eq!(first_of(&blocks[0]), 0);
+    assert!(codes[..head].iter().all(|code| *code == (0, 0)), "the segment's head is zeros");
+    for (k, code) in codes.iter().enumerate().skip(head) {
+        assert_eq!(*code, (((origin / 200 + k as i64).rem_euclid(65_536)) as u16 as i16, 0), "sample {k}");
+    }
+    let _ = direct.finish();
+}
+
+#[test]
+fn n74_s2_layout_streams_map_to_their_sc16_ports_on_the_uhd_module() {
+    // RM-29, RM-2, UR-12: of two streams, only stream 1 has a link, on `rx1_sc16`: its streamer opens and the stream registers its clock, stream 0 opens nothing and registers nothing (a gate that read the
+    // cf32 links alone would open neither); stream 1 hears the codes transmitted on its own channel (c1, a transmit stream of its own) as sc16 codes, and not stream 0's.
+    let (w0, w1, wave0, wave1, inputs) = two_code_vectors();
+    let mut constraints = rx_two();
+    constraints.extend(tx_two());
+    constraints[2] = ("radio.rx.s0.sample_rate_hz", Scalar::try_from(1e6).unwrap());
+    constraints[6] = ("radio.tx.s0.sample_rate_hz", Scalar::try_from(1e6).unwrap());
+    // The Fake's loopback joins a receive and a transmit channel of one rate at one frequency (UR-33).
+    constraints.extend(["radio.rx.c0.frequency_hz", "radio.rx.c1.frequency_hz", "radio.tx.c0.frequency_hz", "radio.tx.c1.frequency_hz"].map(|key| (key, Scalar::try_from(1e9).unwrap())));
+    let (port, link) = attached_reading("rx1_sc16");
+    let mut direct = Direct::armed_with(FakeConfig::default(), &constraints, vec![port], layout_selector(), inputs);
+    direct.start_on_lattice();
+    direct.settle(Wall::from_millis(30));
+    assert_eq!(calls(&direct.device, "rx_open"), ["rx_open 1 [1]"], "stream 0 opens nothing, stream 1 its own streamer: {:?}", direct.device.calls());
+    let paths: Vec<String> = direct.clocks.sample_clock_records().iter().map(|record| record.stream.path().to_owned()).filter(|path| path.contains("/rx/")).collect();
+    assert_eq!(paths, ["usrp/rx/s1"], "only stream 1 registers a clock");
+    let (t0, t1) = (clock_of(&direct, "usrp/tx/s0"), clock_of(&direct, "usrp/tx/s1"));
+    burst_in(&direct, "usrp/tx/s0", &t0, &wave0, false, ms(40));
+    burst_in(&direct, "usrp/tx/s1", &t1, &wave1, false, ms(40));
+    direct.settle(Wall::from_millis(150));
+    let blocks = drain(&link);
+    assert!(blocks.len() >= 10, "{} blocks", blocks.len());
+    assert!(blocks.iter().all(|block| block.header().channels == 1 && block.header().flags == BlockFlags::NONE));
+    let heard = sc16_plane(&blocks, 0);
+    assert_eq!(occurrences(&heard, &w1).len(), 1, "stream 1 hears its own channel's codes once");
+    assert!(occurrences(&heard, &w0).is_empty(), "and not stream 0's");
+    let _ = direct.finish();
+}
+
+#[test]
+fn n74_s2_a_two_channel_stream_is_planar_in_both_views_with_each_channel_s_own_codes_on_the_uhd_module() {
+    // RM-2, SC-4, UR-17, UR-33: one receive stream of two channels, each hearing its own transmit channel's distinct codes: in both views channel 0's plane holds channel 0's vector and channel 1's holds
+    // channel 1's (a channel swap or an interleave fails), and the cf32 view is `D` of the sc16 codes, plane by plane, bit for bit.
+    let (w0, w1, wave0, wave1, inputs) = two_code_vectors();
+    let one_mhz = |key: &'static str| (key, Scalar::try_from(1e6).unwrap());
+    let constraints = [
+        ("radio.rx.c0.stream", Scalar::from(0)),
+        ("radio.rx.c1.stream", Scalar::from(0)),
+        one_mhz("radio.rx.s0.sample_rate_hz"),
+        ("radio.tx.c0.stream", Scalar::from(0)),
+        ("radio.tx.c1.stream", Scalar::from(1)),
+        one_mhz("radio.tx.s0.sample_rate_hz"),
+        one_mhz("radio.tx.s1.sample_rate_hz"),
+    ];
+    let (port32, wide) = attached_reading("rx0");
+    let (port16, narrow) = attached_reading("rx0_sc16");
+    let mut direct = Direct::armed_with(FakeConfig::default(), &constraints, vec![port32, port16], layout_selector(), inputs);
+    direct.start_on_lattice();
+    direct.settle(Wall::from_millis(30));
+    let (t0, t1) = (clock_of(&direct, "usrp/tx/s0"), clock_of(&direct, "usrp/tx/s1"));
+    burst_in(&direct, "usrp/tx/s0", &t0, &wave0, false, ms(40));
+    burst_in(&direct, "usrp/tx/s1", &t1, &wave1, false, ms(40));
+    direct.settle(Wall::from_millis(150));
+    let (wide, narrow) = (drain(&wide), drain(&narrow));
+    assert!(narrow.len() >= 10, "{} blocks", narrow.len());
+    assert_eq!(wide.len(), narrow.len(), "one block per view");
+    assert!(narrow.iter().all(|block| block.header().channels == 2 && block.header().flags == BlockFlags::NONE));
+    let planes = [sc16_plane(&narrow, 0), sc16_plane(&narrow, 1)];
+    assert_eq!((occurrences(&planes[0], &w0).len(), occurrences(&planes[0], &w1).len()), (1, 0), "channel 0's plane holds channel 0's vector");
+    assert_eq!((occurrences(&planes[1], &w1).len(), occurrences(&planes[1], &w0).len()), (1, 0), "channel 1's plane holds channel 1's vector");
+    for (channel, plane) in planes.iter().enumerate() {
+        let expected: Vec<(u32, u32)> = plane.iter().map(|&(re, im)| (sc16::g(re).to_bits(), sc16::g(im).to_bits())).collect();
+        assert_eq!(cf32_plane(&wide, channel), expected, "the cf32 view's channel {channel} is D of its sc16 plane");
+    }
+    let _ = direct.finish();
 }
 
 // ---------------------------------------------------------------- transmit (UR-21…UR-23)
@@ -4599,8 +4965,8 @@ fn ur_33_a_transmit_send_keeps_the_streamer_s_channel_count() {
     // per channel of its streamer and none shorter than the first.
     let device = fake(FakeConfig::default());
     device.tx_open(0, &[0, 1]).unwrap();
-    let wave = vec![[0.1f32, 0.0]; 8];
-    let short = vec![[0.1f32, 0.0]; 4];
+    let wave = vec![[3277, 0]; 8];
+    let short = vec![[3277, 0]; 4];
     assert!(device.tx_send(0, &[&wave], None, false, false, Wall::from_secs(1)).is_err(), "one buffer for two channels");
     assert!(device.tx_send(0, &[&wave, &short], None, false, false, Wall::from_secs(1)).is_err(), "a short channel buffer");
     assert!(device.tx_send(0, &[&wave, &wave], None, false, false, Wall::from_secs(1)).is_ok());
@@ -4628,7 +4994,7 @@ fn ur_33_one_channel_is_opened_by_one_streamer() {
     assert!(error.contains("Attempting to reconnect input port!"), "{error}");
     let error = device.tx_open(0, &[0, 0]).err().unwrap().message;
     assert!(error.contains("Attempting to reconnect input port!"), "the same channel twice: {error}");
-    let out = [[0.0f32, 0.0]; 4];
+    let out = [[0, 0]; 4];
     assert!(device.tx_send(0, &[&out], None, false, false, Wall::from_millis(1)).is_err(), "a refused reopen leaves the transmit stream with none");
     device.tx_open(0, &[0]).unwrap();
     device.tx_open(1, &[1]).unwrap();
@@ -4661,7 +5027,7 @@ fn ur_33_setting_a_spec_disconnects_that_direction_s_streamers() {
     device.tx_open(0, &[0]).unwrap();
     device.set_subdev_spec(ezsdr_radio_uhd::Dir::Rx, "A:0").unwrap();
     assert!(matches!(device.rx_recv(0, 1, Wall::from_millis(1), false), ezsdr_radio_uhd::RxRecv::Failed(_)), "the receive streamer went with the map");
-    let out = [[0.0f32, 0.0]; 4];
+    let out = [[0, 0]; 4];
     assert!(device.tx_send(0, &[&out], None, false, false, Wall::from_millis(1)).is_ok(), "the transmit streamer stays");
     // The transmit side the same: its streamer goes with its map, the receive one stays.
     let device = fake(FakeConfig::default());
@@ -4957,7 +5323,7 @@ fn ur_23_a_short_window_first_send_plays_clean_at_1_mhz() {
     assert!(!codes.iter().any(|code| code == "Underflow" || code == "TimeError"), "{codes:?}; sends: {:?}", calls(&device, "tx_send"));
     assert_eq!(rows.iter().filter(|row| row["code"] == "BurstAck" && row["tx_flush"] != true).count(), 1, "{codes:?}");
     let sends = tx_sends(&device);
-    let played: Vec<_> = samples.iter().map(|s| Some([s.0, s.1])).collect();
+    let played: Vec<_> = samples.iter().map(|s| Some(ezsdr_radio_uhd::iq_from_cf32([s.0, s.1]))).collect();
     assert_eq!(device.transmitted(sends[0].at.unwrap(), samples.len()), played, "{:?}", calls(&device, "tx_send"));
 }
 
@@ -4995,7 +5361,7 @@ fn ur_23_a_burst_at_the_first_safe_sample_after_a_held_tail_close_is_played() {
         assert_eq!(burst.iter().map(|s| s.n).sum::<usize>(), len, "{sends:?}");
     }
     let tail_tick = root + ms(40) - 200;
-    assert_eq!(device.transmitted(tail_tick, 2), vec![Some([a_samples[29_999].0, a_samples[29_999].1]), Some([0.0, 0.0])]);
+    assert_eq!(device.transmitted(tail_tick, 2), vec![Some(ezsdr_radio_uhd::iq_from_cf32([a_samples[29_999].0, a_samples[29_999].1])), Some([0, 0])]);
     assert_eq!(device.unended_bursts(), 0);
     assert!(section(&manifest, "async").as_array().unwrap().iter().all(|r| r["code"] != "TimeError" && r["code"] != "Underflow"), "{sends:?}");
     assert_eq!(bursts(&manifest).len(), 2, "{:?}", bursts(&manifest));
@@ -5060,8 +5426,8 @@ fn ur_23_two_bursts_back_to_back_loop_back_whole() {
     // (Review P, NB-7).
     let dir = TempDir::new();
     let device = fake(FakeConfig::default());
-    let first: Vec<(f32, f32)> = (0..1_000).map(|i| (0.1 + i as f32 / 4_000.0, 0.05)).collect();
-    let second: Vec<(f32, f32)> = (0..500).map(|i| (-0.1 - i as f32 / 4_000.0, -0.05)).collect();
+    let first: Vec<(f32, f32)> = sc16::snap(&(0..1_000).map(|i| (0.1 + i as f32 / 4_000.0, 0.05)).collect::<Vec<_>>());
+    let second: Vec<(f32, f32)> = sc16::snap(&(0..500).map(|i| (-0.1 - i as f32 / 4_000.0, -0.05)).collect::<Vec<_>>());
     let (one, a) = waveform_of(&first);
     let (two, _) = waveform_of(&second);
     // A second input needs its own name (KC-9).
@@ -5093,14 +5459,14 @@ fn ur_23_a_one_sample_burst_booked_ahead_starts_at_its_time() {
     // Booked in the Spec at 100 ms, beyond the device lead, before the Run starts (rule (1)).
     let dir = TempDir::new();
     let device = fake(FakeConfig::default());
-    let (bytes, waveform) = waveform_of(&[(0.5, -0.25)]);
+    let (bytes, waveform) = waveform_of(&[(sc16::g(16_384), sc16::g(-8_192))]);
     let spec = with_burst(with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &waveform, false, "drop_and_flag", 100_000);
     let mut run = spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)]));
     let t0 = run.start_instant().expect("a Spec Run starts");
     let a_root = t0.ticks_in(t0.domain()).unwrap() + ms(100);
     let _ = run.advance_to(TimePoint::new(t0.domain(), t0.ticks_in(t0.domain()).unwrap() + ms(120)));
     let manifest = run.finish();
-    assert_eq!(device.transmitted(a_root, 1), vec![Some([0.5, -0.25])], "{:?}", calls(&device, "tx_send"));
+    assert_eq!(device.transmitted(a_root, 1), vec![Some([16_384, -8_192])], "{:?}", calls(&device, "tx_send"));
     let sends = tx_sends(&device);
     assert!(sends.iter().any(|send| send.sob && send.at == Some(a_root) && send.eob), "the one-sample burst is handed over as its own timed SOB/EOB packet: {sends:?}");
     assert!(time_errors(&manifest).is_empty(), "{:?}", time_errors(&manifest));
@@ -6855,6 +7221,20 @@ fn two_devices_receive_from_one_start_on_both() {
 }
 
 #[test]
+fn two_devices_a_run_with_no_transmit_stream_has_no_transmit_report_errors() {
+    // UR-2, UR-33: the transmit-report reader asks about a stream no device opened; at two devices that is answered as at one (no report), not refused, so a receive-only Run counts no
+    // `tx_errors` and records no `tx_async` rejection. A Bundle that refuses the unopened stream fails.
+    let rig = two::two_fakes(vec![FakeConfig::default(), FakeConfig::default()]);
+    let dir = TempDir::new();
+    let selector = json!({ "args": ["a", "b"], "clock_source": ["internal", "external"], "time_source": ["internal", "external"], "rx": ["0:A:ubx:0", "1:A:ubx:0"], "tx": ["0:A:ubx:0", "1:A:ubx:0"] });
+    let doc = two::profile_with_recorders(profile(&dir, selector, json!({}), false), 2);
+    let manifest = two::captured_all(run_on(&rig, &two::receive_spec_n(&[0, 1], &[1e6, 2e6], 1e9, Some(1_000)), &doc), 2);
+    assert_eq!(section(&manifest, "stats")["tx_errors"].as_i64().unwrap_or(0), 0, "{:?}", section(&manifest, "stats"));
+    let rejected = section(&manifest, "rejected");
+    assert!(rejected.as_array().unwrap().iter().all(|row| row["call"] != "tx_async"), "{rejected}");
+}
+
+#[test]
 fn two_devices_an_interleaved_layout_delivers_from_the_mapped_device() {
     // UR-2a, UR-5: the layout lists device 1's element first, so stream 0 (channel 0) is device 1's and stream 1 is device 0's: each capture holds the samples of the device its stream was
     // mapped to, and the stream's own open reached that device. A map applied to the calls but not to the delivery, or none, fails.
@@ -7407,7 +7787,7 @@ fn ur_12_a_layout_s_stream_zero_declares_its_clock_and_opens_its_channels() {
     assert!(declared.iter().all(|handle| handle.stream().path() != "usrp/rx"), "no direction-node clock: {declared:?}");
     assert!(direct.clocks.sample_clock_records().is_empty(), "no block yet, so no registration");
     let ports: Vec<String> = direct.radio.instance().tree.ports.iter().map(|port| port.name.as_str().to_owned()).collect();
-    assert_eq!(ports, ["rx0", "rx1"]);
+    assert_eq!(ports, ["rx0", "rx0_sc16", "rx1", "rx1_sc16"]);
     let log = direct.device.calls();
     assert!(log.iter().any(|call| call == "apply rx 1 rate=2000000 freq=1000000000 gain=0 antenna=RX2"), "{log:?}");
     assert!(!log.iter().any(|call| call.starts_with("apply rx 0 ")), "c0 is in no stream: {log:?}");
@@ -10466,7 +10846,7 @@ fn the_tone_classifier_finds_an_attenuated_shift_in_noise() {
     // No hardware: a 100 kHz tone of amplitude 0.008 (the loopback's attenuation of 0.4) over
     // noise, shifting to 150 kHz early (2 ms into the burst), on time (20 ms) or never; and noise alone.
     let (start, e) = (1_000_000i64, 1_000_000 + 20 * 200_000);
-    let make = |shift_ms: Option<i64>, tone: bool| -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
+    let make = |shift_ms: Option<i64>, tone: bool| -> Vec<(i64, crate::common::Cf32)> {
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
         let mut noise = move || {
             seed ^= seed << 13;
@@ -10500,7 +10880,7 @@ fn the_tone_classifier_finds_an_attenuated_shift_in_noise() {
     assert!(tone::tone_verdict(&silent).starts_with("INCONCLUSIVE"));
     // A hole in the capture around an on-time shift: the packets' timestamps jump from 19 ms to
     // 40 ms into the burst, so the move is known only to lie in the hole.
-    let holed = |from: i64, to: i64, shift: i64| -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
+    let holed = |from: i64, to: i64, shift: i64| -> Vec<(i64, crate::common::Cf32)> {
         make(Some(shift), true).into_iter().filter(|(t, _)| *t < start + from * 200_000 || *t >= start + to * 200_000).collect()
     };
     let gapped = tone::classify_tone(&holed(19, 40, 20), start, end, e, 100e3);
@@ -10511,7 +10891,7 @@ fn the_tone_classifier_finds_an_attenuated_shift_in_noise() {
     assert!(!elsewhere.gapped && elsewhere.moves_at.is_some_and(|t| (t as f64 / 200.0).abs() < 1_500.0), "{elsewhere:?}");
     // The bench's 0 dB receive gain: noise rounded to the sc16 LSB (a window's coherence is then anywhere from 0 to 1) under a
     // tone of 0.002. A move from the burst's first window is "at or before it" (D9 F7), not a gap.
-    let make_lsb = |shift_ms: Option<i64>, tone: bool| -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
+    let make_lsb = |shift_ms: Option<i64>, tone: bool| -> Vec<(i64, crate::common::Cf32)> {
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
         let mut noise = move || {
             seed ^= seed << 13;
@@ -10552,7 +10932,7 @@ fn the_p6_loopback_count_needs_a_baseline_and_a_captured_continuation() {
     // No hardware: queued tone 0.002 from `start` to `queued_end`, a continuation after `next`, 1 sample per 200 ticks.
     let (start, queued_end) = (0i64, 20_000 * 200);
     let next = queued_end;
-    let make = |continuation: bool, from: i64, to: i64| -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
+    let make = |continuation: bool, from: i64, to: i64| -> Vec<(i64, crate::common::Cf32)> {
         (from..to)
             .map(|i| {
                 let t = i * 200;

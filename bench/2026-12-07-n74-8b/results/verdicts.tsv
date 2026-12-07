@@ -1,0 +1,101 @@
+log	line
+hw_b6_txrx_and_repeat.36.log	VERDICT B6 (#78): no TIME_ERROR and no TX_UNDERFLOW in the burst's Run or the repeat's: PASS: burst: 0 radio.TIME_ERROR as expected; no radio.TX_UNDERFLOW; no device fault report; repeat: 0 radio.TIME_ERROR as expected; no radio.TX_UNDERFLOW; no device fault report
+hw_b6_txrx_and_repeat.36.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 6.54s
+hw_b6_txrx_and_repeat.37.log	VERDICT B6 (#78): no TIME_ERROR and no TX_UNDERFLOW in the burst's Run or the repeat's: PASS: burst: 0 radio.TIME_ERROR as expected; no radio.TX_UNDERFLOW; no device fault report; repeat: 0 radio.TIME_ERROR as expected; no radio.TX_UNDERFLOW; no device fault report
+hw_b6_txrx_and_repeat.37.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 7.54s
+hw_bundle_receive_two_devices.pair.10.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.10.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 22.78s
+hw_bundle_receive_two_devices.pair.11.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.11.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 10.71s
+hw_bundle_receive_two_devices.pair.12.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.12.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 10.81s
+hw_bundle_receive_two_devices.pair.13.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.13.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 9.68s
+hw_bundle_receive_two_devices.pair.14.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.14.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 10.75s
+hw_bundle_receive_two_devices.pair.15.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.15.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 10.85s
+hw_bundle_receive_two_devices.pair.16.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.16.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 10.80s
+hw_bundle_receive_two_devices.pair.17.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.17.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 10.76s
+hw_bundle_receive_two_devices.pair.18.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.18.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 9.75s
+hw_bundle_receive_two_devices.pair.19.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.19.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 9.74s
+hw_bundle_receive_two_devices.pair.2.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.2.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 9.71s
+hw_bundle_receive_two_devices.pair.20.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.20.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 9.71s
+hw_bundle_receive_two_devices.pair.3.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.3.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 10.82s
+hw_bundle_receive_two_devices.pair.4.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.4.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 9.73s
+hw_bundle_receive_two_devices.pair.5.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.5.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.73s
+hw_bundle_receive_two_devices.pair.6.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.6.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 9.76s
+hw_bundle_receive_two_devices.pair.7.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.7.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 10.83s
+hw_bundle_receive_two_devices.pair.8.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.8.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.66s
+hw_bundle_receive_two_devices.pair.9.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.9.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 19.81s
+hw_bundle_receive_two_devices.pair.log	VERDICT bundle PASS
+hw_bundle_receive_two_devices.pair.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 39.81s
+hw_n74_s2_both_views.36.log	VERDICT N74 S2 two views at 1 MS/s: the sc16 view is the codes and the cf32 view their dequantization, one stream: PASS: 1000000 samples, 0 components differ, sizes ok true, continuity equal true, 1591646 nonzero
+hw_n74_s2_both_views.36.log	test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.08s
+hw_n74_s3_sc16_receive_grid.pair.2.log	VERDICT N74 S3 receive on addr=192.168.40.36 (serial 347D545) at 1 MS/s: sc16 values, complete, at the requested index: PASS: 2000000 components, 0 off the grid, 1592385 nonzero, max |x| 0.0003051851
+hw_n74_s3_sc16_receive_grid.pair.2.log	test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 643 filtered out; finished in 26.17s
+hw_n74_s3_sc16_receive_grid.pair.log	VERDICT N74 S3 receive on addr=192.168.40.36 (serial 347D545) at 1 MS/s: sc16 values, complete, at the requested index: PASS: 2000000 components, 0 off the grid, 1591002 nonzero, max |x| 0.00027466659
+hw_n74_s3_sc16_receive_grid.pair.log	test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 643 filtered out; finished in 18.16s
+hw_n74_s3_tx_loopback_level.36.2.log	VERDICT N74 S3 s3 TX loopback: the finite burst's own ack: PASS: 10 trials, each with its finite burst's BurstAck
+hw_n74_s3_tx_loopback_level.36.2.log	VERDICT N74 S3 s3 TX loopback: no fault: PASS: no TIME_ERROR, TX_UNDERFLOW or device fault
+hw_n74_s3_tx_loopback_level.36.2.log	VERDICT N74 S3 s3 TX loopback: received level agrees with the pre-S3 build: PASS: 10 S3 trial(s), 0 outside; pre-S3 mean -40.279 dB over 10 repeats (spread 0.007 dB): worst difference 0.005 dB, tolerance 0.500 dB
+hw_n74_s3_tx_loopback_level.36.2.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 41.59s
+hw_n74_s3_tx_loopback_level.36.log	VERDICT N74 S3 pre-s3 TX loopback: the finite burst's own ack: PASS: 10 trials, each with its finite burst's BurstAck
+hw_n74_s3_tx_loopback_level.36.log	VERDICT N74 S3 pre-s3 TX loopback: no fault: PASS: no TIME_ERROR, TX_UNDERFLOW or device fault
+hw_n74_s3_tx_loopback_level.36.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 630 filtered out; finished in 25.55s
+hw_n74_s3_tx_loopback_level.37.2.log	VERDICT N74 S3 s3 TX loopback: the finite burst's own ack: PASS: 10 trials, each with its finite burst's BurstAck
+hw_n74_s3_tx_loopback_level.37.2.log	VERDICT N74 S3 s3 TX loopback: no fault: PASS: no TIME_ERROR, TX_UNDERFLOW or device fault
+hw_n74_s3_tx_loopback_level.37.2.log	VERDICT N74 S3 s3 TX loopback: received level agrees with the pre-S3 build: PASS: 10 S3 trial(s), 0 outside; pre-S3 mean -38.717 dB over 10 repeats (spread 0.014 dB): worst difference 0.017 dB, tolerance 0.500 dB
+hw_n74_s3_tx_loopback_level.37.2.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 24.55s
+hw_n74_s3_tx_loopback_level.37.log	VERDICT N74 S3 pre-s3 TX loopback: the finite burst's own ack: PASS: 10 trials, each with its finite burst's BurstAck
+hw_n74_s3_tx_loopback_level.37.log	VERDICT N74 S3 pre-s3 TX loopback: no fault: PASS: no TIME_ERROR, TX_UNDERFLOW or device fault
+hw_n74_s3_tx_loopback_level.37.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 630 filtered out; finished in 27.56s
+hw_s4_overflow_gap.36.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 1564.11s
+hw_s4_overflow_gap.36rb.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 785.34s
+hw_s5_rx_start_lead.36.h4.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 235.81s
+hw_s5_rx_start_lead.36.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 97.63s
+hw_time_set_one_device_with_an_external_pps.pair.10.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.10.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.10.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.54s
+hw_time_set_one_device_with_an_external_pps.pair.2.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.2.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.2.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.54s
+hw_time_set_one_device_with_an_external_pps.pair.3.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.3.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.3.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.54s
+hw_time_set_one_device_with_an_external_pps.pair.4.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.4.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.4.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.54s
+hw_time_set_one_device_with_an_external_pps.pair.5.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.5.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.5.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 15.54s
+hw_time_set_one_device_with_an_external_pps.pair.6.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.6.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.6.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 15.54s
+hw_time_set_one_device_with_an_external_pps.pair.7.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.7.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.7.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.56s
+hw_time_set_one_device_with_an_external_pps.pair.8.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.8.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.8.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.54s
+hw_time_set_one_device_with_an_external_pps.pair.9.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.9.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.9.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.54s
+hw_time_set_one_device_with_an_external_pps.pair.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.log	VERDICT d2 PASS
+hw_time_set_one_device_with_an_external_pps.pair.log	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 14.55s
+py.q53_capture_churn.log	VERDICT q53 rate=200000000 FAIL churn 3463492 > baseline 261750
+py.q53_capture_churn.log	VERDICT q53 rate=100000000 PASS

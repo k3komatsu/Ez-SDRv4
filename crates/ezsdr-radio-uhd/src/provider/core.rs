@@ -818,8 +818,10 @@ pub(crate) struct Core {
     /// One hot-path handle per receive stream (UR-20, RM-29).
     pub overflow: Vec<EventHandle>,
     pub inputs: Arc<dyn InputStore>,
-    /// Each receive stream's links, by its number (RM-29): the port `rx<k>`'s.
+    /// Each receive stream's cf32 links, by its number (RM-29): the port `rx<k>`'s.
     pub links: Vec<Vec<Arc<dyn DataLink>>>,
+    /// Each receive stream's sc16 links, by its number (RM-2, RM-29): the port `rx<k>_sc16`'s.
+    pub links16: Vec<Vec<Arc<dyn DataLink>>>,
     /// The description built from the binding's layout (RM-29).
     pub description: ezsdr_radio::channels::Description,
     pub block_len: usize,
@@ -886,6 +888,7 @@ impl Core {
         events: Arc<dyn EventSink>,
         inputs: Arc<dyn InputStore>,
         mut links: Vec<Vec<Arc<dyn DataLink>>>,
+        mut links16: Vec<Vec<Arc<dyn DataLink>>>,
         description: ezsdr_radio::channels::Description,
         record_rows: usize,
         resume_margin_ns: i64,
@@ -898,6 +901,7 @@ impl Core {
         let tx_count = description.stream_count(Dir::Tx);
         let host = device.host();
         links.resize_with(rx_count, Vec::new);
+        links16.resize_with(rx_count, Vec::new);
         // UR-12, UR-20: every receive stream's node is below the instance root the Kernel
         // handed this instance, so the bound view resolves it; a refusal is a Module error,
         // not a Kernel event (item 3).
@@ -931,6 +935,7 @@ impl Core {
             overflow,
             inputs,
             links,
+            links16,
             description,
             rec: Mutex::new(Records::with_limit(record_rows)),
             resume_margin_ns,
@@ -945,9 +950,19 @@ impl Core {
         })
     }
 
-    /// Receive stream `k`'s links (RM-29): the port `rx<k>`'s.
+    /// Receive stream `k`'s cf32 links (RM-29): the port `rx<k>`'s.
     pub fn links(&self, k: usize) -> &[Arc<dyn DataLink>] {
         self.links.get(k).map_or(&[], Vec::as_slice)
+    }
+
+    /// Receive stream `k`'s sc16 links (RM-2, RM-29): the port `rx<k>_sc16`'s.
+    pub fn links16(&self, k: usize) -> &[Arc<dyn DataLink>] {
+        self.links16.get(k).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether either view of receive stream `k` has a link: a stream with none has no streamer, no line and no clock (UR-13, UR-15).
+    pub fn linked(&self, k: usize) -> bool {
+        !self.links(k).is_empty() || !self.links16(k).is_empty()
     }
 
     /// Receive stream `k`'s RX_OVERFLOW handle (UR-20).

@@ -76,10 +76,28 @@ impl Params {
     }
 }
 
-/// A sample of the oracle's waveforms: `[(i + 1) / 32768, tag / 64]`, exact in `f32`, distinct per index and per waveform and never
-/// zero (zero is silence or padding). Indices up to 32 766 stay inside the full scale.
+/// The sc16 grid's step, `fl32(1/32767)`, written out here (not taken from `ezsdr_hostmem`) so that a rule change turns the oracle red.
+pub const SCALE: f32 = f32::from_bits(0x3800_0100);
+
+/// The grid value of the sc16 code `q`: `q * SCALE`, exact in `f32`.
+pub fn d(q: i16) -> f32 {
+    f32::from(q) * SCALE
+}
+
+/// A sample of the oracle's waveforms: `[d(i + 1), d(tag * 512)]`, on the sc16 grid so that a UHD sc16 pass keeps it exact, distinct per
+/// index and per waveform and never zero (zero is silence or padding). Indices up to 32 766 and tags up to 63 stay inside the lane.
 pub fn sample(tag: u8, index: usize) -> Iq {
-    [(index + 1) as f32 / 32_768.0, f32::from(tag) / 64.0]
+    [d((index + 1) as i16), d(i16::from(tag) * 512)]
+}
+
+/// The waveform tag an imaginary component encodes (the inverse of `sample`'s imaginary lane).
+pub fn tag_of(im: f64) -> f64 {
+    (im / f64::from(SCALE) / 512.0).round()
+}
+
+/// The sample index a real component encodes (the inverse of `sample`'s real lane).
+pub fn index_of(re: f64) -> f64 {
+    (re / f64::from(SCALE)).round() - 1.0
 }
 
 pub fn ramp(tag: u8, len: usize) -> Vec<Iq> {
@@ -235,7 +253,7 @@ fn name(sample: Option<Iq>) -> String {
     match sample {
         None => "nothing".to_owned(),
         Some([0.0, 0.0]) => "zero".to_owned(),
-        Some([re, im]) => format!("waveform {} index {}", (im * 64.0).round(), (re * 32_768.0).round() - 1.0),
+        Some([re, im]) => format!("waveform {} index {}", tag_of(f64::from(im)), index_of(f64::from(re))),
     }
 }
 

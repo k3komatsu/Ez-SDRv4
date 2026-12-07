@@ -179,6 +179,55 @@ fn hw_b6_txrx_and_repeat() {
     let (heard, looped) = rehearse_txrx_and_repeat(usrp(), false);
     println!("B6 bursts: {} / {}", section(&heard, "bursts"), section(&looped, "bursts"));
     verdict("B6 (#78): no TIME_ERROR and no TX_UNDERFLOW in the burst's Run or the repeat's", iii::faults_verdict(&[("burst", iii::run_faults(&heard), 0), ("repeat", iii::run_faults(&looped), 0)]));
+    println!("B6 BurstAcks of the finite burst: {}", common::n74smoke::acks(&heard, 10_000, 1_000, 1e6));
+}
+
+/// #74 S3c, D8 (receive only; nothing is transmitted): the UHD Module's sc16 receive path on both boards (`EZSDR_UHD_ARGS` and `EZSDR_UHD_ARGS1`, both required) at 1 and 200 MS/s, 1 000 000 samples:
+/// every component on the sc16 grid, none beyond D(-32768), not all zero, the capture at its requested index; no gap at 1 MS/s, only link drops at 200 MS/s (`sc16::drops_at`: D8, owner 2026-12-07).
+/// One `N74 RECV` line per cell, then its VERDICT.
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_n74_s3_sc16_receive_grid() {
+    // D8 needs both X300s: a missing board is refused before any open, not skipped.
+    let names = ["EZSDR_UHD_ARGS", "EZSDR_UHD_ARGS1"];
+    let boards: Vec<String> = names.map(|name| std::env::var(name).unwrap_or_else(|_| panic!("{name} names a board: the D8 receive smoke runs on both X300s"))).into();
+    // Two different motherboards, checked before any cell: the same board named twice would pass four cells on one X300.
+    let serials: Vec<String> = boards.iter().map(|board| usrp_at(board).serial().expect("the motherboard's serial")).collect();
+    common::sc16::require_distinct_boards((names[0], &serials[0]), (names[1], &serials[1])).unwrap_or_else(|why| panic!("{why}"));
+    for (board, serial) in boards.iter().zip(&serials) {
+        for rate in [1e6, 200e6] {
+            let (report, (gaps, dropped, first)) = common::sc16::rehearse_sc16_receive(usrp_at(board), rate, 1_000_000, common::sc16::drops_at(rate));
+            println!(
+                "N74 RECV board={board} serial={serial} rate={rate} n={} off_grid={} first_off={:?} max_abs={} nonzero={} gaps={gaps} dropped_samples={dropped} first={first}",
+                report.n, report.off_grid, report.first_off, report.max_abs, report.nonzero
+            );
+            let claim = if gaps == 0 && first == 0 { "complete, at the requested index" } else { "link drops only, the samples that arrived" };
+            verdict(&format!("N74 S3 receive on {board} (serial {serial}) at {} MS/s: sc16 values, {claim}", rate / 1e6), common::sc16::receive_verdict(&report));
+        }
+    }
+}
+
+/// #74 S2 (receive only; nothing is transmitted, so no attenuator question; one board, `EZSDR_UHD_ARGS`): one Run captures both views of the one receive stream, `rx0` (cf32) and `rx0_sc16` (sc16), at 1 and
+/// 200 MS/s, 1 000 000 samples: every cf32 component is the bits of `code * SCALE` of the sc16 code at the same receive index, the captures are `8 n` and `4 n` bytes, their continuity maps are equal, some
+/// code is nonzero, and each capture starts at its requested index with no overflow; no gap at 1 MS/s, only link drops at 200 MS/s, each view's own, compared where both views hold the sample (D8, owner
+/// 2026-12-07). One `N74 S2 VIEWS` line per cell, then its VERDICT.
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_n74_s2_both_views() {
+    for rate in [1e6, 200e6] {
+        let report = common::sc16::rehearse_two_views(usrp(), rate, 1_000_000, common::sc16::drops_at(rate));
+        println!(
+            "N74 S2 VIEWS rate={rate} n={} compared={} mismatches={} first_mismatch={:?} size_ratio_ok={} continuity_equal={} nonzero={}",
+            report.n, report.compared, report.mismatches, report.first_mismatch, report.size_ratio_ok, report.continuity_equal, report.nonzero
+        );
+        // At 200 MS/s the two outputs' captures do not overlap (bench 2026-12-07: the second starts after the first ends), so that cell is recorded, not judged (owner, 2026-12-07);
+        // the views' equality is the 1 MS/s cell's and the 200 MS/s grid is `hw_n74_s3_sc16_receive_grid`'s.
+        if rate > 1e6 {
+            println!("N74 S2 at {} MS/s: recorded, not judged (the N74 S2 SPAN lines give each capture's span)", rate / 1e6);
+            continue;
+        }
+        verdict(&format!("N74 S2 two views at {} MS/s: the sc16 view is the codes and the cf32 view their dequantization, one stream", rate / 1e6), common::sc16::two_view_verdict(&report));
+    }
 }
 
 #[test]
@@ -532,7 +581,7 @@ fn hw_b8_raw_timed_tune_phase() {
             }
             let start = tune + 100 * TICKS_PER_MS;
             device.rx_start(0, start).unwrap();
-            let burst: Vec<_> = (0..20_000).map(|i| tone_at(start + i * 200)).collect();
+            let burst: Vec<_> = (0..20_000).map(|i| ezsdr_radio_uhd::iq_from_cf32(tone_at(start + i * 200))).collect();
             let sent = device.tx_send(0, &[&burst], Some(start), true, true, Wall::from_millis(500)).unwrap();
             let got = read(&*device, Wall::from_secs(2), Some(200), |r| r.end(200).is_some_and(|e| e >= start + 25 * TICKS_PER_MS));
             device.rx_stop(0).unwrap();
@@ -761,13 +810,13 @@ fn tone_1msps(n: usize) -> Vec<ezsdr_radio_uhd::Iq> {
     (0..n)
         .map(|i| {
             let phase = 2.0 * std::f64::consts::PI * 100e3 * (i as f64 / 1e6);
-            [(0.4 * phase.cos()) as f32, (0.4 * phase.sin()) as f32]
+            ezsdr_radio_uhd::iq_from_cf32([(0.4 * phase.cos()) as f32, (0.4 * phase.sin()) as f32])
         })
         .collect()
 }
 
 /// The received tone's frequency over windows of 25 samples at 1 Msps.
-fn tone_freqs(samples: &[(i64, ezsdr_radio_uhd::Iq)]) -> Vec<(i64, f64)> {
+fn tone_freqs(samples: &[(i64, crate::common::Cf32)]) -> Vec<(i64, f64)> {
     samples
         .chunks_exact(25)
         .map(|w| {
@@ -783,7 +832,7 @@ fn tone_freqs(samples: &[(i64, ezsdr_radio_uhd::Iq)]) -> Vec<(i64, f64)> {
 }
 
 /// One sample's frequency from the phase step to the next, for the first `n` samples from `from`.
-fn first_steps(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, n: usize) -> Vec<String> {
+fn first_steps(samples: &[(i64, crate::common::Cf32)], from: i64, n: usize) -> Vec<String> {
     samples
         .windows(2)
         .filter(|w| w[0].0 >= from)
@@ -799,7 +848,7 @@ fn first_steps(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, n: usize) -> V
 /// The tick at which a tone first appears at or after `from`: the first of three consecutive
 /// 25-sample windows whose coherence is over 0.5 and whose power is over 4 × `floor`, the reading
 /// `classify_tone` gives a tone; `None` when there is no such run.
-fn tone_start(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, floor: f64) -> Option<i64> {
+fn tone_start(samples: &[(i64, crate::common::Cf32)], from: i64, floor: f64) -> Option<i64> {
     let windows: Vec<(i64, bool)> = samples
         .chunks_exact(25)
         .filter(|w| w[24].0 - w[0].0 == 24 * 200 && w[0].0 >= from)
@@ -1510,7 +1559,7 @@ fn read_until_tick_without_clock(device: &dyn Device, end_tick: i64, ticks_per_s
         match device.rx_recv(0, 2_000, Wall::from_millis(100), false) {
             ezsdr_radio_uhd::RxRecv::Samples { first_tick, samples } => {
                 out.blocks.push((first_tick, samples[0].len()));
-                out.samples.extend(samples[0].iter().enumerate().map(|(i, sample)| (first_tick + i as i64 * ticks_per_sample, *sample)));
+                out.samples.extend(samples[0].iter().enumerate().map(|(i, sample)| (first_tick + i as i64 * ticks_per_sample, ezsdr_radio_uhd::cf32_from_iq(*sample))));
             }
             other => out.other.push((-1, format!("{other:?}"))),
         }
@@ -1544,7 +1593,13 @@ fn raw_report_rows(device: &dyn Device, limit: Wall) -> Vec<Json> {
 }
 
 fn raw_send_row(device: &dyn Device, wave: &[ezsdr_radio_uhd::Iq], at: Option<i64>, sob: bool, eob: bool, trial_origin: Instant) -> Json {
-    assert!(wave.iter().all(|sample| f64::from(sample[0]).hypot(f64::from(sample[1])) <= 0.5), "bench RF safety: TX amplitude exceeds 0.5");
+    assert!(
+        wave.iter().all(|sample| {
+            let [re, im] = ezsdr_radio_uhd::cf32_from_iq(*sample);
+            f64::from(re).hypot(f64::from(im)) <= 0.5
+        }),
+        "bench RF safety: TX amplitude exceeds 0.5"
+    );
     let host_before_ns = u64::try_from(trial_origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let result = device.tx_send(0, &[wave], at, sob, eob, Wall::from_millis(100));
     let host_after_ns = u64::try_from(trial_origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -1567,7 +1622,12 @@ fn correlation_json(result: observations::CorrelationOffset) -> Json {
 }
 
 fn safe_pn_iq(n: usize) -> Vec<ezsdr_radio_uhd::Iq> {
-    pn(n).into_iter().map(|(i, q)| [i * 0.7, q * 0.7]).collect()
+    pn(n).into_iter().map(|(i, q)| ezsdr_radio_uhd::iq_from_cf32([i * 0.7, q * 0.7])).collect()
+}
+
+/// The cf32 view of device codes, the form the correlation reference takes.
+fn cf32s(codes: &[ezsdr_radio_uhd::Iq]) -> Vec<crate::common::Cf32> {
+    codes.iter().map(|code| ezsdr_radio_uhd::cf32_from_iq(*code)).collect()
 }
 
 fn restore_raw_probe(device: &dyn Device) -> Json {
@@ -1601,7 +1661,13 @@ fn hw_h1_late_multi_packet_burst() {
     raw_rx(&*device, 1e6, 1e9);
     raw_tx(&*device, 1e6, 1e9);
     let wave = tone_1msps(20_000);
-    assert!(wave.iter().all(|sample| f64::from(sample[0]).hypot(f64::from(sample[1])) <= 0.5), "bench RF safety");
+    assert!(
+        wave.iter().all(|sample| {
+            let [re, im] = ezsdr_radio_uhd::cf32_from_iq(*sample);
+            f64::from(re).hypot(f64::from(im)) <= 0.5
+        }),
+        "bench RF safety"
+    );
     let mut trials = Vec::new();
     for mode in ["all_timed", "timed_head_untimed_tail"] {
         for late_ms in [1i64, 5, 10] {
@@ -1788,7 +1854,13 @@ fn hw_h2_underflow_mid_burst() {
     raw_rx(&*device, 1e6, 1e9);
     raw_tx(&*device, 1e6, 1e9);
     let wave = safe_pn_iq(20_000);
-    assert!(wave.iter().all(|sample| f64::from(sample[0]).hypot(f64::from(sample[1])) <= 0.5), "bench RF safety");
+    assert!(
+        wave.iter().all(|sample| {
+            let [re, im] = ezsdr_radio_uhd::cf32_from_iq(*sample);
+            f64::from(re).hypot(f64::from(im)) <= 0.5
+        }),
+        "bench RF safety"
+    );
     let head = &wave[..10_000];
     let tail = &wave[10_000..];
     let per_sample = 200;
@@ -1816,8 +1888,8 @@ fn hw_h2_underflow_mid_burst() {
         let underflow = report_counts.contains_key("Underflow") || report_counts.contains_key("UnderflowInPacket");
         let expected_head = tx_start + LOOPBACK_DELAY_SAMPLES * per_sample;
         let expected_tail = tx_start + 10 * TICKS_PER_MS + LOOPBACK_DELAY_SAMPLES * per_sample;
-        let head_match = observations::correlation_offset(&received.samples, &head[..1_024], expected_head, per_sample, 20_000);
-        let tail_match = observations::correlation_offset(&received.samples, &tail[..1_024], expected_tail, per_sample, 30_000);
+        let head_match = observations::correlation_offset(&received.samples, &cf32s(&head[..1_024]), expected_head, per_sample, 20_000);
+        let tail_match = observations::correlation_offset(&received.samples, &cf32s(&tail[..1_024]), expected_tail, per_sample, 30_000);
         let row = serde_json::json!({
             "trial": trial, "d0_tick": d0,
             "device_time_read_host_before_ns": device_time_host_before_ns,
@@ -2701,13 +2773,13 @@ fn print_verdict(claim: &str, outcome: &Verdict) {
 }
 
 /// The samples of a capture with their root ticks, `per` root ticks apart, from `first`.
-fn ticked(samples: &[(f32, f32)], first: i64, per: i64) -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
+fn ticked(samples: &[(f32, f32)], first: i64, per: i64) -> Vec<(i64, crate::common::Cf32)> {
     samples.iter().enumerate().map(|(i, (re, im))| (first + i as i64 * per, [*re, *im])).collect()
 }
 
 /// Every sample of a probe's device blocks with its root tick (200 ticks apart at 1 Msps).
-fn device_samples(blocks: &[(i64, Vec<ezsdr_radio_uhd::Iq>)]) -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
-    blocks.iter().flat_map(|(first, samples)| samples.iter().enumerate().map(move |(i, sample)| (first + i as i64 * 200, *sample))).collect()
+fn device_samples(blocks: &[(i64, Vec<ezsdr_radio_uhd::Iq>)]) -> Vec<(i64, crate::common::Cf32)> {
+    blocks.iter().flat_map(|(first, samples)| samples.iter().enumerate().map(move |(i, sample)| (first + i as i64 * 200, ezsdr_radio_uhd::cf32_from_iq(*sample)))).collect()
 }
 
 /// One trial of `hw_p70_…`: the tone's onset (root ticks, `None` when there is no tone) and the burst's booked instant.
@@ -3603,7 +3675,7 @@ fn hw_rx_tone_monitor() {
         match device.rx_recv(0, 10_000, Wall::from_millis(100), false) {
             ezsdr_radio_uhd::RxRecv::Samples { first_tick, samples } => {
                 started = true;
-                pending.extend(samples[0].iter().enumerate().map(|(i, s)| Some((first_tick + i as i64 * PER_1MSPS, *s))));
+                pending.extend(samples[0].iter().enumerate().map(|(i, s)| Some((first_tick + i as i64 * PER_1MSPS, ezsdr_radio_uhd::cf32_from_iq(*s)))));
             }
             // One gap marker per gap: a block that holds one reads `unknown`.
             _ if started && pending.last() != Some(&None) => pending.push(None),
@@ -4353,4 +4425,69 @@ fn hw_time_set_one_device_with_an_external_pps() {
         println!("{}", report.line);
     }
     assert!(reports.iter().all(|report| report.verdict == common::set_time::Verdict::Pass), "a variant did not pass: see the VERDICT lines");
+}
+
+fn n74_env_list(name: &str) -> Option<Vec<f64>> {
+    std::env::var(name).ok().map(|text| text.split(',').map(|item| item.trim().parse().unwrap_or_else(|_| panic!("{name} is a comma-separated list of numbers"))).collect())
+}
+
+/// #74 S3c, D8's loopback level cell: the one measurement the S3 build and the pre-S3 build (this function and `common/n74smoke.rs` copied onto a branch cut from `main`; GZ-8 keeps it in hardware.rs) both run, so that the level reference
+/// and the level under test come from identical code (`common::n74smoke`). TRANSMITS: it runs only with `EZSDR_N74_ATTENUATOR_CONFIRMED=1`, set after the owner confirmed the attenuators
+/// are in the loopback (handoff §2). Conditions come from the environment: `EZSDR_UHD_ARGS` (device), `EZSDR_N74_LABEL` (build name in the lines, default `unlabelled`), `EZSDR_N74_TRIALS`
+/// (default 10, at least 10), `EZSDR_N74_MODE` (`reference` on the pre-S3 build, `s3` on the S3 build; no default) and, in `s3` mode, `EZSDR_N74_REF_DB` (at least ten of the pre-S3 build's `rms_db`, comma separated,
+/// from the `N74 LEVEL` lines of the same session; an `s3` run passes only on a level PASS) and optionally `EZSDR_N74_REF_DELAY`.
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_n74_s3_tx_loopback_level() {
+    use common::n74smoke::{LEVEL_AT, LEVEL_RATE, check_run, level_agrees, level_cell, run_passes, verdict_line};
+    use common::tone::Verdict;
+    assert_eq!(
+        std::env::var("EZSDR_N74_ATTENUATOR_CONFIRMED").as_deref(),
+        Ok("1"),
+        "this test transmits: set EZSDR_N74_ATTENUATOR_CONFIRMED=1 only after the owner confirmed the attenuators are in the loopback"
+    );
+    let trials: usize = std::env::var("EZSDR_N74_TRIALS").map_or(10, |text| text.parse().expect("EZSDR_N74_TRIALS is a count"));
+    let ref_db = n74_env_list("EZSDR_N74_REF_DB");
+    let mode = check_run(std::env::var("EZSDR_N74_MODE").ok().as_deref(), trials, ref_db.as_ref().map(Vec::len)).unwrap_or_else(|why| panic!("{why}"));
+    let board = std::env::var("EZSDR_UHD_ARGS").expect("EZSDR_UHD_ARGS names the device, e.g. addr=192.168.40.2");
+    let label = std::env::var("EZSDR_N74_LABEL").unwrap_or_else(|_| "unlabelled".to_owned());
+    let device = ezsdr_radio_uhd::open(&board).expect("the USRP opens");
+    let mut levels = Vec::new();
+    let (mut delays, mut acks_missing, mut faulty) = (Vec::new(), 0, 0);
+    for trial in 0..trials {
+        let row = level_cell(device.clone());
+        println!(
+            "N74 LEVEL build={label} board={board} rate={LEVEL_RATE} at={LEVEL_AT} trial={trial} rms_db={:.4} delay={} acks={} time_errors={} underflows={} async_faults={}",
+            row.rms_db, row.delay, row.acks, row.faults.time_errors, row.faults.underflows, row.faults.async_faults
+        );
+        levels.push(row.rms_db);
+        delays.push(row.delay);
+        acks_missing += usize::from(row.acks == 0);
+        faulty += usize::from(row.faults != common::iii::Faults { time_errors: 0, underflows: 0, async_faults: 0 });
+    }
+    let (lo, hi) = (levels.iter().copied().fold(f64::INFINITY, f64::min), levels.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    let mean = levels.iter().sum::<f64>() / levels.len() as f64;
+    println!("N74 LEVEL SUMMARY build={label} board={board} trials={trials} mean_db={mean:.4} spread_db={:.4} delay_min={:?} delay_max={:?}", hi - lo, delays.iter().min(), delays.iter().max());
+    let acked =
+        if acks_missing == 0 { Verdict::Pass(format!("{trials} trials, each with its finite burst's BurstAck")) } else { Verdict::Fail(format!("{acks_missing} of {trials} trials had no BurstAck")) };
+    println!("{}", verdict_line(&format!("N74 S3 {label} TX loopback: the finite burst's own ack"), &acked));
+    let clean = if faulty == 0 { Verdict::Pass("no TIME_ERROR, TX_UNDERFLOW or device fault".to_owned()) } else { Verdict::Fail(format!("{faulty} of {trials} trials had a fault")) };
+    println!("{}", verdict_line(&format!("N74 S3 {label} TX loopback: no fault"), &clean));
+    let level = ref_db.map(|reference| {
+        let level = level_agrees(&reference, &levels);
+        println!("{}", verdict_line(&format!("N74 S3 {label} TX loopback: received level agrees with the pre-S3 build"), &level));
+        level
+    });
+    let mut delay_failed = false;
+    if let Some(reference) = n74_env_list("EZSDR_N74_REF_DELAY") {
+        let agrees = delays.iter().all(|&delay| reference.contains(&(delay as f64)));
+        let delay = if agrees {
+            Verdict::Pass(format!("every delay is one of the pre-S3 build's {reference:?}"))
+        } else {
+            Verdict::Fail(format!("delays {delays:?} are not all among the pre-S3 build's {reference:?}"))
+        };
+        println!("{}", verdict_line(&format!("N74 S3 {label} TX loopback: the loop's delay agrees with the pre-S3 build"), &delay));
+        delay_failed = matches!(delay, Verdict::Fail(_));
+    }
+    assert!(!delay_failed && run_passes(mode, &[&acked, &clean], level.as_ref()), "a verdict above FAILed, or an s3 run has no level PASS");
 }

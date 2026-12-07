@@ -49,6 +49,11 @@ use infra::infra;
 mod rig;
 use rig::{AuthorityGuard, assert_joined, assert_stands_still};
 
+/// The cf32 value of the sc16 code `q`: a waveform that is told apart by value is built from codes, so the UHD Module's quantization leaves it as it is (#74 S3a).
+fn g(q: i16) -> f32 {
+    ezsdr_hostmem::dequantize(q)
+}
+
 /// The O1 spec oracle (design note 49 §5.4.11): one source shared with the UHD and Mock tests; it names no Provider type.
 mod oracle;
 
@@ -1009,6 +1014,11 @@ fn rx_fault_pair_uhd(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, uhd: B
 
 /// As `rx_fault_pair_uhd`, at `rate_hz`. The fake reports the bench X300's 1 996-sample packet, so its restart is G + w with the same w (one packet at the rate plus the allowance) the Mock plays (RM-17).
 fn rx_fault_pair_at(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, uhd: BTreeMap<Ident, Value>, rate_hz: f64) -> Started {
+    rx_fault_pair_ports(faults, fake_faults, uhd, rate_hz, &["rx0"])
+}
+
+/// As `rx_fault_pair_at`, with one link on each of `ports` in that order (`rx_links[i]` is `ports[i]`'s), so that a fault is seen by the stream's cf32 view, its sc16 view or both (#74 S2).
+fn rx_fault_pair_ports(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, uhd: BTreeMap<Ident, Value>, rate_hz: f64, ports: &[&str]) -> Started {
     let selector = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
     let constraints = [("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(rate_hz).unwrap()))];
     let environment = BTreeMap::from([(
@@ -1026,7 +1036,7 @@ fn rx_fault_pair_at(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, uhd: BT
                 .collect(),
         ),
     )]);
-    Started::build(selector, &constraints, &["rx0"], FakeConfig { faults: fake_faults, rx_packet: Some(1_996), ..FakeConfig::default() }, uhd, environment, None, false)
+    Started::build(selector, &constraints, ports, FakeConfig { faults: fake_faults, rx_packet: Some(1_996), ..FakeConfig::default() }, uhd, environment, None, false)
 }
 
 fn assert_rx_overflow_output(events: Vec<Event>, blocks: Vec<BlockRef>, cause: RxOverflowCause, flags: BlockFlags, refused: &[(i64, u32)]) -> (i64, u64) {
@@ -1168,6 +1178,86 @@ fn vh_8_a_reported_sequence_error_matches_the_block_jump() {
         BlockFlags::GAP_BEFORE | BlockFlags::SEQ_DISCONTINUITY,
         &[2_000],
         false,
+    );
+}
+
+/// #74 S2, RM-17 on both views of one stream: the same fault as `compare_rx_overflow`, with a link on `rx0` and one on `rx0_sc16`. Per Provider the two views carry one jump (equal header shapes, the same first sample, length, flags and `lost`),
+/// the stream has one `RX_OVERFLOW` whichever view is read, `rx_blocks` counts the stream's blocks once, and the Providers agree on the jump's stamp and loss as in the one-view comparison.
+#[allow(clippy::too_many_arguments)]
+fn compare_rx_overflow_views(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, until_ms: i64, cause: RxOverflowCause, flags: BlockFlags, row_lost: &[u64], waits_for_gap: bool) {
+    let mut pair = rx_fault_pair_ports(faults, fake_faults, BTreeMap::new(), 1e6, &["rx0", "rx0_sc16"]);
+    if waits_for_gap {
+        assert_eq!(overflows(&pair.mock.events()), 0, "the Mock waits for the block");
+        assert_eq!(overflows(&pair.uhd.events()), 0, "UHD waits for the block");
+    }
+    pair.mock.step(pair.t0 + ms(until_ms));
+    pair.uhd.wait_until(pair.uhd_t0 + ms(until_ms));
+    pair.uhd.settle(Wall::from_millis(20));
+    // Both views of a block are published by one call, so a stopped Provider holds both or neither.
+    let mock = pair.mock.finish_in_place();
+    let uhd = pair.uhd.finish_in_place();
+    let mut agreed = Vec::new();
+    for (instance, events, links, section, what) in
+        [(&mock, pair.mock.events(), &pair.mock.rx_links, "ezsdr.radio.mock.stats", "the Mock"), (&uhd, pair.uhd.events(), &pair.uhd.rx_links, "ezsdr.radio.uhd.stats", "the UHD")]
+    {
+        let (cf32, sc16) = (links[0].take_blocks(), links[1].take_blocks());
+        assert!(!cf32.is_empty(), "{what}: the cf32 view has blocks");
+        assert_eq!(cf32.len(), sc16.len(), "{what}: one block per view");
+        assert_eq!(shape(&cf32), shape(&sc16), "{what}: the two views have one header per block");
+        // The complete headers (clock, length, channels, direction, validity, flags, `lost`) differ in the contract alone.
+        for (wide, narrow) in cf32.iter().zip(&sc16) {
+            let (wide, narrow) = (wide.header(), narrow.header());
+            assert_eq!((wide.contract.as_str(), narrow.contract.as_str()), ("ezsdr.stream.cf32", "ezsdr.stream.sc16"), "{what}");
+            assert_eq!(&ezsdr_kernel::stream::BlockHeader { contract: wide.contract.clone(), ..narrow.clone() }, wide, "{what}: the views' headers differ in the contract alone");
+        }
+        let by_cf32 = assert_rx_overflow_output(events.clone(), cf32.clone(), cause, flags, &[]);
+        let by_sc16 = assert_rx_overflow_output(events, sc16, cause, flags, &[]);
+        assert_eq!(by_cf32, by_sc16, "{what}: the one event and the one jump are the same whichever view is read");
+        assert_eq!(stat(instance, section, "rx_blocks"), cf32.len() as u64, "{what}: rx_blocks counts the stream's blocks, not its views'");
+        agreed.push(by_cf32);
+    }
+    assert_eq!(agreed[0], agreed[1], "the Providers agree in sample-index time and lost samples");
+    assert_fault_rows(&pair, row_lost);
+}
+
+#[test]
+fn n74_s2_an_overrun_is_the_same_gap_on_both_views_on_both_providers() {
+    let (gap_ms, gap_samples) = overflow_gap();
+    compare_rx_overflow_views(
+        &[("rx_overflow", 0)],
+        vec![FakeFault::Overflow(Wall::ZERO)],
+        gap_ms + 10,
+        RxOverflowCause::Overrun,
+        BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED,
+        &[gap_samples],
+        true,
+    );
+}
+
+#[test]
+fn n74_s2_a_sequence_error_is_the_same_gap_on_both_views_on_both_providers() {
+    compare_rx_overflow_views(
+        &[("rx_sequence_error", 0)],
+        vec![FakeFault::SequenceError(Wall::ZERO)],
+        10,
+        RxOverflowCause::Sequence,
+        BlockFlags::GAP_BEFORE | BlockFlags::SEQ_DISCONTINUITY,
+        &[2_000],
+        false,
+    );
+}
+
+#[test]
+fn n74_s2_two_reports_before_one_block_are_one_summary_on_both_views_on_both_providers() {
+    let (gap_ms, gap_samples) = overflow_gap();
+    compare_rx_overflow_views(
+        &[("rx_overflow", 0), ("rx_sequence_error", gap_samples as i64 * 1_000)],
+        vec![FakeFault::Overflow(Wall::ZERO), FakeFault::SequenceError(Wall::ZERO)],
+        gap_ms + 10,
+        RxOverflowCause::Overrun,
+        BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY,
+        &[gap_samples, 2_000],
+        true,
     );
 }
 
@@ -1522,6 +1612,16 @@ fn cases(gap_samples: i64) -> Vec<FullCase> {
 
 #[test]
 fn vh_8_a_full_block_link_discards_alike_on_both_providers() {
+    full_block_link_discards_alike("rx0");
+}
+
+/// #74 S2, RM-38: the scripted `Block` link on the sc16 view alone (no `rx0` link) is the stream's only link, so the rows are the cf32 ones: the same accepted lists, discards, one `LINK_BACKPRESSURE` and carried gap.
+#[test]
+fn n74_s2_a_full_block_link_on_the_sc16_view_discards_alike_on_both_providers() {
+    full_block_link_discards_alike("rx0_sc16");
+}
+
+fn full_block_link_discards_alike(port: &str) {
     // RM-38, SC-20a, Q1: while the only link is full the Provider reads on and discards; the next
     // block it accepts carries the whole jump, the event names the first discarded sample, and the
     // stats count the discards — the same row for both Providers.
@@ -1533,7 +1633,7 @@ fn vh_8_a_full_block_link_discards_alike_on_both_providers() {
         let mut pair = Started::booted(
             selector(&["0:A:ubx:0"], &["0:A:ubx:0"]),
             &constraints,
-            &["rx0"],
+            &[port],
             FakeConfig { faults: fake, rx_packet: case.overrun_at_zero.then_some(1_996), ..FakeConfig::default() },
             environment,
             &case.refuse,
@@ -1785,15 +1885,22 @@ fn vh_8_an_abort_after_a_discarded_restart_block_counts_the_device_loss_to_its_c
 
 #[test]
 fn vh_8_a_block_link_is_admitted_or_refused_alike() {
-    // RM-38 (UR-12, MR-7): a `Block` link is admitted when it is its port's only link, and
-    // refused otherwise; one `Block` link per port is admitted. Both Providers state the same
+    // RM-38 (UR-12, MR-7): a `Block` link is admitted when it is its stream's only link, and
+    // refused otherwise; one `Block` link per stream is admitted. Both Providers state the same
     // reason, in the same words.
-    let reason = "RM-38: a Block link must be its receive port's only link";
+    let reason = "RM-38: a Block link must be its receive stream's only link";
     #[allow(clippy::type_complexity)]
-    let cases: [(&str, &[(&str, BackPressure)], bool); 3] = [
+    let cases: [(&str, &[(&str, BackPressure)], bool); 9] = [
         ("a sole Block link", &[("rx0", BackPressure::Block)], true),
         ("a Block link beside a drop-class one", &[("rx0", BackPressure::Block), ("rx0", BackPressure::DropOldest)], false),
         ("two ports, one Block link each", &[("rx0", BackPressure::Block), ("rx1", BackPressure::Block)], true),
+        // #74 S2, RM-38 across the views of one stream.
+        ("a sole Block link on the sc16 view", &[("rx0_sc16", BackPressure::Block)], true),
+        ("a Block link on the cf32 view beside a drop-class one on the sc16 view", &[("rx0", BackPressure::Block), ("rx0_sc16", BackPressure::DropOldest)], false),
+        ("a Block link on the sc16 view beside a drop-class one on the cf32 view", &[("rx0_sc16", BackPressure::Block), ("rx0", BackPressure::DropOldest)], false),
+        ("a Block link on each view of one stream", &[("rx0", BackPressure::Block), ("rx0_sc16", BackPressure::Block)], false),
+        ("drop-class links on both views", &[("rx0", BackPressure::DropOldest), ("rx0_sc16", BackPressure::DropOldest)], true),
+        ("a Block link on one stream's sc16 view and another stream's cf32 view", &[("rx0_sc16", BackPressure::Block), ("rx1", BackPressure::Block)], true),
     ];
     for (name, links, admitted) in cases {
         // Two front ends, so that the receive layout has two ports for the third case.
@@ -1831,7 +1938,7 @@ fn tx_two() -> Vec<(&'static str, Constraint)> {
 }
 
 fn cancellation_waveform() -> (ezsdr_kernel::manifest::ArtifactRef, BTreeMap<ContentHash, Arc<[u8]>>) {
-    waveform_of(&[[0.25f32, 0.0f32], [0.5f32, 0.0f32]])
+    waveform_of(&[[g(8192), 0.0], [g(16384), 0.0]])
 }
 
 fn waveform_of(samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::ArtifactRef, BTreeMap<ContentHash, Arc<[u8]>>) {
@@ -1927,21 +2034,21 @@ impl CancellationPair {
         ramps: &[(u8, usize)],
     ) -> CancellationPair {
         let (waveform, mut inputs) = cancellation_waveform();
-        let (single, extra) = waveform_of(&[[0.25f32, 0.0f32]]);
+        let (single, extra) = waveform_of(&[[g(8192), 0.0]]);
         inputs.extend(extra);
         let mut sized = Vec::new();
         for samples in [4usize, 10, 31, 32, 40, 100, 500, 1_000] {
-            let (artifact, extra) = waveform_of(&vec![[0.25f32, 0.0f32]; samples]);
+            let (artifact, extra) = waveform_of(&vec![[g(8192), 0.0]; samples]);
             inputs.extend(extra);
             sized.push((samples, artifact));
         }
         let mut stereo = Vec::new();
         for samples in [1usize, 2, 3, 4, 10, 31, 32, 40] {
-            let (artifact, extra) = waveform_of(&vec![[0.25f32, 0.0f32]; 2 * samples]);
+            let (artifact, extra) = waveform_of(&vec![[g(8192), 0.0]; 2 * samples]);
             inputs.extend(extra);
             stereo.push((samples, artifact));
         }
-        let (tone, extra) = waveform_of(&[[0.75f32, -0.25f32]; 500]);
+        let (tone, extra) = waveform_of(&[[g(24576), g(-8192)]; 500]);
         inputs.extend(extra);
         let mut prepared_ramps = Vec::new();
         for (tag, len) in ramps {
@@ -3286,7 +3393,7 @@ fn s15_parity_switch_starts_on_the_old_repeats_end() {
     }
     // UHD's device samples at the boundary: the old repeat's last sample, then the first of the new waveform.
     let boundary = uhd_bursts[1].0;
-    assert_eq!(pair.uhd.device.transmitted(tx_device_tick(&pair.uhd.clocks, 0, boundary - 1), 2), vec![Some([0.25, 0.0]), Some([0.75, -0.25])], "{:?}", pair.uhd.device.calls());
+    assert_eq!(pair.uhd.device.transmitted(tx_device_tick(&pair.uhd.clocks, 0, boundary - 1), 2), vec![Some([8192, 0]), Some([24576, -8192])], "{:?}", pair.uhd.device.calls());
 }
 
 #[test]
@@ -3334,7 +3441,7 @@ fn s15_parity_provider_stop_cancels_a_pending_switch() {
     }
     check("UHD", &uhd, "ezsdr.radio.uhd");
     let origin = manifest_rows(&uhd, "ezsdr.radio.uhd.bursts")[0]["target"]["ticks"].as_i64().unwrap();
-    assert!(!pair.uhd.device.transmitted(tx_device_tick(&pair.uhd.clocks, 0, origin), 30_000).contains(&Some([0.75, -0.25])), "{:?}", pair.uhd.device.calls());
+    assert!(!pair.uhd.device.transmitted(tx_device_tick(&pair.uhd.clocks, 0, origin), 30_000).contains(&Some([24576, -8192])), "{:?}", pair.uhd.device.calls());
 }
 
 // ---------------------------------------------------------------- transmit values on an empty stream (S14)
@@ -3579,7 +3686,8 @@ fn o1_params(clocks: &ClockRegistry) -> oracle::Params {
 
 /// The UHD device's samples `[from, to)` on channel 0.
 fn o1_uhd_samples(pair: &CancellationPair, from: i64, to: i64) -> Vec<Option<[f32; 2]>> {
-    pair.uhd.device.transmitted(tx_device_tick(&pair.uhd.clocks, 0, from), (to - from) as usize)
+    // The device holds sc16 codes; the oracle's values are their cf32 view.
+    pair.uhd.device.transmitted(tx_device_tick(&pair.uhd.clocks, 0, from), (to - from) as usize).into_iter().map(|sample| sample.map(ezsdr_radio_uhd::cf32_from_iq)).collect()
 }
 
 /// Checks the oracle's `slots` against the UHD device over `[from, to)`; the cut found, if the slots allow one.

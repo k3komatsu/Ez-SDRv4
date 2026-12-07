@@ -851,15 +851,15 @@ mod tests {
 
     /// A `tx_send` of `n` samples of 0.25, at a tick far past the fake's time unless `at` says otherwise.
     fn send(probe: &ProbeDevice, n: usize, at: Option<i64>, sob: bool, eob: bool) {
-        let wave = vec![[0.25f32, 0.0]; n];
+        let wave = vec![[8192, 0]; n];
         probe.tx_send(0, &[&wave], at, sob, eob, ONE).unwrap();
     }
 
     #[test]
     fn probe_send_class_table() {
-        let tone = [[0.25f32, 0.0]; 3];
+        let tone = [[8192, 0]; 3];
         let zeros = [Iq::default(); 4];
-        let two = [[0.25f32, 0.0]; 2];
+        let two = [[8192, 0]; 2];
         let class = |at: Option<i64>, sob, eob, samples: &[Iq]| send_class(at, sob, eob, &[samples]);
         assert_eq!(class(None, true, true, &zeros), SendClass::Flush, "T3's flush");
         assert_eq!(class(Some(10), true, true, &zeros), SendClass::Start, "a timed four-zero start is a start, not a flush");

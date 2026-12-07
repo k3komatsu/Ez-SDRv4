@@ -107,7 +107,7 @@ fn rig_on_description_links_with_margin(
     description: ezsdr_radio::channels::Description,
     margin_ns: i64,
 ) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_bundle_description(Bundle::one(device), links, inputs, description, margin_ns, |collector| collector)
+    rig_on_bundle_description(Bundle::one(device), links, Vec::new(), inputs, description, margin_ns, |collector| collector)
 }
 
 /// `rig_on_description_links_with_margin` whose `Core` is given `sink`'s view of the collector,
@@ -120,12 +120,12 @@ fn rig_on_description_links_with_sink(
     margin_ns: i64,
     sink: impl FnOnce(Arc<EventCollector>) -> Arc<dyn EventSink>,
 ) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_bundle_description(Bundle::one(device), links, inputs, description, margin_ns, sink)
+    rig_on_bundle_description(Bundle::one(device), links, Vec::new(), inputs, description, margin_ns, sink)
 }
 
 /// `rig_on`'s reverse: a rig on a ready `Bundle`, with the default description (`block_len` 2 000), no inputs and no links.
 pub(super) fn rig_on_bundle(bundle: Arc<Bundle>) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_bundle_description(bundle, vec![Vec::new()], BTreeMap::new(), default_description(2_000), RESUME_MARGIN_NS, |collector| collector)
+    rig_on_bundle_description(bundle, vec![Vec::new()], Vec::new(), BTreeMap::new(), default_description(2_000), RESUME_MARGIN_NS, |collector| collector)
 }
 
 /// A rig on the `Bundle` the radio under test was built on, as the server shares one `Bundle` between the Provider and its Core: a loss then marks the device once.
@@ -134,12 +134,33 @@ pub(super) fn rig_on_bundle_links(
     links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
     description: ezsdr_radio::channels::Description,
 ) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_bundle_description(bundle, links, BTreeMap::new(), description, RESUME_MARGIN_NS, |collector| collector)
+    rig_on_bundle_views(bundle, links, Vec::new(), description)
+}
+
+/// `rig_on_bundle_links` with each receive stream's sc16 links too (RM-2): index `k` of `links16` is stream `k`'s `rx<k>_sc16` links.
+pub(super) fn rig_on_bundle_views(
+    bundle: Arc<Bundle>,
+    links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+    links16: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+    description: ezsdr_radio::channels::Description,
+) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
+    rig_on_bundle_description(bundle, links, links16, BTreeMap::new(), description, RESUME_MARGIN_NS, |collector| collector)
+}
+
+/// `rig_with_links` with stream 0's sc16 links too (RM-2): `links` are `rx0`'s, `links16` are `rx0_sc16`'s.
+pub(super) fn rig_with_views(
+    links: Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>,
+    links16: Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>,
+) -> (Arc<Core>, Arc<FakeDevice>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
+    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
+    let (core, time, events) = rig_on_bundle_views(Bundle::one(device.clone()), vec![links], vec![links16], default_description(2_000));
+    (core, device, time, events)
 }
 
 fn rig_on_bundle_description(
     bundle: Arc<Bundle>,
     links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+    links16: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
     inputs: BTreeMap<ContentHash, Arc<[u8]>>,
     description: ezsdr_radio::channels::Description,
     margin_ns: i64,
@@ -158,7 +179,7 @@ fn rig_on_bundle_description(
         .flat_map(|s| kinds.kinds().into_iter().map(move |k| (EventSource::Node { node: ResourceId::parse(s).unwrap() }, k)))
         .collect();
     let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 4096, &Policy::default()));
-    let core = core_on(bundle, clocks, time.clone(), sink(events.clone()), inputs, links, description, margin_ns);
+    let core = core_on(bundle, clocks, time.clone(), sink(events.clone()), inputs, links, links16, description, margin_ns);
     (core, time, events)
 }
 
@@ -201,12 +222,13 @@ fn core_on(
     events: Arc<dyn EventSink>,
     inputs: BTreeMap<ContentHash, Arc<[u8]>>,
     links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+    links16: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
     description: ezsdr_radio::channels::Description,
     margin_ns: i64,
 ) -> Arc<Core> {
     let root = time.primary_root();
     Arc::new(
-        Core::new(bundle, ResourceId::parse("usrp").unwrap(), root, time, clocks, events, Arc::new(inputs), links, description, DEFAULT_RECORD_ROWS, margin_ns)
+        Core::new(bundle, ResourceId::parse("usrp").unwrap(), root, time, clocks, events, Arc::new(inputs), links, links16, description, DEFAULT_RECORD_ROWS, margin_ns)
             .expect("the rx node is inside the instance root"),
     )
 }

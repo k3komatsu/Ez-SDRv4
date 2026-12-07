@@ -1,0 +1,13 @@
+{
+  "session": "2026-12-07-p10-b10",
+  "dates": ["2026-12-07"],
+  "commit": "1915b8b9127f70aa9bb103bc8e5c84444f93ce1d (work/p10, Phase 10 stage B's end; local, not pushed; tree ~/local_work/Ez-SDRv4-bench-p10 detached, clean; cargo volume ezsdr-v4-bench-p10)",
+  "tools": { "hardware test": "crates/ezsdr-acceptance/tests/hardware_reactor.rs uhd_b10_the_responder_answers_a_ping_on_the_loopback", "runner": "plan/phase8/bench.md 2026-12-07 step 8 hwb10 (the day's copy step8.sh in the raw archive of 2026-12-07-n74-8b)" },
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [ { "id": "#1", "serial": "347D545", "fpga": "39.3 (d375d68)", "slot_a": "OBX", "addr": "192.168.40.36", "nic": "enp1s0f1np1" } ],
+  "rf": { "wiring": "#1 slot A TX/RX -> 30 dB attenuator -> slot A RX2", "attenuation_db": 30, "EZSDR_B10_ATTENUATION_DB": 30, "owner_confirmed": "2026-12-07 12:33 (step 6), wiring unchanged", "frequency_hz": 1000000000, "rate_hz": 1000000, "tx_gain_db": 0, "ping_amplitude": 0.7, "pong_amplitude": 0.1 },
+  "reference": "OctoClock-G to #1 REF IN and PPS IN; the test opens the device internal",
+  "host_load": "1-min load 0.1 at the start",
+  "items": ["turnaround 20 000 us x10 (the clean one, asserted)", "10 000, 14 000, 50 000 us x10 each (recorded, not asserted)"],
+  "invalid_logs": []
+}

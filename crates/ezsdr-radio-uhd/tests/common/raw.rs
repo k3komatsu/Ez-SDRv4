@@ -52,8 +52,9 @@ pub fn raw_tx_on(device: &dyn Device, channels: &[usize], rate: f64, freq: f64) 
     applied
 }
 
+/// A cf32 waveform as the device's `sc16` codes: `Q` of each component, as the Module's own booking sends it (#74 S3b).
 pub fn iq(samples: &[(f32, f32)]) -> Vec<ezsdr_radio_uhd::Iq> {
-    samples.iter().map(|(re, im)| [*re, *im]).collect()
+    samples.iter().map(|(re, im)| ezsdr_radio_uhd::iq_from_cf32([*re, *im])).collect()
 }
 
 /// What `rx_recv` returned over a stretch: the blocks' (first tick, length), and every
@@ -61,7 +62,7 @@ pub fn iq(samples: &[(f32, f32)]) -> Vec<ezsdr_radio_uhd::Iq> {
 #[derive(Default, Debug)]
 pub struct Read {
     pub blocks: Vec<(i64, usize)>,
-    pub samples: Vec<(i64, ezsdr_radio_uhd::Iq)>,
+    pub samples: Vec<(i64, super::Cf32)>,
     pub other: Vec<(i64, String)>,
     /// Every outcome in order, samples as `"samples"`: the quiet interval is counted over this, not over `other`.
     pub events: Vec<String>,
@@ -94,7 +95,7 @@ pub fn read_with(device: &dyn Device, k: usize, n: usize, limit: Wall, keep: Opt
                 out.blocks.push((first_tick, samples[0].len()));
                 out.events.push("samples".to_owned());
                 if let Some(per) = keep {
-                    out.samples.extend(samples[0].iter().enumerate().map(|(i, s)| (first_tick + i as i64 * per, *s)));
+                    out.samples.extend(samples[0].iter().enumerate().map(|(i, s)| (first_tick + i as i64 * per, ezsdr_radio_uhd::cf32_from_iq(*s))));
                 }
             }
             other => {

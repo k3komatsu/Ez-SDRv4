@@ -13,8 +13,35 @@ use ezsdr_kernel::module_api::Fidelity;
 
 use crate::host::{ClockMode, HostClock};
 
-/// One complex `fc32` sample, UHD's `std::complex<float>` (UR-2).
-pub type Iq = [f32; 2];
+/// One complex `sc16` sample, UHD's `std::complex<int16_t>` (UR-2, UR-3): the host format of every stream is `sc16`, so no conversion runs between the host buffer and the wire.
+pub type Iq = [i16; 2];
+
+/// UHD's `cpu_format` string of the host buffers, the pair of [`Iq`] (UR-3).
+pub const HOST_CPU_FORMAT: &str = "sc16";
+/// UHD's `otw_format` string, the wire (UR-3).
+pub const OTW_FORMAT: &str = "sc16";
+
+/// The bytes of one sample of a UHD format string, from UHD's table; anything else is a build error.
+pub const fn cpu_format_bytes(format: &str) -> usize {
+    match format.as_bytes() {
+        b"sc16" => 4,
+        b"fc32" => 8,
+        _ => panic!("a cpu_format this module does not know"),
+    }
+}
+
+// The element type and its format string are one pair: an edit of either alone does not build.
+const _: () = assert!(std::mem::size_of::<Iq>() == cpu_format_bytes(HOST_CPU_FORMAT));
+
+/// `Q` of a cf32 sample (hostmem's quantizer), for tests and the Fake's helpers.
+pub fn iq_from_cf32(sample: [f32; 2]) -> Iq {
+    [ezsdr_hostmem::quantize(sample[0]), ezsdr_hostmem::quantize(sample[1])]
+}
+
+/// `D` of a sample.
+pub fn cf32_from_iq(sample: Iq) -> [f32; 2] {
+    [ezsdr_hostmem::dequantize(sample[0]), ezsdr_hostmem::dequantize(sample[1])]
+}
 
 /// A stream direction (UR-2).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -984,6 +1011,21 @@ impl TxStreamer {
     }
 }
 
+/// One `tx_send` the Fake accepted, as recorded after its fault cuts: the codes of each channel (`FakeDevice::sends`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SendRecord {
+    /// The stream number.
+    pub stream: usize,
+    /// The start instant, when timed.
+    pub at: Option<i64>,
+    /// Start of burst.
+    pub sob: bool,
+    /// End of burst.
+    pub eob: bool,
+    /// The accepted samples, one vector per channel of the streamer.
+    pub samples: Vec<Vec<Iq>>,
+}
+
 struct Fake {
     zero: Duration,
     offset: i64,
@@ -1021,6 +1063,8 @@ struct Fake {
     tx_samples: BTreeMap<usize, BTreeMap<i64, (i64, Vec<Iq>)>>,
     /// The `tx_send` calls carrying samples so far (`FakeFault::ShortSend`).
     tx_sends: usize,
+    /// `FakeDevice::trace_sends`: the most `SendRecord`s kept (0 = off) and the ones kept so far; nothing is retained unless a test asks.
+    send_trace: (usize, Vec<SendRecord>),
     tx_opens: usize,
     rate_reads: usize,
     restarts: u64,
@@ -1176,6 +1220,7 @@ impl FakeDevice {
                 rx_max_timeout: Duration::ZERO,
                 tx_samples: BTreeMap::new(),
                 tx_sends: 0,
+                send_trace: (0, Vec::new()),
                 tx_opens: 0,
                 rate_reads: 0,
                 restarts: 0,
@@ -1371,11 +1416,16 @@ impl FakeDevice {
     /// on, channel 0, `None` where it transmitted nothing (Review P, TG-1). Kept for 2 s
     /// behind a receive stream.
     pub fn transmitted(&self, from: i64, n: usize) -> Vec<Option<Iq>> {
+        self.transmitted_on(0, from, n)
+    }
+
+    /// `transmitted` for transmit channel `chan`.
+    pub fn transmitted_on(&self, chan: usize, from: i64, n: usize) -> Vec<Option<Iq>> {
         let st = self.lock();
-        let Some(channel) = st.settings[1].first() else { return vec![None; n] };
+        let Some(channel) = st.settings[1].get(chan) else { return vec![None; n] };
         let ratio = self.ratio(channel.rate);
         let empty = BTreeMap::new();
-        let a_channel = st.tx_samples.get(&0).unwrap_or(&empty);
+        let a_channel = st.tx_samples.get(&chan).unwrap_or(&empty);
         (0..n as i64)
             .map(|i| {
                 let t = from + i * ratio;
@@ -1384,6 +1434,16 @@ impl FakeDevice {
                 if offset % r == 0 { samples.get((offset / r) as usize).copied() } else { None }
             })
             .collect()
+    }
+
+    /// Starts recording the `tx_send`s the Fake accepts, keeping the first `max` (UR-33); nothing is recorded before this call.
+    pub fn trace_sends(&self, max: usize) {
+        self.lock().send_trace = (max, Vec::new());
+    }
+
+    /// The `tx_send`s recorded since `trace_sends`, in order: stream, instant, flags and each channel's accepted codes (what `transmitted` does not show: a flush, a padding, a close).
+    pub fn sends(&self) -> Vec<SendRecord> {
+        self.lock().send_trace.1.clone()
     }
 
     /// Timed starts of burst sent while a burst was still open: the device would start
@@ -1584,7 +1644,8 @@ impl FakeDevice {
                 }
             }
         }
-        [((t / rx_ratio).rem_euclid(65_536)) as f32 / 65_536.0, 0.0]
+        // The wire model: the sample index modulo 65 536 as a wrapping int16 on the real part, so the ramp crosses 32 767 -> -32 768 (UR-33).
+        [((t / rx_ratio).rem_euclid(65_536)) as u16 as i16, 0]
     }
 
     fn start_rx(&self, stream: usize, at: i64) -> Result<(), DeviceError> {
@@ -2254,7 +2315,7 @@ impl Device for FakeDevice {
             .map(|chan| {
                 let end = next + got * ratio;
                 let constant = (freq_constant(&st, Dir::Rx, *chan, next, end), freq_constant(&st, Dir::Tx, *chan, next - delay, end - delay));
-                (0..got).map(|i| if next + i * ratio < head_until { [0.0, 0.0] } else { self.sample_at(&st, *chan, next + i * ratio, ratio, constant) }).collect()
+                (0..got).map(|i| if next + i * ratio < head_until { [0, 0] } else { self.sample_at(&st, *chan, next + i * ratio, ratio, constant) }).collect()
             })
             .collect();
         let _ = jumped;
@@ -2357,7 +2418,7 @@ impl Device for FakeDevice {
         }
         // UHD sends an empty end-of-burst as one zero sample: a CHDR packet carries at
         // least one (`tx_streamer_impl.hpp:266–276`; the bench: `hw_b8_raw_empty_eob_gap`).
-        let zero: Vec<Iq> = vec![[0.0, 0.0]];
+        let zero: Vec<Iq> = vec![[0, 0]];
         let padded: Vec<&[Iq]> = vec![&zero; samples.len().max(1)];
         let samples = if eob && samples.first().is_none_or(|s| s.is_empty()) { &padded[..] } else { samples };
         let n = samples.first().map_or(0, |s| s.len());
@@ -2413,7 +2474,10 @@ impl Device for FakeDevice {
                     }
                 }
             }
-            let Fake { tx, tx_samples, restarts, unended, calls, .. } = &mut *st;
+            let Fake { tx, tx_samples, restarts, unended, calls, send_trace, .. } = &mut *st;
+            if send_trace.1.len() < send_trace.0 && n > 0 {
+                send_trace.1.push(SendRecord { stream, at, sob, eob, samples: samples.iter().map(|s| s[..n].to_vec()).collect() });
+            }
             calls.push(format!("tx_send {stream} n={n} at={} sob={sob} eob={eob}", at.map_or("-".to_owned(), |t| t.to_string())));
             let Some(streamer) = tx.get_mut(&stream) else {
                 return Err(DeviceError::failed(format!("fake: transmit stream {stream} is not open")));
@@ -2433,7 +2497,7 @@ impl Device for FakeDevice {
                 if n > 0 {
                     for (position, chan) in channels.iter().enumerate() {
                         if let Some(samples) = samples.get(position) {
-                            tx_samples.entry(*chan).or_default().insert(start, (ratio, samples.to_vec()));
+                            tx_samples.entry(*chan).or_default().insert(start, (ratio, samples[..n].to_vec()));
                         }
                     }
                 }
@@ -2857,7 +2921,7 @@ mod tests {
             device.rx_open(0, &[0]).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let start = device.time_now().unwrap() + ms(20);
-            let wave: Vec<Iq> = (0..500).map(|i| [i as f32 / 1_000.0, 0.5]).collect();
+            let wave: Vec<Iq> = (0..500).map(|i| [i as i16, 16_384]).collect();
             device.tx_send(0, &[&wave], Some(start), true, true, Duration::from_secs(1)).unwrap();
             device.rx_start(0, start).unwrap();
             let mut got = Vec::new();
@@ -2869,7 +2933,7 @@ mod tests {
             }
             // MR-35, UR-33: the start's head is zero, the samples after it are the transmitted ones for their own ticks.
             let head = ezsdr_radio::x3xx::rx_fill_samples(200) as usize;
-            assert_eq!(got[..head], vec![[0.0, 0.0]; head]);
+            assert_eq!(got[..head], vec![[0, 0]; head]);
             assert_eq!(got[head..], wave[head..]);
         });
     }
@@ -2898,6 +2962,23 @@ mod tests {
     }
 
     #[test]
+    fn ur_21_n74_the_record_of_a_longer_channel_buffer_ends_where_the_send_does() {
+        // #74 S3 review: UHD consumes the first buffer's length from every channel, so a longer second buffer's tail is not transmitted and not recorded.
+        let device = manual(FakeConfig::default());
+        participant(&device, |device| {
+            device.set_time_now(0).unwrap();
+            device.tx_open(0, &[0, 1]).unwrap();
+            let start = device.time_now().unwrap() + ms(20);
+            let a: Vec<Iq> = (1..=4).map(|i| [i * 10, 1]).collect();
+            let b: Vec<Iq> = (1..=5).map(|i| [-i * 10, 2]).collect();
+            assert_eq!(device.tx_send(0, &[&a, &b], Some(start), true, true, Duration::from_secs(1)).unwrap(), 4);
+            let seen = device.transmitted_on(1, start, 6);
+            assert_eq!(seen[..4], b[..4].iter().map(|s| Some(*s)).collect::<Vec<_>>()[..], "channel 1 as far as the send");
+            assert_eq!(seen[4..], [None, None], "the fifth sample of channel 1 never left the host");
+        });
+    }
+
+    #[test]
     fn ur_33_two_receive_streamers_keep_their_own_channels() {
         // UR-33: each receive stream has its own channel list, start, stop and packets, and the
         // loopback returns transmit channel `c` on receive channel `c`. Stopping one stream ends
@@ -2911,8 +2992,8 @@ mod tests {
             device.rx_open(0, &[0]).unwrap();
             device.rx_open(1, &[1]).unwrap();
             let start = device.time_now().unwrap() + ms(20);
-            let a: Vec<Iq> = (0..600).map(|i| [i as f32 / 100.0, 0.25]).collect();
-            let b: Vec<Iq> = (1..=600).map(|i| [-i as f32 / 100.0, -0.25]).collect();
+            let a: Vec<Iq> = (0..600).map(|i| [i as i16 * 10, 8_192]).collect();
+            let b: Vec<Iq> = (1..=600).map(|i| [-(i as i16) * 10, -8_192]).collect();
             device.tx_send(0, &[&a, &b], Some(start), true, true, Duration::from_secs(1)).unwrap();
             device.rx_start(0, start).unwrap();
             device.rx_start(1, start).unwrap();
@@ -2935,7 +3016,7 @@ mod tests {
             // Each stream's start begins with the head of zeros (MR-35, UR-33); the signal is its own channel's after it.
             let head = ezsdr_radio::x3xx::rx_fill_samples(200) as usize;
             let (first_a, first_b) = (read(0, 300), read(1, 300));
-            assert_eq!((&first_a[..head], &first_b[..head]), (&vec![[0.0, 0.0]; head][..], &vec![[0.0, 0.0]; head][..]));
+            assert_eq!((&first_a[..head], &first_b[..head]), (&vec![[0, 0]; head][..], &vec![[0, 0]; head][..]));
             assert_eq!(first_a[head..], a[head..300], "stream 0 returns its own channel's signal");
             assert_eq!(first_b[head..], b[head..300], "stream 1 returns its own channel's signal");
             // Each streamer carries its own stop: stopping stream 1 leaves stream 0 running.
@@ -3003,7 +3084,7 @@ mod tests {
     }
 
     fn ramp_at(t: i64, ratio: i64) -> Iq {
-        [((t / ratio).rem_euclid(65_536)) as f32 / 65_536.0, 0.0]
+        [((t / ratio).rem_euclid(65_536)) as u16 as i16, 0]
     }
 
     /// Reads in pieces of 7, 7, 11 samples until a sample at or after `last` is in, as `(tick, sample)`; `ratio_at` gives the ticks a sample of a block starting at a tick.
@@ -3031,8 +3112,8 @@ mod tests {
         let head = ezsdr_radio::x3xx::rx_fill_samples(d) as usize;
         assert!(got.len() >= head + 16 && got[0].0 == start, "{what}: {} samples from {:?}", got.len(), got.first().map(|g| g.0));
         for (k, (t, sample)) in got.iter().enumerate() {
-            let want = if k < head { [0.0, 0.0] } else { expect(*t) };
-            assert!(*sample == want && (k >= head || (sample[0].to_bits() == 0 && sample[1].to_bits() == 0)), "{what}: sample {k} at {t}: {sample:?}, expected {want:?}");
+            let want = if k < head { [0, 0] } else { expect(*t) };
+            assert!(*sample == want, "{what}: sample {k} at {t}: {sample:?}, expected {want:?}");
         }
     }
 
@@ -3044,7 +3125,7 @@ mod tests {
             device.set_time_now(0).unwrap();
             device.apply(Dir::Rx, 0, &Settings { rate: Some(rate(d0)), ..Settings::default() }).unwrap();
             // At most 50 ms ahead of the device's time (the fake's flow control): a 20 ms wave starting 5 ms ahead is sent without a wait.
-            let wave: Vec<Iq> = (0..20_000).map(|i| [(i + 1) as f32 / 100_000.0, 0.5]).collect();
+            let wave: Vec<Iq> = (0..20_000).map(|i| [(i + 1) as i16, 16_384]).collect();
             let t_tx = (device.time_now().unwrap() + ms(5)) / 200 * 200;
             if source != Source::ReceiveOnly {
                 let tx_rate = if source == Source::Loopback {
@@ -3485,7 +3566,7 @@ mod tests {
             }
             assert_eq!(seen, 1, "one sequence error");
             assert!(got[0].0 > ms(8), "the samples after the skip");
-            assert!(got.iter().all(|(t, sample)| *sample == ramp_at(*t, 200) && sample[0] > 0.0), "no head after a sequence error");
+            assert!(got.iter().all(|(t, sample)| *sample == ramp_at(*t, 200) && sample[0] != 0), "no head after a sequence error");
         });
     }
 
@@ -3515,7 +3596,7 @@ mod tests {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.tx_open(1, &[1]).unwrap();
-            let wave = vec![[0.1f32, 0.0]; 100];
+            let wave = vec![[3277, 0]; 100];
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
             device.tx_send(0, &[&wave], Some(t0), true, true, Duration::from_secs(1)).unwrap();
             let mut reports = Vec::new();
@@ -3564,7 +3645,7 @@ mod tests {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
             device.tx_open(0, &[]).unwrap();
-            let wave = vec![[0.1f32, 0.0]; 8];
+            let wave = vec![[3277, 0]; 8];
             assert_eq!(device.tx_send(0, &[&wave], None, false, false, Duration::from_secs(1)).unwrap(), 8, "one buffer is its channel 0's");
             let error = device.tx_open(1, &[]).expect_err("channel 0 is stream 0's").message;
             assert!(error.contains("Attempting to reconnect input port!"), "{error}");
@@ -3651,7 +3732,7 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            let wave = vec![[0.1f32, 0.0]; 100];
+            let wave = vec![[3277, 0]; 100];
             let now = device.time_now().unwrap();
             device.tx_send(0, &[&wave], Some(now + ms(10)), true, false, Duration::from_secs(1)).unwrap();
             // A timed SOB met while playback is active is not time-checked by the radio core.
@@ -3678,7 +3759,7 @@ mod tests {
             participant(&device, move |device| {
                 device.set_time_now(0).unwrap();
                 device.tx_open(0, &[0]).unwrap();
-                let wave = vec![[0.1f32, 0.0]; 100];
+                let wave = vec![[3277, 0]; 100];
                 let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
                 device.tx_send(0, &[&wave], Some(t0), true, !empty, Duration::from_secs(1)).unwrap();
                 if empty {
@@ -3689,7 +3770,7 @@ mod tests {
                 assert_eq!(codes.contains(&TxCode::TimeError), late, "empty end-of-burst {empty}: {codes:?}");
                 let seen = device.transmitted(t0, 104);
                 assert_eq!(seen[99], Some(wave[99]), "the burst's last sample: {seen:?}");
-                assert_eq!(seen[100], if empty { Some([0.0, 0.0]) } else { None }, "the empty end-of-burst's one zero sample: {seen:?}");
+                assert_eq!(seen[100], if empty { Some([0, 0]) } else { None }, "the empty end-of-burst's one zero sample: {seen:?}");
                 assert_eq!(seen[start as usize], if late { None } else { Some(wave[0]) }, "the burst at {start}: {seen:?}");
             });
         }
@@ -3705,7 +3786,7 @@ mod tests {
             participant(&device, move |device| {
                 device.set_time_now(0).unwrap();
                 device.tx_open(0, &[0]).unwrap();
-                let wave = vec![[0.1f32, 0.0]; 100];
+                let wave = vec![[3277, 0]; 100];
                 let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
                 device.tx_send(0, &[&wave], Some(t0), true, true, Duration::from_secs(1)).unwrap();
                 let t1 = t0 + (100 + gap) * 200;
@@ -4023,7 +4104,7 @@ mod tests {
             device.set_time(first + 200);
             device.apply(Dir::Tx, 0, &freq(2e9)).unwrap();
             let target = (device.time_now().unwrap() / 200 + 150_000) * 200;
-            let wave = [[0.25f32, 0.0]; 100];
+            let wave = [[8192, 0]; 100];
             device.tx_send(0, &[&wave], Some(target), true, true, Duration::from_secs(1)).unwrap();
             let ack = device.tx_async(0, Duration::from_millis(1)).unwrap().expect("the timed packet's EOB is acknowledged");
             assert_eq!(ack.code, TxCode::BurstAck);
@@ -4041,12 +4122,12 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            let wave = [[0.25f32, 0.0]; 2];
+            let wave = [[8192, 0]; 2];
             let late = (device.time_now().unwrap() / 200 + 5_000) * 200;
             device.host().sleep(Duration::from_millis(30));
             assert!(device.time_now().unwrap() > late + 200);
 
-            device.tx_send(0, &[&[[0.25f32, 0.0]; 4]], Some(late), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[8192, 0]; 4]], Some(late), true, false, Duration::from_secs(1)).unwrap();
             // The late head holds its device burst, so the continuation is dropped with a TimeError of its own and reaches its DUC EOB; the next no-SOB packet gets a fresh timed header.
             device.tx_send(0, &[&wave], Some(late + 200), false, true, Duration::from_secs(1)).unwrap();
             let future = (device.time_now().unwrap() / 200 + 5_000) * 200;
@@ -4073,7 +4154,7 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            let wave = vec![[0.1f32, 0.0]; 1_000];
+            let wave = vec![[3277, 0]; 1_000];
             let t0 = (device.time_now().unwrap() / 200 + 5_000) * 200;
             device.tx_send(0, &[&wave], Some(t0), true, false, Duration::from_secs(1)).unwrap();
             device.host().sleep(Duration::from_millis(30));
@@ -4093,9 +4174,9 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            let first = [[0.1f32, 0.0]; 32];
-            let rest = [[0.2f32, 0.0]; 2];
-            let next = [[0.3f32, 0.0]; 2];
+            let first = [[3277, 0]; 32];
+            let rest = [[6553, 0]; 2];
+            let next = [[9830, 0]; 2];
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
             let dry = t0 + first.len() as i64 * 200;
             device.tx_send(0, &[&first], Some(t0), true, false, Duration::from_secs(1)).unwrap();
@@ -4123,8 +4204,8 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            let wave = [[0.1f32, 0.0]; 100];
-            let rest = [[0.2f32, 0.0]; 20];
+            let wave = [[3277, 0]; 100];
+            let rest = [[6553, 0]; 20];
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
             let dry = t0 + wave.len() as i64 * 200;
             device.tx_send(0, &[&wave], Some(t0), true, false, Duration::from_secs(1)).unwrap();
@@ -4154,7 +4235,7 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            let first = [[0.1f32, 0.0]; 32];
+            let first = [[3277, 0]; 32];
             let t0 = (device.time_now().unwrap() / 200 + 5_000) * 200;
             device.tx_send(0, &[&first], Some(t0), true, false, Duration::from_secs(1)).unwrap();
 
@@ -4163,7 +4244,7 @@ mod tests {
             assert_eq!(device.tx_async(0, Duration::ZERO).unwrap().unwrap().code, TxCode::Underflow);
 
             let resume = (device.time_now().unwrap() / 200 + 5_000) * 200;
-            let rest = [[0.2f32, 0.0]; 2];
+            let rest = [[6553, 0]; 2];
             device.tx_send(0, &[&rest], Some(resume), false, true, Duration::from_secs(1)).unwrap();
             let late = device.tx_async(0, Duration::ZERO).unwrap().expect("the idle radio rejects the stale DUC timestamp");
             assert_eq!(late.code, TxCode::TimeError);
@@ -4181,7 +4262,7 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            let wave = [[0.1f32, 0.0]; 4];
+            let wave = [[3277, 0]; 4];
             let t0 = (device.time_now().unwrap() / 200 + 5_000) * 200;
             device.tx_send(0, &[&wave], Some(t0), true, false, Duration::from_secs(1)).unwrap();
             assert_eq!(tx_header(&device), Some(t0 + 4 * 200));
@@ -4249,7 +4330,7 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            let wave = vec![[0.1f32, 0.0]; 100];
+            let wave = vec![[3277, 0]; 100];
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
             device.tx_send(0, &[&wave], Some(t0), true, true, Duration::from_secs(1)).unwrap();
             device.tx_send(0, &[&wave], Some(t0 + 100 * 200), true, true, Duration::from_secs(1)).unwrap();
@@ -4273,7 +4354,7 @@ mod tests {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], Some(t0), true, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], Some(t0), true, true, Duration::from_secs(1)).unwrap();
             device.set_time(t0 + 4 * 200 + 1);
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             assert_eq!(codes, [TxCode::TimeError], "no acknowledgement follows a dropped burst");
@@ -4288,7 +4369,7 @@ mod tests {
         participant(&device, |device| {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, true, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], None, true, true, Duration::from_secs(1)).unwrap();
             device.set_time(device.time_now().unwrap() + 400 + 1_000);
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             let underflow = codes.iter().position(|code| *code == TxCode::Underflow).expect("the undersized packet underflows");
@@ -4305,12 +4386,12 @@ mod tests {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 4]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], Some(t0 + 4 * 200), false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 4]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], Some(t0 + 4 * 200), false, true, Duration::from_secs(1)).unwrap();
             device.set_time(t0 + 6 * 200 + 1);
             let reports: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).collect();
             assert_eq!(reports.iter().map(|report| (report.code, report.tick)).collect::<Vec<_>>(), [(TxCode::BurstAck, Some(t0 + 6 * 200 + 1))]);
-            assert_eq!(device.transmitted(t0, 6), [[0.1f32, 0.0]; 4].iter().chain([[0.2f32, 0.0]; 2].iter()).map(|sample| Some(*sample)).collect::<Vec<_>>());
+            assert_eq!(device.transmitted(t0, 6), [[3277, 0]; 4].iter().chain([[6553, 0]; 2].iter()).map(|sample| Some(*sample)).collect::<Vec<_>>());
         });
     }
 
@@ -4321,9 +4402,9 @@ mod tests {
         device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(200e6 / ratio as f64), ..Settings::default() }).unwrap();
         let t0 = (sent / 200 + 20_000) * 200;
-        device.tx_send(0, &[&vec![[0.1f32, 0.0]; n]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+        device.tx_send(0, &[&vec![[3277, 0]; n]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
         device.set_time(sent + ms(1));
-        device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], Some(t0 + n as i64 * ratio), false, true, Duration::from_secs(1)).unwrap();
+        device.tx_send(0, &[&[[6553, 0]; 2]], Some(t0 + n as i64 * ratio), false, true, Duration::from_secs(1)).unwrap();
         device.set_time(t0 + ms(1));
         (t0, std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect())
     }
@@ -4389,8 +4470,8 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&vec![[0.1f32, 0.0]; 28]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], Some(t0 + 28 * 200), false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 28]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], Some(t0 + 28 * 200), false, true, Duration::from_secs(1)).unwrap();
             device.set_time(t0 + ms(1));
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             assert_eq!(codes, [TxCode::BurstAck], "{codes:?}");
@@ -4407,9 +4488,9 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let now = device.time_now().unwrap();
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], Some(now - 200), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], Some(now - 200), true, false, Duration::from_secs(1)).unwrap();
             device.set_time(now + ms(1));
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             assert!(!codes.contains(&TxCode::Underflow), "{codes:?}");
         });
@@ -4423,11 +4504,11 @@ mod tests {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&vec![[0.3f32, 0.0]; 50]], None, true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[9830, 0]; 50]], None, true, false, Duration::from_secs(1)).unwrap();
             // Later than the first packet's tick, but before the 50-sample burst runs dry (50 µs).
             device.set_time(device.time_now().unwrap() + 4_000);
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             device.set_time(device.time_now().unwrap() + ms(1));
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             assert!(!codes.contains(&TxCode::Underflow) && codes.contains(&TxCode::BurstAck), "{codes:?}");
@@ -4445,7 +4526,7 @@ mod tests {
                 device.apply(Dir::Tx, channel, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             }
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            let (a, b) = (vec![[0.1f32, 0.0]; 2], vec![[0.1f32, 0.0]; 2]);
+            let (a, b) = (vec![[3277, 0]; 2], vec![[3277, 0]; 2]);
             device.tx_send(0, &[&a, &b], Some(t0), true, false, Duration::from_secs(1)).unwrap();
             device.set_time(device.time_now().unwrap() + ms(1));
             device.tx_send(0, &[&a, &b], Some(t0 + 400), false, false, Duration::from_secs(1)).unwrap();
@@ -4470,7 +4551,7 @@ mod tests {
                 device.apply(Dir::Tx, channel, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             }
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            let (a, b) = (vec![[0.1f32, 0.0]; 2], vec![[0.1f32, 0.0]; 2]);
+            let (a, b) = (vec![[3277, 0]; 2], vec![[3277, 0]; 2]);
             device.tx_send(0, &[&a, &b], Some(t0), true, false, Duration::from_secs(1)).unwrap();
             device.set_time(t0 + ms(1));
             let mut codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
@@ -4494,11 +4575,11 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
             device.set_time(device.time_now().unwrap() + ms(1));
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], Some(t0 + 400), false, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], Some(t0 + 400), false, false, Duration::from_secs(1)).unwrap();
             device.set_time(device.time_now().unwrap() + ms(1));
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], Some(t0 + 800), false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], Some(t0 + 800), false, true, Duration::from_secs(1)).unwrap();
             device.set_time(t0 + ms(2));
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             assert_eq!(codes, [TxCode::Underflow, TxCode::TimeError, TxCode::TimeError], "{codes:?}");
@@ -4515,10 +4596,10 @@ mod tests {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
             let start = device.time_now().unwrap();
             device.set_time(start + ms(1));
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             device.set_time(start + ms(2));
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             assert_eq!(codes, [TxCode::Underflow, TxCode::TimeError], "{codes:?}");
@@ -4534,12 +4615,12 @@ mod tests {
             device.set_time_now(0).unwrap();
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], None, true, false, Duration::from_secs(1)).unwrap();
             let start = device.time_now().unwrap();
             device.set_time(start + ms(1));
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], None, false, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], None, false, false, Duration::from_secs(1)).unwrap();
             device.set_time(start + ms(2));
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             device.set_time(start + ms(3));
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             assert_eq!(codes, [TxCode::Underflow, TxCode::TimeError], "{codes:?}");
@@ -4559,7 +4640,7 @@ mod tests {
                 device.apply(Dir::Tx, channel, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             }
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            let (a, b) = (vec![[0.1f32, 0.0]; 2], vec![[0.1f32, 0.0]; 2]);
+            let (a, b) = (vec![[3277, 0]; 2], vec![[3277, 0]; 2]);
             device.tx_send(0, &[&a, &b], Some(t0), true, false, Duration::from_secs(1)).unwrap();
             device.set_time(device.time_now().unwrap() + ms(1));
             device.tx_send(0, &[&a, &b], None, false, false, Duration::from_secs(1)).unwrap();
@@ -4581,7 +4662,7 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 4]], Some(t0), true, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 4]], Some(t0), true, true, Duration::from_secs(1)).unwrap();
             device.set_time(t0 + ms(1));
             let codes: Vec<_> = std::iter::from_fn(|| device.tx_async(0, Duration::ZERO).unwrap()).map(|report| report.code).collect();
             assert_eq!(codes, [TxCode::BurstAck], "{codes:?}");
@@ -4605,7 +4686,7 @@ mod tests {
         device.tx_open(0, &[0]).unwrap();
         device.apply(Dir::Tx, 0, &Settings { rate: Some(rate), ..Settings::default() }).unwrap();
         let t0 = (device.time_now().unwrap() / ratio + 20_000) * ratio;
-        device.tx_send(0, &[&vec![[0.1f32, 0.0]; len]], Some(t0), true, true, Duration::from_secs(1)).unwrap();
+        device.tx_send(0, &[&vec![[3277, 0]; len]], Some(t0), true, true, Duration::from_secs(1)).unwrap();
         let end = t0 + len as i64 * ratio;
         acked(device, end);
         end
@@ -4618,17 +4699,17 @@ mod tests {
 
     /// A timed closed SOB of four samples at `at` is refused: one TimeError, nothing transmitted. The clock does not move.
     fn assert_refused(device: &FakeDevice, at: i64, case: &str) {
-        device.tx_send(0, &[&[[0.2f32, 0.0]; 4]], Some(at), true, true, Duration::from_secs(1)).unwrap();
+        device.tx_send(0, &[&[[6553, 0]; 4]], Some(at), true, true, Duration::from_secs(1)).unwrap();
         assert_eq!(reports(device), [TxCode::TimeError], "{case}: refused at {at}");
         assert_eq!(device.transmitted(at, 4), vec![None; 4], "{case}: nothing is transmitted");
     }
 
     /// A timed closed SOB of four samples at `at` plays: a BurstAck after its end, its samples transmitted. Moves the clock past it.
     fn assert_plays(device: &FakeDevice, at: i64, ratio: i64, case: &str) {
-        device.tx_send(0, &[&[[0.2f32, 0.0]; 4]], Some(at), true, true, Duration::from_secs(1)).unwrap();
+        device.tx_send(0, &[&[[6553, 0]; 4]], Some(at), true, true, Duration::from_secs(1)).unwrap();
         device.set_time(at + 4 * ratio + 1);
         assert_eq!(reports(device), [TxCode::BurstAck], "{case}: plays at {at}");
-        assert_eq!(device.transmitted(at, 4), vec![Some([0.2, 0.0]); 4], "{case}");
+        assert_eq!(device.transmitted(at, 4), vec![Some([6553, 0]); 4], "{case}");
     }
 
     #[test]
@@ -4693,8 +4774,8 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 32]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 32]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             let end = t0 + 34 * 200;
             acked(&device, end);
             assert_refused(&device, end + 2 * 200, "34 samples, gap 2");
@@ -4723,9 +4804,9 @@ mod tests {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
             let end = closed_burst(&device, 4);
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 100]], Some(end + 14 * 200), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 100]], Some(end + 14 * 200), true, false, Duration::from_secs(1)).unwrap();
             assert_eq!(reports(&device), [TxCode::TimeError], "the open SOB at end + 14 is refused");
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 4]], Some(end + 114 * 200), false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 4]], Some(end + 114 * 200), false, true, Duration::from_secs(1)).unwrap();
             assert_eq!(reports(&device), [TxCode::TimeError], "a timed continuation is refused through its EOB");
             assert_eq!(device.transmitted(end + 14 * 200, 104), vec![None; 104], "nothing of the refused burst is sent");
             assert_plays(&device, end + 15 * 200, 200, "the next normal SOB");
@@ -4733,10 +4814,10 @@ mod tests {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
             let end = closed_burst(&device, 4);
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 100]], Some(end + 14 * 200), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 100]], Some(end + 14 * 200), true, false, Duration::from_secs(1)).unwrap();
             assert_eq!(reports(&device), [TxCode::TimeError]);
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 50]], None, false, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 4]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 50]], None, false, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 4]], None, false, true, Duration::from_secs(1)).unwrap();
             assert_eq!(reports(&device), [TxCode::TimeError], "an untimed continuation is refused once, then silent through the EOB");
             assert_plays(&device, end + 15 * 200, 200, "the next normal SOB");
         });
@@ -4749,9 +4830,9 @@ mod tests {
         let device = manual(FakeConfig::default());
         participant(&device, |device| {
             let end = closed_burst(&device, 4);
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 100]], Some(end + 14 * 200), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 100]], Some(end + 14 * 200), true, false, Duration::from_secs(1)).unwrap();
             assert_eq!(reports(&device), [TxCode::TimeError], "the open SOB at end + 14 is refused");
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 4]], Some(end + 114 * 200), false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 4]], Some(end + 114 * 200), false, true, Duration::from_secs(1)).unwrap();
             assert_eq!(reports(&device), [TxCode::TimeError], "its timed closing continuation is refused");
             // A dropped close armed from where the device stands (end + 4) would keep three samples (104 transmitted): end + 7. The closed 4's own guard
             // holds until end + 15, so a SOB at end + 10 is refused only if the refused burst left it alone.
@@ -4769,8 +4850,8 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 30]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 30]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             let end = t0 + 32 * 200;
             acked(&device, end);
             assert_refused(&device, end + 14 * 200, "32 transmitted samples");
@@ -4782,8 +4863,8 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 32]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 32]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             let end = t0 + 34 * 200;
             acked(&device, end);
             assert_refused(&device, end + 2 * 200, "34 transmitted samples, gap 2");
@@ -4801,8 +4882,8 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 30]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.0f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 30]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[0, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             let end = t0 + 32 * 200;
             acked(&device, end);
             assert_refused(&device, end + 3 * 200, "three past the end");
@@ -4821,9 +4902,9 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 20]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 20]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
             device.set_time(t0 + 1);
-            device.tx_send(0, &[&[[0.0f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[0, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             assert_eq!(reports(&device), [TxCode::Underflow, TxCode::TimeError], "the armed burst runs dry and its close is dropped");
             let end = t0 + 22 * 200;
             assert_refused(&device, end + 5 * 200, "five samples past the end");
@@ -4842,8 +4923,8 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(4e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 50 + 20_000) * 50;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 30]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.0f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 30]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[0, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             let end = t0 + 32 * 50;
             acked(&device, end);
             assert_refused(&device, end + 5 * 50, "five samples past the end");
@@ -4862,12 +4943,12 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let t0 = (device.time_now().unwrap() / 200 + 20_000) * 200;
-            device.tx_send(0, &[&[[0.1f32, 0.0]; 30]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
-            device.tx_send(0, &[&[[0.0f32, 0.0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[3277, 0]; 30]], Some(t0), true, false, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[0, 0]; 2]], None, false, true, Duration::from_secs(1)).unwrap();
             let end = t0 + 32 * 200;
             acked(&device, end);
             let second = end + 15 * 200;
-            device.tx_send(0, &[&[[0.2f32, 0.0]; 4]], Some(second), true, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[6553, 0]; 4]], Some(second), true, true, Duration::from_secs(1)).unwrap();
             let second_end = second + 4 * 200;
             acked(&device, second_end);
             assert_refused(&device, second_end + 5 * 200, "five samples past the second burst's end");
@@ -4881,7 +4962,7 @@ mod tests {
         participant(&device, |device| {
             closed_burst(&device, 4);
             device.set_time_now(0).unwrap();
-            device.tx_send(0, &[&[[0.4f32, 0.0]; 4]], Some(1_000_000), true, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[13107, 0]; 4]], Some(1_000_000), true, true, Duration::from_secs(1)).unwrap();
             device.set_time(1_000_000 + 4 * 200 + 1);
             assert_eq!(reports(&device), [TxCode::BurstAck], "after a new time zero the old guard does not refuse it");
         });
@@ -4897,7 +4978,7 @@ mod tests {
             device.tx_open(0, &[0]).unwrap();
             device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
             let start = device.time_now().unwrap();
-            device.tx_send(0, &[&[[0.0f32, 0.0]; 4]], None, true, true, Duration::from_secs(1)).unwrap();
+            device.tx_send(0, &[&[[0, 0]; 4]], None, true, true, Duration::from_secs(1)).unwrap();
             let end = start + 4 * 200;
             acked(&device, end);
             assert_refused(&device, end + 5 * 200, "five samples past the flush");
@@ -4912,7 +4993,7 @@ mod tests {
 
     /// Transmits `n` samples of one value from `start` on transmit channel 0, so that a
     /// receive sample at the same tick shows the value exactly while the two frequencies agree.
-    const BURST: Iq = [0.5, 0.25];
+    const BURST: Iq = [16384, 8192];
     fn loopback_burst(device: &FakeDevice, start: i64, n: usize) {
         device.tx_open(0, &[0]).unwrap();
         let wave = vec![BURST; n];
@@ -5719,5 +5800,14 @@ mod tests {
             assert!(!error.lost, "an unreachable device is not a loss: {error:?}");
             assert_eq!(error.message, expected.message, "the error time_now gives an unreachable device");
         }
+    }
+    #[test]
+    fn ur_03_n74_the_host_format_pairs_its_string_and_element_size() {
+        // UR-3 (#74): the host format string and the element size are one pair; the `const _` assertion above is the compile-time half, this is its table.
+        assert_eq!(HOST_CPU_FORMAT, "sc16");
+        assert_eq!(OTW_FORMAT, "sc16");
+        assert_eq!(std::mem::size_of::<Iq>(), ezsdr_hostmem::SC16_BYTES);
+        assert_eq!(std::mem::size_of::<Iq>(), 4);
+        assert_eq!((cpu_format_bytes("sc16"), cpu_format_bytes("fc32")), (4, 8));
     }
 }

@@ -100,11 +100,6 @@ impl Profile {
         format!("{side}/s{k}")
     }
 
-    /// A receive stream's port name (RM-29).
-    pub(crate) fn rx_port(&self, k: usize) -> String {
-        format!("rx{k}")
-    }
-
     pub(crate) fn profile_ref(&self) -> ProfileRef {
         self.description.profile.clone()
     }

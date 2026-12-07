@@ -123,7 +123,7 @@ fn held_tail_trial(device: &dyn Device, rate: f64, wave: &[Iq], chunk: usize, ra
             Ok(read) => {
                 head_last_send = sent.last().map(|last| (last.handed, last.at));
                 close_read = Some(read);
-                if let Err(error) = device.tx_send(0, &[&[wave[wave.len() - 1], [0.0, 0.0]]], Some(close_at), false, true, std::time::Duration::from_millis(500)) {
+                if let Err(error) = device.tx_send(0, &[&[wave[wave.len() - 1], [0, 0]]], Some(close_at), false, true, std::time::Duration::from_millis(500)) {
                     errors.push(format!("the close: {}", error.message));
                 }
             }

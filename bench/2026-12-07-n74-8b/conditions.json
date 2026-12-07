@@ -1,0 +1,24 @@
+{
+  "session": "2026-12-07-n74-8b",
+  "dates": ["2026-12-07"],
+  "commit": "5e21669f841033534b516fc57e1c62b9d82e4f37 (<N74>: work/n74, not on main; bench tree ~/local_work/Ez-SDRv4-bench detached, clean; the work/n74 head 3eca2a60 differs only in AGENTS.md and handoff.md)",
+  "commit_t0": "bcc6e13c81a4b7c33667d76a1cda64224445b4a6 (bench/n74-t0, local, never pushed: origin/main bcc6e13c plus the uncommitted n74smoke test, crates/ezsdr-radio-uhd/tests/hardware.rs + tests/common/{mod.rs,n74smoke.rs}, in ~/local_work/Ez-SDRv4-bench-t0; T0 only)",
+  "tools": {
+    "hardware tests": "crates/ezsdr-radio-uhd/tests/hardware.rs at <N74>: hw_time_set_one_device_with_an_external_pps (D2), hw_bundle_receive_two_devices, hw_s4_overflow_gap, hw_s5_rx_start_lead, hw_n74_s3_sc16_receive_grid, hw_n74_s2_both_views, hw_n74_s3_tx_loopback_level, hw_b6_txrx_and_repeat",
+    "sync_check": "plan/phase8/tools/sync_check built 2026-12-06 in the bench tree (selftest ok)",
+    "python": "python/examples (gaps, sweep, timed_loopback, simulation_then_hardware, ofdm_ber) and plan/phase8/tools/q53_capture_churn.py at <N74>; host venv ~/.cache/ezsdr-venv (Python 3.14, numpy, matplotlib); server in the image through plan/phase8/tools/server-in-image.sh; #122 S4 items 2 and 3 by a script the orchestrator wrote that day (n122_s4_checks.py, in the raw archive)",
+    "runner": "plan/phase8/bench.md, 2026-12-07 day 1 (hw, h4run, sc, prof, pyrun as written there; the day's copies env.sh, step3.sh, step6.sh, step7.sh in the raw archive)"
+  },
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    { "id": "#1", "board_arg": "36", "serial": "347D545", "fpga": "39.3 (d375d68)", "slot_a": "OBX", "slot_b": "empty", "addr": "192.168.40.36", "nic": "enp1s0f1np1" },
+    { "id": "#2", "board_arg": "37", "serial": "347D541", "fpga": "39.3 (d375d68)", "slot_a": "UBX-160 v2", "slot_b": "empty", "addr": "192.168.47.37", "nic": "enp1s0f0np0" }
+  ],
+  "rf": { "wiring": "each board: slot A TX/RX -> 30 dB attenuator -> the same board's slot A RX2; unchanged all day", "attenuation_db": { "#1": 30, "#2": 30 }, "attenuator_model": "not recorded", "owner_confirmed": "2026-12-07 12:33 before step 6 (att-confirmations.txt in the raw archive); steps 7 and 8 under the same confirmation, wiring unchanged", "frequency_hz": 1000000000, "tx_gain_db": "0 (step 6, B6); step 7 EZSDR_TX_GAINS=0,3,6,9,12 with --max-tx-gain-db 12 (owner)" },
+  "reference": { "steps 0-1": "chain: #2 REF OUT/PPS OUT -> #1 REF IN/PPS IN (A1 = #2 the source)", "steps 2-8": "distributor: OctoClock-G to both REF IN and PPS IN, 50 cm SMA (12-02 E-1 cables); single-board steps open internal" },
+  "host": "usrp-lnx03; NIC settings had reverted (links administratively down, MTU 1500, ASPM on): owner ran ip link up then bench-host.sh --apply on both NICs (bench-host.3{6,7}.pre-apply.txt and .txt)",
+  "host_load": "1-min load <= 1.6 outside the H4 step and Q53 (load.log); H4 step under h4-load.sh defaults (16 busy + 2 memory-copy), ended by signal",
+  "power_cycles": [ "#1 at ~11:40 after #122 S4 item 2: UHD 'Control operation timed out waiting for ACK' when a second process opened the device the Session held; re-probe and a --star S3 PASS afterwards" ],
+  "items": ["0 start checks", "1 S3 x10, D2 x10, bundle chain x10, N = 2 server connect (+ N = 1 connect for comparison)", "2 bundle distributor x10", "3 S4 65536 block, S4 recv_buff_size=4000000 x10, S5 200 MS/s (H0), S5 under H4 (10/100 MS/s)", "4 hw_n74_s3_sc16_receive_grid (x2), hw_n74_s2_both_views", "5 gaps.py 100e6 and 200e6, sweep.py hardware and Mock, #122 S4 items 2 and 3, Q53", "6 T0, T1, B6 on #1 then #2", "7 timed_loopback, simulation_then_hardware, ofdm_ber on #1", "8 P10-B10: bench/2026-12-07-p10-b10"],
+  "invalid_logs": [ "py..log: the N = 2 connect's output (pyrun -c), saved as 2026-12-07-8b/connect-n2.log", "hw_n74_s3_sc16_receive_grid.pair.log: started 25 s after the H4 step ended (load average still high, no H4 process running); repeated as .pair.2.log with the same failure" ]
+}

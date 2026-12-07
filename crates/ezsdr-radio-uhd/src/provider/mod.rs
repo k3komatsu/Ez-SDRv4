@@ -647,24 +647,28 @@ impl Provider for UhdRadio {
                 config.insert(key, value);
             }
         }
-        // UR-12, RM-29: each receive stream takes its own port's links; a link on another
-        // port is refused.
+        // UR-12, RM-29: each receive stream takes the links of its two views, `rx<k>` and
+        // `rx<k>_sc16`; a link on another port is refused.
         let rx_count = self.description.stream_count(Dir::Rx);
         let mut links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>> = vec![Vec::new(); rx_count];
+        let mut links16: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>> = vec![Vec::new(); rx_count];
         for attached in &ctx.links {
             match &attached.endpoint {
                 Endpoint::StreamOut(link) if attached.component == f.id => {
                     let port = attached.port.as_str();
-                    let Some(k) = (0..rx_count).find(|k| self.description.rx_port(*k) == port) else {
+                    let Some((k, view)) = channels::rx_view_of(port, rx_count) else {
                         return Err(rejected("UR-12: only a StreamOut link on this fragment's rx port may be attached"));
                     };
-                    links[k].push(link.clone());
+                    match view {
+                        channels::RxView::Cf32 => links[k].push(link.clone()),
+                        channels::RxView::Sc16 => links16[k].push(link.clone()),
+                    }
                 }
                 _ => return Err(rejected("UR-12: only a StreamOut link on this fragment's rx port may be attached")),
             }
         }
-        for port in &links {
-            if let Some(reason) = ezsdr_radio::rx_link::refusal(&port.iter().map(|link| link.policy()).collect::<Vec<BackPressure>>()) {
+        for (cf32, sc16) in links.iter().zip(&links16) {
+            if let Some(reason) = ezsdr_radio::rx_link::refusal(&cf32.iter().chain(sc16).map(|link| link.policy()).collect::<Vec<BackPressure>>()) {
                 return Err(rejected(reason));
             }
         }
@@ -681,6 +685,7 @@ impl Provider for UhdRadio {
             ctx.events.clone(),
             ctx.inputs.clone(),
             links,
+            links16,
             self.description.clone(),
             self.record_rows,
             self.resume_margin_ns.unwrap_or(crate::profile::RESUME_MARGIN_NS),
@@ -745,7 +750,7 @@ impl Provider for UhdRadio {
         // are the profile's, compared after each direction's first streamer opened
         // (design 33 D5).
         for stream in &mut prepared.rx {
-            if stream.channels.is_empty() || core.links(stream.k).is_empty() {
+            if stream.channels.is_empty() || !core.linked(stream.k) {
                 continue;
             }
             // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.
@@ -799,7 +804,7 @@ impl Provider for UhdRadio {
         // is open — it has channels and its port has a link —, its clock registered by
         // uhd-rx at its first block.
         let rx_first: Vec<Option<(SampleClockHandle, Channels, i64)>> =
-            rx_streams.iter().map(|stream| stream.handle.as_ref().filter(|_| !core.links(stream.k).is_empty()).map(|handle| (handle.clone(), stream.channels, t0))).collect();
+            rx_streams.iter().map(|stream| stream.handle.as_ref().filter(|_| core.linked(stream.k)).map(|handle| (handle.clone(), stream.channels, t0))).collect();
         let mut start = control::Start { t0, rx: Vec::new(), tx: Vec::new() };
         for stream in &rx_streams {
             start.rx.push(rx_first[stream.k].as_ref().map(|(handle, channels, _)| (*channels, handle.root_ticks_per_tick().num() as i64)));
@@ -2861,6 +2866,19 @@ mod tests {
     }
 
     fn two_rig(sources: [&str; 2], rx: &[usize], tx: &[usize], faults: [Vec<crate::device::FakeFault>; 2]) -> TwoRig {
+        let links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>> = (0..rx.len()).map(|_| vec![Arc::new(NoLink) as Arc<dyn ezsdr_kernel::stream::DataLink>]).collect();
+        two_rig_views(sources, rx, tx, faults, links, Vec::new())
+    }
+
+    /// `two_rig` with the receive streams' links given: `links[k]` are stream `k`'s cf32 links, `links16[k]` its sc16 ones (RM-2).
+    fn two_rig_views(
+        sources: [&str; 2],
+        rx: &[usize],
+        tx: &[usize],
+        faults: [Vec<crate::device::FakeFault>; 2],
+        links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+        links16: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+    ) -> TwoRig {
         let elements =
             |devices: &[usize]| -> Vec<String> { devices.iter().enumerate().map(|(at, device)| format!("{device}:{}:ubx:0", if devices[..at].contains(device) { "B" } else { "A" })).collect() };
         let binding: Binding = serde_json::from_value(json!({
@@ -2875,8 +2893,7 @@ mod tests {
         let feed = Arc::new(test_support::ReportFeed::new(fakes[1].clone()));
         let bundle = Arc::new(crate::Bundle::new(vec![fakes[0].clone() as Arc<dyn crate::Device>, feed.clone()]).unwrap());
         let radio = UhdRadio::from_binding(&binding, bundle.clone()).unwrap();
-        let links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>> = (0..rx.len()).map(|_| vec![Arc::new(NoLink) as Arc<dyn ezsdr_kernel::stream::DataLink>]).collect();
-        let (core, _time, events) = test_support::rig_on_bundle_links(bundle, links, radio.description.clone());
+        let (core, _time, events) = test_support::rig_on_bundle_views(bundle, links, links16, radio.description.clone());
         // A stream with channels has declared its clock at `prepare`: here at 1 MS/s.
         let streams = |dir: Dir, count: usize| {
             let handle = |k: usize| core.clocks.declare_sample_clock(core.stream_node(dir, k), core.root, ezsdr_kernel::time::Rational::new(200, 1).unwrap()).unwrap();
@@ -2897,6 +2914,48 @@ mod tests {
             let delivered = self.events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
             delivered.into_iter().filter(|event| event.kind.as_str() == ezsdr_kernel::event::EventKind::DEVICE_LOST).collect()
         }
+    }
+
+    #[test]
+    fn n74_s2_a_bundle_stream_on_the_second_device_is_linked_by_its_sc16_view() {
+        // RM-2, UR-12, UR-13, UR-15: stream 1 sits on device 1 and only its `rx1_sc16` view has a (recording) link: the stream is linked (the streamer opens and starts on its own device, a clock is registered under
+        // its node), stream 0 on device 0 is not (no open, no start, no clock), and a block the Run delivers arrives on that link as sc16 on stream 1's clock. The links are indexed by the global stream number, so a
+        // lookup by device-local index, or by the cf32 links alone, opens device 0's streamer or none and delivers nothing here.
+        let decl = ezsdr_kernel::stream::DataLinkDecl {
+            id: ezsdr_kernel::id::DataLinkId::local(0),
+            from: ezsdr_kernel::contract::PortRef { component: Ident::parse("radio").unwrap(), port: Ident::parse("rx1_sc16").unwrap() },
+            to: ezsdr_kernel::contract::PortRef { component: Ident::parse("rec").unwrap(), port: Ident::parse("in").unwrap() },
+            contract: ezsdr_radio::channels::RxView::Sc16.contract(),
+            policy: BackPressure::DropOldest,
+            capacity: 16,
+        };
+        let link = ezsdr_kernel::module_api::Link::create(&ezsdr_link_host::HostLinkModule::new(), &decl).unwrap();
+        test_support::bounded("a bundle stream linked by its sc16 view", Wall::from_secs(30), move || {
+            let mut rig = two_rig_views(["internal", "external"], &[0, 1], &[], [Vec::new(), Vec::new()], vec![Vec::new(), Vec::new()], vec![Vec::new(), vec![link.clone()]]);
+            assert!(rig.core.linked(1) && !rig.core.linked(0), "only stream 1 is linked");
+            assert!(rig.core.links(1).is_empty() && rig.core.links16(1).len() == 1, "by its sc16 view");
+            let host = rig.core.device.host();
+            rig.radio.arm().unwrap();
+            assert_eq!((rig.calls(0, "rx_open").len(), rig.calls(1, "rx_open").len()), (0, 1), "device 1's streamer opened, device 0's not: {:?} {:?}", rig.fakes[0].calls(), rig.fakes[1].calls());
+            rig.radio.start(Some(rig.core.at(rig.core.start_up.load(Ordering::Acquire)))).unwrap();
+            let mut block = None;
+            for _ in 0..500 {
+                host.sleep(Wall::from_millis(10));
+                if let Some((got, _)) = link.receive() {
+                    block = Some(got);
+                    break;
+                }
+            }
+            let block = block.expect("a block of stream 1 reached the link of `rx1_sc16`");
+            assert_eq!(block.header().contract.as_str(), "ezsdr.stream.sc16");
+            let records = rig.core.clocks.sample_clock_records();
+            let paths: Vec<_> = records.iter().map(|record| record.stream.path().to_owned()).collect();
+            assert_eq!(paths, ["usrp/rx/s1"], "only stream 1 registered a clock");
+            assert_eq!(block.header().first_sample_time.domain(), records[0].domain, "the block is on stream 1's clock");
+            assert!(rig.calls(0, "rx_start").is_empty() && !rig.calls(1, "rx_start").is_empty(), "device 1 started, device 0 did not: {:?} {:?}", rig.fakes[0].calls(), rig.fakes[1].calls());
+            rig.radio.stop(StopMode::Orderly).unwrap();
+            rig.radio.cleanup();
+        });
     }
 
     #[test]
@@ -3120,6 +3179,7 @@ mod tests {
         // UR-22: a transmit stream on device 1, whose clock stands 5 ms behind device 0's: the open's flush and the recovery reopen are confirmed by a fresh acknowledgement at device 1's own time, which is below device 0's;
         // a floor above device 1's time (an older burst's padded end) still refuses it, as before. One-line wrong change: the floor read from device 0 (the fresh acknowledgement refused three times).
         let rig = two_rig(["internal", "external"], &[], &[1], [Vec::new(), Vec::new()]);
+        let _held = test_support::clock_guard(&rig.core.device.host());
         rig.fakes[0].set_time_now(1_000_000).unwrap();
         let set = Channels::first(1);
         let confirmed = rig.core.open_tx_confirmed(0, set, i64::MIN).expect("the open is confirmed at device 1's time");

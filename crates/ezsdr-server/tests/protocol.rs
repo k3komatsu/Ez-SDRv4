@@ -141,12 +141,18 @@ fn written() -> EventKind {
     EventKind::parse(ezsdr_sink::CAPTURE_WRITTEN).unwrap()
 }
 
+/// The UHD Module holds sc16 codes: a waveform meant to come back unchanged sits on their grid (#74).
+fn on_the_sc16_grid(x: [f32; 2]) -> [f32; 2] {
+    // Written here, not the production helpers (RM-2): `D(Q(x))`, `Q(x) = rne(fl32(x * 32767))` clamped to the i16 range, `D(q) = q * fl32(1/32767)`.
+    x.map(|c| (c * 32_767.0).round_ties_even().clamp(-32_768.0, 32_767.0) * f32::from_bits(0x3800_0100))
+}
+
 /// One channel of little-endian cf32: sample `k` is `(k + 1, -(k + 1)) / 4096`.
 fn ramp(len: usize) -> Vec<u8> {
     (0..len)
         .flat_map(|k| {
-            let v = (k + 1) as f32 / 4096.0;
-            v.to_le_bytes().into_iter().chain((-v).to_le_bytes())
+            let [v, w] = on_the_sc16_grid([(k + 1) as f32 / 4096.0, -((k + 1) as f32) / 4096.0]);
+            v.to_le_bytes().into_iter().chain(w.to_le_bytes())
         })
         .collect()
 }
@@ -352,7 +358,7 @@ fn receive_spec(n: i64) -> serde_json::Value {
         } } },
         "outputs": [{
             "id": "rec", "kind": "sink.capture", "params": { "sink.capture_samples": n },
-            "feed": { "port": { "component": "radio", "port": "rx0" }, "policy": "drop_oldest", "capacity": 64 }
+            "feed": { "port": { "component": "radio", "port": "rx0_sc16" }, "policy": "drop_oldest", "capacity": 64 }
         }]
     })
 }
@@ -393,26 +399,53 @@ fn ea_09_the_default_profile_loops_back() {
     handle(&mut server, Request::Advance { to: None, by: Some(Duration::new(now.domain(), 60_000_000)) }, Vec::new());
     let (uri, _) = capture_uri(&mut server, 3_000);
     let bytes = read(&mut server, &uri);
-    assert_eq!(bytes.len(), 3_000 * 8);
+    // The default recorder is fed from `rx0_sc16` (EA-9): 4 bytes per sample, I then Q as little-endian i16.
+    assert_eq!(bytes.len(), 3_000 * 4);
     // The repeat is continuous, so the capture is the waveform at some offset, rotated by
     // the two LOs' phases (the `x3xx` profile draws them, MR-34): one unit phasor per sample.
+    // The code `q` is read as `D(q) = q * fl32(1/32767)`, written here and not taken from the production helpers (RM-2).
+    let step = f32::from_bits(0x3800_0100);
+    let code = |b: &[u8]| (f64::from(i16::from_le_bytes(b[..2].try_into().unwrap()) as f32 * step), f64::from(i16::from_le_bytes(b[2..4].try_into().unwrap()) as f32 * step));
     let complex = |b: &[u8]| (f32::from_le_bytes(b[..4].try_into().unwrap()) as f64, f32::from_le_bytes(b[4..8].try_into().unwrap()) as f64);
-    let captured: Vec<_> = bytes.chunks_exact(8).map(complex).collect();
+    let captured: Vec<_> = bytes.chunks_exact(4).map(code).collect();
     let sent: Vec<_> = waveform.chunks_exact(8).map(complex).collect();
+    assert_eq!((captured.len(), sent.len()), (3_000, 1_000));
     let norm = |(re, im): (f64, f64)| (re * re + im * im).sqrt();
-    let offset = (0..1_000).find(|k| (norm(captured[0]) - norm(sent[*k])).abs() < 1e-6).expect("the capture holds the waveform");
-    let ratio = |(a, b): ((f64, f64), (f64, f64))| {
-        let d = b.0 * b.0 + b.1 * b.1;
-        ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
-    };
-    let phasor = ratio((captured[0], sent[offset]));
-    assert!((norm(phasor) - 1.0).abs() < 1e-5, "a 0 dB loopback keeps the amplitude");
-    for (index, sample) in captured.iter().enumerate() {
-        let r = ratio((*sample, sent[(offset + index) % 1_000]));
-        assert!((r.0 - phasor.0).abs() < 1e-4 && (r.1 - phasor.1).abs() < 1e-4, "captured sample {index}");
+    // The waveform is on the sc16 grid and the capture is rotated and then quantized once (RM-2): half a step per component, h = 0.5 / 32767 = 1.53e-5,
+    // so a magnitude is off by at most sqrt(2) h = 2.16e-5, and the residual against the fitted phasor by at most that plus the phasor's own error, bounded below.
+    let offset = (0..1_000).find(|k| (norm(captured[0]) - norm(sent[*k])).abs() < 2.2e-5).expect("the capture holds the waveform");
+    // The phasor by least squares over the whole capture: one sample's ratio carries that sample's quantization error, large against a small sample.
+    let shifted: Vec<_> = (0..captured.len()).map(|index| sent[(offset + index) % 1_000]).collect();
+    let (mut numerator, mut denominator) = ((0.0, 0.0), 0.0);
+    for (y, x) in captured.iter().zip(&shifted) {
+        numerator = (numerator.0 + y.0 * x.0 + y.1 * x.1, numerator.1 + y.1 * x.0 - y.0 * x.1);
+        denominator += x.0 * x.0 + x.1 * x.1;
+    }
+    let phasor = (numerator.0 / denominator, numerator.1 / denominator);
+    // The least-squares phasor's own error: p_fit - p = sum(conj(x) e) / sum|x|^2, at most e sqrt(N) / ||x|| by Cauchy-Schwarz with |e| <= sqrt(2) h.
+    let e = 2f64.sqrt() * 0.5 / 32767.0;
+    let phasor_error = e * (captured.len() as f64).sqrt() / denominator.sqrt();
+    assert!((norm(phasor) - 1.0).abs() <= phasor_error + 1e-6, "a 0 dB loopback keeps the amplitude: {} within {phasor_error}", norm(phasor));
+    let x_max = shifted.iter().map(|x| norm(*x)).fold(0.0, f64::max);
+    let bound = e + x_max * phasor_error + 1e-6;
+    for (index, (y, x)) in captured.iter().zip(&shifted).enumerate() {
+        let (re, im) = (x.0 * phasor.0 - x.1 * phasor.1, x.0 * phasor.1 + x.1 * phasor.0);
+        assert!(norm((y.0 - re, y.1 - im)) <= bound, "captured sample {index}");
     }
     let (manifest, _) = finish(&mut server);
     assert!(!manifest.events.delivered.iter().any(|event| event.kind.as_str() == "radio.TIME_ERROR"));
+}
+
+#[test]
+fn ea_09_the_default_recorder_is_fed_from_the_sc16_view() {
+    // EA-9, #74: the default profile names `rx0_sc16` in the feed and in its placement, and the recorder writes 4 bytes per sample, the sc16 wire's.
+    let profile = ezsdr_server::default_profile("/unused");
+    assert_eq!((profile["bindings"]["rec"]["feed"]["port"]["port"].as_str(), profile["placements"]["links"][0]["from"]["port"].as_str()), (Some("rx0_sc16"), Some("rx0_sc16")));
+    let temp = TempDir::new("default-sc16");
+    let (mut server, _) = connected(&temp.0);
+    let (uri, _) = capture_uri(&mut server, 100);
+    assert_eq!(read(&mut server, &uri).len(), 100 * 4);
+    finish(&mut server);
 }
 
 #[test]
@@ -1182,16 +1215,16 @@ fn ea_13_a_file_shorter_than_its_header_ends_the_session_with_its_manifest() {
     let (mut server, _) = connected(&temp.0);
     let dir = server.dir().unwrap().to_path_buf();
     let (uri, _) = capture_uri(&mut server, 100);
-    // `read` names the file's length (800); the file then ends inside the body.
+    // `read` names the file's length (400); the file then ends inside the body.
     let handled = handle(&mut server, Request::Read { uri: uri.clone() }, Vec::new());
-    assert!(matches!(&handled.body, Body::File { len: 800, .. }));
+    assert!(matches!(&handled.body, Body::File { len: 400, .. }));
     std::fs::OpenOptions::new().write(true).open(uri.strip_prefix("file://").unwrap()).unwrap().set_len(300).unwrap();
     let mut output = Vec::new();
     let error = write_reply(&mut output, &handled).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
     let line_end = output.iter().position(|byte| *byte == b'\n').unwrap();
     let frame: ReplyFrame = serde_json::from_slice(&output[..line_end]).unwrap();
-    assert_eq!((frame.body_bytes, output.len() - line_end - 1), (800, 300), "the header named 800 bytes and 300 were written");
+    assert_eq!((frame.body_bytes, output.len() - line_end - 1), (400, 300), "the header named 400 bytes and 300 were written");
     // `serve` returns this error, and the server's drop then writes the Manifest (EA-15).
     drop(server);
     assert_eq!(written_manifest(&dir).termination.reason, client_disconnect());
@@ -1207,7 +1240,7 @@ fn ea_13_a_file_that_grew_is_sent_only_up_to_the_length_its_header_names() {
     let mut output = Vec::new();
     write_reply(&mut output, &handled).unwrap();
     let line_end = output.iter().position(|byte| *byte == b'\n').unwrap();
-    assert_eq!(output.len() - line_end - 1, 800, "the frame names 800 bytes and no more follow");
+    assert_eq!(output.len() - line_end - 1, 400, "the frame names 400 bytes and no more follow");
     finish(&mut server);
 }
 
@@ -1216,7 +1249,7 @@ fn ea_13_read_serves_only_reported_artifacts() {
     let temp = TempDir::new("read");
     let (mut server, _) = connected(&temp.0);
     let (uri, _) = capture_uri(&mut server, 100);
-    assert_eq!(read(&mut server, &uri).len(), 800);
+    assert_eq!(read(&mut server, &uri).len(), 400);
     let manifest = format!("file://{}", server.dir().unwrap().join("manifest.json").display());
     for uri in [manifest, "file:///etc/hosts".to_owned(), uri.replace(".sigmf-data", ".sigmf-meta"), format!("{uri}/../x"), format!("{uri}x")] {
         let error = err(handle(&mut server, Request::Read { uri: uri.clone() }, Vec::new()));
@@ -1253,7 +1286,7 @@ fn ea_13_read_serves_every_capture_past_the_bound() {
     let uris: Vec<String> = (0..3).map(|_| capture_uri(&mut server, 100).0).collect();
     assert_eq!(uris.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "three artifacts: {uris:?}");
     for uri in &uris {
-        assert_eq!(read(&mut server, uri).len(), 800, "{uri}");
+        assert_eq!(read(&mut server, uri).len(), 400, "{uri}");
     }
     finish(&mut server);
 }
@@ -1322,7 +1355,7 @@ fn ea_14_a_child_manifest_that_cannot_be_written_is_still_returned() {
     let Response::Ran { entry, manifest: Some(child), path: None } = ok(run_child(&mut server, receive_spec(1_000), None, Some(10_000_000))) else { panic!() };
     assert!(matches!(entry.outcome, Outcome::Admitted { .. }));
     let artifact = child.artifacts.values().flatten().find(|artifact| artifact.id.as_str() == "rec").unwrap();
-    assert_eq!(read(&mut server, &artifact.uri).len(), 8_000, "its artifacts are still readable");
+    assert_eq!(read(&mut server, &artifact.uri).len(), 4_000, "its artifacts are still readable");
     let (parent, _) = finish(&mut server);
     assert_eq!(parent.action_log.len(), 1);
 }
@@ -1336,8 +1369,8 @@ fn ea_14_run_child() {
     assert!(matches!(entry.outcome, Outcome::Admitted { .. }));
     assert_eq!(child.termination.reason, Termination::Stopped { cause: StopCause::Client {} }, "{:?}", child.termination.reason);
     let artifact = child.artifacts.values().flatten().find(|artifact| artifact.id.as_str() == "rec").unwrap();
-    assert_eq!(artifact.size_bytes, 8_000);
-    assert_eq!(read(&mut server, &artifact.uri).len(), 8_000, "a child's artifact is readable");
+    assert_eq!(artifact.size_bytes, 4_000);
+    assert_eq!(read(&mut server, &artifact.uri).len(), 4_000, "a child's artifact is readable");
     let Response::Status { now: after, .. } = ok(handle(&mut server, Request::Status {}, Vec::new())) else { panic!() };
     assert_eq!(after, now, "the Session stood still while its child ran");
 
@@ -3214,11 +3247,16 @@ use ezsdr_sink::CaptureWrittenPayload;
 use ezsdr_sink_capture::{CHUNK_BYTES, CaptureStore, MemKey, NotHeld, Peek, RefillPoint};
 use std::sync::mpsc;
 
-/// Samples in one chunk of the default profile's one-channel cf32 recorder; `chunks(k)` is `k` chunks of them.
-const CHUNK_SAMPLES: i64 = (CHUNK_BYTES / 8) as i64;
+/// Samples in one chunk of the default profile's one-channel sc16 recorder; `chunks(k)` is `k` chunks of them.
+const CHUNK_SAMPLES: i64 = (CHUNK_BYTES / 4) as i64;
 
 fn chunks(k: i64) -> i64 {
     CHUNK_SAMPLES * k
+}
+
+/// As `chunks`, for a recorder fed from the cf32 view (the UHD profile's, 8 bytes per sample).
+fn cf32_chunks(k: i64) -> i64 {
+    CHUNK_SAMPLES / 2 * k
 }
 
 fn capture_in_memory_on(output: &str, n: i64) -> SessionAction {
@@ -3378,7 +3416,7 @@ fn ea_10_capture_memory_defaults_and_is_echoed() {
         let artifact = memory_capture(&mut server, 100);
         let peek = store_of(&server).peek(&mem_key(&artifact.uri));
         if held {
-            assert_eq!(peek, Peek::Held { bytes: 800 }, "{cap}");
+            assert_eq!(peek, Peek::Held { bytes: 400 }, "{cap}");
         } else {
             assert_eq!(peek, Peek::NotHeld(NotHeld::Needed { bytes: 65_536, cap }), "{cap}");
         }
@@ -3413,7 +3451,7 @@ fn ea_13_a_capture_in_memory_is_read_once() {
     let artifact = memory_capture(&mut server, 100);
     assert!(artifact.uri.starts_with("mem:rec/capture_"), "{}", artifact.uri);
     let body = read(&mut server, &artifact.uri);
-    assert_eq!(body.len(), 800);
+    assert_eq!(body.len(), 400);
     assert_eq!(ContentHash::of_bytes(&body), artifact.hash, "the body is the bytes the record hashes");
     assert_eq!(data_files(&dir), 0);
     assert_eq!(data_files(&dir.join("captures")), 0, "no capture file was written");
@@ -3441,7 +3479,7 @@ fn ea_13_an_evicted_capture_is_not_held() {
         assert_eq!(ContentHash::of_bytes(&read(&mut server, &artifact.uri)), artifact.hash);
     }
     finish(&mut server);
-    // A capture never held on a sub-chunk capacity names the rounded charge, not its own 800 bytes.
+    // A capture never held on a sub-chunk capacity names the rounded charge, not its own 400 bytes.
     let temp = TempDir::new("mem-subchunk");
     let (mut server, _) = connect_cap(&temp.0, Some(65_535));
     let artifact = memory_capture(&mut server, 100);
@@ -3453,19 +3491,19 @@ fn ea_13_an_evicted_capture_is_not_held() {
 #[test]
 fn ea_13_a_capture_never_held_says_why() {
     let cap = CHUNK_BYTES as u64;
-    let n = chunks(1) + 10_000;
+    let n = chunks(2) + 10_000;
     let temp = TempDir::new("mem-never");
     let (mut server, _) = connect_cap(&temp.0, Some(cap));
     let artifact = memory_capture(&mut server, n);
     let error = read_error(&mut server, &artifact.uri);
-    assert_eq!((error.kind, error.message), (ErrorKind::NotHeld, needed_text(&artifact.uri, 196_608, cap)), "three chunks of 18 192 samples at 8 bytes");
+    assert_eq!((error.kind, error.message), (ErrorKind::NotHeld, needed_text(&artifact.uri, 196_608, cap)), "three chunks of 42 768 samples at 4 bytes");
     let (manifest, _) = finish(&mut server);
     // The record is the one a large capacity gives (P1): the same history in a second Session.
     let temp = TempDir::new("mem-never-large");
     let (mut large, _) = connect_cap(&temp.0, None);
     let reference = memory_capture(&mut large, n);
     let held = manifest.artifacts.values().flatten().next().unwrap();
-    assert_eq!((held.size_bytes, held.partial), (n as u64 * 8, false));
+    assert_eq!((held.size_bytes, held.partial), (n as u64 * 4, false));
     assert_eq!((&held.hash, held.size_bytes, &held.continuity), (&reference.hash, reference.size_bytes, &reference.continuity));
     finish(&mut large);
 }
@@ -3633,7 +3671,7 @@ fn ea_13_a_body_that_cannot_be_written_ends_the_session_through_serve() {
     let output = Arc::new(Mutex::new(Vec::new()));
     let result = serve(Cursor::new(input.into_bytes()), FailingWriter { output: output.clone(), body_next: false, body_written: 0 }, config(&temp.0));
     assert!(result.is_err(), "serve returns the write error, not an Exit: {result:?}");
-    // The frames up to the read's header, then 300 of its 800 body bytes and nothing after.
+    // The frames up to the read's header, then 300 of its 400 body bytes and nothing after.
     let output = output.lock().unwrap().clone();
     let (mut at, mut frames) = (0, Vec::new());
     let present = loop {
@@ -3649,7 +3687,7 @@ fn ea_13_a_body_that_cannot_be_written_ends_the_session_through_serve() {
         }
         at += size;
     };
-    assert_eq!(present, (800, 300), "the header named 800 bytes and 300 were written, and no later frame follows");
+    assert_eq!(present, (400, 300), "the header named 400 bytes and 300 were written, and no later frame follows");
     // `serve` dropped its server on the error: the Manifest names the client's departure and records no trailing submit.
     let manifest = written_manifest(&temp.0.join(format!("session-{}-0", std::process::id())));
     assert_eq!(manifest.termination.reason, client_disconnect());
@@ -3746,12 +3784,12 @@ fn ea_06_connect_capture_memory_is_in_the_schema() {
 fn ea_13_a_capture_in_memory_has_the_same_reply_frame_as_a_file() {
     let temp = TempDir::new("mem-frame");
     let (now, rate) = session_clock();
-    // Two receive channels in one stream: a three-chunk capture of 12 288 two-channel samples.
+    // Two receive channels in one stream: a three-chunk capture of 24 576 two-channel samples at 4 bytes.
     let initial = Some(BTreeMap::from([(
         "radio".to_owned(),
         ResourceInit { rx: vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0), ChannelRef::Number(1)], ..StreamInit::default() }], tx: Vec::new() },
     )]));
-    let n = 3 * CHUNK_BYTES as i64 / 16;
+    let n = 3 * CHUNK_BYTES as i64 / 8;
     let requests = [
         Request::Hello { protocol: 2 },
         Request::Connect { profile: None, lease: None, initial, capture_memory_bytes: None },
@@ -3813,7 +3851,8 @@ fn ramp_b(len: usize) -> Vec<u8> {
     (0..len)
         .flat_map(|k| {
             let v = (k + 1) as f32 / 4096.0;
-            (2.0 * v).to_le_bytes().into_iter().chain(v.to_le_bytes())
+            let [a, b] = on_the_sc16_grid([2.0 * v, v]);
+            a.to_le_bytes().into_iter().chain(b.to_le_bytes())
         })
         .collect()
 }
@@ -3865,8 +3904,8 @@ fn ea_13_two_recorders_share_one_capture_memory() {
         submit(&mut server, repeat_on("tx/s0"), wave_a.clone());
         submit(&mut server, repeat_on("tx/s1"), wave_b.clone());
         let (_, _, from) = status(&mut server);
-        let id_a = memory_capture_soon(&mut server, "rec", chunks(1));
-        let id_b = memory_capture_soon(&mut server, "rec2", chunks(1));
+        let id_a = memory_capture_soon(&mut server, "rec", cf32_chunks(1));
+        let id_b = memory_capture_soon(&mut server, "rec2", cf32_chunks(1));
         let artifact_a = announced_for(&mut server, id_a, from);
         let artifact_b = announced_for(&mut server, id_b, from);
         assert_ne!(artifact_a.hash, artifact_b.hash, "the precondition: the two channels carry different samples");
@@ -3886,9 +3925,9 @@ fn ea_13_two_recorders_share_one_capture_memory() {
         submit(&mut server, repeat_on("tx/s0"), wave_a);
         submit(&mut server, repeat_on("tx/s1"), wave_b);
         let (_, _, from) = status(&mut server);
-        let id_a = memory_capture_soon(&mut server, "rec", chunks(1));
+        let id_a = memory_capture_soon(&mut server, "rec", cf32_chunks(1));
         let artifact_a = announced_for(&mut server, id_a, from);
-        let id_b = memory_capture_soon(&mut server, "rec2", chunks(1));
+        let id_b = memory_capture_soon(&mut server, "rec2", cf32_chunks(1));
         let artifact_b = announced_for(&mut server, id_b, from);
         let error = read_error(&mut server, &artifact_a.uri);
         assert_eq!((error.kind, error.message), (ErrorKind::NotHeld, evicted_text(&artifact_a.uri, CHUNK_BYTES as u64)), "A was evicted by B");
@@ -3945,7 +3984,7 @@ fn ea_13_device_paced_reads_and_inserts_lose_and_duplicate_nothing() {
     // A body of two chunks, written one slice at a time: a capture is requested, waited for and announced between the slices.
     let (server_back, long) = bounded("a two-chunk paced capture", move || {
         let (_, _, from) = status(&mut server);
-        let id = memory_capture_soon(&mut server, "rec", chunks(2));
+        let id = memory_capture_soon(&mut server, "rec", cf32_chunks(2));
         let long = announced_for(&mut server, id, from);
         (server, long)
     });

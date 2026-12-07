@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use ezsdr_radio_uhd::Iq;
+use super::Cf32;
 
 use super::tone::angle_difference_deg;
 
@@ -24,13 +24,13 @@ const GUARD_TICKS: i64 = SILENCE_GUARD_US * super::MCR / 1_000_000;
 /// The repeat's waveform and its energy `sum |w|^2`.
 #[derive(Clone)]
 pub struct Wave {
-    pub w: Vec<Iq>,
+    pub w: Vec<Cf32>,
     pub norm: f64,
 }
 
 impl Wave {
     pub fn new(samples: &[(f32, f32)]) -> Wave {
-        let w: Vec<Iq> = samples.iter().map(|&(re, im)| [re, im]).collect();
+        let w: Vec<Cf32> = samples.iter().map(|&(re, im)| [re, im]).collect();
         let norm = w.iter().map(|s| f64::from(s[0]).powi(2) + f64::from(s[1]).powi(2)).sum();
         Wave { w, norm }
     }
@@ -39,21 +39,21 @@ impl Wave {
 /// The receive samples of one trial: root ticks, runs of consecutive samples `per` ticks apart, holes between them.
 #[derive(Clone)]
 pub struct Capture {
-    samples: Vec<(i64, Iq)>,
+    samples: Vec<(i64, Cf32)>,
     pub per: i64,
     /// Samples of one period of the repeat's PN.
     pub n: usize,
 }
 
 impl Capture {
-    /// `fake_ramp`: the FakeDevice's idle sample at tick `t` is `[((t / per).rem_euclid(65_536)) as f32 / 65_536.0, 0.0]` (`device.rs`'s `ramp_at`): a sample
+    /// `fake_ramp`: the FakeDevice's idle sample at tick `t` is the cf32 view of the code `(t / per) mod 65 536` as a wrapping int16, `[g(code), 0.0]` (`device.rs`'s `ramp_at`): a sample
     /// equal to it is replaced by `[0, 0]`; a transmitted sample (which replaces the ramp) is kept. Hardware passes `false`.
-    pub fn new(samples: Vec<(i64, Iq)>, per: i64, n: usize, fake_ramp: bool) -> Capture {
+    pub fn new(samples: Vec<(i64, Cf32)>, per: i64, n: usize, fake_ramp: bool) -> Capture {
         let samples = if fake_ramp {
             samples
                 .into_iter()
                 .map(|(tick, sample)| {
-                    let ramp = ((tick / per).rem_euclid(65_536)) as f32 / 65_536.0;
+                    let ramp = super::sc16::g(((tick / per).rem_euclid(65_536)) as u16 as i16);
                     (tick, if sample == [ramp, 0.0] { [0.0, 0.0] } else { sample })
                 })
                 .collect()
@@ -84,13 +84,13 @@ impl Capture {
     }
 
     /// `len` samples from `index`, when they are one run of consecutive samples.
-    fn slice(&self, index: usize, len: usize) -> Option<&[(i64, Iq)]> {
+    fn slice(&self, index: usize, len: usize) -> Option<&[(i64, Cf32)]> {
         let window = self.samples.get(index..index.checked_add(len)?)?;
         window.windows(2).all(|pair| pair[1].0 - pair[0].0 == self.per).then_some(window)
     }
 
     /// `n` consecutive samples (tick step `per`) starting at the sample nearest `tick` (`|diff| <= per/2`); `None` if they are not all in one run.
-    pub fn window(&self, tick: i64) -> Option<&[(i64, Iq)]> {
+    pub fn window(&self, tick: i64) -> Option<&[(i64, Cf32)]> {
         self.slice(self.near(tick)?, self.n)
     }
 
@@ -411,13 +411,13 @@ pub fn prestall_rf(cap: &Capture, wave: &Wave, ctl: &Control, before_tick: i64) 
 /// played periods, a DC offset, the fake's idle ramp, and holes.
 #[cfg(test)]
 pub mod synth {
-    use ezsdr_radio_uhd::Iq;
+    use super::Cf32;
 
     use super::super::{MCR, c7};
     use super::Capture;
 
     pub struct Synth {
-        samples: Vec<Option<Iq>>,
+        samples: Vec<Option<Cf32>>,
         per: i64,
         n: usize,
         c0: i64,
@@ -502,13 +502,13 @@ pub mod synth {
             self
         }
 
-        /// Adds the fake's idle ramp, `[((t / per).rem_euclid(65_536)) as f32 / 65_536.0, 0]`, in `[from, to)`.
+        /// Adds the fake's idle ramp, `[g((t / per) mod 65 536 as i16), 0]`, in `[from, to)`.
         pub fn ramp(&mut self, from: i64, to: i64) -> &mut Synth {
             let range = self.range(from, to);
             for (index, sample) in self.samples[range].iter_mut().enumerate() {
                 let tick = from + index as i64 * self.per;
                 if let Some(sample) = sample {
-                    sample[0] += ((tick / self.per).rem_euclid(65_536)) as f32 / 65_536.0;
+                    sample[0] += super::super::sc16::g(((tick / self.per).rem_euclid(65_536)) as u16 as i16);
                 }
             }
             self
@@ -678,7 +678,7 @@ mod tests {
 
     #[test]
     fn c7_rf_coverage_and_windows_across_a_hole() {
-        let samples: Vec<(i64, Iq)> = [0, 200, 400, 800, 1000].into_iter().map(|tick| (tick, [0.0, 0.0])).collect();
+        let samples: Vec<(i64, Cf32)> = [0, 200, 400, 800, 1000].into_iter().map(|tick| (tick, [0.0, 0.0])).collect();
         let cap = Capture::new(samples, PER, 2, false);
         assert!(cap.covers(0, 600) && cap.covers(100, 600), "one run spans the hole's left side");
         assert!(!cap.covers(0, 1200) && !cap.covers(600, 800), "the run ends at 600 and no sample covers 600");

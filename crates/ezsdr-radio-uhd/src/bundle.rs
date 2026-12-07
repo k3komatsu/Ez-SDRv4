@@ -449,7 +449,8 @@ impl Device for Bundle {
     }
 
     fn tx_async(&self, stream: usize, timeout: Duration) -> Result<Option<TxReport>, DeviceError> {
-        let leaf = self.stream_leaf(Dir::Tx, stream)?;
+        // A stream no leaf opened goes to leaf 0, which has no streamer for it and answers as at one leaf (UR-33: no report).
+        let leaf = self.stream_device(Dir::Tx, stream).unwrap_or(0);
         self.call(leaf, |leaf| leaf.tx_async(stream, timeout))
     }
 
@@ -938,8 +939,8 @@ mod tests {
         bundle.tx_open(3, &[0, 1]).unwrap();
         only(&spy, "tx_open 3 [0, 1]");
 
-        let one: [Iq; 1] = [[1.0, 2.0]];
-        let two: [Iq; 2] = [[3.0, 4.0], [5.0, 6.0]];
+        let one: [Iq; 1] = [[32767, 32767]];
+        let two: [Iq; 2] = [[32767, 32767], [32767, 32767]];
         let samples: [&[Iq]; 2] = [&one, &two];
         spy.clear();
         assert_eq!(bundle.tx_send(3, &samples, Some(123), true, false, Duration::from_millis(2)).unwrap(), 1, "the first slice's length");
@@ -1003,7 +1004,7 @@ mod tests {
     #[test]
     fn bundle_of_one_stamps_device_0_on_every_error() {
         let empty: [Iq; 0] = [];
-        let some: [Iq; 1] = [[1.0, 2.0]];
+        let some: [Iq; 1] = [[32767, 32767]];
         let samples: [&[Iq]; 2] = [&empty, &some];
 
         let methods = [
@@ -1324,7 +1325,7 @@ mod tests {
         b.clear();
         bundle.tx_open(3, &[2]).unwrap();
         open_routing(&a, &b, "tx_open 3 [1]", Some(1));
-        let iq: [Iq; 2] = [[1.0, 2.0], [3.0, 4.0]];
+        let iq: [Iq; 2] = [[32767, 32767], [32767, 32767]];
         let samples: [&[Iq]; 1] = [&iq];
         a.clear();
         b.clear();
@@ -1365,13 +1366,14 @@ mod tests {
         assert!(!error.lost);
         assert_eq!(error.device, None);
 
-        // A stream id no leaf has open is refused with no call; a one-leaf Bundle forwards it to its leaf.
-        for method in ["rx_start", "rx_stop", "tx_send", "tx_async"] {
+        // A stream id no leaf has open is refused with no call (`tx_async` is passed to leaf 0: the next test); a one-leaf Bundle forwards it to its leaf.
+        for method in ["rx_start", "rx_stop", "tx_send"] {
             a.clear();
             b.clear();
             let error = unopened(&bundle, method, &samples).unwrap_err();
             assert!(!error.lost, "{method}");
             assert_eq!(error.device, None, "{method}");
+            assert!(error.message.contains("UR-2") && error.message.contains("stream 99"), "{method}: {}", error.message);
             quiet(&a);
             quiet(&b);
         }
@@ -1424,6 +1426,22 @@ mod tests {
         quiet(&a);
         assert_eq!(bundle.stream_device(Dir::Rx, 5), Some(1));
         assert_eq!(bundle.stream_device(Dir::Rx, 7), Some(0));
+    }
+
+    #[test]
+    fn bundle_tx_async_on_a_stream_no_leaf_opened_reaches_leaf_0_and_tx_send_is_refused() {
+        // UR-2, UR-33: at two leaves the report read of a stream nobody opened is leaf 0's, which has no streamer for it and answers no report (as a Bundle of one does); a send on it is refused.
+        let (a, b, bundle) = two();
+        a.clear();
+        b.clear();
+        assert_eq!(bundle.tx_async(99, Duration::from_millis(1)).unwrap(), None);
+        only(&a, "tx_async 99 1ms");
+        quiet(&b);
+        a.clear();
+        let error = bundle.tx_send(99, &[], None, true, true, Duration::from_millis(1)).unwrap_err();
+        assert!(!error.lost && error.device.is_none() && error.message == "UR-2: tx stream 99 is not open on any device", "{error:?}");
+        quiet(&a);
+        quiet(&b);
     }
 
     #[test]
@@ -1674,7 +1692,6 @@ mod tests {
             "rx_start" => bundle.rx_start(99, 1),
             "rx_stop" => bundle.rx_stop(99),
             "tx_send" => bundle.tx_send(99, samples, None, true, true, Duration::from_millis(1)).map(|_| ()),
-            "tx_async" => bundle.tx_async(99, Duration::from_millis(1)).map(|_| ()),
             other => panic!("no call for {other}"),
         }
     }
@@ -1959,9 +1976,9 @@ mod tests {
     /// Every method that reaches a leaf, called once on `bundle`: its result must be a refusal and the leaves' logs must not change. `indexed`: also the `_of` methods and the routed ones of device 1.
     fn assert_every_call_refused(bundle: &Bundle, leaves: &[&Arc<RecSpy>], stream_calls: &[(&str, usize)], expected: (bool, Option<usize>, &str), indexed: bool) {
         let empty: [Iq; 0] = [];
-        let some: [Iq; 1] = [[1.0, 2.0]];
+        let some: [Iq; 1] = [[32767, 32767]];
         let samples: [&[Iq]; 2] = [&empty, &some];
-        let one: [Iq; 1] = [[1.0, 2.0]];
+        let one: [Iq; 1] = [[32767, 32767]];
         let routed: [&[Iq]; 1] = [&one];
         let before: Vec<Vec<String>> = leaves.iter().map(|leaf| leaf.log()).collect();
         let mut refused = bundle.refusals();

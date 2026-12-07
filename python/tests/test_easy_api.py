@@ -41,14 +41,40 @@ def ramp(n: int = 1000, channel: int = 0) -> np.ndarray:
     return (((k + 1) / (2 * n)) * np.exp(1j * (0.01 * k + channel))).astype(np.complex64)
 
 
+SC16_STEP = np.float32(np.uint32(0x38000100).view(np.float32))  # fl32(1/32767), written out so that a rule change turns the tests red
+
+# A capture is D(Q(.)) of a rotated D(Q(x)): each quantization is off by at most half a step, h = 0.5 / 32767 = 1.53e-5 per component, so the
+# error of one sample is at most e = 2 sqrt(2) h = 4.3e-5 in magnitude (the transmit error rotated, plus the receive error). The least-squares
+# phasor p = <x, y> / <x, x> then differs from the true one by at most e sum|x| / sum|x|^2 <= e sqrt(N) / ||x|| (Cauchy-Schwarz, N samples), and a
+# residual component is at most e plus |x|max times that, plus 1e-6 of float32 slack. Both bounds are computed from the waveform and the capture.
+SAMPLE_ERROR = 2 * np.sqrt(2) * 0.5 / 32767
+
+
 def rotation(y: np.ndarray, x: np.ndarray) -> tuple:
-    """The offset and unit phasor for a non-silent repeated ``x`` (MR-34), checked per sample."""
+    """The offset and phasor for a non-silent repeated ``x`` (MR-34), checked within the quantization bound: the residual per sample and a phasor
+    magnitude of 1 (a 0 dB loopback), so a wrong gain fails even when the residual is zero."""
     assert np.min(np.abs(y)) > 1e-6, "capture is silent"
     offset = int(np.argmin(np.abs(np.abs(x) - np.abs(y[0]))))
     shifted = np.resize(np.roll(x, -offset), y.shape)
-    phasor = y[0] / shifted[0]
-    np.testing.assert_allclose(y, shifted * phasor, atol=1e-5)
+    # A least-squares phasor over the whole capture: y[0] / shifted[0] carries one sample's quantization error into every sample.
+    phasor = np.vdot(shifted, y) / np.vdot(shifted, shifted)
+    phasor_error = SAMPLE_ERROR * np.sqrt(y.size) / np.linalg.norm(shifted)
+    assert abs(abs(phasor) - 1) <= phasor_error + 1e-6, f"phasor magnitude {abs(phasor)} is not 1 within {phasor_error}"
+    bound = SAMPLE_ERROR + np.max(np.abs(shifted)) * phasor_error + 1e-6
+    residual = y - shifted * phasor
+    assert np.max(np.abs(residual)) <= bound, f"residual {np.max(np.abs(residual))} beyond {bound}"
     return offset, phasor
+
+
+def on_grid(x: np.ndarray) -> np.ndarray:
+    """``x`` as the sc16 wire carries it (RM-2): ``D(Q(x))`` per component, independently of the Mock's code."""
+    q = np.clip(np.rint(x.view(np.float32) * np.float32(32767)), -32768, 32767).astype(np.float32)
+    return (q * SC16_STEP).view(np.complex64).reshape(x.shape)
+
+
+def d_of(raw: bytes) -> np.ndarray:
+    """The complex64 values of sc16 bytes by ``D(q) = q · fl32(1/32767)``, written here and not taken from the package (RM-2)."""
+    return (np.frombuffer(raw, dtype="<i2").astype(np.float32) * SC16_STEP).view(np.complex64)
 
 
 class EasyApi(unittest.TestCase):
@@ -66,6 +92,13 @@ class EasyApi(unittest.TestCase):
     def default_profile(self) -> dict:
         with self.connect() as sdr:
             return copy.deepcopy(sdr.profile)
+
+    def cf32_profile(self) -> dict:
+        """The default profile with its recorder fed from the cf32 view ``rx0`` (the default feeds ``rx0_sc16``, EA-9)."""
+        profile = self.default_profile()
+        profile["bindings"]["rec"]["feed"]["port"]["port"] = "rx0"
+        profile["placements"]["links"][0]["from"]["port"] = "rx0"
+        return profile
 
     def wait_for_tx_signal(self, sdr: ezsdr.Session) -> None:
         # An untimed repeat is admitted at the declared command lead, 5 ms after its Action (KC-28; RS-19's
@@ -397,7 +430,7 @@ class EasyApi(unittest.TestCase):
             "resources": {"radio": {"kind": "radio.device", "requires": {"radio.rx.c0.stream": {"kind": "eq", "value": 0}}}},
             "outputs": [{
                 "id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 1000},
-                "feed": {"port": {"component": "radio", "port": "rx0"}, "policy": "drop_oldest", "capacity": 64},
+                "feed": {"port": {"component": "radio", "port": "rx0_sc16"}, "policy": "drop_oldest", "capacity": 64},
             }],
         }
         results = []
@@ -413,6 +446,54 @@ class EasyApi(unittest.TestCase):
         children = sdr.manifest["run"]["children"]
         self.assertEqual([c["seq"] for c in children], [r.entry["seq"] for r in results])
         self.assertEqual([c["run"] for c in children], [r.manifest["run"]["id"] for r in results])
+
+    def cf32_child(self, sdr: "ezsdr.Session") -> tuple:
+        """A Spec whose output `rec` is fed from `rx0` (cf32), and the Session's profile placing that link as the Spec says (SB-25: a stale placement is refused)."""
+        spec = {
+            "version": 1,
+            "requirements": {"vocabularies": [{"id": "radio", "major": 2}, {"id": "sink", "major": 1}]},
+            "resources": {"radio": {"kind": "radio.device", "requires": {"radio.rx.c0.stream": {"kind": "eq", "value": 0}}}},
+            "outputs": [{"id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 1000},
+                          "feed": {"port": {"component": "radio", "port": "rx0"}, "policy": "drop_oldest", "capacity": 64}}],
+        }
+        profile = copy.deepcopy(sdr.profile)
+        profile["bindings"]["rec"].pop("feed", None)
+        profile["placements"]["links"][0]["from"]["port"] = "rx0"
+        return spec, profile
+
+    def test_ea_17_a_child_runs_artifact_is_read_by_the_session_and_by_its_result(self) -> None:
+        # The Session's default recorder is fed from `rx0_sc16`, the child's from `rx0`: the Session knows the view of the artifacts of a child Run it
+        # started from that child's Manifest, as `result.pieces` does; an artifact no Run of the Session owns is refused before anything is sent.
+        with self.connect() as sdr:
+            spec, profile = self.cf32_child(sdr)
+            result = sdr.run(spec, profile=profile, duration=0.01)
+            (artifact,) = result.manifest["artifacts"]["rec"]
+            self.assertEqual(artifact["size_bytes"], 1000 * 8)
+            (piece,) = sdr.pieces(artifact)
+            np.testing.assert_array_equal(piece.samples, ezsdr.samples(result.read(artifact), artifact))
+            (again,) = result.pieces(artifact)
+            np.testing.assert_array_equal(again.samples, piece.samples)
+            self.assertEqual((piece.samples.shape, result.capture("rec").shape), ((1000,), (1000,)))
+            self.assertEqual(sdr.rx.capture(100).shape, (100,), "the Session's own capture is its own view")
+            sent: list = []
+            call = sdr._connection.call
+            sdr._connection.call = lambda request, *args, **kw: (sent.append(request["op"]), call(request, *args, **kw))[1]
+            with self.assertRaises(ezsdr.Error) as raised:
+                sdr.pieces({**artifact, "uri": artifact["uri"] + ".other"})
+            self.assertIn("no request and no child Run of this Session produced it", str(raised.exception))
+            self.assertEqual(sent, [], "refused before anything is sent")
+
+    def test_ea_09_a_spec_run_on_the_default_profile_feeding_the_cf32_view_is_refused_by_the_link_placement(self) -> None:
+        # SB-25: the default profile places `radio.rx0_sc16 -> rec.in`; a Spec that feeds `rx0` has no placement there (EA-9).
+        with self.connect() as sdr:
+            spec, _ = self.cf32_child(sdr)
+            result = sdr.run(spec, duration=0.01)
+            self.assertEqual(
+                result.termination, {"kind": "failed", "stage": "plan", "reason": "SB-25: data link radio.rx0 -> rec.in has no link placement"},
+                "the child ends `failed` at the plan stage, as any Spec the placements do not cover",
+            )
+            self.assertEqual(result.manifest["artifacts"], {})
+            self.assertEqual(sdr.rx.capture(100).shape, (100,), "the Session continues")
 
     def test_ea_05_a_failed_child_preserves_the_session(self) -> None:
         # An output id needs no derived address (SB-22), so this long one is valid; its
@@ -430,7 +511,7 @@ class EasyApi(unittest.TestCase):
                 "requirements": {"vocabularies": [{"id": "radio", "major": 2}, {"id": "sink", "major": 1}]},
                 "resources": {"radio": {"kind": "radio.device", "requires": {"radio.rx.c0.stream": {"kind": "eq", "value": 0}}}},
                 "outputs": [{"id": name, "kind": "sink.capture", "params": {"sink.capture_samples": 1},
-                              "feed": {"port": {"component": "radio", "port": "rx0"}, "policy": "drop_oldest", "capacity": 64}}],
+                              "feed": {"port": {"component": "radio", "port": "rx0_sc16"}, "policy": "drop_oldest", "capacity": 64}}],
             }
             result = sdr.run(spec, profile=profile, duration=0.001)
             self.assertEqual((result.termination["kind"], result.termination["stage"]), ("failed", "run"))
@@ -471,10 +552,11 @@ class EasyApi(unittest.TestCase):
 
     def test_v58_01_the_same_script_under_another_profile(self) -> None:
         def script(sdr: ezsdr.Session) -> np.ndarray:
-            sdr.tx.repeat(ramp())
+            sdr.tx.repeat(x)
             self.wait_for_tx_signal(sdr)
             return sdr.rx.capture(2000)
 
+        x = ramp()  # off the sc16 grid: the ideal profile's capture is exactly D(Q(x)), computed here, so a bypassed receive conversion fails (a transmit-only bypass is the Rust gain-4 tests')
         with self.connect(tx={0: [0]}) as sdr:
             rotated = script(sdr)
         ideal = self.default_profile()
@@ -484,9 +566,9 @@ class EasyApi(unittest.TestCase):
         with self.connect(ideal, tx={0: [0]}) as sdr:
             self.assertEqual((len(sdr.rx_channels), len(sdr.tx_channels), len(sdr.tx_streams)), (1, 2, 2))
             exact = script(sdr)
-        rotation(rotated, ramp())
-        offset, phasor = rotation(exact, ramp())
-        self.assertEqual(phasor, 1.0, "the ideal profile draws no LO phase")
+        rotation(rotated, x)
+        offset, _ = rotation(exact, x)
+        np.testing.assert_array_equal(exact, np.resize(np.roll(on_grid(x), -offset), exact.shape), "the ideal profile draws no LO phase and adds only the sc16 quantization")
 
     # -- EA-16, EA-17
 
@@ -513,7 +595,7 @@ class EasyApi(unittest.TestCase):
             })
             self.assertEqual(entry["outcome"]["kind"], "admitted")
             event = sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], timeout=1.0)
-            self.assertEqual(event["payload"]["artifact"]["size_bytes"], 4000)
+            self.assertEqual(event["payload"]["artifact"]["size_bytes"], 2000, "500 samples of the default recorder's sc16 view, 4 bytes each")
             self.assertIn(event, sdr.events())
             self.assertIsNone(sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], timeout=0.01), "each event is returned once")
 
@@ -537,7 +619,7 @@ class EasyApi(unittest.TestCase):
 
     def test_ea_17_a_one_channel_capture_is_not_copied(self) -> None:
         # The buffer is allocated at the artifact's size before `read` is sent, the body is read into it, and the array
-        # is a view of it (EA-13, EA-17); `Session.read` still returns `bytes` (EA-16).
+        # of a recorder fed from the cf32 view is a view of it (EA-13, EA-17); `Session.read` still returns `bytes` (EA-16).
         order: list = []
         allocated: list = []
 
@@ -546,7 +628,7 @@ class EasyApi(unittest.TestCase):
             allocated.append(bytearray(size))
             return allocated[-1]
 
-        with self.connect() as sdr:
+        with self.connect(self.cf32_profile()) as sdr:
             call = sdr._connection.call
             sdr._connection.call = lambda request, *args, **kw: (order.append(request["op"]), call(request, *args, **kw))[1]
             with unittest.mock.patch.object(ezsdr.session, "_allocate", allocate):
@@ -561,6 +643,57 @@ class EasyApi(unittest.TestCase):
             read = sdr.read(kept)
             self.assertIs(type(read), bytes)
             self.assertEqual("sha256:" + hashlib.sha256(read).hexdigest(), kept["hash"])
+
+    def test_ea_17_an_sc16_capture_is_decoded_into_an_array_of_its_own(self) -> None:
+        # The default recorder is fed from `rx0_sc16` (EA-9): 4 bytes a sample are read into a buffer allocated before the read, and the array is `D` of its codes.
+        allocated: list = []
+
+        def allocate(size: int) -> bytearray:
+            allocated.append(bytearray(size))
+            return allocated[-1]
+
+        with self.connect() as sdr:
+            with unittest.mock.patch.object(ezsdr.session, "_allocate", allocate):
+                array = sdr.rx.capture(100)
+            artifact = self.written_artifact(sdr)
+            self.assertEqual((len(allocated), len(allocated[0]), artifact["size_bytes"]), (1, 400, 400))
+            self.assertEqual((array.shape, array.dtype), ((100,), np.complex64))
+            np.testing.assert_array_equal(array, d_of(allocated[0]))
+            self.assertFalse(np.shares_memory(array, np.frombuffer(allocated[0], dtype=np.uint8)), "the decoded array is not the buffer")
+            self.assertTrue(array.flags.writeable)
+
+    def test_ea_17_both_views_of_one_stream_give_the_same_capture(self) -> None:
+        # The cf32 view is D of the sc16 view's codes, sample for sample (RM-2): two recorders on one stream, one per view, captured at one instant.
+        profile = self.default_profile()
+        sc16 = copy.deepcopy(profile["bindings"]["rec"])
+        sc16["selector"]["dir"] = str(Path(self.runs) / "captures-sc16")
+        sc16["feed"]["port"]["port"] = "rx0_sc16"
+        profile["bindings"]["rec"]["feed"]["port"]["port"] = "rx0"
+        profile["bindings"]["rec_sc16"] = sc16
+        link = copy.deepcopy(profile["placements"]["links"][0])
+        profile["placements"]["links"][0]["from"]["port"] = "rx0"
+        link["to"]["component"] = "rec_sc16"
+        profile["placements"]["links"].append(link)
+        with self.connect(profile, tx={0: [0]}) as sdr:
+            sdr.tx.repeat(ramp())
+            self.wait_for_tx_signal(sdr)
+            at = sdr.after(0.01)
+            for output in ("rec", "rec_sc16"):
+                request = {"kind": "vocabulary", "ns": "sink", "verb": "capture", "target": ezsdr.Target.output(output), "at": at, "params": {"sink.capture_samples": 2000}}
+                self.assertEqual(sdr.submit(request)["outcome"]["kind"], "admitted")
+            written = [sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], timeout=1.0)["payload"]["artifact"] for _ in range(2)]
+            a16, a32 = sorted(written, key=lambda artifact: artifact["size_bytes"])
+            self.assertEqual((a32["size_bytes"], a16["size_bytes"]), (2000 * 8, 2000 * 4))
+            self.assertEqual(a32["continuity"][0]["first"], a16["continuity"][0]["first"])
+            raw16 = sdr.read(a16)
+            y32 = ezsdr.samples(sdr.read(a32), a32)
+            self.assertEqual((len(raw16), len(y32)), (2000 * 4, 2000))
+            np.testing.assert_array_equal(y32, d_of(raw16))
+            np.testing.assert_array_equal(ezsdr.samples(raw16, a16, sc16=True), y32)
+            self.assertGreater(np.abs(y32).max(), 0.1, "the capture is not silent")
+            # The Session noted the output of each raw request, and the two outputs are fed from different views.
+            np.testing.assert_array_equal(sdr.pieces(a16)[0].samples, y32)
+            np.testing.assert_array_equal(sdr.pieces(a32)[0].samples, y32)
 
     def test_ea_16_a_failed_allocation_sends_no_read(self) -> None:
         with self.connect() as sdr:
@@ -905,8 +1038,9 @@ class EasyApi(unittest.TestCase):
             event = sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], timeout=1.0)
             artifact = event["payload"]["artifact"]
             self.assertEqual(len(artifact["continuity"]), 2)
-            with self.assertRaises(ezsdr.Error):
-                ezsdr.samples(sdr.read(artifact), artifact)
+            # `CaptureGap`, not any `Error`: the length check would refuse these bytes as well, so only the gap check's own refusal answers EA-17's "one array would hide it".
+            with self.assertRaises(ezsdr.CaptureGap):
+                ezsdr.samples(sdr.read(artifact), artifact, sc16=True)
 
     def test_ea_16_rx_stop_then_start(self) -> None:
         # EA-16, RM-12, RM-21 (spec 22, VH-1, VH-6): after rx.stop() nothing starts the stream;
@@ -1811,14 +1945,18 @@ class RecorderChoice(unittest.TestCase):
     def test_ea_17_capture_needs_exactly_one_recorder(self) -> None:
         # EA-17 (spec 20, VF-1): exactly one binding fed from the radio's receive port, or
         # an Error before any request; the helper never chooses among recorders.
-        def fed(component: str) -> dict:
-            return {"feed": {"port": {"component": component, "port": "rx0"}, "policy": "drop_oldest", "capacity": 64}}
-        several = "EA-17: 2 recorders are fed from radio's receive port rx0 ['rec_a', 'rec_b']; submit sink.capture naming one"
-        none = "EA-17: no recorder is fed from radio's receive port rx0 in the Session's profile"
+        def fed(component: str, port: str = "rx0") -> dict:
+            return {"feed": {"port": {"component": component, "port": port}, "policy": "drop_oldest", "capacity": 64}}
+        several = "EA-17: 2 recorders are fed from radio's receive port rx0 or rx0_sc16 ['rec_a', 'rec_b']; submit sink.capture naming one"
+        none = "EA-17: no recorder is fed from radio's receive port rx0 or rx0_sc16 in the Session's profile"
         for bindings, error in [
             ({"rec_b": fed("radio"), "rec_a": fed("radio")}, several),
             ({"radio": {}, "rec": {"feed": None}}, none),
             ({"rec_b": fed("other"), "rec_a": fed("radio")}, None),
+            # Either view of the stream is its recorder's feed (EA-17); another stream's view is not.
+            ({"rec_b": fed("radio", "rx0_sc16"), "rec_a": fed("radio")}, several),
+            ({"rec_b": fed("other"), "rec_a": fed("radio", "rx0_sc16")}, None),
+            ({"radio": {}, "rec": fed("radio", "rx1_sc16")}, none),
         ]:
             with self.subTest(bindings=list(bindings)):
                 connection = Mock()
@@ -1849,9 +1987,61 @@ class ChildCapture(unittest.TestCase):
         t = lambda k: {"domain": domain, "ticks": k}  # noqa: E731
         whole = {"domain": domain, "channels": 1, "first": t(0), "end": t(5), "valid": [[{"start": t(0), "len": 5}]], "gaps": [], "channel_gaps": []}
         manifest = {"artifacts": {"rec": [{"id": "capture_7", "kind": "sink.capture", "continuity": [whole]}]}}  # a whole capture: only its id says it is not the output's own
-        with self.assertRaises(ezsdr.Error):
+        with self.assertRaises(ezsdr.Error) as raised:
             ezsdr.session.RunResult(session, {}, manifest, None).capture("rec")
+        self.assertEqual(str(raised.exception), "the Run wrote no artifact rec", "the refusal of the id, not of a missing feed")
         session._read_capture.assert_not_called()
+
+
+class Sc16Codes(unittest.TestCase):
+    """The sc16 view's codes and the cf32 waveform that carries them, for every one of the 65 536 codes (EA-16, EA-17, RM-2)."""
+
+    CODES = np.arange(-32768, 32768, dtype=np.int64)
+
+    def artifact(self, n: int, channels: int = 1) -> dict:
+        domain = {"node": 0, "local": 7}
+        def t(k): return {"domain": domain, "ticks": k}
+        return {"id": "rec", "continuity": [{"domain": domain, "channels": channels, "first": t(0), "end": t(n),
+                                             "valid": [[{"start": t(0), "len": n}]] * channels, "gaps": [], "channel_gaps": []}]}
+
+    def test_ea_17_every_sc16_code_reads_as_d_of_it(self) -> None:
+        # I is every code once, in order; Q is every code once, rolled by a number coprime to 65 536.
+        i, q = self.CODES, np.roll(self.CODES, 9973)
+        raw = np.stack([i, q], axis=1).astype("<i2").tobytes()
+        self.assertEqual(len(raw), 65536 * 4)
+        want = np.stack([i, q], axis=1).astype(np.float32) * SC16_STEP
+        for channels in (1, 2):
+            n = 65536 // channels
+            with self.subTest(channels=channels):
+                got = ezsdr.samples(raw, self.artifact(n, channels), sc16=True)
+                self.assertEqual((got.dtype, got.shape), (np.complex64, (n,) if channels == 1 else (2, n)))
+                flat = got.reshape(-1) if channels == 1 else got.T.reshape(-1)
+                self.assertEqual(len(flat), 65536)
+                # The bit patterns, so that a `-0.0` where `+0.0` is wanted is a failure too.
+                bits = lambda x: np.ascontiguousarray(x).view(np.uint32)  # noqa: E731
+                np.testing.assert_array_equal(bits(flat.real), bits(want[:, 0]))
+                np.testing.assert_array_equal(bits(flat.imag), bits(want[:, 1]))
+        # The bytes of an sc16 capture are not cf32's: without `sc16=True` the length says so before anything is decoded.
+        with self.assertRaises(ezsdr.Error) as raised:
+            ezsdr.samples(raw, self.artifact(65536))
+        self.assertIn("accounts for 524288 bytes of cf32, there are 262144", str(raised.exception))
+        # And the other way, which a decoder would read without a sound: cf32 bytes (8 a sample) read as sc16 are twice the continuity's, and the half it
+        # would take is not what the capture holds.
+        cf32 = np.arange(1000, dtype=np.complex64).tobytes()
+        with self.assertRaises(ezsdr.Error) as raised:
+            ezsdr.samples(cf32, self.artifact(1000), sc16=True)
+        self.assertIn("accounts for 4000 bytes of sc16, there are 8000", str(raised.exception))
+
+    def test_ea_16_a_waveform_of_q_over_32767_is_sent_as_code_q(self) -> None:
+        # A sample `q / 32767` of an integer code `q` is sent as the cf32 value whose code is `q` (EA-16): the float32 the waveform's bytes hold,
+        # quantized by `Q(x) = clamp(rne(fl32(x · 32767)), -32768, 32767)` (RM-2, written here), is `q`. Through `Q` directly: the Mock's loopback
+        # rotates a waveform by LO phases a client cannot set (MR-34), so it cannot return all the codes unchanged.
+        x = np.stack([self.CODES / 32767.0, np.roll(self.CODES, 9973) / 32767.0], axis=1)
+        sent = np.frombuffer(ezsdr.waveform(x[:, 0] + 1j * x[:, 1])[1], dtype="<f4").reshape(-1, 2)
+        self.assertEqual(sent.shape, (65536, 2))
+        codes = np.clip(np.rint(sent * np.float32(32767)), -32768, 32767)
+        np.testing.assert_array_equal(codes[:, 0], self.CODES)
+        np.testing.assert_array_equal(codes[:, 1], np.roll(self.CODES, 9973))
 
 
 class SampleValidity(unittest.TestCase):
@@ -1863,14 +2053,17 @@ class SampleValidity(unittest.TestCase):
         def artifact(channels: int) -> dict:
             return {"id": "rec", "continuity": [{"domain": domain, "channels": channels, "first": t(0), "end": t(5),
                                                  "valid": [[{"start": t(0), "len": 5}]] * channels, "gaps": [], "channel_gaps": []}]}
-        two = bytearray(np.arange(10, dtype=np.complex64).tobytes())
+        values = np.arange(10, dtype=np.complex64)
+        two = bytearray(values.tobytes())
         got = ezsdr.samples(two, artifact(2))
         self.assertEqual(got.shape, (2, 5))
+        np.testing.assert_array_equal(got, [values[0::2], values[1::2]])  # channel c is every second sample from c
         self.assertTrue(got.flags.c_contiguous)
         self.assertFalse(np.shares_memory(got, np.frombuffer(two, dtype=np.uint8)))
         one = bytes(np.arange(5, dtype=np.complex64).tobytes())
         got = ezsdr.samples(one, artifact(1))
         self.assertEqual(got.shape, (5,))
+        np.testing.assert_array_equal(got, np.arange(5, dtype=np.complex64))
         self.assertTrue(got.flags.writeable)
         self.assertFalse(np.shares_memory(got, np.frombuffer(one, dtype=np.uint8)))
 
@@ -1925,14 +2118,14 @@ class SampleValidity(unittest.TestCase):
         # read as one shape; the channel count of its maps must be one.
         domain = {"node": 0, "local": 7}
         def t(k): return {"domain": domain, "ticks": k}
-        data = np.arange(6, dtype=np.complex64).tobytes()
+        data = np.arange(2, dtype=np.complex64).tobytes()  # the first map's two one-channel samples: only the channel count refuses it, not the length
         one = {"domain": domain, "channels": 1, "first": t(0), "end": t(2),
                "valid": [[{"start": t(0), "len": 2}]], "gaps": [], "channel_gaps": []}
         two = {"domain": domain, "channels": 2, "first": t(0), "end": t(2),
                "valid": [[{"start": t(0), "len": 2}], [{"start": t(0), "len": 2}]],
                "gaps": [], "channel_gaps": []}
         artifact = {"id": "rec", "continuity": [one, two]}
-        with self.assertRaises(ezsdr.Error):
+        with self.assertRaises(ezsdr.CaptureGap):
             ezsdr.samples(data, artifact)
 
 

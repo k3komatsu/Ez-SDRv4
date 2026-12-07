@@ -281,9 +281,9 @@
   "id": "P02",
   "name": "EA-17 captured frames not transposed",
   "file": "python/ezsdr/session.py",
-  "old": "frames = np.frombuffer(data, dtype=\"<c8\").reshape(-1, channels).T",
-  "new": "frames = np.frombuffer(data, dtype=\"<c8\").reshape(channels, -1)",
-  "python": "test_easy_api.EasyApi.test_ea_17_two_channels_round_trip"
+  "old": "flat = np.frombuffer(buffer, dtype=\"<c8\", count=n * channels, offset=offset).reshape(n, channels)",
+  "new": "flat = np.frombuffer(buffer, dtype=\"<c8\", count=n * channels, offset=offset).reshape(channels, n)",
+  "python": "test_easy_api.SampleValidity.test_ea_17_a_channel_count_decides_the_copy"
  },
  {
   "id": "P03",

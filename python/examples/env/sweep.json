@@ -1,0 +1,7 @@
+{
+  "about": "sweep.py: no transmitter in a Spec Run, so what the receiver hears is its own noise, -40 dBFS at 0 dB gain.",
+  "environment": {
+    "sim.channel": {"noise_dbfs": {"radio": -40}}
+  },
+  "expect": {"noise_dbfs": -40}
+}

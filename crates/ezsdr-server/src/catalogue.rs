@@ -300,7 +300,7 @@ pub fn default_profile(dir: &str) -> serde_json::Value {
             "rec": {
                 "module": { "id": SINK, "version": { "major": 1, "minor": 2, "patch": 0 } },
                 "selector": { "dir": dir },
-                "feed": { "port": { "component": "radio", "port": "rx0" }, "policy": "drop_oldest", "capacity": 64 }
+                "feed": { "port": { "component": "radio", "port": "rx0_sc16" }, "policy": "drop_oldest", "capacity": 64 }
             },
             "sim": {
                 "module": { "id": AUTHORITY, "version": { "major": 1, "minor": 0, "patch": 0 } },
@@ -311,7 +311,7 @@ pub fn default_profile(dir: &str) -> serde_json::Value {
         "placements": {
             "links": [{
                 "link": { "id": LINK, "version": { "major": 1, "minor": 0, "patch": 0 } },
-                "from": { "component": "radio", "port": "rx0" },
+                "from": { "component": "radio", "port": "rx0_sc16" },
                 "to": { "component": "rec", "port": "in" }
             }]
         },

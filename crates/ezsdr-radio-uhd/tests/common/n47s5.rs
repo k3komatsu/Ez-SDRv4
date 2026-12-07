@@ -88,12 +88,12 @@ fn book_stop(run: &mut Run, lateness: &mut iii::Lateness) -> Result<LogEntry, Ru
 
 /// The `rec` capture of a Manifest as root-tick samples. Each run of valid samples keeps its own first instant (SC-30): a hole stays
 /// a hole, and no sample after it is placed as if the hole were not there.
-pub fn captured_samples(manifest: &Manifest) -> Vec<(i64, Iq)> {
+pub fn captured_samples(manifest: &Manifest) -> Vec<(i64, crate::common::Cf32)> {
     let (origin, per) = rx_clock(manifest);
     let artifact = capture_of(manifest, "rec");
     let map = &artifact.continuity[0];
     let spans: Vec<(i64, usize)> = map.valid[0].iter().map(|segment| (origin + segment.start.ticks_in(map.domain).unwrap() * per, segment.len as usize)).collect();
-    let samples: Vec<Iq> = read_capture(&artifact, 1).remove(0).into_iter().map(|(re, im)| [re, im]).collect();
+    let samples: Vec<crate::common::Cf32> = read_capture(&artifact, 1).remove(0).into_iter().map(|(re, im)| [re, im]).collect();
     iii::span_samples(&samples, &spans, per).expect("the capture holds the samples its continuity map names")
 }
 

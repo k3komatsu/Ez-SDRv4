@@ -535,7 +535,7 @@ fn e2b_c6_provider_stop_during_a_refused_configure_reports_the_refusal_once() {
 
 #[test]
 fn e2b_c8_a_receipt_between_a_refused_configure_s_mark_and_its_drop_is_refused() {
-    let mut rig = control_rig(vec![vec![[0.25, 0.0]; 4], vec![[0.5, 0.0]; 1]], vec![FakeFault::TxApplyRefused(0, F2)]);
+    let mut rig = control_rig(vec![vec![[8192, 0]; 4], vec![[16384, 0]; 1]], vec![FakeFault::TxApplyRefused(0, F2)]);
     book_frequency(&mut rig.control, &rig.core, 1, F2);
     book_burst_on(&mut rig.control, &rig.core, 2, 0, rig.clock, 20_000, &rig.waves[0], false, LatePolicy::SendAsapAndFlag);
     let SwitchRig { core, device, time, events, control, mut tx, clock, waves, _guard } = rig;

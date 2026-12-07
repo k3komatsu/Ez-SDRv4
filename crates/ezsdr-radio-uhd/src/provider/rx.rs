@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration as Wall, Instant};
 
-use ezsdr_hostmem::{HOST_MEMORY, HostPool, write_cf32};
-use ezsdr_kernel::contract::DataContractId;
+use ezsdr_hostmem::{HOST_MEMORY, HostPool, dequantize, write_cf32, write_sc16};
 use ezsdr_kernel::event::{EventKind, Severity};
 use ezsdr_kernel::module_api::StopMode;
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, Direction, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{Rational, SampleClockHandle, TimePoint};
+use ezsdr_radio::channels::RxView;
 use ezsdr_radio::kinds;
 use ezsdr_radio::payloads::{AlignmentErrorPayload, LateCommandPayload, RxOverflowCause};
 use ezsdr_radio::rx_link::{self, LossReport};
@@ -130,6 +130,8 @@ pub(crate) struct Rx {
     /// The earliest origin of a planned segment not yet begun.
     from: i64,
     pool: HostPool,
+    /// The sc16 view's blocks come from this pool (RM-2); it is filled only when that view has a link.
+    pool16: HostPool,
     /// The device's host clock (plan 30 §4.3): the UR-29 silence monitor, the idle wait and
     /// the stall run on it; `started` is real, for the `host_delay_ms` diagnostic only.
     host: HostClock,
@@ -151,6 +153,7 @@ impl Rx {
     pub fn new(core: Arc<Core>, k: usize, cmds: Receiver<RxCmd>, first: Option<(SampleClockHandle, Channels, i64)>, stall: Option<(Wall, Wall)>) -> Rx {
         let channels = first.as_ref().map_or(Channels::first(0), |(_, channels, _)| *channels);
         let pool = HostPool::new(core.block_len * channels.count().max(1) as usize * 8);
+        let pool16 = HostPool::new(core.block_len * channels.count().max(1) as usize * RxView::Sc16.bytes_per_sample() as usize);
         let stream = first.map(|(handle, channels, t0)| {
             let clock = Clock { domain: handle.id(), origin: t0, n: handle.root_ticks_per_tick().num() as i64 };
             Stream::new(clock, handle, channels, core.device.rx_packet_samples(k), None)
@@ -181,6 +184,7 @@ impl Rx {
             k,
             cmds,
             pool,
+            pool16,
             host,
             started: Instant::now(),
             last_samples: now,
@@ -490,6 +494,7 @@ impl Rx {
             Ok(handle) => {
                 let clock = Clock { domain: handle.id(), origin, n: next.n() };
                 self.pool = HostPool::new(self.core.block_len * channels.count().max(1) as usize * 8);
+                self.pool16 = HostPool::new(self.core.block_len * channels.count().max(1) as usize * RxView::Sc16.bytes_per_sample() as usize);
                 self.stream = Some(Stream::new(clock, handle, channels, self.core.device.rx_packet_samples(self.k), self.last_stop.take()));
                 let mut streams = lock(&self.core.streams);
                 streams.started(key, origin, next.segment.config);
@@ -748,13 +753,6 @@ impl Rx {
             let flags = if lost.is_some() { BlockFlags::GAP_BEFORE } else { BlockFlags::NONE } | stream.carry.flags;
             let channels = stream.channels.count().max(1) as usize;
             let n = len as usize;
-            let bytes = self.pool.fill(channels * n * 8, |buffer| {
-                for (c, channel) in samples.iter().take(channels).enumerate() {
-                    for (i, sample) in channel.iter().take(n).enumerate() {
-                        write_cf32(buffer, n, c, i, sample[0], sample[1]);
-                    }
-                }
-            });
             let header = BlockHeader {
                 first_sample_time: TimePoint::new(clock.domain, k),
                 len: len as u32,
@@ -763,26 +761,45 @@ impl Rx {
                 valid: ChannelMask::full(channels as u16),
                 flags,
                 lost,
-                contract: DataContractId::parse("ezsdr.stream.cf32").expect("cf32"),
+                contract: RxView::Cf32.contract(),
             };
-            // RM-38: a `Full` is a discard, not a drop; a block that could not be built is no discard either.
-            let mut full = false;
-            match SampleBlock::new_host(header, HOST_MEMORY, bytes, 8) {
-                Ok(block) => {
-                    let block = Arc::new(block);
-                    for link in self.core.links(self.k) {
-                        match link.publish(block.clone()) {
-                            PublishOutcome::Accepted => {}
-                            PublishOutcome::Full => full = true,
-                            _ => self.core.stat("link_drops_seen", 1),
+            // RM-2: each linked view gets its own block from the same device codes: sc16 is the codes, cf32 is `D` of them, computed only when that view is linked.
+            // RM-38: a `Full` on either view is a discard, not a drop; a block that could not be built is no discard either.
+            let (mut full, mut built, mut refused) = (false, false, None);
+            if !self.core.links(self.k).is_empty() {
+                let bytes = self.pool.fill(channels * n * RxView::Cf32.bytes_per_sample() as usize, |buffer| {
+                    for (c, channel) in samples.iter().take(channels).enumerate() {
+                        for (i, sample) in channel.iter().take(n).enumerate() {
+                            write_cf32(buffer, n, c, i, dequantize(sample[0]), dequantize(sample[1]));
                         }
                     }
-                    if !full {
-                        self.core.stat("rx_blocks", 1);
-                        self.core.stat("rx_samples", len);
-                    }
+                });
+                match publish_view(&self.core, header.clone(), bytes, RxView::Cf32, self.core.links(self.k)) {
+                    Ok(discarded) => (built, full) = (true, full | discarded),
+                    Err(error) => refused = Some(error),
                 }
-                Err(error) => self.core.timing(json!({ "what": "rx_block_refused", "error": error.to_string() })),
+            }
+            if !self.core.links16(self.k).is_empty() {
+                let bytes = self.pool16.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize, |buffer| {
+                    for (c, channel) in samples.iter().take(channels).enumerate() {
+                        for (i, sample) in channel.iter().take(n).enumerate() {
+                            write_sc16(buffer, n, c, i, sample[0], sample[1]);
+                        }
+                    }
+                });
+                let header = BlockHeader { contract: RxView::Sc16.contract(), ..header };
+                match publish_view(&self.core, header, bytes, RxView::Sc16, self.core.links16(self.k)) {
+                    Ok(discarded) => (built, full) = (true, full | discarded),
+                    Err(error) => refused = refused.or(Some(error)),
+                }
+            }
+            if let Some(error) = refused {
+                // One row per block, whichever views could not build it.
+                self.core.timing(json!({ "what": "rx_block_refused", "error": error }));
+            }
+            if built && !full {
+                self.core.stat("rx_blocks", 1);
+                self.core.stat("rx_samples", len);
             }
             if full {
                 self.core.stat(rx_link::DISCARDED_STAT, len);
@@ -822,6 +839,28 @@ impl Rx {
             self.try_end();
         }
     }
+}
+
+impl Rx {
+    /// The slots each view's pool holds so far, `(cf32, sc16)`: a view no link takes is never filled (RM-2).
+    #[cfg(test)]
+    pub(super) fn pool_slots(&self) -> (usize, usize) {
+        (self.pool.slots(), self.pool16.slots())
+    }
+}
+
+/// Publishes one view's block to that view's links (UR-17): whether a link answered `Full` (RM-38), or why the block could not be built; any other refusal is a counted drop.
+fn publish_view(core: &Core, header: BlockHeader, bytes: Arc<[u8]>, view: RxView, links: &[Arc<dyn ezsdr_kernel::stream::DataLink>]) -> Result<bool, String> {
+    let block = Arc::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, view.bytes_per_sample()).map_err(|error| error.to_string())?);
+    let mut full = false;
+    for link in links {
+        match link.publish(block.clone()) {
+            PublishOutcome::Accepted => {}
+            PublishOutcome::Full => full = true,
+            _ => core.stat("link_drops_seen", 1),
+        }
+    }
+    Ok(full)
 }
 
 /// RM-16: the first sample no accepted block carries, as the bookings read it (`Streams`' floor), which a block being published and discarded may move (SC-20a).
@@ -890,11 +929,16 @@ mod tests {
     }
 
     fn link() -> Arc<dyn ezsdr_kernel::stream::DataLink> {
+        link_of(RxView::Cf32)
+    }
+
+    /// A link on `view`'s port with its contract (RM-2).
+    fn link_of(view: RxView) -> Arc<dyn ezsdr_kernel::stream::DataLink> {
         let decl = ezsdr_kernel::stream::DataLinkDecl {
             id: ezsdr_kernel::id::DataLinkId::local(0),
             from: ezsdr_kernel::contract::PortRef { component: ezsdr_kernel::spec::Ident::parse("radio").unwrap(), port: ezsdr_kernel::spec::Ident::parse("rx").unwrap() },
             to: ezsdr_kernel::contract::PortRef { component: ezsdr_kernel::spec::Ident::parse("rec").unwrap(), port: ezsdr_kernel::spec::Ident::parse("in").unwrap() },
-            contract: DataContractId::parse("ezsdr.stream.cf32").unwrap(),
+            contract: view.contract(),
             policy: BackPressure::DropOldest,
             capacity: 16,
         };
@@ -1431,7 +1475,7 @@ mod tests {
     }
 
     fn samples(first_tick: i64, n: usize) -> RxRecv {
-        RxRecv::Samples { first_tick, samples: vec![vec![[0.0, 0.0]; n]] }
+        RxRecv::Samples { first_tick, samples: vec![vec![[0, 0]; n]] }
     }
 
     fn received(link: &Arc<dyn ezsdr_kernel::stream::DataLink>) -> Vec<(ClockDomainId, i64, u32)> {
@@ -1529,7 +1573,7 @@ mod tests {
             for report in reports {
                 rx.receive(report);
             }
-            rx.receive(RxRecv::Samples { first_tick: clock.instant(2), samples: vec![vec![[0.0, 0.0]; 2]; 2] });
+            rx.receive(RxRecv::Samples { first_tick: clock.instant(2), samples: vec![vec![[0, 0]; 2]; 2] });
             let block = link.receive().expect("the block after the reports").0;
             assert_eq!((block.header().flags, block.header().lost), (flags, Some(2)));
             assert_eq!(block.header().valid, ezsdr_kernel::stream::ChannelMask::full(2), "a whole-stream gap");
@@ -1562,7 +1606,7 @@ mod tests {
         // samples at `[c · len, (c + 1) · len)`. Every sample carries its own value, so a
         // channel/index swap, a frozen index or a reversed order inside a channel moves one.
         let value = |channel: usize, index: usize| {
-            let v = 10.0 * channel as f32 + index as f32 + 1.0;
+            let v = (10 * channel + index + 1) as i16;
             [v, -v]
         };
         let link = link();
@@ -1575,8 +1619,159 @@ mod tests {
         for channel in 0..2 {
             for index in 0..3 {
                 let [re, im] = value(channel, index);
-                assert_eq!(ezsdr_hostmem::read_cf32(bytes, 3, channel, index), (re, im), "channel {channel}, sample {index}");
+                assert_eq!(ezsdr_hostmem::read_cf32(bytes, 3, channel, index), (ezsdr_hostmem::dequantize(re), ezsdr_hostmem::dequantize(im)), "channel {channel}, sample {index}");
             }
+        }
+    }
+
+    /// The cf32 view of the device's codes, bit for bit (#74 S3b): `fl32(1/32767)` is written here, not taken from hostmem.
+    const SCALE: f32 = f32::from_bits(0x3800_0100);
+
+    #[test]
+    fn ur_17_n74_the_cf32_view_is_dequantize_of_the_device_codes() {
+        // Every code q (re = q, im = !q, which differs from q) goes through `receive` and comes out as `q * SCALE` in the published block, by its bits.
+        let link = link();
+        let (core, _, _, _) = super::super::test_support::rig_with_links(vec![link.clone()]);
+        let (mut rx, clock) = rx(&core, 1);
+        let codes: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+        let mut seen: Vec<(f32, f32)> = Vec::new();
+        for (piece, chunk) in codes.chunks(2_000).enumerate() {
+            let samples = vec![chunk.iter().map(|&q| [q, !q]).collect::<Vec<_>>()];
+            rx.receive(RxRecv::Samples { first_tick: clock.instant((piece * 2_000) as i64), samples });
+            while let Some((block, _)) = link.receive() {
+                let (len, bytes) = (block.header().len as usize, block.host_bytes().expect("a host block"));
+                assert_eq!(block.header().first_sample_time, TimePoint::new(clock.domain, (seen.len()) as i64), "the block's first sample time");
+                seen.extend((0..len).map(|i| ezsdr_hostmem::read_cf32(bytes, len, 0, i)));
+            }
+        }
+        assert_eq!(seen.len(), codes.len(), "every sample was published");
+        for (&q, &(re, im)) in codes.iter().zip(&seen) {
+            assert_eq!((re.to_bits(), im.to_bits()), ((q as f32 * SCALE).to_bits(), (!q as f32 * SCALE).to_bits()), "code {q}");
+        }
+        // The edges, literally: -1.0000305 is reachable; the view is not clamped to [-1, 1] and not scaled by 1/32768.
+        let literal = |q: i16| codes.iter().position(|&c| c == q).map(|i| seen[i].0.to_bits()).unwrap();
+        assert_eq!([-32768, -32767, -1, 0, 1, 16384, 32767].map(literal), [0xBF80_0100, 0xBF80_0000, 0xB800_0100, 0x0000_0000, 0x3800_0100, 0x3F00_0100, 0x3F80_0000]);
+    }
+
+    /// Channel `channel`'s device code at sample `index`: the extremes first (rotated per channel, so a channel swap moves them), then a walk of its own per channel; the imaginary part is the bitwise
+    /// complement, which differs from the real part for every code.
+    fn code_at(channel: usize, index: usize) -> [i16; 2] {
+        let extremes = [i16::MIN, i16::MAX, -1, 0, 1];
+        let re = if index < 5 { extremes[(index + 2 * channel) % 5] } else { ((index * 7_919 + channel * 12_345) % 65_536) as u16 as i16 };
+        [re, !re]
+    }
+
+    /// A block of `n` samples of `channels` channels from `code_at`.
+    fn coded(first_tick: i64, channels: usize, n: usize) -> RxRecv {
+        RxRecv::Samples { first_tick, samples: (0..channels).map(|channel| (0..n).map(|index| code_at(channel, index)).collect()).collect() }
+    }
+
+    #[test]
+    fn ur_17_n74_s2_both_views_are_one_device_read() {
+        // RM-2, UR-17: one device read of two channels gives one block per linked view, with one header but the contract: the sc16 view's bytes are the device's codes, planar, I then Q, little-endian, and the
+        // cf32 view's are `code * SCALE`; both are written out here (`to_le_bytes`), not read through hostmem. n = 1 500 is above half the nominal block (`block_len / 2`) and below it, so a view built at 8 bytes per sample
+        // overflows the sc16 slot and fails the Kernel's size check, a plane stride taken from `block_len` instead of `n` shows other bytes, and one built from the wrong pool or the wrong bytes shows other bytes.
+        let (cf32, sc16) = (link_of(RxView::Cf32), link_of(RxView::Sc16));
+        let (core, _device, _time, events) = super::super::test_support::rig_with_views(vec![cf32.clone()], vec![sc16.clone()]);
+        let (mut rx, clock) = rx(&core, 2);
+        let n = 1_500;
+        assert!(n > core.block_len / 2 && n < core.block_len);
+        rx.receive(coded(clock.origin, 2, n));
+        let (wide, narrow) = (cf32.receive().expect("a cf32 block").0, sc16.receive().expect("an sc16 block").0);
+        assert!(cf32.receive().is_none() && sc16.receive().is_none(), "one block per view");
+        let (hw, hn) = (wide.header(), narrow.header());
+        assert_eq!((hw.contract.as_str(), hn.contract.as_str()), ("ezsdr.stream.cf32", "ezsdr.stream.sc16"));
+        assert_eq!((hw.len as usize, hw.channels), (n, 2));
+        assert_eq!(&BlockHeader { contract: hw.contract.clone(), ..hn.clone() }, hw, "the views' headers differ in the contract alone");
+        let (wide_bytes, narrow_bytes) = (wide.host_bytes().expect("a host block"), narrow.host_bytes().expect("a host block"));
+        assert!(wide_bytes.len() >= 2 * n * 8 && narrow_bytes.len() >= 2 * n * 4, "each view's bytes hold its samples");
+        for channel in 0..2 {
+            for index in 0..n {
+                let [re, im] = code_at(channel, index);
+                let at = (channel * n + index) * 4;
+                assert_eq!(narrow_bytes[at..at + 4], [re.to_le_bytes(), im.to_le_bytes()].concat(), "sc16 channel {channel} sample {index}");
+                let at = (channel * n + index) * 8;
+                assert_eq!(wide_bytes[at..at + 8], [(f32::from(re) * SCALE).to_le_bytes(), (f32::from(im) * SCALE).to_le_bytes()].concat(), "cf32 channel {channel} sample {index}");
+            }
+        }
+        let stats = lock(&core.rec).stats.clone();
+        assert_eq!((stats["rx_blocks"], stats["rx_samples"], stats["link_drops_seen"]), (1, n as i64, 0), "the stream's counts, once per block whatever the number of linked views");
+        assert!(drained(&events).is_empty());
+    }
+
+    #[test]
+    fn ur_17_n74_s2_each_view_is_one_block_shared_by_its_links() {
+        // RM-2, UR-17, SC-22: with two links on each view, the two cf32 links hold the very same block (one construction, one `D` pass), the two sc16 links hold another, and the two differ: a build per
+        // link, or a cf32 block handed to the sc16 links, breaks the pointer identity. A drop-class link that discards its copy is the link's cost, which no row claims.
+        let (cf, sc) = ([link_of(RxView::Cf32), link_of(RxView::Cf32)], [link_of(RxView::Sc16), link_of(RxView::Sc16)]);
+        let (core, _device, _time, _events) = super::super::test_support::rig_with_views(cf.to_vec(), sc.to_vec());
+        let (mut rx, clock) = rx(&core, 1);
+        rx.receive(coded(clock.origin, 1, 2_000));
+        let take = |link: &Arc<dyn ezsdr_kernel::stream::DataLink>| link.receive().expect("a block").0;
+        let (a, b, c, d) = (take(&cf[0]), take(&cf[1]), take(&sc[0]), take(&sc[1]));
+        assert!(Arc::ptr_eq(&a, &b), "one cf32 block for both cf32 links");
+        assert!(Arc::ptr_eq(&c, &d), "one sc16 block for both sc16 links");
+        assert!(!Arc::ptr_eq(&a, &c) && a.host_bytes().unwrap().as_ptr() != c.host_bytes().unwrap().as_ptr(), "the views are two blocks over two buffers");
+        assert_eq!((a.header().contract.as_str(), c.header().contract.as_str()), ("ezsdr.stream.cf32", "ezsdr.stream.sc16"));
+    }
+
+    #[test]
+    fn n74_s2_an_unlinked_view_uses_no_pool() {
+        // RM-2, UR-17: each view has a pool of its own, filled only when that view has a link. Every block is taken and dropped before the next, so a pool reuses its one slot over the Run: only cf32 `(1, 0)`,
+        // only sc16 `(0, 1)`, both `(1, 1)`; a shared pool would show 2 slots with both linked, a filled unlinked view 1 where 0 is asserted.
+        for (links, links16, expected) in [(1, 0, (1, 0)), (0, 1, (0, 1)), (1, 1, (1, 1))] {
+            let cf: Vec<_> = (0..links).map(|_| link_of(RxView::Cf32)).collect();
+            let sc: Vec<_> = (0..links16).map(|_| link_of(RxView::Sc16)).collect();
+            let (core, _device, _time, _events) = super::super::test_support::rig_with_views(cf.clone(), sc.clone());
+            let (mut rx, clock) = rx(&core, 1);
+            for block in 0..3 {
+                rx.receive(coded(clock.instant(block * 2_000), 1, 2_000));
+                for link in cf.iter().chain(&sc) {
+                    assert!(link.receive().is_some(), "block {block} reached a link");
+                }
+            }
+            assert_eq!(rx.pool_slots(), expected, "{links} cf32 and {links16} sc16 links");
+        }
+    }
+
+    #[test]
+    fn ur_17_n74_s2_a_gap_is_the_same_on_both_views_and_one_event() {
+        // RM-2, RM-17, UR-20: an overrun report and the block that resumes after it: both views' blocks carry the same `GAP_BEFORE | RESTARTED` and `lost`, the loss makes one `RX_OVERFLOW`, and the stream counts one block.
+        let (cf32, sc16) = (link_of(RxView::Cf32), link_of(RxView::Sc16));
+        let (core, _device, _time, events) = super::super::test_support::rig_with_views(vec![cf32.clone()], vec![sc16.clone()]);
+        let (mut rx, clock) = rx(&core, 1);
+        rx.receive(RxRecv::Overflow { out_of_sequence: false });
+        rx.receive(samples(clock.instant(5_000), 2_000));
+        let (wide, narrow) = (delivered(&*cf32), delivered(&*sc16));
+        assert_eq!(wide, [(clock.domain, 5_000, 2_000, BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, Some(5_000))]);
+        assert_eq!(narrow, wide, "the sc16 view's block has the cf32 view's time, length, flags and loss");
+        let got = drained(&events);
+        assert_eq!(of_kind(&got, kinds::RX_OVERFLOW).len(), 1, "one loss, one event: {got:?}");
+        assert_eq!(lock(&core.rec).stats["rx_blocks"], 1, "one block of the stream, not one per view");
+    }
+
+    #[test]
+    fn ur_17_n74_s2_a_block_the_views_cannot_build_is_one_refusal_row() {
+        // UR-17, SC-16a: a receive block that carries `LATE` is refused by the Kernel's block check; both views build one header (a view differs only in the contract), so with both linked each refuses, and
+        // the stream writes ONE `rx_block_refused` row for the block, not one per view; with one view linked, one row. Nothing is published or counted, and the refusal is no discard.
+        for (links, links16, name) in [(1, 0, "cf32 only"), (0, 1, "sc16 only"), (1, 1, "both views")] {
+            let cf: Vec<_> = (0..links).map(|_| link_of(RxView::Cf32)).collect();
+            let sc: Vec<_> = (0..links16).map(|_| link_of(RxView::Sc16)).collect();
+            let (core, _device, _time, events) = super::super::test_support::rig_with_views(cf.clone(), sc.clone());
+            let (mut rx, clock) = rx(&core, 1);
+            rx.stream.as_mut().expect("the stream runs").carry.flags = BlockFlags::LATE;
+            rx.receive(samples(clock.origin, 2_000));
+            assert!(cf.iter().chain(&sc).all(|link| link.receive().is_none()), "{name}: nothing was published");
+            let rows: Vec<_> = lock(&core.rec).timing.iter().filter(|row| row["what"] == "rx_block_refused").cloned().collect();
+            assert_eq!(rows.len(), 1, "{name}: one row for one block: {rows:?}");
+            assert!(rows[0]["error"].as_str().is_some_and(|error| error.contains("LATE")), "{name}: {rows:?}");
+            let stats = lock(&core.rec).stats.clone();
+            assert_eq!(
+                (stats.get("rx_blocks").copied().unwrap_or(0), stats.get("rx_link_discarded_samples").copied().unwrap_or(0)),
+                (0, 0),
+                "{name}: a refused block is neither counted nor a discard"
+            );
+            assert!(drained(&events).is_empty(), "{name}");
         }
     }
 

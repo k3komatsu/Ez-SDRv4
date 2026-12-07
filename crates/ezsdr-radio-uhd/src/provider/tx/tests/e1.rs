@@ -90,7 +90,7 @@ pub(super) fn shutdown(rig: SwitchRig) -> (Arc<Core>, Arc<EventCollector>) {
 }
 
 fn q1_slots_check(rig: &SwitchRig, slots: &o::Slots, from: i64, to: i64) -> Option<i64> {
-    let seen = rig.device.transmitted(rig.clock.instant(from), (to - from) as usize);
+    let seen = cf32_seen(rig.device.transmitted(rig.clock.instant(from), (to - from) as usize));
     slots.check(from, to, &|k| seen[(k - from) as usize]).unwrap_or_else(|error| panic!("{error}: {:?}", rig.device.calls()))
 }
 
@@ -98,7 +98,7 @@ fn q1_slots_check(rig: &SwitchRig, slots: &o::Slots, from: i64, to: i64) -> Opti
 fn e1_q1_a_stop_is_read_between_the_booking_before_it_and_the_one_after_it() {
     // A (12 000 samples from 10 000) is cut by the Stop at 11 ms; H3 (40 000) was booked before the Stop; R (30 000) after it. All three
     // receipts are read together, in receipt order: H3 gets the Stop's note and R plays whole.
-    let mut rig = switch_rig(vec![o::ramp(5, 12_000), o::ramp(6, 200), o::ramp(3, 300)]);
+    let mut rig = switch_rig(vec![ramp(5, 12_000), ramp(6, 200), ramp(3, 300)]);
     book(&mut rig, 1, 0, 10_000);
     book(&mut rig, 2, 2, 40_000);
     run(&mut rig, 0, 10);
@@ -276,7 +276,7 @@ fn e1_q7_a_stop_received_while_a_configure_refuses_its_burst() {
 fn e1_q8_provider_stop_closes_the_open_burst_at_the_next_turn() {
     // A (12 000 samples from 10 000) is open and X (40 000) is held when the Run ends; the owner's next pass closes A at its handed cursor
     // and X gets the note, with no Shutdown.
-    let mut rig = switch_rig(vec![o::ramp(5, 12_000), o::ramp(6, 200)]);
+    let mut rig = switch_rig(vec![ramp(5, 12_000), ramp(6, 200)]);
     book(&mut rig, 1, 0, 10_000);
     book(&mut rig, 2, 1, 40_000);
     run(&mut rig, 0, 10);

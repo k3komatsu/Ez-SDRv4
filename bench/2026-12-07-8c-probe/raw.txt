@@ -1,0 +1,6 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-12-07-day2 (private)
+asset:   2026-12-07-day2.tar.xz  725004 bytes
+sha256:  3825242e9604f5d7fb0571638c37595c5952953eb4910d9d5a027dfdf1ce264e
+source:  ~/.cache/ezsdr-bench/2026-12-08-8c (the probe's logs, step scripts and outputs, the three binaries, extract_8c.py) and ~/.cache/ezsdr-bench/2026-12-07-day2 (att-confirmations.txt, load.log, the #74 pre-S3 capture-gap diagnostic, the P10-B10 dump rerun and its captures b10dump/*.cf32) on usrp-lnx03
+fetch:   gh release download 2026-12-07-day2 -R k3komatsu/Ez-SDRv4-bench-raw
+rows:    results/*.jsonl = python3 -I extract_8c.py <the archive's 2026-12-08-8c> results

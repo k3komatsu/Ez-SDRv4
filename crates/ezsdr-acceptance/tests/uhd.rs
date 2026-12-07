@@ -31,7 +31,7 @@ use ezsdr_radio::payloads::{RxOverflowCause, RxOverflowPayload};
 use ezsdr_radio_uhd::{Device, FakeConfig, FakeDevice, FakeFault};
 use run::{Declared, Expect, Run};
 use serde_json::{Value as Json, json};
-use support::{T0, artifact, finish_at, modules, output, resource, root, section, source, spec_run};
+use support::{T0, artifact, end_session, finish_at, loopback_run, modules, output, resource, root, section, source, spec_run};
 use watchdog::infra::{creation_limit, infra, rig_delay, timing};
 
 /// Root ticks per millisecond: the X310's 200 MHz master clock (UR-7).
@@ -179,7 +179,8 @@ fn pn(n: usize) -> Vec<(f32, f32)> {
     (0..n)
         .map(|_| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let bit = |b: u32| if state >> b & 1 == 1 { 0.4 } else { -0.4 };
+            // Amplitude: the sc16 code 13 107 (0.40000305), so that the Module's quantization leaves the waveform as it is (#74 S3a).
+            let bit = |b: u32| if state >> b & 1 == 1 { ezsdr_hostmem::dequantize(13_107) } else { -ezsdr_hostmem::dequantize(13_107) };
             (bit(30), bit(29))
         })
         .collect()
@@ -331,6 +332,89 @@ fn uhd_57_the_session_loopback_captures_what_it_transmits() {
     for (index, sample) in captured.iter().enumerate() {
         assert_eq!(*sample, wave[(offset + index) % 1_000], "captured sample {index}");
     }
+}
+
+/// `D(q)`, written from the spec: `q * fl32(1/32767)` as the bits `0x3800_0100` (RM-2), not through hostmem.
+fn oracle_d(q: i16) -> f32 {
+    f32::from(q) * f32::from_bits(0x3800_0100)
+}
+
+/// `Q(x) = clamp(rne(fl32(x * 32767)), -32768, 32767)` (RM-13), written from the spec, not through hostmem.
+fn oracle_q(x: f32) -> i16 {
+    (x * 32_767.0).round_ties_even().clamp(-32_768.0, 32_767.0) as i16
+}
+
+/// One waveform for both Providers: off-grid values, ties, a saturating value on each side, -0.0, `D(-32768)`, and an imaginary part that differs from the real one.
+fn off_grid_waveform() -> Vec<(f32, f32)> {
+    let mut wave: Vec<(f32, f32)> = pn(1_000).iter().enumerate().map(|(k, &(re, im))| (re + 0.000_03 * k as f32, 0.7 * im - 0.000_02 * k as f32)).collect();
+    let tie = 2.5f32 / 32_767.0;
+    assert_eq!(tie * 32_767.0, 2.5, "the tie is exact in binary32");
+    wave[10] = (tie, -tie);
+    wave[11] = (-tie, tie);
+    wave[12] = (1.5, -1.5);
+    wave[13] = (1.0e30, -3.4e38);
+    wave[14] = (-0.0, oracle_d(-32_768));
+    wave[15] = (1.0, 0.5 / 32_767.0);
+    wave
+}
+
+/// Every I/Q bit of both Providers' captures of one waveform is `D(Q(x))` and the two captures are equal (RM-13, MR-32, MR-35, UR).
+#[test]
+fn n74_s5_the_mock_and_the_fake_give_one_code_for_one_waveform() {
+    let wave = off_grid_waveform();
+    let expected: Vec<(f32, f32)> = wave.iter().map(|&(re, im)| (oracle_d(oracle_q(re)), oracle_d(oracle_q(im)))).collect();
+    // The oracle holds what the test claims: a tie to even (2.5 -> 2, -2.5 -> -2), saturation on each side, the lowest code.
+    let codes: Vec<(i16, i16)> = wave.iter().map(|&(re, im)| (oracle_q(re), oracle_q(im))).collect();
+    assert_eq!(&codes[10..16], &[(2, -2), (-2, 2), (32_767, -32_768), (32_767, -32_768), (0, -32_768), (32_767, 0)]);
+    let (bytes, _) = experiments::waveform_of(&wave);
+
+    // (a) the Mock, `ideal` software loopback.
+    let temp = rig::TempDir::new("n74-s5-mock");
+    let environment = json!({ "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
+    let profile = rig::session_profile("ideal", json!({ "id": "mock" }), &temp.0, environment);
+    let mut run = loopback_run(&temp, &profile);
+    let clock = root(&run);
+    run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
+    let repeat = SessionAction::Vocabulary { ns: Namespace::parse("radio").unwrap(), verb: Ident::parse("start_repeat").unwrap(), target: resource("radio/tx/s0"), at: None, params: BTreeMap::new() };
+    assert!(matches!(run.submit(repeat, Some(&bytes)).unwrap().outcome, Outcome::Admitted { .. }));
+    assert!(matches!(run.submit(capture(3_000, None), None).unwrap().outcome, Outcome::Admitted { .. }));
+    let manifest = end_session(run, clock, T0 + 20_000_000);
+    let from_mock = rig::read_capture(artifact(&manifest, "rec", 0), 1).remove(0);
+
+    // (b) the UHD FakeDevice, loopback Session.
+    let temp = rig::TempDir::new("n74-s5-fake");
+    let mut run = uhd_loopback_session(&temp);
+    admitted(
+        &mut run,
+        SessionAction::Vocabulary { ns: Namespace::parse("radio").unwrap(), verb: Ident::parse("start_repeat").unwrap(), target: resource("radio/tx/s0"), at: None, params: BTreeMap::new() },
+        Some(&bytes),
+    );
+    let from = run.events(0).len();
+    let now = run.now();
+    admitted(&mut run, capture(3_000, Some(TimePoint::new(now.domain(), now.ticks_in(now.domain()).unwrap() + 100 * MS))), None);
+    wait_capture(&mut run, from);
+    let from_fake = samples(capture_artifact(&run.finish()));
+
+    // Each Provider starts at its own delay: align modulo the repeat period by a run of 32 samples (every bit of the waveform differs somewhere within it).
+    let bits = |s: &(f32, f32)| (s.0.to_bits(), s.1.to_bits());
+    let aligned = |captured: &[(f32, f32)], name: &str| {
+        assert_eq!(captured.len(), 3_000, "{name}: 3 000 samples");
+        let offset = (0..1_000).find(|k| (0..32).all(|i| bits(&captured[i]) == bits(&expected[(k + i) % 1_000]))).unwrap_or_else(|| panic!("{name}: the capture holds the waveform"));
+        // Wrong implementation per assertion: truncation or ties-away (a code off), a clamp to +-1 (the saturated pair), a /32768 scale (every sample), a -0.0 kept as -0.0 where `D(Q(-0.0))` is +0.0 (index 14), a lost imaginary part (the pairs).
+        for (index, sample) in captured.iter().enumerate() {
+            assert_eq!(bits(sample), bits(&expected[(offset + index) % 1_000]), "{name}: sample {index} is D(Q(x))");
+        }
+        // The capture as one period of the waveform, from the waveform's own first sample.
+        let mut period = vec![(0f32, 0f32); 1_000];
+        for (index, sample) in captured.iter().enumerate().take(1_000) {
+            period[(offset + index) % 1_000] = *sample;
+        }
+        period
+    };
+    let mock = aligned(&from_mock, "Mock");
+    let fake = aligned(&from_fake, "Fake");
+    // The Providers equal each other bit for bit: implied by the two oracle checks, kept as the statement this test exists for.
+    assert_eq!(mock.iter().map(bits).collect::<Vec<_>>(), fake.iter().map(bits).collect::<Vec<_>>(), "the Mock and the Fake agree");
 }
 
 // ---------------------------------------------------------------- connect's initial streams (RS-12, RM-30)

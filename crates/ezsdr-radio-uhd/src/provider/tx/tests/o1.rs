@@ -25,7 +25,7 @@ struct Rig {
 
 /// One rig per case: waves are `ramp(tag, len)`, in the order given.
 fn rig(waves: &[(u8, usize)], faults: Vec<FakeFault>) -> Rig {
-    let rig = switch_rig_with(waves.iter().map(|(tag, len)| o::ramp(*tag, *len)).collect(), faults);
+    let rig = switch_rig_with(waves.iter().map(|(tag, len)| ramp(*tag, *len)).collect(), faults);
     Rig { rig, p: params(), events: Vec::new() }
 }
 
@@ -124,13 +124,13 @@ impl Rig {
 
     /// Checks `slots` over `[from, to)`; returns the first silent sample from the cut range's `lo`, when there is one.
     fn check(&self, slots: &o::Slots, from: i64, to: i64) -> Option<i64> {
-        let seen = self.observed(from, to);
+        let seen = cf32_seen(self.observed(from, to));
         slots.check(from, to, &|k| seen[(k - from) as usize]).unwrap_or_else(|error| panic!("{error}: {:?}", self.rig.device.calls()))
     }
 
     /// Whether any sample of waveform `tag` sounded in `[from, to)`.
     fn heard(&self, tag: u8, from: i64, to: i64) -> bool {
-        self.observed(from, to).iter().flatten().any(|s| (s[1] * 64.0).round() as u8 == tag && *s != [0.0, 0.0])
+        self.observed(from, to).iter().flatten().any(|s| o::tag_of(f64::from(crate::device::cf32_from_iq(*s)[1])) as u8 == tag && *s != [0, 0])
     }
 
     fn switch_row(&self, index: usize) -> Row {
@@ -741,7 +741,7 @@ fn o1_uhd_t6d_a_booking_after_a_stop_survives_the_failing_close_of_the_burst_it_
             }
         }
     }
-    let seen = device.transmitted(clock.instant(29_990), 310);
+    let seen = cf32_seen(device.transmitted(clock.instant(29_990), 310));
     o::Slots { segs: vec![o::Seg::once(6, 30_000, 200)], cut: None }.check(29_990, 30_300, &|k| seen[(k - 29_990) as usize]).unwrap_or_else(|error| panic!("{error}: {:?}", device.calls()));
     let rows = lock(&core.rec).bursts.clone();
     let ends: Vec<_> = rows.iter().map(|row| (row["target"]["ticks"].as_i64().unwrap(), row["end"].as_str().unwrap().to_owned())).collect();

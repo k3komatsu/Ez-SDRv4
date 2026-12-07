@@ -866,8 +866,18 @@ fn v58_16_a_rate_beyond_the_envelope_is_refused_at_connect_and_a_runtime_change_
 
 // ---------------------------------------------------------------- Phase 3: the SimulationChannel
 
+/// The sc16 grid's step, `fl32(1/32767)`, written out here (not taken from `ezsdr_hostmem`) so that a rule change turns the tests red.
+const SCALE: f32 = f32::from_bits(0x3800_0100);
+
+/// The ramp `(n + 1) / 4096, -(n + 1) / 8192` rounded to the sc16 grid, codes `8 (n + 1)` and `-4 (n + 1)` (up to `len` 4 095): a sample on
+/// the grid passes the Mock's sc16 quantization unchanged, so the capture equals what was sent.
 fn ramp(len: usize) -> Vec<(f32, f32)> {
-    (0..len).map(|n| ((n + 1) as f32 / 4096.0, -((n + 1) as f32) / 8192.0)).collect()
+    (0..len).map(|n| (f32::from(8 * (n as i16 + 1)) * SCALE, f32::from(-4 * (n as i16 + 1)) * SCALE)).collect()
+}
+
+/// What the wire carries for an f64 value after the gain (MR-35): cast to f32, `rne(fl32(x * 32767))` clamped to the `i16` range, then `D`. The rule as the spec states it, written out here.
+fn wire(x: f64) -> f32 {
+    f32::from((x as f32 * 32_767.0).round_ties_even().clamp(-32_768.0, 32_767.0) as i16) * SCALE
 }
 
 fn link_run(temp: &rig::TempDir, tx: &str, rx: &str, profile: &str, rx_jitter: bool, environment: serde_json::Value, samples: &[(f32, f32)]) -> (Manifest, Vec<(f32, f32)>) {
@@ -902,11 +912,11 @@ fn v58_08_two_mock_radios_communicate_through_the_channel() {
         let n = k as i64 - 10_001;
         let expected = if (0..3_000).contains(&n) {
             let (wr, wi) = samples[n as usize];
-            ((gain * f64::from(wr)) as f32, (gain * f64::from(wi)) as f32)
+            (wire(gain * f64::from(wr)), wire(gain * f64::from(wi)))
         } else {
             (0.0, 0.0)
         };
-        assert_eq!((*re, *im), expected, "captured sample {k}");
+        assert_eq!((re.to_bits(), im.to_bits()), (expected.0.to_bits(), expected.1.to_bits()), "captured sample {k}");
     }
 }
 

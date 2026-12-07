@@ -320,26 +320,6 @@
   "filter": "mr_32_the_transmit"
  },
  {
-  "id": "M35",
-  "name": "MR-36 tx clip removed",
-  "file": "crates/ezsdr-mock-radio/src/channel.rs",
-  "old": "let (cre, cim) = (re.clamp(-1.0, 1.0), im.clamp(-1.0, 1.0));\n        if cre != re",
-  "new": "let (cre, cim) = (re, im);\n        if cre != re",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_channel",
-  "filter": "mr_36"
- },
- {
-  "id": "M36",
-  "name": "MR-36 rx clip removed",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-     "old": "                    let (cre, cim) = (re.clamp(-1.0, 1.0), im.clamp(-1.0, 1.0));\n                    if cre != re",
-     "new": "                    let (cre, cim) = (re, im);\n                    if cre != re",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_channel",
-  "filter": "mr_36"
- },
- {
   "id": "M37",
   "name": "MR-31 no medium accepted",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
@@ -509,26 +489,6 @@
   "test_bin": "mock_channel",
   "filter": "",
   "id": "M56"
- },
- {
-  "name": "MR-36 rx_clipped counts re only",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "if cre != re || cim != im { clipped += 1; }",
-    "new": "if cre != re { clipped += 1; }",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_channel",
-    "filter": "mr_36_clipping_at_full_scale_is_counted",
-  "id": "M57"
- },
- {
-  "name": "MR-36 tx_clipped counts re only",
-  "file": "crates/ezsdr-mock-radio/src/channel.rs",
-  "old": "if cre != re || cim != im {",
-  "new": "if cre != re {",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_channel",
-  "filter": "",
-  "id": "M58"
  },
  {
   "name": "MR-34 LO stream keyed by fragment id",

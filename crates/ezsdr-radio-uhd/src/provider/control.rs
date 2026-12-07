@@ -233,7 +233,7 @@ impl Control {
         let tx_count = core.description.stream_count(Dir::Tx);
         let mut rx = Vec::new();
         for k in 0..rx_count {
-            if core.links(k).is_empty() {
+            if !core.linked(k) {
                 rx.push(None);
                 continue;
             }
@@ -500,7 +500,7 @@ impl Control {
             for (chan, pair) in frame.chunks_exact(8).enumerate() {
                 let re = f32::from_le_bytes(pair[0..4].try_into().expect("four bytes"));
                 let im = f32::from_le_bytes(pair[4..8].try_into().expect("four bytes"));
-                samples[chan].push([re, im]);
+                samples[chan].push([ezsdr_hostmem::quantize(re), ezsdr_hostmem::quantize(im)]);
             }
         }
         let (generation, values) = self.staging.tx_snapshot(k as u32);
@@ -811,6 +811,11 @@ mod tests {
 
     /// `control`, with one monitored flag per device (UR-27): the poll visits as many devices as the list has.
     fn control_monitoring(core: &Arc<Core>, on: &[Dir], monitored: Vec<bool>) -> Control {
+        control_with_tx_channels(core, on, monitored, 1)
+    }
+
+    /// `control_monitoring` with `tx_channels` channels on transmit stream 0.
+    fn control_with_tx_channels(core: &Arc<Core>, on: &[Dir], monitored: Vec<bool>, tx_channels: u32) -> Control {
         let mut config = core.description.defaults();
         let mut start = Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
         config.insert(key("radio.rx.c0.stream"), Value::from(if on.contains(&Dir::Rx) { 0 } else { -1 }));
@@ -821,7 +826,7 @@ mod tests {
                     start.rx[0] = Some((Channels::first(1), 200));
                 }
                 Dir::Tx => {
-                    start.tx[0] = Some((core.register(Dir::Tx, 200, 0).unwrap(), Channels::first(1)));
+                    start.tx[0] = Some((core.register(Dir::Tx, 200, 0).unwrap(), Channels::first(tx_channels)));
                 }
             }
         }
@@ -1053,6 +1058,81 @@ mod tests {
         assert_eq!(held.open.waveform_len, Some(997));
         assert_eq!(held.samples[0].len(), 997, "booking stores the untiled waveform");
         assert!(held.repeat);
+    }
+
+    /// Books `bytes` (planar-per-frame cf32, `channels` channels) on transmit stream 0 as a one-shot or a repeat and returns the held booking (#74 S3b).
+    fn book_cf32(frames: &[Vec<[f32; 2]>], repeat: bool) -> Held {
+        let channels = frames[0].len();
+        let bytes: Vec<u8> = frames.iter().flat_map(|frame| frame.iter().flat_map(|[re, im]| [re.to_le_bytes(), im.to_le_bytes()].concat())).collect();
+        let hash = ezsdr_kernel::hash::ContentHash::of_bytes(&bytes);
+        let waveform =
+            ezsdr_kernel::manifest::ingest_input(ezsdr_kernel::spec::Ident::parse("waveform").unwrap(), ezsdr_kernel::spec::Namespace::parse("ezsdr.input").unwrap(), format!("mem:{hash}"), &bytes);
+        let (core, _device, time, _) = crate::provider::test_support::rig_with_inputs(BTreeMap::from([(hash, Arc::<[u8]>::from(bytes))]));
+        let mut control = control_with_tx_channels(&core, &[Dir::Tx], vec![false], channels as u32);
+        let clock = tx_clock(&core);
+        time.advance_to(core.at(core.ticks(10_000_000))).unwrap();
+        control.book(Dispatched::new(
+            ActionId(1),
+            Action::TxBurst {
+                target: super::super::test_support::target_of(&core.tx_id),
+                waveform,
+                repeat,
+                at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 20_000)),
+                requested_at: None,
+                late_policy: ezsdr_kernel::stream::LatePolicy::DropAndFlag,
+                metadata: BTreeMap::new(),
+            },
+            Some(core.tx_id.clone()),
+        ));
+        next_booking(&core).expect("the booking is handed to uhd-tx")
+    }
+
+    #[test]
+    fn ur_21_n74_a_booking_stores_q_of_every_component() {
+        // UR-21, RM-13 (#74): each component is stored as its sc16 code `Q(x)`, once, at booking. (i) Every code survives: a waveform of `D(q)` for all 65 536 q comes back as `q`.
+        let all: Vec<Vec<[f32; 2]>> = (i16::MIN..=i16::MAX).map(|q| vec![[ezsdr_hostmem::dequantize(q), ezsdr_hostmem::dequantize(!q)]]).collect();
+        let held = book_cf32(&all, false);
+        assert_eq!(held.samples.len(), 1);
+        for (i, sample) in held.samples[0].iter().enumerate() {
+            let q = (i as i32 + i32::from(i16::MIN)) as i16;
+            assert_eq!(*sample, [q, !q], "sample {i}");
+        }
+        assert_eq!(held.samples[0].len(), 65_536);
+    }
+
+    #[test]
+    fn ur_21_n74_a_booking_quantizes_with_saturation_and_ties_to_even() {
+        // Literal expectations (computed with numpy f32 outside the code): saturation, rounding to even and the signed edges.
+        let inputs = [0.25f32, -0.25, 0.4, 1.0, -1.0, 1.0001, 2.0, -1.5, 1e30, -3.4e38, 0.0, -0.0];
+        let expect = [8192i16, -8192, 13107, 32767, -32767, 32767, 32767, -32768, 32767, -32768, 0, 0];
+        let frames: Vec<Vec<[f32; 2]>> = inputs.iter().map(|x| vec![[*x, 0.0]]).collect();
+        let held = book_cf32(&frames, false);
+        assert_eq!(held.samples[0].iter().map(|s| s[0]).collect::<Vec<_>>(), expect);
+        // Ties: x * 32767 is exactly 0.5 or 2.5 in f32 (a precondition), so ties-to-even gives 0 and 2 where ties-away gives 1 and 3.
+        let (half, two_and_half) = (0.5f32 / 32767.0, 2.5f32 / 32767.0);
+        assert_eq!((half * 32767.0, two_and_half * 32767.0), (0.5, 2.5));
+        let held = book_cf32(&[vec![[half, -half]], vec![[two_and_half, -two_and_half]]], false);
+        assert_eq!(held.samples[0].as_slice(), &[[0, 0], [2, -2]]);
+    }
+
+    #[test]
+    fn ur_21_n74_a_two_channel_booking_keeps_each_channel_s_codes_and_a_repeat_tiles_them() {
+        // Two channels with different values per channel and position: channel c, sample i is `[Q(re), Q(im)]` of frame i, position c; a repeat stays sc16
+        // through its hand-over (`tile_repeat`), whose payload holds the same literal codes repeated.
+        let frames = vec![vec![[0.25f32, -0.25], [0.5, 0.0]], vec![[-0.5, 0.4], [0.25, 0.25]], vec![[1.0, -1.0], [0.0, 0.5]]];
+        let mut held = book_cf32(&frames, true);
+        let ch0 = [[8192i16, -8192], [-16384, 13107], [32767, -32767]];
+        let ch1 = [[16384i16, 0], [8192, 8192], [0, 16384]];
+        assert_eq!(held.samples.len(), 2);
+        assert_eq!((held.samples[0].as_slice(), held.samples[1].as_slice()), (&ch0[..], &ch1[..]), "the held booking, before dispatch");
+        held.tile_repeat();
+        let tiled_len = held.samples[0].len();
+        assert!(tiled_len >= ezsdr_radio::segment::SEND_CAP_MAX as usize && tiled_len % 3 == 0, "{tiled_len}");
+        for (c, wave) in [ch0, ch1].iter().enumerate() {
+            for (i, sample) in held.samples[c].iter().enumerate() {
+                assert_eq!(*sample, wave[i % 3], "channel {c}, sample {i} of the tiled payload");
+            }
+        }
     }
 
     #[test]

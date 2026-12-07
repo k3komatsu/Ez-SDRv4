@@ -22,7 +22,7 @@ const B: i64 = 14_000;
 
 /// The rig with the switch received at 2 ms and read by the owner.
 fn switched(faults: Vec<FakeFault>) -> SwitchRig {
-    let mut rig = switch_rig_with(vec![o::ramp(17, 1_000), o::ramp(18, 400)], faults);
+    let mut rig = switch_rig_with(vec![ramp(17, 1_000), ramp(18, 400)], faults);
     book_repeat(&mut rig, 1, 2_000, 0);
     run(&mut rig, 0, 1);
     at(&rig, 2 * MS);
@@ -115,7 +115,7 @@ fn run_acting_at_the_boundary_send(rig: SwitchRig, from: i64, until: i64, act: i
 }
 
 fn heard_new(rig: &SwitchRig) -> bool {
-    rig.device.transmitted(rig.clock.instant(0), 30_000).iter().flatten().any(|s| o::ramp(18, 400).contains(s) && *s != [0.0, 0.0])
+    rig.device.transmitted(rig.clock.instant(0), 30_000).iter().flatten().any(|s| ramp(18, 400).contains(s) && *s != [0, 0])
 }
 
 /// The first send that carries the sample at `b` is on the device.
@@ -689,7 +689,7 @@ fn c2_s17b_two_accepted_switches_settle_each_on_its_own_boundary_send() {
     // while S2 is pending and marks nothing of S2's; S2's own boundary send fails: [applied, uncertain], each with its action id, and
     // S2's predecessor is S1.
     // R's and S1's sends are the first ten (S1's boundary send is the sixth); the send that carries S2's boundary 28 000 is the twelfth.
-    let mut rig = switch_rig_with(vec![o::ramp(17, 1_000), o::ramp(18, 400), o::ramp(19, 300)], vec![FakeFault::FailSend(11)]);
+    let mut rig = switch_rig_with(vec![ramp(17, 1_000), ramp(18, 400), ramp(19, 300)], vec![FakeFault::FailSend(11)]);
     book_repeat(&mut rig, 1, 2_000, 0);
     run(&mut rig, 0, 1);
     at(&rig, 2 * MS);

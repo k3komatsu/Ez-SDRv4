@@ -25,7 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ezsdr  # noqa: E402
 
 CHUNK = 64 * 1024
-SAMPLES_PER_CHUNK = CHUNK // 8
+SAMPLES_PER_CHUNK = CHUNK // 4  # the default recorder is fed from the sc16 view: 4 bytes per sample (EA-9)
+CF32_PER_CHUNK = CHUNK // 8  # a recorder fed from the cf32 view: 8 bytes per sample
+SC16_STEP = np.uint32(0x38000100).view(np.float32)  # fl32(1/32767), written out so that a rule change turns the tests red
+
+
+def d_of(raw: bytes) -> np.ndarray:
+    """The complex64 values of sc16 bytes by ``D(q) = q · fl32(1/32767)``, written here and not taken from the package (RM-2)."""
+    return (np.frombuffer(raw, dtype="<i2").astype(np.float32) * SC16_STEP).view(np.complex64)
 
 
 def failing_once(name: str) -> unittest.mock._patch:
@@ -67,7 +74,7 @@ class CaptureInMemory(unittest.TestCase):
         return ezsdr.connect(profile, runs_dir=self.runs, **kwargs)
 
     def two_recorders(self) -> dict:
-        """The default profile with a second recorder fed from the radio's receive port ``rx1``."""
+        """The default profile (its recorder is fed from ``rx0_sc16``) with a second recorder fed from the cf32 view of ``rx1``."""
         with self.connect() as sdr:
             profile = copy.deepcopy(sdr.profile)
         binding = copy.deepcopy(profile["bindings"]["rec"])
@@ -77,6 +84,14 @@ class CaptureInMemory(unittest.TestCase):
         link = copy.deepcopy(profile["placements"]["links"][0])
         link["from"]["port"], link["to"]["component"] = "rx1", "rec1"
         profile["placements"]["links"].append(link)
+        return profile
+
+    def cf32_recorder(self) -> dict:
+        """The default profile with its recorder fed from the cf32 view ``rx0``."""
+        with self.connect() as sdr:
+            profile = copy.deepcopy(sdr.profile)
+        profile["bindings"]["rec"]["feed"]["port"]["port"] = "rx0"
+        profile["placements"]["links"][0]["from"]["port"] = "rx0"
         return profile
 
     def faulted(self, *faults: dict) -> dict:
@@ -129,14 +144,14 @@ class CaptureInMemory(unittest.TestCase):
         tail = "can hold; pass keep=True to write it to a file, or connect(capture_memory=...)"
         cases = [
             (2 * CHUNK, 1, 2 * SAMPLES_PER_CHUNK, None),
-            (2 * CHUNK, 1, 2 * SAMPLES_PER_CHUNK + 1, "EA-17: a capture of 16385 samples × 1 channel needs 131080 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 131072 bytes (2 chunks of 64 KiB) "),
-            # 65 544 bytes < 66 536, but two chunks in one
-            (CHUNK + 1000, 1, SAMPLES_PER_CHUNK + 1, "EA-17: a capture of 8193 samples × 1 channel needs 65544 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 66536 bytes (1 chunk of 64 KiB) "),
+            (2 * CHUNK, 1, 2 * SAMPLES_PER_CHUNK + 1, "EA-17: a capture of 32769 samples × 1 channel needs 131076 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 131072 bytes (2 chunks of 64 KiB) "),
+            # 65 540 bytes < 66 536, but two chunks in one
+            (CHUNK + 1000, 1, SAMPLES_PER_CHUNK + 1, "EA-17: a capture of 16385 samples × 1 channel needs 65540 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 66536 bytes (1 chunk of 64 KiB) "),
             (CHUNK + 1000, 1, SAMPLES_PER_CHUNK, None),
             # a memory below one chunk holds nothing
-            (CHUNK - 1, 1, 1, "EA-17: a capture of 1 sample × 1 channel needs 8 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 65535 bytes (0 chunks of 64 KiB) "),
+            (CHUNK - 1, 1, 1, "EA-17: a capture of 1 sample × 1 channel needs 4 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 65535 bytes (0 chunks of 64 KiB) "),
             # both channels count
-            (CHUNK, 2, SAMPLES_PER_CHUNK, "EA-17: a capture of 8192 samples × 2 channels needs 131072 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 65536 bytes (1 chunk of 64 KiB) "),
+            (CHUNK, 2, SAMPLES_PER_CHUNK, "EA-17: a capture of 16384 samples × 2 channels needs 131072 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 65536 bytes (1 chunk of 64 KiB) "),
             (2 * CHUNK, 2, SAMPLES_PER_CHUNK, None),
         ]
         for memory, channels, n, refused in cases:
@@ -153,6 +168,21 @@ class CaptureInMemory(unittest.TestCase):
                         self.assertEqual(rx.result(rx.request(n)).shape, (channels, n) if channels > 1 else (n,))
                 if refused:
                     self.assertEqual(sdr.manifest["action_log"], [], "nothing is logged")
+
+    def test_ea_17_the_charge_is_the_bytes_per_sample_of_the_view_the_recorder_is_fed_from(self) -> None:
+        # EA-17b: the default recorder (rx0_sc16) is charged 4 bytes a sample, a recorder fed from the cf32 view 8, in whole chunks.
+        tail = "can hold; pass keep=True to write it to a file, or connect(capture_memory=...)"
+        with self.connect(capture_memory=CHUNK) as sdr:
+            self.assertEqual(sdr.rx.result(sdr.rx.request(SAMPLES_PER_CHUNK)).shape, (SAMPLES_PER_CHUNK,), "a chunk of sc16 samples fits one chunk")
+        with self.connect(self.cf32_recorder(), capture_memory=CHUNK) as sdr:
+            rx = sdr.rx
+            with self.assertRaises(ezsdr.Error) as raised:
+                rx.request(CF32_PER_CHUNK + 1)
+            self.assertEqual(
+                str(raised.exception),
+                "EA-17: a capture of 8193 samples × 1 channel needs 65544 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 65536 bytes (1 chunk of 64 KiB) " + tail,
+            )
+            self.assertEqual(rx.result(rx.request(CF32_PER_CHUNK)).shape, (CF32_PER_CHUNK,))
 
     def test_ea_17_the_same_capture_is_sent_with_keep(self) -> None:
         n = 2 * SAMPLES_PER_CHUNK + 1
@@ -204,7 +234,7 @@ class CaptureInMemory(unittest.TestCase):
             pieces = sdr.pieces(artifact)
             self.assertEqual([(p.start["ticks"], len(p.samples)) for p in pieces], [(m["first"]["ticks"], 2000), (gap["start"]["ticks"] + gap["len"], 3000)])
             self.assertEqual({json.dumps(p.start["domain"], sort_keys=True) for p in pieces}, {json.dumps(m["domain"], sort_keys=True)})
-            np.testing.assert_array_equal(np.concatenate([p.samples for p in pieces]), np.frombuffer(sdr.read(artifact), dtype="<c8"))
+            np.testing.assert_array_equal(np.concatenate([p.samples for p in pieces]), d_of(sdr.read(artifact)))
         with self.connect() as sdr:
             handle = sdr.rx.request(20_000, keep=True)
             sdr.sleep(0.005)
@@ -219,8 +249,8 @@ class CaptureInMemory(unittest.TestCase):
             pieces = sdr.pieces(artifact)
             self.assertEqual([p.start for p in pieces], [first["first"], second["first"]])
             self.assertNotEqual(pieces[0].start["domain"], pieces[1].start["domain"])
-            self.assertEqual(sum(len(p.samples) for p in pieces) * 8, artifact["size_bytes"])
-            np.testing.assert_array_equal(np.concatenate([p.samples for p in pieces]), np.frombuffer(sdr.read(artifact), dtype="<c8"))
+            self.assertEqual(sum(len(p.samples) for p in pieces) * 4, artifact["size_bytes"])
+            np.testing.assert_array_equal(np.concatenate([p.samples for p in pieces]), d_of(sdr.read(artifact)))
 
     def test_ea_17_pieces_of_a_capture_in_memory_are_read_once_and_of_a_file_again(self) -> None:
         with self.connect() as sdr:
@@ -272,6 +302,67 @@ class CaptureInMemory(unittest.TestCase):
             self.assertEqual(sdr.rx.capture(100).shape, (100,))
             abandoned = self.written(sdr)[0]
             self.assertEqual(len(sdr.read(abandoned)), abandoned["size_bytes"], "served first, and held until evicted")
+
+    def test_ea_17_a_capture_that_timed_out_is_read_by_pieces_when_its_late_event_comes(self) -> None:
+        with self.connect() as sdr:
+            with self.assertRaises(ezsdr.CaptureTimeout):
+                sdr.rx.capture(20_000, timeout=0.001)
+            artifact = sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
+            (piece,) = sdr.pieces(artifact)
+            self.assertEqual(piece.samples.shape, (20_000,))
+
+    def test_ea_17_another_sessions_artifact_is_refused_before_a_read_and_leaves_the_capture_held(self) -> None:
+        # Two Sessions write `capture_1` at the same uri with other bytes (a waveform apart): the identity is id, uri and hash.
+        def tone(amplitude: float) -> np.ndarray:
+            return (amplitude * np.exp(1j * 0.01 * np.arange(1000))).astype(np.complex64)
+
+        with self.connect(tx={0: [0]}) as a:
+            a.tx.repeat(tone(0.25))
+            a.sleep(0.006)
+            a.rx.request(100)
+            from_a = a.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
+        with self.connect(tx={0: [0]}) as b:
+            b.tx.repeat(tone(0.5))
+            b.sleep(0.006)
+            b.rx.request(100)
+            own = b.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
+            self.assertEqual((own["id"], own["uri"]), (from_a["id"], from_a["uri"]))
+            self.assertNotEqual(own["hash"], from_a["hash"], "other bytes under one name")
+            sent = ops_sent(b)
+            with self.assertRaises(ezsdr.Error) as raised:
+                b.pieces(from_a)
+            self.assertIn("no request and no child Run of this Session produced it", str(raised.exception))
+            self.assertEqual(sent, [], "refused before anything is sent")
+            (piece,) = b.pieces(own)  # still held: the refusal consumed nothing
+            self.assertEqual(piece.samples.shape, (100,))
+
+    def test_ea_17_another_sessions_silent_capture_is_refused_by_its_continuity(self) -> None:
+        # Nothing transmitted: both Sessions write the same bytes (so the same hash) under `capture_1`; only the first tick of the continuity differs.
+        with self.connect() as a:
+            a.rx.request(100)
+            fa = a.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
+        with self.connect() as b:
+            b.sleep(0.01)
+            b.rx.request(100)
+            fb = b.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
+            self.assertEqual((fa["id"], fa["uri"], fa["hash"]), (fb["id"], fb["uri"], fb["hash"]))
+            self.assertNotEqual(fa["continuity"][0]["first"], fb["continuity"][0]["first"])
+            sent = ops_sent(b)
+            with self.assertRaises(ezsdr.Error):
+                b.pieces(fa)
+            self.assertEqual(sent, [], "refused before anything is sent")
+            (piece,) = b.pieces(fb)
+            self.assertEqual(piece.samples.shape, (100,))
+
+    def test_ea_17_the_recorder_and_its_width_are_those_the_session_connected_with(self) -> None:
+        # `Session.profile` is the caller's to change: the request below is still the default recorder's, 4 bytes a sample.
+        with self.connect() as sdr:
+            handle = sdr.rx.request(100)
+            feed = sdr.profile["bindings"]["rec"]["feed"]
+            feed["port"]["port"] = "rx0"
+            self.assertEqual(sdr.rx.result(handle).shape, (100,))
+            del sdr.profile["bindings"]["rec"]["feed"]
+            self.assertEqual(sdr.rx.capture(100).shape, (100,))
 
     def test_ea_16_capture_memory_is_what_the_session_reports(self) -> None:
         with self.connect() as sdr:
@@ -325,9 +416,9 @@ class CaptureInMemory(unittest.TestCase):
             self.assertEqual((rx._number, rx.channels, sdr.rx_streams[0].channels), (1, [0, 1], []))
             sent = ops_sent(sdr)
             with self.assertRaises(ezsdr.Error):
-                rx.request(SAMPLES_PER_CHUNK)
+                rx.request(CF32_PER_CHUNK)
             self.assertEqual(sent, [])
-            self.assertEqual(rx.result(rx.request(SAMPLES_PER_CHUNK // 2)).shape, (2, SAMPLES_PER_CHUNK // 2))
+            self.assertEqual(rx.result(rx.request(CF32_PER_CHUNK // 2)).shape, (2, CF32_PER_CHUNK // 2))
 
     def test_ea_16_aligned_gives_each_recorder_its_capture_at_the_block_instant_in_either_mode(self) -> None:
         for first_in_memory in (True, False):
@@ -366,6 +457,47 @@ class CaptureInMemory(unittest.TestCase):
             at_failure = list(sent)
             (piece,) = sdr.pieces(artifact)  # a capture taken before the allocation is `not_held` now
             self.assertEqual(piece.samples.shape, (2, 1000))
+            self.assertNotIn("read", at_failure)
+
+    def test_ea_17_pieces_of_a_capture_the_session_asked_for_by_set_parameter_or_read_from_the_event_list(self) -> None:
+        # A `SetParameter` of `sink.capture_samples` on the output is a request too (HD-10), and the event list `events()` returns tells the Session whose capture it is
+        # as `wait_for` does.
+        with self.connect() as sdr:
+            sdr.set(ezsdr.Target.output("rec"), "sink.capture_samples", 100)
+            artifact = sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
+            (piece,) = sdr.pieces(artifact)
+            self.assertEqual(piece.samples.shape, (100,))
+        with self.connect() as sdr:
+            sdr.rx.request(100, keep=True)
+            sdr.sleep(0.1)
+            (event,) = [e for e in sdr.events() if e["kind"] == ezsdr.session.CAPTURE_WRITTEN]
+            (piece,) = sdr.pieces(event["payload"]["artifact"])
+            self.assertEqual(piece.samples.shape, (100,))
+
+    def test_ea_16_a_failed_output_allocation_leaves_a_one_channel_sc16_capture_to_be_read(self) -> None:
+        # The default recorder is fed from `rx0_sc16`: its array is `D` of the codes, a new one at any channel count, and allocated before `read` is sent.
+        with self.connect() as sdr:
+            handle = sdr.rx.request(1000)
+            sent = ops_sent(sdr)
+            with failing_once("empty"):
+                with self.assertRaises(MemoryError):
+                    sdr.rx.result(handle)
+            at_failure = list(sent)
+            self.assertFalse(sdr._connection.abandoned, "the Session stays")
+            self.assertEqual(sdr.rx.result(handle).shape, (1000,), "the bytes are still held: a capture taken before the allocation is `not_held` now")
+            self.assertNotIn("read", at_failure, "the array is allocated before the capture is taken")
+
+    def test_ea_16_a_failed_output_allocation_leaves_the_pieces_of_a_one_channel_sc16_capture_to_be_read(self) -> None:
+        with self.connect() as sdr:
+            sdr.rx.request(1000)
+            artifact = sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
+            sent = ops_sent(sdr)
+            with failing_once("empty"):
+                with self.assertRaises(MemoryError):
+                    sdr.pieces(artifact)
+            at_failure = list(sent)
+            (piece,) = sdr.pieces(artifact)  # a capture taken before the allocation is `not_held` now
+            self.assertEqual(piece.samples.shape, (1000,))
             self.assertNotIn("read", at_failure)
 
 
@@ -419,6 +551,7 @@ class WholeCapture(unittest.TestCase):
                 self.assertIsInstance(raised.exception, ezsdr.Error)
                 self.assertIn(f"EA-17: capture_1 {reason.split(' (')[0]}", str(raised.exception))
                 self.assertIn("sdr.pieces(e.artifact)", str(raised.exception))
+                self.assertIn("result.pieces(e.artifact)", str(raised.exception), "`samples` does not know which reader owns the artifact: it names both")
 
     def test_ea_17_a_partial_run_result_capture_is_refused_before_its_read(self) -> None:
         session = Mock()
@@ -428,14 +561,26 @@ class WholeCapture(unittest.TestCase):
         session._read_capture.assert_not_called()
 
 
+class ByUri(dict):
+    """`Session._owners` of a hand-built Session: the width of an artifact by its uri alone."""
+
+    def get(self, key: tuple, default: object = None) -> object:
+        return super().get(key[1], default)
+
+
 class Pieces(unittest.TestCase):
     """``Session.pieces`` over hand-built artifacts and the bytes a mocked ``read`` gives."""
 
-    def session(self, data: bytes = b"") -> ezsdr.Session:
+    def session(self, data: bytes = b"", feeds: dict = None) -> ezsdr.Session:
+        """A Session whose recorders are fed from ``feeds`` (default: ``rec`` from ``rx0``) and which knows the width of a ``capture_1`` of each, as `piece_artifact` names it."""
         at = tick(DOMAIN_A, 0)
-        sdr = ezsdr.Session(Mock(), {"run": "t", "dir": "", "profile": {"bindings": {}}, "start_instant": at, "now": at,
+        feeds = feeds or {"rec": "rx0"}
+        bindings = {name: {"feed": {"port": {"component": "radio", "port": port}}} for name, port in feeds.items()}
+        sdr = ezsdr.Session(Mock(), {"run": "t", "dir": "", "profile": {"bindings": bindings}, "start_instant": at, "now": at,
                                      "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {}})
         sdr._read_into = Mock(return_value=bytearray(data))
+        # The hand-built artifacts are known by their uri here: what these tests pin is the reading, and the identity (id, uri, hash, continuity) has tests of its own.
+        sdr._owners = ByUri({f"mem:{name}/capture_1": 4 if port.endswith("_sc16") else 8 for name, port in feeds.items()})
         return sdr
 
     def test_ea_17_pieces_are_the_runs_between_gaps_and_between_clocks(self) -> None:
@@ -457,6 +602,51 @@ class Pieces(unittest.TestCase):
         self.assertEqual([p.invalid for p in pieces], [[[], [(2, 3)]], [[]], [[]]])
         self.assertTrue(all(p.samples.dtype == np.complex64 and p.samples.flags.writeable for p in pieces))
         sdr._read_into.assert_called_once()
+
+    def test_ea_17_pieces_of_an_sc16_capture_are_d_of_its_codes_by_the_view_of_the_output_that_wrote_it(self) -> None:
+        # The same runs as above at 4 bytes a sample: the output `rec` is fed from `rx0_sc16`, `rec2` from the cf32 view, and the artifact's uri names its output.
+        b = clean_map(DOMAIN_B, 2, 0, 4)
+        a = clean_map(DOMAIN_A, 1, 100, 130)
+        a["gaps"] = [{"start": tick(DOMAIN_A, 100), "len": 5}, {"start": tick(DOMAIN_A, 110), "len": 3}]
+        a["valid"] = [[{"start": tick(DOMAIN_A, 105), "len": 5}, {"start": tick(DOMAIN_A, 113), "len": 17}]]
+        codes = np.arange(-30, 30, dtype="<i2") * 1000  # I and Q of 30 samples
+        d = d_of(codes.tobytes())
+        self.assertEqual(len(d), 30)
+        feeds = {"rec": "rx0_sc16", "rec2": "rx1"}
+        artifact = piece_artifact([b, a], 120)
+        pieces = self.session(codes.tobytes(), feeds).pieces(artifact)
+        self.assertEqual([p.samples.shape for p in pieces], [(2, 4), (5,), (17,)])
+        np.testing.assert_array_equal(pieces[0].samples, [d[0:8:2], d[1:8:2]])
+        np.testing.assert_array_equal(pieces[1].samples, d[8:13])
+        np.testing.assert_array_equal(pieces[2].samples, d[13:30])
+        self.assertTrue(all(p.samples.dtype == np.complex64 and p.samples.flags.writeable for p in pieces))
+        # The same bytes of an artifact that `rec2` wrote are cf32's: 8 bytes a sample, so the continuity does not account for them.
+        with self.assertRaises(ezsdr.Error) as raised:
+            self.session(codes.tobytes(), feeds).pieces({**artifact, "uri": "mem:rec2/capture_1"})
+        self.assertIn("accounts for 240 bytes of cf32, its size is 120", str(raised.exception))
+
+    def test_ea_17_outputs_and_artifacts_named_alike_are_told_apart_by_who_the_request_was_for(self) -> None:
+        # `rec` is fed from the sc16 view and `x_rec` from the cf32 view, and both name their artifact `capture_1`: nothing in a name tells the width.
+        codes = np.arange(-10, 10, dtype="<i2") * 1000  # I and Q of 10 samples
+        artifact = piece_artifact([clean_map(end=10)], 40)
+        sdr = self.session(codes.tobytes(), {"rec": "rx0_sc16", "x_rec": "rx0"})
+        (piece,) = sdr.pieces(artifact)
+        np.testing.assert_array_equal(piece.samples, d_of(codes.tobytes()))
+        values = np.arange(10, dtype="<c8")
+        sdr = self.session(values.tobytes(), {"rec": "rx0_sc16", "x_rec": "rx0"})
+        (piece,) = sdr.pieces({**piece_artifact([clean_map(end=10)], 80), "uri": "mem:x_rec/capture_1"})
+        np.testing.assert_array_equal(piece.samples, values)
+
+    def test_ea_17_an_artifact_no_run_of_the_session_owns_is_refused_before_a_read(self) -> None:
+        # An artifact no request and no child Run of the Session produced, among recorders of different views: no fallback to the profile's feeds, no guess from the uri.
+        sdr = self.session(b"", {"rec": "rx0_sc16", "rec2": "rx1"})
+        for uri in ("file:///x/unrelated.sigmf-data", "mem:rec/capture_2", "mem:rec3/capture_1"):
+            with self.subTest(uri=uri):
+                with self.assertRaises(ezsdr.Error) as raised:
+                    sdr.pieces({**piece_artifact([clean_map()], 20), "uri": uri})
+                self.assertNotIsInstance(raised.exception, ezsdr.CaptureGap)
+                self.assertIn("no request and no child Run of this Session produced it", str(raised.exception))
+        sdr._read_into.assert_not_called()
 
     def test_ea_17_a_channel_that_was_not_valid_is_marked_and_the_values_are_not_changed(self) -> None:
         values = np.arange(2 * 5000, dtype="<c8") + 1
@@ -488,6 +678,16 @@ class Pieces(unittest.TestCase):
             self.assertNotIsInstance(raised.exception, ezsdr.CaptureGap)
             self.assertIn(f"accounts for 40 bytes of cf32, its size is {size}", str(raised.exception))
         sdr._read_into.assert_not_called()
+
+    def test_ea_17_a_result_refuses_a_size_the_continuity_does_not_account_for_before_the_read(self) -> None:
+        # `_read_capture` as `_pieces` does: the capture in memory is not consumed by a refusal the artifact itself shows.
+        for bps, size in ((8, 32), (8, 48), (4, 40)):
+            with self.subTest(bps=bps, size=size):
+                sdr = self.session(bytes(size))
+                with self.assertRaises(ezsdr.Error) as raised:
+                    sdr._read_capture(piece_artifact([clean_map()], size), bps)
+                self.assertIn(f"accounts for {5 * bps} bytes of {'cf32' if bps == 8 else 'sc16'}, there are {size}", str(raised.exception))
+                sdr._read_into.assert_not_called()
 
     def test_ea_17_a_capture_without_a_sample_has_no_piece(self) -> None:
         m = clean_map(DOMAIN_A, 1, 7, 7)

@@ -1,0 +1,7 @@
+{
+  "about": "gaps.py: the receiver overruns 250 ms after T0.",
+  "environment": {
+    "sim.faults": [{"at_ns": 250000000, "fault": "rx_overflow", "target": "radio"}]
+  },
+  "expect": {}
+}

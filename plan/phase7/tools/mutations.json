@@ -631,8 +631,8 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_19_reports_before_one_block_keep_each_kind",
-  "old2": "            let header = BlockHeader {",
-  "new2": "            let alignment = stream.carry.alignment.is_some();\n            let header = BlockHeader {"
+  "old2": "let header = BlockHeader { first_sample_time: TimePoint::new(clock.domain, k),",
+  "new2": "let alignment = stream.carry.alignment.is_some();\n            let header = BlockHeader { first_sample_time: TimePoint::new(clock.domain, k),"
  },
  {
   "id": "U26",

@@ -43,7 +43,7 @@ SPEC = {
     "resources": {"radio": {"kind": "radio.device", "requires": {"radio.rx.c0.stream": {"kind": "eq", "value": 0}}}},
     "outputs": [{
         "id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 1000},
-        "feed": {"port": {"component": "radio", "port": "rx0"}, "policy": "drop_oldest", "capacity": 64},
+        "feed": {"port": {"component": "radio", "port": "rx0_sc16"}, "policy": "drop_oldest", "capacity": 64},
     }],
 }
 
@@ -248,11 +248,13 @@ class RunReaders(unittest.TestCase):
         artifact = whole()
         data = np.arange(5, dtype=np.complex64).tobytes()
         sent: list = []
+        cf32_spec = copy.deepcopy(SPEC)  # the output is fed from the cf32 view `rx0`: 8 bytes per sample
+        cf32_spec["outputs"][0]["feed"]["port"]["port"] = "rx0"
 
         def call(request: dict, body: bytes = b"", into: object = None) -> tuple:
             sent.append(request)
             if request["op"] == "run":
-                return {"manifest": manifest({"rec": [artifact]}), "path": None}, b""
+                return {"manifest": {**manifest({"rec": [artifact]}), "spec": {"body": cf32_spec}}, "path": None}, b""
             if into is not None:
                 into[:] = data
                 return {"size": len(data)}, into
@@ -271,6 +273,86 @@ class RunReaders(unittest.TestCase):
             with self.assertRaises(ezsdr.Error):
                 result.capture("nothing")
             self.assertEqual(len(sent), count, "a wrong output name sends nothing")
+
+
+class RunReadersSc16(unittest.TestCase):
+    """What a result of a Spec whose output is fed from `rx0_sc16` reads as: its Manifest's Spec says so, and the bytes are 4 per sample (EA-17)."""
+
+    def test_a_result_reads_an_sc16_output_as_d_of_its_codes(self) -> None:
+        n = 5
+        codes = np.array([-32768, -1, 0, 1, 32767, 1234, -4321, 7, 32766, -32767], dtype="<i2")  # I and Q of five samples
+        data = codes.tobytes()
+        artifact = {**whole(n), "size_bytes": len(data)}
+        step = np.uint32(0x38000100).view(np.float32)  # fl32(1/32767), written out here and not taken from the package
+        expected = (codes.astype(np.float32) * step).view(np.complex64)
+        self.assertEqual((len(data), len(expected)), (4 * n, n))
+
+        def call(request: dict, body: bytes = b"", into: object = None) -> tuple:
+            if request["op"] == "run":
+                return {"manifest": {**manifest({"rec": [artifact]}), "spec": {"body": SPEC}}, "path": None}, b""
+            into[:] = data
+            return {"size": len(data)}, into
+
+        with unittest.mock.patch("ezsdr.session.Connection") as connection:
+            connection.return_value.call.side_effect = call
+            result = ezsdr.run(SPEC)
+            np.testing.assert_array_equal(result.capture("rec"), expected)
+            (piece,) = result.pieces(artifact)
+            np.testing.assert_array_equal(piece.samples, expected)
+            self.assertEqual((piece.samples.dtype, result.capture("rec").dtype), (np.complex64, np.complex64))
+
+    def test_two_outputs_of_different_views_are_read_each_at_its_own_width(self) -> None:
+        # `rec` is fed from `rx0_sc16` and `x_rec` from `rx0`; nothing in their names tells which is which, and an artifact of each is `capture_1`:
+        # the width is the feed of the output the Manifest files the artifact under.
+        codes = np.array([-32768, -1, 0, 1, 32767, 1234, -4321, 7, 32766, -32767], dtype="<i2")
+        step = np.uint32(0x38000100).view(np.float32)
+        d = (codes.astype(np.float32) * step).view(np.complex64)
+        cf32 = np.arange(5, dtype=np.complex64)
+        wide = copy.deepcopy(SPEC)
+        wide["outputs"].append({**copy.deepcopy(SPEC["outputs"][0]), "id": "x_rec"})
+        wide["outputs"][1]["feed"]["port"]["port"] = "rx0"
+        a16 = {**whole(5), "id": "capture_1", "uri": "mem:rec/capture_1", "size_bytes": 20}
+        a32 = {**whole(5), "id": "capture_1", "uri": "mem:x_rec/capture_1", "size_bytes": 40}
+        x_own = {**whole(5), "id": "x_rec", "uri": "file:///x/x_rec.sigmf-data", "size_bytes": 40}
+        bytes_of = {a16["uri"]: codes.tobytes(), a32["uri"]: cf32.tobytes(), x_own["uri"]: cf32.tobytes()}
+
+        def call(request: dict, body: bytes = b"", into: object = None) -> tuple:
+            if request["op"] == "run":
+                return {"manifest": {**manifest({"rec": [a16], "x_rec": [a32, x_own]}), "spec": {"body": wide}}, "path": None}, b""
+            data = bytes_of[request["uri"]]
+            into[:] = data
+            return {"size": len(data)}, into
+
+        with unittest.mock.patch("ezsdr.session.Connection") as connection:
+            connection.return_value.call.side_effect = call
+            result = ezsdr.run(SPEC)
+            np.testing.assert_array_equal(result.pieces(a16)[0].samples, d)
+            np.testing.assert_array_equal(result.pieces(a32)[0].samples, cf32)
+            np.testing.assert_array_equal(result.capture("x_rec"), cf32)
+
+    def test_an_artifact_the_run_did_not_write_is_refused_before_a_read(self) -> None:
+        sent: list = []
+
+        def call(request: dict, body: bytes = b"", into: object = None) -> tuple:
+            sent.append(request["op"])
+            return {"manifest": {**manifest({"rec": [whole()]}), "spec": {"body": SPEC}}, "path": None}, b""
+
+        with unittest.mock.patch("ezsdr.session.Connection") as connection:
+            connection.return_value.call.side_effect = call
+            result = ezsdr.run(SPEC)
+            with self.assertRaises(ezsdr.Error) as raised:
+                result.pieces({**whole(), "uri": "file:///x/other.sigmf-data"})
+            self.assertIn("is not an artifact this Run wrote", str(raised.exception))
+            self.assertEqual(sent, ["run"], "nothing was read")
+
+    def test_a_gap_in_a_result_capture_names_the_result_as_the_reader(self) -> None:
+        partial = {**whole(), "partial": True}
+        with unittest.mock.patch("ezsdr.session.Connection") as connection:
+            connection.return_value.call.return_value = ({"manifest": {**manifest({"rec": [partial]}), "spec": {"body": SPEC}}, "path": None}, b"")
+            with self.assertRaises(ezsdr.CaptureGap) as raised:
+                ezsdr.run(SPEC).capture("rec")
+        self.assertIn("result.pieces(e.artifact)", str(raised.exception))
+        self.assertNotIn("sdr.pieces", str(raised.exception))
 
 
 class ConnectionClose(unittest.TestCase):

@@ -1,0 +1,7 @@
+{
+  "about": "ofdm_ber.py: a 0 dB coupling with a delay of 25 us and receive noise of -30 dBFS; the sweep is over the transmit gain.",
+  "environment": {
+    "sim.channel": {"couplings": [{"tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0, "delay_ns": 25000}], "noise_dbfs": {"radio": -30}}
+  },
+  "expect": {"coupling_db": 0.0, "noise_dbfs": -30}
+}

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ezsdr_radio_uhd::Iq;
+use super::Cf32;
 use serde_json::Value as Json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,7 +11,7 @@ pub struct HeardInterval {
 }
 
 /// Contiguous samples above an amplitude threshold, shifted back by a known loopback delay.
-pub fn heard_intervals(samples: &[(i64, Iq)], ticks_per_sample: i64, amplitude_threshold: f64, delay_samples: i64) -> Vec<HeardInterval> {
+pub fn heard_intervals(samples: &[(i64, Cf32)], ticks_per_sample: i64, amplitude_threshold: f64, delay_samples: i64) -> Vec<HeardInterval> {
     let mut intervals = Vec::new();
     let mut current: Option<HeardInterval> = None;
     let delay = delay_samples.saturating_mul(ticks_per_sample);
@@ -61,7 +61,7 @@ pub struct CorrelationOffset {
 }
 
 /// Locate a reference waveform near its expected receive tick, rejecting weak or tied peaks.
-pub fn correlation_offset(samples: &[(i64, Iq)], reference: &[Iq], expected_tick: i64, ticks_per_sample: i64, search_radius_samples: i64) -> CorrelationOffset {
+pub fn correlation_offset(samples: &[(i64, Cf32)], reference: &[Cf32], expected_tick: i64, ticks_per_sample: i64, search_radius_samples: i64) -> CorrelationOffset {
     let empty = CorrelationOffset { status: CorrelationStatus::NoSignal, matched_tick: None, sample_offset: None, peak: 0.0, second_peak: 0.0, median: 0.0 };
     if reference.is_empty() || ticks_per_sample <= 0 || search_radius_samples < 0 || samples.len() < reference.len() {
         return empty;
@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn pn(n: usize) -> Vec<Iq> {
+    fn pn(n: usize) -> Vec<Cf32> {
         let mut state = 0x1234_5678u32;
         (0..n)
             .map(|_| {
@@ -150,7 +150,7 @@ mod tests {
             .collect()
     }
 
-    fn received(reference: &[Iq], at: usize, len: usize) -> Vec<(i64, Iq)> {
+    fn received(reference: &[Cf32], at: usize, len: usize) -> Vec<(i64, Cf32)> {
         let mut samples = vec![(0.0, [0.0, 0.0]); len];
         for (index, sample) in reference.iter().enumerate() {
             if at + index < len {

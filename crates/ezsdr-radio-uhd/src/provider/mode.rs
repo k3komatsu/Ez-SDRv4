@@ -14,7 +14,6 @@ pub(crate) trait DescriptionExt {
     fn channel_count(&self, dir: Dir) -> usize;
     fn stream_count(&self, dir: Dir) -> usize;
     fn stream_node(&self, id: &ResourceId, dir: Dir, k: usize) -> ResourceId;
-    fn rx_port(&self, k: usize) -> String;
     fn stream_rate(&self, configuration: &BTreeMap<Key, Value>, dir: Dir, k: usize) -> f64;
     fn settings(&self, configuration: &BTreeMap<Key, Value>, dir: Dir, k: usize, chan: usize) -> Settings;
     fn applied_key(&self, dir: Dir, chan: usize, k: usize, leaf: &str) -> String;
@@ -38,10 +37,6 @@ impl DescriptionExt for Description {
 
     fn stream_node(&self, id: &ResourceId, dir: Dir, k: usize) -> ResourceId {
         id.child(&format!("{}/s{k}", dir.name())).expect("a valid stream id")
-    }
-
-    fn rx_port(&self, k: usize) -> String {
-        format!("rx{k}")
     }
 
     fn stream_rate(&self, configuration: &BTreeMap<Key, Value>, dir: Dir, k: usize) -> f64 {

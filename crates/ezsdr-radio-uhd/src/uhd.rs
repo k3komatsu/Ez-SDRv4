@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use ezsdr_kernel::module_api::{CoercionFidelity, EnvelopeFidelity, Fidelity, RfFidelity, TransportFidelity};
 
-use crate::device::{Applied, Device, DeviceError, Dir, Iq, RxRecv, Settings, TxCode, TxReport, from_time_spec, to_time_spec};
+use crate::device::{Applied, Device, DeviceError, Dir, HOST_CPU_FORMAT, Iq, OTW_FORMAT, RxRecv, Settings, TxCode, TxReport, from_time_spec, to_time_spec};
 
 #[allow(non_camel_case_types, dead_code)]
 mod ffi {
@@ -530,10 +530,15 @@ impl UhdDevice {
         .inspect(|_| lock(&LIVE).push(args.to_owned()))
     }
 
-    fn stream_args(channels: &mut [usize], fc32: &CString, sc16: &CString, empty: &CString) -> uhd_stream_args_t {
+    /// The (`cpu_format`, `otw_format`, empty args) strings of both opens, from the pairing in `device.rs` (UR-3).
+    fn stream_formats() -> Result<(CString, CString, CString), DeviceError> {
+        Ok((cstring(HOST_CPU_FORMAT)?, cstring(OTW_FORMAT)?, cstring("")?))
+    }
+
+    fn stream_args(channels: &mut [usize], cpu: &CString, otw: &CString, empty: &CString) -> uhd_stream_args_t {
         uhd_stream_args_t {
-            cpu_format: fc32.as_ptr() as *mut c_char,
-            otw_format: sc16.as_ptr() as *mut c_char,
+            cpu_format: cpu.as_ptr() as *mut c_char,
+            otw_format: otw.as_ptr() as *mut c_char,
             args: empty.as_ptr() as *mut c_char,
             channel_list: channels.as_mut_ptr(),
             n_channels: channels.len() as c_int,
@@ -1001,11 +1006,11 @@ impl Device for UhdDevice {
     }
 
     fn rx_open(&self, stream: usize, channels: &[usize]) -> Result<(), DeviceError> {
-        let (fc32, sc16, empty) = (cstring("fc32")?, cstring("sc16")?, cstring("")?);
+        let (cpu, otw, empty) = Self::stream_formats()?;
         // UHD reads an empty channel list as channel 0 (`sanitize_stream_args`), so the
         // streamer's channel count is what the device streams (UR-33).
         let mut list: Vec<usize> = if channels.is_empty() { vec![0] } else { channels.to_vec() };
-        let mut args = Self::stream_args(&mut list, &fc32, &sc16, &empty);
+        let mut args = Self::stream_args(&mut list, &cpu, &otw, &empty);
         let _control = lock(&self.control);
         // UR-25: this stream's old streamer goes before the new one is made (a thread still
         // inside a call on it keeps it alive through its own Arc, UR-16).
@@ -1042,7 +1047,7 @@ impl Device for UhdDevice {
         let _call = lock(&stream.call);
         // ponytail: a fresh buffer per call, because the trait returns owned samples;
         // UR-32's reuse is Phase 8's copy-regression benchmark to settle.
-        let mut buffers: Vec<Vec<Iq>> = vec![vec![[0.0; 2]; n]; stream.channels];
+        let mut buffers: Vec<Vec<Iq>> = vec![vec![[0; 2]; n]; stream.channels];
         let mut pointers: Vec<*mut c_void> = buffers.iter_mut().map(|b| b.as_mut_ptr() as *mut c_void).collect();
         let mut md = stream.md;
         let mut received = 0usize;
@@ -1097,10 +1102,10 @@ impl Device for UhdDevice {
     }
 
     fn tx_open(&self, stream: usize, channels: &[usize]) -> Result<(), DeviceError> {
-        let (fc32, sc16, empty) = (cstring("fc32")?, cstring("sc16")?, cstring("")?);
+        let (cpu, otw, empty) = Self::stream_formats()?;
         // As in `rx_open`, an empty list is channel 0 (UR-33).
         let mut list: Vec<usize> = if channels.is_empty() { vec![0] } else { channels.to_vec() };
-        let mut args = Self::stream_args(&mut list, &fc32, &sc16, &empty);
+        let mut args = Self::stream_args(&mut list, &cpu, &otw, &empty);
         let _control = lock(&self.control);
         drop(lock(&self.tx).remove(&stream));
         let made = TxStream::make(list.len(), self.lost.clone(), |h| {
@@ -1251,6 +1256,9 @@ mod ffi_tests {
 
     #[derive(Clone, Debug, PartialEq)]
     struct TxSendObservation {
+        /// The samples per buffer the call announced, and the sc16 codes read from each channel's pointer.
+        n: usize,
+        codes: Vec<Vec<i16>>,
         vector: usize,
         channels: Vec<usize>,
         metadata: TxMetadata,
@@ -1293,7 +1301,7 @@ mod ffi_tests {
     }
 
     fn send(device: &UhdDevice) {
-        device.tx_send(0, &[&[[0.0, 0.0]]], None, false, false, Duration::from_secs(1)).unwrap();
+        device.tx_send(0, &[&[[0, 0]]], None, false, false, Duration::from_secs(1)).unwrap();
     }
 
     #[unsafe(no_mangle)]
@@ -1309,8 +1317,10 @@ mod ffi_tests {
                 let channel_count = TX_CAPTURE_CHANNELS.load(Ordering::SeqCst);
                 let metadata_handle = *md;
                 let metadata = *metadata_handle.cast::<TxMetadata>();
-                let channels = std::slice::from_raw_parts(buffs, channel_count).iter().map(|pointer| *pointer as usize).collect();
-                lock(&TX_SEND_OBSERVATIONS).push(TxSendObservation { vector: buffs as usize, channels, metadata });
+                let channels: Vec<usize> = std::slice::from_raw_parts(buffs, channel_count).iter().map(|pointer| *pointer as usize).collect();
+                // The literal bytes the native call would read: `n` sc16 samples (two little-endian i16 each) from every channel's pointer.
+                let codes = channels.iter().map(|pointer| (0..n * 2).map(|i| (*pointer as *const i16).add(i).read_unaligned()).collect()).collect();
+                lock(&TX_SEND_OBSERVATIONS).push(TxSendObservation { n, codes, vector: buffs as usize, channels, metadata });
             }
         }
         SEND_CODE.load(Ordering::SeqCst)
@@ -1383,9 +1393,9 @@ mod ffi_tests {
         TX_METADATA_FREES.store(0, Ordering::SeqCst);
         lock(&TX_SEND_OBSERVATIONS).clear();
         let device = dummy(2);
-        let (timed_0, timed_1) = ([[1.0, 0.0], [2.0, 0.0]], [[11.0, 0.0], [12.0, 0.0]]);
-        let (continued_0, continued_1) = ([[3.0, 0.0], [4.0, 0.0]], [[13.0, 0.0], [14.0, 0.0]]);
-        let (tail_0, tail_1) = ([[5.0, 0.0]], [[15.0, 0.0]]);
+        let (timed_0, timed_1) = ([[1, 0], [2, 0]], [[11, 0], [12, 0]]);
+        let (continued_0, continued_1) = ([[3, 0], [4, 0]], [[13, 0], [14, 0]]);
+        let (tail_0, tail_1) = ([[5, 0]], [[15, 0]]);
         TX_CAPTURE_CHANNELS.store(2, Ordering::SeqCst);
         TX_CAPTURE.store(true, Ordering::SeqCst);
         let timed = device.tx_send(0, &[&timed_0, &timed_1], Some(200_000_000), true, false, Duration::from_millis(1));
@@ -1433,9 +1443,9 @@ mod ffi_tests {
     fn uhd_tx_send_refuses_short_channels_before_c() {
         let _test = lock(&TEST_LOCK);
         let device = dummy(3);
-        let long = vec![[0.0, 0.0]; 100];
-        let short = [[0.0, 0.0]; 1];
-        let longer = vec![[0.0, 0.0]; 101];
+        let long = vec![[0, 0]; 100];
+        let short = [[0, 0]; 1];
+        let longer = vec![[0, 0]; 101];
         for samples in [vec![&long[..], &short[..], &long[..]], vec![&long[..], &long[..], &short[..]], vec![&long[..], &[][..], &long[..]]] {
             SEND_CALLS.store(0, Ordering::SeqCst);
             assert!(device.tx_send(0, &samples, None, false, false, Duration::from_millis(1)).is_err());
@@ -1460,7 +1470,7 @@ mod ffi_tests {
         // channel count and packet size (the fake's double is `src/device.rs`).
         let _test = lock(&TEST_LOCK);
         let device = dummy(1);
-        let wave = [[0.0f32, 0.0]; 4];
+        let wave = [[0i16, 0]; 4];
         assert!(device.tx_send(1, &[&wave], None, false, false, Duration::from_millis(1)).is_err(), "no transmit streamer 1");
         assert!(device.tx_async(1, Duration::ZERO).unwrap().is_none());
         lock(&device.tx).insert(
@@ -1489,8 +1499,8 @@ mod ffi_tests {
     #[unsafe(no_mangle)]
     extern "C" fn uhd_rx_streamer_recv(
         _h: uhd_rx_streamer_handle,
-        _buffs: *mut *mut c_void,
-        _n: usize,
+        buffs: *mut *mut c_void,
+        n: usize,
         _md: *mut uhd_rx_metadata_handle,
         _timeout: f64,
         _one_packet: bool,
@@ -1498,11 +1508,55 @@ mod ffi_tests {
     ) -> c_int {
         native_entry();
         drop_maps();
-        // SAFETY: rx_recv supplies a live output slot. No sample pointers read.
+        // SAFETY: rx_recv supplies a live output slot and one buffer pointer per channel, each holding `n` sc16 samples; a script writes its codes into them.
         unsafe {
             *received = 0;
+            if let Some(script) = lock(&RX_SCRIPT).as_ref() {
+                lock(&RX_REQUESTS).push(n);
+                for (channel, codes) in script.codes.iter().enumerate() {
+                    for (i, code) in codes.iter().enumerate().take(n) {
+                        (*buffs.add(channel) as *mut Iq).add(i).write_unaligned(*code);
+                    }
+                }
+                *received = script.codes[0].len().min(n);
+            }
         }
         RX_RECV_CODE.load(Ordering::SeqCst)
+    }
+
+    /// What the replaced receive call returns when a test sets it: the codes for each channel.
+    struct RxScript {
+        codes: Vec<Vec<Iq>>,
+    }
+    static RX_SCRIPT: Mutex<Option<RxScript>> = Mutex::new(None);
+    /// The requested sample count of each scripted call.
+    static RX_REQUESTS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    /// The receive metadata's time spec; none by default, so a receive that returns samples reads "no time spec" unless a test scripts one.
+    static RX_MD_TIME: Mutex<Option<(i64, f64)>> = Mutex::new(None);
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_rx_metadata_error_code(_h: uhd_rx_metadata_handle, error_code_out: *mut c_int) -> c_int {
+        // SAFETY: rx_recv supplies a live output slot.
+        unsafe { *error_code_out = UHD_RX_METADATA_ERROR_CODE_NONE };
+        UHD_ERROR_NONE
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_rx_metadata_has_time_spec(_h: uhd_rx_metadata_handle, result_out: *mut bool) -> c_int {
+        // SAFETY: rx_recv supplies a live output slot.
+        unsafe { *result_out = lock(&RX_MD_TIME).is_some() };
+        UHD_ERROR_NONE
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_rx_metadata_time_spec(_h: uhd_rx_metadata_handle, full_secs_out: *mut i64, frac_secs_out: *mut f64) -> c_int {
+        let (full, frac) = lock(&RX_MD_TIME).unwrap_or((0, 0.0));
+        // SAFETY: rx_recv supplies live output slots.
+        unsafe {
+            *full_secs_out = full;
+            *frac_secs_out = frac;
+        }
+        UHD_ERROR_NONE
     }
 
     #[unsafe(no_mangle)]
@@ -1548,9 +1602,45 @@ mod ffi_tests {
         drop_maps();
         // SAFETY: tx_async supplies a live output slot, and reads no metadata on false.
         unsafe {
-            *valid = false;
+            *valid = lock(&ASYNC_REPORT).is_some();
         }
         if ASYNC_ERROR.load(Ordering::SeqCst) { UHD_ERROR_IO } else { UHD_ERROR_NONE }
+    }
+
+    /// A scripted asynchronous message: `(event code, channel, time spec)`; none by default, so the receive says "no message".
+    static ASYNC_REPORT: Mutex<Option<ScriptedAsync>> = Mutex::new(None);
+    type ScriptedAsync = (c_int, usize, Option<(i64, f64)>);
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_async_metadata_event_code(_h: uhd_async_metadata_handle, event_code_out: *mut c_int) -> c_int {
+        // SAFETY: tx_async supplies a live output slot.
+        unsafe { *event_code_out = lock(&ASYNC_REPORT).map_or(0, |report| report.0) };
+        UHD_ERROR_NONE
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_async_metadata_channel(_h: uhd_async_metadata_handle, channel_out: *mut usize) -> c_int {
+        // SAFETY: tx_async supplies a live output slot.
+        unsafe { *channel_out = lock(&ASYNC_REPORT).map_or(0, |report| report.1) };
+        UHD_ERROR_NONE
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_async_metadata_has_time_spec(_h: uhd_async_metadata_handle, result_out: *mut bool) -> c_int {
+        // SAFETY: tx_async supplies a live output slot.
+        unsafe { *result_out = lock(&ASYNC_REPORT).is_some_and(|report| report.2.is_some()) };
+        UHD_ERROR_NONE
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn uhd_async_metadata_time_spec(_h: uhd_async_metadata_handle, full_secs_out: *mut i64, frac_secs_out: *mut f64) -> c_int {
+        let (full, frac) = lock(&ASYNC_REPORT).and_then(|report| report.2).unwrap_or((0, 0.0));
+        // SAFETY: tx_async supplies live output slots.
+        unsafe {
+            *full_secs_out = full;
+            *frac_secs_out = frac;
+        }
+        UHD_ERROR_NONE
     }
 
     #[unsafe(no_mangle)]
@@ -1685,8 +1775,9 @@ mod ffi_tests {
     }
 
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn uhd_usrp_get_rx_stream(_usrp: uhd_usrp_handle, _args: *mut uhd_stream_args_t, _h: uhd_rx_streamer_handle) -> c_int {
+    unsafe extern "C" fn uhd_usrp_get_rx_stream(_usrp: uhd_usrp_handle, args: *mut uhd_stream_args_t, _h: uhd_rx_streamer_handle) -> c_int {
         native_entry();
+        record_open_formats("rx", args);
         match OPEN_STREAM_CODE.load(Ordering::SeqCst) {
             NO_CODE if OPEN_STREAM_FAILS.load(Ordering::SeqCst) => UHD_ERROR_RUNTIME,
             NO_CODE => UHD_ERROR_NONE,
@@ -1694,9 +1785,20 @@ mod ffi_tests {
         }
     }
 
+    /// The `(direction, cpu_format, otw_format)` of every stream open, in order, read from the stream args the native call was given.
+    static OPEN_FORMATS: Mutex<Vec<(&'static str, String, String)>> = Mutex::new(Vec::new());
+
+    fn record_open_formats(direction: &'static str, args: *mut uhd_stream_args_t) {
+        // SAFETY: rx_open and tx_open pass live stream args whose two format strings are NUL-terminated and outlive the call.
+        let text = |pointer: *mut c_char| unsafe { std::ffi::CStr::from_ptr(pointer) }.to_string_lossy().into_owned();
+        let (cpu, otw) = unsafe { (text((*args).cpu_format), text((*args).otw_format)) };
+        lock(&OPEN_FORMATS).push((direction, cpu, otw));
+    }
+
     /// Every test that opens a transmit streamer wants it to fail, so that no real graph is needed.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn uhd_usrp_get_tx_stream(_usrp: uhd_usrp_handle, _args: *mut uhd_stream_args_t, _h: uhd_tx_streamer_handle) -> c_int {
+    unsafe extern "C" fn uhd_usrp_get_tx_stream(_usrp: uhd_usrp_handle, args: *mut uhd_stream_args_t, _h: uhd_tx_streamer_handle) -> c_int {
+        record_open_formats("tx", args);
         match OPEN_STREAM_CODE.load(Ordering::SeqCst) {
             NO_CODE => UHD_ERROR_RUNTIME,
             code => code,
@@ -1727,6 +1829,85 @@ mod ffi_tests {
             assert!(error.message.starts_with(&format!("{call}: UHD error 44: ")) && error.message.ends_with(texts), "{}", error.message);
             assert!(!error.message.contains("the usrp set failed"), "the device handle's text was read: {}", error.message);
         }
+    }
+
+    /// Opens one receive and one transmit stream through the real `rx_open` and `tx_open` and asserts the strings the native calls were given: `sc16` for the host and the wire
+    /// (UR-3), each in its own field. Every data-call test below starts with it, so a wrong format fails here by name, before any stub reads a buffer.
+    fn assert_open_formats() {
+        lock(&OPEN_FORMATS).clear();
+        OPEN_STREAM_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+        let device = rx_dummy(false);
+        device.rx_open(0, &[0]).unwrap();
+        device.tx_open(0, &[0]).unwrap();
+        OPEN_STREAM_CODE.store(NO_CODE, Ordering::SeqCst);
+        // The stub handles are not libuhd's: marked lost, the streams' drops free nothing.
+        device.lost.store(true, Ordering::SeqCst);
+        let opens = std::mem::take(&mut *lock(&OPEN_FORMATS));
+        assert_eq!(opens, [("rx", HOST_CPU_FORMAT.to_owned(), OTW_FORMAT.to_owned()), ("tx", HOST_CPU_FORMAT.to_owned(), OTW_FORMAT.to_owned())]);
+        assert_eq!(opens.iter().map(|(_, cpu, otw)| (cpu.as_str(), otw.as_str())).collect::<Vec<_>>(), [("sc16", "sc16"); 2], "the literal strings");
+    }
+
+    #[test]
+    fn uhd_n74_stream_args_name_the_pairing_format() {
+        let _test = lock(&TEST_LOCK);
+        assert_open_formats();
+    }
+
+    #[test]
+    fn uhd_n74_rx_recv_short_return_on_two_channels() {
+        // UR-3: the call asks for 3 samples on two channels and the device returns 2 per channel: the lengths are the returned count, the codes are each channel's own at the sc16 stride,
+        // and the tick is the metadata's time spec.
+        let _test = lock(&TEST_LOCK);
+        assert_open_formats();
+        let device = rx_dummy(false);
+        device.rx_open(0, &[0, 1]).unwrap();
+        lock(&RX_REQUESTS).clear();
+        *lock(&RX_SCRIPT) = Some(RxScript { codes: vec![vec![[1, -1], [32767, -32768]], vec![[2, -2], [-32767, 16384]]] });
+        *lock(&RX_MD_TIME) = Some((1, 0.5));
+        let got = device.rx_recv(0, 3, Duration::from_millis(1), false);
+        device.lost.store(true, Ordering::SeqCst);
+        *lock(&RX_SCRIPT) = None;
+        *lock(&RX_MD_TIME) = None;
+        assert_eq!(*lock(&RX_REQUESTS), [3], "the request count");
+        let RxRecv::Samples { first_tick, samples } = got else { panic!("{got:?}") };
+        assert_eq!(first_tick, from_time_spec(1, 0.5, 200_000_000).unwrap());
+        assert_eq!(samples, vec![vec![[1, -1], [32767, -32768]], vec![[2, -2], [-32767, 16384]]], "two samples each, not three");
+    }
+
+    #[test]
+    fn uhd_n74_tx_send_reads_literal_sc16_bytes_of_two_channels() {
+        // UR-3: the native send reads `n` sc16 samples (4 bytes each) from each channel's pointer, at a nonzero slice offset, the second channel's pointer its own.
+        let _test = lock(&TEST_LOCK);
+        assert_open_formats();
+        lock(&TX_SEND_OBSERVATIONS).clear();
+        let device = dummy(2);
+        // A sentinel sample beyond each sent slice, so a pointer that is off by one reads in bounds and fails the codes, not the allocation.
+        let a = [[1i16, -1], [2, -2], [3, -3], [77, 77]];
+        let b = [[4096i16, -4096], [-32768, 32767], [5, 6], [88, 88]];
+        TX_CAPTURE_CHANNELS.store(2, Ordering::SeqCst);
+        TX_CAPTURE.store(true, Ordering::SeqCst);
+        let sent = device.tx_send(0, &[&a[1..3], &b[1..3]], None, false, false, Duration::from_millis(1));
+        TX_CAPTURE.store(false, Ordering::SeqCst);
+        assert_eq!(sent.unwrap(), 2);
+        let observed = lock(&TX_SEND_OBSERVATIONS).clone();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].n, 2);
+        assert_eq!(observed[0].codes, vec![vec![2, -2, 3, -3], vec![-32768, 32767, 5, 6]]);
+        assert_eq!(observed[0].channels, [a[1..3].as_ptr() as usize, b[1..3].as_ptr() as usize], "each channel's own pointer, at the offset");
+    }
+
+    #[test]
+    fn uhd_n74_tx_async_reports_a_burst_ack_with_its_channel_position() {
+        // UR-3: a positive `BurstAck` carries the channel position and its time spec's tick, and the event code maps to `BurstAck`.
+        let _test = lock(&TEST_LOCK);
+        assert_open_formats();
+        *lock(&ASYNC_REPORT) = Some((UHD_ASYNC_METADATA_EVENT_CODE_BURST_ACK, 1, Some((1, 0.5))));
+        let report = dummy(2).tx_async(0, Duration::ZERO);
+        *lock(&ASYNC_REPORT) = None;
+        let report = report.unwrap().expect("a report");
+        assert_eq!(report.code, TxCode::BurstAck);
+        assert_eq!(report.channel, 1, "the channel position");
+        assert_eq!(report.tick, Some(300_000_000), "1.5 s at 200 MHz");
     }
 
     #[test]
@@ -2290,7 +2471,7 @@ mod ffi_tests {
             DROP_MAPS.store(true, Ordering::SeqCst);
             let error = if name == "uhd_tx_streamer_send" {
                 SEND_CODE.store(UHD_ERROR_IO, Ordering::SeqCst);
-                device.tx_send(0, &[&[[0.0; 2]]], None, true, true, Duration::from_millis(1)).unwrap_err()
+                device.tx_send(0, &[&[[0; 2]]], None, true, true, Duration::from_millis(1)).unwrap_err()
             } else {
                 ASYNC_ERROR.store(true, Ordering::SeqCst);
                 device.tx_async(0, Duration::ZERO).unwrap_err()

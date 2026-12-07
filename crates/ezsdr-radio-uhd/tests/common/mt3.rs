@@ -189,7 +189,7 @@ fn inconclusive_reasons(e: &Evidence, delay: Option<i64>) -> Vec<String> {
 /// The tone windows of `samples` (25 samples, each one spacing apart) as intervals: coherent over 0.9 (`tone.rs`'s monitor bar), at `tone_hz` within a fifth
 /// and above the 4-LSB amplitude floor (`QUIET_CHECK_MIN_POWER`), so noise and the FakeDevice's ramp (a coherent window at 0 Hz) are not a tone. Windows
 /// that follow one another join; ticks are the samples' own.
-pub fn tone_intervals(samples: &[(i64, Iq)], per: i64, tone_hz: f64) -> Vec<HeardInterval> {
+pub fn tone_intervals(samples: &[(i64, crate::common::Cf32)], per: i64, tone_hz: f64) -> Vec<HeardInterval> {
     let mut intervals: Vec<HeardInterval> = Vec::new();
     for w in contiguous_windows_at(samples, per) {
         let (coherence, hz) = window_tone_at(w, per);
@@ -298,7 +298,7 @@ pub fn read_reports(device: &dyn Device, errors: &mut Vec<String>) -> Vec<TxRepo
 /// (the end of the last block before it, `None` before the first) and the failed calls.
 struct RxLog {
     blocks: Vec<(i64, usize)>,
-    samples: Vec<Vec<(i64, Iq)>>,
+    samples: Vec<Vec<(i64, crate::common::Cf32)>>,
     other: Vec<Option<i64>>,
     errors: Vec<String>,
 }
@@ -316,7 +316,7 @@ fn read_rx(device: &dyn Device, per: i64, n: usize, end_tick: i64, channels: usi
                 log.blocks.push((first_tick, samples[0].len()));
                 end = Some(first_tick + samples[0].len() as i64 * per);
                 for (kept, got) in log.samples.iter_mut().zip(&samples) {
-                    kept.extend(got.iter().enumerate().map(|(i, s)| (first_tick + i as i64 * per, *s)));
+                    kept.extend(got.iter().enumerate().map(|(i, s)| (first_tick + i as i64 * per, ezsdr_radio_uhd::cf32_from_iq(*s))));
                 }
             }
             failed @ RxRecv::Failed(_) => {
@@ -903,7 +903,7 @@ pub(crate) mod tests {
     #[test]
     fn mt3_c1_the_tone_detector_hears_a_tone_and_neither_noise_nor_a_ramp() {
         let per = 200;
-        let tone = |from: usize, n: usize, amplitude: f32| -> Vec<(i64, Iq)> {
+        let tone = |from: usize, n: usize, amplitude: f32| -> Vec<(i64, crate::common::Cf32)> {
             (from..from + n)
                 .map(|i| {
                     let phase = 2.0 * std::f64::consts::PI * 100e3 * (i as f64 / 1e6);
@@ -918,10 +918,10 @@ pub(crate) mod tests {
         // At another frequency it is not heard.
         assert!(tone_intervals(&tone(0, 100, 0.01), per, 300e3).is_empty());
         // The fake's ramp (real, rising, at 0 Hz) is coherent and loud but not the tone.
-        let ramp: Vec<(i64, Iq)> = (0..100).map(|i| (i * per, [(i as f32 * 100.0 % 65_536.0) / 65_536.0 + 0.1, 0.0])).collect();
+        let ramp: Vec<(i64, crate::common::Cf32)> = (0..100).map(|i| (i * per, [(i as f32 * 100.0 % 65_536.0) / 65_536.0 + 0.1, 0.0])).collect();
         assert!(tone_intervals(&ramp, per, 100e3).is_empty());
         // A tone whose phase jitters (coherence about 0.7, at the right frequency and level) is not the tone.
-        let jittery: Vec<(i64, Iq)> = (0..100)
+        let jittery: Vec<(i64, crate::common::Cf32)> = (0..100)
             .map(|i| {
                 let phase = 2.0 * std::f64::consts::PI * 100e3 * (i as f64 / 1e6) + 0.4 * if i % 2 == 0 { 1.0 } else { -1.0 };
                 (i as i64 * per, [0.01 * phase.cos() as f32, 0.01 * phase.sin() as f32])

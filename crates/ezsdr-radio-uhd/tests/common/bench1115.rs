@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration as Wall, Instant};
 
+use super::Cf32;
 use ezsdr_radio::x3xx::Board;
 use ezsdr_radio_uhd::{Device, Dir, Iq, Settings, TxCode, TxReport};
 use serde_json::{Value as Json, json};
@@ -192,7 +193,7 @@ fn steady_of(magnitudes: &[f64]) -> f64 {
 
 /// The largest magnitude among the samples from the first non-zero one up to (not including) the first at 10 % of the steady magnitude, as a
 /// fraction of it. 0.0 when the 10 % point is the first non-zero sample. None when the span is too short or has no steady magnitude.
-pub fn precursor_peak(samples: &[(i64, Iq)]) -> Option<f64> {
+pub fn precursor_peak(samples: &[(i64, Cf32)]) -> Option<f64> {
     if samples.len() < 4 {
         return None;
     }
@@ -420,7 +421,7 @@ impl Drop for GainReset<'_> {
 }
 
 /// `fc32` samples as the dump writes them: `re,im re,im ...`.
-fn head_text(samples: &[(i64, Iq)]) -> String {
+fn head_text(samples: &[(i64, Cf32)]) -> String {
     samples.iter().take(HEAD_SAMPLES).map(|(_, s)| format!("{},{}", s[0], s[1])).collect::<Vec<_>>().join(" ")
 }
 
@@ -433,22 +434,22 @@ pub fn span_ticks(per: i64) -> i64 {
 
 /// What a trial's capture says over its analysed span: the samples in it, whether it is covered, the tone of its last millisecond and the fill.
 pub struct SpanAnalysis {
-    pub samples: Vec<(i64, Iq)>,
+    pub samples: Vec<(i64, Cf32)>,
     pub covered: bool,
     pub tone_hz: Option<f64>,
     pub fill: Option<iii::Fill>,
 }
 
 /// Every sample is one spacing from the next: a gap or an overlap (an overflow's time jump) makes it false.
-pub fn contiguous(samples: &[(i64, Iq)], per: i64) -> bool {
+pub fn contiguous(samples: &[(i64, Cf32)], per: i64) -> bool {
     samples.windows(2).all(|pair| pair[1].0 - pair[0].0 == per)
 }
 
 /// The analysis of `captured` (tick, sample) from `planned` over `span_ticks(per)`: covered means the first block exists, every sample is one spacing
 /// from the next, the span holds all `span / per` of them and the read saw nothing but timeouts besides samples.
-pub fn analyse_span(captured: &[(i64, Iq)], first_tick: Option<i64>, only_timeouts: bool, planned: i64, per: i64) -> SpanAnalysis {
+pub fn analyse_span(captured: &[(i64, Cf32)], first_tick: Option<i64>, only_timeouts: bool, planned: i64, per: i64) -> SpanAnalysis {
     let span = span_ticks(per);
-    let samples: Vec<(i64, Iq)> = captured.iter().copied().filter(|(tick, _)| *tick >= planned && *tick < planned + span).collect();
+    let samples: Vec<(i64, Cf32)> = captured.iter().copied().filter(|(tick, _)| *tick >= planned && *tick < planned + span).collect();
     let covered = first_tick.is_some() && contiguous(&samples, per) && samples.len() as i64 == span / per && only_timeouts;
     let tone_hz = first_ms_frequency(&samples, planned + span - TICKS_PER_MS, per);
     let fill = iii::restart_fill(&samples, per);
@@ -787,14 +788,14 @@ impl SkipTrial {
 /// None when the capture holds no burst: the 90th percentile must reach eight times the noise floor (the median, at least one sc16 LSB: a quantised noise
 /// whose median is zero has a floor too), and the samples at or above half of it must fill 90 % of the stretch from the first to the last (a burst is
 /// contiguous; sparse noise spikes are not).
-pub fn burst_onset(samples: &[(i64, Iq)], per: i64) -> Option<(i64, i64)> {
+pub fn burst_onset(samples: &[(i64, Cf32)], per: i64) -> Option<(i64, i64)> {
     if samples.len() < 16 {
         return None;
     }
     let magnitudes: Vec<f64> = samples.iter().map(|(_, s)| f64::from(s[0]).hypot(f64::from(s[1]))).collect();
     let mut sorted = magnitudes.clone();
     sorted.sort_by(f64::total_cmp);
-    let (floor, top) = (sorted[sorted.len() / 2].max(SC16_LSB), sorted[sorted.len() * 9 / 10]);
+    let (floor, top) = (sorted[sorted.len() / 2].max(sc16_lsb()), sorted[sorted.len() * 9 / 10]);
     if top < 8.0 * floor {
         return None;
     }
@@ -807,7 +808,7 @@ pub fn burst_onset(samples: &[(i64, Iq)], per: i64) -> Option<(i64, i64)> {
 
 /// Whether `samples` (tick-ordered) start at or before `b_start - (b_end - b_start)` and end at or after `b_end + 1.5 (b_end - b_start)`: the window the read
 /// of (a) aims at. Without it a missing burst is a short capture, not a burst that did not play.
-pub fn spans_b(samples: &[(i64, Iq)], per: i64, b_start: i64, b_end: i64) -> bool {
+pub fn spans_b(samples: &[(i64, Cf32)], per: i64, b_start: i64, b_end: i64) -> bool {
     let len = b_end - b_start;
     match (samples.first(), samples.last()) {
         (Some((first, _)), Some((last, _))) => *first <= b_start - len && *last + per >= b_end + len * 3 / 2,
@@ -815,8 +816,10 @@ pub fn spans_b(samples: &[(i64, Iq)], per: i64, b_start: i64, b_end: i64) -> boo
     }
 }
 
-/// One sc16 least significant bit as an fc32 magnitude.
-pub const SC16_LSB: f64 = 1.0 / 32768.0;
+/// One sc16 least significant bit as an fc32 magnitude: the value of code 1, `D(1)` = 1/32767 (UHD's conversion; #74 S3a), not 1/32768.
+pub fn sc16_lsb() -> f64 {
+    f64::from(ezsdr_hostmem::dequantize(1))
+}
 
 /// Whether one rate's controls are stable: the controls whose capture is clean (`SkipTrial::clean`; a dirty one is not read) each have a measured onset, two
 /// at least, and the offsets spread at most `CONTROL_SPREAD_TICKS`.
@@ -1608,11 +1611,11 @@ pub fn pn_cells() -> Vec<PnCell> {
 }
 
 /// The PN, one period: the bench's QPSK pseudo-noise at 0.7 of its amplitude (magnitude 0.4, inside the 0.5 bound).
-pub fn pn_period() -> Vec<Iq> {
+pub fn pn_period() -> Vec<Cf32> {
     super::pn(PN_PERIOD).into_iter().map(|(re, im)| [re * 0.7, im * 0.7]).collect()
 }
 
-fn pn_at(period: &[Iq], index: i64) -> Iq {
+fn pn_at(period: &[Cf32], index: i64) -> Cf32 {
     period[index.rem_euclid(period.len() as i64) as usize]
 }
 
@@ -1628,11 +1631,11 @@ pub struct PnCorr {
 
 /// The PN's delay in `samples` (a capture at `per` ticks a sample), the PN's sample `n` having been transmitted at `t0 + n * per`: a reference
 /// segment is correlated over the first `2 * PN_RADIUS` start positions of the capture.
-pub fn locate_pn(samples: &[(i64, Iq)], period: &[Iq], t0: i64, per: i64) -> PnCorr {
+pub fn locate_pn(samples: &[(i64, Cf32)], period: &[Cf32], t0: i64, per: i64) -> PnCorr {
     let Some(&(first, _)) = samples.first() else { return PnCorr { status: observations::CorrelationStatus::NoSignal, d: None, ratio: 0.0 } };
     let expected = first + PN_RADIUS * per;
     let from = (expected - t0).div_euclid(per);
-    let reference: Vec<Iq> = (0..PN_REF as i64).map(|k| pn_at(period, from + k)).collect();
+    let reference: Vec<Cf32> = (0..PN_REF as i64).map(|k| pn_at(period, from + k)).collect();
     let found = observations::correlation_offset(samples, &reference, expected, per, PN_RADIUS);
     PnCorr { status: found.status, d: found.sample_offset, ratio: if found.median > 0.0 { found.peak / found.median } else { 0.0 } }
 }
@@ -1640,7 +1643,7 @@ pub fn locate_pn(samples: &[(i64, Iq)], period: &[Iq], t0: i64, per: i64) -> PnC
 /// The relative rms error of the first `PN_RES_SAMPLES` of `samples` against the continuous capture `cont` read `shift` samples later, with the best
 /// complex gain fitted: `cont` is one whole PN period of the settled stream through the same channel (its filters included), so a sample at PN phase
 /// `p` is predicted by the continuous sample of phase `p - shift`. None with fewer than 16 samples, a `cont` shorter than a period or no energy.
-pub fn pn_residual(samples: &[(i64, Iq)], cont: &[(i64, Iq)], t0: i64, per: i64, shift: i64) -> Option<f64> {
+pub fn pn_residual(samples: &[(i64, Cf32)], cont: &[(i64, Cf32)], t0: i64, per: i64, shift: i64) -> Option<f64> {
     let window = &samples[..samples.len().min(PN_RES_SAMPLES)];
     if window.len() < 16 || cont.len() < PN_PERIOD {
         return None;
@@ -1682,7 +1685,7 @@ impl PnMeasure {
 }
 
 /// The measurement of a continuous capture and a restart capture of the same PN (`t0`, `per` as in `locate_pn`): the zeros, both delays and the residuals.
-pub fn pn_analyse(period: &[Iq], t0: i64, per: i64, cont: &[(i64, Iq)], restart: &[(i64, Iq)]) -> PnMeasure {
+pub fn pn_analyse(period: &[Cf32], t0: i64, per: i64, cont: &[(i64, Cf32)], restart: &[(i64, Cf32)]) -> PnMeasure {
     let z = restart.iter().take_while(|(_, sample)| sample[0] == 0.0 && sample[1] == 0.0).count();
     let after = &restart[z..];
     let cont_corr = locate_pn(cont, period, t0, per);
@@ -1863,7 +1866,7 @@ pub fn pn_decision_lines(runs: &[(PnCell, PnStats)]) -> Vec<String> {
 
 /// What a read over a tick window kept.
 pub struct Window {
-    pub samples: Vec<(i64, Iq)>,
+    pub samples: Vec<(i64, Cf32)>,
     first_block: Option<i64>,
     /// The end tick of the last block when an outcome other than samples and a timeout arrived, with the outcome.
     other: Vec<(i64, String)>,
@@ -1884,7 +1887,8 @@ pub fn read_window(device: &dyn Device, n: usize, per: i64, from: i64, span: usi
                 end = first_tick + block.len() as i64 * per;
                 let begin = ((from - first_tick).max(0) + per - 1) / per;
                 let finish = ((to - first_tick).max(0) + per - 1) / per;
-                out.samples.extend(block.iter().enumerate().take(finish as usize).skip(begin as usize).map(|(index, sample)| (first_tick + index as i64 * per, *sample)));
+                out.samples
+                    .extend(block.iter().enumerate().take(finish as usize).skip(begin as usize).map(|(index, sample)| (first_tick + index as i64 * per, ezsdr_radio_uhd::cf32_from_iq(*sample))));
             }
             ezsdr_radio_uhd::RxRecv::Timeout => {}
             ezsdr_radio_uhd::RxRecv::Failed(error) => return Err(error_text("rx_recv", error)),
@@ -1924,7 +1928,7 @@ fn feed_pn(device: &dyn Device, ring: &[Iq], t0: i64, stop: &std::sync::atomic::
 
 /// One trial: the PN is transmitted from `t0`; a receive started at `ta` is read for `settle_ms`, then `PN_CONT_SPAN` samples are kept (the continuous
 /// capture); the receive is stopped, drained and started timed at `t1` inside the running PN, and its first `PN_SPAN` samples are kept (the restart).
-fn pn_trial(device: &dyn Device, cell: &PnCell, period: &[Iq], ring: &[Iq], warmup: bool, index: usize) -> PnTrial {
+fn pn_trial(device: &dyn Device, cell: &PnCell, period: &[Cf32], ring: &[Iq], warmup: bool, index: usize) -> PnTrial {
     let per = cell.decim as i64;
     let n = pn_read_len(cell.rate());
     if !quiet_rx(device) {
@@ -2003,7 +2007,7 @@ fn pn_failed(cell: &PnCell, warmup: bool, index: usize, error: String) -> PnTria
 }
 
 /// One cell: the transmitter reopened at the cell's rate (gain 0 dB), the receiver at the same rate, a warm-up trial and `cell.trials`.
-fn run_pn_cell(device: &dyn Device, hz: f64, cell: &PnCell, period: &[Iq], ring: &[Iq]) -> Vec<PnTrial> {
+fn run_pn_cell(device: &dyn Device, hz: f64, cell: &PnCell, period: &[Cf32], ring: &[Iq]) -> Vec<PnTrial> {
     let failed_all = |text: String| (0..cell.trials).map(|index| pn_failed(cell, false, index, text.clone())).collect::<Vec<_>>();
     let rate = cell.rate();
     let _ = quiet_rx(device);
@@ -2023,8 +2027,8 @@ pub fn pn_sweep(device: &dyn Device, cells: &[PnCell]) -> Vec<(PnCell, Vec<PnTri
     println!("{PNZ_RULE}");
     let hz = pin_slot_a(device);
     let period = pn_period();
-    let ring: Vec<Iq> = (0..PN_PERIOD + PN_CHUNK).map(|i| period[i % PN_PERIOD]).collect();
-    assert!(ring.iter().all(|sample| f64::from(sample[0]).hypot(f64::from(sample[1])) <= 0.5), "bench RF safety: TX amplitude exceeds 0.5");
+    let ring: Vec<Iq> = (0..PN_PERIOD + PN_CHUNK).map(|i| ezsdr_radio_uhd::iq_from_cf32(period[i % PN_PERIOD])).collect();
+    assert!(ring.iter().map(|sample| ezsdr_radio_uhd::cf32_from_iq(*sample)).all(|sample| f64::from(sample[0]).hypot(f64::from(sample[1])) <= 0.5), "bench RF safety: TX amplitude exceeds 0.5");
     raw_rx(device, 1e6, hz);
     let mut runs = Vec::new();
     for cell in cells {
@@ -2222,14 +2226,14 @@ mod tests {
     #[test]
     fn the_precursor_peak_is_the_largest_sample_before_the_ten_percent_point() {
         let per = 200;
-        let mut samples: Vec<(i64, Iq)> = vec![(0, [0.0, 0.0]); 5];
+        let mut samples: Vec<(i64, Cf32)> = vec![(0, [0.0, 0.0]); 5];
         samples.extend([0.01f32, 0.04, 0.02].map(|m| (0, [m, 0.0])));
         samples.extend([0.5f32, 1.0].map(|m| (0, [m, 0.0])));
         samples.extend(vec![(0, [1.0, 0.0]); 20]);
-        let samples: Vec<(i64, Iq)> = samples.into_iter().enumerate().map(|(i, (_, s))| (i as i64 * per, s)).collect();
+        let samples: Vec<(i64, Cf32)> = samples.into_iter().enumerate().map(|(i, (_, s))| (i as i64 * per, s)).collect();
         let peak = precursor_peak(&samples).expect("a precursor");
         assert!((peak - 0.04).abs() < 1e-6, "{peak}");
-        let steep: Vec<(i64, Iq)> = (0..20).map(|i| (i * per, if i < 4 { [0.0, 0.0] } else { [1.0, 0.0] })).collect();
+        let steep: Vec<(i64, Cf32)> = (0..20).map(|i| (i * per, if i < 4 { [0.0, 0.0] } else { [1.0, 0.0] })).collect();
         assert_eq!(precursor_peak(&steep), Some(0.0));
         assert_eq!(precursor_peak(&[(0, [0.0, 0.0]); 10]), None);
     }
@@ -2364,7 +2368,7 @@ mod tests {
         assert!(RXZ_RULE.contains("rx_fill_samples(D)") && RXZ_RULE.contains("every planned trial") && RXZ_RULE.contains("is no bound"));
     }
 
-    fn synthetic_capture(per: i64, planned: i64, zeros: usize) -> Vec<(i64, Iq)> {
+    fn synthetic_capture(per: i64, planned: i64, zeros: usize) -> Vec<(i64, Cf32)> {
         let n = (span_ticks(per) / per) as usize + 50;
         (0..n)
             .map(|i| {
@@ -2449,27 +2453,27 @@ mod tests {
         vec![make(SkipKind::OpenThenFlush, controls), make(SkipKind::OpenThenSkip, open), make(SkipKind::ClosedThenSkip, closed)]
     }
 
-    fn sc16(units: &[f64]) -> Vec<(i64, Iq)> {
-        units.iter().enumerate().map(|(i, m)| (i as i64 * 200, [(*m * SC16_LSB) as f32, 0.0])).collect()
+    fn sc16(units: &[f64]) -> Vec<(i64, Cf32)> {
+        units.iter().enumerate().map(|(i, m)| (i as i64 * 200, [(*m * sc16_lsb()) as f32, 0.0])).collect()
     }
 
     #[test]
     fn the_onset_is_the_first_sample_at_half_the_top_and_needs_a_burst_well_above_the_noise() {
         let per = 200;
-        let mut samples: Vec<(i64, Iq)> = (0..100).map(|i| (i * per, [0.0005, 0.0])).collect();
+        let mut samples: Vec<(i64, Cf32)> = (0..100).map(|i| (i * per, [0.0005, 0.0])).collect();
         samples.extend((100..130).map(|i| (i * per, [0.01, 0.0])));
         samples.extend((130..200).map(|i| (i * per, [0.0005, 0.0])));
         assert_eq!(burst_onset(&samples, per), Some((100 * per, 30 * per)));
-        let flat: Vec<(i64, Iq)> = (0..200).map(|i| (i * per, [0.0005, 0.0])).collect();
+        let flat: Vec<(i64, Cf32)> = (0..200).map(|i| (i * per, [0.0005, 0.0])).collect();
         assert_eq!(burst_onset(&flat, per), None);
-        let weak: Vec<(i64, Iq)> = (0..200).map(|i| (i * per, if (100..130).contains(&i) { [0.002, 0.0] } else { [0.0005, 0.0] })).collect();
+        let weak: Vec<(i64, Cf32)> = (0..200).map(|i| (i * per, if (100..130).contains(&i) { [0.002, 0.0] } else { [0.0005, 0.0] })).collect();
         assert_eq!(burst_onset(&weak, per), None, "a burst only 4 times the noise is not one");
         let mut edge = samples.clone();
         edge[99].1 = [0.006, 0.0];
         edge[100].1 = [0.004, 0.0];
         assert_eq!(burst_onset(&edge, per), Some((99 * per, 31 * per)), "the first sample at half the top (0.005) is the 0.006 one, not the 0.004");
         assert_eq!(burst_onset(&samples[..10], per), None);
-        let quiet: Vec<(i64, Iq)> = (0..200).map(|i| (i * per, if (100..130).contains(&i) { [0.01, 0.0] } else { [0.0, 0.0] })).collect();
+        let quiet: Vec<(i64, Cf32)> = (0..200).map(|i| (i * per, if (100..130).contains(&i) { [0.01, 0.0] } else { [0.0, 0.0] })).collect();
         assert_eq!(burst_onset(&quiet, per), Some((100 * per, 30 * per)), "a burst over an exactly quiet capture is one");
     }
 
@@ -2494,6 +2498,17 @@ mod tests {
             })
             .collect();
         assert_eq!(burst_onset(&sc16(&burst), per), Some((100 * per, 30 * per)), "a burst of 40 LSB over the same noise is one");
+    }
+
+    #[test]
+    fn a_burst_at_exactly_eight_codes_over_a_zero_median_is_one_and_seven_codes_is_not() {
+        // The floor is one code, D(1) = 1/32767; the bound is inclusive: the 90th percentile at eight floors is a burst, at seven it is not.
+        let per = 200;
+        let at = |codes: i16| -> Vec<(i64, Cf32)> { (0..200).map(|i| (i * per, if (100..130).contains(&i) { [crate::common::sc16::g(codes), 0.0] } else { [0.0, 0.0] })).collect() };
+        assert_eq!(sc16_lsb(), f64::from(crate::common::sc16::g(1)), "the floor is the code 1's value");
+        assert_eq!(burst_onset(&at(8), per), Some((100 * per, 30 * per)), "eight codes is within the bound");
+        assert_eq!(burst_onset(&at(7), per), None, "seven codes is below it");
+        assert_eq!(burst_onset(&at(9), per), Some((100 * per, 30 * per)), "nine codes is above it");
     }
 
     #[test]
@@ -2605,7 +2620,7 @@ mod tests {
     fn a_trial_records_the_outcomes_the_gap_and_the_span_of_its_read() {
         let per = 200;
         let (b_start, b_end) = (100_000, 140_000);
-        let ticks = |range: std::ops::Range<i64>| -> Vec<(i64, Iq)> { range.map(|i| (b_start - 40_000 + i * per, if (200..400).contains(&i) { [0.4, 0.0] } else { [0.0005, 0.0] })).collect() };
+        let ticks = |range: std::ops::Range<i64>| -> Vec<(i64, Cf32)> { range.map(|i| (b_start - 40_000 + i * per, if (200..400).contains(&i) { [0.4, 0.0] } else { [0.0005, 0.0] })).collect() };
         let mut trial = skip(SkipKind::OpenThenSkip, 0, 0);
         (trial.b_start, trial.b_end, trial.per) = (b_start, b_end, per);
         trial.rx_other = vec!["stale".to_owned()];
@@ -2669,7 +2684,7 @@ mod tests {
 
     #[test]
     fn the_capture_is_contiguous_when_every_sample_is_one_spacing_from_the_next() {
-        let at = |ticks: &[i64]| ticks.iter().map(|tick| (*tick, [0.0, 0.0])).collect::<Vec<(i64, Iq)>>();
+        let at = |ticks: &[i64]| ticks.iter().map(|tick| (*tick, [0.0, 0.0])).collect::<Vec<(i64, Cf32)>>();
         assert!(contiguous(&at(&[0, 200, 400]), 200) && contiguous(&[], 200));
         assert!(!contiguous(&at(&[0, 200, 600]), 200), "a gap");
         assert!(!contiguous(&at(&[0, 200, 200]), 200), "an overlap");
@@ -2973,12 +2988,12 @@ mod tests {
         777 * per
     }
 
-    fn gain_of(sample: Iq, gain: (f32, f32)) -> Iq {
+    fn gain_of(sample: Cf32, gain: (f32, f32)) -> Cf32 {
         [sample[0] * gain.0 - sample[1] * gain.1, sample[0] * gain.1 + sample[1] * gain.0]
     }
 
     /// `n` samples from tick `from`, each the PN delayed by `delay` samples times `gain`, the first `zeros` of them exact zeros.
-    fn pn_capture(period: &[Iq], per: i64, from: i64, n: usize, delay: i64, gain: (f32, f32), zeros: usize) -> Vec<(i64, Iq)> {
+    fn pn_capture(period: &[Cf32], per: i64, from: i64, n: usize, delay: i64, gain: (f32, f32), zeros: usize) -> Vec<(i64, Cf32)> {
         let t0 = t0_of(per);
         (0..n)
             .map(|k| {
@@ -2989,7 +3004,7 @@ mod tests {
     }
 
     /// Like `pn_capture`, through a channel that is the sum of `taps` (delay in samples, real gain): a filter, not one delay.
-    fn pn_filtered(period: &[Iq], per: i64, from: i64, n: usize, taps: &[(i64, f32)], zeros: usize) -> Vec<(i64, Iq)> {
+    fn pn_filtered(period: &[Cf32], per: i64, from: i64, n: usize, taps: &[(i64, f32)], zeros: usize) -> Vec<(i64, Cf32)> {
         let t0 = t0_of(per);
         (0..n)
             .map(|k| {
@@ -3041,7 +3056,7 @@ mod tests {
                 assert_eq!((found.status, found.d), (observations::CorrelationStatus::Found, Some(delay)), "per {per} delay {delay}: {found:?}");
             }
         }
-        let silence: Vec<(i64, Iq)> = (0..PN_SPAN).map(|k| (T0 + k as i64 * 5, [0.0, 0.0])).collect();
+        let silence: Vec<(i64, Cf32)> = (0..PN_SPAN).map(|k| (T0 + k as i64 * 5, [0.0, 0.0])).collect();
         assert_eq!(locate_pn(&silence, &period, T0, 5).d, None);
         assert_eq!(locate_pn(&[], &period, T0, 5).d, None);
     }

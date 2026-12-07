@@ -6,7 +6,6 @@
 use super::e1::{MS, at, book, rows};
 use super::e2a::{closing_sends, late_report_after_a_closed_burst, refused_ids};
 use super::*;
-use crate::provider::tx::oracle as o;
 
 /// A transmit owner with no device traffic, on a 1 MS/s clock, and the events it emits.
 pub(super) fn unit(channels: u32) -> (Tx, Clock, Arc<EventCollector>, std::sync::mpsc::Sender<TxCmd>, Arc<Core>) {
@@ -136,7 +135,7 @@ fn mt3_a_sequence_error_retires_nothing() {
 
 /// A (2 000 samples at 10 000) and B (1 000 at 12 000, which continues A's device burst, RM-15) handed whole by 7 ms: one device burst, one start.
 fn joined_rig(faults: Vec<FakeFault>) -> SwitchRig {
-    let mut rig = switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 1_000)], faults);
+    let mut rig = switch_rig_with(vec![ramp(5, 2_000), ramp(6, 1_000)], faults);
     book(&mut rig, 1, 0, 10_000);
     book(&mut rig, 2, 1, 12_000);
     run(&mut rig, 0, 7);
@@ -170,7 +169,7 @@ fn mt3_a_joined_burst_whose_first_send_failed_is_still_named() {
 /// A 20 000-sample finite burst booked at 20 000 whose first send reaches a device 1 ms past its start: the owner's manual clock stays at 11 ms, the device
 /// moves to 21 ms (the pattern of `ur_22_a_first_send_cut_short_keeps_the_reports_paired`). Returns the rig after the owner's steps, no report read.
 fn late_burst() -> SwitchRig {
-    let mut rig = switch_rig(vec![o::ramp(1, 20_000)]);
+    let mut rig = switch_rig(vec![ramp(1, 20_000)]);
     book(&mut rig, 1, 0, 20_000);
     at(&rig, 11 * MS);
     rig.device.set_time(21 * MS);
@@ -242,7 +241,7 @@ fn mt3_a_time_error_abandons_the_open_device_burst_only_when_its_tick_reaches_it
     assert_eq!((dropped_notes(&rig.core), closing_sends(&rig.device).len()), (1, 2), "{:?}", rig.device.calls());
     assert_eq!(rig.tx.open_next(), None);
     // A burst a Stop closed is not abandoned by its late report: it is named, and no second close is sent.
-    let mut rig = switch_rig(vec![o::ramp(7, 20_000)]);
+    let mut rig = switch_rig(vec![ramp(7, 20_000)]);
     book(&mut rig, 1, 0, 10_000);
     run(&mut rig, 0, 7);
     stop(&mut rig);
@@ -261,7 +260,7 @@ fn mt3_a_time_error_abandons_the_open_device_burst_only_when_its_tick_reaches_it
 fn mt3_a_stop_after_a_late_abandon_sends_nothing_and_the_region_stays() {
     // U12 (UR-22, KL-39): the late burst's abandon is the end of its device burst. The finite burst keeps its whole booked region to its front (40 004),
     // as after any abandon; a Stop after it sends nothing, tells nothing and makes no second record.
-    let mut rig = switch_rig(vec![o::ramp(1, 20_000), o::ramp(2, 100)]);
+    let mut rig = switch_rig(vec![ramp(1, 20_000), ramp(2, 100)]);
     book(&mut rig, 1, 0, 20_000);
     at(&rig, 11 * MS);
     rig.device.set_time(21 * MS);
@@ -301,7 +300,7 @@ fn mt3_a_burst_booked_inside_a_late_burst_s_drain_is_told_and_one_past_it_plays(
     // samples handed. B, booked after A's front (20 520), starts inside that drain: the fake drops it too, B gets its own event from its own start and is
     // abandoned. C, a millisecond and more past the drain, plays whole and is acknowledged with no event. The fake's drain is stricter than the X310's
     // (UR-33): nothing here claims the device's boundary.
-    let mut rig = switch_rig(vec![o::ramp(1, 500), o::ramp(2, 100), o::ramp(3, 200)]);
+    let mut rig = switch_rig(vec![ramp(1, 500), ramp(2, 100), ramp(3, 200)]);
     book(&mut rig, 1, 0, 20_000);
     at(&rig, 11 * MS);
     rig.device.set_time(20_100 * 200);
@@ -333,7 +332,7 @@ fn mt3_a_late_abandon_whose_close_fails_has_its_event_and_recovers() {
     // U13 (UR-22, UR-28, #75): the late report's abandon sends the two-sample close, and the device takes one. The event is already made; the chain needs
     // the reopen, whose T3 flush ack is a recovery's own (`tx_flush`) and names nothing. The new streamer starts with no correlation, and the next burst
     // plays whole with no stale TimeError naming it.
-    let mut rig = switch_rig_with(vec![o::ramp(1, 20_000), o::ramp(2, 100)], vec![FakeFault::ShortSend(1)]);
+    let mut rig = switch_rig_with(vec![ramp(1, 20_000), ramp(2, 100)], vec![FakeFault::ShortSend(1)]);
     book(&mut rig, 1, 0, 20_000);
     at(&rig, 11 * MS);
     rig.device.set_time(21 * MS);
@@ -362,7 +361,7 @@ fn mt3_the_fake_drops_a_late_joined_device_burst_whole_and_both_bursts_are_named
     // S4 on the fake itself (the Session case `ur_28_two_joined_bursts_a_late_report_reaches_are_both_told` has to script its report: its SlowSend
     // expires the timeline before B can join): A (2 000 samples at 20 000) and B (1 000 at 22 000) are handed as one device burst while the device is a
     // millisecond past A's start and the owner's clock is not. Nothing of either plays, and the one report read names both.
-    let mut rig = switch_rig(vec![o::ramp(1, 2_000), o::ramp(2, 1_000)]);
+    let mut rig = switch_rig(vec![ramp(1, 2_000), ramp(2, 1_000)]);
     book(&mut rig, 1, 0, 20_000);
     book(&mut rig, 2, 1, 22_000);
     at(&rig, 11 * MS);

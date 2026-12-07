@@ -162,7 +162,7 @@ fn child(rate: f64) -> Request {
         } } },
         "outputs": [{
             "id": "rec", "kind": "sink.capture", "params": { "sink.capture_samples": 1_000 },
-            "feed": { "port": { "component": "radio", "port": "rx0" }, "policy": "drop_oldest", "capacity": 64 }
+            "feed": { "port": { "component": "radio", "port": "rx0_sc16" }, "policy": "drop_oldest", "capacity": 64 }
         }]
     } }))
 }

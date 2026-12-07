@@ -680,9 +680,9 @@ fn mr_02_the_tree_has_the_radio_model_shape() {
     assert_eq!(instance.tree.children.iter().map(|child| child.id.path()).collect::<Vec<_>>(), ["mock/rx/s0", "mock/rx/s1", "mock/tx/s0"]);
     assert_eq!(instance.tree.children.iter().map(|child| child.kind.as_str()).collect::<Vec<_>>(), ["radio.rx_stream", "radio.rx_stream", "radio.tx_stream"]);
     assert!(instance.tree.children.iter().all(|child| child.capabilities.is_empty() && child.ports.is_empty() && child.children.is_empty() && !child.shareable));
-    assert_eq!(instance.tree.ports.iter().map(|port| port.name.as_str()).collect::<Vec<_>>(), ["rx0", "rx1"]);
-    assert_eq!(instance.tree.ports[0].direction, ezsdr_kernel::contract::PortDirection::Out);
-    assert_eq!(instance.tree.ports[0].contract.as_str(), "ezsdr.stream.cf32");
+    assert_eq!(instance.tree.ports.iter().map(|port| port.name.as_str()).collect::<Vec<_>>(), ["rx0", "rx0_sc16", "rx1", "rx1_sc16"]);
+    assert!(instance.tree.ports.iter().all(|port| port.direction == ezsdr_kernel::contract::PortDirection::Out));
+    assert_eq!(instance.tree.ports.iter().map(|port| port.contract.as_str()).collect::<Vec<_>>(), ["ezsdr.stream.cf32", "ezsdr.stream.sc16", "ezsdr.stream.cf32", "ezsdr.stream.sc16"]);
     assert_eq!(instance.tree.memory_domains, [ezsdr_hostmem::HOST_MEMORY]);
     assert!(!instance.tree.shareable);
     assert_eq!(instance.tree.capabilities[&key("radio.rx.c0.stream")], ezsdr_kernel::spec::CapabilityValue::Range { min: Scalar::from(-1), max: Scalar::from(1) });
@@ -980,7 +980,7 @@ fn mr_07_prepare_cases() {
     ) else {
         panic!("a Block link beside another on one port was accepted")
     };
-    assert_eq!(error.message, "RM-38: a Block link must be its receive port's only link");
+    assert_eq!(error.message, "RM-38: a Block link must be its receive stream's only link");
     // RM-38: a sole `Block` link on the port is admitted.
     assert!(
         Harness::new_with_options(
@@ -1127,17 +1127,18 @@ fn mr_13_ramp_values() {
     let block = harness.link.as_ref().unwrap().receive().unwrap().0;
     assert_eq!(block.buffer().memory_domain, ezsdr_hostmem::HOST_MEMORY);
     let bytes = block.host_bytes().unwrap();
-    let f32_at = |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-    assert_eq!(f32_at(0), 0.0);
-    assert_eq!(f32_at(4), 0.0);
-    assert_eq!(f32_at(8), 1.0 / 65536.0);
-    assert_eq!(f32_at(12), 0.0);
-    assert_eq!(f32_at(16), 2.0 / 65536.0);
-    assert_eq!(f32_at(20), 0.0);
-    assert_eq!(f32_at(16_000), 0.0);
-    assert_eq!(f32_at(16_004), 1.0 / 64.0);
-    assert_eq!(f32_at(16_008), 1.0 / 65536.0);
-    assert_eq!(f32_at(16_012), 1.0 / 64.0);
+    let bits_at = |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    // The device's lattice (MR-13): re = D(k) = k * fl32(1/32767), im = D(512 c) with c the block position; D(1) = 0x38000100, D(2) = 0x38800100, D(512) = 0x3c800100 (literals).
+    assert_eq!(bits_at(0), 0);
+    assert_eq!(bits_at(4), 0);
+    assert_eq!(bits_at(8), 0x3800_0100);
+    assert_eq!(bits_at(12), 0);
+    assert_eq!(bits_at(16), 0x3880_0100);
+    assert_eq!(bits_at(20), 0);
+    assert_eq!(bits_at(16_000), 0);
+    assert_eq!(bits_at(16_004), 0x3c80_0100);
+    assert_eq!(bits_at(16_008), 0x3800_0100);
+    assert_eq!(bits_at(16_012), 0x3c80_0100);
 
     let mut zero = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 4)));
     zero.arm_start(0).unwrap();

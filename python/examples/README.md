@@ -1,0 +1,52 @@
+# Examples
+
+Each example is one script that runs unchanged on the **Mock** (software, no hardware, the default) and on an **X310**, prints its key
+numbers and saves a PNG when matplotlib is installed (without it, numbers only; `EZSDR_FIGURES` names the directory, default the current
+one). They use the public Easy API and numpy; the signal processing in them is their own code.
+
+```sh
+pip install numpy matplotlib        # matplotlib is optional
+cargo build -p ezsdr-server         # the Mock
+EZSDR_SERVER=target/debug/ezsdr-server PYTHONPATH=python python3 python/examples/timed_loopback.py
+```
+
+On an X310 build the server with `--features uhd` (inside the dev image, `ezsdr-v4-dev:uhd4.10`), point `EZSDR_SERVER` at it and
+`EZSDR_PROFILE` at a BindingProfile for the radio (the profile must place `rx0_sc16`, as the default does; `plan/phase8/bench.md`
+has the bench profiles). With `EZSDR_PROFILE` set, the examples pass no profile of their own, so the environment sections they
+ask for on the Mock (JSON files in `env/`: the channel and faults of `sim.channel` and `sim.faults`, merged into the default profile; no example names a simulation section) are the profile's, and the "set" values are not known. `EZSDR_TX_GAIN_DB` and
+`EZSDR_RX_GAIN_DB` set the gains (default 0 dB); an example that sweeps the transmit gain on hardware runs one point at `EZSDR_TX_GAIN_DB` unless `EZSDR_TX_GAINS=g1,g2,...` names the values. Transmit only into attenuators: the loopback needs at least 30 dB of attenuation.
+
+**`timed_loopback.py`: sample-exact timing.** Books a transmit burst of a chirp and a capture for the same device instant
+(`sdr.after(...)`, `at=`), ten times, and prints the sample index where the correlation peaks. On the Mock that index is the channel
+delay (25 samples) plus the radio's own 45-sample path delay, ten times the same: 70. On a USRP it is the loopback's latency, again
+the same every time (a spread of 0). Saves `timed_loopback.png`: the ten captures' magnitudes, which all step up at the same sample.
+
+**`sweep.py`: reproducible sweeps.** One `ezsdr.run` per receive gain, each a Run of its own with a Manifest. It prints received power
+against gain (on the Mock, which hears -40 dBFS of seeded noise at 0 dB gain: 10 dB more gain, 10 dB more power) and, per point, what
+the Manifest identifies it by: the Spec hash, the gain the radio ran with and the capture's hash. The first point runs twice: on the
+Mock the capture hash is the same (the Run is deterministic), on an X310 the Spec hash is and the capture hash is not (the noise is
+real). Saves `sweep.png`.
+
+**`simulation_then_hardware.py`: try it on the Mock channel, then on hardware.** A receiver (delay, gain and SNR of a known chirp) is tried
+on the Mock channel (`env/receiver.json`: a coupling 3 dB down, a delay of 40 us, receive noise of -40 dBFS) while the transmit gain
+sweeps 0 to 18 dB, and each estimate is printed beside the value that was set: the delay exact, the gain and SNR within a fraction of a
+dB. With `EZSDR_PROFILE` set the same receiver code measures the X310 loopback at the gains `EZSDR_TX_GAINS` names. It also asks for a
+transmit gain of 100 dB (no profile accepts it): the UBX allows 0 to 31.5 dB, and the Mock refuses the request at `connect` with
+`RM-8: 100 is outside 0..31.5`, as the X310 does. Saves `simulation_then_hardware.png` (Mock only).
+
+**`gaps.py`: captures that stay honest.** Provokes a gap in the receive stream: on the Mock an `rx_overflow` written into `sim.faults`
+250 ms after T0 (`env/gaps.json`), on a USRP a capture of one second at `EZSDR_RATE` (default 100 MS/s; raise it if no overrun comes). The capture is booked 0.2 s ahead, so that its request is at the recorder before its first sample. `capture` raises
+`CaptureGap` before reading a byte, `sdr.pieces(e.artifact)` returns the runs without a gap, and the example prints each piece's start
+sample and length and the gap between them (on the Mock: 50 000 samples, a gap of 144 996 samples, 50 000 samples), then shows that
+the next capture is whole. Saves `gaps.png`: the pieces on a time axis.
+
+**`ofdm_ber.py`: a communication example.** An OFDM link in numpy (64 subcarriers, 52 used, 16-sample cyclic prefix, QPSK, four training
+symbols and 30 data symbols a frame). The frame start comes from the timed booking, as in `timed_loopback.py`; a correlation with
+the training symbols fine-syncs it within the first frame's length (a point with no clear peak is reported "no frame found"); the
+training symbols give the channel and the noise, a one-tap equalizer decides. The experiment is the same on both: the transmit gain
+is swept (on the Mock 0 to 12 dB against receive noise of -30 dBFS, `env/ofdm_ber.json`; on an X310 the gains of `EZSDR_TX_GAINS`), and the
+table gives BER against Es/N0 with QPSK's theory beside it (the measured BER is above it by the cost of the receiver's own channel
+estimate: about 1 dB), the Es/N0 coming from the receiver's own estimate and, on the Mock, from the gain law as well. Saves
+`ofdm_ber.png`: the BER curve and a constellation.
+
+The smoke tests are `python/tests/test_examples.py`: each example on the Mock in a short configuration, held to its key result.

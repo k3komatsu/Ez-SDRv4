@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ezsdr_hostmem::{CF32_BYTES, HOST_MEMORY, HostPool, interleave, read_cf32, write_cf32};
+use ezsdr_hostmem::{CF32_BYTES, HOST_MEMORY, HostPool, dequantize, dequantize_into, interleave, quantize, quantize_into, read_cf32, saturates, write_cf32};
 use ezsdr_kernel::contract::DataContractId;
 use ezsdr_kernel::id::{ClockDomainId, MemoryDomainId};
 use ezsdr_kernel::stream::{BlockHeader, BlockRef, BufferRef, ChannelMask, Direction, SampleBlock};
@@ -100,4 +100,79 @@ fn hd_03_a_buffer_short_for_the_consumers_contract_reads_empty() {
     let honest: Arc<[u8]> = vec![0u8; 2 * CF32_BYTES].into();
     let whole = SampleBlock::new_host(header(0, 1, 2), HOST_MEMORY, honest, CF32_BYTES as u32).unwrap();
     assert_eq!(interleave(&whole, CF32_BYTES, 0, 1).len(), 2 * CF32_BYTES);
+}
+
+#[test]
+fn sc16_q_inverts_d_on_every_code() {
+    for q in i16::MIN..=i16::MAX {
+        assert_eq!(quantize(dequantize(q)), q, "code {q}");
+    }
+}
+
+#[test]
+fn sc16_d_is_the_uhd_formula_bitwise() {
+    for q in i16::MIN..=i16::MAX {
+        assert_eq!(dequantize(q).to_bits(), (q as f32 * (1.0f64 / 32767.0) as f32).to_bits(), "code {q}");
+    }
+}
+
+/// An `f32` whose product with 32767 is exactly `n + 0.5` in f32, found among the neighbours of `(n + 0.5) / 32767`.
+fn tie_input(n: i32) -> f32 {
+    let target = n as f32 + 0.5;
+    let base = (target / 32767.0).to_bits() as i64;
+    (-8..=8).map(|d| f32::from_bits((base + d) as u32)).find(|x| *x * 32767.0 == target).expect("an exact tie input")
+}
+
+#[test]
+fn sc16_q_rounds_ties_to_even() {
+    // n = 100 (even) rounds down to 100; n = 101 (odd) rounds up to 102; negatives mirror.
+    assert_eq!(quantize(tie_input(100)), 100);
+    assert_eq!(quantize(tie_input(101)), 102);
+    assert_eq!(quantize(-tie_input(100)), -100);
+    assert_eq!(quantize(-tie_input(101)), -102);
+}
+
+#[test]
+fn sc16_q_saturates_and_maps_zero_and_nan() {
+    for x in [2.0f32, 1e30, f32::MAX, f32::INFINITY] {
+        assert_eq!(quantize(x), 32767, "{x}");
+        assert_eq!(quantize(-x), -32768, "-{x}");
+    }
+    assert_eq!(quantize(-1.0000305), -32768);
+    assert_eq!(quantize(1.0), 32767);
+    assert_eq!(quantize(-1.0), -32767);
+    assert_eq!(quantize(0.5), 16384);
+    assert_eq!(quantize(-0.0), 0);
+    assert_eq!(quantize(f32::NAN), 0);
+}
+
+#[test]
+fn sc16_saturates_exactly_where_the_rounded_product_leaves_the_code_range() {
+    // numpy float32: 0x3f80007f * 32767 = 32767.496 (rounds to 32767), 0x3f800080 * 32767 = 32767.5 (ties to 32768), 0xbf800180 * 32767 = -32768.5 (ties to -32768),
+    // 0xbf800181 * 32767 rounds to -32769; D(-32768) = 0xbf800100.
+    for (bits, flag) in [(0x3f80_007f_u32, false), (0x3f80_0080, true), (0xbf80_0180, false), (0xbf80_0181, true), (0x3f80_0000, false), (0xbf80_0000, false), (0xbf80_0100, false), (0, false)] {
+        assert_eq!(saturates(f32::from_bits(bits)), flag, "bits {bits:#x}");
+    }
+    assert!(saturates(f32::MAX) && saturates(-f32::MAX) && saturates(f32::INFINITY));
+    assert!(!saturates(f32::NAN), "RM-13 refuses NaN earlier; it is no saturation");
+}
+
+#[test]
+fn sc16_slice_forms_equal_the_scalar_forms_and_refuse_unequal_lengths() {
+    let xs = [0.0f32, -0.0, 0.5, -0.5, 1.0, -1.0, -1.0000305, 2.0, -2.0, 1e30, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, tie_input(100), tie_input(101)];
+    let mut qs = [0i16; 15];
+    quantize_into(&xs, &mut qs);
+    for (x, q) in xs.iter().zip(qs) {
+        assert_eq!(q, quantize(*x));
+    }
+    let codes = [i16::MIN, -1, 0, 1, 16384, i16::MAX];
+    let mut fs = [0f32; 6];
+    dequantize_into(&codes, &mut fs);
+    for (q, f) in codes.iter().zip(fs) {
+        assert_eq!(f.to_bits(), dequantize(*q).to_bits());
+    }
+    assert!(std::panic::catch_unwind(|| quantize_into(&[0.0; 2], &mut [0; 3])).is_err());
+    assert!(std::panic::catch_unwind(|| quantize_into(&[0.0; 3], &mut [0; 2])).is_err());
+    assert!(std::panic::catch_unwind(|| dequantize_into(&[0; 3], &mut [0.0; 2])).is_err());
+    assert!(std::panic::catch_unwind(|| dequantize_into(&[0; 2], &mut [0.0; 3])).is_err());
 }

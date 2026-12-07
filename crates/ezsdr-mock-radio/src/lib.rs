@@ -9,7 +9,7 @@ mod time;
 
 use std::collections::BTreeMap;
 
-use ezsdr_hostmem::{HOST_MEMORY, HostPool, write_cf32};
+use ezsdr_hostmem::{HOST_MEMORY, HostPool, dequantize, quantize, saturates, write_cf32, write_sc16};
 use ezsdr_kernel::binding::Binding;
 use ezsdr_kernel::event::{Action, ActionId, Event, EventHandle, EventKind, EventSink, EventSource, Severity};
 use ezsdr_kernel::hash::ContentHash;
@@ -58,6 +58,16 @@ pub fn descriptor() -> ModuleDescriptor {
             .collect(),
         impl_hash: Some(ContentHash::of_bytes(b"ezsdr.radio.mock 2.0.0")),
     }
+}
+
+/// The ramp test pattern's sample on the device's lattice (MR-13): `D(k as a wrapping i16)`, `k` any tick (`as u16` truncates, so a negative tick wraps too) and `D(512 * c)` with `c` the block position, wrapping as an `i16`.
+fn ramp_code(sample: i64, channel: usize) -> (i16, i16) {
+    (sample as u16 as i16, (512 * channel as i32) as i16)
+}
+
+/// Publishes `block` to every link of one view; whether any answered `Full` (RM-38). Every link is offered the block.
+fn publish_to(links: &[std::sync::Arc<dyn DataLink>], block: &std::sync::Arc<SampleBlock>) -> bool {
+    links.iter().fold(false, |full, link| (link.publish(block.clone()) == PublishOutcome::Full) | full)
 }
 
 /// Deterministic in-process radio Provider (MR-1…MR-30).
@@ -176,9 +186,9 @@ impl Rx {
     }
 }
 
-/// One receive stream of an instance (RM-29, MR-10): its node and port, the SampleClock it
-/// was declared with, the segment it is delivering, the links its port publishes to, and
-/// its channel-mode state (MR-7, MR-12, MR-25, MR-33…MR-35).
+/// One receive stream of an instance (RM-29, MR-10): its node, the SampleClock it
+/// was declared with, the segment it is delivering, the links its two views (`rx<k>` and
+/// `rx<k>_sc16`, RM-2) publish to, and its channel-mode state (MR-7, MR-12, MR-25, MR-33…MR-35).
 struct RxStream {
     /// Its node, `<device>/rx/s<k>` (MR-10, RM-29): the stream its SampleClock is declared
     /// for (RM-7) and the node a `Stop` or `start_rx` names (RM-21).
@@ -186,8 +196,6 @@ struct RxStream {
     /// The stream's node below the device, `rx/s<k>`: the path the context's source root
     /// gives it (MR-28).
     path: String,
-    /// The name of the port its links attach to (MR-7, RM-29).
-    port: String,
     /// `radio.RX_OVERFLOW`'s handle on its event node, resolved in `prepare` (MR-37).
     overflow: Option<EventHandle>,
     /// The receive SampleClock declared in `prepare`, registered at the first block
@@ -197,10 +205,14 @@ struct RxStream {
     from: i64,
     /// The segment being delivered (RM-21).
     running: Option<Rx>,
-    /// The links this stream's port is attached to (MR-7).
+    /// The links the stream's cf32 view `rx<k>` is attached to (MR-7).
     links: Vec<std::sync::Arc<dyn DataLink>>,
-    /// The pool its blocks come from (MR-13).
+    /// The links the stream's sc16 view `rx<k>_sc16` is attached to (MR-7).
+    links16: Vec<std::sync::Arc<dyn DataLink>>,
+    /// The pool its cf32 blocks come from (MR-13).
     pool: Option<HostPool>,
+    /// The pool its sc16 blocks come from (MR-13).
+    pool16: Option<HostPool>,
     /// `block_len_jitter`'s generator, `<device>/rx/s<k>` (MR-12).
     rng: Option<SimRng>,
     /// The last segment whose untimed tunes were taken, by its origin and arrival order (MR-34).
@@ -210,8 +222,27 @@ struct RxStream {
 }
 
 impl RxStream {
-    fn new(node: ResourceId, path: String, port: String) -> RxStream {
-        RxStream { node, path, port, overflow: None, clock: None, from: i64::MIN, running: None, links: Vec::new(), pool: None, rng: None, tuned: None, snapshots: BTreeMap::new() }
+    fn new(node: ResourceId, path: String) -> RxStream {
+        RxStream {
+            node,
+            path,
+            overflow: None,
+            clock: None,
+            from: i64::MIN,
+            running: None,
+            links: Vec::new(),
+            links16: Vec::new(),
+            pool: None,
+            pool16: None,
+            rng: None,
+            tuned: None,
+            snapshots: BTreeMap::new(),
+        }
+    }
+
+    /// Whether either view has a link: an unlinked stream runs no segment and declares no clock (MR-7, RM-21).
+    fn linked(&self) -> bool {
+        !self.links.is_empty() || !self.links16.is_empty()
     }
 }
 
@@ -342,7 +373,7 @@ impl MockRadio {
             .map(|k| {
                 let path = profile.stream_path(Direction::Rx, k);
                 let node = id.child(&path).expect("a valid stream id");
-                RxStream::new(node, path, profile.rx_port(k))
+                RxStream::new(node, path)
             })
             .collect();
         let tx = (0..profile.tx_streams())
@@ -662,19 +693,20 @@ impl MockRadio {
     fn publish_rx(&mut self, k: usize, first: i64, stop: i64, channels: u16, flags: BlockFlags, lost: Option<u64>) -> Result<bool, ModuleError> {
         let domain = self.rx_register(k)?;
         let len = u32::try_from(stop - first).map_err(|_| self.reject("MR-13: block length overflow"))?;
-        let bytes_len = channels as usize * len as usize * 8;
+        let samples = channels as usize * len as usize;
         let pattern = self.selector.rx_test_pattern.clone();
-        if self.rx[k].pool.is_none() {
+        if self.rx[k].pool.is_none() || self.rx[k].pool16.is_none() {
             return Err(self.reject("MR-13: receive pool is absent"));
         }
         let (origin, ratio, head_until) = self.rx[k].running.as_ref().map(|rx| (rx.origin, rx.ratio, rx.head_until)).expect("a receive stream publishes");
         let mut clipped = 0u64;
-        let received: Option<Vec<(f32, f32)>> = if self.channel.is_some() {
+        // The wire codes of the channel model's samples, kept as codes until a view is built (MR-35, RM-2).
+        let received: Option<Vec<(i16, i16)>> = if self.channel.is_some() {
             let Some((mode, models, channel_set)) = self.channel.as_ref().and_then(|mode| Some((mode, &mode.rx_channels, self.rx[k].running.as_ref()?.channels))) else {
                 return Err(self.reject("MR-35: layout receive channel model is absent"));
             };
             let length = len as usize;
-            let mut out = vec![(0.0, 0.0); channels as usize * length];
+            let mut out = vec![(0, 0); samples];
             for (position, logical) in channel_set.iter().enumerate() {
                 let model = &models[logical as usize];
                 for sample in first..stop {
@@ -685,33 +717,47 @@ impl MockRadio {
                     let (sin, cos) = model.phase.at(stamp).sin_cos();
                     // MR-35: the start's head is exact zero; the field was still drawn, so the noise after it is the same as without a head.
                     let (re, im) = if sample < head_until { (0.0, 0.0) } else { (amplitude * (fr * cos + fi * sin), amplitude * (fi * cos - fr * sin)) };
-                    let (cre, cim) = (re.clamp(-1.0, 1.0), im.clamp(-1.0, 1.0));
-                    if cre != re || cim != im {
+                    // MR-35: the f32 cast comes first, because `Q` is defined on an f32.
+                    let (re, im) = (re as f32, im as f32);
+                    if saturates(re) || saturates(im) {
                         clipped += 1;
                     }
-                    out[position * length + (sample - first) as usize] = (cre as f32, cim as f32);
+                    out[position * length + (sample - first) as usize] = (quantize(re), quantize(im));
                 }
             }
             Some(out)
         } else {
             None
         };
-        let pool = self.rx[k].pool.as_mut().expect("pool was checked");
-        let bytes = pool.fill(bytes_len, |buffer| {
-            buffer[..bytes_len].fill(0);
-            if let Some(received) = &received {
-                for (index, (re, im)) in received.iter().enumerate() {
-                    write_cf32(buffer, len as usize, index / len as usize, index % len as usize, *re, *im);
-                }
-            } else if pattern == "ramp" {
+        let code = |channel: usize, index: usize| -> (i16, i16) {
+            match &received {
+                Some(received) => received[channel * len as usize + index],
+                None if pattern == "ramp" => ramp_code(first + index as i64, channel),
+                None => (0, 0),
+            }
+        };
+        // RM-2: `D` runs only when the cf32 view is linked, and the sc16 view is the codes themselves.
+        let bytes = (!self.rx[k].links.is_empty()).then(|| {
+            self.rx[k].pool.as_mut().expect("pool was checked").fill(samples * channels::RxView::Cf32.bytes_per_sample() as usize, |buffer| {
                 for channel in 0..channels as usize {
                     for index in 0..len as usize {
-                        let sample = (first as u64 + index as u64) % 65_536;
-                        write_cf32(buffer, len as usize, channel, index, sample as f32 / 65_536.0, channel as f32 / 64.0);
+                        let (i, q) = code(channel, index);
+                        write_cf32(buffer, len as usize, channel, index, dequantize(i), dequantize(q));
                     }
                 }
-            }
+            })
         });
+        let bytes16 = (!self.rx[k].links16.is_empty()).then(|| {
+            self.rx[k].pool16.as_mut().expect("pool was checked").fill(samples * channels::RxView::Sc16.bytes_per_sample() as usize, |buffer| {
+                for channel in 0..channels as usize {
+                    for index in 0..len as usize {
+                        let (i, q) = code(channel, index);
+                        write_sc16(buffer, len as usize, channel, index, i, q);
+                    }
+                }
+            })
+        });
+        // One header for both views (RM-2): the same time, length, validity, flags and loss; only the contract differs.
         let header = BlockHeader {
             first_sample_time: TimePoint::new(domain, first),
             len,
@@ -720,16 +766,20 @@ impl MockRadio {
             valid: ChannelMask::full(channels),
             flags,
             lost,
-            contract: ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("cf32 contract"),
+            contract: channels::RxView::Cf32.contract(),
         };
-        let block = std::sync::Arc::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, 8).map_err(|error| self.reject(format!("MR-13: {error}")))?);
-        self.add_stat("rx_clipped", clipped);
         let mut full = false;
-        for link in &self.rx[k].links {
-            if link.publish(block.clone()) == PublishOutcome::Full {
-                full = true;
-            }
+        if let Some(bytes) = bytes {
+            let block =
+                std::sync::Arc::new(SampleBlock::new_host(header.clone(), HOST_MEMORY, bytes, channels::RxView::Cf32.bytes_per_sample()).map_err(|error| self.reject(format!("MR-13: {error}")))?);
+            full |= publish_to(&self.rx[k].links, &block);
         }
+        if let Some(bytes) = bytes16 {
+            let header = BlockHeader { contract: channels::RxView::Sc16.contract(), ..header };
+            let block = std::sync::Arc::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, channels::RxView::Sc16.bytes_per_sample()).map_err(|error| self.reject(format!("MR-13: {error}")))?);
+            full |= publish_to(&self.rx[k].links16, &block);
+        }
+        self.add_stat("rx_clipped", clipped);
         // MR-19, RM-38: a block the link refused consumes no pending report; the report waits for the block a link accepts.
         if !full {
             // RM-17, MR-37: one event for the faults' loss, at their first lost sample and with their causes.
@@ -1052,7 +1102,7 @@ impl MockRadio {
     /// these: its phases are drawn at `prepare`.
     fn tune(&mut self, k: usize, key: (i64, Option<u64>), tick: i64) {
         self.rx[k].tuned = Some(key);
-        if self.rx[k].links.is_empty() {
+        if !self.rx[k].linked() {
             return;
         }
         let Some(line) = self.lines.line(stream_key(Direction::Rx, k)) else { return };
@@ -1392,7 +1442,7 @@ impl MockRadio {
 
     /// The next receive segment of stream `k`'s plan, after the last one begun (RM-25).
     fn rx_next_segment(&self, k: usize) -> Option<Segment> {
-        if self.rx[k].links.is_empty() {
+        if !self.rx[k].linked() {
             return None;
         }
         let line = self.lines.line(Self::rx_key(k))?;
@@ -1436,6 +1486,7 @@ impl MockRadio {
             ended: false,
         });
         self.rx[k].pool = Some(HostPool::new(self.profile.block_len() as usize * 2 * channels.count() as usize * 8));
+        self.rx[k].pool16 = Some(HostPool::new(self.profile.block_len() as usize * 2 * channels.count() as usize * channels::RxView::Sc16.bytes_per_sample() as usize));
         self.rx[k].from = segment.origin.saturating_add(1);
         self.record_layout_segment(Direction::Rx, k, segment.origin, segment.by, channels);
         Ok(())
@@ -1705,7 +1756,8 @@ impl MockRadio {
             self.reject_action_at(Some(id), "tx_burst", reason, now)?;
             return Ok(());
         }
-        let decoded = self.channel.as_ref().map(|_| channel::decode_waveform(bytes.as_deref().expect("present: waveform_bytes_refusal passed")));
+        // MR-36: the saturations are counted for every held burst; the decoded samples are kept only when there is a medium to carry them.
+        let decoded = channel::decode_waveform(bytes.as_deref().expect("present: waveform_bytes_refusal passed"), self.channel.is_some());
         let clocks = self.clocks.as_ref().expect("prepared clocks");
         // RM-22: a time that does not fit a clock is a refusal of the Action with its id, never a failed Run.
         let instants = || -> Result<_, String> {
@@ -1846,14 +1898,15 @@ impl MockRadio {
         if let Some(late_by) = send_asap_late_by {
             self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::SendAsap)?;
         }
-        if let (Some(shared), Some((samples, clipped))) = (self.tx[k].plan.clone(), decoded) {
+        let (samples, clipped) = decoded;
+        self.add_stat("tx_clipped", clipped);
+        if let (Some(shared), Some(samples)) = (self.tx[k].plan.clone(), samples) {
             let channel_numbers: Vec<u16> =
                 self.lines.line(Self::tx_key(k)).and_then(|line| line.plan.first()).map(|segment| segment.config.channels.iter().map(|number| number as u16).collect()).unwrap_or_default();
             shared
                 .plan()
                 .segments
                 .insert((origin, clock_order, k, start), channel::Segment { origin, ratio, start, len: length, repeat, channels: channels as u16, channel_numbers, samples, end: None });
-            self.add_stat("tx_clipped", clipped);
         }
         let (_, values) = self.staging.tx_snapshot(k as u32);
         let values: Vec<ChannelValues> = self
@@ -2235,23 +2288,27 @@ impl Provider for MockRadio {
             self.tx[k].clock = Some(ctx.clocks.declare_sample_clock(node, root, ratio).map_err(|error| self.reject(format!("MR-7: {error}")))?);
         }
         // MR-7, RM-29: every attached link is this fragment's, on one of its receive
-        // streams' ports; a port's links are its own, so the one-Block-link rule holds for
-        // each port.
+        // streams' views (`rx<k>`, `rx<k>_sc16`); a stream's links are its own, so the
+        // one-Block-link rule (RM-38) holds for each stream, across both views.
         let mut links: Vec<Vec<std::sync::Arc<dyn DataLink>>> = vec![Vec::new(); self.rx.len()];
+        let mut links16: Vec<Vec<std::sync::Arc<dyn DataLink>>> = vec![Vec::new(); self.rx.len()];
         for attached in &ctx.links {
-            let Some(port) = self.rx.iter().position(|stream| stream.port == attached.port.as_str()) else {
+            let Some((port, view)) = channels::rx_view_of(attached.port.as_str(), self.rx.len()) else {
                 return Err(self.reject("MR-7: only this fragment's rx port may be attached"));
             };
             if attached.component != f.id {
                 return Err(self.reject("MR-7: only this fragment's rx port may be attached"));
             }
             match &attached.endpoint {
-                Endpoint::StreamOut(link) => links[port].push(link.clone()),
+                Endpoint::StreamOut(link) => match view {
+                    channels::RxView::Cf32 => links[port].push(link.clone()),
+                    channels::RxView::Sc16 => links16[port].push(link.clone()),
+                },
                 _ => return Err(self.reject("MR-7: rx must attach to a StreamOut link")),
             }
         }
-        for stream in &links {
-            if let Some(reason) = ezsdr_radio::rx_link::refusal(&stream.iter().map(|link| link.policy()).collect::<Vec<BackPressure>>()) {
+        for (cf32, sc16) in links.iter().zip(&links16) {
+            if let Some(reason) = ezsdr_radio::rx_link::refusal(&cf32.iter().chain(sc16).map(|link| link.policy()).collect::<Vec<BackPressure>>()) {
                 return Err(self.reject(reason));
             }
         }
@@ -2336,11 +2393,12 @@ impl Provider for MockRadio {
             return Err(self.reject("KC-8: a Provider's event source root is a node"));
         };
         let overflow = EventKind::parse(ezsdr_radio::kinds::RX_OVERFLOW).expect("declared radio event kind");
-        for (k, stream) in links.into_iter().enumerate() {
+        for (k, (stream, stream16)) in links.into_iter().zip(links16).enumerate() {
             let path = self.rx[k].path.clone();
             let rx_node = source_root.child(&path).map_err(|error| self.reject(format!("MR-37: {error}")))?;
             self.rx[k].overflow = Some(ctx.events.resolve(&EventSource::Node { node: rx_node }, &overflow).map_err(|error| self.reject(format!("MR-37: {error}")))?);
             self.rx[k].links = stream;
+            self.rx[k].links16 = stream16;
             self.rx[k].rng = Some(SimRng::new(seed, &format!("{}/{path}", self.selector_id())));
         }
         self.source_root = Some(source_root);
@@ -2431,7 +2489,7 @@ impl Provider for MockRadio {
         // RM-21, RM-25: every receive stream with a link runs from T0, its first segment's
         // clock registered at its first block.
         for k in 0..self.rx.len() {
-            if self.rx[k].links.is_empty() {
+            if !self.rx[k].linked() {
                 let line = self.line(Direction::Rx, k, target, &self.config)?;
                 self.lines.insert(Self::rx_key(k), line);
                 let seq = self.arrival();
@@ -2471,6 +2529,7 @@ impl Provider for MockRadio {
                 self.rx[k].running = None;
                 self.rx[k].from = i64::MIN;
                 self.rx[k].pool = None;
+                self.rx[k].pool16 = None;
             }
             if let (Some(length), Some(serde_json::Value::Array(rows))) = (segment_rows_before, self.instance.sections.get_mut(&section("segments"))) {
                 rows.truncate(length);
@@ -2694,5 +2753,134 @@ mod payload_cut_tests {
         assert_eq!(handed_front([(4, open_repeat)], 5, 10), Some(10), "an earlier same-instant receipt counts");
         assert_eq!(handed_front([(5, open_repeat)], 5, 10), None, "the current receipt is excluded");
         assert_eq!(handed_front([(6, open_repeat), (1, finite(20, 5))], 5, 10), None, "a later receipt is excluded, and a burst past the horizon is not handed");
+    }
+}
+
+#[cfg(test)]
+mod ramp_tests {
+    use super::ramp_code;
+
+    /// `q * fl32(1/32767)`, the sc16 grid step written out here (not taken from `ezsdr_hostmem`).
+    fn d(q: i16) -> f32 {
+        f32::from(q) * f32::from_bits(0x3800_0100)
+    }
+
+    #[test]
+    fn n74_s5_the_ramp_is_on_the_device_lattice() {
+        // `re` is the tick as a wrapping i16 (MR-13): 32 767 reads +1.0, 32 768 reads the code -32 768, 65 535 reads -1, 65 536 wraps to 0, and a negative tick wraps the same way.
+        for (tick, code) in [
+            (0i64, 0i16),
+            (1, 1),
+            (2, 2),
+            (32_766, 32_766),
+            (32_767, 32_767),
+            (32_768, -32_768),
+            (32_769, -32_767),
+            (65_535, -1),
+            (65_536, 0),
+            (-1, -1),
+            (-32_768, -32_768),
+            (-65_536, 0),
+            (-65_537, -1),
+            (i64::MIN, 0),
+            (i64::MAX, -1),
+        ] {
+            assert_eq!(ramp_code(tick, 0).0, code, "tick {tick}");
+        }
+        assert_eq!(d(ramp_code(32_767, 0).0), 1.0);
+        assert_eq!(d(ramp_code(32_768, 0).0).to_bits(), 0xbf80_0100);
+        // `im` is 512 * the block position: D(512) at 1, D(32 256) at 63, the last position a stream has (at most 64 channels, numbered 0-63).
+        for (position, code) in [(0usize, 0i16), (1, 512), (2, 1_024), (63, 32_256)] {
+            assert_eq!(ramp_code(0, position).1, code, "position {position}");
+        }
+        assert_eq!(d(ramp_code(1, 1).1).to_bits(), 0x3c80_0100);
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use ezsdr_kernel::module_api::{ActionReceiver, ActionSubmitter, AttachedPort, Dispatched, ExecutionClass, PrepareContext, ProfileRef, Requested, Role, Version};
+    use ezsdr_kernel::time::{ClockDomain, EpochRef, ManualTimeAuthority};
+
+    /// A link that takes every block and keeps none, so a pool slot is free again after each publish.
+    struct Taking;
+    impl DataLink for Taking {
+        fn publish(&self, _block: std::sync::Arc<SampleBlock>) -> PublishOutcome {
+            PublishOutcome::Accepted
+        }
+        fn receive(&self) -> Option<(std::sync::Arc<SampleBlock>, ezsdr_kernel::stream::DropCarry)> {
+            None
+        }
+        fn drops(&self) -> u64 {
+            0
+        }
+        fn take_drop_carry(&self) -> ezsdr_kernel::stream::DropCarry {
+            ezsdr_kernel::stream::DropCarry::default()
+        }
+        fn policy(&self) -> BackPressure {
+            BackPressure::DropOldest
+        }
+    }
+
+    struct NoActions;
+    impl ActionReceiver for NoActions {
+        fn recv(&self) -> Option<Dispatched> {
+            None
+        }
+    }
+
+    struct Accepting;
+    impl ActionSubmitter for Accepting {
+        fn submit(&self, _action: Action) -> Result<ActionId, Vec<ezsdr_kernel::binding::Violation>> {
+            Ok(ActionId(1))
+        }
+    }
+
+    /// The pool slots `(cf32, sc16)` of stream 0 after a Run of one `ideal` stream linked to the views named by `(cf32 linked, sc16 linked)` has produced several blocks, driven through `prepare`, `arm`, `start` and `step`.
+    fn slots_after_a_run(linked: (bool, bool)) -> (usize, usize) {
+        let binding = Binding {
+            module: module_ref(),
+            selector: BTreeMap::from([(Ident::parse("id").unwrap(), Value::from("radio")), (Ident::parse("rx").unwrap(), Value::from(1_i64)), (Ident::parse("tx").unwrap(), Value::from(1_i64))]),
+            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }),
+            feed: None,
+        };
+        let mut radio = MockRadio::from_binding(&binding).unwrap();
+        let root = ClockDomainId::local(80);
+        let clocks = std::sync::Arc::new(ClockRegistry::new());
+        clocks.register(ClockDomain::root(root, Rational::new(1_000_000_000, 1).unwrap(), EpochRef::Arbitrary { set_by: "view-test".to_owned() })).unwrap();
+        let auth = std::sync::Arc::new(ManualTimeAuthority::new(clocks.clone(), root, &[], ezsdr_kernel::module_api::Pacing::FreeRunning).unwrap());
+        let (mut registry, mut admission, mut kinds) =
+            (ezsdr_kernel::module_api::ModuleRegistry::new(), ezsdr_kernel::binding::AdmissionCheckRegistry::new(), ezsdr_kernel::policy::EventKindRegistry::with_kernel_kinds());
+        ezsdr_radio::register(&mut registry, &mut admission, &mut kinds).unwrap();
+        let event_kinds = kinds.kinds();
+        let sources: Vec<EventSource> = ["radio", "radio/rx/s0", "radio/tx/s0"].iter().map(|node| EventSource::Node { node: ResourceId::parse(node).unwrap() }).collect();
+        let pairs: Vec<_> = sources.iter().flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind))).collect();
+        let events = std::sync::Arc::new(ezsdr_kernel::event::EventCollector::new(&pairs, &event_kinds, 4096, &ezsdr_kernel::policy::Policy::default()));
+        let mut ctx = PrepareContext::testing(sources[0].clone(), auth.clone(), clocks, events, std::sync::Arc::new(NoActions), std::sync::Arc::new(Accepting));
+        ctx.class = ExecutionClass::Simulation;
+        let port = |name: &str| AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(name).unwrap(), ezsdr_kernel::module_api::Endpoint::StreamOut(std::sync::Arc::new(Taking)));
+        ctx.links = [(linked.0, "rx0"), (linked.1, "rx0_sc16")].into_iter().filter(|(on, _)| *on).map(|(_, name)| port(name)).collect();
+        let requested = Requested {
+            resource: ResourceId::parse("radio").unwrap(),
+            constraints: BTreeMap::from([(ezsdr_kernel::spec::Key::parse("radio.rx.c0.stream").unwrap(), ezsdr_kernel::spec::Constraint::Eq { value: Scalar::from(0) })]),
+        };
+        let fragment =
+            Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }), after: Vec::new() };
+        radio.prepare(&fragment, ctx).unwrap();
+        radio.arm().unwrap();
+        radio.start(Some(TimePoint::new(root, 0))).unwrap();
+        // Five blocks of 2 000 samples at 1 MS/s on a 1 GHz root.
+        auth.advance_to(TimePoint::new(root, 10_000_000)).unwrap();
+        radio.step(TimePoint::new(root, 10_000_000)).unwrap();
+        (radio.rx[0].pool.as_ref().unwrap().slots(), radio.rx[0].pool16.as_ref().unwrap().slots())
+    }
+
+    #[test]
+    fn n74_s2_an_unlinked_view_uses_no_pool() {
+        // MR-13: each view has a pool of its own, filled only when that view has a link; a taken block frees its slot, so the blocks of a Run reuse one.
+        assert_eq!(slots_after_a_run((true, false)), (1, 0), "only cf32");
+        assert_eq!(slots_after_a_run((false, true)), (0, 1), "only sc16");
+        assert_eq!(slots_after_a_run((true, true)), (1, 1), "both");
     }
 }

@@ -1,0 +1,33 @@
+{
+  "session": "2026-12-07-8c-probe",
+  "dates": ["2026-12-07"],
+  "note": "the procedure (plan/phase8/bench.md) calls this day 2, 12-08; it ran on 2026-12-07 13:07-14:24 after day 1, so the working directory is named ~/.cache/ezsdr-bench/2026-12-08-8c",
+  "commit": "c3e02518 (work/8c, local) for the probe as built; 9848fe23 (work/8c) adds the two graph edges the bench found missing",
+  "binaries": {
+    "c3e02518": { "sha256": "2f4da2c395f8b923db6f2a0aef7f514b9a9c5eb2c773c2ce85c1089377f147e1", "used_for": "steps 0-1 (B1, B9, B2, B10 replay; B10 host and B8 failed with it: no Radio -> DDC edge)" },
+    "976c3c94": { "sha256": "976c3c944d8581a7b49008085b36a5532018a36ab4f23ec06eaf3cc8a37a47b7", "used_for": "B10 host and B8 reruns, B9 with play, B5 (host failed with it: no DUC -> Radio edge)", "change": "+ Radio -> DDC for a host receive" },
+    "79aac430": { "sha256": "79aac430245df41f0bd18c8aec96238c5d81d0f95067c888b52b2799274bee06", "used_for": "from the reopen-check after the first power cycle to the end", "change": "+ DUC -> Radio for a host transmit (= 9848fe23)" }
+  },
+  "build": "g++ -std=c++17 -Wall -Wextra -Werror -O2 in ezsdr-v4-dev:uhd4.10 (plan/phase8c/tools/replay_probe/README.md); every binary passed `selftest`",
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    { "id": "#1", "serial": "347D545", "fpga": "39.3 (d375d68)", "slot_a": "OBX", "slot_b": "empty", "addr": "192.168.40.36", "nic": "enp1s0f1np1", "replay": "Replay#0, 2 ports, 1 GiB, 8 B word (B1)" },
+    { "id": "#2", "serial": "347D541", "fpga": "39.3 (d375d68)", "slot_a": "UBX-160 v2", "slot_b": "empty", "addr": "192.168.47.37", "nic": "enp1s0f0np0", "replay": "Replay#0, 2 ports, 1 GiB, 8 B word (B1)" }
+  ],
+  "rf": { "wiring": "each board: slot A TX/RX -> 30 dB attenuator -> the same board's slot A RX2, unchanged from day 1", "attenuation_db": { "#1": 30, "#2": 30 }, "owner_confirmed": "2026-12-07 13:21 for #1 before step 2, steps 2 and 3 under it; B7 policy (raw poke of 0x1204) approved 13:22 (att-confirmations.txt in the raw archive)", "transmit": "#1 only: --tx-gain 0 --amp 0.5 --freq 1e9; receive gain 20 dB (the probe's default)" },
+  "reference": "OctoClock-G to both boards (day 1's distributor wiring); the probe opens each board with its default clock source",
+  "host": "usrp-lnx03; NIC settings as applied on day 1 (bench-host.sh --apply)",
+  "host_load": "1-min load <= 2.2 from 13:05 to 14:25 (load.log)",
+  "power_cycles": [
+    "#1 at about 13:23 after B5 --tx host ended NOFREE (binary 976c3c94: the host burst never reached the radio, no EOB ACK); reopen-check: no Replay port moving",
+    "#1 at about 13:55 after B3 continuous with length 2 untiled ended NOFREE (365 409 underflows, 2 827 queue-full polls, the STOP's EOB ACK not received); reopen-check: no Replay port moving"
+  ],
+  "items": [
+    "0 B1 info on #1 and #2",
+    "1 B9 connect only (4 orders x one- and two-device strings), B10 replay 1 and 2 ports and host, B8 baseline, B2 upload (#1: 1 port, 2 ports, 2 ports concurrent; #2: 1 port)",
+    "2 #1: B9 with play (4 orders), B5 replay and host, B7 late, stop-before-at, policy, B10 with marker (replay, host), B6 continuous and lease, B8 with play / upload / both, B2 on port 1 while port 0 plays (continuous, lease)",
+    "3 #1: B3 short sweep (lengths 2, 64, 510, 4096, full; 200 MS/s, 30 s x 3) untiled (length 2 only, ended NOFREE), tiled continuous, tiled lease (depth 2, 1 s); lease depth 2-5 at --lease-s 1 and 0.1 (length 4096 tiled)"
+  ],
+  "not_run": [ "B7 two-port-lead, B10 --ports 2 with marker, B4: need the UBX in #1 slot B (step 6)", "kill and cable pull (step 4), B3 long runs (step 5), board move (step 6): the next bench day", "B3 untiled lengths 64 and 510: dropped after length 2's NOFREE (same mechanism expected)" ],
+  "invalid_logs": [ "B10.c3e02518.log run 2 (host) and B8.c3e02518.log: the probe's missing Radio -> DDC edge, 0 samples", "B5.part1.log run 1 (host): the missing DUC -> Radio edge" ]
+}

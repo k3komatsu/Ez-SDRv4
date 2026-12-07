@@ -84,9 +84,10 @@ impl Write for Observing {
     }
 }
 
-/// `receive_spec` plus the frequency the UHD profile's envelope allows.
+/// `receive_spec` fed from the cf32 view, which the UHD profile places, plus the frequency its envelope allows.
 fn fake_receive(n: i64) -> serde_json::Value {
     let mut spec = receive_spec(n);
+    spec["outputs"][0]["feed"]["port"]["port"] = json!("rx0");
     spec["resources"]["radio"]["requires"]["radio.rx.c0.frequency_hz"] = json!({ "kind": "eq", "value": 1.0e9 });
     spec
 }
@@ -153,7 +154,7 @@ fn ea_14_a_top_level_spec_run_on_the_default_profile() {
     let written: Manifest = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&written).unwrap(), serde_json::to_value(&manifest).unwrap());
     // After the reply only `read` is served, and it serves the capture.
-    assert_eq!(read(&mut server, &recorded(&manifest).uri).len(), 8_000);
+    assert_eq!(read(&mut server, &recorded(&manifest).uri).len(), 4_000);
 }
 
 #[test]
@@ -171,7 +172,7 @@ fn ea_14_the_binary_serves_a_spec_run_and_exits_0_at_the_end_of_its_input() {
     assert!(matches!(ask(HELLO).0.reply, Reply::Result(Response::Hello { protocol: 2, .. })));
     let Reply::Result(Response::SpecRan { manifest, path: Some(_) }) = ask(&run_frame(&receive_spec(1_000), None, Some(10_000_000))).0.reply else { panic!("spec_ran") };
     let (frame, body) = ask(&self::frame(json!({ "op": "read", "uri": recorded(&manifest).uri })));
-    assert!(matches!(frame.reply, Reply::Result(Response::Read { size: 8_000 })) && body.len() == 8_000);
+    assert!(matches!(frame.reply, Reply::Result(Response::Read { size: 4_000 })) && body.len() == 4_000);
     // No `finish` is sent: the end of the input ends the process, and it exits 0.
     drop(stdin);
     assert!(child.wait().unwrap().success());
@@ -259,7 +260,7 @@ fn ea_04_a_run_replaces_connect_and_ends_every_other_request_but_read() {
         assert!(!handled.exit, "{name}");
         assert_eq!(err(handled).kind, ErrorKind::Protocol, "{name}");
     }
-    assert_eq!(read(&mut server, &recorded(&manifest).uri).len(), 8_000);
+    assert_eq!(read(&mut server, &recorded(&manifest).uri).len(), 4_000);
     // (c) A Session, then a `run` whose sizes disagree with its body: the order is checked first, so the mismatch is the non-terminal order error and the Session is untouched.
     let (mut server, _) = connected(&temp.0.join("c"));
     let Response::Status { run: session, .. } = ok(handle(&mut server, Request::Status {}, Vec::new())) else { panic!() };
@@ -427,6 +428,19 @@ fn ea_14_an_opener_that_fails_refuses_the_run_with_its_text_and_ends_the_server(
 }
 
 #[test]
+fn ea_09_a_spec_run_on_the_default_profile_feeding_the_cf32_view_fails_at_plan_with_sb_25() {
+    // The default profile places `radio.rx0_sc16 -> rec.in` (EA-9): a Spec that feeds `rx0` has no link placement there, and the Run is answered
+    // with its Manifest, `Failed` at the plan stage (SB-25), as any Spec the placements do not cover. A Spec feeding `rx0_sc16` runs (the test above).
+    let temp = TempDir::new("spec-run-cf32-default");
+    let mut server = greeted(&temp.0);
+    let mut spec = receive_spec(1_000);
+    spec["outputs"][0]["feed"]["port"]["port"] = json!("rx0");
+    let (manifest, _) = spec_ran(run(&mut server, spec, None, Some(10_000_000)));
+    let Termination::Failed { stage: Stage::Plan, reason } = &manifest.termination.reason else { panic!("{:?}", manifest.termination.reason) };
+    assert!(reason.starts_with("SB-25: data link radio.rx0 -> rec.in has no link placement"), "{reason}");
+}
+
+#[test]
 fn ea_14_a_run_that_fails_after_it_exists_is_answered_with_its_manifest() {
     let temp = TempDir::new("run-failed");
     let (cfg, opens) = tracked(&temp.0);
@@ -591,7 +605,7 @@ fn ea_13_read_serves_a_spec_run_s_artifacts_and_only_those() {
     let mut server = greeted(&temp.0);
     let (manifest, path) = spec_ran(run(&mut server, receive_spec(1_000), None, Some(10_000_000)));
     let uri = recorded(&manifest).uri.clone();
-    assert_eq!(read(&mut server, &uri).len(), 8_000);
+    assert_eq!(read(&mut server, &uri).len(), 4_000);
     let sibling = match uri.strip_suffix(".sigmf-data") {
         Some(stem) => format!("{stem}.sigmf-meta"),
         None => format!("{uri}.sigmf-meta"),

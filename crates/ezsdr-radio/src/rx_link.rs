@@ -1,4 +1,4 @@
-//! RM-38: the rule both Providers call for a `Block` link on a radio receive port — its admission,
+//! RM-38: the rule both Providers call for a `Block` link on a radio receive stream — its admission,
 //! what a discard adds to the next block, the once-per-segment event and the discard count — and
 //! the merge rule of the device loss reports a block carries (RM-17).
 
@@ -6,8 +6,8 @@ use ezsdr_kernel::stream::{BackPressure, BlockFlags};
 
 use crate::payloads::{RxOverflowCause, RxOverflowPayload, rx_overflow_payload};
 
-/// The refusal text of a port whose links RM-38 does not admit.
-pub const REASON: &str = "RM-38: a Block link must be its receive port's only link";
+/// The refusal text of a stream whose links RM-38 does not admit.
+pub const REASON: &str = "RM-38: a Block link must be its receive stream's only link";
 
 /// The stats key of the samples a Provider read and discarded while a `Block` link answered `Full` (RM-38).
 pub const DISCARDED_STAT: &str = "rx_link_discarded_samples";
@@ -15,7 +15,7 @@ pub const DISCARDED_STAT: &str = "rx_link_discarded_samples";
 /// The flags a discard adds to the next block a link accepts: the gap, and nothing a device report adds (RM-38).
 pub const GAP_FLAGS: BlockFlags = BlockFlags::GAP_BEFORE;
 
-/// RM-38: `Some(`[`REASON`]`)` when a port's links hold a `Block` link beside another link, else `None`.
+/// RM-38: `Some(`[`REASON`]`)` when a stream's links (both views') hold a `Block` link beside another link, else `None`.
 pub fn refusal(policies: &[BackPressure]) -> Option<&'static str> {
     (policies.len() > 1 && policies.contains(&BackPressure::Block)).then_some(REASON)
 }

@@ -54,8 +54,8 @@
 | 段 | 中身 |
 |---|---|
 | 締めの振り返り（**済** 2026-11-20，[52](52-phase8-end-review.md)：owner が D1〜D7 を決定．kc_36 の TTL の 2 本を手動の時計に，stat `tx_close_past_record_front` を削除） | コードとテストの組み立て，mutation の道具の選び方，feature `uhd` の mutation，持ち越し（handoff §2 の 2）．Opus の設計メモ → owner と決める |
-| 出口の棚卸し | [00-overview](00-overview.md) §7 の出口条件 4：H1〜H5 と #56 は 10 月と 11-13 の bench に記録があるが，#56 と handoff §3 の行が開いたまま．記録を確かめて閉じる |
-| **Gate X** | 出口条件の確認．owner に諮る：**条件 5 の BP4b（混在構成）と BP4c（XG）を Phase 8 に含めるか**（§3 の B は汎用性の点検へ回すことを推奨．XG は FPGA image の書き換えが要る） |
+| 出口の棚卸し（**済** 2026-12-05，orchestrator） | [00-overview](00-overview.md) §7 の出口条件 4：#51・#59・#62・#56 は閉じている（GitHub）．D2 は済（[52](52-phase8-end-review.md) の表の 9）．A2 の 14 条件は T34〜T45（2026-10-25）．H1〜H5 は記録がある：H1・H2・H5 は 10-27 の shake-out と 10-28 の記録 suite（[bench-results](bench-results.md) の 10-27・10-28 の節．H1 の device burst ごとの捨て方は 11-16 の節），H3 は 11-30（`max_num_samps` 1996），H4 は 10-28 の段階 3c-3b と TXP（uhd-tx の実時間の優先度）．保守表 4 は受け入れ（KL-13）．保守表 3 は C1・C3・C4・C6 が両盤 PASS，C5 は RM-11・KL-45 を直した，C7 は 11-30 に両盤 PASS．**orchestrator の決定**：C2 の 100・200 MS/s は host から送る送信が追いつかない（KL-5）ので道具の前提が作れず，測らずに閉じる；C5 の別の盤は 1 台に 2 枚を挿せるのが #1 だけなので流さない（owner は覆せる） |
+| **Gate X** | 出口条件の確認．**条件 5 の BP4b（混在構成）と BP4c（XG）は Phase 8 から外し，汎用性の点検へ回す**（owner 2026-12-05「Aでokです」：XG は FPGA image の書き換えが要り，bench に LF 系の盤がない．Phase 8 の目的は 2 台・OBX と UBX で果たした）．残るのは #74 の着地（12-07 の bench の後）と gate |
 
 ### issue の線引き（owner 2026-11-19）
 

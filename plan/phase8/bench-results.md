@@ -498,3 +498,27 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - 8b-3 D1（Module の手順の初めての実機）：distributor 10/10，chain 11/11 PASS（全回 1 回目の試行）．#1 の PPS を抜くと device 1 を名指して拒む（X300 は PPS が無いとき `last_pps` を 0 でなく古い値のまま保つ）．
 - owner に：65 536 の block の 1 MS/s の 140 ms 超え（値か KL），H4 の下の S9 の FAIL，KL-5 の書き換え（B3），F1 の KL の文（chain の lag）．
 - owner の決定（2026-12-02）：(1) `overflow_restart_gap_ns` は「140 ms ＋ cut の無い受信の待ち一回分（block 一つ分＋配達の余裕，最大 100 ms．UR-17）」にし，両 Provider で同じ式を使う（step 0 の設計から．流れ 2 の #73 の後）．(2) H4 の下の S9 の FAIL は値もコードも変えず，KL-15 の `rx_start_lead_ns` の行に書き，負荷のある host で要る lead は次の bench で測る．(3) KL-5 を B3 の結果で書き直した（200 MS/s は落ちる，100 MS/s はまれに落ちる）．(4) F1 の KL の文は 8b-4 の着地で KL-50 として入れる．
+
+## 2026-12-07：1 日目（8b の D2・2 台の受信・N = 2 の connect，S4 の測り直し 2 つ，受信 start lead の 200 MS/s と H4，#74 の R・T0・T1・B6，#122 S4，Q53，例の 5 本，P10-B10．#1＝X300 347D545＋OBX，#2＝X300 347D541＋UBX，どちらも slot A，commit `5e21669f`〈`work/n74`〉，T0 だけ `bcc6e13c`＋n74smoke，P10-B10 は `1915b8b9`〈`work/p10`〉）
+
+条件と機械で読める結果は [bench/2026-12-07-n74-8b](../../bench/2026-12-07-n74-8b/README.md) と [bench/2026-12-07-p10-b10](../../bench/2026-12-07-p10-b10/README.md)（生の log は非公開の `k3komatsu/Ez-SDRv4-bench-raw` の release `2026-12-07-n74-8b`）．両盤の loopback の att は 30 dB（owner の確認 12:33）．10 MHz・PPS は (1) で #2 → #1 の直結，(2) から OctoClock-G．
+
+- 8b：S3 10/10，D2 20/20（`external`/`external` と `internal`/`external`），2 台の受信は chain・distributor とも 10/10 PASS（全回で両台の最初の block が T0）．N = 2 の server の connect は通り，Manifest の device の 2 行の serial は find と一致．**不具合**：N = 2 の Session で `tx_async` が `UR-2: tx stream 0 is not open on any device` で回り続ける（2 秒で `tx_errors` 19 787．N = 1 では 0）．
+- S4（overflow_restart の後の tool）：65 536 の block で全 cell 20/20，再開までの中央値 66.6〜67.4 ms，最大 68.8 ms，すべて G + w（約 143 ms）以下．1 MS/s は中央値 66.8 ms，最大 68.5 ms（KL-15 の値）．`recv_buff_size=4000000` は 80/80，overflow は毎回 1 回で遅れた読みなし（UHD がこの args を当てたかは log から分からない）．
+- 受信 start lead：200 MS/s（H0）は 7.5・10 ms で 100/100 → `rx_start_lead_ns` 10 ms の 200 MS/s は VERIFIED．H4 の下では 10 MS/s は全 rung 100/100，100 MS/s は 10 ms で same 77/100・retune 75/100，50 ms でも retune 98/100．
+- #74：T1 は両盤 PASS（S3 の前の build との差は最大 0.005 dB と 0.017 dB），B6 も両盤 PASS．R は 1 MS/s の cell が PASS，**200 MS/s の cell は試験の capture が `LinkDrop` で 7〜8 割の block を落として FAIL**（S3 grid と S2 の二つの view とも．静かな host で流し直しても同じ）．D8 はこの cell が欠ける．同じ日に S3 の前の build で同じ受信を流すと 200 MS/s で 322〜628 block を落とす（1・100 MS/s は 0）：#74 の退行ではなく，試験の capture が 200 MS/s に追いつかないのは前から．同じ日の D8 の再実行（`773c44ab`：200 MS/s の cell は link drop を許し，届いた sample を見る）で R は両盤・両 rate PASS．S2 の 200 MS/s は二つの capture が重ならない（2 本目の出力は 1 本目の capture が終わるまで block をほぼ落とす）ので，記録だけで合否に使わない（owner）．これで D8 の受信の cell はそろう（[n74-8b の追記](../../bench/2026-12-07-n74-8b/README.md)）．
+- Python：`gaps.py` は 100 MS/s で 1 秒の gap なし，200 MS/s で 1.1 % を落とす．`sweep.py` は 1 回の `ezsdr.run` に約 12.7 s（Run は 2.1 s），Spec の hash は Mock と一致．**#122 S4 の 2 は断られない**：Session が #1 を持っている間に `ezsdr.run` が同じ装置を開いて流れ，Session は `DEVICE_LOST` で終わり UHD が ACK の timeout を出した（#1 を電源 cycle）．3 は期待どおり．**Q53 は 200 MS/s で FAIL**（基準 a 0.17 %，追い出しの b 2.3 %），100 MS/s は PASS．
+- 例の送信 3 本（gain 0〜12 dB，owner）：timed_loopback の peak の幅 0，simulation_then_hardware の loop gain は 3 dB ごと，100 dB は RM-8 で拒否，ofdm_ber は全 gain で BER 0．simulation_then_hardware の表示の SNR が gain によらず約 1.4 dB（例の推定を読む）．
+- P10-B10：**20 ms で FAIL**．turnaround によらず PONG のつもりの energy が PING の直後（index 11 048）から始まる．予約の時刻は正しい（`on_time`）．PONG がすぐ出たのか，PING の後の別の energy かは capture が残っておらず未決．同じ日の 13:09 に capture を残して流し直し：PONG は予約の時刻ちょうど（端が target＋44，誤差 0）に出ている．PING の直後の energy は受信の DC offset 自動補正（UHD の既定で有効）が PING の直流を忘れていく尾（時定数約 5 ms）で，FAIL は試験の側（直流の波形と，PING の終わりから探す検出）．試験の直し方は lane 2 で決める．
+- host：朝，両 NIC の設定が戻っていた（link down）．`bench-host.sh --apply` は administratively down の link を carrier なしとして拒むので，先に `ip link set … up` が要った．
+- owner に（まとめて，一つずつ）：H4 の下の受信 start lead（KL-15），同じ装置を二つ目の process が開いたときの扱い，Q53 の 200 MS/s と設計 53，#74 の着地と 200 MS/s の cell．
+
+## 2026-12-07：2 日目の (0)〜(3)（8c の probe B1〜B10．手順では 12-08．#1 OBX・#2 UBX は 1 日目のまま，probe は `work/8c` の `c3e02518`，途中で直した `9848fe23`）
+
+条件と機械で読める結果は [bench/2026-12-07-8c-probe](../../bench/2026-12-07-8c-probe/README.md)（生の log は release `2026-12-07-day2`）．送信は #1 だけ（att 30 dB，owner の確認 13:21，B7 policy の書き込みも了承）．(4) kill と cable 抜き，(5) B3 の長い run，(6) 盤の移動は次の bench の日．
+
+- probe の道具の欠け：host で受信・送信するとき Radio → DDC と DUC → Radio を有効な辺にしていなかった（B10 host と B8 が 0 sample，B5 host が NOFREE）．直して流し直し，どれも通った．
+- 通ったもの：B1 両盤，B9 12/12，B10（replay と host で marker の位置が同じ），B8（200 MS/s の受信が再生・upload の横で 0 gap），B2（1 port 1 GiB で約 373 MB/s，2 port 同時で約 645 MB/s，port 0 の再生中の port 1 の upload で約 160 MB/s，再生に影響なし），B5（Replay と host の burst の遅れが同じ 720 tick），B6（STOP から確認まで 1 MS/s で 66 ms〜200 MS/s で 0.45〜0.58 ms），B3 のタイル化した 5 つの長さ（連続と 1 s の lease）．
+- **8c の設計の前提（B7）**：過去の時刻に頼んだ再生は拒まれずすぐ出る．開始の前に出した STOP は時刻つきの再生を取り消さず，`at` から約 6.5 ms 出てから止まる．BURST の方針にしても同じ．
+- タイル化しない 2 sample の再生は 128 の event の queue をあふれさせ，STOP の確認を落とす（NOFREE，#1 を電源 cycle）．
+- 未決：`--lease-s 0.1` の深さ 2〜4 で，1 回目の試行は毎回きれいなのに 2・3 回目で underflow 4〜9 回（starvation なし）．前の試行の STOP が何かを残す，は推測．lease の深さ（8c D5）を決める前に log と FPGA を読む．

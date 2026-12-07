@@ -236,9 +236,9 @@ pub const RESTART_ONSET_MAX_SAMPLES: i64 = 40;
 /// quiet `floor` within `RESTART_ONSET_MAX_SAMPLES`, and hold `new_hz` over every window of the first millisecond from five samples after the rise (a window at
 /// the old frequency there fails that check). Returns the verdict and the
 /// fill it saw (exact-zero samples, onset sample), both counted from `origin`.
-pub fn restart_tone_verdict(samples: &[(i64, ezsdr_radio_uhd::Iq)], origin: i64, per: i64, floor: f64, new_hz: f64) -> (Verdict, Option<(i64, i64)>) {
+pub fn restart_tone_verdict(samples: &[(i64, crate::common::Cf32)], origin: i64, per: i64, floor: f64, new_hz: f64) -> (Verdict, Option<(i64, i64)>) {
     let restart: Vec<_> = samples.iter().filter(|(tick, _)| *tick >= origin).copied().collect();
-    let power = |s: &ezsdr_radio_uhd::Iq| f64::from(s[0]).powi(2) + f64::from(s[1]).powi(2);
+    let power = |s: &crate::common::Cf32| f64::from(s[0]).powi(2) + f64::from(s[1]).powi(2);
     let Some(index) = restart.iter().position(|(_, s)| power(s) > 4.0 * floor) else {
         return (Verdict::Inconclusive("no sample of the new segment rises above 4 x the noise".to_owned()), None);
     };
@@ -298,7 +298,7 @@ pub fn overflow_bracket(trials: &[(u64, bool)]) -> Option<StallBracket> {
 }
 
 /// Whether the transmit rate probe's tone is still at `expected_hz` in `[from, to)` at `per` ticks a sample.
-pub fn tone_hold_verdict(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, to: i64, per: i64, expected_hz: f64) -> Verdict {
+pub fn tone_hold_verdict(samples: &[(i64, crate::common::Cf32)], from: i64, to: i64, per: i64, expected_hz: f64) -> Verdict {
     let freqs: Vec<(i64, f64)> = contiguous_windows_at(samples, per)
         .filter(|w| w[0].0 >= from && w[0].0 + 25 * per <= to)
         .filter_map(|w| {
@@ -394,7 +394,7 @@ pub fn first_tick_at_or_after(blocks: &[(i64, usize)], from: i64) -> Option<i64>
 }
 
 /// A `harness` note for the report: the tone of `blocks` in `[from, to)` (JSON), or why none.
-pub fn tone_row(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, to: i64, per: i64) -> Json {
+pub fn tone_row(samples: &[(i64, crate::common::Cf32)], from: i64, to: i64, per: i64) -> Json {
     serde_json::json!({ "from": from, "to": to, "first_ms_hz": first_ms_frequency(samples, from, per), "samples": samples.iter().filter(|(tick, _)| *tick >= from && *tick < to).count() })
 }
 
@@ -702,7 +702,7 @@ mod tests {
     }
 
     /// Samples from `origin` at 1 MS/s: `zeros` exact zeros, ten rising samples, then a tone at `hz` (amplitude 0.02).
-    fn restart_samples(origin: i64, zeros: usize, hz: f64) -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
+    fn restart_samples(origin: i64, zeros: usize, hz: f64) -> Vec<(i64, crate::common::Cf32)> {
         (0..3_000usize)
             .map(|i| {
                 let amplitude = if i < zeros { 0.0 } else { 0.02 * (((i - zeros + 1) as f64) / 10.0).min(1.0) };
@@ -774,7 +774,7 @@ mod tests {
         assert!(matches!(continuity_verdict(&blocks, 200, 1_000, 42_000), Verdict::Pass(_)));
         assert!(matches!(continuity_verdict(&blocks, 201, 1_000, 42_000), Verdict::Fail(_)), "a hole");
         assert!(matches!(continuity_verdict(&blocks, 200, 50_000, 60_000), Verdict::Inconclusive(_)), "no block");
-        let tone: Vec<(i64, ezsdr_radio_uhd::Iq)> = (0..4_000)
+        let tone: Vec<(i64, crate::common::Cf32)> = (0..4_000)
             .map(|i| (1_000 + i * 200, [(0.4 * (2.0 * std::f64::consts::PI * 100e3 * i as f64 / 1e6).cos()) as f32, (0.4 * (2.0 * std::f64::consts::PI * 100e3 * i as f64 / 1e6).sin()) as f32]))
             .collect();
         assert!(matches!(tone_hold_verdict(&tone, 1_000, 800_000, 200, 100e3), Verdict::Pass(_)));

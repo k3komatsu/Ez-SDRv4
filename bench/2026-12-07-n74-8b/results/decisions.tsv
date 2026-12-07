@@ -1,0 +1,55 @@
+log	line
+hw_s4_overflow_gap.36.log	S4 decision 1 MS/s stall 20000 ms: restart-after-resume min 66.421 ms, median 66.827 ms, max 68.522 ms, (max - min)/max = 0.031; owner's criterion (max - min)/max <= 0.5: met (20 of 20 trials)
+hw_s4_overflow_gap.36.log	S4 decision 10 MS/s stall 2000 ms: restart-after-resume min 66.309 ms, median 66.744 ms, max 67.513 ms, (max - min)/max = 0.018; owner's criterion (max - min)/max <= 0.5: met (20 of 20 trials)
+hw_s4_overflow_gap.36.log	S4 decision 25 MS/s stall 1000 ms: restart-after-resume min 66.302 ms, median 66.637 ms, max 67.743 ms, (max - min)/max = 0.021; owner's criterion (max - min)/max <= 0.5: met (20 of 20 trials)
+hw_s4_overflow_gap.36.log	S4 decision 50 MS/s stall 500 ms: restart-after-resume min 66.346 ms, median 66.703 ms, max 67.316 ms, (max - min)/max = 0.014; owner's criterion (max - min)/max <= 0.5: met (20 of 20 trials)
+hw_s4_overflow_gap.36.log	S4 decision 100 MS/s stall 500 ms: restart-after-resume min 66.279 ms, median 66.634 ms, max 67.167 ms, (max - min)/max = 0.013; owner's criterion (max - min)/max <= 0.5: met (20 of 20 trials)
+hw_s4_overflow_gap.36.log	S4 decision 200 MS/s stall 500 ms: restart-after-resume min 65.989 ms, median 66.575 ms, max 66.944 ms, (max - min)/max = 0.014; owner's criterion (max - min)/max <= 0.5: met (20 of 20 trials)
+hw_s4_overflow_gap.36.log	S4 decision 100 MS/s stall 100 ms: restart-after-resume min 66.662 ms, median 67.352 ms, max 68.835 ms, (max - min)/max = 0.032; owner's criterion (max - min)/max <= 0.5: met (20 of 20 trials)
+hw_s4_overflow_gap.36.log	S4 decision 100 MS/s stall 2000 ms: restart-after-resume min 66.517 ms, median 67.032 ms, max 67.593 ms, (max - min)/max = 0.016; owner's criterion (max - min)/max <= 0.5: met (20 of 20 trials)
+hw_s4_overflow_gap.36.log	S4 decision D5 bound: max restart-after-resume over the rate cells 68.522 ms (whole ms: 69 ms); the cell with the least room is 25 MS/s stall 1000 ms at 67.742500 ms, at or below its D5 bound 143.079840 ms (G + one receive wait of its recorded packet and block)
+hw_s4_overflow_gap.36.log	S4 decision D5 bound (sweep cells): max restart-after-resume over the sweep cells 68.835 ms (whole ms: 69 ms); the cell with the least room is 100 MS/s stall 100 ms at 68.835365 ms, at or below its D5 bound 143.019960 ms (G + one receive wait of its recorded packet and block)
+hw_s4_overflow_gap.36.log	S4 decision stall length at 100 MS/s: stall 500 ms: median 66.634 ms, max 67.167 ms (n=20); stall 100 ms: median 67.352 ms, max 68.835 ms (n=20); stall 2000 ms: median 67.032 ms, max 67.593 ms (n=20)
+hw_s4_overflow_gap.36rb.log	S4 decision 1 MS/s stall 20000 ms: restart-after-resume min 53.477 ms, median 53.704 ms, max 54.092 ms, (max - min)/max = 0.011; owner's criterion (max - min)/max <= 0.5: met (10 of 10 trials)
+hw_s4_overflow_gap.36rb.log	S4 decision 10 MS/s stall 2000 ms: restart-after-resume min 53.328 ms, median 53.510 ms, max 53.750 ms, (max - min)/max = 0.008; owner's criterion (max - min)/max <= 0.5: met (10 of 10 trials)
+hw_s4_overflow_gap.36rb.log	S4 decision 25 MS/s stall 1000 ms: restart-after-resume min 53.326 ms, median 53.447 ms, max 53.815 ms, (max - min)/max = 0.009; owner's criterion (max - min)/max <= 0.5: met (10 of 10 trials)
+hw_s4_overflow_gap.36rb.log	S4 decision 50 MS/s stall 500 ms: restart-after-resume min 53.210 ms, median 53.390 ms, max 53.699 ms, (max - min)/max = 0.009; owner's criterion (max - min)/max <= 0.5: met (10 of 10 trials)
+hw_s4_overflow_gap.36rb.log	S4 decision 100 MS/s stall 500 ms: restart-after-resume min 53.223 ms, median 53.496 ms, max 53.808 ms, (max - min)/max = 0.011; owner's criterion (max - min)/max <= 0.5: met (10 of 10 trials)
+hw_s4_overflow_gap.36rb.log	S4 decision 200 MS/s stall 500 ms: restart-after-resume min 53.050 ms, median 53.257 ms, max 53.608 ms, (max - min)/max = 0.010; owner's criterion (max - min)/max <= 0.5: met (10 of 10 trials)
+hw_s4_overflow_gap.36rb.log	S4 decision 100 MS/s stall 100 ms: restart-after-resume min 53.194 ms, median 53.464 ms, max 53.594 ms, (max - min)/max = 0.007; owner's criterion (max - min)/max <= 0.5: met (10 of 10 trials)
+hw_s4_overflow_gap.36rb.log	S4 decision 100 MS/s stall 2000 ms: restart-after-resume min 53.223 ms, median 53.438 ms, max 53.721 ms, (max - min)/max = 0.009; owner's criterion (max - min)/max <= 0.5: met (10 of 10 trials)
+hw_s4_overflow_gap.36rb.log	S4 decision D5 bound: max restart-after-resume over the rate cells 54.092 ms (whole ms: 55 ms); the cell with the least room is 100 MS/s stall 500 ms at 53.808350 ms, at or below its D5 bound 143.019960 ms (G + one receive wait of its recorded packet and block)
+hw_s4_overflow_gap.36rb.log	S4 decision D5 bound (sweep cells): max restart-after-resume over the sweep cells 53.808 ms (whole ms: 54 ms); the cell with the least room is 100 MS/s stall 500 ms at 53.808350 ms, at or below its D5 bound 143.019960 ms (G + one receive wait of its recorded packet and block)
+hw_s4_overflow_gap.36rb.log	S4 decision stall length at 100 MS/s: stall 500 ms: median 53.496 ms, max 53.808 ms (n=10); stall 100 ms: median 53.464 ms, max 53.594 ms (n=10); stall 2000 ms: median 53.438 ms, max 53.721 ms (n=10)
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-10msps-1ch 10.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-10msps-1ch 15.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-10msps-1ch 20.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-10msps-1ch 30.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-10msps-1ch 50.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-10msps-1ch 10.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-10msps-1ch 15.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-10msps-1ch 20.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-10msps-1ch 30.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-10msps-1ch 50.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-100msps-1ch 10.000 ms: 77/100 Success, 23 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-100msps-1ch 15.000 ms: 87/100 Success, 13 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-100msps-1ch 20.000 ms: 98/100 Success, 2 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-100msps-1ch 30.000 ms: 98/100 Success, 2 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-same-rx-100msps-1ch 50.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-100msps-1ch 10.000 ms: 75/100 Success, 25 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-100msps-1ch 15.000 ms: 98/100 Success, 2 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-100msps-1ch 20.000 ms: 93/100 Success, 7 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-100msps-1ch 30.000 ms: 99/100 Success, 1 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 rx-start-lead-1ch stage restart-retune-rx-100msps-1ch 50.000 ms: 98/100 Success, 2 failed, 0 not counted
+hw_s5_rx_start_lead.36.h4.log	S5 decision rx-start-lead-1ch: 10.000 ms: every trial Success in 2 of 4 conditions (not in: restart-retune-rx-100msps-1ch, restart-same-rx-100msps-1ch); smallest rung clean from there up: restart-retune-rx-100msps-1ch: no rung; restart-retune-rx-10msps-1ch: 10.000 ms; restart-same-rx-100msps-1ch: 50.000 ms; restart-same-rx-10msps-1ch: 10.000 ms
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-same-rx-200msps-1ch 3.000 ms: 0/100 Success, 100 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-same-rx-200msps-1ch 4.000 ms: 0/100 Success, 100 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-same-rx-200msps-1ch 5.000 ms: 57/100 Success, 43 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-same-rx-200msps-1ch 7.500 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-same-rx-200msps-1ch 10.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-retune-rx-200msps-1ch 3.000 ms: 0/100 Success, 100 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-retune-rx-200msps-1ch 4.000 ms: 0/100 Success, 100 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-retune-rx-200msps-1ch 5.000 ms: 0/100 Success, 100 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-retune-rx-200msps-1ch 7.500 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 rx-start-lead-1ch stage restart-retune-rx-200msps-1ch 10.000 ms: 100/100 Success, 0 failed, 0 not counted
+hw_s5_rx_start_lead.36.log	S5 decision rx-start-lead-1ch: 10.000 ms: every trial Success in 2 of 2 conditions; smallest rung clean from there up: restart-retune-rx-200msps-1ch: 7.500 ms; restart-same-rx-200msps-1ch: 7.500 ms

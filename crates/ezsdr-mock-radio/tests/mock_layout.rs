@@ -33,6 +33,12 @@ const HOST: ClockDomainId = ClockDomainId::HOST_MONOTONIC;
 /// that.
 const T0: i64 = 2_000_000_000;
 
+/// `d(16384)` and `d(8192)`, with `d(q) = q * fl32(1/32767)`: values on the sc16 grid, which the Mock's wire keeps exact (the grid step is written
+/// out here, not taken from `ezsdr_hostmem`, so that a rule change turns the tests red).
+const SCALE: f32 = f32::from_bits(0x3800_0100);
+const HALF: f32 = 16384.0 * SCALE;
+const QUARTER: f32 = 8192.0 * SCALE;
+
 fn module_ref() -> ModuleRef {
     ModuleRef { id: ModuleId::parse("ezsdr.radio.mock").unwrap(), version: Version::new(2, 0, 0) }
 }
@@ -439,7 +445,7 @@ fn mr_38_the_tree_and_capabilities_are_the_layout_s() {
     assert_eq!(tree.kind.as_str(), "radio.device");
     assert_eq!(tree.children.iter().map(|child| child.id.path()).collect::<Vec<_>>(), ["mock/rx/s0", "mock/rx/s1", "mock/rx/s2", "mock/tx/s0"]);
     assert_eq!(tree.children.iter().map(|child| child.kind.as_str()).collect::<Vec<_>>(), ["radio.rx_stream", "radio.rx_stream", "radio.rx_stream", "radio.tx_stream"]);
-    assert_eq!(tree.ports.iter().map(|port| port.name.as_str()).collect::<Vec<_>>(), ["rx0", "rx1", "rx2"]);
+    assert_eq!(tree.ports.iter().map(|port| port.name.as_str()).collect::<Vec<_>>(), ["rx0", "rx0_sc16", "rx1", "rx1_sc16", "rx2", "rx2_sc16"]);
     let range = |lo: f64, hi: f64| ezsdr_kernel::spec::CapabilityValue::Range { min: Scalar::try_from(lo).unwrap(), max: Scalar::try_from(hi).unwrap() };
     let one = |value: Scalar| ezsdr_kernel::spec::CapabilityValue::One { value };
     // The UBX's channel 0 and the BasicRX's channels 1 and 2, each with its own values
@@ -494,7 +500,7 @@ fn mr_38_the_tree_and_capabilities_are_the_layout_s() {
     let ideal = built_defaults(Layout { profile: "ideal", id: "mock", rx: count(2), tx: count(0), selector: &[], constraints: &[], env: &[], ports: &["rx0"] });
     let tree = &ideal.mock.instance().tree;
     assert_eq!(tree.children.iter().map(|child| child.id.path()).collect::<Vec<_>>(), ["mock/rx/s0", "mock/rx/s1"]);
-    assert_eq!(tree.ports.iter().map(|port| port.name.as_str()).collect::<Vec<_>>(), ["rx0", "rx1"]);
+    assert_eq!(tree.ports.iter().map(|port| port.name.as_str()).collect::<Vec<_>>(), ["rx0", "rx0_sc16", "rx1", "rx1_sc16"]);
     assert_eq!(tree.capabilities[&key("radio.rx.s1.sample_rate_hz")], range(1.0, 1_000_000_000.0));
     assert_eq!(tree.capabilities[&key("radio.rx.c0.phase_behavior_on_retune")], one(Scalar::from("deterministic")));
     assert_eq!(ideal.effective[&key("radio.rx.c1.stream")], Value::from(-1));
@@ -571,10 +577,9 @@ fn mr_02_streams_of_two_devices_start_at_one_instant_aligned() {
     assert!(len0 != 0 && len1 != 0);
     assert_eq!((first_tick(&first[1]), first_tick(&second[1])), (i64::from(len0), i64::from(len1)));
     assert_eq!((on_root(r0, &first[1]), on_root(r1, &second[1])), (T0 + i64::from(len0) * 1_000, T0 + i64::from(len1) * 1_000), "each second block is one first-block length after the first");
-    // The ramp's `re` is the stream tick: the same nonzero value at the same instant on both devices.
-    let expected = len0 as f32 / 65_536.0;
-    assert_eq!((block_sample(&first[1], 0, 0).0, block_sample(&second[1], 0, 0).0), (expected, len1 as f32 / 65_536.0));
-    assert_eq!(len0, len1, "the two streams run at one rate");
+    // The ramp's `re` is the stream tick on the device's lattice: the same nonzero value, D(2000) = 0x3d7a01f4 (numpy float32), at the same instant on both devices.
+    assert_eq!((len0, len1), (2_000, 2_000), "the two streams run at one rate");
+    assert_eq!((block_sample(&first[1], 0, 0).0.to_bits(), block_sample(&second[1], 0, 0).0.to_bits()), (0x3d7a_01f4, 0x3d7a_01f4));
 }
 
 #[test]
@@ -590,14 +595,14 @@ fn mr_13_a_stream_s_block_channels_follow_its_channel_set() {
     let block = harness.blocks("rx0").into_iter().next().unwrap();
     assert_eq!(block.header().channels, 2);
     let bytes = block.host_bytes().unwrap();
-    let f32_at = |offset: usize| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-    assert_eq!(f32_at(0), 0.0);
-    assert_eq!(f32_at(4), 0.0);
-    // The second block channel is logical channel 2; its `im` is 1/64, the position in the
-    // block, not 2/64.
-    assert_eq!(f32_at(16_000), 0.0);
-    assert_eq!(f32_at(16_004), 1.0 / 64.0);
-    assert_eq!(f32_at(16_008), 1.0 / 65536.0);
+    let bits_at = |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    assert_eq!(bits_at(0), 0);
+    assert_eq!(bits_at(4), 0);
+    // The second block channel is logical channel 2; its `im` is D(512) = 0x3c800100, the position 1 in the
+    // block, not D(1024) = 0x3d000100; `re` at sample 1 is D(1) = 0x38000100.
+    assert_eq!(bits_at(16_000), 0);
+    assert_eq!(bits_at(16_004), 0x3c80_0100);
+    assert_eq!(bits_at(16_008), 0x3800_0100);
 }
 
 #[test]
@@ -772,7 +777,7 @@ fn mr_12_d14_the_actions_of_a_layout_instance_name_a_stream() {
 fn mr_7_each_receive_port_takes_its_own_links() {
     // MR-7 step 7: the one-Block-link rule is each port's own, not the instance's. Two
     // ports with one `Block` link each are admitted; two `Block` links on one port are
-    // refused (the refusal is the port's).
+    // refused (the refusal is the stream's, RM-38).
     let links = [("rx0", BackPressure::Block, 1), ("rx1", BackPressure::Block, 1)];
     let ok = harness_links(
         Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &[("radio.rx.c1.stream", eq(Scalar::from(1)))], env: &[], ports: &[] },
@@ -787,7 +792,7 @@ fn mr_7_each_receive_port_takes_its_own_links() {
     .err()
     .expect("a Block link beside another on one port")
     .message;
-    assert_eq!(why, "RM-38: a Block link must be its receive port's only link");
+    assert_eq!(why, "RM-38: a Block link must be its receive stream's only link");
     // A link on a port whose stream holds no channel is kept, and the stream begins no
     // segment: the same as the current keys' `rx.channels = 0` with a link (RM-21, MR-7).
     let mut idle = built(Layout { profile: "ideal", id: "mock", rx: count(2), tx: count(0), selector: &[], constraints: &[], env: &[], ports: &["rx0", "rx1"] });
@@ -1154,7 +1159,7 @@ fn mr_32_a_layout_transmit_path_delay_silences_samples_before_the_antenna() {
         ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(2_000_000.0).unwrap())),
     ];
     let env = [("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
-    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 100]);
+    let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 100]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:ubx:0"]), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1191,7 +1196,9 @@ fn mr_32_a_layout_transmit_path_delay_silences_samples_before_the_antenna() {
         assert_eq!(block_sample(&block, 0, sample), (0.0, 0.0), "sample {sample} precedes the antenna arrival");
     }
     let (re, im) = block_sample(&block, 0, 45);
-    assert!((f64::from(re).hypot(f64::from(im)) - 0.5).abs() < 1e-6, "sample 45 is TX sample 0 at the antenna: {re}+{im}i");
+    // The LO phase is random (x3xx), so no exact code is independent of the draw; the receive quantization moves each component by at most half a step,
+    // h = 0.5 / 32767 = 1.53e-5, so the magnitude by at most sqrt(2) h = 2.16e-5 (2.2e-5 with float slack).
+    assert!((f64::from(re).hypot(f64::from(im)) - f64::from(HALF)).abs() < 2.2e-5, "sample 45 is TX sample 0 at the antenna: {re}+{im}i");
 }
 
 #[test]
@@ -1232,8 +1239,10 @@ fn mr_33_layout_gain_and_frequency_timelines_are_per_logical_channel() {
     let rx1 = harness.blocks("rx1").into_iter().next().unwrap();
     let (r0, i0) = block_sample(&rx0, 0, 0);
     let (r1, i1) = block_sample(&rx1, 0, 0);
-    assert!((f64::from(r0) - 0.5).abs() < 1e-6 && i0.abs() < 1e-6, "{r0}+{i0}i");
-    assert!((f64::from(r1) - 10f64.powf(6.0 / 20.0) * 0.5).abs() < 1e-6 && i1.abs() < 1e-6, "{r1}+{i1}i");
+    // The sent 0.5 is code 16384 (HALF); channel 0's gains cancel, so its code stays 16384 = 0x3f000100; channel 1's receive gain +6 dB gives
+    // 16384 * 10^(6/20) * fl32(1/32767) cast to f32, times 32767 and rounded to even: code 32690 = 0x3f7f65ff (numpy float32).
+    assert_eq!((r0.to_bits(), i0.to_bits()), (0x3f00_0100, 0), "{r0}+{i0}i");
+    assert_eq!((r1.to_bits(), i1.to_bits()), (0x3f7f_65ff, 0), "{r1}+{i1}i");
     assert!(harness.rejected().is_empty());
 }
 
@@ -1241,7 +1250,7 @@ fn mr_33_layout_gain_and_frequency_timelines_are_per_logical_channel() {
 fn mr_34_ideal_layout_channels_are_deterministic_and_reproduce_with_the_seed() {
     let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0)))];
     let env = [("sim.seed", serde_json::json!(42)), ("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
-    let (waveform, bytes) = waveform_values(&vec![(0.25, 0.0); 100]);
+    let (waveform, bytes) = waveform_values(&vec![(QUARTER, 0.0); 100]);
     let build = || {
         built_with_inputs(
             Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
@@ -1260,7 +1269,7 @@ fn mr_34_ideal_layout_channels_are_deterministic_and_reproduce_with_the_seed() {
     let left = run(build());
     let right = run(build());
     assert_eq!(left, right);
-    assert_eq!((f32::from_le_bytes(left.1[0..4].try_into().unwrap()), f32::from_le_bytes(left.1[4..8].try_into().unwrap())), (0.25, 0.0));
+    assert_eq!((f32::from_le_bytes(left.1[0..4].try_into().unwrap()), f32::from_le_bytes(left.1[4..8].try_into().unwrap())), (QUARTER, 0.0));
 }
 
 /// The sample index of `clock` at root instant `tick`.
@@ -1291,9 +1300,13 @@ fn heard_channel(blocks: &[BlockRef], clock: &SampleClockRecord, tick: i64, chan
     block_sample(block, channel, (index - first) as usize)
 }
 
+/// One receive-side sc16 quantization (RM-2) is off by at most half a step per component, `0.5 / 32767 = 1.53e-5`; 1.6e-5 holds with float slack
+/// (the waveforms are on the grid, so the transmit side adds nothing, and before S5 the Mock adds nothing at all).
+const NEAR_BOUND: f32 = 1.6e-5;
+
 #[track_caller]
 fn assert_near(actual: (f32, f32), expected: (f32, f32)) {
-    assert!((actual.0 - expected.0).abs() < 1e-5 && (actual.1 - expected.1).abs() < 1e-5, "{actual:?} != {expected:?}");
+    assert!((actual.0 - expected.0).abs() < NEAR_BOUND && (actual.1 - expected.1).abs() < NEAR_BOUND, "{actual:?} != {expected:?}");
 }
 
 #[test]
@@ -1301,7 +1314,7 @@ fn mr_34_a_layout_deterministic_channel_keeps_its_phase_and_coherence_through_en
     // An `ideal` channel is deterministic: an entry takes no untimed phase and stays coherent.
     let constraints = [("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
     let env = [("sim.seed", serde_json::json!(7)), ("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
-    let (waveform, bytes) = waveform_values(&vec![(0.25, 0.0); 100_000]);
+    let (waveform, bytes) = waveform_values(&vec![(QUARTER, 0.0); 100_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1324,8 +1337,8 @@ fn mr_34_a_layout_deterministic_channel_keeps_its_phase_and_coherence_through_en
     let entered = harness.clocks_of("mock/rx/s0").last().unwrap().clone();
     let origin = entered.origin.ticks_in(ROOT).unwrap();
     let blocks = harness.blocks("rx0");
-    assert_eq!(heard(&blocks, &first, 100_000), (0.25, 0.0));
-    assert_eq!(heard(&blocks, &entered, origin + 100_000), (0.25, 0.0));
+    assert_eq!(heard(&blocks, &first, 100_000), (QUARTER, 0.0));
+    assert_eq!(heard(&blocks, &entered, origin + 100_000), (QUARTER, 0.0));
     let segments = harness.section("segments");
     let row = segments.iter().find(|row| row["direction"] == "rx" && row["stream"] == 0 && row["origin"]["ticks"] == origin).unwrap();
     let coherence = row["coherence"].as_array().unwrap();
@@ -1340,7 +1353,7 @@ fn mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune() {
     // the retune stream.
     let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
     let env = [("sim.seed", serde_json::json!(7)), ("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
-    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 150_000]);
+    let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1367,7 +1380,7 @@ fn mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune() {
     let origin = restarted.origin.ticks_in(ROOT).unwrap();
     harness.step(T0 + 106_000_000).unwrap();
     let blocks = harness.blocks("rx0");
-    assert_near(heard(&blocks, &restarted, origin + 100_000), rotated(0.5, tx_phase - enabled));
+    assert_near(heard(&blocks, &restarted, origin + 100_000), rotated(f64::from(HALF), tx_phase - enabled));
     assert_eq!(harness.rejected(), Vec::<String>::new());
     // The `start_rx` on the stream with no link was accepted and carries out nothing: no clock, no segment row (D14).
     assert!(harness.clocks_of("mock/rx/s1").is_empty(), "{:?}", harness.clocks_of("mock/rx/s1"));
@@ -1380,7 +1393,7 @@ fn mr_25_a_stream_stop_leaves_another_transmit_stream_radiating() {
     // withdraws only its own later ones, so stream 1's held burst, starting after the cut, is heard.
     let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c1.stream", eq(Scalar::from(1)))];
     let env = [("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":1,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
-    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 10_000]);
+    let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 10_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(2), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1395,7 +1408,7 @@ fn mr_25_a_stream_stop_leaves_another_transmit_stream_radiating() {
     harness.step(20_000_000).unwrap();
     let rx = harness.clocks_of("mock/rx/s0")[0].clone();
     let blocks = harness.blocks("rx0");
-    assert_eq!(heard(&blocks, &rx, 6_000_000), (0.5, 0.0));
+    assert_eq!(heard(&blocks, &rx, 6_000_000), (HALF, 0.0));
 }
 
 #[test]
@@ -1425,7 +1438,7 @@ fn mr_34_a_restart_redraws_each_random_channel_in_channel_order() {
             serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0},{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":1,"gain_db":0.0,"delay_ns":0}]}),
         ),
     ];
-    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 150_000]);
+    let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:cbx:0", "0:B:cbx:0"]), tx: elements(&["0:A:cbx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1448,8 +1461,8 @@ fn mr_34_a_restart_redraws_each_random_channel_in_channel_order() {
     let origin = restarted.origin.ticks_in(ROOT).unwrap();
     harness.step(T0 + 106_000_000).unwrap();
     let blocks = harness.blocks("rx0");
-    assert_near(heard_channel(&blocks, &restarted, origin + 100_000, 0), rotated(0.5, tx_phase - first));
-    assert_near(heard_channel(&blocks, &restarted, origin + 100_000, 1), rotated(0.5, tx_phase - second));
+    assert_near(heard_channel(&blocks, &restarted, origin + 100_000, 0), rotated(f64::from(HALF), tx_phase - first));
+    assert_near(heard_channel(&blocks, &restarted, origin + 100_000, 1), rotated(f64::from(HALF), tx_phase - second));
 }
 
 #[test]
@@ -1463,7 +1476,7 @@ fn mr_34_two_streams_restarted_at_one_origin_draw_in_stream_order() {
             serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0},{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":1,"gain_db":0.0,"delay_ns":0}]}),
         ),
     ];
-    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 150_000]);
+    let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:cbx:0", "0:B:cbx:0"]), tx: elements(&["0:A:cbx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0", "rx1"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1489,8 +1502,8 @@ fn mr_34_two_streams_restarted_at_one_origin_draw_in_stream_order() {
     let origin = r0.origin.ticks_in(ROOT).unwrap();
     harness.step(T0 + 106_000_000).unwrap();
     let (b0, b1) = (harness.blocks("rx0"), harness.blocks("rx1"));
-    assert_near(heard(&b0, &r0, origin + 100_000), rotated(0.5, tx_phase - first));
-    assert_near(heard(&b1, &r1, origin + 100_000), rotated(0.5, tx_phase - second));
+    assert_near(heard(&b0, &r0, origin + 100_000), rotated(f64::from(HALF), tx_phase - first));
+    assert_near(heard(&b1, &r1, origin + 100_000), rotated(f64::from(HALF), tx_phase - second));
 }
 
 // ---------------------------------------------------------------- note 47 stage 3: receive values on a stopped stream
@@ -1520,7 +1533,7 @@ fn mr_18_a_value_set_on_a_stopped_receive_stream_is_heard_by_its_next_segment_on
         "sim.channel",
         serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0},{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":1,"gain_db":0.0,"delay_ns":0}]}),
     )];
-    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.25); 1_000]);
+    let (waveform, bytes) = waveform_values(&vec![(HALF, QUARTER); 1_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(2), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1546,7 +1559,7 @@ fn mr_18_a_value_set_on_a_stopped_receive_stream_is_heard_by_its_next_segment_on
     let origin = |clock: &SampleClockRecord| clock.origin.ticks_in(ROOT).unwrap();
     assert_eq!(heard(&blocks, &clocks[0], origin(&clocks[0]) + 1_000_000), (0.0, 0.0), "the old segment is tuned to 1 GHz");
     let second = origin(&clocks[1]);
-    assert_eq!(heard_channel(&blocks, &clocks[1], second + 100_000, 0), (0.5, 0.25), "the new segment is tuned to 2 GHz from its first sample");
+    assert_eq!(heard_channel(&blocks, &clocks[1], second + 100_000, 0), (HALF, QUARTER), "the new segment is tuned to 2 GHz from its first sample");
     assert_eq!(heard_channel(&blocks, &clocks[1], second + 100_000, 1), (0.0, 0.0), "another channel keeps its value");
     let rows: Vec<_> = harness.section("segments").into_iter().filter(|row| row["direction"] == "rx").collect();
     assert_eq!((rows[0]["values"]["c0"]["frequency_hz"].as_f64(), rows[1]["values"]["c0"]["frequency_hz"].as_f64()), (Some(1.0e9), Some(2.0e9)));
@@ -1558,7 +1571,7 @@ fn mr_18_a_refused_value_is_not_heard_by_the_next_segment() {
     // S2 on the channel model: the value sent while the stream streams is refused, so after a Stop and a start the segment still hears nothing.
     let constraints = [("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.frequency_hz", num(2.0e9)), ("radio.rx.c0.frequency_hz", num(1.0e9))];
     let env = [("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
-    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.25); 1_000]);
+    let (waveform, bytes) = waveform_values(&vec![(HALF, QUARTER); 1_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1596,7 +1609,7 @@ fn mr_34_a_start_draws_one_phase_per_random_channel_whatever_the_values_and_a_ca
             serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0},{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":1,"gain_db":0.0,"delay_ns":0}]}),
         ),
     ];
-    let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 400_000]);
+    let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 400_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:cbx:0", "0:B:cbx:0"]), tx: elements(&["0:A:cbx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
@@ -1643,8 +1656,8 @@ fn mr_34_a_start_draws_one_phase_per_random_channel_whatever_the_values_and_a_ca
         let amplitude = if segment >= 2 { 10f64.powf(3.0 / 20.0) } else { 1.0 };
         let c0 = heard_channel(&blocks, &clocks[segment], origin + 100_000, 0);
         let c1 = heard_channel(&blocks, &clocks[segment], origin + 100_000, 1);
-        assert_near(c0, rotated(0.5 * amplitude, tx_phase - draws[expected.0]));
-        assert_near(c1, rotated(0.5, tx_phase - draws[expected.1]));
+        assert_near(c0, rotated(f64::from(HALF) * amplitude, tx_phase - draws[expected.0]));
+        assert_near(c1, rotated(f64::from(HALF), tx_phase - draws[expected.1]));
     }
 }
 
@@ -1677,4 +1690,326 @@ fn mr_18_a_peer_stream_is_undisturbed_by_a_stopped_stream_s_value() {
     assert!(rejected[0].contains("stream 1"), "{rejected:?}");
     assert_eq!((headers, s1), (control_headers, control_s1), "stream 1 is undisturbed");
     assert_eq!((control_s0, s0), (1, 2), "stream 0 restarted");
+}
+
+// ---- #74 S2: the two receive views of a stream, `rx<k>` (cf32) and `rx<k>_sc16` (sc16) (RM-2, RM-38, MR-7, MR-13) ----
+
+/// `D(q)` as the tests state it, bit for bit.
+fn d(q: i16) -> f32 {
+    f32::from(q) * SCALE
+}
+
+/// One sc16 sample's codes `(I, Q)`, read from the planar bytes with `i16::from_le_bytes` (not through `ezsdr_hostmem`).
+fn code_sample(block: &BlockRef, channel: usize, sample: usize) -> (i16, i16) {
+    let bytes = block.host_bytes().unwrap();
+    let at = (channel * block.header().len as usize + sample) * 4;
+    (i16::from_le_bytes([bytes[at], bytes[at + 1]]), i16::from_le_bytes([bytes[at + 2], bytes[at + 3]]))
+}
+
+/// The channel-`channel` sc16 codes a block of `clock` carries at root instant `tick`.
+fn heard_code(blocks: &[BlockRef], clock: &SampleClockRecord, tick: i64, channel: usize) -> (i16, i16) {
+    let index = sample_of(clock, tick);
+    let block = blocks
+        .iter()
+        .find(|block| {
+            let header = block.header();
+            header.first_sample_time.domain() == clock.domain
+                && (header.first_sample_time.ticks_in(clock.domain).unwrap()..).contains(&index)
+                && index < header.first_sample_time.ticks_in(clock.domain).unwrap() + header.len as i64
+        })
+        .expect("a block holds the instant");
+    code_sample(block, channel, (index - block.header().first_sample_time.ticks_in(clock.domain).unwrap()) as usize)
+}
+
+impl Harness {
+    /// One of the Mock's stats (MR-27); 0 when it was never counted.
+    fn stat(&self, name: &str) -> u64 {
+        self.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.stats").unwrap()][name].as_u64().unwrap_or(0)
+    }
+}
+
+/// A one-stream layout of two channels on the `ideal` profile, with the `ramp` pattern, linked on `ports`.
+fn two_channel_ramp(ports: &[&'static str], jitter: bool) -> Harness {
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(0)))];
+    let selector = [("rx_test_pattern", Value::from("ramp".to_owned())), ("block_len_jitter", Value::from(jitter))];
+    let mut harness = built(Layout { profile: "ideal", id: "mock", rx: count(2), tx: count(1), selector: &selector, constraints: &constraints, env: &[], ports });
+    harness.arm_start(0).unwrap();
+    harness.step(10_000_000).unwrap();
+    harness
+}
+
+/// The ramp's code of a sample at stream tick `tick` and block position `channel` (MR-13): `re` the tick as a wrapping `i16`, `im` 512 per position.
+fn ramp_codes(tick: i64, channel: usize) -> (i16, i16) {
+    ((tick.rem_euclid(65_536) as u16) as i16, (512 * channel) as i16)
+}
+
+#[test]
+fn n74_s2_both_views_deliver_the_same_samples_on_the_mock() {
+    // RM-2: both views of one stream, one block per view with the same time, length, validity, flags and loss; the sc16 view carries the code, the cf32 view D of it.
+    let harness = two_channel_ramp(&["rx0", "rx0_sc16"], false);
+    let (cf32, sc16) = (harness.blocks("rx0"), harness.blocks("rx0_sc16"));
+    assert_eq!(cf32.len(), sc16.len(), "one block per view");
+    assert!(cf32.len() >= 4, "{} blocks", cf32.len());
+    assert_eq!(harness.stat("rx_blocks"), cf32.len() as u64, "a stat per stream block, not per view");
+    for (wide, narrow) in cf32.iter().zip(&sc16) {
+        let (hw, hn) = (wide.header(), narrow.header());
+        assert_eq!((hw.first_sample_time, hw.len, hw.channels, hw.direction, hw.valid, hw.flags, hw.lost), (hn.first_sample_time, hn.len, hn.channels, hn.direction, hn.valid, hn.flags, hn.lost));
+        assert_eq!((hw.contract.as_str(), hn.contract.as_str()), ("ezsdr.stream.cf32", "ezsdr.stream.sc16"));
+        let (len, channels) = (hw.len as usize, hw.channels as usize);
+        assert_eq!(channels, 2);
+        assert!(wide.host_bytes().unwrap().len() >= len * channels * 8 && narrow.host_bytes().unwrap().len() >= len * channels * 4, "each view's bytes hold its samples");
+        let first = hw.first_sample_time.ticks_in(hw.first_sample_time.domain()).unwrap();
+        for channel in 0..channels {
+            for sample in 0..len {
+                let code = ramp_codes(first + sample as i64, channel);
+                assert_eq!(code_sample(narrow, channel, sample), code, "sc16 channel {channel} sample {sample}");
+                let (re, im) = block_sample(wide, channel, sample);
+                assert_eq!((re.to_bits(), im.to_bits()), (d(code.0).to_bits(), d(code.1).to_bits()), "cf32 channel {channel} sample {sample}");
+            }
+        }
+    }
+}
+
+#[test]
+fn n74_s2_an_sc16_block_longer_than_the_nominal_one_keeps_its_codes() {
+    // MR-12, MR-13: a jittered block may be up to twice the nominal length; the sc16 pool slot holds 2 x block_len x channels x 4 B, so a block longer than the nominal one
+    // fits only if its bytes per sample are 4 (a producer that built it as 8 B per sample fails SC-10a at `new_host`).
+    let harness = two_channel_ramp(&["rx0_sc16"], true);
+    let sc16 = harness.blocks("rx0_sc16");
+    assert!(sc16.iter().any(|block| block.header().len > ezsdr_mock_radio::BLOCK_LEN), "{:?}", sc16.iter().map(|block| block.header().len).collect::<Vec<_>>());
+    assert!(sc16.len() >= 4);
+    for block in &sc16 {
+        let header = block.header();
+        let first = header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap();
+        for channel in 0..2 {
+            for sample in 0..header.len as usize {
+                assert_eq!(code_sample(block, channel, sample), ramp_codes(first + sample as i64, channel), "channel {channel} sample {sample} of a block of {}", header.len);
+            }
+        }
+    }
+}
+
+#[test]
+fn n74_s2_a_view_linked_alone_delivers_and_the_other_publishes_nothing() {
+    // RM-2, MR-7: a stream is linked when either view has a link. Only `rx0`: cf32 blocks; only `rx0_sc16`: the same count of sc16 blocks, one clock registered, `rx_blocks`
+    // the same; neither: no block, no clock registered, no `rx_blocks`.
+    let both = two_channel_ramp(&["rx0", "rx0_sc16"], false);
+    let expected = both.blocks("rx0").len();
+    assert!(expected >= 4);
+    let only32 = two_channel_ramp(&["rx0"], false);
+    assert_eq!((only32.blocks("rx0").len(), only32.stat("rx_blocks"), only32.clocks_of("mock/rx/s0").len()), (expected, expected as u64, 1));
+    let only16 = two_channel_ramp(&["rx0_sc16"], false);
+    let blocks = only16.blocks("rx0_sc16");
+    assert_eq!((blocks.len(), only16.stat("rx_blocks"), only16.clocks_of("mock/rx/s0").len()), (expected, expected as u64, 1));
+    assert!(blocks.iter().all(|block| block.header().contract.as_str() == "ezsdr.stream.sc16"));
+    let neither = two_channel_ramp(&[], false);
+    assert_eq!((neither.stat("rx_blocks"), neither.clocks_of("mock/rx/s0").len()), (0, 0));
+    assert!(neither.section("segments").iter().all(|row| row["direction"] != "rx"), "an unlinked stream begins no segment: {:?}", neither.section("segments"));
+}
+
+#[test]
+fn n74_s2_linking_the_sc16_view_leaves_the_cf32_bytes_unchanged() {
+    // RM-2: a consumer of the sc16 view changes nothing the cf32 view carries: the same Run with and without the second link gives the same headers and cf32 bytes.
+    let alone = two_channel_ramp(&["rx0"], false);
+    let both = two_channel_ramp(&["rx0", "rx0_sc16"], false);
+    let (a, b) = (alone.blocks("rx0"), both.blocks("rx0"));
+    assert!(a.len() >= 4);
+    assert_eq!(a.len(), b.len());
+    for (left, right) in a.iter().zip(&b) {
+        assert_eq!(left.header(), right.header());
+        let len = left.header().len as usize * 2 * 8;
+        assert_eq!(left.host_bytes().unwrap()[..len], right.host_bytes().unwrap()[..len]);
+    }
+    assert_eq!((alone.stat("rx_blocks"), alone.stat("rx_samples")), (both.stat("rx_blocks"), both.stat("rx_samples")));
+}
+
+#[test]
+fn n74_s2_a_block_link_must_be_its_streams_only_link_across_views() {
+    // RM-38 across both views: a `Block` link is admitted when it is the stream's only link, on either view; a `Block` link beside any other link of the same stream is refused
+    // with the stream's reason, at the point the per-port refusal was (after the port checks); two streams with one `Block` each are admitted.
+    let reason = "RM-38: a Block link must be its receive stream's only link";
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1)))];
+    let layout = || Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &[], ports: &[] };
+    use BackPressure::{Block, DropNewest, DropOldest};
+    #[allow(clippy::type_complexity)]
+    let cases: [(&str, Vec<(&str, BackPressure, usize)>, Option<&str>); 11] = [
+        ("a Block on rx0 and a drop link on rx0_sc16", vec![("rx0", Block, 1), ("rx0_sc16", DropOldest, 1)], Some(reason)),
+        ("a drop link on rx0 and a Block on rx0_sc16", vec![("rx0", DropOldest, 1), ("rx0_sc16", Block, 1)], Some(reason)),
+        ("a Block and a drop link on rx0_sc16", vec![("rx0_sc16", Block, 1), ("rx0_sc16", DropOldest, 1)], Some(reason)),
+        ("a Block on each view of one stream", vec![("rx0", Block, 1), ("rx0_sc16", Block, 1)], Some(reason)),
+        ("a Block on rx0_sc16 alone", vec![("rx0_sc16", Block, 1)], None),
+        ("a Block on rx0 alone", vec![("rx0", Block, 1)], None),
+        ("a Block on rx0 and one on stream 1's sc16 view", vec![("rx0", Block, 1), ("rx1_sc16", Block, 1)], None),
+        ("drop links on both views", vec![("rx0", DropOldest, 1), ("rx0_sc16", DropOldest, 1)], None),
+        ("three drop links over both views", vec![("rx0", DropNewest, 1), ("rx0_sc16", DropOldest, 1), ("rx0_sc16", DropNewest, 1)], None),
+        ("the port check comes first", vec![("rx0", Block, 1), ("rx0_sc16", DropOldest, 1), ("tx", DropOldest, 1)], Some("MR-7: only this fragment's rx port may be attached")),
+        ("a port that is no view of a stream", vec![("rx0_sc17", DropOldest, 1)], Some("MR-7: only this fragment's rx port may be attached")),
+    ];
+    for (name, links, expected) in cases {
+        let result = harness_links(layout(), &links);
+        match (result, expected) {
+            (Ok(_), None) => {}
+            (Err(error), Some(text)) => assert_eq!(error.message, text, "{name}"),
+            (Ok(_), Some(text)) => panic!("{name}: admitted, expected `{text}`"),
+            (Err(error), None) => panic!("{name}: refused with `{}`", error.message),
+        }
+    }
+}
+
+#[test]
+fn n74_s2_a_stalled_view_does_not_touch_the_other() {
+    // RM-2, SC-20b: a drop-class link that is never drained on the sc16 view drops its own blocks and nothing else: the cf32 view equals the run without the sc16 link (headers, bytes), no gap flag, no `lost`, no event.
+    // The stalled link is the harness' `MemLink` of capacity 64; a run long enough to overflow it has more than 64 blocks.
+    let run = |ports: &[&'static str]| {
+        let constraints = [("radio.rx.c1.stream", eq(Scalar::from(0)))];
+        let selector = [("rx_test_pattern", Value::from("ramp".to_owned()))];
+        let mut harness = built(Layout { profile: "ideal", id: "mock", rx: count(2), tx: count(1), selector: &selector, constraints: &constraints, env: &[], ports });
+        harness.arm_start(0).unwrap();
+        // The cf32 link also has capacity 64 and drops its oldest: drain it as the run goes so that only the sc16 link overflows.
+        let mut cf32 = Vec::new();
+        for tick in (1..=200).map(|n| n * 1_000_000) {
+            harness.step(tick).unwrap();
+            if ports.contains(&"rx0") {
+                cf32.extend(harness.blocks("rx0"));
+            }
+        }
+        (harness, cf32)
+    };
+    let (alone, reference) = run(&["rx0"]);
+    let (stalled, cf32) = run(&["rx0", "rx0_sc16"]);
+    assert!(reference.len() > 64, "the run is long enough to overflow a 64-block link: {}", reference.len());
+    assert_eq!(cf32.len(), reference.len());
+    for (left, right) in cf32.iter().zip(&reference) {
+        assert_eq!(left.header(), right.header());
+        assert_eq!(left.header().lost, None);
+        assert!(left.header().flags == BlockFlags::NONE);
+        let len = left.header().len as usize * 2 * 8;
+        assert_eq!(left.host_bytes().unwrap()[..len], right.host_bytes().unwrap()[..len]);
+    }
+    assert_eq!(stalled.links["rx0_sc16"].drops(), reference.len() as u64 - 64, "only the stalled link dropped, one per block beyond its capacity");
+    assert_eq!(stalled.links["rx0"].drops(), 0);
+    let overflow = |harness: &Harness| harness.events().iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW || event.kind.as_str() == "ezsdr.LINK_BACKPRESSURE").count();
+    assert_eq!((overflow(&alone), overflow(&stalled)), (0, 0));
+    assert_eq!(stalled.stat("rx_blocks"), alone.stat("rx_blocks"));
+}
+
+#[test]
+fn n74_s2_a_layout_stream_k_is_rx_k_and_rx_k_sc16() {
+    // RM-29, RM-2: stream k's views are `rx<k>` and `rx<k>_sc16`; a two-channel stream's sc16 block is planar (channel 1's imaginary code is the position's 512 at byte
+    // (len + i) x 4 + 2, channel 0's is 0), and a stream that holds no channel publishes nothing and registers no clock whichever view is linked.
+    let constraints = [("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c2.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(1)))];
+    let selector = [("rx_test_pattern", Value::from("ramp".to_owned()))];
+    let mut harness =
+        built(Layout { profile: "x3xx", id: "mock", rx: mixed(), tx: elements(&["0:A:ubx:0"]), selector: &selector, constraints: &constraints, env: &[], ports: &["rx0_sc16", "rx1", "rx2_sc16"] });
+    harness.arm_start(T0).unwrap();
+    harness.step(T0 + 4_000_001).unwrap();
+    let (s0, s1, s2) = (harness.blocks("rx0_sc16"), harness.blocks("rx1"), harness.blocks("rx2_sc16"));
+    assert!(s0.len() >= 2 && s1.len() >= 2, "{} {}", s0.len(), s1.len());
+    assert!(s2.is_empty(), "stream 2 holds no channel");
+    let (r0, r1) = (harness.clocks_of("mock/rx/s0"), harness.clocks_of("mock/rx/s1"));
+    assert_eq!((r0.len(), r1.len(), harness.clocks_of("mock/rx/s2").len()), (1, 1, 0));
+    assert_ne!(r0[0].domain, r1[0].domain);
+    for block in &s0 {
+        let header = block.header();
+        assert_eq!((header.contract.as_str(), header.channels, header.first_sample_time.domain()), ("ezsdr.stream.sc16", 2, r0[0].domain));
+        let len = header.len as usize;
+        assert!(block.host_bytes().unwrap().len() >= len * 2 * 4);
+        let first = header.first_sample_time.ticks_in(r0[0].domain).unwrap();
+        for sample in 0..len {
+            assert_eq!(code_sample(block, 0, sample), ramp_codes(first + sample as i64, 0));
+            assert_eq!(code_sample(block, 1, sample), ramp_codes(first + sample as i64, 1));
+            let at = (len + sample) * 4 + 2;
+            assert_eq!(i16::from_le_bytes([block.host_bytes().unwrap()[at], block.host_bytes().unwrap()[at + 1]]), 512);
+        }
+    }
+    for block in &s1 {
+        let header = block.header();
+        assert_eq!((header.contract.as_str(), header.channels, header.first_sample_time.domain()), ("ezsdr.stream.cf32", 1, r1[0].domain));
+    }
+}
+
+#[test]
+fn n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment() {
+    // MR-34, RM-21: a stream whose only link is on `rx<k>_sc16` runs, stops and restarts like a cf32-linked one: it takes the restart's untimed tune (the restarted segment's phase
+    // is the retune stream's first draw, as the cf32-linked and the unlinked-neighbour case in `mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune`), registers a new clock
+    // and its blocks carry the restarted segment's values.
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
+    let env = [("sim.seed", serde_json::json!(7)), ("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
+    let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
+    let mut harness = built_with_inputs(
+        Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0_sc16"] },
+        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+    );
+    harness.arm_start(T0).unwrap();
+    let tx = harness.clocks_of("mock/tx/s0")[0].domain;
+    harness.push(burst_with_waveform("mock/tx/s0", tx, 2_000_000, waveform));
+    harness.step(0).unwrap();
+    harness.step(T0 + 2_100_001).unwrap();
+    let mut lo = ezsdr_sim::SimRng::new(7, "mock/lo");
+    let (_, _, tx_phase) = (phase(&mut lo), phase(&mut lo), phase(&mut lo));
+    let mut retune = ezsdr_sim::SimRng::new(7, "mock/lo/retune");
+    let enabled = phase(&mut retune);
+    harness.push(start_rx("mock/rx/s1", Some(T0 + 3_000_000)));
+    harness.step(T0 + 3_000_000).unwrap();
+    harness.push(stop("mock/rx/s0"));
+    harness.step(T0 + 6_000_000).unwrap();
+    assert_eq!(harness.clocks_of("mock/rx/s0")[0].ended_at.map(|at| at.ticks_in(ROOT).unwrap()), Some(T0 + 6_000_000), "the Stop ends the sc16-only stream's first clock at its cut");
+    harness.push(start_rx("mock/rx/s0", Some(T0 + 8_000_000)));
+    harness.step(T0 + 7_000_000).unwrap();
+    harness.step(T0 + 8_000_001).unwrap();
+    harness.step(T0 + 100_000_000).unwrap();
+    assert_eq!(harness.clocks_of("mock/rx/s0").len(), 2, "the restart registers a new clock");
+    let restarted = harness.clocks_of("mock/rx/s0").last().unwrap().clone();
+    let origin = restarted.origin.ticks_in(ROOT).unwrap();
+    harness.step(T0 + 106_000_000).unwrap();
+    let blocks = harness.blocks("rx0_sc16");
+    assert!(blocks.len() > 10, "{}", blocks.len());
+    assert!(blocks.iter().all(|block| block.header().contract.as_str() == "ezsdr.stream.sc16"));
+    let code = heard_code(&blocks, &restarted, origin + 100_000, 0);
+    assert_near((d(code.0), d(code.1)), rotated(f64::from(HALF), tx_phase - enabled));
+    assert_eq!(harness.rejected(), Vec::<String>::new());
+    assert!(harness.clocks_of("mock/rx/s1").is_empty());
+}
+
+#[test]
+fn n74_s2_an_overrun_is_the_same_gap_on_both_views_and_one_event() {
+    // RM-2, RM-17, MR-21: a reported overrun restarts the stream once: both views' blocks carry the same `GAP_BEFORE | RESTARTED` and the same `lost`, the loss makes one `RX_OVERFLOW`
+    // (not one per view), and `rx_blocks` counts the stream's blocks once.
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1)))];
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" }]))];
+    let mut harness = built(Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0", "rx0_sc16"] });
+    harness.arm_start(T0).unwrap();
+    harness.step(T0 + (1_000 + gap_samples() + 1_999) * 1_000 + 1).unwrap();
+    let (cf32, sc16) = (harness.headers("rx0"), harness.headers("rx0_sc16"));
+    assert!(cf32.len() >= 2, "{} blocks", cf32.len());
+    assert_eq!(cf32.len(), sc16.len());
+    for (wide, narrow) in cf32.iter().zip(&sc16) {
+        assert_eq!((wide.first_sample_time, wide.len, wide.flags, wide.lost), (narrow.first_sample_time, narrow.len, narrow.flags, narrow.lost));
+    }
+    let restarted = sc16.iter().find(|header| header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap() == 1_000 + gap_samples()).expect("the restarted block on the sc16 view");
+    assert!(restarted.flags.contains(BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED));
+    assert_eq!(restarted.lost, Some(gap_samples() as u64));
+    let overflows: Vec<_> =
+        harness.events().into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).map(|event| RxOverflowPayload::from_payload(&event.payload).unwrap().lost).collect();
+    assert_eq!(overflows, [gap_samples() as u64], "one event for the stream");
+    assert_eq!(harness.stat("rx_blocks"), cf32.len() as u64);
+}
+
+#[test]
+fn n74_s2_a_full_block_link_discards_alike_on_either_view() {
+    // RM-38, MR-19: a `Block` link of capacity 1 that is never drained answers `Full` from its second block on, on whichever view it sits: the Mock reads on and discards, counts the
+    // discarded samples, raises one `LINK_BACKPRESSURE` and counts one accepted block; the two views behave the same.
+    let run = |port: &str| {
+        let mut harness =
+            harness_links(Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &[], env: &[], ports: &[] }, &[(port, BackPressure::Block, 1)]).unwrap();
+        harness.arm_start(0).unwrap();
+        harness.step(10_000_000).unwrap();
+        let events: Vec<String> = harness.events().into_iter().filter(|event| event.kind.as_str() == "ezsdr.LINK_BACKPRESSURE").map(|event| format!("{:?}", event.source)).collect();
+        (harness.stat("rx_blocks"), harness.stat("rx_link_discarded_samples"), events)
+    };
+    let (cf32, sc16) = (run("rx0"), run("rx0_sc16"));
+    assert_eq!(cf32.0, 1, "only the first block was accepted");
+    assert!(cf32.1 >= 4_000, "the later blocks were discarded: {}", cf32.1);
+    assert_eq!(cf32.2.len(), 1, "one event per segment");
+    assert_eq!(sc16, cf32, "the sc16 view discards as the cf32 view does");
 }

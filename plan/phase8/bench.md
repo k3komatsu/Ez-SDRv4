@@ -2684,8 +2684,267 @@ An INCONCLUSIVE `the set edge's bracket is … µs wide` or `device i's fresh ti
 
 #122 で `ezsdr.run(spec, …)` が一つの Spec を自分の server process の top-level Run として流すようになった（EA-14a，EA-16）．実機ではまだ通っていない．
 
-- **`sweep.py` を X310 で**：`EZSDR_PROFILE` に X310 の profile を置き，`python/examples/sweep.py` をそのまま流す（3 回の `ezsdr.run`，それぞれ装置を開く）．各 run の open・run・close の壁時計の時間を別々に記録し（後の「装置を開いたまま続けて流す」案 C の要否を数字で決める），KL-1 のロック失敗と自動の再オープンを数える．同じ Spec を Mock でも流し，`spec.hash` が等しく，capture が要求した位置から始まることを見る．
+- **`sweep.py` を X310 で**：`EZSDR_PROFILE` に X310 の profile を置き（#74 S4 から `sweep.py` の recorder は `radio.rx0_sc16` から取るので，その profile の link の placement も `rx0_sc16` → `rec.in` にする．`rx0` のままだと SB-25 で plan のときに断られる），`python/examples/sweep.py` をそのまま流す（3 回の `ezsdr.run`，それぞれ装置を開く）．各 run の open・run・close の壁時計の時間を別々に記録し（後の「装置を開いたまま続けて流す」案 C の要否を数字で決める），KL-1 のロック失敗と自動の再オープンを数える．同じ Spec を Mock でも流し，`spec.hash` が等しく，capture が要求した位置から始まることを見る．
 - **先に Session が装置を持っているとき**：`ezsdr.connect()` で Session を開いたまま，同じ装置に `ezsdr.run` → `refused`（UHD の claim の文と Python のヒント行），Session は乱されない（E8 の INFERRED を閉じる）．
 - **結果を開いたまま次の run**：一つ目の `RunResult` を閉じずに二つ目の `ezsdr.run` → 二つ目が流れる（装置は返事の前に手放されている，Fable M1）．
 
 送信はないので減衰器の確認は要らない．送信の Spec を足すときは，その前に owner が減衰器を確かめる．
+
+## #74 S3 の実機の試験（次の bench．S3 の landing の条件，D8．受信のセルの後に送信のセル）
+
+#74 S3 で UHD Module の host 側の形式が `sc16` になった（受信は `D(q)`，送信は予約のとき一度だけ `Q(x)`）．S3 は `work/n74` にあり，この試験が通るまで main に入れない．試験は `tests/hardware.rs` の `hw_n74_s3_sc16_receive_grid` と `hw_n74_s3_tx_loopback_level`（判定は `tests/common/n74smoke.rs`，Fake の予行は default suite）．`conditions.json` に両方の build の commit，board と serial，減衰と配線，UHD，rate，試行数，host の負荷を書く．
+
+1. **R（受信のみ，送信なし，減衰器の確認は不要）**：S3 の build で両方の X300．`EZSDR_UHD_ARGS=<#1> EZSDR_UHD_ARGS1=<#2> cargo test -p ezsdr-radio-uhd --features uhd --test hardware hw_n74_s3_sc16_receive_grid -- --ignored --nocapture`．二つの serial が違うこと（同じなら測る前に止まる），1 と 200 MS/s の各セルで値が sc16 の格子にあり，落ちも gap もなく，capture が要求した位置から始まること．
+   **D8 の 200 MS/s（owner，2026-12-07）**：12-07 の bench で 200 MS/s のセルは試験の capture が link drop で欠けて FAIL し，同じ欠けは S3 の前の build でも出た（`bench/2026-12-07-n74-8b` の追記）．そこで 200 MS/s のセルは link drop を許し（`sc16::drops_at`），gap がすべて `LinkDrop` であること，届いた block の値が格子にあること，二つの view が同じ受信の位置で bit まで一致することを見る（view ごとに link が別なので，欠ける位置も始まりもそれぞれ）．1 MS/s のセルは従来どおり gap なし．ただし S2 の 200 MS/s は，同じ日の再実行で二つの view の capture が重ならない（2 本目は 1 本目が終わるまで欠ける）とわかったので，各 capture の範囲（`N74 S2 SPAN`）を記録するだけで合否に使わない（owner，2026-12-07）．view の一致は 1 MS/s の cell，200 MS/s の格子は R が見る．
+   続けて同じ build（S2 を含む `work/n74`）で `EZSDR_UHD_ARGS=<#1> cargo test -p ezsdr-radio-uhd --features uhd --test hardware hw_n74_s2_both_views -- --ignored --nocapture`（#74 S2，受信のみ，一台）．1 と 200 MS/s で `rx0` と `rx0_sc16` を同時に捕り，cf32 の各 bit が sc16 の符号の `D` に一致し，大きさが 8n と 4n，gap が両方で同じで，捕ったものが全部 0 ではないこと（`N74 S2 VIEWS` の行と VERDICT）．
+2. **ここで止めて，owner が減衰器（≥ 30 dB）がループバックに入っていることを確かめる．**
+3. **T0（S3 の前の基準，送信あり）**：main から bench の branch を切り，`tests/common/n74smoke.rs` を `work/n74` から持ってきて `common/mod.rs` に `pub mod n74smoke;` を一行足し，`hardware.rs` の末尾に `work/n74` の `n74_env_list` と `hw_n74_s3_tx_loopback_level` を写す（その commit を `conditions.json` に）．`EZSDR_N74_ATTENUATOR_CONFIRMED=1 EZSDR_UHD_ARGS=<board> EZSDR_N74_MODE=reference EZSDR_N74_LABEL=pre-s3 EZSDR_N74_TRIALS=10 cargo test -p ezsdr-radio-uhd --features uhd --test hardware hw_n74_s3_tx_loopback_level -- --ignored --nocapture`．`N74 LEVEL` の行から 10 個の `rms_db` を集める．
+4. **T1（S3 の build，同じ session・同じ board と配線）**：同じ command を `EZSDR_N74_MODE=s3 EZSDR_N74_LABEL=s3 EZSDR_N74_REF_DB=<10 個の値をカンマ区切り>` で．各試行に自分の burst の ACK（終わりの −200〜+2 000 root tick．幅は 1 MS/s の推定なので，最初の ACK の tick をここで読む），fault なし，各試行のレベルが基準の平均から `max(0.5 dB, 3 × 基準の幅)` 以内．その許容が 3 dB を超えたら INCONCLUSIVE で，PASS ではない．
+5. **B6（S3 の build）**：`hw_b6_txrx_and_repeat -- --ignored --nocapture`（格子と ACK の確認は rehearsal の中）．
+
+送信の波形は振幅 0.495（`assert_bench_amplitude` が予約の前に確かめる）．B6 の `pn` は従来どおり 0.566（上の例外）．board ごとに R → T0 → T1 → B6 の順．
+
+## 利用者向けの例の実機の試験（次の bench．#74 の後．受信のセルの後に送信のセル）
+
+`python/examples/` の五本（`work/n74` の 5755c531 以後）を X310 でそのまま流す．`EZSDR_SERVER` は `--features uhd` で作った `ezsdr-server`，`EZSDR_PROFILE` はその日の board の profile（link の placement は `rx0_sc16` → `rec.in`）．手順と環境変数は `python/examples/README.md`．各本の出力と PNG を `bench/<日付>-…/results/` に残す．
+
+1. **受信のみ（送信なし，減衰器の確認は不要）**：`gaps.py`（`EZSDR_RATE=100e6` で gap が出なければ 200e6．出た gap の pieces が出力どおりか），`sweep.py`（上の #122 S4 の項と同じ）．
+2. **ここで止めて，owner が減衰器（≥ 30 dB）がループバックに入っていることを確かめる．**
+3. **送信あり**：`timed_loopback.py`（10 回の peak index の幅が 0），`simulation_then_hardware.py`（`EZSDR_TX_GAINS` は owner がその場で決める．100 dB の拒否の文），`ofdm_ber.py`（`EZSDR_TX_GAINS` は owner が決める．BER が gain とともに下がり，"no frame found" が出ないこと）．送信の gain は環境変数で明示したものだけが使われる．
+
+## 8c の probe B1〜B10（次の bench．owner の決定 D10，2026-12-05．Module の code の前）
+
+設計と各項の意味は 8c の設計（`~/.cache/ezsdr-fixes/2026-12-05-8c/design.md` §8 の表．着地のとき `plan/phase8c/` へ移す）．probe の program は `work/8c` の `plan/phase8c/tools/replay_probe/`（C++，UHD 4.10，dev image の中で build）で，command と行の形はその README．Fable 5.2 のレビュー（2026-12-05）で足した項：B6 を 1・5・10・50・200 MS/s で各 10 回以上，B3/B4 で波形の長さ（2，64，510，4 096，分け前いっぱい）と両 port，連続再生と lease（区切りの再生をつなぐ，owner の決定 B1）の継ぎ目，B7 で at の前の Stop，再生中の process の kill とケーブル抜き（RF が止まるか，開き直して静かか），underrun の嵐，Stop の後の upload のし直し，再生中の受信 streamer の開始．順序：送信しない B1（Replay block と DRAM の大きさ），B2（upload の速さ．4 MB〜1 GiB を各 10 回，二台へ同時の upload も），B9（C API と C++ graph の開閉），B10（受信の record）→ **owner の減衰器の確認** → 送信する B5〜B8，B3（1 channel 200 MS/s を 300 s × 10，両盤），B4（2 channel × 200 MS/s を 300 s × 10）．B3・B4 で合わせて約 3 時間（estimate．準備と切り替えは含まない）．
+
+## 2026-12-07・12-08 の手順（#74 の着地の条件，8b の残り，#122・#73 の実機，利用者向けの例，8c の probe）
+
+出典：この文書の上の 6 節（8b-3，8b-4，#122 S4，#74 S3，利用者向けの例，8c の probe）と「2026-11-27 と 2026-11-30 の手順」の共通の節，`plan/phase8/53-capture-in-memory.md` の Q53，`replay_probe/README.md`（`work/8c`）．**この節で新しく書いた block は「組み立て」で，実機で一度も流していない**．書いていないことは未確認．
+
+- **1 日目 12-07**：#74（受信 → 送信），8b の D2・2 台の受信・N = 2 の connect，S4 の測り直し 2 つ，受信 start lead の 2 つ（200 MS/s と H4），#122 S4，Q53，例の 5 本．build は `<N74>`（`work/n74` の先頭．#74 S1〜S5，例，この節の道具が入った commit．orchestrator が前日に決め，`git rev-parse` を conditions.json に）．T0 だけ `bench/n74-t0`（`origin/main` `bcc6e13c` に `n74smoke.rs` と二つの関数を写した local の branch．push しない．worktree `~/local_work/Ez-SDRv4-bench-t0`，cargo volume は `ezsdr-v4-bench-t0`）．
+- **2 日目 12-08**：8c の probe B1〜B10 と kill．binary は `work/8c` の `c3e02518` で build した `~/.cache/ezsdr-bench/2026-12-05-8c-probe/replay_probe`（当日の `L` に写す）．
+- **Phase 10 段 B の P10-B10**（1 日目の (8)．owner 2026-12-05 に追加．8c の probe の B10 とは別物）：Phase 5 の responder が #1 の loopback で PING に PONG を返す．build は `work/p10` の `1915b8b9`（段 B の終わり．local の commit で push しない．着地は rebase の後なので commit は変わるが，試験と responder の中身は同じ）．tree `~/local_work/Ez-SDRv4-bench-p10`（detached），cargo volume `ezsdr-v4-bench-p10`．項目の意味と判定は段 B の記録（着地のとき `plan/phase10/reviews/b-bench.md`）．
+- **落とすもの**：D2 の `internal`/`internal` の縁の確認（8b-4a O-m2）は試験に variant が無い（`hw_time_set_one_device_with_an_external_pps` は `external`/`external` と `internal`/`external` だけ）ので流さない（orchestrator）．KL-15 の「H4 で要る lead」は S9 に lead の knob が無いので `hw_s5_rx_start_lead` の rung で測る（orchestrator）．
+
+### 前日の準備（送信なし・装置に触れない．orchestrator）
+
+```sh
+# <N74> の bench checkout（detached，git status が空）．timestamp を新しくしてから build（AGENTS §7）
+cd ~/local_work/Ez-SDRv4-bench && git fetch -q ~/local_work/Ez-SDRv4 work/n74 && git checkout -q --detach <N74> && git status --short
+find . -path ./.git -prune -o -type f -exec touch {} +
+B() { docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,size=4g -v "$PWD:/work" -v "$1":/cargo-target -w /work -e CARGO_HOME=/cargo-target/.cargo-home ezsdr-v4-dev:uhd4.10 "${@:2}"; }
+B ezsdr-v4-cargo-target cargo test -q --release -p ezsdr-radio-uhd --features uhd --test hardware --no-run
+B ezsdr-v4-cargo-target cargo build -q --release -p ezsdr-server --features uhd          # /cargo-target/release/ezsdr-server（server-in-image.sh が使う）
+# P10-B10 の build（別の tree，別の volume．work/p10 の 1915b8b9 を detached で）
+[[ -e ~/local_work/Ez-SDRv4-bench-p10 ]] || git -C ~/local_work/Ez-SDRv4 worktree add -q --detach ~/local_work/Ez-SDRv4-bench-p10 1915b8b9
+cd ~/local_work/Ez-SDRv4-bench-p10 && git checkout -q --detach 1915b8b9 && git status --short && find . -path ./.git -prune -o -type f -exec touch {} +
+B ezsdr-v4-bench-p10 cargo test -q --release -p ezsdr-acceptance --features uhd --test hardware_reactor --no-run
+# T0 の build（別の tree，別の volume）
+cd ~/local_work/Ez-SDRv4-bench-t0 && B ezsdr-v4-bench-t0 cargo test -q --release -p ezsdr-radio-uhd --features uhd --test hardware --no-run
+# C の tool（sync_check は <N74> で）．binary は tree の外
+cd ~/local_work/Ez-SDRv4-bench; S=$PWD/plan/phase8/tools/sync_check; L=~/.cache/ezsdr-bench/2026-12-07-8b; mkdir -p "$L"
+docker run --rm --user "$(id -u):$(id -g)" -v "$S:/src:ro" -v "$L:/out" ezsdr-v4-dev:uhd4.10 \
+  cc -std=c11 -Wall -Wextra -Werror -O2 /src/sync_check.c -I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib -luhd -lpthread -lm -o /out/sync_check
+docker run --rm --user "$(id -u):$(id -g)" -v "$L:/out" ezsdr-v4-dev:uhd4.10 /out/sync_check selftest       # selftest ok
+P=~/.cache/ezsdr-bench/2026-12-08-8c; mkdir -p "$P"; cp ~/.cache/ezsdr-bench/2026-12-05-8c-probe/replay_probe "$P/"
+docker run --rm --user "$(id -u):$(id -g)" -v "$P:/out" ezsdr-v4-dev:uhd4.10 /out/replay_probe selftest   # selftest ok
+# Python：host の venv（3.14，numpy）．PNG を残すなら matplotlib を venv に足す（tree の外）
+~/.cache/ezsdr-venv/bin/python -m pip install -q matplotlib
+```
+
+### 共通（両日）
+
+装置・NIC・RF 安全・電源 cycle の規則・host の負荷は「2026-11-27 と 2026-11-30 の手順」の「共通」のとおり（#1 = 347D545 OBX，`addr=192.168.40.36`，`enp1s0f1np1`；#2 = 347D541 UBX slot A，`addr=192.168.47.37`，`enp1s0f0np0`）．**送信する step の前に毎回，owner が減衰器（≥ 30 dB）が loopback に入っていることを確かめる**．`loadcheck`，`board1`，`board2`，`h4run`，load の記録はそこの定義をそのまま使う．`hw` は次の定義に替える（`EZSDR_UHD_ARGS1`，`EZSDR_UHD_TOPOLOGY`，`EZSDR_N74_*` を足し，tree と volume を選べるようにした）．
+
+```sh
+cd ~/local_work/Ez-SDRv4-bench; DAY=$(date +%F); D=~/.cache/ezsdr-bench/$DAY; mkdir -p "$D"; export D
+HWTREE=~/local_work/Ez-SDRv4-bench HWVOL=ezsdr-v4-cargo-target          # T0 だけ HWTREE=~/local_work/Ez-SDRv4-bench-t0 HWVOL=ezsdr-v4-bench-t0
+hw() { # 組み立て：11-27 の hw に env と tree・volume の選択を足した
+  local log="$D/$1.$BOARD${LOADTAG:-}.log" status=0 n=1
+  while [[ -e $log ]]; do n=$((n + 1)); log="$D/$1.$BOARD${LOADTAG:-}.$n.log"; done
+  docker run --rm --network=host --cap-add=SYS_NICE --ulimit rtprio=99 --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,size=${EZSDR_BENCH_TMPFS:-4g} \
+    -v "$HWTREE:/work" -v "$HWVOL:/cargo-target" -w /work -e CARGO_HOME=/cargo-target/.cargo-home \
+    $(env | sed -n 's/^\(EZSDR_[A-Z0-9_]*\)=.*/-e \1/p') \
+    ezsdr-v4-dev:uhd4.10 cargo test -q --release -p ezsdr-radio-uhd --features uhd --test hardware "$1" -- --exact --ignored --nocapture --test-threads=1 >"$log" 2>&1 || status=$?
+  grep -h 'VERDICT\|test result\|panicked\|EZSDR-INFRA' "$log"
+  ((status == 0)) && [[ $(grep -c '^test result:' "$log") == 1 ]] && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+}
+# Python の client は host で，server は image の中で（plan/phase8/tools/server-in-image.sh）
+export EZSDR_BENCH_DIR=$D/py; mkdir -p "$EZSDR_BENCH_DIR/capture"
+export EZSDR_SERVER=~/local_work/Ez-SDRv4-bench/plan/phase8/tools/server-in-image.sh PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=~/local_work/Ez-SDRv4-bench/python
+PY=~/.cache/ezsdr-venv/bin/python
+prof() { # $1 = 名前，残り = bench_profile.py の引数．EZSDR_PROFILE を置く
+  $PY ~/local_work/Ez-SDRv4-bench/plan/phase8/tools/bench_profile.py --dir "$EZSDR_BENCH_DIR/capture" "${@:2}" >"$EZSDR_BENCH_DIR/$1.json" && export EZSDR_PROFILE=$EZSDR_BENCH_DIR/$1.json; }
+pyrun() { (cd "$EZSDR_BENCH_DIR" && $PY "$@") 2>&1 | tee -a "$D/py.$(basename "$1" .py).log"; }    # cwd が server の作業 directory と同じ
+```
+
+- `hw` は `EZSDR_` で始まる環境変数をすべて container に渡す（`EZSDR_UHD_ARGS` を step ごとに export し直す．前の step の `EZSDR_S4_*` などは `unset` してから次へ）．
+- `server-in-image.sh` は `$EZSDR_BENCH_DIR` を同じ path で mount する．profile，runs，keep の capture はその下に置く．
+
+## 1 日目 12-07（`<N74>`）
+
+状態：#1 OBX slot A，#2 UBX slot A（slot B は両方とも空），各盤の TX/RX → att（≥ 30 dB）→ 同じ盤の RX2．10 MHz・PPS は **#2 → #1 の直結**（12-02 の E-2 のまま．`A1`＝#2 が源）．OctoClock-G は (2) で使う．
+
+| # | 項目 | TX | 配線の変更 | 見積り（分） |
+|---|---|---|---|---|
+| 0 | 開始の確認：host，probe 2 台，`sync_check probe` | なし | なし | 20 |
+| 1 | 8b（直結）：S3 ×10 → D2 ×10 → `hw_bundle_receive_two_devices` chain ×10 → N = 2 の server connect | なし | なし | 45 |
+| 2 | 8b（分配）：OctoClock-G から両台へ付け替え，`hw_bundle_receive_two_devices` distributor ×10 | なし | **あり（10 MHz・PPS）** | 25 |
+| 3 | #1 受信のみ：S4 の 65 536 block，S4 の小さな `recv_buff_size`，受信 start lead の 200 MS/s（H0）と H4 | なし | なし | 105 |
+| 4 | #74 R：`hw_n74_s3_sc16_receive_grid`（2 台），`hw_n74_s2_both_views`（#1） | なし | なし | 20 |
+| 5 | Python 受信のみ（#1）：#122 S4 の 3 項，`gaps.py`，Q53 | なし | なし | 75 |
+| | **owner が両盤の減衰器を確かめる** | | | |
+| 6 | #74 T0 → T1 → B6（#1，次に #2） | あり | なし | 60 |
+| 7 | 例の送信 3 本（#1）：`timed_loopback.py`，`simulation_then_hardware.py`，`ofdm_ber.py` | あり | なし | 25 |
+| 8 | P10-B10（#1）：responder の PING → PONG，turnaround 20・10・14・50 ms × 10 | あり | なし | 25 |
+
+合計 400 分（6.7 時間）．押したら落とす順：① (5) の Q53 を 100 MS/s だけ，② (3) の H4 の lead を rate 100 MS/s だけ，③ (8) を 20 ms だけ，④ (2) の distributor を 5 回．
+
+### (0) 開始の確認（送信なし，約 20 分）
+
+11-27 の (0) の block から `h3` の 2 行を除いて流す（`L=~/.cache/ezsdr-bench/2026-12-07-8b; A1=addr=192.168.47.37; A2=addr=192.168.40.36`）．確認：serial，FPGA 39.3，slot A の board，`ref_locked`（#2 が源，#1 が #2 の 10 MHz に lock）．
+
+### (1) 8b：直結（送信なし，約 45 分）
+
+```sh
+loadcheck
+for i in $(seq 10); do sc separate --run $i "$A1" "$A2"; done | tee "$L/s3.log"; sv "$L/s3.log"          # D2 の前提（8b-3 の節）．PASS が 10 でなければ D2 の FAIL は手順の不具合に数えない
+export EZSDR_UHD_ARGS=$A1 EZSDR_UHD_ARGS1=$A2 BOARD=pair
+for i in $(seq 10); do hw hw_time_set_one_device_with_an_external_pps; done                             # D2 ×10
+export EZSDR_UHD_TOPOLOGY=chain; for i in $(seq 10); do hw hw_bundle_receive_two_devices; done              # 8b-4 chain ×10
+grep -h '^D2 \|VERDICT d2' "$D"/hw_time_set_one_device_with_an_external_pps.pair*.log | tee "$L/d2.txt"
+grep -h '^BUNDLE \|VERDICT bundle' "$D"/hw_bundle_receive_two_devices.pair*.log | tee "$L/bundle-chain.txt"
+# N = 2 の server の connect（組み立て）：connect と close だけ．find の文字列も残す
+for A in "$A1" "$A2"; do docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_find_devices --args "$A"; done | tee "$L/find-n2.txt"
+prof n2 --device "$A1:ubx" --device "$A2:obx"
+pyrun -c 'import ezsdr, json; s = ezsdr.connect(); s.close(); print(json.dumps(s.manifest["device"] if "device" in (s.manifest or {}) else s.manifest, indent=1))'
+unset EZSDR_UHD_ARGS1 EZSDR_UHD_TOPOLOGY EZSDR_PROFILE
+```
+
+- 判定と数え方は「8b-3 の実機の試験」「8b-4 の実機の試験」の節．INCONCLUSIVE は数えずに繰り返す．N = 2 の connect は Manifest の `device` 行（serial，subdev_spec，sources，rates_checked，time_check）が 2 台分あり，serial が find の出力と一致すること．**Manifest の key の名前は未確認**（上の 1 行は `device` を探し，無ければ Manifest 全体を出す）．
+- 負の対照（PPS を抜く）は 12-02 の D1 で済んだので流さない．
+
+### (2) 8b：分配（送信なし，約 25 分）
+
+owner が 10 MHz・PPS を OctoClock-G から両台へ付け替える（12-02 の E-1 と同じ 50 cm の SMA）．`sc probe` で両台の `ref_locked=1` を見てから：
+
+```sh
+export EZSDR_UHD_ARGS=$A1 EZSDR_UHD_ARGS1=$A2 EZSDR_UHD_TOPOLOGY=distributor BOARD=pair
+for i in $(seq 10); do hw hw_bundle_receive_two_devices; done
+grep -h '^BUNDLE \|VERDICT bundle' "$D"/hw_bundle_receive_two_devices.pair*.log | tail -n +1 > "$L/bundle-all.txt"
+unset EZSDR_UHD_ARGS1 EZSDR_UHD_TOPOLOGY
+```
+
+以後の日の終わりまで OctoClock のままでよい（単独の step は `internal`）．
+
+### (3) #1 受信のみ：S4 と受信 start lead（送信なし，約 105 分）
+
+```sh
+board1; loadcheck
+EZSDR_S4_BLOCK_LEN=65536 hw hw_s4_overflow_gap                                                         # (i) 約 40 分．全 cell が走る．読むのは 1 MS/s の cell
+EZSDR_UHD_ARGS=addr=192.168.40.36,recv_buff_size=4000000 EZSDR_S4_TRIALS=10 BOARD=36rb hw hw_s4_overflow_gap   # (ii) 約 25 分
+EZSDR_MEASURE_RX_START_RATES_HZ=200000000 hw hw_s5_rx_start_lead                                        # 200 MS/s，H0．rung 3/4/5/7.5/10 ms
+EZSDR_MEASURE_RX_START_LEADS_NS=10000000,15000000,20000000,30000000,50000000 H4_SECS=3600 h4run hw_s5_rx_start_lead   # H4．10・100 MS/s
+grep -h 'S4 decision\|S4 stop\|S5 decision\|S5 .* stage \|EZSDR-INFRA' "$D"/hw_s4_overflow_gap.36*.log "$D"/hw_s5_rx_start_lead.36*.log
+```
+
+- (i)：overflow_restart の着地（RM-17 = G + w）の後の tool で，再開の instant から測る．1 MS/s の cell の中央値と最大を KL-15 に置く（12-02 の 157.8 ms は測り方が違うので比べない）．bound G + w を超えた trial は owner へ．
+- (ii)：`recv_buff_size` 4 MB（10 GbE の既定は約 25 MB．値は orchestrator が決めた．UHD がこの args を受けて socket を小さくするかは INFERRED：log の先頭の `n47 buffer` 行と UHD の警告を残す）．問い：遅れた overflow の読みが起きるか，起きたとき再開が G + w に収まるか．
+- 200 MS/s：rung ごとの成功率．10 ms の rung が 100 % なら `rx_start_lead_ns` の 200 MS/s は VERIFIED に．
+- H4：rung ごとの成功率（10 ms で 12-02 の S9 と同じく遅れるか，どの rung で 100 % になるか）．値を変えるかは owner（KL-15）．`H4 helper ended early` の run は数えない．
+
+### (4) #74 R：sc16 の受信（送信なし，約 20 分）
+
+「#74 S3 の実機の試験」の 1 のとおり．`EZSDR_UHD_ARGS=addr=192.168.40.36 EZSDR_UHD_ARGS1=addr=192.168.47.37 BOARD=pair hw hw_n74_s3_sc16_receive_grid`，続けて `board1; hw hw_n74_s2_both_views`．FAIL なら (6) に進まずに orchestrator へ．
+
+### (5) Python 受信のみ（#1，送信なし，約 75 分）
+
+```sh
+board1; prof x1 --device addr=192.168.40.36:obx
+EZSDR_RATE=100e6 pyrun ~/local_work/Ez-SDRv4-bench/python/examples/gaps.py                    # gap が出なければ EZSDR_RATE=200e6 でもう一度
+time pyrun ~/local_work/Ez-SDRv4-bench/python/examples/sweep.py                             # #122 S4：3 回の ezsdr.run．各 run の open・run・close の時間は各 Run の Manifest の時刻から（bench の後に読む）
+unset EZSDR_PROFILE; pyrun ~/local_work/Ez-SDRv4-bench/python/examples/sweep.py; export EZSDR_PROFILE=$EZSDR_BENCH_DIR/x1.json   # 同じ Spec を Mock で（spec.hash を比べる）
+pyrun ~/local_work/Ez-SDRv4-bench/plan/phase8/tools/q53_capture_churn.py                         # Q53：200・100 MS/s × a・b × 10 回 × 60 s，約 45 分
+```
+
+- #122 S4 の 3 項（各 run の open・run・close の時間，KL-1 のロック失敗，`spec.hash` と capture の始まり；Session が装置を持っているときの `ezsdr.run` の拒否；結果を開いたままの次の run）は「#122 S4 の実機の試験」の節．2 と 3 は `ezsdr.connect()` と `ezsdr.run` を 1 本の script で組む（組み立て．当日 orchestrator が `$EZSDR_BENCH_DIR` に置く）．
+- Q53 の判定は script の `VERDICT q53`（b の link drop が a を超えない．a が 0 なら b も 0）．`evictions=unknown` は server が数えを client に出さないため．
+
+### (6) #74 T0 → T1 → B6（送信あり，約 60 分）
+
+**ここで止めて，owner が #1 と #2 の減衰器（≥ 30 dB）が loopback に入っていることを確かめる．**「#74 S3 の実機の試験」の 3〜5 を #1 で，次に #2 で．T0 だけ `HWTREE=~/local_work/Ez-SDRv4-bench-t0 HWVOL=ezsdr-v4-bench-t0`，T1 と B6 は既定に戻す．
+
+```sh
+board1; export EZSDR_N74_ATTENUATOR_CONFIRMED=1 EZSDR_N74_TRIALS=10
+HWTREE=~/local_work/Ez-SDRv4-bench-t0 HWVOL=ezsdr-v4-bench-t0 EZSDR_N74_MODE=reference EZSDR_N74_LABEL=pre-s3 hw hw_n74_s3_tx_loopback_level
+REF=$(grep -ho 'rms_db=[-0-9.]*' "$D"/hw_n74_s3_tx_loopback_level.$BOARD.log | cut -d= -f2 | paste -sd,); echo "$REF"
+EZSDR_N74_MODE=s3 EZSDR_N74_LABEL=s3 EZSDR_N74_REF_DB=$REF hw hw_n74_s3_tx_loopback_level
+hw hw_b6_txrx_and_repeat
+unset EZSDR_N74_ATTENUATOR_CONFIRMED EZSDR_N74_TRIALS          # #2 は board2 で同じ 4 行
+```
+
+`rms_db=` は `N74 LEVEL` の行（`hardware.rs` の `hw_n74_s3_tx_loopback_level`，`{:.4}`）．T1 が PASS，B6 が PASS で #74 の着地の条件（D8）がそろう．
+
+### (7) 例の送信 3 本（#1，送信あり，約 25 分）
+
+「利用者向けの例の実機の試験」の 3．`EZSDR_TX_GAINS` と profile の `--max-tx-gain-db` は owner がその場で決める（profile の既定は 0 dB で，それより大きい gain は RF の envelope で拒まれる）．
+
+```sh
+prof x1 --device addr=192.168.40.36:obx --max-tx-gain-db <owner>
+pyrun ~/local_work/Ez-SDRv4-bench/python/examples/timed_loopback.py
+EZSDR_TX_GAINS=<owner> pyrun ~/local_work/Ez-SDRv4-bench/python/examples/simulation_then_hardware.py
+EZSDR_TX_GAINS=<owner> pyrun ~/local_work/Ez-SDRv4-bench/python/examples/ofdm_ber.py
+```
+
+### (8) P10-B10（#1，送信あり，約 25 分）
+
+減衰器は (6) で確かめたまま（配線を変えていなければ）．試験は `EZSDR_B10_ATTENUATOR_CONFIRMED=1` と `EZSDR_B10_ATTENUATION_DB` が無いと流れない．#1 の att の値（dB）は owner がその場で言う．1 GHz，1 MS/s，TX gain 0 dB，PING 振幅 0.7．`hw` は名前の決まった test file しか流さないので，B10 は `hwb10` で（`hw` と同じく cargo の status を返す）．
+
+```sh
+board1; export EZSDR_B10_ATTENUATOR_CONFIRMED=1 EZSDR_B10_ATTENUATION_DB=<owner>
+hwb10() { # $1 = turnaround（µs）．組み立て
+  local log="$D/p10b10.$BOARD.$1.log" status=0 n=1
+  while [[ -e $log ]]; do n=$((n + 1)); log="$D/p10b10.$BOARD.$1.$n.log"; done
+  docker run --rm --network=host --cap-add=SYS_NICE --ulimit rtprio=99 --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,size=4g \
+    -v ~/local_work/Ez-SDRv4-bench-p10:/work -v ezsdr-v4-bench-p10:/cargo-target -w /work -e CARGO_HOME=/cargo-target/.cargo-home \
+    -e EZSDR_UHD_ARGS -e EZSDR_B10_ATTENUATOR_CONFIRMED -e EZSDR_B10_ATTENUATION_DB -e EZSDR_B10_TURNAROUND_US="$1" -e EZSDR_B10_TRIALS=10 \
+    ezsdr-v4-dev:uhd4.10 cargo test -q --release -p ezsdr-acceptance --features uhd --test hardware_reactor uhd_b10_the_responder_answers_a_ping_on_the_loopback -- --exact --ignored --nocapture --test-threads=1 >"$log" 2>&1 || status=$?
+  grep -h 'B10 \|test result\|panicked\|INCONCLUSIVE' "$log"
+  ((status == 0)) && [[ $(grep -c '^test result:' "$log") == 1 ]] && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+}
+hwb10 20000; hwb10 10000; hwb10 14000; hwb10 50000
+unset EZSDR_B10_ATTENUATOR_CONFIRMED EZSDR_B10_ATTENUATION_DB
+```
+
+- 20 ms（既定）は全 trial が on time，PONG の energy が target＋測った loopback の遅れから 4 sample 以内，`LATE_COMMAND`・`TIME_ERROR`・`START_LEAD_SHORT`・`PROCESSOR_DEADLINE_MISS` なしで PASS．10・14・50 ms は Run が終わり capture が読めれば通り，`booking=on_time|moved` と時刻の誤差を記録する（境目は結果で，assert しない）．
+- `INCONCLUSIVE` は PASS でも FAIL でもない（PING か PONG が雑音と区別できない）．gate を緩めず，測った雑音と電力をそのまま報告する．
+- 記録：`bench/2026-12-07-p10-b10/`（conditions.json に `1915b8b9`，#1，att，配線，10 MHz の源．results/ は `B10 trial=` の行から script で）．生の log は 1 日目の release に入れる．`REACTION_BOUND_NS`（10 ms）と `PONG_TOLERANCE_SAMPLES`（4）はこの結果で見直す（1 MS/s だけの値）．
+
+### 流した後（1 日目）
+
+load の記録を止め（`kill "$(cat "$D/load.pid")"`），`bench/2026-12-07-n74-8b/`（conditions.json，results/，README.md，raw.txt）を「記録の流し方」と 11-27 の「流した後」のとおりに．生の log は `k3komatsu/Ez-SDRv4-bench-raw` の release `2026-12-07-n74-8b`．
+
+## 2 日目 12-08（8c の probe）
+
+状態の始め：1 日目の終わりのまま（#1 OBX slot A，#2 UBX slot A，各盤の loopback に att）．`rp` は README の定義で `L=$P`（`~/.cache/ezsdr-bench/2026-12-08-8c`）．各 command の出力は `| tee -a "$P/<item>.log"`．
+
+| # | 項目 | TX | 配線の変更 | 見積り（分） |
+|---|---|---|---|---|
+| 0 | 開始の確認，B1（`info` 2 台） | なし | なし | 15 |
+| 1 | B2（upload：#1 で 1 port，2 port，2 port 同時；#2 で 1 port），B9 connect のみ（4 通り × 1 台・2 台の文字列），B10（replay・host，marker なし），B8 の基準 | なし | なし | 90 |
+| | **owner が #1 の減衰器を確かめる** | | | |
+| 2 | #1：B9 play，B5，B7（late，stop-before-at，policy），B10 marker，B6（連続と lease），B8 play・upload，B2 の port 1（port 0 の再生中） | あり | なし | 80 |
+| 3 | #1：B3 の短い掃引（長さ 2，64，510，4096，full × 連続・lease，30 s × 3），lease の深さ（2〜5，`--lease-s 1` と `0.1`） | あり | なし | 90 |
+| 4 | kill と cable 抜き：#1 の TX/RX → att → splitter → #1 RX2 と #2 UBX RX2（11-09 の ssh 切断の配線），`play-forever` → `docker kill --signal=KILL`，`monitor` を #2 で，`reopen-check`；cable 抜きも同じ | あり | **あり（RF）** | 30 |
+| 5 | #1：B3 の長い run（300 s × 10，連続と lease は短い掃引で決めた長さで） | あり | 戻す | 60 |
+| 6 | 盤の移動：UBX を #2 slot A → #1 slot B，slot B の loopback と att（owner）．#1：B7 two-port-lead，B10 `--ports 2`，B4 の短い掃引，B4 の長い run（300 s × 10） | あり | **あり（全面）** | 90 |
+
+合計 455 分（7.6 時間）．押したら落とす順：① (6) の B4 の長い run を 3 回，② (3) の lease の深さを 2 と 3 だけ，③ (5) を 5 回．#2 の B3 の長い run は時間が残ったときだけ．
+
+- **送信する command には毎回 `--attenuator-confirmed`**．付ける前に owner がその盤の減衰器を確かめる（(2)，(4) の配線の後，(6) の slot B）．
+- `--tx-gain 0`，`--amp 0.5` 以下，`--freq 1e9`．`--burst-policy-poke --i-know-the-register`（B7 policy）は owner に一言ことわってから．
+- 止める：`NOFREE`（exit 4）や `SIGNAL_TIMEOUT`（exit 3）が出たら，その盤の電源を切って入れ直し，`reopen-check` で再生が止まっていることを見てから続ける．
+- lease の深さと U の値は bench の後に owner と決める（8c の設計の D5 と B2）．
+
+### 流した後（2 日目）
+
+`bench/2026-12-08-8c-probe/`（conditions.json に probe の commit `c3e02518` と binary の sha256）．README の Rows の形から results/ を script で作る（組み立て：変換の script は bench の後に作る）．

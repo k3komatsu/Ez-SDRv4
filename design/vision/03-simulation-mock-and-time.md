@@ -186,7 +186,7 @@ delay
 AWGN
 ```
 
-A loopback is not a separate model: it is a coupling whose two ends are one radio, the diagonal block below. Clipping is the radio's, not the channel's: MockRadio clips at the contract's full scale (§23). The architecture must allow richer models later without changing Radio semantics.
+A loopback is not a separate model: it is a coupling whose two ends are one radio, the diagonal block below. Saturation is the radio's, not the channel's: MockRadio saturates as the device's `sc16` quantizer does (§23, MR-36). The architecture must allow richer models later without changing Radio semantics.
 
 The channel is a coupling matrix over **all TX ports × all RX ports, including a device's own RX**. Self-interference is a diagonal-block entry, not a special case; this is what an IBFD graph (§46) is simulated against.
 

@@ -10,7 +10,6 @@ use super::e1::{MS, notes};
 use super::e3b::{accepted, evs, receipt_runs};
 use super::*;
 use crate::provider::test_support::{flush_attempt_rows, probe, t3_calls};
-use crate::provider::tx::oracle as o;
 use ezsdr_radio::staging::Overlap;
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -124,7 +123,7 @@ fn ur_75_a_stop_with_a_pending_recovery_then_three_unconfirmed_t3s() {
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults, ..FakeConfig::default() }));
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         let (core, _time, mut tx, clock, events) = recovery_rig(device.clone());
-        tx.chain().open_device_burst(0, 100, Some(Tail { samples: [[0.25, 0.0]; TX_CHANNELS_MAX], channels: 1 }));
+        tx.chain().open_device_burst(0, 100, Some(Tail { samples: [[8192, 0]; TX_CHANNELS_MAX], channels: 1 }));
         *device.eob_error.lock().unwrap() = Some(crate::DeviceError::failed("controlled Stop EOB failure"));
         halt(&mut tx);
         assert!(tx.chain().needs_reopen(), "{case}: the Stop did not clear the recovery requirement");
@@ -259,7 +258,7 @@ thread_local! {
 
 /// A 2 000 sample burst X (ramp 5), three 10 sample ones (ramps 6, 7 and 8), the device faulting as `faults` says.
 fn rig(faults: Vec<FakeFault>) -> SwitchRig {
-    switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 10), o::ramp(7, 10), o::ramp(8, 10)], faults)
+    switch_rig_with(vec![ramp(5, 2_000), ramp(6, 10), ramp(7, 10), ramp(8, 10)], faults)
 }
 
 /// A finite booking of `waves[wave]` at sample `k`, received through the parked control.

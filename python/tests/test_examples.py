@@ -1,0 +1,118 @@
+"""Smoke tests of the examples (python/examples/), each run on the Mock in its quick configuration and held to its key result.
+
+    cargo build -p ezsdr-server
+    EZSDR_SERVER=<target>/debug/ezsdr-server python3 -m unittest discover -s python/tests
+
+The server is required. The examples run in virtual time on the Mock (no profile named, no figure), so no result here depends on a
+wall clock: the noise is seeded (``sim.seed``) and the faults are at fixed instants.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+PYTHON_DIR = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(PYTHON_DIR), str(PYTHON_DIR / "examples")]
+
+import numpy as np  # noqa: E402
+
+
+def example(name: str, **kwargs: object) -> dict:
+    """Runs ``examples/<name>.py``'s ``main`` quickly, its Sessions' directories in a temporary directory."""
+    with tempfile.TemporaryDirectory(prefix="ezsdr-example-") as runs, contextlib.redirect_stdout(io.StringIO()):
+        return importlib.import_module(name).main(quick=True, runs_dir=runs, figures=False, **kwargs)
+
+
+SESSIONS = Path(tempfile.gettempdir())
+
+
+def leftovers() -> set:
+    """What an example would leave outside its own runs directory: Session directories in the temporary directory, an ``ezsdr-runs`` in the working directory."""
+    return {str(p) for p in SESSIONS.glob("session-*")} | {str(p) for p in Path("ezsdr-runs").glob("*")}
+
+
+class Examples(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests are the simulation's: the profile and the gains the caller's environment names must not reach the examples (nor outlive them).
+        patch = unittest.mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("EZSDR_PROFILE", "EZSDR_TX_GAIN_DB", "EZSDR_RX_GAIN_DB", "EZSDR_TX_GAINS", "EZSDR_RATE", "EZSDR_FIGURES"):
+            os.environ.pop(name, None)
+        before = leftovers()
+        self.addCleanup(lambda: self.assertEqual(leftovers(), before, "an example wrote outside its runs directory"))
+
+    def test_timed_loopback_finds_the_chirp_at_the_same_sample_every_time(self) -> None:
+        r = example("timed_loopback")
+        # The channel's 25 samples (25 us at 1 MS/s) and the Mock X3x0's 45-sample transmit path delay (RM-23).
+        self.assertEqual(r["peaks"], [70] * len(r["peaks"]))
+        self.assertEqual(r["expected"], 70)
+
+    def test_sweep_power_follows_the_gain_and_a_rerun_reproduces_its_capture(self) -> None:
+        r = example("sweep")
+        # The noise is referred to the receiver's input (MR-35): +10 dB of gain is +10 dB of power.
+        np.testing.assert_allclose(np.diff(r["power_db"]), 10.0, atol=0.5)
+        self.assertTrue(r["rerun_spec_same"])
+        self.assertTrue(r["rerun_capture_same"])
+        self.assertEqual(len({p["spec"] for p in r["points"]}), len(r["points"]), "each gain is its own Spec")
+        self.assertEqual(len({p["capture"] for p in r["points"]}), len(r["points"]), "and its own capture")
+        self.assertEqual([p["effective_gain"] for p in r["points"]], r["gains"], "the Manifest records the gain the radio ran with")
+
+    def test_the_receiver_estimates_what_the_channel_was_set_to_and_the_software_radio_refuses_what_an_x310_refuses(self) -> None:
+        r = example("simulation_then_hardware")
+        self.assertEqual(len(r["rows"]), 2)
+        for (want_snr, want_delay, delay, gain, snr), tx_gain in zip(r["rows"], (0, 12)):
+            self.assertEqual(delay, want_delay)
+            self.assertAlmostEqual(gain, r["expect"]["coupling_db"] + tx_gain, delta=0.1)
+            self.assertAlmostEqual(snr, want_snr, delta=0.5)
+        self.assertIn("RM-8: 100 is outside 0..31.5", r["refusal"])
+
+    def test_a_gap_is_reported_with_its_pieces(self) -> None:
+        r = example("gaps")
+        self.assertTrue(r["gap"], "CaptureGap was raised")
+        self.assertEqual(len(r["lengths"]), 2)
+        self.assertEqual(sum(r["lengths"]), r["n"], "the pieces hold the samples asked for")
+        self.assertIsNone(r["gaps"][0])
+        self.assertGreater(r["gaps"][1], 0)
+        self.assertEqual(r["span"], sum(r["lengths"]) + r["gaps"][1], "the capture spans its pieces and the gap between them")
+
+    def test_the_ofdm_link_is_error_free_at_high_snr_and_near_theory_at_mid_snr(self) -> None:
+        rows = {row["tx_gain"]: row for row in example("ofdm_ber")["rows"]}
+        self.assertEqual(rows[15]["errors"], 0)
+        mid = rows[3]
+        # The channel estimate of four training symbols costs about 1 dB: at 3.4 dB (QPSK: 7e-2) the measured BER is 1 to 1.6 times QPSK's theory at the estimated Es/N0.
+        self.assertGreater(mid["errors"], 0)
+        self.assertLess(mid["ber"], 2 * mid["theory"])
+        self.assertGreater(mid["ber"], 0.8 * mid["theory"])
+        self.assertAlmostEqual(mid["snr"], mid["conf"], delta=0.5, msg="the estimated Es/N0 is the one the gain law gives")
+
+    def test_the_ofdm_receiver_finds_no_frame_in_silence_or_noise(self) -> None:
+        import ofdm_ber
+
+        frame, train, bits = ofdm_ber.build_frame()
+        noise = (np.random.default_rng(0).standard_normal((2, 2 * len(frame))) * [[0.03], [0.03]]).astype(np.float32)
+        for y in (np.zeros(2 * len(frame), np.complex64), (noise[0] + 1j * noise[1]).astype(np.complex64)):
+            self.assertIsNone(ofdm_ber.receive(y, frame, train, bits, 4))
+
+    def test_without_a_gain_named_a_hardware_run_is_one_point_at_the_default_gain(self) -> None:
+        from _common import tx_gains
+
+        os.environ["EZSDR_PROFILE"] = "/nonexistent.json"  # on hardware: nothing chooses a gain for the caller
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tx_gains([0, 3, 6]), [0.0])
+            os.environ["EZSDR_TX_GAIN_DB"] = "-2"
+            self.assertEqual(tx_gains([0, 3, 6]), [-2.0])
+            os.environ["EZSDR_TX_GAINS"] = "1,2"
+            self.assertEqual(tx_gains([0, 3, 6]), [1.0, 2.0])
+
+
+if __name__ == "__main__":
+    unittest.main()

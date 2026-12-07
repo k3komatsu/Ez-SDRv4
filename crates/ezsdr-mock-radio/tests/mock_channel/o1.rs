@@ -29,6 +29,18 @@ struct M {
     rx: Option<BTreeMap<i64, (f32, f32)>>,
 }
 
+/// The code slack of the expected-slot comparison, in codes (`1 / 32767` each). The Mock rotates in `f64` like this test; its value then passes an `f32` cast and
+/// the `f32` product `x * 32767` of `on_wire`, a few `f32` ulps of a value below 1, `<= 4 * 6e-8 * 32767 = 8e-3` codes, so the codes can differ (by one) only when
+/// the exact value lies within that of a rounding midpoint; 0.01 covers it with slack. Anywhere else the observed code must be exactly the independently quantized one.
+const CODE_SLACK: f64 = 0.01;
+
+/// The codes `[lo, hi]` a component `x` (a value after the LO rotation) may quantize to: the test's own Q (`rne(x * 32767)`, clamped), at `x` and at
+/// `x` moved by `CODE_SLACK`; one code, unless `x` is within the slack of a midpoint.
+fn codes(x: f64) -> (i64, i64) {
+    let q = |v: f64| v.round_ties_even().clamp(-32_768.0, 32_767.0) as i64;
+    (q(x * 32_767.0 - CODE_SLACK), q(x * 32_767.0 + CODE_SLACK))
+}
+
 fn build(world: World, radio: Radio, p: o::Params, base: i64, delay: i64, rot: (f64, f64), waves: &[(u8, usize)]) -> M {
     let waves = waves.iter().map(|(tag, len)| world.waveform(&o::ramp(*tag, *len).iter().map(|s| (s[0], s[1])).collect::<Vec<_>>())).collect();
     M { world, radio, p, base, delay, rot, waves, now: base * 1_000, events: Vec::new(), rx: None }
@@ -183,34 +195,58 @@ impl M {
         (r.target.ticks_in(r.target.domain()).unwrap(), r.samples, r.wraps, r.requested_target.map(|t| t.ticks_in(t.domain()).unwrap()), r.late_by.is_some(), end_of(r.end))
     }
 
-    /// The transmit sample `j` as the loopback delivers it, identified against the oracle's waveforms: undo the LO rotation, then take the
-    /// index and tag the sample encodes. A sample that is not one of the oracle's is returned as NaN, which matches nothing.
-    fn observed(&mut self, j: i64) -> Option<Iq> {
+    /// The receive sample of transmit slot `j`, read once from the capture: `None` for the exact zero of a silent slot.
+    fn raw(&mut self, j: i64) -> Option<(f32, f32)> {
         let radio = &self.radio;
         let rx = self.rx.get_or_insert_with(|| radio.received(0).into_iter().map(|(k, re, im)| (k, (re, im))).collect());
         let k = j - self.base + self.delay;
         let (re, im) = *rx.get(&k).unwrap_or_else(|| panic!("receive sample {k} (transmit {j}) was not delivered: step further"));
-        let (re, im) = (f64::from(re), f64::from(im));
-        if re.abs() < 1e-9 && im.abs() < 1e-9 {
-            return None;
-        }
+        (re != 0.0 || im != 0.0).then_some((re, im))
+    }
+
+    /// The receive sample rotated back by the LO phase (the undone transmit value, within the receive quantization of it).
+    fn undone(&self, (re, im): (f32, f32)) -> (f64, f64) {
         let (sin, cos) = self.rot;
-        let (tre, tim) = (re * cos + im * sin, -re * sin + im * cos);
-        let (idx, tag) = ((tre * 32_768.0).round() - 1.0, (tim * 64.0).round());
+        let (re, im) = (f64::from(re), f64::from(im));
+        (re * cos + im * sin, -re * sin + im * cos)
+    }
+
+    /// The transmit sample `j` as the loopback delivers it. With `expected` (the slot's own sample, RM-2): the expected sample is rotated forward by the LO
+    /// phase and quantized by the test's own Q, and the observation is the expected sample when the delivered codes are those (see `CODE_SLACK`), exactly; a
+    /// delivered sample with other codes is identified (undone, then the index and tag it encodes) and is not the expected one. A quantized, rotated sample cannot
+    /// name its index by rounding, which is why the comparison runs forward.
+    fn observed(&mut self, j: i64, expected: Option<Iq>) -> Option<Iq> {
+        let got = self.raw(j)?;
+        if let Some(want) = expected {
+            let (sin, cos) = self.rot;
+            let (wre, wim) = (f64::from(want[0]), f64::from(want[1]));
+            let (re, im) = (codes(wre * cos - wim * sin), codes(wre * sin + wim * cos));
+            let code = |x: f32| (f64::from(x) / f64::from(SCALE)).round() as i64;
+            // The delivered value is the wire value `D(code)` bit for bit (MR-35), so an unquantized receive is not rounded into a match here.
+            let on_wire = |x: f32| x.to_bits() == (code(x) as f32 * SCALE).to_bits();
+            if on_wire(got.0) && on_wire(got.1) && (re.0..=re.1).contains(&code(got.0)) && (im.0..=im.1).contains(&code(got.1)) {
+                return Some(want);
+            }
+        }
+        let (tre, tim) = self.undone(got);
+        let (idx, tag) = (o::index_of(tre), o::tag_of(tim));
         let want = o::sample(tag as u8, idx.max(0.0) as usize);
         let close = (f64::from(want[0]) - tre).abs() < 1e-6 && (f64::from(want[1]) - tim).abs() < 1e-6;
+        // A sample no expectation names is never the expected one: it is NaN (matches nothing) unless it decodes exactly to a known sample.
         Some(if close { want } else { [f32::NAN, f32::NAN] })
     }
 
     fn check(&mut self, slots: &o::Slots, from: i64, to: i64) {
-        let seen: Vec<Option<Iq>> = (from..to).map(|j| self.observed(j)).collect();
+        let seen: Vec<Option<Iq>> = (from..to).map(|j| self.observed(j, slots.expected(j))).collect();
         if let Err(error) = slots.check(from, to, &|k| seen[(k - from) as usize]) {
             panic!("{error}");
         }
     }
 
+    /// Whether any sample of `[from, to)` carries waveform `tag`: the tag lane is read directly (tags are 512 codes apart; the undone error is under one),
+    /// so a single leaked sample of any index is heard.
     fn heard(&mut self, tag: u8, from: i64, to: i64) -> bool {
-        (from..to).any(|j| self.observed(j).is_some_and(|s| (s[1] * 64.0).round() as u8 == tag))
+        (from..to).any(|j| self.raw(j).is_some_and(|got| o::tag_of(self.undone(got).1) as u8 == tag))
     }
 }
 
@@ -1162,4 +1198,54 @@ fn e3b_c5_receipts_by_provider_mock_column() {
             assert_eq!(got, want, "{}: probe {offset} of {len}: the Mock's receipt", row.label);
         }
     }
+}
+
+// ------------------------------------------------------------------------------------------------------------ the oracle's own power (#74 S5, Sol's counterexamples)
+
+impl M {
+    /// A synthetic capture for transmit slots `[from, to)`: the sample `put(j)` names, rotated forward by the LO phase and quantized by the test's own Q
+    /// (the codes at the exact value, no slack), an exact zero for `None`. It stands in for `Radio::received` so the oracle can be shown a wrong Mock.
+    fn feed(&mut self, from: i64, to: i64, put: &dyn Fn(i64) -> Option<Iq>) {
+        let (sin, cos) = self.rot;
+        let q = |x: f64| d((x * 32_767.0).round_ties_even().clamp(-32_768.0, 32_767.0) as i16);
+        let rx = (from..to)
+            .map(|j| {
+                let (re, im) = put(j).map_or((0.0, 0.0), |s| {
+                    let (re, im) = (f64::from(s[0]), f64::from(s[1]));
+                    (q(re * cos - im * sin), q(re * sin + im * cos))
+                });
+                (j - self.base + self.delay, (re, im))
+            })
+            .collect();
+        self.rx = Some(rx);
+    }
+}
+
+#[test]
+fn n74_s5_the_oracle_sees_a_repeat_slot_substituted_by_its_neighbour() {
+    // Sol, step review M1: repeat tag 7, seed 3, slot 4 delivering sample 5 instead of sample 4. The two differ by one code in a component, which the old
+    // oracle's `UNDONE_BOUND` accepted as the expected sample. The positive control (every slot right) passes the same check.
+    let s = X + 2_000;
+    let slots = o::Slots { segs: vec![o::Seg::repeating(7, s, 1_000, s + 50)], cut: None };
+    let (from, to) = (s - 5, s + 50);
+    let mut m = x3xx(&[(7, 1_000)]);
+    m.feed(from, to, &|j| slots.expected(j));
+    m.check(&slots, from, to);
+    let mut m = x3xx(&[(7, 1_000)]);
+    m.feed(from, to, &|j| if j == s + 4 { Some(o::sample(7, 5)) } else { slots.expected(j) });
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.check(&slots, from, to))).expect_err("a substituted slot passed the oracle");
+    assert!(error.downcast_ref::<String>().is_some_and(|text| text.starts_with(&format!("k={}", s + 4))), "the oracle names slot 4: {error:?}");
+}
+
+#[test]
+fn n74_s5_the_oracle_hears_one_leaked_sample_of_a_dropped_burst() {
+    // Sol, step review M1: a dropped late burst (tag 13) leaking only its sample 0. Its undone value missed the old 1e-6 identification, so `heard` said
+    // false. The tag lane is read directly now: any sample of the tag is heard, and a capture without it is not.
+    let s = X + 10_000;
+    let mut m = x3xx(&[(13, 200)]);
+    m.feed(s, s + 100, &|j| (j == s + 37).then(|| o::sample(13, 0)));
+    assert!(m.heard(13, s, s + 100));
+    let mut m = x3xx(&[(13, 200)]);
+    m.feed(s, s + 100, &|_| None);
+    assert!(!m.heard(13, s, s + 100));
 }

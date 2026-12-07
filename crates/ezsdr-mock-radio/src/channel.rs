@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use ezsdr_hostmem::{dequantize, quantize, saturates};
 use ezsdr_kernel::time::Rational;
 use ezsdr_sim::channel::{Radiated, RootInstant, Transmitter};
 
@@ -44,7 +45,7 @@ pub(crate) struct Segment {
     pub channels: u16,
     pub channel_numbers: Vec<u16>,
     /// `(n · channels + c) · 2` is sample `n`'s real part on channel `c`, `+ 1` its
-    /// imaginary part, each already clipped to the contract's full scale.
+    /// imaginary part, each already `D(Q(x))` (MR-32).
     pub samples: Arc<[f32]>,
     /// The first sample not radiated, once a stop cut the burst.
     pub end: Option<i64>,
@@ -121,23 +122,29 @@ pub(crate) struct RxChannelModel {
     pub path_delay_samples: i64,
 }
 
-/// Decodes a finite `cf32` waveform (checked by `ezsdr_radio::staging::waveform_bytes_refusal`), clipping each
-/// component to `[−1, 1]`; returns the samples and how many sample-channel pairs had a
-/// component clipped (RM-13, MR-32, MR-36).
-pub(crate) fn decode_waveform(bytes: &[u8]) -> (Arc<[f32]>, u64) {
-    let mut samples = Vec::with_capacity(bytes.len() / 4);
+/// One component as it is on the wire: `D(Q(x))` and whether `Q` saturated it (RM-13, MR-32, MR-35, MR-36).
+pub(crate) fn on_wire(x: f32) -> (f32, bool) {
+    (dequantize(quantize(x)), saturates(x))
+}
+
+/// Decodes a finite `cf32` waveform (checked by `ezsdr_radio::staging::waveform_bytes_refusal`) to what the wire carries,
+/// `D(Q(x))` per component; returns the samples and how many sample-channel pairs had a saturated
+/// component (RM-13, MR-32, MR-36). The samples are built only when `keep` (no 2 GiB transient for a long repeat without a medium); the count is the same either way.
+pub(crate) fn decode_waveform(bytes: &[u8], keep: bool) -> (Option<Arc<[f32]>>, u64) {
+    let mut samples = Vec::with_capacity(if keep { bytes.len() / 4 } else { 0 });
     let mut clipped = 0;
     for pair in bytes.chunks_exact(8) {
-        let re = f32::from_le_bytes(pair[0..4].try_into().expect("four bytes"));
-        let im = f32::from_le_bytes(pair[4..8].try_into().expect("four bytes"));
-        let (cre, cim) = (re.clamp(-1.0, 1.0), im.clamp(-1.0, 1.0));
-        if cre != re || cim != im {
+        let (cre, fre) = on_wire(f32::from_le_bytes(pair[0..4].try_into().expect("four bytes")));
+        let (cim, fim) = on_wire(f32::from_le_bytes(pair[4..8].try_into().expect("four bytes")));
+        if fre || fim {
             clipped += 1;
         }
-        samples.push(cre);
-        samples.push(cim);
+        if keep {
+            samples.push(cre);
+            samples.push(cim);
+        }
     }
-    (samples.into(), clipped)
+    (keep.then(|| samples.into()), clipped)
 }
 
 /// A random LO phase in `[0, 2π)` from one draw: `2π · ⌊x / 2^11⌋ · 2^−53` (MR-34).
@@ -149,6 +156,63 @@ pub(crate) fn lo_phase(rng: &mut ezsdr_sim::SimRng) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sc16 grid step, written out here (not taken from `ezsdr_hostmem`) so that a rule change turns the tests red.
+    const SCALE: f32 = f32::from_bits(0x3800_0100);
+
+    fn d(q: i16) -> f32 {
+        f32::from(q) * SCALE
+    }
+
+    #[test]
+    fn n74_s5_on_wire_is_the_wire_rule() {
+        // Codes computed with numpy float32 (rne of the f32 product, clamped), not by the code under test; the ties round to even.
+        let cases: [(f32, i16, bool); 14] = [
+            (0.4, 13_107, false),
+            (0.25, 8_192, false),
+            (-0.0, 0, false),
+            (1.0, 32_767, false),
+            (-1.0, -32_767, false),
+            (-1.5, -32_768, true),
+            (1.5, 32_767, true),
+            (1e30, 32_767, true),
+            (-3.4e38, -32_768, true),
+            (0.5 / 32_767.0, 0, false),
+            (-0.5 / 32_767.0, 0, false),
+            (2.5 / 32_767.0, 2, false),
+            (-2.5 / 32_767.0, -2, false),
+            (f32::MAX, 32_767, true),
+        ];
+        for (x, code, flag) in cases {
+            let (value, saturated) = on_wire(x);
+            assert_eq!(value.to_bits(), d(code).to_bits(), "x = {x:e}");
+            assert_eq!(saturated, flag, "x = {x:e}");
+        }
+        assert!(on_wire(-0.0).0 == 0.0, "negative zero is code 0");
+        for code in (-32_768..=32_767i32).step_by(8) {
+            assert_eq!(on_wire(d(code as i16)).0.to_bits(), d(code as i16).to_bits(), "D(Q(D({code}))) is D({code})");
+        }
+    }
+
+    #[test]
+    fn n74_s5_the_saturation_boundary_both_sides() {
+        // The f32 product 32 767.496 rounds to 32 767 (kept); 32 767.5 ties to 32 768 (saturated); -32 768.5 ties to -32 768 (kept, the last code); -32 768.504 rounds to -32 769 (saturated) (numpy float32).
+        let samples: [(u32, bool); 6] = [(0x3f80_007f, false), (0x3f80_0080, true), (0xbf80_0180, false), (0xbf80_0181, true), (0x3f80_0000, false), (0xbf80_0100, false)];
+        for (bits, flag) in samples {
+            assert_eq!(on_wire(f32::from_bits(bits)).1, flag, "bits {bits:#x}");
+        }
+        // decode_waveform counts samples, not components: each sample here is (re, im), one component saturating or both.
+        let pairs: [(u32, u32); 6] = [(0x3f80_0080, 0), (0, 0xbf80_0181), (0x3f80_0080, 0xbf80_0181), (0x3f80_007f, 0xbf80_0180), (0x3f80_0000, 0xbf80_0100), (0x7f7f_ffff, 0)];
+        let bytes: Vec<u8> = pairs.iter().flat_map(|(re, im)| [re.to_le_bytes(), im.to_le_bytes()].concat()).collect();
+        let (samples, clipped) = decode_waveform(&bytes, true);
+        let samples = samples.unwrap();
+        assert_eq!(decode_waveform(&bytes, false), (None, clipped), "the count does not depend on keeping the samples");
+        assert_eq!(clipped, 4, "samples 0, 1, 2 and 5 have a saturated component");
+        assert_eq!(samples.len(), 12);
+        assert_eq!(samples[6].to_bits(), d(32_767).to_bits());
+        assert_eq!(samples[7].to_bits(), d(-32_768).to_bits());
+        assert_eq!(samples[9].to_bits(), d(-32_768).to_bits());
+    }
 
     #[test]
     fn mr_33_a_timeline_keeps_the_value_in_force_at_each_instant() {

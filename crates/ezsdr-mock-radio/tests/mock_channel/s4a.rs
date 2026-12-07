@@ -98,7 +98,7 @@ fn assert_on_time(origin: i64, samples: &[Option<(f32, f32)>], from: usize, d: u
     for (k, sample) in samples.iter().enumerate().skip(from).take(16) {
         let got = magnitude(sample.expect("a delivered sample"));
         let want = gain * heard(origin, d, k as i64);
-        assert!((got - want).abs() < 1e-5, "{what}: sample {k}: magnitude {got}, the clock puts {want} there");
+        assert!((got - want).abs() < f64::from(super::RX_MAGNITUDE_BOUND), "{what}: sample {k}: magnitude {got}, the clock puts {want} there");
     }
 }
 
@@ -234,7 +234,7 @@ fn s4a_the_first_segment_begins_with_the_head_and_the_noise_after_it_is_on_time(
         assert!(ideal[..head + 16].iter().all(|sample| magnitude(*sample) > 0.0), "D {d}: the ideal run has noise from sample 0");
         assert!(x3xx[..head].iter().all(|(re, im)| re.to_bits() == 0 && im.to_bits() == 0), "D {d}: exact zeros for {head} samples");
         for k in head..head + 16 {
-            assert!((magnitude(x3xx[k]) - magnitude(ideal[k])).abs() < 1e-6 && magnitude(x3xx[k]) > 0.0, "D {d}: sample {k} is the noise of its own draw");
+            assert!((magnitude(x3xx[k]) - magnitude(ideal[k])).abs() < 2.0 * f64::from(super::RX_MAGNITUDE_BOUND) && magnitude(x3xx[k]) > 0.0, "D {d}: sample {k} is the noise of its own draw");
         }
     }
 }
@@ -252,7 +252,7 @@ fn s4a_the_head_is_only_on_the_x3xx_signal_path() {
     step(&world, &mut [&mut radio], T0 + 2_000_000 + 1);
     let (_, samples) = latest(&blocks(&radio, &world));
     for (k, sample) in samples.iter().enumerate().take(24).skip(1) {
-        assert_eq!(sample.unwrap().0, k as f32 / 65_536.0, "the ramp, not a head, at sample {k}");
+        assert_eq!(sample.unwrap().0.to_bits(), super::d(k as i16).to_bits(), "the ramp D(k), not a head, at sample {k}");
     }
 }
 

@@ -80,13 +80,13 @@ impl ToneReport {
 
 /// A window's coherence (the length of its summed lag-1 products over the sum of their lengths:
 /// 1 for a pure tone, about 1/√n for noise) and its frequency at 1 Msps.
-pub fn window_tone(w: &[(i64, ezsdr_radio_uhd::Iq)]) -> (f64, f64) {
+pub fn window_tone(w: &[(i64, crate::common::Cf32)]) -> (f64, f64) {
     window_tone_at(w, PER_1MSPS)
 }
 
 /// `window_tone` at `ticks_per_sample` root ticks a sample (T4: the receive rate changes while the
 /// transmit tone's hertz stays the same).
-pub fn window_tone_at(w: &[(i64, ezsdr_radio_uhd::Iq)], ticks_per_sample: i64) -> (f64, f64) {
+pub fn window_tone_at(w: &[(i64, crate::common::Cf32)], ticks_per_sample: i64) -> (f64, f64) {
     let (mut re, mut im, mut norm) = (0.0f64, 0.0f64, 0.0f64);
     for pair in w.windows(2) {
         let (a, b) = (pair[0].1, pair[1].1);
@@ -102,7 +102,7 @@ pub fn window_tone_at(w: &[(i64, ezsdr_radio_uhd::Iq)], ticks_per_sample: i64) -
 /// Classifies `samples` (ticks of 200 a sample) around a burst `[burst_start, burst_end)` and a
 /// possible shift at `e`: the noise floor from the windows before the burst, signal windows inside
 /// it with coherence over 0.5 and power over 4 × floor, and the first run of three off `base_hz`.
-pub fn classify_tone(samples: &[(i64, ezsdr_radio_uhd::Iq)], burst_start: i64, burst_end: i64, e: i64, base_hz: f64) -> ToneReport {
+pub fn classify_tone(samples: &[(i64, crate::common::Cf32)], burst_start: i64, burst_end: i64, e: i64, base_hz: f64) -> ToneReport {
     let windows: Vec<(i64, f64, f64, f64)> = contiguous_windows(samples)
         .map(|w| {
             let (coherence, hz) = window_tone(w);
@@ -137,18 +137,18 @@ pub fn classify_tone(samples: &[(i64, ezsdr_radio_uhd::Iq)], burst_start: i64, b
 
 /// The 25-sample windows of `samples` whose ticks are one spacing apart: a window that straddles a hole in the capture (the
 /// packets' timestamps jump across missing samples) is dropped.
-pub fn contiguous_windows(samples: &[(i64, ezsdr_radio_uhd::Iq)]) -> impl Iterator<Item = &[(i64, ezsdr_radio_uhd::Iq)]> {
+pub fn contiguous_windows(samples: &[(i64, crate::common::Cf32)]) -> impl Iterator<Item = &[(i64, crate::common::Cf32)]> {
     contiguous_windows_at(samples, PER_1MSPS)
 }
 
 /// `contiguous_windows` at `ticks_per_sample` root ticks a sample (T4: a receive rate change).
-pub fn contiguous_windows_at(samples: &[(i64, ezsdr_radio_uhd::Iq)], ticks_per_sample: i64) -> impl Iterator<Item = &[(i64, ezsdr_radio_uhd::Iq)]> {
+pub fn contiguous_windows_at(samples: &[(i64, crate::common::Cf32)], ticks_per_sample: i64) -> impl Iterator<Item = &[(i64, crate::common::Cf32)]> {
     samples.chunks_exact(25).filter(move |w| w[24].0 - w[0].0 == 24 * ticks_per_sample)
 }
 
 /// The mean power of the 25-sample windows in `[from, to)`, at `ticks_per_sample` root ticks a sample: the noise a tone
 /// is looked for against, as `classify_tone` measures it; `None` when the stretch holds fewer than ten windows.
-pub fn window_power_at(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, to: i64, ticks_per_sample: i64) -> Option<f64> {
+pub fn window_power_at(samples: &[(i64, crate::common::Cf32)], from: i64, to: i64, ticks_per_sample: i64) -> Option<f64> {
     let span = 25 * ticks_per_sample;
     let powers: Vec<f64> = contiguous_windows_at(samples, ticks_per_sample)
         .filter(|w| w[0].0 >= from && w[0].0 + span <= to)
@@ -158,7 +158,7 @@ pub fn window_power_at(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, to: i6
 }
 
 /// `window_power_at` at 1 Msps.
-pub fn window_power(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, to: i64) -> Option<f64> {
+pub fn window_power(samples: &[(i64, crate::common::Cf32)], from: i64, to: i64) -> Option<f64> {
     window_power_at(samples, from, to, PER_1MSPS)
 }
 
@@ -175,7 +175,7 @@ pub struct FirstMillisecond {
 /// that covers `[from, from + 1 ms)` from the window containing `from` through the window ending at or after
 /// `from + 1 ms` must be present, consecutive and coherent (over 0.5); `None` when the stretch is not fully covered
 /// this way (a missing beginning or ending is then not read as a tone).
-pub fn first_ms_tone(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, ticks_per_sample: i64) -> Option<FirstMillisecond> {
+pub fn first_ms_tone(samples: &[(i64, crate::common::Cf32)], from: i64, ticks_per_sample: i64) -> Option<FirstMillisecond> {
     let span = 25 * ticks_per_sample;
     let mut windows: Vec<(i64, f64, f64)> = contiguous_windows_at(samples, ticks_per_sample)
         .filter(|w| w[0].0 + span > from && w[0].0 < from + MS)
@@ -202,7 +202,7 @@ pub fn first_ms_tone(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, ticks_pe
 }
 
 /// The median frequency of `first_ms_tone`, or why there is none.
-pub fn first_ms_frequency(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, ticks_per_sample: i64) -> Option<f64> {
+pub fn first_ms_frequency(samples: &[(i64, crate::common::Cf32)], from: i64, ticks_per_sample: i64) -> Option<f64> {
     first_ms_tone(samples, from, ticks_per_sample).map(|first| first.hz)
 }
 
@@ -210,7 +210,7 @@ pub fn first_ms_frequency(samples: &[(i64, ezsdr_radio_uhd::Iq)], from: i64, tic
 /// the stage-3 restart's evidence at the segment's first window (the tone comes with the segment, so only the first
 /// millisecond tells whether the configure settled before it). `floor` is the quiet power measured separately, never
 /// from an interval in which the receive was stopped; the loopback's delay is not read into this verdict.
-pub fn first_window_verdict(blocks: &[(i64, ezsdr_radio_uhd::Iq)], origin: i64, ticks_per_sample: i64, expected_hz: f64, tolerance_hz: f64, floor: f64) -> Verdict {
+pub fn first_window_verdict(blocks: &[(i64, crate::common::Cf32)], origin: i64, ticks_per_sample: i64, expected_hz: f64, tolerance_hz: f64, floor: f64) -> Verdict {
     match first_ms_tone(blocks, origin, ticks_per_sample) {
         Some(first) if first.power <= 4.0 * floor => Verdict::Fail(format!("the segment's first window power {:.3e} is not above 4 x the noise {floor:.3e}", first.power)),
         Some(first) if (first.hz - expected_hz).abs() > tolerance_hz => Verdict::Fail(format!("the segment's first millisecond holds {:.0} Hz, not {expected_hz:.0} Hz", first.hz)),
@@ -329,7 +329,7 @@ pub fn circular_spread_deg(phases: &[f64]) -> Option<f64> {
 /// `[start + 1 ms, queued_end)` (the loop's tone is about 0.002, far under a fixed threshold). `Err` when the queued
 /// part gives no baseline (under 10 000 samples, or a zero median) or the continuation's interval is not captured
 /// (under 1 500 of its samples): a count of 0 then says nothing about the loopback.
-pub fn continuation_in_loopback(samples: &[(i64, ezsdr_radio_uhd::Iq)], start: i64, queued_end: i64, next: i64) -> Result<usize, String> {
+pub fn continuation_in_loopback(samples: &[(i64, crate::common::Cf32)], start: i64, queued_end: i64, next: i64) -> Result<usize, String> {
     let mut queued: Vec<f32> = samples.iter().filter(|(t, _)| *t >= start + MS && *t < queued_end).map(|(_, s)| s[0].abs() + s[1].abs()).collect();
     queued.sort_by(f32::total_cmp);
     let median = queued.get(queued.len() / 2).copied().unwrap_or(0.0);
@@ -345,13 +345,13 @@ pub fn continuation_in_loopback(samples: &[(i64, ezsdr_radio_uhd::Iq)], start: i
 
 /// One receive sample as the monitor keeps it: its tick and value, or `None` where the receive lost time (an overflow, a timeout,
 /// a failed call). A gap is never filled.
-pub type Slot = Option<(i64, ezsdr_radio_uhd::Iq)>;
+pub type Slot = Option<(i64, crate::common::Cf32)>;
 
 /// The ssh drop's tone at the receiver: 100 kHz at 1 MS/s (ssh-drop-driver.py's wave). A window further off is another signal.
 const DROP_TONE_HZ: f64 = 100e3;
 
 /// The mean power of one window.
-pub fn mean_power(w: &[(i64, ezsdr_radio_uhd::Iq)]) -> f64 {
+pub fn mean_power(w: &[(i64, crate::common::Cf32)]) -> f64 {
     w.iter().map(|(_, s)| f64::from(s[0]).powi(2) + f64::from(s[1]).powi(2)).sum::<f64>() / w.len() as f64
 }
 
@@ -362,12 +362,12 @@ const MONITOR_COHERENCE: f64 = 0.9;
 /// Whether a window has the drop's shape: coherent over `MONITOR_COHERENCE` and at 100 kHz within 20 kHz, as the monitor reads a tone. Sub-LSB
 /// quantized noise has the shape in under 1 % of its windows (simulated, 2026-11-08), and its coherent windows pile up at 125 kHz, where a lag
 /// product lands on a multiple of 45° (the lattice); the bound stays under that point. C3 (`hw_noise_floor_receive`) and the monitor both use this.
-pub fn is_drop_tone_window(w: &[(i64, ezsdr_radio_uhd::Iq)]) -> bool {
+pub fn is_drop_tone_window(w: &[(i64, crate::common::Cf32)]) -> bool {
     let (coherence, hz) = window_tone(w);
     coherence > MONITOR_COHERENCE && (hz - DROP_TONE_HZ).abs() <= 20e3
 }
 
-/// C3's amplitude floor, 4 LSB as a mean power (sc16 counts are 1/32768 of full scale). The loopback tone is about −49 dBFS, roughly 30 dB
+/// C3's amplitude floor, 4 LSB as a mean power (a count is about 1/32768 of full scale; the floor does not depend on the last digit of the scale). The loopback tone is about −49 dBFS, roughly 30 dB
 /// above it (INFERRED from bench-results.md:27-28); noise at 1 LSB has about 2 LSB² of window power.
 pub const QUIET_CHECK_MIN_POWER: f64 = (4.0 / 32768.0) * (4.0 / 32768.0);
 
@@ -382,8 +382,8 @@ pub struct QuietCheck {
 
 /// C3's decision over `samples`: a window counts as tone only when it has the drop's shape and its mean power exceeds `QUIET_CHECK_MIN_POWER`,
 /// so sub-LSB quantized noise cannot reach the 1 % bar through its lattice windows.
-pub fn quiet_check(samples: &[(i64, ezsdr_radio_uhd::Iq)]) -> QuietCheck {
-    let windows: Vec<&[(i64, ezsdr_radio_uhd::Iq)]> = samples.chunks_exact(25).collect();
+pub fn quiet_check(samples: &[(i64, crate::common::Cf32)]) -> QuietCheck {
+    let windows: Vec<&[(i64, crate::common::Cf32)]> = samples.chunks_exact(25).collect();
     QuietCheck {
         windows: windows.len(),
         tone: windows.iter().filter(|w| is_drop_tone_window(w) && mean_power(w) > QUIET_CHECK_MIN_POWER).count(),
@@ -392,7 +392,7 @@ pub fn quiet_check(samples: &[(i64, ezsdr_radio_uhd::Iq)]) -> QuietCheck {
 }
 
 /// Whether a window carries the drop's tone at a power above `4 × floor`: the monitor's test for one window.
-fn carries_drop_tone(w: &[(i64, ezsdr_radio_uhd::Iq)], floor: f64) -> bool {
+fn carries_drop_tone(w: &[(i64, crate::common::Cf32)], floor: f64) -> bool {
     is_drop_tone_window(w) && mean_power(w) > 4.0 * floor
 }
 
@@ -403,8 +403,8 @@ pub fn monitor_floor(second: &[Slot]) -> Result<f64, String> {
     if second.iter().any(Option::is_none) {
         return Err("the first second has a gap: the receive did not start clean".to_owned());
     }
-    let samples: Vec<(i64, ezsdr_radio_uhd::Iq)> = second.iter().flatten().copied().collect();
-    let windows: Vec<&[(i64, ezsdr_radio_uhd::Iq)]> = contiguous_windows(&samples).collect();
+    let samples: Vec<(i64, crate::common::Cf32)> = second.iter().flatten().copied().collect();
+    let windows: Vec<&[(i64, crate::common::Cf32)]> = contiguous_windows(&samples).collect();
     if windows.is_empty() {
         return Err("the first second holds no 25-sample window".to_owned());
     }
@@ -436,11 +436,11 @@ pub fn monitor_reading(block: &[Slot], floor: f64) -> &'static str {
     if block.iter().any(Option::is_none) {
         return "unknown";
     }
-    let samples: Vec<(i64, ezsdr_radio_uhd::Iq)> = block.iter().flatten().copied().collect();
+    let samples: Vec<(i64, crate::common::Cf32)> = block.iter().flatten().copied().collect();
     if samples.windows(2).any(|p| p[1].0 - p[0].0 != PER_1MSPS) {
         return "unknown";
     }
-    let windows: Vec<&[(i64, ezsdr_radio_uhd::Iq)]> = contiguous_windows(&samples).collect();
+    let windows: Vec<&[(i64, crate::common::Cf32)]> = contiguous_windows(&samples).collect();
     if windows.is_empty() {
         return "unknown";
     }
@@ -453,7 +453,7 @@ mod tests {
     use super::*;
 
     /// A tone at `hz` sampled at `MCR_HZ / per` samples a second, from tick 0.
-    fn tone(per: i64, hz: f64, n: usize) -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
+    fn tone(per: i64, hz: f64, n: usize) -> Vec<(i64, crate::common::Cf32)> {
         let rate = MCR_HZ / per as f64;
         (0..n).map(|i| (i as i64 * per, [(0.4 * (2.0 * std::f64::consts::PI * hz * i as f64 / rate).cos()) as f32, (0.4 * (2.0 * std::f64::consts::PI * hz * i as f64 / rate).sin()) as f32])).collect()
     }
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn the_first_millisecond_verdict_reads_only_that_window() {
         let origin = 20 * MS;
-        let quiet: Vec<(i64, ezsdr_radio_uhd::Iq)> = (0..origin / PER_1MSPS).map(|i| (i * PER_1MSPS, [0.0, 0.0])).collect();
+        let quiet: Vec<(i64, crate::common::Cf32)> = (0..origin / PER_1MSPS).map(|i| (i * PER_1MSPS, [0.0, 0.0])).collect();
         let mut samples = quiet.clone();
         samples.extend((0..20_000).map(|i| {
             let phase = 2.0 * std::f64::consts::PI * 50e3 * i as f64 / 1e6;
@@ -483,13 +483,13 @@ mod tests {
         assert!(matches!(first_window_verdict(&samples, origin, PER_1MSPS, 100e3, 10e3, floor), Verdict::Fail(_)), "a wrong tone");
         assert!(matches!(first_window_verdict(&samples, origin, PER_1MSPS, 50e3, 10e3, 1.0), Verdict::Fail(_)), "below the noise");
         // The requested beginning missing: the capture starts 200 µs into the millisecond.
-        let missing_prefix: Vec<(i64, ezsdr_radio_uhd::Iq)> = samples.iter().copied().filter(|(tick, _)| *tick >= origin + 200 * PER_1MSPS).collect();
+        let missing_prefix: Vec<(i64, crate::common::Cf32)> = samples.iter().copied().filter(|(tick, _)| *tick >= origin + 200 * PER_1MSPS).collect();
         assert!(matches!(first_window_verdict(&missing_prefix, origin, PER_1MSPS, 50e3, 10e3, floor), Verdict::Inconclusive(_)), "a missing prefix");
         // The requested end missing: only 900 µs of the millisecond were captured.
-        let missing_suffix: Vec<(i64, ezsdr_radio_uhd::Iq)> = samples.iter().copied().filter(|(tick, _)| *tick < origin + 900 * PER_1MSPS).collect();
+        let missing_suffix: Vec<(i64, crate::common::Cf32)> = samples.iter().copied().filter(|(tick, _)| *tick < origin + 900 * PER_1MSPS).collect();
         assert!(matches!(first_window_verdict(&missing_suffix, origin, PER_1MSPS, 50e3, 10e3, floor), Verdict::Inconclusive(_)), "a missing suffix");
         // The initial tone wrong for 200 µs while the rest is right: the majority's median is not enough.
-        let wrong_start: Vec<(i64, ezsdr_radio_uhd::Iq)> = samples
+        let wrong_start: Vec<(i64, crate::common::Cf32)> = samples
             .iter()
             .copied()
             .map(|(tick, sample)| {
@@ -651,14 +651,14 @@ mod tests {
     fn a_window_on_the_45_degree_lattice_is_not_the_drop_tone() {
         // Each lag product is at 45°, so the window reads coherence 1 at exactly 125 kHz, outside the 20 kHz bound.
         const CYCLE: [[f32; 2]; 8] = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0], [-1.0, -1.0], [0.0, -1.0], [1.0, -1.0]];
-        let window: Vec<(i64, ezsdr_radio_uhd::Iq)> = (0..25).map(|i| (i as i64 * PER_1MSPS, CYCLE[i % 8])).collect();
+        let window: Vec<(i64, crate::common::Cf32)> = (0..25).map(|i| (i as i64 * PER_1MSPS, CYCLE[i % 8])).collect();
         let (coherence, hz) = window_tone(&window);
         assert!(coherence > 0.99 && (hz - 125e3).abs() < 1.0, "coherence {coherence}, {hz} Hz");
         assert!(!is_drop_tone_window(&window));
     }
 
     /// A 25-sample window at 100 kHz of `amplitude`, whose phase steps alternate between 0.2π + θ and 0.2π − θ, so its coherence is exactly cos θ.
-    fn window_at_coherence(coherence: f64, amplitude: f64) -> Vec<(i64, ezsdr_radio_uhd::Iq)> {
+    fn window_at_coherence(coherence: f64, amplitude: f64) -> Vec<(i64, crate::common::Cf32)> {
         let (phi, theta) = (2.0 * std::f64::consts::PI * 0.1, coherence.acos());
         let mut psi = 0.0f64;
         (0..25)

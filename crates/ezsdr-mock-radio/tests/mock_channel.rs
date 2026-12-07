@@ -157,6 +157,8 @@ struct Radio {
     events: Arc<EventCollector>,
     actions: Arc<Queue>,
     link: Arc<Sink>,
+    /// The link on `rx0_sc16`, when the Run asked for the sc16 view (RM-2).
+    link16: Option<Arc<Sink>>,
 }
 
 struct Options<'a> {
@@ -166,11 +168,13 @@ struct Options<'a> {
     constraints: &'a [(&'a str, Constraint)],
     selector: &'a [(&'a str, Value)],
     medium: bool,
+    /// Also attach a link to `rx0_sc16`.
+    sc16: bool,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Options { profile: "ideal", fragment: "radio", id: "mock", constraints: &[("radio.tx.c0.stream", Constraint::Eq { value: Scalar::Int(0) })], selector: &[], medium: true }
+        Options { profile: "ideal", fragment: "radio", id: "mock", constraints: &[("radio.tx.c0.stream", Constraint::Eq { value: Scalar::Int(0) })], selector: &[], medium: true, sc16: false }
     }
 }
 
@@ -203,12 +207,16 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
     let events = Arc::new(EventCollector::new(&pairs, &event_kinds, 4096, &Policy::default()));
     let actions = Arc::new(Queue::default());
     let link = Arc::new(Sink::default());
+    let link16 = options.sc16.then(|| Arc::new(Sink::default()));
     let ctx = {
         let mut ctx = PrepareContext::testing(EventSource::Node { node: rid(&id) }, world.auth.clone(), world.clocks.clone(), events.clone(), actions.clone(), Arc::new(Accepting));
         ctx.run = RunId::from_string("mock-channel".to_owned());
         ctx.environment = world.environment.clone();
         ctx.inputs = world.inputs.clone();
         ctx.links = vec![AttachedPort::new(Ident::parse(options.fragment).unwrap(), Ident::parse("rx0").unwrap(), Endpoint::StreamOut(link.clone()))];
+        if let Some(link16) = &link16 {
+            ctx.links.push(AttachedPort::new(Ident::parse(options.fragment).unwrap(), Ident::parse("rx0_sc16").unwrap(), Endpoint::StreamOut(link16.clone())));
+        }
         ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
         ctx
     };
@@ -221,7 +229,7 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
     let fragment =
         Fragment { id: Ident::parse(options.fragment).unwrap(), instance: module_ref(), role: Role::Provider, content: json!({ "selector": {}, "requested": requested }), after: Vec::new() };
     mock.prepare(&fragment, ctx)?;
-    Ok(Radio { mock, id, events, actions, link })
+    Ok(Radio { mock, id, events, actions, link, link16 })
 }
 
 impl Radio {
@@ -252,6 +260,25 @@ impl Radio {
                     let (re, im) = ezsdr_hostmem::read_cf32(bytes, len, channel, index);
                     samples.push((header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap() + index as i64, re, im));
                 }
+            }
+        }
+        out
+    }
+
+    /// Every received sample of the sc16 view's channel `channel` as its `(tick, I, Q)` codes, drained from its link in one pass; the bytes are read here, not through `ezsdr_hostmem`.
+    fn received16(&self, channel: usize) -> Vec<(i64, i16, i16)> {
+        let link = self.link16.as_ref().expect("the Run attached an sc16 link");
+        let mut out = Vec::new();
+        while let Some((block, _)) = link.receive() {
+            let header = block.header().clone();
+            assert_eq!(header.contract.as_str(), "ezsdr.stream.sc16");
+            let bytes = block.host_bytes().unwrap();
+            let len = header.len as usize;
+            assert!(bytes.len() >= len * header.channels as usize * 4, "the block's bytes hold its samples");
+            let first = header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap();
+            for index in 0..len {
+                let at = (channel * len + index) * 4;
+                out.push((first + index as i64, i16::from_le_bytes([bytes[at], bytes[at + 1]]), i16::from_le_bytes([bytes[at + 2], bytes[at + 3]])));
             }
         }
         out
@@ -295,8 +322,28 @@ fn loopback(noise: Option<f64>) -> serde_json::Value {
     json!({ "sim.channel": channel })
 }
 
+/// The sc16 grid's step, `fl32(1/32767)`, written out here (not taken from `ezsdr_hostmem`) so that a rule change turns the tests red.
+const SCALE: f32 = f32::from_bits(0x3800_0100);
+
+/// The grid value of the sc16 code `q`, exact in `f32`: a sample on the grid passes the Mock's sc16 quantization unchanged.
+fn d(q: i16) -> f32 {
+    f32::from(q) * SCALE
+}
+
+/// A receive-side sc16 quantization (RM-2) moves each component by at most half a step, `h = 0.5 / 32767 = 1.53e-5`, so a magnitude by at most
+/// `sqrt(2) h = 2.16e-5`; 2.2e-5 holds with float slack. The transmit side is on the grid and adds nothing, and before S5 the Mock adds nothing.
+const RX_MAGNITUDE_BOUND: f32 = 2.2e-5;
+/// What the wire carries for an f64 value after the gain (MR-35): cast to f32, `rne(fl32(x * 32767))` clamped to the `i16` range, then `d`. The rule as the spec states it,
+/// written out here; the tests with fixed values pin it to numpy float32 literals.
+fn wire(x: f64) -> f32 {
+    d((x as f32 * 32_767.0).round_ties_even().clamp(-32_768.0, 32_767.0) as i16)
+}
+const HALF: f32 = 16384.0 * SCALE; // d(16384)
+const QUARTER: f32 = 8192.0 * SCALE; // d(8192)
+
+/// The ramp `(n + 1) / 4096, -(n + 1) / 8192` rounded to the sc16 grid: codes `8 (n + 1)` and `-4 (n + 1)`, exact (up to `len` 4 095).
 fn ramp(len: usize) -> Vec<(f32, f32)> {
-    (0..len).map(|n| ((n + 1) as f32 / 4096.0, -((n + 1) as f32) / 8192.0)).collect()
+    (0..len).map(|n| (d(8 * (n as i16 + 1)), d(-4 * (n as i16 + 1)))).collect()
 }
 
 /// Two started `ideal` Mocks, `a` (device `dev_a`) and `b` (device `dev_b`), at the given
@@ -529,7 +576,7 @@ fn mr_25_stop_hands_a_future_repeat_through_the_in_flight_window() {
     let mut radio = prepare(&world, Options { profile: "x3xx", ..Options::default() }).unwrap();
     radio.mock.arm().unwrap();
     radio.mock.start(Some(TimePoint::new(ROOT, t0))).unwrap();
-    let samples = vec![(0.5, 0.0); 2_000];
+    let samples = vec![(HALF, 0.0); 2_000];
     let waveform = world.waveform(&samples);
     radio.push(burst(&radio, &world, waveform, 2_004_000, true));
     radio.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
@@ -549,8 +596,8 @@ fn mr_25_stop_hands_a_future_repeat_through_the_in_flight_window() {
     };
     let first = sample(4_045);
     let last = sample(10_044);
-    assert!((f32::hypot(first.0, first.1) - 0.5).abs() < 1e-6, "the future burst radiates: {first:?}");
-    assert!((f32::hypot(last.0, last.1) - 0.5).abs() < 1e-6, "the last sample through Stop's handed frontier radiates: {last:?}");
+    assert!((f32::hypot(first.0, first.1) - HALF).abs() < RX_MAGNITUDE_BOUND, "the future burst radiates: {first:?}");
+    assert!((f32::hypot(last.0, last.1) - HALF).abs() < RX_MAGNITUDE_BOUND, "the last sample through Stop's handed frontier radiates: {last:?}");
     assert_eq!(sample(10_045), (0.0, 0.0), "radiation ends at the delayed cut");
 }
 
@@ -564,8 +611,8 @@ fn mr_25_stop_does_not_radiate_unhanded_window_edge_payload() {
     radio.mock.arm().unwrap();
     radio.mock.start(Some(TimePoint::new(ROOT, t0))).unwrap();
     let domain = radio.tx_domain(&world);
-    radio.push(burst(&radio, &world, world.waveform(&[(0.0, 0.5)]), 2_010_020, false));
-    radio.push(burst(&radio, &world, world.waveform(&[(0.5, 0.0)]), 2_009_999, false));
+    radio.push(burst(&radio, &world, world.waveform(&[(0.0, HALF)]), 2_010_020, false));
+    radio.push(burst(&radio, &world, world.waveform(&[(HALF, 0.0)]), 2_009_999, false));
     radio.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
     step(&world, &mut [&mut radio], t0);
 
@@ -578,7 +625,7 @@ fn mr_25_stop_does_not_radiate_unhanded_window_edge_payload() {
 
     // C at H+1 starts inside A's window: refused at receipt, not late (RM-15). Its policy is DropAndFlag: a SendAsap one
     // meeting only the Stop's region is moved past it (F36), which is tested in mock_radio.rs.
-    let mut c = burst(&radio, &world, world.waveform(&[(0.0, 0.5)]), 2_010_001, false);
+    let mut c = burst(&radio, &world, world.waveform(&[(0.0, HALF)]), 2_010_001, false);
     if let Action::TxBurst { late_policy, .. } = &mut c {
         *late_policy = LatePolicy::DropAndFlag;
     }
@@ -590,7 +637,7 @@ fn mr_25_stop_does_not_radiate_unhanded_window_edge_payload() {
     assert!(radio.drain_events().iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::TIME_ERROR), "a refused C is not late");
 
     // D at 2_010_018 is the first sample after A's region: on time.
-    radio.push(burst(&radio, &world, world.waveform(&[(0.0, 0.5)]), 2_010_018, false));
+    radio.push(burst(&radio, &world, world.waveform(&[(0.0, HALF)]), 2_010_018, false));
     step(&world, &mut [&mut radio], t0);
     assert!(radio.drain_events().iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::TIME_ERROR), "D at 2_010_018 is on time");
 
@@ -601,11 +648,11 @@ fn mr_25_stop_does_not_radiate_unhanded_window_edge_payload() {
     let received = radio.received(0);
     let sample = |k: i64| received.iter().find(|(at, _, _)| *at == k).map(|(_, re, im)| (*re, *im)).unwrap_or((0.0, 0.0));
     let handed = sample(10_044);
-    assert!((f32::hypot(handed.0, handed.1) - 0.5).abs() < 1e-6, "A's payload through its exclusive end is radiated: {handed:?}");
+    assert!((f32::hypot(handed.0, handed.1) - HALF).abs() < RX_MAGNITUDE_BOUND, "A's payload through its exclusive end is radiated: {handed:?}");
     assert_eq!(sample(10_045), (0.0, 0.0), "the safe restart gap is not payload handed at Stop");
     assert_eq!(sample(10_046), (0.0, 0.0), "refused C radiated nothing");
     let d_sample = sample(10_063);
-    assert!((f32::hypot(d_sample.0, d_sample.1) - 0.5).abs() < 1e-6, "on-time D at 2_010_018 radiates: {d_sample:?}");
+    assert!((f32::hypot(d_sample.0, d_sample.1) - HALF).abs() < RX_MAGNITUDE_BOUND, "on-time D at 2_010_018 radiates: {d_sample:?}");
     assert_eq!(sample(10_064), (0.0, 0.0), "radiation ends after D");
     assert_eq!(sample(10_065), (0.0, 0.0), "B, cancelled by the Stop, radiated nothing");
 }
@@ -623,12 +670,12 @@ fn mr_25_a_booking_in_a_dropped_head_s_region_follows_its_late_policy() {
         radio.mock.arm().unwrap();
         radio.mock.start(Some(TimePoint::new(ROOT, t0))).unwrap();
         let domain = radio.tx_domain(&world);
-        radio.push(burst(&radio, &world, world.waveform(&[(0.0, 0.5)]), 2_009_999, false));
+        radio.push(burst(&radio, &world, world.waveform(&[(0.0, HALF)]), 2_009_999, false));
         radio.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
         step(&world, &mut [&mut radio], t0);
         assert_eq!(records(&radio).len(), 1, "{case}: only A was handed over");
 
-        let mut d = burst(&radio, &world, world.waveform(&[(0.0, 0.5)]), 2_010_004, false);
+        let mut d = burst(&radio, &world, world.waveform(&[(0.0, HALF)]), 2_010_004, false);
         if let Action::TxBurst { late_policy, .. } = &mut d {
             *late_policy = policy;
         }
@@ -665,7 +712,7 @@ fn mr_25_a_first_send_that_does_not_fit_the_window_is_not_handed_over() {
         let mut radio = prepare(&world, Options { profile: "x3xx", ..Options::default() }).unwrap();
         radio.mock.arm().unwrap();
         radio.mock.start(Some(TimePoint::new(ROOT, t0))).unwrap();
-        radio.push(burst(&radio, &world, world.waveform(&[(0.5, 0.0); 40]), start, false));
+        radio.push(burst(&radio, &world, world.waveform(&[(HALF, 0.0); 40]), start, false));
         radio.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
         step(&world, &mut [&mut radio], t0);
         assert_eq!(!records(&radio).is_empty(), handed, "start {start}: {:?}", records(&radio));
@@ -681,7 +728,7 @@ fn mr_25_a_repeat_first_send_is_judged_at_32_samples() {
         let mut radio = prepare(&world, Options { profile: "x3xx", ..Options::default() }).unwrap();
         radio.mock.arm().unwrap();
         radio.mock.start(Some(TimePoint::new(ROOT, t0))).unwrap();
-        radio.push(burst(&radio, &world, world.waveform(&[(0.5, 0.0); 2]), start, true));
+        radio.push(burst(&radio, &world, world.waveform(&[(HALF, 0.0); 2]), start, true));
         radio.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
         step(&world, &mut [&mut radio], t0);
         assert_eq!(!records(&radio).is_empty(), handed, "start {start}: {:?}", records(&radio));
@@ -699,8 +746,8 @@ fn mr_17_a_one_sample_burst_uses_the_safe_sample() {
         radio.mock.arm().unwrap();
         radio.mock.start(Some(TimePoint::new(ROOT, t0))).unwrap();
         let domain = radio.tx_domain(&world);
-        let a = world.waveform(&[(0.5, 0.0)]);
-        let b = world.waveform(&[(0.0, 0.5)]);
+        let a = world.waveform(&[(HALF, 0.0)]);
+        let b = world.waveform(&[(0.0, HALF)]);
         radio.push(burst(&radio, &world, a, 2_004_000, false));
         radio.push(burst(&radio, &world, b, target, false));
         step(&world, &mut [&mut radio], t0);
@@ -724,12 +771,12 @@ fn mr_17_a_one_sample_burst_uses_the_safe_sample() {
         }
         let received = radio.received(0);
         let sample = |k: i64| received.iter().find(|(at, _, _)| *at == k).map(|(_, re, im)| (*re, *im)).unwrap_or((0.0, 0.0));
-        assert!((f32::hypot(sample(4_045).0, sample(4_045).1) - 0.5).abs() < 1e-6, "{case}: A's sample; records={records:?}");
+        assert!((f32::hypot(sample(4_045).0, sample(4_045).1) - HALF).abs() < RX_MAGNITUDE_BOUND, "{case}: A's sample; records={records:?}");
         let b_sample = sample(target - 2_004_000 + 4_045);
         if refused {
             assert_eq!(b_sample, (0.0, 0.0), "{case}: refused B radiated");
         } else {
-            assert!((f32::hypot(b_sample.0, b_sample.1) - 0.5).abs() < 1e-6, "{case}: B's actual loopback start {b_sample:?}");
+            assert!((f32::hypot(b_sample.0, b_sample.1) - HALF).abs() < RX_MAGNITUDE_BOUND, "{case}: B's actual loopback start {b_sample:?}");
         }
     }
 }
@@ -745,7 +792,7 @@ fn mr_25_repeated_stop_preserves_handed_samples() {
         radio.mock.start(Some(TimePoint::new(ROOT, t0))).unwrap();
         let start = if running { 2_002_000 } else { 2_004_000 };
         let handover = if running { 2_014_000 } else { 2_010_000 };
-        let waveform = world.waveform(&vec![(0.5, 0.0); 2_000]);
+        let waveform = world.waveform(&vec![(HALF, 0.0); 2_000]);
         radio.push(burst(&radio, &world, waveform, start, true));
         step(&world, &mut [&mut radio], t0);
         let first_stop_at = if running { t0 + 4_000_000 } else { t0 };
@@ -766,7 +813,7 @@ fn mr_25_repeated_stop_preserves_handed_samples() {
         for k in [start - 2_000_000 + 45, handover - 1 - 2_000_000 + 45] {
             let got = sample(k);
             assert!(
-                (f32::hypot(got.0, got.1) - 0.5).abs() < 1e-6,
+                (f32::hypot(got.0, got.1) - HALF).abs() < RX_MAGNITUDE_BOUND,
                 "{case}: handed sample {k} was recalled: {got:?}; records={records:?}; tail={:?}",
                 received.iter().filter(|(at, _, _)| *at >= 14_035).collect::<Vec<_>>()
             );
@@ -786,10 +833,13 @@ fn mr_33_gain_scales_the_samples() {
     radio.push(burst(&radio, &world, waveform, 0, true));
     step(&world, &mut [&mut radio], 0);
     step(&world, &mut [&mut radio], 6_000_001);
-    // The gains asked at the start scale every sample: -6 dB on transmit, +12 dB on receive.
-    let scale = 10f64.powf(6.0 / 20.0);
-    for (k, re, im) in radio.received(0) {
-        assert!((f64::from(re) - 0.5 * scale).abs() < 1e-6 && (f64::from(im) - 0.25 * scale).abs() < 1e-6, "sample {k}: ({re}, {im})");
+    // The gains asked at the start scale every sample: -6 dB on transmit, +12 dB on receive. The sent pair is the codes (16384, 8192); the +6 dB net gives codes
+    // 32690 = 0x3f7f65ff and 16345 = 0x3eff65ff (numpy float32: the transmit side is exact on the grid, the receive value is rounded once, after the gain).
+    // `received` drains the link: read it once.
+    let received = radio.received(0);
+    assert_eq!(received.len(), 6_000);
+    for (k, re, im) in received {
+        assert_eq!((re.to_bits(), im.to_bits()), (0x3f7f_65ff, 0x3eff_65ff), "sample {k}: ({re}, {im})");
     }
 }
 
@@ -803,12 +853,12 @@ fn mr_33_a_receiver_hears_only_its_own_frequency() {
         let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
         radio.mock.arm().unwrap();
         radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
-        let waveform = world.waveform(&[(0.5, 0.25)]);
+        let waveform = world.waveform(&[(HALF, QUARTER)]);
         radio.push(burst(&radio, &world, waveform, 0, true));
         step(&world, &mut [&mut radio], 0);
         step(&world, &mut [&mut radio], 6_000_001);
         for (k, re, im) in radio.received(0) {
-            assert_eq!((re, im), if heard { (0.5, 0.25) } else { (0.0, 0.0) }, "tx {tx} rx {rx} sample {k}");
+            assert_eq!((re, im), if heard { (HALF, QUARTER) } else { (0.0, 0.0) }, "tx {tx} rx {rx} sample {k}");
         }
     }
 }
@@ -923,11 +973,11 @@ fn mr_34_the_deterministic_profile_keeps_every_phase_zero() {
     let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
     radio.mock.arm().unwrap();
     radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
-    let waveform = world.waveform(&[(0.5, 0.0)]);
+    let waveform = world.waveform(&[(HALF, 0.0)]);
     radio.push(burst(&radio, &world, waveform, 0, true));
     step(&world, &mut [&mut radio], 0);
     step(&world, &mut [&mut radio], 2_000_001);
-    assert!(radio.received(1).iter().all(|(_, re, im)| (*re, *im) == (0.5, 0.0)));
+    assert!(radio.received(1).iter().all(|(_, re, im)| (*re, *im) == (HALF, 0.0)));
 }
 
 #[test]
@@ -958,7 +1008,8 @@ fn mr_32_the_transmit_path_delay_shifts_a_loopback() {
         } else {
             (0.0, 0.0)
         };
-        assert!((f64::from(re) - want_re).abs() < 1e-6 && (f64::from(im) - want_im).abs() < 1e-6, "sample {k}");
+        // The transmit value is on the grid (so it is the sent sample), the receive value is rounded once after the gain and the rotation.
+        assert_eq!((re.to_bits(), im.to_bits()), (wire(want_re).to_bits(), wire(want_im).to_bits()), "sample {k}");
     }
 }
 
@@ -976,18 +1027,19 @@ fn mr_36_clipping_at_full_scale_is_counted() {
     let received = radio.received(0);
     assert_eq!(received.len(), 2_000);
     for (k, re, im) in &received {
-        // The receive gain of 20 dB is asked at the start: every sample is scaled by it and then clipped.
+        // The transmit side sends codes (32767, -32768), (1638, 1638), (1638, 32767), (655, 1638) (numpy float32); the receive gain of 20 dB is asked at the start:
+        // every sample is scaled by 10 and then quantized, saturating at 32767 and -32768 (the latter is reachable: D(-32768) = 0xbf800100).
         let expected = match k % 4 {
-            0 => (1.0, -1.0),
-            1 => (0.5, 0.5),
-            2 => (0.5, 1.0),
-            _ => (0.2, 0.5),
+            0 => (d(32_767), d(-32_768)),
+            1 => (d(16_380), d(16_380)),
+            2 => (d(16_380), d(32_767)),
+            _ => (d(6_550), d(16_380)),
         };
-        assert!((re - expected.0).abs() < 1e-6 && (im - expected.1).abs() < 1e-6, "sample {k}: ({re}, {im})");
+        assert_eq!((re.to_bits(), im.to_bits()), (expected.0.to_bits(), expected.1.to_bits()), "sample {k}: ({re}, {im})");
     }
     let stats = radio.section("stats");
-    assert_eq!(stats["tx_clipped"], 2, "two waveform samples have a component beyond full scale, one of them only its imaginary part");
-    assert_eq!(stats["rx_clipped"], 1_000, "two samples in four have a component beyond full scale, one of them only its imaginary part");
+    assert_eq!(stats["tx_clipped"], 2, "two waveform samples have a saturated component (2.0 and -3.0, 1.5), one of them only its imaginary part");
+    assert_eq!(stats["rx_clipped"], 1_000, "two samples in four have a saturated component after the gain, one of them only its imaginary part");
 }
 
 #[test]
@@ -1003,7 +1055,7 @@ fn ch_09_the_receive_output_does_not_depend_on_the_stepping_order() {
             radio.mock.arm().unwrap();
             radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
         }
-        let samples = vec![(0.5f32, 0.25f32); 2_000];
+        let samples = vec![(HALF, QUARTER); 2_000];
         let waveform = world.waveform(&samples);
         let order = |world: &World, a: &mut Radio, b: &mut Radio, tick: i64| {
             if a_first { step(world, &mut [a, b], tick) } else { step(world, &mut [b, a], tick) }
@@ -1104,7 +1156,7 @@ fn mr_25_a_stop_at_a_held_burst_s_start_silences_the_transmitter() {
         radio.mock.arm().unwrap();
         radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
         let first = world.waveform(&ramp(1_000));
-        let second = world.waveform(&[(0.0, 0.5)]);
+        let second = world.waveform(&[(0.0, HALF)]);
         radio.push(burst(&radio, &world, first, 0, true));
         radio.push(burst(&radio, &world, second, 4_000, true));
         step(&world, &mut [&mut radio], 0);
@@ -1135,8 +1187,8 @@ fn mr_25_a_stop_at_a_held_burst_s_start_silences_the_transmitter() {
     }
 
     let (world, mut a, mut b) = two(a_into_b(), 1_000_000.0, 1_000_000.0);
-    let first = world.waveform(&[(0.5, 0.0)]);
-    let second = world.waveform(&[(0.0, 0.5)]);
+    let first = world.waveform(&[(HALF, 0.0)]);
+    let second = world.waveform(&[(0.0, HALF)]);
     a.push(burst(&a, &world, first, 0, true));
     a.push(burst(&a, &world, second, 3_000, true));
     step(&world, &mut [&mut a, &mut b], 0);
@@ -1165,7 +1217,7 @@ fn ch_09_a_faulted_round_does_not_depend_on_the_stepping_order() {
             radio.mock.arm().unwrap();
             radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
         }
-        let samples = vec![(0.5f32, 0.25f32); 2_000];
+        let samples = vec![(HALF, QUARTER); 2_000];
         let waveform = world.waveform(&samples);
         // MR-20: the step that applies the loss fails (KC-30); MA-30's round goes on
         // over the other radios, and the harness does the same.
@@ -1205,7 +1257,7 @@ fn ch_09_a_burst_starting_between_rounds_survives_a_stop_in_either_order() {
     let run = |a_first: bool| {
         let (world, mut a, mut b) = two(a_into_b(), 3_000_000.0, 3_000_000.0);
         let first = world.waveform(&ramp(999));
-        let second = world.waveform(&[(0.0, 0.5)]);
+        let second = world.waveform(&[(0.0, HALF)]);
         a.push(burst(&a, &world, first, 0, false));
         a.push(burst(&a, &world, second, 1_999, true));
         ordered(&world, &mut a, &mut b, 0, a_first);
@@ -1231,7 +1283,7 @@ fn ch_09_a_burst_starting_between_rounds_survives_a_stop_in_either_order() {
     assert_eq!(first, second, "CH-9: the receiver's samples do not depend on the stepping order");
     assert_eq!(records_a_first, records_b_first);
     let at = |k: i64| first.iter().find(|(index, _, _)| *index == k).map(|(_, re, im)| (*re, *im)).unwrap();
-    assert_eq!(at(1_999), (0.0, 0.5), "sample 1 999 (666 333⅓ ns) is before the stop's round and belongs to the second burst");
+    assert_eq!(at(1_999), (0.0, HALF), "sample 1 999 (666 333⅓ ns) is before the stop's round and belongs to the second burst");
     assert_eq!(at(2_000), (0.0, 0.0));
     assert_eq!(records_a_first.len(), 2);
     assert_eq!((records_a_first[0].samples, records_a_first[0].end), (999, BurstEnd::Eob));
@@ -1248,7 +1300,7 @@ fn mr_32_a_two_channel_waveform_is_channel_interleaved() {
     let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
     radio.mock.arm().unwrap();
     radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
-    let interleaved: Vec<(f32, f32)> = (0..2_000).flat_map(|n| [((n + 1) as f32 / 4096.0, 0.0), (0.0, (n + 1) as f32 / 4096.0)]).collect();
+    let interleaved: Vec<(f32, f32)> = (0..2_000).flat_map(|n| [(d(8 * (n + 1)), 0.0), (0.0, d(8 * (n + 1)))]).collect();
     let waveform = world.waveform(&interleaved);
     radio.push(Action::TxBurst {
         target: tgt("mock/tx/s0"),
@@ -1265,7 +1317,7 @@ fn mr_32_a_two_channel_waveform_is_channel_interleaved() {
     assert_eq!(blocks.len(), 1);
     let block = &blocks[0];
     for index in 0..2_000usize {
-        let expected = (index + 1) as f32 / 4096.0;
+        let expected = d(8 * (index as i16 + 1));
         assert_eq!(ezsdr_hostmem::read_cf32(block.host_bytes().unwrap(), 2_000, 0, index), (expected, 0.0), "channel 0 sample {index}");
         assert_eq!(ezsdr_hostmem::read_cf32(block.host_bytes().unwrap(), 2_000, 1, index), (0.0, expected), "channel 1 sample {index}");
     }
@@ -1277,7 +1329,7 @@ fn mr_25_a_stop_on_a_sample_instant_does_not_transmit_that_sample() {
     let mut radio = prepare(&world, Options::default()).unwrap();
     radio.mock.arm().unwrap();
     radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
-    let waveform = world.waveform(&[(0.5, 0.25)]);
+    let waveform = world.waveform(&[(HALF, QUARTER)]);
     radio.push(burst(&radio, &world, waveform, 0, true));
     step(&world, &mut [&mut radio], 0);
     step(&world, &mut [&mut radio], 2_000_001);
@@ -1303,7 +1355,7 @@ fn mr_31_the_medium_takes_the_run_s_seed() {
         let (g1, g2) = ezsdr_sim::channel::gaussian_pair(&mut SimRng::new(seed, "sim.channel/radio/0"));
         let (k, re, im) = received[0];
         assert_eq!(k, 0);
-        assert!((f64::from(re) - sigma * g1).abs() < 1e-6 && (f64::from(im) - sigma * g2).abs() < 1e-6, "seed {seed}: ({re}, {im})");
+        assert_eq!((re.to_bits(), im.to_bits()), (wire(sigma * g1).to_bits(), wire(sigma * g2).to_bits()), "seed {seed}: ({re}, {im})");
     }
 }
 
@@ -1325,13 +1377,14 @@ fn mr_35_the_receive_gain_scales_the_noise_with_the_signal() {
     let up = 10f64.powf(6.0 / 20.0);
     let (k, re, im) = radio.received(0)[0];
     assert_eq!(k, 0);
-    assert!(
-        (f64::from(re) - up * sigma * g1).abs() < 1e-6 && (f64::from(im) - up * sigma * g2).abs() < 1e-6,
+    assert_eq!(
+        (re.to_bits(), im.to_bits()),
+        (wire(up * sigma * g1).to_bits(), wire(up * sigma * g2).to_bits()),
         "the receive gain must scale the noise: ({re}, {im}) vs ({}, {})",
         up * sigma * g1,
         up * sigma * g2
     );
-    assert!((up * sigma * g1 - sigma * g1).abs() > 1e-6, "a +6 dB gain must move the noise, or this proves nothing");
+    assert_ne!(wire(up * sigma * g1).to_bits(), wire(sigma * g1).to_bits(), "a +6 dB gain must move the noise, or this proves nothing");
 }
 
 #[test]
@@ -1355,7 +1408,7 @@ fn mr_16_a_burst_at_or_before_the_open_burst_s_next_sample_is_refused() {
     for (environment, medium) in [(loopback(None), true), (json!({}), false)] {
         let (world, mut radio) = started(environment, medium, &samples);
         step(&world, &mut [&mut radio], 1_000_000);
-        let second = world.waveform(&[(0.0, 0.5)]);
+        let second = world.waveform(&[(0.0, HALF)]);
         radio.push(burst(&radio, &world, second, 1_000, true));
         step(&world, &mut [&mut radio], 1_000_000);
         radio.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
@@ -1374,10 +1427,10 @@ fn mr_16_a_burst_at_or_before_the_open_burst_s_next_sample_is_refused() {
     // at the next sample of a burst whose block ending there has been emitted without END_OF_BURST:
     // a one-sample waveform repeats in one-sample blocks, so the round at 1 000 001 ns emits
     // [1 000, 1 001) and the open burst's next sample is 1 001; a burst one sample later is admitted
-    let (world, mut radio) = started(loopback(None), true, &[(0.5, 0.0)]);
+    let (world, mut radio) = started(loopback(None), true, &[(HALF, 0.0)]);
     run_to(&world, &mut [&mut radio], 1_000_001);
-    let second = world.waveform(&[(0.0, 0.5)]);
-    let third = world.waveform(&[(0.25, 0.25)]);
+    let second = world.waveform(&[(0.0, HALF)]);
+    let third = world.waveform(&[(QUARTER, QUARTER)]);
     radio.push(burst(&radio, &world, second, 1_001, true));
     radio.push(burst(&radio, &world, third, 1_002, true));
     step(&world, &mut [&mut radio], 1_000_001);
@@ -1391,7 +1444,7 @@ fn mr_16_a_burst_at_or_before_the_open_burst_s_next_sample_is_refused() {
     assert_eq!(summary(&radio), vec![(501, BurstEnd::Stop)]);
     for (k, re, im) in radio.received(0) {
         let want = match k {
-            1_000..=1_500 => (0.5, 0.0),
+            1_000..=1_500 => (HALF, 0.0),
             _ => (0.0, 0.0),
         };
         assert_eq!((re, im), want, "sample {k}");
@@ -1403,7 +1456,7 @@ fn mr_16_a_burst_at_or_before_the_open_burst_s_next_sample_is_refused() {
     let (world, mut radio) = started(loopback(None), true, &samples);
     step(&world, &mut [&mut radio], 1_000_000);
     radio.drain_events();
-    let second = world.waveform(&[(0.0, 0.5)]);
+    let second = world.waveform(&[(0.0, HALF)]);
     radio.push(burst(&radio, &world, second, 500, true));
     step(&world, &mut [&mut radio], 1_000_000);
     let events = radio.drain_events();
@@ -1413,7 +1466,7 @@ fn mr_16_a_burst_at_or_before_the_open_burst_s_next_sample_is_refused() {
 
     let (world, mut radio) = started(loopback(None), true, &samples);
     step(&world, &mut [&mut radio], 1_000_000);
-    let second = world.waveform(&[(0.0, 0.5)]);
+    let second = world.waveform(&[(0.0, HALF)]);
     radio.push(burst(&radio, &world, second, 500, true));
     step(&world, &mut [&mut radio], 1_000_500);
     radio.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
@@ -1469,7 +1522,7 @@ fn mr_15_a_transmit_block_is_emitted_only_after_its_last_sample() {
         // a burst at sample 999, inside a finite burst that has not ended (its span runs to 1 001): it is refused at
         // receipt, so the first burst keeps sample 999 and no two records hold one sample
         let (world, mut radio) = first_pass(environment, medium, &samples, false);
-        let second = world.waveform(&[(0.0, 0.5)]);
+        let second = world.waveform(&[(0.0, HALF)]);
         radio.push(burst(&radio, &world, second, 999, true));
         step(&world, &mut [&mut radio], 999_000);
         run_to(&world, &mut [&mut radio], 1_500_000);
@@ -1498,9 +1551,9 @@ fn mr_25_a_stop_transmits_every_held_burst_before_it() {
     let run = |a_first: bool| {
         let (world, mut a, mut b) = two(a_into_b(), 1_000_000.0, 1_000_000.0);
         let first = world.waveform(&ramp(1_000));
-        let second = world.waveform(&[(0.0, 0.5)]);
+        let second = world.waveform(&[(0.0, HALF)]);
         let third = world.waveform(&ramp(100));
-        let fourth = world.waveform(&[(0.25, 0.25)]);
+        let fourth = world.waveform(&[(QUARTER, QUARTER)]);
         a.push(burst(&a, &world, first, 0, false));
         a.push(burst(&a, &world, second, 1_500, false));
         a.push(burst(&a, &world, third, 2_500, false));
@@ -1521,11 +1574,261 @@ fn mr_25_a_stop_transmits_every_held_burst_before_it() {
     for (k, re, im) in received {
         let want = match k {
             0..=999 => first[k as usize],
-            1_500 => (0.0, 0.5),
+            1_500 => (0.0, HALF),
             2_500..=2_599 => third[(k - 2_500) as usize],
-            3_000..=3_200 => (0.25, 0.25),
+            3_000..=3_200 => (QUARTER, QUARTER),
             _ => (0.0, 0.0),
         };
         assert_eq!((re, im), want, "sample {k}");
+    }
+}
+
+/// A coupling pair per channel on the ideal Mock and one two-channel stream, both transmit channels at +20 log10(4) dB (amplitude 4) and a 0 dB receive.
+fn two_channel_radio(world: &World) -> Radio {
+    let gain = Scalar::try_from(20.0 * 4f64.log10()).unwrap();
+    let constraints = [
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.tx.c1.stream", eq(Scalar::from(0))),
+        ("radio.rx.c1.stream", eq(Scalar::from(0))),
+        ("radio.tx.c0.gain_db", eq(gain.clone())),
+        ("radio.tx.c1.gain_db", eq(gain)),
+    ];
+    let mut radio = prepare(world, Options { constraints: &constraints, ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    radio
+}
+
+fn two_channel_world() -> World {
+    World::new(json!({ "sim.channel": { "couplings": [
+        { "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 },
+        { "tx": "radio", "tx_channel": 1, "rx": "radio", "rx_channel": 1, "gain_db": 0.0 }
+    ] } }))
+}
+
+/// Two samples of a two-channel waveform: channel 0 silent, channel 1's imaginary part `D(100) + 0.4 LSB`, off the grid (MR-32).
+fn off_grid_channel_one() -> Vec<(f32, f32)> {
+    let off = d(100) + 0.4 * SCALE;
+    vec![(0.0, 0.0), (0.0, off), (0.0, 0.0), (0.0, off)]
+}
+
+fn burst_on(radio: &Radio, world: &World, waveform: ArtifactRef, at: i64, switch: bool) -> Action {
+    let mut action = burst(radio, world, waveform, at, true);
+    if let (true, Action::TxBurst { metadata, .. }) = (switch, &mut action) {
+        metadata.insert(key("radio.repeat_operation"), ezsdr_kernel::spec::Value::Scalar(Scalar::from("switch")));
+    }
+    action
+}
+
+#[test]
+fn n74_s5_the_transmit_value_is_quantized_before_the_channel_on_a_second_channel_s_imaginary_part() {
+    // MR-32: each component is Q(x) before the transmit gain. Channel 1's imaginary part is D(100) + 0.4 LSB, the transmit amplitude is 4: Q first gives code 100,
+    // times 4 is D(400); a bypass of Q gives 401.6, code 402 (numpy float32). Receive Q alone (unity gain) would hide it, and a check on channel 0 or the real part would too.
+    let world = two_channel_world();
+    let mut radio = two_channel_radio(&world);
+    let waveform = world.waveform(&off_grid_channel_one());
+    radio.push(burst_on(&radio, &world, waveform, 0, false));
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 4_000_001);
+    let all = radio.received_all();
+    assert!(all.len() >= 2 && all[1].len() >= 4_000);
+    for (k, re, im) in &all[1][..4_000] {
+        assert_eq!((re.to_bits(), im.to_bits()), (0, d(400).to_bits()), "channel 1 sample {k}");
+    }
+    assert!(all[0][..4_000].iter().all(|(_, re, im)| (*re, *im) == (0.0, 0.0)));
+    assert_eq!(radio.section("stats")["tx_clipped"], 0);
+}
+
+#[test]
+fn n74_s5_a_repeat_switch_s_replacement_waveform_is_quantized_too() {
+    // The replacement waveform of a repeat switch takes the same decode: the old repeat is silent, the new one's channel 1 imaginary part is D(100) + 0.4 LSB at amplitude 4.
+    let world = two_channel_world();
+    let mut radio = two_channel_radio(&world);
+    let silent = world.waveform(&[(0.0, 0.0); 4]);
+    let replacement = world.waveform(&off_grid_channel_one());
+    radio.push(burst_on(&radio, &world, silent, 0, false));
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 500_000);
+    radio.push(burst_on(&radio, &world, replacement, 2_000, true));
+    step(&world, &mut [&mut radio], 500_000);
+    step(&world, &mut [&mut radio], 6_000_001);
+    let ch1 = radio.received_all().remove(1);
+    let heard: Vec<_> = ch1.iter().filter(|(_, _, im)| *im != 0.0).collect();
+    assert!(heard.len() > 2_000, "the replacement is heard after the boundary: {}", heard.len());
+    assert!(heard.iter().all(|(_, re, im)| (re.to_bits(), im.to_bits()) == (0, d(400).to_bits())), "every heard sample is code 400, never 402");
+    assert!(ch1.iter().take(1_000).all(|(_, _, im)| *im == 0.0), "the old repeat is silent");
+    assert_eq!(radio.section("stats")["tx_clipped"], 0);
+}
+
+#[test]
+fn n74_s5_the_receive_value_is_quantized_after_the_gain() {
+    // MR-35: the code is rounded once, from the f32 of the value after the gain. Sent code 3 (D(3)), receive gain 20 log10(1.6) dB: 4.8 rounds to code 5 (D(5) = 0x39200140);
+    // Q before the gain would leave 4.8 off the grid, and no Q would too. Both components carry it (the imaginary path has its own `Q`). The 0 dB control gives D(3).
+    for (gain_db, code) in [(20.0 * 1.6f64.log10(), 5i16), (0.0, 3)] {
+        let world = World::new(loopback(None));
+        let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.gain_db", eq(Scalar::try_from(gain_db).unwrap()))];
+        let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+        let waveform = world.waveform(&[(d(3), d(3))]);
+        radio.push(burst(&radio, &world, waveform, 0, true));
+        step(&world, &mut [&mut radio], 0);
+        step(&world, &mut [&mut radio], 2_000_001);
+        let received = radio.received(0);
+        assert!(received.len() >= 2_000);
+        for (k, re, im) in received {
+            assert_eq!((re.to_bits(), im.to_bits()), (d(code).to_bits(), d(code).to_bits()), "gain {gain_db} sample {k}");
+        }
+    }
+    assert_eq!(d(5).to_bits(), 0x3920_0140);
+}
+
+#[test]
+fn n74_s5_minus_32768_is_reachable_and_not_saturated() {
+    // MR-36: D(-32768) = 0xbf800100 is a code, not a saturation; -1.5 saturates to it.
+    let world = World::new(loopback(None));
+    let mut radio = prepare(&world, Options::default()).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    let waveform = world.waveform(&[(-1.5, 0.0), (d(-32_768), 0.0)]);
+    radio.push(burst(&radio, &world, waveform, 0, true));
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 2_000_001);
+    let capture = radio.received(0);
+    assert!(capture.len() >= 2, "the capture holds the repeat's samples, not nothing: {}", capture.len());
+    for (k, re, im) in capture {
+        assert_eq!((re.to_bits(), im.to_bits()), (0xbf80_0100, 0), "sample {k}");
+    }
+    assert_eq!(radio.section("stats")["tx_clipped"], 1, "only -1.5 saturates");
+    assert_eq!(radio.section("stats")["rx_clipped"], 0, "D(-32768) is a code on receive");
+}
+
+#[test]
+fn n74_s5_a_finite_component_beyond_the_range_is_saturated_not_refused() {
+    // RM-13 adds no refusal: f32::MAX and 1e30 book and saturate; a NaN or an infinity next to a saturating sample is still refused, and counts nothing.
+    let world = World::new(loopback(None));
+    let mut radio = prepare(&world, Options::default()).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    let huge = world.waveform(&[(f32::MAX, -f32::MAX), (1e30, 0.0)]);
+    radio.push(burst(&radio, &world, huge, 0, true));
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 2_000_001);
+    assert_eq!(radio.section("stats")["tx_clipped"], 2);
+    assert!(radio.section("rejected").as_array().unwrap().is_empty());
+    let capture = radio.received(0);
+    assert!(capture.len() >= 2, "the capture holds both samples of the repeat, not nothing: {}", capture.len());
+    for (k, re, im) in capture {
+        let expected = if k % 2 == 0 { (d(32_767), d(-32_768)) } else { (d(32_767), 0.0) };
+        assert_eq!((re.to_bits(), im.to_bits()), (expected.0.to_bits(), expected.1.to_bits()), "sample {k}");
+    }
+}
+
+#[test]
+fn n74_s5_a_refused_waveform_counts_no_saturation() {
+    let world = World::new(loopback(None));
+    let mut radio = prepare(&world, Options::default()).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    for (at, waveform) in [(100, world.waveform(&[(2.0, 0.0), (f32::NAN, 0.5)])), (200, world.waveform(&[(2.0, 0.0), (f32::INFINITY, 0.5)]))] {
+        radio.push(burst(&radio, &world, waveform, at, false));
+    }
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 2_000_001);
+    let rejected = radio.section("rejected");
+    let reasons: Vec<&str> = rejected.as_array().unwrap().iter().map(|row| row["reason"].as_str().unwrap()).collect();
+    assert_eq!(reasons, ["RM-13: a waveform sample is not finite", "RM-13: a waveform sample is not finite"]);
+    assert_eq!(radio.section("stats")["tx_clipped"], 0);
+}
+
+#[test]
+fn n74_s5_tx_clipped_counts_held_bursts_without_a_medium() {
+    // MR-36: every held burst counts its saturated samples after admission, with or without `sim.channel`: (2.0, 0.0) is one.
+    let world = World::new(json!({}));
+    let mut radio = prepare(&world, Options { medium: false, ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    let waveform = world.waveform(&[(2.0, 0.0), (0.25, -0.25)]);
+    radio.push(burst(&radio, &world, waveform.clone(), 0, false));
+    // An identical second burst overlaps the first (RM-15) and is refused: it is not held, so it adds nothing.
+    radio.push(burst(&radio, &world, waveform, 0, false));
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 2_000_001);
+    assert_eq!(radio.section("rejected").as_array().unwrap().len(), 1, "the second burst is refused");
+    assert_eq!(radio.section("stats")["tx_clipped"], 1);
+    assert_eq!(radio.section("stats")["rx_clipped"], 0);
+}
+
+#[test]
+fn n74_s5_a_sub_lsb_field_is_quantized_only_after_the_receive_gain() {
+    // M4: the medium delivers 0.4 LSB (tx code 1, coupling 20 log10(0.4) dB), the receive amplitude is 4: 1.6 LSB is code 2. Q before the gain gives 0, no Q after it gives an off-grid value.
+    let coupling = 20.0 * 0.4f64.log10();
+    let world = World::new(json!({ "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": coupling }] } }));
+    let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.gain_db", eq(Scalar::try_from(20.0 * 4f64.log10()).unwrap()))];
+    let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    let waveform = world.waveform(&[(d(1), 0.0)]);
+    radio.push(burst(&radio, &world, waveform, 0, true));
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 2_000_001);
+    let received = radio.received(0);
+    assert!(received.len() >= 2_000);
+    for (k, re, im) in received {
+        assert_eq!((re.to_bits(), im.to_bits()), (d(2).to_bits(), 0), "sample {k}");
+    }
+}
+
+#[test]
+fn n74_s5_the_receive_product_at_a_binary32_tie_rounds_after_the_f32_cast() {
+    // C3: code 1372 at +6 dB is 2737.49995 LSB in f64, which rounds to 2737; its f32 cast times 32767 is the f32 tie 2737.5, which rounds to even, 2738 (numpy float32, searched
+    // over the codes). Rounding the f64 product would give 2737.
+    let world = World::new(loopback(None));
+    let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.gain_db", eq(Scalar::try_from(6.0).unwrap()))];
+    let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    let waveform = world.waveform(&[(d(1_372), 0.0)]);
+    radio.push(burst(&radio, &world, waveform, 0, true));
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 2_000_001);
+    let received = radio.received(0);
+    assert!(received.len() >= 2_000);
+    for (k, re, im) in received {
+        assert_eq!((re.to_bits(), im.to_bits()), (d(2_738).to_bits(), 0), "sample {k}");
+    }
+}
+
+#[test]
+fn n74_s2_the_sc16_view_of_a_loopback_is_the_code_the_cf32_view_rounds_from() {
+    // RM-2: with both views linked, the sc16 view carries each received code and the cf32 view is D of it, bit for bit. Sent code 3 with receive gain 20 log10(1.6) is 4.8 -> code 5;
+    // code 1372 at +6 dB is the f32 tie of S5's C3 -> code 2738 (rounding the f64 product would give 2737); a sub-LSB field (D(1) through a 0.4 coupling, 0.4 LSB) at receive gain
+    // 20 log10(4) is 1.6 LSB -> code 2, quantized only after the gain; code 20000 at +6.02 dB saturates to 32767 and `rx_clipped` counts each saturated sample once, whatever the number of linked views.
+    let four = 20.0 * 4f64.log10();
+    for (name, wave, coupling_db, gain_db, code, saturated) in [
+        ("rounds half up from 4.8", vec![(d(3), d(3))], 0.0, 20.0 * 1.6f64.log10(), (5i16, 5i16), false),
+        ("the f32 tie of S5 C3", vec![(d(1_372), d(1_372))], 0.0, 6.0, (2_738, 2_738), false),
+        ("a sub-LSB field is quantized after the receive gain", vec![(d(1), 0.0)], 20.0 * 0.4f64.log10(), four, (2, 0), false),
+        ("saturates", vec![(d(20_000), d(20_000))], 0.0, 20.0 * 2f64.log10(), (32_767, 32_767), true),
+    ] {
+        let world = World::new(json!({ "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": coupling_db }] } }));
+        let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.gain_db", eq(Scalar::try_from(gain_db).unwrap()))];
+        let mut radio = prepare(&world, Options { constraints: &constraints, sc16: true, ..Options::default() }).unwrap();
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+        let waveform = world.waveform(&wave);
+        radio.push(burst(&radio, &world, waveform, 0, true));
+        step(&world, &mut [&mut radio], 0);
+        step(&world, &mut [&mut radio], 2_000_001);
+        let (cf32, sc16) = (radio.received(0), radio.received16(0));
+        assert_eq!(cf32.len(), sc16.len(), "{name}: one block per view, equal lengths");
+        assert!(sc16.len() >= 2_000, "{name}: {}", sc16.len());
+        for ((tick, re, im), (tick16, i, q)) in cf32.iter().zip(&sc16) {
+            assert_eq!(tick, tick16, "{name}: the views' sample ticks");
+            assert_eq!((*i, *q), code, "{name}: sc16 sample {tick}");
+            assert_eq!((re.to_bits(), im.to_bits()), (d(code.0).to_bits(), d(code.1).to_bits()), "{name}: cf32 sample {tick}");
+        }
+        let clipped = radio.section("stats")["rx_clipped"].as_u64().unwrap_or(0);
+        assert_eq!(clipped, if saturated { sc16.len() as u64 } else { 0 }, "{name}: rx_clipped is once per saturated sample, not per view");
     }
 }

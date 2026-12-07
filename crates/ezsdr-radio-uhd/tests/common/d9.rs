@@ -17,7 +17,7 @@ pub type DspTune<'a> = dyn FnMut(Dir, usize, f64, Option<i64>) -> Result<f64, De
 #[derive(Debug, Default)]
 pub struct Capture {
     pub blocks: Vec<(i64, usize)>,
-    pub samples: Vec<(i64, Iq)>,
+    pub samples: Vec<(i64, crate::common::Cf32)>,
     pub other: Vec<(i64, String)>,
 }
 
@@ -120,7 +120,7 @@ pub fn tone_1msps(n: usize) -> Vec<Iq> {
     (0..n)
         .map(|i| {
             let phase = 2.0 * std::f64::consts::PI * 100e3 * (i as f64 / 1e6);
-            [(0.4 * phase.cos()) as f32, (0.4 * phase.sin()) as f32]
+            ezsdr_radio_uhd::iq_from_cf32([(0.4 * phase.cos()) as f32, (0.4 * phase.sin()) as f32])
         })
         .collect()
 }
@@ -128,7 +128,13 @@ pub fn tone_1msps(n: usize) -> Vec<Iq> {
 /// Opens/configures the same 1 Msps, 1 GHz, 0 dB raw loopback used by the bench probes.
 pub fn open_raw(device: &dyn Device, chan: usize) {
     assert!(SAFE_TX_HZ.contains(&BASE_HZ) && SAFE_TX_HZ.contains(&(BASE_HZ + SHIFT_HZ + 100e3)));
-    assert!(tone_1msps(25).iter().all(|sample| f64::from(sample[0]).hypot(f64::from(sample[1])) <= 0.5), "bench.md RF safety: probe amplitude is at most 0.5");
+    assert!(
+        tone_1msps(25).iter().all(|sample| {
+            let [re, im] = ezsdr_radio_uhd::cf32_from_iq(*sample);
+            f64::from(re).hypot(f64::from(im)) <= 0.5
+        }),
+        "bench.md RF safety: probe amplitude is at most 0.5"
+    );
     device.apply(Dir::Rx, chan, &Settings { rate: Some(1e6), freq: Some(BASE_HZ), gain: Some(0.0), antenna: Some("RX2".to_owned()) }).unwrap();
     device.rx_open(0, &[chan]).unwrap();
     let applied = device.apply(Dir::Tx, chan, &Settings { rate: Some(1e6), freq: Some(BASE_HZ), gain: Some(0.0), antenna: Some("TX/RX".to_owned()) }).unwrap();
@@ -166,7 +172,7 @@ fn read_capture_until(device: &dyn Device, end: i64) -> Capture {
         match device.rx_recv(0, 2_000, Wall::from_millis(100), false) {
             ezsdr_radio_uhd::RxRecv::Samples { first_tick, samples } => {
                 out.blocks.push((first_tick, samples[0].len()));
-                out.samples.extend(samples[0].iter().enumerate().map(|(i, sample)| (first_tick + i as i64 * SAMPLE_TICKS, *sample)));
+                out.samples.extend(samples[0].iter().enumerate().map(|(i, sample)| (first_tick + i as i64 * SAMPLE_TICKS, ezsdr_radio_uhd::cf32_from_iq(*sample))));
             }
             other => out.other.push((device.time_now().unwrap_or(-1), format!("{other:?}"))),
         }
@@ -181,7 +187,7 @@ fn read_device_until(device: &dyn Device, limit: Wall, keep: i64, until: impl Fn
         match device.rx_recv(0, 2_000, Wall::from_millis(100), false) {
             RxRecv::Samples { first_tick, samples } => {
                 out.blocks.push((first_tick, samples[0].len()));
-                out.samples.extend(samples[0].iter().enumerate().map(|(i, sample)| (first_tick + i as i64 * keep, *sample)));
+                out.samples.extend(samples[0].iter().enumerate().map(|(i, sample)| (first_tick + i as i64 * keep, ezsdr_radio_uhd::cf32_from_iq(*sample))));
             }
             other => out.other.push((device.time_now().unwrap_or(-1), format!("{other:?}"))),
         }
@@ -196,7 +202,7 @@ fn read_tail(device: &dyn Device) -> Capture {
         match device.rx_recv(0, 2_000, Wall::from_millis(100), false) {
             RxRecv::Samples { first_tick, samples } => {
                 out.blocks.push((first_tick, samples[0].len()));
-                out.samples.extend(samples[0].iter().enumerate().map(|(i, sample)| (first_tick + i as i64 * SAMPLE_TICKS, *sample)));
+                out.samples.extend(samples[0].iter().enumerate().map(|(i, sample)| (first_tick + i as i64 * SAMPLE_TICKS, ezsdr_radio_uhd::cf32_from_iq(*sample))));
             }
             other => out.other.push((device.time_now().unwrap_or(-1), format!("{other:?}"))),
         }

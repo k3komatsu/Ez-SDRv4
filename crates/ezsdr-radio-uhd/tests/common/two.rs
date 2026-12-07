@@ -22,8 +22,8 @@ macro_rules! forward {
 /// Every `set_time_next_pps` as `(device, ticks, the manual clock's instant before the call, the instant after it)`.
 pub type Arms = Arc<Mutex<Vec<(usize, i64, Wall, Wall)>>>;
 
-/// A fake that notes `<index> <call>` in `order` for the calls whose order across devices a test reads (`set_sources`, `set_time_next_pps`, `rx_open`, `rx_start`) and adds `MARK * (index + 1)`
-/// to the real part of every receive sample, so that a capture says which device served it.
+/// A fake that notes `<index> <call>` in `order` for the calls whose order across devices a test reads (`set_sources`, `set_time_next_pps`, `rx_open`, `rx_start`) and adds the code `MARK * (index + 1)`
+/// to the imaginary part of every receive sample, so that a capture says which device served it.
 struct Tagged {
     inner: Arc<FakeDevice>,
     index: usize,
@@ -37,12 +37,12 @@ impl Tagged {
     }
 }
 
-/// What a device adds to the real part of its receive samples, times its index plus one: the ramp the fake serves is below 1.
-pub const MARK: f32 = 10.0;
+/// The code a device adds to the imaginary part of its receive samples, times its index plus one: the ramp the fake serves has a zero imaginary part.
+pub const MARK: i16 = 1_000;
 
-/// The device a sample came from, read from its real part.
+/// The device a sample came from, read from its imaginary part (the cf32 view of the marked code).
 pub fn device_of(sample: (f32, f32)) -> usize {
-    (sample.0 / MARK).floor() as usize - 1
+    (sample.1 / ezsdr_radio_uhd::cf32_from_iq([MARK, 0])[0]).round() as usize - 1
 }
 
 impl Device for Tagged {
@@ -99,7 +99,7 @@ impl Device for Tagged {
     fn rx_recv(&self, stream: usize, n: usize, timeout: Wall, one_packet: bool) -> RxRecv {
         let mut got = self.inner.rx_recv(stream, n, timeout, one_packet);
         if let RxRecv::Samples { samples, .. } = &mut got {
-            samples.iter_mut().flatten().for_each(|sample| sample[0] += MARK * (self.index + 1) as f32);
+            samples.iter_mut().flatten().for_each(|sample| sample[1] += MARK * (self.index + 1) as i16);
         }
         got
     }

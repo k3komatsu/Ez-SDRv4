@@ -25,7 +25,7 @@ fn e2a_kl39_a_finite_burst_abandoned_by_a_short_send_keeps_its_whole_region() {
     // KL-39 (RM-15, UR-22): A (2 000 samples at 10 000) is cut short on its first send, the fake taking 500 of 1 000, so the owner
     // abandons it at 10 500. A finite burst keeps its whole booked region (to its held-tail front 12 004), not the cursor's footprint
     // 10 505 an abandoned repeat keeps: a booking there is refused at receipt, one at A's front is accepted.
-    let mut rig = switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 200)], vec![FakeFault::ShortSend(0)]);
+    let mut rig = switch_rig_with(vec![ramp(5, 2_000), ramp(6, 200)], vec![FakeFault::ShortSend(0)]);
     book(&mut rig, 1, 0, 10_000);
     run(&mut rig, 0, 1);
     assert_eq!(closing_sends(&rig.device), [format!("tx_send 0 n=2 at={} sob=false eob=true", rig.clock.instant(10_500))], "abandoned at 10 500: {:?}", rig.device.calls());
@@ -91,7 +91,7 @@ fn e2a_s6_a_short_send_with_a_stop_unread_closes_once_then_cancels_held() {
     // A (2 000 samples at 10 000) is cut short on its first send: the fake takes 500 of 1 000. H (40 000) was booked before the Stop,
     // which uhd-control receives after the step's guard; H' (60 000) after the Stop. The abandon's two-zero close at A's cursor is the
     // only end-of-burst; reading the Stop then finds no device burst open, cancels H, and keeps H' (UR-22, UR-26).
-    let mut rig = switch_rig_with(vec![o::ramp(5, 2_000), o::ramp(6, 200)], vec![FakeFault::ShortSend(0)]);
+    let mut rig = switch_rig_with(vec![ramp(5, 2_000), ramp(6, 200)], vec![FakeFault::ShortSend(0)]);
     book(&mut rig, 1, 0, 10_000);
     book(&mut rig, 2, 1, 40_000);
     rig.tx.read_list();
@@ -118,7 +118,7 @@ fn e2a_s6_a_short_send_with_a_stop_unread_closes_once_then_cancels_held() {
     assert_eq!(closes, [format!("tx_send 0 n=2 at={} sob=false eob=true", clock.instant(10_500))], "one close, the abandon's: {:?}", device.calls());
     assert_eq!(notes(&core), ["UR-26: cancelled by Stop"], "H: {:?}", lock(&core.rec).rejected);
     turns(&core, &time, &device, &mut tx, 2, 70, 1);
-    assert_eq!(device.transmitted(clock.instant(60_000), 200), o::ramp(6, 200).into_iter().map(Some).collect::<Vec<_>>(), "H' plays: {:?}", device.calls());
+    assert_eq!(device.transmitted(clock.instant(60_000), 200), ramp(6, 200).into_iter().map(Some).collect::<Vec<_>>(), "H' plays: {:?}", device.calls());
     assert!(rejection_events(&events).is_empty());
 }
 
@@ -153,7 +153,7 @@ fn e2a_a_stop_received_between_the_plan_and_the_device_call_changes_nothing_in_t
 fn e2a_loss_between_the_plan_and_the_device_call_completes_once_and_shutdown_notes_the_held() {
     // A (12 000 samples at 10 000) is open and H (40 000) held; the device is lost after a send is planned and before it is made.
     // The send fails once, as a loss: one DEVICE_LOST, no close after it; the shutdown cancels H with the Run end's note (UR-26, UR-29).
-    let mut rig = switch_rig_with(vec![o::ramp(5, 12_000), o::ramp(6, 200)], vec![FakeFault::Lost(Wall::from_millis(20))]);
+    let mut rig = switch_rig_with(vec![ramp(5, 12_000), ramp(6, 200)], vec![FakeFault::Lost(Wall::from_millis(20))]);
     book(&mut rig, 1, 0, 10_000);
     book(&mut rig, 2, 1, 40_000);
     rig.tx.read_list();
@@ -198,7 +198,7 @@ pub(super) fn refused_ids(events: &EventCollector) -> Vec<u64> {
 /// (`FailSend(3)`). Between the step's guard and that send, uhd-control receives a Stop and then B (`waves[1]`, a repeat when `b_repeat`)
 /// at the Stop's bound. Returns the rig, the abandon's cursor (the failed send's attempted end) and B's start.
 fn stop_then_b_then_a_failed_send(b_repeat: bool) -> (SwitchRig, i64, i64) {
-    let mut rig = switch_rig_with(vec![o::ramp(17, 1_000), o::ramp(18, 200), o::ramp(19, 200)], vec![FakeFault::FailSend(3)]);
+    let mut rig = switch_rig_with(vec![ramp(17, 1_000), ramp(18, 200), ramp(19, 200)], vec![FakeFault::FailSend(3)]);
     book_repeat(&mut rig, 1, 2_000, 0);
     run(&mut rig, 0, 1);
     let t = 5 * MS / 2;
@@ -246,7 +246,7 @@ fn e2a_80_a_failed_send_after_a_stop_leaves_the_booking_accepted_after_it() {
     let busy = lock(&rig.core.streams).stream(stream_key(Dir::Tx, 0)).book.record.stageable(rig.clock.instant(b_start + 200) - 1).err();
     assert_eq!(busy, Some(ezsdr_radio::staging::Refusal::TxBusy { until: ezsdr_radio::staging::Until::At(rig.clock.instant(b_start + 200)) }), "busy until B's end");
     run(&mut rig, 3, 20);
-    assert_eq!(rig.device.transmitted(rig.clock.instant(b_start), 200), o::ramp(18, 200).into_iter().map(Some).collect::<Vec<_>>(), "B plays: {:?}", rig.device.calls());
+    assert_eq!(rig.device.transmitted(rig.clock.instant(b_start), 200), ramp(18, 200).into_iter().map(Some).collect::<Vec<_>>(), "B plays: {:?}", rig.device.calls());
     let before_b: Vec<String> = closing_sends(&rig.device).into_iter().filter(|call| !call.contains(&format!("at={}", rig.clock.instant(b_start)))).collect();
     assert_eq!(before_b.len(), 2, "the abandon's close and B's own end: {:?}", rig.device.calls());
     assert_eq!(before_b[0], format!("tx_send 0 n=2 at={} sob=false eob=true", rig.clock.instant(cursor)), "{:?}", rig.device.calls());
@@ -284,7 +284,7 @@ fn e2a_f3_the_pending_twin_answers_the_same() {
     // cancels S and R's front is b + 5, so a SendAsap and a DropAndFlag booking at b + 1 are both refused at receipt. S cannot be
     // applied with its boundary at the cursor: it applies only once its boundary send was taken (C2).
     let b = 15_000;
-    let mut rig = switch_rig(vec![o::ramp(8, 1_000), o::ramp(9, 1_000), o::ramp(10, 100)]);
+    let mut rig = switch_rig(vec![ramp(8, 1_000), ramp(9, 1_000), ramp(10, 100)]);
     book_repeat(&mut rig, 1, 2_000, 0);
     run(&mut rig, 0, 3);
     book_switch(&mut rig, 2, 3_000, 1);
@@ -300,7 +300,7 @@ fn e2a_80_an_abandon_at_the_repeat_s_own_start_keeps_today_s_answers() {
     // Rule 3, c == r: R (timed 9 ms ahead) is abandoned at its own start, its first send taking nothing (`StalledSend(0)`), so nothing of R
     // reached the device: its chain goes and the Stop region [r, r + 5) stays. A finite burst before r is accepted (not refused as handed),
     // and a SendAsap booking inside [r, r + 5) is moved past it, not refused.
-    let mut rig = switch_rig_with(vec![o::ramp(17, 1_000), o::ramp(18, 1_000), o::ramp(19, 100)], vec![FakeFault::StalledSend(0)]);
+    let mut rig = switch_rig_with(vec![ramp(17, 1_000), ramp(18, 1_000), ramp(19, 100)], vec![FakeFault::StalledSend(0)]);
     let r = 9_000;
     book_repeat(&mut rig, 1, r, 0);
     turn(&mut rig);
@@ -311,7 +311,7 @@ fn e2a_80_an_abandon_at_the_repeat_s_own_start_keeps_today_s_answers() {
     book_with(&mut rig.control, &rig.core, 3, 0, rig.clock, r + 1, &rig.waves[2], false, LatePolicy::SendAsapAndFlag, BTreeMap::new());
     assert!(refused_ids(&rig.events).is_empty(), "both accepted: {:?}", lock(&rig.core.rec).rejected);
     run(&mut rig, 0, 20);
-    assert_eq!(rig.device.transmitted(rig.clock.instant(3_000), 1_000), o::ramp(18, 1_000).into_iter().map(Some).collect::<Vec<_>>(), "{:?}", rig.device.calls());
+    assert_eq!(rig.device.transmitted(rig.clock.instant(3_000), 1_000), ramp(18, 1_000).into_iter().map(Some).collect::<Vec<_>>(), "{:?}", rig.device.calls());
     let moved: Vec<i64> = rows(&rig).iter().filter(|row| row["samples"] == 100).map(|row| row["target"]["ticks"].as_i64().unwrap()).collect();
     assert_eq!(moved, [r + STOP_FRONT], "the SendAsap booking is moved to the region's front: {:?}", rows(&rig));
 }
@@ -365,7 +365,7 @@ fn e2a_f1_a_sequence_error_cancels_a_switch_whose_payload_is_unread() {
     // its cursor, before the boundary. The abandon cancels S and its unread payload with it: the row reads cancelled, one note says so,
     // and no sample of NEW sounds (a payload read after the abandon would start a burst of its own at 15 000). The record holds nothing
     // of S, so a burst over [15 000, 16 000) is accepted and plays.
-    let other: Vec<Iq> = vec![[0.5, 0.5]; 200];
+    let other: Vec<Iq> = vec![[16384, 16384]; 200];
     let mut rig = switch_rig(vec![vec![OLD; 1_000], vec![NEW; 1_000], other.clone()]);
     book_repeat(&mut rig, 1, 2_000, 0);
     run(&mut rig, 0, 3);
@@ -390,7 +390,7 @@ fn e2a_f1_a_failed_send_with_a_switch_received_in_flight_cancels_it() {
     // F1, A1 (RM-37, UR-22): R plays and its send [9 500, 12 000) is in flight (issued: R has started, so the switch is accepted) when
     // uhd-control receives a switch S (boundary 15 000). The send fails, so the abandon at its cursor 12 000 cancels S and its unread
     // payload: the row reads cancelled, one note, and no sample of S's waveform sounds.
-    let mut rig = switch_rig_with(vec![o::ramp(17, 1_000), o::ramp(18, 1_000)], vec![FakeFault::FailSend(3)]);
+    let mut rig = switch_rig_with(vec![ramp(17, 1_000), ramp(18, 1_000)], vec![FakeFault::FailSend(3)]);
     book_repeat(&mut rig, 1, 2_000, 0);
     run(&mut rig, 0, 1);
     at(&rig, 5 * MS / 2);
@@ -416,7 +416,7 @@ fn e2a_f1_a_failed_send_with_a_switch_received_in_flight_cancels_it() {
     run(&mut rig, 3, 30);
     assert_eq!(switch_row(&rig.core, 0)["outcome"], "cancelled");
     assert_eq!(switch_notes(&rig.core), 1, "{:?}", lock(&rig.core.rec).rejected);
-    assert!(!rig.device.transmitted(rig.clock.instant(2_000), 28_000).iter().flatten().any(|s| o::ramp(18, 1_000).contains(s)), "{:?}", rig.device.calls());
+    assert!(!rig.device.transmitted(rig.clock.instant(2_000), 28_000).iter().flatten().any(|s| ramp(18, 1_000).contains(s)), "{:?}", rig.device.calls());
 }
 
 #[test]
@@ -453,7 +453,7 @@ fn e2a_b1_a_switch_behind_an_unstarted_finite_burst_is_refused() {
     // F5, UR-38 (KL-41): F (500 samples at 2 000) and R (a repeat at 3 000, behind F's front) are booked; device time passes R's start
     // before the owner issues anything. R plays in the record but has not started on the device, so a switch on it is refused at receipt
     // with no row (MockRadio accepts it: `mr_42_a_switch_in_a_step_that_jumped_over_the_repeat_s_start_is_accepted`).
-    let mut rig = switch_rig(vec![vec![OLD; 1_000], vec![NEW; 1_000], vec![[0.5, 0.5]; 500]]);
+    let mut rig = switch_rig(vec![vec![OLD; 1_000], vec![NEW; 1_000], vec![[16384, 16384]; 500]]);
     book(&mut rig, 1, 2, 2_000);
     book_repeat(&mut rig, 2, 3_000, 0);
     at(&rig, 7 * MS / 2);
@@ -515,7 +515,7 @@ fn e2a_88_a_switch_after_a_repeat_moved_at_dispatch_takes_a_boundary_on_the_move
     // #88 (RM-14, RM-37): R (period 700, SendAsapAndFlag) is booked for 3 000; the owner dispatches it at 5 ms, late, and moves it to m.
     // Once R sounds, a switch S takes its boundary on R's moved grid m + 700 j, not on the grid R was booked on (3 000 + 700 j, off phase
     // by (m - 3 000) mod 700), and R plays whole periods from m up to it.
-    let mut rig = switch_rig(vec![o::ramp(21, 700), o::ramp(22, 400)]);
+    let mut rig = switch_rig(vec![ramp(21, 700), ramp(22, 400)]);
     book_with(&mut rig.control, &rig.core, 1, 0, rig.clock, 3_000, &rig.waves[0], true, LatePolicy::SendAsapAndFlag, BTreeMap::new());
     run(&mut rig, 5, 7);
     let first = rig.device.calls().into_iter().find_map(|call| call.strip_prefix("tx_send 0 ").and_then(|rest| rest.split_whitespace().find_map(|w| w.strip_prefix("at=")).map(str::to_owned)));
@@ -526,7 +526,7 @@ fn e2a_88_a_switch_after_a_repeat_moved_at_dispatch_takes_a_boundary_on_the_move
     let b = switch_row(&rig.core, 0)["boundary"].as_i64().unwrap();
     assert_eq!((b - m) % 700, 0, "b = {b} is on the moved grid from {m}");
     run(&mut rig, 7, 25);
-    let seen = rig.device.transmitted(rig.clock.instant(m - 10), (b + 1_200 - m + 10) as usize);
+    let seen = cf32_seen(rig.device.transmitted(rig.clock.instant(m - 10), (b + 1_200 - m + 10) as usize));
     let slots = o::Slots { segs: vec![o::Seg::repeating(21, m, 700, b), o::Seg::repeating(22, b, 400, i64::MAX)], cut: None };
     slots.check(m - 10, b + 1_200, &|k| seen[(k - m + 10) as usize]).unwrap_or_else(|error| panic!("{error}: {:?}", rig.device.calls()));
 }
@@ -557,7 +557,7 @@ fn e2a_s11_a_stop_after_a_switch_whose_boundary_is_before_the_bound_cancels_it_a
 /// sends are issued by 7 ms, so it is open on the device when a `code` report whose tick is sample `k`'s is read. Returns the rig after the
 /// report.
 pub(super) fn late_report_after_a_closed_burst(code: crate::device::TxCode, k: i64) -> SwitchRig {
-    let mut rig = switch_rig(vec![o::ramp(31, 500), o::ramp(32, 20_000)]);
+    let mut rig = switch_rig(vec![ramp(31, 500), ramp(32, 20_000)]);
     book(&mut rig, 1, 0, 10_000);
     book(&mut rig, 2, 1, 11_000);
     run(&mut rig, 0, 7);
@@ -589,7 +589,7 @@ fn e2a_93_a_late_underflow_of_the_burst_before_does_not_cut_the_next_device_burs
     run(&mut rig, 7, 40);
     assert_eq!(underflow_notes(&rig.core), 0, "{:?}", lock(&rig.core.rec).rejected);
     assert_eq!(closing_sends(&rig.device).len(), 2, "A's close and B's own: {:?}", rig.device.calls());
-    assert_eq!(rig.device.transmitted(rig.clock.instant(11_000), 20_000), o::ramp(32, 20_000).into_iter().map(Some).collect::<Vec<_>>(), "{:?}", rig.device.calls());
+    assert_eq!(rig.device.transmitted(rig.clock.instant(11_000), 20_000), ramp(32, 20_000).into_iter().map(Some).collect::<Vec<_>>(), "{:?}", rig.device.calls());
 }
 
 #[test]
@@ -627,7 +627,7 @@ fn refusals_by_id(events: &EventCollector) -> Vec<(u64, String)> {
 fn ur_21_a_burst_time_that_does_not_fit_the_clock_is_refused_with_its_id_and_the_next_booking_is_served() {
     // RM-22, UR-21 (#95): a burst at 2^62 samples (its instant passes i64::MAX), a repeat there, a target whose lead overflows and a
     // burst whose end passes i64::MAX are each refused at receipt with their ids and book nothing; a finite burst received after them is accepted and plays.
-    let mut rig = switch_rig(vec![o::ramp(5, 200)]);
+    let mut rig = switch_rig(vec![ramp(5, 200)]);
     book(&mut rig, 1, 0, 1 << 62);
     book_with(&mut rig.control, &rig.core, 2, 0, rig.clock, 1 << 62, &rig.waves[0], true, LatePolicy::SendAsapAndFlag, BTreeMap::new());
     book(&mut rig, 3, 0, i64::MIN);
@@ -644,7 +644,7 @@ fn ur_21_a_burst_time_that_does_not_fit_the_clock_is_refused_with_its_id_and_the
     book(&mut rig, 5, 0, 10_000);
     assert!(refusals_by_id(&rig.events).is_empty(), "the next booking is accepted: {:?}", lock(&rig.core.rec).rejected);
     run(&mut rig, 0, 20);
-    assert_eq!(rig.device.transmitted(rig.clock.instant(10_000), 200), o::ramp(5, 200).into_iter().map(Some).collect::<Vec<_>>(), "{:?}", rig.device.calls());
+    assert_eq!(rig.device.transmitted(rig.clock.instant(10_000), 200), ramp(5, 200).into_iter().map(Some).collect::<Vec<_>>(), "{:?}", rig.device.calls());
     assert_eq!(rows(&rig).len(), 1, "only the served burst is recorded: {:?}", rows(&rig));
 }
 
@@ -668,7 +668,7 @@ fn ur_26_a_stop_whose_bound_does_not_fit_the_clock_is_refused_with_its_id_and_ch
     // none reaches the owner. The rig's clock cannot hold a device time past i64::MAX / 5 (its host rescale overflows), so the horizon
     // `at + tx_in_flight` cannot pass i64::MAX here; the stream's clock is replaced by one of 2^61 root ticks a sample (the registry caps a
     // real one lower), whose bound's instant does. uhd-control goes on: a second Stop is refused alike.
-    let mut rig = switch_rig(vec![o::ramp(5, 200)]);
+    let mut rig = switch_rig(vec![ramp(5, 200)]);
     lock(&rig.core.streams).stream_mut(stream_key(Dir::Tx, 0)).clock = Some(Clock { n: 1 << 61, ..rig.clock });
     at(&rig, 3 * MS);
     stop_receipt(&mut rig);

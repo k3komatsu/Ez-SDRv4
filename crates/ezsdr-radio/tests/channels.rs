@@ -522,8 +522,11 @@ fn rm_29_the_layout_description_builds_the_stream_tree() {
             .map(|(id, kind)| (id.to_owned(), kind.to_owned()))
     );
     let ports: Vec<&str> = tree.ports.iter().map(|port| port.name.as_str()).collect();
-    assert_eq!(ports, ["rx0", "rx1", "rx2"]);
-    assert!(tree.ports.iter().all(|port| port.contract.as_str() == "ezsdr.stream.cf32"));
+    assert_eq!(ports, ["rx0", "rx0_sc16", "rx1", "rx1_sc16", "rx2", "rx2_sc16"]);
+    assert_eq!(
+        tree.ports.iter().map(|port| port.contract.as_str()).collect::<Vec<_>>(),
+        ["ezsdr.stream.cf32", "ezsdr.stream.sc16", "ezsdr.stream.cf32", "ezsdr.stream.sc16", "ezsdr.stream.cf32", "ezsdr.stream.sc16"]
+    );
     assert!(tree.children.iter().all(|child| child.capabilities.is_empty() && child.ports.is_empty() && !child.shareable));
     assert!(tree.children.iter().all(|child| child.memory_domains.is_empty()));
     assert_eq!(tree.memory_domains, [domain]);
@@ -595,7 +598,7 @@ fn rm_29_the_ideal_layout_builds_its_tree_and_defaults() {
     let children: Vec<&str> = tree.children.iter().map(|child| child.id.path()).collect();
     assert_eq!(children, ["dev/rx/s0", "dev/rx/s1", "dev/rx/s2", "dev/tx/s0"]);
     let ports: Vec<&str> = tree.ports.iter().map(|port| port.name.as_str()).collect();
-    assert_eq!(ports, ["rx0", "rx1", "rx2"]);
+    assert_eq!(ports, ["rx0", "rx0_sc16", "rx1", "rx1_sc16", "rx2", "rx2_sc16"]);
     assert_eq!(description.profile.name, "ideal");
     let capability = |name: &str| tree.capabilities.get(&key(name)).unwrap_or_else(|| panic!("{name}"));
     // No grid, and every integer hertz.
@@ -1204,4 +1207,57 @@ fn rm_04_a_layout_s_counts_are_the_description_s_channels_in_each_direction() {
     assert_eq!(ideal.counts(), (2, 5));
     let description = Description::new(&ideal, 2_000, &terms());
     assert_eq!((description.rx.len(), description.tx.len()), ideal.counts());
+}
+
+#[test]
+fn n74_s2_the_tree_declares_both_views() {
+    // RM-2, RM-29: every receive stream has two ports in order, `rx<k>` (cf32) then `rx<k>_sc16` (sc16), all outbound; a layout with no receive stream has none; no stream child has a port.
+    let layout = channels::ideal_from_selector(&selector(&[("rx", Value::from(3_i64)), ("tx", Value::from(1_i64))])).unwrap();
+    let tree = Description::new(&layout, 2_000, &terms()).tree(&ResourceId::parse("dev").unwrap(), MemoryDomainId::local(7));
+    let ports: Vec<(&str, &str)> = tree.ports.iter().map(|port| (port.name.as_str(), port.contract.as_str())).collect();
+    assert_eq!(
+        ports,
+        [
+            ("rx0", "ezsdr.stream.cf32"),
+            ("rx0_sc16", "ezsdr.stream.sc16"),
+            ("rx1", "ezsdr.stream.cf32"),
+            ("rx1_sc16", "ezsdr.stream.sc16"),
+            ("rx2", "ezsdr.stream.cf32"),
+            ("rx2_sc16", "ezsdr.stream.sc16"),
+        ]
+    );
+    assert!(tree.ports.iter().all(|port| port.direction == ezsdr_kernel::contract::PortDirection::Out));
+    assert!(tree.children.iter().all(|child| child.ports.is_empty()));
+    let transmit_only = channels::ideal_from_selector(&selector(&[("rx", Value::from(0_i64)), ("tx", Value::from(2_i64))])).unwrap();
+    assert!(Description::new(&transmit_only, 2_000, &terms()).tree(&ResourceId::parse("dev").unwrap(), MemoryDomainId::local(7)).ports.is_empty());
+}
+
+#[test]
+fn n74_s2_rx_port_names_map_to_stream_and_view() {
+    // RM-2: a port name is exactly `rx<k>` or `rx<k>_sc16` with `k` canonical decimal and below the stream count; anything else is no view, and `rx_port` is its inverse.
+    use channels::{RxView, rx_port, rx_view_of};
+    assert_eq!(rx_view_of("rx2_sc16", 3), Some((2, RxView::Sc16)));
+    assert_eq!(rx_view_of("rx2", 3), Some((2, RxView::Cf32)));
+    assert_eq!(rx_view_of("rx0", 1), Some((0, RxView::Cf32)));
+    for name in ["rx3", "rx3_sc16", "rx01", "rx01_sc16", "rx_sc16", "rx", "rx0_", "rx0_sc8", "rx0_SC16", "rx0_sc16x", "rx0_sc16_sc16", "rx+0", "rx 0", "RX0", "", "tx", "tx0", "rx-1"] {
+        assert_eq!(rx_view_of(name, 3), None, "`{name}`");
+    }
+    assert_eq!(rx_view_of("rx1", 10), Some((1, RxView::Cf32)), "`rx1` is not `rx10`");
+    assert_eq!(rx_view_of("rx10", 10), None);
+    assert_eq!(rx_view_of("rx10", 11), Some((10, RxView::Cf32)));
+    for k in 0..=12 {
+        assert_eq!(rx_view_of(&rx_port(k, RxView::Cf32), 13), Some((k, RxView::Cf32)));
+        assert_eq!(rx_view_of(&rx_port(k, RxView::Sc16), 13), Some((k, RxView::Sc16)));
+        assert_eq!(rx_port(k, RxView::Sc16), format!("rx{k}_sc16"));
+        assert_eq!(rx_view_of(&rx_port(k, RxView::Sc16), k), None, "k must be below the count");
+    }
+}
+
+#[test]
+fn n74_s2_each_view_has_its_contract_and_bytes_per_sample() {
+    // RM-2, SC-4: the cf32 view is 8 B per sample and the sc16 view 4 B; both Providers size their pools and blocks from these two numbers, and the capture Sink reads a view at its contract's stride, so
+    // a wrong number here shows in no file: only in the byte length of a block (which the Providers' tests bound from below).
+    use channels::RxView;
+    assert_eq!((RxView::Cf32.contract().as_str(), RxView::Cf32.bytes_per_sample()), ("ezsdr.stream.cf32", 8));
+    assert_eq!((RxView::Sc16.contract().as_str(), RxView::Sc16.bytes_per_sample()), ("ezsdr.stream.sc16", 4));
 }

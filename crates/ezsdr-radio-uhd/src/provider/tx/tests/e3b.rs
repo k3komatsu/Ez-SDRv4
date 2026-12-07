@@ -62,7 +62,7 @@ fn dev_recovering(tx: &Tx) -> bool {
 }
 
 fn poke_open_device(tx: &mut Tx, first: i64, next: i64, tail: bool) {
-    tx.chain().open_device_burst(first, next, tail.then_some(Tail { samples: [[0.25, 0.0]; TX_CHANNELS_MAX], channels: 1 }));
+    tx.chain().open_device_burst(first, next, tail.then_some(Tail { samples: [[8192, 0]; TX_CHANNELS_MAX], channels: 1 }));
 }
 
 fn poke_front(tx: &mut Tx, clock: Clock, sample: i64) {
@@ -945,8 +945,8 @@ fn e3b_c5_receipts_by_provider_uhd_column() {
     let p = params();
     for row in o::FRONT_RECEIPTS {
         for &(offset, len, want) in row.probes {
-            let mut waves: Vec<Vec<Iq>> = row.bookings.iter().enumerate().map(|(i, &(_, len))| o::ramp(i as u8 + 1, len.unwrap_or(100) as usize)).collect();
-            waves.push(o::ramp(60, len as usize));
+            let mut waves: Vec<Vec<Iq>> = row.bookings.iter().enumerate().map(|(i, &(_, len))| ramp(i as u8 + 1, len.unwrap_or(100) as usize)).collect();
+            waves.push(ramp(60, len as usize));
             let mut rig = switch_rig(waves);
             for (i, &(at, booked)) in row.bookings.iter().enumerate() {
                 let k = row.start(0, at);

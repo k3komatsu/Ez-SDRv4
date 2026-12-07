@@ -238,7 +238,7 @@ STUB
     # the foreground script; the subshell execs the script, so `$!` is the script's PID and only it is signalled (the container is the script's to stop).
     printf 'yes\n' >"$tmp/yes"
     start() { # $1 = out file, $2 = bound; STUB_LATE is passed on
-        exec env PATH="$tmp/bin:$PATH" EZSDR_T200_BARE_RUNS=3 EZSDR_T200_BARE_SECONDS=1 EZSDR_T200_BARE_BOUND="$2" ${STUB_LATE:+STUB_LATE=1} bash "${BASH_SOURCE[0]}" addr=none "$tmp/logs-$1" lbl
+        exec env --default-signal=HUP,INT,QUIT,TERM PATH="$tmp/bin:$PATH" EZSDR_T200_BARE_RUNS=3 EZSDR_T200_BARE_SECONDS=1 EZSDR_T200_BARE_BOUND="$2" ${STUB_LATE:+STUB_LATE=1} bash "${BASH_SOURCE[0]}" addr=none "$tmp/logs-$1" lbl
     }
     norm() { sed 's/-[0-9]*-1/-PID-1/'; }
     # The script runs in a job of its own, its pid in PID, with a bound (600 s) past BACKSTOP, so a stall cannot expire the run before the signal arrives. $2 = STUB_LATE.

@@ -7,10 +7,10 @@ use ezsdr_radio::payloads::RxOverflowCause;
 use ezsdr_radio::rx_link::{Discards, LossReport, REASON, Refused, lost_before, refusal};
 
 /// The one refusal text RM-38, MR-7 and UR-12 quote.
-const REASON_TEXT: &str = "RM-38: a Block link must be its receive port's only link";
+const REASON_TEXT: &str = "RM-38: a Block link must be its receive stream's only link";
 
 #[test]
-fn rm_38_a_block_link_must_be_its_ports_only_link() {
+fn rm_38_a_block_link_must_be_its_streams_only_link() {
     assert_eq!(REASON, REASON_TEXT, "the literal both Providers put in `prepare`'s refusal");
     assert_eq!(refusal(&[]), None, "no link");
     assert_eq!(refusal(&[BackPressure::Block]), None, "a sole `Block` link");

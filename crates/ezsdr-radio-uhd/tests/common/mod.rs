@@ -34,6 +34,9 @@ use serde_json::{Value as Json, json};
 mod watchdog;
 pub use watchdog::infra::{creation_limit, infra, rig_delay, timing};
 pub use watchdog::watch;
+/// A cf32 sample for the analysis helpers (#74 S3b): the device boundary carries `Iq` (sc16 codes), the analysis works on cf32.
+pub type Cf32 = [f32; 2];
+
 pub mod bench1115;
 pub mod bundle;
 pub mod c7;
@@ -51,6 +54,7 @@ pub mod mt3_tail;
 pub mod mt3_two;
 pub mod n47;
 pub mod n47s5;
+pub mod n74smoke;
 pub mod observations;
 pub mod pps;
 pub mod probe_device;
@@ -59,6 +63,7 @@ pub mod rig;
 pub mod run;
 pub mod s4bench;
 pub mod s9bench;
+pub mod sc16;
 pub mod set_time;
 pub mod tone;
 pub mod two;
@@ -414,13 +419,14 @@ pub fn transmit_waveform(n: usize) -> (Vec<u8>, ArtifactRef) {
 
 /// The samples of `transmit_waveform`, for a probe that compares what it receives with them.
 pub fn transmit_samples(n: usize) -> Vec<(f32, f32)> {
-    let samples: Vec<(f32, f32)> = pn(n).into_iter().map(|(re, im)| (re * 0.875, im * 0.875)).collect();
+    let samples = sc16::snap(&pn(n).into_iter().map(|(re, im)| (re * 0.875, im * 0.875)).collect::<Vec<_>>());
     assert!(samples.iter().all(|(re, im)| re.hypot(*im) <= 0.5), "bench.md RF safety: a transmit waveform's magnitude is at most 0.5");
     samples
 }
 
 pub fn tone(n: usize) -> Vec<(f32, f32)> {
-    (0..n).map(|i| (0.25 + 0.5 * (i as f32 / n as f32), -0.125)).collect()
+    // A ramp of grid values (codes 8 192 up to 24 576, then the imaginary code -4 096): what the Provider sends is what it was given.
+    (0..n).map(|i| (sc16::g(8_192 + (16_384 * i / n) as i16), sc16::g(-4_096))).collect()
 }
 
 /// A Run's Assembly as the server's catalogue builds one (EA-7): the radio, the
@@ -900,7 +906,7 @@ pub fn pn(n: usize) -> Vec<(f32, f32)> {
     (0..n)
         .map(|_| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let bit = |b: u32| if state >> b & 1 == 1 { 0.4 } else { -0.4 };
+            let bit = |b: u32| if state >> b & 1 == 1 { sc16::g(13_107) } else { -sc16::g(13_107) };
             (bit(30), bit(29))
         })
         .collect()
@@ -1093,7 +1099,10 @@ pub fn rehearse_txrx_and_repeat(device: Arc<dyn Device>, exact: bool) -> (Manife
     let inputs = BTreeMap::from([(waveform.hash.clone(), bytes.clone())]);
     let heard = captured(spec_run(&burst, &bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false), device.clone(), inputs.clone()));
     require_stream_timing(&heard, "B6 single-burst loopback", true);
+    // The finite burst's own acknowledgement (a Run that drops every report has no fault), and a capture of codes' values (#74 S3c).
+    assert!(n74smoke::acks(&heard, 10_000, wave.len(), 1e6) >= 1, "the finite burst's BurstAck never arrived: async {}", section(&heard, "async"));
     let samples = read_capture(&capture_of(&heard, "rec"), 1).remove(0);
+    sc16::assert_on_grid(&samples, "B6 burst");
     if !exact {
         diagnose("B6 burst", &samples, &wave);
     }
@@ -1109,6 +1118,7 @@ pub fn rehearse_txrx_and_repeat(device: Arc<dyn Device>, exact: bool) -> (Manife
     let looped = captured(spec_run(&repeat, &bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false), device, inputs));
     require_stream_timing(&looped, "B6 repeat loopback", true);
     let samples = read_capture(&capture_of(&looped, "rec"), 1).remove(0);
+    sc16::assert_on_grid(&samples, "B6 repeat");
     if !exact {
         diagnose("B6 repeat", &samples, &wave);
     }

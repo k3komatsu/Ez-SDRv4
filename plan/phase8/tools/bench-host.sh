@@ -58,6 +58,11 @@ fi
 
 if ((APPLY)); then
     [[ $(id -u) == 0 ]] || fail '--apply requires root (use sudo)'
+    # An administratively down link reads no carrier (EINVAL), so the carrier check below would refuse a cabled port: bring it up first (bench 2026-12-07).
+    if ! cat "/sys/class/net/$NIC/carrier" >/dev/null 2>&1; then
+        ip link set dev "$NIC" up || fail "could not bring $NIC up"
+        for _ in {1..50}; do [[ $(cat "/sys/class/net/$NIC/carrier" 2>/dev/null) == 1 ]] && break; sleep 0.1; done
+    fi
 fi
 
 CARRIER=$(cat "/sys/class/net/$NIC/carrier" 2>/dev/null || true)

@@ -53,8 +53,9 @@ fn v61_02_capture_starts_at_the_requested_sample_index() {
     assert!(matches!(entry.outcome, Outcome::Admitted { .. }));
     let manifest = support::end_session(run, clock, T0 + 50_000_000);
     let samples = rig::read_capture(artifact(&manifest, "rec", 0), 1);
-    assert_eq!(samples[0][0].0, 12_345.0 / 65_536.0);
-    assert_eq!(samples[0][99].0, 12_444.0 / 65_536.0);
+    // The ramp is on the device's lattice (MR-13): D(k) = k * fl32(1/32767), 12 345 * 0x38000100 = 0x3ec0e582 and 12 444 * 0x38000100 = 0x3ec27185 (numpy float32); the imaginary part is D(0).
+    assert_eq!((samples[0][0].0.to_bits(), samples[0][0].1.to_bits()), (0x3ec0_e582, 0));
+    assert_eq!(samples[0][99].0.to_bits(), 0x3ec2_7185);
 }
 
 #[test]

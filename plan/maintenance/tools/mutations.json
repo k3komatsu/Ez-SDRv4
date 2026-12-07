@@ -159,8 +159,8 @@
   "id": "F03",
   "name": "the zero case's message advises naming a recorder",
   "file": "python/ezsdr/session.py",
-   "old": "receive port {port_name} in the Session's profile\")",
-   "new": "receive port {port_name} in the Session's profile; submit sink.capture naming one\")",
+   "old": "{port_name}_sc16 in the Session's profile\")",
+   "new": "{port_name}_sc16 in the Session's profile; submit sink.capture naming one\")",
   "python": "test_easy_api.RecorderChoice.test_ea_17_capture_needs_exactly_one_recorder"
  },
  {
@@ -2016,8 +2016,8 @@
   "id": "J199",
   "name": "HD-10 (spec 27 §3): RunResult.capture returns any artifact under the output, not its own capture",
   "file": "python/ezsdr/session.py",
-  "old": "            if artifact[\"id\"] == output:\n                _whole_capture(artifact)",
-  "new": "            if True:\n                _whole_capture(artifact)",
+  "old": "            if artifact[\"id\"] == output:\n                _whole_capture(artifact, \"result.pieces(e.artifact)\")",
+  "new": "            if True:\n                _whole_capture(artifact, \"result.pieces(e.artifact)\")",
   "python": "test_easy_api.ChildCapture.test_run_result_capture_is_the_output_s_own_capture"
  },
  {
@@ -4147,7 +4147,7 @@
   "id": "P64",
   "name": "RM-29: every receive port is named rx",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "                    name: Ident::parse(&format!(\"rx{k}\")).expect(\"a receive port name\"),",
+  "old": "name: Ident::parse(&rx_port(k, view)).expect(\"a receive port name\"),",
   "new": "                    name: Ident::parse(\"rx\").expect(\"a receive port name\"),",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
@@ -4297,7 +4297,7 @@
   "id": "P124",
   "name": "a layout description declares one receive port named `rx` for every stream",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "                    name: Ident::parse(&format!(\"rx{k}\")).expect(\"a receive port name\"),",
+  "old": "name: Ident::parse(&rx_port(k, view)).expect(\"a receive port name\"),",
   "new": "                    name: Ident::parse(\"rx\").expect(\"a receive port name\"),",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
@@ -4577,8 +4577,8 @@
    "id": "P186",
    "name": "a receive stream with no link takes an untimed tune on its enable (MR-34)",
    "file": "crates/ezsdr-mock-radio/src/lib.rs",
-   "old": "        if self.rx[k].links.is_empty() { return; }",
-   "new": "        let _ = self.rx[k].links.is_empty();",
+   "old": "if !self.rx[k].linked() { return; }",
+   "new": "let _ = self.rx[k].linked();",
    "crate": "ezsdr-mock-radio",
    "test_bin": "mock_layout",
    "filter": "mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune"
@@ -5571,8 +5571,8 @@
   "id": "P438",
   "name": "every receive link lands on stream 0 (UR-12, RM-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "                    links[k].push(link.clone());",
-  "new": "                    links[0].push(link.clone());",
+  "old": "channels::RxView::Cf32 => links[k].push(link.clone()),",
+  "new": "channels::RxView::Cf32 => links[0].push(link.clone()),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_12_a_layout_declares_and_starts_every_stream"
@@ -5704,7 +5704,7 @@
   "id": "P461",
   "name": "`arm` opens a receive stream whose port has no link (UR-13, RM-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "            if stream.channels.is_empty() || core.links(stream.k).is_empty() {",
+  "old": "if stream.channels.is_empty() || !core.linked(stream.k) {",
   "new": "            if stream.channels.is_empty() {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -5795,8 +5795,8 @@
   "id": "P475",
   "name": "every receive stream publishes to stream 0's links (UR-17, RM-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "                    for link in self.core.links(self.k) {",
-  "new": "                    for link in self.core.links(0) {",
+  "old": "publish_view(&self.core, header.clone(), bytes, RxView::Cf32, self.core.links(self.k))",
+  "new": "publish_view(&self.core, header.clone(), bytes, RxView::Cf32, self.core.links(0))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_12_a_layout_declares_and_starts_every_stream"
@@ -6006,9 +6006,9 @@
   },
   {
    "id": "P529",
-   "name": "the default capture feed uses receive port rx0 (EA-9)",
+   "name": "the default capture feed uses receive port rx0_sc16 (EA-9, #74)",
    "file": "crates/ezsdr-server/src/catalogue.rs",
-   "old": "                \"feed\": { \"port\": { \"component\": \"radio\", \"port\": \"rx0\" }, \"policy\": \"drop_oldest\", \"capacity\": 64 }",
+   "old": "                \"feed\": { \"port\": { \"component\": \"radio\", \"port\": \"rx0_sc16\" }, \"policy\": \"drop_oldest\", \"capacity\": 64 }",
    "new": "                \"feed\": { \"port\": { \"component\": \"radio\", \"port\": \"rx\" }, \"policy\": \"drop_oldest\", \"capacity\": 64 }",
    "crate": "ezsdr-server",
    "test_bin": "protocol",
@@ -6016,9 +6016,9 @@
   },
   {
    "id": "P530",
-   "name": "the default link originates at receive port rx0 (EA-9)",
+   "name": "the default link originates at receive port rx0_sc16 (EA-9, #74)",
    "file": "crates/ezsdr-server/src/catalogue.rs",
-   "old": "                \"from\": { \"component\": \"radio\", \"port\": \"rx0\" },",
+   "old": "                \"from\": { \"component\": \"radio\", \"port\": \"rx0_sc16\" },",
    "new": "                \"from\": { \"component\": \"radio\", \"port\": \"rx\" },",
    "crate": "ezsdr-server",
    "test_bin": "protocol",
@@ -6352,8 +6352,8 @@
     "id": "P336",
     "name": "the layout's receive port is not `rx0` (UR-12, RM-29)",
     "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-    "old": "                    let Some(k) = (0..rx_count).find(|k| self.description.rx_port(*k) == port) else {",
-    "new": "                    let Some(k) = (0..rx_count).find(|_| port == \"rx0\").map(|_| 0) else {",
+    "old": "let Some((k, view)) = channels::rx_view_of(port, rx_count) else {",
+    "new": "let Some((k, view)) = channels::rx_view_of(port, rx_count).filter(|_| port == \"rx0\").map(|(_, view)| (0, view)) else {",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "fake",
     "filter": "ur_12_a_layout_declares_and_starts_every_stream"
@@ -6624,8 +6624,8 @@
   "id": "T43",
   "name": "UR-17: a block's bytes take the sample index as the channel",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "                        write_cf32(buffer, n, c, i, sample[0], sample[1]);",
-  "new": "                        write_cf32(buffer, n, i, c, sample[0], sample[1]);",
+  "old": "write_cf32(buffer, n, c, i, dequantize(sample[0]), dequantize(sample[1]));",
+  "new": "                        write_cf32(buffer, n, i, c, dequantize(sample[0]), dequantize(sample[1]));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_a_block_s_channels_are_planar_cf32"
@@ -6645,8 +6645,8 @@
   "id": "T45",
   "name": "UR-17: a block's bytes write every sample index at 0",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "                        write_cf32(buffer, n, c, i, sample[0], sample[1]);",
-  "new": "                        write_cf32(buffer, n, c, 0, sample[0], sample[1]);",
+  "old": "write_cf32(buffer, n, c, i, dequantize(sample[0]), dequantize(sample[1]));",
+  "new": "                        write_cf32(buffer, n, c, 0, dequantize(sample[0]), dequantize(sample[1]));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_a_block_s_channels_are_planar_cf32"
@@ -11577,7 +11577,7 @@
       "id": "P153",
       "name": "a receive stream without a link still publishes a block after start_rx",
       "file": "crates/ezsdr-mock-radio/src/lib.rs",
-      "old": "        if self.rx[k].links.is_empty() { return None; }",
+      "old": "if !self.rx[k].linked() { return None; }",
       "new": "        // linkless streams have no receive output",
       "crate": "ezsdr-mock-radio",
       "test_bin": "mock_layout",
@@ -20914,7 +20914,7 @@
   "id": "B1115-50",
   "name": "bench 2026-11-15 probes: a zero-median quantised noise has no floor (burst_onset)",
   "file": "crates/ezsdr-radio-uhd/tests/common/bench1115.rs",
-  "old": "sorted[sorted.len() / 2].max(SC16_LSB)",
+  "old": "sorted[sorted.len() / 2].max(sc16_lsb())",
   "new": "sorted[sorted.len() / 2]",
   "scope": "pub fn burst_onset",
   "crate": "ezsdr-radio-uhd",
@@ -25621,7 +25621,7 @@
   "id": "BT1-39",
   "name": "the close is one sample, not the Module's two (C6 trial)",
   "file": "crates/ezsdr-radio-uhd/tests/common/mt3_tail.rs",
-  "old": "[wave[wave.len() - 1], [0.0, 0.0]]",
+  "old": "[wave[wave.len() - 1], [0, 0]]",
   "new": "[wave[wave.len() - 1]]",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -26661,8 +26661,8 @@
   "id": "S4A-30",
   "name": "MockRadio's receive test pattern `ramp` has a head (MR-13, MR-35, stage 4a)",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "let sample = (first as u64 + index as u64) % 65_536;",
-  "new": "let sample = if first + (index as i64) < head_until { 0 } else { (first as u64 + index as u64) % 65_536 };",
+  "old": "ramp_code(first + index as i64, channel)",
+  "new": "ramp_code(if first + (index as i64) < head_until { 0 } else { first + index as i64 }, channel)",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "s4a_the_head_is_only_on_the_x3xx_signal_path"
@@ -31564,7 +31564,7 @@
   "new": "(!policies.is_empty() && policies.contains(&BackPressure::Block)).then_some(REASON)",
   "crate": "ezsdr-radio",
   "test_bin": "rx_link",
-  "filter": "rm_38_a_block_link_must_be_its_ports_only_link"
+  "filter": "rm_38_a_block_link_must_be_its_streams_only_link"
  },
  {
   "id": "N126-R02",
@@ -31574,7 +31574,7 @@
   "new": "policies.iter().all(|policy| *policy == BackPressure::Block)",
   "crate": "ezsdr-radio",
   "test_bin": "rx_link",
-  "filter": "rm_38_a_block_link_must_be_its_ports_only_link"
+  "filter": "rm_38_a_block_link_must_be_its_streams_only_link"
  },
  {
   "id": "N126-R03",
@@ -31630,11 +31630,11 @@
   "id": "N126-U01",
   "name": "a `Block` link on a receive port is refused even alone (the refusal RM-38 removed)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "if let Some(reason) = ezsdr_radio::rx_link::refusal(&port.iter().map(|link| link.policy()).collect::<Vec<BackPressure>>()) {",
-  "new": "if let Some(reason) = ezsdr_radio::rx_link::refusal(&port.iter().map(|link| link.policy()).collect::<Vec<BackPressure>>()).or_else(|| port.iter().any(|link| link.policy() == BackPressure::Block).then_some(\"UR-12: a device cannot wait for a Block link\")) {",
+  "old": "if let Some(reason) = ezsdr_radio::rx_link::refusal(&cf32.iter().chain(sc16).map(|link| link.policy()).collect::<Vec<BackPressure>>()) {",
+  "new": "if let Some(reason) = ezsdr_radio::rx_link::refusal(&cf32.iter().chain(sc16).map(|link| link.policy()).collect::<Vec<BackPressure>>()).or_else(|| cf32.iter().any(|link| link.policy() == BackPressure::Block).then_some(\"UR-12: a device cannot wait for a Block link\")) {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
-  "filter": "ur_12_a_block_link_must_be_its_ports_only_link"
+  "filter": "ur_12_a_block_link_must_be_its_streams_only_link"
  },
  {
   "id": "N126-U02",
@@ -31760,8 +31760,8 @@
   "id": "N126-U09",
   "name": "a discarded block is counted in rx_blocks and rx_samples",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "if !full {\n                        self.core.stat(\"rx_blocks\", 1);",
-  "new": "if true {\n                        self.core.stat(\"rx_blocks\", 1);",
+  "old": "if built && !full {\n                self.core.stat(\"rx_blocks\", 1);",
+  "new": "if true {\n                self.core.stat(\"rx_blocks\", 1);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_a_full_block_link_discards_and_the_next_block_carries_the_gap"
@@ -31870,8 +31870,8 @@
   "id": "N126-U17",
   "name": "a block's RX_OVERFLOW is handed to the sink before the block is published (UR-20): a duplicate emission inserted at the publish loop",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "                    let block = Arc::new(block);\n                    for link in self.core.links(self.k) {",
-  "new": "                    let block = Arc::new(block);\n                    if let Some(payload) = stream.carry.loss.and_then(|report| report.payload()) {\n                        emit_overflow(&self.core, self.k, TimePoint::new(clock.domain, stream.carry.loss.expect(\"a loss report\").first), &payload);\n                    }\n                    for link in self.core.links(self.k) {",
+  "old": "let (mut full, mut built, mut refused) = (false, false, None);",
+  "new": "let (mut full, mut built, mut refused) = (false, false, None); if let Some(payload) = stream.carry.loss.and_then(|report| report.payload()) { emit_overflow(&self.core, self.k, TimePoint::new(clock.domain, stream.carry.loss.expect(\"a loss report\").first), &payload); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_20_the_overflow_follows_the_publish_of_the_block_that_carries_it"
@@ -36118,8 +36118,8 @@
   "id": "N97-9",
   "name": "EA-17 one channel of bytes keeps its channel axis",
   "file": "python/ezsdr/session.py",
-  "old": "    if channels != 1:\n        if _out is None:",
-  "new": "    if True:\n        if _out is None:",
+  "old": "    row = _decode(data, 0, n, 1, bps)[:, 0]",
+  "new": "    row = _decode(data, 0, n, 1, bps)",
   "python": "test_easy_api.SampleValidity.test_ea_17_a_channel_count_decides_the_copy"
  },
  {
@@ -38470,8 +38470,8 @@
   "id": "N73S4-2",
   "name": "S4 the pre-send check ignores the stream's channels",
   "file": "python/ezsdr/session.py",
-  "old": "need = n * channels * 8",
-  "new": "need = n * 8",
+  "old": "need = n * channels * bps",
+  "new": "need = n * bps",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_over_the_memory_is_refused_before_it_is_sent"
  },
  {
@@ -38502,7 +38502,7 @@
   "id": "N73S4-6",
   "name": "S4 RunResult.capture reads before it judges the capture whole",
   "file": "python/ezsdr/session.py",
-  "old": "                _whole_capture(artifact)\n                return self._session._read_capture(",
+  "old": "                _whole_capture(artifact, \"result.pieces(e.artifact)\")\n                return self._session._read_capture(",
   "new": "                return self._session._read_capture(",
   "python": "test_capture_memory.WholeCapture.test_ea_17_a_partial_run_result_capture_is_refused_before_its_read"
  },
@@ -38542,8 +38542,8 @@
   "id": "N73S4-13",
   "name": "S4 a run's bytes are counted for one channel",
   "file": "python/ezsdr/session.py",
-  "old": "offset += (stop - begin) * channels * 8",
-  "new": "offset += (stop - begin) * 8",
+  "old": "offset += (stop - begin) * channels * bps",
+  "new": "offset += (stop - begin) * bps",
   "python": "test_capture_memory.Pieces.test_ea_17_pieces_are_the_runs_between_gaps_and_between_clocks"
  },
  {
@@ -38636,18 +38636,18 @@
  },
  {
   "id": "N73S4-25",
-  "name": "S4 a multi-channel result allocates its array after the read",
+  "name": "S4 a result allocates its array (sc16 at any channel count, cf32 for several) after the read",
   "file": "python/ezsdr/session.py",
-  "old": "        out = None if channels == 1 else np.empty((channels, int(artifact[\"size_bytes\"]) // (8 * channels)), dtype=np.complex64)\n        return samples(self._read_into(artifact), artifact, out)",
-  "new": "        buffer = self._read_into(artifact)\n        out = None if channels == 1 else np.empty((channels, int(artifact[\"size_bytes\"]) // (8 * channels)), dtype=np.complex64)\n        return samples(buffer, artifact, out)",
+  "old": "        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        return samples(self._read_into(artifact), artifact, out, sc16=bps == SC16_BYTES)",
+  "new": "        buffer = self._read_into(artifact)\n        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        return samples(buffer, artifact, out, sc16=bps == SC16_BYTES)",
   "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_a_multi_channel_capture_to_be_read"
  },
  {
   "id": "N73S4-26",
-  "name": "S4 pieces allocates its multi-channel arrays after the read",
+  "name": "S4 pieces allocates its arrays (sc16 at any channel count, cf32 for several) after the read",
   "file": "python/ezsdr/session.py",
-  "old": "outs = [None if channels == 1 else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read\n        buffer = self._read_into(artifact)",
-  "new": "buffer = self._read_into(artifact)\n        outs = [None if channels == 1 else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]",
+  "old": "outs = [None if channels == 1 and bps == CF32_BYTES else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read\n        buffer = self._read_into(artifact)",
+  "new": "buffer = self._read_into(artifact)\n        outs = [None if channels == 1 and bps == CF32_BYTES else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]",
   "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_the_pieces_of_a_capture_to_be_read"
  },
  {
@@ -39284,5 +39284,1669 @@
    "old": "_close_quietly(self._connection)\n            self._finalizer.detach()",
    "new": "self._finalizer.detach()\n            _close_quietly(self._connection)",
    "python": "test_run.RunOwnership.test_an_interrupted_close_leaves_the_next_one_able_to_wait"
+ },
+ {
+  "id": "N74S1-1",
+  "name": "#74: Q rounds half away from zero instead of to even",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "rounded(x) as i16",
+  "new": "(x * 32767.0).round() as i16",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_q_rounds_ties_to_even"
+ },
+ {
+  "id": "N74S1-2",
+  "name": "#74: Q scales by 32768 instead of 32767",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "x * 32767.0",
+  "new": "x * 32768.0",
+  "scope": "fn rounded(x: f32) -> f32",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_q_inverts_d_on_every_code"
+ },
+ {
+  "id": "N74S1-3",
+  "name": "#74: Q wraps instead of saturating at the i16 bounds",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "rounded(x) as i16",
+  "new": "rounded(x) as i32 as i16",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_q_saturates_and_maps_zero_and_nan"
+ },
+ {
+  "id": "N74S1-4",
+  "name": "#74: D scales by 1/32768 instead of UHD's 1/32767",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "(1.0f64 / 32767.0) as f32",
+  "new": "(1.0f64 / 32768.0) as f32",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_d_is_the_uhd_formula_bitwise"
+ },
+ {
+  "id": "N74S1-5",
+  "name": "#74: quantize_into does not delegate to quantize",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "*d = quantize(s);",
+  "new": "*d = 0;",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_slice_forms_equal_the_scalar_forms_and_refuse_unequal_lengths"
+ },
+ {
+  "id": "N74S1-6",
+  "name": "#74: dequantize_into does not delegate to dequantize",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "*d = dequantize(s);",
+  "new": "*d = 0.0;",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_slice_forms_equal_the_scalar_forms_and_refuse_unequal_lengths"
+ },
+ {
+  "id": "N74S3-FMT-RX",
+  "name": "#74 S3: the receive open names `fc32` as its cpu format",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "let (cpu, otw, empty) = Self::stream_formats()?;",
+  "new": "let (cpu, otw, empty) = (cstring(\"fc32\")?, cstring(OTW_FORMAT)?, cstring(\"\")?);",
+  "scope": "fn rx_open(&self, stream: usize, channels: &[usize]) -> Result<(), DeviceError>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_n74_stream_args_name_the_pairing_format",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N74S3-FMT-TX",
+  "name": "#74 S3: the transmit open names `fc32` as its cpu format",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "let (cpu, otw, empty) = Self::stream_formats()?;",
+  "new": "let (cpu, otw, empty) = (cstring(\"fc32\")?, cstring(OTW_FORMAT)?, cstring(\"\")?);",
+  "scope": "fn tx_open(&self, stream: usize, channels: &[usize]) -> Result<(), DeviceError>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_n74_stream_args_name_the_pairing_format",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N74S3-NATIVE-RXLEN",
+  "name": "#74 S3: a short native receive keeps one sample too many per channel",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "buffer.truncate(received);",
+  "new": "buffer.truncate(received + 1);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_n74_rx_recv_short_return_on_two_channels",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N74S3-NATIVE-TXPTR",
+  "name": "#74 S3: the native send's pointer for a channel is one sample past its slice (the channel swap is killed by the pointer-order test)",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "*pointer = samples.as_ptr().cast();",
+  "new": "*pointer = samples.as_ptr().wrapping_add(1).cast();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_n74_tx_send_reads_literal_sc16_bytes_of_two_channels",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N74S3-NATIVE-ACK-CHANNEL",
+  "name": "#74 S3: a native async report loses its channel position",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "Ok(Some(TxReport { code, tick, channel }))",
+  "new": "Ok(Some(TxReport { code, tick, channel: 0 }))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_n74_tx_async_reports_a_burst_ack_with_its_channel_position",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N74S3-NATIVE-ACK-CODE",
+  "name": "#74 S3: a native BURST_ACK event maps to another code",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "UHD_ASYNC_METADATA_EVENT_CODE_BURST_ACK => TxCode::BurstAck,",
+  "new": "UHD_ASYNC_METADATA_EVENT_CODE_BURST_ACK => TxCode::Other(event),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "uhd_n74_tx_async_reports_a_burst_ack_with_its_channel_position",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "N74S3-RXD",
+  "name": "#74 S3: the cf32 view of a received real part is the code as a float, not its dequantization",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "dequantize(sample[0]), dequantize(sample[1])",
+  "new": "sample[0] as f32, dequantize(sample[1])",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_the_cf32_view_is_dequantize_of_the_device_codes"
+ },
+ {
+  "id": "N74S3-RXSWAP",
+  "name": "#74 S3: the cf32 view swaps a sample's real and imaginary parts",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "dequantize(sample[0]), dequantize(sample[1])",
+  "new": "dequantize(sample[1]), dequantize(sample[0])",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_the_cf32_view_is_dequantize_of_the_device_codes"
+ },
+ {
+  "id": "N74S3-BOOKQ",
+  "name": "#74 S3: the booking rounds ties away from zero (the 32767 scale kept)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "ezsdr_hostmem::quantize(re)",
+  "new": "(re * 32767.0).round() as i16",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_21_n74_a_booking_quantizes_with_saturation_and_ties_to_even"
+ },
+ {
+  "id": "N74S3-BOOKSCALE",
+  "name": "#74 S3: the booking scales by 32768",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "ezsdr_hostmem::quantize(re)",
+  "new": "(re * 32768.0).round_ties_even() as i16",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_21_n74_a_booking_stores_q_of_every_component"
+ },
+ {
+  "id": "N74S3-BOOKSWAP",
+  "name": "#74 S3: the booking swaps a sample's real and imaginary codes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "[ezsdr_hostmem::quantize(re), ezsdr_hostmem::quantize(im)]",
+  "new": "[ezsdr_hostmem::quantize(im), ezsdr_hostmem::quantize(re)]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_21_n74_a_booking_stores_q_of_every_component"
+ },
+ {
+  "id": "N74S3-FLUSH",
+  "name": "#74 S3: the recovery flush's samples are not zeros",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "let zeros = [Iq::default(); 4];",
+  "new": "let zeros = [[1, 1]; 4];",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_22_n74_the_recovery_flush_sends_four_sc16_zeros"
+ },
+ {
+  "id": "N74S3-RAMP",
+  "name": "#74 S3: the Fake's idle ramp is half the lattice index",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "((t / rx_ratio).rem_euclid(65_536)) as u16 as i16",
+  "new": "((t / rx_ratio).rem_euclid(65_536) / 2) as u16 as i16",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "n74_s3_the_fake_delivers_its_idle_ramp_as_codes_and_the_view_is_their_dequantization"
+ },
+ {
+  "id": "N74S3-REC",
+  "name": "#74 S3: the Fake records channel 1's transmitted samples as zeros",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "tx_samples.entry(*chan).or_default().insert(start, (ratio, samples[..n].to_vec()));",
+  "new": "tx_samples.entry(*chan).or_default().insert(start, (ratio, if position == 1 { vec![[0, 0]; n] } else { samples[..n].to_vec() }));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_21_n74_the_fake_transmits_the_booked_codes_of_each_channel"
+ },
+ {
+  "id": "N74S3-SENDS",
+  "name": "#74 S3: the Fake's send trace keeps the first channel only",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "samples: samples.iter().map(|s| s[..n].to_vec()).collect()",
+  "new": "samples: samples.iter().take(1).map(|s| s[..n].to_vec()).collect()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_22_n74_the_recovery_flush_sends_four_sc16_zeros"
+ },
+{
+ "id": "N74S3-LVL-FLOOR",
+ "name": "#74 S3c: the level gate's floor is 0.6 dB",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "pub const LEVEL_FLOOR_DB: f64 = 0.5;",
+ "new": "pub const LEVEL_FLOOR_DB: f64 = 0.6;",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_books_the_floor_and_the_spread_factor"
+},
+{
+ "id": "N74S3-LVL-FLOOR-LO",
+ "name": "#74 S3c: the level gate's floor is 0.4 dB",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "pub const LEVEL_FLOOR_DB: f64 = 0.5;",
+ "new": "pub const LEVEL_FLOOR_DB: f64 = 0.4;",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_books_the_floor_and_the_spread_factor"
+},
+{
+ "id": "N74S3-LVL-FACTOR-HI",
+ "name": "#74 S3c: the level gate's tolerance is 4 x the spread",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "pub const LEVEL_SPREAD_FACTOR: f64 = 3.0;",
+ "new": "pub const LEVEL_SPREAD_FACTOR: f64 = 4.0;",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_books_the_floor_and_the_spread_factor"
+},
+{
+ "id": "N74S3-LVL-FACTOR-LO",
+ "name": "#74 S3c: the level gate's tolerance is 2 x the spread",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "pub const LEVEL_SPREAD_FACTOR: f64 = 3.0;",
+ "new": "pub const LEVEL_SPREAD_FACTOR: f64 = 2.0;",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_books_the_floor_and_the_spread_factor"
+},
+{
+ "id": "N74S3-LVL-CAP",
+ "name": "#74 S3c: a tolerance of exactly 3 dB is already INCONCLUSIVE",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "if tolerance > LEVEL_CAP_DB {",
+ "new": "if tolerance >= LEVEL_CAP_DB {",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_is_inconclusive_when_the_tolerance_passes_the_cap"
+},
+{
+ "id": "N74S3-LVL-CAP-HI",
+ "name": "#74 S3c: the level gate's cap is 4 dB",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "pub const LEVEL_CAP_DB: f64 = 3.0;",
+ "new": "pub const LEVEL_CAP_DB: f64 = 4.0;",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_is_inconclusive_when_the_tolerance_passes_the_cap"
+},
+{
+ "id": "N74S3-ACKS-FLUSH",
+ "name": "#74 S3c: acks counts a flush's BurstAck too",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "row[\"tx_flush\"] != true && row[\"code\"].as_str() == Some(\"BurstAck\")",
+ "new": "row[\"code\"].as_str() == Some(\"BurstAck\")",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "acks_counts_the_finite_bursts_own_ack_only"
+},
+{
+ "id": "N74S3-ACKS-CODE",
+ "name": "#74 S3c: acks counts the faults instead of the acknowledgements",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "row[\"code\"].as_str() == Some(\"BurstAck\")",
+ "new": "row[\"code\"].as_str() == Some(\"Underflow\")",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "acks_counts_the_finite_bursts_own_ack_only"
+},
+{
+ "id": "N74S3-GRID-ASSERT",
+ "name": "#74 S3c: the rehearsal's grid assertion lets one off-grid component pass",
+ "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+ "old": "assert!(report.off_grid == 0,",
+ "new": "assert!(report.off_grid <= 1,",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "assert_on_grid_fails_on_one_off_grid_component"
+},
+{
+ "id": "N74S3-GRID-COUNT",
+ "name": "#74 S3c: the grid check does not count an off-grid component",
+ "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+ "old": "report.off_grid += 1;",
+ "new": "report.off_grid += 0;",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "the_check_books_both_sides_of_its_boundary"
+},
+{
+ "id": "N74S3-RUN-TRIALS",
+ "name": "#74 S3c: nine trials are accepted",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "if trials < MIN_TRIALS {",
+ "new": "if trials < MIN_TRIALS - 1 {",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "check_run_books_the_mode_the_trials_and_the_reference"
+},
+{
+ "id": "N74S3-RUN-MODE",
+ "name": "#74 S3c: mode s3 is read as reference",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "Some(\"s3\") => Mode::S3,",
+ "new": "Some(\"s3\") => Mode::Reference,",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "check_run_books_the_mode_the_trials_and_the_reference"
+},
+{
+ "id": "N74S3-RUN-REF",
+ "name": "#74 S3c: an s3 run needs no reference",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "mode == Mode::S3 && reference_count.is_none()",
+ "new": "false && reference_count.is_none()",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "check_run_books_the_mode_the_trials_and_the_reference"
+},
+{
+ "id": "N74S3-REF-MIN",
+ "name": "#74 S3c: two reference values suffice",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "reference_repeats.len() < MIN_TRIALS",
+ "new": "reference_repeats.len() < 2",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_needs_ten_reference_values_and_fails_a_nan"
+},
+{
+ "id": "N74S3-PASSES-S3",
+ "name": "#74 S3c: an s3 run passes without a level PASS",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "(Mode::S3, level) => matches!(level, Some(Verdict::Pass(_))),",
+ "new": "(Mode::S3, _) => true,",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "run_passes_needs_a_level_pass_in_s3_only"
+},
+{
+ "id": "N74S3-ACK-STALE",
+ "name": "#74 S3 review: an acknowledgement long before the burst counts",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "tick >= end_tick - ACK_BEFORE_TICKS",
+ "new": "true",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "acks_counts_the_finite_bursts_own_ack_only"
+},
+{
+ "id": "N74S3-ACK-EDGE",
+ "name": "#74 S3 review: the window's lower edge is exclusive",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "tick >= end_tick - ACK_BEFORE_TICKS",
+ "new": "tick > end_tick - ACK_BEFORE_TICKS",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "acks_counts_the_finite_bursts_own_ack_only"
+},
+{
+ "id": "N74S3-ACK-LATE",
+ "name": "#74 S3 review: an acknowledgement after the window counts",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "tick <= end_tick + ACK_AFTER_TICKS",
+ "new": "true",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "acks_counts_the_finite_bursts_own_ack_only"
+},
+{
+ "id": "N74S3-ACK-CHANNEL",
+ "name": "#74 S3 review: another channel's acknowledgement counts",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "row[\"channel\"].as_u64() == Some(0)",
+ "new": "true",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "acks_counts_the_finite_bursts_own_ack_only"
+},
+{
+ "id": "N74S3-ACK-STREAM",
+ "name": "#74 S3 review: another stream's acknowledgement counts",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "row[\"stream\"].as_u64() == Some(0)",
+ "new": "true",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "acks_counts_the_finite_bursts_own_ack_only"
+},
+{
+ "id": "N74S3-AMP-BOUND",
+ "name": "#74 S3 review: the amplitude check admits 0.6",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "magnitude <= BENCH_MAX_MAGNITUDE",
+ "new": "magnitude <= 0.6",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "a_sample_above_the_bench_amplitude_is_refused"
+},
+{
+ "id": "N74S3-AMP-WAVE",
+ "name": "#74 S3 review: the level burst goes back to components of 0.4",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "{ 0.35f32 } else { -0.35 }",
+ "new": "{ 0.4f32 } else { -0.4 }",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "the_level_wave_stays_within_the_bench_amplitude"
+},
+{
+ "id": "N74S3-LVL-EACH",
+ "name": "#74 S3 review: a level PASS needs only one trial inside",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "if outside == 0 { Verdict::Pass(text) }",
+ "new": "if outside < s3_values.len() { Verdict::Pass(text) }",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_judges_each_trial_not_their_mean"
+},
+{
+ "id": "N74S3-LVL-NAN",
+ "name": "#74 S3 review: a NaN trial is not outside",
+ "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+ "old": "difference.is_nan() || difference > tolerance",
+ "new": "difference > tolerance",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "level_agrees_judges_each_trial_not_their_mean"
+},
+{
+ "id": "N74S3-GRID-BITS",
+ "name": "#74 S3 review: negative zero is on the grid",
+ "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+ "old": "x.to_bits() == on_grid(x).to_bits()",
+ "new": "x == on_grid(x)",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "the_check_books_both_sides_of_its_boundary"
+},
+{
+ "id": "N74S3-DISTINCT",
+ "name": "#74 S3 review: one serial twice is accepted",
+ "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+ "old": "first.1 == second.1",
+ "new": "false",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "fake",
+ "filter": "one_serial_twice_is_refused_and_names_both_variables"
+},
+{
+ "id": "N74S3-REC-PREFIX",
+ "name": "#74 S3 review: the Fake records a channel's whole buffer, not the accepted prefix",
+ "file": "crates/ezsdr-radio-uhd/src/device.rs",
+ "old": "tx_samples.entry(*chan).or_default().insert(start, (ratio, samples[..n].to_vec()));",
+ "new": "tx_samples.entry(*chan).or_default().insert(start, (ratio, samples.to_vec()));",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "lib",
+ "filter": "ur_21_n74_the_record_of_a_longer_channel_buffer_ends_where_the_send_does"
+},
+ {
+  "id": "N74S3-ACK-END",
+  "name": "#74 S3 re-check: the finite burst's end is taken at its start (its length dropped)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/n74smoke.rs",
+  "old": "radio_origin(manifest) + (start + len as i64) *",
+  "new": "radio_origin(manifest) + (start) *",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "n74_s3_the_loopback_level_cell_on_the_fake_has_its_ack_no_fault_and_the_burst_s_own_level"
+ },
+ {
+  "id": "N74S5-SAT-HI",
+  "name": "#74 S5: saturates: the high bound is `>=` (32767 itself saturates)",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "r > 32767.0",
+  "new": "r >= 32767.0",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_saturates_exactly"
+ },
+ {
+  "id": "N74S5-SAT-LO",
+  "name": "#74 S5: saturates: the low bound is `<=` (-32768 itself saturates)",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "r < -32768.0",
+  "new": "r <= -32768.0",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_saturates_exactly"
+ },
+ {
+  "id": "N74S5-SAT-HI2",
+  "name": "#74 S5: saturates: the high bound is one code too high",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "r > 32767.0",
+  "new": "r > 32768.0",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_saturates_exactly"
+ },
+ {
+  "id": "N74S5-SAT-LO2",
+  "name": "#74 S5: saturates: the low bound is one code too low",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "r < -32768.0",
+  "new": "r < -32769.0",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_saturates_exactly"
+ },
+ {
+  "id": "N74S5-SAT-RAW",
+  "name": "#74 S5: saturates: judged on the unrounded product (the tie at -32768.5 is saturated)",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "let r = rounded(x);",
+  "new": "let r = x * 32767.0;",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "hostmem",
+  "filter": "sc16_saturates_exactly"
+ },
+ {
+  "id": "N74S5-WIRE-Q",
+  "name": "#74 S5: on_wire does not quantize",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "dequantize(quantize(x))",
+  "new": "x",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_on_wire_is_the_wire_rule"
+ },
+ {
+  "id": "N74S5-WIRE-D",
+  "name": "#74 S5: on_wire dequantizes by 1/32768",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "dequantize(quantize(x))",
+  "new": "f32::from(quantize(x)) / 32768.0",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_on_wire_is_the_wire_rule"
+ },
+ {
+  "id": "N74S5-WIRE-FLAG",
+  "name": "#74 S5: on_wire flags |x| > 1 instead of Q's saturation",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": ", saturates(x)",
+  "new": ", x.abs() > 1.0",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_the_saturation_boundary_both_sides"
+ },
+ {
+  "id": "N74S5-TXQ-RE",
+  "name": "#74 S5: decode_waveform does not quantize the real part (MR-32)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let (cre, fre) = on_wire(f32::from_le_bytes(pair[0..4].try_into().expect(\"four bytes\")));",
+  "new": "let raw = f32::from_le_bytes(pair[0..4].try_into().expect(\"four bytes\")); let (cre, fre) = (raw, on_wire(raw).1);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_the_saturation_boundary_both_sides"
+ },
+ {
+  "id": "N74S5-TXQ-IM",
+  "name": "#74 S5: decode_waveform does not quantize the imaginary part: channel 1's off-grid value reaches the channel at amplitude 4 (MR-32)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let (cim, fim) = on_wire(f32::from_le_bytes(pair[4..8].try_into().expect(\"four bytes\")));",
+  "new": "let raw = f32::from_le_bytes(pair[4..8].try_into().expect(\"four bytes\")); let (cim, fim) = (raw, on_wire(raw).1);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s5_the_transmit_value_is_quantized_before_the_channel"
+ },
+ {
+  "id": "N74S5-TXQ-IM-SWITCH",
+  "name": "#74 S5: as TXQ-IM, observed on the replacement waveform of a repeat switch",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let (cim, fim) = on_wire(f32::from_le_bytes(pair[4..8].try_into().expect(\"four bytes\")));",
+  "new": "let raw = f32::from_le_bytes(pair[4..8].try_into().expect(\"four bytes\")); let (cim, fim) = (raw, on_wire(raw).1);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s5_a_repeat_switch_s_replacement_waveform_is_quantized_too"
+ },
+ {
+  "id": "N74S5-TXCNT",
+  "name": "#74 S5: tx_clipped counts the real part only",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "if fre || fim {",
+  "new": "if fre {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_the_saturation_boundary_both_sides"
+ },
+ {
+  "id": "N74S5-TXCNT-HELD",
+  "name": "#74 S5: tx_clipped counts a held burst only in channel mode (M1)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.add_stat(\"tx_clipped\", clipped); if let (Some(shared), Some(samples))",
+  "new": "if self.tx[k].plan.is_some() { self.add_stat(\"tx_clipped\", clipped); } if let (Some(shared), Some(samples))",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s5_tx_clipped_counts_held_bursts_without_a_medium"
+ },
+ {
+  "id": "N74S5-RXQ",
+  "name": "#74 S5: the receive value is truncated instead of rounded to a code (MR-35)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "= (quantize(re), quantize(im));",
+  "new": "= ((re * 32767.0) as i16, (im * 32767.0) as i16);",
+  "scope": "fn publish_rx",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s5_the_receive_value_is_quantized_after_the_gain"
+ },
+ {
+  "id": "N74S5-RXQ-PRE",
+  "name": "#74 S5: the field is quantized before the gain and not after it (MR-35)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, model.frequency_hz.at(stamp), antenna);",
+  "new": "let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, model.frequency_hz.at(stamp), antenna); let (fr, fi) = (f64::from(channel::on_wire(fr as f32).0), f64::from(channel::on_wire(fi as f32).0));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s5_a_sub_lsb_field_is_quantized_only_after_the_receive_gain"
+ },
+ {
+  "id": "N74S5-RXQ-F64",
+  "name": "#74 S5: the receive product is rounded in f64, not after the f32 cast (C3)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let (re, im) = (re as f32, im as f32);",
+  "new": "let (re, im) = (((re * 32767.0).round_ties_even() / 32767.0) as f32, im as f32);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s5_the_receive_product_at_a_binary32_tie_rounds_after_the_f32_cast"
+ },
+ {
+  "id": "N74S5-RXQ-IM",
+  "name": "#74 S5: the receive imaginary part is truncated instead of rounded to a code",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "quantize(im)",
+  "new": "(im * 32767.0) as i16",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s5_the_receive_value_is_quantized_after_the_gain"
+ },
+ {
+  "id": "N74S5-RXCNT",
+  "name": "#74 S5: rx_clipped counts the real part only",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if saturates(re) || saturates(im) {",
+  "new": "if saturates(re) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_36_clipping_at_full_scale_is_counted"
+ },
+ {
+  "id": "N74S5-RAMP-OLD",
+  "name": "#74 S5: the ramp's real part is the old k / 65 536 (MR-13)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "sample as u16 as i16",
+  "new": "quantize(sample as f32 / 65_536.0)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_the_ramp_is_on_the_device_lattice"
+ },
+ {
+  "id": "N74S5-RAMP-CLAMP",
+  "name": "#74 S5: the ramp's real part saturates at 32 767 instead of wrapping",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "sample as u16 as i16",
+  "new": "sample.min(32_767) as i16",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_the_ramp_is_on_the_device_lattice"
+ },
+ {
+  "id": "N74S5-RAMP-IM-OLD",
+  "name": "#74 S5: the ramp's imaginary part is the old c / 64",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(512 * channel as i32) as i16",
+  "new": "quantize(channel as f32 / 64.0)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_the_ramp_is_on_the_device_lattice"
+ },
+ {
+  "id": "N74S5-RAMP-IM-SCALE",
+  "name": "#74 S5: the ramp's imaginary part is 256 c",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(512 * channel as i32) as i16",
+  "new": "(256 * channel as i32) as i16",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s5_the_ramp_is_on_the_device_lattice"
+ },
+ {
+  "id": "N74S5-TXCNT-EARLY",
+  "name": "#74 S5: tx_clipped counts a burst before the booking refusals, so a refused burst counts too",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let refusal = if start_v.is_none()",
+  "new": "self.add_stat(\"tx_clipped\", decoded.1); let refusal = if start_v.is_none()",
+  "old2": "self.add_stat(\"tx_clipped\", clipped);",
+  "new2": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s5_tx_clipped_counts_held_bursts_without_a_medium"
+ },
+ {
+  "id": "N74S2-NAME-SC16",
+  "name": "#74 S2: `rx<k>_sc16` parses as the cf32 view",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "Some(digits) => (digits, RxView::Sc16),",
+  "new": "Some(digits) => (digits, RxView::Cf32),",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "n74_s2_rx_port_names_map_to_stream_and_view"
+ },
+ {
+  "id": "N74S2-NAME-BOUND",
+  "name": "#74 S2: a port name for stream `streams` is accepted",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "(k < streams).then_some((k, view))",
+  "new": "(k <= streams).then_some((k, view))",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "n74_s2_rx_port_names_map_to_stream_and_view"
+ },
+ {
+  "id": "N74S2-NAME-EXACT",
+  "name": "#74 S2: a non-canonical stream number (`rx01`) names a view",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "let k = canonical_number(digits)? as usize;",
+  "new": "let k = digits.parse::<usize>().ok()?;",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "n74_s2_rx_port_names_map_to_stream_and_view"
+ },
+ {
+  "id": "N74S2-TREE-CONTRACT",
+  "name": "#74 S2: the sc16 view is declared with the cf32 contract (tree and Mock block)",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "RxView::Sc16 => \"ezsdr.stream.sc16\",",
+  "new": "RxView::Sc16 => \"ezsdr.stream.cf32\",",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "n74_s2_the_tree_declares_both_views"
+ },
+ {
+  "id": "N74S2-TREE-ORDER",
+  "name": "#74 S2: the tree declares the sc16 port before the cf32 one",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "[RxView::Cf32, RxView::Sc16]",
+  "new": "[RxView::Sc16, RxView::Cf32]",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "n74_s2_the_tree_declares_both_views"
+ },
+ {
+  "id": "N74S2-TREE-COUNT",
+  "name": "#74 S2: only stream 0 declares its two ports",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "ports: (0..self.rx.len())",
+  "new": "ports: (0..self.rx.len().min(1))",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "n74_s2_the_tree_declares_both_views"
+ },
+ {
+  "id": "N74S2-REASON",
+  "name": "#74 S2: RM-38's refusal text names a port again",
+  "file": "crates/ezsdr-radio/src/rx_link.rs",
+  "old": "\"RM-38: a Block link must be its receive stream's only link\"",
+  "new": "\"RM-38: a Block link must be its receive port's only link\"",
+  "crate": "ezsdr-radio",
+  "test_bin": "rx_link",
+  "filter": "rm_38_a_block_link_must_be_its_streams_only_link"
+ },
+ {
+  "id": "N74S2-SC16-IQ",
+  "name": "#74 S2: write_sc16 puts Q in the I slot",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "buf[offset..offset + 2].copy_from_slice(&i.to_le_bytes());",
+  "new": "buf[offset..offset + 2].copy_from_slice(&q.to_le_bytes());",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "sc16_views",
+  "filter": "n74_s2_write_sc16_is_planar_i_then_q_little_endian"
+ },
+ {
+  "id": "N74S2-SC16-PLANAR",
+  "name": "#74 S2: write_sc16 interleaves the channels",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "let offset = (channel * len + index) * SC16_BYTES; buf[offset..offset + 2].copy_from_slice(&i.to_le_bytes());",
+  "new": "let offset = (index * 3 + channel) * SC16_BYTES; buf[offset..offset + 2].copy_from_slice(&i.to_le_bytes());",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "sc16_views",
+  "filter": "n74_s2_write_sc16_is_planar_i_then_q_little_endian"
+ },
+ {
+  "id": "N74S2-SC16-LE",
+  "name": "#74 S2: write_sc16 writes Q big-endian",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "buf[offset + 2..offset + SC16_BYTES].copy_from_slice(&q.to_le_bytes());",
+  "new": "buf[offset + 2..offset + SC16_BYTES].copy_from_slice(&q.to_be_bytes());",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "sc16_views",
+  "filter": "n74_s2_write_sc16_is_planar_i_then_q_little_endian"
+ },
+ {
+  "id": "N74S2-SC16-READ-LE",
+  "name": "#74 S2: read_sc16 reads I big-endian",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "(i16::from_le_bytes(buf[offset..offset + 2].try_into().expect(\"two I bytes\"))",
+  "new": "(i16::from_be_bytes(buf[offset..offset + 2].try_into().expect(\"two I bytes\"))",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "sc16_views",
+  "filter": "n74_s2_read_sc16_inverts_it"
+ },
+ {
+  "id": "N74S2-SC16-READ-PLANAR",
+  "name": "#74 S2: read_sc16 interleaves the channels",
+  "file": "crates/ezsdr-hostmem/src/lib.rs",
+  "old": "let offset = (channel * len + index) * SC16_BYTES; (i16::from_le_bytes(",
+  "new": "let offset = (index * 3 + channel) * SC16_BYTES; (i16::from_le_bytes(",
+  "crate": "ezsdr-hostmem",
+  "test_bin": "sc16_views",
+  "filter": "n74_s2_read_sc16_inverts_it"
+ },
+ {
+  "id": "N74S2-MOCK-LOOKUP",
+  "name": "#74 S2: an sc16 attach lands on the cf32 links",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "channels::RxView::Sc16 => links16[port].push(link.clone()),",
+  "new": "channels::RxView::Sc16 => links[port].push(link.clone()),",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_a_view_linked_alone_delivers_and_the_other_publishes_nothing"
+ },
+ {
+  "id": "N74S2-MOCK-LINKED",
+  "name": "#74 S2: a stream linked only on its sc16 view is unlinked",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "!self.links.is_empty() || !self.links16.is_empty()",
+  "new": "!self.links.is_empty()",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_a_view_linked_alone_delivers_and_the_other_publishes_nothing"
+ },
+ {
+  "id": "N74S2-MOCK-TUNE",
+  "name": "#74 S2: the untimed tune reads the cf32 links only",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if !self.rx[k].linked() { return; }",
+  "new": "if self.rx[k].links.is_empty() { return; }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment"
+ },
+ {
+  "id": "N74S2-MOCK-NEXT",
+  "name": "#74 S2: the next segment reads the cf32 links only",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if !self.rx[k].linked() { return None; }",
+  "new": "if self.rx[k].links.is_empty() { return None; }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment"
+ },
+ {
+  "id": "N74S2-MOCK-START",
+  "name": "#74 S2: start books a Stop for a stream linked only on its sc16 view",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if !self.rx[k].linked() { let line = self.line(Direction::Rx, k, target, &self.config)?;",
+  "new": "if self.rx[k].links.is_empty() { let line = self.line(Direction::Rx, k, target, &self.config)?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_a_view_linked_alone_delivers_and_the_other_publishes_nothing"
+ },
+ {
+  "id": "N74S2-MOCK-REFUSE",
+  "name": "#74 S2: RM-38 judges each view's links apart",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "cf32.iter().chain(sc16).map(|link| link.policy())",
+  "new": "cf32.iter().map(|link| link.policy())",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_a_block_link_must_be_its_streams_only_link_across_views"
+ },
+ {
+  "id": "N74S2-MOCK-POOL-CF32",
+  "name": "#74 S2: the cf32 view is built (D run) although it has no link",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let bytes = (!self.rx[k].links.is_empty()).then(|| {",
+  "new": "let bytes = Some(()).map(|()| {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s2_an_unlinked_view_uses_no_pool"
+ },
+ {
+  "id": "N74S2-MOCK-POOL-SC16",
+  "name": "#74 S2: the sc16 view is built although it has no link",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let bytes16 = (!self.rx[k].links16.is_empty()).then(|| {",
+  "new": "let bytes16 = Some(()).map(|()| {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s2_an_unlinked_view_uses_no_pool"
+ },
+ {
+  "id": "N74S2-MOCK-POOL-SHARED",
+  "name": "#74 S2: the sc16 view comes from the cf32 pool",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.rx[k].pool16.as_mut().expect(\"pool was checked\").fill(samples * channels::RxView::Sc16.bytes_per_sample() as usize",
+  "new": "self.rx[k].pool.as_mut().expect(\"pool was checked\").fill(samples * channels::RxView::Sc16.bytes_per_sample() as usize",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "n74_s2_an_unlinked_view_uses_no_pool"
+ },
+ {
+  "id": "N74S2-MOCK-FULL",
+  "name": "#74 S2: a Full on the sc16 view is not a discard",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "full |= publish_to(&self.rx[k].links16, &block);",
+  "new": "publish_to(&self.rx[k].links16, &block);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_a_full_block_link_discards_alike_on_either_view"
+ },
+ {
+  "id": "N74S2-MOCK-FULL-CF32",
+  "name": "#74 S2: a Full on the cf32 view is not a discard",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "full |= publish_to(&self.rx[k].links, &block);",
+  "new": "publish_to(&self.rx[k].links, &block);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_a_full_block_link_discards_alike_on_either_view"
+ },
+ {
+  "id": "N74S2-MOCK-CONTRACT",
+  "name": "#74 S2: the sc16 block keeps the cf32 contract",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "contract: channels::RxView::Sc16.contract(), ..header",
+  "new": "contract: channels::RxView::Cf32.contract(), ..header",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_both_views_deliver_the_same_samples_on_the_mock"
+ },
+ {
+  "id": "N74S2-MOCK-BPS",
+  "name": "#74 S2: the sc16 block is built as 8 bytes per sample",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "SampleBlock::new_host(header, HOST_MEMORY, bytes, channels::RxView::Sc16.bytes_per_sample())",
+  "new": "SampleBlock::new_host(header, HOST_MEMORY, bytes, 8)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_an_sc16_block_longer_than_the_nominal_one_keeps_its_codes"
+ },
+ {
+  "id": "N74S2-MOCK-HEADER-FLAGS",
+  "name": "#74 S2: the sc16 block's header drops the gap flags",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "contract: channels::RxView::Sc16.contract(), ..header",
+  "new": "contract: channels::RxView::Sc16.contract(), flags: BlockFlags::NONE, ..header",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_an_overrun_is_the_same_gap_on_both_views_and_one_event"
+ },
+ {
+  "id": "N74S2-MOCK-HEADER-LOST",
+  "name": "#74 S2: the sc16 block's header drops `lost`",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "contract: channels::RxView::Sc16.contract(), ..header",
+  "new": "contract: channels::RxView::Sc16.contract(), lost: None, ..header",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_an_overrun_is_the_same_gap_on_both_views_and_one_event"
+ },
+ {
+  "id": "N74S2-MOCK-CODE",
+  "name": "#74 S2: the sc16 view carries the code plus one",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "write_sc16(buffer, len as usize, channel, index, i, q);",
+  "new": "write_sc16(buffer, len as usize, channel, index, i.wrapping_add(1), q);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_both_views_deliver_the_same_samples_on_the_mock"
+ },
+ {
+  "id": "N74S2-MOCK-D",
+  "name": "#74 S2: the cf32 view is D of the code with the wrong step",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "write_cf32(buffer, len as usize, channel, index, dequantize(i), dequantize(q));",
+  "new": "write_cf32(buffer, len as usize, channel, index, f32::from(i) / 32768.0, dequantize(q));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_both_views_deliver_the_same_samples_on_the_mock"
+ },
+ {
+  "id": "N74S2-MOCK-ONCE",
+  "name": "#74 S2: rx_blocks is counted once per view",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.add_stat(\"rx_blocks\", 1);",
+  "new": "self.add_stat(\"rx_blocks\", if !self.rx[k].links16.is_empty() { 2 } else { 1 });",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_both_views_deliver_the_same_samples_on_the_mock"
+ },
+ {
+  "id": "N74S2-MOCK-CLIP",
+  "name": "#74 S2: rx_clipped is counted once per view",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.add_stat(\"rx_clipped\", clipped);",
+  "new": "self.add_stat(\"rx_clipped\", if !self.rx[k].links16.is_empty() { clipped * 2 } else { clipped });",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "n74_s2_the_sc16_view_of_a_loopback_is_the_code_the_cf32_view_rounds_from"
+ },
+ {
+  "id": "N74S2-MOCK-HEADER-TIME",
+  "name": "#74 S2: the sc16 block's first_sample_time is one sample late",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "contract: channels::RxView::Sc16.contract(), ..header",
+  "new": "contract: channels::RxView::Sc16.contract(), first_sample_time: TimePoint::new(domain, first + 1), ..header",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "n74_s2_both_views_deliver_the_same_samples_on_the_mock"
+ },
+ {
+  "id": "N74S2-UHD-LOOKUP",
+  "name": "#74 S2: an sc16 attach lands on the cf32 links (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "channels::RxView::Sc16 => links16[k].push(link.clone()),",
+  "new": "channels::RxView::Sc16 => links[k].push(link.clone()),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_after_a_stop_on_the_uhd_module"
+ },
+ {
+  "id": "N74S2-UHD-LINKED",
+  "name": "#74 S2: a stream linked only on its sc16 view is unlinked (UHD Core::linked)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "!self.links(k).is_empty() || !self.links16(k).is_empty()",
+  "new": "!self.links(k).is_empty()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "n74_s2_a_bundle_stream_on_the_second_device_is_linked_by_its_sc16_view"
+ },
+ {
+  "id": "N74S2-UHD-LINKED-ARM",
+  "name": "#74 S2: arm opens no streamer for a stream linked only on its sc16 view",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "if stream.channels.is_empty() || !core.linked(stream.k) {",
+  "new": "if stream.channels.is_empty() || core.links(stream.k).is_empty() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_after_a_stop_on_the_uhd_module"
+ },
+ {
+  "id": "N74S2-UHD-LINKED-CTL",
+  "name": "#74 S2: the control thread plans no receive line for a stream linked only on its sc16 view",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if !core.linked(k) {",
+  "new": "if core.links(k).is_empty() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_after_a_stop_on_the_uhd_module"
+ },
+ {
+  "id": "N74S2-UHD-LINKED-START",
+  "name": "#74 S2: start registers no clock for a stream linked only on its sc16 view",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": ".filter(|_| core.linked(stream.k))",
+  "new": ".filter(|_| !core.links(stream.k).is_empty())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_after_a_stop_on_the_uhd_module"
+ },
+ {
+  "id": "N74S2-UHD-REFUSE",
+  "name": "#74 S2: RM-38 judges each view's links apart (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "cf32.iter().chain(sc16).map(|link| link.policy())",
+  "new": "cf32.iter().map(|link| link.policy())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_12_n74_s2_a_block_link_must_be_its_streams_only_link_across_views"
+ },
+ {
+  "id": "N74S2-UHD-FULL",
+  "name": "#74 S2: a Full on the sc16 view is not a discard (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "RxView::Sc16, self.core.links16(self.k)) { Ok(discarded) => (built, full) = (true, full | discarded),",
+  "new": "RxView::Sc16, self.core.links16(self.k)) { Ok(discarded) => (built, full) = (true, full),",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "n74_s2_a_full_block_link_on_the_sc16_view_discards_alike_on_both_providers"
+ },
+ {
+  "id": "N74S2-UHD-HEADER-FLAGS",
+  "name": "#74 S2: the sc16 block's header drops the gap flags (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "contract: RxView::Sc16.contract(), ..header",
+  "new": "contract: RxView::Sc16.contract(), flags: BlockFlags::NONE, ..header",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_a_gap_is_the_same_on_both_views_and_one_event"
+ },
+ {
+  "id": "N74S2-UHD-HEADER-LOST",
+  "name": "#74 S2: the sc16 block's header drops `lost` (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "contract: RxView::Sc16.contract(), ..header",
+  "new": "contract: RxView::Sc16.contract(), lost: None, ..header",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "n74_s2_an_overrun_is_the_same_gap_on_both_views_on_both_providers"
+ },
+ {
+  "id": "N74S2-UHD-HEADER-TIME",
+  "name": "#74 S2: the sc16 block's first_sample_time is one sample late (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "contract: RxView::Sc16.contract(), ..header",
+  "new": "contract: RxView::Sc16.contract(), first_sample_time: TimePoint::new(clock.domain, k + 1), ..header",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_both_views_are_one_device_read"
+ },
+ {
+  "id": "N74S2-UHD-CONTRACT",
+  "name": "#74 S2: the sc16 block keeps the cf32 contract (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "contract: RxView::Sc16.contract(), ..header",
+  "new": "contract: RxView::Cf32.contract(), ..header",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_both_views_are_one_device_read"
+ },
+ {
+  "id": "N74S2-UHD-BPS",
+  "name": "#74 S2: a view's block is built as 8 bytes per sample (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "HOST_MEMORY, bytes, view.bytes_per_sample()",
+  "new": "HOST_MEMORY, bytes, 8",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_both_views_are_one_device_read"
+ },
+ {
+  "id": "N74S2-UHD-CODE",
+  "name": "#74 S2: the sc16 view swaps I and Q (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "write_sc16(buffer, n, c, i, sample[0], sample[1]);",
+  "new": "write_sc16(buffer, n, c, i, sample[1], sample[0]);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_both_views_are_one_device_read"
+ },
+ {
+  "id": "N74S2-UHD-D-GATE",
+  "name": "#74 S2: the cf32 view is not built when the sc16 view is linked too (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "if !self.core.links(self.k).is_empty() {",
+  "new": "if !self.core.links(self.k).is_empty() && self.core.links16(self.k).is_empty() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_both_views_are_one_device_read"
+ },
+ {
+  "id": "N74S2-UHD-POOL-CF32",
+  "name": "#74 S2: the cf32 view is built although it has no link (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "if !self.core.links(self.k).is_empty() {",
+  "new": "if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "n74_s2_an_unlinked_view_uses_no_pool"
+ },
+ {
+  "id": "N74S2-UHD-POOL-SC16",
+  "name": "#74 S2: the sc16 view is built although it has no link (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "if !self.core.links16(self.k).is_empty() {",
+  "new": "if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "n74_s2_an_unlinked_view_uses_no_pool"
+ },
+ {
+  "id": "N74S2-UHD-POOL-SHARED",
+  "name": "#74 S2: the sc16 view comes from the cf32 pool (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.pool16.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize",
+  "new": "self.pool.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "n74_s2_an_unlinked_view_uses_no_pool"
+ },
+ {
+  "id": "N74S2-UHD-ONE-BLOCK",
+  "name": "#74 S2: a view's block is rebuilt for each of its links (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "match link.publish(block.clone()) {",
+  "new": "match link.publish(Arc::new(SampleBlock::new_host(block.header().clone(), HOST_MEMORY, Arc::from(block.host_bytes().expect(\"a host block\")), view.bytes_per_sample()).expect(\"a block\"))) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_each_view_is_one_block_shared_by_its_links"
+ },
+ {
+  "id": "N74S2-UHD-ONCE",
+  "name": "#74 S2: rx_blocks is counted once per view (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.core.stat(\"rx_blocks\", 1);",
+  "new": "self.core.stat(\"rx_blocks\", if !self.core.links16(self.k).is_empty() && !self.core.links(self.k).is_empty() { 2 } else { 1 });",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_both_views_are_one_device_read"
+ },
+ {
+  "id": "N74S2-UHD-REFUSE-ONCE",
+  "name": "#74 S2: the cf32 view writes its own rx_block_refused row (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "Err(error) => refused = Some(error),",
+  "new": "Err(error) => { self.core.timing(json!({ \"what\": \"rx_block_refused\", \"error\": error.clone() })); refused = Some(error) }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_a_block_the_views_cannot_build_is_one_refusal_row"
+ },
+ {
+  "id": "N74S2-UHD-EVENT-ONCE",
+  "name": "#74 S2: the RX_OVERFLOW is emitted once per linked view (UHD)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "emit_overflow(&self.core, self.k, TimePoint::new(clock.domain, carry.loss.expect(\"a loss report\").first), &payload);",
+  "new": "emit_overflow(&self.core, self.k, TimePoint::new(clock.domain, carry.loss.expect(\"a loss report\").first), &payload); if !self.core.links16(self.k).is_empty() { emit_overflow(&self.core, self.k, TimePoint::new(clock.domain, carry.loss.expect(\"a loss report\").first), &payload); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_n74_s2_a_gap_is_the_same_on_both_views_and_one_event"
+ },
+ {
+  "id": "N74S2-HW-MISMATCH",
+  "name": "#74 S2: the two-view verdict passes one differing component (T7)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "if report.mismatches > 0 {",
+  "new": "if report.mismatches > 1 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_two_view_verdict_books_both_sides_of_each_rule"
+ },
+ {
+  "id": "N74S2-HW-SIZE",
+  "name": "#74 S2: the two-view verdict ignores the capture sizes (T7)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "} else if !report.size_ratio_ok {",
+  "new": "} else if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_two_view_verdict_books_both_sides_of_each_rule"
+ },
+ {
+  "id": "N74S2-HW-CONT",
+  "name": "#74 S2: the two-view verdict ignores the continuity maps (T7)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "} else if !report.continuity_equal {",
+  "new": "} else if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_two_view_verdict_books_both_sides_of_each_rule"
+ },
+ {
+  "id": "N74S2-HW-NONZERO",
+  "name": "#74 S2: the two-view verdict passes two all-zero captures (M8)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "Verdict::Fail(format!(\"{text}; the two captures hold no sample at the same receive index\")) } else if report.nonzero == 0 {",
+  "new": "Verdict::Fail(format!(\"{text}; the two captures hold no sample at the same receive index\")) } else if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_two_view_verdict_books_both_sides_of_each_rule"
+ },
+ {
+  "id": "N74S2-HW-D-TOL",
+  "name": "#74 S2: the two-view check tolerates one bit of the cf32 component (T7)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "if seen != g(code).to_bits() {",
+  "new": "if seen.abs_diff(g(code).to_bits()) > 1 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_two_view_check_reads_the_planar_bytes_and_finds_one_lsb"
+ },
+ {
+  "id": "N74S2-HW-PLANAR",
+  "name": "#74 S2: the two-view check reads the sc16 capture's Q as I (T7)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "sc16[q * 4 + part * 2..]",
+  "new": "sc16[q * 4 + (1 - part) * 2..]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_two_view_check_reads_the_planar_bytes_and_finds_one_lsb"
+ },
+ {
+  "id": "N74S2-HW-D",
+  "name": "#74 S2: the helper's own SCALE is one ulp-step off (T7)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "f32::from_bits(0x3800_0100)",
+  "new": "f32::from_bits(0x3800_0000)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "n74_s2_two_views_rehearsal_on_the_fake"
+ },
+ {
+  "id": "N74D8-RATE",
+  "name": "#74 D8: link drops are accepted from 100 MS/s",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "if rate >= 200e6 {",
+  "new": "if rate >= 100e6 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "d8_accepts_link_drops_at_200_msps_only"
+ },
+ {
+  "id": "N74D8-CAUSE",
+  "name": "#74 D8: a gap of another cause that names dropped blocks passes as a link drop",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "gap.cause != ezsdr_kernel::stream::GapCause::LinkDrop {} || gap.link_dropped == 0",
+  "new": "gap.link_dropped == 0",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "d8_accepts_link_drops_at_200_msps_only"
+ },
+ {
+  "id": "N74D8-COUNT",
+  "name": "#74 D8 review M1: an unflagged jump with no dropped block passes as a link drop",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "gap.cause != ezsdr_kernel::stream::GapCause::LinkDrop {} || gap.link_dropped == 0",
+  "new": "gap.cause != ezsdr_kernel::stream::GapCause::LinkDrop {}",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "d8_accepts_link_drops_at_200_msps_only"
+ },
+ {
+  "id": "N74D8-LATE",
+  "name": "#74 D8 review m1: a later start passes with nothing dropped",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "(drops == Drops::None || link_drops == 0)",
+  "new": "(drops == Drops::None)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "d8_accepts_link_drops_at_200_msps_only"
+ },
+ {
+  "id": "N74D8-ONEMAP",
+  "name": "#74 D8 review n2: a second continuity map is accepted and its samples never compared",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "let [map] = maps else",
+  "new": "let Some(map) = maps.first() else",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "d8_accepts_link_drops_at_200_msps_only"
+ },
+ {
+  "id": "N74D8-ALIGN",
+  "name": "#74 D8: the two views are compared by file position, not by receive index",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "((wide_base + at - ws) as usize, (narrow_base + at - ns) as usize)",
+  "new": "(at as usize, at as usize)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "two_views_with_their_own_link_drops_are_compared_at_the_same_receive_index"
+ },
+ {
+  "id": "N74D8-NONE",
+  "name": "#74 D8: without accepted drops the continuity maps need not be equal",
+  "file": "crates/ezsdr-radio-uhd/tests/common/sc16.rs",
+  "old": "Drops::None => cf32_continuity == sc16_continuity,",
+  "new": "Drops::None => true,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "the_two_view_verdict_books_both_sides_of_each_rule"
+ },
+ {
+  "id": "N74S2-SC3-BYPASS",
+  "name": "#74 S2: the Kernel admits a graph link between a view and a port of the other contract (SC-3 bypassed)",
+  "file": "crates/ezsdr-kernel/src/plan/links.rs",
+  "old": "inputs.contracts.check_link(from, to).map_err(|e| SpecError::Structural { reason: e.to_string() })?;",
+  "new": "let _ = (from, to);",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "views",
+  "filter": "n74_s2_sc3_refuses_a_link_between_the_other_contract_s_port_and_a_view"
+ },
+ {
+  "id": "N74S2-RXVIEW-BPS",
+  "name": "#74 S2: the sc16 view is 8 bytes per sample (the shared RxView rule)",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "RxView::Sc16 => 4,",
+  "new": "RxView::Sc16 => 8,",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "n74_s2_each_view_has_its_contract_and_bytes_per_sample"
+ },
+ {
+  "id": "N74S4-FEED-VIEW",
+  "name": "#74 S4: the default profile feeds its recorder from the cf32 view again (feed and placement together)",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "\"feed\": { \"port\": { \"component\": \"radio\", \"port\": \"rx0_sc16\" }, \"policy\"",
+  "new": "\"feed\": { \"port\": { \"component\": \"radio\", \"port\": \"rx0\" }, \"policy\"",
+  "old2": "\"from\": { \"component\": \"radio\", \"port\": \"rx0_sc16\" },",
+  "new2": "\"from\": { \"component\": \"radio\", \"port\": \"rx0\" },",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_09_the_default_recorder_is_fed_from_the_sc16_view"
+ },
+ {
+  "id": "N74S4-D-SCALE",
+  "name": "#74 S4: the Python reader's D scale is 1/32768 (the full scale of a signed code, not SC-4's 32767)",
+  "file": "python/ezsdr/session.py",
+  "old": "SC16_STEP = np.float32(1.0 / 32767.0)",
+  "new": "SC16_STEP = np.float32(1.0 / 32768.0)",
+  "python": "test_easy_api.Sc16Codes.test_ea_17_every_sc16_code_reads_as_d_of_it"
+ },
+ {
+  "id": "N74S4-BPS",
+  "name": "#74 S4: every feed is read and charged at the cf32 view's 8 bytes a sample",
+  "file": "python/ezsdr/session.py",
+  "old": "return SC16_BYTES if port.endswith(\"_sc16\") else CF32_BYTES",
+  "new": "return CF32_BYTES",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_charge_is_the_bytes_per_sample_of_the_view_the_recorder_is_fed_from"
+ },
+ {
+  "id": "N74S4-FEED-EITHER",
+  "name": "#74 S4: the recorder lookup knows only the cf32 view rx<k> (EA-17)",
+  "file": "python/ezsdr/session.py",
+  "old": "port.get(\"port\") in (port_name, f\"{port_name}_sc16\")",
+  "new": "port.get(\"port\") == port_name",
+  "python": "test_easy_api.RecorderChoice.test_ea_17_capture_needs_exactly_one_recorder"
+ },
+ {
+  "id": "N74S4-Q-AS-I",
+  "name": "#74 S4: the decoded imaginary part is the I code again",
+  "file": "python/ezsdr/session.py",
+  "old": "np.multiply(iq[..., 1], SC16_STEP, out=into.imag, dtype=np.float32)",
+  "new": "np.multiply(iq[..., 0], SC16_STEP, out=into.imag, dtype=np.float32)",
+  "python": "test_easy_api.Sc16Codes.test_ea_17_every_sc16_code_reads_as_d_of_it"
+ },
+ {
+  "id": "N74S4-LEN-CHECK",
+  "name": "#74 S4: samples() decodes bytes whose length the continuity does not account for",
+  "file": "python/ezsdr/session.py",
+  "old": "    if have != accounted:",
+  "new": "    if False:",
+  "python": "test_easy_api.Sc16Codes.test_ea_17_every_sc16_code_reads_as_d_of_it"
+ },
+ {
+  "id": "N74S4-OUTPUT-VIEW",
+  "name": "#74 S4: a Session reads an artifact it knows at the cf32 width whatever the view of its recorder",
+  "file": "python/ezsdr/session.py",
+  "old": "return self._pieces(artifact, bps)",
+  "new": "return self._pieces(artifact, CF32_BYTES)",
+  "python": "test_capture_memory.Pieces.test_ea_17_outputs_and_artifacts_named_alike_are_told_apart_by_who_the_request_was_for"
+ },
+ {
+  "id": "N74S4-RUN-OFFSET",
+  "name": "#74 S4: a run's byte offset counts 8 bytes a sample whatever the view",
+  "file": "python/ezsdr/session.py",
+  "old": "offset += (stop - begin) * channels * bps",
+  "new": "offset += (stop - begin) * channels * 8",
+  "python": "test_capture_memory.Pieces.test_ea_17_pieces_of_an_sc16_capture_are_d_of_its_codes_by_the_view_of_the_output_that_wrote_it"
+ },
+ {
+  "id": "N74S4-RESULT-VIEW",
+  "name": "#74 S4: RunResult.capture reads its output as the cf32 view whatever its Spec feeds",
+  "file": "python/ezsdr/session.py",
+  "old": "_read_capture(artifact, _manifest_bytes_per_sample(self.manifest, output))",
+  "new": "_read_capture(artifact, CF32_BYTES)",
+  "python": "test_run.RunReadersSc16.test_a_result_reads_an_sc16_output_as_d_of_its_codes"
+ },
+ {
+  "id": "N74S4-ONE-SC16-AXIS",
+  "name": "#74 S4: one channel of the sc16 view keeps its channel axis",
+  "file": "python/ezsdr/session.py",
+  "old": "        return out if channels != 1 else out[0]",
+  "new": "        return out",
+  "python": "test_easy_api.EasyApi.test_ea_17_an_sc16_capture_is_decoded_into_an_array_of_its_own"
+ },
+ {
+  "id": "N74S4-ONE-SC16-PIECE-AXIS",
+  "name": "#74 S4: a piece of one channel of the sc16 view keeps its channel axis",
+  "file": "python/ezsdr/session.py",
+  "old": "else out if channels != 1 else out[0], marks))",
+  "new": "else out, marks))",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_the_pieces_of_a_one_channel_sc16_capture_to_be_read"
+ },
+ {
+  "id": "N74S4-ONE-CHANNEL-READ-ALLOC",
+  "name": "#74 S4: a one-channel sc16 result allocates its array after the read",
+  "file": "python/ezsdr/session.py",
+  "old": "out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n)",
+  "new": "out = None if channels == 1 else np.empty((channels, n)",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_a_one_channel_sc16_capture_to_be_read"
+ },
+ {
+  "id": "N74S4-ONE-CHANNEL-PIECES-ALLOC",
+  "name": "#74 S4: pieces of a one-channel sc16 capture allocates its array after the read",
+  "file": "python/ezsdr/session.py",
+  "old": "None if channels == 1 and bps == CF32_BYTES else np.empty((channels, end - begin)",
+  "new": "None if channels == 1 else np.empty((channels, end - begin)",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_the_pieces_of_a_one_channel_sc16_capture_to_be_read"
+ },
+ {
+  "id": "N74S4-SC16-CHANNEL-MAJOR",
+  "name": "#74 S4: captured sc16 frames are read channel-major",
+  "file": "python/ezsdr/session.py",
+  "old": "iq = np.frombuffer(buffer, dtype=\"<i2\", count=2 * n * channels, offset=offset).reshape(n, channels, 2)",
+  "new": "iq = np.frombuffer(buffer, dtype=\"<i2\", count=2 * n * channels, offset=offset).reshape(channels, n, 2).transpose(1, 0, 2)",
+  "python": "test_easy_api.EasyApi.test_ea_17_two_channels_round_trip"
+ },
+ {
+  "id": "N74S4-ISSUED",
+  "name": "#74 S4: a Session does not note which output an Action it submitted was addressed to",
+  "file": "python/ezsdr/session.py",
+  "old": "self._issued[dispatched] = target[\"output\"]",
+  "new": "pass",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_in_memory_are_read_once_and_of_a_file_again"
+ },
+ {
+  "id": "N74S4-OWNED-SCAN",
+  "name": "#74 S4: a Session does not note whose capture a sink.CAPTURE_WRITTEN is",
+  "file": "python/ezsdr/session.py",
+  "old": "self._owners[_identity(payload[\"artifact\"])] = self._recorder_bps(self._issued[payload[\"action\"]])",
+  "new": "pass",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_in_memory_are_read_once_and_of_a_file_again"
+ },
+ {
+  "id": "N74S4-UNOWNED",
+  "name": "#74 S4: Session.pieces of an artifact it did not request falls back to the profile's feeds",
+  "file": "python/ezsdr/session.py",
+  "old": "        if bps is None:",
+  "new": "        if False:",
+  "python": "test_capture_memory.Pieces.test_ea_17_an_artifact_no_run_of_the_session_owns_is_refused_before_a_read"
+ },
+ {
+  "id": "N74S4-RESULT-OUTPUT",
+  "name": "#74 S4: a result finds the output of an artifact by its id alone",
+  "file": "python/ezsdr/session.py",
+  "old": "if any(_identity(a) == _identity(artifact) for a in artifacts):",
+  "new": "if any(a.get(\"id\") == artifact.get(\"id\") for a in artifacts):",
+  "python": "test_run.RunReadersSc16.test_two_outputs_of_different_views_are_read_each_at_its_own_width"
+ },
+ {
+  "id": "N74S4-RESULT-READER",
+  "name": "#74 S4: a result's gap message names the Session's reader",
+  "file": "python/ezsdr/session.py",
+  "old": "_whole_capture(artifact, \"result.pieces(e.artifact)\")",
+  "new": "_whole_capture(artifact, \"sdr.pieces(e.artifact)\")",
+  "python": "test_run.RunReadersSc16.test_a_gap_in_a_result_capture_names_the_result_as_the_reader"
+ },
+ {
+  "id": "N74S4-ISSUED-SET",
+  "name": "#74 S4: a Session notes the output of a vocabulary request only, not of a SetParameter of the output",
+  "file": "python/ezsdr/session.py",
+  "old": "if target.get(\"kind\") == \"output\":",
+  "new": "if action.get(\"kind\") == \"vocabulary\" and target.get(\"kind\") == \"output\":",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_the_session_asked_for_by_set_parameter_or_read_from_the_event_list"
+ },
+ {
+  "id": "N74S4-EVENT-LIST",
+  "name": "#74 S4: the scan of a reply's events skips the list `events` returns",
+  "file": "python/ezsdr/session.py",
+  "old": "(listed if isinstance(listed, list) else [])",
+  "new": "[]",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_the_session_asked_for_by_set_parameter_or_read_from_the_event_list"
+ },
+ {
+  "id": "N74S4-CHILD-OWNED",
+  "name": "#74 S4: a Session does not note the width of the artifacts of a child Run it started",
+  "file": "python/ezsdr/session.py",
+  "old": "self._owners[_identity(artifact)] = _bytes_per_sample(feeds[output])",
+  "new": "pass",
+  "python": "test_easy_api.EasyApi.test_ea_17_a_child_runs_artifact_is_read_by_the_session_and_by_its_result"
+ },
+ {
+  "id": "N74S4-READ-LEN",
+  "name": "#74 S4: a result's length check runs after the read, not before",
+  "file": "python/ezsdr/session.py",
+  "old": "_check_length(artifact, n * channels * bps, int(artifact[\"size_bytes\"]), bps)",
+  "new": "pass",
+  "python": "test_capture_memory.Pieces.test_ea_17_a_result_refuses_a_size_the_continuity_does_not_account_for_before_the_read"
+ },
+ {
+  "id": "N74S4-IDENTITY-HASH",
+  "name": "#74 S4: an artifact's identity is its id and uri, not its hash",
+  "file": "python/ezsdr/session.py",
+  "old": "artifact.get(\"hash\"), json.dumps(",
+  "new": "None, json.dumps(",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_another_sessions_artifact_is_refused_before_a_read_and_leaves_the_capture_held"
+ },
+ {
+  "id": "N74S4-SNAPSHOT-FEEDS",
+  "name": "#74 S4: a recorder's width is read from the caller's profile, not the connected bindings",
+  "file": "python/ezsdr/session.py",
+  "old": "return _feed_ports(self._bindings.items())",
+  "new": "return _feed_ports(self.profile[\"bindings\"].items())",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_recorder_and_its_width_are_those_the_session_connected_with"
+ },
+ {
+  "id": "N74S4-SNAPSHOT-RECORDER",
+  "name": "#74 S4: the recorder is chosen from the caller's profile, not the connected bindings",
+  "file": "python/ezsdr/session.py",
+  "old": "for name, binding in self._bindings.items():",
+  "new": "for name, binding in self.profile[\"bindings\"].items():",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_recorder_and_its_width_are_those_the_session_connected_with"
+ },
+ {
+  "id": "N74S4-IDENTITY-CONTINUITY",
+  "name": "#74 S4: an artifact's identity leaves out its continuity",
+  "file": "python/ezsdr/session.py",
+  "old": "json.dumps(artifact.get(\"continuity\"), sort_keys=True)",
+  "new": "\"\"",
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_another_sessions_silent_capture_is_refused_by_its_continuity"
+ },
+ {
+  "id": "N139-TXASYNC-UNOPENED",
+  "name": "`Bundle::tx_async` on a stream no leaf opened is refused at several leaves instead of passed to leaf 0 (UR-2, UR-33)",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.stream_device(Dir::Tx, stream).unwrap_or(0)",
+  "new": "self.stream_leaf(Dir::Tx, stream)?",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "bundle_tx_async_on_a_stream_no_leaf_opened_reaches_leaf_0_and_tx_send_is_refused"
  }
 ]

@@ -1,0 +1,7 @@
+{
+  "about": "mock_then_hardware.py: a coupling 3 dB down with a delay of 40 us, and receive noise of -40 dBFS.",
+  "environment": {
+    "sim.channel": {"couplings": [{"tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": -3.0, "delay_ns": 40000}], "noise_dbfs": {"radio": -40}}
+  },
+  "expect": {"coupling_db": -3.0, "delay_ns": 40000, "noise_dbfs": -40, "radio_path_delay_samples": 45}
+}
