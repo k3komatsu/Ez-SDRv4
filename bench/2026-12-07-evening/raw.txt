@@ -1,0 +1,12 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-12-07-evening (private)
+asset:   2026-12-07-evening.tar.xz  164792 bytes
+sha256:  e04586cfa3d35f42339968487abd9d8394f36d2174f40c4c0a9b004792bbb6d8
+source:  ~/.cache/ezsdr-bench/2026-12-08-8c-b (tonight.sh and its output, step scripts, the probe's logs, the binary, att-confirmations.txt, extract_evening.py, extract_b10.py) and ~/.cache/ezsdr-bench/2026-12-08-p10b10 (the B10 logs and step8.sh) on usrp-lnx03
+fetch:   gh release download 2026-12-07-evening -R k3komatsu/Ez-SDRv4-bench-raw
+rows:    results/b3-*.jsonl = python3 -I extract_evening.py <the archive's 2026-12-08-8c-b> results; results/b10.jsonl = python3 -I extract_b10.py <the archive's 2026-12-08-p10b10> results/b10.jsonl
+
+5c and 5d (second asset of the same release):
+asset:   2026-12-07-5c.tar.xz  281060 bytes
+sha256:  36e7348d5e33f9f5639d10d036e26d0c1ff896fe3d701fd02c0ffbca9223434e
+source:  ~/.cache/ezsdr-bench/2026-12-07-5c (step5c.sh, step5d.sh and outputs, the logs, both binaries, the probe source as built for bd54db74, att-confirmations.txt, extract_5c.py, first_uf.py)
+rows:    results/b3-5c.jsonl and b3-5d.jsonl = python3 -I extract_5c.py <the archive's 2026-12-07-5c> results; the "first underflow" column below = python3 -I first_uf.py <log> ...

@@ -25,3 +25,7 @@ The same test at 50 ms ×3 and 20 ms ×1, with an uncommitted four-line dump of 
 | PONG edge (Q, half amplitude) | exactly target + 44, the loopback delay: timing error 0 |
 
 So the PONG goes out at its booked time. The energy right after the PING is the receive front end's automatic DC-offset correction unlearning the PING, a constant (DC) waveform: UHD enables the X300's correction by default (`rx_frontend_core_3000.cpp` `DEFAULT_DC_OFFSET_ENABLE = true`, the FPGA's `rx_dcoffset.v`; the Module does not touch it). `analyse` takes the first window over its threshold after the PING, so it reports that tail. The FAIL is the test's (DC waveforms and a search that starts at the PING's end), not the responder's; the FakeDevice has no DC correction, which is why the default suite passed.
+
+## Rerun with tones (evening)
+
+The test with PING and PONG as tones at +fs/8 (`e9f0a45e`) passed 40/40 at 20 ms (asserted), 10, 14 and 50 ms, timing error 0 in every trial: [2026-12-07-evening](../2026-12-07-evening/README.md).

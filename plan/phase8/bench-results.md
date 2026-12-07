@@ -522,3 +522,12 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - **8c の設計の前提（B7）**：過去の時刻に頼んだ再生は拒まれずすぐ出る．開始の前に出した STOP は時刻つきの再生を取り消さず，`at` から約 6.5 ms 出てから止まる．BURST の方針にしても同じ．
 - タイル化しない 2 sample の再生は 128 の event の queue をあふれさせ，STOP の確認を落とす（NOFREE，#1 を電源 cycle）．
 - 未決：`--lease-s 0.1` の深さ 2〜4 で，1 回目の試行は毎回きれいなのに 2・3 回目で underflow 4〜9 回（starvation なし）．前の試行の STOP が何かを残す，は推測．lease の深さ（8c D5）を決める前に log と FPGA を読む．
+
+## 2026-12-07 夕方：(5b)・(5)・5c・5d と P10-B10 の再実行（#1 OBX だけが送信，配線は 2 日目のまま．probe は `9848fe23` の `79aac430`，P10-B10 は `e9f0a45e`〈`work/p10`〉）
+
+条件と機械で読める結果は [bench/2026-12-07-evening](../../bench/2026-12-07-evening/README.md)（生の log は release `2026-12-07-evening`）．att 30 dB，owner の確認 18:06，19:12，19:28．(4) kill と cable 抜き，(6) 盤の移動は次の bench の日．
+
+- (5b) `--lease-s 0.1`・深さ 2：一つの process で 3 回は 1 回目だけきれいで 2・3 回目に underflow 7・6 回（starvation なし）．1 回ずつ別の process で 3 回はどれも 0．
+- (5c・5d，owner の申し出で同じ夜に追加) 原因：**lease を STOP で終えると，同じ graph の次の時刻つきの再生が時刻を待たずに出す**（2・3 回目の最初の underflow はどれも発行から 深さ × lease 長，±0.3 ms．1 s の lease でも時刻を失っていた．underflow が出なかっただけ）．graph を作り直すか，STOP の後に時刻なしの短い EOB つきの再生を一つ出すと直る．上げ直しと待ち時間は効かない．FPGA の `radio_tx_core.v` から推測：STOP が packet の途中で EOB なしに止め，radio が packet の残りを待つ間に次の再生の時刻つきの最初の packet を捨てる．8c D5 の前提になる．
+- (5) B3 の長い run（長さ 2 を 4096 word にタイル化，200 MS/s，300 s）：連続 5/5・lease（深さ 2，1 s）5/5 PASS．TX の event なし，STOP はすべて確認．
+- P10-B10（PING・PONG を +fs/8 の tone に）：turnaround 20 ms（判定）・10・14・50 ms の各 10 回，40/40 PASS．loopback の遅れ 44 sample，時刻の誤差 0 sample．前の FAIL は試験の直流の波形だった．

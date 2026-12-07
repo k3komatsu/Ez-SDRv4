@@ -1,0 +1,59 @@
+{
+  "session": "2026-12-07-evening",
+  "dates": [
+    "2026-12-07"
+  ],
+  "note": "18:06-19:34; the procedure (plan/phase8/bench.md) lists 5b and 5 for 12-08, so their working directories are named ~/.cache/ezsdr-bench/2026-12-08-8c-b and 2026-12-08-p10b10; 5c and 5d (added the same night, owner's offer of the bench) ran from ~/.cache/ezsdr-bench/2026-12-07-5c",
+  "commit": "8c: replay_probe built from 9848fe23 (work/8c, local); P10-B10: e9f0a45e (work/p10, local; tree ~/local_work/Ez-SDRv4-bench-p10 detached, clean; cargo volume ezsdr-v4-bench-p10 rebuilt); 5c and 5d: work/8c 9848fe23 plus the probe options of adcc5b89 (work/8c, local)",
+  "binaries": {
+    "79aac430": {
+      "sha256": "79aac430245df41f0bd18c8aec96238c5d81d0f95067c888b52b2799274bee06",
+      "used_for": "step 5b and step 5"
+    },
+    "f5b322ca": {
+      "sha256": "f5b322cacc577630e67a4f0b6b0bcb2f4cd20aa780d868680d9227a120c43d53",
+      "used_for": "5c",
+      "change": "+ --reopen-each-trial, --reuse-wave, --gap-s, --topup-delay-ms"
+    },
+    "bd54db74": {
+      "used_for": "5d",
+      "change": "+ --close-burst (an untimed NUM_SAMPS_AND_DONE of 8192 samples after a lease's STOP)",
+      "sha256": "bd54db7405fdef3b1a26ad3b6eee209b2cccfbd33faaac79e2640258dd13cfef"
+    }
+  },
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    {
+      "id": "#1",
+      "serial": "347D545",
+      "fpga": "39.3 (d375d68)",
+      "slot_a": "OBX",
+      "slot_b": "empty",
+      "addr": "192.168.40.36",
+      "nic": "enp1s0f1np1"
+    }
+  ],
+  "rf": {
+    "wiring": "each board: slot A TX/RX -> 30 dB attenuator -> the same board's slot A RX2, unchanged since the day's earlier session",
+    "attenuation_db": {
+      "#1": 30,
+      "#2": 30
+    },
+    "owner_confirmed": "2026-12-07 18:06 (5b, B10, 5), 19:12 (5c), 19:28 (5d, including the short close-burst play) (att-confirmations.txt in the raw archives)",
+    "transmit": "#1 only. 8c: 1 GHz, --tx-gain 0 --amp 0.5, 200 MS/s. B10: 1 GHz, gain 0 dB, PING tone amplitude 0.7 (1 000 samples), PONG 0.1 (500), +fs/8, 1 MS/s, EZSDR_B10_ATTENUATION_DB=30"
+  },
+  "reference": "OctoClock-G to both boards; the probe and the test open #1 with its default (internal) clock source",
+  "host": "usrp-lnx03; NIC settings as applied on day 1",
+  "host_load": "1-min load at most 1.75 (19:33)",
+  "items": [
+    "5b: 0.1 s lease, depth 2, length 4096 tiled, 30 s: one process with 3 trials, then 3 processes with 1 trial each",
+    "P10-B10 rerun with tones: turnaround 20 000 us (asserted), 10 000, 14 000, 50 000 us, 10 trials each",
+    "5: B3 long, length 2 tiled to 4096 words, 200 MS/s, 300 s x 5, continuous and lease (depth 2, 1 s)",
+    "5c: 0.1 s lease, depth 2, 3 trials in one process: control; --reuse-wave; --reopen-each-trial; --gap-s 10; --topup-delay-ms 50; depth 5 x5",
+    "5d: 1 s lease with --start-in 2.0; 0.1 s lease with --close-burst; 1 s lease, --start-in 2.0, --close-burst; 3 trials each"
+  ],
+  "not_run": [
+    "step 4 (kill and cable pull) and step 6 (the UBX to #1 slot B): need wiring changes, the next bench day"
+  ],
+  "invalid_logs": []
+}
