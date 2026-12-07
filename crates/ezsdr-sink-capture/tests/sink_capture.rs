@@ -12,8 +12,8 @@ use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
-    ActionReceiver, ActionSubmitter, AttachedPort, Endpoint, KERNEL_API, ModuleError, ModuleErrorKind, ModuleRef, Pacing, ProfileRef, Sink, StopMode, UpdateClass, Version, VersionReq,
-    VocabularyRequirement,
+    ActionReceiver, ActionSubmitter, AttachedPort, Endpoint, ExecutionClass, KERNEL_API, ModuleError, ModuleErrorKind, ModuleRef, Pacing, ProfileRef, Sink, SteppedInstance, SteppedRef, StopMode,
+    UpdateClass, Version, VersionReq, VocabularyRequirement, step_until_quiescent,
 };
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::Policy;
@@ -45,17 +45,51 @@ impl Drop for TempDir {
     }
 }
 
+type ReceiveHook = Box<dyn Fn(u64) + Send>;
+
 /// SC-20b's link, as HostLink implements it (this crate may not depend on that Module).
 struct TestLink {
     policy: BackPressure,
     capacity: usize,
     queue: Mutex<(VecDeque<(BlockRef, DropCarry)>, DropCarry)>,
     drops: AtomicU64,
+    /// Receives that returned a block, shared with the Rig's Action queue so a test sees the order of the two (HD-11).
+    received: Arc<AtomicU64>,
+    /// First time of every block this link evicted (the ledger a conservation check reads).
+    evicted: Mutex<Vec<TimePoint>>,
+    /// Called after each receive that returned a block, with the running count.
+    on_receive: Mutex<Option<ReceiveHook>>,
 }
 
 impl TestLink {
     fn new(policy: BackPressure, capacity: usize) -> TestLink {
-        TestLink { policy, capacity: capacity.max(1), queue: Mutex::new((VecDeque::new(), DropCarry::default())), drops: AtomicU64::new(0) }
+        TestLink {
+            policy,
+            capacity: capacity.max(1),
+            queue: Mutex::new((VecDeque::new(), DropCarry::default())),
+            drops: AtomicU64::new(0),
+            received: Arc::default(),
+            evicted: Mutex::default(),
+            on_receive: Mutex::default(),
+        }
+    }
+
+    fn received(&self) -> u64 {
+        self.received.load(Ordering::SeqCst)
+    }
+
+    fn queued(&self) -> usize {
+        self.queue.lock().expect("queue lock").0.len()
+    }
+
+    /// The first tick of the block the next receive returns.
+    fn front_tick(&self, clock: ClockDomainId) -> Option<i64> {
+        self.queue.lock().expect("queue lock").0.front().map(|(block, _)| block.header().first_sample_time.ticks_in(clock).expect("the sample clock"))
+    }
+
+    /// Queues a block with a carry the way an earlier eviction would have left it.
+    fn publish_with_carry(&self, block: BlockRef, carry: DropCarry) {
+        self.queue.lock().expect("queue lock").0.push_back((block, carry));
     }
 }
 
@@ -68,6 +102,7 @@ impl DataLink for TestLink {
             (false, BackPressure::Block) => return PublishOutcome::Full,
             (false, BackPressure::DropOldest) => {
                 let (evicted, mut carry) = queue.pop_front().expect("queue is full");
+                self.evicted.lock().expect("evicted lock").push(evicted.header().first_sample_time);
                 carry.absorb(&evicted);
                 queue.front_mut().map_or(&mut *tail, |(_, next)| next).merge(carry);
                 PublishOutcome::DroppedOldest
@@ -88,7 +123,12 @@ impl DataLink for TestLink {
     }
 
     fn receive(&self) -> Option<(BlockRef, DropCarry)> {
-        self.queue.lock().expect("queue lock").0.pop_front()
+        let item = self.queue.lock().expect("queue lock").0.pop_front()?;
+        let count = self.received.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(hook) = self.on_receive.lock().expect("hook lock").as_ref() {
+            hook(count);
+        }
+        Some(item)
     }
 
     fn drops(&self) -> u64 {
@@ -110,8 +150,13 @@ impl DataLink for TestLink {
     }
 }
 
+/// Every `recv()` and every routed event in the order they happened, as text (HD-11: handling before acknowledgement).
+type Order = Arc<Mutex<Vec<String>>>;
+
+/// The Rig's Action queue. `log` records every `recv()` as (it returned an Action, receives on the Sink's link so far), the
+/// Kernel's acknowledgement of an Action being the `recv()` after it (HD-11, KC-21a).
 #[derive(Default)]
-struct ActionQueue(Mutex<VecDeque<Action>>, std::sync::atomic::AtomicU64);
+struct ActionQueue(Mutex<VecDeque<Action>>, std::sync::atomic::AtomicU64, Mutex<Vec<(bool, u64)>>, Arc<AtomicU64>, Order);
 
 impl ActionQueue {
     fn push(&self, action: Action) {
@@ -123,7 +168,11 @@ impl ActionReceiver for ActionQueue {
     /// Ids count from 1, as the Kernel's do (KC-24).
     fn recv(&self) -> Option<ezsdr_kernel::module_api::Dispatched> {
         let id = || ActionId(self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
-        self.0.lock().expect("action lock").pop_front().map(|action| ezsdr_kernel::module_api::Dispatched::new(id(), action, None))
+        let next = self.0.lock().expect("action lock").pop_front().map(|action| ezsdr_kernel::module_api::Dispatched::new(id(), action, None));
+        let receives = self.3.load(Ordering::SeqCst);
+        self.2.lock().expect("log lock").push((next.is_some(), receives));
+        self.4.lock().expect("order lock").push(format!("{}@{receives}", if next.is_some() { "action" } else { "ack" }));
+        next
     }
 }
 
@@ -190,6 +239,7 @@ struct Environment {
     hook: Hook,
     actions: Arc<ActionQueue>,
     submitter: Arc<NoopSubmitter>,
+    class: ExecutionClass,
 }
 
 impl Environment {
@@ -223,6 +273,7 @@ impl Environment {
             hook: Hook::default(),
             actions: Arc::new(ActionQueue::default()),
             submitter: Arc::new(NoopSubmitter),
+            class: ExecutionClass::Simulation,
         }
     }
 
@@ -236,6 +287,7 @@ impl Environment {
             self.submitter.clone(),
         );
         ctx.links = links;
+        ctx.class = self.class;
         ctx
     }
 }
@@ -257,25 +309,48 @@ impl Rig {
     }
 
     fn with_link(name: &str, params: BTreeMap<Key, Value>, policy: BackPressure, capacity: usize) -> Rig {
-        Rig::build(name, "rec", params, policy, capacity, None)
+        Rig::build(name, "rec", params, policy, capacity, None, ExecutionClass::Simulation, 8)
+    }
+
+    /// A Rig whose Sink prepares in `class` with a feed of `capacity` blocks (the link holds as many), as production does (HD-11).
+    fn paced(name: &str, params: BTreeMap<Key, Value>, capacity: usize, class: ExecutionClass) -> Rig {
+        Rig::build(name, "rec", params, BackPressure::DropOldest, capacity, None, class, capacity as u32)
     }
 
     /// A Rig whose Sink for `output` holds captures in `store`.
     fn with_store(name: &str, output: &'static str, store: &CaptureStore) -> Rig {
-        Rig::build(name, output, BTreeMap::new(), BackPressure::DropOldest, 64, Some(store.clone()))
+        Rig::with_store_in(name, output, store, ExecutionClass::Simulation)
     }
 
-    fn build(name: &str, output: &'static str, params: BTreeMap<Key, Value>, policy: BackPressure, capacity: usize, store: Option<CaptureStore>) -> Rig {
+    /// `with_store` in `class`, with a feed of 64 blocks (HD-11).
+    fn with_store_in(name: &str, output: &'static str, store: &CaptureStore, class: ExecutionClass) -> Rig {
+        Rig::build(name, output, BTreeMap::new(), BackPressure::DropOldest, 64, Some(store.clone()), class, 64)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(name: &str, output: &'static str, params: BTreeMap<Key, Value>, policy: BackPressure, capacity: usize, store: Option<CaptureStore>, class: ExecutionClass, feed_capacity: u32) -> Rig {
         let temp = TempDir::new(name);
-        let env = Environment::new();
-        let link = Arc::new(TestLink::new(policy, capacity));
+        let mut env = Environment::new();
+        env.class = class;
+        let mut link = TestLink::new(policy, capacity);
+        link.received = env.actions.3.clone();
+        let link = Arc::new(link);
         let mut sink = CaptureSink::from_binding(&binding(temp.path(), false, None)).expect("valid binding");
         if let Some(store) = &store {
             sink = sink.with_store(store.clone());
         }
         let attached = attached(output, "in", Endpoint::StreamIn(link.clone()));
-        sink.prepare(&fragment_for(output, params), env.context(vec![attached])).expect("valid prepare");
-        Rig { _temp: temp, env, link, sink, pool: HostPool::new(80_000), output, store }
+        sink.prepare(&fragment_with(output, params, feed_capacity), env.context(vec![attached])).expect("valid prepare");
+        Rig {
+            _temp: temp,
+            env,
+            link,
+            sink,
+            // a slot holds one block, so a link of thousands of small blocks must not pin 80 kB each
+            pool: HostPool::new(if capacity > 1_000 { 64 } else { 80_000 }),
+            output,
+            store,
+        }
     }
 
     /// The key of this output's capture requested by Action `action` (the Rig's ActionQueue counts from 1).
@@ -332,11 +407,15 @@ fn fragment(params: BTreeMap<Key, Value>) -> Fragment {
 }
 
 fn fragment_for(output: &str, params: BTreeMap<Key, Value>) -> Fragment {
+    fragment_with(output, params, 8)
+}
+
+fn fragment_with(output: &str, params: BTreeMap<Key, Value>, capacity: u32) -> Fragment {
     let descriptor = descriptor();
     let request = OutputReq {
         id: ident(output),
         kind: Namespace::parse(CAPTURE_ARTIFACT_KIND).expect("artifact kind"),
-        feed: SinkFeed { port: PortRef { component: ident("source"), port: ident("out") }, policy: BackPressure::DropOldest, capacity: 8 },
+        feed: SinkFeed { port: PortRef { component: ident("source"), port: ident("out") }, policy: BackPressure::DropOldest, capacity },
         params,
     };
     Fragment {
@@ -839,6 +918,9 @@ fn hd_11_targeted_stop_keeps_carry_on_the_finished_capture() {
     rig.env.actions.push(Action::Stop { target: own() });
     rig.env.actions.push(request(Value::from(2), None));
     rig.step().expect("Stop then a new capture request");
+    // The block queued before the Stop lost its carry to it and is discarded; C records the next one.
+    rig.push_ramp(56, 2);
+    rig.step().expect("C records");
     let artifacts = rig.stop(StopMode::Orderly);
     assert_eq!(artifacts.len(), 2);
     assert!(artifacts[0].partial);
@@ -847,7 +929,7 @@ fn hd_11_targeted_stop_keeps_carry_on_the_finished_capture() {
     assert_eq!(artifacts[0].continuity[0].gaps[0].link_dropped, 1);
     assert!(!artifacts[1].partial);
     assert!(artifacts[1].continuity[0].gaps.is_empty());
-    assert_ramp(&artifacts[1], 54, 2);
+    assert_ramp(&artifacts[1], 56, 2);
     assert_eq!(rig.link.take_drop_carry().blocks, 0);
 }
 
@@ -2192,4 +2274,521 @@ fn hd_10_the_estimate_is_checked_for_samples_times_channels_times_width() {
     rig.link.publish(block);
     rig.step().unwrap();
     assert_eq!(store.peek(&rig.mem(1)), Peek::NotHeld(NotHeld::Needed { bytes: 11 * CHUNK_BYTES as u64, cap: 10 * CHUNK_BYTES as u64 }), "the estimate counts the channels");
+}
+
+// ---------------------------------------------------------------- HD-11: a device-paced step takes a bounded number of blocks (#141 step 2)
+
+const BLOCK: u32 = 100;
+
+/// The blocks a scenario queues: `count` of `len` samples from tick 0; every `carry_every`-th carries one dropped block; blocks at `gap_at` follow a gap of 3 lost samples.
+struct Blocks {
+    count: usize,
+    len: u32,
+    carry_every: usize,
+    gap_at: Vec<usize>,
+}
+
+impl Blocks {
+    fn new(count: usize) -> Blocks {
+        Blocks { count, len: BLOCK, carry_every: 0, gap_at: Vec::new() }
+    }
+}
+
+impl Rig {
+    /// Queues `blocks` from index `from` without stepping.
+    fn queue_blocks(&mut self, from: usize, blocks: &Blocks) {
+        for i in from..from + blocks.count {
+            let (flags, lost) = if blocks.gap_at.contains(&i) { (BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, Some(3)) } else { (BlockFlags::NONE, None) };
+            // A gap of 3 lost samples shifts every block from `gap_at` on.
+            let first = i as i64 * i64::from(blocks.len) + 3 * blocks.gap_at.iter().filter(|gap| **gap <= i).count() as i64;
+            let block = ramp_block(&mut self.pool, self.env.sample_clock, first, first as f32, blocks.len, flags, lost);
+            let carry = if blocks.carry_every > 0 && (i + 1) % blocks.carry_every == 0 { DropCarry { flags: BlockFlags::NONE, lost: None, blocks: 1 } } else { DropCarry::default() };
+            self.link.publish_with_carry(block, carry);
+        }
+    }
+
+    /// Steps until a step reports no progress; returns (receives so far, progressed) per step.
+    fn settle(&mut self) -> Vec<(u64, bool)> {
+        let mut log = Vec::new();
+        loop {
+            let progressed = self.step().expect("step succeeds");
+            log.push((self.link.received(), progressed));
+            if !progressed {
+                return log;
+            }
+            assert!(log.len() < 10_000, "a step that never stops progressing");
+        }
+    }
+
+    /// Re-prepares the Sink in `class`, with its link and a feed of `capacity` blocks.
+    fn reprepare(&mut self, class: ExecutionClass, capacity: u32) {
+        self.env.class = class;
+        let attached = attached(self.output, "in", Endpoint::StreamIn(self.link.clone()));
+        self.sink.prepare(&fragment_with(self.output, BTreeMap::new(), capacity), self.env.context(vec![attached])).expect("valid prepare");
+    }
+}
+
+/// The artifacts `rig` records for `actions` and `blocks` with every block queued before the first step, run to quiescence.
+fn drive(mut rig: Rig, actions: Vec<Action>, blocks: &Blocks) -> Vec<ArtifactRef> {
+    for action in actions {
+        rig.env.actions.push(action);
+    }
+    rig.queue_blocks(0, blocks);
+    rig.settle();
+    rig.stop(StopMode::Orderly)
+}
+
+/// The record a capture leaves, without where its file lies.
+fn same_record(got: &[ArtifactRef], want: &[ArtifactRef]) {
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(want) {
+        assert_eq!((&g.id, &g.hash, g.size_bytes, g.partial, &g.continuity), (&w.id, &w.hash, w.size_bytes, w.partial, &w.continuity));
+    }
+}
+
+/// What a Simulation-class Rig (one unbounded step) records for the same blocks (the reference `same_record` compares with).
+fn unbounded_reference(name: &str, params: BTreeMap<Key, Value>, blocks: &Blocks) -> Vec<ArtifactRef> {
+    drive(Rig::with_link(name, params, BackPressure::DropOldest, blocks.count.max(1)), Vec::new(), blocks)
+}
+
+const PACED: [ExecutionClass; 2] = [ExecutionClass::HardwareInLoop, ExecutionClass::Hardware];
+
+#[test]
+fn hd_11_a_device_paced_step_takes_at_most_n_blocks_and_the_capture_equals_the_unbounded_one() {
+    let steps = |k: usize| -> Vec<(u64, bool)> {
+        match k {
+            53 => vec![(16, true), (32, true), (48, true), (53, true), (53, false)],
+            17 => vec![(16, true), (17, true), (17, false)],
+            16 => vec![(16, true), (16, false)],
+            _ => vec![(15, true), (15, false)],
+        }
+    };
+    for class in PACED {
+        for k in [15, 16, 17, 53] {
+            let n = k as i64 * i64::from(BLOCK);
+            let blocks = Blocks { carry_every: 5, ..Blocks::new(k) };
+            let mut rig = Rig::paced(&format!("hd11-s1-{k}-{class:?}"), sample_count(n), 64, class);
+            rig.queue_blocks(0, &blocks);
+            assert_eq!(rig.settle(), steps(k), "K = {k}, {class:?}");
+            assert_eq!(rig.link.drops(), 0);
+            let got = rig.stop(StopMode::Orderly);
+            assert!(!got[0].partial);
+            same_record(&got, &unbounded_reference(&format!("hd11-s1-ref-{k}"), sample_count(n), &blocks));
+        }
+    }
+    // No capture at all: the bound still applies, and blocks are taken in order.
+    let mut rig = Rig::paced("hd11-s1-idle", BTreeMap::new(), 64, ExecutionClass::Hardware);
+    rig.queue_blocks(0, &Blocks::new(40));
+    let clock = rig.env.sample_clock;
+    rig.step().unwrap();
+    assert_eq!((rig.link.received(), rig.link.front_tick(clock)), (16, Some(1_600)));
+    rig.step().unwrap();
+    assert_eq!((rig.link.received(), rig.link.front_tick(clock)), (32, Some(3_200)));
+}
+
+#[test]
+fn hd_11_a_stepped_class_takes_every_queued_block_in_one_step() {
+    let blocks = Blocks::new(80);
+    let want = unbounded_reference("hd11-s2-ref", sample_count(8_000), &blocks);
+    for class in [ExecutionClass::Simulation, ExecutionClass::RealtimeEmulation] {
+        let mut rig = Rig::paced(&format!("hd11-s2-{class:?}"), sample_count(8_000), 128, class);
+        rig.queue_blocks(0, &blocks);
+        assert!(rig.step().unwrap());
+        assert_eq!((rig.link.received(), rig.link.queued()), (80, 0), "{class:?}");
+        assert!(!rig.step().unwrap());
+        same_record(&rig.stop(StopMode::Orderly), &want);
+    }
+    // A Sink prepared device-paced and then Simulation takes everything: the bound is not left over from the earlier prepare.
+    let mut rig = Rig::paced("hd11-s2-reprepare", BTreeMap::new(), 128, ExecutionClass::Hardware);
+    rig.stop(StopMode::Abort);
+    rig.reprepare(ExecutionClass::Simulation, 128);
+    rig.queue_blocks(0, &blocks);
+    rig.step().unwrap();
+    assert_eq!(rig.link.received(), 80);
+}
+
+#[test]
+fn hd_11_two_over_budget_sinks_record_overlapping_spans() {
+    // Both links start with 64 blocks; every receive on either link publishes 2 new blocks to both (a producer that outruns each Sink), until T blocks exist.
+    const T: i64 = 4_000;
+    const SEED: i64 = 64;
+    let n = T * i64::from(BLOCK);
+    let mut a = Rig::paced("hd11-s3-a", sample_count(n), 64, ExecutionClass::Hardware);
+    let mut b = Rig::paced("hd11-s3-b", sample_count(n), 64, ExecutionClass::Hardware);
+    let clock = a.env.sample_clock;
+    assert_eq!(clock, b.env.sample_clock);
+    let links = [a.link.clone(), b.link.clone()];
+    let pool = Mutex::new(HostPool::new(1_000));
+    let next = Arc::new(AtomicU64::new(0));
+    let produce = {
+        let next = next.clone();
+        Arc::new(move |count: usize| {
+            for _ in 0..count {
+                let i = next.fetch_add(1, Ordering::SeqCst) as i64;
+                if i >= T {
+                    return;
+                }
+                let block = ramp_block(&mut pool.lock().unwrap(), clock, i * 100, (i * 100) as f32, BLOCK, BlockFlags::NONE, None);
+                for link in &links {
+                    link.publish(block.clone());
+                }
+            }
+        })
+    };
+    produce(SEED as usize);
+    for rig in [&a, &b] {
+        let produce = produce.clone();
+        *rig.link.on_receive.lock().unwrap() = Some(Box::new(move |_| produce(2)));
+    }
+    // The first pass: A takes 16 and leaves more; B then takes 16 from a link that A's receives pushed forward by 32 blocks.
+    a.step().unwrap();
+    assert_eq!(a.link.received(), 16, "A takes N, not its whole link");
+    assert!(a.link.queued() > 0);
+    assert_eq!(b.link.front_tick(clock), Some(32 * 100), "A's 16 receives published 32 blocks to B's 64-block link");
+    b.step().unwrap();
+    assert_eq!(b.link.received(), 16, "B receives while A still has queued data");
+    loop {
+        let (pa, pb) = (a.step().unwrap(), b.step().unwrap());
+        if !pa && !pb {
+            break;
+        }
+    }
+    // The hooks hold the producer, which holds both links: cut the cycle.
+    for rig in [&a, &b] {
+        *rig.link.on_receive.lock().unwrap() = None;
+    }
+    let ledgers: Vec<Vec<TimePoint>> = [&a, &b].iter().map(|rig| rig.link.evicted.lock().unwrap().clone()).collect();
+    let spans: Vec<(i64, i64, u64, u64)> = [&mut a, &mut b]
+        .into_iter()
+        .zip(&ledgers)
+        .map(|(rig, evicted)| {
+            let artifacts = rig.stop(StopMode::Orderly);
+            let map = &artifacts[0].continuity[0];
+            let (first, end) = (map.first.ticks_in(clock).unwrap(), map.end.ticks_in(clock).unwrap());
+            let recorded = artifacts[0].size_bytes / 8;
+            let lost: u64 = map.gaps.iter().map(|gap| gap.len).sum();
+            // Conservation: every sample between the first and the end is recorded or inside a gap, and every block the link evicted after the capture's first sample is one gap block.
+            assert_eq!(recorded + lost, (end - first) as u64);
+            let dropped_blocks: u32 = map.gaps.iter().map(|gap| gap.link_dropped).sum();
+            let expected = evicted.iter().filter(|t| t.ticks_in(clock).unwrap() >= first).count();
+            assert_eq!(dropped_blocks as usize, expected, "the carry of every evicted block is on a gap");
+            (first, end, recorded, lost)
+        })
+        .collect();
+    let [(a_first, a_end, a_rec, a_lost), (b_first, b_end, b_rec, b_lost)] = spans[..] else { unreachable!() };
+    assert!(a_first < 100 * i64::from(BLOCK) && b_first < 100 * i64::from(BLOCK), "both captures start within the first 100 blocks");
+    let overlap = a_end.min(b_end) - a_first.max(b_first);
+    assert!(overlap as f64 / (a_end - a_first).min(b_end - b_first) as f64 >= 0.9, "the spans overlap");
+    assert!(a_rec.min(b_rec) as f64 >= 0.25 * n as f64, "each recorded a share: {a_rec} and {b_rec} of {n}");
+    assert!(a_lost.min(b_lost) as f64 / a_lost.max(b_lost) as f64 >= 0.5, "the loss is shared: {a_lost} and {b_lost}");
+}
+
+#[test]
+fn hd_11_an_action_is_handled_before_blocks_in_a_step_with_a_backlog() {
+    let mut rig = Rig::paced("hd11-s4a", BTreeMap::new(), 64, ExecutionClass::Hardware);
+    rig.queue_blocks(0, &Blocks::new(48));
+    rig.env.actions.push(request(Value::from(16 * i64::from(BLOCK)), None));
+    rig.step().unwrap();
+    assert_eq!(rig.link.received(), 16);
+    // The sweep (the Action, then None) happened before receive #1.
+    assert_eq!(*rig.env.actions.2.lock().unwrap(), [(true, 0), (false, 0)]);
+    rig.settle();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 1);
+    assert!(!artifacts[0].partial);
+    assert_ramp(&artifacts[0], 0, 1_600);
+}
+
+#[test]
+fn hd_11_a_stop_then_a_request_with_a_backlog_starts_after_the_queued_blocks() {
+    let blocks = Blocks { carry_every: 5, ..Blocks::new(17) };
+    // The scenario up to the Stop, on `rig`: capture A recorded two blocks, B waits behind it, 17 blocks are queued.
+    let up_to_stop = |rig: &mut Rig| {
+        rig.queue_blocks(0, &Blocks::new(2));
+        rig.step().unwrap();
+        rig.env.actions.push(request(Value::from(300), None));
+        rig.step().unwrap();
+        rig.queue_blocks(2, &blocks);
+        rig.env.actions.push(Action::Stop { target: own() });
+    };
+    let mut reference = Rig::with_link("hd11-s4b-ref", sample_count(10_000), BackPressure::DropOldest, 64);
+    up_to_stop(&mut reference);
+    reference.settle();
+    let want = reference.stop(StopMode::Orderly);
+
+    let mut rig = Rig::paced("hd11-s4b", sample_count(10_000), 64, ExecutionClass::Hardware);
+    up_to_stop(&mut rig);
+    let before = rig.link.received();
+    rig.step().unwrap();
+    // A is finalised from its two-block prefix with the whole carry of the queued blocks; B is rejected under its own ActionId; the step took every queued block.
+    assert_eq!(rig.link.received() - before, 17);
+    assert_eq!(rig.link.queued(), 0);
+    assert!(rig.env.routes.lock().unwrap().contains(&(REQUEST_REJECTED.to_owned(), Some(ActionId(1)))), "B is answered under its id");
+    let (written, _) = rig.announced();
+    assert_eq!(written.len(), 1);
+    assert!(written[0].artifact.partial);
+    assert_eq!(written[0].artifact.size_bytes, 2 * 100 * 8, "A holds its prefix and none of the queued blocks");
+    let carried: u32 = written[0].artifact.continuity[0].gaps.iter().map(|gap| gap.link_dropped).sum();
+    assert_eq!(carried, 3, "the carries of queued blocks 5, 10 and 15 are A's trailing carry");
+    assert_eq!(written[0].artifact.continuity, want[0].continuity);
+    // C starts on the first block published after the Stop (HD-10: the next delivered sample).
+    rig.env.actions.push(request(Value::from(100), None));
+    rig.step().unwrap();
+    rig.queue_blocks(19, &Blocks::new(1));
+    rig.settle();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 2);
+    assert_ramp(&artifacts[1], 1_900, 100);
+}
+
+/// Publishes block `i` (a ramp of `BLOCK` samples) to `rig`'s link.
+fn publish_ramp(rig: &mut Rig, i: i64, flags: BlockFlags, lost: Option<u64>) -> PublishOutcome {
+    let block = ramp_block(&mut rig.pool, rig.env.sample_clock, i * 100, (i * 100) as f32, BLOCK, flags, lost);
+    rig.link.publish(block)
+}
+
+/// DropNewest, 64 blocks: A is recording (block 0); block 65 (a restart that lost 50) is dropped into the tail, and block 66 is queued carrying it. The Stop for A is not yet pushed.
+fn rig_before_a_targeted_stop(name: &str, class: ExecutionClass) -> Rig {
+    let mut rig = Rig::build(name, "rec", sample_count(10_000), BackPressure::DropNewest, 64, None, class, 64);
+    publish_ramp(&mut rig, 0, BlockFlags::NONE, None);
+    rig.step().unwrap();
+    for i in 1..=64 {
+        assert_eq!(publish_ramp(&mut rig, i, BlockFlags::NONE, None), PublishOutcome::Accepted);
+    }
+    assert_eq!(publish_ramp(&mut rig, 65, BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, Some(50)), PublishOutcome::DroppedNewest);
+    rig.step().unwrap();
+    assert_eq!(rig.link.received(), if class == ExecutionClass::Hardware { 17 } else { 65 }, "the second step took 16 (paced) or every block (Simulation)");
+    assert_eq!(publish_ramp(&mut rig, 66, BlockFlags::NONE, None), PublishOutcome::Accepted);
+    rig
+}
+
+#[test]
+fn hd_11_a_targeted_stop_leaves_no_queued_block_without_its_carry() {
+    let mut rig = rig_before_a_targeted_stop("hd11-s4c", ExecutionClass::Hardware);
+    let publish = |rig: &mut Rig, i: i64| publish_ramp(rig, i, BlockFlags::NONE, None);
+    rig.env.actions.push(Action::Stop { target: own() });
+    rig.step().unwrap();
+    // The Stop took the link's carry for A; no block that lost its carry to it stays queued for a later capture.
+    assert_eq!(rig.link.queued(), 0, "the Stop's step discards every queued block");
+    let (written, _) = rig.announced();
+    let gaps = &written[0].artifact.continuity[0].gaps;
+    assert_eq!(gaps.iter().map(|gap| gap.link_dropped).sum::<u32>(), 1);
+    assert_eq!((gaps[0].lost, gaps[0].cause), (Some(50), ezsdr_kernel::stream::GapCause::OverflowRestart {}));
+    // C records only blocks published after the Stop: no gap is left unattributed.
+    rig.env.actions.push(request(Value::from(200), None));
+    rig.step().unwrap();
+    publish(&mut rig, 67);
+    publish(&mut rig, 68);
+    rig.settle();
+    // The Stop's drain was for that step only: the next step is bounded again.
+    for i in 69..109 {
+        publish(&mut rig, i);
+    }
+    let before = rig.link.received();
+    rig.step().unwrap();
+    assert_eq!(rig.link.received() - before, 16);
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 2);
+    assert_ramp(&artifacts[1], 6_700, 200);
+    assert!(artifacts[1].continuity[0].gaps.is_empty());
+}
+
+#[test]
+fn hd_11_a_request_in_the_stops_own_step_records_no_block_queued_before_the_stop() {
+    for class in [ExecutionClass::Hardware, ExecutionClass::Simulation] {
+        let mut rig = rig_before_a_targeted_stop(&format!("hd11-s4d-{class:?}"), class);
+        // [Stop, request C] in one step: C must not start on block 66, whose carry the Stop took.
+        rig.env.actions.push(Action::Stop { target: own() });
+        rig.env.actions.push(request(Value::from(200), None));
+        rig.step().unwrap();
+        assert_eq!(rig.link.queued(), 0, "{class:?}: the Stop's step discards what was queued");
+        publish_ramp(&mut rig, 67, BlockFlags::NONE, None);
+        publish_ramp(&mut rig, 68, BlockFlags::NONE, None);
+        rig.settle();
+        let artifacts = rig.stop(StopMode::Orderly);
+        assert_eq!(artifacts.len(), 2, "{class:?}");
+        let gaps = &artifacts[0].continuity[0].gaps;
+        assert_eq!(gaps.iter().map(|gap| gap.link_dropped).sum::<u32>(), 1, "{class:?}");
+        assert_eq!((gaps[0].lost, gaps[0].cause), (Some(50), ezsdr_kernel::stream::GapCause::OverflowRestart {}), "{class:?}");
+        assert_ramp(&artifacts[1], 6_700, 200);
+        assert!(artifacts[1].continuity[0].gaps.is_empty(), "{class:?}: no gap is invented for the carry the Stop took");
+    }
+}
+
+#[test]
+fn hd_11_a_targeted_stop_discards_at_most_the_capacity_under_a_live_producer() {
+    // Every receive publishes 2 more blocks (a producer that outruns the Sink) until 5 000 exist: a discard bounded only by an empty link would run to the end.
+    let mut rig = Rig::build("hd11-s4e", "rec", sample_count(1_000_000), BackPressure::DropOldest, 100_000, None, ExecutionClass::Hardware, 64);
+    publish_ramp(&mut rig, 0, BlockFlags::NONE, None);
+    rig.step().unwrap();
+    for i in 1..=64 {
+        publish_ramp(&mut rig, i, BlockFlags::NONE, None);
+    }
+    let (clock, link) = (rig.env.sample_clock, rig.link.clone());
+    let pool = Mutex::new(HostPool::new(1_000));
+    let next = AtomicU64::new(65);
+    *rig.link.on_receive.lock().unwrap() = Some(Box::new(move |_| {
+        for _ in 0..2 {
+            let i = next.fetch_add(1, Ordering::SeqCst) as i64;
+            if i < 5_000 {
+                link.publish(ramp_block(&mut pool.lock().unwrap(), clock, i * 100, (i * 100) as f32, BLOCK, BlockFlags::NONE, None));
+            }
+        }
+    }));
+    rig.env.actions.push(Action::Stop { target: own() });
+    let before = rig.link.received();
+    rig.step().unwrap();
+    *rig.link.on_receive.lock().unwrap() = None;
+    assert_eq!(rig.link.received() - before, 64 + 16, "the discard takes the capacity and the step's own bound takes N more, though the producer keeps publishing");
+    rig.stop(StopMode::Orderly);
+}
+
+#[test]
+fn hd_11_a_batch_boundary_does_not_change_what_a_capture_records() {
+    // Carries sit on blocks 16 and 33 (0-based); block 16 is the first receive of the second step, and it also follows a gap.
+    let blocks = Blocks { carry_every: 17, gap_at: vec![16], ..Blocks::new(40) };
+    // Each case runs once unbounded (Simulation) and once device-paced; `case` builds the Rig and the Actions for a class.
+    type Case = Box<dyn Fn(ExecutionClass) -> (Rig, Vec<Action>)>;
+    let mut cases: Vec<(&str, Case)> = Vec::new();
+    cases.push((
+        "memory",
+        Box::new(|class| {
+            let rig = Rig::with_store_in(&format!("hd11-s6-mem-{class:?}"), "rec", &CaptureStore::new(BIG), class);
+            (rig, vec![request_in_memory(Value::from(1_950), None)])
+        }),
+    ));
+    for (name, requests) in [
+        ("at", vec![(1_307, 300), (1_900, 250)]),
+        ("finish-and-start", vec![(-1, 1_450), (-1, 600)]),
+        ("last-budgeted-block", vec![(-1, 1_600), (-1, 300)]),
+        ("inside-the-last-budgeted-block", vec![(-1, 1_550), (-1, 300)]),
+        ("carry-on-the-first-block-of-step-2", vec![(-1, 3_500)]),
+    ] {
+        cases.push((
+            name,
+            Box::new(move |class| {
+                let rig = Rig::paced(&format!("hd11-s6-{name}-{class:?}"), BTreeMap::new(), 64, class);
+                let actions = requests.iter().map(|&(tick, n)| request(Value::from(n), (tick >= 0).then(|| AbsoluteDeadline::new(TimePoint::new(rig.env.sample_clock, tick))))).collect();
+                (rig, actions)
+            }),
+        ));
+    }
+    for (name, case) in &cases {
+        let run = |class| {
+            let (rig, actions) = case(class);
+            let held = rig.store.clone().map(|store| (store, rig.mem(1)));
+            let artifacts = drive(rig, actions, &blocks);
+            (artifacts, held.map(|(store, key)| held_bytes(&store, &key)))
+        };
+        let (want, want_bytes) = run(ExecutionClass::Simulation);
+        let (got, got_bytes) = run(ExecutionClass::Hardware);
+        assert!(!want.is_empty(), "{name}");
+        same_record(&got, &want);
+        assert_eq!(got_bytes, want_bytes, "{name}: the bytes the store holds");
+        assert_eq!(want_bytes.is_some(), *name == "memory");
+        if *name == "carry-on-the-first-block-of-step-2" {
+            // The capture starts in block 0, so the carries of blocks 16 (the first receive of step 2) and 33 are its own.
+            assert_eq!(got[0].continuity[0].gaps.iter().map(|gap| gap.link_dropped).sum::<u32>(), 2);
+        }
+    }
+}
+
+#[test]
+fn hd_11_progressed_is_true_while_blocks_remain_and_false_only_when_the_link_is_empty() {
+    let mut rig = Rig::paced("hd11-s7", BTreeMap::new(), 64, ExecutionClass::Hardware);
+    rig.queue_blocks(0, &Blocks::new(17));
+    assert_eq!(rig.settle(), [(16, true), (17, true), (17, false)]);
+    rig.env.actions.push(request(Value::from(100), None));
+    assert!(rig.step().unwrap(), "an Action alone is progress");
+    assert!(!rig.step().unwrap(), "neither an Action nor a block is not");
+}
+
+/// Runs one step of a Rig whose link calls `script` at its 5th receive; the Rig's `Order` log then holds every `recv()` and every event routed.
+fn step_with_scripted_action(rig: &mut Rig, script: Action) {
+    let (order, receives) = (rig.env.actions.4.clone(), rig.env.actions.3.clone());
+    *rig.env.hook.lock().unwrap() = Some(Box::new(move |event| order.lock().unwrap().push(format!("{}@{}", event.kind.as_str(), receives.load(Ordering::SeqCst)))));
+    let (actions, slot) = (rig.env.actions.clone(), Mutex::new(Some(script)));
+    *rig.link.on_receive.lock().unwrap() = Some(Box::new(move |count| {
+        if count == 5 {
+            actions.push(slot.lock().unwrap().take().expect("fires once"));
+        }
+    }));
+    rig.step().unwrap();
+}
+
+#[test]
+fn hd_11_an_action_submitted_during_a_bounded_step_is_swept_at_the_next_step_head() {
+    // R is an invalid request, so its rejection (an answer under its ActionId) shows when it was swept; the Stop row shows A's CAPTURE_WRITTEN.
+    for (script, event, at_event, received) in [(request(Value::from(0), None), REQUEST_REJECTED, 16, 32), (Action::Stop { target: own() }, CAPTURE_WRITTEN, 48, 48)] {
+        let mut rig = Rig::paced("hd11-s8", sample_count(1_000_000), 64, ExecutionClass::Hardware);
+        rig.queue_blocks(0, &Blocks::new(48));
+        step_with_scripted_action(&mut rig, script);
+        assert_eq!(rig.env.actions.4.lock().unwrap()[..], ["ack@0"], "nothing is swept in the middle of the step, which took 16");
+        assert_eq!(rig.link.received(), 16, "the Action does not change how many blocks the step takes");
+        rig.step().unwrap();
+        // The next step's sweep handled the Action (its event) before the `recv()` that acknowledges it, and before its first receive; a Stop discards the queued blocks before it announces A.
+        assert_eq!(rig.env.actions.4.lock().unwrap()[1..], ["action@16".to_owned(), format!("{event}@{at_event}"), format!("ack@{at_event}")]);
+        if event == REQUEST_REJECTED {
+            assert_eq!(rig.env.routes.lock().unwrap()[..], [(REQUEST_REJECTED.to_owned(), Some(ActionId(1)))]);
+        }
+        // A request leaves the bound as it was; a Stop that finished a capture discards every queued block (its carry is gone from them).
+        assert_eq!(rig.link.received(), received);
+    }
+}
+
+#[test]
+fn hd_11_a_shared_store_evicts_the_oldest_capture_under_the_bounded_interleaving() {
+    // A (17 chunk-sized blocks) sorts before B (one block); the store holds 17 chunks. N = 16: A takes 16, B takes its block, A's 17th append needs a chunk.
+    let output_request = |output: &str| Action::UpdateParameter {
+        target: Target::Output { output: ident(output) },
+        key: key(CAPTURE_IN_MEMORY_SAMPLES),
+        value: Value::from(CHUNK_SAMPLES * if output == "a" { 17 } else { 1 }),
+        class: UpdateClass::BlockBoundary,
+        at: None,
+    };
+    let run = |class: ExecutionClass| {
+        let store = CaptureStore::new(17 * CHUNK_BYTES as u64);
+        let mut a = Rig::with_store_in(&format!("hd11-s9-a-{class:?}"), "a", &store, class);
+        let mut b = Rig::with_store_in(&format!("hd11-s9-b-{class:?}"), "b", &store, class);
+        a.env.actions.push(output_request("a"));
+        b.env.actions.push(output_request("b"));
+        a.queue_blocks(0, &Blocks { len: CHUNK_SAMPLES as u32, ..Blocks::new(17) });
+        b.queue_blocks(0, &Blocks { len: CHUNK_SAMPLES as u32, ..Blocks::new(1) });
+        loop {
+            let (pa, pb) = (a.step().unwrap(), b.step().unwrap());
+            if !pa && !pb {
+                break;
+            }
+        }
+        let held = (store.peek(&a.mem(1)), store.peek(&b.mem(1)));
+        assert_eq!((a.link.drops(), b.link.drops()), (0, 0));
+        assert_eq!((a.announced().0.len(), b.announced().0.len()), (1, 1), "each capture is announced whichever the store holds");
+        (held, a.stop(StopMode::Orderly), b.stop(StopMode::Orderly))
+    };
+    let (bounded, a_art, b_art) = run(ExecutionClass::Hardware);
+    let (unbounded, ..) = run(ExecutionClass::Simulation);
+    let held = |bytes: u64| Peek::Held { bytes };
+    // (A, B): the bounded step lets B finish between A's turns, and A's last append then evicts B; the full drain gives the other outcome.
+    assert_eq!(bounded, (held(17 * CHUNK_BYTES as u64), Peek::Evicted), "the interleaving decides which capture a shared store keeps (HD-17: oldest first)");
+    assert_eq!(unbounded, (Peek::Evicted, held(CHUNK_BYTES as u64)));
+    assert_eq!((a_art.len(), b_art.len()), (1, 1), "both captures are recorded whichever the store holds");
+}
+
+#[test]
+fn hd_11_the_cleanup_loop_drains_a_bounded_sink_completely() {
+    // RS-6's orderly cleaning round is `step_until_quiescent`: a link of up to `capacity` blocks must drain inside STEP_ROUND_CAP (HD-11).
+    // (capacity, queued, rounds): ceil(queued / N) progressing rounds and one quiet one.
+    for (capacity, queued, rounds) in [(64, 64, 5), (20_000, 20_000, 501), (20_000, 16_001, 402)] {
+        let blocks = Blocks { len: 8, ..Blocks::new(queued) };
+        let params = sample_count(queued as i64 * 8 + 1_000);
+        let mut rig = Rig::paced(&format!("hd11-s5b-{capacity}-{queued}"), params.clone(), capacity, ExecutionClass::Hardware);
+        rig.queue_blocks(0, &blocks);
+        let until = TimePoint::new(rig.env.root, 0);
+        let mut instances = [SteppedInstance { id: ident("rec"), inner: SteppedRef::Sink(&mut rig.sink) }];
+        assert_eq!(step_until_quiescent(&mut instances, until, rig.env.events.as_ref()).expect("the drain fits the round cap"), rounds);
+        assert_eq!(rig.link.queued(), 0);
+        let got = rig.stop(StopMode::Orderly);
+        assert!(got[0].partial, "the request is larger than the data");
+        same_record(&got, &unbounded_reference(&format!("hd11-s5b-ref-{capacity}-{queued}"), params, &blocks));
+    }
 }

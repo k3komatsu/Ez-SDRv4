@@ -43151,5 +43151,195 @@
  "test_bin": "sink_capture",
  "filter": "hd_15_file_index_counts_the_gaps_ending_at_or_before_the_tick_in_any_order",
  "file": "crates/ezsdr-sink-capture/src/sigmf.rs"
+ },
+ {
+  "id": "N141S2-1",
+  "name": "#141 S2: a device-paced Sink's step has no bound",
+  "old": "self.step_blocks = ctx.class.device_paced().then(|| step_blocks_for(request.feed.capacity));",
+  "new": "self.step_blocks = None;",
+  "filter": "hd_11_a_device_paced_step_takes_at_most_n_blocks_and_the_capture_equals_the_unbounded_one",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-2",
+  "name": "#141 S2: the receive loop never stops at the bound",
+  "old": "self.step_blocks.is_none_or(|bound| taken < bound)",
+  "new": "self.step_blocks.is_none_or(|_| true)",
+  "filter": "hd_11_two_over_budget_sinks_record_overlapping_spans",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-3",
+  "name": "#141 S2: a stepped class is bounded too",
+  "old": "ctx.class.device_paced().then(",
+  "new": "true.then(",
+  "filter": "hd_11_a_stepped_class_takes_every_queued_block_in_one_step",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-4",
+  "name": "#141 S2: the bound admits one block more",
+  "old": "taken < bound",
+  "new": "taken <= bound",
+  "filter": "hd_11_a_device_paced_step_takes_at_most_n_blocks_and_the_capture_equals_the_unbounded_one",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-5",
+  "name": "#141 S2: the least bound is 1",
+  "old": "const MIN_STEP_BLOCKS: u32 = 16;",
+  "new": "const MIN_STEP_BLOCKS: u32 = 1;",
+  "filter": "hd_11_a_device_paced_step_takes_at_most_n_blocks_and_the_capture_equals_the_unbounded_one",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-6",
+  "name": "#141 S2: the least bound is 64",
+  "old": "const MIN_STEP_BLOCKS: u32 = 16;",
+  "new": "const MIN_STEP_BLOCKS: u32 = 64;",
+  "filter": "hd_11_two_over_budget_sinks_record_overlapping_spans",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-7",
+  "name": "#141 S2: a received block is not progress",
+  "old": "taken += 1; progressed = true; self.process_block(&block, carry)?;",
+  "new": "taken += 1; self.process_block(&block, carry)?;",
+  "filter": "hd_11_progressed_is_true_while_blocks_remain_and_false_only_when_the_link_is_empty",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-8",
+  "name": "#141 S2: a received block is not processed",
+  "old": "taken += 1; progressed = true; self.process_block(&block, carry)?;",
+  "new": "taken += 1; progressed = true;",
+  "filter": "hd_11_a_device_paced_step_takes_at_most_n_blocks_and_the_capture_equals_the_unbounded_one",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-9",
+  "name": "#141 S2: the Actions are swept after the blocks",
+  "old": "if let Some(actions) = self.actions.clone() { while let Some(dispatched) = actions.recv() { progressed = true; self.handle_action(dispatched)?; } } if let Some(link) = self.link.clone() { let mut taken = 0; while self.step_blocks.is_none_or(|bound| taken < bound) { let Some((block, carry)) = link.receive() else { break }; taken += 1; progressed = true; self.process_block(&block, carry)?; } }",
+  "new": "if let Some(link) = self.link.clone() { let mut taken = 0; while self.step_blocks.is_none_or(|bound| taken < bound) { let Some((block, carry)) = link.receive() else { break }; taken += 1; progressed = true; self.process_block(&block, carry)?; } } if let Some(actions) = self.actions.clone() { while let Some(dispatched) = actions.recv() { progressed = true; self.handle_action(dispatched)?; } }",
+  "filter": "hd_11_an_action_is_handled_before_blocks_in_a_step_with_a_backlog",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-10",
+  "name": "#141 S2: the cleaning round's scaling term is gone (a constant 16)",
+  "old": "capacity.div_ceil(DRAIN_ROUNDS)",
+  "new": "0",
+  "filter": "hd_11_the_cleanup_loop_drains_a_bounded_sink_completely",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-11",
+  "name": "#141 S2: the scaling term truncates",
+  "old": "capacity.div_ceil(DRAIN_ROUNDS)",
+  "new": "(capacity / DRAIN_ROUNDS)",
+  "filter": "hd_11_the_cleanup_loop_drains_a_bounded_sink_completely",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-12",
+  "name": "#141 S2: the scaling divisor is 1024",
+  "old": "const DRAIN_ROUNDS: u32 = 512;",
+  "new": "const DRAIN_ROUNDS: u32 = 1024;",
+  "filter": "hd_11_the_cleanup_loop_drains_a_bounded_sink_completely",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-13",
+  "name": "#141 S2: the bound takes the feed's capacity from a constant",
+  "old": "step_blocks_for(request.feed.capacity)",
+  "new": "step_blocks_for(64)",
+  "filter": "hd_11_the_cleanup_loop_drains_a_bounded_sink_completely",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-14",
+  "name": "#141 S2: the larger of the two bounds becomes the smaller",
+  "old": ".max(MIN_STEP_BLOCKS)",
+  "new": ".min(MIN_STEP_BLOCKS)",
+  "filter": "hd_11_the_cleanup_loop_drains_a_bounded_sink_completely",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-15",
+  "name": "#141 S2: a targeted Stop drops the carry of the blocks still queued",
+  "old": "Action::Stop { target: Some(Target::Output { output }) } if self.output.as_ref() == Some(&output) => { if self.queue.front().is_some_and(|capture| capture.started) { let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());",
+  "new": "Action::Stop { target: Some(Target::Output { output }) } if self.output.as_ref() == Some(&output) => { if self.queue.front().is_some_and(|capture| capture.started) { let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| DropCarry::default());",
+  "filter": "hd_11_a_stop_then_a_request_with_a_backlog_starts_after_the_queued_blocks",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-16",
+  "name": "#141 S2: the Run-level orderly drain loses its scaling term",
+  "old": "capacity.div_ceil(DRAIN_ROUNDS)",
+  "new": "0",
+  "filter": "hd_11_an_orderly_end_drains_a_backlog",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "rs6_drain",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-17",
+  "name": "#141 S2: the scaling divisor is 256 (the unit test pins the numbers)",
+  "old": "const DRAIN_ROUNDS: u32 = 512;",
+  "new": "const DRAIN_ROUNDS: u32 = 256;",
+  "filter": "hd_11_step_blocks_for_scales_with_the_capacity_and_the_drain_fits_the_round_cap",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "lib",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-18",
+  "name": "#141 S2: a targeted Stop discards no queued block, so blocks whose carry it took start a later capture",
+  "old": "for _ in 0..self.capacity",
+  "new": "for _ in 0..0",
+  "filter": "hd_11_a_targeted_stop_leaves_no_queued_block_without_its_carry",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "N141S2-19",
+  "name": "#141 S2: a targeted Stop's discard has no cap, so a live producer holds its step",
+  "old": "for _ in 0..self.capacity",
+  "new": "for _ in 0..u32::MAX",
+  "filter": "hd_11_a_targeted_stop_discards_at_most_the_capacity_under_a_live_producer",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs"
  }
 ]

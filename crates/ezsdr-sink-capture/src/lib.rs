@@ -137,6 +137,19 @@ pub struct CaptureSink {
     done: Vec<ArtifactRef>,
     /// The Session's store of captures in memory (HD-8); none for a Run that holds nothing in memory.
     store: Option<CaptureStore>,
+    /// The most blocks one `step` receives in a device-paced class (HD-11); none in a stepped class. Set in every `prepare`.
+    step_blocks: Option<usize>,
+    /// The feed capacity read at prepare: the most blocks a link holds when a targeted `Stop` takes its carry, which the Stop then discards (HD-11).
+    capacity: u32,
+}
+
+/// Blocks per step never go below this (HD-11): about 160 µs of work at 200 MS/s, a quarter of what a 64-block link holds.
+const MIN_STEP_BLOCKS: u32 = 16;
+/// A link holds at most `capacity` blocks once its producer has stopped, so a step of `capacity / 512` blocks drains it in 513 rounds, under `STEP_ROUND_CAP` (HD-11).
+const DRAIN_ROUNDS: u32 = 512;
+
+fn step_blocks_for(capacity: u32) -> usize {
+    capacity.div_ceil(DRAIN_ROUNDS).max(MIN_STEP_BLOCKS) as usize
 }
 
 impl CaptureSink {
@@ -171,6 +184,8 @@ impl CaptureSink {
             queue: VecDeque::new(),
             done: Vec::new(),
             store: None,
+            step_blocks: None,
+            capacity: 0,
         })
     }
 
@@ -221,6 +236,14 @@ impl CaptureSink {
             Action::Stop { target: Some(Target::Output { output }) } if self.output.as_ref() == Some(&output) => {
                 if self.queue.front().is_some_and(|capture| capture.started) {
                     let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());
+                    // `take_drop_carry` cleared the carry from every queued block, so none may start a later capture: discard them (at most `capacity` are queued at the take).
+                    if let Some(link) = &self.link {
+                        for _ in 0..self.capacity {
+                            if link.receive().is_none() {
+                                break;
+                            }
+                        }
+                    }
                     self.finish_front(true, carry)?;
                 }
                 // A discarded request is answered, so its client does not wait out its
@@ -501,6 +524,8 @@ impl Sink for CaptureSink {
         self.events = Some(ctx.events);
         self.actions = Some(ctx.actions);
         self.link = Some(link.clone());
+        self.capacity = request.feed.capacity;
+        self.step_blocks = ctx.class.device_paced().then(|| step_blocks_for(request.feed.capacity));
         self.queue.clear();
         self.done.clear();
         if let Some(n) = capture_samples {
@@ -527,7 +552,10 @@ impl Sink for CaptureSink {
             }
         }
         if let Some(link) = self.link.clone() {
-            while let Some((block, carry)) = link.receive() {
+            let mut taken = 0;
+            while self.step_blocks.is_none_or(|bound| taken < bound) {
+                let Some((block, carry)) = link.receive() else { break };
+                taken += 1;
                 progressed = true;
                 self.process_block(&block, carry)?;
             }
@@ -684,6 +712,18 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn hd_11_step_blocks_for_scales_with_the_capacity_and_the_drain_fits_the_round_cap() {
+        for (capacity, expect) in [(0, 16), (1, 16), (64, 16), (8191, 16), (8192, 16), (8193, 17), (16384, 32), (20000, 40), (1_048_576, 2048), (u32::MAX, 8_388_608)] {
+            assert_eq!(step_blocks_for(capacity), expect, "capacity {capacity}");
+        }
+        // Progressing rounds plus the quiet one stay within 513.
+        let fits = |c: u32| (c.div_ceil(step_blocks_for(c) as u32) as usize) < ezsdr_kernel::module_api::STEP_ROUND_CAP.min(513);
+        assert!((1..=20_000).all(fits));
+        assert!((0..32).flat_map(|k| [(1u64 << k) as u32, ((1u64 << k) + 1).min(u32::MAX as u64) as u32]).all(fits));
+        assert!(fits(u32::MAX));
     }
 
     #[test]
