@@ -514,6 +514,7 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - owner に（まとめて，一つずつ）：H4 の下の受信 start lead（KL-15），同じ装置を二つ目の process が開いたときの扱い，Q53 の 200 MS/s と設計 53，#74 の着地と 200 MS/s の cell．
 - owner の決定（2026-12-07 夜）：H4 の下の受信 start lead は値を変えない（`rx_start_lead_ns` 10 ms のまま）．50 ms でも負荷の下の 100 MS/s の再開は全部は間に合わず，遅れは `LATE_COMMAND` と gap で見えるので，KL-15 の行に結果と回避策（負荷のある host では start を先に取る，host を静かにする）を書いた．
 - owner の決定（2026-12-07 夜）：#140 は server が装置を開く前に host の上で装置ごとの lock（serial，`flock`）を取り，二つ目の open を使用中の process を名乗って断る（別の host からの open は KL）．#141 は KL-5 に 200 MS/s のメモリの capture の実測（0.17 %，追い出しで 2.3 %，二つの capture が重ならない）を Ceiling として書き，capture の道の調査と直しは lane 1 で #140 の後，次の bench で測り直す．
+- owner の決定（2026-12-07 深夜，上の #140 を取り消す）：lock は入れない．同じホストの誤操作しか防げず，別のホストは KL のままで，find の前置き・lock file・複数台・試験の持ち物が防ぐ誤りに見合わない．KL-56（Device behaviour，VERIFIED）に書いて #140 を閉じる．#122 S4 の項目 2 の再実行は不要．
 
 ## 2026-12-07：2 日目の (0)〜(3)（8c の probe B1〜B10．手順では 12-08．#1 OBX・#2 UBX は 1 日目のまま，probe は `work/8c` の `c3e02518`，途中で直した `9848fe23`）
 
