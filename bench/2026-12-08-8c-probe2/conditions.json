@@ -1,0 +1,442 @@
+{
+  "session": "2026-12-08-8c-probe2",
+  "dates": [
+    "2026-12-08"
+  ],
+  "note": "8c probe round 2 (the 'Bench order for 2026-12-09' of plan/phase8c/tools/replay_probe/README.md, run on 2026-12-08); logs of ~/.cache/ezsdr-bench/2026-12-08-8c-probe2, items 1-10 and 07b, 16:41-17:07",
+  "commits": {
+    "replay_probe": "f1e7ce92 on work/8c",
+    "replay_probe2": "0aba2bc1 on work/8c (f1e7ce92 plus the forced-starvation end confirmed by its own UNDERFLOW and the onset receive at --rx-rate; run from the worktree's uncommitted state before it was committed)"
+  },
+  "binaries": {
+    "replay_probe": {
+      "sha256": "a511443171a7456965ed9b9cd99d263363b30810d4276d3e09ca72f72092a289",
+      "built": "2026-12-08 16:39"
+    },
+    "replay_probe2": {
+      "sha256": "5a6ba2e2c7fd980b2dfd3013722b3d6007cad6210a98d28b5eae4af9de1e48e1",
+      "built": "2026-12-08 16:58"
+    }
+  },
+  "binary_per_run": "INFERRED from times, not named in the logs: replay_probe2 for a run started at or after 16:59:38 (rp.sh gained its BIN switch then), replay_probe before; per run in results/*.jsonl ('binary') and below",
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0), run through rp.sh (docker run --network=host)",
+  "boards": [
+    {
+      "id": "#1",
+      "serial": "347D545",
+      "addr": "192.168.40.36",
+      "slot_a": "OBX",
+      "slot_b": "UBX-160",
+      "role": "everything"
+    },
+    {
+      "id": "#2",
+      "serial": "347D541",
+      "addr": "192.168.47.37",
+      "rf_board": "none",
+      "role": "the two-board upload of item 4 and the two-board B9 ffi runs only"
+    }
+  ],
+  "link": "10 GbE",
+  "rf": {
+    "wiring": "#1 slot A OBX TX/RX -> 30 dB attenuator -> its RX2; #1 slot B UBX-160 TX/RX -> 30 dB attenuator -> its RX2 (loopbacks)",
+    "owner_confirmed": "2026-12-08T16:49:40+09:00, before item 6 (owner-confirm.txt: both slots, 30 dB)",
+    "transmit": "from item 6 on, 1 GHz, tx gain 0, rx gain 20 (TXCFG/RXCFG rows); items 1-5 transmit nothing"
+  },
+  "reference": "not recorded in the logs",
+  "host": "usrp-lnx03; load1 is in the B2 rows (load1 field); not logged otherwise",
+  "power_cycles": [],
+  "items": {
+    "item01": {
+      "what": "info on #1 and #2 (B1; --zero-samples 8192)",
+      "runs": [
+        {
+          "start": "2026-12-08T16:41:09+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe info --args addr=192.168.40.36 --zero-samples 8192",
+          "end": "2026-12-08T16:41:12+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:41:12+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe info --args addr=192.168.47.37 --zero-samples 8192",
+          "end": "2026-12-08T16:41:15+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item02": {
+      "what": "upload 2 ports, sizes share and 64M x 3, --verify-readback (zero region 8192 samples at the end of memory; flush each)",
+      "runs": [
+        {
+          "start": "2026-12-08T16:41:17+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe upload --args addr=192.168.40.36 --zero-samples 8192 --ports 2 --sizes share,64M --trials 3 --verify-readback",
+          "end": "2026-12-08T16:41:34+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item03": {
+      "what": "upload rate: sizes 64K,256K,1M,4M,64M,512M,1G (1 port) and 64K,4M,64M,512M (2 ports) x 10, --flush each / open / none, --verify-readback",
+      "runs": [
+        {
+          "start": "2026-12-08T16:41:39+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe upload --args addr=192.168.40.36 --sizes 64K,256K,1M,4M,64M,512M,1G --trials 10 --flush each --verify-readback",
+          "end": "2026-12-08T16:42:43+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:42:43+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe upload --args addr=192.168.40.36 --sizes 64K,256K,1M,4M,64M,512M,1G --trials 10 --flush open --verify-readback",
+          "end": "2026-12-08T16:43:30+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:43:30+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe upload --args addr=192.168.40.36 --sizes 64K,256K,1M,4M,64M,512M,1G --trials 10 --flush none --verify-readback",
+          "end": "2026-12-08T16:44:17+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:44:17+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe upload --args addr=192.168.40.36 --ports 2 --sizes 64K,4M,64M,512M --trials 10 --flush each --verify-readback",
+          "end": "2026-12-08T16:45:11+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:45:11+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe upload --args addr=192.168.40.36 --ports 2 --sizes 64K,4M,64M,512M --trials 10 --flush none --verify-readback",
+          "end": "2026-12-08T16:45:45+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item04": {
+      "what": "two-board upload #1 + #2 (--all-mb), sizes 64K,4M,64M,512M x 10, --flush none and each",
+      "runs": [
+        {
+          "start": "2026-12-08T16:45:53+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe upload --args addr0=192.168.40.36,addr1=192.168.47.37 --all-mb --sizes 64K,4M,64M,512M --trials 10 --flush none --verify-readback",
+          "end": "2026-12-08T16:46:16+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:46:16+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe upload --args addr0=192.168.40.36,addr1=192.168.47.37 --all-mb --sizes 64K,4M,64M,512M --trials 10 --flush each --verify-readback",
+          "end": "2026-12-08T16:46:49+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item05": {
+      "what": "B10 rx-record via replay (1 and 2 ports) and via host, 200 MS/s, 4194304 samples; B8 interference 200 MS/s 30 s; B9 ffi open/release orders (one board and two boards); no transmit",
+      "runs": [
+        {
+          "start": "2026-12-08T16:46:55+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe rx-record --args addr=192.168.40.36 --zero-samples 8192 --via replay --rx-rate 200e6 --nsamps 4194304",
+          "end": "2026-12-08T16:47:00+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:47:00+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe rx-record --args addr=192.168.40.36 --zero-samples 8192 --via replay --rx-rate 200e6 --nsamps 4194304 --ports 2",
+          "end": "2026-12-08T16:47:04+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:47:04+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe rx-record --args addr=192.168.40.36 --zero-samples 8192 --via host --rx-rate 200e6 --nsamps 4194304",
+          "end": "2026-12-08T16:47:09+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:47:09+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe interference --args addr=192.168.40.36 --rx-rate 200e6 --seconds 30",
+          "end": "2026-12-08T16:47:43+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:47:43+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe ffi --args addr=192.168.40.36 --open-order c-first --release-order graph-first",
+          "end": "2026-12-08T16:47:47+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:47:47+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe ffi --args addr0=192.168.40.36,addr1=192.168.47.37 --open-order c-first --release-order graph-first",
+          "end": "2026-12-08T16:47:54+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:47:54+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe ffi --args addr=192.168.40.36 --open-order c-first --release-order handle-first",
+          "end": "2026-12-08T16:47:57+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:47:57+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe ffi --args addr0=192.168.40.36,addr1=192.168.47.37 --open-order c-first --release-order handle-first",
+          "end": "2026-12-08T16:48:05+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:48:05+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe ffi --args addr=192.168.40.36 --open-order cpp-first --release-order graph-first",
+          "end": "2026-12-08T16:48:08+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:48:08+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe ffi --args addr0=192.168.40.36,addr1=192.168.47.37 --open-order cpp-first --release-order graph-first",
+          "end": "2026-12-08T16:48:15+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:48:15+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe ffi --args addr=192.168.40.36 --open-order cpp-first --release-order handle-first",
+          "end": "2026-12-08T16:48:19+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:48:19+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe ffi --args addr0=192.168.40.36,addr1=192.168.47.37 --open-order cpp-first --release-order handle-first",
+          "end": "2026-12-08T16:48:26+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item06": {
+      "what": "stop-latency, --mode lease --close-burst zero, rates 1e6,5e6,10e6,50e6,200e6 x 10 (B6, W(rate) with the zero play)",
+      "runs": [
+        {
+          "start": "2026-12-08T16:49:40+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe stop-latency --args addr=192.168.40.36 --poll-ms 1 --mode lease --close-burst zero --zero-samples 8192 --rates 1e6,5e6,10e6,50e6,200e6 --trials 10 --attenuator-confirmed",
+          "end": "2026-12-08T16:50:16+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item07": {
+      "what": "play --then-timed 0.5, lengths 4096 (tiled min 4096 words), lease: end by time (--lease-s 1), forced starvation (--lease-s 0.2 --end-cause starvation), --then-reupload; rates 10e6, 1e6, 200e6 x 10, 3 s; replay_probe: the starvation runs hit NOFREE (exit 4) and 200 MS/s overflowed (exit 1)",
+      "runs": [
+        {
+          "start": "2026-12-08T16:50:22+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 10e6 --lease-s 1",
+          "end": "2026-12-08T16:51:34+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:51:34+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 10e6 --lease-s 0.2 --end-cause starvation",
+          "end": "2026-12-08T16:52:06+09:00",
+          "exit": 4
+        },
+        {
+          "start": "2026-12-08T16:52:06+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 10e6 --lease-s 1 --then-reupload",
+          "end": "2026-12-08T16:53:19+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:53:19+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 1e6 --lease-s 1",
+          "end": "2026-12-08T16:54:32+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:54:32+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 1e6 --lease-s 0.2 --end-cause starvation",
+          "end": "2026-12-08T16:55:04+09:00",
+          "exit": 4
+        },
+        {
+          "start": "2026-12-08T16:55:04+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 1e6 --lease-s 1 --then-reupload",
+          "end": "2026-12-08T16:56:19+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:56:19+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 200e6 --lease-s 1",
+          "end": "2026-12-08T16:56:25+09:00",
+          "exit": 1
+        },
+        {
+          "start": "2026-12-08T16:56:25+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 200e6 --lease-s 0.2 --end-cause starvation",
+          "end": "2026-12-08T16:56:31+09:00",
+          "exit": 1
+        },
+        {
+          "start": "2026-12-08T16:56:31+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 200e6 --lease-s 1 --then-reupload",
+          "end": "2026-12-08T16:56:36+09:00",
+          "exit": 1
+        }
+      ]
+    },
+    "item07b": {
+      "what": "the same after the probe fixes (replay_probe2): starvation at 10e6, 1e6, 200e6, and 200e6 lease-s 1 and --then-reupload; rates 10e6/1e6 lease-s 1 and --then-reupload stay from item07",
+      "runs": [
+        {
+          "start": "2026-12-08T16:59:38+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 10e6 --lease-s 0.2 --end-cause starvation",
+          "end": "2026-12-08T17:00:23+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T17:00:30+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 1e6 --lease-s 0.2 --end-cause starvation",
+          "end": "2026-12-08T17:01:16+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T17:01:16+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 200e6 --lease-s 1",
+          "end": "2026-12-08T17:02:29+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T17:02:29+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 200e6 --lease-s 0.2 --end-cause starvation",
+          "end": "2026-12-08T17:03:17+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T17:03:17+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --poll-ms 1 --tile-min-words 4096 --mode lease --lengths 4096 --close-burst zero --zero-samples 8192 --then-timed 0.5 --trials 10 --seconds 3 --attenuator-confirmed --rate 200e6 --lease-s 1 --then-reupload",
+          "end": "2026-12-08T17:04:33+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item08": {
+      "what": "edge --case issue-lead, rates 1e6,5e6,10e6,50e6, issue leads 0.5,1,2,5 ms x 10, 1 port and 2 ports",
+      "runs": [
+        {
+          "start": "2026-12-08T16:57:08+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe edge --args addr=192.168.40.36 --poll-ms 1 --case issue-lead --rates 1e6,5e6,10e6,50e6 --issue-lead-ms 0.5,1,2,5 --trials 10 --close-burst zero --zero-samples 8192 --attenuator-confirmed",
+          "end": "2026-12-08T16:58:15+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T16:58:21+09:00",
+          "binary": "replay_probe",
+          "command": "replay_probe edge --args addr=192.168.40.36 --poll-ms 1 --case issue-lead --ports 2 --rates 1e6,5e6,10e6,50e6 --issue-lead-ms 0.5,1,2,5 --trials 10 --close-burst zero --zero-samples 8192 --attenuator-confirmed",
+          "end": "2026-12-08T16:59:32+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item09": {
+      "what": "edge --case stop-before-at, lease, rates 1e6,10e6,200e6 x 10",
+      "runs": [
+        {
+          "start": "2026-12-08T17:04:40+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe edge --args addr=192.168.40.36 --poll-ms 1 --case stop-before-at --mode lease --close-burst zero --zero-samples 8192 --rate 1e6 --trials 10 --attenuator-confirmed",
+          "end": "2026-12-08T17:04:53+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T17:04:53+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe edge --args addr=192.168.40.36 --poll-ms 1 --case stop-before-at --mode lease --close-burst zero --zero-samples 8192 --rate 10e6 --trials 10 --attenuator-confirmed",
+          "end": "2026-12-08T17:05:07+09:00",
+          "exit": 0
+        },
+        {
+          "start": "2026-12-08T17:05:07+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe edge --args addr=192.168.40.36 --poll-ms 1 --case stop-before-at --mode lease --close-burst zero --zero-samples 8192 --rate 200e6 --trials 10 --attenuator-confirmed",
+          "end": "2026-12-08T17:05:26+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "item10": {
+      "what": "play --mode lease --check-rf (seam): 30e6 samples at 10e6 with --part-s 1 and without; length full at 200e6 with --part-s 1, 0.5 and without; --seconds 12 / 10; 1 trial each",
+      "runs": [
+        {
+          "start": "2026-12-08T17:05:36+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --mode lease --lengths 30e6 --rate 10e6 --part-s 1 --check-rf --seconds 12 --zero-samples 8192 --close-burst zero --attenuator-confirmed",
+          "end": "2026-12-08T17:05:52+09:00",
+          "exit": 1
+        },
+        {
+          "start": "2026-12-08T17:05:52+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --mode lease --lengths 30e6 --rate 10e6 --check-rf --seconds 12 --zero-samples 8192 --close-burst zero --attenuator-confirmed",
+          "end": "2026-12-08T17:06:09+09:00",
+          "exit": 1
+        },
+        {
+          "start": "2026-12-08T17:06:09+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --mode lease --lengths full --rate 200e6 --part-s 1 --check-rf --seconds 10 --zero-samples 8192 --close-burst zero --attenuator-confirmed",
+          "end": "2026-12-08T17:06:30+09:00",
+          "exit": 1
+        },
+        {
+          "start": "2026-12-08T17:06:30+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --mode lease --lengths full --rate 200e6 --part-s 0.5 --check-rf --seconds 10 --zero-samples 8192 --close-burst zero --attenuator-confirmed",
+          "end": "2026-12-08T17:06:50+09:00",
+          "exit": 1
+        },
+        {
+          "start": "2026-12-08T17:06:50+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe play --args addr=192.168.40.36 --mode lease --lengths full --rate 200e6 --check-rf --seconds 10 --zero-samples 8192 --close-burst zero --attenuator-confirmed",
+          "end": "2026-12-08T17:07:11+09:00",
+          "exit": 1
+        }
+      ]
+    }
+  },
+  "not_run": [
+    "no monitor on #2 (no RF board)",
+    "item 7 at 10 MS/s and 1 MS/s lease-s 1 and --then-reupload were not rerun after the probe fix (item07 rows stand; the fixes touched forced starvation and the 200 MS/s receive)"
+  ],
+  "invalid_logs": [
+    "item07.log runs 1 and 4 (exit 4, NOFREE) and runs 6-8 (exit 1, receive overflow at 200 MS/s): probe bugs, superseded by item07b"
+  ]
+}

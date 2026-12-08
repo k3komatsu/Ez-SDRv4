@@ -550,3 +550,15 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 
 - **ホストが死ぬか cable が抜けても，連続の再生は止まらない**：SIGKILL の後は次の process が装置を開くまで（15.8 s），cable 抜きでは抜いていた 44.3 s の間ずっとと，挿し直して開き直すまで．**1 s・深さ 2 の lease は kill の 1.68 s 後，cable 抜きの 1.47 s 後に止まる**．どの試行も開き直すと再生は止まっていた（`moving=0`）．cable を抜いた間もホストの play-forever は `alive … underflow=0` を出し続けた（リンクの喪失に気づかない）．8c D5 の lease の前提になる．
 - UBX を #1 の slot B へ：B1b PASS，B7 two-port-lead は 1 ms の先行まで late なし，B10 `--ports 2` PASS，B4 の短い掃引は連続・lease とも 15/15 PASS，B4 の長い run（長さ 2，300 s）は連続・lease とも 3/3 PASS．B10 の marker の位置が 12-07 の slot A だけの値から +10／−26 sample ずれる（未調査）．
+
+## 2026-12-08（夕方）：8c の probe 2 回目（零の領域，flush，W(rate)，#142 の後の再生，issue lead，`at` の前の STOP，部分の命令の境．#1＝X300 347D545＋OBX〈slot A〉＋UBX〈slot B〉，#2 は item 4 の upload だけ．probe は `work/8c` の `f1e7ce92`，item 7 の再実行から `0aba2bc1`）
+
+条件と機械で読める結果は [bench/2026-12-08-8c-probe2](../../bench/2026-12-08-8c-probe2/README.md)（生の log は release `2026-12-08-8c-probe2`）．att は #1 の slot A と B に各 30 dB，owner の確認は item 6 の前．
+
+- 零の領域（8192 sample）は書いた後も隣に最大まで録音した後も 0．packet は 1996 sample．
+- upload（flush なし）は約 409 MB/s ＋ 1 回あたり約 1.8 ms の一定の項（2 台同時は合計 814 MB/s）．flush は 1 回 0.25 s．
+- STOP → 零の再生 → ACK は 5 つの rate のすべての試行で仮の W(rate)＝10 ms＋74 752／rate の内（1 MS/s で最大 79.3 ms／上限 84.8 ms）．
+- #142：零の再生の後，次の時刻つきの再生は STOP・starvation・upload し直しのどの終わり方でも時刻どおり（1，10，200 MS/s）．probe の二つの不具合（starvation の終わりの確認，200 MS/s の受信の溢れ）を直して再実行した．
+- issue lead：1 port は 0.5 ms から late なし（1〜50 MS/s），2 port は 2 ms で全部 late なし（1 ms は 1 MS/s で 1 回 late）．
+- `at` の約 200 ms 前の lease STOP でも `at` から出る（B7 のとおり），長さはどの rate でも W(rate) の内．
+- 部分の命令の境：境の前後 ±64 sample の位相のずれは 0.031 rad 以下で，境のない control と同じ（probe の判定 FAIL は窓の始まりの 0 を拾ったもの）．200 MS/s で 1 s の部分は最後が 0.34 s になり余裕が縮む → 等分に分ける（orchestrator）．
