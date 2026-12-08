@@ -221,6 +221,7 @@ AGENTS.md §9 の分担で進める（実装は DeepSeek，セルフレビュー
 | 設計メモ 47 流れている間は変えない | 47 段階 1〜5 | **段階 1〜5 完了**（2026-11-04〜07） | 各段階の中身と owner の決定は [47](47-no-change-while-streaming.md) §4．記録 `reviews/47s1-*`〜`reviews/47s5-*`．段階 5（2026-11-07）：受付で決める予約の記録を一つに，preemption を消した，repeat の差し替え，時刻なしの burst，#79 を閉じた．次は段階 5 の実機の確かめと時刻・予約のモデルの棚卸し（handoff §2） |
 | 設計メモ 48 簡素化の棚卸し | 48 S1〜S3 | **完了**（2026-11-05〜06） | [48](48-simplification-inventory.md) §4．記録 `reviews/48s1-*`〜`reviews/48s3-*` |
 | 設計メモ 49 時刻と予約のモデルの棚卸し | 49 | **設計の段は完了**（2026-11-08，owner が §11 をすべて決めた．方向は D′）．段階 5 の実機は 2026-11-09 | [49](49-time-and-booking-inventory.md)（Sol の方向レビュー，Opus の再確認 3 回の後 PASS WITH MINORS）．実機の結果は [bench-results.md](bench-results.md) の「2026-11-09」．#80〜#82 |
+| Gate X：出口条件 1〜6 の確認，Phase 8 の受理 | X | **受理** | owner 2026-12-08「ok」．gate は main `8747b66f` で PASS（[reviews/gatex-gate.json](reviews/gatex-gate.json)：workspace・`--features uhd` 1100・clippy 両方・Python 3.14／3.9 各 219・e2e 16・`rules.py`，mutation 4753/4754，残りは既知の G09）．条件 1：rm_35 の比較テスト（`crates/ezsdr-radio/tests/measurement.rs`）．2：`crates/ezsdr-radio/measurements/2026-11-30-*.json` と [bench-results](bench-results.md)．3：MockRadio と UHD Module が同じ description を読む．4：12-05 の棚卸し（[50](50-remaining-work.md) の「出口の棚卸し」）．5：BP5 は 10-20 に通過，BP4b・BP4c は汎用性の点検へ（owner 2026-12-05）．6：上の gate．開いた issue に出口を止めるものはない（#142 は 8c，#130 は 8b，P3 は 8b の先頭）．次は 8b・8c（handoff §2） |
 
 ### handoff §2 の 1 の順番の記録（2026-11-09 に handoff から移した）
 
