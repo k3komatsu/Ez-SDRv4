@@ -91,7 +91,7 @@ pub fn run_holding(c: &Carrier, executor: Box<dyn ezsdr_kernel::module_api::Exec
 
 /// The receive sample clock's domain.
 pub fn rx_domain(manifest: &Manifest) -> ClockDomainId {
-    manifest.clocks.sample_clocks.iter().find(|record| record.stream.path().ends_with("rx/s0")).expect("the receive SampleClock").domain
+    manifest.clocks.sample_clocks.iter().find(|record| record.stream().is_some_and(|s| s.path().ends_with("rx/s0"))).expect("the receive SampleClock").domain
 }
 
 /// Where each PING's received onset is: the rising edges of the capture over the responder's threshold (a PING is a run of power over `FAKE_LEVELS.threshold`; the PONG's power and the FakeDevice's idle ramp, at most 1.00006, stay under it).

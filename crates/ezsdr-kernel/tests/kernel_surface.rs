@@ -431,7 +431,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 114 of 294: and its Manifest form `event::ProcessorDeadlineMissHotPayload` (RS-32), NEW:.
     // 116 of 296: Phase 10 stage C′ added `session::SessionSpec` (RS-12) and `coordinator::connect_session_spec` (KC-1), both NEW:; `connect_explicit` was `testing`-only and is no public item.
     // 118 of 298: Phase 10 stage C′ added `event::ComponentActionRefusedPayload` and `event::ComponentActionRefusedHotPayload` (RS-32c), both NEW:.
-    assert_eq!((new.len(), total), (118, 298), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 119 of 299: Phase 10 stage D2 added `time::SampleClockOwner` (TM-13a), NEW:.
+    assert_eq!((new.len(), total), (119, 299), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

@@ -38,8 +38,9 @@ pub struct ArtifactRef {
     #[serde(default)]
     pub marks: Vec<ArtifactMark>,
     /// The continuity metadata of SC-30, in SampleClock order. There is more than
-    /// one whenever the capture spans a rate change (TM-13c) or a channel-count
-    /// change (SC-30a): each ends one map and starts the next (RS-40).
+    /// one whenever the capture spans a rate change (TM-13c), a same-rate replacement
+    /// of a component's output clock (TM-13f) or a channel-count change (SC-30a):
+    /// each ends one map and starts the next (RS-40).
     #[serde(default)]
     pub continuity: Vec<ContinuityMap>,
 }
@@ -187,7 +188,7 @@ pub struct ClocksSection {
     /// with its own timekeeper writes that timekeeper's relation in its own section (TM-18, RS-39).
     #[serde(default)]
     pub relations: Vec<ClockRelation>,
-    /// One record per SampleClock, in order, per stream (TM-13d).
+    /// One record per SampleClock, in order, per owner (TM-13d).
     #[serde(default)]
     pub sample_clocks: Vec<SampleClockRecord>,
 }

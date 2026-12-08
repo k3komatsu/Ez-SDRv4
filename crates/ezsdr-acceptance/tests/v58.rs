@@ -211,7 +211,7 @@ fn v58_05_a_loss_after_an_overrun_stops_the_run_and_keeps_the_tail() {
     assert_eq!(event.source, source("mock/rx/s0"));
     assert_eq!(event.payload.as_array().map(Vec::len), Some(9), "RM-24's nine bytes: {}", event.payload);
     assert_eq!(RxOverflowPayload::from_payload(&event.payload).unwrap(), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 5_000 });
-    let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream.path() == "mock/rx/s0").expect("the receive clock");
+    let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream().is_some_and(|s| s.path() == "mock/rx/s0")).expect("the receive clock");
     assert_eq!(event.time.domain(), clock.domain, "the tail is stamped in the segment's SampleClock");
     assert_eq!(event.time.ticks_in(clock.domain).unwrap(), 1_000, "the first sample not delivered");
     let origin = clock.origin.ticks_in(clock.origin.domain()).unwrap();
@@ -337,7 +337,7 @@ fn v58_07_manifest_records_every_input_and_output() {
         assert!(manifest.vocabularies.keys().any(|id| id.as_str() == vocabulary));
     }
     for stream in ["mock/rx/s0", "mock/tx/s0"] {
-        assert!(manifest.clocks.sample_clocks.iter().any(|clock| clock.stream.path() == stream));
+        assert!(manifest.clocks.sample_clocks.iter().any(|clock| clock.stream().is_some_and(|s| s.path() == stream)));
     }
     assert_eq!(manifest.links.len(), manifest.plan.as_ref().unwrap().links.len());
     // MR-27: a MockRadio section carries no instance id; the Kernel files it under the
@@ -422,7 +422,7 @@ fn v58_11_19_5_msps_is_coerced_to_20() {
     assert_eq!(preview.coercion.requested, Value::num(19.5e6).unwrap());
     assert_eq!(preview.coercion.applied, Value::num(20.0e6).unwrap());
     assert_eq!(manifest.prepare.reports[&ezsdr_kernel::spec::Ident::parse("radio").unwrap()].effective[&Key::parse("radio.rx.s0.sample_rate_hz").unwrap()], Value::num(20.0e6).unwrap());
-    let rx = manifest.clocks.sample_clocks.iter().find(|clock| clock.stream.path() == "mock/rx/s0").unwrap();
+    let rx = manifest.clocks.sample_clocks.iter().find(|clock| clock.stream().is_some_and(|s| s.path() == "mock/rx/s0")).unwrap();
     assert_eq!((rx.nominal_rate.num(), rx.nominal_rate.den()), (20_000_000, 1));
 
     let refused_spec = experiments::receive(1, 19.5e6, 1.0e9, Some(1_000));
@@ -1225,7 +1225,7 @@ fn v58_membership_alone_transmits_nothing() {
     };
     run.submit(capture, None).unwrap();
     let manifest = end_session(run, clock, T0 + 20_000_000);
-    assert!(manifest.clocks.sample_clocks.iter().any(|c| c.stream.path() == "mock/tx/s0"), "the transmit stream has its clock");
+    assert!(manifest.clocks.sample_clocks.iter().any(|c| c.stream().is_some_and(|s| s.path() == "mock/tx/s0")), "the transmit stream has its clock");
     assert_eq!(bursts_of(&manifest), 0, "no burst was sent");
     assert!(rig::read_capture(artifact(&manifest, "rec", 0), 1).remove(0).iter().all(|s| *s == (0.0, 0.0)), "nothing was transmitted into the receiver");
 }
@@ -1243,7 +1243,7 @@ fn v58_connect_two_streams_each_have_their_own_clock() {
     let run = support::session_run_with(&temp, &profile, assembly, &initial);
     let clock = root(&run);
     let manifest = end_session(run, clock, T0 + 20_000_000);
-    let mut streams: Vec<_> = manifest.clocks.sample_clocks.iter().map(|c| c.stream.path().to_owned()).collect();
+    let mut streams: Vec<_> = manifest.clocks.sample_clocks.iter().filter_map(|c| Some(c.stream()?.path().to_owned())).collect();
     streams.sort();
     // The recorder is linked to `rx0` only, and a receive stream with no link has no block to give a clock.
     assert_eq!(streams, ["mock/rx/s0", "mock/tx/s0", "mock/tx/s1"], "one clock for each stream that runs, none shared");
@@ -1277,7 +1277,7 @@ fn v58_initial_values_are_the_first_values() {
     assert_eq!(effective[&Key::parse("radio.rx.c0.gain_db").unwrap()], Value::num(10.0).unwrap());
     assert_eq!(effective[&Key::parse("radio.rx.c0.antenna").unwrap()], Value::from("TX/RX"));
     let manifest = end_session(run, clock, T0 + 5_000_000);
-    let rx = manifest.clocks.sample_clocks.iter().find(|c| c.stream.path() == "mock/rx/s0").expect("the receive clock");
+    let rx = manifest.clocks.sample_clocks.iter().find(|c| c.stream().is_some_and(|s| s.path() == "mock/rx/s0")).expect("the receive clock");
     assert_eq!((rx.nominal_rate.num(), rx.nominal_rate.den()), (20_000_000, 1), "the first clock has the asked rate");
     let preview = manifest.admission.coercions_preview.iter().find(|item| item.coercion.key.as_str() == "radio.rx.s0.sample_rate_hz").expect("the coercion is recorded");
     assert_eq!((preview.coercion.requested.clone(), preview.coercion.applied.clone()), (Value::num(19.5e6).unwrap(), Value::num(20.0e6).unwrap()));

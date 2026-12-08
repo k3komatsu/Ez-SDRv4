@@ -11,7 +11,7 @@ use super::{BlockFlags, BlockHeader, DropCarry, StreamError};
 use crate::id::ClockDomainId;
 use crate::time::{Duration, TimeError, TimePoint};
 
-/// What the **stream** lost. A closed, derived set (SC-31, decision S16).
+/// What the **stream** lost or, for `Omitted`, left out on purpose. A closed, derived set (SC-31, decision S16).
 ///
 /// What the **link** lost is the separate `link_dropped` count, not a cause, so a
 /// device overflow inside an interval that also lost a block to the link is still
@@ -37,6 +37,9 @@ pub enum GapCause {
         /// What the stream itself reported losing.
         stream_lost: u64,
     },
+    /// `GAP_BEFORE` with `OMITTED`, `lost` equal to the jump and no dropped block:
+    /// samples a producer deliberately did not emit (SC-31).
+    Omitted {},
     /// `GAP_BEFORE` with `lost` absent (SC-31).
     Unknown {},
 }
@@ -49,9 +52,9 @@ pub struct Gap {
     pub start: TimePoint,
     /// Its extent in samples.
     pub len: u64,
-    /// What the stream reported losing, when known (SC-13).
+    /// What the stream reported losing (or, for `Omitted`, leaving out), when known (SC-13).
     pub lost: Option<u64>,
-    /// What the stream lost (SC-31).
+    /// What the stream lost or left out (SC-31).
     pub cause: GapCause,
     /// How many blocks the link discarded inside the same interval. A block count,
     /// not a sample count: the samples the link lost are `len − lost`, and are
@@ -232,6 +235,7 @@ impl ContinuityBuilder {
                 }
                 let cause = match cause_from_flags(flags, lost) {
                     GapCause::Stream {} if lost.is_some_and(|n| n < jump) && carried.blocks == 0 && !self.lossless => GapCause::Mixed { stream_lost: lost.unwrap_or(0) },
+                    GapCause::Stream {} if flags.contains(BlockFlags::OMITTED) && lost == Some(jump) && carried.blocks == 0 => GapCause::Omitted {},
                     cause => cause,
                 };
                 self.gaps.push(Gap { start: expected, len: jump, lost, cause, link_dropped: carried.blocks });

@@ -709,6 +709,204 @@ fn tm_13c_sample_clock_new_id_on_rate_change() {
     assert_eq!(records[1].nominal_rate, rat(25_000_000, 1));
 }
 
+/// The Provider record's JSON as the Manifest wrote it before the owner was typed (D2 S2: byte for byte).
+const PROVIDER_RECORD_JSON: &str = "{\"stream\":{\"node\":0,\"path\":\"radio/rx/s0\"},\"domain\":{\"node\":0,\"local\":3},\"root\":{\"node\":0,\"local\":2},\"root_ticks_per_tick\":{\"num\":10,\"den\":1},\"origin\":{\"domain\":{\"node\":0,\"local\":2},\"ticks\":1000},\"ended_at\":{\"domain\":{\"node\":0,\"local\":2},\"ticks\":5000},\"nominal_rate\":{\"num\":20000000,\"den\":1}}";
+
+#[test]
+fn tm_13d_a_provider_clock_record_serializes_as_before() {
+    let (reg, root) = registry_with_device_root();
+    let handle = reg.declare_sample_clock(stream("radio/rx/s0"), root, rat(10, 1)).expect("declared");
+    reg.register_sample_clock(&handle, 1_000).expect("registered");
+    reg.end(handle.id(), TimePoint::new(root, 5_000)).expect("ended");
+    let record = reg.sample_clock_records().remove(0);
+    let json = serde_json::to_string(&record).expect("serializes");
+    assert_eq!(json, PROVIDER_RECORD_JSON);
+    let back: ezsdr_kernel::time::SampleClockRecord = serde_json::from_str(&json).expect("round-trips");
+    assert_eq!(back, record);
+    // The same literal inside a Manifest's `clocks` section.
+    let section: ezsdr_kernel::manifest::ClocksSection = serde_json::from_str(&format!("{{\"sample_clocks\":[{json}]}}")).expect("a clocks section");
+    assert_eq!(section.sample_clocks, vec![record]);
+}
+
+fn port(component: &str, port: &str) -> ezsdr_kernel::contract::PortRef {
+    ezsdr_kernel::contract::PortRef { component: ezsdr_kernel::spec::Ident::parse(component).unwrap(), port: ezsdr_kernel::spec::Ident::parse(port).unwrap() }
+}
+
+/// A test-local JSON Schema evaluator for the keywords `sample_clock_record` uses; a keyword it does not know is a failure,
+/// never a pass (no validator crate is in the workspace).
+fn schema_accepts(schema: &serde_json::Value, root: &serde_json::Value, doc: &serde_json::Value) -> bool {
+    let object = schema.as_object().expect("a schema is an object");
+    for key in object.keys() {
+        assert!(
+            ["type", "required", "properties", "additionalProperties", "$ref", "anyOf", "$defs", "$schema", "title", "description", "format", "minimum"].contains(&key.as_str()),
+            "the test evaluator does not know the keyword {key}"
+        );
+    }
+    if let Some(target) = object.get("$ref") {
+        let name = target.as_str().and_then(|t| t.strip_prefix("#/$defs/")).expect("a local $ref");
+        if !schema_accepts(&root["$defs"][name], root, doc) {
+            return false;
+        }
+    }
+    if let Some(branches) = object.get("anyOf") {
+        if !branches.as_array().expect("anyOf is an array").iter().any(|branch| schema_accepts(branch, root, doc)) {
+            return false;
+        }
+    }
+    if let Some(types) = object.get("type") {
+        let types: Vec<&str> = match types {
+            serde_json::Value::String(t) => vec![t.as_str()],
+            serde_json::Value::Array(all) => all.iter().map(|t| t.as_str().unwrap()).collect(),
+            other => panic!("type {other}"),
+        };
+        let matches = |t: &str| match t {
+            "object" => doc.is_object(),
+            "null" => doc.is_null(),
+            "string" => doc.is_string(),
+            "integer" => doc.is_i64() || doc.is_u64(),
+            other => panic!("the test evaluator does not know the type {other}"),
+        };
+        if !types.iter().any(|t| matches(t)) {
+            return false;
+        }
+    }
+    if let Some(map) = doc.as_object() {
+        let required = object.get("required").and_then(|r| r.as_array()).into_iter().flatten();
+        if required.into_iter().any(|key| !map.contains_key(key.as_str().unwrap())) {
+            return false;
+        }
+        let properties = object.get("properties").and_then(|p| p.as_object());
+        for (key, value) in map {
+            match properties.and_then(|p| p.get(key)) {
+                Some(property) => {
+                    if !schema_accepts(property, root, value) {
+                        return false;
+                    }
+                }
+                None if object.get("additionalProperties") == Some(&serde_json::json!(false)) => return false,
+                None => {}
+            }
+        }
+    }
+    true
+}
+
+fn port_record(reg: &ClockRegistry, root: ClockDomainId) -> ezsdr_kernel::time::SampleClockRecord {
+    let handle = reg.declare_port_clock(port("decim", "out"), root, rat(10, 1)).expect("declared");
+    reg.register_sample_clock(&handle, 1_000).expect("registered");
+    reg.sample_clock_records().pop().expect("a record")
+}
+
+#[test]
+fn tm_13a_a_record_names_exactly_one_owner() {
+    use serde_json::{Value, json};
+    let (reg, root) = registry_with_device_root();
+    let handle = reg.declare_sample_clock(stream("radio/rx/s0"), root, rat(10, 1)).expect("declared");
+    reg.register_sample_clock(&handle, 1_000).expect("registered");
+    let stream_record = reg.sample_clock_records().remove(0);
+    let port_record = port_record(&reg, root);
+    let stream_json = serde_json::to_value(&stream_record).unwrap();
+    let port_json = serde_json::to_value(&port_record).unwrap();
+    // A port record has `port: { component, port }` and no `stream` key.
+    assert_eq!(port_json["port"], json!({ "component": "decim", "port": "out" }));
+    assert!(port_json.get("stream").is_none() && stream_json.get("port").is_none());
+    assert_eq!((stream_record.stream(), stream_record.port()), (Some(&stream("radio/rx/s0")), None));
+    assert_eq!((port_record.stream(), port_record.port()), (None, Some(&port("decim", "out"))));
+    let with = |base: &Value, key: &str, value: Value| {
+        let mut doc = base.clone();
+        doc[key] = value;
+        doc
+    };
+    let without = |base: &Value, key: &str| {
+        let mut doc = base.clone();
+        doc.as_object_mut().unwrap().remove(key);
+        doc
+    };
+    let mut extra_in_port = port_json.clone();
+    extra_in_port["port"]["extra"] = json!(1);
+    let cases: [(&str, Value, bool); 9] = [
+        ("valid stream", stream_json.clone(), true),
+        ("valid port", port_json.clone(), true),
+        ("both owners", with(&stream_json, "port", port_json["port"].clone()), false),
+        ("neither owner", without(&stream_json, "stream"), false),
+        ("stream null", with(&without(&stream_json, "stream"), "stream", Value::Null), false),
+        ("port null", with(&without(&port_json, "port"), "port", Value::Null), false),
+        ("stream and an unknown key", with(&stream_json, "extra", json!(1)), false),
+        ("port and an unknown key", with(&port_json, "extra", json!(1)), false),
+        ("an extra field in port", extra_in_port, false),
+    ];
+    let schema = ezsdr_kernel::schema::document_schemas().remove("sample_clock_record").expect("registered");
+    // The schema says exactly one owner: an anyOf of two closed objects, each naming one owner key.
+    let branches: Vec<&Value> = schema["anyOf"].as_array().expect("an anyOf").iter().map(|b| &schema["$defs"][b["$ref"].as_str().unwrap().trim_start_matches("#/$defs/")]).collect();
+    assert_eq!(branches.len(), 2);
+    for (branch, (own, other)) in branches.iter().zip([("stream", "port"), ("port", "stream")]) {
+        assert_eq!(branch["additionalProperties"], json!(false));
+        let required: Vec<&str> = branch["required"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+        assert!(required.contains(&own) && !required.contains(&other), "{required:?}");
+        assert!(branch["properties"].get(own).is_some() && branch["properties"].get(other).is_none());
+    }
+    for (name, doc, accepted) in cases {
+        let decoded = serde_json::from_value::<ezsdr_kernel::time::SampleClockRecord>(doc.clone());
+        assert_eq!(decoded.is_ok(), accepted, "decoder: {name}");
+        if let Err(error) = &decoded {
+            assert!(!error.to_string().contains("Wire"), "{name}: the decode error names a private type: {error}");
+        }
+        assert_eq!(schema_accepts(&schema, &schema, &doc), accepted, "schema: {name}");
+        if let Ok(record) = decoded {
+            assert_eq!(serde_json::to_value(&record).unwrap(), doc, "{name}: round trip");
+        }
+    }
+}
+
+#[test]
+fn tm_13a_the_published_schemas_name_no_private_wire_type() {
+    // The record's wire types are private: no published `$defs` key or `title` contains `Wire`.
+    for file in ["sample_clock_record.v1.json", "manifest.v1.json", "server/reply_frame.v1.json"] {
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas").join(file)).expect("a committed schema");
+        let schema: serde_json::Value = serde_json::from_str(&text).expect("a JSON schema");
+        let title = schema["title"].as_str().unwrap_or_default();
+        assert!(!title.contains("Wire"), "{file}: title {title}");
+        for key in ["$defs", "definitions"] {
+            for name in schema.get(key).and_then(|defs| defs.as_object()).into_iter().flat_map(|defs| defs.keys()) {
+                assert!(!name.contains("Wire"), "{file}: {key} names a private wire type {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn tm_13a_a_port_clock_hangs_off_a_root_like_any_other() {
+    let (reg, root) = registry_with_device_root();
+    let not_a_root = derived(&reg, root, 10, 1, 0);
+    assert_eq!(reg.declare_port_clock(port("decim", "out"), not_a_root, rat(10, 1)).map(|_| ()), Err(TimeError::NotARoot { id: not_a_root }));
+    assert_eq!(reg.declare_port_clock(port("decim", "out"), root, Rational::new((1 << 31) + 1, 1).unwrap()).map(|_| ()), Err(TimeError::LimitExceeded));
+    assert!(reg.declared_sample_clocks().is_empty(), "a failed declaration records no handle");
+    let a = reg.declare_sample_clock(stream("radio/rx/s0"), root, rat(10, 1)).expect("declared");
+    let b = reg.declare_port_clock(port("decim", "out"), root, rat(5, 1)).expect("declared");
+    let c = reg.declare_sample_clock(stream("radio/rx/s1"), root, rat(10, 1)).expect("declared");
+    assert!(a.id() < b.id() && b.id() < c.id(), "ids across both entries strictly increase");
+    assert_eq!(b.owner(), &ezsdr_kernel::time::SampleClockOwner::Port(port("decim", "out")));
+    assert_eq!((b.stream(), b.port()), (None, Some(&port("decim", "out"))));
+    assert_eq!(reg.declared_sample_clocks().len(), 3, "TM-12: a port clock's handle is listed too");
+}
+
+#[test]
+fn tm_13c_a_port_clock_is_ended_like_a_stream_clock() {
+    let (reg, root) = registry_with_device_root();
+    let record = port_record(&reg, root);
+    reg.end(record.domain, TimePoint::new(root, 5_000)).expect("ends once");
+    let ended = reg.sample_clock_records().remove(0);
+    assert_eq!(ended.ended_at, Some(TimePoint::new(root, 5_000)));
+    assert_eq!(reg.get(ended.domain).unwrap().ended_at, Some(TimePoint::new(root, 5_000)));
+    let json = serde_json::to_value(&ended).unwrap();
+    assert!(json["ended_at"].is_object(), "the wire form keeps `ended_at` for a port record");
+    assert_eq!(serde_json::from_value::<ezsdr_kernel::time::SampleClockRecord>(json).unwrap(), ended);
+    assert_eq!(reg.end(ended.domain, TimePoint::new(root, 6_000)), Err(TimeError::Stopped));
+    let off_root = reg.declare_port_clock(port("decim", "out"), root, rat(10, 1)).expect("declared");
+    reg.register_sample_clock(&off_root, 7_000).expect("registered");
+    assert_eq!(reg.end(off_root.id(), TimePoint::new(off_root.id(), 1)), Err(TimeError::DomainMismatch { expected: root, found: off_root.id() }));
+}
+
 #[test]
 fn tm_13e_tx_origin_fixed_at_arm() {
     let (reg, root) = registry_with_device_root();

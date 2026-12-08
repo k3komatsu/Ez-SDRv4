@@ -185,7 +185,7 @@ fn sc_10_block_rejects_invalid_shape() {
     assert!(matches!(bad(h), Err(StreamError::InvalidBlock { .. })), "valid bit above channels");
 
     h = header(t(0), 10, 2);
-    h.flags = BlockFlags::from_bits(0x0100);
+    h.flags = BlockFlags::from_bits(0x0200);
     assert!(matches!(bad(h), Err(StreamError::InvalidBlock { .. })), "reserved flag bit");
 }
 
@@ -411,7 +411,8 @@ fn sc_17_flag_bit_positions_are_fixed_by_the_document() {
     assert_eq!(BlockFlags::START_OF_BURST, BlockFlags::from_bits(0x0020));
     assert_eq!(BlockFlags::END_OF_BURST, BlockFlags::from_bits(0x0040));
     assert_eq!(BlockFlags::ALIGNMENT, BlockFlags::from_bits(0x0080));
-    assert_eq!(BlockFlags::RESERVED, BlockFlags::from_bits(0xFF00), "bits 8-15 are reserved");
+    assert_eq!(BlockFlags::OMITTED, BlockFlags::from_bits(0x0100));
+    assert_eq!(BlockFlags::RESERVED, BlockFlags::from_bits(0xFE00), "bits 9-15 are reserved");
     assert_eq!(BlockFlags::NONE, BlockFlags::from_bits(0));
     assert_eq!(BlockFlags::GAP_BEFORE.bits(), 0x0001);
     assert_eq!(ChannelMask::from_bits(0b101).bits(), 0b101);
@@ -1092,6 +1093,13 @@ fn sc_13_a_first_block_gap_is_recorded() {
     let map = b.finish(DropCarry::default());
     assert_eq!(map.gaps, [Gap { start: t(40), len: 0, lost: None, cause: GapCause::Unknown {}, link_dropped: 0 }]);
     assert_eq!(map.first, t(40));
+
+    // A qualifier with `lost` unknown keeps its cause on that zero-extent gap.
+    let mut b = builder(1, true);
+    let mut h = header(t(40), 100, 1);
+    h.flags = BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED;
+    push(&mut b, h);
+    assert_eq!(b.finish(DropCarry::default()).gaps, [Gap { start: t(40), len: 0, lost: None, cause: GapCause::OverflowRestart {}, link_dropped: 0 }]);
 }
 
 #[test]
@@ -1550,4 +1558,232 @@ fn sc_30b_a_first_block_s_carry_is_recorded_at_it() {
     b.push(&header(t(40), 100, 1), DropCarry { flags: BlockFlags::GAP_BEFORE, lost: Some(5), blocks: 1 }).expect("accepted");
     let map = b.finish(DropCarry::default());
     assert_eq!(map.gaps, [Gap { start: t(40), len: 0, lost: Some(5), cause: GapCause::Stream {}, link_dropped: 1 }]);
+}
+
+// ---------------------------------------------------------------- OMITTED (phase 10 D2, S1)
+
+fn omitted_block(contract: &str, direction: Direction, flags: BlockFlags, lost: Option<u64>) -> Result<SampleBlock, StreamError> {
+    let mut h = header(t(0), if contract == "ezsdr.pdu.bytes" { 1 } else { 10 }, 1);
+    h.direction = direction;
+    h.flags = flags;
+    h.lost = lost;
+    contract_block(contract, h, &[0u8; 80])
+}
+
+const CF32: &str = "ezsdr.stream.cf32";
+
+#[test]
+fn sc_10_omitted_implies_gap_before() {
+    assert_eq!(BlockFlags::OMITTED, BlockFlags::from_bits(0x0100));
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let b = omitted_block(CF32, Direction::Rx, go, Some(5)).expect("an omitted gap");
+    assert_eq!((b.header().flags, b.header().lost), (go, Some(5)));
+
+    let reason = invalid_reason(omitted_block(CF32, Direction::Rx, BlockFlags::OMITTED, None));
+    assert!(reason.contains("implies GAP_BEFORE") && !reason.contains("reserved"), "{reason}");
+
+    // Loss and omission may meet in one header; the builder resolves it (SC-31).
+    omitted_block(CF32, Direction::Rx, go | BlockFlags::RESTARTED, Some(5)).expect("RESTARTED with OMITTED");
+    let b = omitted_block(CF32, Direction::Rx, go, None).expect("OMITTED with no `lost`");
+    assert_eq!(b.header().lost, None);
+
+    // A partial-validity block keeps the flag and gains PARTIAL_CHANNELS.
+    let mut h = header(t(0), 10, 2);
+    h.flags = go;
+    h.lost = Some(5);
+    h.valid = ChannelMask::from_bits(0b01);
+    let b = SampleBlock::new(h, host_buffer(2, 10), CF32_BPS).expect("partial validity");
+    assert_eq!(b.header().flags, go | BlockFlags::PARTIAL_CHANNELS);
+}
+
+#[test]
+fn sc_10_the_reserved_bits_are_nine_to_fifteen() {
+    assert_eq!(BlockFlags::RESERVED, BlockFlags::from_bits(0xFE00));
+    let reason = invalid_reason(omitted_block(CF32, Direction::Rx, BlockFlags::from_bits(0x0201), None));
+    assert!(reason.contains("reserved"), "{reason}");
+    let reason = invalid_reason(omitted_block(CF32, Direction::Rx, BlockFlags::OMITTED, None));
+    assert!(!reason.contains("reserved"), "0x0100 is a flag now: {reason}");
+}
+
+#[test]
+fn sc_16_omitted_is_receive_only() {
+    let reason = invalid_reason(omitted_block(CF32, Direction::Tx, BlockFlags::OMITTED, None));
+    assert!(reason.contains("implies GAP_BEFORE"), "{reason}");
+    let reason = invalid_reason(omitted_block(CF32, Direction::Tx, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, None));
+    assert!(reason.contains("transmit block"), "{reason}");
+    omitted_block(CF32, Direction::Rx, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, None).expect("a receive omission");
+}
+
+#[test]
+fn sc_33_omitted_is_refused_outside_a_sample_stream() {
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    for contract in ["ezsdr.control", "ezsdr.pdu.bytes"] {
+        let reason = invalid_reason(omitted_block(contract, Direction::Rx, go, None));
+        assert!(reason.contains("SC-33"), "{contract}: {reason}");
+        let reason = invalid_reason(omitted_block(contract, Direction::Rx, BlockFlags::OMITTED, None));
+        assert!(reason.contains("implies GAP_BEFORE"), "{contract}: {reason}");
+    }
+    omitted_block(CF32, Direction::Rx, go, None).expect("the same flags on a sample stream");
+}
+
+#[test]
+fn sc_31_omitted_serializes_as_kind_omitted() {
+    let v = serde_json::to_value(GapCause::Omitted {}).unwrap();
+    assert_eq!(v, serde_json::json!({"kind": "omitted"}));
+    assert_eq!(serde_json::from_value::<GapCause>(v).unwrap(), GapCause::Omitted {});
+}
+
+/// A one-gap map: `[0,100)`, then `[100+jump, …)` carrying `flags` and `lost`.
+fn omitted_gap_cause(lossless: bool, flags: BlockFlags, lost: Option<u64>, jump: i64) -> Gap {
+    let mut b = builder(1, lossless);
+    push(&mut b, header(t(0), 100, 1));
+    let mut h = header(t(100 + jump), 100, 1);
+    h.flags = flags;
+    h.lost = lost;
+    push(&mut b, h);
+    b.finish(DropCarry::default()).gaps.remove(0)
+}
+
+#[test]
+fn sc_31_loss_dominates_omitted() {
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let cases = [
+        (BlockFlags::RESTARTED, GapCause::OverflowRestart {}),
+        (BlockFlags::SEQ_DISCONTINUITY, GapCause::SequenceError {}),
+        (BlockFlags::ALIGNMENT, GapCause::Alignment {}),
+        (BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT, GapCause::OverflowRestart {}),
+    ];
+    for lossless in [true, false] {
+        for (q, cause) in cases {
+            for partial in [BlockFlags::NONE, BlockFlags::PARTIAL_CHANNELS] {
+                let gap = omitted_gap_cause(lossless, go | q | partial, Some(300), 300);
+                assert_eq!(gap, Gap { start: t(100), len: 300, lost: Some(300), cause, link_dropped: 0 }, "lossless {lossless}, {q:?}, {partial:?}");
+            }
+        }
+        // A partial-validity omission is still an omission (an exact-flags compare fails here).
+        let gap = omitted_gap_cause(lossless, go | BlockFlags::PARTIAL_CHANNELS, Some(300), 300);
+        assert_eq!(gap.cause, GapCause::Omitted {});
+    }
+}
+
+#[test]
+fn sc_31_omitted_needs_lost_equal_to_the_jump() {
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    assert_eq!(omitted_gap_cause(true, go, Some(150), 200).cause, GapCause::Stream {});
+    assert_eq!(omitted_gap_cause(false, go, Some(150), 200).cause, GapCause::Mixed { stream_lost: 150 });
+    assert_eq!(omitted_gap_cause(true, go, None, 200).cause, GapCause::Unknown {});
+    assert_eq!(omitted_gap_cause(false, go, Some(250), 200).cause, GapCause::Stream {});
+    assert_eq!(omitted_gap_cause(false, go, Some(200), 200).cause, GapCause::Omitted {});
+    assert_eq!(omitted_gap_cause(true, go, Some(200), 200).cause, GapCause::Omitted {});
+}
+
+#[test]
+fn sc_31_a_dropped_block_next_to_a_gate_is_never_omitted() {
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let omitted_c = || {
+        let mut h = header(t(400), 100, 1);
+        h.flags = go;
+        h.lost = Some(200);
+        h
+    };
+    // (i) a carry held across a contiguous block reaches the gap that follows (SC-30b).
+    let mut b = builder(1, false);
+    push(&mut b, header(t(0), 100, 1));
+    b.push(&header(t(100), 100, 1), DropCarry { blocks: 1, ..DropCarry::default() }).expect("contiguous");
+    push(&mut b, omitted_c());
+    let map = b.finish(DropCarry::default());
+    assert_eq!(map.gaps, [Gap { start: t(200), len: 200, lost: Some(200), cause: GapCause::Stream {}, link_dropped: 1 }]);
+    // (ii) the control: no carry on the contiguous block.
+    let mut b = builder(1, false);
+    push(&mut b, header(t(0), 100, 1));
+    push(&mut b, header(t(100), 100, 1));
+    push(&mut b, omitted_c());
+    let map = b.finish(DropCarry::default());
+    assert_eq!(map.gaps, [Gap { start: t(200), len: 200, lost: Some(200), cause: GapCause::Omitted {}, link_dropped: 0 }]);
+    // (iii) a carry built by `absorb` of a real dropped omitted block has OMITTED stripped.
+    let mut dropped = header(t(300), 100, 1);
+    dropped.flags = go;
+    dropped.lost = Some(100);
+    let mut carry = DropCarry::default();
+    carry.absorb(&block(dropped));
+    assert_eq!((carry.flags, carry.lost, carry.blocks), (BlockFlags::GAP_BEFORE, Some(100), 1));
+    let mut b = builder(1, false);
+    push(&mut b, header(t(0), 100, 1));
+    b.push(&header(t(400), 100, 1), carry).expect("accepted");
+    let map = b.finish(DropCarry::default());
+    assert_eq!(map.gaps, [Gap { start: t(100), len: 300, lost: Some(100), cause: GapCause::Stream {}, link_dropped: 1 }]);
+}
+
+#[test]
+fn sc_30c_a_trailing_carry_is_never_omitted() {
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    // (a) a carry `absorb` built from a dropped omitted block.
+    let mut dropped = header(t(100), 100, 1);
+    dropped.flags = go;
+    dropped.lost = Some(40);
+    let mut carry = DropCarry::default();
+    carry.absorb(&block(dropped));
+    let mut b = builder(1, false);
+    push(&mut b, header(t(0), 100, 1));
+    let map = b.finish(carry);
+    assert_eq!(map.gaps, [Gap { start: t(100), len: 0, lost: Some(40), cause: GapCause::Stream {}, link_dropped: 1 }]);
+    assert_eq!(map.end, t(100));
+    // (b) a defence case no link produces: a carry that still holds OMITTED.
+    let mut b = builder(1, false);
+    push(&mut b, header(t(0), 100, 1));
+    let map = b.finish(DropCarry { flags: go, lost: Some(40), blocks: 1 });
+    assert_eq!(map.gaps, [Gap { start: t(100), len: 0, lost: Some(40), cause: GapCause::Stream {}, link_dropped: 1 }]);
+    assert_eq!(map.end, t(100));
+}
+
+#[test]
+fn sc_31_an_omitted_first_block_is_a_gap_from_the_origin() {
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    for k in [1i64, 40, 1000] {
+        for lossless in [true, false] {
+            let mut b = builder(1, lossless);
+            let mut h = header(t(k), 100, 1);
+            h.flags = go;
+            h.lost = Some(k as u64);
+            push(&mut b, h);
+            let map = b.finish(DropCarry::default());
+            assert_eq!(map.first, t(0), "k {k}");
+            assert_eq!(map.gaps, [Gap { start: t(0), len: k as u64, lost: Some(k as u64), cause: GapCause::Omitted {}, link_dropped: 0 }]);
+            assert_eq!(map.valid[0], vec![Segment { start: t(k), len: 100 }]);
+        }
+    }
+    // With a carry the stream's origin is unknown (SC-30b): a zero-extent gap at the block.
+    let mut b = builder(1, false);
+    let mut h = header(t(40), 100, 1);
+    h.flags = go;
+    h.lost = Some(40);
+    b.push(&h, DropCarry { blocks: 1, ..DropCarry::default() }).expect("accepted");
+    let map = b.finish(DropCarry::default());
+    assert_eq!(map.gaps, [Gap { start: t(40), len: 0, lost: Some(40), cause: GapCause::Stream {}, link_dropped: 1 }]);
+}
+
+#[test]
+fn sc_12_an_output_jump_in_output_ticks_is_not_a_time_overlap() {
+    // Decimation by 2: the output jump is ceil(s/2) - ceil(e/2) for input end `e` and next start `s`.
+    // (end, next start, gap in input samples): the four cases of the plan, each in output ticks.
+    for (e, s) in [(20i64, 121i64), (21, 122), (20, 21), (21, 22)] {
+        let (out_end, out_start) = ((e + 1) / 2, (s + 1) / 2);
+        let jump = (out_start - out_end) as u64;
+        let mut b = builder(1, true);
+        push(&mut b, header(t(0), out_end as u32, 1));
+        let mut h = header(t(out_start), 5, 1);
+        if jump > 0 {
+            h.flags = BlockFlags::GAP_BEFORE;
+            h.lost = Some(jump);
+        }
+        push(&mut b, h);
+        let map = b.finish(DropCarry::default());
+        let covered: u64 = map.valid[0].iter().map(|v| v.len).sum::<u64>() + map.gaps.iter().map(|g| g.len).sum::<u64>();
+        assert_eq!(covered, (map.end.ticks_in(dom()).unwrap() - map.first.ticks_in(dom()).unwrap()) as u64, "e {e}, s {s}");
+        if jump > 0 {
+            assert_eq!((map.gaps[0].len, map.gaps[0].lost), (jump, Some(jump)), "e {e}, s {s}");
+        } else {
+            assert!(map.gaps.is_empty(), "a zero output jump leaves no gap (e {e}, s {s})");
+        }
+    }
 }

@@ -499,7 +499,7 @@ fn uhd_59_initial_values_are_applied_before_the_streamers_open() {
     let _ = &mut run;
     let manifest = run.finish();
     assert_eq!(manifest.action_log.len(), 0, "no call but connect asked for any of it");
-    let rx = manifest.clocks.sample_clocks.iter().find(|c| c.stream.path() == "usrp/rx/s0").expect("the receive clock");
+    let rx = manifest.clocks.sample_clocks.iter().find(|c| c.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).expect("the receive clock");
     assert_eq!((rx.nominal_rate.num(), rx.nominal_rate.den()), (2_000_000, 1), "the first clock has the asked rate");
 }
 
@@ -526,7 +526,7 @@ fn uhd_59_a_named_selector_calls_the_device_as_the_unnamed_one() {
         // `rx_start`'s argument is a device time read from the wall clock; the call itself is compared.
         let calls: Vec<String> = device.calls().into_iter().map(|call| if call.starts_with("rx_start") { "rx_start".to_owned() } else { call }).collect();
         // The clocks' origins are wall-clock device times; their streams and rates are the Session's.
-        let clocks: Vec<(String, u64)> = manifest.clocks.sample_clocks.iter().map(|c| (c.stream.path().to_owned(), c.nominal_rate.num())).collect();
+        let clocks: Vec<(String, u64)> = manifest.clocks.sample_clocks.iter().filter_map(|c| Some((c.stream()?.path().to_owned(), c.nominal_rate.num()))).collect();
         (calls, clocks)
     };
     let plain = run((json!(["0:B:ubx:0", "0:A:ubx:0"]), json!(["0:A:ubx:0", "0:B:ubx:0"])));
@@ -613,7 +613,7 @@ fn uhd_61_02_capture_starts_at_the_requested_sample_index() {
     // The receive SampleClock is registered at its first block (RM-25, UR-17).
     let first_block = TimePoint::new(run.now().domain(), run.now().ticks_in(run.now().domain()).unwrap() + 10 * MS);
     run.advance_to(first_block).unwrap();
-    let rx = run.sample_clocks().into_iter().find(|r| r.stream == ResourceId::parse("usrp/rx/s0").unwrap()).expect("the receive SampleClock");
+    let rx = run.sample_clocks().into_iter().find(|r| r.stream() == Some(&ResourceId::parse("usrp/rx/s0").unwrap())).expect("the receive SampleClock");
     let n = rx.root_ticks_per_tick.num() as i64;
     // A sample index 100 ms ahead of the Run's time (v3's capture at a sample index).
     let index = (run.now().ticks_in(run.now().domain()).unwrap() - rx.origin.ticks_in(rx.origin.domain()).unwrap()) / n + 100_000;
@@ -677,7 +677,7 @@ fn ea_16_untimed_repeat_after_stop_starts_at_the_stop_region_end() {
     assert!(matches!(stopped.outcome, Outcome::Admitted { .. }), "{:?}", stopped.outcome);
     let now = stopped.time;
     let stop_root = now.ticks_in(now.domain()).unwrap();
-    let record = run.sample_clocks().into_iter().find(|r| r.stream.path().ends_with("tx/s0")).expect("the transmit SampleClock");
+    let record = run.sample_clocks().into_iter().find(|r| r.stream().is_some_and(|s| s.path().ends_with("tx/s0"))).expect("the transmit SampleClock");
     let origin = record.origin.ticks_in(record.origin.domain()).unwrap();
     let stop = (stop_root - origin) / record.root_ticks_per_tick.num() as i64;
     admitted(&mut run, repeat, Some(&bytes));
@@ -725,7 +725,7 @@ fn assert_cut_overflow(manifest: &Manifest, node: &str, kf: i64, horizon: i64, e
     assert_eq!(event.payload.as_array().map(Vec::len), Some(9), "{what}: RM-24's nine bytes: {}", event.payload);
     let payload = RxOverflowPayload::from_payload(&event.payload).unwrap();
     assert_eq!(payload.cause, RxOverflowCause::Overrun, "{what}");
-    let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream.path() == node).unwrap_or_else(|| panic!("{what}: no receive clock"));
+    let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream().is_some_and(|s| s.path() == node)).unwrap_or_else(|| panic!("{what}: no receive clock"));
     assert_eq!(event.time.domain(), clock.domain, "{what}: the tail is stamped in the segment's SampleClock");
     assert_eq!(event.time.ticks_in(clock.domain).unwrap(), kf, "{what}: at the first sample not delivered");
     let origin = clock.origin.ticks_in(clock.origin.domain()).unwrap();
@@ -817,7 +817,7 @@ fn uhd_59_a_loss_after_an_overrun_stops_the_run_and_keeps_the_tail() {
     let payload = RxOverflowPayload::from_payload(&event.payload).unwrap();
     assert_eq!(payload.cause, RxOverflowCause::Overrun);
     let kf = 20_000;
-    let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream.path() == "usrp/rx/s0").expect("the receive clock");
+    let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).expect("the receive clock");
     assert_eq!(event.time.domain(), clock.domain);
     assert_eq!(event.time.ticks_in(clock.domain).unwrap(), kf, "the first sample not delivered");
     // The shape: the capture is partial and holds exactly that prefix, and the tail's stamp is

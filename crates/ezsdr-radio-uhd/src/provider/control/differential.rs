@@ -239,7 +239,7 @@ fn run(sequence: &Sequence) -> Record {
         now = [Some(now + MS), next_round, loss.filter(|loss| *loss > now)].into_iter().flatten().min().unwrap();
     }
     let records = core.clocks.sample_clock_records();
-    let clocks_of = |stream| records.iter().filter(|r| r.stream == stream).map(|r| (r.origin.ticks_in(r.root).unwrap(), r.ended_at.map(|t| t.ticks_in(r.root).unwrap()))).collect();
+    let clocks_of = |stream| records.iter().filter(|r| r.stream() == Some(&stream)).map(|r| (r.origin.ticks_in(r.root).unwrap(), r.ended_at.map(|t| t.ticks_in(r.root).unwrap()))).collect();
     let rejected = lock(&core.rec).rejected.len();
     // Each receive segment's start took a copy of the staged values at its booking (RM-21): `configs`, by the command's arrival order.
     let streams = lock(&core.streams);

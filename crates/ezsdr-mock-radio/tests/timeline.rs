@@ -616,14 +616,14 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
     let rows = |name: &str| section(name).as_array().unwrap().clone();
     let clocks_of = |direction: &str, stream: u32| -> Vec<(u32, i64, Option<i64>)> {
         let name = format!("mock/{direction}/s{stream}");
-        records.iter().filter(|r| r.stream == rid(&name)).map(|r| (stream, r.origin.ticks_in(ROOT).unwrap(), r.ended_at.map(|t| t.ticks_in(ROOT).unwrap()))).collect()
+        records.iter().filter(|r| r.stream() == Some(&rid(&name))).map(|r| (stream, r.origin.ticks_in(ROOT).unwrap(), r.ended_at.map(|t| t.ticks_in(ROOT).unwrap()))).collect()
     };
     let mut rx_clocks = Vec::new();
     let mut tx_clocks = Vec::new();
     let mut blocks = Vec::new();
     for stream in 0..2 {
         let name = format!("mock/rx/s{stream}");
-        let domains: Vec<_> = records.iter().filter(|r| r.stream == rid(&name)).map(|r| r.domain).collect();
+        let domains: Vec<_> = records.iter().filter(|r| r.stream() == Some(&rid(&name))).map(|r| r.domain).collect();
         rx_clocks.extend(clocks_of("rx", stream));
         blocks.extend(links[stream as usize].0.lock().unwrap().iter().map(|h| {
             let clock = domains.iter().position(|d| *d == h.first_sample_time.domain()).unwrap();
@@ -631,7 +631,7 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
         }));
         tx_clocks.extend(clocks_of("tx", stream));
     }
-    let rx_clocks_of_stream_0: Vec<i64> = records.iter().filter(|r| r.stream == rid("mock/rx/s0")).map(|r| r.origin.ticks_in(ROOT).unwrap()).collect();
+    let rx_clocks_of_stream_0: Vec<i64> = records.iter().filter(|r| r.stream() == Some(&rid("mock/rx/s0"))).map(|r| r.origin.ticks_in(ROOT).unwrap()).collect();
     let values_of = |row: &serde_json::Value| (row["values"]["c0"]["frequency_hz"].as_f64().unwrap(), row["values"]["c0"]["gain_db"].as_f64().unwrap());
     let segment_rows: Vec<_> = rows("segments").into_iter().filter(|row| row["direction"] == "rx" && row["stream"] == 0).collect();
     Record {

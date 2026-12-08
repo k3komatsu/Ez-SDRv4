@@ -358,7 +358,7 @@ impl Harness {
     /// Every SampleClock registered for the stream at `path`.
     fn clocks_of(&self, path: &str) -> Vec<SampleClockRecord> {
         let stream = rid(path);
-        self.clocks.sample_clock_records().into_iter().filter(|record| record.stream == stream).collect()
+        self.clocks.sample_clock_records().into_iter().filter(|record| record.stream() == Some(&stream)).collect()
     }
 
     /// The rows of one Manifest section (MR-27).
@@ -532,7 +532,7 @@ fn mr_39_each_receive_stream_declares_and_runs_its_own_clock() {
     // Each stream declared its own clock and registered it with its own first block
     // (MR-7, RM-25): one clock each, on its own ratio and origin.
     let clocks: Vec<(String, i64, Rational)> =
-        harness.clocks.sample_clock_records().into_iter().map(|record| (record.stream.path().to_owned(), record.origin.ticks_in(ROOT).unwrap(), record.root_ticks_per_tick)).collect();
+        harness.clocks.sample_clock_records().into_iter().filter_map(|record| Some((record.stream()?.path().to_owned(), record.origin.ticks_in(ROOT).unwrap(), record.root_ticks_per_tick))).collect();
     assert_eq!(clocks, [("mock/rx/s0".to_owned(), T0, Rational::new(100, 1).unwrap()), ("mock/rx/s1".to_owned(), T0, Rational::new(1000, 1).unwrap()),]);
 }
 
@@ -630,7 +630,7 @@ fn mr_09_each_transmit_stream_has_its_own_clock_and_line() {
     harness.arm_start(T0).unwrap();
     // 2 Msps: root ticks per sample 500 (a 1 GHz root and the 100 decimation); 1 Msps: 1 000.
     let clocks: Vec<(String, i64, Rational)> =
-        harness.clocks.sample_clock_records().into_iter().map(|record| (record.stream.path().to_owned(), record.origin.ticks_in(ROOT).unwrap(), record.root_ticks_per_tick)).collect();
+        harness.clocks.sample_clock_records().into_iter().filter_map(|record| Some((record.stream()?.path().to_owned(), record.origin.ticks_in(ROOT).unwrap(), record.root_ticks_per_tick))).collect();
     assert_eq!(clocks, [("mock/tx/s0".to_owned(), 0, Rational::new(500, 1).unwrap()), ("mock/tx/s1".to_owned(), 0, Rational::new(1000, 1).unwrap()),]);
     // Each stream books a line of its own channels: its `segments` row names them (MR-27).
     let rows: Vec<_> = harness.section("segments").into_iter().filter(|row| row["direction"] == "tx").map(|row| (row["stream"].as_u64().unwrap(), row["channels"].clone())).collect();

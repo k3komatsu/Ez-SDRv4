@@ -2161,7 +2161,7 @@ fn ur_12_a_tx_only_layout_declares_no_receive_clock() {
     // SampleClock, only when its channel set is non-empty. A `tx`-only layout has no receive
     // stream and declares no receive clock.
     let direct = Direct::build(FakeConfig::default(), &[("radio.tx.c0.stream", Scalar::from(0))], Vec::new(), json!({ "rx": [], "tx": ["0:A:ubx:0"] }));
-    let clocks: Vec<String> = direct.clocks.sample_clock_records().iter().map(|record| record.stream.path().to_owned()).collect();
+    let clocks: Vec<String> = direct.clocks.sample_clock_records().iter().filter_map(|record| Some(record.stream()?.path().to_owned())).collect();
     assert_eq!(clocks, ["usrp/tx/s0"], "a layout with no receive front end declares no receive clock");
     let instance = direct.finish();
     let applied = section_of(&instance, "applied");
@@ -2239,7 +2239,7 @@ fn ur_12_every_advertised_rate_is_accepted() {
     wait(&mut run, ms(200));
     let manifest = run.finish();
     assert!(rejections(&manifest).is_empty(), "{:?}", rejections(&manifest));
-    let new = manifest.clocks.sample_clocks.iter().find(|r| r.stream == ResourceId::parse("usrp/rx/s0").unwrap()).expect("the receive clock");
+    let new = manifest.clocks.sample_clocks.iter().find(|r| r.stream() == Some(&ResourceId::parse("usrp/rx/s0").unwrap())).expect("the receive clock");
     assert_eq!(new.root_ticks_per_tick.num(), 7);
 }
 
@@ -2662,7 +2662,7 @@ fn n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_after_a_stop_on_the_uh
     let starts = calls(&direct.device, "rx_start 0");
     assert_eq!(starts.len(), 2, "the booked start is a second `rx_start`: {:?}", direct.device.calls());
     assert_eq!(calls(&direct.device, "rx_open"), ["rx_open 0 [0]"], "the streamer stays open across the stop");
-    let records: Vec<_> = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream.path() == "usrp/rx/s0").collect();
+    let records: Vec<_> = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).collect();
     assert_eq!(records.len(), 2, "a second clock registration: {records:?}");
     let (old, restarted) = (&records[0], &records[1]);
     assert!(restarted.ended_at.is_none());
@@ -2702,7 +2702,7 @@ fn n74_s2_layout_streams_map_to_their_sc16_ports_on_the_uhd_module() {
     direct.start_on_lattice();
     direct.settle(Wall::from_millis(30));
     assert_eq!(calls(&direct.device, "rx_open"), ["rx_open 1 [1]"], "stream 0 opens nothing, stream 1 its own streamer: {:?}", direct.device.calls());
-    let paths: Vec<String> = direct.clocks.sample_clock_records().iter().map(|record| record.stream.path().to_owned()).filter(|path| path.contains("/rx/")).collect();
+    let paths: Vec<String> = direct.clocks.sample_clock_records().iter().filter_map(|record| Some(record.stream()?.path().to_owned())).filter(|path| path.contains("/rx/")).collect();
     assert_eq!(paths, ["usrp/rx/s1"], "only stream 1 registers a clock");
     let (t0, t1) = (clock_of(&direct, "usrp/tx/s0"), clock_of(&direct, "usrp/tx/s1"));
     burst_in(&direct, "usrp/tx/s0", &t0, &wave0, false, ms(40));
@@ -2819,7 +2819,7 @@ fn finish_spec(mut run: Run, ticks: i64) -> Manifest {
 
 /// The transmit sample `lead` root ticks from now, on the running transmit clock.
 fn tx_at(run: &Run, lead: i64) -> TimePoint {
-    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream == ResourceId::parse("usrp/tx/s0").unwrap() && r.ended_at.is_none()).unwrap();
+    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream() == Some(&ResourceId::parse("usrp/tx/s0").unwrap()) && r.ended_at.is_none()).unwrap();
     let n = clock.root_ticks_per_tick.num() as i64;
     TimePoint::new(clock.domain, (run.now().ticks_in(clock.root).unwrap() + lead - clock.origin.ticks_in(clock.root).unwrap() + n - 1).div_euclid(n))
 }
@@ -2876,7 +2876,7 @@ fn ur_21_a_refused_configure_refuses_its_burst_through_the_kernel() {
     const REFUSED: f64 = 2.0e9;
     const CORRECTED: f64 = 3.0e9;
     let (mut run, device, _dir) = tx_session(FakeConfig { faults: vec![FakeFault::TxApplyRefused(0, REFUSED)], ..FakeConfig::default() });
-    let tx_clocks = |run: &Run| run.sample_clocks().into_iter().filter(|record| record.stream.path() == "usrp/tx/s0").map(|record| record.domain).collect::<Vec<_>>();
+    let tx_clocks = |run: &Run| run.sample_clocks().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/tx/s0")).map(|record| record.domain).collect::<Vec<_>>();
     let clocks = tx_clocks(&run);
     let action_of = |entry: &ezsdr_kernel::session::LogEntry| match &entry.outcome {
         Outcome::Admitted { dispatched, .. } => dispatched[0].0,
@@ -2938,7 +2938,7 @@ fn ur_21_a_refused_configure_keeps_its_burst_s_span_until_its_booked_end_on_the_
     direct.settle(Wall::from_millis(30));
     let rejected: Vec<_> = direct.of("radio.COMMAND_REJECTED").iter().map(|event| (event.payload["kind"].clone(), event.payload["action"].clone())).collect();
     let calls = direct.device.calls();
-    let clocks_after = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream.path() == "usrp/tx/s0").map(|record| record.domain).collect::<Vec<_>>();
+    let clocks_after = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/tx/s0")).map(|record| record.domain).collect::<Vec<_>>();
     direct.finish();
     // The queue numbers Actions from 1: the REFUSED value is 1, the first burst 2, the early value 3.
     assert_eq!(rejected, [(json!("tx_burst"), json!(2)), (json!("update_parameter"), json!(3))], "{rejected:?} {calls:?}");
@@ -3257,7 +3257,7 @@ fn ur_23_a_burst_after_a_stop_targets_the_one_clock() {
     assert!(admitted(&entry), "{entry:?}");
     wait(&mut run, ms(40));
     let manifest = run.finish();
-    let clocks = manifest.clocks.sample_clocks.iter().filter(|r| r.stream == ResourceId::parse("usrp/tx/s0").unwrap()).count();
+    let clocks = manifest.clocks.sample_clocks.iter().filter(|r| r.stream() == Some(&ResourceId::parse("usrp/tx/s0").unwrap())).count();
     assert_eq!(clocks, 1, "{:?}", manifest.clocks.sample_clocks);
     assert!(rejections(&manifest).is_empty(), "{:?}", rejections(&manifest));
 }
@@ -3324,10 +3324,10 @@ fn ur_26_an_abort_publishes_nothing_after_the_stop_instant() {
         .clocks
         .sample_clock_records()
         .iter()
-        .find(|r| r.stream == ResourceId::parse("usrp/rx/s0").unwrap())
+        .find(|r| r.stream() == Some(&ResourceId::parse("usrp/rx/s0").unwrap()))
         .unwrap()
         .origin
-        .ticks_in(direct.clocks.sample_clock_records().iter().find(|r| r.stream == ResourceId::parse("usrp/rx/s0").unwrap()).unwrap().root)
+        .ticks_in(direct.clocks.sample_clock_records().iter().find(|r| r.stream() == Some(&ResourceId::parse("usrp/rx/s0").unwrap())).unwrap().root)
         .unwrap();
     let end = origin + end.expect("blocks were published") * 200;
     assert!(end < stop, "published up to {end}, stopped at {stop}");
@@ -3373,7 +3373,7 @@ fn ur_25_a_receive_session_follows_its_recorded_plan() {
         .clocks
         .sample_clocks
         .iter()
-        .filter(|r| r.stream == ResourceId::parse("usrp/rx/s0").unwrap())
+        .filter(|r| r.stream() == Some(&ResourceId::parse("usrp/rx/s0").unwrap()))
         .map(|r| (r.origin.ticks_in(r.root).unwrap(), r.ended_at.map(|t| t.ticks_in(r.root).unwrap())))
         .collect();
     let stops: Vec<i64> = section(&manifest, "applied").as_array().unwrap().iter().filter(|r| r["key"] == "rx_stop").filter_map(|r| r["at"]["ticks"].as_i64()).collect();
@@ -6173,7 +6173,7 @@ fn ur_34_the_receive_stall_fires_after_its_device_clock_interval() {
         let _ = run.advance_to(after_ticks(&run, ms(2_000) + ms(1_800)));
         run.finish()
     });
-    let clock = manifest.clocks.sample_clocks.iter().find(|r| r.stream == ResourceId::parse("usrp/rx/s0").unwrap()).expect("the receive clock");
+    let clock = manifest.clocks.sample_clocks.iter().find(|r| r.stream() == Some(&ResourceId::parse("usrp/rx/s0").unwrap())).expect("the receive clock");
     let n = clock.root_ticks_per_tick.num() as i64;
     let origin = clock.origin.ticks_in(clock.root).unwrap();
     let first = section(&manifest, "timing").as_array().unwrap().iter().find(|r| r["what"] == "first_rx_block").expect("the first block").clone();
@@ -7208,7 +7208,7 @@ fn two_devices_receive_from_one_start_on_both() {
     assert_eq!((serving_devices(&manifest, "rec0"), serving_devices(&manifest, "rec1")), (vec![0], vec![1]), "{:?} {:?}", rig.fakes[0].calls(), rig.fakes[1].calls());
     for (i, ratio) in [(0usize, 200i64), (1, 100)] {
         let own = ResourceId::parse(&format!("usrp/rx/s{i}")).unwrap();
-        let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream == own).unwrap_or_else(|| panic!("no SampleClock of {own:?}"));
+        let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream() == Some(&own)).unwrap_or_else(|| panic!("no SampleClock of {own:?}"));
         assert_eq!(clock.root_ticks_per_tick, ezsdr_kernel::time::Rational::new(ratio as u64, 1).unwrap(), "stream {i}'s SampleClock runs at its own rate");
         let map = &capture_of(&manifest, &format!("rec{i}")).continuity[0];
         assert_eq!(map.domain, clock.domain, "stream {i}'s capture is on its own SampleClock");
@@ -7782,9 +7782,9 @@ fn ur_12_a_layout_s_stream_zero_declares_its_clock_and_opens_its_channels() {
     );
     assert_eq!(calls(&direct.device, "rx_open"), ["rx_open 0 [1]"], "{:?}", direct.device.calls());
     let declared = direct.clocks.declared_sample_clocks();
-    let entry = declared.iter().find(|handle| handle.stream().path() == "usrp/rx/s0").expect("the stream 0 clock declared");
+    let entry = declared.iter().find(|handle| handle.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).expect("the stream 0 clock declared");
     assert_eq!(entry.root_ticks_per_tick(), ezsdr_kernel::time::Rational::new(100, 1).unwrap());
-    assert!(declared.iter().all(|handle| handle.stream().path() != "usrp/rx"), "no direction-node clock: {declared:?}");
+    assert!(declared.iter().all(|handle| !handle.stream().is_some_and(|s| s.path() == "usrp/rx")), "no direction-node clock: {declared:?}");
     assert!(direct.clocks.sample_clock_records().is_empty(), "no block yet, so no registration");
     let ports: Vec<String> = direct.radio.instance().tree.ports.iter().map(|port| port.name.as_str().to_owned()).collect();
     assert_eq!(ports, ["rx0", "rx0_sc16", "rx1", "rx1_sc16"]);
@@ -7847,7 +7847,7 @@ fn ur_13_a_layout_s_transmit_stream_zero_opens_its_channel_list() {
     assert!(!calls(&direct.device, "apply tx").iter().any(|call| call.starts_with("apply tx 0 ")), "{:?}", direct.device.calls());
     let records = direct.clocks.sample_clock_records();
     assert_eq!(records.len(), 1, "{records:?}");
-    assert_eq!(records[0].stream.path(), "usrp/tx/s0");
+    assert_eq!(records[0].stream().unwrap().path(), "usrp/tx/s0");
     assert_eq!(records[0].root_ticks_per_tick, ezsdr_kernel::time::Rational::new(100, 1).unwrap());
     let _ = direct.finish();
 }
@@ -7885,7 +7885,7 @@ fn ur_12_a_layout_declares_and_starts_every_stream() {
     let one = starts.iter().find(|c| c.starts_with("rx_start 1 ")).expect("stream 1's start");
     assert_eq!(at(zero), at(one), "both streams start at T0: {log:?}");
     let records = direct.clocks.sample_clock_records();
-    let record = |path: &str| records.iter().find(|record| record.stream.path() == path).unwrap_or_else(|| panic!("{path}: {records:?}"));
+    let record = |path: &str| records.iter().find(|record| record.stream().is_some_and(|s| s.path() == path)).unwrap_or_else(|| panic!("{path}: {records:?}"));
     assert_eq!(record("usrp/rx/s0").root_ticks_per_tick, ezsdr_kernel::time::Rational::new(100, 1).unwrap());
     assert_eq!(record("usrp/rx/s1").root_ticks_per_tick, ezsdr_kernel::time::Rational::new(200, 1).unwrap());
     let block = |link: &Arc<dyn ezsdr_kernel::stream::DataLink>, path: &str| {
@@ -7911,7 +7911,7 @@ fn ur_12_a_layout_s_stream_zero_with_no_channel_declares_no_clock() {
     );
     let log = direct.device.calls();
     assert!(!log.iter().any(|call| call.starts_with("rx_open") || call.starts_with("apply rx")), "{log:?}");
-    assert!(direct.clocks.declared_sample_clocks().iter().all(|handle| handle.stream().path() != "usrp/rx/s0"), "{:?}", direct.clocks.declared_sample_clocks());
+    assert!(direct.clocks.declared_sample_clocks().iter().all(|handle| !handle.stream().is_some_and(|s| s.path() == "usrp/rx/s0")), "{:?}", direct.clocks.declared_sample_clocks());
     let children: Vec<String> = direct.radio.instance().tree.children.iter().map(|child| child.id.path().to_owned()).collect();
     assert!(children.contains(&"usrp/rx/s0".to_owned()), "{children:?}");
     let _ = direct.finish();
@@ -7971,9 +7971,9 @@ fn ur_26_a_device_stop_stops_every_layout_stream() {
     assert!(tx_experiment_sends(&device, "tx_send ").is_empty(), "the cancelled burst never reached the device: {log:?}");
     assert!(log.iter().any(|call| call == "rx_stop 0 now"), "the receive stream ends: {log:?}");
     let records = &manifest.clocks.sample_clocks;
-    let rx: Vec<_> = records.iter().filter(|record| record.stream == ResourceId::parse("usrp/rx/s0").unwrap()).collect();
+    let rx: Vec<_> = records.iter().filter(|record| record.stream() == Some(&ResourceId::parse("usrp/rx/s0").unwrap())).collect();
     assert!(rx.first().is_some_and(|record| record.ended_at.is_some()), "the receive clock ends: {records:?}");
-    let tx: Vec<_> = records.iter().filter(|record| record.stream == ResourceId::parse("usrp/tx/s0").unwrap()).collect();
+    let tx: Vec<_> = records.iter().filter(|record| record.stream() == Some(&ResourceId::parse("usrp/tx/s0").unwrap())).collect();
     assert!(tx.iter().all(|record| record.ended_at.is_none()), "the Stop ends no transmit clock: {records:?}");
     let events = events_of(&manifest, "radio.COMMAND_REJECTED");
     assert!(events.iter().all(|event| event.payload["kind"] != "tx_burst"), "Stop reports no held-burst cancellation: {events:?}");
@@ -7995,7 +7995,7 @@ fn ur_26_d14_a_layout_instance_names_its_streams() {
         Direct::build_with(FakeConfig::default(), &[("radio.tx.c0.stream", Scalar::from(0))], vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::DropOldest)], layout_selector(), inputs);
     direct.settle(Wall::from_millis(30));
     // 1. A burst on the transmit stream's node is taken and plays.
-    let record = direct.clocks.sample_clock_records().into_iter().find(|record| record.stream.path() == "usrp/tx/s0").expect("the transmit clock");
+    let record = direct.clocks.sample_clock_records().into_iter().find(|record| record.stream().is_some_and(|s| s.path() == "usrp/tx/s0")).expect("the transmit clock");
     let k = (direct.now() + ms(30) - record.origin.ticks_in(record.root).unwrap()) / record.root_ticks_per_tick.num() as i64;
     direct.burst_at("usrp/tx/s0", &waveform, false, TimePoint::new(record.domain, k));
     direct.settle(Wall::from_millis(60));
@@ -8020,13 +8020,13 @@ fn ur_26_d14_a_layout_instance_names_its_streams() {
     assert!(cancelled.iter().all(|reason| !reason.contains("cancelled by Stop")), "a receive stream's Stop cancels no transmit burst: {cancelled:?}");
     assert!(tx_sends(&direct.device).len() > before_held, "the held burst still plays: {log:?}");
     let stopped = direct.clocks.sample_clock_records();
-    let rx: Vec<_> = stopped.iter().filter(|record| record.stream.path() == "usrp/rx/s0").collect();
+    let rx: Vec<_> = stopped.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).collect();
     assert!(rx[0].ended_at.is_some(), "{stopped:?}");
     // 3. `start_rx` of the same node starts a new segment: a second receive clock.
     direct.start_rx_at("usrp/rx/s0", None);
     direct.settle(Wall::from_millis(200));
     let records = direct.clocks.sample_clock_records();
-    let rx: Vec<_> = records.iter().filter(|record| record.stream.path() == "usrp/rx/s0").collect();
+    let rx: Vec<_> = records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).collect();
     assert_eq!(rx.len(), 2, "a new receive clock: {records:?}");
     assert!(rx[1].ended_at.is_none(), "{records:?}");
     assert!(direct.of("radio.COMMAND_REJECTED").is_empty(), "{:?}", direct.device.calls());
@@ -8064,7 +8064,7 @@ fn ur_26_d14_the_old_addresses_and_foreign_nodes_are_refused() {
     assert!(rejected[5..].iter().all(|row| row["kind"] == "command" && row["reason"] == "UR-26: not supported by this Provider"), "{rejected:?}");
     let (bytes, waveform) = waveform_of(&tone(2_000));
     let _ = bytes;
-    let record = direct.clocks.sample_clock_records().into_iter().find(|record| record.stream.path() == "usrp/tx/s0").unwrap();
+    let record = direct.clocks.sample_clock_records().into_iter().find(|record| record.stream().is_some_and(|s| s.path() == "usrp/tx/s0")).unwrap();
     let at = TimePoint::new(record.domain, (direct.now() + ms(30) - record.origin.ticks_in(record.root).unwrap()) / record.root_ticks_per_tick.num() as i64);
     for node in ["usrp/tx", "usrp", "usrp/rx/s0", "usrp/tx/s9"] {
         direct.burst_at(node, &waveform, false, at);
@@ -8097,9 +8097,9 @@ fn ur_26_d14_a_channel_less_stream_keeps_the_mock_s_treatment() {
     assert_eq!(direct.clocks.sample_clock_records().len(), clocks, "a channel-less start registers no clock");
     assert!(direct.of("radio.COMMAND_REJECTED").is_empty(), "a channel-less stream's start is accepted: {:?}", direct.device.calls());
     assert_eq!(calls(&direct.device, "rx_start").len(), 1, "no new start: {:?}", direct.device.calls());
-    let timed: Vec<_> = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream.path() == "usrp/rx/s1").collect();
+    let timed: Vec<_> = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")).collect();
     assert!(timed.is_empty(), "no clock for a channel-less stream");
-    let record = direct.clocks.sample_clock_records().into_iter().find(|record| record.stream.path() == "usrp/tx/s0").unwrap();
+    let record = direct.clocks.sample_clock_records().into_iter().find(|record| record.stream().is_some_and(|s| s.path() == "usrp/tx/s0")).unwrap();
     let at = TimePoint::new(record.domain, (direct.now() + ms(30) - record.origin.ticks_in(record.root).unwrap()) / record.root_ticks_per_tick.num() as i64);
     direct.burst_at("usrp/tx/s1", &waveform, false, at);
     direct.settle(Wall::from_millis(5));
@@ -8389,7 +8389,7 @@ fn ur_13_a_linkless_receive_stream_has_no_streamer() {
     let log = direct.device.calls();
     assert_eq!(calls(&direct.device, "rx_open 1").len(), 0, "{log:?}");
     assert_eq!(calls(&direct.device, "rx_start 1").len(), 0, "{log:?}");
-    assert!(direct.clocks.sample_clock_records().iter().all(|record| record.stream.path() != "usrp/rx/s1"), "{:?}", direct.clocks.sample_clock_records());
+    assert!(direct.clocks.sample_clock_records().iter().all(|record| !record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")), "{:?}", direct.clocks.sample_clock_records());
     assert_eq!(calls(&direct.device, "rx_open 0 [0]"), ["rx_open 0 [0]"], "{log:?}");
     assert_eq!(calls(&direct.device, "rx_start 0").len(), 1, "{log:?}");
     assert!(direct.of("radio.COMMAND_REJECTED").is_empty());
@@ -8410,14 +8410,14 @@ fn ur_26_a_stop_of_a_later_stream_stops_that_stream_alone() {
     assert_eq!(calls(&direct.device, "rx_stop 1 now").len(), 1, "{log:?}");
     assert_eq!(calls(&direct.device, "rx_stop 0").len(), 0, "{log:?}");
     let records = direct.clocks.sample_clock_records();
-    assert!(records.iter().filter(|record| record.stream.path() == "usrp/rx/s1").all(|record| record.ended_at.is_some()), "{records:?}");
-    assert!(records.iter().find(|record| record.stream.path() == "usrp/rx/s0").unwrap().ended_at.is_none(), "{records:?}");
+    assert!(records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")).all(|record| record.ended_at.is_some()), "{records:?}");
+    assert!(records.iter().find(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).unwrap().ended_at.is_none(), "{records:?}");
     let starts = calls(&direct.device, "rx_start 1").len();
     direct.start_rx_at("usrp/rx/s1", None);
     direct.settle(Wall::from_millis(200));
     assert_eq!(calls(&direct.device, "rx_start 1").len(), starts + 1, "`start_rx` starts the stream: {:?}", direct.device.calls());
     let records = direct.clocks.sample_clock_records();
-    assert_eq!(records.iter().filter(|record| record.stream.path() == "usrp/rx/s1").count(), 2, "{records:?}");
+    assert_eq!(records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")).count(), 2, "{records:?}");
     direct.stop_at("usrp");
     direct.settle(Wall::from_millis(120));
     let log = direct.device.calls();
@@ -8453,10 +8453,10 @@ fn ur_25_a_refused_start_of_a_later_stream_halts_that_stream_alone() {
     let log = direct.device.calls();
     assert_eq!(calls(&direct.device, "rx_start 1").len(), 1, "the refused start called no `rx_start`: {log:?}");
     let records = direct.clocks.sample_clock_records();
-    let s1: Vec<_> = records.iter().filter(|record| record.stream.path() == "usrp/rx/s1").collect();
+    let s1: Vec<_> = records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")).collect();
     assert_eq!(s1.len(), 1, "the refused start registers no clock: {records:?}");
     assert!(s1[0].ended_at.is_some(), "{records:?}");
-    assert!(records.iter().find(|record| record.stream.path() == "usrp/rx/s0").unwrap().ended_at.is_none(), "{records:?}");
+    assert!(records.iter().find(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).unwrap().ended_at.is_none(), "{records:?}");
     assert!(link0.receive().is_some(), "stream 0 still delivers after stream 1's refusal");
     let _ = direct.finish();
 }
@@ -8476,7 +8476,7 @@ fn ur_25_a_successful_start_clears_a_later_stream_s_halt() {
     assert_eq!(calls(&direct.device, "rx_start 1").len(), starts + 1, "the halt is cleared: {log:?}");
     assert_eq!(direct.of("radio.COMMAND_REJECTED").len(), 1, "no second refusal: {log:?}");
     let records = direct.clocks.sample_clock_records();
-    let s1: Vec<_> = records.iter().filter(|record| record.stream.path() == "usrp/rx/s1").collect();
+    let s1: Vec<_> = records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")).collect();
     assert_eq!(s1.len(), 2, "{records:?}");
     assert!(s1.iter().any(|record| record.ended_at.is_some()) && s1.iter().any(|record| record.ended_at.is_none()), "{records:?}");
     assert!(link0.receive().is_some(), "stream 0 delivers throughout");
@@ -8541,7 +8541,7 @@ fn ur_25_a_stopped_stream_ends_at_its_cut_and_its_late_tail_stays_off_the_new_cl
     let timing = section_of(&instance, "timing");
     let stopped = timing.as_array().unwrap().iter().find(|row| row["what"] == "rx_stop_untimed").expect("the untimed stop")["at"].as_i64().unwrap();
     let headers: Vec<_> = std::iter::from_fn(|| link.receive()).map(|(block, _)| block.header().clone()).collect();
-    let rx: Vec<_> = clocks.iter().filter(|record| record.stream.path() == "usrp/rx/s0").collect();
+    let rx: Vec<_> = clocks.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).collect();
     assert_eq!(rx.len(), 2, "{rx:?} {timing}");
     let (old, new) = (rx[0], rx[1]);
     let n = old.root_ticks_per_tick.num() as i64;
@@ -8650,7 +8650,7 @@ fn ur_25_a_stop_between_start_rx_and_its_origin_leaves_no_trace() {
     let timing = section_of(&instance, "timing");
     let stops: Vec<i64> = timing.as_array().unwrap().iter().filter(|row| row["what"] == "rx_stop_untimed").map(|row| row["at"].as_i64().unwrap()).collect();
     assert!(stops.len() >= 3, "the second segment is stopped: {stops:?}");
-    let rx: Vec<_> = clocks.iter().filter(|record| record.stream.path() == "usrp/rx/s0").collect();
+    let rx: Vec<_> = clocks.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).collect();
     assert_eq!(rx.len(), 2, "no clock for the cancelled segment: {rx:?}");
     let third = rx[1];
     assert_eq!(third.origin.ticks_in(third.root).unwrap(), starts[2].1);
@@ -8689,7 +8689,7 @@ fn ur_17_a_restart_in_an_overflow_s_gap_starts_on_time_at_the_fakes_manual_clock
     assert!(switch["at"].as_i64().unwrap() < origin, "switched after e₂: {switch}");
     assert!(origin - booked >= ms(3) + ms(start_lead_ms()), "booked {booked}: {switch}");
     assert!(late.is_empty(), "{late:?}");
-    let rx: Vec<_> = clocks.iter().filter(|record| record.stream.path() == "usrp/rx/s0").collect();
+    let rx: Vec<_> = clocks.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).collect();
     let new = rx.last().expect("a receive clock");
     let headers: Vec<_> = std::iter::from_fn(|| link.receive()).map(|(block, _)| block.header().clone()).collect();
     let first = headers.iter().find(|header| header.first_sample_time.domain() == new.domain).expect("a block on the new clock");
@@ -8769,7 +8769,7 @@ fn burst_in(direct: &Direct, node: &str, record: &ezsdr_kernel::time::SampleCloc
 }
 
 fn clock_of(direct: &Direct, path: &str) -> ezsdr_kernel::time::SampleClockRecord {
-    direct.clocks.sample_clock_records().into_iter().find(|record| record.stream.path() == path).unwrap_or_else(|| panic!("no clock {path}"))
+    direct.clocks.sample_clock_records().into_iter().find(|record| record.stream().is_some_and(|s| s.path() == path)).unwrap_or_else(|| panic!("no clock {path}"))
 }
 
 #[test]
@@ -8846,7 +8846,9 @@ fn ur_26_two_receive_streams_end_at_their_own_stops() {
     // `ur_26_an_end_takes_delivered_only_from_the_segment_it_cuts` and
     // `ur_26_an_end_takes_delivered_from_each_segment_s_own_stream` (design note 37).
     // The state, not a time bound: stream 1's own Stop ended it before the abort, so its end is not the abort's cut.
-    direct.until("stream 1's own Stop to end it", |direct| direct.clocks.sample_clock_records().iter().any(|record| record.stream.path() == "usrp/rx/s1" && record.ended_at.is_some()));
+    direct.until("stream 1's own Stop to end it", |direct| {
+        direct.clocks.sample_clock_records().iter().any(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s1") && record.ended_at.is_some())
+    });
     direct.radio.stop(ezsdr_kernel::module_api::StopMode::Abort).unwrap();
     direct.radio.cleanup();
     let instance = direct.radio.instance();
@@ -8864,7 +8866,7 @@ fn ur_26_two_receive_streams_end_at_their_own_stops() {
     assert!(s1 > rx[1]["origin"].as_i64().unwrap(), "stream 1's own Stop does not end its segment: {s1} in {plan}");
     assert!(s0 <= abort_at && s1 <= abort_at, "a cut is later than the abort: {s0}, {s1} vs {abort_at} in {plan}");
     let records = direct.clocks.sample_clock_records();
-    let ended = |path: &str| records.iter().filter(|record| record.stream.path() == path).filter_map(|record| record.ended_at.map(|at| at.ticks_in(record.root).unwrap())).max();
+    let ended = |path: &str| records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == path)).filter_map(|record| record.ended_at.map(|at| at.ticks_in(record.root).unwrap())).max();
     let (end0, end1) = (ended("usrp/rx/s0").expect("stream 0's clock ends"), ended("usrp/rx/s1").expect("stream 1's clock ends"));
     assert_eq!((end0, end1), (s0, s1), "each clock ends at its own plan's cut");
 }
@@ -9236,7 +9238,7 @@ fn ur_26_a_receive_start_queued_by_the_stop_is_issued_and_stopped_at_once() {
     assert!(link1.receive().is_none(), "the end at the origin publishes nothing: {log:?}");
     assert_eq!(calls(&direct.device, "rx_stop 1 now").len(), 2, "the old segment's cut and the queued start's: {log:?}");
     let records = direct.clocks.sample_clock_records();
-    assert_eq!(records.iter().filter(|record| record.stream.path() == "usrp/rx/s1").count(), 1, "no clock is registered without a block: {records:?}");
+    assert_eq!(records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")).count(), 1, "no clock is registered without a block: {records:?}");
     assert!(log.iter().any(|call| call.starts_with("apply rx 1 ")), "{log:?}");
     direct.radio.cleanup();
 }
@@ -9277,7 +9279,7 @@ fn ur_26_a_start_rx_of_a_channel_less_linked_stream_starts_nothing() {
     direct.start_rx_at("usrp/rx/s1", None);
     direct.settle(Wall::from_millis(120));
     assert_eq!(calls(&direct.device, "rx_start 1").len(), 0, "{:?}", direct.device.calls());
-    assert!(direct.clocks.sample_clock_records().iter().all(|record| record.stream.path() != "usrp/rx/s1"), "{:?}", direct.clocks.sample_clock_records());
+    assert!(direct.clocks.sample_clock_records().iter().all(|record| !record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")), "{:?}", direct.clocks.sample_clock_records());
     assert!(direct.of("radio.COMMAND_REJECTED").is_empty());
     let _ = direct.finish();
 }
@@ -9329,7 +9331,7 @@ fn ur_26_a_stopped_later_stream_waits_for_start_rx() {
     direct.settle(Wall::from_millis(200));
     assert_eq!(calls(&direct.device, "rx_start 1").len(), starts + 1, "`start_rx` starts it: {:?}", direct.device.calls());
     let records = direct.clocks.sample_clock_records();
-    assert_eq!(records.iter().filter(|record| record.stream.path() == "usrp/rx/s1").count(), 2, "{records:?}");
+    assert_eq!(records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s1")).count(), 2, "{records:?}");
     let _ = direct.finish();
 }
 
@@ -9567,7 +9569,7 @@ fn ur_30_the_plan_names_every_stream_at_the_stop() {
     let records = clocks.sample_clock_records();
     for k in [0, 1] {
         let path = format!("usrp/tx/s{k}");
-        let open: Vec<_> = records.iter().filter(|record| record.stream.path() == path.as_str()).collect();
+        let open: Vec<_> = records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == path.as_str())).collect();
         assert_eq!(open.len(), 1, "stream {k}'s clocks: {records:?}");
         assert!(open.last().unwrap().ended_at.is_none(), "a stop keeps stream {k}'s transmit clock: {records:?}");
     }
@@ -11148,7 +11150,7 @@ fn ur_26_a_start_booked_ahead_is_not_revised_by_an_earlier_one_and_still_deliver
     assert!(rejection_reason(&rejected).contains("streaming"), "{rejected:?}");
     direct.settle(Wall::from_millis(400));
     assert_eq!(calls(&direct.device, "rx_start 0").len(), 2, "one restart: {:?}", direct.device.calls());
-    let rx: Vec<_> = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream.path() == "usrp/rx/s0").collect();
+    let rx: Vec<_> = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).collect();
     assert_eq!(rx.len(), 2, "{rx:?}");
     assert!(rx[1].ended_at.is_none() && rx[1].origin.ticks_in(rx[1].root).unwrap() >= now + ms(150), "the new clock begins at the first start's origin: {rx:?}");
     let headers: Vec<_> = std::iter::from_fn(|| link.receive()).map(|(block, _)| block.header().clone()).collect();
@@ -11829,7 +11831,7 @@ fn assert_a_control_panic_ended_the_run(manifest: &Manifest, device: &FakeDevice
 /// Every receive clock the Run registered is ended; `registered` also requires one (uhd-rx registers it at its first block, which a Run
 /// that is lost at once may not have reached).
 fn assert_the_receive_clocks_ended(records: &[ezsdr_kernel::time::SampleClockRecord], registered: bool) {
-    let receive: Vec<_> = records.iter().filter(|record| record.stream.path().starts_with("usrp/rx")).collect();
+    let receive: Vec<_> = records.iter().filter(|record| record.stream().is_some_and(|s| s.path().starts_with("usrp/rx"))).collect();
     assert!(!(registered && receive.is_empty()) && receive.iter().all(|record| record.ended_at.is_some()), "{records:?}");
 }
 
@@ -14475,7 +14477,7 @@ fn rehearsal_hw_bundle_a_map_on_another_clock_is_not_the_streams_first_block() {
     use ezsdr_kernel::time::{Rational, SampleClockRecord, TimePoint};
     let (root, own, other) = (ClockDomainId::HOST_MONOTONIC, ClockDomainId::local(7), ClockDomainId::local(8));
     let clock = SampleClockRecord {
-        stream: ResourceId::parse("usrp/rx/s0").unwrap(),
+        owner: ezsdr_kernel::time::SampleClockOwner::Stream(ResourceId::parse("usrp/rx/s0").unwrap()),
         domain: own,
         root,
         root_ticks_per_tick: Rational::new(200, 1).unwrap(),

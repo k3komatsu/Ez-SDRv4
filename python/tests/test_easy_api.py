@@ -1708,6 +1708,16 @@ class DurationRequests(unittest.TestCase):
         with self.assertRaises(ezsdr.Error):
             rx.next_at({"domain": self.ROOT, "ticks": 100}, 10)
 
+    def test_ea_16_next_at_ignores_a_component_clock(self) -> None:
+        # A component's out-port SampleClock names a `port`, not a `stream` (TM-13a): next_at passes it by.
+        port = {"port": {"component": "decim", "port": "out"}, "root_ticks_per_tick": {"num": 1, "den": 1},
+                "origin": {"domain": self.ROOT, "ticks": 9_000}, "ended_at": None}
+        clock = {"stream": {"node": 0, "path": "radio/rx/s1"}, "root_ticks_per_tick": {"num": 1000, "den": 3},
+                 "origin": {"domain": self.ROOT, "ticks": 7}, "ended_at": None}
+        sdr = self.session({"now": {"domain": self.ROOT, "ticks": 10_000}, "sample_clocks": [dict(port), clock, dict(port)]})
+        rx = ezsdr.session.Rx(sdr, "radio", 1)
+        self.assertEqual(rx.next_at({"domain": self.ROOT, "ticks": 100}, 10), {"domain": self.ROOT, "ticks": 50_010_341})
+
     def test_ea_16_collections_follow_effective_keys_without_selector(self) -> None:
         effective = {
             "radio.rx.c0.stream": 0,

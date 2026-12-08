@@ -713,11 +713,11 @@ fn hd_10_the_carry_attributes_a_dropped_overflow() {
 
 #[test]
 fn hd_10_a_carry_before_a_capture_is_discarded() {
-    // HD-10: the Sink passes a block's DropCarry only to a capture that was already
-    // recording before that block; the drops a carry counts that precede the capture's
-    // start are dropped with it, so the recording holds no gap of theirs.
+    // HD-10: a carry reaches a capture that starts in its block only when a timed `at`
+    // is earlier than that block's first sample; a capture at the block's first sample discards it, since the
+    // drops it counts all precede the capture's start.
     let mut rig = Rig::with_link("carry-before-capture", BTreeMap::new(), BackPressure::DropOldest, 1);
-    rig.env.actions.push(request(Value::from(4), Some(AbsoluteDeadline::new(TimePoint::new(rig.env.sample_clock, 54)))));
+    rig.env.actions.push(request(Value::from(4), Some(AbsoluteDeadline::new(TimePoint::new(rig.env.sample_clock, 58)))));
     let overflow = ramp_block(&mut rig.pool, rig.env.sample_clock, 54, 54.0, 4, BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, Some(50));
     assert_eq!(rig.link.publish(overflow), PublishOutcome::Accepted);
     // The block in which the capture starts evicts the one that carried the overflow.
@@ -733,6 +733,219 @@ fn hd_10_a_carry_before_a_capture_is_discarded() {
     let map = &artifacts[0].continuity[0];
     assert_eq!(map.first.ticks_in(rig.env.sample_clock).unwrap(), 58);
     assert!(map.gaps.is_empty(), "the overflow precedes the capture: {:?}", map.gaps);
+}
+
+#[test]
+fn hd_10_a_timed_capture_keeps_a_carry_from_a_flagless_block_inside_its_window() {
+    // HD-10: `at` 54 precedes the block at 58; the dropped block [54,58) lies inside the window,
+    // so the carry is kept whether or not the block carries GAP_BEFORE.
+    let mut rig = Rig::with_link("carry-inside-window", BTreeMap::new(), BackPressure::DropOldest, 1);
+    rig.env.actions.push(request(Value::from(4), Some(AbsoluteDeadline::new(TimePoint::new(rig.env.sample_clock, 54)))));
+    let overflow = ramp_block(&mut rig.pool, rig.env.sample_clock, 54, 54.0, 4, BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, Some(50));
+    assert_eq!(rig.link.publish(overflow), PublishOutcome::Accepted);
+    let starts = ramp_block(&mut rig.pool, rig.env.sample_clock, 58, 58.0, 4, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(starts), PublishOutcome::DroppedOldest);
+    rig.step().expect("the capture starts in the delivered block");
+    let artifacts = rig.stop(StopMode::Orderly);
+    let map = &artifacts[0].continuity[0];
+    assert_eq!(map.gaps.len(), 1, "{:?}", map.gaps);
+    assert_eq!((map.gaps[0].len, map.gaps[0].link_dropped), (0, 1));
+    assert_eq!(map.gaps[0].cause, ezsdr_kernel::stream::GapCause::OverflowRestart {});
+}
+
+#[test]
+fn hd_10_a_flagless_eviction_inside_a_timed_window_is_not_hidden_by_a_later_omitted_gap() {
+    // Y[0:10] is evicted by a flagless Y[10:20]; the capture (at Y:0) starts in Y[10:20].
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let mut rig = Rig::with_link("flagless-eviction", BTreeMap::new(), BackPressure::DropOldest, 1);
+    let clock = rig.env.sample_clock;
+    rig.env.actions.push(request(Value::from(20), Some(AbsoluteDeadline::new(TimePoint::new(clock, 0)))));
+    let first = ramp_block(&mut rig.pool, clock, 0, 0.0, 10, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(first), PublishOutcome::Accepted);
+    let second = ramp_block(&mut rig.pool, clock, 10, 10.0, 10, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(second), PublishOutcome::DroppedOldest);
+    rig.step().expect("the capture starts in Y[10:20]");
+    let third = ramp_block(&mut rig.pool, clock, 30, 30.0, 10, go, Some(10));
+    assert_eq!(rig.link.publish(third), PublishOutcome::Accepted);
+    rig.step().expect("Y[30:40]");
+    let map = &rig.stop(StopMode::Orderly)[0].continuity[0];
+    assert_eq!(map.gaps.iter().map(|gap| gap.link_dropped).sum::<u32>(), 1, "{:?}", map.gaps);
+}
+
+#[test]
+fn hd_10_a_contract_change_does_not_consume_the_carry_of_a_capture_starting_in_the_same_block() {
+    // Capture 1 (cf32, recording) ends at the sc16 block; capture 2 (timed, at Y:0) starts in
+    // it. The block carries the eviction of Y[0:10]: capture 1 gets it as a trailing drop and
+    // capture 2's leading gap counts it too, so neither reads Omitted.
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let mut rig = Rig::with_link("contract-then-timed", sample_count(100), BackPressure::DropOldest, 1);
+    let (x, y) = (rig.env.sample_clock, rig.env.changed_clock);
+    let first = ramp_block(&mut rig.pool, x, 0, 0.0, 2, BlockFlags::NONE, None);
+    rig.link.publish(first);
+    rig.step().expect("X[0:2]");
+    rig.env.actions.push(request(Value::from(10), Some(AbsoluteDeadline::new(TimePoint::new(y, 0)))));
+    let sc16 = |rig: &mut Rig, first: i64, flags: BlockFlags, lost: Option<u64>| {
+        let bytes = rig.pool.fill(10 * 4, |buf| buf.fill(0));
+        let header = BlockHeader {
+            first_sample_time: TimePoint::new(y, first),
+            len: 10,
+            channels: 1,
+            direction: Direction::Rx,
+            valid: ChannelMask::full(1),
+            flags,
+            lost,
+            contract: DataContractId::parse("ezsdr.stream.sc16").unwrap(),
+        };
+        BlockRef::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, 4).unwrap())
+    };
+    let evicted = sc16(&mut rig, 0, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(evicted), PublishOutcome::Accepted);
+    let gated = sc16(&mut rig, 20, go, Some(10));
+    assert_eq!(rig.link.publish(gated), PublishOutcome::DroppedOldest);
+    rig.step().expect("capture 2 starts in Y[20:30]");
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 2);
+    assert_eq!(artifacts[0].continuity[0].gaps[0].link_dropped, 1, "capture 1 keeps the trailing drop");
+    let gaps = &artifacts[1].continuity[0].gaps;
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].link_dropped, 1);
+    assert_eq!(gaps[0].cause, ezsdr_kernel::stream::GapCause::Stream {});
+}
+
+#[test]
+fn hd_10_an_omitted_gap_is_recorded_with_its_cause() {
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    // A gap in the middle of a capture.
+    let mut rig = Rig::new("omitted-middle", sample_count(20));
+    let (a, b) = (ramp_block(&mut rig.pool, rig.env.sample_clock, 0, 0.0, 10, BlockFlags::NONE, None), ramp_block(&mut rig.pool, rig.env.sample_clock, 50, 50.0, 10, go, Some(40)));
+    rig.link.publish(a);
+    rig.link.publish(b);
+    rig.step().expect("blocks");
+    let artifacts = rig.stop(StopMode::Orderly);
+    let map = &artifacts[0].continuity[0];
+    assert_eq!(map.gaps.len(), 1);
+    assert_eq!((map.gaps[0].start.ticks_in(rig.env.sample_clock).unwrap(), map.gaps[0].len, map.gaps[0].lost, map.gaps[0].link_dropped), (10, 40, Some(40), 0));
+    assert_eq!(map.gaps[0].cause, ezsdr_kernel::stream::GapCause::Omitted {});
+
+    // A leading gap, kept where the request names a start instant before the first sample.
+    let mut rig = Rig::new("omitted-leading", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(10), Some(AbsoluteDeadline::new(TimePoint::new(rig.env.sample_clock, 30)))));
+    let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 40, 40.0, 10, go, Some(40));
+    rig.link.publish(block);
+    rig.step().expect("one block");
+    let map = &rig.stop(StopMode::Orderly)[0].continuity[0];
+    assert_eq!(map.gaps.len(), 1);
+    assert_eq!((map.gaps[0].start.ticks_in(rig.env.sample_clock).unwrap(), map.gaps[0].len, map.gaps[0].lost), (30, 10, Some(10)));
+    assert_eq!(map.gaps[0].cause, ezsdr_kernel::stream::GapCause::Omitted {});
+}
+
+#[test]
+fn hd_10_a_gap_beside_a_dropped_gated_block_is_stream_not_omitted() {
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let mut rig = Rig::with_link("omitted-dropped", sample_count(8), BackPressure::DropOldest, 1);
+    let clock = rig.env.sample_clock;
+    let first = ramp_block(&mut rig.pool, clock, 0, 0.0, 4, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(first), PublishOutcome::Accepted);
+    rig.step().expect("first");
+    let gated = ramp_block(&mut rig.pool, clock, 10, 10.0, 4, go, Some(6));
+    assert_eq!(rig.link.publish(gated), PublishOutcome::Accepted);
+    let next = ramp_block(&mut rig.pool, clock, 14, 14.0, 4, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(next), PublishOutcome::DroppedOldest);
+    rig.step().expect("second");
+    let map = &rig.stop(StopMode::Orderly)[0].continuity[0];
+    assert_eq!(map.gaps.len(), 1);
+    assert_eq!((map.gaps[0].start.ticks_in(clock).unwrap(), map.gaps[0].len, map.gaps[0].lost, map.gaps[0].link_dropped), (4, 10, Some(6), 1));
+    assert_eq!(map.gaps[0].cause, ezsdr_kernel::stream::GapCause::Stream {});
+}
+
+#[test]
+fn hd_10_a_drop_at_a_clock_replacement_is_charged_to_both_maps_and_never_omitted() {
+    // HD-10: the carry stays with the outgoing map (SC-30c) and the incoming map's gap before
+    // its first block counts it too, whether or not that block has a gap before it.
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let mut rig = Rig::with_link("rollover-carry", sample_count(100), BackPressure::DropOldest, 1);
+    let (x, y) = (rig.env.sample_clock, rig.env.changed_clock);
+    let first = ramp_block(&mut rig.pool, x, 0, 0.0, 10, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(first), PublishOutcome::Accepted);
+    rig.step().expect("X[0:10]");
+    let evicted = ramp_block(&mut rig.pool, y, 0, 0.0, 10, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(evicted), PublishOutcome::Accepted);
+    let gated = ramp_block(&mut rig.pool, y, 20, 20.0, 10, go, Some(10));
+    assert_eq!(rig.link.publish(gated), PublishOutcome::DroppedOldest);
+    rig.step().expect("Y[20:30] carries the eviction");
+    let maps = rig.stop(StopMode::Orderly).remove(0).continuity;
+    assert_eq!(maps.len(), 2);
+    assert_eq!((maps[0].gaps.len(), maps[0].gaps[0].link_dropped), (1, 1), "the outgoing map keeps the carry");
+    assert_eq!(maps[1].gaps.len(), 1);
+    assert_eq!(maps[1].gaps[0].link_dropped, 1, "the incoming map counts it too");
+    assert_ne!(maps[1].gaps[0].cause, ezsdr_kernel::stream::GapCause::Omitted {});
+    assert_eq!(maps[1].gaps[0].cause, ezsdr_kernel::stream::GapCause::Stream {});
+}
+
+#[test]
+fn hd_10_a_rollover_onto_a_flagless_block_charges_the_carry_to_both_maps() {
+    // A clock replacement (X to Y) and a channel-count change (1 to 2 channels on X): the carry
+    // rides on a block with no GAP_BEFORE; both maps count it, the incoming one as a zero-extent gap.
+    for channels_change in [false, true] {
+        let mut rig = Rig::with_link("rollover-flagless", sample_count(100), BackPressure::DropOldest, 1);
+        let (x, y) = (rig.env.sample_clock, rig.env.changed_clock);
+        let first = ramp_block(&mut rig.pool, x, 0, 0.0, 10, BlockFlags::NONE, None);
+        rig.link.publish(first);
+        rig.step().expect("X[0:10]");
+        let (evicted, last) = if channels_change {
+            (channel_block(&mut rig.pool, x, 10, 10, 2, ChannelMask::full(2), BlockFlags::NONE), channel_block(&mut rig.pool, x, 20, 10, 2, ChannelMask::full(2), BlockFlags::NONE))
+        } else {
+            (ramp_block(&mut rig.pool, y, 0, 0.0, 10, BlockFlags::NONE, None), ramp_block(&mut rig.pool, y, 10, 10.0, 10, BlockFlags::NONE, None))
+        };
+        assert_eq!(rig.link.publish(evicted), PublishOutcome::Accepted);
+        assert_eq!(rig.link.publish(last), PublishOutcome::DroppedOldest);
+        rig.step().expect("the second block carries the eviction");
+        let maps = rig.stop(StopMode::Orderly).remove(0).continuity;
+        assert_eq!(maps.len(), 2, "channels_change {channels_change}");
+        assert_eq!(maps[0].gaps.iter().map(|gap| gap.link_dropped).sum::<u32>(), 1, "the outgoing map keeps the carry");
+        assert_eq!(maps[1].gaps.len(), 1, "channels_change {channels_change}");
+        assert_eq!((maps[1].gaps[0].len, maps[1].gaps[0].link_dropped), (0, 1));
+        assert_eq!(maps[1].gaps[0].cause, ezsdr_kernel::stream::GapCause::LinkDrop {});
+    }
+}
+
+#[test]
+fn hd_10_a_timed_capture_keeps_a_carry_that_can_lie_inside_its_window() {
+    // HD-10: the carry of the block a capture starts in is kept when `at` precedes the
+    // block's first sample; that gap records the drop and is not Omitted.
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let mut rig = Rig::with_link("timed-carry", BTreeMap::new(), BackPressure::DropOldest, 1);
+    let clock = rig.env.sample_clock;
+    rig.env.actions.push(request(Value::from(10), Some(AbsoluteDeadline::new(TimePoint::new(clock, 0)))));
+    let evicted = ramp_block(&mut rig.pool, clock, 0, 0.0, 10, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(evicted), PublishOutcome::Accepted);
+    let gated = ramp_block(&mut rig.pool, clock, 20, 20.0, 10, go, Some(10));
+    assert_eq!(rig.link.publish(gated), PublishOutcome::DroppedOldest);
+    rig.step().expect("the capture starts in Y[20:30]");
+    let map = &rig.stop(StopMode::Orderly)[0].continuity[0];
+    assert_eq!(map.gaps.len(), 1);
+    assert_eq!(map.gaps[0].link_dropped, 1);
+    assert_eq!(map.gaps[0].cause, ezsdr_kernel::stream::GapCause::Stream {});
+}
+
+#[test]
+fn hd_10_a_start_instant_a_fraction_of_a_tick_before_the_block_keeps_the_carry() {
+    // HD-10: the carry is kept when `at` itself precedes the block's first sample, though its
+    // conversion rounded up to that sample (an Inexact conversion from another clock).
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let mut rig = Rig::with_link("timed-carry-inexact", BTreeMap::new(), BackPressure::DropOldest, 1);
+    let (x, y, root) = (rig.env.sample_clock, rig.env.changed_clock, rig.env.root);
+    // Y tick 20 is root 58_000 + 20 * 2_000; the request is one root tick earlier.
+    rig.env.actions.push(request(Value::from(10), Some(AbsoluteDeadline::new(TimePoint::new(root, 97_999)))));
+    let evicted = ramp_block(&mut rig.pool, x, 0, 0.0, 10, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(evicted), PublishOutcome::Accepted);
+    let gated = ramp_block(&mut rig.pool, y, 20, 20.0, 10, go, Some(10));
+    assert_eq!(rig.link.publish(gated), PublishOutcome::DroppedOldest);
+    rig.step().expect("the capture starts in Y[20:30]");
+    let maps = rig.stop(StopMode::Orderly).remove(0).continuity;
+    let gaps = &maps.last().expect("a map").gaps;
+    assert_eq!(gaps.iter().map(|gap| gap.link_dropped).sum::<u32>(), 1, "the drop is counted");
+    assert!(gaps.iter().all(|gap| gap.cause != ezsdr_kernel::stream::GapCause::Omitted {}), "never Omitted");
 }
 
 #[test]
@@ -1303,6 +1516,15 @@ fn hd_15_file_index_counts_the_gaps_ending_at_or_before_the_tick_in_any_order() 
         let skipped: i64 = ends.iter().filter(|(e, _)| e <= end).map(|(_, len)| len).sum();
         assert_eq!(gap["sample_start"].as_i64(), Some(end - skipped), "gap ending at {end}");
     }
+}
+
+#[test]
+fn hd_15_an_omitted_gap_is_written_as_kind_omitted() {
+    let none = DropCarry::default();
+    let go = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    let map = map_of(&[(0, 10, BlockFlags::NONE, None, none), (50, 10, go, Some(40), none)], none);
+    let meta = sigmf_meta(&map, Rational::integer(1).unwrap(), &cf32(), false).unwrap();
+    assert_eq!(meta["global"]["ezsdr:gaps"], json!([{ "sample_start": 10, "global_index": 10, "len": 40, "lost": 40, "cause": { "kind": "omitted" }, "link_dropped": 0 }]));
 }
 
 #[test]

@@ -1272,8 +1272,8 @@
   "id": "J120",
   "name": "item 6 (F45, HD-10): a capture with no start instant keeps its first block's gap",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "let inside = lower.map_or(0, |lower|",
-  "new": "let inside = lower.map_or(u64::MAX, |lower|",
+  "old": "lower.map_or(0, |lower|",
+  "new": "lower.map_or(u64::MAX, |lower|",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_10_a_capture_keeps_of_a_leading_gap_only_what_follows_its_start"
@@ -1302,8 +1302,8 @@
   "id": "J123",
   "name": "item 6 (F46, SC-10): ALIGNMENT without GAP_BEFORE accepted",
   "file": "crates/ezsdr-kernel/src/stream/block.rs",
-  "old": "if f.intersects(BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT)",
-  "new": "if f.intersects(BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY)",
+  "old": "if f.intersects(BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT | BlockFlags::OMITTED)",
+  "new": "if f.intersects(BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::OMITTED)",
   "crate": "ezsdr-kernel",
   "test_bin": "stream_contract",
   "filter": "sc_10_block_flag_implications"
@@ -3263,8 +3263,8 @@
   "id": "T04",
   "name": "SC-10: SEQ_DISCONTINUITY no longer implies GAP_BEFORE",
   "file": "crates/ezsdr-kernel/src/stream/block.rs",
-  "old": "        if f.intersects(BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT)",
-  "new": "        if f.intersects(BlockFlags::RESTARTED | BlockFlags::ALIGNMENT)",
+  "old": "        if f.intersects(BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT | BlockFlags::OMITTED)",
+  "new": "        if f.intersects(BlockFlags::RESTARTED | BlockFlags::ALIGNMENT | BlockFlags::OMITTED)",
   "crate": "ezsdr-kernel",
   "test_bin": "stream_contract",
   "filter": "sc_10_block_flag_implications"
@@ -3472,10 +3472,10 @@
  },
  {
   "id": "T24",
-  "name": "HD-10: a carry received before a capture is attributed to the capture that starts",
+  "name": "HD-10: a carry received before a capture whose window begins at the block's first sample is attributed to the capture that starts",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "        let recording_before_block = self.queue.front().is_some_and(|capture| capture.started);",
-  "new": "        let recording_before_block = true;",
+  "old": "carry_pending &= before_block;",
+  "new": "carry_pending &= true;",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_10_a_carry_before_a_capture_is_discarded"
@@ -6691,7 +6691,7 @@
   "crate": "ezsdr-radio",
   "test_bin": "radio_model",
   "filter": "rm_04_the_key_table_is_exactly_the_declared_one"
- } ,
+ },
  {
   "id": "P624",
   "name": "the generated envelope declares the TX in-flight value as an integer (RM-20)",
@@ -6701,7 +6701,7 @@
   "crate": "ezsdr-radio",
   "test_bin": "radio_model",
   "filter": "rm_20_schema_freeze"
- } ,
+ },
  {
   "id": "P625",
   "name": "the x3xx profile publishes a 10 ms TX in-flight window (MR-03, UR-09)",
@@ -6711,7 +6711,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_03_profile_values_reach_the_capabilities_and_the_envelope_section"
- } ,
+ },
  {
   "id": "P626",
   "name": "the ideal layout publishes no TX in-flight window (RM-29)",
@@ -6721,7 +6721,7 @@
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_29_the_ideal_layout_builds_its_tree_and_defaults"
- } ,
+ },
  {
   "id": "P627",
   "name": "MockRadio reads the TX in-flight window from its profile (MR-17)",
@@ -6731,7 +6731,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "mr_25_a_stopped_burst_transmits_every_sample_before_the_stop"
- } ,
+ },
  {
   "id": "P628",
   "name": "uhd-tx takes its open-window bound from the Description (UR-21, D1)",
@@ -6741,7 +6741,7 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_tx_reads_in_flight_window_from_description"
- } ,
+ },
  {
   "id": "P629",
   "name": "MockRadio includes an earlier same-instant receipt in its conservative front (MR-17)",
@@ -6751,7 +6751,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "lib",
   "filter": "mr_17_handed_front_reduction_cases"
- } ,
+ },
  {
   "id": "P630",
   "name": "MockRadio counts a burst received before a later one (MR-17)",
@@ -6761,7 +6761,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "lib",
   "filter": "mr_17_handed_front_reduction_cases"
- }   ,
+ },
  {
   "id": "P633",
   "name": "the front reduction chooses the greatest candidate (RM-15)",
@@ -6771,7 +6771,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "lib",
   "filter": "mr_17_handed_front_reduction_cases"
- }  ,
+ },
  {
   "id": "P635",
   "name": "a prior held burst contributes to MockRadio's front (MR-17)",
@@ -6781,7 +6781,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "mr_25_stop_hands_a_future_repeat_through_the_in_flight_window"
- } ,
+ },
  {
   "id": "P636",
   "name": "the shared bound keeps the ordinary device-lead bound when it is later (RM-15)",
@@ -6791,7 +6791,7 @@
   "crate": "ezsdr-radio",
   "test_bin": "timeline",
   "filter": "rm_15_later_bound_combines_the_current_and_handed_front"
- } ,
+ },
  {
   "id": "P638",
   "name": "the strict UHD window rounds up to the first sample at or after its edge (UR-23)",
@@ -6801,7 +6801,7 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_send_does_not_cross_the_in_flight_window"
-  } ,
+  },
   {
    "id": "P640",
    "name": "uhd-tx's two-zero close fronts at close_start + 2, not close_start + 5 (UR-23)",
@@ -6811,7 +6811,7 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_a_post_eob_restart_uses_the_safe_sample"
- } ,
+ },
   {
     "id": "P641",
     "name": "an empty Stop EOB needs the gap after its two closing samples (UR-23)",
@@ -6821,7 +6821,7 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_a_post_eob_restart_uses_the_safe_sample"
- } ,
+ },
   {
    "id": "P642",
    "name": "Stop retains the UHD cursor as a front for a later burst (UR-23)",
@@ -6831,7 +6831,7 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_a_post_eob_restart_uses_the_safe_sample"
- } ,
+ },
  {
   "id": "P644",
   "name": "a moved UHD burst keeps its requested target (UR-21)",
@@ -6841,7 +6841,7 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_first_dispatch_rechecks_all_late_policies"
- } ,
+ },
  {
   "id": "P645",
   "name": "Mock Stop transmits a prior-received burst through its handed front (MR-25)",
@@ -6851,7 +6851,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "mr_25_stop_hands_a_future_repeat_through_the_in_flight_window"
- } ,
+ },
  {
   "id": "P649",
   "name": "Mock reports late_by from the requested target to its moved start (MR-17)",
@@ -6861,7 +6861,7 @@
   "crate": "ezsdr-radio",
   "test_bin": "timeline",
   "filter": "rm_15_late_front_applies_each_late_policy"
- } ,
+ },
  {
   "id": "P650",
   "name": "UHD reports the full late duration to its hand-over bound (UR-21)",
@@ -6871,7 +6871,7 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_s16_timed_send_asap_in_the_stop_region_moves_with_time_error"
- } ,
+ },
  {
   "id": "P651",
   "name": "Mock preserves the original target after a send_asap move (MR-17)",
@@ -6881,7 +6881,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_16_s6_send_asap_moves_past_an_accepted_span"
- }  ,
+ },
  {
   "id": "P655",
   "name": "device loss cuts at its instant, not its Stop hand-over horizon (MR-20)",
@@ -13179,10 +13179,6 @@
     "test_bin": "lib",
     "filter": "ur_33_an_open_short_burst_reports_one_underflow_per_channel"
   },
-  
-  
-  
-  
   {
     "id": "N48S3-32",
     "name": "a read that finds an armed short burst dry leaves it armed",
@@ -13193,7 +13189,6 @@
     "test_bin": "lib",
     "filter": "ur_33_a_read_that_finds_the_short_burst_dry_is_its_one_underflow"
   },
-  
   {
     "id": "N48S3-34",
     "name": "FakeDevice takes a continuation's timing from the DUC's residual time, not its own time spec (Sol 2)",
@@ -43341,5 +43336,489 @@
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "file": "crates/ezsdr-sink-capture/src/lib.rs"
+ },
+ {
+  "id": "PD2-01",
+  "name": "SC-10: the reserved mask still covers bit 8 (OMITTED is refused as reserved)",
+  "file": "crates/ezsdr-kernel/src/stream/block.rs",
+  "old": "pub const RESERVED: BlockFlags = BlockFlags(0xFE00);",
+  "new": "pub const RESERVED: BlockFlags = BlockFlags(0xFF00);",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_10_omitted_implies_gap_before"
+ },
+ {
+  "id": "PD2-02",
+  "name": "SC-10: OMITTED no longer implies GAP_BEFORE",
+  "file": "crates/ezsdr-kernel/src/stream/block.rs",
+  "old": "| BlockFlags::ALIGNMENT | BlockFlags::OMITTED) && !f.contains(BlockFlags::GAP_BEFORE)",
+  "new": "| BlockFlags::ALIGNMENT) && !f.contains(BlockFlags::GAP_BEFORE)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_10_omitted_implies_gap_before"
+ },
+ {
+  "id": "PD2-03",
+  "name": "SC-10: OMITTED is bit 9, not bit 8",
+  "file": "crates/ezsdr-kernel/src/stream/block.rs",
+  "old": "pub const OMITTED: BlockFlags = BlockFlags(0x0100);",
+  "new": "pub const OMITTED: BlockFlags = BlockFlags(0x0200);",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_10_omitted_implies_gap_before"
+ },
+ {
+  "id": "PD2-04",
+  "name": "SC-31: Omitted ignores a dropped block (a carry held across a contiguous block)",
+  "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+  "old": "lost == Some(jump) && carried.blocks == 0 => GapCause::Omitted {}",
+  "new": "lost == Some(jump) => GapCause::Omitted {}",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_31_a_dropped_block_next_to_a_gate_is_never_omitted"
+ },
+ {
+  "id": "PD2-05",
+  "name": "SC-31: Omitted whenever lost is present, not only when it equals the jump",
+  "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+  "old": "flags.contains(BlockFlags::OMITTED) && lost == Some(jump)",
+  "new": "flags.contains(BlockFlags::OMITTED) && lost.is_some()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_31_omitted_needs_lost_equal_to_the_jump"
+ },
+ {
+  "id": "PD2-06",
+  "name": "SC-31: the Omitted arm is gone",
+  "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+  "old": "GapCause::Stream {} if flags.contains(BlockFlags::OMITTED) && lost == Some(jump) && carried.blocks == 0 => GapCause::Omitted {},",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_31_an_omitted_first_block_is_a_gap_from_the_origin"
+ },
+ {
+  "id": "PD2-07",
+  "name": "SC-31: the Omitted arm is reached before the loss qualifiers (loss no longer dominates)",
+  "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+  "old": "GapCause::Stream {} if flags.contains(BlockFlags::OMITTED)",
+  "new": "_ if flags.contains(BlockFlags::OMITTED)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_31_loss_dominates_omitted"
+ },
+ {
+  "id": "PD2-07b",
+  "name": "SC-30c: cause_from_flags derives Omitted, so a trailing carry holding OMITTED reads Omitted",
+  "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+  "old": "if !flags.contains(BlockFlags::GAP_BEFORE) { GapCause::LinkDrop {} }",
+  "new": "if flags.contains(BlockFlags::OMITTED) { GapCause::Omitted {} } else if !flags.contains(BlockFlags::GAP_BEFORE) { GapCause::LinkDrop {} }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_30c_a_trailing_carry_is_never_omitted"
+ },
+ {
+  "id": "PD2-08",
+  "name": "HD-10: clipping a leading gap leaves OMITTED behind as an orphan qualifier",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT | BlockFlags::OMITTED;",
+  "new": "BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT;",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "lib",
+  "filter": "hd_10_clipping_a_leading_gap_leaves_no_orphan_qualifier"
+ },
+ {
+  "id": "PD2-09",
+  "name": "TM-13a: the port wire struct accepts an unknown key, so a record names its owner loosely",
+  "file": "crates/ezsdr-kernel/src/time/domain.rs",
+  "old": "#[serde(deny_unknown_fields)]\n#[schemars(rename = \"PortClockRecord\")]",
+  "new": "#[schemars(rename = \"PortClockRecord\")]",
+  "crate": "ezsdr-kernel",
+  "test_bin": "time_model",
+  "filter": "tm_13a_a_record_names_exactly_one_owner"
+ },
+ {
+  "id": "PD2-10",
+  "name": "TM-13c: a port record's wire form drops ended_at",
+  "file": "crates/ezsdr-kernel/src/time/domain.rs",
+  "old": "SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }),",
+  "new": "SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at: None, nominal_rate }),",
+  "crate": "ezsdr-kernel",
+  "test_bin": "time_model",
+  "filter": "tm_13c_a_port_clock_is_ended_like_a_stream_clock"
+ },
+ {
+  "id": "PD2-12",
+  "name": "KC-15: T0's lattice counts a component's port clock",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "if clock.root() != self.shared.primary || clock.stream().is_none() {",
+  "new": "if clock.root() != self.shared.primary {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "device_paced",
+  "filter": "kc_15_a_component_clock_does_not_move_t0"
+ },
+ {
+  "id": "PD2-13",
+  "name": "KC-16: a SpecTime's stream clocks include a component's port clock",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "clock.stream().is_some_and(|s| s.is_within(node))",
+  "new": "clock.stream().is_none_or(|s| s.is_within(node))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_16_a_spec_time_ignores_component_clocks"
+ },
+ {
+  "id": "PD2-14",
+  "name": "KC-24 step 7: running_clock finds a port clock as a stream's transmit clock",
+  "file": "crates/ezsdr-kernel/src/coordinator/state.rs",
+  "old": "record.stream() == Some(stream) && record.ended_at.is_none()",
+  "new": "(record.stream().is_none() || record.stream() == Some(stream)) && record.ended_at.is_none()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_step_7_a_component_clock_is_not_a_tx_target"
+ },
+ {
+  "id": "PD2-P3",
+  "name": "EA-16: next_at reads c[\"stream\"] of every clock, so a component's port record raises KeyError",
+  "file": "python/ezsdr/session.py",
+  "old": "(c.get(\"stream\") or {}).get(\"path\") == path",
+  "new": "c[\"stream\"][\"path\"] == path",
+  "python": "test_easy_api.DurationRequests.test_ea_16_next_at_ignores_a_component_clock"
+ },
+ {
+ "id": "PD2-15",
+ "name": "TM-13f: the output clock's origin is not the input's origin (one root tick late)",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "self.clocks.register_sample_clock(&handle, origin)",
+ "new": "self.clocks.register_sample_clock(&handle, origin + 1)",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_new_input_domain_ends_the_output_clock_and_starts_one_before_its_first_block"
+ },
+ {
+ "id": "PD2-16",
+ "name": "SC-13: a decimator counts lost in input ticks",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "self.acc.header_fields(j0 - live.expected_out, live.fresh)",
+ "new": "self.acc.header_fields((j0 - live.expected_out) * self.factor, live.fresh)",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_a_decimator_counts_lost_on_its_output_grid"
+ },
+ {
+ "id": "PD2-17",
+ "name": "SC-13: a gate keeps OMITTED and drops the loss qualifiers when omission and loss meet",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "let flags = if self.loss {",
+ "new": "let flags = if self.loss && !self.omitted {",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_a_gate_closed_across_input_loss_reports_the_loss"
+ },
+ {
+ "id": "PD2-18",
+ "name": "TM-13f: the old output clock is not ended on a new input domain",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "self.end_live()?; let ClockDomainKind::Derived",
+ "new": "let ClockDomainKind::Derived",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_new_input_domain_ends_the_output_clock_and_starts_one_before_its_first_block"
+ },
+ {
+ "id": "PD2-20",
+ "name": "SC-13: a new output clock expects its first block one sample past its origin (the first jump is not measured from the origin)",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "expected_out: 0, last_end",
+ "new": "expected_out: 1, last_end",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_a_port_clocks_first_block_measures_its_jump_from_the_origin"
+ },
+ {
+ "id": "PD2-21",
+ "name": "SC-13: check (c), a consumed block's non-empty carry, is not counted as loss",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "carry: !carry.is_empty(), gap:",
+ "new": "carry: false, gap:",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_the_gate_tells_each_kind_of_input_loss_from_an_omission"
+ },
+ {
+ "id": "PD2-22",
+ "name": "SC-13: check (j), an unflagged input jump, is not counted as loss",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "jump: !flagged && input_jump > 0,",
+ "new": "jump: false,",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_the_gate_tells_each_kind_of_input_loss_from_an_omission"
+ },
+ {
+ "id": "PD2-23",
+ "name": "SC-13: check (g), a plain input GAP_BEFORE, is not counted as loss",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "gap: flagged && !omission,",
+ "new": "gap: false,",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_the_gate_tells_each_kind_of_input_loss_from_an_omission"
+ },
+ {
+ "id": "PD2-24",
+ "name": "TM-13f: an exact end instant is moved up one root tick",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "Converted::Exact { point } => point,",
+ "new": "Converted::Exact { point } => TimePoint::new(root, point.ticks_in(root).unwrap() + 1),",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_new_input_domain_ends_the_output_clock_and_starts_one_before_its_first_block"
+ },
+ {
+ "id": "PD2-24b",
+ "name": "TM-13f: an inexact end instant is floored, not rounded up",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": ".checked_add(1)",
+ "new": ".checked_add(0)",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_new_input_domain_ends_the_output_clock_and_starts_one_before_its_first_block"
+ },
+ {
+ "id": "PD2-25",
+ "name": "SC-13: a decimator forgets its pending gap state when a block emits nothing",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "if n == 0 { continue; }",
+ "new": "if n == 0 { self.acc.emitted(); continue; }",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_a_decimator_counts_lost_on_its_output_grid"
+ },
+ {
+ "id": "PD2-26",
+ "name": "SC-13: a decimator's phase restarts at each block",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "let first = ceil_div(from, d) * d;",
+ "new": "let first = from;",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_a_decimator_counts_lost_on_its_output_grid"
+ },
+ {
+ "id": "PD2-27",
+ "name": "TM-13f: a producer follows only its first input domain",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "live.input != input",
+ "new": "false",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_new_input_domain_ends_the_output_clock_and_starts_one_before_its_first_block"
+ },
+ {
+ "id": "PD2-28",
+ "name": "TM-13f: a domain change clears the loss the input showed",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "self.acc.domain_changed();",
+ "new": "self.acc.emitted();",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_drop_carried_at_a_domain_change_is_reported_on_the_new_clock"
+ },
+ {
+ "id": "PD2-29",
+ "name": "TM-13f: the input's expected sample is kept across a domain change (killed by T7a's V cases: first block at 15 with G|OM lost 15 loses OMITTED)",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "expected_in: 0, expected_out: 0",
+ "new": "expected_in: self.live.as_ref().map_or(0, |live| live.expected_in), expected_out: 0",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_new_input_domain_ends_the_output_clock_and_starts_one_before_its_first_block"
+ },
+ {
+ "id": "PD2-30",
+ "name": "TM-13f: Component::stop does not end the live output clock",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "pub fn stop(&mut self) -> Result<(), ModuleError> { self.end_live() }",
+ "new": "pub fn stop(&mut self) -> Result<(), ModuleError> { Ok(()) }",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_drop_after_the_last_block_is_counted_but_not_in_the_continuity"
+ },
+ {
+  "id": "PD2-31",
+  "name": "SC-13: an upstream OMITTED is an omission whatever its lost or carry (its qualifiers are not mutated here)",
+  "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+  "old": "let omission = omission_shape && carry.is_empty() && lost_is_the_jump;",
+  "new": "let omission = omission_shape;",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "stream_clock",
+  "filter": "sc_13_the_gate_tells_each_kind_of_input_loss_from_an_omission"
+ },
+ {
+ "id": "PD2-32",
+ "name": "SC-13: the first block of a new clock reports loss only with a positive jump (OD14)",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "} else if first && self.loss {",
+ "new": "} else if first && self.loss && jump > 0 {",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "tm_13f_a_drop_carried_at_a_domain_change_is_reported_on_the_new_clock"
+ },
+ {
+ "id": "PD2-33",
+ "name": "SC-13: a first block's `lost` is taken as the jump whatever it is (OD4: the rest of the jump is loss)",
+ "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+ "old": "lost == input_jump)",
+ "new": "lost == input_jump || expected_in == 0)",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "stream_clock",
+ "filter": "sc_13_the_gate_tells_each_kind_of_input_loss_from_an_omission"
+ },
+ {
+  "id": "PD2-P1",
+  "name": "EA-17e: a clock-count refusal drops the Omitted clause",
+  "file": "python/ezsdr/session.py",
+  "old": "return f\"spans {len(domains)} SampleClocks\" + omitted",
+  "new": "return f\"spans {len(domains)} SampleClocks\"",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_an_omitted_gap_is_a_capture_gap_that_names_omitted"
+ },
+ {
+  "id": "PD2-P2",
+  "name": "EA-17e: the Omitted clause is added when any gap (not every gap) is omitted",
+  "file": "python/ezsdr/session.py",
+  "old": "if not gaps or any((g.get(\"cause\") or {}).get(\"kind\") != \"omitted\" for g in gaps):",
+  "new": "if not gaps or all((g.get(\"cause\") or {}).get(\"kind\") != \"omitted\" for g in gaps):",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_an_omitted_gap_is_a_capture_gap_that_names_omitted"
+ },
+ {
+  "id": "PD2-P4",
+  "name": "EA-17e: the clause does not check that the valid lengths add up to the map minus its gaps (an invalid stretch keeps the clause)",
+  "file": "python/ezsdr/session.py",
+  "old": "if any(sum(v[\"len\"] for v in segments) != samples for segments in valid):",
+  "new": "if False:",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_an_omitted_gap_is_a_capture_gap_that_names_omitted"
+ },
+ {
+  "id": "PD2-P4b",
+  "name": "EA-17e: the clause ignores a channel gap",
+  "file": "python/ezsdr/session.py",
+  "old": "if m.get(\"channel_gaps\") or len(valid) != int(m[\"channels\"]):",
+  "new": "if len(valid) != int(m[\"channels\"]):",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_an_omitted_gap_is_a_capture_gap_that_names_omitted"
+ },
+ {
+  "id": "PD2-P4c",
+  "name": "EA-17e: the clause does not require one valid list per channel",
+  "file": "python/ezsdr/session.py",
+  "old": "if m.get(\"channel_gaps\") or len(valid) != int(m[\"channels\"]):",
+  "new": "if m.get(\"channel_gaps\"):",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_an_omitted_gap_is_a_capture_gap_that_names_omitted"
+ },
+ {
+  "id": "PD2-P5",
+  "name": "EA-17e: Rx.result judges the capture after read, not before",
+  "file": "python/ezsdr/session.py",
+  "old": "            _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n            return self._session._read_capture(artifact, self._session._recorder_bps(handle.recorder))",
+  "new": "            data = self._session._read_capture(artifact, self._session._recorder_bps(handle.recorder))\n            _whole_capture(artifact)\n            return data",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_the_omitted_clause_is_judged_before_any_read"
+ },
+ {
+  "id": "PD2-34",
+  "name": "SC-13: the reference decimator's ceil_div floors, so a non-grid start counts one output sample too few",
+  "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+  "old": "a.div_euclid(d) + i64::from(a.rem_euclid(d) != 0)",
+  "new": "a.div_euclid(d)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "stream_clock",
+  "filter": "sc_13_a_decimator_counts_lost_on_its_output_grid"
+ },
+ {
+  "id": "PD2-35",
+  "name": "SC-13: an emission with no gap forgets the loss a carry brought (it is lost to the next output gap)",
+  "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+  "old": "if flags != BlockFlags::NONE {",
+  "new": "if true {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "stream_clock",
+  "filter": "sc_13_a_carry_on_a_contiguous_block_survives_its_emission_to_the_next_output_gap"
+ },
+ {
+  "id": "PD2-36",
+  "name": "SC-14: the reference producer makes every output block valid",
+  "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+  "old": "valid: header.valid, flags, lost,",
+  "new": "valid: ChannelMask::full(1), flags, lost,",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "stream_clock",
+  "filter": "sc_14_the_reference_producer_keeps_a_one_channel_inputs_validity_and_refuses_other_shapes"
+ },
+ {
+  "id": "PD2-37",
+  "name": "SC-14: the reference producer takes a two-channel input",
+  "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+  "old": "if header.channels != 1 {",
+  "new": "if false {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "stream_clock",
+  "filter": "sc_14_the_reference_producer_keeps_a_one_channel_inputs_validity_and_refuses_other_shapes"
+ },
+ {
+  "id": "PD2-38",
+  "name": "HD-10: a carry at a clock replacement is not counted by the new map's first block",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "next.push(header, carry)",
+  "new": "next.push(header, DropCarry::default())",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_a_drop_at_a_clock_replacement_is_charged_to_both_maps_and_never_omitted"
+ },
+ {
+  "id": "PD2-39",
+  "name": "HD-10: a timed capture discards the carry of the block it starts in even when `at` precedes the block",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "carry_pending &= before_block;",
+  "new": "carry_pending &= false;",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_a_timed_capture_keeps_a_carry_that_can_lie_inside_its_window"
+ },
+ {
+  "id": "PD2-40",
+  "name": "HD-10: a timed `at` a fraction of a tick before the block compares by its rounded-up tick, so the carry is discarded",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "Ok(Converted::Inexact { floor, .. }) => floor.ticks_in(clock).is_ok_and(|ticks| ticks < first),",
+  "new": "Ok(Converted::Inexact { floor, .. }) => floor.ticks_in(clock).is_ok_and(|ticks| ticks + 1 < first),",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_a_start_instant_a_fraction_of_a_tick_before_the_block_keeps_the_carry"
+ },
+ {
+  "id": "PD2-41",
+  "name": "HD-10: a capture finished by a contract change consumes the carry a capture starting in the same block should get",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "self.finish_front(true, if carry_pending { carry } else { DropCarry::default() })?;",
+  "new": "self.finish_front(true, if std::mem::take(&mut carry_pending) { carry } else { DropCarry::default() })?;",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_a_contract_change_does_not_consume_the_carry_of_a_capture_starting_in_the_same_block"
+ },
+ {
+  "id": "PD2-42",
+  "name": "HD-10: a rollover onto a block with no gap before it does not count the carry in the new map",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "next.push(header, carry)",
+  "new": "next.push(header, if header.flags.contains(BlockFlags::GAP_BEFORE) { carry } else { DropCarry::default() })",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_10_a_rollover_onto_a_flagless_block_charges_the_carry_to_both_maps"
+ },
+ {
+  "id": "PD2-P6",
+  "name": "EA-17e: a refusal with no gap at all gets the Omitted clause",
+  "file": "python/ezsdr/session.py",
+  "old": "if not gaps or any((g.get(\"cause\") or {}).get(\"kind\") != \"omitted\" for g in gaps):",
+  "new": "if any((g.get(\"cause\") or {}).get(\"kind\") != \"omitted\" for g in gaps):",
+  "python": "test_capture_memory.WholeCapture.test_ea_17_an_omitted_gap_is_a_capture_gap_that_names_omitted"
  }
 ]

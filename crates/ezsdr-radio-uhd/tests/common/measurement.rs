@@ -2001,7 +2001,11 @@ fn stream_clock(run: &Run, direction: Direction) -> Result<SampleClockRecord, St
         Direction::Rx => "usrp/rx/s0",
         Direction::Tx => "usrp/tx/s0",
     };
-    run.sample_clocks().into_iter().rev().find(|clock| clock.stream.to_string().ends_with(suffix) && clock.ended_at.is_none()).ok_or_else(|| format!("no active {direction:?} stream-0 SampleClock"))
+    run.sample_clocks()
+        .into_iter()
+        .rev()
+        .find(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with(suffix)) && clock.ended_at.is_none())
+        .ok_or_else(|| format!("no active {direction:?} stream-0 SampleClock"))
 }
 
 fn sample_at_or_after(clock: &SampleClockRecord, root_tick: i64) -> Result<(TimePoint, i64), String> {
@@ -2267,7 +2271,11 @@ fn restart_trial(run: &mut Run, probe: &super::probe_device::ProbeDevice, lead_n
     let mut expected = None;
     if advance_until(run, DEVICE_WAIT_MS, |run| run.sample_clocks().len() > clocks_before) {
         let clocks = run.sample_clocks();
-        expected = clocks.iter().rev().find(|clock| clock.stream.to_string().ends_with("usrp/rx/s0") && clock.ended_at.is_none()).and_then(|clock| clock.origin.ticks_in(clock.root).ok());
+        expected = clocks
+            .iter()
+            .rev()
+            .find(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0")) && clock.ended_at.is_none())
+            .and_then(|clock| clock.origin.ticks_in(clock.root).ok());
     }
     probe.rows_complete()?;
     Ok(RxStartTrial { expected, origin, first_tick, started: origin.is_some(), late: false, short: false, lead_left_ns: None })
@@ -2667,9 +2675,9 @@ fn overflow_event_agrees(event: &Json, gap: &OverflowGap, clocks: &[SampleClockR
     let Some(time) = serde_json::from_value::<TimePoint>(event["time"].clone()).ok() else { return false };
     let Some(clock) = clocks.iter().find(|clock| clock.domain == domain) else { return false };
     let same_domain = time.domain() == domain;
-    let stream_agrees = clock.stream.to_string().ends_with("usrp/rx/s0");
+    let stream_agrees = clock.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0"));
     let tick_agrees = time.ticks_in(time.domain()).ok() == gap.start_sample;
-    let source_agrees = serde_json::from_value::<EventSource>(event["source"].clone()).is_ok_and(|source| matches!(source, EventSource::Node { node } if node == clock.stream));
+    let source_agrees = serde_json::from_value::<EventSource>(event["source"].clone()).is_ok_and(|source| matches!(source, EventSource::Node { node } if Some(&node) == clock.stream()));
     same_domain && stream_agrees && tick_agrees && source_agrees
 }
 
@@ -2708,11 +2716,11 @@ fn extract_overflow_trial(events: &Json, artifacts: &Json, clocks: &[SampleClock
     }
     let rate_matches = clocks
         .iter()
-        .filter(|clock| clock.stream.to_string().ends_with("usrp/rx/s0"))
+        .filter(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0")))
         .collect::<Vec<_>>()
         .as_slice()
         .first()
-        .is_some_and(|clock| clocks.iter().filter(|candidate| candidate.stream.to_string().ends_with("usrp/rx/s0")).count() == 1 && clock_rate_matches(clock, rate_hz));
+        .is_some_and(|clock| clocks.iter().filter(|candidate| candidate.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0"))).count() == 1 && clock_rate_matches(clock, rate_hz));
     let overflow_gaps: Vec<_> = gaps.iter().filter(|gap| gap.cause == "overflow_restart").collect();
     let rows = stall_rows(timing);
     let gap_clock = overflow_gaps.first().and_then(|gap| gap.domain).and_then(|domain| clocks.iter().find(|clock| clock.domain == domain));
@@ -3203,7 +3211,7 @@ fn rx_throughput_group(device: Arc<dyn Device>, plan: &MeasurementPlan, include_
         let packet = device.rx_packet_samples(0).max(1) as u64;
         let manifest = run.finish();
         let actual = super::section(&manifest, "stats")["rx_samples"].as_i64().unwrap_or_default().max(0) as u64;
-        let mut rx_clocks = manifest.clocks.sample_clocks.iter().filter(|clock| clock.stream.to_string().ends_with("usrp/rx/s0"));
+        let mut rx_clocks = manifest.clocks.sample_clocks.iter().filter(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0")));
         let interval = rx_clocks.next().and_then(|clock| if rx_clocks.next().is_some() { None } else { expected_rx_samples(clock, *rate, device.master_clock_rate()) });
         let (interval_ticks, expected) = interval.map_or((None, None), |(ticks, samples)| (Some(ticks), Some(samples)));
         let overflow = super::delivered(&manifest)?.iter().any(|event| event.kind.as_str() == "radio.RX_OVERFLOW");
@@ -3334,7 +3342,7 @@ fn tx_throughput_evidence(input: TxThroughputInput<'_>) -> TxThroughputEvidence 
     let burst = burst_rows.first();
     let burst_target = burst.and_then(|row| serde_json::from_value::<TimePoint>(row["target"].clone()).ok());
     let tx_suffix = format!("usrp/tx/s{stream}");
-    let tx_clocks: Vec<_> = clocks.iter().filter(|clock| clock.stream.to_string().ends_with(&tx_suffix)).collect();
+    let tx_clocks: Vec<_> = clocks.iter().filter(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with(&tx_suffix))).collect();
     let tx_clock = (tx_clocks.len() == 1).then(|| tx_clocks[0]);
     let burst_start_tick = burst_target.and_then(|target| tx_clock.filter(|clock| clock.domain == target.domain()).and_then(|_| point_root_tick(target, clocks).ok()));
     let burst_target_matches_schedule = burst_target == Some(scheduled_target);
@@ -3886,7 +3894,7 @@ fn capture_record(artifacts: &Json, clocks: &[SampleClockRecord], plan: &TrialPl
         }
         let old = clocks.iter().find(|clock| clock.domain == first_domain)?;
         let new = clocks.iter().find(|clock| clock.domain == second_domain)?;
-        if old.stream != new.stream || old.root != new.root || !old.stream.to_string().ends_with("usrp/rx/s0") {
+        if old.stream() != new.stream() || old.root != new.root || !old.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0")) {
             return None;
         }
         let ended = old.ended_at?;
@@ -4117,7 +4125,7 @@ mod tests {
     fn synthetic_clock(domain: ClockDomainId, stream: &str, origin: i64, ended_at: Option<i64>) -> SampleClockRecord {
         let root = ClockDomainId::local(20);
         SampleClockRecord {
-            stream: ezsdr_kernel::id::ResourceId::parse(stream).unwrap(),
+            owner: ezsdr_kernel::time::SampleClockOwner::Stream(ezsdr_kernel::id::ResourceId::parse(stream).unwrap()),
             domain,
             root,
             root_ticks_per_tick: ezsdr_kernel::time::Rational::new(1, 1).unwrap(),

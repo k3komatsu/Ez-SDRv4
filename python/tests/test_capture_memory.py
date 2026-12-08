@@ -553,6 +553,100 @@ class WholeCapture(unittest.TestCase):
                 self.assertIn("sdr.pieces(e.artifact)", str(raised.exception))
                 self.assertIn("result.pieces(e.artifact)", str(raised.exception), "`samples` does not know which reader owns the artifact: it names both")
 
+    @staticmethod
+    def gapped(kinds: list, domain: dict = DOMAIN_A, channels: int = 1) -> dict:
+        """A map of 10 ticks whose gaps (one tick each, from tick 1, 3, ...) have these causes and whose valid stretches tile the rest, as a Sink builds one."""
+        m = clean_map(domain, channels, 0, 10)
+        starts = [1 + 2 * i for i in range(len(kinds))]
+        m["gaps"] = [{"start": tick(domain, at), "len": 1, "lost": 1, "cause": {"kind": kind}, "link_dropped": 0} for at, kind in zip(starts, kinds)]
+        edges = [0] + [x for at in starts for x in (at, at + 1)] + [10]
+        m["valid"] = [[{"start": tick(domain, a), "len": b - a} for a, b in zip(edges[::2], edges[1::2]) if b > a] for _ in range(channels)]
+        return m
+
+    def refusal(self, artifact: dict) -> str:
+        with self.assertRaises(ezsdr.CaptureGap) as raised:
+            ezsdr.samples(bytes(artifact["size_bytes"]), artifact)
+        return str(raised.exception)
+
+    def test_ea_17_an_omitted_gap_is_a_capture_gap_that_names_omitted(self) -> None:
+        clause = " (every gap is Omitted: samples a component left out on purpose)"
+        reader = "sdr.pieces(e.artifact) (result.pieces(e.artifact) for a result's)"
+
+        def message(reason: str, extra: str = "") -> str:
+            return f"EA-17: capture_1 {reason}{extra}: one array would hide it; {reader} returns its pieces (once, for a capture in memory)"
+
+        def piece(maps: list, **kwargs: object) -> dict:
+            return piece_artifact(maps, 8 * sum(10 - sum(g["len"] for g in m["gaps"]) for m in maps), **kwargs)
+
+        omitted = self.gapped(["omitted"])
+        # Each refusal reason carries the clause (S-M6).
+        positive = {
+            "has a gap or an invalid stretch": piece([omitted]),
+            "is partial (cut short by a Stop or the Run's end)": piece([omitted], partial=True),
+            "spans 2 SampleClocks": piece([omitted, self.gapped(["omitted"], DOMAIN_B)]),
+            "does not have one channel count": piece([omitted, self.gapped(["omitted"], DOMAIN_A, 2)]),
+        }
+        for reason, artifact in positive.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(self.refusal(artifact), message(reason, clause))
+        # Anything else keeps today's text exactly (N-M5).
+        plain = "has a gap or an invalid stretch"
+        invalid_stretch = self.gapped(["omitted"])  # the valid stretches no longer tile the map: an invalid stretch, no channel gap
+        invalid_stretch["valid"] = [[{"start": tick(DOMAIN_A, 0), "len": 1}, {"start": tick(DOMAIN_A, 3), "len": 5}]]
+        defence = self.gapped(["omitted"])  # no real builder produces it (a channel gap removes those samples from `valid`): a defence fixture for the check
+        defence["channel_gaps"] = [{"channel": 0, "start": tick(DOMAIN_A, 5), "len": 1}]
+        with_channel_gap = self.gapped(["omitted"])  # as a Sink builds it: the channel gap's tick leaves that channel's `valid`
+        with_channel_gap["channel_gaps"] = [{"channel": 0, "start": tick(DOMAIN_A, 6), "len": 1}]
+        with_channel_gap["valid"] = [[{"start": tick(DOMAIN_A, a), "len": b - a} for a, b in ((0, 1), (2, 6), (7, 10))]]
+        no_cause, null_cause = self.gapped(["omitted"]), self.gapped(["omitted"])
+        del no_cause["gaps"][0]["cause"]
+        null_cause["gaps"][0]["cause"] = None
+        missing_list = self.gapped(["omitted"], DOMAIN_A, 2)
+        missing_list["valid"] = missing_list["valid"][:1]
+        negative = {
+            "loss only": piece([self.gapped(["overflow_restart"])]),
+            "omitted beside a loss": piece([self.gapped(["omitted", "overflow_restart"])]),
+            "omitted and a channel gap": piece([with_channel_gap]),
+            "omitted and a gap without a cause": piece([no_cause]),
+            "omitted and a gap whose cause is None": piece([null_cause]),
+            "omitted and an invalid stretch": piece([invalid_stretch]),
+            "omitted and a hand-built channel gap over tiling valid lists": piece([defence]),
+            "omitted and a missing valid list": piece([missing_list]),
+        }
+        for name, artifact in negative.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.refusal(artifact), message(plain))
+        # No gap at all, or loss in one of two maps: no clause, the reason's text exactly (a capture with no gap has no "every gap").
+        no_gap = {
+            "is partial (cut short by a Stop or the Run's end)": piece_artifact([clean_map()], 40, partial=True),
+            "spans 2 SampleClocks": piece_artifact([clean_map(), clean_map(DOMAIN_B)], 80),
+            "does not have one channel count": piece_artifact([clean_map(channels=1), clean_map(channels=2, domain=DOMAIN_A)], 120),
+        }
+        for reason, artifact in no_gap.items():
+            with self.subTest(no_gap=reason):
+                self.assertEqual(self.refusal(artifact), message(reason))
+        mixed = piece([self.gapped(["omitted"]), self.gapped(["overflow_restart"], DOMAIN_B)])
+        self.assertEqual(self.refusal(mixed), message("spans 2 SampleClocks"))
+        self.assertEqual(ezsdr.samples(bytes(40), piece_artifact([clean_map()], 40)).shape, (5,))  # a capture with no gap raises nothing
+
+    def test_ea_17_the_omitted_clause_is_judged_before_any_read(self) -> None:
+        # Through the real entry points: `Rx.result` and `RunResult.capture` refuse an all-Omitted capture before `read` (a capture in memory is read once).
+        artifact = {**piece_artifact([self.gapped(["omitted"])], 72), "id": "rec"}
+        session = Mock()
+        session._call.return_value = ({"index": 0, "horizon": 1, "event": {"kind": ezsdr.session.CAPTURE_WRITTEN, "payload": {"action": "a1", "artifact": artifact}}}, b"")
+        handle = ezsdr.session.CaptureRequest("rec", 9, 0, {"outcome": {"dispatched": ["a1"]}})
+        with self.assertRaises(ezsdr.CaptureGap) as raised:
+            ezsdr.session.Rx(session, "radio", 0).result(handle, 1.0)
+        self.assertIn("every gap is Omitted", str(raised.exception))
+        self.assertEqual([c.args[0]["op"] for c in session._call.call_args_list], ["wait_for"])  # no `read` was sent
+        session._read_capture.assert_not_called()
+        session = Mock()
+        with self.assertRaises(ezsdr.CaptureGap) as raised:
+            ezsdr.session.RunResult(session, {}, {"artifacts": {"rec": [artifact]}}, None).capture("rec")
+        self.assertIn("result.pieces(e.artifact)", str(raised.exception))
+        self.assertIn("every gap is Omitted", str(raised.exception))
+        session._read_capture.assert_not_called()
+
     def test_ea_17_a_partial_run_result_capture_is_refused_before_its_read(self) -> None:
         session = Mock()
         artifact = {**piece_artifact([clean_map()], 40, partial=True), "id": "rec"}
@@ -582,6 +676,46 @@ class Pieces(unittest.TestCase):
         # The hand-built artifacts are known by their uri here: what these tests pin is the reading, and the identity (id, uri, hash, continuity) has tests of its own.
         sdr._owners = ByUri({f"mem:{name}/capture_1": 4 if port.endswith("_sc16") else 8 for name, port in feeds.items()})
         return sdr
+
+    def test_ea_17_an_omitted_refusal_sends_no_read_and_pieces_then_reads(self) -> None:
+        # A real Session over a connection that records every op: `Rx.result` refuses before `read`, then `pieces` of the refused artifact sends the reads and returns the bytes.
+        artifact = piece_artifact([WholeCapture.gapped(["omitted"])], 72)
+        sdr = self.session()
+        del sdr._read_into
+        sent: list = []
+
+        def call(request: dict, body: bytes = b"", into: bytearray = None) -> tuple:
+            sent.append(request["op"])
+            if request["op"] == "wait_for":
+                return {"index": 0, "horizon": 1, "event": {"kind": ezsdr.session.CAPTURE_WRITTEN, "payload": {"action": "a1", "artifact": artifact}}}, b""
+            into[:] = np.arange(9, dtype="<c8").tobytes()
+            return {}, into
+
+        sdr._connection.call = call
+        handle = ezsdr.session.CaptureRequest("rec", 9, 0, {"outcome": {"dispatched": ["a1"]}})
+        with self.assertRaises(ezsdr.CaptureGap) as raised:
+            ezsdr.session.Rx(sdr, "radio", 0).result(handle, 1.0)
+        self.assertIn("every gap is Omitted", str(raised.exception))
+        self.assertEqual(sent, ["wait_for"])  # no `read` before the refusal
+        pieces = sdr.pieces(raised.exception.artifact)
+        self.assertEqual(sent, ["wait_for", "read"])
+        self.assertEqual([len(p.samples) for p in pieces], [1, 8])
+
+    def test_ea_17_pieces_of_a_gated_capture_split_at_each_omitted_gap(self) -> None:
+        # `pieces` reads no cause: an Omitted gap splits like any other, a leading one leaves no empty piece, and a cause kind the client has never seen is no error (SC-31).
+        def gap(at: int, kind: str) -> dict:
+            return {"start": tick(DOMAIN_A, at), "len": 5, "lost": 5, "cause": {"kind": kind}, "link_dropped": 0}
+        leading = clean_map(DOMAIN_A, 1, 0, 100)
+        leading["gaps"] = [gap(0, "omitted")]
+        leading["valid"] = [[{"start": tick(DOMAIN_A, 5), "len": 95}]]
+        middle = clean_map(DOMAIN_A, 1, 0, 100)
+        middle["gaps"] = [gap(40, "omitted"), gap(60, "a_cause_from_the_future")]
+        middle["valid"] = [[{"start": tick(DOMAIN_A, 0), "len": 40}, {"start": tick(DOMAIN_A, 45), "len": 15}, {"start": tick(DOMAIN_A, 65), "len": 35}]]
+        for name, m, starts, counts in (("leading", leading, [5], [95]), ("middle", middle, [0, 45, 65], [40, 15, 35])):
+            with self.subTest(name):
+                pieces = self.session(np.arange(sum(counts), dtype="<c8").tobytes()).pieces(piece_artifact([m], 8 * sum(counts)))
+                self.assertEqual([p.start["ticks"] for p in pieces], starts)
+                self.assertEqual([len(p.samples) for p in pieces], counts)
 
     def test_ea_17_pieces_are_the_runs_between_gaps_and_between_clocks(self) -> None:
         # A two-channel map, then a restart on another clock whose map has a leading gap, a gap and a zero-length gap at the end

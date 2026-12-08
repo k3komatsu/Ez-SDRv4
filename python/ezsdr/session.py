@@ -187,17 +187,34 @@ def _allocate(size: int) -> bytearray:
     return bytearray(size)
 
 
+def _omitted_clause(maps: List[dict]) -> str:
+    """The clause EA-17e adds to a refusal when the only thing in the way is samples a component left out on purpose, or ``""``: at least one gap, every
+    gap of every map ``omitted``, no channel gap, and every channel's valid lengths adding up to its map minus its gaps (no invalid stretch)."""
+    gaps = [g for m in maps for g in m.get("gaps", [])]
+    if not gaps or any((g.get("cause") or {}).get("kind") != "omitted" for g in gaps):
+        return ""
+    for m in maps:
+        valid = m.get("valid", [])
+        if m.get("channel_gaps") or len(valid) != int(m["channels"]):
+            return ""
+        samples = m["end"]["ticks"] - m["first"]["ticks"] - sum(g["len"] for g in m.get("gaps", []))
+        if any(sum(v["len"] for v in segments) != samples for segments in valid):
+            return ""
+    return " (every gap is Omitted: samples a component left out on purpose)"
+
+
 def _hides(artifact: dict) -> Optional[str]:
     """Why one array would hide something of ``artifact`` (EA-17), or ``None`` when it is one whole capture: the one
-    judgement of ``Rx.result``, ``samples``, ``RunResult.capture`` and, before ``read``, of each of them."""
+    judgement of ``Rx.result``, ``samples``, ``RunResult.capture`` and, before ``read``, of each of them. Each reason carries ``_omitted_clause``."""
     maps = artifact.get("continuity", [])
+    omitted = _omitted_clause(maps)
     if artifact.get("partial"):
-        return "is partial (cut short by a Stop or the Run's end)"
+        return "is partial (cut short by a Stop or the Run's end)" + omitted
     if len({int(m["channels"]) for m in maps}) != 1:
-        return "does not have one channel count"
+        return "does not have one channel count" + omitted
     domains = {json.dumps(m["domain"], sort_keys=True) for m in maps}
     if len(domains) != 1:
-        return f"spans {len(domains)} SampleClocks"
+        return f"spans {len(domains)} SampleClocks" + omitted
     broken = any(
         m.get("gaps") or m.get("channel_gaps")
         or len(m.get("valid", [])) != int(m["channels"])
@@ -209,7 +226,7 @@ def _hides(artifact: dict) -> Optional[str]:
         )
         for m in maps
     )
-    return "has a gap or an invalid stretch" if broken else None
+    return "has a gap or an invalid stretch" + omitted if broken else None
 
 
 def _bytes_per_sample(port: str) -> int:
@@ -561,7 +578,7 @@ class Rx(_Stream):
         ahead = self._session._duration(ahead)["ticks"]
         status = self._session._status()
         path = f"{self._radio}/rx/s{self._number}"
-        clocks = [c for c in status["sample_clocks"] if c["stream"]["path"] == path]
+        clocks = [c for c in status["sample_clocks"] if (c.get("stream") or {}).get("path") == path]
         if not clocks:
             raise Error(f"EA-16: {path} has no SampleClock yet")
         clock = clocks[-1]

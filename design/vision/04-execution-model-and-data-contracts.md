@@ -266,7 +266,7 @@ A packet detected at sample offset `k` must retain a precise relationship to dev
 
 Every Radio, Processing, Host-I/O and Simulation contract exchanges sample data as `SampleBlock`s. The contract is normative: it says what a producer guarantees and what it is forbidden to do. v3 had no such contract; its UHD bridge discarded the receive error code and the receive timestamp, so overflows produced silently gapped, untimed arrays.
 
-A SampleBlock is an immutable, reference-counted header plus a buffer handle. The header holds the first sample's TimePoint (in the stream's SampleClock, for a sample-stream contract), a length, a channel count, a per-channel validity mask, a direction, fixed-position flags — `GAP_BEFORE` with an optional lost count, `SEQ_DISCONTINUITY`, `RESTARTED`, `LATE`, `PARTIAL_CHANNELS`, `ALIGNMENT`, `START_OF_BURST`, `END_OF_BURST` — and the DataContract id; the block's constructor refuses an inconsistent header. The handle is a BufferRef naming a memory domain, whose kinds (host, pinned, GPU, …) are Vocabulary content: the Kernel compares domain identities and never dereferences a handle.
+A SampleBlock is an immutable, reference-counted header plus a buffer handle. The header holds the first sample's TimePoint (in the stream's SampleClock, for a sample-stream contract), a length, a channel count, a per-channel validity mask, a direction, fixed-position flags — `GAP_BEFORE` with an optional lost count, `SEQ_DISCONTINUITY`, `RESTARTED`, `LATE`, `PARTIAL_CHANNELS`, `ALIGNMENT`, `OMITTED`, `START_OF_BURST`, `END_OF_BURST` — and the DataContract id; the block's constructor refuses an inconsistent header. The handle is a BufferRef naming a memory domain, whose kinds (host, pinned, GPU, …) are Vocabulary content: the Kernel compares domain identities and never dereferences a handle.
 
 Normative: [design/02-stream-contract.md](../02-stream-contract.md), rules SC-6…SC-18 (blocks), SC-33, SC-34 (blocks of another contract), SC-19…SC-22 (links), SC-23…SC-29a (transmit), SC-30…SC-32 (derivation).
 
@@ -274,7 +274,7 @@ The numbered rules below are cited by number; each is now stated by the rules it
 
 | Rule | Headline | Normative |
 |---|---|---|
-| RX 1 | Time is monotonic within one SampleClock; a gap is a time jump plus `GAP_BEFORE`, never filled | SC-12, SC-13 |
+| RX 1 | Time is monotonic within one SampleClock; a gap is a time jump plus `GAP_BEFORE`, never filled | SC-12, SC-13, SC-13a |
 | RX 2 | Validity is per channel and constant within a block | SC-14, SC-31d |
 | RX 3 | Block length is not guaranteed | SC-15 |
 | RX 4 | The full-scale convention is a contract attribute | SC-4 |

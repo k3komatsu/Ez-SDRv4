@@ -20,8 +20,8 @@ A gap object:
 | `sample_start` | integer | The file index of the first sample after the gap; the number of samples in the file when none follows. |
 | `global_index` | integer | The global index of the gap's first missing sample. |
 | `len` | integer | The gap's extent in samples. `0` for a loss after the last delivered sample, whose extent is unknown. |
-| `lost` | integer or null | What the stream reported losing, when it did. |
-| `cause` | object | Why, as the Stream Contract derives it: `{ "kind": "stream" \| "overflow_restart" \| "sequence_error" \| "alignment" \| "link_drop" \| "unknown" }`, or `{ "kind": "mixed", "stream_lost": integer }`. |
+| `lost` | integer or null | What the stream reported losing, when it did; for kind `omitted`, the samples a producer left out on purpose. |
+| `cause` | object | Why, as the Stream Contract derives it: `{ "kind": "stream" \| "overflow_restart" \| "sequence_error" \| "alignment" \| "link_drop" \| "omitted" \| "unknown" }`, or `{ "kind": "mixed", "stream_lost": integer }`. |
 | `link_dropped` | integer | How many blocks the host link in front of the recorder discarded inside the gap. |
 
 ## Annotation objects

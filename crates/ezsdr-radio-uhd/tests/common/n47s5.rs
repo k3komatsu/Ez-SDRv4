@@ -53,7 +53,7 @@ pub fn now_root(run: &Run) -> i64 {
 
 /// The running transmit clock's origin (root ticks) and root ticks a sample.
 pub fn tx_origin_per(run: &Run) -> (i64, i64) {
-    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream.to_string().ends_with("usrp/tx/s0") && r.ended_at.is_none()).unwrap();
+    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with("usrp/tx/s0")) && r.ended_at.is_none()).unwrap();
     (clock.origin.ticks_in(clock.root).unwrap(), clock.root_ticks_per_tick.num() as i64)
 }
 
@@ -358,7 +358,7 @@ pub fn repeat_switch_verdict(trial: &SwitchEvidence) -> Verdict {
 
 /// A stream clock of a Manifest, by the stream's path suffix: its origin (root ticks) and root ticks a sample.
 pub fn stream_clock(manifest: &Manifest, suffix: &str) -> (i64, i64) {
-    let clock = manifest.clocks.sample_clocks.iter().find(|r| r.stream.to_string().ends_with(suffix)).unwrap();
+    let clock = manifest.clocks.sample_clocks.iter().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with(suffix))).unwrap();
     (clock.origin.ticks_in(clock.root).unwrap(), clock.root_ticks_per_tick.num() as i64)
 }
 
@@ -500,7 +500,7 @@ pub fn one_sample_after_a_burst_trial(mut run: Run, offset: i64, late_booking: b
     let (first, _) = waveform_of(&pn(30_000));
     let mut lateness = iii::Lateness::default();
     book_timed(&mut run, &mut lateness, "A", "send", a, &[], &first);
-    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream.to_string().ends_with("usrp/tx/s0") && r.ended_at.is_none()).unwrap();
+    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with("usrp/tx/s0")) && r.ended_at.is_none()).unwrap();
     let a_end = clock.origin.ticks_in(clock.root).unwrap() + (a.ticks_in(clock.domain).unwrap() + 30_000) * clock.root_ticks_per_tick.num() as i64;
     if late_booking {
         while run.now().ticks_in(clock.root).unwrap() < a_end - ms(8) {

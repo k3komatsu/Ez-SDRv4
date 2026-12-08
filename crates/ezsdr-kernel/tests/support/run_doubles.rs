@@ -814,7 +814,7 @@ impl Provider for SteppedProvider {
         let origin = time.now(time.primary_root()).and_then(|t| t.ticks_in(time.primary_root())).map_err(|e| ModuleError::rejected(format!("test: {e}")))? + self.arm_origin_after;
         for stream in &self.register_at_arm {
             let stream_id = ResourceId::parse(stream).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
-            let handles: Vec<_> = self.handles.iter().filter(|h| *h.stream() == stream_id).collect();
+            let handles: Vec<_> = self.handles.iter().filter(|h| h.stream() == Some(&stream_id)).collect();
             if handles.is_empty() {
                 return Err(ModuleError::rejected(format!("test: no declared clock for {stream}")));
             }

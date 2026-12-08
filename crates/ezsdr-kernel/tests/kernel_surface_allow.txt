@@ -82,6 +82,7 @@ time::authority::TimeAuthority = TimeAuthority
 time::authority::ScheduleHandle = TimeAuthority
 time::domain::SampleClockRecord = ClockDomain
 time::domain::SampleClockHandle = NEW: TM-13a's id-and-ratio, allocated at prepare for the first clock of a stream that exists then and later when its Provider declares one, before TM-13b or TM-13e fixes the origin.
+time::domain::SampleClockOwner = NEW: TM-13a's owner of a SampleClock, a stream or a component's out port, so that a record names exactly one.
 
 # --- data / Stream Contract (audit §13 `data`) -------------------------------
 stream::buffer::BufferRef = BufferRef

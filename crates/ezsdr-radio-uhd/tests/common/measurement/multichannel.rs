@@ -844,7 +844,7 @@ pub fn run_stage(device: Arc<dyn Device>, plan: &MeasurementPlan, stage: &Stage,
             .sample_clocks()
             .into_iter()
             .rev()
-            .find(|clock| clock.stream.to_string().ends_with(&suffix) && clock.ended_at.is_none())
+            .find(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with(&suffix)) && clock.ended_at.is_none())
             .ok_or_else(|| format!("no active transmit stream-{k} SampleClock"))?;
         if !clock_rate_matches(&clock, stream.rate_hz) {
             return Err(format!("transmit stream {k} declared the wrong SampleClock rate for {} Hz", stream.rate_hz));
@@ -882,7 +882,7 @@ pub fn run_stage(device: Arc<dyn Device>, plan: &MeasurementPlan, stage: &Stage,
     let mut streams = Vec::new();
     for (k, stream) in stage.rx.iter().enumerate() {
         let suffix = format!("usrp/rx/s{k}");
-        let mut clocks = manifest.clocks.sample_clocks.iter().filter(|clock| clock.stream.to_string().ends_with(&suffix));
+        let mut clocks = manifest.clocks.sample_clocks.iter().filter(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with(&suffix)));
         let first_clock = clocks.next();
         let interval = first_clock.and_then(|clock| if clocks.next().is_some() { None } else { expected_rx_samples(clock, stream.rate_hz, master) });
         let span = first_clock.filter(|_| interval.is_some()).and_then(|clock| Some((clock.origin.ticks_in(clock.root).ok()?, clock.ended_at?.ticks_in(clock.root).ok()?)));

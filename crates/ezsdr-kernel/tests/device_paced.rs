@@ -1194,6 +1194,26 @@ fn kg_07_with_no_declared_clock_t0_is_not_rounded() {
 }
 
 #[test]
+fn kc_15_a_component_clock_does_not_move_t0() {
+    // A stream clock of 2 root ticks per sample and a component's port clock of 3: the lattice is
+    // the streams' (L = 2), so T0 is the first even tick at or after now + lead = 8, not 12 (L = 6).
+    let clocks = Arc::new(ClockRegistry::new());
+    let (authority, root) = SimAuthority::new(&clocks, mref("ezsdr.test.provider"), Pacing::FreeRunning);
+    authority.manual().advance_to(TimePoint::new(root, 7)).unwrap();
+    let port = ezsdr_kernel::contract::PortRef { component: ezsdr_kernel::spec::Ident::parse("radio").unwrap(), port: ezsdr_kernel::spec::Ident::parse("out").unwrap() };
+    clocks.declare_port_clock(port, root, ezsdr_kernel::time::Rational::new(3, 1).unwrap()).expect("a port clock is declared");
+    let double = SteppedProvider::new("p", TestProvider::new("radio", 2), &Probe::new()).declaring("radio/a", 2, 1);
+    let assembly = provider(assembly_with(Box::new(authority), clocks), "radio", double);
+    let mut profile = profile_one();
+    profile["environment"] = serde_json::json!({ "ezsdr.time": { "class": "simulation", "start_lead_ns": 1 } });
+    let run = start_spec_run(&spec_one(), &profile, assembly).unwrap();
+    running(&run);
+    let t0 = run.start_instant().unwrap().ticks_in(run.now().domain()).unwrap();
+    let _ = manifest_of(run);
+    assert_eq!(t0, 8);
+}
+
+#[test]
 fn kc_15_an_overflow_of_l_or_of_t0_fails_arm() {
     // The exit review's KC-15 clause: an overflow of L or of T0 is `Failed { arm }`
     // with the reason "KC-15: overflow". Ratio terms stop at 2^31 (TM-3).

@@ -263,8 +263,6 @@ impl CaptureSink {
     }
 
     fn process_block(&mut self, block: &ezsdr_kernel::stream::BlockRef, carry: DropCarry) -> Result<(), ModuleError> {
-        let recording_before_block = self.queue.front().is_some_and(|capture| capture.started);
-        let carry = if recording_before_block { carry } else { DropCarry::default() };
         let header = block.header().clone();
         let bps = match header.contract.as_str() {
             CF32_CONTRACT => 8,
@@ -274,10 +272,12 @@ impl CaptureSink {
             }
         };
         let clocks = self.clocks.as_ref().expect("prepare installs the ClockRegistry").clone();
-        let mut carry_pending = recording_before_block;
-        // A capture that starts in this block: the lower bound its leading gap is
-        // clipped to (HD-10).
-        let mut starting: Option<Option<i64>> = None;
+        // HD-10: a carry goes to a capture recording before the block, or stays pending for a
+        // capture that starts in it when `at` precedes the block's first sample (below); otherwise it is discarded.
+        let mut carry_pending = true;
+        // A capture that starts in this block: the lower bound its leading gap is clipped to,
+        // and whether `at` itself precedes the block's first sample (HD-10).
+        let mut starting: Option<(Option<i64>, bool)> = None;
         let mut sample = 0_usize;
         while sample < header.len as usize {
             let Some(at) = self.queue.front().map(|capture| capture.at) else {
@@ -298,19 +298,14 @@ impl CaptureSink {
                     break;
                 };
                 sample = start;
-                starting = Some(lower);
+                starting = Some((lower, at_precedes_block(&header, at, &clocks)));
                 self.start_front(bps, header.contract.clone(), header.channels)?;
             }
 
             let same_contract = self.queue.front().is_some_and(|capture| capture.contract.as_ref() == Some(&header.contract));
             if !same_contract {
-                let trailing_carry = if carry_pending {
-                    carry_pending = false;
-                    carry
-                } else {
-                    DropCarry::default()
-                };
-                self.finish_front(true, trailing_carry)?;
+                // The carry also stays pending for a capture that starts in this block (HD-10).
+                self.finish_front(true, if carry_pending { carry } else { DropCarry::default() })?;
                 continue;
             }
 
@@ -322,7 +317,8 @@ impl CaptureSink {
                 continue;
             }
             let mut overlap = sliced_header(&header, sample, take)?;
-            if let Some(lower) = starting.take() {
+            if let Some((lower, before_block)) = starting.take() {
+                carry_pending &= before_block;
                 clip_leading_gap(&mut overlap, lower);
             }
             let push_carry = if carry_pending {
@@ -628,6 +624,31 @@ fn sample_at_or_after(from: usize, header: &BlockHeader, lower: Option<i64>) -> 
     Some(relative as usize)
 }
 
+/// The samples of a first header's leading gap at or after the capture's start instant (0 without one).
+fn leading_gap_inside(header: &BlockHeader, lower: Option<i64>) -> u64 {
+    let t = header.first_sample_time;
+    let first = t.ticks_in(t.domain()).unwrap_or_default(); // own domain: HD-10 reads in the block's SampleClock
+    lower.map_or(0, |lower| first.saturating_sub(lower).max(0) as u64)
+}
+
+/// Whether a timed `at` itself (not its rounded-up tick) is earlier than the block's first sample, so the
+/// carry received with the block can lie inside the capture's window (HD-10).
+fn at_precedes_block(header: &BlockHeader, at: Option<AbsoluteDeadline>, clocks: &ClockRegistry) -> bool {
+    let Some(at) = at else {
+        return false;
+    };
+    let clock = header.first_sample_time.domain();
+    let Ok(first) = header.first_sample_time.ticks_in(clock) else {
+        return false;
+    };
+    // Inexact: `at` lies in [floor, floor + 1), so it precedes `first` exactly when floor does.
+    match clocks.convert(at.time_point, clock) {
+        Ok(Converted::Exact { point }) => point.ticks_in(clock).is_ok_and(|ticks| ticks < first),
+        Ok(Converted::Inexact { floor, .. }) => floor.ticks_in(clock).is_ok_and(|ticks| ticks < first),
+        Err(_) => false,
+    }
+}
+
 /// A capture's first header keeps of its leading gap only the samples at or after
 /// the capture's start instant `lower`, none without one or when the block starts at
 /// it; an unknown `lost` stays unknown (HD-10, SC-13).
@@ -635,14 +656,12 @@ fn clip_leading_gap(header: &mut BlockHeader, lower: Option<i64>) {
     if !header.flags.contains(BlockFlags::GAP_BEFORE) {
         return;
     }
-    let t = header.first_sample_time;
-    let first = t.ticks_in(t.domain()).unwrap_or_default(); // own domain: HD-10 reads in the block's SampleClock
-    let inside = lower.map_or(0, |lower| first.saturating_sub(lower).max(0) as u64);
+    let inside = leading_gap_inside(header, lower);
     if inside > 0 {
         header.lost = header.lost.map(|lost| lost.min(inside));
         return;
     }
-    let gap = BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT;
+    let gap = BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT | BlockFlags::OMITTED;
     header.flags = BlockFlags::from_bits(header.flags.bits() & !gap.bits());
     header.lost = None;
 }
@@ -680,7 +699,8 @@ fn push_continuity(capture: &mut Capture, header: &BlockHeader, carry: DropCarry
             let domain = header.first_sample_time.domain();
             let channels = header.channels;
             let mut next = ContinuityBuilder::new(domain, channels, false);
-            next.push(header, DropCarry::default()).map_err(|error| ModuleError::rejected(format!("HD-10: continuity: {error}")))?;
+            // The carry stays with the outgoing map and is also recorded at the incoming map's first block (HD-10).
+            next.push(header, carry).map_err(|error| ModuleError::rejected(format!("HD-10: continuity: {error}")))?;
             capture.builder = Some((next, domain, channels));
             Ok(())
         }
@@ -691,6 +711,7 @@ fn push_continuity(capture: &mut Capture, header: &BlockHeader, carry: DropCarry
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ezsdr_kernel::stream::{ChannelMask, Direction};
 
     /// Accepts at most `chunk` bytes a call and fails once `budget` bytes are in.
     struct Short {
@@ -736,5 +757,28 @@ mod tests {
         assert_eq!(file.got, data[..100]);
         assert_eq!(size, 100);
         assert_eq!(hasher.finish(), ContentHash::of_bytes(&file.got));
+    }
+
+    #[test]
+    fn hd_10_clipping_a_leading_gap_leaves_no_orphan_qualifier() {
+        let domain = ClockDomainId::local(3);
+        let header = || BlockHeader {
+            first_sample_time: TimePoint::new(domain, 40),
+            len: 10,
+            channels: 1,
+            direction: Direction::Rx,
+            valid: ChannelMask::full(1),
+            flags: BlockFlags::GAP_BEFORE | BlockFlags::OMITTED,
+            lost: Some(40),
+            contract: DataContractId::parse("ezsdr.stream.cf32").expect("cf32 contract"),
+        };
+        for lower in [None, Some(40)] {
+            let mut h = header();
+            clip_leading_gap(&mut h, lower);
+            assert_eq!((h.flags, h.lost), (BlockFlags::NONE, None), "lower {lower:?}");
+        }
+        let mut h = header();
+        clip_leading_gap(&mut h, Some(10));
+        assert_eq!((h.flags, h.lost), (BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(30)));
     }
 }

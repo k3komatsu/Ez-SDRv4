@@ -233,7 +233,7 @@ fn attempt(list: &[OneDevice], find: Find, open: Open, after_build: &dyn Fn(&[Ar
     let devices = (0..list.len())
         .map(|i| {
             let own = ResourceId::parse(&format!("usrp/rx/s{i}")).expect("a stream id");
-            let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream == own);
+            let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream() == Some(&own));
             let step = clock.map_or(1, |clock| clock.root_ticks_per_tick.num().div_ceil(clock.root_ticks_per_tick.den()) as i64);
             let first = clock.and_then(|clock| {
                 let artifact = manifest.artifacts.iter().find(|(output, _)| output.as_str() == format!("rec{i}")).and_then(|(_, list)| list.first())?;

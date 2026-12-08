@@ -25,7 +25,7 @@
       "properties": {
         "continuity": {
           "default": [],
-          "description": "The continuity metadata of SC-30, in SampleClock order. There is more than\none whenever the capture spans a rate change (TM-13c) or a channel-count\nchange (SC-30a): each ends one map and starts the next (RS-40).",
+          "description": "The continuity metadata of SC-30, in SampleClock order. There is more than\none whenever the capture spans a rate change (TM-13c), a same-rate replacement\nof a component's output clock (TM-13f) or a channel-count change (SC-30a):\neach ends one map and starts the next (RS-40).",
           "items": {
             "$ref": "#/$defs/ContinuityMap"
           },
@@ -391,7 +391,7 @@
       "properties": {
         "cause": {
           "$ref": "#/$defs/GapCause",
-          "description": "What the stream lost (SC-31)."
+          "description": "What the stream lost or left out (SC-31)."
         },
         "len": {
           "description": "Its extent in samples.",
@@ -406,7 +406,7 @@
           "type": "integer"
         },
         "lost": {
-          "description": "What the stream reported losing, when known (SC-13).",
+          "description": "What the stream reported losing (or, for `Omitted`, leaving out), when known (SC-13).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -428,7 +428,7 @@
       "type": "object"
     },
     "GapCause": {
-      "description": "What the **stream** lost. A closed, derived set (SC-31, decision S16).\n\nWhat the **link** lost is the separate `link_dropped` count, not a cause, so a\ndevice overflow inside an interval that also lost a block to the link is still\nreported as `OverflowRestart` with its sample count, beside a link-drop count of\none. Collapsing the two into a single cause loses the device's own diagnosis.",
+      "description": "What the **stream** lost or, for `Omitted`, left out on purpose. A closed, derived set (SC-31, decision S16).\n\nWhat the **link** lost is the separate `link_dropped` count, not a cause, so a\ndevice overflow inside an interval that also lost a block to the link is still\nreported as `OverflowRestart` with its sample count, beside a link-drop count of\none. Collapsing the two into a single cause loses the device's own diagnosis.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -518,6 +518,20 @@
           "required": [
             "kind",
             "stream_lost"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`GAP_BEFORE` with `OMITTED`, `lost` equal to the jump and no dropped block:\nsamples a producer deliberately did not emit (SC-31).",
+          "properties": {
+            "kind": {
+              "const": "omitted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         },

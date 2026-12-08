@@ -8,6 +8,7 @@ use std::sync::RwLock;
 use serde::{Deserialize, Serialize};
 
 use super::{Duration, ExactConversion, Rational, Rescaled, TimeError, TimePoint};
+use crate::contract::PortRef;
 use crate::id::{ClockDomainId, ResourceId};
 
 /// Largest numerator or denominator a `Root` tick rate or a `root_ticks_per_tick`
@@ -103,12 +104,43 @@ impl ClockDomain {
     }
 }
 
-/// One SampleClock as the Manifest records it, one per clock, in order, per stream (TM-13d).
+/// What owns a SampleClock: a Provider's stream or a component's out port (TM-13a).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SampleClockOwner {
+    /// A stream, declared by its Provider through `declare_sample_clock`.
+    Stream(ResourceId),
+    /// A component's out port, declared by its Executor through `declare_port_clock`.
+    Port(PortRef),
+}
+
+impl SampleClockOwner {
+    /// The owning stream, or `None` for a port clock (TM-13a).
+    pub fn stream(&self) -> Option<&ResourceId> {
+        match self {
+            Self::Stream(stream) => Some(stream),
+            Self::Port(_) => None,
+        }
+    }
+
+    /// The owning out port, or `None` for a stream clock (TM-13a).
+    pub fn port(&self) -> Option<&PortRef> {
+        match self {
+            Self::Stream(_) => None,
+            Self::Port(port) => Some(port),
+        }
+    }
+}
+
+/// One SampleClock as the Manifest records it, one per clock, in order, per owner (TM-13d).
+///
+/// The JSON names exactly one owner: `stream` (a [`ResourceId`]) or `port` (a `{ component, port }`
+/// pair); a document with both, neither or an unknown key is refused (TM-13a).
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "wire::SampleClockRecord", into = "wire::SampleClockRecord")]
+#[schemars(with = "wire::SampleClockRecord")]
 pub struct SampleClockRecord {
-    /// The stream that owns the clock (TM-13a).
-    pub stream: ResourceId,
+    /// The stream or out port that owns the clock (TM-13a).
+    pub owner: SampleClockOwner,
     /// The SampleClock domain's id (TM-13a).
     pub domain: ClockDomainId,
     /// The root the clock divides (TM-3).
@@ -117,10 +149,101 @@ pub struct SampleClockRecord {
     pub root_ticks_per_tick: Rational,
     /// The root tick of sample zero (TM-13b, TM-13e).
     pub origin: TimePoint,
-    /// The root tick at which the clock stopped, on a rate change (TM-13c).
+    /// The root tick at which the clock stopped: on a rate change (TM-13c) or, for a port clock, when its input's clock changed or ended or its component stopped (TM-13f).
     pub ended_at: Option<TimePoint>,
     /// Samples per second, derived by TM-10.
     pub nominal_rate: Rational,
+}
+
+impl SampleClockRecord {
+    /// The owning stream, or `None` for a port clock (TM-13a).
+    pub fn stream(&self) -> Option<&ResourceId> {
+        self.owner.stream()
+    }
+
+    /// The owning out port, or `None` for a stream clock (TM-13a).
+    pub fn port(&self) -> Option<&PortRef> {
+        self.owner.port()
+    }
+}
+
+mod wire {
+    use super::*;
+
+    /// The wire form of a `SampleClockRecord`, named so that a decode error names the public record (TM-13d).
+    ///
+    /// The record is a stream's or a port's: exactly one owner key, and no other (TM-13a).
+    #[derive(Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(untagged)]
+    pub(super) enum SampleClockRecord {
+        Stream(StreamWire),
+        Port(PortWire),
+    }
+
+    /// A record owned by a stream (TM-13a).
+    #[derive(Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[schemars(rename = "StreamClockRecord")]
+    pub(super) struct StreamWire {
+        /// The stream that owns the clock (TM-13a).
+        stream: ResourceId,
+        /// The SampleClock domain's id (TM-13a).
+        domain: ClockDomainId,
+        /// The root the clock divides (TM-3).
+        root: ClockDomainId,
+        /// Root ticks per sample (TM-13a).
+        root_ticks_per_tick: Rational,
+        /// The root tick of sample zero (TM-13b, TM-13e).
+        origin: TimePoint,
+        /// The root tick at which the clock stopped, on a rate change (TM-13c).
+        ended_at: Option<TimePoint>,
+        /// Samples per second, derived by TM-10.
+        nominal_rate: Rational,
+    }
+
+    /// A record owned by a component's out port (TM-13a).
+    #[derive(Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[schemars(rename = "PortClockRecord")]
+    pub(super) struct PortWire {
+        /// The out port that owns the clock (TM-13a).
+        port: PortRef,
+        /// The SampleClock domain's id (TM-13a).
+        domain: ClockDomainId,
+        /// The root the clock divides (TM-3).
+        root: ClockDomainId,
+        /// Root ticks per sample (TM-13a).
+        root_ticks_per_tick: Rational,
+        /// The root tick of sample zero (TM-13b, TM-13e).
+        origin: TimePoint,
+        /// The root tick at which the clock stopped: when its input's clock changed or ended or its component stopped (TM-13f).
+        ended_at: Option<TimePoint>,
+        /// Samples per second, derived by TM-10.
+        nominal_rate: Rational,
+    }
+
+    impl From<super::SampleClockRecord> for SampleClockRecord {
+        fn from(r: super::SampleClockRecord) -> Self {
+            let super::SampleClockRecord { owner, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate } = r;
+            match owner {
+                super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }),
+                super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }),
+            }
+        }
+    }
+
+    impl From<SampleClockRecord> for super::SampleClockRecord {
+        fn from(w: SampleClockRecord) -> Self {
+            match w {
+                SampleClockRecord::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }) => {
+                    Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }
+                }
+                SampleClockRecord::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }) => {
+                    Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }
+                }
+            }
+        }
+    }
 }
 
 /// A SampleClock whose id and ratio are fixed but whose origin is not yet known.
@@ -129,13 +252,13 @@ pub struct SampleClockRecord {
 /// first clock of a stream that exists then, and for a later one when its Provider
 /// declares it. TM-13b fixes a receive clock's origin at its first sample, TM-13e a
 /// transmit clock's, at `arm` for the first one.
-/// Only [`ClockRegistry::declare_sample_clock`] produces one.
+/// Only [`ClockRegistry::declare_sample_clock`] (a stream's) and [`ClockRegistry::declare_port_clock`] (a component's out port) produce one.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SampleClockHandle {
     id: ClockDomainId,
     root: ClockDomainId,
     root_ticks_per_tick: Rational,
-    stream: ResourceId,
+    owner: SampleClockOwner,
 }
 
 impl SampleClockHandle {
@@ -154,9 +277,19 @@ impl SampleClockHandle {
         self.root_ticks_per_tick
     }
 
-    /// The stream that owns the clock (TM-13a).
-    pub fn stream(&self) -> &ResourceId {
-        &self.stream
+    /// The stream or out port that owns the clock (TM-13a).
+    pub fn owner(&self) -> &SampleClockOwner {
+        &self.owner
+    }
+
+    /// The owning stream, or `None` for a port clock (TM-13a).
+    pub fn stream(&self) -> Option<&ResourceId> {
+        self.owner.stream()
+    }
+
+    /// The owning out port, or `None` for a stream clock (TM-13a).
+    pub fn port(&self) -> Option<&PortRef> {
+        self.owner.port()
     }
 }
 
@@ -290,6 +423,19 @@ impl ClockRegistry {
     ///
     /// Rule: TM-13a.
     pub fn declare_sample_clock(&self, stream: ResourceId, root: ClockDomainId, root_ticks_per_tick: Rational) -> Result<SampleClockHandle, TimeError> {
+        self.declare(SampleClockOwner::Stream(stream), root, root_ticks_per_tick)
+    }
+
+    /// Allocates a component out port's SampleClock: the same declaration as
+    /// [`Self::declare_sample_clock`] for a port owner. The Kernel never counts it in a lattice
+    /// or resolves a `SpecTime` on it (KC-15, KC-16).
+    ///
+    /// Rule: TM-13a.
+    pub fn declare_port_clock(&self, port: PortRef, root: ClockDomainId, root_ticks_per_tick: Rational) -> Result<SampleClockHandle, TimeError> {
+        self.declare(SampleClockOwner::Port(port), root, root_ticks_per_tick)
+    }
+
+    fn declare(&self, owner: SampleClockOwner, root: ClockDomainId, root_ticks_per_tick: Rational) -> Result<SampleClockHandle, TimeError> {
         if root_ticks_per_tick.exceeds(RATIO_TERM_CAP) {
             return Err(TimeError::LimitExceeded);
         }
@@ -302,7 +448,7 @@ impl ClockRegistry {
                 return Err(TimeError::NotARoot { id: root });
             }
         }
-        let handle = SampleClockHandle { id: self.allocate_id()?, root, root_ticks_per_tick, stream };
+        let handle = SampleClockHandle { id: self.allocate_id()?, root, root_ticks_per_tick, owner };
         // TM-12 (KA-2): the declaration is recorded, so that a SpecTime can resolve
         // against a receive clock that is registered only at its first sample.
         self.write().declared.push(handle.clone());
@@ -326,7 +472,7 @@ impl ClockRegistry {
         self.register(ClockDomain::derived(handle.id, handle.root, handle.root_ticks_per_tick, origin))?;
         let nominal_rate = self.nominal_rate(handle.id)?;
         self.write().records.push(SampleClockRecord {
-            stream: handle.stream.clone(),
+            owner: handle.owner.clone(),
             domain: handle.id,
             root: handle.root,
             root_ticks_per_tick: handle.root_ticks_per_tick,

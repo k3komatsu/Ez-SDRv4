@@ -682,7 +682,7 @@ pub fn past_t0(run: &mut Run, extra: i64) {
 /// Advances past the origin of the transmit clock the Session's transmit channel registered
 /// (RM-25; spec 22, VH-4), so that a burst sent then is on time.
 pub fn past_tx_origin(run: &mut Run) {
-    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream.path() == "usrp/tx/s0" && r.ended_at.is_none()).expect("a transmit clock");
+    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.path() == "usrp/tx/s0") && r.ended_at.is_none()).expect("a transmit clock");
     let _ = run.advance_to(TimePoint::new(clock.origin.domain(), clock.origin.ticks_in(clock.root).unwrap() + ms(1)));
 }
 
@@ -886,11 +886,11 @@ pub fn tx_clock_origin(manifest: &Manifest, nth: usize) -> i64 {
         .clocks
         .sample_clocks
         .iter()
-        .filter(|r| r.stream == ResourceId::parse("usrp/tx/s0").unwrap())
+        .filter(|r| r.stream() == Some(&ResourceId::parse("usrp/tx/s0").unwrap()))
         .nth(nth)
         .unwrap()
         .origin
-        .ticks_in(manifest.clocks.sample_clocks.iter().filter(|r| r.stream == ResourceId::parse("usrp/tx/s0").unwrap()).nth(nth).unwrap().root)
+        .ticks_in(manifest.clocks.sample_clocks.iter().filter(|r| r.stream() == Some(&ResourceId::parse("usrp/tx/s0").unwrap())).nth(nth).unwrap().root)
         .unwrap()
 }
 
@@ -1015,7 +1015,7 @@ pub fn b8_lead_trial(device: Arc<dyn Device>, lead_us: i64) -> Vec<String> {
     past_t0(&mut run, ms(1));
     past_tx_origin(&mut run);
     let (bytes, _) = waveform_of(&pn(100));
-    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream.to_string().ends_with("usrp/tx/s0") && r.ended_at.is_none()).unwrap();
+    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with("usrp/tx/s0")) && r.ended_at.is_none()).unwrap();
     let at = TimePoint::new(clock.domain, (run.now().ticks_in(clock.root).unwrap() + lead_us * 200 - clock.origin.ticks_in(clock.root).unwrap()).div_euclid(200) + 1);
     let _ = run.submit(verb("send", resource("radio/tx/s0"), Some(at), &[]), Some(&bytes));
     wait(&mut run, ms(100));
@@ -1209,7 +1209,7 @@ pub fn after_ticks(run: &Run, ticks: i64) -> TimePoint {
 
 /// The transmit sample `lead` root ticks from now, on the running transmit clock.
 pub fn tx_at(run: &Run, lead: i64) -> TimePoint {
-    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream.to_string().ends_with("usrp/tx/s0") && r.ended_at.is_none()).unwrap();
+    let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with("usrp/tx/s0")) && r.ended_at.is_none()).unwrap();
     let n = clock.root_ticks_per_tick.num() as i64;
     TimePoint::new(clock.domain, (run.now().ticks_in(clock.root).unwrap() + lead - clock.origin.ticks_in(clock.root).unwrap() + n - 1).div_euclid(n))
 }

@@ -238,7 +238,7 @@ impl Radio {
     }
 
     fn tx_domain(&self, world: &World) -> ClockDomainId {
-        world.clocks.sample_clock_records().iter().rev().find(|record| record.stream == rid(&format!("{}/tx/s0", self.id))).unwrap().domain
+        world.clocks.sample_clock_records().iter().rev().find(|record| record.stream() == Some(&rid(&format!("{}/tx/s0", self.id)))).unwrap().domain
     }
 
     /// Every received sample of channel `channel`, by sample index, in arrival order.

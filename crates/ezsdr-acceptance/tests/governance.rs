@@ -389,8 +389,8 @@ fn at_pattern(toks: &[Tok], i: usize, pattern: &[&str]) -> bool {
 }
 
 /// Files of `ezsdr-acceptance`'s tests that create no FakeDevice Run: Mock or stepped Runs, a Provider-direct rig, or this scan.
-const ACCEPTANCE_EXEMPT: [&str; 11] =
-    ["v58.rs", "v61.rs", "reactive.rs", "component_actions.rs", "pdu_path.rs", "parity.rs", "measurements.rs", "x3xx.rs", "o1_oracle.rs", "repeat_switch.rs", "governance.rs"];
+const ACCEPTANCE_EXEMPT: [&str; 12] =
+    ["v58.rs", "v61.rs", "reactive.rs", "component_actions.rs", "pdu_path.rs", "parity.rs", "measurements.rs", "x3xx.rs", "o1_oracle.rs", "repeat_switch.rs", "governance.rs", "stream_clock.rs"];
 const ACCEPTANCE_EXEMPT_DIRS: [&str; 2] = ["support/", "oracle/"];
 
 /// `(file, fn, reason)`: a `#[test]` fn that reads time itself. Most are Authority, `Direct`-rig or device tests with no Run; one drives a Run and

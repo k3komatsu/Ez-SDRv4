@@ -89,7 +89,7 @@
       "properties": {
         "continuity": {
           "default": [],
-          "description": "The continuity metadata of SC-30, in SampleClock order. There is more than\none whenever the capture spans a rate change (TM-13c) or a channel-count\nchange (SC-30a): each ends one map and starts the next (RS-40).",
+          "description": "The continuity metadata of SC-30, in SampleClock order. There is more than\none whenever the capture spans a rate change (TM-13c), a same-rate replacement\nof a component's output clock (TM-13f) or a channel-count change (SC-30a):\neach ends one map and starts the next (RS-40).",
           "items": {
             "$ref": "#/$defs/ContinuityMap"
           },
@@ -517,7 +517,7 @@
         },
         "sample_clocks": {
           "default": [],
-          "description": "One record per SampleClock, in order, per stream (TM-13d).",
+          "description": "One record per SampleClock, in order, per owner (TM-13d).",
           "items": {
             "$ref": "#/$defs/SampleClockRecord"
           },
@@ -1323,7 +1323,7 @@
       "properties": {
         "cause": {
           "$ref": "#/$defs/GapCause",
-          "description": "What the stream lost (SC-31)."
+          "description": "What the stream lost or left out (SC-31)."
         },
         "len": {
           "description": "Its extent in samples.",
@@ -1338,7 +1338,7 @@
           "type": "integer"
         },
         "lost": {
-          "description": "What the stream reported losing, when known (SC-13).",
+          "description": "What the stream reported losing (or, for `Omitted`, leaving out), when known (SC-13).",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1360,7 +1360,7 @@
       "type": "object"
     },
     "GapCause": {
-      "description": "What the **stream** lost. A closed, derived set (SC-31, decision S16).\n\nWhat the **link** lost is the separate `link_dropped` count, not a cause, so a\ndevice overflow inside an interval that also lost a block to the link is still\nreported as `OverflowRestart` with its sample count, beside a link-drop count of\none. Collapsing the two into a single cause loses the device's own diagnosis.",
+      "description": "What the **stream** lost or, for `Omitted`, left out on purpose. A closed, derived set (SC-31, decision S16).\n\nWhat the **link** lost is the separate `link_dropped` count, not a cause, so a\ndevice overflow inside an interval that also lost a block to the link is still\nreported as `OverflowRestart` with its sample count, beside a link-drop count of\none. Collapsing the two into a single cause loses the device's own diagnosis.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -1450,6 +1450,20 @@
           "required": [
             "kind",
             "stream_lost"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`GAP_BEFORE` with `OMITTED`, `lost` equal to the jump and no dropped block:\nsamples a producer deliberately did not emit (SC-31).",
+          "properties": {
+            "kind": {
+              "const": "omitted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         },
@@ -1795,6 +1809,56 @@
       "required": [
         "table",
         "severities"
+      ],
+      "type": "object"
+    },
+    "PortClockRecord": {
+      "additionalProperties": false,
+      "description": "A record owned by a component's out port (TM-13a).",
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/ClockDomainId",
+          "description": "The SampleClock domain's id (TM-13a)."
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimePoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The root tick at which the clock stopped: when its input's clock changed or ended or its component stopped (TM-13f)."
+        },
+        "nominal_rate": {
+          "$ref": "#/$defs/Rational",
+          "description": "Samples per second, derived by TM-10."
+        },
+        "origin": {
+          "$ref": "#/$defs/TimePoint",
+          "description": "The root tick of sample zero (TM-13b, TM-13e)."
+        },
+        "port": {
+          "$ref": "#/$defs/PortRef",
+          "description": "The out port that owns the clock (TM-13a)."
+        },
+        "root": {
+          "$ref": "#/$defs/ClockDomainId",
+          "description": "The root the clock divides (TM-3)."
+        },
+        "root_ticks_per_tick": {
+          "$ref": "#/$defs/Rational",
+          "description": "Root ticks per sample (TM-13a)."
+        }
+      },
+      "required": [
+        "port",
+        "domain",
+        "root",
+        "root_ticks_per_tick",
+        "origin",
+        "nominal_rate"
       ],
       "type": "object"
     },
@@ -2259,54 +2323,15 @@
       ]
     },
     "SampleClockRecord": {
-      "additionalProperties": false,
-      "description": "One SampleClock as the Manifest records it, one per clock, in order, per stream (TM-13d).",
-      "properties": {
-        "domain": {
-          "$ref": "#/$defs/ClockDomainId",
-          "description": "The SampleClock domain's id (TM-13a)."
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StreamClockRecord"
         },
-        "ended_at": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TimePoint"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The root tick at which the clock stopped, on a rate change (TM-13c)."
-        },
-        "nominal_rate": {
-          "$ref": "#/$defs/Rational",
-          "description": "Samples per second, derived by TM-10."
-        },
-        "origin": {
-          "$ref": "#/$defs/TimePoint",
-          "description": "The root tick of sample zero (TM-13b, TM-13e)."
-        },
-        "root": {
-          "$ref": "#/$defs/ClockDomainId",
-          "description": "The root the clock divides (TM-3)."
-        },
-        "root_ticks_per_tick": {
-          "$ref": "#/$defs/Rational",
-          "description": "Root ticks per sample (TM-13a)."
-        },
-        "stream": {
-          "$ref": "#/$defs/ResourceId",
-          "description": "The stream that owns the clock (TM-13a)."
+        {
+          "$ref": "#/$defs/PortClockRecord"
         }
-      },
-      "required": [
-        "stream",
-        "domain",
-        "root",
-        "root_ticks_per_tick",
-        "origin",
-        "nominal_rate"
       ],
-      "type": "object"
+      "description": "One SampleClock as the Manifest records it, one per clock, in order, per owner (TM-13d).\n\nThe JSON names exactly one owner: `stream` (a [`ResourceId`]) or `port` (a `{ component, port }`\npair); a document with both, neither or an unknown key is refused (TM-13a)."
     },
     "Scalar": {
       "anyOf": [
@@ -2702,6 +2727,56 @@
           "type": "object"
         }
       ]
+    },
+    "StreamClockRecord": {
+      "additionalProperties": false,
+      "description": "A record owned by a stream (TM-13a).",
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/ClockDomainId",
+          "description": "The SampleClock domain's id (TM-13a)."
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimePoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The root tick at which the clock stopped, on a rate change (TM-13c)."
+        },
+        "nominal_rate": {
+          "$ref": "#/$defs/Rational",
+          "description": "Samples per second, derived by TM-10."
+        },
+        "origin": {
+          "$ref": "#/$defs/TimePoint",
+          "description": "The root tick of sample zero (TM-13b, TM-13e)."
+        },
+        "root": {
+          "$ref": "#/$defs/ClockDomainId",
+          "description": "The root the clock divides (TM-3)."
+        },
+        "root_ticks_per_tick": {
+          "$ref": "#/$defs/Rational",
+          "description": "Root ticks per sample (TM-13a)."
+        },
+        "stream": {
+          "$ref": "#/$defs/ResourceId",
+          "description": "The stream that owns the clock (TM-13a)."
+        }
+      },
+      "required": [
+        "stream",
+        "domain",
+        "root",
+        "root_ticks_per_tick",
+        "origin",
+        "nominal_rate"
+      ],
+      "type": "object"
     },
     "Target": {
       "description": "What an Action addresses, in the Spec's own names and tagged by role: a resource\nwith a sub-path below it, an output, or a graph component. The Kernel resolves it\nper role (KC-23); a name the Spec does not declare in that role is refused.\n\nRule: RS-49, KC-23, SB-16.",

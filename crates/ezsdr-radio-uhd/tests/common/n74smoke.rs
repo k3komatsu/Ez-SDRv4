@@ -73,7 +73,7 @@ pub fn acks_in(rows: &Json, end_tick: i64) -> usize {
 /// The root tick of the Run's radio clock's origin (`offset_ticks` 0 of a schedule's `\"clock\": \"radio\"`): the origin of its receive stream's sample clock, the Run's start `t0`.
 fn radio_origin(manifest: &Manifest) -> i64 {
     let rx = ResourceId::parse("usrp/rx/s0").unwrap();
-    let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream == rx).expect("the Run has a receive sample clock");
+    let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream() == Some(&rx)).expect("the Run has a receive sample clock");
     clock.origin.ticks_in(clock.root).unwrap()
 }
 

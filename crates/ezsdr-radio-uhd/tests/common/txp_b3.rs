@@ -300,7 +300,7 @@ fn book_cycle(run: &mut Run, hz: f64, gain_db: f64) -> Result<(), String> {
 
 /// The receive SampleClocks the Run has registered: the Module registers one at a stream's first block (UR-17), so each restart whose successor delivered samples adds one.
 fn rx_clocks(run: &Run) -> usize {
-    run.sample_clocks().iter().filter(|clock| clock.stream.to_string().ends_with("usrp/rx/s0")).count()
+    run.sample_clocks().iter().filter(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0"))).count()
 }
 
 /// Notes the first cycle whose successor has delivered no samples: with `have` clocks beyond the first stream's, the cycles that succeeded should have added one each.
@@ -357,7 +357,7 @@ pub fn b3_trial_with(device: Arc<dyn Device>, plan: &B3Plan, before_check: impl 
     }
     measurement::await_tx(&mut run);
     measurement::start_repeat(&mut run, &bytes)?;
-    let has_rx_clock = |run: &Run| run.sample_clocks().iter().any(|clock| clock.stream.to_string().ends_with("usrp/rx/s0") && clock.ended_at.is_none());
+    let has_rx_clock = |run: &Run| run.sample_clocks().iter().any(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0")) && clock.ended_at.is_none());
     if !measurement::advance_until(&mut run, measurement::DEVICE_WAIT_MS, has_rx_clock) {
         return Err("no receive SampleClock after the repeat started".to_owned());
     }

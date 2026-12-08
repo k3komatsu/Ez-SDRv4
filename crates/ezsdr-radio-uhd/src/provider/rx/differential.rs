@@ -1231,7 +1231,7 @@ fn run(sequence: &Sequence, extra: &Extra) -> Observed {
     }
     let w = lock(&world);
     let records = core.clocks.sample_clock_records();
-    let rx_clocks: Vec<_> = records.iter().filter(|r| r.stream == core.rx_id).collect();
+    let rx_clocks: Vec<_> = records.iter().filter(|r| r.stream() == Some(&core.rx_id)).collect();
     let headers = lock(&link.0);
     let rec = lock(&core.rec);
     let final_plan = lock(&core.streams).line(booked_stream(Dir::Rx)).map(|line| line.plan.clone()).unwrap_or_default();

@@ -701,7 +701,8 @@ fn s9_extract(
     }
     // D1: the successor's clock is the usrp/rx/s0 record whose origin is the booked instant; the link recorded the block it published first.
     if let Some(origin) = successor_origin
-        && let Some(clock) = manifest.clocks.sample_clocks.iter().find(|clock| clock.stream.to_string().ends_with("usrp/rx/s0") && clock.origin.ticks_in(clock.root).ok() == Some(origin))
+        && let Some(clock) =
+            manifest.clocks.sample_clocks.iter().find(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0")) && clock.origin.ticks_in(clock.root).ok() == Some(origin))
     {
         trial.first_block = seen.lock().unwrap().get(&clock.domain).copied();
     }

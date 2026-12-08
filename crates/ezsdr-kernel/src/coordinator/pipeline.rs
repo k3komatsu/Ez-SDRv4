@@ -739,11 +739,11 @@ impl RunHandle {
                 return false;
             }
         };
-        // KG-7: T0 is a sample instant of every declared stream, the first multiple of
+        // KG-7: T0 is a sample instant of every declared stream (a component's port clock is not one: KC-15), the first multiple of
         // the least common multiple of their ratios' numerators at or after now + lead.
         let mut lattice: u64 = 1;
         for clock in self.shared.ctx.clocks.declared_sample_clocks() {
-            if clock.root() != self.shared.primary {
+            if clock.root() != self.shared.primary || clock.stream().is_none() {
                 continue;
             }
             let n = clock.root_ticks_per_tick().num();
@@ -782,8 +782,8 @@ impl RunHandle {
                 self.fail(Stage::Arm, format!("KC-16: entry {i}: clock {} is no Spec resource", entry.at.clock));
                 return None;
             };
-            let streams: Vec<_> = self.shared.ctx.clocks.declared_sample_clocks().into_iter().filter(|clock| clock.stream().is_within(node)).collect();
-            let clock = rewritten.as_ref().and_then(|(node, _, _)| node.as_ref()).and_then(|node| streams.iter().find(|clock| clock.stream() == node).cloned());
+            let streams: Vec<_> = self.shared.ctx.clocks.declared_sample_clocks().into_iter().filter(|clock| clock.stream().is_some_and(|s| s.is_within(node))).collect();
+            let clock = rewritten.as_ref().and_then(|(node, _, _)| node.as_ref()).and_then(|node| streams.iter().find(|clock| clock.stream() == Some(node)).cloned());
             let clock = clock.or_else(|| {
                 let first = streams.first()?;
                 streams.iter().all(|clock| clock.root_ticks_per_tick() == first.root_ticks_per_tick()).then_some(first.clone())

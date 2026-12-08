@@ -21,11 +21,84 @@
       ],
       "type": "object"
     },
+    "Ident": {
+      "description": "A name inside one document, matching `^[a-z][a-z0-9_]*$`.\n\nNames are compared as bytes; there is no case folding and no Unicode\nnormalisation, so the canonical form of OV-15 stays byte-comparable.\n\nRule: SB-1.",
+      "type": "string"
+    },
     "NodeId": {
       "description": "A node in the (future) multi-host deployment. `0` (the local node) is the only legal value in v4.0.\n\nRule: X7 (`00-overview.md`); it qualifies every id of TM-11, SC-6, SB-3 and MA-38.",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "PortClockRecord": {
+      "additionalProperties": false,
+      "description": "A record owned by a component's out port (TM-13a).",
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/ClockDomainId",
+          "description": "The SampleClock domain's id (TM-13a)."
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimePoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The root tick at which the clock stopped: when its input's clock changed or ended or its component stopped (TM-13f)."
+        },
+        "nominal_rate": {
+          "$ref": "#/$defs/Rational",
+          "description": "Samples per second, derived by TM-10."
+        },
+        "origin": {
+          "$ref": "#/$defs/TimePoint",
+          "description": "The root tick of sample zero (TM-13b, TM-13e)."
+        },
+        "port": {
+          "$ref": "#/$defs/PortRef",
+          "description": "The out port that owns the clock (TM-13a)."
+        },
+        "root": {
+          "$ref": "#/$defs/ClockDomainId",
+          "description": "The root the clock divides (TM-3)."
+        },
+        "root_ticks_per_tick": {
+          "$ref": "#/$defs/Rational",
+          "description": "Root ticks per sample (TM-13a)."
+        }
+      },
+      "required": [
+        "port",
+        "domain",
+        "root",
+        "root_ticks_per_tick",
+        "origin",
+        "nominal_rate"
+      ],
+      "type": "object"
+    },
+    "PortRef": {
+      "additionalProperties": false,
+      "description": "Names one port of one component instance (SC-1).",
+      "properties": {
+        "component": {
+          "$ref": "#/$defs/Ident",
+          "description": "The component, Spec resource or output the port belongs to (SB-15, SB-22a)."
+        },
+        "port": {
+          "$ref": "#/$defs/Ident",
+          "description": "The port name on that component (SC-1)."
+        }
+      },
+      "required": [
+        "component",
+        "port"
+      ],
+      "type": "object"
     },
     "Rational": {
       "additionalProperties": false,
@@ -67,6 +140,56 @@
       ],
       "type": "object"
     },
+    "StreamClockRecord": {
+      "additionalProperties": false,
+      "description": "A record owned by a stream (TM-13a).",
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/ClockDomainId",
+          "description": "The SampleClock domain's id (TM-13a)."
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimePoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The root tick at which the clock stopped, on a rate change (TM-13c)."
+        },
+        "nominal_rate": {
+          "$ref": "#/$defs/Rational",
+          "description": "Samples per second, derived by TM-10."
+        },
+        "origin": {
+          "$ref": "#/$defs/TimePoint",
+          "description": "The root tick of sample zero (TM-13b, TM-13e)."
+        },
+        "root": {
+          "$ref": "#/$defs/ClockDomainId",
+          "description": "The root the clock divides (TM-3)."
+        },
+        "root_ticks_per_tick": {
+          "$ref": "#/$defs/Rational",
+          "description": "Root ticks per sample (TM-13a)."
+        },
+        "stream": {
+          "$ref": "#/$defs/ResourceId",
+          "description": "The stream that owns the clock (TM-13a)."
+        }
+      },
+      "required": [
+        "stream",
+        "domain",
+        "root",
+        "root_ticks_per_tick",
+        "origin",
+        "nominal_rate"
+      ],
+      "type": "object"
+    },
     "TimePoint": {
       "additionalProperties": false,
       "description": "An instant: integer ticks in a named clock domain. Never floating-point seconds.\n\nThere is deliberately no `PartialOrd`: two points of different domains cannot be\ncompared at all, and `a < b` silently answering `false` is the bug class this\nmodel exists to prevent (decision T3).\n\nRule: TM-1, TM-6.",
@@ -89,53 +212,14 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "description": "One SampleClock as the Manifest records it, one per clock, in order, per stream (TM-13d).",
-  "properties": {
-    "domain": {
-      "$ref": "#/$defs/ClockDomainId",
-      "description": "The SampleClock domain's id (TM-13a)."
+  "anyOf": [
+    {
+      "$ref": "#/$defs/StreamClockRecord"
     },
-    "ended_at": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/TimePoint"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "The root tick at which the clock stopped, on a rate change (TM-13c)."
-    },
-    "nominal_rate": {
-      "$ref": "#/$defs/Rational",
-      "description": "Samples per second, derived by TM-10."
-    },
-    "origin": {
-      "$ref": "#/$defs/TimePoint",
-      "description": "The root tick of sample zero (TM-13b, TM-13e)."
-    },
-    "root": {
-      "$ref": "#/$defs/ClockDomainId",
-      "description": "The root the clock divides (TM-3)."
-    },
-    "root_ticks_per_tick": {
-      "$ref": "#/$defs/Rational",
-      "description": "Root ticks per sample (TM-13a)."
-    },
-    "stream": {
-      "$ref": "#/$defs/ResourceId",
-      "description": "The stream that owns the clock (TM-13a)."
+    {
+      "$ref": "#/$defs/PortClockRecord"
     }
-  },
-  "required": [
-    "stream",
-    "domain",
-    "root",
-    "root_ticks_per_tick",
-    "origin",
-    "nominal_rate"
   ],
-  "title": "SampleClockRecord",
-  "type": "object"
+  "description": "One SampleClock as the Manifest records it, one per clock, in order, per owner (TM-13d).\n\nThe JSON names exactly one owner: `stream` (a [`ResourceId`]) or `port` (a `{ component, port }`\npair); a document with both, neither or an unknown key is refused (TM-13a).",
+  "title": "SampleClockRecord"
 }

@@ -94,8 +94,10 @@ impl BlockFlags {
     pub const END_OF_BURST: BlockFlags = BlockFlags(0x0040);
     /// The gap is samples the device discarded to keep its channels aligned (SC-13, SC-31).
     pub const ALIGNMENT: BlockFlags = BlockFlags(0x0080);
-    /// Bits 8–15, which must be zero (SC-10).
-    pub const RESERVED: BlockFlags = BlockFlags(0xFF00);
+    /// Receive only: the gap is samples a producer deliberately did not emit (SC-13, SC-31). Implies `GAP_BEFORE`.
+    pub const OMITTED: BlockFlags = BlockFlags(0x0100);
+    /// Bits 9–15, which must be zero (SC-10).
+    pub const RESERVED: BlockFlags = BlockFlags(0xFE00);
     /// No flags set: the fast path one-to-one propagation relies on (SC-17).
     pub const NONE: BlockFlags = BlockFlags(0);
 
@@ -229,7 +231,7 @@ impl SampleBlock {
             return Err(bad("a valid bit is set at or above `channels`"));
         }
         if f.intersects(BlockFlags::RESERVED) {
-            return Err(bad("a reserved flag bit (8..15) is set"));
+            return Err(bad("a reserved flag bit (9..15) is set"));
         }
         if f.contains(BlockFlags::PARTIAL_CHANNELS) {
             return Err(bad("PARTIAL_CHANNELS is derived by the constructor, never supplied"));
@@ -241,8 +243,8 @@ impl SampleBlock {
             }
             _ => {}
         }
-        if f.intersects(BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT) && !f.contains(BlockFlags::GAP_BEFORE) {
-            return Err(bad("RESTARTED, SEQ_DISCONTINUITY or ALIGNMENT implies GAP_BEFORE"));
+        if f.intersects(BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY | BlockFlags::ALIGNMENT | BlockFlags::OMITTED) && !f.contains(BlockFlags::GAP_BEFORE) {
+            return Err(bad("RESTARTED, SEQ_DISCONTINUITY, ALIGNMENT or OMITTED implies GAP_BEFORE"));
         }
         if f.intersects(BlockFlags::START_OF_BURST | BlockFlags::END_OF_BURST) && f.intersects(BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED | BlockFlags::SEQ_DISCONTINUITY) {
             return Err(bad("a burst flag never accompanies GAP_BEFORE, RESTARTED or SEQ_DISCONTINUITY"));

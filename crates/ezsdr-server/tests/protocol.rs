@@ -2638,7 +2638,7 @@ fn ea_07_a_mock_with_two_devices_runs_a_session() {
     ok(handle(&mut server, Request::Advance { to: None, by: Some(Duration::new(now.domain(), 60_000_000)) }, Vec::new()));
     let (manifest, _) = finish(&mut server);
     // Stream 1 ran: its SampleClock is registered with its first block (RM-25), and its segment holds c1 alone.
-    let streams: Vec<&str> = manifest.clocks.sample_clocks.iter().map(|record| record.stream.path()).collect();
+    let streams: Vec<&str> = manifest.clocks.sample_clocks.iter().filter_map(|record| Some(record.stream()?.path())).collect();
     assert_eq!(streams, ["radio/rx/s0", "radio/rx/s1"]);
     let radio = EventSource::Node { node: ResourceId::parse("radio").unwrap() };
     let segments = manifest.section(&radio, "ezsdr.radio.mock.segments").expect("the Mock's segments section").as_array().unwrap();

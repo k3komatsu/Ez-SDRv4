@@ -166,7 +166,7 @@ The resulting data must expose whether samples are valid.
 These are derived from the Stream Contract flags (§23), never assembled separately:
 
 ```text
-ContinuityMap   valid ranges and gaps per channel, derived from GAP_BEFORE / RESTARTED / valid masks
+ContinuityMap   valid ranges and gaps per channel, derived from GAP_BEFORE / RESTARTED / OMITTED / valid masks
 ValidityMap     per-channel validity over the whole artifact
 Gap             { start_time, lost: optional count, cause }   cause from a closed set, derived from the flags
 ```

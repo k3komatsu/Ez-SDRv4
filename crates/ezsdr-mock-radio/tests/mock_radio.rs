@@ -85,7 +85,7 @@ fn tx_harness(profile: &str) -> Harness {
 }
 
 fn tx_domain(harness: &Harness) -> ClockDomainId {
-    harness.clocks.sample_clock_records().iter().rev().find(|record| record.stream == rid("mock/tx/s0")).unwrap().domain
+    harness.clocks.sample_clock_records().iter().rev().find(|record| record.stream() == Some(&rid("mock/tx/s0"))).unwrap().domain
 }
 
 /// The `x3xx` selector both Mock bindings carry: a UBX in slot A and slot B, both
@@ -1036,18 +1036,18 @@ fn mr_11_start_cases() {
     harness.mock.start(Some(TimePoint::new(ROOT, 2_000_000_000))).unwrap();
     // RM-25: the receive segment begins at T0, its SampleClock registered at its first block,
     // published once its last sample, at 2 ms, has passed.
-    assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream != rid("mock/rx/s0")));
+    assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream() != Some(&rid("mock/rx/s0"))));
     harness.step(2_001_999_000).unwrap();
-    assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream != rid("mock/rx/s0")));
+    assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream() != Some(&rid("mock/rx/s0"))));
     harness.step(2_002_000_001).unwrap();
     let clocks = harness.clocks.sample_clock_records();
-    assert_eq!(clocks.iter().find(|record| record.stream == rid("mock/rx/s0")).unwrap().origin, TimePoint::new(ROOT, 2_000_000_000));
-    assert_eq!(clocks.iter().find(|record| record.stream == rid("mock/tx/s0")).unwrap().origin, TimePoint::new(ROOT, 0));
+    assert_eq!(clocks.iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).unwrap().origin, TimePoint::new(ROOT, 2_000_000_000));
+    assert_eq!(clocks.iter().find(|record| record.stream() == Some(&rid("mock/tx/s0"))).unwrap().origin, TimePoint::new(ROOT, 0));
     let mut no_link = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &[], &[], None);
     no_link.mock.arm().unwrap();
-    assert_eq!(no_link.clocks.sample_clock_records().iter().map(|record| record.stream.path()).collect::<Vec<_>>(), ["mock/tx/s0"]);
+    assert_eq!(no_link.clocks.sample_clock_records().iter().filter_map(|record| Some(record.stream()?.path())).collect::<Vec<_>>(), ["mock/tx/s0"]);
     no_link.mock.start(Some(TimePoint::new(ROOT, 2_000_000_000))).unwrap();
-    assert_eq!(no_link.clocks.sample_clock_records().iter().map(|record| record.stream.path()).collect::<Vec<_>>(), ["mock/tx/s0"]);
+    assert_eq!(no_link.clocks.sample_clock_records().iter().filter_map(|record| Some(record.stream()?.path())).collect::<Vec<_>>(), ["mock/tx/s0"]);
 }
 
 #[test]
@@ -1060,7 +1060,7 @@ fn mr_05_a_layout_without_receive_channels_opens_no_receive_stream() {
     harness.mock.arm().unwrap();
     harness.mock.start(Some(TimePoint::new(ROOT, 2_000_000_000))).unwrap();
     harness.step(2_002_000_001).unwrap();
-    assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream != rid("mock/rx/s0")));
+    assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream() != Some(&rid("mock/rx/s0"))));
 }
 
 #[test]
@@ -1441,7 +1441,7 @@ fn mr_16_s2_a_booking_at_or_one_after_a_finite_burst_s_end_is_refused() {
 fn mr_16_a_burst_time_that_does_not_fit_the_clock_is_refused_with_its_id_and_the_run_goes_on() {
     let mut harness = tx_harness("ideal");
     harness.arm_start(0).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().rev().find(|record| record.stream == rid("mock/tx/s0")).unwrap();
+    let record = harness.clocks.sample_clock_records().into_iter().rev().find(|record| record.stream() == Some(&rid("mock/tx/s0"))).unwrap();
     let (domain, origin, ratio) = (record.domain, record.origin.ticks_in(record.root).unwrap(), record.root_ticks_per_tick);
     // The last sample whose instant fits an i64: a burst of 4 starts there and its end does not.
     let last = i64::try_from((i128::from(i64::MAX) - i128::from(origin)) * i128::from(ratio.den()) / i128::from(ratio.num())).unwrap();
@@ -1771,7 +1771,7 @@ fn mr_17_tx_front_is_per_stream() {
     let mut harness = Harness::new("x3xx", &constraints, &[], &[], None);
     harness.arm_start(t0).unwrap();
     let domain0 = tx_domain(&harness);
-    let domain1 = harness.clocks.sample_clock_records().iter().find(|record| record.stream == rid("mock/tx/s1")).unwrap().domain;
+    let domain1 = harness.clocks.sample_clock_records().iter().find(|record| record.stream() == Some(&rid("mock/tx/s1"))).unwrap().domain;
     harness.actions.push(tx_action(domain0, 2_004_000, 2_000, true, LatePolicy::DropAndFlag));
     harness.step(t0).unwrap();
     let mut b = tx_action(domain1, 2_003_000, 2_000, false, LatePolicy::DropAndFlag);
@@ -2051,7 +2051,7 @@ fn mr_16_a_switch_whose_boundary_does_not_fit_a_clock_of_one_tick_a_sample_is_re
     .unwrap();
     let t0 = 400_000_000;
     harness.arm_start(t0).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().rev().find(|record| record.stream == rid("mock/tx/s0")).unwrap();
+    let record = harness.clocks.sample_clock_records().into_iter().rev().find(|record| record.stream() == Some(&rid("mock/tx/s0"))).unwrap();
     assert_eq!((record.root_ticks_per_tick.num(), record.root_ticks_per_tick.den()), (1, 1), "one root tick a sample");
     let domain = record.domain;
     let start = t0 + 800_000;
@@ -2452,7 +2452,7 @@ fn mr_09_the_transmit_clock_starts_on_its_lattice() {
     let mut harness = tx_harness("ideal");
     harness.auth.advance_to(TimePoint::new(ROOT, 7)).unwrap();
     harness.mock.arm().unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|r| r.stream == rid("mock/tx/s0")).unwrap();
+    let record = harness.clocks.sample_clock_records().into_iter().find(|r| r.stream() == Some(&rid("mock/tx/s0"))).unwrap();
     assert_eq!(record.origin, TimePoint::new(ROOT, 1_000));
 }
 
@@ -2568,7 +2568,7 @@ fn mr_19_each_receive_segment_raises_its_own_event() {
     harness.actions.push(start_rx("mock/rx/s0", None));
     harness.step(2_010_000_000).unwrap();
     harness.step(2_030_000_000).unwrap();
-    let records: Vec<_> = harness.clocks.sample_clock_records().into_iter().filter(|record| record.stream == rid("mock/rx/s0")).collect();
+    let records: Vec<_> = harness.clocks.sample_clock_records().into_iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).collect();
     assert_eq!(records.len(), 2, "the stopped clock and its successor's");
     assert_ne!(records[0].domain, records[1].domain);
     let events = drain_ring(&harness);
@@ -2594,7 +2594,7 @@ fn mr_19_a_stop_inside_a_stretch_makes_no_event_and_counts_to_the_cut() {
         harness.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
         harness.step(2_000_000_000 + cut * 1_000).unwrap();
         harness.step(2_200_000_000).unwrap();
-        let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+        let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
         assert_eq!(record.ended_at.map(|end| end.ticks_in(ROOT).unwrap()), Some(2_000_000_000 + cut * 1_000), "the clock ends at the cut");
         assert_eq!(stat(&harness, "rx_link_discarded_samples"), discarded, "the discarded span to the cut");
         assert_eq!(stat(&harness, "rx_blocks"), 1);
@@ -2690,7 +2690,7 @@ fn mr_19_an_abort_in_a_stretch_cuts_at_its_first_sample() {
     harness.step(2_005_999_001).unwrap();
     assert_eq!(harness.link.as_ref().unwrap().queued(), 1, "the link holds block 0");
     harness.mock.stop(StopMode::Abort).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(record.ended_at.map(|end| end.ticks_in(ROOT).unwrap()), Some(2_002_000_000), "the abort cuts at a = 2 000, not after the stretch");
     assert_eq!(stat(&harness, "rx_link_discarded_samples"), 4_000, "Q3: the two discarded blocks before the cut are not retracted");
     assert_eq!(stat(&harness, "rx_blocks"), 1);
@@ -2785,7 +2785,7 @@ fn mr_19_an_abort_after_a_fault_and_a_discard_counts_the_device_loss_to_its_cut(
     harness.step(2_000_000_000 + (1_000 + gap + 2_999) * 1_000 + 1).unwrap();
     assert_eq!(stat(&harness, "rx_link_discarded_samples"), 2_000, "the restart block was discarded");
     harness.mock.stop(StopMode::Abort).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(record.ended_at.map(|end| end.ticks_in(ROOT).unwrap()), Some(2_001_000_000), "the abort cuts at the first sample no accepted block carries");
     let events = drain_ring(&harness);
     assert!(overflows(&events).is_empty(), "the loss lies past the cut: {events:?}");
@@ -2822,7 +2822,7 @@ fn mr_19_a_fault_inside_a_stretch_then_a_stop_reports_the_device_loss_to_the_cut
     );
     assert_eq!(stat(&harness, "rx_link_discarded_samples"), 8_000);
     assert_eq!(stat(&harness, "rx_blocks"), 1);
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(record.ended_at.map(|end| end.ticks_in(ROOT).unwrap()), Some(2_030_000_000));
 }
 
@@ -2835,7 +2835,7 @@ fn mr_19_a_refused_first_block_registers_the_clock_and_the_first_accepted_block_
     harness.link.as_ref().unwrap().prefill();
     harness.arm_start(2_000_000_000).unwrap();
     harness.step(2_001_999_001).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the refused first block registered the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the refused first block registered the receive clock");
     assert_eq!(harness.link.as_ref().unwrap().queued(), 1, "the pre-filled link held it, and stays full");
     assert_eq!(stat(&harness, "rx_link_discarded_samples"), 2_000);
     assert!(harness.link.as_ref().unwrap().receive().is_some(), "the pre-fill, not a block");
@@ -2863,7 +2863,7 @@ fn mr_19_a_refused_first_block_registers_the_clock_and_the_first_accepted_block_
     assert!(received(&harness).is_empty(), "a capacity-0 link accepts no block");
     harness.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
     harness.step(2_020_000_000).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(record.ended_at.map(|end| end.ticks_in(ROOT).unwrap()), Some(2_020_000_000), "the clock ends at the cut");
     assert_eq!(stat(&harness, "rx_link_discarded_samples"), 20_000);
     assert_eq!(stat(&harness, "rx_blocks"), 0);
@@ -2883,7 +2883,7 @@ fn mr_19_a_tail_after_a_refused_first_block_is_timed_in_the_registered_clock() {
     let mut harness = Harness::new("x3xx", &[], &[], &env, Some((BackPressure::Block, 0)));
     harness.arm_start(2_000_000_000).unwrap();
     harness.step(2_001_999_001).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the refused first block registered the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the refused first block registered the receive clock");
     harness.step(2_005_000_000).unwrap();
     assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap))], "k_f = 5 000");
     assert_eq!(stat(&harness, "rx_link_discarded_samples"), 5_000, "[0, 5000) discarded before the fault");
@@ -2894,7 +2894,7 @@ fn mr_19_a_tail_after_a_refused_first_block_is_timed_in_the_registered_clock() {
         [(TimePoint::new(record.domain, 5_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 15_000 })],
         "the device loss to the cut (20 000 - 5 000), in the registered clock"
     );
-    let ended = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let ended = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(ended.ended_at.map(|end| end.ticks_in(ROOT).unwrap()), Some(2_020_000_000));
 }
 
@@ -2912,7 +2912,7 @@ fn mr_37_pending_reports_keep_the_first_sample_the_causes_and_the_gaps() {
     harness.step(2_001_999_001).unwrap();
     harness.step(2_141_999_001).unwrap();
     harness.step(2_281_999_001).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     harness.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
     harness.step(2_300_000_000).unwrap();
     assert_eq!(stat(&harness, "rx_link_discarded_samples"), 300_000, "every block to the cut, 2000 at a time");
@@ -2981,13 +2981,16 @@ fn mr_19_an_abort_at_a_refused_first_block_ends_its_clock_at_the_origin() {
     // cutting it at its origin ends that clock and the segment's row there. Catches: the `None`
     // arm does not end the registered clock (ended_at stays None).
     let check = |harness: &Harness, rx_blocks: i64| {
-        let record = harness.clocks.sample_clock_records().into_iter().rfind(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+        let record = harness.clocks.sample_clock_records().into_iter().rfind(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
         assert_eq!(record.ended_at, Some(record.origin), "the clock ends at the segment's origin");
         let rows = harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().unwrap().clone();
         let row = rows.iter().rev().find(|row| row["direction"] == "rx" && row["stream"] == 0).expect("the segment's row");
         assert_eq!(row["ended_at"], serde_json::to_value(record.origin).unwrap(), "the segment's row ends at the origin too");
         assert!(rx_tails(harness).is_empty(), "a loss of 0 before the cut produces no event");
-        assert!(harness.clocks.sample_clock_records().iter().filter(|record| record.stream == rid("mock/rx/s0")).all(|record| record.ended_at.is_some()), "every clock of the stream is ended");
+        assert!(
+            harness.clocks.sample_clock_records().iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).all(|record| record.ended_at.is_some()),
+            "every clock of the stream is ended"
+        );
         assert_eq!(harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.stats").unwrap()]["rx_blocks"], serde_json::json!(rx_blocks));
     };
     // Case "capacity 0": block 0 [0, 2 000) is refused and registers the clock; `undelivered`
@@ -2996,7 +2999,7 @@ fn mr_19_an_abort_at_a_refused_first_block_ends_its_clock_at_the_origin() {
     harness.arm_start(2_000_000_000).unwrap();
     harness.step(2_001_999_001).unwrap();
     assert_eq!(harness.link.as_ref().unwrap().queued(), 0, "a capacity-0 link refuses every block");
-    let records: Vec<_> = harness.clocks.sample_clock_records().into_iter().filter(|record| record.stream == rid("mock/rx/s0")).collect();
+    let records: Vec<_> = harness.clocks.sample_clock_records().into_iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).collect();
     assert_eq!(records.len(), 1, "the refused first block registered the receive clock");
     assert!(records[0].ended_at.is_none(), "the clock is not ended before the abort");
     harness.mock.stop(StopMode::Abort).unwrap();
@@ -3014,7 +3017,7 @@ fn mr_19_an_abort_at_a_refused_first_block_ends_its_clock_at_the_origin() {
     harness.actions.push(start_rx("mock/rx/s0", None));
     harness.step(2_010_000_000).unwrap();
     harness.step(2_030_000_000).unwrap();
-    let records: Vec<_> = harness.clocks.sample_clock_records().into_iter().filter(|record| record.stream == rid("mock/rx/s0")).collect();
+    let records: Vec<_> = harness.clocks.sample_clock_records().into_iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).collect();
     assert_eq!(records.len(), 2, "the stopped clock and the successor's");
     assert!(records[1].ended_at.is_none(), "the refused first block of the successor registered its clock");
     let first_end = records[0].ended_at.expect("the stopped clock ended").ticks_in(records[0].root).unwrap();
@@ -3044,7 +3047,7 @@ fn mr_20_a_loss_inside_a_stretch_keeps_the_count_and_makes_no_tail() {
     harness.step(2_003_999_001).unwrap();
     let error = harness.step(2_006_000_000).unwrap_err();
     assert_eq!(error.kind, ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost, "the loss ends the device");
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(record.ended_at.map(|end| end.ticks_in(ROOT).unwrap()), Some(2_006_000_000), "the clock ends at the loss");
     assert_eq!(stat(&harness, "rx_link_discarded_samples"), 4_000, "the discards up to the loss");
     assert_eq!(stat(&harness, "rx_blocks"), 1);
@@ -3103,7 +3106,7 @@ fn mr_20_faults_fire_at_their_instants() {
     let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
     assert_eq!(events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).count(), 1);
     let overflow = events.iter().find(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).unwrap();
-    let rx_domain = harness.clocks.sample_clock_records().iter().find(|record| record.stream == rid("mock/rx/s0")).unwrap().domain;
+    let rx_domain = harness.clocks.sample_clock_records().iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).unwrap().domain;
     assert_eq!(overflow.source, node_src("mock/rx/s0"));
     assert_eq!(overflow.time, TimePoint::new(rx_domain, 1_000));
     let faults = &harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.faults").unwrap()];
@@ -3149,7 +3152,7 @@ fn mr_20_faults_fire_at_their_instants() {
 
     let mut failed_start =
         Harness::new_with_options("x3xx", &[], &[], &pre_start_env, Some((BackPressure::DropOldest, 8)), ExecutionClass::Simulation, Rational::new(2_000_000_000, 1).unwrap(), 0, "rx0").unwrap();
-    let rx_handle = failed_start.clocks.declared_sample_clocks().into_iter().find(|handle| *handle.stream() == rid("mock/rx/s0")).unwrap();
+    let rx_handle = failed_start.clocks.declared_sample_clocks().into_iter().find(|handle| handle.stream() == Some(&rid("mock/rx/s0"))).unwrap();
     failed_start.clocks.register_sample_clock(&rx_handle, 0).unwrap();
     failed_start.mock.arm().unwrap();
     // RM-25: the receive clock is registered at its first block, so the clash is found then.
@@ -3310,7 +3313,7 @@ fn mr_20a_the_overflow_comes_with_the_block_that_carries_it() {
     assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap_samples()))]);
 
     harness.step(2_000_000_000 + gap_ns() + 10_000_000).unwrap();
-    let rx_domain = harness.clocks.sample_clock_records().iter().find(|record| record.stream == rid("mock/rx/s0")).unwrap().domain;
+    let rx_domain = harness.clocks.sample_clock_records().iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).unwrap().domain;
     assert_eq!(rx_overflows(&harness), [(TimePoint::new(rx_domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: gap_samples() as u64 })]);
     assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap_samples()))]);
     let headers = received(&harness);
@@ -3714,7 +3717,7 @@ fn mr_21_a_restart_booked_after_an_overrun_starts_at_its_origin() {
     let faults = fault_rows(&harness, "rx_overflow");
     assert_eq!(faults.len(), 1, "the overrun fired: {faults:?}");
     assert_eq!(faults[0], (serde_json::json!(true), serde_json::json!(gap_samples())));
-    let records: Vec<_> = harness.clocks.sample_clock_records().into_iter().filter(|record| record.stream == rid("mock/rx/s0")).collect();
+    let records: Vec<_> = harness.clocks.sample_clock_records().into_iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).collect();
     assert_eq!(records.len(), 2, "the old clock and the new one: {records:?}");
     let cut = records[0].ended_at.expect("the stopped clock ended").ticks_in(records[0].root).unwrap();
     assert_eq!(cut, 2_010_000_000, "the Stop is handled in the step that ends at 2.010 s");
@@ -3759,7 +3762,7 @@ fn mr_25_a_stop_cuts_at_its_instant() {
                 .clocks
                 .sample_clock_records()
                 .into_iter()
-                .filter(|record| record.stream == rid("mock/rx/s0"))
+                .filter(|record| record.stream() == Some(&rid("mock/rx/s0")))
                 .map(|record| (record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())))
                 .collect();
             assert_eq!(clocks, [(t0, Some(t0 + cut * period))], "{profile}, {how}");
@@ -3900,7 +3903,7 @@ fn mr_21_a_stop_after_the_restart_block_began_emits_one_event_with_the_block_and
     let shape: Vec<_> = headers.iter().map(|header| (header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap(), header.len, header.lost, header.flags)).collect();
     assert_eq!(shape, [(0, 1_000, None, BlockFlags::NONE), (kg, 500, Some(gap as u64), BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED)]);
     assert!(headers.iter().all(|header| header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap() < cut), "nothing after the cut");
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (2_000_000_000, Some(2_000_000_000 + cut * 1_000)));
     assert_eq!(rx_tails(&harness), [(TimePoint::new(record.domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: gap as u64 })]);
     assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap))]);
@@ -3925,7 +3928,7 @@ fn mr_25_an_abort_in_a_gap_cuts_at_the_first_undelivered_sample() {
     assert!(received(&harness).is_empty(), "no block after the first was received");
     harness.mock.stop(StopMode::Abort).unwrap();
     harness.step(2_030_000_000).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (2_000_000_000, Some(2_001_000_000)), "the abort cuts at k_f = 1 000, not at k_g");
     assert!(rx_tails(&harness).is_empty(), "a loss of 0 produces none");
     assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap))], "the row keeps what the fault injected");
@@ -3953,7 +3956,7 @@ fn mr_25_an_abort_in_a_gap_cuts_at_the_first_undelivered_sample() {
     assert!(received(&harness).is_empty(), "no block after the first was received");
     harness.mock.stop(StopMode::Abort).unwrap();
     harness.step(2_030_000_000).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(
         (record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())),
         (2_000_000_000, Some(2_001_000_000)),
@@ -3992,7 +3995,7 @@ fn mr_20_a_loss_in_a_gap_emits_the_tail_to_the_loss() {
         harness.auth.advance_to(TimePoint::new(ROOT, 2_000_000)).unwrap();
         harness.mock.stop(StopMode::Orderly).unwrap();
         assert!(received(&harness).is_empty(), "no block after the prefix");
-        let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+        let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
         assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (0, Some(1_100_000)), "the clock ends at the loss");
         let events = harness.events.drain(TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
         let tails: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
@@ -4023,7 +4026,7 @@ fn mr_20_a_loss_in_a_gap_emits_the_tail_to_the_loss() {
         let error = harness.step(2_006_000_000).unwrap_err();
         assert_eq!(error.kind, ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost);
         assert!(received(&harness).is_empty(), "no block after the prefix");
-        let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+        let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
         assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (2_000_000_000, Some(2_006_000_000)), "the clock ends at the loss");
         let events = harness.events.drain(TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
         let tails: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
@@ -4058,11 +4061,11 @@ fn mr_20_a_loss_then_a_stop_in_the_gap_keeps_the_tail() {
     let domain = headers[0].first_sample_time.domain();
     let error = harness.step(2_006_000_000).unwrap_err();
     assert_eq!(error.kind, ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost);
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (2_000_000_000, Some(2_006_000_000)), "the clock ends at the loss");
     harness.mock.stop(StopMode::Abort).unwrap();
     harness.step(2_020_000_000).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (2_000_000_000, Some(2_006_000_000)), "the abort does not move the loss's end");
     assert!(received(&harness).is_empty(), "no block after the prefix");
     let events = harness.events.drain(TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
@@ -4096,7 +4099,7 @@ fn mr_22_a_cut_inside_a_sequence_error_s_skip_emits_the_tail() {
     assert!(received(&harness).is_empty(), "no block after the prefix");
     assert_eq!(rx_tails(&harness), [(TimePoint::new(domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Sequence, lost: 1_000 })]);
     assert_eq!(fault_rows(&harness, "rx_sequence_error"), [(serde_json::json!(true), serde_json::json!(2_000))], "the row keeps the injection");
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (0, Some(cut * 1_000)));
 }
 
@@ -4140,7 +4143,7 @@ fn two_reports_then_a_cut(first: &str, second: &str) {
     assert_eq!(rx_tails(&harness), [(TimePoint::new(domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 19_000 })], "{first}, then {second}");
     assert_eq!(fault_rows(&harness, first), [(serde_json::json!(true), serde_json::json!(first_lost))], "{first}, then {second}: the first row is unchanged");
     assert_eq!(fault_rows(&harness, second), [(serde_json::json!(true), serde_json::json!(second_lost))], "{first}, then {second}: the second row is unchanged");
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(
         (record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())),
         (2_000_000_000, Some(2_020_000_000)),
@@ -4192,7 +4195,7 @@ fn mr_21_a_second_overrun_in_a_gap_then_a_cut_reports_the_cut_not_the_sum() {
     assert_eq!(rx_tails(&harness), [(TimePoint::new(domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 19_000 })]);
     assert_ne!(19_000, gap + 9_000, "the tail is the cut's distance, not the reports' sum");
     assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap)), (serde_json::json!(true), serde_json::json!(9_000))], "the rows keep the injections");
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (2_000_000_000, Some(2_020_000_000)));
 }
 
@@ -4214,7 +4217,7 @@ fn mr_25_an_abort_after_a_stop_in_the_gap_keeps_the_stop_s_cut_and_its_tail() {
     let shape: Vec<_> = headers.iter().map(|header| (header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap(), header.len)).collect();
     assert_eq!(shape, [(0, 1_000)], "the delivered prefix");
     let domain = headers[0].first_sample_time.domain();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!(
         (record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())),
         (2_000_000_000, Some(2_006_000_000)),
@@ -4222,7 +4225,7 @@ fn mr_25_an_abort_after_a_stop_in_the_gap_keeps_the_stop_s_cut_and_its_tail() {
     );
     harness.mock.stop(StopMode::Abort).unwrap();
     harness.step(2_020_000_000).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/rx/s0")).expect("the receive clock");
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
     assert_eq!((record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())), (2_000_000_000, Some(2_006_000_000)), "the abort keeps the Stop's end, not k_f");
     assert!(received(&harness).is_empty(), "no block after the prefix");
     assert_eq!(rx_tails(&harness), [(TimePoint::new(domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 5_000 })]);
@@ -4305,7 +4308,7 @@ fn mr_25_a_stopped_stream_keeps_its_end() {
                 .clocks
                 .sample_clock_records()
                 .into_iter()
-                .filter(|record| record.stream == rid("mock/rx/s0"))
+                .filter(|record| record.stream() == Some(&rid("mock/rx/s0")))
                 .map(|record| (record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())))
                 .collect();
             assert_eq!(clocks, [(t0, Some(t0 + 1_000_000))], "{profile}, then {later}");
@@ -4330,7 +4333,7 @@ fn mr_25_a_transmit_clock_ends_at_its_origin_on_a_stop_at_arm() {
     harness.arm_start(2_000_000_000).unwrap();
     harness.mock.stop(StopMode::Orderly).unwrap();
     harness.step(2_000_000_000).unwrap();
-    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream == rid("mock/tx/s0")).unwrap();
+    let record = harness.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/tx/s0"))).unwrap();
     assert_eq!(record.ended_at, Some(record.origin));
     let rows = &harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()];
     let row = rows.as_array().unwrap().iter().find(|row| row["direction"] == "tx" && row["stream"] == 0).unwrap();
@@ -4346,7 +4349,7 @@ fn mr_25_a_receive_segment_cut_before_its_origin_ends_its_row_at_the_origin() {
     // the origin. Cell 3: an abort at the arm instant.
     let check = |harness: &Harness| {
         assert!(
-            harness.clocks.sample_clock_records().iter().all(|record| record.stream != rid("mock/rx/s0")),
+            harness.clocks.sample_clock_records().iter().all(|record| record.stream() != Some(&rid("mock/rx/s0"))),
             "a segment cut before its origin registered no clock: {:?}",
             harness.clocks.sample_clock_records()
         );
@@ -4693,7 +4696,7 @@ fn mr_21_a_start_of_a_streaming_stream_is_refused_with_its_id_and_changes_nothin
     assert_eq!((refused[0].payload["kind"].as_str(), &refused[0].payload["action"]), (Some("command"), &serde_json::json!(1)));
     let reason = refused[0].payload["reason"].as_str().unwrap();
     assert!(reason.starts_with("MR-29: RM-21:") && reason.contains("streaming") && reason.contains("Stop"), "{reason}");
-    assert_eq!(harness.clocks.sample_clock_records().iter().filter(|record| record.stream == rid("mock/rx/s0")).count(), 1, "no second clock");
+    assert_eq!(harness.clocks.sample_clock_records().iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).count(), 1, "no second clock");
     assert_eq!(segment_values(&harness, 0).len(), 1);
 }
 
@@ -4712,7 +4715,7 @@ fn mr_21_a_start_booked_ahead_is_never_revised_to_an_earlier_origin() {
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!((refused[0].payload["kind"].as_str(), &refused[0].payload["action"]), (Some("command"), &serde_json::json!(3)));
     harness.step(ms(100)).unwrap();
-    let origins: Vec<i64> = harness.clocks.sample_clock_records().iter().filter(|record| record.stream == rid("mock/rx/s0")).map(|record| record.origin.ticks_in(ROOT).unwrap()).collect();
+    let origins: Vec<i64> = harness.clocks.sample_clock_records().iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).map(|record| record.origin.ticks_in(ROOT).unwrap()).collect();
     assert_eq!(origins, [0, ms(50)], "the first start's origin stands");
     assert!(received(&harness).iter().any(|header| header.first_sample_time.domain() != harness.clocks.sample_clock_records()[0].domain), "the stream delivers from the 50 ms start");
 }

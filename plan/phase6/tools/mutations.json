@@ -597,7 +597,7 @@
   "id": "P21",
   "name": "EA-17 a capture across a gap returned",
   "file": "python/ezsdr/session.py",
-  "old": "    return \"has a gap or an invalid stretch\" if broken else None",
+  "old": "    return \"has a gap or an invalid stretch\" + omitted if broken else None",
   "new": "    return None",
   "python": "test_easy_api.EasyApi.test_ea_17_a_capture_across_a_gap_is_refused"
  }

@@ -37,7 +37,7 @@ fn v61_02_capture_starts_at_the_requested_sample_index() {
     let clock = root(&run);
     // RM-25: the receive clock is registered with the first block, published at 2 ms.
     run.advance_to(TimePoint::new(clock, T0 + 3_000_000)).unwrap();
-    let rx_clock = run.sample_clocks().into_iter().find(|record| record.stream == ResourceId::parse("mock/rx/s0").unwrap()).expect("receive SampleClock registered");
+    let rx_clock = run.sample_clocks().into_iter().find(|record| record.stream() == Some(&ResourceId::parse("mock/rx/s0").unwrap())).expect("receive SampleClock registered");
     let entry = run
         .submit(
             SessionAction::Vocabulary {
@@ -133,7 +133,7 @@ fn v61_04_pps_source_is_armed_first_and_streams_align() {
     assert!(ids.iter().position(|id| *id == "pps") < ids.iter().position(|id| *id == "follow"));
     assert!(plan.deps.contains(&(Ident::parse("pps").unwrap(), Ident::parse("follow").unwrap())));
     for stream in ["pps/rx/s0", "follow/rx/s0"] {
-        let record = manifest.clocks.sample_clocks.iter().find(|record| record.stream == ResourceId::parse(stream).unwrap()).expect("receive SampleClock recorded");
+        let record = manifest.clocks.sample_clocks.iter().find(|record| record.stream() == Some(&ResourceId::parse(stream).unwrap())).expect("receive SampleClock recorded");
         assert_eq!(record.origin, TimePoint::new(clock, T0));
     }
 }

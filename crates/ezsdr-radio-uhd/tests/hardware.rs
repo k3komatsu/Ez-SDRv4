@@ -1422,7 +1422,7 @@ fn hw_b8_burst_at_a_sent_burst_s_end() {
         let a = tx_at(&run, ms(40));
         let (first, _) = waveform_of(&pn(30_000));
         assert!(admitted(&run.submit(verb("send", resource("radio/tx/s0"), Some(a), &[]), Some(&first)).unwrap()));
-        let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream.to_string().ends_with("usrp/tx/s0") && r.ended_at.is_none()).unwrap();
+        let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with("usrp/tx/s0")) && r.ended_at.is_none()).unwrap();
         let a_end = clock.origin.ticks_in(clock.root).unwrap() + (a.ticks_in(clock.domain).unwrap() + 30_000) * clock.root_ticks_per_tick.num() as i64;
         while run.now().ticks_in(clock.root).unwrap() < a_end - ms(8) {
             wait(&mut run, ms(1) / 4);
@@ -3559,7 +3559,9 @@ fn hw_n47_rx_restart_with_new_values() {
     // The Module registers the restart's SampleClock at its first block (UR-17); its origin is the booked instant.
     let clocks = run.sample_clocks();
     let booked = (clocks.len() > clocks_before)
-        .then(|| clocks.iter().rev().find(|clock| clock.stream.to_string().ends_with("usrp/rx/s0") && clock.ended_at.is_none()).and_then(|clock| clock.origin.ticks_in(clock.root).ok()))
+        .then(|| {
+            clocks.iter().rev().find(|clock| clock.stream().is_some_and(|s| s.to_string().ends_with("usrp/rx/s0")) && clock.ended_at.is_none()).and_then(|clock| clock.origin.ticks_in(clock.root).ok())
+        })
         .flatten();
     println!("n47 stage 3 (c): requested {requested_tick}, booked origin {booked:?}");
     let planned_tick = booked.unwrap_or(requested_tick);

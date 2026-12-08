@@ -2949,7 +2949,7 @@ mod tests {
             let block = block.expect("a block of stream 1 reached the link of `rx1_sc16`");
             assert_eq!(block.header().contract.as_str(), "ezsdr.stream.sc16");
             let records = rig.core.clocks.sample_clock_records();
-            let paths: Vec<_> = records.iter().map(|record| record.stream.path().to_owned()).collect();
+            let paths: Vec<_> = records.iter().filter_map(|record| Some(record.stream()?.path().to_owned())).collect();
             assert_eq!(paths, ["usrp/rx/s1"], "only stream 1 registered a clock");
             assert_eq!(block.header().first_sample_time.domain(), records[0].domain, "the block is on stream 1's clock");
             assert!(rig.calls(0, "rx_start").is_empty() && !rig.calls(1, "rx_start").is_empty(), "device 1 started, device 0 did not: {:?} {:?}", rig.fakes[0].calls(), rig.fakes[1].calls());

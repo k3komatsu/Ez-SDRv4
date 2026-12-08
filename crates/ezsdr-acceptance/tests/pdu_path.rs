@@ -168,7 +168,7 @@ fn failure(manifest: &Manifest) -> (Stage, &str) {
 
 /// The receive SampleClock of `b`'s radio.
 fn rx_domain(manifest: &Manifest) -> ClockDomainId {
-    manifest.clocks.sample_clocks.iter().find(|record| record.stream.path() == "dev_b/rx/s0").expect("dev_b's receive SampleClock").domain
+    manifest.clocks.sample_clocks.iter().find(|record| record.stream().is_some_and(|s| s.path() == "dev_b/rx/s0")).expect("dev_b's receive SampleClock").domain
 }
 
 // ---- the probe ----

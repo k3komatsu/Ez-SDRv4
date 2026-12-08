@@ -368,8 +368,12 @@ impl MockRig {
 
     /// The declared clocks as `(node, ratio)`, smallest first (TM-12).
     fn declared(&self) -> Vec<(String, (u64, u64))> {
-        let mut clocks: Vec<_> =
-            self.clocks.declared_sample_clocks().into_iter().map(|handle| (handle.stream().path().to_owned(), (handle.root_ticks_per_tick().num(), handle.root_ticks_per_tick().den()))).collect();
+        let mut clocks: Vec<_> = self
+            .clocks
+            .declared_sample_clocks()
+            .into_iter()
+            .filter_map(|handle| Some((handle.stream()?.path().to_owned(), (handle.root_ticks_per_tick().num(), handle.root_ticks_per_tick().den()))))
+            .collect();
         clocks.sort();
         clocks
     }
@@ -380,9 +384,9 @@ impl MockRig {
             .clocks
             .sample_clock_records()
             .into_iter()
-            .map(|record| {
+            .filter_map(|record| {
                 let origin = record.origin.ticks_in(record.root).unwrap();
-                (record.stream.path().to_owned(), (record.root_ticks_per_tick.num(), record.root_ticks_per_tick.den()), origin, record.ended_at.map(|end| end.ticks_in(record.root).unwrap()))
+                Some((record.stream()?.path().to_owned(), (record.root_ticks_per_tick.num(), record.root_ticks_per_tick.den()), origin, record.ended_at.map(|end| end.ticks_in(record.root).unwrap())))
             })
             .collect();
         records.sort();
@@ -569,8 +573,12 @@ impl UhdRig {
     }
 
     fn declared(&self) -> Vec<(String, (u64, u64))> {
-        let mut clocks: Vec<_> =
-            self.clocks.declared_sample_clocks().into_iter().map(|handle| (handle.stream().path().to_owned(), (handle.root_ticks_per_tick().num(), handle.root_ticks_per_tick().den()))).collect();
+        let mut clocks: Vec<_> = self
+            .clocks
+            .declared_sample_clocks()
+            .into_iter()
+            .filter_map(|handle| Some((handle.stream()?.path().to_owned(), (handle.root_ticks_per_tick().num(), handle.root_ticks_per_tick().den()))))
+            .collect();
         clocks.sort();
         clocks
     }
@@ -581,9 +589,9 @@ impl UhdRig {
             .clocks
             .sample_clock_records()
             .into_iter()
-            .map(|record| {
+            .filter_map(|record| {
                 let origin = record.origin.ticks_in(record.root).unwrap();
-                (record.stream.path().to_owned(), (record.root_ticks_per_tick.num(), record.root_ticks_per_tick.den()), origin, record.ended_at.map(|end| end.ticks_in(record.root).unwrap()))
+                Some((record.stream()?.path().to_owned(), (record.root_ticks_per_tick.num(), record.root_ticks_per_tick.den()), origin, record.ended_at.map(|end| end.ticks_in(record.root).unwrap())))
             })
             .collect();
         records.sort();
@@ -1963,7 +1971,7 @@ fn waveform_of(samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::ArtifactRef, BT
 
 fn tx_sample_time(clocks: &ClockRegistry, stream: usize, segment: usize, root_tick: i64) -> TimePoint {
     let node = format!("radio/tx/s{stream}");
-    let mut records: Vec<_> = clocks.sample_clock_records().into_iter().filter(|record| record.stream.path() == node).collect();
+    let mut records: Vec<_> = clocks.sample_clock_records().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == node)).collect();
     records.sort_by_key(|record| record.origin.ticks_in(record.root).unwrap());
     let record = &records[segment];
     let origin = record.origin.ticks_in(record.root).unwrap();
@@ -1977,7 +1985,8 @@ fn tx_sample_time(clocks: &ClockRegistry, stream: usize, segment: usize, root_ti
 /// ticks per sample, the exact inverse of `tx_sample_time` on the device's grid.
 fn tx_device_tick(clocks: &ClockRegistry, stream: usize, sample: i64) -> i64 {
     let node = format!("radio/tx/s{stream}");
-    let record = clocks.sample_clock_records().into_iter().filter(|record| record.stream.path() == node).min_by_key(|record| record.origin.ticks_in(record.root).unwrap()).unwrap();
+    let record =
+        clocks.sample_clock_records().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == node)).min_by_key(|record| record.origin.ticks_in(record.root).unwrap()).unwrap();
     let ratio = record.root_ticks_per_tick;
     record.origin.ticks_in(record.root).unwrap() + i64::try_from(i128::from(sample) * i128::from(ratio.num()) / i128::from(ratio.den())).unwrap()
 }
@@ -3673,7 +3682,12 @@ fn o1_pair(ramps: &[(u8, usize)]) -> CancellationPair {
 
 /// The oracle's parameters for a Provider's transmit clock: window 10 ms, device lead 2 ms, allowance 3 ms (profile values, 1 MS/s on a 200 MHz root).
 fn o1_params(clocks: &ClockRegistry) -> oracle::Params {
-    let record = clocks.sample_clock_records().into_iter().filter(|record| record.stream.path() == "radio/tx/s0").min_by_key(|record| record.origin.ticks_in(record.root).unwrap()).unwrap();
+    let record = clocks
+        .sample_clock_records()
+        .into_iter()
+        .filter(|record| record.stream().is_some_and(|s| s.path() == "radio/tx/s0"))
+        .min_by_key(|record| record.origin.ticks_in(record.root).unwrap())
+        .unwrap();
     assert_eq!(record.root_ticks_per_tick.den(), 1);
     oracle::Params {
         clock: oracle::Clock { origin: record.origin.ticks_in(record.root).unwrap(), n: record.root_ticks_per_tick.num() as i64 },

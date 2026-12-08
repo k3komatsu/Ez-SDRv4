@@ -632,6 +632,40 @@ fn kc_16_a_spec_time_resolves_on_the_target_stream() {
     assert!(!matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Arm, .. }));
 }
 
+/// A port owner naming `radio`'s out port `name` (TM-13a): the clock a component declares.
+fn radio_port(name: &str) -> ezsdr_kernel::contract::PortRef {
+    ezsdr_kernel::contract::PortRef { component: Ident::parse("radio").unwrap(), port: Ident::parse(name).unwrap() }
+}
+
+#[test]
+fn kc_16_a_spec_time_ignores_component_clocks() {
+    // A schedule entry with no exact target reaches the "all stream clocks agree" branch.
+    let run_case = |streams: &[(&str, u64)], port_ratio: u64| {
+        let mut spec = spec_one();
+        add_schedule(&mut spec, "radio", 1, serde_json::json!({ "kind": "stop", "target": null }));
+        let rig = rig(ezsdr_kernel::module_api::Pacing::FreeRunning);
+        rig.clocks.declare_port_clock(radio_port("out"), rig.root, ezsdr_kernel::time::Rational::new(port_ratio, 1).unwrap()).expect("a port clock is declared");
+        let mut provider = SteppedProvider::new("p", TestProvider::new("dev", 2), &Probe::new());
+        for (stream, ratio) in streams {
+            provider = provider.declaring(stream, *ratio, 1);
+        }
+        let mut assembly = rig.assembly;
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
+        let mut run = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run");
+        let _ = run.run_until_end(ezsdr_kernel::time::TimePoint::new(rig.root, 1_000));
+        let manifest = run.finish_checked();
+        match &manifest.termination.reason {
+            Termination::Failed { stage: Stage::Arm, reason } => Err(reason.clone()),
+            _ => Ok(manifest.termination.at.map(|at| at.ticks_in(rig.root).unwrap())),
+        }
+    };
+    // The stream's ratio decides (offset 1 is 50 root ticks after T0 = 0); a port clock of another ratio neither makes it ambiguous nor moves it.
+    assert_eq!(run_case(&[("dev/rx", 50)], 20), Ok(Some(50)));
+    // A resource that has only a port clock has no stream clock.
+    let why = run_case(&[], 20).expect_err("the entry is refused at arm");
+    assert!(why.starts_with("KC-16: entry 0: radio has no stream clock"), "{why}");
+}
+
 #[test]
 fn kc_16_an_ambiguous_spec_time_is_refused() {
     let mut spec = spec_one();
@@ -1700,6 +1734,49 @@ fn kc_28_an_untimed_burst_is_not_admitted_before_its_clock_s_origin() {
 }
 
 #[test]
+fn kc_24_step_7_a_component_clock_is_not_a_tx_target() {
+    let burst = |run: &mut ezsdr_kernel::coordinator::RunHandle| {
+        run.submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&[0u8; 80]))
+            .unwrap()
+    };
+    let port_clock = |rig_clocks: &ezsdr_kernel::time::ClockRegistry, root, origin| {
+        let handle = rig_clocks.declare_port_clock(radio_port("tx"), root, ezsdr_kernel::time::Rational::new(1, 1).unwrap()).expect("declared");
+        rig_clocks.register_sample_clock(&handle, origin).expect("registered");
+    };
+    // (a) only a port clock whose idents spell the stream's path: the burst has no transmit clock.
+    let rig_a = rig(ezsdr_kernel::module_api::Pacing::FreeRunning);
+    let (clocks, root) = (rig_a.clocks.clone(), rig_a.root);
+    let mut assembly = rig_a.assembly;
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
+    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    port_clock(&clocks, root, 1_000);
+    let entry = burst(&mut run);
+    assert!(
+        matches!(entry.outcome, Outcome::Rejected { ref violations } if violations.iter().any(|v| v.reason.starts_with("SC-23: ") && v.reason.ends_with("has no running transmit SampleClock"))),
+        "{entry:?}"
+    );
+    let _ = run.finish_checked();
+    // (b) the Provider's clock (origin 5 000 000) first, a later port clock (origin 50 000 000, not ended): RS-19's
+    // "not before the origin" reads the Provider's clock.
+    let rig_b = rig(ezsdr_kernel::module_api::Pacing::FreeRunning);
+    let (clocks, root) = (rig_b.clocks.clone(), rig_b.root);
+    let mut assembly = rig_b.assembly;
+    assembly.providers.insert(
+        Ident::parse("radio").unwrap(),
+        Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &Probe::new()).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx").with_arm_origin_after(5_000_000)),
+    );
+    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    port_clock(&clocks, root, 50_000_000);
+    let entry = burst(&mut run);
+    assert!(
+        matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
+            if coercions.iter().any(|c| c.key == Key::parse("ezsdr.action.at").unwrap() && c.applied == Value::Scalar(Scalar::Int(5_000_000)))),
+        "{entry:?}"
+    );
+    let _ = run.finish_checked();
+}
+
+#[test]
 fn kc_28_an_untimed_burst_waits_for_its_clock_s_origin_without_a_provider_lead() {
     // RS-19: the origin applies to a Provider that declares no min_command_lead too.
     untimed_burst_lands_at_its_clock_s_origin(None);
@@ -2674,7 +2751,7 @@ fn kc_45_sample_clocks_and_domains_are_recorded() {
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("dev", 2), &Probe::new()).declaring("dev/rx", 10, 1).registering_at_arm("dev/rx")));
     let manifest = start_spec_run(&spec_one(), &profile_one(), assembly).unwrap().finish_checked();
     assert_eq!(manifest.clocks.sample_clocks.len(), 1);
-    assert_eq!(manifest.clocks.sample_clocks[0].stream, ezsdr_kernel::id::ResourceId::parse("dev/rx").unwrap());
+    assert_eq!(manifest.clocks.sample_clocks[0].stream(), Some(&ezsdr_kernel::id::ResourceId::parse("dev/rx").unwrap()));
     assert_eq!(manifest.clocks.domains, clocks.domains());
     assert!(manifest.clocks.relations.is_empty());
 }

@@ -61,7 +61,7 @@ fn ea_16_untimed_repeat_after_stop_starts_at_the_stop_region_end() {
     run.submit(SessionAction::Stop { target: Some(resource("radio/tx/s0")) }, None).unwrap();
     let now = run.now();
     let stop_root = now.ticks_in(now.domain()).unwrap();
-    let record = run.sample_clocks().into_iter().find(|r| r.stream.path().ends_with("tx/s0")).expect("the transmit SampleClock");
+    let record = run.sample_clocks().into_iter().find(|r| r.stream().is_some_and(|s| s.path().ends_with("tx/s0"))).expect("the transmit SampleClock");
     let origin = record.origin.ticks_in(record.origin.domain()).unwrap();
     let stop = (stop_root - origin) / record.root_ticks_per_tick.num() as i64;
     run.submit(repeat, Some(&bytes)).unwrap();

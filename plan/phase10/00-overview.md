@@ -1,6 +1,6 @@
 # Phase 10 — Processor/Reactor の実行エンジンと最小の PDU 経路
 
-| 状態 | 設計の決定は済み（owner 2026-12-05，P10-1〜P10-7 と Fable のレビューの後の 5 点）．段 A は済（2026-12-05，記録 `reviews/a-*`，gate `reviews/p10a-gate.json`）．段 B〜D1 は 2026-12-07 に #74 の後へ rebase して一つの commit で着地（記録 `reviews/{b,c,cp,cpp,cpp2,d1,land}-*`，gate `reviews/p10bd1-gate.json`）．次は D2．Phase 8 と並行し，lane 2（worktree `~/local_work/Ez-SDRv4-p10`，branch `work/p10`）で進める（owner 2026-12-05） |
+| 状態 | 設計の決定は済み（owner 2026-12-05，P10-1〜P10-7 と Fable のレビューの後の 5 点）．段 A は済（2026-12-05，記録 `reviews/a-*`，gate `reviews/p10a-gate.json`）．段 B〜D1 は 2026-12-07 に #74 の後へ rebase して一つの commit で着地（記録 `reviews/{b,c,cp,cpp,cpp2,d1,land}-*`，gate `reviews/p10bd1-gate.json`）．D2 は 2026-12-08 に着地（記録 `reviews/d2-*`，gate `reviews/d2-gate.json`）．次は E．Phase 8 と並行し，lane 2（worktree `~/local_work/Ez-SDRv4-p10`，branch `work/p10`）で進める（owner 2026-12-05） |
 |---|---|
 
 - 設計の草稿（AGENTS §9 step 0，Opus）：[01-design.md](01-design.md)．§8 の推奨のうち，P10-3，P10-4，P10-6 は下の表のとおり改めた．草稿の本文は直していない．決定はこの表と草稿の末尾の Orchestrator log．
