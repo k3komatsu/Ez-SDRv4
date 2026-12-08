@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ezsdr_acceptance::{responder, rig};
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
 use ezsdr_kernel::coordinator::lock_record::{self, Held};
-use ezsdr_kernel::event::{Action, EventSource};
+use ezsdr_kernel::event::EventSource;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{Authority, AuthorityDescriptor, ModuleError, StepOutcome, StopMode};
 use ezsdr_kernel::time::{ClockRelation, ScheduleHandle, TimeAuthority, TimeError, TimePoint};
@@ -259,7 +259,7 @@ impl Component for Slow {
         self.time = Some(ctx.time.clone());
         self.inner.prepare(ctx)
     }
-    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let before = out.len();
         let outcome = self.inner.step(until, params, out);
         let now = until.ticks_in(until.domain()).unwrap();
@@ -326,7 +326,7 @@ impl Component for Tail {
         self.time = Some(ctx.time.clone());
         Ok(())
     }
-    fn step(&mut self, until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         if std::thread::current().name() != Some("ezsdr-data") {
             TAIL_UNTIL.lock().unwrap().push(until);
             spin_for(&**self.time.as_ref().expect("prepared"), TAIL_SLOW_NS);
@@ -485,7 +485,7 @@ impl Component for Counting {
         self.id = ctx.descriptor.id.as_str().to_owned();
         Ok(())
     }
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         Ok(StepOutcome { progressed: false })
     }
     fn stop(&mut self, _mode: StopMode) -> Result<(), ModuleError> {

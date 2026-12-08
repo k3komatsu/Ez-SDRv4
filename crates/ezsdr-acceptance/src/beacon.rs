@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
 use ezsdr_kernel::event::{Action, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
@@ -104,14 +104,14 @@ impl Component for Beacon {
         Ok(())
     }
 
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         Ok(StepOutcome { progressed: false })
     }
 
-    fn on_timer(&mut self, token: u64, at: TimePoint, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<(), ModuleError> {
+    fn on_timer(&mut self, token: u64, at: TimePoint, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<(), ModuleError> {
         out.push(Action::TxBurst {
             target: self.target.clone().expect("prepared"),
-            waveform: self.waveform.clone().expect("prepared"),
+            waveform: self.waveform.clone().expect("prepared").into(),
             repeat: false,
             at: AbsoluteDeadline::new(self.after(at, self.lead_ns.saturating_add(self.stagger_ns.saturating_mul(token.saturating_sub(1) as i64)))?),
             requested_at: None,

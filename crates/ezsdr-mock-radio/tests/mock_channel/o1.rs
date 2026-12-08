@@ -102,7 +102,7 @@ impl M {
         let metadata = if switch { BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")))]) } else { BTreeMap::new() };
         Action::TxBurst {
             target: tgt(&format!("{}/tx/s0", self.radio.id)),
-            waveform: self.waves[wave].clone(),
+            waveform: self.waves[wave].clone().into(),
             repeat,
             at: AbsoluteDeadline::new(TimePoint::new(self.radio.tx_domain(&self.world), at)),
             requested_at: None,

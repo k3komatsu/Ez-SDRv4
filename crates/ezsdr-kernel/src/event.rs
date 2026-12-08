@@ -9,9 +9,11 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::hash::ContentHash;
 use crate::id::{IslandId, ResourceId};
 use crate::manifest::ArtifactRef;
 use crate::module_api::UpdateClass;
+use crate::module_api::{GeneratedWaveform, InputStore};
 use crate::policy::{Policy, Reaction};
 use crate::run::{RunError, StopCause};
 use crate::spec::{Ident, Key, Value};
@@ -1221,6 +1223,63 @@ impl EventCollector {
 #[serde(transparent)]
 pub struct ActionId(pub u64);
 
+/// What a `TxBurst` transmits, by reference: a Run input by its artifact, or a waveform
+/// a component generated, whose bytes travel in `Dispatched.waveform` and never in the
+/// Action (RS-44, RS-44b). The Kernel writes a generated waveform's `size_bytes` and
+/// `hash`; what the submitter wrote there is never read (RS-44b, RS-44c).
+///
+/// Rule: RS-44b, RS-49.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WaveformRef {
+    /// A Run input: the bytes are in the Run's input store under the artifact's hash (RS-44a).
+    Input {
+        /// The input.
+        artifact: ArtifactRef,
+    },
+    /// A waveform a component generated (RS-44b).
+    Generated {
+        /// The length of the bytes the Kernel received.
+        size_bytes: u64,
+        /// Their hash, when the Run's `generated_waveforms` mode hashes (RS-44c).
+        hash: Option<ContentHash>,
+    },
+}
+
+impl From<ArtifactRef> for WaveformRef {
+    fn from(artifact: ArtifactRef) -> WaveformRef {
+        WaveformRef::Input { artifact }
+    }
+}
+
+impl WaveformRef {
+    /// The hash of the bytes: an input's always, a generated waveform's when the Kernel computed it (RS-44c).
+    pub fn hash(&self) -> Option<&ContentHash> {
+        match self {
+            WaveformRef::Input { artifact } => Some(&artifact.hash),
+            WaveformRef::Generated { hash, .. } => hash.as_ref(),
+        }
+    }
+
+    /// The length of the bytes in bytes (RS-44a, RS-44b).
+    pub fn size_bytes(&self) -> u64 {
+        match self {
+            WaveformRef::Input { artifact } => artifact.size_bytes,
+            WaveformRef::Generated { size_bytes, .. } => *size_bytes,
+        }
+    }
+
+    /// The bytes a Provider transmits: an input's from the store, a generated waveform's from the
+    /// `Dispatched` that carried them. The one place that picks the source (MA-5a, RS-44b).
+    pub fn bytes(&self, carried: Option<&GeneratedWaveform>, inputs: &dyn InputStore) -> Option<Arc<[u8]>> {
+        match self {
+            WaveformRef::Input { artifact } => inputs.get(&artifact.hash),
+            WaveformRef::Generated { .. } => carried.map(|waveform| waveform.bytes().clone()),
+        }
+    }
+}
+
 /// The closed Kernel Action set: what a Reactor emits into the real-time path.
 /// Adding a member is a Kernel major.
 ///
@@ -1240,8 +1299,8 @@ pub enum Action {
     TxBurst {
         /// The transmit stream (RS-49).
         target: Target,
-        /// The samples, by reference; never the bytes (RS-44).
-        waveform: ArtifactRef,
+        /// The samples, by reference; never the bytes (RS-44, RS-44b).
+        waveform: WaveformRef,
         /// Whether the waveform repeats (SC-26).
         repeat: bool,
         /// The instant, in the transmit stream's SampleClock (RS-51, SC-23a).
@@ -1467,7 +1526,7 @@ impl PendingAction {
 pub(crate) fn resolve_template(template: ActionTemplate, at: AbsoluteDeadline) -> PendingAction {
     match template {
         ActionTemplate::TxBurst { target, waveform, repeat, late_policy, metadata } => {
-            PendingAction::Action(Action::TxBurst { target, waveform, repeat, at, requested_at: None, late_policy, metadata })
+            PendingAction::Action(Action::TxBurst { target, waveform: waveform.into(), repeat, at, requested_at: None, late_policy, metadata })
         }
         ActionTemplate::SetTimer { target, token } => PendingAction::Action(Action::SetTimer { target, at, token }),
         // RS-49a, KC-17: a scheduled parameter change is timed, and its class comes

@@ -1048,7 +1048,7 @@ fn rs_48_action_set_is_closed_and_schematised() {
     let actions = vec![
         Action::TxBurst {
             target: support::target("radio/tx/0"),
-            waveform: artifact("wave"),
+            waveform: artifact("wave").into(),
             repeat: true,
             at: AbsoluteDeadline::new(t(10)),
             requested_at: Some(AbsoluteDeadline::new(t(9))),
@@ -1114,6 +1114,7 @@ fn manifest_fixture(reason: Termination) -> Manifest {
         vocabularies: BTreeMap::new(),
         components: BTreeMap::new(),
         inputs: Vec::new(),
+        generated_waveforms: Default::default(),
         clocks: ClocksSection::default(),
         links: Vec::new(),
         events: EventsSection::default(),

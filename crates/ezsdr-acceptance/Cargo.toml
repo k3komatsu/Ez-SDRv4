@@ -25,6 +25,8 @@ serde_json = "1.0.151"
 
 [dev-dependencies]
 ezsdr-kernel = { path = "../ezsdr-kernel", features = ["testing"] }
+# The seams of the server's keeper (RS-44d, EA-8), which the keeper tests of `generated_keeper.rs` need.
+ezsdr-server = { path = "../ezsdr-server", features = ["test-support"] }
 
 [features]
 # GZ-8: compiles `tests/hardware_reactor.rs` (B10), which needs the Provider with its libuhd driver; off by default, so no build needs UHD installed.

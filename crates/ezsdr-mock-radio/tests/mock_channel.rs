@@ -70,13 +70,18 @@ fn module_ref() -> ModuleRef {
 
 /// The queued Actions; the second field marks the next one taken as untimed (RS-19), and the third counts the ids it gives, for the O1 tests.
 #[derive(Default)]
-struct Queue(Mutex<VecDeque<Action>>, std::sync::atomic::AtomicBool, AtomicU64);
+struct Queue(Mutex<VecDeque<(Action, Option<ezsdr_kernel::module_api::GeneratedWaveform>)>>, std::sync::atomic::AtomicBool, AtomicU64);
 impl ActionReceiver for Queue {
     fn recv(&self) -> Option<ezsdr_kernel::module_api::Dispatched> {
-        self.0.lock().unwrap().pop_front().map(|action| {
+        self.0.lock().unwrap().pop_front().map(|(action, waveform)| {
             let node = node_of(&action);
             let id = ActionId(self.2.fetch_add(1, Ordering::SeqCst) + 1);
-            if self.1.swap(false, Ordering::SeqCst) { ezsdr_kernel::module_api::Dispatched::new_untimed(id, action, node) } else { ezsdr_kernel::module_api::Dispatched::new(id, action, node) }
+            let dispatched =
+                if self.1.swap(false, Ordering::SeqCst) { ezsdr_kernel::module_api::Dispatched::new_untimed(id, action, node) } else { ezsdr_kernel::module_api::Dispatched::new(id, action, node) };
+            match waveform {
+                Some(waveform) => dispatched.with_waveform(waveform),
+                None => dispatched,
+            }
         })
     }
 }
@@ -234,7 +239,12 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
 
 impl Radio {
     fn push(&self, action: Action) {
-        self.actions.0.lock().unwrap().push_back(action);
+        self.actions.0.lock().unwrap().push_back((action, None));
+    }
+
+    /// A burst the Kernel dispatches with the bytes of its generated waveform (MA-14, RS-44b).
+    fn push_generated(&self, action: Action, waveform: ezsdr_kernel::module_api::GeneratedWaveform) {
+        self.actions.0.lock().unwrap().push_back((action, Some(waveform)));
     }
 
     fn tx_domain(&self, world: &World) -> ClockDomainId {
@@ -298,7 +308,7 @@ impl Radio {
 fn burst(radio: &Radio, world: &World, waveform: ArtifactRef, at: i64, repeat: bool) -> Action {
     Action::TxBurst {
         target: tgt(&format!("{}/tx/s0", radio.id)),
-        waveform,
+        waveform: waveform.into(),
         repeat,
         at: AbsoluteDeadline::new(TimePoint::new(radio.tx_domain(world), at)),
         requested_at: None,
@@ -437,6 +447,40 @@ fn mr_32_a_loopback_receives_what_it_transmits() {
     assert_eq!((stats["rx_clipped"].as_u64(), stats["tx_clipped"].as_u64()), (Some(0), Some(0)));
 }
 
+/// MR-32, UR-21: a generated repeat keeps wrapping after its `Dispatched` and its `GeneratedWaveform` were dropped: the Provider holds its own copy of the bytes, and the samples the receiver hears are the
+/// pattern's, wrap after wrap.
+#[test]
+fn mr_32_a_generated_repeat_keeps_wrapping_after_its_dispatched_was_dropped() {
+    let world = World::new(loopback(None));
+    let mut radio = prepare(&world, Options::default()).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    let samples = ramp(2_000);
+    {
+        let bytes: Vec<u8> = samples.iter().flat_map(|(re, im)| re.to_le_bytes().into_iter().chain(im.to_le_bytes())).collect();
+        let waveform = ezsdr_kernel::module_api::GeneratedWaveform::new(bytes);
+        let mut action = burst(&radio, &world, world.waveform(&samples), 1_000, true);
+        if let Action::TxBurst { waveform: reference, .. } = &mut action {
+            *reference = waveform.reference();
+        }
+        radio.push_generated(action, waveform);
+        step(&world, &mut [&mut radio], 0);
+    }
+    // Everything the test held is gone; the repeat plays on: 5 000 samples from sample 1 000 are two and a half wraps of the pattern.
+    step(&world, &mut [&mut radio], 6_000_001);
+    let received = radio.received(0);
+    assert_eq!(received.len(), 6_000);
+    for (k, re, im) in received {
+        let expected = if k >= 1_000 { samples[((k - 1_000) % 2_000) as usize] } else { (0.0, 0.0) };
+        assert_eq!((re, im), expected, "sample {k}");
+    }
+    radio.mock.stop(ezsdr_kernel::module_api::StopMode::Orderly).unwrap();
+    let records: Vec<BurstRecord> = serde_json::from_value(radio.section("bursts")).unwrap();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(records[0].wraps >= 2, "{:?}", records[0]);
+    assert_eq!(records[0].waveform_len, Some(2_000));
+}
+
 #[test]
 fn mr_32_waveform_refusals() {
     let world = World::new(loopback(None));
@@ -454,7 +498,7 @@ fn mr_32_waveform_refusals() {
     step(&world, &mut [&mut radio], 2_000_001);
     let rejected = radio.section("rejected");
     let reasons: Vec<&str> = rejected.as_array().unwrap().iter().map(|row| row["reason"].as_str().unwrap()).collect();
-    assert_eq!(reasons, ["RM-13: the waveform's bytes are not an input of this Run", "RM-13: the waveform's bytes do not have its size_bytes", "RM-13: a waveform sample is not finite",]);
+    assert_eq!(reasons, ["RM-13: the burst's waveform has no bytes", "RM-13: the waveform's bytes do not have its size_bytes", "RM-13: a waveform sample is not finite",]);
     assert_eq!(radio.drain_events().iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).count(), 3);
     assert!(radio.received(0).iter().all(|(_, re, im)| (*re, *im) == (0.0, 0.0)));
 }
@@ -485,7 +529,7 @@ fn mr_32_a_the_waveform_refusals_hold_their_place_in_handle_tx_burst() {
             radio.drain_events().iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::TIME_ERROR),
             "the MR-32 refusal precedes MR-17's decision, so a late burst with absent bytes is not a TIME_ERROR"
         );
-        assert_eq!(radio.section("rejected")[0]["reason"], "RM-13: the waveform's bytes are not an input of this Run");
+        assert_eq!(radio.section("rejected")[0]["reason"], "RM-13: the burst's waveform has no bytes");
     }
 
     {
@@ -1304,7 +1348,7 @@ fn mr_32_a_two_channel_waveform_is_channel_interleaved() {
     let waveform = world.waveform(&interleaved);
     radio.push(Action::TxBurst {
         target: tgt("mock/tx/s0"),
-        waveform,
+        waveform: waveform.into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(radio.tx_domain(&world), 0)),
         requested_at: None,

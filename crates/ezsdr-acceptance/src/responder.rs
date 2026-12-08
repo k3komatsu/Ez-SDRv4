@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
 use ezsdr_kernel::event::{Action, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
@@ -114,7 +114,7 @@ impl Component for PingResponder {
         Ok(())
     }
 
-    fn step(&mut self, _until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let Some(link) = self.link.clone() else { return Ok(StepOutcome { progressed: false }) };
         let mut progressed = false;
         while let Some((block, _)) = link.receive() {
@@ -215,5 +215,5 @@ pub(crate) fn timed_burst(who: &str, clocks: &ClockRegistry, heard: TimePoint, t
         ezsdr_kernel::time::Rescaled::Inexact { floor, .. } => floor.checked_add(Duration::new(clock, 1)).map_err(rejected)?,
     };
     let at = heard.checked_add(turnaround).map_err(rejected)?;
-    Ok(Action::TxBurst { target: target.clone(), waveform: waveform.clone(), repeat: false, at: AbsoluteDeadline::new(at), requested_at: None, late_policy, metadata: Default::default() })
+    Ok(Action::TxBurst { target: target.clone(), waveform: waveform.clone().into(), repeat: false, at: AbsoluteDeadline::new(at), requested_at: None, late_policy, metadata: Default::default() })
 }

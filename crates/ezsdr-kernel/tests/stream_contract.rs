@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::spec::Scalar;
 use std::sync::Arc;
 
@@ -711,7 +712,7 @@ fn sc_29a_late_and_actual_start_reach_the_record() {
     // not supply them, so the record must show them when it does.
     let mut tr = BurstTracker::new(dom());
     let late_by = Duration::new(ClockDomainId::HOST_MONOTONIC, 42);
-    let open = Some(BurstOpen { waveform_len: Some(200), late: Some(LateOutcome::SendAsap { late_by }), requested_target: None });
+    let open = Some(BurstOpen { waveform_len: Some(200), waveform_hash: None, late: Some(LateOutcome::SendAsap { late_by }), requested_target: None });
     tr.on_block(&tx(1000, 100, BlockFlags::START_OF_BURST), open).expect("start");
     tr.set_actual_start(t(1003));
     let step = tr.on_block(&tx(1100, 100, BlockFlags::END_OF_BURST), None).expect("ends");
@@ -719,6 +720,27 @@ fn sc_29a_late_and_actual_start_reach_the_record() {
     assert_eq!(record.late_by, Some(late_by));
     assert_eq!(record.actual_start, Some(t(1003)));
     assert_eq!(record.wraps, 1);
+}
+
+#[test]
+fn sc_29a_the_tracker_records_the_waveform_length_and_hash() {
+    // The record carries both members the Provider supplied (SC-29a, RS-44c); a burst opened without them records `None`.
+    let digest = [7_u8; 32];
+    let mut tr = BurstTracker::new(dom());
+    let open = Some(BurstOpen { waveform_len: Some(1000), waveform_hash: Some(digest), ..BurstOpen::default() });
+    tr.on_block(&tx(0, 100, BlockFlags::START_OF_BURST), open).expect("start");
+    let record = tr.stop().expect("open");
+    assert_eq!((record.waveform_len, record.waveform_hash), (Some(1000), Some(ContentHash::from_digest(digest))));
+    let mut tr = BurstTracker::new(dom());
+    tr.on_block(&tx(0, 100, BlockFlags::START_OF_BURST), Some(BurstOpen::default())).expect("start");
+    let record = tr.stop().expect("open");
+    assert_eq!((record.waveform_len, record.waveform_hash), (None, None));
+    // The same record through the closed burst of a discontinuity.
+    let mut tr = BurstTracker::new(dom());
+    tr.on_block(&tx(0, 100, BlockFlags::START_OF_BURST), Some(BurstOpen { waveform_len: Some(5), waveform_hash: Some(digest), ..BurstOpen::default() })).expect("start");
+    let step = tr.on_block(&tx(500, 100, BlockFlags::START_OF_BURST), Some(BurstOpen::default())).expect("discontinuity");
+    let BurstStep::Discontinuity { closed, .. } = step else { panic!("expected Discontinuity") };
+    assert_eq!((closed.waveform_len, closed.waveform_hash), (Some(5), Some(ContentHash::from_digest(digest))));
 }
 
 #[test]
@@ -793,7 +815,7 @@ fn sc_23a_requested_target_reaches_the_record() {
     let mut h = header(admitted.target, 100, 1);
     h.direction = Direction::Tx;
     h.flags = BlockFlags::START_OF_BURST | BlockFlags::END_OF_BURST;
-    let open = Some(BurstOpen { waveform_len: None, late: None, requested_target: admitted.requested_target });
+    let open = Some(BurstOpen { waveform_len: None, waveform_hash: None, late: None, requested_target: admitted.requested_target });
     let BurstStep::Ended { record } = tr.on_block(&h, open).expect("one-block burst") else { panic!("expected Ended") };
     assert_eq!(record.target, TimePoint::new(txdom, 9));
     assert_eq!(record.requested_target, Some(TimePoint::new(root, 70)));

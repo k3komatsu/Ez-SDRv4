@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use ezsdr_acceptance::{beacon, experiments, responder, rig};
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Out, Params};
 use ezsdr_kernel::event::{Action, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::Manifest;
@@ -122,7 +122,7 @@ impl Component for Relay {
         self.other = Some(Ident::parse(&other).unwrap());
         Ok(())
     }
-    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let Value::Scalar(Scalar::Int(x)) = params.value(RELAY_X, until)? else { return Err(ModuleError::rejected("relay: x is not an int")) };
         if *x != self.seen {
             self.seen = *x;
@@ -329,7 +329,7 @@ impl Component for Commander {
     fn prepare(&mut self, _ctx: ComponentContext) -> Result<(), ModuleError> {
         Ok(())
     }
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         if !std::mem::replace(&mut self.sent, true) {
             out.push(Action::Command { target: Target::Component { component: Ident::parse("responder").unwrap() }, verb: Ident::parse("go").unwrap(), params: BTreeMap::new(), at: None });
         }
@@ -509,7 +509,7 @@ impl Component for Logger {
     fn prepare(&mut self, _: ComponentContext) -> Result<(), ModuleError> {
         Ok(())
     }
-    fn step(&mut self, until: TimePoint, params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let int = |value: &Value| match value {
             Value::Scalar(Scalar::Int(n)) => *n,
             other => panic!("not an int: {other:?}"),

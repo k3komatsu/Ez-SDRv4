@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use ezsdr_kernel::binding::AdmissionCheckRegistry;
-use ezsdr_kernel::event::{Action, ActionId, Event, EventHandle, EventKind, EventSink, EventSource, Severity};
+use ezsdr_kernel::event::{Action, ActionId, Event, EventHandle, EventKind, EventSink, EventSource, Severity, WaveformRef};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, IslandId, MemoryDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::manifest::ArtifactRef;
@@ -377,6 +377,8 @@ pub struct SteppedProvider {
     pub after_release: Option<(EventKind, Severity, usize)>,
     /// Emitted from `stop` in order: an event through `emit_control`, or, with an id, an answer to that Action through `emit_answer`.
     pub stop_sequence: Vec<(Option<ActionId>, Emission)>,
+    /// After taking a generated burst with `recv`, tells the test and holds it, un-booked, until the gate opens (RS-44b: the count falls at the pop).
+    pub hold_pop: Option<(Mutex<std::sync::mpsc::Sender<()>>, Gate)>,
 }
 
 /// An instance's event view and root, left by [`SteppedProvider::exposing_sink`].
@@ -471,7 +473,14 @@ impl SteppedProvider {
             exposed: None,
             after_release: None,
             stop_sequence: Vec::new(),
+            hold_pop: None,
         }
+    }
+
+    /// After it takes a generated burst with `recv`, sends `()` on `popped` and holds the burst, un-booked, until `gate` opens (RS-44b).
+    pub fn holding_after_pop(mut self, popped: std::sync::mpsc::Sender<()>, gate: Gate) -> SteppedProvider {
+        self.hold_pop = Some((Mutex::new(popped), gate));
+        self
     }
 
     /// Emits these from `stop`, in order: with an id, as the answer to that Action.
@@ -692,11 +701,15 @@ impl SteppedProvider {
         let mut pending = Vec::new();
         if let Some(actions) = &self.actions {
             while let Some(received) = actions.recv() {
+                if let (Some((popped, gate)), Some(_)) = (&self.hold_pop, &received.waveform) {
+                    let _ = popped.lock().unwrap_or_else(|e| e.into_inner()).send(());
+                    start_window::wait(gate);
+                }
                 pending.push(received);
             }
         }
         let progressed = !pending.is_empty();
-        for Dispatched { id, action, node, untimed, .. } in pending {
+        for Dispatched { id, action, node, untimed, waveform: carried, .. } in pending {
             // A Provider's resolved node, else the authored target (KC-23).
             let target = match (&node, action.target()) {
                 (Some(node), _) => node.path().to_owned(),
@@ -718,8 +731,8 @@ impl SteppedProvider {
                 self.probe.record(format!("id:{}:{}:{variant}", self.name, id.0));
             }
             // The waveform the Kernel handed over, by its reference id (RS-44a).
-            if let Action::TxBurst { waveform, .. } = &action {
-                self.probe.record(format!("waveform:{}:{}", self.name, waveform.id));
+            if let Action::TxBurst { waveform: WaveformRef::Input { artifact }, .. } = &action {
+                self.probe.record(format!("waveform:{}:{}", self.name, artifact.id));
             }
             match action {
                 Action::UpdateParameter { key, value, .. } => {
@@ -732,8 +745,13 @@ impl SteppedProvider {
                     self.record(format!("burst_at:{}", t.ticks_in(t.domain()).unwrap()));
                     self.record(format!("burst_untimed:{untimed}"));
                     self.record(format!("burst_requested:{}", requested_at.is_some()));
-                    let found = self.inputs.as_ref().and_then(|inputs| inputs.get(&waveform.hash)).map_or_else(|| "missing".to_owned(), |bytes| bytes.len().to_string());
+                    let found = self.inputs.as_ref().and_then(|inputs| waveform.bytes(carried.as_ref(), &**inputs)).map_or_else(|| "missing".to_owned(), |bytes| bytes.len().to_string());
                     self.record(format!("burst_input:{found}"));
+                    // RS-44b: what the Kernel wrote into a generated waveform's reference, and the first bytes the Provider received.
+                    if let (WaveformRef::Generated { size_bytes, hash }, Some(carried)) = (&waveform, &carried) {
+                        let head: String = carried.bytes().iter().take(8).map(|b| format!("{b:02x}")).collect();
+                        self.probe.record(format!("{}:burst_generated:{size_bytes}:{}:{head}", self.name, hash.as_ref().map_or("none", |hash| hash.as_str())));
+                    }
                 }
                 _ => {}
             }
@@ -1378,7 +1396,13 @@ impl WakeBooker {
     }
 }
 
-/// An Executor that can submit one Action through the supplied Run interface.
+/// One submission of `ProbeExecutor::submitting_pushes`: a plain Action, or a burst with the bytes it generated (RS-44b).
+pub enum Push {
+    Plain(Action),
+    Generated(Action, ezsdr_kernel::module_api::GeneratedWaveform),
+}
+
+/// An Executor that can submit one Action, or a script of pushes, through the supplied Run interface.
 pub struct ProbeExecutor {
     pub name: String,
     pub descriptor: ExecutorDescriptor,
@@ -1396,6 +1420,10 @@ pub struct ProbeExecutor {
     from_start: Option<(Action, ProbeSlot)>,
     /// `sharing_submitter`: where `prepare` stores the Run's ActionSubmitter.
     submitter_slot: Option<SubmitterSlot>,
+    /// `submitting_pushes`: submitted in order, in the first step, each recorded as `<name>:push:ok:<id>` or `<name>:push:err:<check>`.
+    pushes: Vec<Push>,
+    /// The first step whose instant is at least this many ticks submits the pushes (0: the first step).
+    push_from: i64,
     abort_in_stop: Option<String>,
     pub event: Option<(EventSource, EventKind, Severity)>,
     events: Option<Arc<dyn EventSink>>,
@@ -1432,6 +1460,8 @@ impl ProbeExecutor {
             worker: None,
             from_start: None,
             submitter_slot: None,
+            pushes: Vec::new(),
+            push_from: 0,
             abort_in_stop: None,
             event: None,
             events: None,
@@ -1522,6 +1552,25 @@ impl ProbeExecutor {
     /// Submits from `start` only when the start's probe says the admission lock is free.
     pub fn submitting_from_start(mut self, action: Action, slot: ProbeSlot) -> ProbeExecutor {
         self.from_start = Some((action, slot));
+        self
+    }
+
+    /// Holds the event and the pushes back to the first step at or after tick 100, which no start takes.
+    pub fn after_start(mut self) -> ProbeExecutor {
+        self.push_from = 100;
+        self
+    }
+
+    /// Submits these in order from the first step at or after tick 100 (so never during a start), on the thread that steps it, through `submit` or `submit_generated` (RS-44b, MA-14a).
+    pub fn submitting_pushes(mut self, pushes: Vec<Push>) -> ProbeExecutor {
+        self.pushes = pushes;
+        self.push_from = 100;
+        self
+    }
+
+    /// Lets the pushes (and the event) go in the first step, which the Run's start round takes at tick 0, before the Run has a handle (RS-44d).
+    pub fn pushing_in_the_start_round(mut self) -> ProbeExecutor {
+        self.push_from = 0;
         self
     }
 
@@ -1633,7 +1682,7 @@ impl Executor for ProbeExecutor {
         // The probe records the instant it was handed, in that instant's own domain.
         let u = until.ticks_in(until.domain()).unwrap();
         self.record(format!("step:{u}"));
-        if !self.event_emitted {
+        if !self.event_emitted && u >= self.push_from {
             if let Some((source, kind, severity)) = &self.event {
                 self.events
                     .as_ref()
@@ -1641,6 +1690,18 @@ impl Executor for ProbeExecutor {
                     .emit_control(Event { source: source.clone(), time: until, severity: *severity, kind: kind.clone(), payload: serde_json::json!({}) })
                     .map_err(|error| ModuleError::rejected(format!("test: {error}")))?;
                 self.event_emitted = true;
+            }
+        }
+        let pushed = !self.pushes.is_empty() && u >= self.push_from;
+        for push in if pushed { std::mem::take(&mut self.pushes) } else { Vec::new() } {
+            let out = self.out.as_ref().ok_or_else(|| ModuleError::rejected("test: no Action submitter"))?;
+            let result = match push {
+                Push::Plain(action) => out.submit(action),
+                Push::Generated(action, waveform) => out.submit_generated(action, waveform),
+            };
+            match result {
+                Ok(id) => self.record(format!("push:ok:{}", id.0)),
+                Err(violations) => self.record(format!("push:err:{}", violations.first().map_or("none".to_owned(), |first| first.check.to_string()))),
             }
         }
         let due = !self.submitted && self.submit.is_some() && self.submit_at.is_none_or(|tick| u >= tick);
@@ -1671,7 +1732,7 @@ impl Executor for ProbeExecutor {
         if let Some(booker) = &mut self.booker {
             booker.step(until, false);
         }
-        Ok(StepOutcome { progressed: due || received })
+        Ok(StepOutcome { progressed: due || received || pushed })
     }
 
     fn stop(&mut self, mode: StopMode) -> Result<(), ModuleError> {

@@ -458,8 +458,9 @@ pub enum CleanupStep {
     DrainAndStopConsumers,
     /// 4. Restore baseline state, in reverse dependency order (RS-8).
     RestoreBaseline,
-    /// 5. Nothing of its own: the Manifest's assembly records the marks on the
-    ///    artifacts after the cut (RS-6, RS-30, KC-42).
+    /// 5. Wait for the keeper to answer every waveform it was offered (RS-44d);
+    ///    the Manifest's assembly records the marks on the artifacts after the
+    ///    cut (RS-6, RS-30, KC-42).
     FinaliseArtifacts,
     /// 6. The cut: drain the event path, seal the delivery bound and read the
     ///    counters, then read the links' drop counts (RS-6, RS-34a, RS-35).

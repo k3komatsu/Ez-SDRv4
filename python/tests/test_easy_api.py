@@ -161,6 +161,9 @@ class EasyApi(unittest.TestCase):
         self.assertEqual(json.loads(Path(sdr.manifest_path).read_text()), sdr.manifest)
         outcomes = [entry["outcome"]["kind"] for entry in sdr.manifest["action_log"]]
         self.assertEqual(outcomes, ["admitted", "rejected", "admitted"], "the rejected call is logged too")
+        # Generated waveforms (RS-44b..RS-44c): a Session places no component, so nothing is admitted, and the implicit Spec states the default mode.
+        self.assertEqual(sdr.manifest["generated_waveforms"], {"admitted": 0, "kept": [], "not_kept": 0})
+        self.assertEqual(sdr.manifest["spec"]["body"]["policies"]["generated_waveforms"], "count")
 
     def test_v58_16_a_rejected_call_raises_and_is_logged(self) -> None:
         # A transmit value outside the RF envelope is refused at admission, on the stream it is judged for (RM-19, RM-21).

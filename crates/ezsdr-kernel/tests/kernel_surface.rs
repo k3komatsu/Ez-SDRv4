@@ -432,7 +432,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 116 of 296: Phase 10 stage C′ added `session::SessionSpec` (RS-12) and `coordinator::connect_session_spec` (KC-1), both NEW:; `connect_explicit` was `testing`-only and is no public item.
     // 118 of 298: Phase 10 stage C′ added `event::ComponentActionRefusedPayload` and `event::ComponentActionRefusedHotPayload` (RS-32c), both NEW:.
     // 119 of 299: Phase 10 stage D2 added `time::SampleClockOwner` (TM-13a), NEW:.
-    assert_eq!((new.len(), total), (119, 299), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 128 of 311: Phase 10 stage E added `module_api::WaveformKeeper`, `module_api::KeptWaveform` and the four `coordinator::GENERATED_KEEP_*` bounds (RS-44d), NEW:, and `module_api::GeneratedWaveform`, `coordinator::GENERATED_IN_FLIGHT_BYTES` and `coordinator::GeneratedLimits` (RS-44b), NEW:; `event::WaveformRef`, `spec::GeneratedWaveforms` and `manifest::GeneratedWaveformsSection` are Action set, ExperimentSpec envelope and Manifest envelope.
+    assert_eq!((new.len(), total), (128, 311), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

@@ -770,7 +770,7 @@ const C0: &str = r#"{
   {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
 ],
 "bursts": [
-  {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":4,"target":{"domain":{"local":3,"node":0},"ticks":20000},"wraps":0}
+  {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":4,"target":{"domain":{"local":3,"node":0},"ticks":20000},"waveform_hash":null,"waveform_len":null,"wraps":0}
 ],
 "calls": [
   "tx_open 0 [0]",
@@ -792,7 +792,7 @@ const C1: &str = r#"{
   {"at":{"domain":{"local":2,"node":0},"ticks":3000000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
 ],
 "bursts": [
-  {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":4,"target":{"domain":{"local":3,"node":0},"ticks":20000},"wraps":0}
+  {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":4,"target":{"domain":{"local":3,"node":0},"ticks":20000},"waveform_hash":null,"waveform_len":null,"wraps":0}
 ],
 "calls": [
   "tx_open 0 [0]",
@@ -815,7 +815,7 @@ const C2_CONFIGURED: &str = r#"{
   {"at":{"domain":{"local":2,"node":0},"ticks":3000000},"channel":0,"claimed":"TX/RX","key":"radio.tx.c0.antenna","read_back":"TX/RX"}
 ],
 "bursts": [
-  {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":200,"target":{"domain":{"local":3,"node":0},"ticks":25005},"wraps":1}
+  {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":200,"target":{"domain":{"local":3,"node":0},"ticks":25005},"waveform_hash":"sha256:afc7c4cca7b009b8a7a8710d8ba9d63686923a3a6c3a1a331a1772f80b980f07","waveform_len":200,"wraps":1}
 ],
 "calls": [
   "tx_open 0 [0]",
@@ -844,7 +844,7 @@ const C2_REFUSED: &str = r#"{
   {"at":{"domain":{"local":2,"node":0},"ticks":3200000},"channel":0,"claimed":"TX/RX","key":"radio.tx.c0.antenna","read_back":"TX/RX"}
 ],
 "bursts": [
-  {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":200,"target":{"domain":{"local":3,"node":0},"ticks":25005},"wraps":1}
+  {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":200,"target":{"domain":{"local":3,"node":0},"ticks":25005},"waveform_hash":"sha256:afc7c4cca7b009b8a7a8710d8ba9d63686923a3a6c3a1a331a1772f80b980f07","waveform_len":200,"wraps":1}
 ],
 "calls": [
   "tx_open 0 [0]",

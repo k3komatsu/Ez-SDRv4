@@ -794,7 +794,7 @@ impl Tx {
                 ..burst_open
             })
         } else {
-            paused.map(|_| BurstOpen { waveform_len: burst_open.waveform_len, late: started_late, requested_target: started_late.map(|_| target) })
+            paused.map(|_| BurstOpen { waveform_len: burst_open.waveform_len, waveform_hash: burst_open.waveform_hash, late: started_late, requested_target: started_late.map(|_| target) })
         };
         if device_sob {
             self.remember_part(TimePoint::new(clock.domain, next), resume_part);
@@ -1641,7 +1641,7 @@ mod tests {
             repeat: false,
             switch: false,
             untimed: false,
-            open: BurstOpen { waveform_len: None, late: None, requested_target: None },
+            open: BurstOpen { waveform_len: None, waveform_hash: None, late: None, requested_target: None },
             policy,
             target: TimePoint::new(clock.domain, k),
             settings: Arc::new(super::ColdConfig::new(BTreeMap::new())),
@@ -2476,7 +2476,7 @@ mod tests {
             ActionId(id),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&node),
-                waveform: waveform.clone(),
+                waveform: waveform.clone().into(),
                 repeat,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, k)),
                 requested_at: None,
@@ -2686,7 +2686,7 @@ mod tests {
             ActionId(id),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&node),
-                waveform: waveform.clone(),
+                waveform: waveform.clone().into(),
                 repeat,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, k)),
                 requested_at: None,
@@ -3860,7 +3860,7 @@ mod tests {
                     ActionId(id),
                     Action::TxBurst {
                         target: target.clone(),
-                        waveform: wave.clone(),
+                        waveform: wave.clone().into(),
                         repeat,
                         at: AbsoluteDeadline::new(TimePoint::new(clock.domain, k)),
                         requested_at: None,
@@ -4469,7 +4469,7 @@ mod tests {
             repeat: false,
             switch: false,
             untimed: false,
-            open: BurstOpen { waveform_len: None, late: None, requested_target: None },
+            open: BurstOpen { waveform_len: None, waveform_hash: None, late: None, requested_target: None },
             policy: LatePolicy::DropAndFlag,
             target: TimePoint::new(clock.domain, k),
             settings: Arc::new(super::ColdConfig::new(BTreeMap::new())),

@@ -70,7 +70,8 @@ ExperimentSpec   { version: 1,
                    graph: { components: Map<Ident, ComponentDescriptor>, links: [LinkReq] },
                    schedule: [{ at: SpecTime, action: ActionTemplate }],
                    outputs: [OutputReq],
-                   policies: { failure: Map<EventKind, Reaction>, coercion: Map<Key, CoercionPolicy> },
+                   policies: { failure: Map<EventKind, Reaction>, coercion: Map<Key, CoercionPolicy>,
+                              generated_waveforms: count | hash | keep },
                    extensions: Map<Namespace, Value> }
 ResourceReq      { kind: Namespace, requires: Map<Key, Constraint>,
                    needs: Map<Ident, SubResourceReq>, extensions: Map<Namespace, Value> }
@@ -193,6 +194,8 @@ SpecError        UnsupportedVersion { found, supported } | UnknownField { path }
   *Test:* `sb_18_unregistered_event_kind_refused`.
 - **SB-19** `policies.coercion` sets a policy per key. SB-45 gives the resolution order. Each key is an SB-2 key position and follows its owner and declaration rules.
   *Test:* `sb_45_coercion_policy_chain` (the Spec's entry first); its keys at the coercion position by `sb_02_the_ext_owner_is_checked_at_every_key_position`.
+- **SB-19a** `policies.generated_waveforms` is `count`, `hash` or `keep`; absent means `count`, and the parsed Spec always states it (spec 04 RS-45). Any other value is refused when the Spec parses. Spec 04 RS-44c says what each records.
+  *Test:* `sb_19a_absent_is_count_and_the_body_states_it`, `sb_19a_an_unknown_mode_is_refused`, `sb_19a_a_session_spec_sets_the_mode`, `sb_19a_a_session_spec_sets_keep_and_it_keeps`.
 - **SB-20** `extensions` is a map from a `Namespace` to opaque content. The Kernel copies it into the Manifest and never interprets it.
   *Test:* `sb_20_extensions_reach_the_manifest_verbatim`.
 - **SB-20a** `inputs` lists artifacts the Run consumes that no schedule entry carries — the waveform a Reactor transmits, for example. Each is an `ArtifactRef`, which KC-9 verifies exactly as it verifies a scheduled waveform and whose bytes join the Run's input store, where a Module reads them by hash (MA-5a) and may name them in an Action (RS-44a). The Kernel reads nothing else about an input: which component uses it, and how, is that component's parameters' business (MA-36). Absent means empty. A Session declares inputs through its `session_spec` (RS-12a).
@@ -518,3 +521,5 @@ Measured transfer costs and any placement search, which are never Kernel work (V
 | 2026-12-05 | SB-20a, SB-22c, SB-T4 | a Session's `session_spec` is merged into the derived Spec before it is hashed and may declare inputs; its parse is a `connect` refusal | [Phase 10 design](../plan/phase10/01-design.md) stage C′ (owner, 2026-12-05) |
 | 2026-12-06 | SB-29 | `register` refuses a check registered against one of the Kernel's five sections, so RS-25a's equal sections never meet `for_child_run`'s edit of `ezsdr.arm_order` | Phase 10 stage C′ code review (Sol M2) |
 | 2026-12-06 | SB-16 | `validate()` refuses a scheduled `Command` addressed to a component with NX-7's reason, and `plan()` runs the check again | Phase 10 stage C″-2 ([plan/phase10/](../plan/phase10/00-overview.md), owner 2026-12-06) |
+| 2026-12-08 | SB-19a | `policies.generated_waveforms` (`count` or `hash`), stated in every parsed Spec | Phase 10 stage E, S1 |
+| 2026-12-08 | SB-19a | `policies.generated_waveforms` takes `keep` | Phase 10 stage E, S3a |

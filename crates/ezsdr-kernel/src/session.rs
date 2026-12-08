@@ -387,7 +387,7 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
                     let waveform = waveform.ok_or_else(|| reject("ezsdr.artifact", "RS-44a: the burst's waveform resolves to nothing".to_owned()))?;
                     out.items.push(crate::event::PendingAction::Action(Action::TxBurst {
                         target: target.clone(),
-                        waveform,
+                        waveform: waveform.into(),
                         repeat: *repeat,
                         at: AbsoluteDeadline::new(at),
                         requested_at: None,
@@ -849,7 +849,7 @@ mod tests {
         let compiled = compile(&action, &reg, t(0), Some(waveform.clone())).expect("compiles with a resolved waveform");
         match &compiled.items[0] {
             crate::event::PendingAction::Action(Action::TxBurst { waveform: w, repeat, at, .. }) => {
-                assert_eq!(w.hash, waveform.hash);
+                assert_eq!(w.hash(), Some(&waveform.hash));
                 assert!(*repeat);
                 assert_eq!(*at, AbsoluteDeadline::new(t(10)));
             }

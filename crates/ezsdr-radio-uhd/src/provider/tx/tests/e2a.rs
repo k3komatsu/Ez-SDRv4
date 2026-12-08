@@ -470,7 +470,7 @@ fn book_untimed_switch(rig: &mut SwitchRig, id: u64, k: i64, wave: usize) {
         ActionId(id),
         Action::TxBurst {
             target: crate::provider::test_support::target_of(&node),
-            waveform: rig.waves[wave].clone(),
+            waveform: rig.waves[wave].clone().into(),
             repeat: true,
             at: AbsoluteDeadline::new(TimePoint::new(rig.clock.domain, k)),
             requested_at: None,

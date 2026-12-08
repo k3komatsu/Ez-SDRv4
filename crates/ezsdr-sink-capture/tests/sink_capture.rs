@@ -498,7 +498,8 @@ fn tx_burst() -> Action {
             partial: false,
             marks: Vec::new(),
             continuity: Vec::new(),
-        },
+        }
+        .into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 1)),
         requested_at: None,

@@ -397,7 +397,7 @@ fn start_rx(target: &str, at: Option<i64>) -> Action {
 fn burst(target: &str, domain: ClockDomainId, sample: i64, samples: usize) -> Action {
     Action::TxBurst {
         target: tgt(target),
-        waveform: waveform(samples, 1),
+        waveform: waveform(samples, 1).into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(domain, sample)),
         requested_at: None,
@@ -409,7 +409,7 @@ fn burst(target: &str, domain: ClockDomainId, sample: i64, samples: usize) -> Ac
 fn burst_with_waveform(target: &str, domain: ClockDomainId, sample: i64, waveform: ArtifactRef) -> Action {
     Action::TxBurst {
         target: tgt(target),
-        waveform,
+        waveform: waveform.into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(domain, sample)),
         requested_at: None,
@@ -1012,7 +1012,7 @@ fn mr_28_a_layout_instance_s_events_name_their_stream_node() {
     // stream's node.
     harness.push(Action::TxBurst {
         target: tgt("mock/tx/s0"),
-        waveform: waveform(100, 1),
+        waveform: waveform(100, 1).into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(tx_domain, 0)),
         requested_at: None,

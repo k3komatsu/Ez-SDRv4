@@ -16,6 +16,8 @@ pub use run_doubles::*;
 pub mod paced;
 #[allow(unused_imports)]
 pub use paced::*;
+pub mod generated;
+pub mod keeper;
 pub mod start_window;
 
 use std::collections::VecDeque;

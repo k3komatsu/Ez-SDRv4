@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Out, Params};
 use ezsdr_kernel::binding::Violation;
 use ezsdr_kernel::contract::{DataContractId, Port, PortDirection};
 use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, EventSource, Target};
@@ -16,7 +16,7 @@ use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, IslandId, MemoryDomainId};
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, AttachedPort, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Endpoint, ExecutionClass,
-    Executor, IslandDecl, ModuleError, Pacing, ParamDecl, PrepareContext, StepOutcome, StopMode, UpdateClass,
+    Executor, GeneratedWaveform, IslandDecl, ModuleError, Pacing, ParamDecl, PrepareContext, StepOutcome, StopMode, UpdateClass,
 };
 use ezsdr_kernel::policy::Policy;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Scalar, Value};
@@ -61,6 +61,9 @@ fn reader_hash() -> ContentHash {
 /// (or the error message).
 pub type Read = (i64, String, TimePoint, Result<i64, String>);
 
+/// Pushes in order, a generated one with its waveform.
+pub type Mixed = Vec<(Action, Option<GeneratedWaveform>)>;
+
 #[derive(Default)]
 pub struct Script {
     pub log: Vec<String>,
@@ -71,6 +74,9 @@ pub struct Script {
     pub steps: BTreeMap<String, VecDeque<(Vec<Action>, bool)>>,
     /// Per component id: what each successive `on_timer` call pushes.
     pub timer_pushes: BTreeMap<String, VecDeque<Vec<Action>>>,
+    /// Per component id: what each successive `step` / `on_timer` pushes after the plain pushes above, each with the generated waveform it is pushed with (`push_generated`) or `None` (`push`).
+    pub mixed_steps: BTreeMap<String, VecDeque<Mixed>>,
+    pub mixed_timers: BTreeMap<String, VecDeque<Mixed>>,
     /// Every `on_timer` call: `(component, token, at, until)`.
     pub timers: Vec<(String, u64, TimePoint, TimePoint)>,
     /// Per component id: the component that receives what it derives from the value of `x` it observes (a relay).
@@ -98,6 +104,23 @@ pub fn reads(component: &str, asks: &[(&str, TimePoint)]) {
 
 pub fn script_step(component: &str, actions: Vec<Action>, progressed: bool) {
     SCRIPT.with(|s| s.borrow_mut().steps.entry(component.to_owned()).or_default().push_back((actions, progressed)));
+}
+
+pub fn script_mixed_step(component: &str, pushes: Mixed) {
+    SCRIPT.with(|s| s.borrow_mut().mixed_steps.entry(component.to_owned()).or_default().push_back(pushes));
+}
+
+pub fn script_mixed_timer(component: &str, pushes: Mixed) {
+    SCRIPT.with(|s| s.borrow_mut().mixed_timers.entry(component.to_owned()).or_default().push_back(pushes));
+}
+
+fn push_mixed(out: &mut Out, pushes: Mixed) {
+    for (action, waveform) in pushes {
+        match waveform {
+            Some(waveform) => out.push_generated(action, &waveform),
+            None => out.push(action),
+        }
+    }
 }
 
 pub fn script_timer(component: &str, actions: Vec<Action>) {
@@ -142,7 +165,7 @@ impl Component for Reader {
         Ok(())
     }
 
-    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         record(format!("step:{}@{}", self.id, until.ticks_in(until.domain()).unwrap()));
         let asks = SCRIPT.with(|s| s.borrow().reads.get(&self.id).cloned().unwrap_or_default());
         for (k, t) in asks {
@@ -160,14 +183,16 @@ impl Component for Reader {
         let next = SCRIPT.with(|s| s.borrow_mut().steps.get_mut(&self.id).and_then(VecDeque::pop_front));
         let (actions, progressed) = next.unwrap_or_default();
         out.extend(actions);
+        push_mixed(out, SCRIPT.with(|s| s.borrow_mut().mixed_steps.get_mut(&self.id).and_then(VecDeque::pop_front)).unwrap_or_default());
         Ok(StepOutcome { progressed })
     }
 
-    fn on_timer(&mut self, token: u64, at: TimePoint, until: TimePoint, _params: &Params<'_>, out: &mut Vec<Action>) -> Result<(), ModuleError> {
+    fn on_timer(&mut self, token: u64, at: TimePoint, until: TimePoint, _params: &Params<'_>, out: &mut Out) -> Result<(), ModuleError> {
         record(format!("on_timer:{}:{token}", self.id));
         SCRIPT.with(|s| s.borrow_mut().timers.push((self.id.clone(), token, at, until)));
         let pushes = SCRIPT.with(|s| s.borrow_mut().timer_pushes.get_mut(&self.id).and_then(VecDeque::pop_front));
         out.extend(pushes.unwrap_or_default());
+        push_mixed(out, SCRIPT.with(|s| s.borrow_mut().mixed_timers.get_mut(&self.id).and_then(VecDeque::pop_front)).unwrap_or_default());
         Ok(())
     }
 
@@ -227,12 +252,21 @@ impl ActionReceiver for Queue {
 #[derive(Default)]
 pub struct Submitter {
     pub submitted: Mutex<Vec<Action>>,
+    /// The waveform of each `submit_generated`, as received.
+    pub generated: Mutex<Vec<GeneratedWaveform>>,
     pub answers: Mutex<VecDeque<Result<ActionId, Vec<Violation>>>>,
 }
 
 impl ActionSubmitter for Submitter {
     fn submit(&self, action: Action) -> Result<ActionId, Vec<Violation>> {
         record(format!("submit:{}", action.target().map_or_else(String::new, ToString::to_string)));
+        self.submitted.lock().unwrap().push(action);
+        self.answers.lock().unwrap().pop_front().unwrap_or(Ok(ActionId(1)))
+    }
+
+    fn submit_generated(&self, action: Action, waveform: GeneratedWaveform) -> Result<ActionId, Vec<Violation>> {
+        record(format!("submit_generated:{}", action.target().map_or_else(String::new, ToString::to_string)));
+        self.generated.lock().unwrap().push(waveform);
         self.submitted.lock().unwrap().push(action);
         self.answers.lock().unwrap().pop_front().unwrap_or(Ok(ActionId(1)))
     }

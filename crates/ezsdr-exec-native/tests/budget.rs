@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Out, Params};
 use ezsdr_kernel::binding::Violation;
 use ezsdr_kernel::event::ActionId;
 use ezsdr_kernel::event::{Action, EventCollector, EventHandle, EventKind, EventSink, EventSource, ProcessorDeadlineMissPayload, Severity, Target};
@@ -87,7 +87,7 @@ impl Component for Slow {
         Ok(())
     }
 
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let step = STEPS.with(|s| s.borrow_mut().get_mut(&self.id).and_then(VecDeque::pop_front)).unwrap_or_default();
         advance_host(step.takes_ns);
         if step.fails {
@@ -99,7 +99,7 @@ impl Component for Slow {
         Ok(StepOutcome { progressed: step.pushes })
     }
 
-    fn on_timer(&mut self, _token: u64, _at: TimePoint, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<(), ModuleError> {
+    fn on_timer(&mut self, _token: u64, _at: TimePoint, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<(), ModuleError> {
         advance_host(TIMER_TAKES.with(|t| t.borrow_mut().pop_front()).unwrap_or(0));
         Ok(())
     }

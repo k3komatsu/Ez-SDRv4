@@ -1196,6 +1196,37 @@ fn ea_12_a_duration_counts_the_primary_root() {
 }
 
 #[test]
+fn ea_08_a_runs_directory_that_is_not_utf_8_is_refused_with_its_name() {
+    // A kept waveform's `file://` URI is the path as text and `read` opens that text, so the directory must be valid UTF-8 (EA-8, EA-13).
+    use std::os::unix::ffi::OsStrExt;
+    let temp = TempDir::new("runs-not-utf8");
+    let runs = temp.0.join(std::ffi::OsStr::from_bytes(b"runs-\xff"));
+    let mut server = Server::new(Config::new(runs.clone()));
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: None, lease: None, initial: rx0(), capture_memory_bytes: None }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert!(error.message.starts_with("EA-8: the runs directory ") && error.message.ends_with(" is not valid UTF-8") && error.message.contains("runs-"), "{}", error.message);
+    assert!(!runs.exists(), "nothing was created");
+}
+
+#[test]
+fn ea_08_a_session_directory_whose_canonical_path_is_not_utf_8_is_refused_and_not_left() {
+    // The configured path is UTF-8 (a symlink), its target is not: the canonical Session directory would give URIs `read` cannot open. The directory made to find that out is removed.
+    use std::os::unix::ffi::OsStrExt;
+    let temp = TempDir::new("canonical-not-utf8");
+    let real = temp.0.join(std::ffi::OsStr::from_bytes(b"real-\xff"));
+    std::fs::create_dir(&real).unwrap();
+    let link = temp.0.join("runs");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut server = Server::new(Config::new(link));
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: None, lease: None, initial: rx0(), capture_memory_bytes: None }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert!(error.message.starts_with("EA-8: the Session directory ") && error.message.ends_with(" is not valid UTF-8"), "{}", error.message);
+    assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0, "the directory made to check the path is removed");
+}
+
+#[test]
 fn ea_13_a_deleted_artifact_file_is_an_io_error_and_the_session_continues() {
     let temp = TempDir::new("read-deleted");
     let (mut server, _) = connected(&temp.0);
@@ -2723,6 +2754,20 @@ fn ea_14_a_child_of_a_device_paced_session_opens_no_device() {
     let Response::Ran { entry, manifest: None, path: None } = ok(run_child(&mut server, receive_spec(1_000), None, Some(10_000_000))) else { panic!() };
     let Outcome::Rejected { violations } = entry.outcome else { panic!("{:?}", entry.outcome) };
     assert!(violations[0].reason.contains("KG-12"), "{}", violations[0].reason);
+    assert_eq!(opened.load(Ordering::SeqCst), 1, "only the parent's device was opened");
+    finish(&mut server);
+}
+
+#[test]
+fn ea_13_a_keep_child_of_a_device_paced_session_is_refused_before_it_plans() {
+    // KC-37a refuses any child of a device-paced Session, whatever its policy: no keeper is involved and no child Manifest exists to name a kept file (sequence 25(c)).
+    let temp = TempDir::new("uhd-keep-child");
+    let (mut server, opened) = fake_session(&temp.0);
+    let mut spec = receive_spec(1_000);
+    spec["policies"] = json!({ "generated_waveforms": "keep" });
+    let Response::Ran { entry, manifest: None, path: None } = ok(run_child(&mut server, spec, None, Some(10_000_000))) else { panic!() };
+    let Outcome::Rejected { violations } = entry.outcome else { panic!("{:?}", entry.outcome) };
+    assert!(violations[0].reason.contains("KC-37a"), "{}", violations[0].reason);
     assert_eq!(opened.load(Ordering::SeqCst), 1, "only the parent's device was opened");
     finish(&mut server);
 }

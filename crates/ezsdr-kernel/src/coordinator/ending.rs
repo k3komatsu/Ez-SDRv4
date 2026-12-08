@@ -27,6 +27,8 @@ impl RunHandle {
         if matches!(current, RunState::CleanedUp { .. }) {
             return;
         }
+        // The end is stored, but the thread that stored it may not have told the keep record yet: tell it here, before any cleanup step, so no stepped submission offers after step 5 (RS-44d).
+        self.shared.keep.note_end();
         let transition = self.shared.sample_transition();
         self.shared.publish(RunState::Stopping { mode: request.mode }, transition);
         let order = self.shared.routing().map(|routing| routing.reverse.clone()).unwrap_or_default();
@@ -131,6 +133,10 @@ impl RunHandle {
             let delivered = self.shared.delivered.lock();
             EventsSection { counters: delivered.rows.clone(), delivered: delivered.events.clone(), delivered_per_source_kind: delivered.bound.as_ref().map(|bound| bound.limit()) }
         };
+        // KC-44: the keep record is closed before it is read, so a late answer is refused (RS-44d).
+        let admitted = self.shared.generated_admitted.load(Ordering::SeqCst);
+        let sealed = self.shared.keep.seal(admitted);
+        cleanup_failures.extend(sealed.failures);
         cleanup_failures.extend(self.shared.cleanup_failures.lock().clone());
         cleanup_failures.extend(manifest_failures);
         let termination_host_utc = run.transitions.last().map_or(0, |t| t.host_utc_nanos);
@@ -147,6 +153,7 @@ impl RunHandle {
             vocabularies,
             components,
             inputs: self.inputs.clone(),
+            generated_waveforms: crate::manifest::GeneratedWaveformsSection { admitted, kept: sealed.kept, not_kept: sealed.not_kept },
             clocks: ClocksSection { domains: self.shared.ctx.clocks.domains(), relations, sample_clocks: self.shared.ctx.clocks.sample_clock_records() },
             links,
             events,
@@ -219,8 +226,15 @@ fn set_first(end: &mut Option<super::state::EndRequest>, termination: &Terminati
 /// A call that loses changes nothing, not the termination, the mode nor `also`; `request`
 /// is what records a later request, so the drain tries the end first, decides what to deliver,
 /// and only then lets a body that did not set it be recorded (the notice's reaction comes before).
-pub(super) fn first_end(end: &Locked<Option<super::state::EndRequest>>, termination: Termination, mode: CleanupMode) -> bool {
-    set_first(&mut end.lock(), &termination, mode)
+pub(super) fn first_end(end: &Locked<Option<super::state::EndRequest>>, keep: &super::keep::KeepRecord, termination: Termination, mode: CleanupMode) -> bool {
+    let set = set_first(&mut end.lock(), &termination, mode);
+    // R-3: with the end's lock released, a stepped keep wait learns of the end (RS-44d).
+    if set {
+        #[cfg(feature = "testing")]
+        keep.reach_end_stored();
+        keep.note_end();
+    }
+    set
 }
 
 /// Requests the Run's end; returns whether this request set it (KC-46b). The first
@@ -230,6 +244,17 @@ pub(super) fn first_end(end: &Locked<Option<super::state::EndRequest>>, terminat
 /// client, disconnect or expiry stop that does not escalate says nothing new and is
 /// dropped (RS-10).
 pub(super) fn request(shared: &Shared, termination: Termination, mode: CleanupMode) -> bool {
+    let set = record_request(shared, termination, mode);
+    #[cfg(feature = "testing")]
+    if set {
+        shared.keep.reach_end_stored();
+    }
+    // R-3: with the end's lock released, a stepped keep wait learns of the end (RS-44d). A request that lost still notes: the end is set.
+    shared.keep.note_end();
+    set
+}
+
+fn record_request(shared: &Shared, termination: Termination, mode: CleanupMode) -> bool {
     let mut end = shared.end.lock();
     if set_first(&mut end, &termination, mode) {
         return true;
@@ -327,7 +352,11 @@ impl CleanupOps for Ops {
         match step {
             CleanupStep::ReleaseAndWriteManifest => Ok(()),
             // RS-6 step 5: the marks of RS-30 are recorded at assembly, from the list the cut sealed (`record_marks`), so no body a later cut delivers misses an artifact.
-            CleanupStep::FinaliseArtifacts => Ok(()),
+            // RS-44d: and it waits for the keeper to answer every waveform it was offered, under RS-8a's deadline; the assembly closes the record.
+            CleanupStep::FinaliseArtifacts => {
+                self.shared.keep.wait_answered();
+                Ok(())
+            }
             CleanupStep::FreezeDispatch => {
                 // KC-24a: the gate serialises this step with its other performances, with the data thread's stops and with the control loop's withdrawal; no Module's thread takes it.
                 let _gate = self.shared.lock_freeze();
@@ -529,6 +558,8 @@ fn slot_lock(shared: &Shared, instance: Inst) -> Option<CleanupGuard<'_>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::GeneratedLimits;
+    use super::super::keep::KeepRecord;
     use super::super::state::EndRequest;
     use super::*;
 
@@ -539,9 +570,10 @@ mod tests {
     #[test]
     fn rs_32_the_first_end_attempt_has_no_side_effect_when_it_loses() {
         let end: Locked<Option<EndRequest>> = Locked::new(None);
-        assert!(first_end(&end, Termination::Stopped { cause: StopCause::Client {} }, CleanupMode::Orderly));
+        let keep = KeepRecord::new(GeneratedLimits::default());
+        assert!(first_end(&end, &keep, Termination::Stopped { cause: StopCause::Client {} }, CleanupMode::Orderly));
         // A loser that asks for abort neither replaces the termination nor escalates the mode: `request` records it later, in `also`, in the order the drain decides.
-        assert!(!first_end(&end, policy("test.a"), CleanupMode::Abort));
+        assert!(!first_end(&end, &keep, policy("test.a"), CleanupMode::Abort));
         let held = end.lock().clone().expect("the end stays set");
         assert_eq!((held.termination, held.mode), (Termination::Stopped { cause: StopCause::Client {} }, CleanupMode::Orderly));
     }
@@ -550,13 +582,14 @@ mod tests {
     fn rs_32_of_two_racing_first_end_attempts_exactly_one_wins() {
         for round in 0..1000 {
             let end: Locked<Option<EndRequest>> = Locked::new(None);
+            let keep = KeepRecord::new(GeneratedLimits::default());
             let barrier = std::sync::Barrier::new(2);
             let wins = std::thread::scope(|scope| {
                 let attempt = |kind: &'static str| {
-                    let (end, barrier) = (&end, &barrier);
+                    let (end, keep, barrier) = (&end, &keep, &barrier);
                     scope.spawn(move || {
                         barrier.wait();
-                        first_end(end, policy(kind), CleanupMode::Orderly)
+                        first_end(end, keep, policy(kind), CleanupMode::Orderly)
                     })
                 };
                 let (a, b) = (attempt("test.a"), attempt("test.b"));

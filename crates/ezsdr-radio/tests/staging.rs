@@ -3224,7 +3224,7 @@ fn cf32(samples: &[f32]) -> Vec<u8> {
 
 #[test]
 fn rm_13_a_waveform_whose_bytes_are_absent_is_refused() {
-    assert_eq!(ezsdr_radio::staging::waveform_bytes_refusal(None, 8), Some("RM-13: the waveform's bytes are not an input of this Run"));
+    assert_eq!(ezsdr_radio::staging::waveform_bytes_refusal(None, 8), Some("RM-13: the burst's waveform has no bytes"));
 }
 
 #[test]

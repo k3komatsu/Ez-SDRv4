@@ -167,6 +167,9 @@ fn ma_03_no_module_crate_depends_on_another() {
         } else if package_name == "ezsdr-server" {
             // Its own `test-support` seams (#89's watch) and `ezsdr-sink-capture`'s (the store of a Session, #73), which only its tests enable (plan/phase2/00-overview.md §5).
             BTreeSet::from(["ezsdr-kernel", "ezsdr-server", "ezsdr-sink-capture"])
+        } else if package_name == "ezsdr-acceptance" {
+            // The server's `test-support` seams of its keeper, which only these tests enable (RS-44d, EA-8; plan/phase2/00-overview.md §5).
+            BTreeSet::from(["ezsdr-kernel", "ezsdr-server"])
         } else if package_name == "ezsdr-sink-capture" {
             // Its own `test-support` seams, which only its tests enable (#73 S2).
             BTreeSet::from(["ezsdr-kernel", "ezsdr-sink-capture"])
@@ -186,7 +189,7 @@ fn ma_03_no_module_crate_depends_on_another() {
 
 #[test]
 fn po_11_no_hashmap_and_no_wall_clock_in_simulation_code() {
-    const FORBIDDEN: [&str; 7] = ["HashMap", "HashSet", "SystemTime", "Instant::now", "thread::spawn", "thread::Builder", "rand::"];
+    const FORBIDDEN: [&str; 8] = ["HashMap", "HashSet", "SystemTime", "Instant::now", "thread::spawn", "thread::Builder", "rand::", "wait_timeout"];
     let root = workspace_root();
     let new_crates = [
         "ezsdr-acceptance",
@@ -215,12 +218,24 @@ fn po_11_no_hashmap_and_no_wall_clock_in_simulation_code() {
     // The capture store's refill thread (HD-17c): this file reads no clock and holds no map, and no record depends on when the thread runs (HD-17).
     // `store/seam.rs` (a timed wait, feature `test-support` only) is not in a default build.
     let refill = root.join("crates/ezsdr-sink-capture/src/store/refill.rs");
+    // The server's keeper thread (RS-44d, EA-8) is the one place `thread::Builder` is allowed in the server; the file is still scanned for the clock, maps and randomness. It reads no clock and holds no map, and a Run's record
+    // depends on when it runs only when it is silent past the stepped wait's bound or step 5's deadline, or fails a write (RS-42, RS-44d).
+    let keeper = root.join("crates/ezsdr-server/src/keeper.rs");
+    // `wait_timeout*` reads the host's monotonic clock inside `std`, so it is named like `Instant::now`. Three files may use it: `keep.rs` (RS-44d's bound on a stepped wait for the keeper: reaching it
+    // stops keeping, recorded in `kept`, `not_kept` and a cleanup failure), `state.rs` (KC-21a's bounded wait of a device-paced Run) and `store/seam.rs` (feature `test-support` only, not in a default build).
+    let timed_waits = [root.join("crates/ezsdr-kernel/src/coordinator/keep.rs"), root.join("crates/ezsdr-kernel/src/coordinator/state.rs"), root.join("crates/ezsdr-sink-capture/src/store/seam.rs")];
     for source_root in source_roots {
         for file in rust_files(&source_root).into_iter().filter(|file| *file != paced && *file != input && *file != backstop && *file != refill) {
             let source = fs::read_to_string(&file).unwrap();
             for (line_number, line) in source.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or_default();
                 for forbidden in FORBIDDEN {
+                    if forbidden == "wait_timeout" && timed_waits.contains(&file) {
+                        continue;
+                    }
+                    if forbidden == "thread::Builder" && file == keeper {
+                        continue;
+                    }
                     assert!(!code.contains(forbidden), "{}:{} contains {forbidden}", file.display(), line_number + 1);
                 }
             }
@@ -389,8 +404,21 @@ fn at_pattern(toks: &[Tok], i: usize, pattern: &[&str]) -> bool {
 }
 
 /// Files of `ezsdr-acceptance`'s tests that create no FakeDevice Run: Mock or stepped Runs, a Provider-direct rig, or this scan.
-const ACCEPTANCE_EXEMPT: [&str; 12] =
-    ["v58.rs", "v61.rs", "reactive.rs", "component_actions.rs", "pdu_path.rs", "parity.rs", "measurements.rs", "x3xx.rs", "o1_oracle.rs", "repeat_switch.rs", "governance.rs", "stream_clock.rs"];
+const ACCEPTANCE_EXEMPT: [&str; 13] = [
+    "v58.rs",
+    "v61.rs",
+    "reactive.rs",
+    "component_actions.rs",
+    "pdu_path.rs",
+    "parity.rs",
+    "measurements.rs",
+    "x3xx.rs",
+    "o1_oracle.rs",
+    "repeat_switch.rs",
+    "governance.rs",
+    "stream_clock.rs",
+    "generated_waveforms.rs",
+];
 const ACCEPTANCE_EXEMPT_DIRS: [&str; 2] = ["support/", "oracle/"];
 
 /// `(file, fn, reason)`: a `#[test]` fn that reads time itself. Most are Authority, `Direct`-rig or device tests with no Run; one drives a Run and

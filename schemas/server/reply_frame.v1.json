@@ -314,7 +314,7 @@
         },
         {
           "const": "finalise_artifacts",
-          "description": "5. Nothing of its own: the Manifest's assembly records the marks on the\n   artifacts after the cut (RS-6, RS-30, KC-42).",
+          "description": "5. Wait for the keeper to answer every waveform it was offered (RS-44d);\n   the Manifest's assembly records the marks on the artifacts after the\n   cut (RS-6, RS-30, KC-42).",
           "type": "string"
         },
         {
@@ -1555,6 +1555,35 @@
         }
       ]
     },
+    "GeneratedWaveformsSection": {
+      "additionalProperties": false,
+      "description": "The Manifest's `generated_waveforms`: how many generated bursts the Run admitted, which waveforms\nit kept, and how many admitted bursts' waveforms are not kept (RS-44c). The mode is in `spec.body`.\n\nRule: RS-44c, KC-45.",
+      "properties": {
+        "admitted": {
+          "default": 0,
+          "description": "The generated bursts admission accepted (RS-44b).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "default": [],
+          "description": "The kept waveforms, one per distinct waveform with a complete file, in acceptance order; empty unless the Run's `generated_waveforms` policy is `keep` (RS-44d).",
+          "items": {
+            "$ref": "#/$defs/ArtifactRef"
+          },
+          "type": "array"
+        },
+        "not_kept": {
+          "default": 0,
+          "description": "The admitted bursts whose waveform is not in `kept` (RS-44c).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "Ident": {
       "description": "A name inside one document, matching `^[a-z][a-z0-9_]*$`.\n\nNames are compared as bytes; there is no case folding and no Unicode\nnormalisation, so the canonical form of OV-15 stays byte-comparable.\n\nRule: SB-1.",
       "type": "string"
@@ -1765,6 +1794,15 @@
             "delivered": []
           },
           "description": "Counters and delivered bodies (RS-33)."
+        },
+        "generated_waveforms": {
+          "$ref": "#/$defs/GeneratedWaveformsSection",
+          "default": {
+            "admitted": 0,
+            "kept": [],
+            "not_kept": 0
+          },
+          "description": "What the Run recorded of the waveforms its components generated; always written (RS-44c, KC-45)."
         },
         "hash": {
           "anyOf": [

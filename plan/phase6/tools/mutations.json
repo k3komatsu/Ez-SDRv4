@@ -559,8 +559,8 @@
   "id": "G20",
   "name": "EA-15 an unwritten Manifest is not returned",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "        let path = self.write_manifest(\"manifest.json\", &manifest).ok();\n        Handled::ok(Response::Finished { manifest: Box::new(manifest), path }).exiting()",
-  "new": "        match self.write_manifest(\"manifest.json\", &manifest) {\n            Ok(path) => Handled::ok(Response::Finished { manifest: Box::new(manifest), path: Some(path) }).exiting(),\n            Err(error) => fail(ErrorKind::Io, format!(\"EA-8: {error}\")).exiting(),\n        }",
+  "old": "        let path = self.write_manifest(\"manifest.json\", &manifest).ok();\n        self.close_keeper();\n        Handled::ok(Response::Finished { manifest: Box::new(manifest), path }).exiting()",
+  "new": "        self.close_keeper();\n        match self.write_manifest(\"manifest.json\", &manifest) {\n            Ok(path) => Handled::ok(Response::Finished { manifest: Box::new(manifest), path: Some(path) }).exiting(),\n            Err(error) => fail(ErrorKind::Io, format!(\"EA-8: {error}\")).exiting(),\n        }",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_15_a_manifest_that_cannot_be_written_is_still_returned"

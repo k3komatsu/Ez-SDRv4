@@ -2,12 +2,19 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use crate::binding::{CheckStage, Violation};
-use crate::event::{Action, ActionId, PendingAction, Target};
-use crate::module_api::Requested;
+use crate::event::{Action, ActionId, PendingAction, Target, WaveformRef};
+use crate::hash::ContentHash;
+use crate::module_api::{GeneratedWaveform, Requested};
 use crate::spec::{Coercion, Constraint, Ident, Key, Value, Warning};
 use crate::time::AbsoluteDeadline;
 
 use super::state::{Inst, Origin, Shared, contain, lock};
+
+/// The bytes of a generated waveform with the hash the submitting thread computed under `hash` (RS-44b, RS-44c).
+pub(super) struct Carried {
+    pub(super) waveform: GeneratedWaveform,
+    pub(super) hash: Option<ContentHash>,
+}
 
 pub(super) struct AdmittedAction {
     /// As authored: the log and every record read in the Spec's own names (KC-23).
@@ -22,11 +29,18 @@ pub(super) struct AdmittedAction {
     pub(super) untimed: bool,
     /// Who submitted it, as admission judged it: dispatch records the id as answerable for the Session and the schedule (RS-34b).
     pub(super) origin: Origin,
+    /// The bytes of a generated waveform, which dispatch hands the Provider (MA-14, RS-44b).
+    pub(super) waveform: Option<GeneratedWaveform>,
 }
 
 pub(super) fn admit(shared: &Shared, action: Action, origin: Origin) -> Result<AdmittedAction, Vec<Violation>> {
+    admit_generated(shared, action, origin, None)
+}
+
+/// `admit` for an Action submitted with the bytes of a generated waveform (RS-44b).
+pub(super) fn admit_generated(shared: &Shared, action: Action, origin: Origin, carried: Option<Carried>) -> Result<AdmittedAction, Vec<Violation>> {
     let configuration = shared.configuration.lock().clone();
-    admit_with(shared, PendingAction::Action(action), origin, &[], &configuration, false)
+    admit_with(shared, PendingAction::Action(action), origin, &[], &configuration, false, carried)
 }
 
 pub(super) fn admit_with(
@@ -36,6 +50,7 @@ pub(super) fn admit_with(
     incoming: &[Coercion],
     configuration: &BTreeMap<Ident, BTreeMap<Key, Value>>,
     untimed: bool,
+    carried: Option<Carried>,
 ) -> Result<AdmittedAction, Vec<Violation>> {
     // 1. dispatch is not frozen (RS-6 step 1)
     if shared.frozen.load(Ordering::Acquire) {
@@ -113,7 +128,11 @@ pub(super) fn admit_with(
             }
         }
     }
-    // 7. for a `TxBurst`: … (KC-24 step 7)
+    // 7. for a `TxBurst`, or any Action submitted with a generated waveform's bytes: … (KC-24 step 7)
+    // RS-44b: bytes come only with a `TxBurst` whose waveform is generated.
+    if carried.is_some() && !matches!(action, Action::TxBurst { waveform: WaveformRef::Generated { .. }, .. }) {
+        return Err(vec![violation("ezsdr.input", "RS-44b: only a TxBurst whose waveform is generated carries bytes")]);
+    }
     if let Action::TxBurst { target, waveform, at, requested_at, late_policy, .. } = &mut action {
         if origin == Origin::Module && *late_policy == crate::stream::LatePolicy::RejectAtPlan {
             return Err(vec![violation("ezsdr.late_policy", "KC-19: SC-27: RejectAtPlan needs a statically known target")]);
@@ -133,17 +152,33 @@ pub(super) fn admit_with(
                 return Err(vec![violation("ezsdr.target", format!("SC-23b: {error}"))]);
             }
         }
-        // RS-44a: a burst's waveform is an input of this Run. KC-9 and KC-28 make that
-        // true for the schedule and a Session before admission; nothing did for a
-        // Module's burst, which reached its Provider naming bytes nobody holds (KE-2).
-        match crate::module_api::InputStore::get(&*shared.store, &waveform.hash) {
-            None => {
-                return Err(vec![violation("ezsdr.input", format!("RS-44a: {} is not an input of this Run", waveform.hash))]);
+        match waveform {
+            // RS-44a: an input waveform is an input of this Run. KC-9 and KC-28 make that
+            // true for the schedule and a Session before admission; nothing did for a
+            // Module's burst, which reached its Provider naming bytes nobody holds (KE-2).
+            WaveformRef::Input { artifact } => match crate::module_api::InputStore::get(&*shared.store, &artifact.hash) {
+                None => {
+                    return Err(vec![violation("ezsdr.input", format!("RS-44a: {} is not an input of this Run", artifact.hash))]);
+                }
+                Some(bytes) if bytes.len() as u64 != artifact.size_bytes => {
+                    return Err(vec![violation("ezsdr.input", format!("RS-44a: input {} holds {} bytes, and the burst declares {}", artifact.hash, bytes.len(), artifact.size_bytes))]);
+                }
+                Some(_) => {}
+            },
+            // RS-44b: a generated waveform comes with its bytes and fits the in-flight bound; the Kernel writes its size and hash.
+            WaveformRef::Generated { size_bytes, hash } => {
+                let Some(carried) = &carried else {
+                    return Err(vec![violation("ezsdr.input", "RS-44b: a generated waveform is submitted with its bytes")]);
+                };
+                let size = carried.waveform.len() as u64;
+                let in_flight = shared.generated_in_flight.load(Ordering::SeqCst);
+                let bound = shared.keep.limits.in_flight_bytes;
+                if in_flight + size > bound {
+                    return Err(vec![violation("ezsdr.generated", format!("RS-44b: {in_flight} bytes of generated waveforms are not yet taken by their Providers; {size} more exceed {bound}"))]);
+                }
+                *size_bytes = size;
+                *hash = carried.hash.clone();
             }
-            Some(bytes) if bytes.len() as u64 != waveform.size_bytes => {
-                return Err(vec![violation("ezsdr.input", format!("RS-44a: input {} holds {} bytes, and the burst declares {}", waveform.hash, bytes.len(), waveform.size_bytes))]);
-            }
-            Some(_) => {}
         }
     }
     let (Some(inst), Some(fragment)) = (inst, fragment) else {
@@ -173,7 +208,7 @@ pub(super) fn admit_with(
     }
     // 13. the registered checks and the coercion policy (SB-30, SB-45).
     let admitted = shared.admitter().admit_asked(configuration, &proposed, &coercions, CheckStage::Runtime, Some(&asked))?;
-    Ok(AdmittedAction { action, node, inst, fragment, coercions: admitted.coercions, warnings: admitted.warnings, untimed, origin })
+    Ok(AdmittedAction { action, node, inst, fragment, coercions: admitted.coercions, warnings: admitted.warnings, untimed, origin, waveform: carried.map(|carried| carried.waveform) })
 }
 
 /// KC-24 steps 8–11 for an `UpdateParameter` to a Provider fragment from the
@@ -279,7 +314,11 @@ pub(super) fn dispatch_with(shared: &Shared, admitted: AdmittedAction, id: Actio
     if let Action::UpdateParameter { key, value, .. } = &admitted.action {
         shared.configuration.lock().entry(admitted.fragment).or_default().insert(key.clone(), value.clone());
     }
-    let pushed = shared.queue(admitted.inst).push(crate::module_api::Dispatched { id, action: admitted.action, node: admitted.node, untimed: admitted.untimed });
+    // RS-44c: a generated burst is counted when it is dispatched, whether or not a Provider transmits it.
+    if admitted.waveform.is_some() {
+        shared.generated_admitted.fetch_add(1, Ordering::SeqCst);
+    }
+    let pushed = shared.queue(admitted.inst).push(crate::module_api::Dispatched { id, action: admitted.action, node: admitted.node, untimed: admitted.untimed, waveform: admitted.waveform });
     (id, (admitted.inst, pushed))
 }
 

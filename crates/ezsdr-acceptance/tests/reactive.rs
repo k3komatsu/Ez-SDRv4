@@ -15,8 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ezsdr_acceptance::{experiments, responder, rig};
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Params};
-use ezsdr_kernel::event::Action;
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Out, Params};
 use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
 use ezsdr_kernel::module_api::{ModuleError, StepOutcome, StopMode};
 use ezsdr_kernel::run::{StopCause, Termination};
@@ -367,7 +366,7 @@ impl Component for Counting {
     fn prepare(&mut self, ctx: ComponentContext) -> Result<(), ModuleError> {
         self.0.prepare(ctx)
     }
-    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let before = out.len();
         let outcome = self.0.step(until, params, out);
         DECIDED.fetch_add(out.len() - before, Ordering::SeqCst);

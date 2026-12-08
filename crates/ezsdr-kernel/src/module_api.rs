@@ -908,6 +908,156 @@ impl AttachedPort {
     }
 }
 
+/// The bytes of a waveform a component generated, in the target stream's cf32 layout (RM-13),
+/// behind a cheap `Clone` that shares them and their hash. Its representation is private, so
+/// pooled storage can come later without a signature change. Equal by bytes (pointer first);
+/// `Debug` prints the length only, never the bytes nor an address.
+///
+/// Rule: RS-44b, RS-44c, MA-14a.
+#[derive(Clone)]
+pub struct GeneratedWaveform(Arc<GeneratedBytes>);
+
+struct GeneratedBytes {
+    bytes: Arc<[u8]>,
+    hash: std::sync::OnceLock<ContentHash>,
+    #[cfg(feature = "testing")]
+    computations: std::sync::atomic::AtomicU64,
+}
+
+impl GeneratedWaveform {
+    /// A waveform of these bytes (RS-44b).
+    pub fn new(bytes: impl Into<Arc<[u8]>>) -> GeneratedWaveform {
+        GeneratedWaveform(Arc::new(GeneratedBytes {
+            bytes: bytes.into(),
+            hash: std::sync::OnceLock::new(),
+            #[cfg(feature = "testing")]
+            computations: std::sync::atomic::AtomicU64::new(0),
+        }))
+    }
+
+    /// The bytes (RS-44b).
+    pub fn bytes(&self) -> &Arc<[u8]> {
+        &self.0.bytes
+    }
+
+    /// The length of the bytes (RS-44b).
+    pub fn len(&self) -> usize {
+        self.0.bytes.len()
+    }
+
+    /// Whether there are no bytes (RS-44b).
+    pub fn is_empty(&self) -> bool {
+        self.0.bytes.is_empty()
+    }
+
+    /// The hash of the bytes, computed at most once across every clone (RS-44c).
+    pub fn hash(&self) -> &ContentHash {
+        self.0.hash.get_or_init(|| {
+            #[cfg(feature = "testing")]
+            self.0.computations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ContentHash::of_bytes(&self.0.bytes)
+        })
+    }
+
+    /// Whether both handles share one allocation (RS-44c).
+    pub fn ptr_eq(&self, other: &GeneratedWaveform) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The reference to put in the `TxBurst`: its size, and no hash, which the Kernel writes (RS-44b).
+    pub fn reference(&self) -> crate::event::WaveformRef {
+        crate::event::WaveformRef::Generated { size_bytes: self.0.bytes.len() as u64, hash: None }
+    }
+
+    /// How many times the hash was computed, for a test of RS-44c's "at most once".
+    #[cfg(feature = "testing")]
+    pub fn hash_computations(&self) -> u64 {
+        self.0.computations.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for GeneratedWaveform {
+    fn eq(&self, other: &GeneratedWaveform) -> bool {
+        self.ptr_eq(other) || self.0.bytes == other.0.bytes
+    }
+}
+
+impl Eq for GeneratedWaveform {}
+
+impl fmt::Debug for GeneratedWaveform {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "GeneratedWaveform {{ len: {} }}", self.len())
+    }
+}
+
+/// Where the Run's kept waveforms go (RS-44d): the runtime's keeper, which the Assembly carries. The Kernel
+/// decides what is kept (dedup, the caps, the first failure) and hands each accepted waveform over with
+/// `offer`; the keeper writes it as a complete file and answers on the [`KeptWaveform`]. `offer` is called
+/// with no lock of the Kernel held and returns at once: it queues the waveform, as a thread's channel does.
+///
+/// Rule: RS-44d, KC-4.
+pub trait WaveformKeeper: Send + Sync {
+    /// Takes one waveform the Run keeps; the keeper answers it with `written` or `failed`, here or later, from any thread (RS-44d).
+    fn offer(&self, kept: KeptWaveform);
+}
+
+/// One waveform the Kernel accepted for keeping, and the one way to answer for it (RS-44d). Dropping it with
+/// neither answer is a failed write, so a keeper that loses it cannot leave the Run waiting.
+///
+/// Rule: RS-44d.
+pub struct KeptWaveform {
+    waveform: GeneratedWaveform,
+    answers: Option<Arc<dyn KeepAnswers>>,
+}
+
+/// What the Kernel's keep record does with an answer (RS-44d); crate-private so only the Kernel's record answers.
+pub(crate) trait KeepAnswers: Send + Sync {
+    fn written(&self, hash: &ContentHash, uri: String) -> bool;
+    fn failed(&self, hash: &ContentHash, reason: String);
+}
+
+impl KeptWaveform {
+    pub(crate) fn new(waveform: GeneratedWaveform, answers: Arc<dyn KeepAnswers>) -> KeptWaveform {
+        KeptWaveform { waveform, answers: Some(answers) }
+    }
+
+    /// The bytes to write, in the target stream's cf32 layout (RS-44d).
+    pub fn bytes(&self) -> &[u8] {
+        self.waveform.bytes()
+    }
+
+    /// The bytes' content hash (RS-44d).
+    pub fn hash(&self) -> &ContentHash {
+        self.waveform.hash()
+    }
+
+    /// Answers that the complete file is at `uri`. `false` means the Run's Manifest was already assembled without it: the keeper removes the file (RS-44d).
+    pub fn written(mut self, uri: impl Into<String>) -> bool {
+        self.answers.take().is_some_and(|answers| answers.written(self.waveform.hash(), uri.into()))
+    }
+
+    /// Answers that the file could not be written. The first failure of a Run stops its keeping (RS-44d).
+    pub fn failed(mut self, reason: impl Into<String>) {
+        if let Some(answers) = self.answers.take() {
+            answers.failed(self.waveform.hash(), reason.into());
+        }
+    }
+}
+
+impl Drop for KeptWaveform {
+    fn drop(&mut self) {
+        if let Some(answers) = self.answers.take() {
+            answers.failed(self.waveform.hash(), "the keeper dropped the waveform without an answer".to_owned());
+        }
+    }
+}
+
+impl fmt::Debug for KeptWaveform {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "KeptWaveform {{ len: {} }}", self.waveform.len())
+    }
+}
+
 /// One admitted Action as its Module receives it (MA-14). Non-exhaustive, so a field
 /// can join it without breaking a Module.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -925,19 +1075,31 @@ pub struct Dispatched {
     /// Whether the Kernel chose the Action's instant because its Session action had no
     /// `at` (RS-19). A Vocabulary decides what the mark means; a radio burst reads it in RM-15.
     pub untimed: bool,
+    /// The bytes of a `TxBurst` whose waveform is `generated`, outside the document: a JSON
+    /// round trip drops them (MA-14, RS-44b). `Some` exactly for such a burst.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub waveform: Option<GeneratedWaveform>,
 }
 
 impl Dispatched {
     /// An Action as the Kernel dispatches one; for a Module's own tests (MA-14).
     #[cfg(feature = "testing")]
     pub fn new(id: ActionId, action: Action, node: Option<ResourceId>) -> Dispatched {
-        Dispatched { id, action, node, untimed: false }
+        Dispatched { id, action, node, untimed: false, waveform: None }
     }
 
     /// An untimed Action as the Kernel dispatches one (RS-19); for a Module's own tests (MA-14).
     #[cfg(feature = "testing")]
     pub fn new_untimed(id: ActionId, action: Action, node: Option<ResourceId>) -> Dispatched {
-        Dispatched { id, action, node, untimed: true }
+        Dispatched { id, action, node, untimed: true, waveform: None }
+    }
+
+    /// This dispatch carrying the bytes of its generated waveform, as the Kernel hands them (MA-14, RS-44b); for a Provider's own tests.
+    #[cfg(feature = "testing")]
+    pub fn with_waveform(mut self, waveform: GeneratedWaveform) -> Dispatched {
+        self.waveform = Some(waveform);
+        self
     }
 }
 
@@ -963,6 +1125,20 @@ pub trait ActionSubmitter: Send + Sync {
     /// travels back, which is what makes the Plugin mapping of MA-46 a
     /// request-and-response stream.
     fn submit(&self, action: Action) -> Result<ActionId, Vec<Violation>>;
+
+    /// Submits a `TxBurst` whose waveform is `generated`, with the bytes it names (RS-44b). The
+    /// Kernel sets the waveform's `size_bytes` and `hash`; any other Action, and a burst whose bytes
+    /// would pass the in-flight bound, is refused. The default refuses (`ezsdr.input`): a submitter
+    /// that carries no generated waveform keeps it (MA-14a).
+    fn submit_generated(&self, action: Action, waveform: GeneratedWaveform) -> Result<ActionId, Vec<Violation>> {
+        let _ = (action, waveform);
+        Err(vec![Violation {
+            check: Namespace::parse("ezsdr.input").expect("a valid Kernel check"),
+            key: None,
+            requested: None,
+            reason: "MA-14a: this submitter takes no generated waveform".to_owned(),
+        }])
+    }
 }
 
 /// Where a Module reads a Run input by its content hash: the bytes of every input the

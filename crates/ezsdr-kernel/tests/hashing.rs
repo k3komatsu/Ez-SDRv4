@@ -165,6 +165,16 @@ fn ov_14_content_hash_round_trips() {
 }
 
 #[test]
+fn ov_14_a_digest_round_trips_through_the_string_form() {
+    let h = ContentHash::of_bytes(b"abc");
+    let digest = h.digest();
+    assert_eq!(digest[0], 0xba);
+    assert_eq!(digest[31], 0xad);
+    assert_eq!(ContentHash::from_digest(digest), h);
+    assert_eq!(ContentHash::from_digest([0xff; 32]).as_str(), format!("sha256:{}", "f".repeat(64)));
+}
+
+#[test]
 fn ov_16_equal_inputs_hash_equally_across_orders() {
     let items = json!([{ "k": 1, "j": 2 }, { "j": 2, "k": 1 }]);
     let serde_json::Value::Array(pair) = items else { unreachable!() };

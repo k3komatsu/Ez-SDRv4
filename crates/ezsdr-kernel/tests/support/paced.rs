@@ -401,6 +401,8 @@ pub struct ThreadedProvider {
     stop_tail: u32,
     never_finishing: bool,
     hold_after_take: Option<Arc<(Mutex<bool>, Condvar)>>,
+    declare_tx: bool,
+    tx_clock: Option<SampleClockHandle>,
     stop_gate: Option<Arc<(Mutex<bool>, Condvar)>>,
     deaf: bool,
     drain_after_stop: Option<std::time::Duration>,
@@ -430,6 +432,8 @@ impl ThreadedProvider {
             stop_tail: 0,
             never_finishing: false,
             hold_after_take: None,
+            declare_tx: false,
+            tx_clock: None,
             stop_gate: None,
             deaf: false,
             drain_after_stop: None,
@@ -509,6 +513,12 @@ impl ThreadedProvider {
         self
     }
 
+    /// Declares the `tx` stream's SampleClock (1000 ticks per root tick, as `publishing` does for `rx`) at `prepare` and registers it at `start`, so a `TxBurst` at `<path>/tx` is admitted.
+    pub fn declaring_tx(mut self) -> Self {
+        self.declare_tx = true;
+        self
+    }
+
     /// Waits in `stop`, after recording it, until `gate` holds true.
     pub fn gated_stop(mut self, gate: Arc<(Mutex<bool>, Condvar)>) -> Self {
         self.stop_gate = Some(gate);
@@ -576,6 +586,11 @@ impl Provider for ThreadedProvider {
             let handle = ctx.clocks.declare_sample_clock(stream, ctx.time.primary_root(), ratio).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
             self.rx_clock = Some(handle);
         }
+        if self.declare_tx {
+            let stream = id.child("tx").expect("a valid stream id");
+            let ratio = Rational::new(1000, 1).expect("a valid ratio");
+            self.tx_clock = Some(ctx.clocks.declare_sample_clock(stream, ctx.time.primary_root(), ratio).map_err(|e| ModuleError::rejected(format!("test: {e}")))?);
+        }
         let outs = ctx
             .links
             .iter()
@@ -614,6 +629,9 @@ impl Provider for ThreadedProvider {
         self.record("start");
         let ctx = self.ctx.clone().ok_or_else(|| ModuleError::rejected("test: not prepared"))?;
         if let (Some(handle), Some(t0)) = (&self.rx_clock, at) {
+            ctx.clocks.register_sample_clock(handle, t0.ticks_in(handle.root()).map_err(|e| ModuleError::rejected(format!("test: {e}")))?).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
+        }
+        if let (Some(handle), Some(t0)) = (&self.tx_clock, at) {
             ctx.clocks.register_sample_clock(handle, t0.ticks_in(handle.root()).map_err(|e| ModuleError::rejected(format!("test: {e}")))?).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
         }
         let stop = Arc::new(AtomicBool::new(false));

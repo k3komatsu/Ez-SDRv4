@@ -374,7 +374,7 @@
   "id": "M42",
   "name": "RM-13 missing bytes accepted",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "let Some(bytes) = bytes else { return Some(\"RM-13: the waveform's bytes are not an input of this Run\") };",
+  "old": "let Some(bytes) = bytes else { return Some(\"RM-13: the burst's waveform has no bytes\") };",
   "new": "let Some(bytes) = bytes else { return None };",
   "crate": "ezsdr-radio",
   "test_bin": "staging",

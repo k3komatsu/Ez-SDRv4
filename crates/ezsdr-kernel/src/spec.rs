@@ -773,6 +773,26 @@ pub struct SpecPolicies {
     /// Per-key coercion policy; SB-45 gives the resolution order (SB-19).
     #[serde(default)]
     pub coercion: BTreeMap<Key, CoercionPolicy>,
+    /// What a Run records of the waveforms its components generate; absent means `count`, and the
+    /// parsed Spec always states it (SB-19a, RS-44c, RS-45).
+    #[serde(default)]
+    pub generated_waveforms: GeneratedWaveforms,
+}
+
+/// What a Run records of a generated waveform: `count` the admissions only, `hash` also each
+/// waveform's hash, `keep` also its bytes (SB-19a, RS-44c, RS-44d).
+///
+/// Rule: SB-19a, RS-44c, RS-44d.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedWaveforms {
+    /// Admissions are counted; nothing is hashed.
+    #[default]
+    Count,
+    /// Each waveform is hashed once, and its Action carries the hash.
+    Hash,
+    /// Each waveform is hashed, and the Run's keeper writes the first ones to files (RS-44d).
+    Keep,
 }
 
 /// One scheduled Action, held as a template because the Spec cannot name a

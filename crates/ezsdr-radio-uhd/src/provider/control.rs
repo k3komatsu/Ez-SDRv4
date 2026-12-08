@@ -307,9 +307,10 @@ impl Control {
         let node = dispatched.node.as_ref();
         let addressed = self.addressed(node);
         let untimed = dispatched.untimed;
+        let carried = dispatched.waveform;
         match dispatched.action {
             Action::TxBurst { waveform, repeat, at, requested_at, late_policy, metadata, .. } => {
-                self.book_burst(id, addressed, waveform, repeat, at, requested_at, late_policy, &metadata, untimed);
+                self.book_burst(id, addressed, waveform, carried, repeat, at, requested_at, late_policy, &metadata, untimed);
             }
             // RM-21, UR-26: a receive channel's frequency, gain or antenna is staged for the next `start_rx`
             // of its stream when the stream is not streaming, with no device call, and refused with the
@@ -446,7 +447,8 @@ impl Control {
         &mut self,
         id: ActionId,
         addressed: Addressed,
-        waveform: ezsdr_kernel::manifest::ArtifactRef,
+        waveform: ezsdr_kernel::event::WaveformRef,
+        carried: Option<ezsdr_kernel::module_api::GeneratedWaveform>,
         repeat: bool,
         at: AbsoluteDeadline,
         requested_at: Option<AbsoluteDeadline>,
@@ -479,19 +481,19 @@ impl Control {
             return reject("UR-21: the start is not on the current transmit SampleClock");
         }
         let unit = 8 * channels as u64;
-        if waveform.size_bytes == 0 || waveform.size_bytes % unit != 0 {
+        if waveform.size_bytes() == 0 || waveform.size_bytes() % unit != 0 {
             return reject("UR-21: the waveform size is not a positive multiple of 8 · channels");
         }
         // The order MockRadio's MR-16/MR-32 refuse in, metadata, repeat length (each Provider its own limits), then the bytes (RM-13).
         if !(metadata.is_empty() || switch) {
             return reject("UR-21: TxBurst.metadata must be empty or the repeat-switch mark");
         }
-        let len = (waveform.size_bytes / unit) as usize;
+        let len = (waveform.size_bytes() / unit) as usize;
         if repeat && len as u64 > self.core.description.repeat_max_samples {
             return reject("UR-21: the repeated waveform exceeds radio.tx.repeat_max_samples");
         }
-        let bytes = self.core.inputs.get(&waveform.hash);
-        if let Some(reason) = ezsdr_radio::staging::waveform_bytes_refusal(bytes.as_deref(), waveform.size_bytes) {
+        let bytes = waveform.bytes(carried.as_ref(), &*self.core.inputs);
+        if let Some(reason) = ezsdr_radio::staging::waveform_bytes_refusal(bytes.as_deref(), waveform.size_bytes()) {
             return reject(reason);
         }
         let bytes = bytes.expect("present: waveform_bytes_refusal passed");
@@ -646,7 +648,12 @@ impl Control {
                         };
                         lock(&self.core.rec).switches.push(serde_json::to_value(row).expect("a switch row"));
                     }
-                    let open = BurstOpen { waveform_len: u32::try_from(len).ok(), late: (!matches!(outcome, LateOutcome::OnTime {})).then_some(outcome), requested_target: requested };
+                    let open = BurstOpen {
+                        waveform_len: u32::try_from(len).ok(),
+                        waveform_hash: waveform.hash().map(ezsdr_kernel::hash::ContentHash::digest),
+                        late: (!matches!(outcome, LateOutcome::OnTime {})).then_some(outcome),
+                        requested_target: requested,
+                    };
                     let held = Held {
                         k: start,
                         domain: clock.domain,
@@ -968,7 +975,7 @@ mod tests {
             ActionId(1),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 0)),
                 requested_at: None,
@@ -1007,7 +1014,7 @@ mod tests {
             ActionId(1),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(requested),
                 requested_at: None,
@@ -1044,7 +1051,7 @@ mod tests {
             ActionId(1),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat: true,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 20_000)),
                 requested_at: None,
@@ -1075,7 +1082,7 @@ mod tests {
             ActionId(1),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 20_000)),
                 requested_at: None,
@@ -1155,7 +1162,7 @@ mod tests {
             ActionId(1),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform: waveform.clone(),
+                waveform: waveform.clone().into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 20_000)),
                 requested_at: Some(AbsoluteDeadline::new(requested)),
@@ -1173,7 +1180,7 @@ mod tests {
             ActionId(2),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 0)),
                 requested_at: Some(AbsoluteDeadline::new(requested)),
@@ -1209,7 +1216,7 @@ mod tests {
             ActionId(1),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(target),
                 requested_at: None,
@@ -1243,7 +1250,7 @@ mod tests {
                 ActionId(id),
                 Action::TxBurst {
                     target: super::super::test_support::target_of(&core.tx_id),
-                    waveform: waveform.clone(),
+                    waveform: waveform.clone().into(),
                     repeat: false,
                     at: AbsoluteDeadline::new(TimePoint::new(clock.domain, at)),
                     requested_at: None,
@@ -1293,7 +1300,7 @@ mod tests {
             ActionId(2),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(target),
                 requested_at: None,
@@ -1340,7 +1347,7 @@ mod tests {
                 ActionId(n as u64 + 1),
                 Action::TxBurst {
                     target: super::super::test_support::target_of(&core.tx_id),
-                    waveform: waveform.clone(),
+                    waveform: waveform.clone().into(),
                     repeat: false,
                     at: AbsoluteDeadline::new(TimePoint::new(clock.domain, target)),
                     requested_at: None,
@@ -1381,7 +1388,7 @@ mod tests {
                 ActionId(2),
                 Action::TxBurst {
                     target: super::super::test_support::target_of(&core.tx_id),
-                    waveform: waveform.clone(),
+                    waveform: waveform.clone().into(),
                     repeat: false,
                     at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 0)),
                     requested_at: None,
@@ -1415,7 +1422,7 @@ mod tests {
             ActionId(1),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform: waveform.clone(),
+                waveform: waveform.clone().into(),
                 repeat: true,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 2_500)),
                 requested_at: None,
@@ -1438,7 +1445,7 @@ mod tests {
             ActionId(3),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(at),
                 requested_at: None,
@@ -1468,7 +1475,7 @@ mod tests {
             ActionId(3),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&core.tx_id),
-                waveform,
+                waveform: waveform.into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 2_010)),
                 requested_at: None,
@@ -1655,7 +1662,7 @@ mod tests {
             ActionId(1),
             Action::TxBurst {
                 target: super::super::test_support::target_of(&ResourceId::parse("usrp/tx/s0").unwrap()),
-                waveform,
+                waveform: waveform.into(),
                 repeat: false,
                 at: AbsoluteDeadline::new(TimePoint::new(clock.domain, k)),
                 requested_at: None,
@@ -2012,7 +2019,8 @@ mod tests {
             ezsdr_kernel::manifest::ingest_input(ezsdr_kernel::spec::Ident::parse("waveform").unwrap(), ezsdr_kernel::spec::Namespace::parse("ezsdr.input").unwrap(), format!("mem:{hash}"), &bytes);
         let clock = tx_clock(core);
         let at = AbsoluteDeadline::new(TimePoint::new(clock.domain, start));
-        let action = Action::TxBurst { target: crate::provider::test_support::target_of(&core.tx_id), waveform, repeat, at, requested_at: None, late_policy, metadata: BTreeMap::new() };
+        let action =
+            Action::TxBurst { target: crate::provider::test_support::target_of(&core.tx_id), waveform: waveform.into(), repeat, at, requested_at: None, late_policy, metadata: BTreeMap::new() };
         if untimed { Dispatched::new_untimed(ActionId(id), action, Some(core.tx_id.clone())) } else { Dispatched::new(ActionId(id), action, Some(core.tx_id.clone())) }
     }
 

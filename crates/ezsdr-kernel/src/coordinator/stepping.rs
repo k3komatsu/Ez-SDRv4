@@ -331,7 +331,7 @@ impl Admission<'_> {
         };
         let cause = Termination::Stopped { cause: StopCause::Policy { event: event.kind.clone() } };
         // The body that sets the end is delivered whatever its row holds, and is the end's cause (RS-34b).
-        let ends_run = stop.is_some_and(|mode| super::ending::first_end(&self.shared.end, cause.clone(), mode));
+        let ends_run = stop.is_some_and(|mode| super::ending::first_end(&self.shared.end, &self.shared.keep, cause.clone(), mode));
         match self.bound.admit(row, answer, ends_run) {
             Verdict::Deliver => {
                 if reaction == Reaction::MarkArtifact {

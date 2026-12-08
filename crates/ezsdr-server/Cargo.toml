@@ -29,7 +29,7 @@ schemars = "1.2.2"
 [features]
 # Links libuhd: the catalogue opens real USRPs (VE-5; spec 18 UR-2).
 uhd = ["ezsdr-radio-uhd/uhd"]
-# The seams of the crate's own tests of the watch (EA-15); only its dev-dependency on itself enables it.
+# The seams of the tests of the watch (EA-15) and of the keeper (EA-8); only the crate's own dev-dependency on itself and `ezsdr-acceptance`'s dev-dependency on it enable it.
 test-support = []
 
 [dev-dependencies]

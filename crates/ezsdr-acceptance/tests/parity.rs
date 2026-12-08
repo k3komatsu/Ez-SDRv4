@@ -814,7 +814,7 @@ fn vh_8_a_channel_less_stream_is_the_same_on_both() {
     };
     let burst = |node: &str| Action::TxBurst {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: node.to_owned() },
-        waveform: waveform.clone(),
+        waveform: waveform.clone().into(),
         repeat: false,
         at: ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)),
         requested_at: None,
@@ -1998,7 +1998,7 @@ fn tx_burst_action(node: &str, waveform: &ezsdr_kernel::manifest::ArtifactRef, a
 fn tx_burst_action_with(node: &str, waveform: &ezsdr_kernel::manifest::ArtifactRef, at: TimePoint, late_policy: ezsdr_kernel::stream::LatePolicy) -> Action {
     Action::TxBurst {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: node.to_owned() },
-        waveform: waveform.clone(),
+        waveform: waveform.clone().into(),
         repeat: false,
         at: ezsdr_kernel::time::AbsoluteDeadline::new(at),
         requested_at: None,
@@ -3567,7 +3567,7 @@ fn tx_decisions(events: &[Event]) -> Vec<(String, u64)> {
 fn s14_burst(pair: &CancellationPair, relative: i64, repeat: bool) -> (Action, Action) {
     let action = |at: TimePoint| Action::TxBurst {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "tx/s0".to_owned() },
-        waveform: pair.sized(40).clone(),
+        waveform: pair.sized(40).clone().into(),
         repeat,
         at: ezsdr_kernel::time::AbsoluteDeadline::new(at),
         requested_at: None,
@@ -3722,7 +3722,7 @@ fn o1_records(instance: &ProviderInstance, namespace: &str) -> Vec<(i64, i64, i6
 fn o1_asap(pair: &CancellationPair, wave: &ezsdr_kernel::manifest::ArtifactRef, relative: i64, repeat: bool, switch: bool) -> (Action, Action) {
     let action = |clocks: &ClockRegistry, root: i64| Action::TxBurst {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "tx/s0".to_owned() },
-        waveform: wave.clone(),
+        waveform: wave.clone().into(),
         repeat,
         at: ezsdr_kernel::time::AbsoluteDeadline::new(tx_samples_after(clocks, 0, root + ms(relative), 0)),
         requested_at: None,

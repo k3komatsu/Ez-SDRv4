@@ -14,11 +14,11 @@ use ezsdr_kernel::binding::Binding;
 use ezsdr_kernel::event::{Action, ActionId, Event, EventHandle, EventKind, EventSink, EventSource, Severity};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId};
-use ezsdr_kernel::module_api::InputStore;
 use ezsdr_kernel::module_api::{
     ActionReceiver, CoerceReport, Dispatched, Driving, Endpoint, ExecutionClass, KERNEL_API, ModuleDescriptor, ModuleError, ModuleRef, PrepareContext, Provider, ProviderInstance, Requested, Role,
     StepOutcome, StopMode, Version, VersionReq, VocabularyRequirement,
 };
+use ezsdr_kernel::module_api::{GeneratedWaveform, InputStore};
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::{
@@ -1634,10 +1634,11 @@ impl MockRadio {
         let id = dispatched.id;
         let node = dispatched.node.as_ref();
         let untimed = dispatched.untimed;
+        let carried = dispatched.waveform;
         match dispatched.action {
             // MR-13, MR-16: a burst names its transmit stream (RM-13, RM-29).
             action @ Action::TxBurst { .. } => match self.addressed(node) {
-                Addressed::Stream { direction: Direction::Tx, k } => self.handle_tx_burst(k, id, action, node, untimed, now),
+                Addressed::Stream { direction: Direction::Tx, k } => self.handle_tx_burst(k, id, action, carried, node, untimed, now),
                 _ => {
                     self.refuse_tx_burst(id, now)?;
                     Ok(())
@@ -1721,9 +1722,10 @@ impl MockRadio {
         self.reject_action_at(Some(id), "tx_burst", "MR-16: target, clock, waveform size, channel count or metadata is invalid", now)
     }
 
-    fn handle_tx_burst(&mut self, k: usize, id: ActionId, action: Action, node: Option<&ResourceId>, untimed: bool, now: i64) -> Result<(), ModuleError> {
+    #[allow(clippy::too_many_arguments)]
+    fn handle_tx_burst(&mut self, k: usize, id: ActionId, action: Action, carried: Option<GeneratedWaveform>, node: Option<&ResourceId>, untimed: bool, now: i64) -> Result<(), ModuleError> {
         let Action::TxBurst { waveform, repeat, at, requested_at, late_policy, metadata, .. } = action else { unreachable!("only TxBurst is dispatched to handle_tx_burst") };
-        let size_bytes = waveform.size_bytes;
+        let size_bytes = waveform.size_bytes();
         let switch = is_switch(repeat, late_policy, &metadata);
         let metadata_ok = metadata.is_empty() || switch;
         let root = self.root.expect("prepared root");
@@ -1751,7 +1753,7 @@ impl MockRadio {
             self.reject_action_at(Some(id), "tx_burst", "MR-16: repeated waveform violates RM-13's length or alignment limits", now)?;
             return Ok(());
         }
-        let bytes = self.inputs.as_ref().and_then(|inputs| inputs.get(&waveform.hash));
+        let bytes = self.inputs.as_ref().and_then(|inputs| waveform.bytes(carried.as_ref(), &**inputs));
         if let Some(reason) = ezsdr_radio::staging::waveform_bytes_refusal(bytes.as_deref(), size_bytes) {
             self.reject_action_at(Some(id), "tx_burst", reason, now)?;
             return Ok(());
@@ -1928,7 +1930,12 @@ impl MockRadio {
             repeat,
             switch,
             id,
-            open: BurstOpen { waveform_len: Some(waveform_len), late: (!matches!(policy, LateOutcome::OnTime {})).then_some(policy), requested_target: requested },
+            open: BurstOpen {
+                waveform_len: Some(waveform_len),
+                waveform_hash: waveform.hash().map(ezsdr_kernel::hash::ContentHash::digest),
+                late: (!matches!(policy, LateOutcome::OnTime {})).then_some(policy),
+                requested_target: requested,
+            },
             order: self.next_order,
             values,
         };

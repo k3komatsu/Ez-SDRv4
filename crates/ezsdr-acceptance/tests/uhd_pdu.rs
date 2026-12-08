@@ -13,8 +13,8 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use ezsdr_acceptance::{experiments, pdu_chain, rig};
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, Params};
-use ezsdr_kernel::event::{Action, EventKind};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
+use ezsdr_kernel::event::EventKind;
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome};
 use ezsdr_kernel::spec::Ident;
@@ -115,7 +115,7 @@ impl Component for TracedDetector {
         }
         self.inner.prepare(ctx)
     }
-    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         *self.stamp.lock().unwrap() = Some(until);
         self.inner.step(until, params, out)
     }

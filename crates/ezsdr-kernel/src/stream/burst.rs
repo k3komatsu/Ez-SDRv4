@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{BlockFlags, BlockHeader, StreamError};
+use crate::hash::ContentHash;
 use crate::id::ClockDomainId;
 use crate::time::{ClockRegistry, Converted, Duration, TimeError, TimePoint};
 
@@ -121,7 +122,7 @@ impl LatePolicy {
     }
 }
 
-/// The three `BurstRecord` fields no block header carries, supplied by the Provider
+/// The `BurstRecord` fields no block header carries, supplied by the Provider
 /// on the block that opens a burst. Left unsupplied, `wraps` would ship as a
 /// constant zero and the v3 wrap-continuity regression of Vision §61 and §58 #15
 /// would have nothing to assert against.
@@ -129,9 +130,11 @@ impl LatePolicy {
 /// Rule: SC-29a.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct BurstOpen {
-    /// The repeated waveform's length in samples, without which `wraps` cannot be
+    /// The waveform's length in samples per channel, without which `wraps` cannot be
     /// counted (SC-26, SC-29a).
     pub waveform_len: Option<u32>,
+    /// The digest of the waveform's bytes, copied to the record (SC-29a, RS-44c).
+    pub waveform_hash: Option<[u8; 32]>,
     /// What [`LatePolicy::decide`] returned for this burst (SC-27, SC-29a).
     pub late: Option<LateOutcome>,
     /// What the caller asked for, when [`admit_burst_target`] advanced the target
@@ -171,6 +174,10 @@ pub struct BurstRecord {
     pub samples: u64,
     /// Complete repetitions of the waveform, `samples / waveform_len` (SC-26, SC-29a).
     pub wraps: u32,
+    /// The waveform's length in samples per channel, as the Provider supplied it (SC-29a).
+    pub waveform_len: Option<u32>,
+    /// The hash of the waveform's bytes, as the Provider supplied it: always for an input, under `hash` for a generated one (SC-29a, RS-44c).
+    pub waveform_hash: Option<ContentHash>,
     /// Lateness, as the burst's late policy decided it (SC-27, SC-29a).
     pub late_by: Option<Duration>,
     /// How it ended (SC-28).
@@ -233,6 +240,7 @@ struct Open {
     blocks: u32,
     samples: u64,
     waveform_len: Option<u32>,
+    waveform_hash: Option<[u8; 32]>,
     late_by: Option<Duration>,
     actual_start: Option<TimePoint>,
 }
@@ -247,6 +255,8 @@ impl Open {
             samples: self.samples,
             // SC-26, SC-29a: complete repetitions of the declared waveform.
             wraps: self.waveform_len.filter(|l| *l > 0).map_or(0, |l| (self.samples / l as u64).min(u32::MAX as u64) as u32),
+            waveform_len: self.waveform_len,
+            waveform_hash: self.waveform_hash.map(ContentHash::from_digest),
             late_by: self.late_by,
             end,
         }
@@ -287,9 +297,9 @@ impl BurstTracker {
     /// Feeds one transmit block through the state machine of `02-stream-contract.md` §6.
     ///
     /// `open` must be `Some` exactly when the block carries `START_OF_BURST`: that
-    /// is the block on which the Provider supplies `waveform_len` and the late
+    /// is the block on which the Provider supplies `waveform_len`, `waveform_hash` and the late
     /// outcome (SC-29a). A burst opened by a time jump in a block without
-    /// `START_OF_BURST` carries neither, so its `wraps` is 0 — a discontinuity is
+    /// `START_OF_BURST` carries none of it, so its `wraps` is 0 — a discontinuity is
     /// an error path the Provider did not plan for.
     ///
     /// Rule: SC-24, SC-25, SC-26, SC-29, SC-29a.
@@ -357,7 +367,17 @@ impl BurstTracker {
             Some(LateOutcome::SendAsap { late_by }) | Some(LateOutcome::Drop { late_by }) | Some(LateOutcome::PlanViolation { late_by }) => Some(late_by),
             _ => None,
         };
-        self.open = Some(Open { target: t, requested_target: open.requested_target, expected_next: end, blocks: 1, samples: len as u64, waveform_len: open.waveform_len, late_by, actual_start: None });
+        self.open = Some(Open {
+            target: t,
+            requested_target: open.requested_target,
+            expected_next: end,
+            blocks: 1,
+            samples: len as u64,
+            waveform_len: open.waveform_len,
+            waveform_hash: open.waveform_hash,
+            late_by,
+            actual_start: None,
+        });
     }
 
     /// The late outcome of the open burst, for a burst opened by a time jump in a

@@ -9,6 +9,7 @@
 
 pub mod catalogue;
 mod initial;
+mod keeper;
 pub mod protocol;
 
 mod transport;
@@ -16,17 +17,23 @@ pub use transport::{Exit, serve, serve_watched};
 mod watch;
 use watch::{Watch, Watched, unwatched};
 
-/// Seams for the server's own tests of EA-15's watch, behind the `test-support` feature only
-/// they enable (a dev-dependency of the crate on itself).
+/// Seams for the tests of EA-15's watch and of the keeper (EA-8), behind the `test-support` feature only
+/// they enable: the crate's own dev-dependency on itself and `ezsdr-acceptance`'s on the crate.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    pub use crate::keeper::Seam as KeeperSeam;
     pub use crate::transport::write_reply;
     pub use crate::watch::{Watch, Watched, unwatched};
 
     /// A server's capture memory, a clone for a test to read (counters, probe) and to inject failures into.
     pub fn capture_store(server: &crate::Server) -> Option<ezsdr_sink_capture::CaptureStore> {
         server.live.as_ref().map(|live| live.store.clone())
+    }
+
+    /// Gives the server's keeper the hooks `seam` holds, before its first Run (RS-44d, EA-8).
+    pub fn keeper_seam(server: &mut crate::Server, seam: KeeperSeam) {
+        server.seam = std::sync::Arc::new(seam);
     }
 
     /// A server whose Runs' disconnect signals `watch` holds while they run, as `serve_watched` builds it.
@@ -50,6 +57,7 @@ use ezsdr_kernel::run::{Lease, LeaseMode, RunState};
 use ezsdr_kernel::spec::ExperimentSpec;
 use ezsdr_kernel::time::{ClockDomainKind, ClockRegistry, Duration, TimePoint};
 use ezsdr_sink_capture::{CaptureStore, MemKey, NotHeld, Take, Taken};
+use keeper::FileKeeper;
 
 pub use catalogue::{FindDevice, OpenDevice, assemble, default_profile};
 use protocol::{ErrorKind, ProtocolError, Reply, Request, Response, SUPPORTED};
@@ -163,12 +171,16 @@ pub struct Server {
     watch: Option<Arc<Watch>>,
     /// Whether the server has run its top-level Spec Run, which ends its work: no Session after it, no second Run (EA-14).
     ran: bool,
+    /// The keeper of generated waveforms every Run of this server shares, made with the Session directory (EA-8).
+    keeper: Option<Arc<FileKeeper>>,
+    /// The hooks of the keeper's tests; nothing in a default build.
+    seam: Arc<keeper::Seam>,
 }
 
 impl Server {
     /// A server that has not yet been greeted.
     pub fn new(config: Config) -> Server {
-        Server { config, greeted: false, dir: None, live: None, readable: BTreeSet::new(), scanned: 0, watch: None, ran: false }
+        Server { config, greeted: false, dir: None, live: None, readable: BTreeSet::new(), scanned: 0, watch: None, ran: false, keeper: None, seam: Arc::default() }
     }
 
     /// A server whose Runs' disconnect signals `watch` holds while they run (EA-15).
@@ -271,6 +283,7 @@ impl Server {
             let manifest = run.finish();
             let _ = self.write_manifest("manifest.json", &manifest);
         }
+        self.close_keeper();
     }
 
     /// EA-4: a server serves one Session or one Spec Run, once; the refusal is the one error of a `connect` or `run` that does not end the server.
@@ -301,7 +314,7 @@ impl Server {
         }
         let dir = match self.session_dir() {
             Ok(dir) => dir,
-            Err(error) => return fail(ErrorKind::Io, format!("EA-8: {error}")),
+            Err(error) => return fail(session_dir_error_kind(&error), format!("EA-8: {error}")),
         };
         let profile = match self.named_profile(profile) {
             Ok(named) => named.unwrap_or_else(|| default_profile(&dir.to_string_lossy())),
@@ -320,10 +333,11 @@ impl Server {
         // EA-10: the Session's capture memory; it allocates nothing until a Sink accepts an in-memory request (HD-17c).
         let capture_memory_bytes = capture_memory_bytes.unwrap_or(DEFAULT_CAPTURE_MEMORY_BYTES);
         let store = CaptureStore::new(capture_memory_bytes);
-        let assembly = match assemble(&profile, BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)) {
+        let mut assembly = match assemble(&profile, BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)) {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
+        assembly.keeper = Some(shared_keeper(&mut self.keeper, &self.seam, &dir));
         if self.input_ended() && !ended_before {
             return abandoned();
         }
@@ -412,10 +426,14 @@ impl Server {
         } else {
             assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), None)
         };
-        let assembly = match assembled {
+        let mut assembly = match assembled {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
+        // A device-paced Session's child is refused before it plans (KC-37a), so it needs no keeper.
+        if let (false, Some(dir)) = (live.device_paced, &self.dir) {
+            assembly.keeper = Some(shared_keeper(&mut self.keeper, &self.seam, dir));
+        }
         if let Err(refused) = require_a_fit(&assembly, duration_ns, "the child's clock") {
             return *refused;
         }
@@ -431,7 +449,7 @@ impl Server {
         };
         let path = match &manifest {
             Some(manifest) => {
-                self.readable.extend(manifest.artifacts.values().flatten().map(|artifact| artifact.uri.clone()));
+                self.report(manifest);
                 // The child has run and the log holds it: a Manifest that cannot be written
                 // is still returned, with no path (EA-14, as EA-15).
                 self.write_manifest(&format!("child-{}.manifest.json", entry.seq), manifest).ok()
@@ -476,17 +494,18 @@ impl Server {
         }
         let dir = match self.session_dir() {
             Ok(dir) => dir,
-            Err(error) => return fail(ErrorKind::Io, format!("EA-8: {error}")),
+            Err(error) => return fail(session_dir_error_kind(&error), format!("EA-8: {error}")),
         };
         // A Spec Run's profile has no feed (SB-22g): a profile the client names is its own, the default is the Session's default without its feeds (EA-9).
         let profile = match named {
             Some(named) if explicit => named,
             named => without_feeds(&named.unwrap_or_else(|| default_profile(&dir.to_string_lossy()))),
         };
-        let assembly = match assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), None) {
+        let mut assembly = match assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), None) {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
+        assembly.keeper = Some(shared_keeper(&mut self.keeper, &self.seam, &dir));
         if let Err(refused) = require_a_fit(&assembly, duration_ns, "the Run's clock") {
             return *refused;
         }
@@ -500,8 +519,10 @@ impl Server {
         };
         let failure = drive_failure(drive(self.watch.as_ref(), &clocks, duration_ns, &mut run));
         let manifest = run.finish();
+        // No Run can follow (EA-14), so the keeper's thread ends once it has written what it holds.
         self.ran = true;
-        self.readable.extend(manifest.artifacts.values().flatten().map(|artifact| artifact.uri.clone()));
+        self.close_keeper();
+        self.report(&manifest);
         // The Run has ended: a Manifest that cannot be written is still returned, with no path (EA-14, as EA-15).
         let path = self.write_manifest("manifest.json", &manifest).ok();
         failure.unwrap_or_else(|| Handled::ok(Response::SpecRan { manifest: Box::new(manifest), path }))
@@ -514,7 +535,21 @@ impl Server {
         let manifest = unwatched(live.watched, live.run).finish();
         // A Manifest that cannot be written is still returned (Review I, P2-7).
         let path = self.write_manifest("manifest.json", &manifest).ok();
+        self.close_keeper();
         Handled::ok(Response::Finished { manifest: Box::new(manifest), path }).exiting()
+    }
+
+    /// The end of the server's last Run (a Spec Run, `finish`, `disconnect`): the keeper takes no more offers and its thread ends when its writes do. Nothing waits for it, so a write stuck on a disk cannot hold the exit (EA-8).
+    fn close_keeper(&self) {
+        if let Some(keeper) = &self.keeper {
+            keeper.close();
+        }
+    }
+
+    /// Makes the files a finished Run's Manifest names readable: its artifacts and its kept generated waveforms (EA-13).
+    fn report(&mut self, manifest: &Manifest) {
+        let kept = &manifest.generated_waveforms.kept;
+        self.readable.extend(manifest.artifacts.values().flatten().chain(kept).map(|artifact| artifact.uri.clone()));
     }
 
     /// Adds the URIs of newly delivered `sink.CAPTURE_WRITTEN` events (EA-13).
@@ -538,6 +573,10 @@ impl Server {
         if let Some(dir) = &self.dir {
             return Ok(dir.clone());
         }
+        // A kept waveform's `file://` URI is the path as text, and `read` opens that text (EA-13): a directory that is not valid UTF-8 would give URIs that name another file.
+        if self.config.runs_dir.to_str().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the runs directory {} is not valid UTF-8", self.config.runs_dir.display())));
+        }
         std::fs::create_dir_all(&self.config.runs_dir)?;
         let pid = std::process::id();
         for n in 0u32.. {
@@ -545,6 +584,10 @@ impl Server {
             match std::fs::create_dir(&candidate) {
                 Ok(()) => {
                     let dir = candidate.canonicalize()?;
+                    if dir.to_str().is_none() {
+                        let _ = std::fs::remove_dir(&candidate);
+                        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the Session directory {} is not valid UTF-8", dir.display())));
+                    }
                     self.dir = Some(dir.clone());
                     return Ok(dir);
                 }
@@ -570,6 +613,16 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.disconnect();
     }
+}
+
+/// A Session directory that cannot be used as configured (not valid UTF-8) is the experimenter's input; anything else is an I/O failure.
+fn session_dir_error_kind(error: &io::Error) -> ErrorKind {
+    if error.kind() == io::ErrorKind::InvalidInput { ErrorKind::Refused } else { ErrorKind::Io }
+}
+
+/// The server's one keeper, made with the first Run that needs it (EA-8).
+fn shared_keeper(slot: &mut Option<Arc<FileKeeper>>, seam: &Arc<keeper::Seam>, dir: &Path) -> Arc<FileKeeper> {
+    slot.get_or_insert_with(|| Arc::new(FileKeeper::new(dir.to_path_buf(), seam.clone()))).clone()
 }
 
 /// "1 chunk" or "n chunks" (EA-5a).

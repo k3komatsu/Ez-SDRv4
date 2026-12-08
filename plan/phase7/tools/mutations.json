@@ -1771,8 +1771,8 @@
   "id": "N111-18",
   "name": "a clock read under the admission lock in a Module's submission",
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "let _admission = shared.lock_admission();",
-  "new": "let _admission = shared.lock_admission();\n        let _ = shared.now();",
+  "old": "let _admission = shared.lock_admission(); super::admission::admit(",
+  "new": "let _admission = shared.lock_admission();\n        let _ = shared.now(); super::admission::admit(",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_24a_sweep_an_orderly_run_makes_no_supplied_call_under_a_lock"

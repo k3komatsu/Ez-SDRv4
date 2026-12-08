@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 
 use ezsdr_kernel::binding::{LinkPlacement, Placements};
 use ezsdr_kernel::contract::{DataContractId, Port, PortDirection, PortRef};
-use ezsdr_kernel::event::{Action, EventCollector, EventKind};
+use ezsdr_kernel::event::{Action, ActionId, EventCollector, EventKind};
 use ezsdr_kernel::id::{ClockDomainId, DataLinkId, IslandId, MemoryDomainId};
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
-    ActionSubmitter, Authority, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Executor, ExecutorDescriptor, Factories, IslandDecl, Link,
-    LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy, Sink, SinkDescriptor, StepOutcome,
-    SteppedInstance, SteppedRef, StopMode, UpdateClass, Version, VersionReq, step_until_quiescent,
+    ActionSubmitter, Authority, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Executor, ExecutorDescriptor, Factories,
+    GeneratedWaveform, IslandDecl, Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy, Sink,
+    SinkDescriptor, StepOutcome, SteppedInstance, SteppedRef, StopMode, UpdateClass, Version, VersionReq, step_until_quiescent,
 };
 use ezsdr_kernel::plan::{IslandContext, PrepareReport, admit_islands, check_cycles, check_effective_narrows};
 use ezsdr_kernel::policy::EventKindRegistry;
@@ -630,7 +630,8 @@ fn ma_14_actions_arrive_only_after_admission() {
             partial: false,
             marks: Vec::new(),
             continuity: Vec::new(),
-        },
+        }
+        .into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 10)),
         requested_at: None,
@@ -642,6 +643,47 @@ fn ma_14_actions_arrive_only_after_admission() {
     // not reach its queue. (A fresh Provider double's queue stood here too, which
     // nothing had written to and which therefore asserted nothing.)
     assert!(submitter.delivered.lock().expect("lock").is_empty(), "the queue stays empty");
+}
+
+#[test]
+fn ma_14_a_generated_burst_arrives_with_its_bytes_and_a_json_round_trip_drops_them() {
+    let waveform = GeneratedWaveform::new(vec![7u8; 16]);
+    let action = Action::TxBurst {
+        target: support::target("radio/tx/0"),
+        waveform: waveform.reference(),
+        repeat: false,
+        at: AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 10)),
+        requested_at: None,
+        late_policy: LatePolicy::SendAsapAndFlag,
+        metadata: BTreeMap::new(),
+    };
+    let dispatched = Dispatched::new(ActionId(1), action, None).with_waveform(waveform.clone());
+    assert_eq!(dispatched.waveform.as_ref().map(|w| w.bytes().as_ref()), Some(&[7u8; 16][..]));
+    let mut json = serde_json::to_value(&dispatched).expect("serializable");
+    assert!(json.get("waveform").is_none(), "the bytes are outside the document: {json}");
+    let back: Dispatched = serde_json::from_value(json.clone()).expect("round trip");
+    assert!(back.waveform.is_none());
+    json["waveform"] = serde_json::json!([7, 7]);
+    assert!(serde_json::from_value::<Dispatched>(json).is_err(), "an unknown `waveform` key is refused");
+    let schema = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/dispatched.v1.json")).expect("the schema is committed");
+    let schema: serde_json::Value = serde_json::from_str(&schema).expect("the schema is JSON");
+    assert!(schema["properties"].get("waveform").is_none(), "the committed Dispatched schema has no waveform property of its own");
+    let nested = &schema["$defs"]["Action"]["oneOf"]
+        .as_array()
+        .expect("the Action schema is a oneOf")
+        .iter()
+        .find_map(|variant| variant["properties"].get("waveform"))
+        .expect("the TxBurst's waveform property")["$ref"];
+    assert_eq!(nested, "#/$defs/WaveformRef", "the Action's waveform is the reference, the bytes are not in any document");
+    // Two allocations of the same bytes: equal, and Debug names the length, not the bytes.
+    let again = Dispatched::new(ActionId(1), dispatched.action.clone(), None).with_waveform(GeneratedWaveform::new(vec![7u8; 16]));
+    assert_eq!(dispatched, again);
+    assert_eq!(format!("{dispatched:?}"), format!("{again:?}"));
+    assert!(format!("{dispatched:?}").contains("GeneratedWaveform { len: 16 }"), "{dispatched:?}");
+    assert_ne!(dispatched, Dispatched::new(ActionId(1), dispatched.action.clone(), None).with_waveform(GeneratedWaveform::new(vec![8u8; 16])));
+    assert_eq!(format!("{waveform:?}"), "GeneratedWaveform { len: 16 }");
+    assert_eq!(waveform, GeneratedWaveform::new(vec![7u8; 16]), "equal by bytes");
+    assert_ne!(waveform, GeneratedWaveform::new(vec![8u8; 16]));
 }
 
 #[test]
@@ -658,7 +700,8 @@ fn ma_14a_reactor_emits_through_admit() {
             partial: false,
             marks: Vec::new(),
             continuity: Vec::new(),
-        },
+        }
+        .into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 10)),
         requested_at: None,

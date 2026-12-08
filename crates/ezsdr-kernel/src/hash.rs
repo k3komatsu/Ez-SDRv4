@@ -87,6 +87,24 @@ impl ContentHash {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The hash of the 32 digest bytes, written as OV-14 says; one string, built where a record is made (RS-44c).
+    pub fn from_digest(digest: [u8; 32]) -> ContentHash {
+        let mut s = String::with_capacity(7 + 64);
+        s.push_str("sha256:");
+        for b in digest {
+            s.push(char::from_digit((b >> 4) as u32, 16).expect("nibble"));
+            s.push(char::from_digit((b & 0xf) as u32, 16).expect("nibble"));
+        }
+        ContentHash(s)
+    }
+
+    /// The 32 digest bytes the hash was written from, so a `Copy` record can carry them (OV-14, RS-44c).
+    pub fn digest(&self) -> [u8; 32] {
+        let hex = self.0.as_bytes();
+        let nibble = |b: u8| if b.is_ascii_digit() { b - b'0' } else { b - b'a' + 10 };
+        std::array::from_fn(|i| nibble(hex[7 + 2 * i]) << 4 | nibble(hex[8 + 2 * i]))
+    }
 }
 
 /// A `ContentHash` of raw bytes fed in pieces: `finish` equals `ContentHash::of_bytes` of
@@ -107,14 +125,7 @@ impl ContentHasher {
 
     /// The hash of every byte fed so far.
     pub fn finish(self) -> ContentHash {
-        let digest = self.0.finalize();
-        let mut s = String::with_capacity(7 + 64);
-        s.push_str("sha256:");
-        for b in digest {
-            s.push(char::from_digit((b >> 4) as u32, 16).expect("nibble"));
-            s.push(char::from_digit((b & 0xf) as u32, 16).expect("nibble"));
-        }
-        ContentHash(s)
+        ContentHash::from_digest(self.0.finalize().into())
     }
 }
 

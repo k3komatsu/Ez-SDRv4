@@ -11,14 +11,14 @@ mod observe;
 mod reactor;
 mod support;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ezsdr_acceptance::{responder, rig};
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, Params};
-use ezsdr_kernel::event::Action;
-use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
+use ezsdr_kernel::module_api::{Endpoint, KeptWaveform, ModuleError, StepOutcome, WaveformKeeper};
 use ezsdr_kernel::stream::DataLink;
 use ezsdr_kernel::time::TimePoint;
+use ezsdr_radio_uhd::{ClockMode, Device, FakeConfig, FakeDevice};
 use hold::*;
 use observe::*;
 use reactor::*;
@@ -47,7 +47,7 @@ impl Component for BlockLog {
         }
         self.link.as_ref().map(|_| ()).ok_or_else(|| ModuleError::rejected("blocklog: port rx is not linked"))
     }
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let mut progressed = false;
         while let Some((block, _)) = self.link.as_ref().expect("prepared").receive() {
             progressed = true;
@@ -272,6 +272,95 @@ fn nx_12_a_scheduled_timer_fires_on_the_first_eligible_pass_and_chains() {
     for (k, record) in records.iter().enumerate() {
         assert_eq!(asked(&manifest, record), i128::from(first_at + k as i64 * PERIOD_ROOT) + LEAD_ROOT, "burst {}", k + 1);
     }
+}
+
+#[test]
+fn rs_44c_the_fake_device_records_a_generated_run_s_waveform_fields() {
+    // RS-44b, RS-44c on the device-paced path: a Generator (three bursts of four samples, each different) under `hash`, on the FakeDevice. The UHD Provider records the same fields the Mock does for the same script
+    // (`generated_waveforms.rs`): both are read against the one oracle, `generator::waveform_bytes`, which does not use the Kernel's hasher.
+    let _trace = trace_lock();
+    let temp = rig::TempDir::new("rs-44c-fake-generator");
+    let mut c = beacon_carrier(&temp, 0, FIRST + 2 * PERIOD_US + LEAD_US + 100_000 + 1_000);
+    c.spec["graph"]["components"].as_object_mut().unwrap().remove("beacon");
+    c.profile["placements"]["islands"][0]["components"] = json!([]);
+    c.spec["schedule"].as_array_mut().unwrap().retain(|entry| entry["action"]["kind"] != "set_timer");
+    c.spec["policies"] = json!({ "generated_waveforms": "hash" });
+    add_generator(&mut c.spec, &mut c.profile, "gen", "radio", "seq:4", "fresh", 1, 3, LEAD_US, PERIOD_US);
+    schedule(&mut c.spec, "radio", FIRST, set_timer("gen", 1));
+    let (executor, _) = recording(vec![ezsdr_acceptance::generator::implementation()]);
+    let manifest = run_with(&c, executor);
+    assert_eq!(manifest.generated_waveforms.admitted, 3);
+    let records = of_length(&manifest, 4);
+    assert_eq!(records.len(), 3, "{:?}", bursts(&manifest));
+    for (i, record) in records.iter().enumerate() {
+        assert_eq!(record.waveform_len, Some(4), "row {i}");
+        assert_eq!(record.waveform_hash, Some(ezsdr_kernel::hash::ContentHash::of_bytes(&ezsdr_acceptance::generator::waveform_bytes("seq", 4, 1, i as u64 + 1, false))), "row {i}");
+    }
+}
+
+/// A keeper that holds every waveform it is offered until the test answers them all.
+#[derive(Default)]
+struct HoldKeeper {
+    held: Mutex<Vec<KeptWaveform>>,
+}
+
+impl WaveformKeeper for HoldKeeper {
+    fn offer(&self, kept: KeptWaveform) {
+        self.held.lock().unwrap().push(kept);
+    }
+}
+
+#[test]
+fn uhd_generated_a_device_paced_run_books_the_burst_while_the_keeper_is_blocked() {
+    // RS-44d, R-2 on the device-paced path (sequence 17's F): a Generator's two bursts under `keep`, on the FakeDevice, with a keeper that answers nothing until the device has both bursts, and an unwritten bound of one waveform (32 bytes). The Run never waits for the keeper: when the answering thread sees
+    // `tx_send` of four samples twice, A is offered and unanswered and B, which the bound refuses, was booked all the same. Then the keeper answers: A is kept and B is not. A Run that waited as a stepped one does would
+    // still book B (admission dispatches before the hand-over) but hold B for keeping: the Manifest would show B unwritten or step 5 timed out, not `kept` 1 and `not_kept` 1 with no cleanup failure.
+    let _trace = trace_lock();
+    let temp = rig::TempDir::new("uhd-generated-keeper-blocked");
+    let mut c = beacon_carrier(&temp, 0, FIRST + PERIOD_US + LEAD_US + 100_000 + 1_000);
+    c.spec["graph"]["components"].as_object_mut().unwrap().remove("beacon");
+    c.profile["placements"]["islands"][0]["components"] = json!([]);
+    c.spec["schedule"].as_array_mut().unwrap().retain(|entry| entry["action"]["kind"] != "set_timer");
+    c.spec["policies"] = json!({ "generated_waveforms": "keep" });
+    add_generator(&mut c.spec, &mut c.profile, "gen", "radio", "seq:4", "fresh", 1, 2, LEAD_US, PERIOD_US);
+    schedule(&mut c.spec, "radio", FIRST, set_timer("gen", 1));
+    let (executor, _) = recording(vec![ezsdr_acceptance::generator::implementation()]);
+    reactor::watchdog::watch();
+    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, loopback_delay_samples: FAKE_DELAY_SAMPLES, ..FakeConfig::default() }));
+    let open: ezsdr_server::OpenDevice = Arc::new({
+        let device: Arc<dyn Device> = device.clone();
+        move |_: &str| Ok(device.clone())
+    });
+    let mut assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), vec![], Some(&open), None, None).expect("a valid profile");
+    assembly.executors.insert(ezsdr_kernel::spec::Ident::parse("exec").unwrap(), executor);
+    let keeper = Arc::new(HoldKeeper::default());
+    assembly.keeper = Some(keeper.clone());
+    assembly.set_generated_limits(ezsdr_kernel::coordinator::GeneratedLimits { keep_unwritten_bytes: 32, ..Default::default() });
+    // The keeper's answering thread: it answers only when the device has both bursts and the keeper holds A (10 s of real time at most, a hang bound), and reports what it saw at that instant.
+    let answering = {
+        let (keeper, device) = (keeper.clone(), device.clone());
+        std::thread::spawn(move || {
+            let sends = || device.calls().iter().filter(|call| call.starts_with("tx_send") && call.contains("n=4 ")).count();
+            let start = std::time::Instant::now();
+            while (sends() < 2 || keeper.held.lock().unwrap().is_empty()) && start.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let seen = (sends(), keeper.held.lock().unwrap().len());
+            for kept in std::mem::take(&mut *keeper.held.lock().unwrap()) {
+                let uri = format!("mem:{}", kept.hash());
+                assert!(kept.written(uri));
+            }
+            seen
+        })
+    };
+    let mut run = start(&c, assembly);
+    let t0 = run.start_instant().expect("a start instant");
+    let _ = run.run_until_end(TimePoint::new(t0.domain(), t0.ticks_in(t0.domain()).unwrap() + 600 * MS));
+    assert_eq!(answering.join().unwrap(), (2, 1), "both bursts were booked and only A offered before the keeper answered: {:?}", device.calls());
+    let manifest = run.finish();
+    completed(&manifest);
+    assert_eq!((manifest.generated_waveforms.admitted, manifest.generated_waveforms.kept.len(), manifest.generated_waveforms.not_kept), (2, 1, 1));
+    assert_eq!(of_length(&manifest, 4).len(), 2, "{:?}", bursts(&manifest));
 }
 
 #[test]

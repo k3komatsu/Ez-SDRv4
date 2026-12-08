@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ezsdr_acceptance::{beacon, experiments, responder};
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Params};
+use ezsdr_acceptance::{beacon, experiments, generator, responder, rig};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Out, Params};
 use ezsdr_kernel::event::{Action, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::Manifest;
@@ -73,6 +73,23 @@ pub fn add_beacon(spec: &mut Json, profile: &mut Json, inputs: &mut BTreeMap<Con
         (beacon::params::PERIOD_NS, json!(period_us * 1_000), Some("atomic_realtime")),
     ];
     add_component(spec, profile, id, &beacon::implementation(), &params);
+}
+
+/// A Generator `id` transmitting on `radio`'s stream `s0`, `count` bursts from the `script` (`<name>:<len>,...`) in `mode` (`fresh`, `same` or `nan`) on `channels` channels, `lead_us` from a timer to its burst and
+/// `period_us` between timers.
+#[allow(clippy::too_many_arguments)]
+pub fn add_generator(spec: &mut Json, profile: &mut Json, id: &str, radio: &str, script: &str, mode: &str, channels: i64, count: i64, lead_us: i64, period_us: i64) {
+    let params = [
+        (generator::params::TARGET, json!(format!("{radio}/tx/s0")), None),
+        (generator::params::SCRIPT, json!(script), None),
+        (generator::params::MODE, json!(mode), None),
+        (generator::params::CHANNELS, json!(channels), None),
+        (generator::params::COUNT, json!(count), None),
+        (generator::params::LEAD_NS, json!(lead_us * 1_000), None),
+        (generator::params::STAGGER_NS, json!(0), None),
+        (generator::params::PERIOD_NS, json!(period_us * 1_000), None),
+    ];
+    add_component(spec, profile, id, &generator::implementation(), &params);
 }
 
 /// A schedule entry at `offset` samples after T0 on `clock`'s radio.
@@ -145,18 +162,18 @@ impl Component for Traced {
         self.who = ctx.descriptor.id.to_string();
         self.inner.prepare(ctx)
     }
-    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         self.log("step", Some(until), None);
         let before = out.len();
         let outcome = self.inner.step(until, params, out);
         // Each Action this step's turn pushed (a `push` entry follows its `step` entry, on the same thread, before the Executor submits it): the step in which a component decided something.
-        for action in &out[before..] {
+        for action in out.iter().skip(before) {
             let thread = std::thread::current().name().unwrap_or("").to_owned();
             TRACE.lock().unwrap().push(Entry { who: self.who.clone(), thread, kind: "push", until: Some(until), timer: None, what: describe(action) });
         }
         outcome
     }
-    fn on_timer(&mut self, token: u64, at: TimePoint, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<(), ModuleError> {
+    fn on_timer(&mut self, token: u64, at: TimePoint, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<(), ModuleError> {
         self.log("on_timer", Some(until), Some((token, at)));
         self.inner.on_timer(token, at, until, params, out)
     }
@@ -198,7 +215,7 @@ pub fn describe(action: &Action) -> String {
         other => format!("{other:?}"),
     };
     match action {
-        Action::TxBurst { target: t, at, waveform, .. } => format!("tx {} {}smp @{}", target(t), waveform.size_bytes / 8, ticks(at.time_point)),
+        Action::TxBurst { target: t, at, waveform, .. } => format!("tx {} {}smp @{}", target(t), waveform.size_bytes() / 8, ticks(at.time_point)),
         Action::SetTimer { target: t, at, token } => format!("timer {} #{token} @{}", target(t), ticks(at.time_point)),
         Action::UpdateParameter { target: t, key, value, at, .. } => {
             let short = key.as_str().rsplit('.').next().unwrap();
@@ -241,10 +258,15 @@ impl ActionReceiver for Receiving {
 
 struct Submitting(Arc<dyn ActionSubmitter>, Log);
 
-impl ActionSubmitter for Submitting {
-    fn submit(&self, action: Action) -> Result<ezsdr_kernel::event::ActionId, Vec<ezsdr_kernel::binding::Violation>> {
+impl Submitting {
+    /// Forwards one submission and writes what happened to the trace and the log.
+    fn observed(
+        &self,
+        action: Action,
+        send: impl FnOnce(Action) -> Result<ezsdr_kernel::event::ActionId, Vec<ezsdr_kernel::binding::Violation>>,
+    ) -> Result<ezsdr_kernel::event::ActionId, Vec<ezsdr_kernel::binding::Violation>> {
         let (text, full) = (describe(&action), format!("{action:?}"));
-        let result = self.0.submit(action);
+        let result = send(action);
         // The Kernel's admission acknowledgment (`submit` returned `Ok`: the Action was admitted and queued, not booked by a Provider), in the order it happened beside the components' own entries.
         if result.is_ok() {
             let thread = std::thread::current().name().unwrap_or("").to_owned();
@@ -252,6 +274,16 @@ impl ActionSubmitter for Submitting {
         }
         self.1.lock().unwrap().push((Seen::Submitted(result.as_ref().ok().map(|id| id.0), text), format!("{full} -> {:?}", result.as_ref().map(|id| id.0))));
         result
+    }
+}
+
+impl ActionSubmitter for Submitting {
+    fn submit(&self, action: Action) -> Result<ezsdr_kernel::event::ActionId, Vec<ezsdr_kernel::binding::Violation>> {
+        self.observed(action, |action| self.0.submit(action))
+    }
+
+    fn submit_generated(&self, action: Action, waveform: ezsdr_kernel::module_api::GeneratedWaveform) -> Result<ezsdr_kernel::event::ActionId, Vec<ezsdr_kernel::binding::Violation>> {
+        self.observed(action, |action| self.0.submit_generated(action, waveform))
     }
 }
 
@@ -335,7 +367,7 @@ impl Component for Refuser {
         Ok(())
     }
 
-    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let Value::Scalar(Scalar::Int(y)) = params.value(REFUSER_Y, until)? else { return Err(ModuleError::rejected("refuser: y is not an int")) };
         let me = self.me.clone().expect("prepared");
         REFUSER_LOG.lock().unwrap().push((me.to_string(), ticks(until), *y));
@@ -377,7 +409,7 @@ impl Component for Refuser {
 fn burst_of(target: Target, waveform: ezsdr_kernel::manifest::ArtifactRef, until: TimePoint) -> Action {
     Action::TxBurst {
         target,
-        waveform,
+        waveform: waveform.into(),
         repeat: false,
         at: ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(until.domain(), ticks(until) + 4_000_000)),
         requested_at: None,
@@ -419,4 +451,43 @@ pub fn ys(name: &str) -> Vec<i64> {
     let mut seen: Vec<i64> = REFUSER_LOG.lock().unwrap().iter().filter(|(who, ..)| who == name).map(|(_, _, y)| *y).collect();
     seen.dedup();
     seen
+}
+
+const LEAD_US: i64 = 3_000;
+const PERIOD_US: i64 = 20;
+
+/// The Mini Reactive Radio of `component_actions.rs` with one idle PING (the responder answers it with an input burst), the Spec's `generated_waveforms` policy set to `mode`, and a Generator `gen` on `b`.
+pub struct GeneratedCarrier {
+    pub spec: Json,
+    pub profile: Json,
+    pub inputs: BTreeMap<ContentHash, Vec<u8>>,
+    pub pong: ContentHash,
+}
+
+pub fn generated_carrier(temp: &rig::TempDir, mode: &str, script: &str, gen_mode: &str, count: i64) -> GeneratedCarrier {
+    generated_carrier_with_channels(temp, mode, script, gen_mode, count, 1)
+}
+
+/// `generated_carrier` whose Generator's radio `b` transmits on `channels` channels of its stream 0 (the waveforms hold `channels` channels each); the pinger and the responder's own PONG stay one channel.
+pub fn generated_carrier_with_channels(temp: &rig::TempDir, mode: &str, script: &str, gen_mode: &str, count: i64, channels: i64) -> GeneratedCarrier {
+    let (ping_bytes, ping_ref) = experiments::waveform_of(&constant(1_000, (0.5, 0.0)));
+    let (pong_bytes, mut pong_ref) = experiments::waveform_of(&constant(500, (0.0, 0.5)));
+    pong_ref.id = Ident::parse("pong").unwrap();
+    let hash = responder::impl_hash();
+    let mut spec = experiments::ping_pong("a", "b", 1.0e6, &ping_ref, &pong_ref, 10_000, 5_000_000, "drop_and_flag", 20_000, (responder::IMPL_ID, &hash));
+    spec["policies"] = json!({ "generated_waveforms": mode });
+    let environment = json!({ "sim.seed": 0, "sim.channel": { "couplings": [
+        { "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": -6.0, "delay_ns": 1_000 },
+        { "tx": "b", "tx_channel": 0, "rx": "a", "rx_channel": 0, "gain_db": -6.0, "delay_ns": 1_000 }
+    ] } });
+    let mut profile = rig::ping_pong_profile("x3xx", "a", "b", false, &temp.0, environment);
+    for channel in 1..channels {
+        let requires = spec["resources"]["b"]["requires"].as_object_mut().unwrap();
+        requires.insert(experiments::channel_key("tx", channel as u32, "frequency_hz"), json!({ "kind": "eq", "value": 1.0e9 }));
+        requires.insert(experiments::channel_key("tx", channel as u32, "stream"), json!({ "kind": "eq", "value": 0 }));
+    }
+    add_generator(&mut spec, &mut profile, "gen", "b", script, gen_mode, channels, count, LEAD_US, PERIOD_US);
+    schedule(&mut spec, "b", 13_337, set_timer("gen", 1));
+    let inputs = BTreeMap::from([(ping_ref.hash.clone(), ping_bytes), (pong_ref.hash.clone(), pong_bytes)]);
+    GeneratedCarrier { spec, profile, inputs, pong: pong_ref.hash }
 }

@@ -936,7 +936,7 @@ impl ezsdr_exec_native::Component for OmittedDefect {
         &mut self,
         _until: TimePoint,
         _params: &ezsdr_exec_native::Params<'_>,
-        _out: &mut Vec<ezsdr_kernel::event::Action>,
+        _out: &mut ezsdr_exec_native::Out,
     ) -> Result<ezsdr_kernel::module_api::StepOutcome, ezsdr_kernel::module_api::ModuleError> {
         let mut progressed = false;
         while let Some((block, _)) = self.link.as_ref().expect("prepared").receive() {

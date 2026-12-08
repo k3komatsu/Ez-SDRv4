@@ -41,6 +41,10 @@
       ],
       "type": "object"
     },
+    "ContentHash": {
+      "description": "`sha256:<64 lowercase hex>`, matching `^sha256:[0-9a-f]{64}$`. The algorithm is\nnamed in the value so a later algorithm is an additive change (OV-14, SB-1).",
+      "type": "string"
+    },
     "Duration": {
       "additionalProperties": false,
       "description": "An elapsed time: integer ticks in a named clock domain (TM-1, TM-4 decision T4).\n\nThe domain tag is what stops 1 000 ticks at 20 Msps being added to a 200 MHz\npoint as a silent factor-of-ten error.",
@@ -144,6 +148,26 @@
     "target": {
       "$ref": "#/$defs/TimePoint",
       "description": "The applied target on the sample grid (SC-23a)."
+    },
+    "waveform_hash": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The hash of the waveform's bytes, as the Provider supplied it: always for an input, under `hash` for a generated one (SC-29a, RS-44c)."
+    },
+    "waveform_len": {
+      "description": "The waveform's length in samples per channel, as the Provider supplied it (SC-29a).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "wraps": {
       "description": "Complete repetitions of the waveform, `samples / waveform_len` (SC-26, SC-29a).",

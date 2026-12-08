@@ -43,8 +43,8 @@
   "id": "E05",
   "name": "KE-2 no waveform check at admission",
   "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
-  "old": "match crate::module_api::InputStore::get(&*shared.store, &waveform.hash) {",
-  "new": "match Some(std::sync::Arc::<[u8]>::from(vec![0u8; waveform.size_bytes as usize])) {",
+  "old": "match crate::module_api::InputStore::get(&*shared.store, &artifact.hash) {",
+  "new": "match Some(std::sync::Arc::<[u8]>::from(vec![0u8; artifact.size_bytes as usize])) {",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "ke_02_a_module_burst_must_name_a_run_input"
@@ -53,8 +53,8 @@
   "id": "E06",
   "name": "KE-2 the stored length is not compared",
   "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
-  "old": "Some(bytes) if bytes.len() as u64 != waveform.size_bytes => {",
-  "new": "Some(bytes) if false && bytes.len() as u64 != waveform.size_bytes => {",
+  "old": "Some(bytes) if bytes.len() as u64 != artifact.size_bytes => {",
+  "new": "Some(bytes) if false && bytes.len() as u64 != artifact.size_bytes => {",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "ke_02_a_module_burst_must_name_a_run_input"
@@ -223,8 +223,8 @@
   "id": "E27",
   "name": "KE-2 the stored length compared one way only",
   "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
-  "old": "Some(bytes) if bytes.len() as u64 != waveform.size_bytes => {",
-  "new": "Some(bytes) if (bytes.len() as u64) < waveform.size_bytes => {",
+  "old": "Some(bytes) if bytes.len() as u64 != artifact.size_bytes => {",
+  "new": "Some(bytes) if (bytes.len() as u64) < artifact.size_bytes => {",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "ke_02_a_module_burst_must_name_a_run_input"

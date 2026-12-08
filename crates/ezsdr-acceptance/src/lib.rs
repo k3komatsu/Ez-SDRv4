@@ -5,6 +5,7 @@
 
 pub mod beacon;
 pub mod experiments;
+pub mod generator;
 pub mod layout;
 pub mod pdu_chain;
 pub mod responder;

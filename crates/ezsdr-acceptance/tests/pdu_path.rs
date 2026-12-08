@@ -12,10 +12,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ezsdr_acceptance::{experiments, pdu_chain, responder, rig};
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
 use ezsdr_hostmem::HOST_MEMORY;
 use ezsdr_kernel::contract::DataContractId;
-use ezsdr_kernel::event::Action;
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
@@ -225,7 +224,7 @@ impl Component for PduProbe {
         self.link = link_in(&ctx, "frames");
         self.link.as_ref().map(|_| ()).ok_or_else(|| ModuleError::rejected("pduprobe: port frames is not linked"))
     }
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let mut progressed = false;
         while let Some((block, carry)) = self.link.as_ref().expect("prepared").receive() {
             progressed = true;
@@ -270,7 +269,7 @@ impl Component for PduDefect {
         self.link = link_in(&ctx, "rx");
         self.link.as_ref().map(|_| ()).ok_or_else(|| ModuleError::rejected("pdudefect: port rx is not linked"))
     }
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let mut progressed = false;
         while let Some((block, _)) = self.link.as_ref().expect("prepared").receive() {
             progressed = true;
@@ -321,7 +320,7 @@ impl Component for PduSource {
         }
         Ok(())
     }
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let mut progressed = false;
         while let Some((block, _)) = self.rx.as_ref().expect("prepared").receive() {
             progressed = true;
@@ -381,7 +380,7 @@ impl Component for GapRelay {
         }
         Ok(())
     }
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let mut progressed = false;
         while let Some((block, _)) = self.rx.as_ref().expect("prepared").receive() {
             progressed = true;

@@ -844,6 +844,26 @@
         }
       ]
     },
+    "GeneratedWaveforms": {
+      "description": "What a Run records of a generated waveform: `count` the admissions only, `hash` also each\nwaveform's hash, `keep` also its bytes (SB-19a, RS-44c, RS-44d).\n\nRule: SB-19a, RS-44c, RS-44d.",
+      "oneOf": [
+        {
+          "const": "count",
+          "description": "Admissions are counted; nothing is hashed.",
+          "type": "string"
+        },
+        {
+          "const": "hash",
+          "description": "Each waveform is hashed once, and its Action carries the hash.",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "Each waveform is hashed, and the Run's keeper writes the first ones to files (RS-44d).",
+          "type": "string"
+        }
+      ]
+    },
     "Ident": {
       "description": "A name inside one document, matching `^[a-z][a-z0-9_]*$`.\n\nNames are compared as bytes; there is no case folding and no Unicode\nnormalisation, so the canonical form of OV-15 stays byte-comparable.\n\nRule: SB-1.",
       "type": "string"
@@ -1257,6 +1277,11 @@
           "default": {},
           "description": "Registered event kinds mapped to reactions; an unregistered kind is refused\nat `validate()`, so a misspelling is an error rather than a silently\nineffective entry (SB-18).",
           "type": "object"
+        },
+        "generated_waveforms": {
+          "$ref": "#/$defs/GeneratedWaveforms",
+          "default": "count",
+          "description": "What a Run records of the waveforms its components generate; absent means `count`, and the\nparsed Spec always states it (SB-19a, RS-44c, RS-45)."
         }
       },
       "type": "object"
@@ -1498,7 +1523,8 @@
       "$ref": "#/$defs/SpecPolicies",
       "default": {
         "coercion": {},
-        "failure": {}
+        "failure": {},
+        "generated_waveforms": "count"
       },
       "description": "Failure and coercion tables (SB-18, SB-19)."
     },

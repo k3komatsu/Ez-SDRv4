@@ -1127,7 +1127,7 @@ fn kc_24_a_module_reject_at_plan_burst_is_refused() {
         Ident::parse("exec").unwrap(),
         Box::new(ProbeExecutor::new("x", &probe).submitting(Action::TxBurst {
             target: support::target("radio/tx"),
-            waveform,
+            waveform: waveform.into(),
             repeat: false,
             at: ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(rig(ezsdr_kernel::module_api::Pacing::FreeRunning).root, 1)),
             requested_at: None,
@@ -3282,7 +3282,7 @@ fn ke_run(listed: &[ezsdr_kernel::manifest::ArtifactRef], burst: ezsdr_kernel::m
         Ident::parse("exec").unwrap(),
         Box::new(ProbeExecutor::new("x", &probe).submitting(Action::TxBurst {
             target: support::target("radio/tx"),
-            waveform: burst,
+            waveform: burst.into(),
             repeat: false,
             at: ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(root, 10)),
             requested_at: None,
@@ -4776,7 +4776,7 @@ fn kc_24_a_module_action_with_a_non_ascii_map_key_is_admitted_and_the_manifest_r
         Action::Command { target: target.clone(), verb: Ident::parse("probe").unwrap(), params: BTreeMap::from([(key.clone(), value.clone())]), at: None },
         Action::TxBurst {
             target: support::target("radio/tx"),
-            waveform: waveform.clone(),
+            waveform: waveform.clone().into(),
             repeat: false,
             at: ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(root, 10)),
             requested_at: None,
@@ -5858,9 +5858,21 @@ fn kc_24a_sweep_a_simulation_device_lost_stamps_its_event_under_no_lock() {
     sweep(&calls, &manifest.run.transitions, rig.root);
 }
 
-/// The field types of `struct Shared` that are not locks of the coordinator's own.
-const NON_LOCK_FIELDS: [&str; 10] =
-    ["Context", "Vec<ProviderSlot>", "Vec<SinkSlot>", "Vec<ExecutorSlot>", "Arc<dyn Authority>", "Arc<dyn TimeAuthority>", "ClockDomainId", "Atomic", "OnceLock<", "Arc<AtomicU64>"];
+/// The field types of `struct Shared` that are not locks of the coordinator's own. `Arc<super::keep::KeepRecord>` is the keep record, a leaf mutex with a condition variable of its own that no recording guard can wait on (KC-24a, RS-44d).
+const NON_LOCK_FIELDS: [&str; 12] = [
+    "Context",
+    "Vec<ProviderSlot>",
+    "Vec<SinkSlot>",
+    "Vec<ExecutorSlot>",
+    "Arc<dyn Authority>",
+    "Arc<dyn TimeAuthority>",
+    "ClockDomainId",
+    "Atomic",
+    "OnceLock<",
+    "Arc<AtomicU64>",
+    "Arc<super::keep::KeepRecord>",
+    "Option<Arc<dyn crate::module_api::WaveformKeeper>>",
+];
 /// The fields that stay a raw `Mutex`: a Module's thread takes `store` without the coordinator, and a test installs `freeze_hook`.
 const RAW_MUTEX_FIELDS: [&str; 2] = ["store", "freeze_hook"];
 
@@ -7504,10 +7516,10 @@ fn parse_error(fragment: &serde_json::Value) -> SpecError {
 }
 
 // T1: the goldens were captured from HEAD (75131d34) through `connect`, before `session_spec` existed.
-const GOLDEN_PLAIN_HASH: &str = "sha256:841cb62fca59a85bed5289c08d69eced3884ebcec535a7dd305f96b4337997e1";
-const GOLDEN_PLAIN_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{}},"requirements":{"vocabularies":[]},"resources":{"radio":{"extensions":{},"kind":"test.device","needs":{},"requires":{}}},"schedule":[],"version":1}"#;
-const GOLDEN_INITIAL_HASH: &str = "sha256:ebd35271bccb62d9eb3055df4e04a252ed7ef780399fa384772323d7826efae0";
-const GOLDEN_INITIAL_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{}},"requirements":{"vocabularies":[{"id":"test","major":1}]},"resources":{"radio":{"extensions":{},"kind":"test.device","needs":{},"requires":{"test.count":{"kind":"eq","value":2}}}},"schedule":[],"version":1}"#;
+const GOLDEN_PLAIN_HASH: &str = "sha256:d915d68154827575e13fbda61be769fb013561c8c8f52b916d6a403541142533";
+const GOLDEN_PLAIN_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[]},"resources":{"radio":{"extensions":{},"kind":"test.device","needs":{},"requires":{}}},"schedule":[],"version":1}"#;
+const GOLDEN_INITIAL_HASH: &str = "sha256:4bbac935c2ae0d607eca43e85da4e6bdf72df060fb21dd62c3388919b264e4ab";
+const GOLDEN_INITIAL_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[{"id":"test","major":1}]},"resources":{"radio":{"extensions":{},"kind":"test.device","needs":{},"requires":{"test.count":{"kind":"eq","value":2}}}},"schedule":[],"version":1}"#;
 
 #[test]
 fn rs_12_a_session_without_session_spec_hashes_as_it_did() {

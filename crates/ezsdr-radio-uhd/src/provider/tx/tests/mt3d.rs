@@ -181,6 +181,31 @@ fn mt3d_an_underflow_resumes_a_repeat_and_names_the_span_with_busy_from_x() {
 }
 
 #[test]
+fn mt3d_an_underflow_resumed_part_s_record_carries_the_burst_s_waveform_len_and_hash() {
+    // UR-22, SC-29a, RS-44c: the repeat of V2's scenario, underflowed and resumed; ending it writes the second record. The part continues the same waveform, so both records carry the burst's length
+    // and hash (the `resumes` helper reads the `timing` rows, which carry neither).
+    let mut rig = repeat_rig();
+    book_repeat(&mut rig, 1, 20_000, 0);
+    at(&rig, 17 * MS);
+    at(&rig, 18 * MS);
+    hand(&mut rig, 2);
+    at(&rig, 24_500 * 200);
+    report(&mut rig.tx, TxCode::Underflow, &rig.clock, 24_000, 0);
+    for ms in [27, 36] {
+        at(&rig, ms * MS);
+        go(&mut rig);
+    }
+    assert_eq!(resumes(&rig.core).len(), 1);
+    stop(&mut rig);
+    let rows = rows(&rig);
+    assert_eq!(rows.len(), 2, "the part before the underflow and the resumed part: {rows:?}");
+    let hash = serde_json::to_value(&rig.waves[0].hash).unwrap();
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!((&row["waveform_len"], &row["waveform_hash"]), (&serde_json::json!(1_000), &hash), "row {i}: {row:?}");
+    }
+}
+
+#[test]
 fn mt3d_the_expired_timeline_resumes_and_the_report_that_comes_later_carries_the_event() {
     // V3 (UR-22, UR-28): the owner finds its timeline expired before any report is read: the close and the resume happen, the event comes with the report.
     // busy: send 1 = 21 000; the close (r = 22 000, x = 21 000, n = 2) = 22 002; B = max(32 002, 22 000 + 2 000, 21 017), R = 33 000.

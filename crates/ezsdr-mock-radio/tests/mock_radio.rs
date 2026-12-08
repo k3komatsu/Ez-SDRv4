@@ -4,15 +4,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ezsdr_kernel::binding::{AdmissionCheckRegistry, Binding, Violation};
-use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, EventSource, Severity, Target};
+use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, EventSource, Severity, Target, WaveformRef};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId, RunId};
 use ezsdr_kernel::manifest::ArtifactRef;
-use ezsdr_kernel::module_api::Requested;
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, AttachedPort, Endpoint, ExecutionClass, Factories, KERNEL_API, ModuleError, ModuleRef, Pacing, PrepareContext, ProfileRef, Provider, Role, StopMode, UpdateClass,
     Version,
 };
+use ezsdr_kernel::module_api::{GeneratedWaveform, Requested};
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::{EventKindRegistry, Policy};
 use ezsdr_kernel::spec::{Constraint, Ident, Key, Namespace, Value};
@@ -63,7 +63,7 @@ fn waveform(samples: usize) -> ArtifactRef {
 fn tx_action(domain: ClockDomainId, target: i64, samples: usize, repeat: bool, late_policy: LatePolicy) -> Action {
     Action::TxBurst {
         target: tgt("mock/tx/s0"),
-        waveform: waveform(samples),
+        waveform: waveform(samples).into(),
         repeat,
         at: AbsoluteDeadline::new(TimePoint::new(domain, target)),
         requested_at: None,
@@ -146,31 +146,40 @@ fn eq(value: Scalar) -> Constraint {
 
 #[derive(Default)]
 struct Queue {
-    actions: Mutex<VecDeque<(Action, bool)>>,
+    actions: Mutex<VecDeque<(Action, bool, Option<GeneratedWaveform>)>>,
     /// The ids handed out so far, as the Kernel's counter does (KC-24).
     given: std::sync::atomic::AtomicU64,
 }
 
 impl Queue {
     fn push(&self, action: Action) {
-        self.actions.lock().unwrap().push_back((action, false));
+        self.actions.lock().unwrap().push_back((action, false, None));
+    }
+
+    /// A burst the Kernel dispatches with the bytes of its generated waveform (MA-14, RS-44b).
+    fn push_generated(&self, action: Action, waveform: Option<GeneratedWaveform>) {
+        self.actions.lock().unwrap().push_back((action, false, waveform));
     }
 
     /// An Action the Kernel dispatches untimed (RS-19): its `at` is the Kernel's choice.
     fn push_untimed(&self, action: Action) {
-        self.actions.lock().unwrap().push_back((action, true));
+        self.actions.lock().unwrap().push_back((action, true, None));
     }
 }
 
 impl ActionReceiver for Queue {
     fn recv(&self) -> Option<ezsdr_kernel::module_api::Dispatched> {
-        self.actions.lock().unwrap().pop_front().map(|(action, untimed)| {
+        self.actions.lock().unwrap().pop_front().map(|(action, untimed, waveform)| {
             let node = node_of(&action);
             let id = ActionId(self.given.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
             if untimed {
                 return ezsdr_kernel::module_api::Dispatched::new_untimed(id, action, node);
             }
-            ezsdr_kernel::module_api::Dispatched::new(id, action, node)
+            let dispatched = ezsdr_kernel::module_api::Dispatched::new(id, action, node);
+            match waveform {
+                Some(waveform) => dispatched.with_waveform(waveform),
+                None => dispatched,
+            }
         })
     }
 }
@@ -1194,14 +1203,94 @@ fn rm_13_waveform_bytes_are_refused_at_receipt_outside_channel_mode() {
     for waveform in [absent, short, not_finite] {
         let mut action = tx_action(domain, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag);
         if let Action::TxBurst { waveform: slot, .. } = &mut action {
-            *slot = waveform;
+            *slot = waveform.into();
         }
         harness.actions.push(action);
     }
     harness.step(0).unwrap();
     let rows = &harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.rejected").unwrap()];
     let reasons: Vec<_> = rows.as_array().unwrap().iter().map(|row| row["reason"].as_str().unwrap()).collect();
-    assert_eq!(reasons, ["RM-13: the waveform's bytes are not an input of this Run", "RM-13: the waveform's bytes do not have its size_bytes", "RM-13: a waveform sample is not finite"]);
+    assert_eq!(reasons, ["RM-13: the burst's waveform has no bytes", "RM-13: the waveform's bytes do not have its size_bytes", "RM-13: a waveform sample is not finite"]);
+}
+
+/// MR-32, RM-13: a generated burst's bytes come in the Dispatched, not from the Run's inputs; the same checks run on them.
+#[test]
+fn mr_32_a_burst_reads_a_generated_waveform_from_the_dispatched() {
+    let mut harness = tx_harness("x3xx");
+    harness.arm_start(2_000_000_000).unwrap();
+    let domain = tx_domain(&harness);
+    let generated = |bytes: Vec<u8>| GeneratedWaveform::new(bytes);
+    let burst = |w: &GeneratedWaveform| {
+        let mut action = tx_action(domain, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag);
+        if let Action::TxBurst { waveform, .. } = &mut action {
+            *waveform = w.reference();
+        }
+        action
+    };
+    let rejected = |harness: &Harness| harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.rejected").unwrap()].as_array().cloned().unwrap_or_default();
+    let good = generated(vec![0; 16]);
+    harness.actions.push_generated(burst(&good), Some(good.clone()));
+    harness.step(0).unwrap();
+    assert!(rejected(&harness).is_empty(), "{:?}", rejected(&harness));
+    let mut nan = f32::NAN.to_le_bytes().to_vec();
+    nan.extend_from_slice(&[0; 12]);
+    let not_finite = generated(nan);
+    harness.actions.push_generated(burst(&not_finite), Some(not_finite.clone()));
+    let missing = generated(vec![0; 16]);
+    harness.actions.push_generated(burst(&missing), None);
+    // An empty waveform reaches the Provider (the Kernel never judges a length): the Provider refuses it at receipt.
+    let empty = generated(Vec::new());
+    harness.actions.push_generated(burst(&empty), Some(empty.clone()));
+    harness.step(0).unwrap();
+    let reasons: Vec<String> = rejected(&harness).iter().map(|row| row["reason"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    assert_eq!(&reasons[..2], ["RM-13: a waveform sample is not finite", "RM-13: the burst's waveform has no bytes"]);
+    assert_eq!(reasons[2], "MR-16: target, clock, waveform size, channel count or metadata is invalid", "an empty waveform is refused at receipt");
+}
+
+/// MR-32, SC-29a, RS-44c: a burst's record carries the waveform's length in samples per channel and the hash of its bytes: an input's in every mode, a generated waveform's when the Kernel wrote it.
+#[test]
+fn mr_32_a_burst_records_its_waveform_length_and_hash() {
+    // Two channels on one stream: `size_bytes / 8` or samples x channels would read 200, not the 100 samples per channel.
+    let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c1.stream", eq(Scalar::from(0)))], &[], &[], None);
+    harness.arm_start(2_000_000_000).unwrap();
+    let domain = tx_domain(&harness);
+    let input = waveform(200);
+    let input_hash = input.hash.clone();
+    let mut action = tx_action(domain, 2_010_000, 200, false, LatePolicy::SendAsapAndFlag);
+    if let Action::TxBurst { waveform, .. } = &mut action {
+        *waveform = input.into();
+    }
+    harness.actions.push(action);
+    let bytes: Vec<u8> = (0..1_600_u32).map(|i| (i % 251) as u8).collect();
+    let with_hash = GeneratedWaveform::new(bytes.clone());
+    let without_hash = GeneratedWaveform::new(bytes.clone());
+    let burst = |at: i64, reference: WaveformRef| {
+        let mut action = tx_action(domain, at, 1, false, LatePolicy::SendAsapAndFlag);
+        if let Action::TxBurst { waveform, .. } = &mut action {
+            *waveform = reference;
+        }
+        action
+    };
+    let hashed = WaveformRef::Generated { size_bytes: 1_600, hash: Some(ContentHash::of_bytes(&bytes)) };
+    harness.actions.push_generated(burst(2_010_400, hashed), Some(with_hash));
+    harness.actions.push_generated(burst(2_010_800, without_hash.reference()), Some(without_hash));
+    harness.step(0).unwrap();
+    harness.step(2_100_000_000).unwrap();
+    let records = bursts(&harness);
+    assert_eq!(records.len(), 3, "{records:?}");
+    assert_eq!(records.iter().map(|r| (r.samples, r.waveform_len)).collect::<Vec<_>>(), [(100, Some(100)), (100, Some(100)), (100, Some(100))], "samples per channel");
+    assert_eq!(records[0].waveform_hash, Some(input_hash), "an input's hash, in every mode (Q4)");
+    assert_eq!(records[1].waveform_hash, Some(ContentHash::of_bytes(&bytes)), "the hash the Kernel wrote");
+    assert_eq!(records[2].waveform_hash, None, "count: the Kernel wrote none");
+}
+
+/// The input a test's burst names, to change what it declares.
+fn input_mut(waveform: &mut WaveformRef) -> &mut ArtifactRef {
+    match waveform {
+        WaveformRef::Input { artifact } => artifact,
+        WaveformRef::Generated { .. } => panic!("this burst names an input"),
+    }
 }
 
 /// RM-13: invalid metadata and an absent waveform get the metadata refusal, as the UHD Module's: the same first refusal on both Providers.
@@ -1212,7 +1301,7 @@ fn rm_13_the_metadata_refusal_comes_before_the_waveform_bytes() {
     let domain = tx_domain(&harness);
     let mut action = tx_action(domain, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { waveform, metadata, .. } = &mut action {
-        waveform.hash = ContentHash::of_bytes(b"never stored");
+        input_mut(waveform).hash = ContentHash::of_bytes(b"never stored");
         metadata.insert(key("test.tag"), Value::from(true));
     }
     harness.actions.push(action);
@@ -1235,7 +1324,7 @@ fn mr_16_burst_refusals() {
     harness.actions.push(tx_action(ROOT, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag));
     let mut bad_size = tx_action(domain, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { waveform, .. } = &mut bad_size {
-        waveform.size_bytes = 7;
+        input_mut(waveform).size_bytes = 7;
     }
     harness.actions.push(bad_size);
     harness.actions.push(tx_action(domain, 2_010_000, 1, true, LatePolicy::SendAsapAndFlag));
@@ -1246,7 +1335,7 @@ fn mr_16_burst_refusals() {
     harness.actions.push(metadata);
     let mut too_long = tx_action(domain, 2_010_000, 1, false, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { waveform, repeat, .. } = &mut too_long {
-        waveform.size_bytes = 268_435_458 * 8;
+        input_mut(waveform).size_bytes = 268_435_458 * 8;
         *repeat = true;
     }
     harness.actions.push(too_long);
@@ -1448,7 +1537,7 @@ fn mr_16_a_burst_time_that_does_not_fit_the_clock_is_refused_with_its_id_and_the
     assert!(last < 1 << 62, "the clock's samples are at least two root ticks apart, so 2^62 is past the end: {last}");
     let mut too_many = tx_action(domain, 1_000, 2, false, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { waveform, .. } = &mut too_many {
-        waveform.size_bytes = (u64::from(u32::MAX) + 1) * 8;
+        input_mut(waveform).size_bytes = (u64::from(u32::MAX) + 1) * 8;
     }
     let refused = [
         ("a start that does not fit", tx_action(domain, 1 << 62, 2, false, LatePolicy::SendAsapAndFlag), "MR-16: the burst time overflows the transmit clock"),
@@ -1990,6 +2079,9 @@ fn mr_16_s9_switch_different_length_starts_on_the_boundary() {
     assert_eq!(new.target.ticks_in(domain).unwrap(), 2_018_000);
     assert_eq!(new.samples / 1_000, u64::from(new.wraps));
     assert_eq!(switch_rows(&harness)[0]["new_period"], serde_json::json!(1_000));
+    // The switch's record is the new waveform's own: its length and its hash, not the old repeat's (RM-37, SC-29a).
+    assert_eq!((old.waveform_len, new.waveform_len), (Some(2_000), Some(1_000)));
+    assert!(new.waveform_hash.is_some() && new.waveform_hash != old.waveform_hash, "{:?} {:?}", old.waveform_hash, new.waveform_hash);
 }
 
 /// RM-37 (#94): a switch at the end of the `i64` range is refused at receipt with its id (`repeat_boundary` has no such boundary); the repeat

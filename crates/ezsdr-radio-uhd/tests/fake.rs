@@ -1793,7 +1793,7 @@ fn attached_reading(port: &str) -> (AttachedPort, Arc<dyn ezsdr_kernel::stream::
 /// A queue the test pushes Actions into, as the coordinator dispatches them: stamped with the device clock at the push, so that an Action is received at the first poll strictly after it
 /// (R2, `common::rig::Stamped`).
 struct Pushed {
-    actions: rig::Stamped<Action>,
+    actions: rig::Stamped<(Action, Option<ezsdr_kernel::module_api::GeneratedWaveform>)>,
     given: std::sync::atomic::AtomicU64,
 }
 impl Pushed {
@@ -1807,13 +1807,17 @@ impl ActionReceiver for Pushed {
     // Kernel's do (KC-24).
     fn recv(&self) -> Option<ezsdr_kernel::module_api::Dispatched> {
         let id = || ActionId(self.given.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
-        self.actions.take().map(|action| {
+        self.actions.take().map(|(action, waveform)| {
             let node = action.target().and_then(|target| match target {
                 Target::Resource { resource, path } if path.is_empty() => ResourceId::parse(resource.as_str()).ok(),
                 Target::Resource { resource, path } => ResourceId::parse(&format!("{resource}/{path}")).ok(),
                 _ => None,
             });
-            ezsdr_kernel::module_api::Dispatched::new(id(), action, node)
+            let dispatched = ezsdr_kernel::module_api::Dispatched::new(id(), action, node);
+            match waveform {
+                Some(waveform) => dispatched.with_waveform(waveform),
+                None => dispatched,
+            }
         })
     }
 }
@@ -1955,7 +1959,13 @@ impl Direct {
     }
 
     fn push(&self, action: Action) {
-        self.queue.actions.push(action);
+        self.queue.actions.push((action, None));
+    }
+
+    /// A `TxBurst` whose waveform is `waveform`, as the Kernel dispatches one: the `WaveformRef` is the one `waveform.reference()` gives (hash `None` unless the test made it with one) and the bytes
+    /// travel with the Action (RS-44b).
+    fn push_generated(&self, action: Action, waveform: &ezsdr_kernel::module_api::GeneratedWaveform) {
+        self.queue.actions.push((action, Some(waveform.clone())));
     }
 
     fn update(&self, key: &str, value: Value, class: ezsdr_kernel::module_api::UpdateClass, at: Option<i64>) {
@@ -1994,13 +2004,29 @@ impl Direct {
     fn burst_at(&self, node: &str, waveform: &ezsdr_kernel::manifest::ArtifactRef, repeat: bool, at: TimePoint) {
         self.push(Action::TxBurst {
             target: resource(node),
-            waveform: waveform.clone(),
+            waveform: waveform.clone().into(),
             repeat,
             at: ezsdr_kernel::time::AbsoluteDeadline::new(at),
             requested_at: None,
             late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
             metadata: BTreeMap::new(),
         });
+    }
+
+    /// A `TxBurst` whose waveform is `generated`, named by `reference` (the test says whether the Kernel wrote the hash), pushed with its bytes.
+    fn generated_burst_at(&self, node: &str, reference: ezsdr_kernel::event::WaveformRef, generated: &ezsdr_kernel::module_api::GeneratedWaveform, repeat: bool, at: TimePoint) {
+        self.push_generated(
+            Action::TxBurst {
+                target: resource(node),
+                waveform: reference,
+                repeat,
+                at: ezsdr_kernel::time::AbsoluteDeadline::new(at),
+                requested_at: None,
+                late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
+                metadata: BTreeMap::new(),
+            },
+            generated,
+        );
     }
 
     fn settle(&mut self, wall: Wall) -> Vec<Event> {
@@ -8827,6 +8853,81 @@ fn ur_21_a_burst_targets_its_own_transmit_stream() {
     assert!(rejected[0]["reason"].as_str().unwrap().starts_with("UR-21:") && rejected[0]["reason"].as_str().unwrap().contains("no transmit channel"), "{rejected:?}");
     assert!(tx_experiment_sends(&direct.device, "tx_send").is_empty(), "{:?}", direct.device.calls());
     let _ = direct.finish();
+}
+
+/// The transmit sample `lead` root ticks from now on `record`'s clock.
+fn sample_in(direct: &Direct, record: &ezsdr_kernel::time::SampleClockRecord, lead: i64) -> TimePoint {
+    let origin = record.origin.ticks_in(record.root).unwrap();
+    TimePoint::new(record.domain, (direct.now() + lead - origin) / record.root_ticks_per_tick.num() as i64)
+}
+
+/// A Direct rig whose transmit stream 0 has two channels, with `inputs`.
+fn two_channel_tx(inputs: BTreeMap<ContentHash, Vec<u8>>) -> Direct {
+    let constraints = [("radio.tx.c0.stream", Scalar::from(0)), ("radio.tx.c1.stream", Scalar::from(0)), ("radio.rx.c0.stream", Scalar::from(0))];
+    let (r0, _l0) = attached_reading("rx0");
+    let mut direct = Direct::build_with(FakeConfig::default(), &constraints, vec![r0], layout_selector(), inputs);
+    direct.settle(Wall::from_millis(50));
+    direct
+}
+
+#[test]
+fn ur_21_a_burst_records_its_waveform_length_and_hash() {
+    // UR-21, SC-29a, RS-44c: two channels on one stream, so `size_bytes / 8` or samples x channels would read 200, not the 100 samples per channel. Row 0 is an input burst (its hash in every mode),
+    // row 1 a generated one the Kernel hashed, row 2 one it did not (`count`).
+    let (input_bytes, input) = waveform_of(&tone(200));
+    let mut direct = two_channel_tx(BTreeMap::from([(input.hash.clone(), input_bytes)]));
+    let s0 = clock_of(&direct, "usrp/tx/s0");
+    let bytes: Vec<u8> = (0..1_600_u32).map(|i| (i % 7) as u8).collect();
+    let hashed = ezsdr_kernel::module_api::GeneratedWaveform::new(bytes.clone());
+    let plain = ezsdr_kernel::module_api::GeneratedWaveform::new(bytes.clone());
+    direct.burst_at("usrp/tx/s0", &input, false, sample_in(&direct, &s0, ms(20)));
+    let reference = ezsdr_kernel::event::WaveformRef::Generated { size_bytes: 1_600, hash: Some(ContentHash::of_bytes(&bytes)) };
+    direct.generated_burst_at("usrp/tx/s0", reference, &hashed, false, sample_in(&direct, &s0, ms(40)));
+    direct.generated_burst_at("usrp/tx/s0", plain.reference(), &plain, false, sample_in(&direct, &s0, ms(60)));
+    direct.settle(Wall::from_millis(120));
+    let records: Vec<ezsdr_kernel::stream::BurstRecord> = serde_json::from_value(section_of(&direct.finish(), "bursts")).unwrap();
+    assert_eq!(records.len(), 3, "{records:?}");
+    assert_eq!(records.iter().map(|r| r.waveform_len).collect::<Vec<_>>(), [Some(100); 3], "samples per channel");
+    assert_eq!(records[0].waveform_hash, Some(input.hash.clone()), "an input's hash, in every mode (Q4)");
+    assert_eq!(records[1].waveform_hash, Some(ContentHash::of_bytes(&bytes)), "the hash the Kernel wrote");
+    assert_eq!(records[2].waveform_hash, None, "count: the Kernel wrote none");
+}
+
+#[test]
+fn ur_21_a_generated_repeat_keeps_wrapping_after_its_dispatched_was_dropped() {
+    // UR-21, UR-22: the Provider's own copy of the bytes is what plays: the `Dispatched` and the `GeneratedWaveform` are gone right after the booking.
+    let mut direct = Direct::build(FakeConfig::default(), &[("radio.tx.c0.stream", Scalar::from(0)), ("radio.rx.c0.stream", Scalar::from(0))], vec![attached_reading("rx0").0], layout_selector());
+    direct.settle(Wall::from_millis(50));
+    let s0 = clock_of(&direct, "usrp/tx/s0");
+    let pattern = tone(1_000);
+    let (bytes, _) = waveform_of(&pattern);
+    {
+        let generated = ezsdr_kernel::module_api::GeneratedWaveform::new(bytes.clone());
+        direct.generated_burst_at("usrp/tx/s0", generated.reference(), &generated, true, sample_in(&direct, &s0, ms(20)));
+    }
+    direct.settle(Wall::from_millis(80));
+    let sends: Vec<_> = tx_sends(&direct.device);
+    assert!(sends.len() >= 3, "the repeat keeps wrapping: {:?}", direct.device.calls());
+    let first = sends[0].at.expect("a timed start");
+    let expected: Vec<_> = (0..3_000).map(|i| Some(ezsdr_radio_uhd::iq_from_cf32([pattern[i % 1_000].0, pattern[i % 1_000].1]))).collect();
+    assert_eq!(direct.device.transmitted(first, 3_000), expected, "three wraps of the repeat pattern: {:?}", direct.device.calls());
+    let _ = direct.finish();
+}
+
+#[test]
+fn ur_21_an_admitted_waveform_the_provider_refuses_leaves_no_record() {
+    // RS-44b, RM-13: a NaN sample has a valid size, so the Kernel admits it; the UHD Provider refuses it at receipt and the `bursts` section has no row for it.
+    let mut direct = Direct::build(FakeConfig::default(), &[("radio.tx.c0.stream", Scalar::from(0)), ("radio.rx.c0.stream", Scalar::from(0))], vec![attached_reading("rx0").0], layout_selector());
+    direct.settle(Wall::from_millis(50));
+    let s0 = clock_of(&direct, "usrp/tx/s0");
+    let mut bytes = f32::NAN.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&[0; 4]);
+    let generated = ezsdr_kernel::module_api::GeneratedWaveform::new(bytes);
+    direct.generated_burst_at("usrp/tx/s0", generated.reference(), &generated, false, sample_in(&direct, &s0, ms(20)));
+    direct.settle(Wall::from_millis(60));
+    let rejected: Vec<String> = direct.of("radio.COMMAND_REJECTED").iter().map(|event| event.payload["reason"].as_str().unwrap_or_default().to_owned()).collect();
+    assert_eq!(rejected, ["RM-13: a waveform sample is not finite"]);
+    assert_eq!(section_of(&direct.finish(), "bursts"), json!([]), "no row for a burst the Provider refused");
 }
 
 #[test]

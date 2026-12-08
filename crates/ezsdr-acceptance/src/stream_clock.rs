@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
 use ezsdr_hostmem::HOST_MEMORY;
 use ezsdr_kernel::contract::{DataContractId, PortRef};
 use ezsdr_kernel::event::{Action, Target};
@@ -374,7 +374,7 @@ impl Component for Clocked {
         Ok(())
     }
 
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let (rx, producer) = (self.rx.clone().expect("prepared"), self.producer.as_mut().expect("prepared"));
         let mut progressed = false;
         while let Some((block, carry)) = rx.receive() {
@@ -448,7 +448,7 @@ fn num(op: &Json, key: &str) -> Result<i64, ModuleError> {
 }
 
 impl Source {
-    fn next_step(&mut self, out: &mut Vec<Action>) -> Result<(), ModuleError> {
+    fn next_step(&mut self, out: &mut Out) -> Result<(), ModuleError> {
         if let Some(step) = self.script.get(self.next).cloned() {
             self.next += 1;
             for op in &step {
@@ -458,7 +458,7 @@ impl Source {
         Ok(())
     }
 
-    fn run(&mut self, op: &Json, actions: &mut Vec<Action>) -> Result<(), ModuleError> {
+    fn run(&mut self, op: &Json, actions: &mut Out) -> Result<(), ModuleError> {
         let (clocks, root) = (self.clocks.clone().expect("prepared"), self.root.expect("prepared"));
         match op["op"].as_str() {
             Some("clock") => {
@@ -564,7 +564,7 @@ impl Component for Source {
         Ok(())
     }
 
-    fn step(&mut self, until: TimePoint, _params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, until: TimePoint, _params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         // One script step per trigger block and per turn, so that the consumers of the source's link take their turn between two script steps.
         let Some((_, _)) = self.rx.clone().expect("prepared").receive() else { return Ok(StepOutcome { progressed: false }) };
         self.until = Some(until);
@@ -580,7 +580,7 @@ impl Component for Source {
         clocks.end(domain, at).map_err(|e| rejected("clock source", e))
     }
 
-    fn on_timer(&mut self, _token: u64, _at: TimePoint, until: TimePoint, _params: &Params<'_>, out: &mut Vec<Action>) -> Result<(), ModuleError> {
+    fn on_timer(&mut self, _token: u64, _at: TimePoint, until: TimePoint, _params: &Params<'_>, out: &mut Out) -> Result<(), ModuleError> {
         self.until = Some(until);
         self.next_step(out)
     }
@@ -629,7 +629,7 @@ impl Component for Tap {
         self.link.as_ref().map(|_| ()).ok_or_else(|| rejected("clock tap", "port in is not linked"))
     }
 
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let mut progressed = false;
         while let Some((block, carry)) = self.link.as_ref().expect("prepared").receive() {
             progressed = true;

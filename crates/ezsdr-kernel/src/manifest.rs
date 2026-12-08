@@ -308,6 +308,9 @@ pub struct Manifest {
     /// before the Action referencing it is admitted (RS-44a).
     #[serde(default)]
     pub inputs: Vec<ArtifactRef>,
+    /// What the Run recorded of the waveforms its components generated; always written (RS-44c, KC-45).
+    #[serde(default)]
+    pub generated_waveforms: GeneratedWaveformsSection,
     /// Domains, relations and SampleClock records (TM-13d, TM-18).
     #[serde(default)]
     pub clocks: ClocksSection,
@@ -338,6 +341,24 @@ pub struct Manifest {
     /// RS-46 as written would otherwise compute a different digest (RS-46, OV-17).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hash: Option<ContentHash>,
+}
+
+/// The Manifest's `generated_waveforms`: how many generated bursts the Run admitted, which waveforms
+/// it kept, and how many admitted bursts' waveforms are not kept (RS-44c). The mode is in `spec.body`.
+///
+/// Rule: RS-44c, KC-45.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedWaveformsSection {
+    /// The generated bursts admission accepted (RS-44b).
+    #[serde(default)]
+    pub admitted: u64,
+    /// The kept waveforms, one per distinct waveform with a complete file, in acceptance order; empty unless the Run's `generated_waveforms` policy is `keep` (RS-44d).
+    #[serde(default)]
+    pub kept: Vec<ArtifactRef>,
+    /// The admitted bursts whose waveform is not in `kept` (RS-44c).
+    #[serde(default)]
+    pub not_kept: u64,
 }
 
 /// One Module section of the Manifest. The Kernel fills `source` with the writing

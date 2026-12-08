@@ -26,7 +26,7 @@ fn actions() -> Vec<Action> {
     vec![
         Action::TxBurst {
             target: target.clone(),
-            waveform: ingest_input(Ident::parse("w").unwrap(), Namespace::parse("ezsdr.input").unwrap(), "mem:w", &[0; 8]),
+            waveform: ingest_input(Ident::parse("w").unwrap(), Namespace::parse("ezsdr.input").unwrap(), "mem:w", &[0; 8]).into(),
             repeat: false,
             at: deadline,
             requested_at: None,

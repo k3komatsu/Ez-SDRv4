@@ -7,11 +7,11 @@ mod common;
 use std::sync::Arc;
 
 use common::{Harness, ROOT, SCRIPT, island, link_end, log, reader, refusal, script_step};
-use ezsdr_exec_native::{NativeExecutor, descriptor, executor_descriptor};
+use ezsdr_exec_native::{NativeExecutor, Out, descriptor, executor_descriptor};
 use ezsdr_kernel::event::{Action, ComponentActionRefusedPayload, EventHandle, EventKind, EventSink, EventSource, Severity, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{IslandId, MemoryDomainId};
-use ezsdr_kernel::module_api::{ComponentDescriptor, ExecutionClass, Executor, Factories, ModuleRegistry, StepOutcome, StopMode};
+use ezsdr_kernel::module_api::{ComponentDescriptor, ExecutionClass, Executor, Factories, GeneratedWaveform, ModuleRegistry, StepOutcome, StopMode};
 use ezsdr_kernel::run::{RunError, StopCause};
 use ezsdr_kernel::spec::{Ident, Namespace};
 use ezsdr_kernel::time::TimePoint;
@@ -155,9 +155,12 @@ fn nx_06_a_refusal_is_dropped_counted_and_reported() {
     let h = Harness::with_rows(&[(0, "a")]);
     let mut executor = prepared(&h, &["a"]);
     // One refusal per check the Run answers a component with, a mix, and a refusal that names no check: each Action is dropped, the step is Ok, and exactly one event reports it.
+    let waveform = GeneratedWaveform::new(vec![0_u8; 8]);
+    let burst = generated_burst("t/G", &waveform);
     let cases: Vec<(Action, Vec<ezsdr_kernel::binding::Violation>, u8, &str)> = vec![
         (stop_action("nowhere"), vec![refusal("ezsdr.target", "KC-23: nowhere names no resource")], 5, "ezsdr.target"),
         (update_action("a"), vec![refusal("ezsdr.input", "RS-44a: not an input")], 2, "ezsdr.input"),
+        (burst.clone(), vec![refusal("ezsdr.generated", "RS-44b: the in-flight bound")], 0, "ezsdr.generated"),
         (stop_action("radio/tx"), vec![refusal("ezsdr.update_class", "RS-52")], 5, "ezsdr.update_class"),
         (stop_action("radio/tx"), vec![refusal("ezsdr.dispatch", "RS-6: dispatch is frozen")], 5, "ezsdr.dispatch"),
         (update_action("a"), vec![refusal("ezsdr.run_state", "RS-18: not running")], 2, "ezsdr.run_state"),
@@ -166,7 +169,9 @@ fn nx_06_a_refusal_is_dropped_counted_and_reported() {
     ];
     for (i, (action, violations, _, _)) in cases.iter().enumerate() {
         h.answer(Err(violations.clone()));
-        script_step("a", vec![action.clone()], false);
+        // The `ezsdr.generated` case goes through `push_generated`, as a component pushes bytes.
+        let generated = (*action == burst).then(|| waveform.clone());
+        common::script_mixed_step("a", vec![(action.clone(), generated)]);
         let outcome = executor.step(at(10 * (i as i64 + 1))).unwrap_or_else(|e| panic!("case {i}: {}", e.message));
         assert!(outcome.progressed, "case {i}: a pushed Action is progress, refused or not (NX-5)");
     }
@@ -179,6 +184,73 @@ fn nx_06_a_refusal_is_dropped_counted_and_reported() {
         assert_eq!((payload.action, payload.violations as usize, payload.check.as_str()), (*code, violations.len(), *check), "case {i}");
     }
     assert_eq!(h.refused_count(0, "a"), Some(cases.len() as u64), "counted on the component's own row");
+}
+
+/// A `TxBurst` of `waveform`'s bytes on the resource `target`, as a component builds one for `push_generated`.
+fn generated_burst(target: &str, waveform: &GeneratedWaveform) -> Action {
+    let (resource, path) = target.split_once('/').unwrap_or((target, ""));
+    Action::TxBurst {
+        target: Target::Resource { resource: id(resource), path: path.to_owned() },
+        waveform: waveform.reference(),
+        repeat: false,
+        at: common::dl(at(1_000)),
+        requested_at: None,
+        late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
+        metadata: Default::default(),
+    }
+}
+
+fn submissions() -> Vec<String> {
+    log().into_iter().filter(|l| l.starts_with("submit")).collect()
+}
+
+#[test]
+fn nx_06_pushes_are_submitted_after_the_turn_in_push_order_through_the_right_entry() {
+    // `on_timer` pushes [push(A), push_generated(B, w1), push(C)] and the same turn's `step` [push_generated(D, w1), push(E)]: the whole turn runs first, then the five are submitted in push order, a plain one
+    // through `submit` and a generated one through `submit_generated` with the waveform it was pushed with.
+    let h = Harness::new();
+    let mut executor = prepared(&h, &["a"]);
+    let w1 = GeneratedWaveform::new(vec![1_u8; 16]);
+    h.actions.push(common::set_timer("a", at(250), 1));
+    executor.step(at(100)).unwrap();
+    common::script_mixed_timer("a", vec![(stop_action("t/A"), None), (generated_burst("t/B", &w1), Some(w1.clone())), (stop_action("t/C"), None)]);
+    common::script_mixed_step("a", vec![(generated_burst("t/D", &w1), Some(w1.clone())), (stop_action("t/E"), None)]);
+    h.time.advance_to(at(250)).unwrap();
+    executor.step(at(250)).unwrap();
+    let turn: Vec<_> = log().into_iter().filter(|l| l.starts_with("on_timer") || l.starts_with("step:a@250") || l.starts_with("submit")).collect();
+    assert_eq!(
+        turn,
+        ["on_timer:a:1", "step:a@250", "submit:resource t/A", "submit_generated:resource t/B", "submit:resource t/C", "submit_generated:resource t/D", "submit:resource t/E"],
+        "the turn first, then the pushes in order, each through its own entry"
+    );
+    let received = h.out.generated.lock().unwrap();
+    assert_eq!(received.len(), 2);
+    assert!(received.iter().all(|w| w.ptr_eq(&w1)), "the waveform arrives as the very one that was pushed");
+    // `Out` behaves as the `Vec<Action>` it replaced: len, is_empty, iter, extend.
+    let mut out = Out::new();
+    assert!(out.is_empty());
+    out.extend([stop_action("t/F")]);
+    out.push(stop_action("t/G"));
+    out.push_generated(generated_burst("t/H", &w1), &w1);
+    assert_eq!((out.len(), out.is_empty()), (3, false));
+    assert_eq!(out.iter().map(|a| a.target().unwrap().to_string()).collect::<Vec<_>>(), ["resource t/F", "resource t/G", "resource t/H"]);
+}
+
+#[test]
+fn nx_06_a_refused_generated_burst_is_reported_on_the_components_row_and_the_turn_goes_on() {
+    let h = Harness::with_rows(&[(0, "a")]);
+    let mut executor = prepared(&h, &["a"]);
+    let w = GeneratedWaveform::new(vec![0_u8; 8]);
+    h.answer(Err(vec![refusal("ezsdr.generated", "RS-44b: the in-flight bound")]));
+    common::script_mixed_step("a", vec![(generated_burst("t/B", &w), Some(w.clone())), (stop_action("t/C"), None)]);
+    let outcome = executor.step(at(10)).unwrap();
+    assert!(outcome.progressed);
+    assert_eq!(submissions(), ["submit_generated:resource t/B", "submit:resource t/C"], "the next push of the turn is still submitted");
+    let events = h.refusals();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let payload = ComponentActionRefusedPayload::from_payload(&events[0].payload).unwrap();
+    assert_eq!((payload.action, payload.check.as_str()), (ComponentActionRefusedPayload::action_code(&generated_burst("t/B", &w)), "ezsdr.generated"));
+    assert_eq!(h.refused_count(0, "a"), Some(1));
 }
 
 #[test]

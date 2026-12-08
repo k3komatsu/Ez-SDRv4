@@ -895,6 +895,62 @@
         }
       ],
       "description": "A scalar, or a list or map of scalars. One level is the type: nothing deeper can\nbe built or parsed.\n\nA Spec is data, not a document tree: one level is what a structured parameter\nsuch as a capture request needs, and more invites the schema-inside-a-schema\nthat Vision §9 rejects.\n\nRule: SB-4."
+    },
+    "WaveformRef": {
+      "description": "What a `TxBurst` transmits, by reference: a Run input by its artifact, or a waveform\na component generated, whose bytes travel in `Dispatched.waveform` and never in the\nAction (RS-44, RS-44b). The Kernel writes a generated waveform's `size_bytes` and\n`hash`; what the submitter wrote there is never read (RS-44b, RS-44c).\n\nRule: RS-44b, RS-49.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A Run input: the bytes are in the Run's input store under the artifact's hash (RS-44a).",
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/ArtifactRef",
+              "description": "The input."
+            },
+            "kind": {
+              "const": "input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A waveform a component generated (RS-44b).",
+          "properties": {
+            "hash": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContentHash"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Their hash, when the Run's `generated_waveforms` mode hashes (RS-44c)."
+            },
+            "kind": {
+              "const": "generated",
+              "type": "string"
+            },
+            "size_bytes": {
+              "description": "The length of the bytes the Kernel received.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "size_bytes"
+          ],
+          "type": "object"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -944,8 +1000,8 @@
           "description": "The transmit stream (RS-49)."
         },
         "waveform": {
-          "$ref": "#/$defs/ArtifactRef",
-          "description": "The samples, by reference; never the bytes (RS-44)."
+          "$ref": "#/$defs/WaveformRef",
+          "description": "The samples, by reference; never the bytes (RS-44, RS-44b)."
         }
       },
       "required": [

@@ -1713,9 +1713,9 @@ pub fn is_switch(repeat: bool, late_policy: LatePolicy, metadata: &BTreeMap<Key,
         && metadata.get(&Key::parse("radio.repeat_operation").expect("a declared metadata key")) == Some(&Value::Scalar(Scalar::from("switch")))
 }
 
-/// RM-13: the refusal of a `TxBurst` whose waveform bytes (`bytes`, the Run's input under the burst's hash) are absent, do not have `size_bytes` or hold a non-finite component. Both Providers call it at receipt, in every mode.
+/// RM-13: the refusal of a `TxBurst` whose waveform bytes (`bytes`: the Run's input under the burst's hash, or the bytes a generated waveform carries) are absent, do not have `size_bytes` or hold a non-finite component. Both Providers call it at receipt, in every mode.
 pub fn waveform_bytes_refusal(bytes: Option<&[u8]>, size_bytes: u64) -> Option<&'static str> {
-    let Some(bytes) = bytes else { return Some("RM-13: the waveform's bytes are not an input of this Run") };
+    let Some(bytes) = bytes else { return Some("RM-13: the burst's waveform has no bytes") };
     if bytes.len() as u64 != size_bytes {
         return Some("RM-13: the waveform's bytes do not have its size_bytes");
     }

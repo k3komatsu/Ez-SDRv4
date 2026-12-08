@@ -10,10 +10,10 @@
 
 use std::sync::Arc;
 
-use ezsdr_exec_native::{Component, ComponentContext, Implementation, Params};
+use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
 use ezsdr_hostmem::HOST_MEMORY;
 use ezsdr_kernel::contract::DataContractId;
-use ezsdr_kernel::event::{Action, Target};
+use ezsdr_kernel::event::Target;
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome};
@@ -139,7 +139,7 @@ impl Component for Detector {
         Ok(())
     }
 
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let rx = self.rx.clone().expect("prepared");
         let mut progressed = false;
         while let Some((block, _)) = rx.receive() {
@@ -239,7 +239,7 @@ impl Component for Reactor {
         Ok(())
     }
 
-    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, out: &mut Vec<Action>) -> Result<StepOutcome, ModuleError> {
+    fn step(&mut self, _until: TimePoint, _params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         let frames = self.frames.clone().expect("prepared");
         let clocks = self.clocks.clone().expect("prepared");
         let mut progressed = false;
