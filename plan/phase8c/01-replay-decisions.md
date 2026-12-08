@@ -1,0 +1,132 @@
+# 8c step 0 — Replay decisions (log; a later line supersedes an earlier one)
+
+The design note [01-replay.md](01-replay.md) is the current text; its last section lists the open points ("orchestrator への問い", Q1–Q11). Entries are in the order of the orchestrator log (`~/.cache/ezsdr-fixes/2026-12-05-8c/design.md`, section "Orchestrator log"); D-numbers follow the draft's §12 list (D6 FFT, D7 DDC/DUC, D8 item 24, D9 receive, D10 probe bench, D11 KL), not its §4 headings. Line numbers are at `main` `a16aabda` and UHD v4.10.0.0.
+
+Superseded:
+- "Stop bound B and W unchanged" (orchestrator, 2026-12-05) was replaced the same day by M1.
+- "Radio error policy after B7" and M4's "B7 tries the BURST-policy poke" were settled on 2026-12-07: the poke was tried, had no effect, and was dropped. The policy stays PACKET.
+- B1's "fall back to B (continuous) if B3 shows seams" was not taken. B3 and B4 showed no seams.
+- B1's "a STOP confirmed by EOB ACK before any free" meets RC1: a lease-mode STOP confirms by UNDERFLOW. The only EOB ACK is that of #142's zero play. Open as Q8.
+- D5-refined's "depth chosen after the bench" was settled by the D5 values of 2026-12-08.
+- D5-refined's "ends … with EOB" is contradicted by RC1 (UNDERFLOW). The owner's confirmation of the wording is open as Q3.
+- The draft's "split the DRAM … as v3 and multi_usrp do" is wrong for multi_usrp, which divides by Replay ports (`UHD/host/lib/usrp/multi_usrp_rfnoc.cpp:1914-1918`). The decided count is v3's, channels used (`v3/cpp/uhd_usrp/looptx_rfnoc_replay_block.cpp:374-377`). M5 adds the port budget and D9 counts receive.
+- The draft's "upload, then issue the play at once" (S1) was replaced by B7's held play command.
+- D10's orchestrator additions were not run: B2 to both devices at once, and U at 1 GbE.
+
+Log:
+- **2026-12-05 · owner · 8c-D1 = A.**
+  - Decision: Replay is a per-radio binding opt-in (selector `replay`, default off). Spec and Python are unchanged.
+  - Evidence: SC-26 (`design/02-stream-contract.md:257`); Vision §8, §10, §20.
+  - Rejected:
+    - B, the Provider chooses per burst: it needs a mid-Run graph reconnect, commit and streamer rebuild (UR-13), and one Spec would behave differently by waveform length.
+    - C, intent in the Spec or an Action: the mechanism is the Provider's.
+    - D, per-channel opt-in: the RM-4 keys would move per channel, and the upload would compete with host TX on the link.
+    - E, all X3xx TX through DRAM: it would replace the bench-verified KL-36–45 rules. Revisit long-term.
+    - F, `streamer=replay_buffered` through the C API: the docs say it will likely not work at the highest rates, events reach only the C++ queue (UR-28 lost), and KL-13 stays.
+    - G, nothing: owner, 2026-11-16.
+- **2026-12-05 · orchestrator (owner may reverse) · D7, D8 and the draft-decided items.**
+  - D7: "DDC/DUC rates" adds nothing. The grid comes from the DDC/DUC decimations (`crates/ezsdr-radio/src/x3xx.rs:28-58`), and timed DSP has been `cold` since note 47.
+  - D8: phase-8-end item 24 is not 8c. It needs no RFNoC (`plan/phase8/52-phase8-end-review.md:339`).
+  - The draft-decided items:
+    - the DRAM is split equally by the device's transmit-channel count, i.e. the Replay channels;
+    - no ContentHash reuse;
+    - the selector key is named `replay`;
+    - the C++ build choice is made at the stage;
+    - the played span goes through `BurstTracker`;
+    - SC-29 gains one sentence;
+    - the radio error policy is decided after B7;
+    - B and W are unchanged.
+  - Rejected for the split: per-channel sizes in the selector; a Kernel resource or MemoryDomain (Vision §6, `design/vision/01-purpose-and-core-boundary.md:226-227`).
+- **2026-12-05 · owner · the examples on hardware.**
+  - Decision: the user-facing examples (2026-12-05-examples) also run on hardware at the next bench.
+  - Evidence and rejected alternatives: none.
+- **2026-12-05 · owner · 8c-D2 = A.**
+  - Decision: a Replay radio accepts repeat and Stop only; `send` and switch are refused. The owner adds that receive-side Replay is wanted if possible (bears on D9).
+  - Evidence: the motive is the continuous repeat (KL-5; `plan/phase8/bench-results.md:468`).
+  - Deferred, not rejected:
+    - B, finite bursts (`NUM_SAMPS_AND_DONE`): needs a split of the RM-15 join and an upload term per burst.
+    - C, switch: per-command base and size exist (`axis_replay.v:550-564`), but both waveforms must be in DRAM and RM-37 needs an upload term.
+- **2026-12-05 · owner · 8c-D3 = A.**
+  - Decision: start ≥ admission + device lead + ⌈bytes/U⌉, where U is the declared `radio.perf.tx_upload_bytes_per_s`, an UpperBound of the bench value. Each repeat call uploads; within one repeat the DRAM copy plays until Stop.
+  - Evidence: invariant 35 (the Mock is never looser); one pure function for both Providers (`mech:radio-rule-implemented-twice`).
+  - Rejected:
+    - B, a `radio.load` verb: it puts the DRAM lifecycle in the Vocabulary.
+    - C, the Mock ignores the upload: the Mock would be looser.
+    - D, ContentHash reuse: not in 8c.
+  - Later: B2 shows a fixed 0.25 s plus about 400 MB/s, so an UpperBound U is 16 MB/s. Open as Q1.
+- **2026-12-05 · owner · 8c-D4 = A.**
+  - Decision: a Replay radio's transmit is not counted in RM-32; receive still is. The owner confirmed the usage: `repeat(x, at=later)` uploads at admission and plays at `at`.
+  - Evidence: play uses no link; 2 × 200 MS/s is 1.6 GB/s against 1.25 GB/s.
+  - Rejected: B, count it, which refuses 2 × 200 MS/s.
+- **2026-12-05 · owner · 8c-D5 = A.**
+  - Decision: an underflow reported during Replay play ends the repeat (`TX_UNDERFLOW`, no restart, the played span recorded).
+  - Evidence: an underflow from DRAM is a fault, and a restart only repeats it.
+  - Rejected: B, STOP and a timed replay on the lattice (more state). The host radio keeps UR-22.
+- **2026-12-05 · owner · 8c-D11 as proposed.**
+  - Decision: the rules go in specs 07/09/18, with one pure function for both Providers. Text at landing.
+  - KL:
+    - a new entry for the Replay radio: repeat and Stop only, length ≤ DRAM share and a multiple of 2, start delayed by the upload, a re-upload per repeat call;
+    - KL-5 becomes "host-streamed transmit limit; continuous repeat via a Replay radio";
+    - KL-13 and KL-41/42 apply to the host radio only;
+    - KL-40 is unchanged.
+- **2026-12-05 · owner · 8c-D6 = A.**
+  - Decision: the device FFT is dropped. A custom image is post-v4.0 work (Vision §64).
+  - Evidence: no FFT block in any UHD 4.10 default image (`block_desc` of `fpga/usrp3/top/*/*rfnoc_image_core.yml`).
+- **2026-12-05 · owner · 8c-D9 = A′.**
+  - Decision: receive-side Replay is the stage right after 8c, with its own step 0. The DRAM-share function counts receive from the start. B10 runs at the next bench.
+  - Evidence: host receive at 200 MS/s already holds (KL-5).
+  - Rejected: none at all (closes the door); inside 8c (scope doubles).
+- **2026-12-05 · owner · 8c-D10 = A.**
+  - Decision: probe bench B1–B10 before Module code.
+  - Evidence: upload is TX-direction on the link before play, with no host TX on a Replay radio (D1). Its time is in the start (D3), not in RM-32 (D4). B8 checks interference.
+  - Added by the orchestrator: B2 also uploads to both devices at once, and U is declared per link speed (10 GbE / 1 GbE) as RM-32 reads `link_gbps`.
+  - Outcome: run on 2026-12-07 and 12-08; the two additions were not run.
+- **2026-12-05 · Fable 5.2 (claude-fable-5-2, 144k tokens, 5 min) → orchestrator.**
+  - To the owner: B1, host death or loss keeps a continuous play radiating (`axis_replay.v:39-40,889-891`).
+  - Adopted by the orchestrator:
+    - M1, a rate-scaled Stop bound on both Providers (ep0 `x3xx_radio_base.yml:17`, play FIFO `axis_replay.v:195-201`);
+    - M2, tiling to K words (`axis_replay.v:926-928`);
+    - M3, a full queue at a poll ends the valid span at the last clean poll (`replay_block_control.cpp:82-83,805`);
+    - M4, a Stop after issue records [at, EOB ACK) (`axis_replay.v:48-50`);
+    - M5, Replay ports before bytes (`x300_HG_rfnoc_image_core.yml:42`);
+    - the minors: identical args and B9 first, U through the real path, upload timeout and `record_restart`, the DUC rate through the C API only, the span opened at the confirmed start;
+    - the bench gaps and test sequences 1–7.
+  - Fable's alternatives: A1 lease (to the owner), A2 = M2, A3 BURST poke = M4.
+  - Agreed rejections: `replay_buffered`, per-channel opt-in, all TX through DRAM.
+- **2026-12-05 · owner · 8c-B1 = A.**
+  - Decision: lease-chained play: finite whole-repetition commands of about 1 s, with no EOB, two or more queued and topped up by the UHD Module. Plus a STOP on every Replay port at open, and a STOP confirmed by EOB ACK before any free. Fall back to B if B3 shows seams.
+  - The lease is private to the UHD Module. The Mock keeps the user rules (seamless play, the rate-scaled Stop bound) and models no lease.
+  - Evidence: `replay_block_control.cpp:440-449,488-492` (`NUM_SAMPS_AND_MORE` = finite with no EOB); `:451-461` (FIFO space).
+  - Rejected: B, accept continuous play with a KL, the open STOP and a confirmed STOP before free.
+- **2026-12-05 · owner · 8c-D5 refined.**
+  - Decision: both causes end the repeat with no restart, recorded apart:
+    - (1) a DRAM underflow, a fault;
+    - (2) lease starvation, "host unresponsive longer than depth × lease; ends at the last queued command's end tick with EOB", recorded with the host gap.
+  - The depth (dead-man time against stall tolerance) is chosen by the owner after the bench.
+  - Evidence: `axis_replay.v:280,550-564`; `replay_block_control.cpp:451-461`.
+  - Rejected: none. See Q3 for "with EOB" and "depth × lease".
+- **2026-12-05 · orchestrator (probe re-check, Opus) · RC1.**
+  - Decision: a lease-mode STOP ends without EOB, and the radio reports UNDERFLOW, not a BURST_ACK. The Module confirms a lease-mode Stop by an UNDERFLOW on that channel with tick ≥ the pre-STOP device tick, and records it as the Stop's end, not as a run underflow event; the Manifest keeps the raw code. Starvation likewise ends as an UNDERFLOW at the last queued command's end, classified by its tick.
+  - Evidence: `axis_replay.v:883,963-965,1102`. "No ACK without EOB" was INFERRED then and is now read in `radio_tx_core.v:361-375`. B6's lease rows confirmed by UNDERFLOW (`bench/2026-12-07-8c-probe/README.md:23`).
+- **2026-12-07 · owner · 8c-B7.**
+  - (1) Late: a play whose `at − lead` has passed is refused before issue, by the host burst's late policy. A lateness found after issue gets an immediate STOP, and the radiated span is recorded in the Manifest.
+  - (2) Held command: the Module holds the play command until just before `at` (the issue lead, an internal value from the bench). A Stop before issue cancels with no RF. A Stop in [issue, at) radiates from `at` up to the rate-scaled Stop bound; it is recorded and gets a KL entry.
+  - Evidence: a past-time play radiates 0.39–0.49 ms after issue; a STOP 200 ms before `at` does not cancel, and RF runs from `at` for about 6.5 ms; BURST changes neither (`bench/2026-12-07-8c-probe/README.md:18-20,36`; 10 MS/s, continuous).
+  - Rejected: issuing at receipt (draft), because a Stop after issue cannot cancel; leaving lateness to the device, because it radiates at once.
+- **2026-12-07 · orchestrator · the BURST-policy poke dropped.**
+  - Decision: the BURST-policy poke (M4, A3) is dropped. The radio keeps UHD's default PACKET policy.
+  - Evidence: the B7 `policy` case gave the same result as PACKET (`bench/2026-12-07-8c-probe/README.md:20`).
+- **2026-12-07 · owner · #142 fix.**
+  - Decision: after every lease-mode STOP, the Module plays a small reserved zero region of that port's DRAM, untimed with EOB (`NUM_SAMPS_AND_DONE`), to close the radio's burst before any later timed play. A FakeDevice/Mock rehearsal pins the sequence. The next bench checks STOP → zero EOB play → a timed play on time. B1 = A stands.
+  - Evidence: B1's premise was refuted by evening 5c/5d (`bench/2026-12-07-evening/README.md:18-39`): a graph rebuild (R) or a short untimed EOB play (K, K1) restores the timed start. The K close burst played 8192 samples of the waveform buffer, not a zero region (`replay_probe.cpp:1034-1049`, `work/8c` `adcc5b89`).
+  - Rejected:
+    - a graph rebuild per Stop: seconds (OPEN `make_ms` 2185 in `bench/2026-12-07-8c-probe/results/b2.jsonl`);
+    - EOB on the last lease command: a Stop would be up to one lease late;
+    - continuous play: host death keeps it radiating.
+- **2026-12-08 · owner · 8c-D5 values.**
+  - Decision: lease 1 s, queue depth 2 (recommended; owner "ok"). KL text: "radiates up to about 2 s after the host dies".
+  - Evidence:
+    - `bench/2026-12-08-8c-b`: play stops 1.68 s after SIGKILL and 1.47 s after a cable pull, against 15.8 s and more than 44 s for continuous play;
+    - `bench/2026-12-07-evening` item 5 and 2026-12-08 step 6: 200 MS/s, 300 s at 1 s × 2, 5/5 on one port and 3/3 on two ports, no starvation.
+  - Conditions: X300 #1, OBX in slot A and UBX in slot B, 10 GbE, UHD 4.10, probe `79aac430`.
+  - Rejected: 0.1 s × 2 (long runs unmeasured; a sweep of ≥ 10 trials per cell comes first); depth ≥ 3 (each step adds 1 s of radiation after host death).
