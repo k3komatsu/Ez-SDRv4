@@ -2,7 +2,7 @@
 
 | 欄 | 値 |
 |---|---|
-| 状態 | **decided**（AGENTS §9 step 0）．draft は 2026-12-05（Opus，effort max），owner の決定は 2026-12-05・12-07・12-08，Fable 5.2 の review は 2026-12-05，probe の bench は 2026-12-07・12-07 夜・12-08．決定の記録は [01-replay-decisions.md](01-replay-decisions.md)（後の行が前の行に勝つ）．段の brief（step 1）はまだない．開いているもの：bench から owner が採る値（§12），末尾の「orchestrator への問い」11 項 |
+| 状態 | **decided**（AGENTS §9 step 0）．draft は 2026-12-05（Opus，effort max），owner の決定は 2026-12-05・12-07・12-08，Fable 5.2 の review は 2026-12-05，probe の bench は 2026-12-07・12-07 夜・12-08．決定の記録は [01-replay-decisions.md](01-replay-decisions.md)（後の行が前の行に勝つ）．段の brief（step 1）はまだない．開いているもの：bench から owner が採る値（§12）．末尾の 11 項は 2026-12-08 にすべて決めた |
 | 決定の一覧 | **D1**（owner 12-05）Replay は radio ごとの binding の opt-in（selector `replay`，既定 off）．Spec と Python は変わらない．**D2**（owner 12-05）Replay radio が受けるのは repeat と Stop だけで，`send` と switch は refuse．**D3**（owner 12-05）始まり ≥ 判定の時刻＋device lead＋⌈byte/U⌉．U は宣言する `radio.perf.tx_upload_bytes_per_s`（RM-35 の `UpperBound`）．repeat を呼ぶたびに upload する．**D4**（owner 12-05）Replay radio の送信は RM-32 に数えない（受信は数える）．**D5**（owner 12-05，同日に細かくし，12-08 に値）repeat は再開せずに終わる．原因は DRAM の underflow と lease の starvation の二つで，別々に記録する．lease は 1 s，深さ 2．**D6**（owner 12-05）装置の FFT は落とす．**D7**（orchestrator 12-05）「DDC/DUC rates」は何も足さない．**D8**（orchestrator 12-05）項目 24 は 8c ではない．**D9**（owner 12-05）受信側の Replay は 8c の次の段で，自分の step 0 を持つ．分け前の関数は受信を最初から数える．**D10**（owner 12-05）Module の code の前に probe の bench（済み）．**D11**（owner 12-05）規則は spec 07/09/18 に，KL は新しい項と KL-5・13・41・42 の改めで，文は着地のとき．**B1**（owner 12-05）lease の鎖で再生する．open で全 Replay port を STOP し，free の前に STOP を確かめる．**M1〜M5**（orchestrator 12-05，Fable を採る）Stop の上限を rate に合わせて伸ばす，短い波形の tiling，queue の満杯，発行の後の Stop と遅れ，port を先に数える．**RC1**（orchestrator 12-05，再点検）lease の STOP は UNDERFLOW で確かめ，それを Stop の終わりとして記録する．**B7**（owner 12-07）遅れは発行の前に late policy で決め，発行の後に分かった遅れはすぐ STOP して記録する．再生の命令は `at` の直前まで持つ．発行から `at` までの Stop は電波が出るので，記録して KL に書く．BURST policy の poke は落とす（orchestrator）．**#142**（owner 12-07）lease の STOP の後は毎回，予約した零の領域を時刻なし・EOB つきで再生する．**draft で決めたこと**（orchestrator 12-05）：分け方，ContentHash の再利用なし，key の名前，C++ の build，`BurstTracker` を通る記録，SC-29 の一文（§12） |
 | 根拠 | Ez-SDR は `main` の `a16aabda`（行番号はこの commit）．UHD は v4.10.0.0 の source で，image `ghcr.io/k3komatsu/uhd:v4.10` の `/root/tmp/uhd-4.10.0.0` を写して読んだ．`UHD/<path>:<line>` は `https://github.com/EttusResearch/uhd/blob/v4.10.0.0/<path>#L<line>` を指す．probe の source は branch `work/8c` の `adcc5b89`（`plan/phase8c/tools/replay_probe/replay_probe.cpp`．`main` にはないので，以下 `probe:<line>` と書く）．bench は [2026-12-07-8c-probe](../../bench/2026-12-07-8c-probe/README.md)，[2026-12-07-evening](../../bench/2026-12-07-evening/README.md)，[2026-12-08-8c-b](../../bench/2026-12-08-8c-b/README.md)．draft，Fable の review，orchestrator の log は repo の外の `~/.cache/ezsdr-fixes/2026-12-05-8c/` にある |
 | 範囲 | X3xx（X300/X310）の送信の繰り返しを装置の DRAM から流す radio（draft の「device-memory radio」．以下 Replay radio）．MockRadio と UHD Module の両方．受信側の Replay は次の段に回す（D9，§11）．FFT と DDC/DUC は何も足さず（D6，D7），項目 24 は扱わない（D8） |
@@ -589,49 +589,49 @@ draft の S1〜S16 を決定に合わせて直し，Fable の列 1〜7 と新し
 
 二つの決定の間，または決定と bench の記録の間で食い違うものと，決定どうしが組み合わさる所の穴を並べる．どれも解いていない．
 
-1. **U の形（D3）と B2 の記録**（決定と記録の食い違い）．
+1. **U の形（D3）と B2 の記録**（決定と記録の食い違い）．**orchestrator が決めた**（2026-12-08）：flush は probe のもの．Module の道で次の bench に測り直し，定数の項が残れば owner へ．
    - D3 は始まりの upload の項を ⌈byte/U⌉，U を測った値以下の一つの rate とした．
    - B2 のどの試行も「0.249〜0.252 s の一定の時間（probe の flush の輪，`probe:757-767`．v3 も同じ，`looptx_rfnoc_replay_block.cpp:579-593`）＋323〜409 MB/s での送り」でできている（`bench/2026-12-07-8c-probe/results/b2.jsonl`）．
    - この形のままの `UpperBound` は U＝16 MB/s になり（probe の VERDICT の規則），1 GiB を 67 s と宣言する（実測 2.9 s）．
    - 道は三つ：定数の項を足す（D3 の式が変わる．owner），Module が upload ごとの flush をやめるか縮めて Module の道で測り直す，16 MB/s を宣言する．
    - 1 GbE と二台に同時は測っていない．
-2. **「約 1 s の命令」と KL の「約 2 s」（B1，D5 の値）と，1 s より長い周期**（決定どうしの食い違い）．
+2. **「約 1 s の命令」と KL の「約 2 s」（B1，D5 の値）と，1 s より長い周期**（決定どうしの食い違い）．**解決**（owner 2026-12-08）：1 周期を約 1 s の部分の命令に分ける．部分の境は次の bench で確かめ，切れ目が出たら KL の「2 × max(1 s，周期)」に戻す．
    - 周期の整数倍の命令は一つの周期より短くできない（`probe:111-116`：最低 1 回）．
    - 1 channel の分け前は 200 MS/s で 1.34 s，1 MS/s で 268 s の周期を許す．B4 の `full` は 0.671 s の命令だった（`bench/2026-12-08-8c-b/README.md:26`）．
    - 周期が 1 s を超えると命令は一つの周期になり，host の死の後の電波は最大で約 2 × 周期になる（200 MS/s・1 channel の最長 1.34 s で約 2.7 s）．「約 2 s」は成り立たない．
    - 道は三つ：命令ごとの base と size（`axis_replay.v:550-564`）で一つの周期を約 1 s の部分に分ける（部分の境の切れ目は試していない），Replay radio で 1 s より長い周期を refuse する（利用者に見える制約），KL の文を「2 × max(1 s，周期)」にする．
-3. **D5 を細かくした owner の言い方と記録**（決定と記録の食い違い）．
+3. **D5 を細かくした owner の言い方と記録**（決定と記録の食い違い）．**解決**（owner 2026-12-08）：記録に従う言い方に直した（ホストの停止に耐えるのは約 1 s，落ちた後の電波は最大約 2 s，starvation は EOB なしの UNDERFLOW）．
    - (a) starvation が「積んだ最後の命令の終わりの tick で **EOB つきで** 終わる」．lease の命令は no-EOB なので，終わりは EOB なしの UNDERFLOW になる（`axis_replay.v:883`，`replay_block_control.cpp:488-492`）．同じ日の RC1 もそう書いている．
    - (b) 「host が深さ × lease より長く応えない」とき．足すときの slack は約 (深さ − 1) × lease（12-07：深さ 2〜5 で約 1〜4 s，最小 994 ms）なので，止まってよい長さは最悪で約 1 s．深さ × lease（約 2 s）は host の死の後の電波の長さ．
    - 本文は RC1 と記録に従った．owner の決定の前提に当たるので，言い方の直しの確認が要る．
-4. **#142 の範囲**（決定の穴）．
+4. **#142 の範囲**（決定の穴）．**orchestrator が決めた**（2026-12-08）：EOB なしで終わるどの場合（lease の STOP，starvation，DRAM の underflow）の後にも零の再生をする．
    - #142 は「lease の STOP の後は毎回」とする．starvation と DRAM の underflow の終わりも EOB なしで，packet の途中の underrun は `ST_POLICY_WAIT` に入る（`radio_tx_core.v:361-370,399-410`）．同じ radio の次の repeat が #142 に当たりうる（INFERRED）．これらの後にも零の再生をするかは決まっていない．
    - bench の K/K1 で閉じたのは零の領域ではなく波形の buffer だった（`probe:1034-1049`）．
-5. **零の領域と分け前**（決定と既存の値の食い違い）．
+5. **零の領域と分け前**（決定と既存の値の食い違い）．**解決**（owner 2026-12-08）：装置ごとに一つ，8192 sample を二つの port で共有．開くたびに零を書き，分け前の関数が重ねず，Module が録音の命令を出す前に確かめる（orchestrator，決定記録）．
    - #142 は領域を「その port の DRAM」から取る．すると `repeat_max_samples` は 268 435 456 から下がる（8192 sample なら 268 427 264．2 channel なら 134 209 536）．
    - KL-16 と MR-3 の数（`design/09-mock-radio.md:55`）と draft の値が変わる．利用者に見える上限なので owner の項．
    - 二つの port が同じ零の領域を読めば（読みだけなので INFERRED で可），引く量は装置で一度になる．
    - 大きさは一つの packet より長くなければならない（INFERRED，§4.6）．
-6. **Mock の範囲**（決定どうしの食い違い）．
+6. **Mock の範囲**（決定どうしの食い違い）．**解決**（owner 2026-12-08）：issue lead を宣言する値として共有の純関数に入れ，Mock も `[at，上限)` を記録する．#142 の rehearsal は FakeDevice だけ（orchestrator）．
    - #142 は「FakeDevice/Mock の rehearsal で固める」と言う．B1 は「Mock は lease を model しない」と言い，#142 の状態は lease の STOP からしか生じない．
    - B7 の発行から `at` までの Stop は，装置では `[at, 確認)` に電波を出す．Mock がそれを出すなら，issue lead を共有する純関数に入れることになる．出さないなら Mock が緩くなり（不変条件 35），KL-16 に違いとして書くことになる．どちらとも決まっていない．
-7. **issue lead の制約**（値の前の穴）．
+7. **issue lead の制約**（値の前の穴）．**orchestrator が決めた**（2026-12-08）：D3 は max(device lead，issue lead)．他の rate の前に sweep の計画．
    - 測ったのは 10 MS/s，continuous，event だけ（1 ms まで late なし，`bench/2026-12-08-8c-b/README.md:23`）．他の rate に使う前に sweep の計画が要る（AGENTS §9）．
    - issue lead が device lead（2 ms）より長いと，最早の始まりに置いた repeat は発行の時にもう遅れている．upload は `at` − 2 ms に終わると宣言され，発行は `at` − issue lead に来る．このとき D3 の式は issue lead を使わねばならない．
    - 発行から `at` までの Stop の時刻 s は `at` − issue lead 以後なので，電波の終わり（`at`＋約 66 560 sample）が B(rate)＝s＋10 ms＋66 560/rate の内に入るのは，issue lead が W0（10 ms）より短いときだけ．
-8. **free の前の確認**（決定と RC1 の食い違い）．
+8. **free の前の確認**（決定と RC1 の食い違い）．**orchestrator が決めた**（2026-12-08）：確かめ（UNDERFLOW か零の再生の ACK）の後でだけ free．上限の内に来なければその port を使えないものとし，開き直すまで refuse．
    - B1 は「EOB ACK で確かめた STOP の後でだけ free」とする．lease の STOP は EOB ACK ではなく UNDERFLOW を返す（RC1）．EOB ACK があるのは #142 の零の再生のものだけ．
    - 確かめが来ないときの扱いが決まっていない．B3 NOFREE では queue の溢れで STOP の確認が失われ，電源を入れ直した（`bench/2026-12-07-8c-probe/README.md:26`）．Fable の列 7 は「refuse か retry．再生中は決して free しない」．
-9. **M1 の宣言の形**（決定と既存の規則の穴）．
+9. **M1 の宣言の形**（決定と既存の規則の穴）．**解決**（owner 2026-12-08）：W(rate)＝T＋N／rate，N は新しい key．仮に T＝10 ms，N＝74 752．値は次の bench の後に owner．RM-29 の誤記は 8c-1 で直す（orchestrator）．
    - RM-6 の TimingEnvelope は五つの `One(Int)` で，`tx_in_flight_ns` は一つの値（`design/07-radio-model.md:87`，`schemas/radio/envelope.v1.json:73`．RM-35 では `LowerBound`）．
    - rate に合わせた窓には，sample の項の新しい key（例：W＝`tx_in_flight_ns`＋sample 数／rate）か，rate の関数としての宣言が要る．格子の一番遅い rate の値（76.6 ms）を一つの定数として宣言する道もあり，key は増えないが，200 MS/s でも 77 ms を約束することになる．
    - 定数は owner の値．
    - RM-29（`:319`）は「six `radio.timing.*`」と書き，RM-6 と schema の五つと合わない（8c の前からある）．
-10. **Replay の終わり方と event の意味**（決定と Vocabulary の食い違い）．
+10. **Replay の終わり方と event の意味**（決定と Vocabulary の食い違い）．**解決**（owner 2026-12-08）：`TX_UNDERFLOW` に `cause: "device"`，`TIME_ERROR` に `outcome: "late_radiated"` を足す．
     - `TX_UNDERFLOW` の `cause` は `starved`（host が遅れた）と `lost`（host と装置の間で失われた）だけ（`design/07-radio-model.md:131`）．lease の starvation は `starved` に合うが，DRAM の underflow はどちらでもない．D5 の「別々に記録」は payload の値の決定を要する．
     - B7 の「発行の後に分かった遅れ」では電波が違う時刻に出る（B7 late）．`TIME_ERROR` の `late_at_device` は「その burst は何も出なかった」の意味（`:135`）で，合わない．
     - どちらも利用者に見えるエラーの見え方なので owner の項．
-11. **Stop の上限と零の再生と，Stop の直後の repeat**（決定どうしの組み合わせの穴）．
+11. **Stop の上限と零の再生と，Stop の直後の repeat**（決定どうしの組み合わせの穴）．**解決**（owner 2026-12-08）：N に零の再生を含め，次の bench で STOP → 零の再生 → ACK を rate ごとに測る．Stop の直後の repeat は上限＋upload を順に足す．
     - B6 が測ったのは STOP → 確認だけ．#142 はその後に，時刻なしの零の再生を加える（K では確認と drain の後に発行し，ACK を 0.2 s 待った，`probe:1036-1043`）．
     - 1 MS/s では，候補 W（76.6 ms）に対して，確認の最大 69.2 ms＋零の再生 8 192 sample（8.2 ms）＋host が UNDERFLOW を読むまでの時間がかかる．B で radio が空いているとは限らない．
     - また D3 では，Stop の直後の repeat は upload を待つ．装置での最早は「確認（≤ W）＋upload」，純関数では「max(B，判定＋lead＋upload)」で，装置の方が最大 W だけ遅い（Mock が緩い，不変条件 35）．
