@@ -25,6 +25,7 @@
       "id": "#1",
       "serial": "347D545",
       "addr": "192.168.40.36",
+      "fpga_image": "HG (SFP0 1 GbE, SFP1 10 GbE; the probe used the 10 GbE link on SFP1 at 192.168.40.36), read 2026-12-08 18:00 from uhd_find_devices",
       "slot_a": "OBX",
       "slot_b": "UBX-160",
       "role": "everything"

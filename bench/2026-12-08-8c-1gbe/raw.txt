@@ -1,0 +1,6 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-12-08-8c-1gbe (private)
+asset:   2026-12-08-8c-1gbe.tar.xz  251744 bytes
+sha256:  83de17fda43dfe2a699b47715bbae054b2834423e89671f0d9a4dca92725d242
+source:  ~/.cache/ezsdr-bench/2026-12-08-8c-1gbe on usrp-lnx03: g01.log ... g05.log, owner-confirm.txt, start.txt, rp.sh, the probe binary replay_probe2 (sha256 5a6ba2e2c7fd980b2dfd3013722b3d6007cad6210a98d28b5eae4af9de1e48e1), and extract_8c_1gbe.py
+fetch:   gh release download 2026-12-08-8c-1gbe -R k3komatsu/Ez-SDRv4-bench-raw
+rows:    results/*.jsonl = python3 -I extract_8c_1gbe.py <the archive's 2026-12-08-8c-1gbe> results

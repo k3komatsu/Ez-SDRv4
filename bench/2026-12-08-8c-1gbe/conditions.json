@@ -1,0 +1,149 @@
+{
+  "session": "2026-12-08-8c-1gbe",
+  "dates": [
+    "2026-12-08"
+  ],
+  "note": "8c 1 GbE measurement (the owner asked to measure Replay on 1 GbE instead of refusing it there: upload time, W(rate), issue lead); logs of ~/.cache/ezsdr-bench/2026-12-08-8c-1gbe, g01-g05, 17:43-18:44, one board (#1) on its 1 GbE port",
+  "commits": {
+    "replay_probe2": "0aba2bc1 on work/8c (the same binary file as probe2's replay_probe2; sha256 below)"
+  },
+  "binaries": {
+    "replay_probe2": {
+      "sha256": "5a6ba2e2c7fd980b2dfd3013722b3d6007cad6210a98d28b5eae4af9de1e48e1",
+      "built": "2026-12-08 16:58 (the file's mtime in the probe2 session; the copy in this session is dated 17:39)"
+    }
+  },
+  "binary_per_run": "replay_probe2 for every run (rp.sh of this session defaults to it)",
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0), run through rp.sh (docker run --network=host)",
+  "boards": [
+    {
+      "id": "#1",
+      "serial": "347D545",
+      "addr": "192.168.10.36",
+      "product": "X300",
+      "fpga_image": "HG",
+      "fpga_version": "39.3",
+      "uhd": "4.10.0.0",
+      "slot_a": "OBX",
+      "slot_b": "UBX-160",
+      "role": "everything",
+      "link": "SFP0 at 1 GbE through a 1000BASE-T SFP module; the 10 GbE link on SFP1 (192.168.40.36) was not used by this session's probe"
+    }
+  ],
+  "link": "1 GbE: board SFP0 (192.168.10.36) to host port enp1s0f2np2 (192.168.10.1/24, 1000BASE-T SFP module); UHD log 'Maximum frame size: 1472 bytes' in every run",
+  "rf": {
+    "wiring": "#1 slot A OBX TX/RX -> 30 dB attenuator -> its RX2; #1 slot B UBX-160 TX/RX -> 30 dB attenuator -> its RX2 (loopbacks)",
+    "owner_confirmed": "2026-12-08T17:44:18+09:00, before g03-g05 (owner-confirm.txt: connection checked, 30 dB attenuators in; slot A and slot B loopbacks)",
+    "transmit": "g03-g05, 1 GHz, tx gain 0, rx gain 20 (TXCFG/RXCFG rows); g01 and g02 transmit nothing"
+  },
+  "reference": "not recorded in the logs",
+  "host": "usrp-lnx03; load1 is in the B2 rows (load1 field); not logged otherwise",
+  "power_cycles": [],
+  "zero_region": "g03-g05 --zero-samples 8192 (zero_base 1073709056); g01 and g02 without --zero-samples (REGIONS zero_samples=0)",
+  "rates": {
+    "upload_sizes_1_port": [
+      "64K",
+      "256K",
+      "1M",
+      "4M",
+      "64M",
+      "512M",
+      "1G"
+    ],
+    "upload_sizes_2_ports": [
+      "64K",
+      "4M",
+      "64M",
+      "512M"
+    ],
+    "stop_latency": [
+      1000000.0,
+      5000000.0,
+      10000000.0,
+      50000000.0,
+      200000000.0
+    ],
+    "issue_lead": [
+      1000000.0,
+      5000000.0,
+      10000000.0,
+      50000000.0
+    ],
+    "issue_lead_ms": [
+      0.5,
+      1,
+      2,
+      5,
+      10
+    ],
+    "trials": 10
+  },
+  "items": {
+    "g01": {
+      "what": "upload, 1 port, sizes 64K,256K,1M,4M,64M,512M,1G x 10, --flush none, --verify-readback (no --zero-samples: zero region 0); no transmit; before the owner's attenuator confirmation",
+      "runs": [
+        {
+          "start": "2026-12-08T17:43:45+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe upload --args addr=192.168.10.36 --sizes 64K,256K,1M,4M,64M,512M,1G --trials 10 --flush none --verify-readback",
+          "end": "2026-12-08T17:46:29+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "g02": {
+      "what": "upload, 2 ports of the board, sizes 64K,4M,64M,512M x 10, --flush none, --verify-readback (no --zero-samples); no transmit; before the owner's attenuator confirmation",
+      "runs": [
+        {
+          "start": "2026-12-08T17:46:29+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe upload --args addr=192.168.10.36 --ports 2 --sizes 64K,4M,64M,512M --trials 10 --flush none --verify-readback",
+          "end": "2026-12-08T17:48:29+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "g03": {
+      "what": "stop-latency, --mode lease --close-burst zero, rates 1e6,5e6,10e6,50e6,200e6 x 10 (B6, W(rate) with the zero play); the 1 GbE counterpart of probe2 item 6",
+      "runs": [
+        {
+          "start": "2026-12-08T17:48:34+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe stop-latency --args addr=192.168.10.36 --poll-ms 1 --mode lease --close-burst zero --zero-samples 8192 --rates 1e6,5e6,10e6,50e6,200e6 --trials 10 --attenuator-confirmed",
+          "end": "2026-12-08T17:49:12+09:00",
+          "exit": 0
+        }
+      ]
+    },
+    "g04": {
+      "what": "edge --case issue-lead, 1 port, rates 1e6,5e6,10e6,50e6, issue leads 0.5,1,2,5,10 ms x 10 (probe2 item 8 had no 10 ms); exit 1 = VERDICT B7 INCONCLUSIVE (every 50 MS/s trial uncovered by the RX monitor)",
+      "runs": [
+        {
+          "start": "2026-12-08T17:49:12+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe edge --args addr=192.168.10.36 --poll-ms 1 --case issue-lead --rates 1e6,5e6,10e6,50e6 --issue-lead-ms 0.5,1,2,5,10 --trials 10 --close-burst zero --zero-samples 8192 --attenuator-confirmed",
+          "end": "2026-12-08T18:20:55+09:00",
+          "exit": 1
+        }
+      ]
+    },
+    "g05": {
+      "what": "the same with --ports 2 (20 events per cell); exit 1 = VERDICT B7 INCONCLUSIVE (every 50 MS/s trial uncovered)",
+      "runs": [
+        {
+          "start": "2026-12-08T18:20:55+09:00",
+          "binary": "replay_probe2",
+          "command": "replay_probe edge --args addr=192.168.10.36 --poll-ms 1 --case issue-lead --ports 2 --rates 1e6,5e6,10e6,50e6 --issue-lead-ms 0.5,1,2,5,10 --trials 10 --close-burst zero --zero-samples 8192 --attenuator-confirmed",
+          "end": "2026-12-08T18:44:13+09:00",
+          "exit": 1
+        }
+      ]
+    }
+  },
+  "not_run": [
+    "no replay play / --then-timed / seam / stop-before-at on 1 GbE",
+    "no 200 MS/s issue-lead (probe2 item 8 did not run it either)",
+    "no 2-board run (board #2 not connected)"
+  ],
+  "invalid_logs": []
+}

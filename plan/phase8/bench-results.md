@@ -562,3 +562,10 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - issue lead：1 port は 0.5 ms から late なし（1〜50 MS/s），2 port は 2 ms で全部 late なし（1 ms は 1 MS/s で 1 回 late）．
 - `at` の約 200 ms 前の lease STOP でも `at` から出る（B7 のとおり），長さはどの rate でも W(rate) の内．
 - 部分の命令の境：境の前後 ±64 sample の位相のずれは 0.031 rad 以下で，境のない control と同じ（probe の判定 FAIL は窓の始まりの 0 を拾ったもの）．200 MS/s で 1 s の部分は最後が 0.34 s になり余裕が縮む → 等分に分ける（orchestrator）．
+
+## 2026-12-08（夜）：8c の 1 GbE（#1 の SFP0，HG image．probe は `0aba2bc1` の `replay_probe2`）
+
+条件と機械で読める結果は [bench/2026-12-08-8c-1gbe](../../bench/2026-12-08-8c-1gbe/README.md)（生の log は release `2026-12-08-8c-1gbe`）．att は 30 dB，owner の確認は送信の前．#1 は前から HG image で，これまでの 8c の bench は SFP1 の 10 GbE で測っていた．
+
+- upload は約 106 MB/s．宣言は C＝15 ms，U＝95 MB/s（owner）で，すべての upload を覆う．
+- Stop の上限（T＝10 ms，N＝74 752）は全レートで内．issue lead 5 ms は全 cell で late なし（50 MS/s は受信の監視が 1 GbE に乗らず RF の onset は見ていない）．
