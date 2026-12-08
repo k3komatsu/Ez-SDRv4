@@ -2948,3 +2948,30 @@ load の記録を止め（`kill "$(cat "$D/load.pid")"`），`bench/2026-12-07-n
 ### 流した後（2 日目）
 
 `bench/2026-12-08-8c-probe/`（conditions.json に probe の commit `c3e02518` と binary の sha256）．README の Rows の形から results/ を script で作る（組み立て：変換の script は bench の後に作る）．
+
+## 3 日目 12-08（#141 の測り直し，8c の probe の残り 4 と 6）
+
+build：`main` `651f7dbf`（#141 の段階 1・2）を `~/local_work/Ez-SDRv4-bench` に detached で．`hw`，`prof`，`pyrun`，`board1`，`loadcheck` は「共通（両日）」の定義．8c の (4)・(6) は 2 日目の `~/.cache/ezsdr-bench/2026-12-08-8c-b/`（`env.sh`，`step04-kill.sh`，`step06.sh`，`replay_probe` は 79aac430）．状態の始め：12-07 の終わりのまま（#1 OBX slot A，#2 UBX slot A，各盤の loopback に att）．
+
+| # | 項目 | TX | 配線の変更 | 見積り（分） |
+|---|---|---|---|---|
+| 0 | 開始の確認：host の負荷，probe 2 台 | なし | なし | 10 |
+| 1 | #141：`hw_n74_s3_sc16_receive_grid`（#1，#2），`hw_n74_s2_both_views` ×4（#1），Q53 の 200 MS/s だけ（a・b × 10 回 × 60 s） | なし | なし | 45 |
+| | **owner が #1 の減衰器を確かめる** | | | |
+| 2 | 8c (4)：kill と cable 抜き（2 日目の表の 4） | あり | **あり（RF）** | 30 |
+| 3 | 8c (6)：盤の移動（2 日目の表の 6）．**slot B の減衰器を owner が確かめる** | あり | **あり（全面）** | 90 |
+
+```sh
+board1; loadcheck
+EZSDR_UHD_ARGS1=addr=192.168.47.37 BOARD=pair hw hw_n74_s3_sc16_receive_grid      # 2 台が要る（1 台だと開く前に panic）
+for i in 1 2 3 4; do hw hw_n74_s2_both_views; done
+prof x1 --device addr=192.168.40.36:obx
+pyrun ~/local_work/Ez-SDRv4-bench/plan/phase8/tools/q53_capture_churn.py --rates 200e6      # 約 25 分
+```
+
+- 読み方（bench の前に決める．値の採否は owner）：12-07 の Q53 の 200 MS/s は capture の区間の中で 3.57 %（a）と 3.57 %（b）を落とした（`link_dropped_samples` を区間 `captures × n + link_dropped_samples` で割る．n = 0.4 C / 4 B = 107 374 182）．段階 1 の後の 1 block の仕事は sc16 で約 4 µs（INFERRED，持ち時間 10 µs）なので，予想は a・b とも区間の中の落ちが 0．S2 は cf32 と sc16 の二つの capture の区間が重なること（12-07 は重ならなかった）．二つで約 11.6 µs／block（INFERRED）なので落ちは残りうるが，両方に分かれる．
+- S3 grid の 200 MS/s の cell は 12-07 に 282 と 204 の gap（#1・#2）．その数を比べる．
+
+### 流した後（3 日目）
+
+`bench/2026-12-08-n141/`（#141，release `2026-12-08-n141`）と `bench/2026-12-08-8c-b/`（8c の (4)・(6)，release `2026-12-08-8c-b`）．cable 抜きで抜いたのはホストの `enp1s0f1np1` と #1 の 10 GbE（`step04-cable.sh`：リンクの状態を 10 ms ごとに記録）．終わりの状態：#1 は slot A に OBX，slot B に UBX（#2 から移した），各 slot の loopback に 30 dB．#2 は盤なし．

@@ -1,0 +1,71 @@
+{
+  "session": "2026-12-08-8c-b",
+  "dates": [
+    "2026-12-08"
+  ],
+  "note": "8c probe, procedure steps 4 and 6 (bench.md \"3 日目 12-08\" items 2 and 3); logs of ~/.cache/ezsdr-bench/2026-12-08-8c-b dated 2026-12-08 10:45 onward (the older files there are 2026-12-07-evening, already archived). Step 4 10:45-10:57, step 6 11:15-12:01",
+  "commit": "replay_probe built from work/8c 9848fe23 (local); binary 79aac430 (sha256 79aac430245df41f0bd18c8aec96238c5d81d0f95067c888b52b2799274bee06, checked by sha256sum at the head of step06.out)",
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": {
+    "step4": [
+      {
+        "id": "#1",
+        "serial": "347D545",
+        "slot_a": "OBX",
+        "slot_b": "empty",
+        "addr": "192.168.40.36",
+        "nic": "enp1s0f1np1",
+        "role": "transmit (play-forever)"
+      },
+      {
+        "id": "#2",
+        "serial": "347D541",
+        "slot_a": "UBX",
+        "addr": "192.168.47.37",
+        "nic": "enp1s0f0np0",
+        "role": "monitor (receive only)"
+      }
+    ],
+    "step6": [
+      {
+        "id": "#1",
+        "serial": "347D545",
+        "slot_a": "OBX",
+        "slot_b": "UBX-160 v2 (moved from #2 slot A)",
+        "addr": "192.168.40.36",
+        "nic": "enp1s0f1np1"
+      },
+      {
+        "id": "#2",
+        "serial": "347D541",
+        "unused": true
+      }
+    ]
+  },
+  "rf": {
+    "step4": {
+      "wiring": "#1 TX/RX -> attenuator (>= 30 dB) -> splitter -> #1 RX2 and #2 UBX RX2; monitor on #2 (1 MS/s, 10 ms windows, rx gain 20 dB); cable pull = host enp1s0f1np1 <-> #1 10 GbE, link watcher on /sys operstate (10 ms poll)",
+      "owner_confirmed": "att confirmed 2026-12-08 10:46:07 (owner-confirm.txt; step04-summary.txt says 10:45)",
+      "transmit": "#1 slot A, replay_probe play-forever, 10 MS/s, tiled length 4096, 1 GHz, --tx-gain 0 --amp 0.5"
+    },
+    "step6": {
+      "wiring": "#1 slot A OBX TX/RX -> 30 dB -> its RX2; #1 slot B UBX-160 v2 TX/RX -> 30 dB -> its RX2",
+      "owner_confirmed": "2026-12-08 11:15:02 (owner-confirm.txt)",
+      "transmit": "#1 ports 0 and 1, --tx-gain 0 --amp 0.5 --freq 1e9"
+    }
+  },
+  "reference": "OctoClock-G to both boards",
+  "host": "usrp-lnx03; NIC settings as applied on day 1",
+  "host_load": "not logged in these files (no loadcheck output in the step logs of this session)",
+  "power_cycles": [],
+  "items": [
+    "pre-quiet.mon.log: 5 s receive-only monitor on #2 before any transmit (504 windows: median -80.18 dBFS, the first two windows -52.90 and -69.09, the rest <= -70)",
+    "4 kill: step04-kill.sh continuous (c1) and lease --lease-s 1 depth 2 (l1): monitor 60 s on #2, play-forever on #1, docker kill --signal=KILL at +15 s, reopen-check on #1 15 s after the kill (35 s after the monitor started)",
+    "4 cable pull: step04-cable.sh continuous (p1) and lease (p2): monitor 240 s, play-forever on #1, the owner pulls and re-plugs #1's 10 GbE cable; reopen-check after the link is up",
+    "6 B1b info on #1 (also B1b-pre.log, 11:15:05, before step06.sh and not in it, identical rows), B7 two-port-lead (leads 50,20,10,5,2,1 ms x 3), B10 --via replay --ports 2 --marker 200 MS/s x 3, B4 sweep lengths 2,64,510,4096,full at 200 MS/s, 30 s x 3, --ports 2, tiled 4096, continuous and lease (1 s, depth 2), B4long length 2, 300 s x 3, continuous and lease"
+  ],
+  "not_run": [
+    "no monitor ran in step 6: RF on slot B is evidenced only through the loopback marker of B10p2 (both ports found it); the two-port-lead onset was not observed on RF"
+  ],
+  "invalid_logs": []
+}

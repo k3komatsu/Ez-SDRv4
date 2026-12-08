@@ -1,0 +1,6 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-12-08-n141 (private)
+asset:   2026-12-08-n141.tar.xz  86144 bytes
+sha256:  350052af0f1ba7c5263ab2e68d9060c30967ffff0e0ade9847924f77efe3842a
+source:  ~/.cache/ezsdr-bench/2026-12-08-n141 on usrp-lnx03 (step1.sh, env.sh, step1.out, build.log, the hardware test logs, py.q53_capture_churn.log, py/ with the profile x1.json and the Q53 Sessions' ezsdr-runs, extract_n141.py)
+fetch:   gh release download 2026-12-08-n141 -R k3komatsu/Ez-SDRv4-bench-raw
+rows:    results/*.jsonl = python3 -I extract_n141.py <the archive's 2026-12-08-n141> results

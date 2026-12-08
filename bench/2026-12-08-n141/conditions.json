@@ -1,0 +1,26 @@
+{
+  "session": "2026-12-08-n141",
+  "dates": ["2026-12-08"],
+  "note": "#141 re-measure, receive only (no transmit); 08:33-08:57 (step1.out); procedure plan/phase8/bench.md, \"3 日目 12-08\", step 1",
+  "commit": "651f7dbf6bff896572db26a122d0696821cffe52 (main: perf(sink-capture) #141 stages 1 and 2), tree ~/local_work/Ez-SDRv4-bench detached; build.log: BUILD-OK",
+  "build": "cargo test --release -p ezsdr-radio-uhd --features uhd --test hardware in ezsdr-v4-dev:uhd4.10 (cargo volume ezsdr-v4-cargo-target); the server for Q53 is plan/phase8/tools/server-in-image.sh",
+  "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "boards": [
+    { "id": "#1", "serial": "347D545", "slot_a": "OBX", "addr": "192.168.40.36", "nic": "enp1s0f1np1", "subnet": 40 },
+    { "id": "#2", "serial": "347D541", "slot_a": "UBX", "addr": "192.168.47.37", "nic": "enp1s0f0np0", "subnet": 47 }
+  ],
+  "rf": { "wiring": "each board: slot A TX/RX -> 30 dB attenuator -> the same board's slot A RX2 (unchanged since 2026-12-07)", "attenuation_db": { "#1": 30, "#2": 30 }, "transmit": "none: every item here only receives (Q53 receive gain 0 dB, EZSDR_RX_GAIN_DB unset; S2 and S3 set none in the scripts, the test default applies, not read)" },
+  "reference": "OctoClock-G to both boards (since 2026-12-07 day 1, step 2)",
+  "host": "usrp-lnx03; NIC settings as applied on day 1 (bench-host.sh --apply)",
+  "host_load": "loadcheck (uptime) at 08:33:43 load 0.56 0.68 0.40; 08:35:01 0.32 0.56 0.38; 08:56:49 1.06 1.16 1.06; the top processes were the owner's idle python3, claude, dockerd and agy at 6 % CPU or less (step1.out)",
+  "items": [
+    "S3 hw_n74_s3_sc16_receive_grid: first attempt, #1 then #2 one board each (EZSDR_UHD_ARGS1 unset): both panicked at hardware.rs:193 in 0.00 s (the test needs two boards)",
+    "S2 hw_n74_s2_both_views x4 on #1 (1 MS/s judged, 200 MS/s recorded, not judged)",
+    "profile py/x1.json: bench_profile.py --device addr=192.168.40.36:obx (rx 0:A:obx:0, link 10 Gbit/s), capture dir py/capture",
+    "Q53 q53_capture_churn.py --rates 200e6: modes a and b x 10 reps x 60 s, capture memory 1 GiB, 1 channel, receive gain 0 dB, n = 0.4 * C / 4 B = 107 374 182 samples per capture",
+    "S3 rerun as a pair: board1; EZSDR_UHD_ARGS1=addr=192.168.47.37 BOARD=pair (both boards, 1 MS/s and 200 MS/s each)"
+  ],
+  "reading_rules_fixed_before_the_run": "bench.md \"3 日目\": inside-capture drop = link_dropped_samples / (captures x n + link_dropped_samples); S2 judged by the overlap of the two views' spans; S3 grid 200 MS/s cell compared with 12-07's 282 (#1) and 204 (#2) gaps",
+  "power_cycles": [],
+  "invalid_logs": [ "hw_n74_s3_sc16_receive_grid.36.log and .37.log: the missing EZSDR_UHD_ARGS1, no board opened" ]
+}

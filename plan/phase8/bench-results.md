@@ -534,3 +534,19 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - (5c・5d，owner の申し出で同じ夜に追加) 原因：**lease を STOP で終えると，同じ graph の次の時刻つきの再生が時刻を待たずに出す**（2・3 回目の最初の underflow はどれも発行から 深さ × lease 長，±0.3 ms．1 s の lease でも時刻を失っていた．underflow が出なかっただけ）．graph を作り直すか，STOP の後に時刻なしの短い EOB つきの再生を一つ出すと直る．上げ直しと待ち時間は効かない．FPGA の `radio_tx_core.v` から推測：STOP が packet の途中で EOB なしに止め，radio が packet の残りを待つ間に次の再生の時刻つきの最初の packet を捨てる．8c D5 の前提になる．
 - (5) B3 の長い run（長さ 2 を 4096 word にタイル化，200 MS/s，300 s）：連続 5/5・lease（深さ 2，1 s）5/5 PASS．TX の event なし，STOP はすべて確認．
 - P10-B10（PING・PONG を +fs/8 の tone に）：turnaround 20 ms（判定）・10・14・50 ms の各 10 回，40/40 PASS．loopback の遅れ 44 sample，時刻の誤差 0 sample．前の FAIL は試験の直流の波形だった．
+
+## 2026-12-08：#141 の測り直し（受信だけ．`main` `651f7dbf`，#1 OBX・#2 UBX は slot A，参照は OctoClock-G）
+
+条件と機械で読める結果は [bench/2026-12-08-n141](../../bench/2026-12-08-n141/README.md)（生の log は release `2026-12-08-n141`）．
+
+- Q53 の 200 MS/s：capture の区間の中の落ちは a で 10/10 回 0（12-07 は 3.57 %），b で 9/10 回 0，6 回目に 1 gap（50 000 sample，その回の 6e-6）．VERDICT PASS．Manifest の link drop（capture の外）は残る．
+- S2 の二つの view（cf32 と sc16）：4/4 回で tick 0 から重なり，比べた sample の食い違い 0．200 MS/s では二つの落ちの数は違う（cf32 147〜196 gap，sc16 26〜29）．
+- S3 の sc16 受信の grid：2 台とも PASS．200 MS/s の cell の gap は 52（#1）と 108（#2），12-07 の 282 と 204 から減った（各 1 回）．最初の試みは手順の誤り（`EZSDR_UHD_ARGS1` なし）で開く前に panic，2 台で流し直した．
+- #141 を閉じるかは owner．
+
+## 2026-12-08：8c の probe の (4) kill と cable 抜き，(6) 盤の移動（#1 だけが送信．probe `79aac430`）
+
+条件と機械で読める結果は [bench/2026-12-08-8c-b](../../bench/2026-12-08-8c-b/README.md)（生の log は release `2026-12-08-8c-b`）．att は (4) が #1 → splitter の前，(6) が #1 の slot A と B に各 30 dB，owner の確認は各 step の最初の送信の前．
+
+- **ホストが死ぬか cable が抜けても，連続の再生は止まらない**：SIGKILL の後は次の process が装置を開くまで（15.8 s），cable 抜きでは抜いていた 44.3 s の間ずっとと，挿し直して開き直すまで．**1 s・深さ 2 の lease は kill の 1.68 s 後，cable 抜きの 1.47 s 後に止まる**．どの試行も開き直すと再生は止まっていた（`moving=0`）．cable を抜いた間もホストの play-forever は `alive … underflow=0` を出し続けた（リンクの喪失に気づかない）．8c D5 の lease の前提になる．
+- UBX を #1 の slot B へ：B1b PASS，B7 two-port-lead は 1 ms の先行まで late なし，B10 `--ports 2` PASS，B4 の短い掃引は連続・lease とも 15/15 PASS，B4 の長い run（長さ 2，300 s）は連続・lease とも 3/3 PASS．B10 の marker の位置が 12-07 の slot A だけの値から +10／−26 sample ずれる（未調査）．

@@ -1,0 +1,6 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-12-08-8c-b (private)
+asset:   2026-12-08-8c-b.tar.xz  451556 bytes
+sha256:  42b640bc51a41228804ac7921ee24d7ea8e9d51f0fa25c24509f9445b3c5bda5
+source:  ~/.cache/ezsdr-bench/2026-12-08-8c-b on usrp-lnx03, the files of 2026-12-08 from 10:45 (pre-quiet, K-*, C-*, B1b*, B7tp, B10p2, B4, B4long, step06.out, owner-confirm.txt, step04-summary.txt) and the scripts they ran (env.sh, step04-kill.sh, step04-cable.sh, step06.sh), the probe binary replay_probe (sha256 79aac430245df41f0bd18c8aec96238c5d81d0f95067c888b52b2799274bee06) and extract_8c_b.py. The 2026-12-07 files of that directory are in the 2026-12-07-evening archive
+fetch:   gh release download 2026-12-08-8c-b -R k3komatsu/Ez-SDRv4-bench-raw
+rows:    results/*.jsonl = python3 -I extract_8c_b.py <the archive's 2026-12-08-8c-b> results

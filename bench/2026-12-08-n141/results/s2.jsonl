@@ -1,0 +1,28 @@
+{"log": "hw_n74_s2_both_views.36.2.log", "row": "SPAN", "view": "cf32", "first": "Some(0)", "end": "Some(1000000)", "gaps": 0}
+{"log": "hw_n74_s2_both_views.36.2.log", "row": "SPAN", "view": "sc16", "first": "Some(0)", "end": "Some(1000000)", "gaps": 0}
+{"log": "hw_n74_s2_both_views.36.2.log", "row": "VIEWS", "rate": 1000000, "n": 1000000, "compared": 1000000, "mismatches": 0, "first_mismatch": "None", "size_ratio_ok": "true", "continuity_equal": "true", "nonzero": 1591158}
+{"log": "hw_n74_s2_both_views.36.2.log", "row": "VERDICT", "text": "VERDICT N74 S2 two views at 1 MS/s: the sc16 view is the codes and the cf32 view their dequantization, one stream: PASS: 1000000 samples, 1000000 compared, 0 components differ, sizes ok true, continuity equal true, 1591158 nonzero"}
+{"log": "hw_n74_s2_both_views.36.2.log", "row": "SPAN", "view": "cf32", "first": "Some(0)", "end": "Some(1928000)", "gaps": 159}
+{"log": "hw_n74_s2_both_views.36.2.log", "row": "SPAN", "view": "sc16", "first": "Some(0)", "end": "Some(2146000)", "gaps": 27}
+{"log": "hw_n74_s2_both_views.36.2.log", "row": "VIEWS", "rate": 200000000, "n": 1000000, "compared": 390000, "mismatches": 0, "first_mismatch": "None", "size_ratio_ok": "true", "continuity_equal": "true", "nonzero": 778894}
+{"log": "hw_n74_s2_both_views.36.3.log", "row": "SPAN", "view": "cf32", "first": "Some(0)", "end": "Some(1000000)", "gaps": 0}
+{"log": "hw_n74_s2_both_views.36.3.log", "row": "SPAN", "view": "sc16", "first": "Some(0)", "end": "Some(1000000)", "gaps": 0}
+{"log": "hw_n74_s2_both_views.36.3.log", "row": "VIEWS", "rate": 1000000, "n": 1000000, "compared": 1000000, "mismatches": 0, "first_mismatch": "None", "size_ratio_ok": "true", "continuity_equal": "true", "nonzero": 1592631}
+{"log": "hw_n74_s2_both_views.36.3.log", "row": "VERDICT", "text": "VERDICT N74 S2 two views at 1 MS/s: the sc16 view is the codes and the cf32 view their dequantization, one stream: PASS: 1000000 samples, 1000000 compared, 0 components differ, sizes ok true, continuity equal true, 1592631 nonzero"}
+{"log": "hw_n74_s2_both_views.36.3.log", "row": "SPAN", "view": "cf32", "first": "Some(0)", "end": "Some(1868000)", "gaps": 163}
+{"log": "hw_n74_s2_both_views.36.3.log", "row": "SPAN", "view": "sc16", "first": "Some(0)", "end": "Some(2138000)", "gaps": 26}
+{"log": "hw_n74_s2_both_views.36.3.log", "row": "VIEWS", "rate": 200000000, "n": 1000000, "compared": 378000, "mismatches": 0, "first_mismatch": "None", "size_ratio_ok": "true", "continuity_equal": "true", "nonzero": 755784}
+{"log": "hw_n74_s2_both_views.36.4.log", "row": "SPAN", "view": "cf32", "first": "Some(0)", "end": "Some(1000000)", "gaps": 0}
+{"log": "hw_n74_s2_both_views.36.4.log", "row": "SPAN", "view": "sc16", "first": "Some(0)", "end": "Some(1000000)", "gaps": 0}
+{"log": "hw_n74_s2_both_views.36.4.log", "row": "VIEWS", "rate": 1000000, "n": 1000000, "compared": 1000000, "mismatches": 0, "first_mismatch": "None", "size_ratio_ok": "true", "continuity_equal": "true", "nonzero": 1590959}
+{"log": "hw_n74_s2_both_views.36.4.log", "row": "VERDICT", "text": "VERDICT N74 S2 two views at 1 MS/s: the sc16 view is the codes and the cf32 view their dequantization, one stream: PASS: 1000000 samples, 1000000 compared, 0 components differ, sizes ok true, continuity equal true, 1590959 nonzero"}
+{"log": "hw_n74_s2_both_views.36.4.log", "row": "SPAN", "view": "cf32", "first": "Some(0)", "end": "Some(1836000)", "gaps": 147}
+{"log": "hw_n74_s2_both_views.36.4.log", "row": "SPAN", "view": "sc16", "first": "Some(0)", "end": "Some(2044000)", "gaps": 26}
+{"log": "hw_n74_s2_both_views.36.4.log", "row": "VIEWS", "rate": 200000000, "n": 1000000, "compared": 384000, "mismatches": 0, "first_mismatch": "None", "size_ratio_ok": "true", "continuity_equal": "true", "nonzero": 717100}
+{"log": "hw_n74_s2_both_views.36.log", "row": "SPAN", "view": "cf32", "first": "Some(0)", "end": "Some(1000000)", "gaps": 0}
+{"log": "hw_n74_s2_both_views.36.log", "row": "SPAN", "view": "sc16", "first": "Some(0)", "end": "Some(1000000)", "gaps": 0}
+{"log": "hw_n74_s2_both_views.36.log", "row": "VIEWS", "rate": 1000000, "n": 1000000, "compared": 1000000, "mismatches": 0, "first_mismatch": "None", "size_ratio_ok": "true", "continuity_equal": "true", "nonzero": 1592208}
+{"log": "hw_n74_s2_both_views.36.log", "row": "VERDICT", "text": "VERDICT N74 S2 two views at 1 MS/s: the sc16 view is the codes and the cf32 view their dequantization, one stream: PASS: 1000000 samples, 1000000 compared, 0 components differ, sizes ok true, continuity equal true, 1592208 nonzero"}
+{"log": "hw_n74_s2_both_views.36.log", "row": "SPAN", "view": "cf32", "first": "Some(0)", "end": "Some(2064000)", "gaps": 196}
+{"log": "hw_n74_s2_both_views.36.log", "row": "SPAN", "view": "sc16", "first": "Some(0)", "end": "Some(2382000)", "gaps": 29}
+{"log": "hw_n74_s2_both_views.36.log", "row": "VIEWS", "rate": 200000000, "n": 1000000, "compared": 306000, "mismatches": 0, "first_mismatch": "None", "size_ratio_ok": "true", "continuity_equal": "true", "nonzero": 611214}
