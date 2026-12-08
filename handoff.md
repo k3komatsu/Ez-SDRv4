@@ -52,6 +52,7 @@
 
 - [ ] 全 accepted spec の規則と OV・PO 規則を DeepSeek で1つずつ確認（spec 01〜06 と OV・PO の実装の確認は 2026-11-15 に先に済み：[計画32](plan/maintenance/32-test-line-sweep.md) の Kernel rule sweep，コード側は #102〜#105．凍結前に差分を流し直す）：3つの決まった問い，JSON，根拠必須．Claude は印の付いた行を検証し，残りを抜き取り（[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 末尾）．Test 行の確認は [計画32](plan/maintenance/32-test-line-sweep.md) の `tools/sweep/` で流し直す．§3 の「規則ごとの確認への記録」もここで．
 - [x] Run の event の一覧（`delivered`・`marks`）に（発生元・種類）ごとの上限をつけ，数は正確に保つ（owner 2026-11-17，#106 の Q1：途切れては再開する repeat で 1 回に約 1 件ずつ増える．RS-34/35，KC-29a/b，KC-31/42，Python の `events()` の番号）．2026-12-01 に #128 で済（`ezsdr.events.delivered_per_source_kind`，既定 1000，KL-48）．
+- [ ] Kernel の約束を厳密さの 3 分類に振り分ける（owner 2026-12-08）：1 実行の安全，2 記録が嘘をつかない（event の数，欠けの印，名前としてのハッシュ）は Kernel が保証し，3 証拠をどれだけ作るか（capture のハッシュなど）は利用者が選べ，選ばなかったことも記録する．3 なのに必須のもの（今は capture のハッシュ，KL-5）を洗い出すメモを作り，凍結レビューで扱う．
 - [ ] OV・PO 規則の置き場：今は `plan/phase1/00-overview.md`・`plan/phase2/00-overview.md` の経緯の中にあり，`rules.py` は ID だけを守る．`design/` へ移すかを凍結レビューで決める．
 - [ ] MA-16a の公開 API 許可リスト（`kernel_surface_allow.txt`）の見直し．
 - [ ] 文書の種類ごとに受け付ける版を設定する（今は共通の `SUPPORTED_VERSIONS`．項目5で凍結時に延期，[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md) の 2026-10-09 item 5 の行）．
