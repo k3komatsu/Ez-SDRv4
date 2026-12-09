@@ -471,7 +471,7 @@ fn mr_38_the_tree_and_capabilities_are_the_layout_s() {
         !tree.capabilities.contains_key(&key("radio.rx.channels")) && !tree.capabilities.contains_key(&key("radio.rx.antenna")) && !tree.capabilities.contains_key(&key("radio.rx.sample_rate_hz"))
     );
     assert!(!tree.capabilities.contains_key(&key("radio.rx.coherent")));
-    assert_eq!(tree.capabilities[&key("radio.tx.repeat_align_samples")], one(Scalar::from(2)));
+    assert_eq!(tree.capabilities[&key("radio.tx.repeat_align_samples")], one(Scalar::from(1)));
     // RM-30's defaults: every channel in no stream, each
     // front end's own default frequency and antenna, and every stream at 1 Msps.
     let default = |name: &str| harness.effective[&key(name)].clone();

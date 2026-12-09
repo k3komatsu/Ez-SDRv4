@@ -296,9 +296,16 @@ pub fn rule(key: &str) -> Option<Rule> {
 
     match key {
         keys::FULL_DUPLEX | keys::HARDWARE_TIME => return Some(TrueImplies),
-        keys::TX_REPEAT_MAX_SAMPLES | keys::RX_BYTES_PER_S => return Some(UpperBound),
+        keys::TX_REPEAT_MAX_SAMPLES | keys::RX_BYTES_PER_S | keys::TX_UPLOAD_BYTES_PER_S => return Some(UpperBound),
         keys::TX_REPEAT_ALIGN_SAMPLES => return Some(Multiple),
-        keys::MIN_TIMED_COMMAND_LEAD_NS | keys::STARTUP_LATENCY_NS | keys::OVERFLOW_RESTART_GAP_NS | keys::RX_START_LEAD_NS | keys::TX_IN_FLIGHT_NS => {
+        keys::MIN_TIMED_COMMAND_LEAD_NS
+        | keys::STARTUP_LATENCY_NS
+        | keys::OVERFLOW_RESTART_GAP_NS
+        | keys::RX_START_LEAD_NS
+        | keys::TX_IN_FLIGHT_NS
+        | keys::TX_UPLOAD_FIXED_NS
+        | keys::TX_STOP_HELD_SAMPLES
+        | keys::TX_ISSUE_LEAD_NS => {
             return Some(LowerBound);
         }
         keys::WIRE_BYTES_PER_SAMPLE => return Some(Equal),
@@ -368,6 +375,10 @@ fn profile_value(description: &channels::Description, key: &Key) -> Option<Worst
         keys::RX_BYTES_PER_S => Worst::Number(description.performance.rx_bytes_per_s as f64),
         keys::TX_BYTES_PER_S => Worst::Number(description.performance.tx_bytes_per_s as f64),
         keys::WIRE_BYTES_PER_SAMPLE => Worst::Number(description.performance.wire_bytes_per_sample as f64),
+        keys::TX_UPLOAD_BYTES_PER_S => Worst::Number(description.replay?.tx_upload_bytes_per_s as f64),
+        keys::TX_UPLOAD_FIXED_NS => Worst::Number(description.replay?.tx_upload_fixed_ns as f64),
+        keys::TX_STOP_HELD_SAMPLES => Worst::Number(description.replay?.tx_stop_held_samples as f64),
+        keys::TX_ISSUE_LEAD_NS => Worst::Number(description.replay?.tx_issue_lead_ns as f64),
         _ => return None,
     })
 }
@@ -673,19 +684,27 @@ mod tests {
 
     use super::{GridValue, Rule, Worst, profile_values, rule};
     use crate::channels::{self, Description};
-    use crate::x3xx::ProviderTerms;
 
     #[test]
     fn rm_35_every_profile_capability_has_one_rule_and_one_value() {
         let selector = BTreeMap::from([(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])), (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")]))]);
-        let layout = channels::from_selector(&selector).unwrap();
-        let terms = ProviderTerms { repeat_max_samples: 268_435_456, repeat_align_samples: 2 };
-        let description = Description::new(&layout, 2_000, &terms);
-        let capabilities = description.capabilities();
-        profile_values(&description);
-
-        for key in capabilities.keys() {
-            assert!(rule(key.as_str()).is_some(), "{}", key.as_str());
+        let replay_selector = {
+            let mut selector = selector.clone();
+            selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+            selector
+        };
+        // A host radio and a Replay radio: every capability has one rule and one value, and the Replay keys are the Replay radio's alone.
+        for (replay, selector) in [(false, &selector), (true, &replay_selector)] {
+            let description = Description::new(&channels::from_selector(selector).unwrap(), 2_000);
+            let capabilities = description.capabilities();
+            let values = profile_values(&description);
+            for key in capabilities.keys() {
+                assert!(rule(key.as_str()).is_some(), "{}", key.as_str());
+                assert!(values.contains_key(key), "{}", key.as_str());
+            }
+            for name in ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"] {
+                assert_eq!(capabilities.contains_key(&Key::parse(name).unwrap()), replay, "{name}");
+            }
         }
         assert_eq!(rule("radio.rx.c0.stream"), Some(Rule::NotCompared));
         assert_eq!(rule("radio.rx.block_len"), Some(Rule::NotCompared));
@@ -699,7 +718,7 @@ mod tests {
             (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0"), Scalar::from("0:B:obx:0")])),
         ]);
         let layout = channels::from_selector(&selector).unwrap();
-        let description = Description::new(&layout, 2_000, &ProviderTerms { repeat_max_samples: 268_435_456, repeat_align_samples: 2 });
+        let description = Description::new(&layout, 2_000);
         let values = profile_values(&description);
         let frequency = values.get(&Key::parse("radio.rx.c1.frequency_hz").unwrap()).unwrap();
         assert!(matches!(frequency, Worst::Grid(GridValue::Step { hi, .. }) if *hi == 8_400_000_000.0));

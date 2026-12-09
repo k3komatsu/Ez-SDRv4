@@ -22,9 +22,10 @@ use ezsdr_kernel::module_api::{GeneratedWaveform, InputStore};
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::{
-    BackPressure, BlockFlags, BlockHeader, BurstOpen, BurstRecord, BurstStep, BurstTracker, ChannelMask, DataLink, Direction, LateOutcome, LatePolicy, PublishOutcome, SampleBlock,
+    BackPressure, BlockFlags, BlockHeader, BurstEnd, BurstOpen, BurstRecord, BurstStep, BurstTracker, ChannelMask, DataLink, Direction, LateOutcome, LatePolicy, PublishOutcome, SampleBlock,
 };
 use ezsdr_kernel::time::{ClockRegistry, Duration, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimePoint};
+use ezsdr_radio::replay::Upload;
 use ezsdr_radio::segment::{self, Extent, Pending, Waveform};
 use ezsdr_radio::staging::{
     Bookings, DeviceEnd, Outcome, Overlap, Playing, Read, Staging, SwitchRecord, SwitchRefusal, TxBook, TxSend, handover_horizon, is_switch, ordinary_k, stop_bound, stop_fits, stop_sample,
@@ -268,15 +269,31 @@ struct TxStream {
     /// booked on the current clock, by their first sample), the repeat booked last, which a switch replaces, and the burst being
     /// transmitted (MR-15).
     book: TxBook<HeldBurst>,
-    /// The payload cut made by the last Stop on this SampleClock (MR-25).
+    /// The payload cut made by the last Stop on this SampleClock (MR-25); a Replay stream holds its cut in `replay_stop`.
     stop_cut: Option<TxFront>,
+    /// A Replay stream's last Stop that radiated (RM-21, RM-40): the one fact its bound, cut and busy end are read from.
+    replay_stop: Option<ReplayStop>,
+    /// The uploads of this stream's Replay bookings, not cancelled (RM-40): the device link's schedule is read from them, so a cancelled booking frees its own share.
+    uploads: Vec<ezsdr_radio::replay::Upload>,
     /// The instance-wide transmitter, read by logical channel and clock segment (MR-32).
     plan: Option<std::sync::Arc<channel::TxShared>>,
 }
 
 impl TxStream {
     fn new(node: ResourceId, path: String) -> TxStream {
-        TxStream { node, path, clock: None, registered: None, tracker: None, device: DeviceModel::new(), book: TxBook::new(ezsdr_radio::staging::Started::AtAcceptance), stop_cut: None, plan: None }
+        TxStream {
+            node,
+            path,
+            clock: None,
+            registered: None,
+            tracker: None,
+            device: DeviceModel::new(),
+            book: TxBook::new(ezsdr_radio::staging::Started::AtAcceptance),
+            stop_cut: None,
+            replay_stop: None,
+            uploads: Vec::new(),
+            plan: None,
+        }
     }
 }
 
@@ -335,6 +352,16 @@ struct ChannelValues {
     channel: usize,
     frequency_hz: f64,
     gain_db: f64,
+}
+
+/// A Replay Stop that radiated: the unrounded bound `s + W` (the next booking's Stop term), the exclusive payload cut at the sample at or after it, and the
+/// busy end `instant(cut)` that refuses a transmit value, on the SampleClock `domain`.
+#[derive(Clone, Copy)]
+struct ReplayStop {
+    domain: ClockDomainId,
+    bound: i64,
+    cut: i64,
+    busy_until: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -414,6 +441,7 @@ impl MockRadio {
             .into_iter()
             .chain(x3xx::SELECTOR_KEYS.into_iter().filter(|_| kind == ProfileKind::X3xx))
             .chain(["devices"].into_iter().filter(|_| kind == ProfileKind::X3xx))
+            .chain(["replay"].into_iter().filter(|_| kind == ProfileKind::X3xx))
             .chain(["rx", "tx"])
             .collect();
         if let Some(name) = binding.selector.keys().find(|name| !allowed.contains(&name.as_str())) {
@@ -1016,6 +1044,52 @@ impl MockRadio {
         }
     }
 
+    /// MR-20: a loss cuts the records as it cuts the signal. A finalized record of the SampleClock `domain` that planned samples at or after sample `cut` (a Stop's tail, emitted
+    /// at the Stop) keeps those before it: its `samples`, `wraps` and `blocks` (each repetition is `ceil(len / block_len)` blocks, the last repetition's rest likewise) are
+    /// recomputed, it ends by the loss (`Stop`), a record with nothing left is removed, and `stats.tx_blocks` loses the blocks taken out.
+    fn settle_records_to(&mut self, domain: ClockDomainId, cut: i64) {
+        let chunk = u64::from(self.profile.block_len().max(1));
+        let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section("bursts")) else { return };
+        let mut removed = 0u64;
+        let mut settled = Vec::with_capacity(rows.len());
+        for row in rows.drain(..) {
+            let Ok(mut record) = serde_json::from_value::<BurstRecord>(row.clone()) else {
+                settled.push(row);
+                continue;
+            };
+            let kept = match record.target.ticks_in(domain) {
+                Ok(target) if record.target.domain() == domain => u64::try_from(cut.saturating_sub(target)).unwrap_or(0),
+                _ => u64::MAX,
+            };
+            if record.samples <= kept {
+                settled.push(row);
+                continue;
+            }
+            let blocks = match record.waveform_len.filter(|len| *len > 0) {
+                Some(len) => {
+                    let len = u64::from(len);
+                    kept / len * len.div_ceil(chunk) + (kept % len).div_ceil(chunk)
+                }
+                None => kept.div_ceil(chunk),
+            };
+            let blocks = blocks.min(u64::from(record.blocks));
+            removed += u64::from(record.blocks) - blocks;
+            if kept == 0 {
+                continue;
+            }
+            record.samples = kept;
+            record.blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
+            record.wraps = record.waveform_len.filter(|len| *len > 0).map_or(record.wraps, |len| u32::try_from(kept / u64::from(len)).unwrap_or(u32::MAX));
+            record.end = BurstEnd::Stop;
+            settled.push(serde_json::to_value(record).expect("burst record"));
+        }
+        *rows = settled;
+        if let Some(serde_json::Value::Object(stats)) = self.instance.sections.get_mut(&section("stats")) {
+            let total = stats.get("tx_blocks").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            stats.insert("tx_blocks".to_owned(), serde_json::json!(total.saturating_sub(removed)));
+        }
+    }
+
     /// Ends the open burst's radiation at transmit stream `k`'s sample `stop` (MR-32).
     fn end_open_segment(&mut self, k: usize, stop: i64) {
         let Some(shared) = self.tx[k].plan.clone() else { return };
@@ -1250,6 +1324,8 @@ impl MockRadio {
                     self.tx[k].book.list.held.insert(held.start, held);
                 }
                 Read::Halt { reason: cancel_reason, cancelled } => {
+                    let orders: Vec<u64> = cancelled.values().map(|held| held.order).collect();
+                    self.free_uploads(k, &orders, now);
                     for _ in cancelled {
                         self.record_cancelled_burst(reason, now, cancel_reason)?;
                     }
@@ -1263,17 +1339,49 @@ impl MockRadio {
         self.tx[k].book.list.halt(cancel_reason);
         if let Some(clock) = self.tx_now(k) {
             let (ratio, origin, domain) = (clock.handle.root_ticks_per_tick(), clock.origin, clock.domain);
-            let window = self.tx_window()?;
-            let bound = stop_bound(now, window, |t| time::k_at_or_after(origin, ratio, t).unwrap_or(i64::MAX), |k| time::v_of(origin, ratio, k).unwrap_or(i64::MAX));
-            let region = time::k_at_or_after(origin, ratio, now).map(|at_stop| (at_stop, stop_sample(now, window, |t| time::k_at_or_after(origin, ratio, t).unwrap_or(i64::MAX))));
+            let replay = self.profile.replay_terms().is_some();
+            let window = self.stream_window(k)?;
+            let at_or_after = |t: i64| time::k_at_or_after(origin, ratio, t).unwrap_or(i64::MAX);
+            let instant = |k: i64| time::v_of(origin, ratio, k).unwrap_or(i64::MAX);
             // MR-25's payload cut and MR-17's later-booking margin stay separate.
             let handover = matches!(cancel_reason, ezsdr_radio::CancelReason::Stop | ezsdr_radio::CancelReason::ProviderStop);
+            // RM-16, RM-40: a Replay stream's Stop has no host `+5` front: a Stop that radiates cuts the payload at the exclusive `s + W` and bounds the next booking there;
+            // one that cancelled only unissued bookings (`radiates` false) leaves no region and no busy end.
+            let radiates = replay && handover && self.replay_issued(k, now)?;
+            // `s + W` is computed once (`replay::stop_reach`): it bounds the stream, cuts the payload and is never moved earlier by a later Stop; a Stop that was admitted fits, and a
+            // loss at the clock's edge saturates.
+            let reach = ezsdr_radio::replay::stop_reach(now, window, |t| time::k_at_or_after(origin, ratio, t), |k| time::v_of(origin, ratio, k)).unwrap_or(ezsdr_radio::replay::StopReach {
+                end: i64::MAX,
+                cut: i64::MAX,
+                busy_until: i64::MAX,
+            });
+            let (end, cut) = (reach.end, reach.cut);
+            let (bound, region) = if replay {
+                let at_stop = time::k_at_or_after(origin, ratio, now);
+                // A Stop that cancels only unissued bookings while an earlier Stop still radiates keeps that Stop's bound and cut (RM-21).
+                if radiates {
+                    (reach.busy_until, at_stop.map(|at| (at, cut)))
+                } else if let Some(earlier) = self.tx[k].replay_stop.filter(|earlier| handover && earlier.domain == domain && earlier.busy_until > now) {
+                    (earlier.busy_until, at_stop.map(|at| (at, earlier.cut)))
+                } else {
+                    (now, at_stop.map(|at| (at, at)))
+                }
+            } else {
+                (stop_bound(now, window, at_or_after, instant), time::k_at_or_after(origin, ratio, now).map(|at_stop| (at_stop, stop_sample(now, window, at_or_after))))
+            };
             let mut planned = None;
             if let Some((at_stop, _)) = region {
                 planned = Some(if handover {
-                    let payload = self.tx_handed_end(k, now, self.next_order)?;
-                    let previous = self.tx[k].stop_cut.filter(|front| front.domain == domain).map(|front| front.sample);
-                    (now.saturating_add(window), timeline::later_bound(at_stop, merge_front(payload, previous)))
+                    let payload = if replay { radiates.then_some(cut) } else { self.tx_handed_end(k, now, self.next_order)? };
+                    // RM-40: a Stop that radiated holds the stream until `s + W`, unrounded; the same `s + W` cuts the payload, rounded up to the sample.
+                    // A plain assignment: a radiating Stop's end is after the earlier one's, as a booking after a Stop starts no earlier than its bound. A Replay stream's cut is held
+                    // once, in `replay_stop`; `stop_cut` is the host path's.
+                    if radiates {
+                        self.tx[k].replay_stop = Some(ReplayStop { domain, bound: end, cut, busy_until: reach.busy_until });
+                    }
+                    let held = if replay { self.tx[k].replay_stop.map(|stop| TxFront { domain: stop.domain, sample: stop.cut }) } else { self.tx[k].stop_cut };
+                    let previous = held.filter(|front| front.domain == domain).map(|front| front.sample);
+                    (end, timeline::later_bound(at_stop, merge_front(payload, previous)))
                 } else {
                     (now, at_stop)
                 });
@@ -1281,12 +1389,15 @@ impl MockRadio {
             // RM-37, MR-42: a switch is applied iff its boundary is below the payload cut, the first sample the Mock does not emit.
             self.tx[k].book.stop_played((bound, region), planned.map_or(i64::MAX, |(_, cut)| cut));
             if let Some((until, cut)) = planned {
-                // The cut is known: no loss can follow it, so the record does not hold a sent switch back for device time (RM-37).
+                // The cut is known, so the record does not hold a sent switch back for device time (RM-37); a later loss cuts the burst records (MR-20, `settle_records_to`).
                 self.tx[k].book.record.settle_unresolved();
                 self.settle_switches(k);
                 self.transmit_until_cut(k, until, cut)?;
                 self.cut_segments(k, cut);
-                if handover {
+                if !handover {
+                    self.settle_records_to(domain, cut);
+                }
+                if handover && !replay {
                     self.tx[k].stop_cut = Some(TxFront { domain, sample: cut });
                 }
             }
@@ -1529,11 +1640,40 @@ impl MockRadio {
             .map_err(|error| ModuleError::rejected(format!("MR-25: {error}")))
     }
 
+    /// RM-16, RM-40: the Stop window of transmit stream `k` in root ticks: the in-flight window, and on a Replay radio `W = T + N / rate` at the stream's rate.
+    fn stream_window(&self, k: usize) -> Result<i64, ModuleError> {
+        match (self.tx_now(k), self.profile.replay_terms()) {
+            (Some(clock), Some(_)) => self.replay_window(clock.handle.root_ticks_per_tick()),
+            _ => self.tx_window(),
+        }
+    }
+
+    /// RM-40: the issue lead of a Replay radio in root ticks: a held repeat is handed to the device that long before its start.
+    fn issue_lead_ticks(&self) -> Result<i64, ModuleError> {
+        let terms = self.profile.replay_terms().expect("a Replay radio");
+        time::ns_to_v(self.clocks.as_ref().expect("prepared clocks"), self.root.expect("prepared root"), terms.tx_issue_lead_ns).map_err(|error| ModuleError::rejected(format!("MR-25: {error}")))
+    }
+
+    /// RM-16, RM-40: the starts of stream `k`'s held repeats a `Stop` at `now` cancels: those not yet issued, a repeat being handed to the device `issue lead` before its start.
+    fn replay_unissued(&self, k: usize, now: i64) -> Result<Vec<i64>, ModuleError> {
+        let Some(clock) = self.tx_now(k) else { return Ok(Vec::new()) };
+        let (ratio, origin, lead) = (clock.handle.root_ticks_per_tick(), clock.origin, self.issue_lead_ticks()?);
+        Ok(self.tx[k].book.list.held.keys().copied().filter(|start| ezsdr_radio::replay::unissued(time::v_of(origin, ratio, *start).unwrap_or(i64::MAX), lead, now)).collect())
+    }
+
+    /// RM-16, RM-40: whether stream `k` radiates or has issued a repeat at `now`: one is open, or a held one is not among `replay_unissued`.
+    fn replay_issued(&self, k: usize, now: i64) -> Result<bool, ModuleError> {
+        Ok(self.tx[k].book.open.is_some() || self.tx[k].book.list.held.len() > self.replay_unissued(k, now)?.len())
+    }
+
     /// RM-16: whether a `Stop` at `now` has a bound on transmit stream `k`'s clock; a stream with no clock has nothing to bound.
     fn tx_stop_fits(&self, k: usize, now: i64) -> Result<bool, ModuleError> {
         let Some(clock) = self.tx_now(k) else { return Ok(true) };
         let (ratio, origin) = (clock.handle.root_ticks_per_tick(), clock.origin);
-        Ok(stop_fits(now, self.tx_window()?, |t| time::k_at_or_after(origin, ratio, t), |k| time::v_of(origin, ratio, k)))
+        let (at_or_after, instant) = (|t| time::k_at_or_after(origin, ratio, t), |k| time::v_of(origin, ratio, k));
+        let window = self.stream_window(k)?;
+        // RM-16, RM-40: a Replay Stop has no host close margin.
+        Ok(if self.profile.replay_terms().is_some() { ezsdr_radio::replay::stop_reach(now, window, at_or_after, instant).is_some() } else { stop_fits(now, window, at_or_after, instant) })
     }
 
     /// MR-15: the next block of stream `k`'s open booking before `extra_cut` (a Stop's cut, which ends no Kernel burst): at most one block, cut at the
@@ -1722,6 +1862,71 @@ impl MockRadio {
         self.reject_action_at(Some(id), "tx_burst", "MR-16: target, clock, waveform size, channel count or metadata is invalid", now)
     }
 
+    /// RM-40: a Replay stream's Stop window `W = T + N / rate` in root ticks, `ratio` root ticks a sample.
+    fn replay_window(&self, ratio: Rational) -> Result<i64, ModuleError> {
+        let terms = self.profile.replay_terms().expect("a Replay radio");
+        Ok(ezsdr_radio::replay::stop_window_ticks(self.tx_window()?, terms.tx_stop_held_samples, ratio))
+    }
+
+    /// The device (timekeeper) transmit stream `k` is on (RM-39): the one its first channel belongs to.
+    fn tx_device(&self, k: usize) -> u32 {
+        let first = self.stream_set(Direction::Tx, k, &self.config).0.iter().next();
+        first.and_then(|channel| self.profile.channels().tx.get(channel as usize)).and_then(|channel| channel.element).map_or(0, |element| element.timekeeper)
+    }
+
+    /// RM-40: the uploads of the streams on `device`, for `ezsdr_radio::replay`'s link rules.
+    fn device_uploads(&self, device: u32) -> Vec<Upload> {
+        (0..self.tx.len()).filter(|&j| self.tx_device(j) == device).flat_map(|j| self.tx[j].uploads.iter().copied()).collect()
+    }
+
+    /// RM-40: the instant, in root ticks, the device link of stream `k` is free of the uploads booked before: the end of the schedule.
+    fn link_free_at(&self, k: usize) -> Option<i64> {
+        ezsdr_radio::replay::link_free_at(&self.device_uploads(self.tx_device(k)))
+    }
+
+    /// RM-40: the bookings `orders` are cancelled at `now`: each frees its share of the link (`ezsdr_radio::replay::cancel_upload`), on whichever stream of the device holds it.
+    fn free_uploads(&mut self, k: usize, orders: &[u64], now: i64) {
+        let device = self.tx_device(k);
+        let mut orders = orders.to_vec();
+        orders.sort_unstable();
+        for order in orders {
+            let mut uploads = self.device_uploads(device);
+            if ezsdr_radio::replay::cancel_upload(&mut uploads, order, now) {
+                self.set_device_uploads(device, &uploads);
+            }
+        }
+    }
+
+    /// RM-40: puts `uploads` back on the streams of `device`, each where it was held; one no longer in `uploads` is dropped.
+    fn set_device_uploads(&mut self, device: u32, uploads: &[Upload]) {
+        for j in 0..self.tx.len() {
+            if self.tx_device(j) == device {
+                let held = std::mem::take(&mut self.tx[j].uploads);
+                self.tx[j].uploads = uploads.iter().copied().filter(|u| held.iter().any(|h| h.order == u.order)).collect();
+            }
+        }
+    }
+
+    /// RM-40: the earliest start of a Replay repeat of `len` samples on `channels` ports of stream `k`, decided at `decided`, its upload's `ready` instant and duration; a refusal's
+    /// reason when the waveform has no upload.
+    #[allow(clippy::too_many_arguments)]
+    fn replay_floor(&self, k: usize, terms: &x3xx::ReplayTerms, len: u64, channels: u64, decided: i64) -> Result<(ezsdr_radio::replay::StartFloor, i64, i64), String> {
+        let clock = self.tx_now(k).expect("a transmit clock");
+        let (origin, ratio) = (clock.origin, clock.handle.root_ticks_per_tick());
+        let (at_or_after, instant) = (|t| time::k_at_or_after(origin, ratio, t), |k| time::v_of(origin, ratio, k));
+        let (clocks, root) = (self.clocks.as_ref().expect("prepared clocks"), self.root.expect("prepared root"));
+        let bytes = ezsdr_radio::replay::upload_bytes(len, self.profile.repeat_max_samples(), channels).ok_or_else(|| "MR-16: the repeated waveform has no upload".to_owned())?;
+        let ticks = |ns: i64| time::ns_to_v(clocks, root, ns).map_err(|error| format!("MR-17: {error}"));
+        let upload = ticks(ezsdr_radio::replay::upload_ns(terms, bytes))?;
+        let lead = ticks(ezsdr_radio::replay::lead_ns(self.profile.device_lead_ns(), terms))?;
+        let stop = self.tx[k].replay_stop.map(|stop| stop.bound);
+        let does_not_fit = || "MR-16: the repeat's earliest start does not fit the transmit clock".to_owned();
+        let floor = ezsdr_radio::replay::start_floor(decided, stop, self.link_free_at(k), lead, upload, at_or_after, instant).ok_or_else(does_not_fit)?;
+        // The upload's own `ready`: the floor without the link's term, the upload and the lead.
+        let ready = ezsdr_radio::replay::start_floor(decided, stop, None, 0, 0, at_or_after, instant).ok_or_else(does_not_fit)?.floor;
+        Ok((floor, ready, upload))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn handle_tx_burst(&mut self, k: usize, id: ActionId, action: Action, carried: Option<GeneratedWaveform>, node: Option<&ResourceId>, untimed: bool, now: i64) -> Result<(), ModuleError> {
         let Action::TxBurst { waveform, repeat, at, requested_at, late_policy, metadata, .. } = action else { unreachable!("only TxBurst is dispatched to handle_tx_burst") };
@@ -1744,14 +1949,35 @@ impl MockRadio {
             self.refuse_tx_burst(id, now)?;
             return Ok(());
         }
+        // RM-13, MR-16: a Replay radio plays a repeated waveform only, and does not switch one (RM-37).
+        let replay = self.profile.replay_terms();
+        if replay.is_some() && (switch || !repeat) {
+            let reason = if switch {
+                "MR-16: a Replay radio does not switch a repeat; stop it and book the next one (RM-13)"
+            } else {
+                "MR-16: a Replay radio transmits a repeat only; book `repeat` and end it with a Stop (RM-13)"
+            };
+            self.reject_action_at(Some(id), "tx_burst", reason, now)?;
+            return Ok(());
+        }
         let Ok(waveform_len) = u32::try_from(size_bytes / unit) else {
             self.reject_action_at(Some(id), "tx_burst", "MR-16: the waveform has more samples than a burst can hold", now)?;
             return Ok(());
         };
         let length = i64::from(waveform_len);
-        if repeat && (length as u64 > self.profile.repeat_max_samples() || length as u64 % self.profile.repeat_align_samples() != 0) {
-            self.reject_action_at(Some(id), "tx_burst", "MR-16: repeated waveform violates RM-13's length or alignment limits", now)?;
-            return Ok(());
+        if repeat {
+            let (max, align) = (self.profile.repeat_max_samples(), self.profile.repeat_align_samples());
+            let reason = if length as u64 > max {
+                Some(format!("MR-16: a repeated waveform of {length} samples is over RM-13's limit of {max} samples"))
+            } else if length as u64 % align != 0 {
+                Some(format!("MR-16: a repeated waveform of {length} samples is not a multiple of RM-13's alignment of {align} samples"))
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
+                return Ok(());
+            }
         }
         let bytes = self.inputs.as_ref().and_then(|inputs| waveform.bytes(carried.as_ref(), &**inputs));
         if let Some(reason) = ezsdr_radio::staging::waveform_bytes_refusal(bytes.as_deref(), size_bytes) {
@@ -1783,12 +2009,32 @@ impl MockRadio {
                 return Ok(());
             }
         };
-        let ordinary = ordinary_k(decided, lead, |t| time::k_at_or_after(origin, ratio, t).unwrap_or(i64::MAX), |k| time::v_of(origin, ratio, k).unwrap_or(i64::MAX));
+        let at_or_after = |t: i64| time::k_at_or_after(origin, ratio, t).unwrap_or(i64::MAX);
+        let instant = |k: i64| time::v_of(origin, ratio, k).unwrap_or(i64::MAX);
+        // RM-40 (owner, 2026-12-09): a Replay booking's upload starts when the booking is received, `now`.
+        // RM-40: a Replay repeat's earliest start is the floor of its upload (the Stop term, the device link's earlier uploads, its own upload and the lead); `(floor, the upload's `ready`, its duration)`.
+        let replay_floor = match replay {
+            Some(terms) => match self.replay_floor(k, &terms, length as u64, channels as u64, now) {
+                Ok(floor) => Some(floor),
+                Err(reason) => {
+                    self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
+        let ordinary = replay_floor.map_or_else(|| ordinary_k(decided, lead, at_or_after, instant), |(floor, ..)| floor.k);
         let now_k = time::k_at_or_after(origin, ratio, now).unwrap_or(i64::MAX);
         let horizon = handover_horizon(now, window, |t| time::k_at_or_after(origin, ratio, t).unwrap_or(i64::MAX));
         let join_by = |e: i64| time::v_of(origin, ratio, e).map_or(i64::MIN, |instant| instant.saturating_sub(join_lead));
         let decision = if switch || untimed {
             Ok(LateOutcome::OnTime {})
+        } else if let Some((floor, ..)) = replay_floor {
+            // RM-40: the target is judged against the unrounded floor, so a late burst reports the shortfall the device would feel.
+            let target_ticks = time::v_floor(origin, ratio, target).unwrap_or(i64::MIN);
+            ezsdr_radio::replay::late_outcome(late_policy, target, floor, target_ticks, |behind| {
+                time::to_ns(clocks, Duration::new(root, behind)).map(|ns| Duration::new(ClockDomainId::HOST_MONOTONIC, ns))
+            })
         } else {
             late_policy.decide(clocks, at.time_point, decided_tx, Duration::new(ClockDomainId::HOST_MONOTONIC, self.profile.device_lead_ns()))
         };
@@ -1939,6 +2185,14 @@ impl MockRadio {
             order: self.next_order,
             values,
         };
+        if let Some((_, ready, dur)) = replay_floor {
+            // Uploads that ended by `now` cannot delay a later one, so they are dropped and the schedule stays the same (`replay::prune_uploads`).
+            let device = self.tx_device(k);
+            let mut uploads = self.device_uploads(device);
+            ezsdr_radio::replay::prune_uploads(&mut uploads, now);
+            self.set_device_uploads(device, &uploads);
+            self.tx[k].uploads.push(Upload { order: held.order, ready, dur });
+        }
         self.tx[k].book.book(held, end.flatten());
         self.read_tx(k, now, "")?;
         self.next_order = self.next_order.saturating_add(1);

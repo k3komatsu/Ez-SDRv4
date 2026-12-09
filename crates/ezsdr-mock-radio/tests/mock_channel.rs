@@ -36,6 +36,9 @@ mod o1;
 #[path = "mock_channel/s4a.rs"]
 mod s4a;
 
+#[path = "mock_channel/replay.rs"]
+mod replay;
+
 const ROOT: ClockDomainId = ClockDomainId::local(7);
 
 fn rid(name: &str) -> ResourceId {
@@ -505,11 +508,9 @@ fn mr_32_waveform_refusals() {
 
 #[test]
 fn mr_32_a_the_waveform_refusals_hold_their_place_in_handle_tx_burst() {
-    // MR-16 as VB-7 amended: the three MR-32 waveform refusals follow the repeat
-    // constraints and precede MR-17's decision. A refusal moved after `decide` would
-    // answer a late burst with a TIME_ERROR; one moved before the repeat check would
-    // report the absent bytes where the repeat reason belongs. `mr_32_waveform_refusals`
-    // cannot see either, because its three bursts are on time and not repeated.
+    // MR-16 as VB-7 amended: the three MR-32 waveform refusals precede MR-17's decision.
+    // A refusal moved after `decide` would answer a late burst with a TIME_ERROR.
+    // `mr_32_waveform_refusals` cannot see it, because its three bursts are on time.
     // `ideal` has no lead, so a target in the past is late and MR-17 would drop it.
     // RM-13's waveform refusals hold in every mode; here the burst is in channel mode, where the bytes are also decoded.
     {
@@ -531,25 +532,7 @@ fn mr_32_a_the_waveform_refusals_hold_their_place_in_handle_tx_burst() {
         );
         assert_eq!(radio.section("rejected")[0]["reason"], "RM-13: the burst's waveform has no bytes");
     }
-
-    {
-        // `x3xx` aligns a repeated waveform to two samples, so eleven samples
-        // break the repeat constraint. `ideal` aligns to one and would not.
-        let t0 = 2_000_000_000;
-        let world = World::new(loopback(None));
-        let mut radio = prepare(&world, Options { profile: "x3xx", ..Options::default() }).unwrap();
-        radio.mock.arm().unwrap();
-        radio.mock.start(Some(TimePoint::new(ROOT, t0))).unwrap();
-        step(&world, &mut [&mut radio], t0);
-        let absent = ezsdr_kernel::manifest::ingest_input(Ident::parse("waveform").unwrap(), Namespace::parse("ezsdr.input").unwrap(), "mem:none", &[0u8; 88]);
-        radio.push(burst(&radio, &world, absent, 1_000, true));
-        step(&world, &mut [&mut radio], t0 + 2_000_001);
-        assert_eq!(
-            radio.section("rejected")[0]["reason"],
-            "MR-16: repeated waveform violates RM-13's length or alignment limits",
-            "the MR-32 refusal follows the repeat constraints, so the repeat reason wins"
-        );
-    }
+    // The order of MR-32's refusal and the repeat limits is observable only on a Replay radio, whose limits are tighter than a burst's (8c-1c).
 }
 
 #[test]

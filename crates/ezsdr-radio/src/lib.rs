@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 pub mod channels;
 pub mod device;
 pub mod measurement;
+pub mod replay;
 pub mod rx_link;
 pub mod segment;
 pub mod staging;
@@ -43,6 +44,14 @@ pub mod keys {
     pub const FULL_DUPLEX: &str = "radio.full_duplex";
     /// Whether timed commands execute on device time (RM-4).
     pub const HARDWARE_TIME: &str = "radio.hardware_time";
+    /// The rate at which a Replay radio's waveform reaches the device memory, in bytes per second (RM-4, RM-40).
+    pub const TX_UPLOAD_BYTES_PER_S: &str = "radio.perf.tx_upload_bytes_per_s";
+    /// The fixed part of one upload on a Replay radio, in nanoseconds (RM-4, RM-40).
+    pub const TX_UPLOAD_FIXED_NS: &str = "radio.perf.tx_upload_fixed_ns";
+    /// The samples a Replay radio still radiates after a Stop beyond `tx_in_flight_ns` (RM-4, RM-40): the one timing key counted in samples.
+    pub const TX_STOP_HELD_SAMPLES: &str = "radio.timing.tx_stop_held_samples";
+    /// How long before a repeat's start a Replay radio issues the play command, in nanoseconds (RM-4, RM-40).
+    pub const TX_ISSUE_LEAD_NS: &str = "radio.timing.tx_issue_lead_ns";
     /// Maximum samples in a repeated waveform (RM-4).
     pub const TX_REPEAT_MAX_SAMPLES: &str = "radio.tx.repeat_max_samples";
     /// Required sample-count alignment for repeated waveforms (RM-4).
@@ -172,6 +181,10 @@ pub(crate) fn radio_keys() -> Vec<KeyDecl> {
         key_decl(keys::RX_BYTES_PER_S, Int, false, Reject, None),
         key_decl(keys::TX_BYTES_PER_S, Int, false, Reject, None),
         key_decl(keys::WIRE_BYTES_PER_SAMPLE, Int, false, Reject, None),
+        key_decl(keys::TX_UPLOAD_BYTES_PER_S, Int, false, Reject, None),
+        key_decl(keys::TX_UPLOAD_FIXED_NS, Int, false, Reject, None),
+        key_decl(keys::TX_STOP_HELD_SAMPLES, Int, false, Reject, None),
+        key_decl(keys::TX_ISSUE_LEAD_NS, Int, false, Reject, None),
     ];
     for direction in ["rx", "tx"] {
         // A channel's frequency, gain and antenna change on a stopped stream (RM-21, RM-27
@@ -583,6 +596,9 @@ pub struct RadioEnvelope {
     pub timing: TimingEnvelope,
     /// The throughput limits declared by the Provider (RM-20).
     pub performance: PerformanceEnvelope,
+    /// The Replay terms (RM-40), written only for a Replay radio: its field names are the key names without the `radio.perf.` / `radio.timing.` prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<x3xx::ReplayTerms>,
 }
 
 /// Payload documents for Radio Model events (RM-22).
@@ -707,6 +723,8 @@ pub mod payloads {
         /// The Provider handed the burst over in time by its own clock and the device
         /// reported it late, so nothing was transmitted (RM-11, VE-3).
         LateAtDevice,
+        /// The repeat was late and the device radiated it anyway from its own start, so samples did go out (RM-11).
+        LateRadiated,
     }
 
     /// Why a transmit stream underflowed (RM-11, VE-3).
@@ -717,6 +735,8 @@ pub mod payloads {
         Starved,
         /// Samples of a burst were lost between host and device.
         Lost,
+        /// The device's own memory ran dry (a Replay radio's DRAM), not the host (RM-11).
+        Device,
     }
 
     /// `radio.TX_UNDERFLOW` data (RM-11, VE-3).

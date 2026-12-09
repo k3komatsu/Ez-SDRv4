@@ -865,7 +865,7 @@ mod tests {
             (ezsdr_kernel::spec::Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
         ]);
         let layout = ezsdr_radio::channels::from_selector(&selector).unwrap();
-        ezsdr_radio::channels::Description::new(&layout, 2_000, &crate::profile::terms())
+        ezsdr_radio::channels::Description::new(&layout, 2_000)
     }
 
     #[test]
@@ -1549,7 +1549,7 @@ mod tests {
             (ezsdr_kernel::spec::Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
         ]);
         let layout = ezsdr_radio::channels::from_selector(&selector).unwrap();
-        let description = ezsdr_radio::channels::Description::new(&layout, 2_000, &crate::profile::terms());
+        let description = ezsdr_radio::channels::Description::new(&layout, 2_000);
         let (core, _time, _) = crate::provider::test_support::rig_on_description(
             Arc::new(crate::device::FakeDevice::new(crate::device::FakeConfig { clock: crate::ClockMode::Manual, ..crate::device::FakeConfig::default() })),
             vec![Arc::new(NoLink)],

@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 use ezsdr_kernel::id::{MemoryDomainId, ResourceId};
-use ezsdr_kernel::module_api::{CoerceReport, CoercionFidelity, EnvelopeFidelity, Fidelity, ModuleError, ProfileRef, Requested, Resource, RfFidelity, TransportFidelity};
+use ezsdr_kernel::module_api::{CoerceReport, CoercionFidelity, EnvelopeFidelity, Fidelity, ModuleError, Requested, Resource, RfFidelity, TransportFidelity};
 use ezsdr_kernel::spec::{Key, Value};
 use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
 use ezsdr_radio::channels;
-use ezsdr_radio::x3xx::{self, ProviderTerms};
-use ezsdr_radio::{PerformanceEnvelope, RadioEnvelope, TimingEnvelope};
+use ezsdr_radio::x3xx;
+use ezsdr_radio::{RadioEnvelope, TimingEnvelope};
 
 /// The samples in one receive block (MR-3).
 pub const BLOCK_LEN: u32 = 2_000;
@@ -37,15 +37,9 @@ pub struct Profile {
 impl Profile {
     /// The profile of a binding, with the description built once from its layout (RM-29).
     pub(crate) fn new(kind: ProfileKind, layout: channels::Layout) -> Profile {
-        let description = channels::Description::new(&layout, BLOCK_LEN, &Profile::terms());
+        let description = channels::Description::new(&layout, BLOCK_LEN);
         let defaults = description.defaults();
         Profile { kind, description, defaults }
-    }
-
-    /// The values only the Mock contributes to the `x3xx` description (design 33 D5): its
-    /// Replay-like repeat constraints (INFERRED, Replay's size and alignment).
-    pub fn terms() -> ProviderTerms {
-        ProviderTerms { repeat_max_samples: 268_435_456, repeat_align_samples: 2 }
     }
 
     pub(crate) fn channels(&self) -> &channels::Description {
@@ -100,10 +94,6 @@ impl Profile {
         format!("{side}/s{k}")
     }
 
-    pub(crate) fn profile_ref(&self) -> ProfileRef {
-        self.description.profile.clone()
-    }
-
     /// The decimation of `rate` on `x3xx` (MR-7); `ideal` has an arbitrary integer rate.
     pub(crate) fn decimation(&self, rate: f64) -> Option<u64> {
         match self.kind {
@@ -118,6 +108,11 @@ impl Profile {
             ProfileKind::X3xx => x3xx::rx_fill_samples(decimation) as i64,
             ProfileKind::Ideal => 0,
         }
+    }
+
+    /// RM-29, RM-40: the Replay terms of a Replay radio, none for a host radio.
+    pub(crate) fn replay_terms(&self) -> Option<x3xx::ReplayTerms> {
+        self.description.replay
     }
 
     pub(crate) fn repeat_max_samples(&self) -> u64 {
@@ -170,10 +165,6 @@ impl Profile {
         self.description.timing
     }
 
-    pub(crate) fn performance(&self) -> PerformanceEnvelope {
-        self.description.performance
-    }
-
     pub(crate) fn fidelity(&self) -> Fidelity {
         match self.kind {
             ProfileKind::X3xx => {
@@ -184,7 +175,7 @@ impl Profile {
     }
 
     pub(crate) fn envelope(&self) -> RadioEnvelope {
-        RadioEnvelope { profile: self.profile_ref(), timing: self.timing(), performance: self.performance() }
+        self.description.envelope()
     }
 }
 

@@ -2,7 +2,7 @@
 //! values are `ezsdr_radio::x3xx`'s, one place for both Providers (design 33 D5).
 
 use ezsdr_kernel::module_api::ProfileRef;
-use ezsdr_radio::x3xx::{self, ProviderTerms};
+use ezsdr_radio::x3xx;
 
 /// The X310's master clock the profile needs (UR-5).
 pub const MASTER_CLOCK_HZ: u64 = x3xx::MASTER_CLOCK_HZ;
@@ -16,13 +16,6 @@ pub const RESUME_MARGIN_NS: i64 = 10_000_000;
 pub const DELIVERY_ALLOWANCE_NS: i64 = x3xx::DELIVERY_ALLOWANCE_NS;
 /// The default samples per receive block (UR-5, UR-9).
 pub const DEFAULT_BLOCK_LEN: u32 = 2_000;
-
-/// The values only the UHD Module contributes to the `x3xx` description (UR-9, design 33
-/// D5): its streamed-from-host repeat, to which neither Replay's size nor its alignment applies.
-/// The declared command lead is the Vocabulary's (`x3xx::timing`), the device lead plus the delivery allowance.
-pub fn terms() -> ProviderTerms {
-    ProviderTerms { repeat_max_samples: u64::from(u32::MAX), repeat_align_samples: 1 }
-}
 
 /// The profile this Module's binding must name (UR-9, design 33 D5).
 pub fn profile_ref() -> ProfileRef {

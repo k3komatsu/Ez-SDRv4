@@ -59,6 +59,11 @@
           "const": "lost",
           "description": "Samples of a burst were lost between host and device.",
           "type": "string"
+        },
+        {
+          "const": "device",
+          "description": "The device's own memory ran dry (a Replay radio's DRAM), not the host (RM-11).",
+          "type": "string"
         }
       ]
     }

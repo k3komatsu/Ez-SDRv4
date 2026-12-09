@@ -23,7 +23,6 @@ use ezsdr_kernel::time::{Rational, SampleClockRecord, TimePoint};
 use ezsdr_radio::channels;
 use ezsdr_radio::device::Grid;
 use ezsdr_radio::measurement::{self as model, Condition, Device as DeviceRecord, Host, Load, Observation, Record, Rule, Source, StreamCondition, StreamRef, ValueRecord};
-use ezsdr_radio::x3xx::ProviderTerms;
 use ezsdr_radio_uhd::{Device, Dir, RxRecv, Settings};
 use serde_json::{Value as Json, json};
 
@@ -130,10 +129,10 @@ pub fn radio_binding(document: &Json) -> Result<Binding, String> {
     profile.bindings.get(&Ident::parse("radio").map_err(|error| error.to_string())?).cloned().ok_or_else(|| "the profile has no radio binding".to_owned())
 }
 
-/// Builds the Radio Model description for the binding's selector and Provider terms.
-pub fn description(binding: &Binding, block_len: u32, terms: &ProviderTerms) -> Result<channels::Description, String> {
+/// Builds the Radio Model description for the binding's selector.
+pub fn description(binding: &Binding, block_len: u32) -> Result<channels::Description, String> {
     let layout = channels::from_selector(&binding.selector)?;
-    Ok(channels::Description::new(&layout, block_len, terms))
+    Ok(channels::Description::new(&layout, block_len))
 }
 
 /// Builds a complete record, replacing only the comparable rows supplied by a measurement group.
@@ -2544,7 +2543,7 @@ fn clock_rate_matches(clock: &SampleClockRecord, rate_hz: u64) -> bool {
 fn companion_inapplicable(device: &Arc<dyn Device>, name: &str) -> Result<Option<MeasurementGroup>, String> {
     let dir = super::TempDir::new();
     let doc = super::bench_profile(&**device, &dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
-    let layout = description(&radio_binding(&doc)?, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms())?;
+    let layout = description(&radio_binding(&doc)?, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN)?;
     if !layout.rx.is_empty() && !layout.tx.is_empty() {
         return Ok(None);
     }
@@ -3178,7 +3177,7 @@ fn rx_throughput_group(device: Arc<dyn Device>, plan: &MeasurementPlan, include_
     let dir = super::TempDir::new();
     let doc = super::bench_profile(&*device, &dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
     let binding = radio_binding(&doc)?;
-    let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms())?;
+    let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN)?;
     let wire_bytes = u64::try_from(description.performance.wire_bytes_per_sample).map_err(|_| "wire bytes per sample is negative".to_owned())?;
     for rate in &plan.rx_rates_hz {
         let id = rate_condition(*rate);
@@ -3423,7 +3422,7 @@ pub fn measure_tx_throughput(device: Arc<dyn Device>, plan: &MeasurementPlan) ->
     let mut conditions = Vec::new();
     let mut stages = Vec::new();
     let mut observations = Vec::new();
-    let tx_description = description(&radio_binding(&doc)?, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms())?;
+    let tx_description = description(&radio_binding(&doc)?, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN)?;
     let wire_bytes = u64::try_from(tx_description.performance.wire_bytes_per_sample).map_err(|_| "wire bytes per sample is negative".to_owned())?;
     for rate in &plan.tx_throughput_rates_hz {
         let id = tx_rate_id(*rate);
@@ -4092,7 +4091,7 @@ mod tests {
         let dir = super::super::TempDir::new();
         let doc = super::super::bench_profile(&*device, &dir, Json::Object(Default::default()), super::super::bench_envelope(&*device), false);
         let binding = radio_binding(&doc).unwrap();
-        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         let mut record = build_record(Source::Fake, &binding, &*device, &rehearsal_metadata(), MeasurementGroup::default(), &description).unwrap();
         record.source = Source::Hardware;
         record.conditions.push(raw_condition("coercion"));
@@ -4853,7 +4852,7 @@ mod tests {
         let dir = super::super::TempDir::new();
         let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = radio_binding(&document).unwrap();
-        let uhd = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let uhd = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         let violations = |one_m: [(u64, u64); 2], ten_m: [u64; 2]| {
             let by_rate =
                 BTreeMap::from([(1_000_000, vec![evidence(one_m[0].0, one_m[0].1), evidence(one_m[1].0, one_m[1].1)]), (10_000_000, vec![evidence(1_996, ten_m[0]), evidence(1_996, ten_m[1])])]);
@@ -4905,7 +4904,7 @@ mod tests {
         let dir = super::super::TempDir::new();
         let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = radio_binding(&document).unwrap();
-        let uhd = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let uhd = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         let violations = |evidence: OverflowTrialEvidence| {
             let group = overflow_group(&plan, &BTreeMap::from([(1_000_000, vec![evidence])]), &BTreeMap::from([(1_000_000, vec![None])])).unwrap();
             let record = build_record_with_identity(Source::Hardware, &binding, json!({ "uhd_version": "4.10.0.0" }), "SERIAL".to_owned(), &rehearsal_metadata(), group, &uhd).unwrap();
@@ -5257,7 +5256,7 @@ mod tests {
         let dir = super::super::TempDir::new();
         let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = radio_binding(&document).unwrap();
-        let uhd = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let uhd = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         let device = super::super::fake(ezsdr_radio_uhd::FakeConfig::default());
         let condition = Condition { id: "rx0".to_owned(), streams: vec![stream_condition(Direction::Rx, 0, vec![0], 1e6)], concurrent: vec![], reopened: false };
         let observation = observation("raw_probe", "tests/hardware.rs::raw_probe", Some("rx0".to_owned()), 1, serde_json::json!({"lead_ticks": 10})).unwrap();
@@ -5351,7 +5350,7 @@ mod tests {
         let dir = super::super::TempDir::new();
         let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = radio_binding(&document).unwrap();
-        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         let device = super::super::fake(ezsdr_radio_uhd::FakeConfig::default());
         let mut record = build_record(Source::Fake, &binding, &*device, &rehearsal_metadata(), MeasurementGroup::default(), &description).unwrap();
         record.source = Source::Hardware;
@@ -5447,7 +5446,7 @@ mod tests {
         let dir = super::super::TempDir::new();
         let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = radio_binding(&document).unwrap();
-        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         let device = super::super::fake(ezsdr_radio_uhd::FakeConfig::default());
         let record = build_record(Source::Fake, &binding, &*device, &rehearsal_metadata(), MeasurementGroup { observations, ..MeasurementGroup::default() }, &description).unwrap();
         assert!(record.values.iter().all(|value| matches!(value, ValueRecord::Unmeasured { reason, .. } if !reason.trim().is_empty())));
@@ -5496,7 +5495,7 @@ mod tests {
         let dir = super::super::TempDir::new();
         let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = radio_binding(&document).unwrap();
-        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         let key = Key::parse("radio.timing.min_timed_command_lead_ns").unwrap();
         let measured = ValueRecord::Measured {
             key: key.clone(),
@@ -5520,7 +5519,7 @@ mod tests {
         let dir = super::super::TempDir::new();
         let document = super::super::profile(&dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = radio_binding(&document).unwrap();
-        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let description = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         let key = Key::parse("radio.perf.tx_bytes_per_s").unwrap();
         let tx = ValueRecord::Measured {
             key: key.clone(),

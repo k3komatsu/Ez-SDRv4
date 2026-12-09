@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 
 use ezsdr_kernel::module_api::{ProfileRef, Version};
 use ezsdr_kernel::time::Rational;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::device::Grid;
 use crate::{PerformanceEnvelope, TimingEnvelope};
@@ -445,15 +447,37 @@ pub fn performance(link_gbps: u8) -> PerformanceEnvelope {
     PerformanceEnvelope { rx_bytes_per_s: bytes_per_s, tx_bytes_per_s: bytes_per_s, wire_bytes_per_sample: 4 }
 }
 
-/// The values a Provider's own Module contributes to a `x3xx` description (design 33 D5):
-/// the two that differ between the Providers, so that a description says whose value each is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ProviderTerms {
-    /// `radio.tx.repeat_max_samples`.
-    pub repeat_max_samples: u64,
-    /// `radio.tx.repeat_align_samples`.
-    pub repeat_align_samples: u64,
+/// The Replay radio's declared terms (RM-40): the upload link, the Stop's held samples and the issue lead. `tx_upload_bytes_per_s` is an upper bound on the link and the other three are
+/// lower bounds (RM-35).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayTerms {
+    /// `radio.perf.tx_upload_bytes_per_s`: what one link carries into DRAM.
+    pub tx_upload_bytes_per_s: u64,
+    /// `radio.perf.tx_upload_fixed_ns`: the fixed cost of one upload.
+    pub tx_upload_fixed_ns: i64,
+    /// `radio.timing.tx_stop_held_samples`: the samples a Stop leaves radiating beyond `tx_in_flight_ns`.
+    pub tx_stop_held_samples: u64,
+    /// `radio.timing.tx_issue_lead_ns`: how long before its start a held repeat is issued to the device.
+    pub tx_issue_lead_ns: i64,
 }
+
+/// The Replay terms of an `x3xx` with one `link_gbps` GbE link (RM-40).
+pub fn replay_terms(link_gbps: u8) -> ReplayTerms {
+    let (tx_upload_bytes_per_s, tx_upload_fixed_ns) = if link_gbps >= 10 { (380_000_000, 10_000_000) } else { (95_000_000, 15_000_000) };
+    ReplayTerms { tx_upload_bytes_per_s, tx_upload_fixed_ns, tx_stop_held_samples: 74_752, tx_issue_lead_ns: 5_000_000 }
+}
+
+/// The Replay block's raw DRAM in bytes (RM-40).
+pub const REPLAY_DRAM_BYTES: u64 = 1 << 30;
+/// The Replay block's ports: the most channels one device's DRAM serves (RM-40).
+pub const REPLAY_PORTS: u64 = 2;
+/// A DRAM word in bytes (RM-40).
+pub const REPLAY_WORD_BYTES: u64 = 8;
+/// The zero region at the top of DRAM, in samples (RM-40).
+pub const REPLAY_ZERO_SAMPLES: u64 = 8192;
+/// The tiling target `K`, in words (RM-40): a repeat is tiled to at least `K` words (8192 samples). Provisional until the 8c-2 bench.
+pub const REPLAY_K_WORDS: u64 = 4096;
 
 /// RM-28 (design 33 D5): no `(timekeeper, slot, front end)` triple named twice in one direction's
 /// layout; the one place the judgement and its wording live, read by

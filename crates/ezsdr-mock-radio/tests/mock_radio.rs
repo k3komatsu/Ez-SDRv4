@@ -730,8 +730,12 @@ fn mr_03_profile_values_reach_the_capabilities_and_the_envelope_section() {
             assert_eq!(capabilities[&key(name)], one(Scalar::from(true)));
         }
         assert_eq!(capabilities[&key("radio.rx.c0.phase_behavior_on_retune")], one(Scalar::from(expected.to_owned())));
-        assert_eq!(capabilities[&key("radio.tx.repeat_max_samples")], one(Scalar::from(if x3xx { 268_435_456 } else { i64::from(u32::MAX) })));
-        assert_eq!(capabilities[&key("radio.tx.repeat_align_samples")], one(Scalar::from(if x3xx { 2 } else { 1 })));
+        // A host radio on both profiles (RM-29): 2^32 - 1 and 1, and none of the four Replay keys.
+        assert_eq!(capabilities[&key("radio.tx.repeat_max_samples")], one(Scalar::from(i64::from(u32::MAX))));
+        assert_eq!(capabilities[&key("radio.tx.repeat_align_samples")], one(Scalar::from(1)));
+        for name in ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"] {
+            assert!(!capabilities.contains_key(&key(name)), "{name}");
+        }
         assert_eq!(capabilities[&key("radio.rx.block_len")], one(Scalar::from(2_000)));
         let envelope = &radio.instance().sections[&Namespace::parse("ezsdr.radio.mock.envelope").unwrap()];
         let (lead, startup, gap, bytes_per_s, wire, in_flight) = if x3xx { (5_000_000, 2_000_000_000, gap_ns(), 100_000_000, 4, 10_000_000) } else { (0, 0, 0, 1_i64 << 62, 8, 0) };
@@ -1327,7 +1331,6 @@ fn mr_16_burst_refusals() {
         input_mut(waveform).size_bytes = 7;
     }
     harness.actions.push(bad_size);
-    harness.actions.push(tx_action(domain, 2_010_000, 1, true, LatePolicy::SendAsapAndFlag));
     let mut metadata = tx_action(domain, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { metadata, .. } = &mut metadata {
         metadata.insert(key("test.tag"), Value::from(true));
@@ -1335,7 +1338,7 @@ fn mr_16_burst_refusals() {
     harness.actions.push(metadata);
     let mut too_long = tx_action(domain, 2_010_000, 1, false, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { waveform, repeat, .. } = &mut too_long {
-        input_mut(waveform).size_bytes = 268_435_458 * 8;
+        input_mut(waveform).size_bytes = 4_294_967_296 * 8; // one over a host radio's 2^32 - 1 (RM-29)
         *repeat = true;
     }
     harness.actions.push(too_long);
@@ -1343,12 +1346,12 @@ fn mr_16_burst_refusals() {
     harness.actions.push(tx_action(domain, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag));
     harness.step(0).unwrap();
     let rows = &harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.rejected").unwrap()];
-    assert_eq!(rows.as_array().unwrap().len(), 7);
+    assert_eq!(rows.as_array().unwrap().len(), 6);
     let reasons: Vec<_> = rows.as_array().unwrap().iter().map(|row| row["reason"].as_str().unwrap()).collect();
     assert!(reasons.iter().all(|reason| reason.starts_with("MR-16:")));
-    assert!(reasons[3].contains("repeat"));
-    assert!(reasons[5].contains("repeat"));
-    assert!(reasons[4].contains("metadata"));
+    // An odd repeat is no refusal on a host radio (alignment 1, RM-29); a waveform over a burst's 2^32 - 1 samples is, by the burst gate that precedes the repeat limits.
+    assert!(reasons[4].contains("more samples than a burst can hold"));
+    assert!(reasons[3].contains("metadata"));
     // MR-29: each refusal at receipt names the Action it answers (ids 1.. in push order).
     let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
     let answered: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.payload["action"].clone()).collect();
@@ -2102,6 +2105,30 @@ fn mr_16_a_switch_at_the_end_of_the_range_is_refused_with_its_id_and_the_next_on
     harness.step(2_030_000_000).unwrap();
     harness.mock.stop(StopMode::Orderly).unwrap();
     assert_eq!(switch_rows(&harness).iter().map(|row| (row["new_period"].clone(), row["outcome"].clone())).collect::<Vec<_>>(), [(serde_json::json!(1_000), serde_json::json!("applied"))]);
+}
+
+/// RM-16, RM-40, #95: a Stop whose bound `s + W` does not fit the transmit clock is refused with its Action id and the Run goes on. At 1 MS/s with `s = i64::MAX - 20 ms`
+/// the host window (10 ms) fits and a Replay stream's `W = 84.752 ms` does not.
+#[test]
+fn mr_25_a_replay_stop_whose_bound_does_not_fit_the_clock_is_refused() {
+    for (replay, refused) in [(true, 1usize), (false, 0)] {
+        let overrides: Vec<(&str, Value)> = if replay { vec![("replay", Value::Scalar(Scalar::Bool(true)))] } else { Vec::new() };
+        let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &overrides, &[], None);
+        harness.arm_start(2_000_000_000).unwrap();
+        harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
+        harness.step(i64::MAX - 20_000_000).unwrap();
+        let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        let rejected: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).collect();
+        assert_eq!(rejected.len(), refused, "replay {replay}: {events:?}");
+        if replay {
+            assert_eq!((rejected[0].payload["kind"].as_str(), rejected[0].payload["action"].as_u64()), (Some("stop"), Some(1)), "{:?}", rejected[0].payload);
+            assert_eq!(rejected[0].payload["reason"], "MR-25: the Stop's bound overflows the transmit clock");
+            // The Run goes on: the instant is taken again and the Provider's own stop ends it, not refused for the same reason.
+            harness.step(i64::MAX - 20_000_000).unwrap();
+            harness.mock.stop(StopMode::Orderly).unwrap();
+            assert!(harness.events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::COMMAND_REJECTED));
+        }
+    }
 }
 
 /// RM-16, MR-25 (#95): a Stop received where its bound does not fit the transmit clock (the in-flight window past it passes i64::MAX) is
@@ -5037,5 +5064,98 @@ fn mr_16_a_switch_at_the_open_repeat_s_next_sample_replaces_it() {
         assert_eq!(got, expected.iter().map(|(record, _)| *record).collect::<Vec<_>>(), "{case}: {records:?}");
         let rows = switch_rows(&harness);
         assert_eq!((rows.len(), rows[0]["boundary"].clone(), rows[0]["outcome"].clone()), (1, serde_json::json!(boundary), serde_json::json!("applied")), "{case}: {rows:?}");
+    }
+}
+
+/// RM-40, RM-13 (Sol S2): a Replay repeat whose upload cannot end before the transmit clock does is refused with its id and reserves nothing. On a 1.4 GHz root a 200 MS/s sample
+/// is 7 ticks, and 7 divides `i64::MAX`, so the last sample `k_max = i64::MAX / 7` is at exactly `i64::MAX`. At `i64::MAX - 7 ms` a two-sample repeat for `k_max` needs its upload
+/// (about 14.1 M ticks) and the issue lead (7 M), which pass the clock's end: a floor that saturated would judge it on time and book it, and a transmit value at the same instant
+/// would then find the stream busy.
+#[test]
+fn mr_16_a_replay_repeat_whose_earliest_start_does_not_fit_the_clock_is_refused_and_reserves_nothing() {
+    let mut harness = Harness::new_with_options(
+        "x3xx",
+        &[("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap()))],
+        &[("image", Value::List(vec![Scalar::from("xg")])), ("replay", Value::Scalar(Scalar::Bool(true)))],
+        &[],
+        None,
+        ExecutionClass::Simulation,
+        Rational::new(1_400_000_000, 1).unwrap(),
+        0,
+        "rx0",
+    )
+    .unwrap();
+    harness.arm_start(2_800_000_000).unwrap();
+    let domain = tx_domain(&harness);
+    let now = i64::MAX - 7_000_000;
+    harness.step(2_800_000_000).unwrap();
+    harness.actions.push(tx_action(domain, i64::MAX / 7, 2, true, LatePolicy::DropAndFlag));
+    harness.step(now).unwrap();
+    let rejected = |harness: &mut Harness| -> Vec<serde_json::Value> {
+        let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.payload.clone()).collect()
+    };
+    let refused = rejected(&mut harness);
+    assert_eq!(refused.len(), 1, "the impossible upload is refused, not booked: {refused:?}");
+    assert_eq!((refused[0]["kind"].as_str(), refused[0]["action"].as_u64()), (Some("tx_burst"), Some(1)), "{:?}", refused[0]);
+    harness.actions.push(update_action("radio.tx.c0.frequency_hz", Value::num(2.4e9).unwrap(), UpdateClass::Cold, None));
+    harness.step(now).unwrap();
+    assert!(rejected(&mut harness).is_empty(), "the transmit value is not refused as busy");
+}
+
+/// RM-40 (Sol S2, Neon round 2): a refused booking leaves the device link free. On the 1.4 GHz / 200 MS/s lattice of the test above, two transmit streams of device 0 share the link:
+/// at `i64::MAX - 21.7 M` ticks a 100 000-sample repeat on s0 for `k_max` needs 22 473 685 ticks (upload and lead) and is refused; a two-sample repeat on s1 needs 21 120 725 and
+/// its floor sample is `k_max - 82 753`, which it is on time for only if s0 reserved no link time (a saturating floor books s0 and holds the link until its upload ends).
+#[test]
+fn mr_16_a_refused_replay_repeat_leaves_the_device_link_free_for_the_next_stream() {
+    let mut harness = Harness::new_with_options(
+        "x3xx",
+        &[
+            ("radio.tx.c0.stream", eq(Scalar::from(0))),
+            ("radio.tx.c1.stream", eq(Scalar::from(1))),
+            ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap())),
+            ("radio.tx.s1.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap())),
+        ],
+        &[("image", Value::List(vec![Scalar::from("xg")])), ("replay", Value::Scalar(Scalar::Bool(true)))],
+        &[],
+        None,
+        ExecutionClass::Simulation,
+        Rational::new(1_400_000_000, 1).unwrap(),
+        0,
+        "rx0",
+    )
+    .unwrap();
+    harness.arm_start(2_800_000_000).unwrap();
+    let domain0 = tx_domain(&harness);
+    let domain1 = harness.clocks.sample_clock_records().iter().find(|record| record.stream() == Some(&rid("mock/tx/s1"))).unwrap().domain;
+    harness.step(2_800_000_000).unwrap();
+    let k_max = i64::MAX / 7;
+    harness.actions.push(tx_action(domain0, k_max, 100_000, true, LatePolicy::DropAndFlag));
+    let mut second = tx_action(domain1, k_max - 82_753, 2, true, LatePolicy::DropAndFlag);
+    if let Action::TxBurst { target, .. } = &mut second {
+        *target = tgt("mock/tx/s1");
+    }
+    harness.actions.push(second);
+    harness.step(i64::MAX - 21_700_000).unwrap();
+    let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+    let rejected: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.payload["action"].as_u64()).collect();
+    assert_eq!(rejected, [Some(1)], "only the first booking is refused: {events:?}");
+    assert!(events.iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::TIME_ERROR), "the second booking is on time: {events:?}");
+}
+
+/// RM-16, RM-40 (Sol S3): a Replay Stop has no host close margin, so one whose exclusive cut is exactly the last sample whose instant fits is taken. At 1 MS/s on a 1 GHz root
+/// (origin 0) `b = 9 223 372 036 854 775 000` is the last sample instant; a Stop at `b - W` (`W = 84.752 ms`) has its cut at `b` and fits, one a tick later does not, and the
+/// host's five-sample margin would refuse the first.
+#[test]
+fn mr_25_a_replay_stop_whose_cut_is_the_last_sample_that_fits_is_taken() {
+    let b = (i64::MAX / 1_000) * 1_000;
+    for (now, refused) in [(b - 84_752_000, 0usize), (b - 84_752_000 + 1, 1)] {
+        let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &[("replay", Value::Scalar(Scalar::Bool(true)))], &[], None);
+        harness.arm_start(2_000_000_000).unwrap();
+        harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
+        harness.step(now).unwrap();
+        let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        let rejected = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).count();
+        assert_eq!(rejected, refused, "Stop at b - W + {}: {events:?}", now - (b - 84_752_000));
     }
 }

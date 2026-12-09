@@ -97,7 +97,7 @@ fn rm_01_register_twice_is_refused() {
     ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).unwrap();
     assert!(ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).is_err());
 
-    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 31);
+    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 35);
     assert_eq!(kinds.kinds().len(), 9);
     assert_eq!(checks.run(&envelope_section(json!({"allowed_bands": "not a list"})), &BTreeMap::new(), &BTreeMap::new(), CheckStage::Validate,).len(), 1,);
 }
@@ -127,6 +127,10 @@ fn rm_04_the_key_table_is_exactly_the_declared_one() {
         ("radio.perf.rx_bytes_per_s", int, false, reject, none),
         ("radio.perf.tx_bytes_per_s", int, false, reject, none),
         ("radio.perf.wire_bytes_per_sample", int, false, reject, none),
+        ("radio.perf.tx_upload_bytes_per_s", int, false, reject, none),
+        ("radio.perf.tx_upload_fixed_ns", int, false, reject, none),
+        ("radio.timing.tx_stop_held_samples", int, false, reject, none),
+        ("radio.timing.tx_issue_lead_ns", int, false, reject, none),
         ("radio.rx.c.frequency_hz", num, true, reject, cold),
         ("radio.rx.c.gain_db", num, true, warn, cold),
         ("radio.rx.c.antenna", str_, false, reject, cold),
@@ -576,6 +580,21 @@ fn rm_22_payloads_round_trip() {
         TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: 0, target, resumes_at: None },
         json!({"cause": "late", "outcome": "late_at_device", "late_by_ns": 0, "target": target_json}),
     );
+}
+
+#[test]
+fn rm_22_late_radiated_and_the_device_cause_are_snake_case() {
+    // Replay (8c-1b): a late repeat the device radiated anyway is `late_radiated`; a DRAM underflow is `device`. The old values keep their spelling.
+    let target = TimePoint::new(ClockDomainId::UTC, 5);
+    assert_payload_round_trip(
+        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateRadiated, late_by_ns: 2, target, resumes_at: None },
+        json!({"cause": "late", "outcome": "late_radiated", "late_by_ns": 2, "target": serde_json::to_value(target).unwrap()}),
+    );
+    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Device, resumes_at: None }, json!({"cause": "device"}));
+    for (outcome, text) in [(TimeErrorOutcome::SendAsap, "send_asap"), (TimeErrorOutcome::Drop, "drop"), (TimeErrorOutcome::LateAtDevice, "late_at_device"), (TimeErrorOutcome::Refused, "refused")] {
+        assert_eq!(serde_json::to_value(outcome).unwrap(), json!(text));
+    }
+    assert_eq!(serde_json::to_value(TxUnderflowCause::Starved).unwrap(), json!("starved"));
 }
 
 #[test]

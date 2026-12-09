@@ -810,7 +810,7 @@ pub fn run_stage(device: Arc<dyn Device>, plan: &MeasurementPlan, stage: &Stage,
     let dir = common::TempDir::new();
     let doc = stage_profile(&*device, &dir, stage);
     let binding = radio_binding(&doc)?;
-    let described = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms())?;
+    let described = description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN)?;
     let link_gbps = doc["bindings"]["radio"]["selector"]["link_gbps"][0].as_i64().unwrap_or(10);
     let performance = candidate_performance(&described.performance, link_gbps);
     let (waveform_bytes, waveform) = common::transmit_waveform(plan.tx_waveform_samples);

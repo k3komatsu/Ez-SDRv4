@@ -4323,7 +4323,7 @@ mod tests {
             (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0"), Scalar::from("0:B:ubx:0")])),
         ]);
         let layout = ezsdr_radio::channels::from_selector(&selector).unwrap();
-        ezsdr_radio::channels::Description::new(&layout, 2_000, &crate::profile::terms())
+        ezsdr_radio::channels::Description::new(&layout, 2_000)
     }
 
     #[test]

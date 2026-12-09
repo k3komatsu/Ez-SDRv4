@@ -1041,7 +1041,7 @@ fn measurement_fake_rehearsal_round_trips_and_only_fails_source() {
     let dir = TempDir::new();
     let doc = bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false);
     let binding = measurement::radio_binding(&doc).unwrap();
-    let uhd = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+    let uhd = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
     let condition = ezsdr_radio::measurement::Condition {
         id: "txrx".to_owned(),
         streams: vec![measurement::stream_condition(ezsdr_kernel::stream::Direction::Rx, 0, vec![0], 1e6), measurement::stream_condition(ezsdr_kernel::stream::Direction::Tx, 0, vec![0], 1e6)],
@@ -1080,7 +1080,7 @@ fn provider_measurement_groups_fake_rehearsal_round_trips_without_claiming_measu
     let dir = TempDir::new();
     let doc = bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false);
     let binding = measurement::radio_binding(&doc).unwrap();
-    let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+    let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
     let mut group = measurement::MeasurementGroup::default();
     for (name, measure, keys) in measurement::provider_groups() {
         let supplied = measure(device.clone(), &plan).unwrap();
@@ -1264,7 +1264,7 @@ fn raw_group_fixture(config: FakeConfig) -> (Arc<FakeDevice>, ezsdr_radio::chann
     let dir = TempDir::new();
     let doc = bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false);
     let binding = measurement::radio_binding(&doc).unwrap();
-    let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+    let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
     (device, description, measurement::MeasurementPlan::rehearsal())
 }
 
@@ -1629,7 +1629,7 @@ fn measurement_defaults_restoration_stops_at_the_first_apply_error() {
     let dir = TempDir::new();
     let doc = bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false);
     let binding = measurement::radio_binding(&doc).unwrap();
-    let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+    let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
     let calls_before = device.calls().len();
     let raw = measurement::RawGroup::with_limit(Wall::from_secs(60));
 
@@ -2226,7 +2226,7 @@ fn ur_12_every_advertised_rate_is_accepted() {
         (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0"), Scalar::from("0:B:ubx:0")])),
     ]);
     let layout = ezsdr_radio::channels::from_selector(&selector).unwrap();
-    let description = ezsdr_radio::channels::Description::new(&layout, 2_000, &ezsdr_radio_uhd::profile::terms());
+    let description = ezsdr_radio::channels::Description::new(&layout, 2_000);
     let ezsdr_radio::device::Grid::Values(rates) = description.rates else { panic!("a Values grid") };
     assert_eq!(rates.len(), 639);
     for rate in &rates {
@@ -9711,7 +9711,7 @@ fn rehearse_two_channel_group(dir: &str, tags: &[&str], one_rate: bool, capacity
         let group = if dir == "rx" { measurement::measure_rx_throughput(device.clone(), &plan) } else { measurement::measure_tx_throughput(device.clone(), &plan) }.unwrap();
         let tmp = TempDir::new();
         let binding = measurement::radio_binding(&bench_profile(&*device, &tmp, json!({}), bench_envelope(&*device), false)).unwrap();
-        let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         (group, description, binding)
     });
     assert_eq!((description.rx.len(), description.tx.len()), (2, 2));
@@ -9957,7 +9957,7 @@ fn a_named_layout_element_has_its_boards_frequency_and_description() {
         assert_eq!((channel_hz(&*device, Dir::Tx, 0), channel_hz(&*device, Dir::Tx, 1), channel_hz(&*device, Dir::Rx, 1)), (1e9, 2.45e9, 2.45e9));
         let doc = bench_profile(&*device, &dir, json!({}), json!({}), false);
         let binding = measurement::radio_binding(&doc).unwrap();
-        measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
     });
 }
 
@@ -9978,7 +9978,7 @@ fn an_installed_selector_keeps_its_layout_and_gives_each_channel_its_own_band() 
         assert_eq!((&selector["image"], &selector["links"], &selector["link_gbps"]), (&json!(["xg"]), &json!([2]), &json!([10])));
         // The Provider's own parse accepts it (RM-28), where a scalar `image` or a two-element `link_gbps` would be refused.
         let binding = measurement::radio_binding(&doc).unwrap();
-        measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).unwrap();
+        measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         assert_eq!(selector["args"], json!([ARGS]), "the device's args are not the selector's to change");
         assert_eq!((channel_hz(&*device, Dir::Tx, 0), channel_hz(&*device, Dir::Tx, 1)), (1e9, 2.45e9));
         assert_eq!(

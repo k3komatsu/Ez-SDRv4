@@ -262,6 +262,24 @@ class EasyApi(unittest.TestCase):
             self.assertEqual(raised.exception.event["kind"], "radio.COMMAND_REJECTED")
         self.assertEqual([entry["action"].get("verb") for entry in sdr.manifest["action_log"]].count("start_repeat"), 1, "no second burst is logged")
 
+    def test_ea_16_a_replay_radio_refuses_an_odd_repeat_and_a_switch_with_rejected(self) -> None:
+        # 8c-1 (EA-16, RM-13): on a Replay radio (the Mock's `replay` selector key) an odd-length repeat and a switch are refused by the Provider with the Action's id, so the
+        # call raises `Rejected` carrying the reason; the Session goes on and the next, even repeat is taken.
+        profile = self.default_profile()
+        profile["bindings"]["radio"]["selector"]["replay"] = True
+        with self.connect(profile, tx={0: [0]}) as sdr:
+            with self.assertRaises(ezsdr.Rejected) as raised:
+                sdr.tx.repeat(ramp(1001))
+            event = raised.exception.event
+            self.assertEqual(event["kind"], "radio.COMMAND_REJECTED")
+            self.assertIn(event["payload"]["action"], raised.exception.entry["outcome"]["dispatched"])
+            self.assertIn("alignment of 2 samples", event["payload"]["reason"])
+            sdr.tx.repeat(ramp(1000))
+            sdr.sleep(0.05)
+            with self.assertRaises(ezsdr.Rejected) as raised:
+                sdr.tx.switch(ramp(1000))
+            self.assertIn("does not switch a repeat", raised.exception.event["payload"]["reason"])
+
     def test_ea_16_a_transmit_value_on_an_empty_stream_is_used_by_the_next_repeat(self) -> None:
         # S1 (EA-16, RM-21): after a repeat stops and its in-flight window passes, a transmit value is taken and the next repeat radiates it.
         x = ramp()

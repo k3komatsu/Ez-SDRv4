@@ -337,7 +337,7 @@ impl UhdRadio {
         if mcr != MASTER_CLOCK_HZ {
             return Err(rejected(format!("UR-5: profile {} needs a 200 MHz master clock; the device runs at {mcr} Hz", x3xx::PROFILE)));
         }
-        let description = channels::Description::new(&layout, block_len, &profile::terms());
+        let description = channels::Description::new(&layout, block_len);
         let channels::Layout::X3xx { rx, tx, .. } = &layout else { unreachable!("UR-5: a UHD binding's layout is x3xx") };
         // UR-5, H1, H2: each device's channel map is set from the layout — one call per direction with elements of that device, `<slot>:<front end>` in logical order — before the
         // channels and front ends are read; a direction a device has no element in keeps its map, and a device no element names sets none and is admitted (a reference-only source).
@@ -1563,7 +1563,7 @@ mod tests {
             (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
         ]);
         let layout = ezsdr_radio::channels::from_selector(&selector).unwrap();
-        ezsdr_radio::channels::Description::new(&layout, 2_000, &crate::profile::terms())
+        ezsdr_radio::channels::Description::new(&layout, 2_000)
     }
 
     /// A `FakeDevice` whose first receive call of stream 0 finds the device lost (P1b): that

@@ -1,7 +1,6 @@
 //! The documentation audit's D3: from one selector, MockRadio and the UHD Module describe
 //! one device alike, because both build their description with `ezsdr_radio::channels`
-//! (design 33 D5). Board-derived values, and every comparable value but the repeat pair: the
-//! two Providers differ by design in their repeat constraints only, which are not the board's.
+//! (design 33 D5). Board-derived values and every comparable value, the repeat pair included: since 8c-1b both Providers declare a host radio's repeat limits (RM-29).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -245,9 +244,10 @@ fn d3_the_layout_is_a_node_id_of_neither_provider() {
 }
 
 /// Stage 4a (proposal §6.3): the Vocabulary's one set of values reaches both Providers. For every selector and every key whose measurement rule
-/// compares it, the two Providers' profile values are equal except the repeat pair (Replay's size and alignment against the host stream's).
+/// compares it, the two Providers' profile values are equal, the repeat pair and, for a Replay selector, the four Replay keys included. A Replay selector pins the equal key
+/// sets only: both Providers build the description from the one layout, and real parity of a Replay radio is 8c-2c's.
 #[test]
-fn d3_the_two_providers_share_every_comparable_value_but_the_repeat_pair() {
+fn d3_the_two_providers_share_every_comparable_value() {
     let elements = |board: &str| vec![format!("0:A:{board}:0"), format!("0:B:{board}:0")];
     let with = |mut selector: BTreeMap<Ident, Value>, extra: &[(&str, Value)]| {
         for (key, value) in extra {
@@ -261,16 +261,30 @@ fn d3_the_two_providers_share_every_comparable_value_but_the_repeat_pair() {
         with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("link_gbps", Value::List(vec![Scalar::Int(10)]))]),
         with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("image", Value::List(vec![Scalar::from("xg")]))]),
         ezsdr_acceptance::layout::x3xx_selector(&elements("cbx")[..1], &elements("cbx")[..1]),
+        with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("replay", Value::Scalar(Scalar::Bool(true)))]),
     ];
     for selector in selectors {
         let layout = channels::from_selector(&selector).unwrap();
-        let mock = Description::new(&layout, ezsdr_mock_radio::BLOCK_LEN, &ezsdr_mock_radio::Profile::terms());
-        let uhd = Description::new(&layout, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms());
+        let mock = Description::new(&layout, ezsdr_mock_radio::BLOCK_LEN);
+        let uhd = Description::new(&layout, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN);
         let (mock, uhd) = (measurement::profile_values(&mock), measurement::profile_values(&uhd));
         assert_eq!(mock.keys().collect::<Vec<_>>(), uhd.keys().collect::<Vec<_>>());
         let differing: Vec<_> = mock.iter().filter(|(key, value)| measurement::rule(key.as_str()) != Some(Rule::NotCompared) && uhd[*key] != **value).map(|(key, _)| key.as_str().to_owned()).collect();
-        assert_eq!(differing, ["radio.tx.repeat_align_samples", "radio.tx.repeat_max_samples"], "{selector:?}");
+        assert!(differing.is_empty(), "{selector:?}: {differing:?}");
     }
+}
+
+/// `replay` is a selector key of the Vocabulary's layout reader (RM-28): MockRadio carries it since 8c-1c (MR-2, MR-43), the UHD Module not yet (8c-2b) and refuses it by name,
+/// as it refuses any key it does not read (UR-5). 8c-2b replaces the UHD half of this test.
+#[test]
+fn d3_the_uhd_module_refuses_the_replay_key_until_it_carries_it() {
+    let elements = vec!["0:A:ubx:0".to_owned()];
+    let mut selector = ezsdr_acceptance::layout::x3xx_selector(&elements, &elements);
+    selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["UBX"], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
+    let uhd = UhdRadio::from_binding(&uhd_binding(selector.clone()), ezsdr_radio_uhd::Bundle::one(device)).err().expect("the UHD Module refuses `replay`");
+    assert!(uhd.to_string().contains("replay"), "{uhd}");
+    assert!(MockRadio::from_binding(&mock_binding(selector)).is_ok(), "MockRadio takes `replay`");
 }
 
 /// Stage 4a: one 10 GbE link carries 800 MB/s a direction on both Providers: one channel at 200 MS/s and two of 100 MS/s are admitted, and

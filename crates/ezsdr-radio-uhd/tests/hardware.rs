@@ -2449,7 +2449,7 @@ fn hw_measurements_record() {
         let dir = TempDir::new();
         let doc = bench_profile(&*device, &dir, serde_json::json!({}), bench_envelope(&*device), false);
         let binding = measurement::radio_binding(&doc).expect("the bench profile's radio binding");
-        let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).expect("the bound X3xx layout");
+        let description = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).expect("the bound X3xx layout");
         let identity = (device.describe(), device.serial().expect("the device's serial before the measurement groups"));
         (binding, description, identity)
     }));
@@ -2672,7 +2672,7 @@ fn hw_tx200_hot_path_probe() {
     let dir = TempDir::new();
     let doc = bench_profile(&*device, &dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
     let binding = measurement::radio_binding(&doc).expect("the bench profile's radio binding");
-    let described = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).expect("the bound layout");
+    let described = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).expect("the bound layout");
     let wire_bytes = u64::try_from(described.performance.wire_bytes_per_sample).expect("wire bytes per sample is positive");
     let stage = measurement::Stage { id: "tx200-single".to_owned(), family: "tx200", rx: Vec::new(), tx: vec![measurement::StreamPlan { channels: vec![0], rate_hz: 200_000_000 }] };
     let lengths = tx200_lengths();
@@ -2727,7 +2727,7 @@ fn hw_iii_load_200msps() {
     let dir = TempDir::new();
     let doc = bench_profile(&*device, &dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
     let binding = measurement::radio_binding(&doc).expect("the bench profile's radio binding");
-    let described = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).expect("the bound layout");
+    let described = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).expect("the bound layout");
     let wire_bytes = u64::try_from(described.performance.wire_bytes_per_sample).expect("wire bytes per sample is positive");
     let channel = |rate_hz: u64| measurement::StreamPlan { channels: vec![0], rate_hz };
     let rx = measurement::Stage { id: "load200-rx".to_owned(), family: "load200", rx: vec![channel(200_000_000)], tx: Vec::new() };
@@ -4093,7 +4093,7 @@ fn hw_s2_throughput_repeats() {
         let dir = TempDir::new();
         let doc = bench_profile(&*device, &dir, Json::Object(Default::default()), Json::Object(Default::default()), false);
         let binding = measurement::radio_binding(&doc).expect("the bench profile's radio binding");
-        let described = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN, &ezsdr_radio_uhd::profile::terms()).expect("the bound layout");
+        let described = measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).expect("the bound layout");
         let wire_bytes = u64::try_from(described.performance.wire_bytes_per_sample).expect("wire bytes per sample is positive");
         let run = common::s4bench::s2_run(&cells, |stage| measurement::run_stage(device.clone(), &plan, stage, wire_bytes), || guard.latched());
         for line in common::s4bench::s2_decisions(&run, seconds) {

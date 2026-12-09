@@ -11,7 +11,7 @@ use ezsdr_kernel::policy::EventKindRegistry;
 use ezsdr_kernel::spec::{CapabilityValue, CoercionPolicy, Constraint, Ident, Key, Namespace, Scalar, Value, ValueKind};
 use ezsdr_radio::channels::{self, Description, Layout};
 use ezsdr_radio::device::Grid;
-use ezsdr_radio::x3xx::{self, FrontEnd, Image, ProviderTerms, Slot};
+use ezsdr_radio::x3xx::{self, FrontEnd, Image, Slot};
 use ezsdr_radio::{RfEnvelopeCheck, keys};
 use serde_json::{Value as JsonValue, json};
 
@@ -44,13 +44,9 @@ fn layout_selector(rx: &[&str], tx: &[&str]) -> BTreeMap<Ident, Value> {
     selector(&[("master_clock_hz", ints(&[200_000_000])), ("image", strings(&["xg"])), ("links", ints(&[2])), ("link_gbps", ints(&[10])), ("rx", strings(rx)), ("tx", strings(tx))])
 }
 
-fn terms() -> ProviderTerms {
-    ProviderTerms { repeat_max_samples: 268_435_456, repeat_align_samples: 2 }
-}
-
 fn description_of(rx: &[&str], tx: &[&str]) -> Description {
     let layout = channels::from_selector(&layout_selector(rx, tx)).unwrap();
-    Description::new(&layout, 2_000, &terms())
+    Description::new(&layout, 2_000)
 }
 
 /// The owner's mixed layout: a UBX in slot A, two BasicRX channels and an LFTX in slot B.
@@ -59,7 +55,7 @@ fn owner_layout() -> Layout {
 }
 
 fn owner_description() -> Description {
-    Description::new(&owner_layout(), 2_000, &terms())
+    Description::new(&owner_layout(), 2_000)
 }
 
 fn eq_num(value: f64) -> Constraint {
@@ -198,7 +194,7 @@ fn rm_28_a_selector_name_does_not_change_the_layout() {
         let plain = channels::from_selector(&layout_selector(rx, tx)).unwrap();
         let named = channels::from_selector(&layout_selector(named_rx, named_tx)).unwrap();
         assert_eq!(plain, named, "a name is no part of the layout: {named_rx:?}");
-        assert_eq!(Description::new(&plain, 2_000, &terms()), Description::new(&named, 2_000, &terms()));
+        assert_eq!(Description::new(&plain, 2_000), Description::new(&named, 2_000));
         let read = channels::names_of(&layout_selector(named_rx, named_tx)).unwrap();
         assert_eq!((read.rx, read.tx), (names(rx_names), names(tx_names)), "the number of a name is its position among all the entries");
         assert_eq!(channels::names_of(&layout_selector(rx, tx)).unwrap().rx, vec![None; rx.len()]);
@@ -245,8 +241,8 @@ fn rm_28_a_number_is_a_canonical_ascii_decimal() {
 
 #[test]
 fn rm_28_the_layout_analysis_cases() {
-    let Layout::X3xx { master_clock_hz, image, links, link_gbps, rx, tx } = owner_layout() else { panic!("an x3xx layout") };
-    assert_eq!((master_clock_hz, image, links, link_gbps), (200_000_000, Image::Xg, 2, 10));
+    let Layout::X3xx { master_clock_hz, image, links, link_gbps, replay, rx, tx } = owner_layout() else { panic!("an x3xx layout") };
+    assert_eq!((master_clock_hz, image, links, link_gbps, replay), (200_000_000, Image::Xg, 2, 10, false));
     assert_eq!(rx.len(), 3);
     assert_eq!(tx.len(), 2);
     assert_eq!((rx[0].slot, rx[0].front_end, rx[0].frontend), (Slot::A, FrontEnd::Ubx, 0));
@@ -325,11 +321,11 @@ fn rm_28_the_layout_analysis_cases() {
 
     // An absent `link_gbps` follows the image: the HG's port 0 is 1 GbE, the XG's 10.
     let minimal = selector(&[("rx", strings(&["0:B:basic_rx:0"])), ("tx", strings(&[]))]);
-    let description = Description::new(&channels::from_selector(&minimal).unwrap(), 2_000, &terms());
+    let description = Description::new(&channels::from_selector(&minimal).unwrap(), 2_000);
     assert_eq!(description.performance.rx_bytes_per_s, 100_000_000);
     let mut xg = minimal.clone();
     xg.insert(ident("image"), strings(&["xg"]));
-    let description = Description::new(&channels::from_selector(&xg).unwrap(), 2_000, &terms());
+    let description = Description::new(&channels::from_selector(&xg).unwrap(), 2_000);
     assert_eq!(description.performance.rx_bytes_per_s, 800_000_000);
 
     // The `ideal` layout: channel counts, 1 receive and 0 transmit by default.
@@ -427,7 +423,7 @@ fn rm_28_a_direction_holds_at_most_64_channels() {
 
 /// The description of a layout over two timekeepers with the shared lists given.
 fn description_over_two(rx: &[&str], tx: &[&str], shared: &[(&str, Value)]) -> Description {
-    Description::new(&channels::from_selector_with(&many(rx, tx, shared), 2).unwrap(), 2_000, &terms())
+    Description::new(&channels::from_selector_with(&many(rx, tx, shared), 2).unwrap(), 2_000)
 }
 
 #[test]
@@ -591,7 +587,7 @@ fn rm_29_the_layout_description_builds_the_stream_tree() {
 #[test]
 fn rm_29_the_ideal_layout_builds_its_tree_and_defaults() {
     let layout = channels::ideal_from_selector(&selector(&[("rx", Value::from(3_i64)), ("tx", Value::from(1_i64))])).unwrap();
-    let description = Description::new(&layout, 2_000, &terms());
+    let description = Description::new(&layout, 2_000);
     let id = ResourceId::parse("dev").unwrap();
     let tree = description.tree(&id, MemoryDomainId::local(7));
 
@@ -678,7 +674,7 @@ fn rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value() {
     let report = near_integer.coerce(&id, &request(&[("radio.rx.s0.sample_rate_hz", Constraint::Range { min: Some(num(1_000_000.000_000_1)), max: Some(num(1_000_000.0)) })])).unwrap();
     assert!(report.rejected.is_empty(), "a `Num` bound within the tolerance admits it: {report:?}");
     // `ideal` takes whole hertz: a rate a hair off one is that hertz, half a hertz and 1e-9 off are refused.
-    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000, &terms());
+    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000);
     let ask = |value: f64| ideal.coerce(&id, &request(&[("radio.rx.s0.sample_rate_hz", eq_num(value))])).unwrap();
     let report = ask(1_000_000.0 * (1.0 + 1e-13));
     assert!(report.rejected.is_empty() && report.coercions.is_empty(), "{report:?}");
@@ -1060,7 +1056,7 @@ fn rm_32_throughput_cases() {
 fn s4a_many_channels_on_one_stream_fill_one_10gbe_link_and_no_more() {
     let rx = ["0:A:basic_rx:0", "0:A:basic_rx:1", "0:B:basic_rx:0", "0:B:basic_rx:1"];
     let tx = ["0:A:basic_tx:0", "0:B:basic_tx:0"];
-    let description = Description::new(&channels::from_selector(&layout_selector(&rx, &tx)).unwrap(), 2_000, &terms());
+    let description = Description::new(&channels::from_selector(&layout_selector(&rx, &tx)).unwrap(), 2_000);
     let id = ResourceId::parse("dev").unwrap();
     let ask = |direction: &str, count: usize, rate: f64| {
         let mut pairs: Vec<(String, Constraint)> = (0..count).map(|c| (format!("radio.{direction}.c{c}.stream"), eq_int(0))).collect();
@@ -1191,7 +1187,7 @@ fn rm_8_a_transmit_rate_below_one_msps_is_rejected_on_x3xx() {
     assert_eq!(value_of(&report, rx), Value::from(num(500_000.0)));
     assert!(report.coercions.is_empty());
     // `ideal` is unchanged: every integer hertz, transmit included.
-    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000, &terms());
+    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000);
     let report = ideal.coerce(&id, &request(&[(tx, eq_num(500_000.0))])).unwrap();
     assert_eq!(value_of(&report, tx), Value::from(num(500_000.0)));
 }
@@ -1201,11 +1197,11 @@ fn rm_04_a_layout_s_counts_are_the_description_s_channels_in_each_direction() {
     // The server checks an `initial` against `Layout::counts` before a device opens; the Provider declares its streams from the Description built of the same layout.
     let owner = owner_layout();
     assert_eq!(owner.counts(), (3, 2));
-    let description = Description::new(&owner, 2_000, &terms());
+    let description = Description::new(&owner, 2_000);
     assert_eq!((description.rx.len(), description.tx.len()), owner.counts());
     let ideal = Layout::Ideal { rx: 2, tx: 5 };
     assert_eq!(ideal.counts(), (2, 5));
-    let description = Description::new(&ideal, 2_000, &terms());
+    let description = Description::new(&ideal, 2_000);
     assert_eq!((description.rx.len(), description.tx.len()), ideal.counts());
 }
 
@@ -1213,7 +1209,7 @@ fn rm_04_a_layout_s_counts_are_the_description_s_channels_in_each_direction() {
 fn n74_s2_the_tree_declares_both_views() {
     // RM-2, RM-29: every receive stream has two ports in order, `rx<k>` (cf32) then `rx<k>_sc16` (sc16), all outbound; a layout with no receive stream has none; no stream child has a port.
     let layout = channels::ideal_from_selector(&selector(&[("rx", Value::from(3_i64)), ("tx", Value::from(1_i64))])).unwrap();
-    let tree = Description::new(&layout, 2_000, &terms()).tree(&ResourceId::parse("dev").unwrap(), MemoryDomainId::local(7));
+    let tree = Description::new(&layout, 2_000).tree(&ResourceId::parse("dev").unwrap(), MemoryDomainId::local(7));
     let ports: Vec<(&str, &str)> = tree.ports.iter().map(|port| (port.name.as_str(), port.contract.as_str())).collect();
     assert_eq!(
         ports,
@@ -1229,7 +1225,7 @@ fn n74_s2_the_tree_declares_both_views() {
     assert!(tree.ports.iter().all(|port| port.direction == ezsdr_kernel::contract::PortDirection::Out));
     assert!(tree.children.iter().all(|child| child.ports.is_empty()));
     let transmit_only = channels::ideal_from_selector(&selector(&[("rx", Value::from(0_i64)), ("tx", Value::from(2_i64))])).unwrap();
-    assert!(Description::new(&transmit_only, 2_000, &terms()).tree(&ResourceId::parse("dev").unwrap(), MemoryDomainId::local(7)).ports.is_empty());
+    assert!(Description::new(&transmit_only, 2_000).tree(&ResourceId::parse("dev").unwrap(), MemoryDomainId::local(7)).ports.is_empty());
 }
 
 #[test]
@@ -1260,4 +1256,134 @@ fn n74_s2_each_view_has_its_contract_and_bytes_per_sample() {
     use channels::RxView;
     assert_eq!((RxView::Cf32.contract().as_str(), RxView::Cf32.bytes_per_sample()), ("ezsdr.stream.cf32", 8));
     assert_eq!((RxView::Sc16.contract().as_str(), RxView::Sc16.bytes_per_sample()), ("ezsdr.stream.sc16", 4));
+}
+
+// ---- 8c-1b: the Replay radio's description (RM-28, RM-29, RM-32, RM-40) ----
+
+fn replay_on() -> (&'static str, Value) {
+    ("replay", Value::Scalar(Scalar::Bool(true)))
+}
+
+/// One timekeeper's description with `replay` on (10 GbE) or as given.
+fn replay_description(rx: &[&str], tx: &[&str], shared: &[(&str, Value)]) -> Description {
+    let mut all = vec![replay_on(), ("link_gbps", ints(&[10]))];
+    all.extend(shared.iter().cloned());
+    Description::new(&channels::from_selector(&many(rx, tx, &all)).unwrap(), 2_000)
+}
+
+fn capability_int(description: &Description, name: &str) -> Option<i64> {
+    let tree = description.tree(&ResourceId::parse("dev").unwrap(), MemoryDomainId::local(7));
+    match tree.capabilities.get(&key(name))? {
+        CapabilityValue::One { value: Scalar::Int(value) } => Some(*value),
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+const REPLAY_KEYS: [&str; 4] = ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"];
+
+#[test]
+fn rm_28_the_replay_selector_key() {
+    let layout = |extra: &[(&str, Value)]| channels::from_selector(&many(&["0:A:ubx:0"], &["0:A:ubx:0"], extra));
+    let replay = |layout: Layout| match layout {
+        Layout::X3xx { replay, .. } => replay,
+        other => panic!("{other:?}"),
+    };
+    assert!(!replay(layout(&[]).unwrap()), "absent is off");
+    assert!(!replay(layout(&[("replay", Value::Scalar(Scalar::Bool(false)))]).unwrap()));
+    assert!(replay(layout(&[replay_on()]).unwrap()));
+    // A non-Bool is refused naming the key; a list is not per timekeeper (the key is radio-wide).
+    for bad in [Value::from("yes"), Value::from(1_i64), Value::List(vec![Scalar::Bool(true)])] {
+        let refusal = layout(&[("replay", bad.clone())]).unwrap_err();
+        assert!(refusal.contains("`replay`") && refusal.contains("Bool"), "{bad:?}: {refusal}");
+    }
+    let two = many(&["0:A:ubx:0", "1:A:ubx:0"], &["0:A:ubx:0", "1:A:ubx:0"], &[replay_on()]);
+    assert!(replay(channels::from_selector_with(&two, 2).unwrap()));
+}
+
+#[test]
+fn rm_29_a_replay_description_declares_its_share_and_values() {
+    // One transmit channel: the whole share, 268_427_264 samples; its alignment is a DRAM word, 2.
+    let one = replay_description(&["0:A:ubx:0"], &["0:A:ubx:0"], &[]);
+    assert_eq!((one.repeat_max_samples, one.repeat_align_samples), (268_427_264, 2));
+    assert_eq!(one.replay, Some(x3xx::replay_terms(10)));
+    for (name, value) in REPLAY_KEYS.iter().zip([380_000_000, 10_000_000, 74_752, 5_000_000]) {
+        assert_eq!(capability_int(&one, name), Some(value), "{name}");
+    }
+    assert_eq!(capability_int(&one, "radio.tx.repeat_max_samples"), Some(268_427_264));
+    assert_eq!(capability_int(&one, "radio.tx.repeat_align_samples"), Some(2));
+    // The envelope carries the same four values, written by the key's field name (O2).
+    let envelope = serde_json::to_value(one.envelope()).unwrap();
+    assert_eq!(envelope["replay"], json!({"tx_upload_bytes_per_s": 380_000_000, "tx_upload_fixed_ns": 10_000_000, "tx_stop_held_samples": 74_752, "tx_issue_lead_ns": 5_000_000}));
+    assert_eq!(one.timing, x3xx::timing(), "the five timing values and the performance are the host's");
+    assert_eq!(one.performance, x3xx::performance(10));
+    // Two transmit channels split the memory: 134_213_632 each.
+    let two = replay_description(&["0:A:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"], &[]);
+    assert_eq!(two.repeat_max_samples, 134_213_632);
+    // Two timekeepers with one and two transmit channels: the minimum, one radio.
+    let mixed = Description::new(&channels::from_selector_with(&many(&[], &["0:A:ubx:0", "1:A:ubx:0", "1:B:ubx:0"], &[replay_on()]), 2).unwrap(), 2_000);
+    assert_eq!(mixed.repeat_max_samples, 134_213_632);
+    // 1 GbE: the slower link's terms.
+    let slow = replay_description(&["0:A:ubx:0"], &["0:A:ubx:0"], &[("link_gbps", ints(&[1]))]);
+    assert_eq!(slow.replay, Some(x3xx::replay_terms(1)));
+    assert_eq!(capability_int(&slow, "radio.perf.tx_upload_bytes_per_s"), Some(95_000_000));
+    assert_eq!(capability_int(&slow, "radio.perf.tx_upload_fixed_ns"), Some(15_000_000));
+
+    // A host radio (replay off): 4_294_967_295 / 1 and none of the four keys, and its envelope has no `replay` member.
+    let host = description_of(&["0:A:ubx:0"], &["0:A:ubx:0"]);
+    assert_eq!((host.repeat_max_samples, host.repeat_align_samples), (4_294_967_295, 1));
+    assert_eq!(host.replay, None);
+    for name in REPLAY_KEYS {
+        assert_eq!(capability_int(&host, name), None, "{name}");
+    }
+    assert!(serde_json::to_value(host.envelope()).unwrap().get("replay").is_none());
+    // `ideal` is unchanged.
+    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000);
+    assert_eq!((ideal.repeat_max_samples, ideal.repeat_align_samples, ideal.replay), (4_294_967_295, 1, None));
+}
+
+#[test]
+fn rm_29_zero_tx_layouts() {
+    let host = description_of(&["0:A:ubx:0"], &[]);
+    // `replay: true` with no transmit channel: no share, no keys, no refusal, a host radio's values.
+    let rx_only = replay_description(&["0:A:ubx:0"], &[], &[]);
+    assert_eq!(rx_only.replay, None);
+    assert_eq!((rx_only.repeat_max_samples, rx_only.repeat_align_samples), (4_294_967_295, 1));
+    for name in REPLAY_KEYS {
+        assert_eq!(capability_int(&rx_only, name), None, "{name}");
+    }
+    assert_eq!(rx_only, host);
+    // Two devices, transmit on one only: that device's share (one channel: 268_427_264; two: 134_213_632).
+    let over_two = |rx: &[&str], tx: &[&str]| Description::new(&channels::from_selector_with(&many(rx, tx, &[replay_on()]), 2).unwrap(), 2_000);
+    let one_side = over_two(&["0:A:ubx:0", "1:A:ubx:0"], &["1:A:ubx:0"]);
+    assert_eq!((one_side.repeat_max_samples, one_side.replay.is_some()), (268_427_264, true));
+    assert_eq!(over_two(&["0:A:ubx:0", "1:A:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"]).repeat_max_samples, 134_213_632);
+    // Two devices, transmit on neither: as RX-only.
+    let neither = over_two(&["0:A:ubx:0", "1:A:ubx:0"], &[]);
+    assert_eq!((neither.replay, neither.repeat_max_samples, neither.repeat_align_samples), (None, 4_294_967_295, 1));
+}
+
+#[test]
+fn rm_32_a_replay_radios_transmit_is_not_counted_and_its_receive_is() {
+    let id = ResourceId::parse("dev").unwrap();
+    let both = ["0:A:ubx:0", "0:B:ubx:0"];
+    let two_at_200 =
+        [("radio.tx.c0.stream", eq_int(0)), ("radio.tx.c1.stream", eq_int(1)), ("radio.tx.s0.sample_rate_hz", eq_num(200_000_000.0)), ("radio.tx.s1.sample_rate_hz", eq_num(200_000_000.0))];
+    let pairs = |p: &[(&str, Constraint)]| request(p);
+    // Replay: two transmit streams at 200 MS/s are 1.6 GB/s and are admitted; the same host radio refuses them.
+    let replay = replay_description(&both, &both, &[]);
+    assert!(replay.coerce(&id, &pairs(&two_at_200)).unwrap().rejected.is_empty());
+    let host = description_of(&both, &both);
+    let report = host.coerce(&id, &pairs(&two_at_200)).unwrap();
+    assert!(report.rejected.iter().any(|r| r.reason.starts_with("RM-32: ")), "{:?}", report.rejected);
+    // Receive is still counted on a Replay radio: two receive streams at 200 MS/s are refused.
+    let two_rx = [("radio.rx.c0.stream", eq_int(0)), ("radio.rx.c1.stream", eq_int(1)), ("radio.rx.s0.sample_rate_hz", eq_num(200_000_000.0)), ("radio.rx.s1.sample_rate_hz", eq_num(200_000_000.0))];
+    for description in [&replay, &host] {
+        assert!(description.coerce(&id, &pairs(&two_rx)).unwrap().rejected.iter().any(|r| r.reason.starts_with("RM-32: ")));
+    }
+    // 1 GbE Replay: transmit 2 x 200 MS/s admitted; receive over 25 MS/s refused (100 MB/s / 4 B).
+    let slow = replay_description(&both, &both, &[("link_gbps", ints(&[1]))]);
+    assert!(slow.coerce(&id, &pairs(&two_at_200)).unwrap().rejected.is_empty());
+    let rx_at = |rate: f64| pairs(&[("radio.rx.c0.stream", eq_int(0)), ("radio.rx.s0.sample_rate_hz", eq_num(rate))]);
+    assert!(slow.coerce(&id, &rx_at(25_000_000.0)).unwrap().rejected.is_empty());
+    assert!(!slow.coerce(&id, &rx_at(50_000_000.0)).unwrap().rejected.is_empty());
 }

@@ -1123,19 +1123,22 @@ pub struct Bookings {
     chains: Vec<Chain>,
     region: Option<(i64, i64)>,
     pending: Option<Switch>,
+    /// The switch [`Bookings::settle_unresolved`] applied that a Stop was holding: a later loss before its boundary revisits it ([`Bookings::halt_at`]).
+    early: Option<Switch>,
     settled: Vec<Settled>,
 }
 
 impl Bookings {
     /// A record whose stream's rate is not known yet: it refuses a short head until [`Bookings::arm`]. The value for a stream that books nothing.
     pub fn unarmed() -> Bookings {
-        Bookings { gap: None, until: None, chains: Vec::new(), region: None, pending: None, settled: Vec::new() }
+        Bookings { gap: None, until: None, chains: Vec::new(), region: None, pending: None, early: None, settled: Vec::new() }
     }
 
     /// Sets the samples a closed short head's front keeps past its padded end, [`closed_short_gap`] of the stream's clock. The rate is fixed
     /// for a Run (RM-27), so this is called where the stream's clock is registered; a later call replaces the gap.
     pub fn arm(&mut self, gap: i64) {
         self.gap = Some(gap);
+        self.early = None;
     }
 
     /// A booking accepted, after any booking-time move: its exclusive end in root ticks, or `None`
@@ -1335,6 +1338,7 @@ impl Bookings {
     /// [`Bookings::halt_played`] of a halt whose chain cut `t` is not device time `at`, the sample the halt took effect at (the owner's abandon:
     /// it cuts at its cursor, which is past device time): a pending switch waits for device time to reach its boundary by `at`.
     fn halt_at(&mut self, t: i64, at: i64, stop: i64, played: i64) {
+        self.revisit_early(played);
         let pending = self.pending.take();
         // The handed cursor is at most `handed` (RM-16): a cancelled short head that starts below it may have been handed
         // as one send, so the region reaches the own fronts of its short pieces below it (`own_fronts`), not only `stop`.
@@ -1399,9 +1403,18 @@ impl Bookings {
     /// RM-37: a loss at the sample `played` after a halt already ended the streams: a switch still waiting on that halt keeps the earlier of
     /// the two samples (the earliest loss decides what was played), and is cancelled now when the sample at its boundary was not played.
     pub fn lose(&mut self, played: i64) {
+        self.revisit_early(played);
         if let Some(halted) = self.pending.as_mut().and_then(|switch| switch.halted.as_mut()) {
             halted.played = halted.played.min(played);
             self.settle_halt();
+        }
+    }
+
+    /// RM-37: a loss that played less than the sample at an applied switch's boundary settles it as it would a switch the loss found pending: the one rule of
+    /// both entry points of a loss ([`Bookings::halt_played`], [`Bookings::lose`]).
+    fn revisit_early(&mut self, played: i64) {
+        if let Some(early) = self.early.take_if(|early| early.boundary >= played) {
+            self.settle_halted(early, Carried::Sent, i64::MAX, played);
         }
     }
 
@@ -1423,7 +1436,10 @@ impl Bookings {
     pub fn settle_unresolved(&mut self) {
         let Some(switch) = self.pending.take_if(|switch| switch.carried == Carried::InFlight || (switch.carried == Carried::Sent && switch.halted.is_some())) else { return };
         match switch.halted {
-            Some(halted) if switch.carried == Carried::Sent => self.apply(switch, halted.stop, SwitchOutcome::Applied),
+            Some(halted) if switch.carried == Carried::Sent => {
+                self.early = Some(switch);
+                self.apply(switch, halted.stop, SwitchOutcome::Applied)
+            }
             _ => self.settled.push(Settled { id: switch.id, outcome: SwitchOutcome::Uncertain, boundary: switch.boundary }),
         }
     }
@@ -1523,6 +1539,8 @@ impl Bookings {
     /// old repeat ends there and the new one begins). One whose send is not issued, in flight or in doubt waits for the Stop, loss or abandon
     /// that settles it. [`Bookings::prune`] and [`Bookings::switch`] run it first; [`Bookings::halt`] settles a pending switch itself.
     pub fn advance(&mut self, now_k: i64) {
+        // Device time at the boundary: no loss can come before it any more.
+        self.early = self.early.filter(|early| early.boundary > now_k);
         if let Some(switch) = self.pending.filter(|s| s.carried == Carried::Sent && s.boundary <= now_k) {
             self.pending = None;
             self.apply(switch, switch.halted.map_or(i64::MAX, |halted| halted.stop), SwitchOutcome::Applied);

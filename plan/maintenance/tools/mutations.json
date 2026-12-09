@@ -4267,11 +4267,12 @@
   "id": "P79",
   "name": "RM-32: the transmit direction is not judged",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "        for direction in [Direction::Rx, Direction::Tx] {\n            let count = direction.channels(self).len();",
-  "new": "        for direction in [Direction::Rx] {\n            let count = direction.channels(self).len();",
+  "old": "[Direction::Rx, Direction::Tx]",
+  "new": "[Direction::Rx]",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
-  "filter": "rm_32_throughput_cases"
+  "filter": "rm_32_throughput_cases",
+  "scope": "fn throughput"
  },
  {
   "id": "P85",
@@ -6915,10 +6916,10 @@
  },
  {
   "id": "P662",
-   "name": "a repeated Mock Stop keeps the earlier payload cut (MR-25)",
-   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-   "old": "                    let previous = self.tx[k].stop_cut.filter(|front| front.domain == domain).map(|front| front.sample);",
-   "new": "                    let previous = None;",
+  "name": "a repeated Mock Stop keeps the earlier payload cut (MR-25)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let previous = held.filter(|front| front.domain == domain).map(|front| front.sample);",
+  "new": "                    let previous = None;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "mr_25_repeated_stop_preserves_handed_samples"
@@ -7114,17 +7115,6 @@
     "filter": "rm_35_schema_source_and_profile_are_checked"
    },
    {
-    "id": "P687",
-    "name": "measurement acceptance uses the UHD Provider's own profile terms",
-    "file": "crates/ezsdr-acceptance/tests/measurements.rs",
-    "old": "ezsdr_radio_uhd::profile",
-    "new": "ezsdr_mock_radio::Profile",
-    "scope": "fn descriptions",
-    "crate": "ezsdr-acceptance",
-    "test_bin": "measurements",
-    "filter": "measurement_fixture_files_enforce_provider_specific_rejections"
-   },
-   {
     "id": "P689",
     "name": "hardware_time uses the true-implies comparison rule",
     "file": "crates/ezsdr-radio/src/measurement.rs",
@@ -7206,24 +7196,13 @@
    },
    {
     "id": "P698",
-    "name": "measurement file comparison enforces the MockRadio verdict",
+    "name": "measurement file comparison enforces the description verdict",
     "file": "crates/ezsdr-acceptance/tests/measurements.rs",
-    "old": "mock_violations: measurement::compare(&record, &mock),",
-    "new": "mock_violations: Vec::new(),",
+    "old": "violations: measurement::compare(&record, &description(&record)),",
+   "new": "violations: Vec::new(),",
     "crate": "ezsdr-acceptance",
     "test_bin": "measurements",
-    "filter": "measurement_fixture_files_enforce_provider_specific_rejections"
-   },
-   {
-    "id": "P699",
-    "name": "measurement file comparison enforces the UHD verdict",
-    "file": "crates/ezsdr-acceptance/tests/measurements.rs",
-    "old": "measurement::compare(&record, &uhd",
-    "new": "Vec::new(",
-    "scope": "fn compare_files",
-    "crate": "ezsdr-acceptance",
-    "test_bin": "measurements",
-    "filter": "measurement_fixture_files_enforce_provider_specific_rejections"
+    "filter": "measurement_fixture_files_are_judged_by_one_description"
    },
    {
     "id": "P700",
@@ -7257,23 +7236,13 @@
   },
   {
    "id": "P703",
-   "name": "measurement acceptance gate can reject MockRadio violations",
+   "name": "measurement acceptance gate can reject violations",
    "file": "crates/ezsdr-acceptance/tests/measurements.rs",
-   "old": "    if !comparison.mock_violations.is_empty() {",
+   "old": "    if !comparison.violations.is_empty() {",
    "new": "    if false {",
    "crate": "ezsdr-acceptance",
    "test_bin": "measurements",
-   "filter": "measurement_fixture_files_enforce_provider_specific_rejections"
-  },
-  {
-   "id": "P704",
-   "name": "measurement acceptance gate can reject UHD violations",
-   "file": "crates/ezsdr-acceptance/tests/measurements.rs",
-   "old": "    if !comparison.uhd_violations.is_empty() {",
-   "new": "    if false {",
-   "crate": "ezsdr-acceptance",
-   "test_bin": "measurements",
-   "filter": "measurement_fixture_files_enforce_provider_specific_rejections"
+   "filter": "measurement_fixture_files_are_judged_by_one_description"
   },
   {
    "id": "P705",
@@ -17309,8 +17278,8 @@
   "id": "N95-21",
   "name": "#95: MockRadio: the stop's hand-over horizon fails where it passes i64::MAX instead of saturating",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "now.saturating_add(window), timeline::later_bound",
-  "new": "now.checked_add(window).expect(\"a horizon\"), timeline::later_bound",
+  "old": ".unwrap_or(ezsdr_radio::replay::StopReach { end: i64::MAX, cut: i64::MAX, busy_until: i64::MAX, })",
+  "new": ".expect(\"a horizon\")",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_25_a_stop_whose_bound_does_not_fit_the_clock_is_refused_with_its_id_and_the_run_goes_on"
@@ -19493,8 +19462,8 @@
   "file": "crates/ezsdr-radio/src/staging.rs",
   "crate": "ezsdr-radio",
   "test_bin": "staging",
-  "old": "Some(halted) if switch.carried == Carried::Sent => self.apply(switch, halted.stop, SwitchOutcome::Applied),",
-  "new": "Some(halted) if switch.carried == Carried::Sent => self.apply(switch, halted.stop, SwitchOutcome::Uncertain),",
+  "old": "self.apply(switch, halted.stop, SwitchOutcome::Applied)",
+  "new": "self.apply(switch, halted.stop, SwitchOutcome::Uncertain)",
   "filter": "c2_record_a_stop_before_device_time_reaches_b_leaves_the_switch_to_a_later_loss"
  },
  {
@@ -19563,8 +19532,8 @@
   "file": "crates/ezsdr-radio/src/staging.rs",
   "crate": "ezsdr-radio",
   "test_bin": "staging",
-  "old": "Some(halted) if switch.carried == Carried::Sent => self.apply(switch, halted.stop, SwitchOutcome::Applied),",
-  "new": "Some(halted) if switch.carried == Carried::Sent => self.settled.push(Settled { id: switch.id, outcome: SwitchOutcome::Applied, boundary: switch.boundary }),",
+  "old": "self.apply(switch, halted.stop, SwitchOutcome::Applied)",
+  "new": "self.settled.push(Settled { id: switch.id, outcome: SwitchOutcome::Applied, boundary: switch.boundary })",
   "filter": "c2_record_a_stop_before_device_time_reaches_b_leaves_the_switch_to_a_later_loss"
  },
  {
@@ -26471,26 +26440,6 @@
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "s4a_x3xx_values_are_the_measured_ones"
- },
- {
-  "id": "S4A-07",
-  "name": "MockRadio takes the UHD Module's repeat length limit (stage 4a)",
-  "file": "crates/ezsdr-mock-radio/src/profile.rs",
-  "old": "repeat_max_samples: 268_435_456,",
-  "new": "repeat_max_samples: u64::from(u32::MAX),",
-  "crate": "ezsdr-acceptance",
-  "test_bin": "x3xx",
-  "filter": "d3_the_two_providers_share_every_comparable_value_but_the_repeat_pair"
- },
- {
-  "id": "S4A-08",
-  "name": "the UHD Module takes Replay's repeat alignment (stage 4a)",
-  "file": "crates/ezsdr-radio-uhd/src/profile.rs",
-  "old": "repeat_align_samples: 1 }",
-  "new": "repeat_align_samples: 2 }",
-  "crate": "ezsdr-acceptance",
-  "test_bin": "x3xx",
-  "filter": "d3_the_two_providers_share_every_comparable_value_but_the_repeat_pair"
  },
  {
   "id": "S4A-09",
@@ -44910,5 +44859,1186 @@
   "filter": "rs_44d_a_waveform_deciding_after_the_silence_is_released_even_when_the_backlog_has_drained",
   "old": "!state.closed && !state.silent &&",
   "new": "!state.closed &&"
+ },
+ {
+  "id": "RP1-01",
+  "name": "8c-1a: the zero region sits at the bottom of the DRAM",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "start: mem_bytes - zero_bytes, len: zero_bytes",
+  "new": "start: 0, len: zero_bytes",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_0"
+ },
+ {
+  "id": "RP1-02",
+  "name": "8c-1a: only the transmit channels count for the shares",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let channels = tx.saturating_add(rx);",
+  "new": "let channels = tx;",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_0"
+ },
+ {
+  "id": "RP1-02b",
+  "name": "8c-1a: the channel sum wraps",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let channels = tx.saturating_add(rx);",
+  "new": "let channels = tx.wrapping_add(rx);",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_03"
+ },
+ {
+  "id": "RP1-03",
+  "name": "8c-1a: a block with exactly its ports is refused",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "if channels > ports {",
+  "new": "if channels >= ports {",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_03"
+ },
+ {
+  "id": "RP1-03b",
+  "name": "8c-1a: no channels is reported as too many ports",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "return Err(DramRefusal::NoChannels);",
+  "new": "return Err(DramRefusal::PortsExceeded { needed: 0, ports });",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_03"
+ },
+ {
+  "id": "RP1-04",
+  "name": "8c-1a: a share is not truncated to a word",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "/ channels / word_bytes * word_bytes",
+  "new": "/ channels",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_02"
+ },
+ {
+  "id": "RP1-04b",
+  "name": "8c-1a: a zero region of exactly half the memory is accepted",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "zero_bytes * 2 >= mem_bytes",
+  "new": "zero_bytes * 2 > mem_bytes",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_04"
+ },
+ {
+  "id": "RP1-04c",
+  "name": "8c-1a: an empty share is accepted",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "if share_bytes == 0 {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_04"
+ },
+ {
+  "id": "RP1-05",
+  "name": "8c-1a: the tiling rounds down",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "target.div_ceil(len) * len",
+  "new": "(target / len) * len",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_05"
+ },
+ {
+  "id": "RP1-05b",
+  "name": "8c-1a: the tiling is not capped at the share",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": ".min(share_samples / len * len)",
+  "new": ".min(u64::MAX)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_05"
+ },
+ {
+  "id": "RP1-05c",
+  "name": "8c-1a: K is counted in words, not samples",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "x3xx::REPLAY_K_WORDS * (x3xx::REPLAY_WORD_BYTES / 4)",
+  "new": "x3xx::REPLAY_K_WORDS",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_05"
+ },
+ {
+  "id": "RP1-06",
+  "name": "8c-1a: an odd length is tiled",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "len % 2 != 0 || len > share_samples",
+  "new": "len > share_samples",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_05"
+ },
+ {
+  "id": "RP1-06b",
+  "name": "8c-1a: a zero length is tiled",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "len == 0 || len % 2 != 0 || len > share_samples",
+  "new": "len % 2 != 0 || len > share_samples",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_05"
+ },
+ {
+  "id": "RP1-06c",
+  "name": "8c-1a: a length over the share is tiled",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "|| len > share_samples",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_05"
+ },
+ {
+  "id": "RP1-07",
+  "name": "8c-1a: the upload counts one port only",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "t.checked_mul(4)?.checked_mul(channels)",
+  "new": "t.checked_mul(4)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_06"
+ },
+ {
+  "id": "RP1-07b",
+  "name": "8c-1a: the upload bytes wrap",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "t.checked_mul(4)?.checked_mul(channels)",
+  "new": "Some(t.wrapping_mul(4).wrapping_mul(channels))",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_06"
+ },
+ {
+  "id": "RP1-08",
+  "name": "8c-1a: the upload time rounds down",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": ".div_ceil(u128::from(terms.tx_upload_bytes_per_s.max(1)))",
+  "new": "/ u128::from(terms.tx_upload_bytes_per_s.max(1))",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_07"
+ },
+ {
+  "id": "RP1-08b",
+  "name": "8c-1a: the upload time has no fixed cost",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": ".saturating_add(terms.tx_upload_fixed_ns)",
+  "new": ".saturating_add(0)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_07"
+ },
+ {
+  "id": "RP1-09",
+  "name": "8c-1a: the leads add",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "device_lead_ns.max(terms.tx_issue_lead_ns)",
+  "new": "device_lead_ns + terms.tx_issue_lead_ns",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_08"
+ },
+ {
+  "id": "RP1-09b",
+  "name": "8c-1a: the device lead only",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "device_lead_ns.max(terms.tx_issue_lead_ns)",
+  "new": "device_lead_ns",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_08"
+ },
+ {
+  "id": "RP1-10",
+  "name": "8c-1a: the Stop window drops T",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "x3xx::rx_span_ticks(n_samples, ticks_per_sample, t_ticks)",
+  "new": "x3xx::rx_span_ticks(n_samples, ticks_per_sample, 0)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_09"
+ },
+ {
+  "id": "RP1-10b",
+  "name": "8c-1a: the Stop window drops N",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "x3xx::rx_span_ticks(n_samples, ticks_per_sample, t_ticks)",
+  "new": "x3xx::rx_span_ticks(0, ticks_per_sample, t_ticks)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_09"
+ },
+ {
+  "id": "RP1-10c",
+  "name": "8c-1a: the span rounds down",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": ".div_ceil(u128::from(ratio.den()))",
+  "new": "/ u128::from(ratio.den())",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_09"
+ },
+ {
+  "id": "RP1-11",
+  "name": "8c-1a: the number of parts is floored",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": ".div_ceil(u128::from(samples_per_s.num()))",
+  "new": "/ u128::from(samples_per_s.num())",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_11"
+ },
+ {
+  "id": "RP1-11b",
+  "name": "8c-1a: the longer parts come last",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "i < extra",
+  "new": "i >= extra",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_11"
+ },
+ {
+  "id": "RP1-11c",
+  "name": "8c-1a: fewer words than parts is accepted",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "if words < k {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_11"
+ },
+ {
+  "id": "RP1-12",
+  "name": "8c-1a: the 10 GbE upload rate",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "380_000_000",
+  "new": "400_000_000",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_12"
+ },
+ {
+  "id": "RP1-12b",
+  "name": "8c-1a: the 10 GbE fixed cost",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "(380_000_000, 10_000_000)",
+  "new": "(380_000_000, 11_000_000)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_12"
+ },
+ {
+  "id": "RP1-12c",
+  "name": "8c-1a: the 1 GbE upload rate",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "(95_000_000, 15_000_000)",
+  "new": "(100_000_000, 15_000_000)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_12"
+ },
+ {
+  "id": "RP1-12d",
+  "name": "8c-1a: the 1 GbE fixed cost",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "(95_000_000, 15_000_000)",
+  "new": "(95_000_000, 16_000_000)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_12"
+ },
+ {
+  "id": "RP1-12e",
+  "name": "8c-1a: the held samples",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "tx_stop_held_samples: 74_752",
+  "new": "tx_stop_held_samples: 74_753",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_12"
+ },
+ {
+  "id": "RP1-12f",
+  "name": "8c-1a: the issue lead",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "tx_issue_lead_ns: 5_000_000",
+  "new": "tx_issue_lead_ns: 6_000_000",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_12"
+ },
+ {
+  "id": "RP1-12g",
+  "name": "8c-1a: the tiling target K",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "REPLAY_K_WORDS: u64 = 4096",
+  "new": "REPLAY_K_WORDS: u64 = 2048",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_12"
+ },
+ {
+  "id": "RP1-12h",
+  "name": "8c-1a: the zero region size",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "REPLAY_ZERO_SAMPLES: u64 = 8192",
+  "new": "REPLAY_ZERO_SAMPLES: u64 = 4096",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_12"
+ },
+ {
+  "id": "RP1-22a",
+  "name": "8c-1a: the lead is omitted after the bound",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "base.checked_add(upload_ticks)?.checked_add(lead_ticks)?",
+  "new": "base.checked_add(upload_ticks)?",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10"
+ },
+ {
+  "id": "RP1-22b",
+  "name": "8c-1a: the floor is max(bound, decided + upload + lead)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let floor = base.checked_add(upload_ticks)?.checked_add(lead_ticks)?;",
+  "new": "let floor = stop_bound.unwrap_or(i64::MIN).max(instant(at_or_after(decided)?)?.checked_add(upload_ticks)?.checked_add(lead_ticks)?);",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10"
+ },
+ {
+  "id": "RP1-22c",
+  "name": "8c-1a: a cleared Stop replaces decided",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let base = instant(at_or_after(decided)?)?.max(stop_bound.unwrap_or(i64::MIN)).max(link_free_at.unwrap_or(i64::MIN));",
+  "new": "let base = stop_bound.unwrap_or(instant(at_or_after(decided)?)?).max(link_free_at.unwrap_or(i64::MIN));",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10"
+ },
+ {
+  "id": "RP1-22d",
+  "name": "8c-1a: decided is not snapped to a sample",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "instant(at_or_after(decided)?)?.max(stop_bound",
+  "new": "decided.max(stop_bound",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10"
+ },
+ {
+  "id": "RP1-22e",
+  "name": "8c-1a: the link-free time is rounded before the sum",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": ".max(link_free_at.unwrap_or(i64::MIN))",
+  "new": ".max(match link_free_at { Some(l) => instant(at_or_after(l)?)?, None => i64::MIN })",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10"
+ },
+ {
+  "id": "RP1-22f",
+  "name": "8c-1a: the link-free time is ignored",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": ".max(link_free_at.unwrap_or(i64::MIN))",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10"
+ },
+ {
+  "id": "RP1-22g",
+  "name": "8c-1a: the placement sample is one late",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "Some(StartFloor { floor, k })",
+  "new": "Some(StartFloor { floor, k: k + 1 })",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10"
+ },
+ {
+  "id": "RP1-13",
+  "name": "8c-1b: a Replay radio counts its transmit sum (RM-32)",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "if direction == Direction::Tx && self.replay.is_some() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_32_a_replay_radios_transmit_is_not_counted_and_its_receive_is"
+ },
+ {
+  "id": "RP1-13b",
+  "name": "8c-1b: a Replay radio skips the receive sum too (RM-32)",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "if direction == Direction::Tx && self.replay.is_some() {",
+  "new": "if self.replay.is_some() {",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_32_a_replay_radios_transmit_is_not_counted_and_its_receive_is"
+ },
+ {
+  "id": "RP1-14",
+  "name": "8c-1b: a host radio takes a Replay share and keys",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "if !replay {\n        return host;\n    }",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_29_a_replay_description_declares_its_share_and_values"
+ },
+ {
+  "id": "RP1-14b",
+  "name": "8c-1b: a Replay radio declares none of the four keys",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "if let Some(terms) = &self.replay {",
+  "new": "if let Some(terms) = &None::<ReplayTerms> {",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_29_a_replay_description_declares_its_share_and_values"
+ },
+ {
+  "id": "RP1-14c",
+  "name": "8c-1b: the Replay envelope member is not written",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "replay: self.replay }",
+  "new": "replay: None }",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_29_a_replay_description_declares_its_share_and_values"
+ },
+ {
+  "id": "RP1-14d",
+  "name": "8c-1b: the profile value of U is off by one",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "keys::TX_UPLOAD_BYTES_PER_S => Worst::Number(description.replay?.tx_upload_bytes_per_s as f64),",
+  "new": "keys::TX_UPLOAD_BYTES_PER_S => Worst::Number(description.replay?.tx_upload_bytes_per_s as f64 + 1.0),",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_a_replay_record_covers_the_replay_keys_exactly"
+ },
+ {
+  "id": "RP1-14e",
+  "name": "8c-1b: the profile value of the issue lead is 0",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "keys::TX_ISSUE_LEAD_NS => Worst::Number(description.replay?.tx_issue_lead_ns as f64),",
+  "new": "keys::TX_ISSUE_LEAD_NS => Worst::Number(0.0),",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_a_replay_record_covers_the_replay_keys_exactly"
+ },
+ {
+  "id": "RP1-14f",
+  "name": "8c-1b: the issue-lead key is spelled differently",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "pub const TX_ISSUE_LEAD_NS: &str = \"radio.timing.tx_issue_lead_ns\";",
+  "new": "pub const TX_ISSUE_LEAD_NS: &str = \"radio.timing.tx_issue_lead\";",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_04_the_key_table_is_exactly_the_declared_one"
+ },
+ {
+  "id": "RP1-14g",
+  "name": "8c-1b: the upload fixed cost is declared coercible",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "key_decl(keys::TX_UPLOAD_FIXED_NS, Int, false, Reject, None),",
+  "new": "key_decl(keys::TX_UPLOAD_FIXED_NS, Int, true, Reject, None),",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_04_the_key_table_is_exactly_the_declared_one"
+ },
+ {
+  "id": "RP1-14h",
+  "name": "8c-1b: a non-Bool replay is read as off",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "Some(_) => return Err(\"the layout's `replay` must be a Bool\".to_owned()),",
+  "new": "Some(_) => false,",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_28_the_replay_selector_key"
+ },
+ {
+  "id": "RP1-14i",
+  "name": "8c-1b: replay true is read as off",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "Some(Value::Scalar(Scalar::Bool(on))) => *on,",
+  "new": "Some(Value::Scalar(Scalar::Bool(_))) => false,",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_28_the_replay_selector_key"
+ },
+ {
+  "id": "RP1-15",
+  "name": "8c-1b: U is no upper bound",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "| keys::TX_UPLOAD_BYTES_PER_S",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_rule_labels_match_the_declared_comparison_classes"
+ },
+ {
+  "id": "RP1-15b",
+  "name": "8c-1b: C is no lower bound",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "| keys::TX_UPLOAD_FIXED_NS",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_rule_labels_match_the_declared_comparison_classes"
+ },
+ {
+  "id": "RP1-15c",
+  "name": "8c-1b: N is no lower bound",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "| keys::TX_STOP_HELD_SAMPLES",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_rule_labels_match_the_declared_comparison_classes"
+ },
+ {
+  "id": "RP1-15d",
+  "name": "8c-1b: the issue lead is no lower bound",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "| keys::TX_ISSUE_LEAD_NS =>",
+  "new": "=>",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_rule_labels_match_the_declared_comparison_classes"
+ },
+ {
+  "id": "RP1-16",
+  "name": "8c-1b: the Replay share is the largest over the devices, not the smallest",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": ".min_by_key(|dram| dram.share_bytes)",
+  "new": ".max_by_key(|dram| dram.share_bytes)",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_29_a_replay_description_declares_its_share_and_values"
+ },
+ {
+  "id": "RP1-16b",
+  "name": "8c-1b: a Replay layout with no transmit channel is not a host radio",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "None => host,",
+  "new": "None => unreachable!(\"a Replay radio has a transmit channel\"),",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_29_zero_tx_layouts"
+ },
+ {
+  "id": "RP1-17",
+  "name": "8c-1b: a host radio declares the old Replay limits",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "let host = (u64::from(u32::MAX), 1, None);",
+  "new": "let host = (268_435_456, 2, None);",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_29_a_replay_description_declares_its_share_and_values"
+ },
+ {
+  "id": "RP1-17b",
+  "name": "8c-1b: ideal declares another alignment",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "repeat_align_samples: 1,\n                replay: None,",
+  "new": "repeat_align_samples: 2,\n                replay: None,",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_29_a_replay_description_declares_its_share_and_values"
+ },
+ {
+  "id": "RP1-29",
+  "name": "8c-1b: late_radiated is spelled differently",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "LateRadiated,",
+  "new": "#[serde(rename = \"late_radiated_x\")]\n        LateRadiated,",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_22_late_radiated_and_the_device_cause_are_snake_case"
+ },
+ {
+  "id": "RP1-29b",
+  "name": "8c-1b: the device cause is spelled differently",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "Device,",
+  "new": "#[serde(rename = \"device_x\")]\n        Device,",
+  "scope": "enum TxUnderflowCause",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_22_late_radiated_and_the_device_cause_are_snake_case"
+ },
+ {
+  "id": "RP1-14j",
+  "name": "8c-1b: the profile value of the fixed upload term is 0",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "keys::TX_UPLOAD_FIXED_NS => Worst::Number(description.replay?.tx_upload_fixed_ns as f64),",
+  "new": "keys::TX_UPLOAD_FIXED_NS => Worst::Number(0.0),",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_a_replay_record_covers_the_replay_keys_exactly"
+ },
+ {
+  "id": "RP1-14k",
+  "name": "8c-1b: the profile value of the held samples is 0",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "keys::TX_STOP_HELD_SAMPLES => Worst::Number(description.replay?.tx_stop_held_samples as f64),",
+  "new": "keys::TX_STOP_HELD_SAMPLES => Worst::Number(0.0),",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_a_replay_record_covers_the_replay_keys_exactly"
+ },
+ {
+  "id": "RP1-18a",
+  "name": "8c-1c: a finite burst on a Replay radio is booked",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if replay.is_some() && (switch || !repeat) {",
+  "new": "if replay.is_some() && switch {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_s5"
+ },
+ {
+  "id": "RP1-18b",
+  "name": "8c-1c: a switch on a Replay radio is booked",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if replay.is_some() && (switch || !repeat) {",
+  "new": "if replay.is_some() && !repeat {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_s6"
+ },
+ {
+  "id": "RP1-18c",
+  "name": "8c-1c: the alignment is not checked",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "} else if length as u64 % align != 0 {",
+  "new": "} else if false {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_s3"
+ },
+ {
+  "id": "RP1-18d",
+  "name": "8c-1c: the share is a closed bound",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if length as u64 > max {",
+  "new": "if length as u64 >= max {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_s4"
+ },
+ {
+  "id": "RP1-18e",
+  "name": "8c-1c: the Replay refusals no longer name the Action",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.reject_action_at(Some(id), \"tx_burst\", reason, now)?;\n            return Ok(());\n        }\n        let Ok(waveform_len)",
+  "new": "self.reject_action_at(None, \"tx_burst\", reason, now)?;\n            return Ok(());\n        }\n        let Ok(waveform_len)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_s5"
+ },
+ {
+  "id": "RP1-19a",
+  "name": "8c-1c: the Replay lead is the device lead",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ticks(ezsdr_radio::replay::lead_ns(self.profile.device_lead_ns(), terms))?",
+  "new": "ticks(self.profile.device_lead_ns())?",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_17_s1_a_replay_repeat"
+ },
+ {
+  "id": "RP1-19b",
+  "name": "8c-1c: the upload is not in the floor",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let upload = ticks(ezsdr_radio::replay::upload_ns(terms, bytes))?;",
+  "new": "let upload = ticks(0)?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_17_s1_a_replay_repeat"
+ },
+ {
+  "id": "RP1-20",
+  "name": "8c-1c: the Stop window drops N",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "terms.tx_stop_held_samples",
+  "new": "0",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_n6a"
+ },
+ {
+  "id": "RP1-23",
+  "name": "8c-1c: the floor is applied to the placement only",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "if target >= floor.k {",
+  "new": "if true {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_17_s2"
+ },
+ {
+  "id": "RP1-24",
+  "name": "8c-1c: a Stop that cancelled only unissued bookings holds the stream",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if radiates { self.tx[k].replay_stop",
+  "new": "if true { self.tx[k].replay_stop",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_n6c"
+ },
+ {
+  "id": "RP1-26",
+  "name": "8c-1c: the upload counts one port",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ezsdr_radio::replay::upload_bytes(len, self.profile.repeat_max_samples(), channels)",
+  "new": "ezsdr_radio::replay::upload_bytes(len, self.profile.repeat_max_samples(), 1)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_17_s1_two_channels"
+ },
+ {
+  "id": "RP1-28a",
+  "name": "8c-1c: the device link's earlier uploads are ignored",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.link_free_at(k),",
+  "new": "None,",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_o1_uploads_on_one_device_link"
+ },
+ {
+  "id": "RP1-28b",
+  "name": "8c-1c: a cancel frees every upload on the link (Opus M1)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "uploads.retain(|upload| upload.order != order);",
+  "new": "uploads.clear();",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_o1_a_cancelled"
+ },
+ {
+  "id": "RP1-28c",
+  "name": "8c-1c: every device shares one link",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(0..self.tx.len()).filter(|&j| self.tx_device(j) == device)",
+  "new": "(0..self.tx.len()).filter(|_| true)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_o1_two_devices"
+ },
+ {
+  "id": "RP1-28d",
+  "name": "8c-1c: a stream has its own link",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ezsdr_radio::replay::link_free_at(&self.device_uploads(self.tx_device(k)))",
+  "new": "ezsdr_radio::replay::link_free_at(&self.tx[k].uploads)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_o1_uploads_on_one_device_link"
+ },
+ {
+  "id": "RP1-30",
+  "name": "8c-1c: `ideal` accepts the replay key",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".chain([\"replay\"].into_iter().filter(|_| kind == ProfileKind::X3xx))",
+  "new": ".chain([\"replay\"])",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_02_the_replay_key"
+ },
+ {
+  "id": "RP1-31",
+  "name": "8c-1c: the loopback restarts the waveform at each block boundary (Opus M3)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let n = usize::try_from((j - segment.start) % segment.len).ok()?;",
+  "new": "let n = usize::try_from(((j - segment.start) % 2_000) % segment.len).ok()?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_17_s1_samples"
+ },
+ {
+  "id": "RP1-28e",
+  "name": "8c-1c: a cancel keeps the cancelled upload to its full end, however long ago (Neon M1)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "upload.ready.max(end.min(now))",
+  "new": "upload.ready.max(end)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_o1_cancelling_the_first"
+ },
+ {
+  "id": "RP1-28f",
+  "name": "8c-1c: a cancelled booking keeps its share of the link (Neon M1)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "uploads.retain(|upload| upload.order != order);",
+  "new": "uploads.retain(|_| true);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_o1_cancelling_the_first"
+ },
+ {
+  "id": "RP1-29z",
+  "name": "8c-1c: the Stop bound is rounded to the transmit lattice before the floor (Neon M2)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ReplayStop { domain, bound: end, cut, busy_until: reach.busy_until }",
+  "new": "ReplayStop { domain, bound: reach.busy_until, cut, busy_until: reach.busy_until }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_n6a_the_stop_bound"
+ },
+ {
+  "id": "RP1-23b",
+  "name": "8c-1c: a Replay repeat is decided by the host's late policy",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "else if let Some((floor, ..)) = replay_floor {",
+  "new": "else if let Some((floor, ..)) = replay_floor.filter(|_| false) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_n6b"
+ },
+ {
+  "id": "RP1-32",
+  "name": "8c-1c: the late burst's target is rounded up to its tick (Opus 1a N1)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "time::v_floor(origin, ratio, target).unwrap_or(i64::MIN)",
+  "new": "time::v_of(origin, ratio, target).unwrap_or(i64::MIN)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_17_the_late_decision"
+ },
+ {
+  "id": "RP1-33",
+  "name": "8c-1c: the Replay refusals come after the repeat's length gate (MR-32 order, Opus m2)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if replay.is_some() && (switch || !repeat) {",
+  "new": "if false {",
+  "old2": "let bytes = self",
+  "new2": "if replay.is_some() && (switch || !repeat) {\n            self.reject_action_at(Some(id), \"tx_burst\", \"MR-16: a Replay radio does not switch a repeat; stop it and book the next one (RM-13)\", now)?;\n            return Ok(());\n        }\n        let bytes = self",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_s6"
+ },
+ {
+  "id": "RP1-28g",
+  "name": "8c-1c: a cancelled upload counts as ended at the cancellation, though it ended earlier (Opus m1)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "upload.ready.max(end.min(now))",
+  "new": "upload.ready.max(now)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_o1_cancelling_the_first"
+ },
+ {
+  "id": "RP1-28h",
+  "name": "8c-1c: a cancel gives back the time already spent on the wire (Opus m3)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "upload.ready = upload.ready.max(end.min(now))",
+  "new": "upload.ready = upload.ready",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_16_o1_cancelling_the_first"
+ },
+ {
+  "id": "RP1-20b",
+  "name": "8c-1c: a Replay stream's window is the host's in-flight window",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(Some(clock), Some(_)) => self.replay_window(clock.handle.root_ticks_per_tick()),",
+  "new": "(Some(_), Some(_)) => self.tx_window(),",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_f2_the_replay_stop_window"
+ },
+ {
+  "id": "RP1-20c",
+  "name": "8c-1c: every stream reads stream 0's rate for its window",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "match (self.tx_now(k), self.profile.replay_terms()) {",
+  "new": "match (self.tx_now(0), self.profile.replay_terms()) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_f2_two_streams"
+ },
+ {
+  "id": "RP1-20d",
+  "name": "8c-1c: the Stop's overflow check uses the host window on a Replay radio",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "|k| time::v_of(origin, ratio, k)); let window = self.stream_window(k)?;",
+  "new": "|k| time::v_of(origin, ratio, k)); let window = self.tx_window()?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_25_a_replay_stop_whose"
+ },
+ {
+  "id": "RP1-21a",
+  "name": "8c-1c: a repeat is issued strictly after its issue instant",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "start.saturating_sub(issue_lead) > now",
+  "new": "start.saturating_sub(issue_lead) >= now",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_n4"
+ },
+ {
+  "id": "RP1-21b",
+  "name": "8c-1c: the issue edge carries the host's 32-sample held-repeat margin",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "start.saturating_sub(issue_lead) > now",
+  "new": "start.saturating_sub(issue_lead + 32_000) > now",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_n4"
+ },
+ {
+  "id": "RP1-24b",
+  "name": "8c-1c: a Stop before issue leaves a region",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(now, at_stop.map(|at| (at, at)))",
+  "new": "(now, at_stop.map(|at| (at, cut)))",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_updateparameter_a_stop_before_issue"
+ },
+ {
+  "id": "RP1-24c",
+  "name": "8c-1c: a Stop before issue leaves a busy end",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(now, at_stop.map(|at| (at, at)))",
+  "new": "(instant(cut), at_stop.map(|at| (at, at)))",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_updateparameter_a_stop_before_issue"
+ },
+ {
+  "id": "RP1-25a",
+  "name": "8c-1c: the Replay bound carries the host's +5 samples",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let cut = at_or_after(end)?;",
+  "new": "let cut = at_or_after(end)? + 5;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_updateparameter_after_a_radiating_stop"
+ },
+ {
+  "id": "RP1-25b",
+  "name": "8c-1c: the Replay payload cut is inclusive",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "radiates.then_some(cut)",
+  "new": "radiates.then_some(cut + 1)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_f5"
+ },
+ {
+  "id": "RP1-27",
+  "name": "8c-1c: a Stop cancels nothing before issue: every Stop radiates",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "replay && handover && self.replay_issued(k, now)?",
+  "new": "replay && handover && true",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_s7a"
+ },
+ {
+  "id": "RP1-P1",
+  "name": "8c-1c: the Provider's refusal of a Replay repeat does not reach the caller",
+  "file": "python/ezsdr/session.py",
+  "old": "if refused:",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_replay_radio_refuses_an_odd_repeat_and_a_switch_with_rejected"
+ },
+ {
+  "id": "RP1-34",
+  "name": "8c-1c: a later Stop that cancels only unissued repeats resets the busy end of an earlier radiating Stop (Neon M1)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "earlier.domain == domain && earlier.busy_until > now)",
+  "new": "earlier.domain == domain && earlier.bound > now)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_a_second_stop"
+ },
+ {
+  "id": "RP1-21c",
+  "name": "8c-1c: the issue lead is the Stop window",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let (ratio, origin, lead) = (clock.handle.root_ticks_per_tick(), clock.origin, self.issue_lead_ticks()?);",
+  "new": "let (ratio, origin, lead) = (clock.handle.root_ticks_per_tick(), clock.origin, self.stream_window(k)?);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_n4"
+ },
+ {
+  "id": "RP1-35a",
+  "name": "8c-1c: pruning keeps an upload that ends at the current instant",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "if next > now {",
+  "new": "if next >= now {",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_14_the_link_schedule_cancel_and_prune"
+ },
+ {
+  "id": "RP1-35b",
+  "name": "8c-1c: pruning forgets the end of the dropped uploads",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "first.ready = first.ready.max(end);",
+  "new": "first.ready = first.ready;",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_14_the_link_schedule_cancel_and_prune"
+ },
+ {
+  "id": "RP1-36",
+  "name": "8c-1: a loss leaves the planned record of a Stop tail (Sol S1)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.settle_records_to(domain, cut);",
+  "new": "let _ = (domain, cut);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_20_a_loss"
+ },
+ {
+  "id": "RP1-37",
+  "name": "8c-1: the start floor saturates (Sol S2)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let floor = base.checked_add(upload_ticks)?.checked_add(lead_ticks)?;",
+  "new": "let floor = base.saturating_add(upload_ticks).saturating_add(lead_ticks);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_16_a_replay_repeat_whose"
+ },
+ {
+  "id": "RP1-38",
+  "name": "8c-1: a Replay Stop is prechecked with the host margin (Sol S3)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if self.profile.replay_terms().is_some() { ezsdr_radio::replay::stop_reach(",
+  "new": "if false { ezsdr_radio::replay::stop_reach(",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_25_a_replay_stop_whose_cut"
+ },
+ {
+  "id": "RP1-39",
+  "name": "8c-1: a second Stop forgets the Replay cut and cuts the signal (Sol S3)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let held = if replay {",
+  "new": "let held = if false {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_25_a_second_stop_inside_the_window_does_not_cut"
+ },
+ {
+  "id": "RP1-40",
+  "name": "8c-1: a loss leaves the planned blocks of a cut record (Neon M1)",
+  "old": "let blocks = blocks.min(u64::from(record.blocks));",
+  "new": "let blocks = u64::from(record.blocks);",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_20_a_loss"
+ },
+ {
+  "id": "RP1-41",
+  "name": "8c-1: a loss leaves the record's end as the Stop planned it (Neon M1)",
+  "old": "record.end = BurstEnd::Stop;",
+  "new": "record.end = record.end;",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_20_a_loss"
+ },
+ {
+  "id": "RP1-42",
+  "name": "8c-1: a loss keeps a record with nothing radiated (Neon M1)",
+  "old": "if kept == 0 { continue; }",
+  "new": "if kept == 0 && false { continue; }",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_20_a_loss"
+ },
+ {
+  "id": "RP1-43",
+  "name": "8c-1: a loss leaves stats.tx_blocks at the planned blocks (Neon M1)",
+  "old": "total.saturating_sub(removed)",
+  "new": "total",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_20_a_loss"
+ },
+ {
+  "id": "RP1-44",
+  "name": "8c-1: the start floor's sample instant is not checked against the clock (Neon M2)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let k = at_or_after(floor)?; instant(k)?;",
+  "new": "let k = at_or_after(floor)?;",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10_start_floor_cases"
+ },
+ {
+  "id": "RP1-45",
+  "name": "8c-1: the start floor's receipt snap saturates (Neon M2)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let base = instant(at_or_after(decided)?)?",
+  "new": "let base = instant(at_or_after(decided).unwrap_or(i64::MAX))?",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_10_start_floor_cases"
+ },
+ {
+  "id": "RP1-46",
+  "name": "8c-1: a loss does not revisit a switch a Stop settled applied (Opus m3, through Bookings)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "self.early.take_if(|early| early.boundary >= played)",
+  "new": "self.early.take_if(|early| early.boundary < played)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_42_a_loss_between"
+ },
+ {
+  "id": "RP1-47",
+  "name": "8c-1: the start floor saturates, so a refused booking holds the device link (Neon round 2)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let floor = base.checked_add(upload_ticks)?.checked_add(lead_ticks)?;",
+  "new": "let floor = base.saturating_add(upload_ticks).saturating_add(lead_ticks);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_16_a_refused_replay_repeat"
+ },
+ {
+  "id": "RP1-48",
+  "name": "8c-1: Bookings forgets the switch a Stop settled applied",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "self.early = Some(switch);",
+  "new": "self.early = None;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "replay::mr_42_a_loss_between"
+ },
+ {
+  "id": "RP1-49",
+  "name": "8c-1: `Bookings::lose` does not revisit the switch a Stop held",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "pub fn lose(&mut self, played: i64) { self.revisit_early(played);",
+  "new": "pub fn lose(&mut self, played: i64) {",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "c2_record_lose_revisits"
  }
 ]

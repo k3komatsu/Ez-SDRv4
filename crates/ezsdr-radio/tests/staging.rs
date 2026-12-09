@@ -2956,6 +2956,7 @@ fn c2_record_a_stop_before_device_time_reaches_b_leaves_the_switch_to_a_later_lo
         let mut by_device_time = reached();
         by_device_time.advance(100);
         assert_eq!(settled(&mut by_device_time), [(ActionId(2), SwitchOutcome::Applied)]);
+        manifest.advance(100);
         assert_eq!(manifest, by_device_time, "{case}: one settlement: the Manifest write leaves the chains device time would have (the Mock runs on)");
     }
     for at in [100, 120] {
@@ -3245,4 +3246,30 @@ fn rm_13_a_waveform_with_a_non_finite_component_is_refused_and_a_finite_one_is_n
         }
     }
     assert_eq!(ezsdr_radio::staging::waveform_bytes_refusal(Some(&cf32(&[0.25, -3.0])), 8), None);
+}
+
+#[test]
+fn c2_record_a_loss_before_b_after_the_manifest_write_cancels_the_switch_a_stop_held() {
+    // RM-37, MR-42: a sent switch a Stop was holding is applied at the Manifest write; a loss that played less than the sample at b still cancels it, and one at or past b does not.
+    for (loss, expected) in [(90, Some(SwitchOutcome::Cancelled)), (100, Some(SwitchOutcome::Cancelled)), (101, None)] {
+        let mut record = switch_carried(Carried::Sent);
+        record.halt(60, 150);
+        record.settle_unresolved();
+        assert_eq!(settled(&mut record), [(ActionId(2), SwitchOutcome::Applied)]);
+        record.halt_played(60, 150, loss);
+        assert_eq!(settled(&mut record), expected.map(|outcome| (ActionId(2), outcome)).into_iter().collect::<Vec<_>>(), "loss at {loss}");
+    }
+}
+
+#[test]
+fn c2_record_lose_revisits_a_switch_a_stop_held_as_halt_played_does() {
+    // RM-37: `lose` is the loss's other entry point: it cancels the applied switch when the loss played less than the sample at b, as `halt_played` does.
+    for (loss, expected) in [(90, Some(SwitchOutcome::Cancelled)), (100, Some(SwitchOutcome::Cancelled)), (101, None)] {
+        let mut record = switch_carried(Carried::Sent);
+        record.halt(60, 150);
+        record.settle_unresolved();
+        assert_eq!(settled(&mut record), [(ActionId(2), SwitchOutcome::Applied)]);
+        record.lose(loss);
+        assert_eq!(settled(&mut record), expected.map(|outcome| (ActionId(2), outcome)).into_iter().collect::<Vec<_>>(), "loss at {loss}");
+    }
 }
