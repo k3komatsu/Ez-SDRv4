@@ -1296,11 +1296,13 @@ pub trait Executor: Send {
     fn arm(&mut self) -> Result<(), ModuleError>;
     /// Begins (MA-7).
     fn start(&mut self) -> Result<(), ModuleError>;
-    /// Consumes every input at or before `until`, emits every output and event at
-    /// or before `until`, emits nothing after it, never blocks on input, never
-    /// calls `wait_until` (TM-16d), and reports `progressed` true exactly when it
-    /// consumed an input, produced an output or pushed an Action. Required, because
-    /// without it a deterministic Run is a wish (MA-20).
+    /// Emits nothing after `until`, never blocks on input, never calls `wait_until`
+    /// (TM-16d), returns within the host budget (KC-21a), and reports `progressed`
+    /// true exactly when it consumed an input, produced an output or pushed an Action.
+    /// In the stepped classes (Simulation) it also consumes every input and emits every
+    /// output and event at or before `until`; in a device-paced class input it leaves
+    /// stays in its link (MA-20). Required, because without it a deterministic Run is
+    /// a wish. It takes no Island: one call steps every component of every Island the instance prepared that a `Stop` has not stopped (NX-14).
     fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError>;
     /// Stops (MA-7).
     fn stop(&mut self, mode: StopMode) -> Result<(), ModuleError>;

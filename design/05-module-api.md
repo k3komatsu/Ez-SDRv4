@@ -41,7 +41,7 @@ axis 3  deployment   in-process    a Rust trait, compiled in; the only deploymen
 
 One Module may hold several roles. The UHD Module is a Radio Provider, a GPIO Provider and an
 Authority; the sim-engine Module is an Authority. A deployment is never a role: an out-of-process
-Plugin will be one, added with its protocol and the descriptor field that names it (MA-46).
+Plugin will be one, added with its protocol and hosted by a Module (MA-46).
 ```
 
 ## 4. Types
@@ -469,3 +469,4 @@ The Peripheral and Endpoint vocabularies. The WASM and GPU execution ABIs, which
 | 2026-12-06 | MA-22, MA-23 | a graph link is any DataLink, not only a `stream.*` one; default flag propagation holds between sample-stream contracts, and an output block of another contract carries no gap or burst flag (SC-33), a PDU none (SC-34) | Phase 10 stage D1 ([plan/phase10/](../plan/phase10/00-overview.md)), sub-step reviews S1–S2 |
 | 2026-12-08 | MA-5a, MA-14, MA-14a, MA-46, §4 | a generated waveform's bytes travel in `Dispatched.waveform` (outside the document) and are submitted through `ActionSubmitter::submit_generated`, whose default refuses | Phase 10 stage E, S1 |
 | 2026-12-08 | MA-14a, §4 | under `keep` a generated waveform's submission may wait for the keeper and an end request releases the wait; `WaveformKeeper` and `KeptWaveform` | Phase 10 stage E, S3a |
+| 2026-12-09 | §3 | an out-of-process Plugin is hosted by a Module (MA-46), with no descriptor field of its own | Phase 10 stage G (P10-6 note) |

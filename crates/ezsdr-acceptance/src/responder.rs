@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
-use ezsdr_kernel::event::{Action, Target};
+use ezsdr_kernel::event::{Action, Target, WaveformRef};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::ArtifactRef;
@@ -163,7 +163,7 @@ impl PingResponder {
             heard,
             turnaround_ns,
             self.target.as_ref().expect("prepared"),
-            self.waveform.as_ref().expect("prepared"),
+            self.waveform.clone().expect("prepared").into(),
             self.late_policy.expect("prepared"),
         )
     }
@@ -206,7 +206,7 @@ pub(crate) fn input_ref(ctx: &ComponentContext, hash: ContentHash, id: &str) -> 
 
 /// A `TxBurst` of `waveform` at `target`, `turnaround_ns` after `heard`: the turnaround is rescaled from `host.monotonic` into `heard`'s clock and rounded up to a whole sample (the responder's rule; the
 /// PDU chain's Reactor uses it too). `who` prefixes an error.
-pub(crate) fn timed_burst(who: &str, clocks: &ClockRegistry, heard: TimePoint, turnaround_ns: i64, target: &Target, waveform: &ArtifactRef, late_policy: LatePolicy) -> Result<Action, ModuleError> {
+pub(crate) fn timed_burst(who: &str, clocks: &ClockRegistry, heard: TimePoint, turnaround_ns: i64, target: &Target, waveform: WaveformRef, late_policy: LatePolicy) -> Result<Action, ModuleError> {
     let rejected = |error| ModuleError::rejected(format!("{who}: {error}"));
     let clock = heard.domain();
     let turnaround = clocks.rescale(Duration::new(ClockDomainId::HOST_MONOTONIC, turnaround_ns), clock).map_err(rejected)?;
@@ -215,5 +215,5 @@ pub(crate) fn timed_burst(who: &str, clocks: &ClockRegistry, heard: TimePoint, t
         ezsdr_kernel::time::Rescaled::Inexact { floor, .. } => floor.checked_add(Duration::new(clock, 1)).map_err(rejected)?,
     };
     let at = heard.checked_add(turnaround).map_err(rejected)?;
-    Ok(Action::TxBurst { target: target.clone(), waveform: waveform.clone().into(), repeat: false, at: AbsoluteDeadline::new(at), requested_at: None, late_policy, metadata: Default::default() })
+    Ok(Action::TxBurst { target: target.clone(), waveform, repeat: false, at: AbsoluteDeadline::new(at), requested_at: None, late_policy, metadata: Default::default() })
 }

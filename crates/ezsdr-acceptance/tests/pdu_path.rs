@@ -184,12 +184,15 @@ struct Probed {
 static PDUS: Mutex<Vec<Probed>> = Mutex::new(Vec::new());
 /// The first sample time of the first receive block `PduSource` took.
 static SOURCE_FIRST: Mutex<Option<TimePoint>> = Mutex::new(None);
+/// When set, `PduSource` publishes these PDUs, 1 500 samples apart from F + 1 000, instead of `SCRIPT`.
+static SOURCE_BYTES: Mutex<Option<Vec<Vec<u8>>>> = Mutex::new(None);
 
 /// Holds `trace_lock()` and clears this file's logs: one Run at a time.
 fn guard() -> MutexGuard<'static, ()> {
     let guard = trace_lock();
     PDUS.lock().unwrap().clear();
     *SOURCE_FIRST.lock().unwrap() = None;
+    *SOURCE_BYTES.lock().unwrap() = None;
     GAPS.lock().unwrap().clear();
     *INVALID_AT.lock().unwrap() = None;
     guard
@@ -329,11 +332,20 @@ impl Component for PduSource {
             }
             let first = block.header().first_sample_time;
             *SOURCE_FIRST.lock().unwrap() = Some(first);
-            for (class, len, offset) in SCRIPT {
-                let mut bytes = vec![0; len as usize];
-                bytes[0] = class;
+            let scripted: Vec<(Vec<u8>, i64)> = match SOURCE_BYTES.lock().unwrap().as_ref() {
+                Some(pdus) => pdus.iter().enumerate().map(|(i, bytes)| (bytes.clone(), 1_000 + 1_500 * i as i64)).collect(),
+                None => SCRIPT
+                    .iter()
+                    .map(|&(class, len, offset)| {
+                        let mut bytes = vec![0; len as usize];
+                        bytes[0] = class;
+                        (bytes, offset)
+                    })
+                    .collect(),
+            };
+            for (bytes, offset) in scripted {
                 let at = TimePoint::new(first.domain(), ticks(first) + offset);
-                let pdu: BlockRef = Arc::new(pdu_block(at, len, &bytes, BlockFlags::NONE, None).map_err(|error| ModuleError::rejected(format!("pdusource: {error}")))?);
+                let pdu: BlockRef = Arc::new(pdu_block(at, bytes.len() as u32, &bytes, BlockFlags::NONE, None).map_err(|error| ModuleError::rejected(format!("pdusource: {error}")))?);
                 for link in &self.frames {
                     if link.publish(pdu.clone()) == PublishOutcome::Full {
                         return Err(ModuleError::rejected("pdusource: the PDU link is full"));
@@ -608,6 +620,136 @@ fn v58_09_a_pdu_reactor_answers_a_ping_with_a_pong_whose_content_follows_the_pdu
     assert!(manifest.inputs.contains(&pong0) && manifest.inputs.contains(&pong1), "{:?}", manifest.inputs);
     assert_eq!(manifest.components.get(&Ident::parse("detect").unwrap()), Some(&pdu_chain::detector_hash()));
     assert_eq!(manifest.components.get(&Ident::parse("answer").unwrap()), Some(&pdu_chain::reactor_hash()));
+}
+
+/// Three PINGs, classes 0, 0 and 1: the PDUs are `[0, 0]`, `[0, 1]` and `[1, 2]`. A generated PONG is `GENERATED_BASE` samples plus 200 per class.
+const GENERATED_PINGS: [(i64, Ping); 3] = [(10_000, LOW), (11_500, LOW), (13_000, HIGH)];
+const GENERATED_BASE: usize = 100;
+
+/// The PONG the generating Reactor is specified to make for `[class, seq]`, written out from its description (spec of `pdu_chain::pong_bytes`, not by calling it): `base + 200 * class` samples of one
+/// channel, each the little-endian f32 pair (`(256 * class + seq + 1) / 1024`, 0).
+fn expected_pong(class: u8, seq: u8, base: usize) -> Vec<u8> {
+    let magnitude = (256.0 * f32::from(class) + f32::from(seq) + 1.0) / 1024.0;
+    (0..base + 200 * usize::from(class)).flat_map(|_| magnitude.to_le_bytes().into_iter().chain(0.0_f32.to_le_bytes())).collect()
+}
+
+/// The Carrier with its Reactor generating the PONG from the PDU (A1) and the Spec keeping the generated waveforms' hashes (RS-44c).
+fn generating_carrier(temp: &rig::TempDir) -> Carrier {
+    let mut c = carrier(temp, &GENERATED_PINGS, TURNAROUND_NS, "drop_and_flag", false, None);
+    pdu_chain::generate(&mut c.spec, GENERATED_BASE as i64);
+    c.spec["policies"] = json!({ "generated_waveforms": "hash" });
+    c
+}
+
+#[test]
+fn v58_09_a_generating_reactor_makes_each_pong_from_its_pdu() {
+    let _guard = guard();
+    let temp = rig::TempDir::new("v58-09-pdu-generated");
+    let c = generating_carrier(&temp);
+    let (executor, _) = recording(implementations());
+    let manifest = run(&c, executor);
+    clean_stop(&manifest);
+    assert!(support::delivered_of(&manifest, ezsdr_radio::kinds::TIME_ERROR).is_empty());
+
+    // The PDUs are `[class, seq]`: (0, 0), (0, 1), (1, 2). Each PONG is `GENERATED_BASE + 200 * class` samples, of magnitude `(256 * class + seq + 1) / 1024` (the channel rotates the phase), at the PDU's instant plus 5 000.
+    let pdus: [(u8, u8, i64); 3] = [(0, 0, 10_000), (0, 1, 11_500), (1, 2, 13_000)];
+    let lens: Vec<usize> = pdus.iter().map(|(class, _, _)| GENERATED_BASE + 200 * usize::from(*class)).collect();
+    let answered = bursts(&manifest, "dev_b");
+    let expected_decisions: Vec<_> = pdus.iter().zip(&lens).map(|((_, _, at), len)| (TX_AT_T0 + at + 5_046, None, None, *len as u64, BurstEnd::Eob)).collect();
+    assert_eq!(answered.iter().map(decision).collect::<Vec<_>>(), expected_decisions);
+
+    // The record of what was generated (RS-44c): the length and the hash of each burst's own bytes; the two class-0 PONGs differ because their `seq` does.
+    let hashes: Vec<ContentHash> = pdus.iter().map(|(class, seq, _)| ContentHash::of_bytes(&expected_pong(*class, *seq, GENERATED_BASE))).collect();
+    assert_ne!(hashes[0], hashes[1], "two PDUs of one class give different content");
+    for (i, record) in answered.iter().enumerate() {
+        assert_eq!((record.waveform_len, record.waveform_hash.clone()), (Some(lens[i] as u32), Some(hashes[i].clone())), "burst {i}");
+    }
+    let section = &manifest.generated_waveforms;
+    assert_eq!((section.admitted, section.kept.len(), section.not_kept), (3, 0, 3));
+
+    // The pinger hears each PONG at −6 dB, sample by sample, from the PDU it answered: 15 092, 16 592 and 18 092, one PING's offset plus 5 092 each.
+    let recorded = support::artifact(&manifest, "rec", 0);
+    let map = &recorded.continuity;
+    assert!(map.len() == 1 && map[0].gaps.is_empty() && map[0].channel_gaps.is_empty(), "the capture has a gap, so an index is not a time: {map:?}");
+    let capture = rig::read_capture(recorded, 1).remove(0);
+    assert!(capture.len() >= 18_392, "the capture ({} samples) ends before the last PONG's end, sample 20 392", capture.len());
+    let gain = 10f64.powf(-6.0 / 20.0);
+    // Each component is quantized once on the way out and once on the way in, half a step of 1 / 32767 per component (the magnitude moves by at most that, twice over): 4e-5 holds both and is far below the 1e-3 between two `seq`s at the gain.
+    for (k, sample) in capture.iter().enumerate() {
+        let want = pdus
+            .iter()
+            .zip(&lens)
+            .find(|((_, _, at), len)| (*at + 5_092..*at + 5_092 + **len as i64).contains(&(k as i64)))
+            .map_or(0.0, |((class, seq, _), _)| (256.0 * f64::from(*class) + f64::from(*seq) + 1.0) / 1024.0);
+        assert!((magnitude(*sample) - want * gain).abs() < 4e-5, "sample {k}: {sample:?} for {want}");
+    }
+
+    // The component that generated them is the Reactor, recorded by its implementation hash (KC-45).
+    assert_eq!(manifest.components.get(&Ident::parse("answer").unwrap()), Some(&pdu_chain::reactor_hash()));
+}
+
+#[test]
+fn v58_09_a_generating_reactor_reads_the_pdu_s_own_octets() {
+    let _guard = guard();
+    // `PduSource` publishes `[1, 7]`, `[0, 7]` and `[0, 200]`: the same seq in both classes, and seqs that are not the PDUs' arrival order (a Reactor-local counter would send 0, 1, 2).
+    let pdus: [(u8, u8); 3] = [(1, 7), (0, 7), (0, 200)];
+    *SOURCE_BYTES.lock().unwrap() = Some(pdus.iter().map(|(class, seq)| vec![*class, *seq]).collect());
+    let temp = rig::TempDir::new("v58-09-pdu-octets");
+    let source = source();
+    let mut c = carrier(&temp, &[(10_000, LOW)], TURNAROUND_NS, "send_asap_and_flag", false, Some(&source));
+    pdu_chain::generate(&mut c.spec, GENERATED_BASE as i64);
+    c.spec["policies"] = json!({ "generated_waveforms": "hash" });
+    let manifest = run(&c, recording(implementations()).0);
+    clean_stop(&manifest);
+    let answered = bursts(&manifest, "dev_b");
+    let got: Vec<_> = answered.iter().map(|r| (r.waveform_len, r.waveform_hash.clone())).collect();
+    let want: Vec<_> = pdus.iter().map(|(class, seq)| (Some((GENERATED_BASE + 200 * usize::from(*class)) as u32), Some(ContentHash::of_bytes(&expected_pong(*class, *seq, GENERATED_BASE))))).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn v58_09_a_generating_reactor_refuses_a_pdu_that_is_not_class_and_seq() {
+    let _guard = guard();
+    let source = source();
+    for bad in [vec![1], vec![2, 0], vec![0, 0, 0]] {
+        *SOURCE_BYTES.lock().unwrap() = Some(vec![bad.clone()]);
+        let temp = rig::TempDir::new("v58-09-pdu-malformed");
+        let mut c = carrier(&temp, &[(10_000, LOW)], TURNAROUND_NS, "send_asap_and_flag", false, Some(&source));
+        pdu_chain::generate(&mut c.spec, GENERATED_BASE as i64);
+        let manifest = run(&c, recording(implementations()).0);
+        let (stage, reason) = failure(&manifest);
+        assert_eq!(stage, Stage::Run, "{bad:?}: {reason}");
+        assert!(reason.contains("reactor: a PDU is not [class, seq] with class 0 or 1"), "{bad:?}: {reason}");
+    }
+}
+
+#[test]
+fn v58_09_a_generating_reactor_refuses_a_base_length_below_one() {
+    let _guard = guard();
+    let temp = rig::TempDir::new("v58-09-pdu-generated-zero");
+    let mut c = carrier(&temp, &GENERATED_PINGS, TURNAROUND_NS, "drop_and_flag", false, None);
+    pdu_chain::generate(&mut c.spec, 0);
+    let manifest = run(&c, recording(implementations()).0);
+    let (_, reason) = failure(&manifest);
+    assert!(reason.contains("reactor: generate_len must be"), "{reason}");
+}
+
+#[test]
+fn nx_09_a_simulation_run_of_generated_pdu_pongs_reproduces() {
+    let _guard = guard();
+    let temp = rig::TempDir::new("nx-09-pdu-generated");
+    let once = || {
+        let c = generating_carrier(&temp);
+        let (executor, log) = recording(implementations());
+        let manifest = run(&c, executor);
+        clean_stop(&manifest);
+        let rows: Vec<_> = bursts(&manifest, "dev_b").iter().map(|r| (decision(r), r.waveform_len, r.waveform_hash.clone())).collect();
+        let actions = log.lock().unwrap().clone();
+        (rig::determinism_projection(&manifest), rows, manifest.generated_waveforms.clone(), actions)
+    };
+    let (first, second) = (once(), once());
+    assert_eq!(first.1.len(), 3);
+    assert_eq!(first, second);
 }
 
 #[test]

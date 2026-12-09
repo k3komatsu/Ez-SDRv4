@@ -46696,5 +46696,95 @@
   "old": "session_spec = copy.deepcopy(session_spec)  # one value",
   "new": "session_spec = session_spec  # one value",
   "python": "test_cancel.OutputWidth.test_ea_17_a_session_spec_changed_while_connect_waits_changes_nothing"
- }
+ },
+ {
+ "id": "P10G-01",
+ "name": "§58 #9, A1: the generating Reactor makes every PONG from seq 0, so two PDUs of one class give one waveform",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "pong_bytes(bytes[0], bytes[1], base_len)",
+ "new": "pong_bytes(bytes[0], 0, base_len)",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_makes_each_pong_from_its_pdu"
+},
+ {
+ "id": "P10G-02",
+ "name": "§58 #9, A1: a generated PONG has the class-0 length whatever the class",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "200 * usize::from(class)",
+ "new": "0",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_makes_each_pong_from_its_pdu"
+},
+ {
+ "id": "P10G-03",
+ "name": "RS-44b, A1: the generating Reactor pushes the burst without its bytes",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "Some(made) => out.push_generated(burst, &made),",
+ "new": "Some(_made) => out.push(burst),",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_makes_each_pong_from_its_pdu"
+},
+ {
+ "id": "P10G-04",
+ "name": "A1: a generating Reactor accepts a base length of zero",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "Some(len) if len >= 1 => Some(len as usize),",
+ "new": "Some(len) if len >= 0 => Some(len as usize),",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_refuses_a_base_length_below_one"
+},
+ {
+ "id": "P10G-05",
+ "name": "A1: the Reactor reads no generate_len in prepare and chooses a declared input",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "self.generate = match optional_int(&ctx, params::GENERATE_LEN)? {",
+ "new": "self.generate = match None::<i64> {",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_makes_each_pong_from_its_pdu"
+},
+ {
+ "id": "P10G-06",
+ "name": "A1: the generating Reactor takes the class from a counter-free constant 0, not from the PDU",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "pong_bytes(bytes[0], bytes[1], base_len)",
+ "new": "pong_bytes(0, bytes[1], base_len)",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_reads_the_pdu_s_own_octets"
+},
+ {
+ "id": "P10G-07",
+ "name": "A1: the generating Reactor numbers its PONGs with a Reactor-local counter, not the PDU's seq",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "pong_bytes(bytes[0], bytes[1], base_len)",
+ "new": "{ static N: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); pong_bytes(bytes[0], N.fetch_add(1, std::sync::atomic::Ordering::SeqCst), base_len) }",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_reads_the_pdu_s_own_octets"
+},
+ {
+ "id": "P10G-08",
+ "name": "A1: the generating Reactor accepts a PDU of any length",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "bytes.len() != 2 ||",
+ "new": "false ||",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_refuses_a_pdu_that_is_not_class_and_seq"
+},
+ {
+ "id": "P10G-09",
+ "name": "A1: the generating Reactor accepts class 2",
+ "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
+ "old": "bytes[0] > 1",
+ "new": "bytes[0] > 2",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "pdu_path",
+ "filter": "v58_09_a_generating_reactor_refuses_a_pdu_that_is_not_class_and_seq"
+}
 ]

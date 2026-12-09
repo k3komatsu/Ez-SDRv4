@@ -1,12 +1,13 @@
 //! Phase 10 stage D1's test components (Vision §58 #9's remainder): a detector that turns a PING into one PDU, and a Reactor that answers a PDU with a timed PONG whose content follows the PDU's.
-//! Both are application logic on the native Executor's component ABI and not shipped (the crate is `publish = false`); stage E replaces the supplied PONG table with generated waveforms.
+//! Both are application logic on the native Executor's component ABI and not shipped (the crate is `publish = false`). The Reactor has two modes: choosing (the default: one of two declared inputs) and, since stage G,
+//! generating (`generate` sets the base length: it makes the PONG's waveform from the PDU's class and `seq` and pushes it with its bytes, MA-14a, RS-44b).
 //!
 //! The detector reads a receive port of `ezsdr.stream.cf32` and, like the Phase 5 responder, hears a PING as the first sample whose power exceeds `threshold` after `rearm_samples` quiet ones. It
 //! publishes a 2-octet PDU `[class, seq]` of `ezsdr.pdu.bytes` (SC-34) on every link of its `frames` port: `class` is 1 when that first sample's power is at least `class_threshold`, else 0; `seq`
 //! counts detections modulo 256. The PDU refers to the PING's first sample, on the receive SampleClock, direction `Rx`. It counts the quiet in samples delivered, as the responder does (`responder.rs`), so a receive gap shortens nothing. It reads channel 0 only, and a block whose channel 0 is not valid fails the detector's step (it hears no PING in samples a Provider marked invalid). A `Full` link fails the detector's step, so the Run fails visibly: nothing here drops a PDU silently.
 //!
 //! The Reactor reads a `frames` port and, for each PDU in link order, hands its Executor a `TxBurst` of the waveform its first octet selects (`waveform0` for class 0, `waveform1` for class 1), `turnaround_ns`
-//! after the PDU's `first_sample_time`. It applies no ordering, uniqueness or time arithmetic to the PDUs (SC-34).
+//! after the PDU's `first_sample_time`. Generating, it hands over `pong_bytes(class, seq, base_len)` instead. It applies no ordering, uniqueness or time arithmetic to the PDUs (SC-34).
 
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use ezsdr_kernel::contract::DataContractId;
 use ezsdr_kernel::event::Target;
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::ArtifactRef;
-use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome};
+use ezsdr_kernel::module_api::{Endpoint, GeneratedWaveform, ModuleError, StepOutcome};
 use ezsdr_kernel::spec::{Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, DataLink, Direction, LatePolicy, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{ClockRegistry, Duration, TimePoint};
@@ -39,12 +40,26 @@ pub mod params {
     pub const TURNAROUND_NS: &str = "ext.ezsdr.exec.native.pdu.turnaround_ns";
     /// The Reactor: the transmit stream as a resource target, `<resource>/<path>` (str).
     pub const TARGET: &str = "ext.ezsdr.exec.native.pdu.target";
+    /// The Reactor: when present, the base length of the PONG it generates from the PDU instead of choosing a declared input (int, samples; see `generate`).
+    pub const GENERATE_LEN: &str = "ext.ezsdr.exec.native.pdu.generate_len";
     /// The Reactor: the class-0 PONG's content hash, one of the Spec's inputs (str).
     pub const WAVEFORM_0: &str = "ext.ezsdr.exec.native.pdu.waveform0";
     /// The Reactor: the class-1 PONG's content hash, one of the Spec's inputs (str).
     pub const WAVEFORM_1: &str = "ext.ezsdr.exec.native.pdu.waveform1";
     /// The Reactor: `send_asap_and_flag` or `drop_and_flag` (str).
     pub const LATE_POLICY: &str = "ext.ezsdr.exec.native.pdu.late_policy";
+}
+
+/// The bytes of the PONG a generating Reactor makes for the PDU `[class, seq]`: `base_len + 200 * class` samples of one channel, every sample `((256 * class + seq + 1) / 1024, 0)` as little-endian f32 pairs. The
+/// magnitude (the channel rotates the phase) tells the PDU, at most 0.5 for any `seq` (exactly 0.5 for class 1, seq 255), and two PDUs of one class differ. The tests write the expected bytes out themselves.
+pub fn pong_bytes(class: u8, seq: u8, base_len: usize) -> Vec<u8> {
+    let re = (256.0 * f32::from(class) + f32::from(seq) + 1.0) / 1024.0;
+    let mut bytes = Vec::new();
+    for _ in 0..base_len + 200 * usize::from(class) {
+        bytes.extend_from_slice(&re.to_le_bytes());
+        bytes.extend_from_slice(&0.0_f32.to_le_bytes());
+    }
+    bytes
 }
 
 /// The detector's implementation hash.
@@ -93,6 +108,10 @@ fn int(ctx: &ComponentContext, key: &str) -> Result<i64, ModuleError> {
         Value::Scalar(Scalar::Int(v)) => Ok(*v),
         _ => Err(wrong(key)),
     }
+}
+
+fn optional_int(ctx: &ComponentContext, key: &str) -> Result<Option<i64>, ModuleError> {
+    ctx.descriptor.params.iter().any(|p| p.key.as_str() == key).then(|| int(ctx, key)).transpose()
 }
 
 fn text<'a>(ctx: &'a ComponentContext, key: &str) -> Result<&'a str, ModuleError> {
@@ -211,6 +230,8 @@ struct Reactor {
     turnaround_ns: i64,
     target: Option<Target>,
     waveforms: Vec<ArtifactRef>,
+    /// The base length of the generated PONG; `None` chooses among `waveforms`.
+    generate: Option<usize>,
     late_policy: Option<LatePolicy>,
 }
 
@@ -222,7 +243,12 @@ impl Component for Reactor {
         }
         self.target = Some(crate::responder::target_of(text(&ctx, params::TARGET)?).ok_or_else(|| wrong(params::TARGET))?);
         self.late_policy = Some(crate::responder::late_policy_of(text(&ctx, params::LATE_POLICY)?).ok_or_else(|| wrong(params::LATE_POLICY))?);
-        for (key, id) in [(params::WAVEFORM_0, "pong0"), (params::WAVEFORM_1, "pong1")] {
+        self.generate = match optional_int(&ctx, params::GENERATE_LEN)? {
+            Some(len) if len >= 1 => Some(len as usize),
+            Some(_) => return Err(ModuleError::rejected("reactor: generate_len must be ≥ 1")),
+            None => None,
+        };
+        for (key, id) in [(params::WAVEFORM_0, "pong0"), (params::WAVEFORM_1, "pong1")].into_iter().filter(|_| self.generate.is_none()) {
             let hash = crate::responder::content_hash(text(&ctx, key)?).ok_or_else(|| wrong(key))?;
             self.waveforms.push(crate::responder::input_ref(&ctx, hash, id).map_err(|reason| ModuleError::rejected(format!("reactor: {reason}")))?);
         }
@@ -247,8 +273,18 @@ impl Component for Reactor {
             progressed = true;
             let bytes = block.host_bytes().ok_or_else(|| ModuleError::rejected("reactor: a PDU is not in host memory"))?;
             let class = bytes[0] as usize;
-            let waveform = self.waveforms.get(class).ok_or_else(|| ModuleError::rejected(format!("reactor: no PONG for class {class}")))?;
-            out.push(crate::responder::timed_burst(
+            // Generating, the PONG is made here from the PDU and pushed with its bytes; choosing, it is the declared input the class names.
+            let (waveform, generated) = match self.generate {
+                Some(base_len) => {
+                    if bytes.len() != 2 || bytes[0] > 1 {
+                        return Err(ModuleError::rejected(format!("reactor: a PDU is not [class, seq] with class 0 or 1 (generating): {bytes:?}")));
+                    }
+                    let made = GeneratedWaveform::new(pong_bytes(bytes[0], bytes[1], base_len));
+                    (made.reference(), Some(made))
+                }
+                None => (self.waveforms.get(class).ok_or_else(|| ModuleError::rejected(format!("reactor: no PONG for class {class}")))?.clone().into(), None),
+            };
+            let burst = crate::responder::timed_burst(
                 "reactor",
                 &clocks,
                 block.header().first_sample_time,
@@ -256,7 +292,11 @@ impl Component for Reactor {
                 self.target.as_ref().expect("prepared"),
                 waveform,
                 self.late_policy.expect("prepared"),
-            )?);
+            )?;
+            match generated {
+                Some(made) => out.push_generated(burst, &made),
+                None => out.push(burst),
+            }
         }
         Ok(StepOutcome { progressed })
     }
@@ -334,4 +374,9 @@ pub fn chain(spec: &mut Json, profile: &mut Json, pongs: [&ArtifactRef; 2], clas
     fed["to"] = json!({ "component": "detect", "port": "rx" });
     let module = fed["link"].clone();
     links.push(json!({ "link": module, "from": { "component": "detect", "port": "frames" }, "to": { "component": "answer", "port": "frames" } }));
+}
+
+/// Makes the Reactor of a chained Spec generate its PONG from the PDU (`pong_bytes`, `base_len` samples for class 0) instead of choosing a declared input.
+pub fn generate(spec: &mut Json, base_len: i64) {
+    spec["graph"]["components"]["answer"]["params"].as_array_mut().expect("the chain's Reactor").push(json!({ "key": params::GENERATE_LEN, "schema": {}, "default": base_len }));
 }
