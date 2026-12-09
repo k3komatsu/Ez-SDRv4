@@ -14620,3 +14620,1015 @@ fn rehearsal_hw_bundle_verdict_books_the_block_time_on_both_sides() {
     silent.devices[0].silent_loss = true;
     assert_eq!(judge(&silent), Inconclusive("the Run ended Stopped".to_owned()), "another device's silence does not explain this one's missing block");
 }
+
+// ---------------------------------------------------------------- the two-device aligned transmit test (TX2)
+
+/// A device-0 receive built from what the two fakes accepted and emitted: `y(t) = g_a a(t - l_a) + g_b b(t - l_b(t)) + n(t)`, `a` and `b` read from `FakeDevice::transmitted_on`, so a late packet the
+/// radio dropped is not in it. Delays are whole samples, `l_b` a function of the sample index after the first block (T0); the noise is a hash of the tick, so a block read twice is the same.
+struct Combiner {
+    fakes: [Arc<FakeDevice>; 2],
+    step: i64,
+    gain_a: f64,
+    l_a: i64,
+    /// B's delay and gain as functions of the sample index after T0.
+    l_b: Box<dyn Fn(i64) -> i64 + Send>,
+    gain_b: Box<dyn Fn(i64) -> f64 + Send>,
+    noise: f64,
+}
+
+fn tick_noise(tick: i64, lane: u64) -> f64 {
+    let mut z = (tick as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ lane.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    ((z >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 12f64.sqrt()
+}
+
+impl Combiner {
+    fn install(self, probe: &common::probe_device::ProbeDevice) {
+        let mut origin = None;
+        probe.rewrite_rx(move |first, channels| {
+            let origin = *origin.get_or_insert(first);
+            let n = channels[0].len();
+            let index = |j: usize| (first + j as i64 * self.step - origin) / self.step;
+            // One read of A's samples for the block and one of B's per distinct delay in it.
+            let a = self.fakes[0].transmitted_on(0, first - self.l_a * self.step, n);
+            let mut delays: Vec<i64> = (0..n).map(|j| (self.l_b)(index(j))).collect();
+            delays.sort_unstable();
+            delays.dedup();
+            let b_reads: Vec<(i64, Vec<Option<[i16; 2]>>)> = delays.into_iter().map(|d| (d, self.fakes[1].transmitted_on(0, first - d * self.step, n))).collect();
+            for (j, sample) in channels[0].iter_mut().enumerate() {
+                let tick = first + j as i64 * self.step;
+                let (index, a) = (index(j), a[j].unwrap_or([0, 0]));
+                let delay = (self.l_b)(index);
+                let b = b_reads.iter().find(|(d, _)| *d == delay).expect("read").1[j].unwrap_or([0, 0]);
+                for k in 0..2 {
+                    let y = self.gain_a * f64::from(a[k]) + (self.gain_b)(index) * f64::from(b[k]) + self.noise * tick_noise(tick, k as u64);
+                    sample[k] = y.round().clamp(-32_768.0, 32_767.0) as i16;
+                }
+            }
+        });
+    }
+}
+
+/// The rehearsal's explicit baseline: loops of `l_a` samples for A and `l_b` for B (an injected offset is `l_b - l_a`), amplitudes and noise in the fake's sc16 units. From sample index `switch`
+/// after T0 on, B's loop is `l_b_late` and its gain `gain_b_late` (slot 2 and after: the two bursts of B are told apart there).
+#[derive(Clone)]
+struct Baseline {
+    l_a: i64,
+    l_b: i64,
+    gain: [f64; 2],
+    noise: f64,
+    switch: i64,
+    l_b_late: i64,
+    gain_b_late: f64,
+}
+
+impl Baseline {
+    fn new() -> Baseline {
+        Baseline { l_a: 44, l_b: 44, gain: [0.05, 0.05], noise: 30.0, switch: i64::MAX, l_b_late: 44, gain_b_late: 0.05 }
+    }
+
+    /// B `samples` after A, in both its bursts.
+    fn with_offset(l_a: i64, samples: i64) -> Baseline {
+        Baseline { l_a, l_b: l_a + samples, l_b_late: l_a + samples, ..Baseline::new() }
+    }
+}
+
+fn tx2_configs() -> Vec<FakeConfig> {
+    vec![faulted(vec![]), FakeConfig { front_ends: common::one_obx().front_ends, ..faulted(vec![]) }]
+}
+
+type Probes<'a> = &'a [Arc<common::probe_device::ProbeDevice>];
+
+/// The calibration that matches a baseline of `l_a` samples and no branch difference, with `u_cal` ticks of uncertainty.
+fn tx2_cal(rate: f64, baseline: &Baseline, u_cal: f64) -> common::bundle_tx::Cal {
+    common::bundle_tx::Cal { ref_a: (baseline.l_a * common::bundle_tx::Cell::new(rate).step) as f64, h_a: 0.0, branch: 0.0, u_cal }
+}
+
+/// A calibration uncertainty a healthy trial passes with: 30 ticks at 1 MS/s (U about 56 of 100), 5 at 100 MS/s.
+fn tx2_u_cal(rate: f64) -> f64 {
+    if rate > 1e6 { 5.0 } else { 30.0 }
+}
+
+fn tx2_trial(rate: f64, cal: Option<common::bundle_tx::Cal>) -> common::bundle_tx::Trial {
+    common::bundle_tx::Trial { mode: if cal.is_some() { common::bundle_tx::Mode::Judge } else { common::bundle_tx::Mode::Reference }, rate, rx_gain_db: 0.0, cal }
+}
+
+/// `hw_bundle_aligned_transmit_two_devices` (or the reference loop) on two fakes on one manual clock: the combiner of `baseline` feeds device 0's receive; `touch` may change the probes
+/// (a rewrite of a leaf's sends, a hold). Returns the fakes and the report.
+fn tx2_run_with(configs: Vec<FakeConfig>, trial: common::bundle_tx::Trial, baseline: &Baseline, touch: &dyn Fn(Probes)) -> (Vec<Arc<FakeDevice>>, common::set_time::Report) {
+    let step = common::bundle_tx::Cell::new(trial.rate).step;
+    let own: Vec<String> = configs.iter().map(|config| config.serial.clone()).collect();
+    let host = ezsdr_radio_uhd::HostClock::manual();
+    let fakes: Vec<Arc<FakeDevice>> = configs.into_iter().map(|config| Arc::new(FakeDevice::on_clock(config, host.clone()))).collect();
+    let of = |element: &str| usize::from(!element.starts_with('a'));
+    let find = |element: &str| Ok(vec![format!("type=x300,serial={}", own[of(element)])]);
+    let open = |element: &str| Ok(fakes[of(element)].clone() as Arc<dyn Device>);
+    let after_build = |probes: Probes| {
+        let b = baseline.clone();
+        let (switch, l_b, l_b_late, gain_b, gain_b_late) = (b.switch, b.l_b, b.l_b_late, b.gain[1], b.gain_b_late);
+        let combiner = Combiner {
+            fakes: [fakes[0].clone(), fakes[1].clone()],
+            step,
+            gain_a: b.gain[0],
+            l_a: b.l_a,
+            l_b: Box::new(move |index| if index >= switch { l_b_late } else { l_b }),
+            gain_b: Box::new(move |index| if index >= switch { gain_b_late } else { gain_b }),
+            noise: b.noise,
+        };
+        combiner.install(&probes[0]);
+        touch(probes);
+    };
+    let report = common::bundle_tx::run(&chain_list(), &find, &open, "topology=chain", &trial, &after_build);
+    (fakes, report)
+}
+
+fn tx2_run(rate: f64, baseline: &Baseline, u_cal: f64) -> (Vec<Arc<FakeDevice>>, common::set_time::Report) {
+    tx2_run_with(tx2_configs(), tx2_trial(rate, Some(tx2_cal(rate, baseline, u_cal))), baseline, &|_| {})
+}
+
+/// The number after `key` in a printed line.
+fn tx2_field(line: &str, key: &str) -> f64 {
+    let rest = &line[line.find(key).unwrap_or_else(|| panic!("{key} in {line}")) + key.len()..];
+    rest.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).next().unwrap().parse().unwrap_or_else(|_| panic!("{key} in {line}"))
+}
+
+fn tx2_fail(report: &common::set_time::Report) -> String {
+    match &report.verdict {
+        common::set_time::Verdict::Fail(reason) => reason.clone(),
+        other => panic!("expected a FAIL, got {other:?}: {}", report.line),
+    }
+}
+
+fn tx2_inconclusive(report: &common::set_time::Report) -> String {
+    match &report.verdict {
+        common::set_time::Verdict::Inconclusive(reason) => reason.clone(),
+        other => panic!("expected an INCONCLUSIVE, got {other:?}: {}", report.line),
+    }
+}
+
+#[test]
+fn rehearsal_tx2_healthy_trials_pass_and_print_the_injected_offset() {
+    // TX2 §5: both fakes transmit in one Run (the first Run that does) and the combiner built from what each accepted and emitted gives the loops the baseline set: PASS at both rates, each fake saw a
+    // transmit stream, and the printed delta0 is the injection (B on A's sample at 1 MS/s, 3 samples after it, 6 ticks, at 100 MS/s) to the estimator's bound. One-line wrong change: a combiner
+    // that reads attempted instead of emitted samples, a leaf that never transmits, or an offset printed in samples.
+    for (rate, step, offset, u_cal) in [(1e6, 200.0, 0, 30.0), (100e6, 2.0, 3, 5.0)] {
+        let baseline = Baseline::with_offset(44, offset);
+        let (fakes, report) = tx2_run(rate, &baseline, u_cal);
+        assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+        assert!((tx2_field(&report.line, "delta0=") - offset as f64 * step).abs() <= 0.1 * step, "{}", report.line);
+        assert!((tx2_field(&report.line, "delta_alone=") - offset as f64 * step).abs() <= 0.1 * step, "{}", report.line);
+        for (i, fake) in fakes.iter().enumerate() {
+            assert!(!calls(fake, "tx_send").is_empty(), "device {i} transmitted nothing: {}", report.line);
+        }
+        assert!(report.line.starts_with("TX2 topology=chain") && report.line.ends_with("VERDICT tx2 PASS"), "{}", report.line);
+        // The levels are plain comma-separated numbers (one per code), for the bench's parser: no JSON debug text.
+        let levels = |key: &str| report.line.split(key).nth(1).and_then(|rest| rest.split(' ').next()).unwrap().split(',').map(|x| x.parse::<f64>().is_ok()).collect::<Vec<_>>();
+        assert!(!report.line.contains("Array") && levels("peak_db=") == [true, true] && levels("cross_db=") == [true, true], "{}", report.line);
+    }
+}
+
+#[test]
+fn rehearsal_tx2_the_reference_mode_transmits_on_device_0_only() {
+    // TX2 §3: the reference mode books code A in two slots on stream 0 and nothing on device 1: PASS with TX2REF's line, device 1 saw no transmit call, and B's loops are none. One-line wrong change: a
+    // reference mode that opens device 1's stream, or one that prints the judge's line.
+    for rate in [1e6, 100e6] {
+        let (fakes, report) = tx2_run_with(tx2_configs(), tx2_trial(rate, None), &Baseline::new(), &|_| {});
+        assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+        assert!(calls(&fakes[1], "tx_open").is_empty() && calls(&fakes[1], "tx_send").is_empty(), "device 1 transmitted in the reference mode");
+        assert!(!calls(&fakes[0], "tx_send").is_empty());
+        assert!(report.line.starts_with("TX2REF ") && report.line.contains(" B:none,none,none ") && report.line.ends_with("VERDICT tx2ref PASS"), "{}", report.line);
+        let step = common::bundle_tx::Cell::new(rate).step as f64;
+        assert!((tx2_field(&report.line, "loops=A:") - 44.0 * step).abs() < 0.1 * step, "{}", report.line);
+    }
+}
+
+#[test]
+fn rehearsal_tx2_the_reference_mode_finds_code_a_whatever_its_loop_delay() {
+    // TX2 §3: the reference run has no expected loop, so it searches each slot's whole span (from its request to the next slot's), not +-M around the request: a loop of 4 400 samples at 100 MS/s
+    // (44 us, beyond the judge's +-1 500) is found, PASS with the loop printed in ticks. One-line wrong change: the reference mode searching
+    // +-M around the request, or both slots searching the whole capture (they would find one peak twice).
+    let baseline = Baseline { l_a: 4_400, l_b: 4_400, l_b_late: 4_400, ..Baseline::new() };
+    let (_, report) = tx2_run_with(tx2_configs(), tx2_trial(100e6, None), &baseline, &|_| {});
+    assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+    assert!((tx2_field(&report.line, "loops=A:") - 8_800.0).abs() < 0.5, "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_the_judged_cell_follows_the_expected_loop() {
+    // TX2 §3: the judged cell's capture grows by the loop it expects (the TX2REF value), so a 100 MS/s loop of 4 400 samples is judged (the fixed 46 000-sample capture ended inside the third slot's
+    // region: "burst B slot 2 not at its instant"); a loop whose capture passes the cell's bound, or a negative one, is INCONCLUSIVE before anything opens or transmits. One-line wrong change: the
+    // capture left at the loop-free length, or the bound check after the transmit.
+    let baseline = Baseline { l_a: 4_400, l_b: 4_400, l_b_late: 4_400, ..Baseline::new() };
+    let (_, report) = tx2_run(100e6, &baseline, 5.0);
+    assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+    for l_a in [300_000, -5] {
+        let (fakes, report) = tx2_run(100e6, &Baseline { l_a, ..Baseline::new() }, 5.0);
+        let reason = tx2_inconclusive(&report);
+        assert!(reason.contains("EZSDR_TX2_REF_A"), "{reason}");
+        assert!(fakes.iter().all(|fake| calls(fake, "tx_send").is_empty()), "nothing transmits after a refused loop");
+    }
+}
+
+#[test]
+fn rehearsal_tx2_admission_at_100_msps_and_refusal_at_200() {
+    // TX2 §2, Sol 1: with `link_gbps: [10, 10]` two 100 MS/s transmit streams are admitted (the healthy trials above run them), and the next rate on the grid, 200 MS/s, is refused by RM-32
+    // before anything transmits: FAIL naming R0 and RM-32, no transmit call on either fake. One-line wrong change: `link_gbps` left to the HG default of 1 GbE, or a refusal read as INCONCLUSIVE.
+    let (fakes, report) = tx2_run(200e6, &Baseline::new(), 5.0);
+    let reason = tx2_fail(&report);
+    assert!(reason.starts_with("R0 ") && reason.contains("RM-32"), "{reason}");
+    assert!(fakes.iter().all(|fake| calls(fake, "tx_send").is_empty()), "nothing transmits after a refusal");
+}
+
+#[test]
+fn rehearsal_tx2_r3_books_the_bound_on_both_sides_at_100_msps() {
+    // TX2 R3: with the calibration's uncertainty at 4.8 ticks (U about 5.0 with the estimator's 0.2), B 47 samples (94 ticks) after A passes, 48 (96) and 52 (104) are INCONCLUSIVE (the
+    // uncertainty straddles 100) and 53 (106) is a FAIL naming R3, in both directions. One-line wrong change: U left out of the comparison, its sign wrong, or the absolute value dropped.
+    use common::set_time::Verdict::{Fail, Inconclusive, Pass};
+    for (offset, expect) in [(47, 'p'), (48, 'i'), (52, 'i'), (53, 'f'), (-47, 'p'), (-48, 'i'), (-53, 'f')] {
+        let baseline = Baseline::with_offset(100, offset);
+        let (_, report) = tx2_run(100e6, &baseline, 4.8);
+        match (&report.verdict, expect) {
+            (Pass, 'p') | (Inconclusive(_), 'i') => {}
+            (Fail(reason), 'f') => assert!(reason.starts_with("R3 "), "{reason}"),
+            _ => panic!("offset {offset}: {:?} for {expect}: {}", report.verdict, report.line),
+        }
+        assert!((tx2_field(&report.line, "delta_ports=") - 2.0 * offset as f64).abs() < 0.5, "{}", report.line);
+    }
+}
+
+#[test]
+fn rehearsal_tx2_r3_at_1_msps_a_whole_sample_is_a_fail() {
+    // TX2 R3: at 1 MS/s, B on A's sample is a PASS and B one sample later (200 ticks) is a FAIL even with 30 ticks of calibration uncertainty. One-line wrong change: the bound in samples, or
+    // the offset divided by the wrong step.
+    let (_, report) = tx2_run(1e6, &Baseline::with_offset(44, 0), 30.0);
+    assert_eq!(report.verdict, common::set_time::Verdict::Pass, "{}", report.line);
+    let (_, report) = tx2_run(1e6, &Baseline::with_offset(44, 1), 30.0);
+    assert!(tx2_fail(&report).starts_with("R3 "), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_r4_books_device_0s_loop_against_the_reference_at_both_rates() {
+    // TX2 R4: A's loop equal to ref_A passes and ref_A one sample off in either direction is a FAIL naming R4, at both rates. One-line wrong change: R4 not judged, one slot only, or the
+    // comparison one-sided.
+    for rate in [1e6, 100e6] {
+        let baseline = Baseline::new();
+        let step = common::bundle_tx::Cell::new(rate).step as f64;
+        for shift in [-1.0, 1.0] {
+            let mut cal = tx2_cal(rate, &baseline, tx2_u_cal(rate));
+            cal.ref_a += shift * step;
+            let (_, report) = tx2_run_with(tx2_configs(), tx2_trial(rate, Some(cal)), &baseline, &|_| {});
+            let reason = tx2_fail(&report);
+            assert!(reason.contains("R4 code A slot 0") && reason.contains("R4 code A slot 1"), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn rehearsal_tx2_r5_a_device_that_plays_differently_with_the_other_is_a_fail() {
+    // TX2 R5: B's loop one sample longer in slot 2 than in slot 0 (100 MS/s) is a FAIL naming R5 for B; equal loops pass (the healthy trials). One-line wrong change: R5 judged on A only, or
+    // a tolerance of a whole sample.
+    let baseline = Baseline { switch: 10_000 + 30_000, l_b_late: 45, ..Baseline::new() };
+    let (_, report) = tx2_run(100e6, &baseline, 5.0);
+    assert!(tx2_fail(&report).contains("R5 code B"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_a_code_that_is_absent_is_not_located() {
+    // TX2 P3: with only A arriving (B's gain 0) B is not located: a FAIL at 100 MS/s naming the code and INCONCLUSIVE `no RF path` at 1 MS/s, however strong A's leak into B's correlator; the
+    // same for A when only B arrives, where R4 is not judged. One-line wrong change: the absolute threshold or the cross-code margin dropped (the leak peak is then taken for the code).
+    for (gain, absent) in [([0.05, 0.0], "B"), ([0.0, 0.05], "A")] {
+        let baseline = Baseline { gain, ..Baseline::new() };
+        let (_, report) = tx2_run(100e6, &baseline, 5.0);
+        let reason = tx2_fail(&report);
+        assert!(reason.contains(&format!("code {absent} is located in none of its slots")), "{reason}");
+        assert!(!reason.contains("R4"), "{reason}");
+        let (_, report) = tx2_run(1e6, &baseline, 30.0);
+        assert!(tx2_inconclusive(&report).contains(&format!("no RF path for {absent}")), "{}", report.line);
+    }
+}
+
+#[test]
+fn rehearsal_tx2_a_burst_located_in_one_slot_only_is_a_fail() {
+    // TX2 location: B arrives in slot 0 and not in slot 2: FAIL naming B and the slot. One-line wrong change: one located slot counted as enough.
+    let baseline = Baseline { switch: 10_000 + 30_000, gain_b_late: 0.0, ..Baseline::new() };
+    let (_, report) = tx2_run(100e6, &baseline, 5.0);
+    assert!(tx2_fail(&report).contains("burst B slot 2 not at its instant"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_a_payload_mistimed_by_the_leaf_is_a_fail_naming_r1_alone() {
+    // TX2 R1, Sol 2: every payload send of leaf 1 is handed 2 samples late and the combiner moves B's loop back 2 samples, so the RF arrival is where it should be and R3 to R5 and the location all
+    // pass: the verdict is a FAIL naming R1 alone. One-line wrong change: R1 not judged from the probe, or only the first burst or only the first send read.
+    for rate in [1e6, 100e6] {
+        let step = common::bundle_tx::Cell::new(rate).step;
+        let baseline = Baseline { l_b: 42, l_b_late: 42, ..Baseline::new() };
+        let touch = |probes: Probes| probes[1].rewrite_tx_at(move |_, _, at| at.map(|at| at + 2 * step));
+        let (_, report) = tx2_run_with(tx2_configs(), tx2_trial(rate, Some(tx2_cal(rate, &baseline, tx2_u_cal(rate)))), &baseline, &touch);
+        let reason = tx2_fail(&report);
+        assert!(reason.split("; ").all(|part| part.starts_with("R1 device 1 burst ")) && reason.contains("mistimed"), "{reason}");
+    }
+}
+
+#[test]
+fn rehearsal_tx2_an_untimed_payload_is_a_fail_naming_r1() {
+    // TX2 R1, H5: leaf 1's first start-of-burst send loses its time spec (the DUC would clear time and play on arrival): FAIL naming R1's untimed payload, whatever the RF shows. One-line wrong
+    // change: an untimed send read as timed at the previous end.
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let first = Arc::new(first);
+    let touch = move |probes: Probes| {
+        let first = first.clone();
+        probes[1].rewrite_tx_at(move |_, class, at| if class == common::probe_device::SendClass::Start && first.swap(false, std::sync::atomic::Ordering::AcqRel) { None } else { at });
+    };
+    let baseline = Baseline::new();
+    let (_, report) = tx2_run_with(tx2_configs(), tx2_trial(100e6, Some(tx2_cal(100e6, &baseline, 5.0))), &baseline, &touch);
+    assert!(tx2_fail(&report).contains("R1 device 1 burst 0: an untimed payload send"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_an_acknowledgement_of_another_stream_or_a_flush_does_not_count() {
+    // TX2 R1: device 1's burst acknowledgements are suppressed while its open flush's acknowledgement and stream 0's two acknowledgements are present: FAIL naming stream 1 (not the
+    // flush's or stream 0's, which a loose filter would count), at both rates (the 1 MS/s window and the 100 MS/s count). One-line wrong change: the stream or the flush filter dropped.
+    // Ordinals 1 to 8 of device 1's sends with samples (the open's flush is the 0th): how a burst is split into sends varies with timing (4 to 6 sends a leaf), so every payload send's report goes.
+    for rate in [1e6, 100e6] {
+        let mut configs = tx2_configs();
+        configs[1].faults.extend((1..=8).map(FakeFault::DropAckOfSend));
+        let baseline = Baseline::new();
+        let (_, report) = tx2_run_with(configs, tx2_trial(rate, Some(tx2_cal(rate, &baseline, 5.0))), &baseline, &|_| {});
+        let reason = tx2_fail(&report);
+        assert!(reason.contains("R1 stream 1"), "{reason}");
+        assert!(report.line.contains("ack_minus_end=s0:") && report.line.matches(",s0:").count() == 1 && !report.line.contains("s1:"), "{}", report.line);
+    }
+}
+
+#[test]
+fn rehearsal_tx2_a_late_send_on_device_1_is_a_fail_naming_its_stream() {
+    // TX2 R2: leaf 1's first burst is held past its lead, the fake drops it late and reports it: FAIL under R2 naming stream 1 (and R1's missing acknowledgement); the dropped burst is not in the
+    // combiner's samples. One-line wrong change: a late report not read, or read from stream 0.
+    use common::probe_device::{Hold, TxHold};
+    let touch = |probes: Probes| probes[1].arm_hold(vec![TxHold::Start { nth: 1, hold: Hold::For(Wall::from_millis(30)) }]);
+    let baseline = Baseline::new();
+    let (_, report) = tx2_run_with(tx2_configs(), tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 30.0))), &baseline, &touch);
+    let reason = tx2_fail(&report);
+    assert!(reason.contains("R2 ") && reason.contains("on stream 1"), "{reason}");
+}
+
+#[test]
+fn rehearsal_tx2_a_lost_receive_block_is_inconclusive() {
+    // TX2: a gap in device 0's receive inside the capture leaves nothing to judge: INCONCLUSIVE, never a PASS or a FAIL of the rules. One-line wrong change: a gapped capture analysed.
+    let mut configs = tx2_configs();
+    configs[0].faults.push(FakeFault::Overflow(Wall::from_millis(40)));
+    let baseline = Baseline::new();
+    let (_, report) = tx2_run_with(configs, tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 100.0))), &baseline, &|_| {});
+    assert_eq!(tx2_inconclusive(&report), "the capture has a gap", "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_missing_rf_evidence_is_inconclusive_and_a_fail_beside_it_still_wins() {
+    // TX2 §4.2, §4.3: at 100 MS/s a gap in the receive, and a device 0 lost after its sixth block (the capture is short or absent: the run is read, not a panic), leave nothing to judge: INCONCLUSIVE naming
+    // the capture, no "located in none" FAIL; with a mistimed send on device 1 beside either, the verdict is that R1 FAIL. One-line wrong change: the RF rules run on an unusable capture, a missing
+    // artifact read with `unwrap`, or the capture's reason lost.
+    use common::probe_device::SendClass;
+    let mistime = |probes: Probes| {
+        let first = std::sync::atomic::AtomicBool::new(true);
+        probes[1].rewrite_tx_at(move |_, class, at| if class == SendClass::Start && first.swap(false, std::sync::atomic::Ordering::AcqRel) { at.map(|at| at + 1) } else { at });
+    };
+    let baseline = Baseline::new();
+    // (what breaks, a gap in the receive, blocks device 0 delivers before it is lost, the capture's own text, whether a send is made before the break)
+    for (name, gap, lose_after, text, beside) in [
+        ("a gap", true, usize::MAX, "the capture has a gap", true),
+        ("a loss after six blocks", false, 6, "the Run ended", true),
+        ("a loss before any block", false, 0, "no capture artifact was written", false),
+    ] {
+        let mut configs = tx2_configs();
+        if gap {
+            configs[0].faults.push(FakeFault::Overflow(Wall::from_micros(70)));
+        }
+        let touch = |probes: Probes, mistimed: bool| {
+            probes[0].lose_rx_after(lose_after);
+            if mistimed {
+                mistime(probes);
+            }
+        };
+        let trial = tx2_trial(100e6, Some(tx2_cal(100e6, &baseline, 5.0)));
+        let (_, alone) = tx2_run_with(configs.clone(), trial.clone(), &baseline, &|probes| touch(probes, false));
+        let reason = tx2_inconclusive(&alone);
+        assert!(!reason.contains("located in none") && !reason.contains("no RF path") && reason.contains(text), "{name}: {reason}");
+        if beside {
+            let (_, beside) = tx2_run_with(configs, trial, &baseline, &|probes| touch(probes, true));
+            assert!(tx2_fail(&beside).starts_with("R1 device 1 burst 0"), "{name}: {}", beside.line);
+        }
+    }
+}
+
+#[test]
+fn rehearsal_tx2_a_silent_reference_is_not_a_pass() {
+    // TX2 P3: a reference run whose receive is all zeros (no signal, no noise) locates nothing: FAIL at 100 MS/s (located in none), INCONCLUSIVE at 1 MS/s, never a PASS with two invented loops.
+    // One-line wrong change: a peak of no power located because it is at or over a floor of zero.
+    let baseline = Baseline { gain: [0.0, 0.0], noise: 0.0, ..Baseline::new() };
+    let (_, fast) = tx2_run_with(tx2_configs(), tx2_trial(100e6, None), &baseline, &|_| {});
+    assert!(tx2_fail(&fast).contains("located in none of its slots"), "{}", fast.line);
+    let (_, slow) = tx2_run_with(tx2_configs(), tx2_trial(1e6, None), &baseline, &|_| {});
+    assert!(tx2_inconclusive(&slow).contains("no RF path for A"), "{}", slow.line);
+}
+
+#[test]
+fn rehearsal_tx2_a_refusal_after_the_time_setting_is_r0_and_a_void_attempt_is_inconclusive() {
+    // TX2 §4.1 R0, UR-7b: a leaf that refuses the Provider's binding after the PPS setting passed (its channel map, `set_subdev_spec`) is a FAIL naming R0 and nothing transmits; two devices whose time reads
+    // are too slow to judge any attempt are INCONCLUSIVE with the procedure's text, not a FAIL. One-line wrong change: the Provider's refusal classified by the passed time setting (INCONCLUSIVE),
+    // or every refusal a FAIL.
+    let baseline = Baseline::new();
+    let touch = |probes: Probes| probes[0].fail_subdev_spec(false);
+    let (fakes, report) = tx2_run_with(tx2_configs(), tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 30.0))), &baseline, &touch);
+    assert!(tx2_fail(&report).starts_with("R0 the assembly refused"), "{}", report.line);
+    assert!(fakes.iter().all(|fake| calls(fake, "tx_send").is_empty()), "nothing transmits after a refusal");
+    let slow = || faulted(vec![FakeFault::SlowTimeRead(Wall::ZERO)]);
+    let configs = vec![slow(), FakeConfig { front_ends: common::one_obx().front_ends, ..slow() }];
+    let (_, report) = tx2_run_with(configs, tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 30.0))), &baseline, &|_| {});
+    assert!(tx2_inconclusive(&report).starts_with("UR-7: the devices did not take one PPS edge after 3 attempts"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_an_unlocked_reference_and_a_loss_before_the_run_are_inconclusive() {
+    // TX2 §4.2: an unlocked reference refused at arm (UR-13a), a loss at arm and a loss in the Provider's own device calls (the channel map, in `from_binding`) are INCONCLUSIVE, not an R0 FAIL
+    // (§4.6 ends the cell on a FAIL); a refusal of the same call that is no loss stays a FAIL. One-line wrong change: every stage refusal R0, or the loss read from the message text.
+    let baseline = Baseline::new();
+    let trial = || tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 30.0)));
+    let mut unlocked = tx2_configs();
+    unlocked[1].faults.push(FakeFault::Unlocked(Wall::ZERO));
+    let (fakes, report) = tx2_run_with(unlocked, trial(), &baseline, &|_| {});
+    assert!(tx2_inconclusive(&report).contains("UR-13:"), "{}", report.line);
+    assert!(fakes.iter().all(|fake| calls(fake, "tx_send").is_empty()));
+    let mut at_arm = tx2_configs();
+    at_arm[0].faults.push(FakeFault::LostOnCall("rx_start", 0));
+    let (_, report) = tx2_run_with(at_arm, trial(), &baseline, &|_| {});
+    assert!(tx2_inconclusive(&report).contains("the device is gone"), "{}", report.line);
+    let (_, report) = tx2_run_with(tx2_configs(), trial(), &baseline, &|probes| probes[0].fail_subdev_spec(true));
+    assert!(tx2_inconclusive(&report).contains("scripted subdev refusal"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_an_arm_refusal_that_is_no_unlock_is_r0_and_a_loss_at_prepare_is_inconclusive() {
+    // TX2 §4.1 R0, §4.2: every `UhdRadio::arm` refusal carries `UR-13:`, but only the unlocked reference is INCONCLUSIVE: a transmit open or a rate mismatch refused at arm without a loss is an R0 FAIL; a loss at prepare (no async section is written) is INCONCLUSIVE and read, not a panic. One-line wrong change: the `UR-13:` prefix read as the unlocked reference.
+    let baseline = Baseline::new();
+    let trial = || tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 30.0)));
+    for fault in [FakeFault::TxOpenFails(0), FakeFault::RatesMismatch(0)] {
+        let mut configs = tx2_configs();
+        configs[1].faults.push(fault.clone());
+        let (_, report) = tx2_run_with(configs, trial(), &baseline, &|_| {});
+        let reason = tx2_fail(&report);
+        assert!(reason.starts_with("R0 a stage refused the Run") && reason.contains("UR-13:"), "{fault:?}: {}", report.line);
+    }
+    let mut at_prepare = tx2_configs();
+    at_prepare[0].faults.push(FakeFault::LostOnCall("apply", 0));
+    let (_, report) = tx2_run_with(at_prepare, trial(), &baseline, &|_| {});
+    assert!(tx2_inconclusive(&report).contains("a stage refused the Run") || tx2_inconclusive(&report).contains("the Run ended"), "{}", report.line);
+}
+
+#[test]
+fn rehearsal_tx2_a_follower_without_a_pps_is_a_fail_with_the_procedures_reason() {
+    // TX2, UR-7c: device 1 sees no PPS: the Authority's refusal is a FAIL with the procedure's text, nothing transmits. One-line wrong change: the refusal INCONCLUSIVE.
+    let mut configs = tx2_configs();
+    configs[1].faults.push(FakeFault::NoPps);
+    let baseline = Baseline::new();
+    let (fakes, report) = tx2_run_with(configs, tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 100.0))), &baseline, &|_| {});
+    assert!(tx2_fail(&report).starts_with("UR-7: the devices did not take one PPS edge"), "{}", report.line);
+    assert!(fakes.iter().all(|fake| calls(fake, "tx_send").is_empty()));
+}
+
+#[test]
+fn rehearsal_tx2_boards_other_than_the_bound_ones_are_inconclusive_before_any_transmit() {
+    // TX2 §2: a device 1 that is a UBX (not the bound OBX) is INCONCLUSIVE and nothing transmits; so does the judge mode without its calibration, before any device is opened. One-line wrong
+    // change: the boards read after the Run starts, or the calibration defaulted.
+    let baseline = Baseline::new();
+    let (fakes, report) = tx2_run_with(vec![faulted(vec![]), faulted(vec![])], tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 100.0))), &baseline, &|_| {});
+    assert!(tx2_inconclusive(&report).contains("device 1's slot A is `UBX"), "{}", report.line);
+    assert!(fakes.iter().all(|fake| calls(fake, "tx_").is_empty()));
+    let judge_without = common::bundle_tx::Trial { mode: common::bundle_tx::Mode::Judge, rate: 1e6, rx_gain_db: 0.0, cal: None };
+    let (fakes, report) = tx2_run_with(tx2_configs(), judge_without, &baseline, &|_| {});
+    assert!(tx2_inconclusive(&report).contains("needs the calibration"), "{}", report.line);
+    assert!(fakes.iter().all(|fake| fake.calls().is_empty()), "no device was touched");
+}
+
+// ---- TX2's pure functions
+
+mod tx2_pure_tests {
+    use super::common::bundle_tx::*;
+    use super::common::set_time::Verdict;
+
+    const T0: i64 = 1_000_000;
+
+    /// A leaf's healthy probe record: the open, T3's flush, and per request a start send of `N` samples and a close of `close` samples (0 to 2) that ends the burst.
+    fn leaf(stream: u64, requests: &[i64], step: i64, close: usize) -> LeafProbe {
+        let mut probe = LeafProbe { opens: vec![(stream, vec![0])], sends: vec![Send { stream, at: None, sob: true, eob: true, class: "flush".to_owned(), count: 4, accepted: Some(4) }] };
+        for request in requests {
+            probe.sends.push(Send { stream, at: Some(*request), sob: true, eob: false, class: "start".to_owned(), count: N, accepted: Some(N) });
+            probe.sends.push(Send { stream, at: Some(request + N as i64 * step), sob: false, eob: true, class: "close".to_owned(), count: close, accepted: Some(close) });
+        }
+        probe
+    }
+
+    /// A healthy reading of `rate` in `mode`: A's loops `ref_loop` in both slots, B's `ref_loop + delta` in slots 0 and 2, every burst handed and acknowledged one tick after its end.
+    fn healthy(rate: f64, mode: Mode, ref_loop: f64, delta: f64) -> Reading {
+        let cell = Cell::new(rate);
+        let bursts = schedule(mode);
+        let at = |slot: usize| (cell.request(T0, slot)) as f64;
+        let mut arrival = [[None; 3]; 2];
+        for b in &bursts {
+            arrival[b.code][b.slot] = Some(at(b.slot) + ref_loop + if b.code == 1 { delta } else { 0.0 });
+        }
+        let requests = |stream: usize| bursts.iter().filter(|b| b.stream == stream).map(|b| cell.request(T0, b.slot)).collect::<Vec<_>>();
+        let acks = bursts.iter().map(|b| Ack { stream: b.stream as u64, tick: cell.request(T0, b.slot) + N as i64 * cell.step + 1, flush: false }).collect();
+        Reading {
+            cell,
+            mode,
+            t0: T0,
+            end: End::Client,
+            capture_problem: None,
+            probe_problem: None,
+            rows_problem: None,
+            leaves: [leaf(0, &requests(0), cell.step, 2), if mode == Mode::Judge { leaf(1, &requests(1), cell.step, 2) } else { LeafProbe::default() }],
+            acks,
+            faults: Vec::new(),
+            arrival,
+            ambiguous: Vec::new(),
+        }
+    }
+
+    fn cal(ref_a: f64, h_a: f64, branch: f64, u_cal: f64) -> Cal {
+        Cal { ref_a, h_a, branch, u_cal }
+    }
+
+    /// Moves code `c`'s arrival in slot `s` by `by` ticks.
+    fn shift(r: &mut Reading, c: usize, s: usize, by: f64) {
+        r.arrival[c][s] = r.arrival[c][s].map(|a| a + by);
+    }
+
+    fn verdict(r: &Reading, cal: Option<&Cal>) -> Verdict {
+        judge(r, cal).0
+    }
+
+    fn fail(v: Verdict) -> String {
+        match v {
+            Verdict::Fail(reason) => reason,
+            other => panic!("expected a FAIL, got {other:?}"),
+        }
+    }
+
+    fn inconclusive(v: Verdict) -> String {
+        match v {
+            Verdict::Inconclusive(reason) => reason,
+            other => panic!("expected an INCONCLUSIVE, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term() {
+        // TX2 R3: with U = 20 (estimator, 1 MS/s) + 10 (calibration) + the measured |delta0 - delta_alone|, a port offset passes below 100 - U, is INCONCLUSIVE up to 100 + U and a FAIL from
+        // there on; the branch is subtracted from delta0 and the sign does not matter. One-line wrong change: U added where it is subtracted, a `>` for a `>=`, the cross term or the branch left out.
+        let ref_a = 8_800.0;
+        for (cross, branch) in [(0.0, 0.0), (5.0, 0.0), (0.0, 7.0), (5.0, -7.0)] {
+            let u = 20.0 + 10.0 + cross;
+            for sign in [1.0, -1.0] {
+                let at = |ports: f64| {
+                    let mut r = healthy(1e6, Mode::Judge, ref_a, 0.0);
+                    // delta0 = ports + branch; delta_alone = delta0 - cross.
+                    shift(&mut r, 1, 0, sign * ports + branch);
+                    shift(&mut r, 1, 2, sign * ports + branch - sign * cross);
+                    // B's alone loop differs from its slot-0 loop by `cross`: R5 allows 20 ticks.
+                    verdict(&r, Some(&cal(ref_a, 0.0, branch, 10.0)))
+                };
+                // The sign of `cross` follows the sign of the offset (delta0 - delta_alone = sign * cross + 0).
+                assert_eq!(at(100.0 - u - 0.01), Verdict::Pass, "cross {cross} branch {branch} sign {sign}");
+                assert!(inconclusive(at(100.0 - u + 0.01)).contains("straddles"), "cross {cross} branch {branch} sign {sign}");
+                assert!(inconclusive(at(100.0 + u - 0.01)).contains("straddles"));
+                assert!(fail(at(100.0 + u + 0.01)).starts_with("R3 "), "cross {cross} branch {branch} sign {sign}");
+                // The edges themselves (u is exact here): the FAIL starts at 100 + U and the INCONCLUSIVE band ends at 100 - U, both inclusive.
+                assert!(fail(at(100.0 + u)).starts_with("R3 "), "at 100 + U: cross {cross} branch {branch} sign {sign}");
+                assert!(inconclusive(at(100.0 - u)).contains("straddles"), "at 100 - U: cross {cross} branch {branch} sign {sign}");
+            }
+        }
+    }
+
+    #[test]
+    fn tx2_judge_books_r4_and_r5_on_both_sides() {
+        // TX2 R4 and R5: A's loop within step/2 + h_A + 0.05 step of ref_A passes (112.99 and 113.01 ticks at 1 MS/s with h_A 3, 1.09 and 1.11 at 100 MS/s with h_A 0), either direction and either
+        // slot; each code's two loops within 20 ticks (1 MS/s) or 1 tick (100 MS/s) of each other pass and 0.01 more is a FAIL naming the code. One-line wrong change: `<=` for `<`, one slot or
+        // one direction judged, B left out of R5, or a tolerance of a whole sample.
+        for (rate, ref_a, h, edge, same) in [(1e6, 8_800.0, 3.0, 113.0, 20.0), (100e6, 88.0, 0.0, 1.1, 1.0)] {
+            let c = cal(ref_a, h, 0.0, 1.0);
+            for sign in [1.0, -1.0] {
+                // Every loop of both codes moves together: R3 and R5 hold, R4 alone decides, and it passes just inside its band.
+                let together = |by: f64| {
+                    let mut r = healthy(rate, Mode::Judge, ref_a, 0.0);
+                    for (code, slot) in [(0, 0), (0, 1), (1, 0), (1, 2)] {
+                        shift(&mut r, code, slot, sign * by);
+                    }
+                    verdict(&r, Some(&c))
+                };
+                assert_eq!(together(edge - 0.01), Verdict::Pass, "rate {rate} sign {sign}");
+                assert!(fail(together(edge + 0.01)).contains("R4 code A slot 0"), "rate {rate} sign {sign}");
+                if rate == 1e6 {
+                    // The band's edge itself (113.0 is exact): outside it.
+                    assert!(fail(together(edge)).contains("R4 code A slot 0"), "at the edge, sign {sign}");
+                }
+                for slot in [0, 1] {
+                    let moved = |by: f64| {
+                        let mut r = healthy(rate, Mode::Judge, ref_a, 0.0);
+                        shift(&mut r, 0, slot, sign * by);
+                        shift(&mut r, 1, 0, sign * by * (1 - slot) as f64);
+                        verdict(&r, Some(&c))
+                    };
+                    // R5 (A's slot 0 against slot 1) fires too when only one slot moves by more than the tolerance; only the R4 text is read.
+                    assert!(fail(moved(edge + 0.01)).contains(&format!("R4 code A slot {slot}")), "rate {rate} slot {slot} sign {sign}");
+                }
+            }
+            for (code, slot) in [(0, 1), (1, 2)] {
+                let apart = |by: f64| {
+                    let mut r = healthy(rate, Mode::Judge, ref_a, 0.0);
+                    shift(&mut r, code, slot, by);
+                    verdict(&r, Some(&c))
+                };
+                // Within R4's band for A and R3's for the ports at both rates, so only R5 can fire.
+                let (ok, bad) = (same - 0.01, same + 0.01);
+                if rate == 1e6 {
+                    assert_eq!(apart(ok), Verdict::Pass);
+                } else {
+                    assert!(!matches!(apart(ok), Verdict::Fail(ref reason) if reason.contains("R5")), "{:?}", apart(ok));
+                }
+                assert!(fail(apart(bad)).contains(&format!("R5 code {}", ["A", "B"][code])), "rate {rate} code {code}");
+                // The tolerance itself is inside it.
+                assert!(!matches!(apart(same), Verdict::Fail(ref reason) if reason.contains("R5")), "at the tolerance: rate {rate} code {code}: {:?}", apart(same));
+            }
+        }
+    }
+
+    #[test]
+    fn tx2_judge_location_ambiguity_and_precedence() {
+        // TX2 §4.1 location, §4.2, §4.3: a code located in one slot only is a FAIL naming the slot; located in none, a FAIL at 100 MS/s and INCONCLUSIVE at 1 MS/s; an ambiguous peak, a capture problem,
+        // a probe overrun and a Run that ended on its own are INCONCLUSIVE; a refused stage, a fault or a mistimed send is a FAIL and wins over every INCONCLUSIVE one; the reference mode judges A only.
+        // One-line wrong change: the two-of-two rule loosened, the rate's rule swapped, FAIL and INCONCLUSIVE checked in the other order.
+        let c = cal(8_800.0, 0.0, 0.0, 10.0);
+        let base = || healthy(1e6, Mode::Judge, 8_800.0, 0.0);
+        assert_eq!(verdict(&base(), Some(&c)), Verdict::Pass);
+        let mut r = base();
+        r.arrival[1][2] = None;
+        assert_eq!(fail(verdict(&r, Some(&c))), "burst B slot 2 not at its instant");
+        let mut r = base();
+        r.arrival[0][0] = None;
+        assert_eq!(fail(verdict(&r, Some(&c))), "burst A slot 0 not at its instant");
+        let mut r = base();
+        r.arrival[1] = [None; 3];
+        assert_eq!(inconclusive(verdict(&r, Some(&c))), "no RF path for B");
+        let mut fast = healthy(100e6, Mode::Judge, 88.0, 0.0);
+        fast.arrival[1] = [None; 3];
+        assert!(fail(verdict(&fast, Some(&cal(88.0, 0.0, 0.0, 1.0)))).starts_with("code B is located in none of its slots within +-1500 samples"));
+        for (text, mutate) in [
+            ("is ambiguous", Box::new(|r: &mut Reading| r.ambiguous.push("A slot 0".to_owned())) as Box<dyn Fn(&mut Reading)>),
+            ("capture", Box::new(|r: &mut Reading| r.capture_problem = Some("the capture has a gap".to_owned()))),
+            ("probe record", Box::new(|r: &mut Reading| r.probe_problem = Some("device 0's probe record is incomplete".to_owned()))),
+            ("the Run ended", Box::new(|r: &mut Reading| r.end = End::Lost("Stopped { cause: Policy { event: EventKind(\"ezsdr.DEVICE_LOST\") } }".to_owned()))),
+            ("left rows out", Box::new(|r: &mut Reading| r.rows_problem = Some("the Manifest left rows out".to_owned()))),
+        ] {
+            let mut r = base();
+            mutate(&mut r);
+            assert!(inconclusive(verdict(&r, Some(&c))).contains(text), "{text}");
+            // A FAIL rule firing as well makes the verdict a FAIL, whatever the end.
+            r.faults.push("1 radio.TIME_ERROR".to_owned());
+            assert_eq!(fail(verdict(&r, Some(&c))), "R2 1 radio.TIME_ERROR", "{text}");
+        }
+        // A capture that could not be read judges no RF: INCONCLUSIVE with the capture's own reason at either rate (never a "located in none" FAIL or an "no RF path"), and a FAIL beside it still wins.
+        for rate in [1e6, 100e6] {
+            let mut r = healthy(rate, Mode::Judge, 88.0, 0.0);
+            r.arrival = [[None; 3]; 2];
+            r.capture_problem = Some("the capture has a gap".to_owned());
+            let c = cal(88.0, 0.0, 0.0, 10.0);
+            assert_eq!(inconclusive(verdict(&r, Some(&c))), "the capture has a gap", "rate {rate}");
+            r.faults.push("1 radio.TIME_ERROR".to_owned());
+            assert_eq!(fail(verdict(&r, Some(&c))), "R2 1 radio.TIME_ERROR", "rate {rate}");
+            r.faults.clear();
+            r.leaves[0].sends[1].at = r.leaves[0].sends[1].at.map(|at| at + 1);
+            assert!(fail(verdict(&r, Some(&c))).starts_with("R1 device 0"), "a mistimed send beside the gap, rate {rate}");
+        }
+        // Rows the Manifest left out make the acknowledgements and faults unreadable: INCONCLUSIVE, not an R1 FAIL on the missing rows.
+        let mut r = base();
+        r.rows_problem = Some("the Manifest left rows out".to_owned());
+        r.acks.clear();
+        assert!(inconclusive(verdict(&r, Some(&c))).contains("the Manifest left rows out"));
+        // The reference mode: A only, no calibration, B's slots unbooked.
+        let r = healthy(1e6, Mode::Reference, 8_800.0, 0.0);
+        assert_eq!(verdict(&r, None), Verdict::Pass);
+        let mut r = healthy(1e6, Mode::Reference, 8_800.0, 0.0);
+        r.leaves[1] = leaf_with_a_stray_open();
+        assert!(fail(verdict(&r, None)).contains("R1 device 1"), "device 1 opened a stream in the reference mode");
+    }
+
+    #[test]
+    fn tx2_the_end_of_a_run_is_classified_by_its_cause() {
+        // TX2 §4.1 R2, §4.2: only a real loss (DEVICE_LOST that is not a Provider thread's panic, radio.CLOCK_LOST) is an INCONCLUSIVE end, and only it is excused the bursts and acknowledgements it never
+        // reached; a Module's failure, an abort, a Run that completed on its own and a Provider panic published as a loss are an R2 FAIL naming the end, with the missing hand-over an R1 FAIL beside
+        // it. A stage's refusal is R0, except an unlocked reference and a loss. One-line wrong change: a class sent to the loss branch, the panic form read as a loss, a refusal sent to the wrong side.
+        use ezsdr_kernel::event::EventKind;
+        use ezsdr_kernel::run::{Stage, StopCause, Termination};
+        let policy = |kind: &str| Termination::Stopped { cause: StopCause::Policy { event: EventKind::parse(kind).unwrap() } };
+        let (real, panic) = (vec!["device 1: gone".to_owned()], vec!["device unknown: a thread panicked".to_owned()]);
+        assert_eq!(classify_end(&Termination::Stopped { cause: StopCause::Client {} }, &[]), End::Client);
+        assert!(matches!(classify_end(&policy("ezsdr.DEVICE_LOST"), &real), End::Lost(_)));
+        assert!(matches!(classify_end(&policy("radio.CLOCK_LOST"), &[]), End::Lost(_)));
+        for (name, end) in [
+            ("a Module failure", classify_end(&Termination::Failed { stage: Stage::Run, reason: "KC-30: radio: a Module panicked".to_owned() }, &[])),
+            ("an abort", classify_end(&Termination::Stopped { cause: StopCause::Abort { message: "x".to_owned() } }, &[])),
+            ("a completed Run", classify_end(&Termination::Completed {}, &[])),
+            ("a Provider panic published as a loss", classify_end(&policy("ezsdr.DEVICE_LOST"), &panic)),
+        ] {
+            let End::Other(text) = &end else { panic!("{name}: {end:?}") };
+            // Device 1 handed no burst and nothing was acknowledged on its stream: an R2 FAIL naming the end and R1's, never INCONCLUSIVE.
+            let mut r = healthy(100e6, Mode::Judge, 88.0, 0.0);
+            r.end = end.clone();
+            r.leaves[1] = LeafProbe { opens: vec![(1, vec![0])], sends: Vec::new() };
+            r.acks.retain(|a| a.stream == 0);
+            r.arrival = [[None; 3]; 2];
+            r.capture_problem = Some("the capture holds 9000 samples, not 46000".to_owned());
+            let reason = fail(verdict(&r, Some(&cal(88.0, 0.0, 0.0, 1.0))));
+            assert!(reason.contains(&format!("R2 the Run ended {text}")) && reason.contains("R1 device 1: 0 device bursts"), "{name}: {reason}");
+        }
+        // A loss with the same evidence is INCONCLUSIVE and says why.
+        let mut r = healthy(100e6, Mode::Judge, 88.0, 0.0);
+        r.end = classify_end(&policy("ezsdr.DEVICE_LOST"), &real);
+        r.leaves[1] = LeafProbe { opens: vec![(1, vec![0])], sends: Vec::new() };
+        r.acks.retain(|a| a.stream == 0);
+        r.arrival = [[None; 3]; 2];
+        r.capture_problem = Some("the capture holds 9000 samples, not 46000".to_owned());
+        assert!(inconclusive(verdict(&r, Some(&cal(88.0, 0.0, 0.0, 1.0)))).starts_with("the Run ended Stopped"));
+        // Stages.
+        assert!(matches!(stage_verdict(&Stage::Validate, "KC-30: radio: RM-32: the link", false), Verdict::Fail(reason) if reason.starts_with("R0 ")));
+        assert!(matches!(stage_verdict(&Stage::Plan, "KC-12: a plan problem", false), Verdict::Fail(_)));
+        assert!(matches!(stage_verdict(&Stage::Arm, "KC-30: radio: UR-13: device 1's external reference is not locked", false), Verdict::Inconclusive(_)));
+        assert!(matches!(stage_verdict(&Stage::Arm, "KC-30: radio: UR-13: the external reference is not locked", false), Verdict::Inconclusive(_)));
+        // Other arm refusals carry the same prefix: a FAIL, and the unlock text refused at another stage is no unlock.
+        assert!(matches!(stage_verdict(&Stage::Arm, "KC-30: radio: UR-13: device 1: fake: scripted refusal of transmit open", false), Verdict::Fail(_)));
+        assert!(matches!(stage_verdict(&Stage::Prepare, "UR-13: the external reference is not locked", false), Verdict::Fail(_)));
+        assert!(matches!(stage_verdict(&Stage::Prepare, "KC-30: radio: UR-15: the device is gone", true), Verdict::Inconclusive(_)));
+        // A real loss is a DEVICE_LOST of a known device and nothing else: none, or a Provider thread's panic beside it, is not one.
+        assert!(real_loss(&real) && !real_loss(&[]) && !real_loss(&panic) && !real_loss(&[real[0].clone(), panic[0].clone()]));
+    }
+
+    fn leaf_with_a_stray_open() -> LeafProbe {
+        LeafProbe { opens: vec![(1, vec![0])], sends: Vec::new() }
+    }
+
+    #[test]
+    fn tx2_handed_books_the_span_the_timing_the_whole_sends_and_the_stream() {
+        // TX2 R1: a burst of N samples ending N and N + 2 samples after its request is accepted, N + 3 and N - 1 are not; a first send one tick early or late, a gap, an overlap, an untimed payload, a
+        // send accepted in part, a missing end of burst, an extra or a missing device burst, a payload on another stream, an open of another stream and a transmit on a leaf that books nothing are
+        // each told. T3's flush is no payload. One-line wrong change: a bound off by one, the flush counted as a burst, one send of a burst read.
+        let step = 200;
+        let request = 5_000_000;
+        let ok = |close: usize| handed(0, &leaf(0, &[request], step, close), Some(0), &[request], step);
+        assert!(ok(0).is_empty() && ok(1).is_empty() && ok(2).is_empty());
+        assert!(ok(3).iter().any(|m| m.contains("it ends")), "N + 3 samples");
+        let mut short = leaf(0, &[request], step, 0);
+        short.sends[1].count = N - 1;
+        short.sends[1].accepted = Some(N - 1);
+        short.sends[2].at = Some(request + (N as i64 - 1) * step);
+        assert!(handed(0, &short, Some(0), &[request], step).iter().any(|m| m.contains("it ends")), "N - 1 samples");
+        for early_late in [-1, 1] {
+            let m = handed(0, &leaf(0, &[request + early_late], step, 2), Some(0), &[request], step);
+            assert!(m.iter().any(|m| m.contains("mistimed")), "{early_late}: {m:?}");
+        }
+        for gap in [-1, 1] {
+            let mut gapped = leaf(0, &[request], step, 2);
+            gapped.sends[2].at = gapped.sends[2].at.map(|at| at + gap);
+            assert!(handed(0, &gapped, Some(0), &[request], step).iter().any(|m| m.contains("a gap or an overlap")), "gap {gap}");
+        }
+        let mut untimed = leaf(0, &[request], step, 2);
+        untimed.sends[1].at = None;
+        assert!(handed(0, &untimed, Some(0), &[request], step).iter().any(|m| m.contains("an untimed payload send")));
+        let mut partial = leaf(0, &[request], step, 2);
+        partial.sends[1].accepted = Some(N / 2);
+        assert!(handed(0, &partial, Some(0), &[request], step).iter().any(|m| m.contains("accepted as")));
+        let mut open = leaf(0, &[request], step, 2);
+        open.sends[2].eob = false;
+        assert!(handed(0, &open, Some(0), &[request], step).iter().any(|m| m.contains("no end of burst")));
+        assert!(handed(0, &leaf(0, &[request, request + 10_000_000], step, 2), Some(0), &[request], step).iter().any(|m| m.contains("2 device bursts, 1 scheduled")));
+        assert!(handed(0, &leaf(0, &[request], step, 2), Some(0), &[request, request + 10_000_000], step).iter().any(|m| m.contains("1 device bursts, 2 scheduled")));
+        let mut straying = leaf(0, &[request], step, 2);
+        straying.sends[1].stream = 1;
+        assert!(handed(0, &straying, Some(0), &[request], step).iter().any(|m| m.contains("a payload send on another stream")));
+        let mut other = leaf(1, &[request], step, 2);
+        assert!(handed(0, &other, Some(0), &[request], step).iter().any(|m| m.contains("misaddressed")));
+        other.sends.retain(|s| s.class == "flush");
+        assert!(handed(0, &other, Some(0), &[request], step).iter().any(|m| m.contains("a transmit open other than stream 0")));
+        let mut orphan = leaf(0, &[request], step, 2);
+        orphan.sends.push(Send { stream: 0, at: Some(request + 5), sob: false, eob: false, class: "continuation".to_owned(), count: 8, accepted: Some(8) });
+        assert!(handed(0, &orphan, Some(0), &[request], step).iter().any(|m| m.contains("outside a device burst")));
+        assert!(handed(1, &leaf(1, &[request], step, 2), None, &[], step).iter().any(|m| m.contains("books nothing")));
+        assert!(handed(1, &LeafProbe::default(), None, &[], step).is_empty());
+        assert!(handed(0, &LeafProbe::default(), Some(0), &[request], step).iter().any(|m| m.contains("never opened")));
+    }
+
+    #[test]
+    fn tx2_acked_books_the_window_and_the_stream_and_the_flush() {
+        // TX2 R1: a burst ending at `end` is acknowledged by a non-flush BurstAck of its stream inside its own window: at 1 MS/s [end - 200, end + 2000] (201 early and 2001 late are not), at 100 MS/s the
+        // burst's slot, from its request to the next slot's. A stale acknowledgement outside every slot, an extra one in a slot, another stream's and a flush's are not a burst's. One-line wrong
+        // change: a window bound off by one, the stream or the flush filter dropped, the acknowledgements counted instead of matched by time.
+        let end = 7_000_000;
+        let ack = |stream, tick, flush| Ack { stream, tick, flush };
+        let slow = Cell::new(1e6).ack_window();
+        assert_eq!(slow, (200, 2_000));
+        let ok = |tick, window| acked(&[ack(0, tick, false)], 0, &[end], window).0.is_empty();
+        for (tick, expect) in [(end - 200, true), (end - 201, false), (end + 2_000, true), (end + 2_001, false)] {
+            assert_eq!(ok(tick, slow), expect, "tick {tick}");
+        }
+        assert_eq!(acked(&[ack(0, end + 1, false)], 0, &[end], slow), (vec![], vec![1]));
+        assert!(!acked(&[ack(1, end + 1, false)], 0, &[end], slow).0.is_empty(), "another stream's");
+        assert!(!acked(&[ack(0, end + 1, true)], 0, &[end], slow).0.is_empty(), "a flush's");
+        assert!(acked(&[ack(0, end + 1, false)], 0, &[end, end + 1_000_000], slow).0.len() == 1, "each burst needs its own");
+        // 100 MS/s: a slot is 20 000 samples = 40 000 ticks; the burst of 1 000 samples (2 000 ticks) ends 2 000 ticks after its request.
+        let fast = Cell::new(100e6).ack_window();
+        assert_eq!(fast, (2_000, 37_999));
+        let next = end + 40_000;
+        assert_eq!(acked(&[ack(0, end + 3, false), ack(0, next + 3, false)], 0, &[end, next], fast), (vec![], vec![3, 3]));
+        for (tick, expect) in [(end - 2_000, true), (end - 2_001, false), (end + 37_999, true), (end + 38_000, false)] {
+            assert_eq!(ok(tick, fast), expect, "tick {tick}");
+        }
+        // A stale acknowledgement before the first slot, or an extra one inside the first slot, is not the second burst's own.
+        for stale in [end - 100_000, end + 9] {
+            let m = acked(&[ack(0, stale, false), ack(0, end + 3, false)], 0, &[end, next], fast);
+            assert_eq!(m.0.len(), 1, "stale {stale}: {m:?}");
+            assert!(m.0[0].contains(&format!("ending at {next}")), "{m:?}");
+        }
+        // The next burst's slot starts where this one's ends: an acknowledgement there is the next one's.
+        let m = acked(&[ack(0, end + 38_000, false)], 0, &[end, next], fast);
+        assert_eq!((m.0.len(), &m.1), (1, &vec![38_000 - 40_000]), "{m:?}");
+        assert!(!acked(&[ack(1, end + 3, false), ack(0, end + 3, true)], 0, &[end], fast).0.is_empty(), "another stream's and a flush's");
+        let rows = serde_json::json!([{ "code": "BurstAck", "stream": 1, "channel": 0, "tick": 5, "tx_flush": true }, { "code": "BurstAck", "stream": 0, "channel": 1, "tick": 6 }, { "code": "Underflow", "stream": 0, "channel": 0, "tick": 7 }, { "code": "BurstAck", "stream": 0, "channel": 0, "tick": 8 }]);
+        assert_eq!(acks_of(&rows), vec![ack(1, 5, true), ack(0, 8, false)]);
+    }
+
+    /// `code` through a symmetric band-limited channel (a Hann-windowed sinc, cut-off 0.4 of the rate) delayed `delay` samples, added to `into` at `gain`.
+    fn tx2_through_channel(into: &mut [(f32, f32)], code: &[(f32, f32)], delay: f64, gain: f64) {
+        let h = |t: f64| {
+            let x = 0.8 * t;
+            let sinc = if x == 0.0 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+            0.8 * sinc * if t.abs() < 32.0 { 0.5 * (1.0 + (std::f64::consts::PI * t / 32.0).cos()) } else { 0.0 }
+        };
+        let origin = delay.floor() as i64;
+        for (m, &(re, im)) in code.iter().enumerate() {
+            for n in (origin - 32 + m as i64)..=(origin + 33 + m as i64) {
+                if n < 0 || n as usize >= into.len() {
+                    continue;
+                }
+                let w = gain * h(n as f64 - m as f64 - delay);
+                into[n as usize].0 += (w * f64::from(re)) as f32;
+                into[n as usize].1 += (w * f64::from(im)) as f32;
+            }
+        }
+    }
+
+    #[test]
+    fn tx2_the_estimator_reads_a_fractional_delay_within_its_bound() {
+        // TX2 §3: code A through a symmetric band-limited channel at delays of 0, 1/8, ..., 7/8 sample past an integer lag, with code B at -10 dB elsewhere in the window: the refined position is
+        // within U_EST_SAMPLES of the delay, in both directions of the grid (so a refinement of the wrong sign fails), and the peak is located and unambiguous. One-line wrong change: the sinc
+        // argument's sign, the grid's step, a parabolic refinement, the integer peak reported.
+        let (a, b) = (code(0), code(1));
+        for eighth in 0..8 {
+            let tau = 300.0 + eighth as f64 / 8.0;
+            let mut y = vec![(0.0f32, 0.0f32); 1_800];
+            tx2_through_channel(&mut y, &a, tau, 1.0);
+            tx2_through_channel(&mut y, &b, 700.4, 0.316);
+            let p = peak(&y, &a, 300, 40).expect("a region");
+            assert!((p.k - tau).abs() <= U_EST_SAMPLES, "delay {tau}: read {}", p.k);
+            assert!(!ambiguous(&p), "delay {tau}: second {} of {}", p.second2, p.mag2);
+            let e = energy_of(&a);
+            assert!(located(&p, e, 1e-6, 0.0), "delay {tau}");
+        }
+        // The other direction: a peak between two lags, nearer the one above, reads above the integer lag, and below it when nearer the one below.
+        let mut y = vec![(0.0f32, 0.0f32); 1_800];
+        tx2_through_channel(&mut y, &a, 300.375, 1.0);
+        assert!(peak(&y, &a, 300, 40).unwrap().k > 300.25);
+        let mut y = vec![(0.0f32, 0.0f32); 1_800];
+        tx2_through_channel(&mut y, &a, 299.625, 1.0);
+        assert!(peak(&y, &a, 300, 40).unwrap().k < 299.75);
+    }
+
+    fn energy_of(code: &[(f32, f32)]) -> f64 {
+        code.iter().map(|&(re, im)| f64::from(re) * f64::from(re) + f64::from(im) * f64::from(im)).sum()
+    }
+
+    #[test]
+    fn tx2_p3_books_the_three_thresholds_on_both_sides() {
+        // TX2 P3: a peak is located at exactly 20 dB over the noise-only level and 10 dB over the other code's leak (a hair under either is not), and ambiguous when its second peak is within 6 dB.
+        // One-line wrong change: a threshold in amplitude instead of power, a margin of 3 dB, or `>` for `>=`.
+        let p = |mag2: f64| Peak { k: 0.0, mag2, second2: 0.0 };
+        let (e, quiet) = (245.0, 2.0);
+        let floor = 100.0 * e * quiet;
+        assert!(located(&p(floor), e, quiet, 0.0) && !located(&p(floor * 0.999), e, quiet, 0.0));
+        assert!(located(&p(floor * 10.0), e, quiet, floor) && !located(&p(floor * 10.0 * 0.999), e, quiet, floor));
+        // A peak with no power is never located, however low the floor (an all-zero capture), and a noiseless capture with a real peak is.
+        assert!(!located(&p(0.0), e, 0.0, 0.0) && located(&p(1.0), e, 0.0, 0.0));
+        let silent = analyze(&vec![(0.0, 0.0); Cell::new(100e6).len], &Cell::new(100e6), Mode::Reference, 0);
+        assert_eq!(silent.k, [[None; 3]; 2], "an all-zero capture locates nothing");
+        let q = |second2: f64| Peak { k: 0.0, mag2: 100.0, second2 };
+        let six_db = 10f64.powf(0.6);
+        assert!(!ambiguous(&q(100.0 / six_db * 0.999)) && ambiguous(&q(100.0 / six_db * 1.001)));
+    }
+
+    #[test]
+    fn tx2_the_codes_and_the_layout_hold_the_designs_bounds() {
+        // TX2 §3: A is `level_wave`; the cross-correlation of A and B is under CROSS_NEAR_DB at relative lags up to 8 and under CROSS_FAR_DB everywhere (both measured against A's autocorrelation
+        // peak) and every sample is within the bench amplitude; the three slots' search regions of a cell never overlap, the quiet region lies before any search region and the capture holds the
+        // last region. One-line wrong change: another seed for B, a slot spacing under 2M + N, a capture that ends inside the last region.
+        assert!(code_a_is_the_level_wave());
+        let (a, b) = (code(0), code(1));
+        let peak2 = energy_of(&a).powi(2);
+        let cross = |lag: i64| {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for n in 0..N as i64 {
+                let m = n + lag;
+                if (0..N as i64).contains(&m) {
+                    let (x, y) = (a[m as usize], b[n as usize]);
+                    re += f64::from(x.0) * f64::from(y.0) + f64::from(x.1) * f64::from(y.1);
+                    im += f64::from(x.1) * f64::from(y.0) - f64::from(x.0) * f64::from(y.1);
+                }
+            }
+            10.0 * ((re * re + im * im) / peak2).log10()
+        };
+        let near = (-8..=8).map(cross).fold(f64::MIN, f64::max);
+        let far = (-(N as i64) + 1..N as i64).map(cross).fold(f64::MIN, f64::max);
+        assert!(near <= CROSS_NEAR_DB, "near {near}");
+        assert!(far <= CROSS_FAR_DB, "far {far}");
+        for rate in [1e6, 100e6] {
+            let cell = Cell::new(rate);
+            assert_eq!(cell.step * rate as i64, 200_000_000);
+            assert!(cell.slots[1] - cell.slots[0] > 2 * cell.m + N as i64 && cell.slots[2] - cell.slots[1] > 2 * cell.m + N as i64, "regions overlap at {rate}");
+            assert!(cell.pre - cell.m >= cell.quiet as i64, "the quiet region is not before the first region at {rate}");
+            assert!(cell.pre + cell.slots[2] + cell.m + N as i64 <= cell.len as i64, "the capture ends inside the last region at {rate}");
+            assert!(cell.at - cell.pre > 0 && cell.slots[0] == 0);
+        }
+        assert_eq!((Cell::new(1e6).step, Cell::new(100e6).step, Cell::new(200e6).step), (200, 2, 1));
+    }
+
+    #[test]
+    fn tx2_fft_correlation_matches_the_direct_sum_and_the_refinement_is_zero_on_a_symmetric_peak() {
+        // TX2 §3: the FFT-based correlation of a region equals the direct sum on a small case, region edges included; the refinement of a symmetric peak is 0. One-line wrong change: a conjugate
+        // on the wrong side, a region off by one, or the circular wrap leaking into the first lag.
+        let code: Vec<(f32, f32)> = (0..16).map(|i| (((i * 7) % 5) as f32 - 2.0, ((i * 3) % 4) as f32 - 1.5)).collect();
+        let y: Vec<(f32, f32)> = (0..80).map(|i| (((i * 11) % 9) as f32 - 4.0, ((i * 5) % 7) as f32 - 3.0)).collect();
+        let r = correlate_range(&y, &code, 3, 60);
+        assert_eq!(r.len(), 58);
+        for (j, got) in r.iter().enumerate() {
+            let k = 3 + j;
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (n, c) in code.iter().enumerate() {
+                let x = y[k + n];
+                re += f64::from(x.0) * f64::from(c.0) + f64::from(x.1) * f64::from(c.1);
+                im += f64::from(x.1) * f64::from(c.0) - f64::from(x.0) * f64::from(c.1);
+            }
+            assert!((got.0 - re).abs() < 1e-6 && (got.1 - im).abs() < 1e-6, "lag {k}: {got:?} against {re},{im}");
+        }
+        let symmetric: Vec<(f64, f64)> = [0.1, 0.4, 1.0, 0.4, 0.1].iter().map(|v| (*v, 0.0)).collect();
+        assert_eq!(refine(&symmetric, 2), 0.0);
+        let skewed: Vec<(f64, f64)> = [0.1, 0.4, 1.0, 0.7, 0.1].iter().map(|v| (*v, 0.0)).collect();
+        assert!(refine(&skewed, 2) > 0.0);
+    }
+
+    #[test]
+    fn tx2_the_environment_and_the_boards_are_checked() {
+        // TX2 §5: EZSDR_TX2_RATE is 1e6 (the default) or 100e6; the calibration is all four values or none, numbers, and the spread and uncertainty are not negative; the boards are a UBX in device
+        // 0's slot A, an OBX in device 1's slot A and nothing the profile knows in its slot B. One-line wrong change: another rate accepted, a partial calibration defaulted.
+        assert_eq!((parse_rate(None), parse_rate(Some("1e6")), parse_rate(Some("100e6"))), (Ok(1e6), Ok(1e6), Ok(100e6)));
+        assert!(parse_rate(Some("200e6")).is_err() && parse_rate(Some("10e6")).is_err());
+        assert_eq!(cal_from(None, None, None, None), Ok(None));
+        assert_eq!(cal_from(Some("8800"), Some("3"), Some("-2.5"), Some("4")), Ok(Some(Cal { ref_a: 8800.0, h_a: 3.0, branch: -2.5, u_cal: 4.0 })));
+        assert!(cal_from(Some("8800"), None, None, None).is_err() && cal_from(Some("x"), Some("1"), Some("1"), Some("1")).is_err() && cal_from(Some("1"), Some("-1"), Some("1"), Some("1")).is_err());
+        assert_eq!(boards_problem("UBX RX", "UBX TX", "OBX TX", Some("Unknown (0xffff) - 0")), None);
+        assert_eq!(boards_problem("UBX RX", "UBX TX", "OBX TX", None), None);
+        assert!(boards_problem("OBX RX", "UBX TX", "OBX TX", None).unwrap().contains("device 0"));
+        assert!(boards_problem("UBX RX", "UBX TX", "UBX TX", None).unwrap().contains("device 1's slot A"));
+        assert!(boards_problem("UBX RX", "UBX TX", "OBX TX", Some("OBX TX")).unwrap().contains("must be empty"));
+    }
+
+    #[test]
+    fn tx2_the_trial_needs_the_owners_confirmation_and_in_the_judge_mode_the_calibration() {
+        // TX2 §5: nothing opens without EZSDR_TX2_ATTENUATOR_CONFIRMED=1; the judge mode refuses a missing or partial calibration, the reference mode needs none; a rate and an RX gain are parsed.
+        // One-line wrong change: the confirmation defaulted, or any value but `1` accepted.
+        use std::collections::BTreeMap;
+        let env = |pairs: &[(&str, &str)]| {
+            let map: BTreeMap<String, String> = pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            move |name: &str| map.get(name).cloned()
+        };
+        let cal = [("EZSDR_TX2_REF_A", "8800"), ("EZSDR_TX2_REF_SPREAD", "2"), ("EZSDR_TX2_BRANCH", "0"), ("EZSDR_TX2_U_CAL", "3")];
+        let with = |extra: &[(&str, &str)], confirm: &str| env(&[&[("EZSDR_TX2_ATTENUATOR_CONFIRMED", confirm)][..], &cal[..], extra].concat());
+        assert!(trial_from(Mode::Judge, &env(&cal)).unwrap_err().contains("ATTENUATOR_CONFIRMED"));
+        assert!(trial_from(Mode::Judge, &with(&[], "0")).is_err() && trial_from(Mode::Judge, &with(&[], "yes")).is_err());
+        let trial = trial_from(Mode::Judge, &with(&[("EZSDR_TX2_RATE", "100e6"), ("EZSDR_TX2_RX_GAIN_DB", "10")], "1")).unwrap();
+        assert_eq!((trial.rate, trial.rx_gain_db, trial.cal), (100e6, 10.0, Some(Cal { ref_a: 8800.0, h_a: 2.0, branch: 0.0, u_cal: 3.0 })));
+        assert_eq!(trial_from(Mode::Judge, &with(&[], "1")).unwrap().rate, 1e6);
+        assert!(trial_from(Mode::Judge, &env(&[("EZSDR_TX2_ATTENUATOR_CONFIRMED", "1")])).unwrap_err().contains("needs EZSDR_TX2_REF_A"));
+        assert!(trial_from(Mode::Judge, &with(&[("EZSDR_TX2_RATE", "200e6")], "1")).is_err() && trial_from(Mode::Judge, &with(&[("EZSDR_TX2_RX_GAIN_DB", "loud")], "1")).is_err());
+        let reference = trial_from(Mode::Reference, &env(&[("EZSDR_TX2_ATTENUATOR_CONFIRMED", "1")])).unwrap();
+        assert_eq!((reference.mode, reference.cal), (Mode::Reference, None));
+    }
+}

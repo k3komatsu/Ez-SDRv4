@@ -82,6 +82,8 @@ struct HoldState {
 type ApplyHook = Box<dyn FnMut(usize) + Send>;
 type RxScript = Box<dyn FnMut(usize) -> RxRecv + Send>;
 type KeptBlocks = Option<Vec<(i64, Vec<Iq>)>>;
+type RxRewrite = Box<dyn FnMut(i64, &mut [Vec<Iq>]) + Send>;
+type AtRewrite = Box<dyn FnMut(usize, SendClass, Option<i64>) -> Option<i64> + Send>;
 
 struct ReceiveGate {
     paused: bool,
@@ -120,6 +122,11 @@ pub struct ProbeDevice {
     untimed_applies: AtomicUsize,
     /// The untimed `apply` (1-based) that fails, once counted down to 1.
     fail_untimed_apply: Mutex<Option<usize>>,
+    /// Test only (the TX2 rehearsal): `set_subdev_spec` is refused, as a leaf that will not take the binding's channel map does.
+    fail_subdev_spec: Mutex<Option<bool>>,
+    /// Test only (the TX2 rehearsal): once this many receive calls returned samples, every later `rx_recv` answers `lost: true` (the device is gone mid-run); `usize::MAX`: never.
+    rx_lost_after: AtomicUsize,
+    rx_blocks_returned: AtomicUsize,
     tx_generations: Mutex<BTreeMap<usize, u64>>,
     tx_underflow_after_send: AtomicBool,
     tx_underflow_ready: AtomicBool,
@@ -127,6 +134,12 @@ pub struct ProbeDevice {
     hold: Mutex<Option<HoldState>>,
     /// The first channel of every block `rx_recv` returned, once `keep_rx_blocks` turned keeping on.
     rx_blocks: Mutex<KeptBlocks>,
+    /// While set, `rx_recv` builds no row and no control-log entry but `tx_send` keeps its rows: a 100 MS/s receive would overrun `PROBE_ROW_LIMIT`, the transmit rows are the evidence (TX2).
+    rx_rows_off: AtomicBool,
+    /// Test only (the TX2 rehearsal's combiner): called with the first tick of each block `rx_recv` returned and its channels, it may rewrite the samples.
+    rx_rewrite: Mutex<Option<RxRewrite>>,
+    /// Test only (the TX2 rehearsal): called with each non-flush `tx_send`'s class and `at`, it gives the `at` the device is handed and the row records.
+    tx_at_rewrite: Mutex<Option<AtRewrite>>,
     gate: Mutex<ReceiveGate>,
     ready: Condvar,
 }
@@ -208,11 +221,17 @@ impl ProbeDevice {
             before_untimed_apply: Mutex::new(None),
             untimed_applies: AtomicUsize::new(0),
             fail_untimed_apply: Mutex::new(None),
+            fail_subdev_spec: Mutex::new(None),
+            rx_lost_after: AtomicUsize::new(usize::MAX),
+            rx_blocks_returned: AtomicUsize::new(0),
             tx_generations: Mutex::new(BTreeMap::new()),
             tx_underflow_after_send: AtomicBool::new(false),
             tx_underflow_ready: AtomicBool::new(false),
             hold: Mutex::new(None),
             rx_blocks: Mutex::new(None),
+            rx_rows_off: AtomicBool::new(false),
+            rx_rewrite: Mutex::new(None),
+            tx_at_rewrite: Mutex::new(None),
             gate: Mutex::new(ReceiveGate { paused: false, active: 0 }),
             ready: Condvar::new(),
         }
@@ -225,6 +244,25 @@ impl ProbeDevice {
 
     fn recording(&self) -> bool {
         !self.quiet.load(Ordering::Acquire)
+    }
+
+    /// Turns the `rx_recv` rows off (`true`) while `tx_send` keeps its rows (TX2 at 100 MS/s).
+    pub fn rx_rows_off(&self, on: bool) {
+        self.rx_rows_off.store(on, Ordering::Release);
+    }
+
+    fn recording_rx(&self) -> bool {
+        self.recording() && !self.rx_rows_off.load(Ordering::Acquire)
+    }
+
+    /// Test only: `rewrite` sees each block `rx_recv` returns (its first tick and channels) and may change its samples.
+    pub fn rewrite_rx(&self, rewrite: impl FnMut(i64, &mut [Vec<Iq>]) + Send + 'static) {
+        *self.rx_rewrite.lock().unwrap() = Some(Box::new(rewrite));
+    }
+
+    /// Test only: `rewrite(stream, class, at)` gives the `at` of every non-flush `tx_send` (the nth call's); the device is handed it and the row records it.
+    pub fn rewrite_tx_at(&self, rewrite: impl FnMut(usize, SendClass, Option<i64>) -> Option<i64> + Send + 'static) {
+        *self.tx_at_rewrite.lock().unwrap() = Some(Box::new(rewrite));
     }
 
     /// The instant (on [`Self::clock_ns`]) a close returned, for the first complete close entered at or after `stamp` that no payload send was entered after: a close that failed or took
@@ -361,6 +399,16 @@ impl ProbeDevice {
     /// Makes the `nth` untimed `apply` from now (1-based) fail, not lost.
     pub fn fail_untimed_apply(&self, nth: usize) {
         *self.fail_untimed_apply.lock().unwrap() = Some(nth);
+    }
+
+    /// The device is lost once `blocks` receive calls have returned samples: every later `rx_recv` fails with `lost: true`.
+    pub fn lose_rx_after(&self, blocks: usize) {
+        self.rx_lost_after.store(blocks, Ordering::Release);
+    }
+
+    /// Makes every `set_subdev_spec` fail, `lost` or not.
+    pub fn fail_subdev_spec(&self, lost: bool) {
+        *self.fail_subdev_spec.lock().unwrap() = Some(lost);
     }
 
     pub fn control_log(&self) -> Vec<&'static str> {
@@ -544,6 +592,9 @@ impl Device for ProbeDevice {
         self.inner.serial()
     }
     fn set_subdev_spec(&self, dir: Dir, markup: &str) -> Result<(), DeviceError> {
+        if let Some(lost) = *self.fail_subdev_spec.lock().unwrap() {
+            return Err(DeviceError { lost, ..DeviceError::failed("probe: scripted subdev refusal") });
+        }
         self.inner.set_subdev_spec(dir, markup)
     }
     fn rates(&self, dir: Dir, chan: usize) -> Result<Vec<(f64, f64, f64)>, DeviceError> {
@@ -616,7 +667,7 @@ impl Device for ProbeDevice {
         result
     }
     fn rx_recv(&self, stream: usize, n: usize, timeout: Wall, one_packet: bool) -> RxRecv {
-        if self.recording() {
+        if self.recording_rx() {
             self.control_log.lock().unwrap().push("rx_recv");
         }
         let count = self.rx_calls.fetch_add(1, Ordering::AcqRel) + 1;
@@ -636,7 +687,17 @@ impl Device for ProbeDevice {
         }
         let before = self.host_ns();
         let packet_samples = self.inner.rx_packet_samples(stream);
-        let result = self.inner.rx_recv(stream, n, timeout, one_packet);
+        let mut result = if self.rx_blocks_returned.load(Ordering::Acquire) >= self.rx_lost_after.load(Ordering::Acquire) {
+            RxRecv::Failed(DeviceError { lost: true, message: "probe: the device is gone".to_owned(), device: None })
+        } else {
+            self.inner.rx_recv(stream, n, timeout, one_packet)
+        };
+        if matches!(result, RxRecv::Samples { .. }) {
+            self.rx_blocks_returned.fetch_add(1, Ordering::AcqRel);
+        }
+        if let (RxRecv::Samples { first_tick, samples }, Some(rewrite)) = (&mut result, self.rx_rewrite.lock().unwrap().as_mut()) {
+            rewrite(*first_tick, samples);
+        }
         let after = self.host_ns();
         if let RxRecv::Samples { samples, .. } = &result {
             self.rx_samples.fetch_add(samples.first().map_or(0, |channel| channel.len() as u64), Ordering::Release);
@@ -644,7 +705,7 @@ impl Device for ProbeDevice {
         if let (RxRecv::Samples { first_tick, samples }, Some(blocks)) = (&result, self.rx_blocks.lock().unwrap().as_mut()) {
             blocks.push((*first_tick, samples[0].clone()));
         }
-        if self.recording() {
+        if self.recording_rx() {
             self.record(json!({
                 "call": "rx_recv", "stream": stream, "request_samples": n, "timeout_ns": timeout.as_nanos(),
                 "packet_samples": packet_samples, "host_before_ns": before, "host_after_ns": after,
@@ -677,6 +738,10 @@ impl Device for ProbeDevice {
         // evidence window begins, `host_before_ns` and `host_after_ns` bracket the inner call alone.
         let entered = self.clock_ns();
         let class = send_class(at, sob, eob, samples);
+        let at = match self.tx_at_rewrite.lock().unwrap().as_mut() {
+            Some(rewrite) if class != SendClass::Flush => rewrite(stream, class, at),
+            _ => at,
+        };
         let held = self.hold_for(class, entered);
         if !held.is_zero() {
             self.inner.host().sleep(held);
@@ -837,10 +902,17 @@ mod tests {
     /// A probe on a manual-clock fake with transmit stream 0 open, and the fake's host clock; a test makes its thread the clock's `drive`r, so that the clock stands still
     /// between its calls and a stall's sleep moves it by exactly that.
     fn tx_probe() -> (ProbeDevice, HostClock) {
+        let (probe, host, _) = tx_probe_inner();
+        (probe, host)
+    }
+
+    /// `tx_probe` and the fake under it, which records the sends it accepts.
+    fn tx_probe_inner() -> (ProbeDevice, HostClock, Arc<ezsdr_radio_uhd::FakeDevice>) {
         let inner = Arc::new(ezsdr_radio_uhd::FakeDevice::new(ezsdr_radio_uhd::FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Manual, ..ezsdr_radio_uhd::FakeConfig::default() }));
         inner.tx_open(0, &[0]).unwrap();
+        inner.trace_sends(16);
         let host = inner.host();
-        (ProbeDevice::new(inner), host)
+        (ProbeDevice::new(inner.clone()), host, inner)
     }
 
     fn sample_rows(probe: &ProbeDevice) -> Vec<Json> {
@@ -871,6 +943,43 @@ mod tests {
         assert_eq!(class(Some(10), false, false, &two), SendClass::Continuation, "a short send with no end of burst is a continuation");
         assert_eq!(class(None, false, true, &two), SendClass::Continuation, "an untimed end of burst is no close");
         assert_eq!(class(Some(10), false, false, &tone), SendClass::Continuation);
+    }
+
+    #[test]
+    fn probe_rewrites_the_handed_at_and_the_row_follows_but_never_a_flush() {
+        // TX2's rehearsal seam: the rewrite gives the `at` the device is handed and the row records (the class is the sender's), is called for every send but a flush's, and sees the stream.
+        // One-line wrong change: the row keeping the original `at`, a flush rewritten, or the device handed the original.
+        let (probe, _host, inner) = tx_probe_inner();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        probe.rewrite_tx_at(move |stream, class, at| {
+            log.lock().unwrap().push((stream, class, at));
+            at.map(|at| at + 7)
+        });
+        send(&probe, 40, Some(1_000_000), true, false);
+        send(&probe, 2, Some(1_000_040), false, true);
+        probe.tx_send(0, &[&[Iq::default(); 4]], None, true, true, ONE).unwrap();
+        let rows = sample_rows(&probe);
+        assert_eq!(rows.iter().map(|row| row["at"].as_i64()).collect::<Vec<_>>(), [Some(1_000_007), Some(1_000_047), None], "the rows hold the rewritten `at`, the flush's none");
+        assert_eq!(*seen.lock().unwrap(), [(0, SendClass::Start, Some(1_000_000)), (0, SendClass::Close, Some(1_000_040))], "a flush is not offered to the rewrite");
+        assert_eq!(rows[0]["class"], "start");
+        assert_eq!(inner.sends().iter().map(|record| record.at).collect::<Vec<_>>(), [Some(1_000_007), Some(1_000_047), None], "the device is handed the rewritten `at`, not the original");
+    }
+
+    #[test]
+    fn probe_rx_rows_off_keeps_the_transmit_rows() {
+        // TX2 at 100 MS/s: with the receive rows off `rx_recv` leaves no control-log entry (a scripted receive builds no row either way, so only the log is observed), while the transmit rows stay (and count toward EOBs); with them on it logs. One-line wrong
+        // change: the switch also silencing `tx_send`, or not silencing the control log (an unbounded Vec at 100 MS/s).
+        let (probe, _host) = tx_probe();
+        probe.script_rx(vec![RxRecv::Timeout, RxRecv::Timeout]);
+        probe.rx_rows_off(true);
+        probe.rx_recv(0, 10, ONE, false);
+        send(&probe, 40, Some(1_000_000), true, true);
+        assert_eq!(probe.count("tx_send"), 1, "the transmit row is kept");
+        assert!(!probe.control_log().contains(&"rx_recv"));
+        probe.rx_rows_off(false);
+        probe.rx_recv(0, 10, ONE, false);
+        assert_eq!(probe.control_log().iter().filter(|call| **call == "rx_recv").count(), 1);
     }
 
     #[test]

@@ -159,32 +159,29 @@ fn rx_element(i: usize, device: &dyn Device) -> Result<(String, f64), String> {
     Ok((format!("{i}:A:{}:0", board.name()), board.default_frequency_hz()))
 }
 
-fn attempt(list: &[OneDevice], find: Find, open: Open, after_build: &dyn Fn(&[Arc<ProbeDevice>]), probes: &mut Vec<Arc<ProbeDevice>>) -> (Verdict, Option<Reading>) {
-    let inconclusive = |reason: String| (Verdict::Inconclusive(reason), None);
+/// Identifies `list`'s devices through `find` before any is opened, opens each as the server does, reads each opened device's serial against the find's, wraps each in a `ProbeDevice` (pushed on
+/// `probes`, so the caller can read what each saw even when a later step fails) and forms the `Bundle`. `Err` is the INCONCLUSIVE reason. The sequence the transmit test shares (TX2).
+pub fn open_bundle(list: &[OneDevice], find: Find, open: Open, probes: &mut Vec<Arc<ProbeDevice>>) -> Result<Arc<Bundle>, String> {
     // Identity first: a hint that finds none, several or one device twice is refused before any device is opened.
     let args: Vec<String> = list.iter().map(|one| one.args.clone()).collect();
-    let found = match identify(&args, find) {
-        Ok(found) => found,
-        Err(error) => return inconclusive(error.message),
-    };
+    let found = identify(&args, find).map_err(|error| error.message)?;
     for (i, one) in list.iter().enumerate() {
-        let leaf = match open(&open_args(&one.args)) {
-            Ok(leaf) => leaf,
-            Err(error) => return inconclusive(format!("device {i} did not open: {error}")),
-        };
-        let serial = match leaf.serial() {
-            Ok(serial) => serial,
-            Err(error) => return inconclusive(format!("device {i}'s serial read failed: {error}")),
-        };
+        let leaf = open(&open_args(&one.args)).map_err(|error| format!("device {i} did not open: {error}"))?;
+        let serial = leaf.serial().map_err(|error| format!("device {i}'s serial read failed: {error}"))?;
         if serial != found[i] {
-            return inconclusive(format!("device {i}: the opened device's serial is {serial} but the find named {}", found[i]));
+            return Err(format!("device {i}: the opened device's serial is {serial} but the find named {}", found[i]));
         }
         probes.push(Arc::new(ProbeDevice::new(leaf)));
     }
     let leaves: Vec<Arc<dyn Device>> = probes.iter().map(|probe| probe.clone() as Arc<dyn Device>).collect();
-    let bundle = match Bundle::new(leaves) {
-        Ok(bundle) => Arc::new(bundle),
-        Err(error) => return inconclusive(format!("the devices do not form one Bundle: {error}")),
+    Bundle::new(leaves).map(Arc::new).map_err(|error| format!("the devices do not form one Bundle: {error}"))
+}
+
+fn attempt(list: &[OneDevice], find: Find, open: Open, after_build: &dyn Fn(&[Arc<ProbeDevice>]), probes: &mut Vec<Arc<ProbeDevice>>) -> (Verdict, Option<Reading>) {
+    let inconclusive = |reason: String| (Verdict::Inconclusive(reason), None);
+    let bundle = match open_bundle(list, find, open, probes) {
+        Ok(bundle) => bundle,
+        Err(reason) => return inconclusive(reason),
     };
     after_build(probes);
     // One receive channel per device, each as its own device's element; the frequency is device 0's board's default.

@@ -44,7 +44,12 @@ pub fn assert_bench_amplitude(wave: &[(f32, f32)], what: &str) {
 
 /// The burst: QPSK pseudo-noise of component amplitude 0.35 (complex magnitude 0.495, within `BENCH_MAX_MAGNITUDE`), plain `f32`, so the same bytes go to a fc32 build and to the sc16 one.
 pub fn level_wave() -> Vec<(f32, f32)> {
-    let mut state: u32 = 0x1234_5678;
+    level_wave_seeded(0x1234_5678)
+}
+
+/// `level_wave`'s generator from `seed` (TX2's second code).
+pub fn level_wave_seeded(seed: u32) -> Vec<(f32, f32)> {
+    let mut state = seed;
     (0..1_000)
         .map(|_| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

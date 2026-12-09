@@ -4409,6 +4409,36 @@ fn hw_bundle_receive_two_devices() {
     common::bundle::run(&list, &ezsdr_radio_uhd::find, &ezsdr_radio_uhd::open, label).finish();
 }
 
+/// TX2's trial from the environment: the owner's attenuator confirmation first, then the rate and the calibration (`common::bundle_tx::trial_from`); a refusal panics before any device opens.
+fn tx2_trial(mode: common::bundle_tx::Mode) -> common::bundle_tx::Trial {
+    common::bundle_tx::trial_from(mode, &|name| std::env::var(name).ok()).unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_bundle_aligned_transmit_two_devices() {
+    // UR-2, UR-4, UR-7, UR-22, SB-16, TX2 (plan 52 note, `bench/<date>-tx2`): the two USRPs of D1 (`EZSDR_UHD_ARGS` device 0, a UBX-160 v2 in slot A, `EZSDR_UHD_ARGS1` device 1, an OBX in slot A,
+    // `EZSDR_UHD_TOPOLOGY`) in one Run over a `Bundle`: device 0 sends code A and device 1 code B at one instant `at`, then A alone, then B alone, and device 0 receives all of it through the
+    // combiner on RX2. TRANSMITS: only with `EZSDR_TX2_ATTENUATOR_CONFIRMED=1`, set after the owner confirmed the pads in both TX paths and in front of RX2 (handoff §2). Also `EZSDR_TX2_RATE` (`1e6`,
+    // the default, or `100e6`), `EZSDR_TX2_RX_GAIN_DB` (default 0) and, in root ticks from the reference runs of this topology and rate, `EZSDR_TX2_REF_A`, `EZSDR_TX2_REF_SPREAD`, `EZSDR_TX2_BRANCH` and
+    // `EZSDR_TX2_U_CAL`: without them it does not start. Prints a `TX2 ...` line and a last line `VERDICT tx2 PASS|FAIL <reasons>|INCONCLUSIVE <reasons>`; the test fails unless it is PASS. One
+    // process is one trial: a fresh open and time setting.
+    let trial = tx2_trial(common::bundle_tx::Mode::Judge);
+    let (list, label) = two_device_list();
+    common::bundle_tx::run(&list, &ezsdr_radio_uhd::find, &ezsdr_radio_uhd::open, label, &trial, &|_| {}).finish();
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_bundle_transmit_reference_loop() {
+    // TX2's reference runs: the same Bundle, open and Run as `hw_bundle_aligned_transmit_two_devices`, but only device 0 transmits, code A in two slots, and device 1's transmit channel is in no
+    // stream. Its `TX2REF` line carries the loops (root ticks from each slot's request): their median over the runs is `EZSDR_TX2_REF_A` of this topology and rate and half their range
+    // `EZSDR_TX2_REF_SPREAD`. TRANSMITS: only with `EZSDR_TX2_ATTENUATOR_CONFIRMED=1` (see the judge test). No calibration is read. The last line is `VERDICT tx2ref PASS|FAIL|INCONCLUSIVE ...`.
+    let trial = tx2_trial(common::bundle_tx::Mode::Reference);
+    let (list, label) = two_device_list();
+    common::bundle_tx::run(&list, &ezsdr_radio_uhd::find, &ezsdr_radio_uhd::open, label, &trial, &|_| {}).finish();
+}
+
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_time_set_one_device_with_an_external_pps() {

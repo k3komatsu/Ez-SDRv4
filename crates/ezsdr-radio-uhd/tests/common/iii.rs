@@ -40,7 +40,7 @@ pub fn run_faults(manifest: &Manifest) -> Faults {
 
 /// Whether an async row is a device fault of a burst (not the flush's): a late burst, an underflow of either kind, or a
 /// sequence error.
-fn is_async_fault(row: &Json) -> bool {
+pub fn is_async_fault(row: &Json) -> bool {
     row["tx_flush"] != true && matches!(row["code"].as_str(), Some("TimeError" | "Underflow" | "UnderflowInPacket" | "SeqError" | "SeqErrorInBurst"))
 }
 

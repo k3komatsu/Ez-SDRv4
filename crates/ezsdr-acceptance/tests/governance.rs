@@ -476,8 +476,9 @@ const TIME_ALLOWED: [(&str, &str, &str); 22] = [
 ];
 
 /// `(file, fn)`: where `Expect::Any` may appear, besides `run.rs` that defines it: the observation-only loops that record how a Run ended.
-const ANY_ALLOWED: [(&str, &str); 4] = [
+const ANY_ALLOWED: [(&str, &str); 5] = [
     ("crates/ezsdr-radio-uhd/tests/common/bundle.rs", "attempt"),
+    ("crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs", "attempt"),
     ("crates/ezsdr-radio-uhd/tests/common/mod.rs", "perf_rx_rate_trial"),
     ("crates/ezsdr-radio-uhd/tests/common/mod.rs", "b8_lead_trial"),
     ("crates/ezsdr-radio-uhd/tests/common/measurement/multichannel.rs", "run_stage"),

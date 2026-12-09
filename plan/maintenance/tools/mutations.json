@@ -34675,7 +34675,7 @@
   "id": "TXPB3-47",
   "name": "TXP B3: a receive that is quiet still appends to the control log",
   "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
-  "old": "if self.recording() {\n            self.control_log.lock().unwrap().push(\"rx_recv\");\n        }",
+  "old": "if self.recording_rx() {\n            self.control_log.lock().unwrap().push(\"rx_recv\");\n        }",
   "new": "self.control_log.lock().unwrap().push(\"rx_recv\");",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -36930,8 +36930,8 @@
   "id": "N8B4F-3",
   "name": "a device error is a FAIL (UR-34)",
   "file": "crates/ezsdr-radio-uhd/tests/common/bundle.rs",
-  "old": "return inconclusive(format!(\"device {i}'s serial read failed: {error}\"))",
-  "new": "return (Verdict::Fail(format!(\"device {i}'s serial read failed: {error}\")), None)",
+  "old": "let bundle = match open_bundle(list, find, open, probes) { Ok(bundle) => bundle, Err(reason) => return inconclusive(reason), };",
+  "new": "let bundle = match open_bundle(list, find, open, probes) { Ok(bundle) => bundle, Err(reason) => return (Verdict::Fail(reason), None), };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "rehearsal_hw_bundle_a_device_call_error_is_inconclusive"
@@ -36940,10 +36940,10 @@
   "id": "N8B4F-4",
   "name": "the devices are identified after the first open (UR-5, UR-34)",
   "file": "crates/ezsdr-radio-uhd/tests/common/bundle.rs",
-  "old": "let found = match identify(&args, find) { Ok(found) => found, Err(error) => return inconclusive(error.message), };",
+  "old": "let found = identify(&args, find).map_err(|error| error.message)?;",
   "new": "let found: Vec<String> = Vec::new();",
   "old2": "if serial != found[i] {",
-  "new2": "if let Err(error) = identify(&args, find) { return inconclusive(error.message); } if false {",
+  "new2": "if let Err(error) = identify(&args, find) { return Err(error.message); } if false {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "rehearsal_hw_bundle_two_args_naming_one_device_are_inconclusive_before_any_open"
@@ -46786,5 +46786,765 @@
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
  "filter": "v58_09_a_generating_reactor_refuses_a_pdu_that_is_not_class_and_seq"
-}
+},
+ {
+  "id": "TX2-01",
+  "name": "TX2: R3 FAIL edge: the uncertainty is added where it is subtracted",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if ports.abs() - u >= BOUND_TICKS {",
+  "new": "if ports.abs() + u >= BOUND_TICKS {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term"
+ },
+ {
+  "id": "TX2-02",
+  "name": "TX2: R3 INCONCLUSIVE edge: the uncertainty is subtracted where it is added",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "} else if ports.abs() + u >= BOUND_TICKS {",
+  "new": "} else if ports.abs() - u >= BOUND_TICKS {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term"
+ },
+ {
+  "id": "TX2-03",
+  "name": "TX2: R3: the measured cross-slot difference is left out of U",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "let u = est + cal.u_cal + cross;",
+  "new": "let u = est + cal.u_cal;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term"
+ },
+ {
+  "id": "TX2-04",
+  "name": "TX2: R3: the branch difference is not subtracted from delta0",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "let ports = delta0 - cal.branch;",
+  "new": "let ports = delta0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term"
+ },
+ {
+  "id": "TX2-05",
+  "name": "TX2: R3: the sign of the port offset counts (no absolute value on the FAIL test)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if ports.abs() - u >= BOUND_TICKS {",
+  "new": "if ports - u >= BOUND_TICKS {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term"
+ },
+ {
+  "id": "TX2-06",
+  "name": "TX2: R3 (pure test, both rates' U): the estimator's own error left out of U",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(2.0 * U_EST_SAMPLES * step,",
+  "new": "(0.0 * U_EST_SAMPLES * step,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term"
+ },
+ {
+  "id": "TX2-07",
+  "name": "TX2: R4: the reference's spread is left out of the allowed band",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "let allowed = step / 2.0 + cal.h_a + U_EST_SAMPLES * step;",
+  "new": "let allowed = step / 2.0 + U_EST_SAMPLES * step;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r4_and_r5_on_both_sides"
+ },
+ {
+  "id": "TX2-08",
+  "name": "TX2: R4: only the first A slot is judged",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "for s in [0, 1] {\n            if let Some(l) = loop_of(0, s) {",
+  "new": "for s in [0] {\n            if let Some(l) = loop_of(0, s) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r4_and_r5_on_both_sides"
+ },
+ {
+  "id": "TX2-09",
+  "name": "TX2: R4 on the rehearsal: the loop's difference from the reference is one-sided",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if (l - cal.ref_a).abs() >= allowed {",
+  "new": "if (l - cal.ref_a) >= allowed {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_r4_books_device_0s_loop_against_the_reference_at_both_rates"
+ },
+ {
+  "id": "TX2-10",
+  "name": "TX2: R5: the two loops' difference is one-sided",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if (first - second).abs() > tolerance {",
+  "new": "if (first - second) > tolerance {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r4_and_r5_on_both_sides"
+ },
+ {
+  "id": "TX2-11",
+  "name": "TX2: R5: judged on A only",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "for &c in codes {\n        let slots = slots_of(c);\n        if let (Some(first), Some(second))",
+  "new": "for &c in &[0usize] {\n        let slots = slots_of(c);\n        if let (Some(first), Some(second))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_r5_a_device_that_plays_differently_with_the_other_is_a_fail"
+ },
+ {
+  "id": "TX2-12",
+  "name": "TX2: R5: a tolerance of a whole sample at 100 MS/s",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if self.fast() { 0.5 * self.step as f64 }",
+  "new": "if self.fast() { 1.5 * self.step as f64 }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r4_and_r5_on_both_sides"
+ },
+ {
+  "id": "TX2-13",
+  "name": "TX2: Location: a code located in none of its slots is INCONCLUSIVE at 100 MS/s too",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(false, false) if cell.fast() =>",
+  "new": "(false, false) if false =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_location_ambiguity_and_precedence"
+ },
+ {
+  "id": "TX2-14",
+  "name": "TX2: Location: a code located in none of its slots is a FAIL at 1 MS/s too",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(false, false) if cell.fast() =>",
+  "new": "(false, false) if true =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_location_ambiguity_and_precedence"
+ },
+ {
+  "id": "TX2-15",
+  "name": "TX2: Location: a burst located in one slot only is not told",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "fails.push(format!(\"burst {} slot {missing} not at its instant\", names[c]));",
+  "new": "let _ = missing;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_a_burst_located_in_one_slot_only_is_a_fail"
+ },
+ {
+  "id": "TX2-16",
+  "name": "TX2: Precedence: an INCONCLUSIVE reason wins over a FAIL",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if !fails.is_empty() {\n        Verdict::Fail(fails.join(\"; \"))\n    } else if !incs.is_empty() {\n        Verdict::Inconclusive(incs.join(\"; \"))",
+  "new": "if !incs.is_empty() {\n        Verdict::Inconclusive(incs.join(\"; \"))\n    } else if !fails.is_empty() {\n        Verdict::Fail(fails.join(\"; \"))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_location_ambiguity_and_precedence"
+ },
+ {
+  "id": "TX2-17",
+  "name": "TX2: R2: the device and Run faults are not read",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "fails.extend(r.faults.iter().map(|fault| format!(\"R2 {fault}\")));",
+  "new": "let _ = &r.faults;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_a_late_send_on_device_1_is_a_fail_naming_its_stream"
+ },
+ {
+  "id": "TX2-19",
+  "name": "TX2: R1: the first send's time is not compared with the request",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(Some(at), 0) if at != *request =>",
+  "new": "(Some(at), 0) if false =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_a_payload_mistimed_by_the_leaf_is_a_fail_naming_r1_alone"
+ },
+ {
+  "id": "TX2-20",
+  "name": "TX2: R1: an untimed payload send is not told",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(None, _) => out.push(format!(\"{name} burst {b}: an untimed payload send\")),",
+  "new": "(None, _) => {}",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_an_untimed_payload_is_a_fail_naming_r1"
+ },
+ {
+  "id": "TX2-21",
+  "name": "TX2: R1: a gap or overlap between the sends of a burst is not told",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(Some(at), 1..) if Some(at) != next =>",
+  "new": "(Some(at), 1..) if false =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_handed_books_the_span_the_timing_the_whole_sends_and_the_stream"
+ },
+ {
+  "id": "TX2-22",
+  "name": "TX2: R1: a send accepted in part is not told",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if send.accepted != Some(send.count) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_handed_books_the_span_the_timing_the_whole_sends_and_the_stream"
+ },
+ {
+  "id": "TX2-23",
+  "name": "TX2: R1: the burst's end may be one sample past the closing bound",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "length > (N as i64 + 2) * step",
+  "new": "length > (N as i64 + 3) * step",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_handed_books_the_span_the_timing_the_whole_sends_and_the_stream"
+ },
+ {
+  "id": "TX2-24",
+  "name": "TX2: R1: the burst's end may be a sample short",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "length < N as i64 * step ||",
+  "new": "length < (N as i64 - 1) * step ||",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_handed_books_the_span_the_timing_the_whole_sends_and_the_stream"
+ },
+ {
+  "id": "TX2-25",
+  "name": "TX2: R1: T3's flush counts as a payload send",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "let payload: Vec<&Send> = probe.sends.iter().filter(|send| send.class != \"flush\").collect();",
+  "new": "let payload: Vec<&Send> = probe.sends.iter().collect();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_handed_books_the_span_the_timing_the_whole_sends_and_the_stream"
+ },
+ {
+  "id": "TX2-26",
+  "name": "TX2: R1: a payload send on another stream is not told",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if payload.iter().any(|send| send.stream != stream) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_handed_books_the_span_the_timing_the_whole_sends_and_the_stream"
+ },
+ {
+  "id": "TX2-27",
+  "name": "TX2: R1 acknowledgements: another stream's acknowledgement counts",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "filter(|ack| ack.stream == stream && !ack.flush)",
+  "new": "filter(|ack| !ack.flush)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_an_acknowledgement_of_another_stream_or_a_flush_does_not_count"
+ },
+ {
+  "id": "TX2-28",
+  "name": "TX2: R1 acknowledgements: a flush's acknowledgement counts",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "filter(|ack| ack.stream == stream && !ack.flush)",
+  "new": "filter(|ack| ack.stream == stream)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_acked_books_the_window_and_the_stream_and_the_flush"
+ },
+ {
+  "id": "TX2-29",
+  "name": "TX2: R1 acknowledgements at 1 MS/s: the window's late bound is one tick wider",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(ACK_BEFORE_TICKS, ACK_AFTER_TICKS)",
+  "new": "(ACK_BEFORE_TICKS, ACK_AFTER_TICKS + 1)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_acked_books_the_window_and_the_stream_and_the_flush"
+ },
+ {
+  "id": "TX2-30",
+  "name": "TX2: R1 acknowledgements: a burst is acknowledged by any acknowledgement of its stream, not one in its own window (a stale one stands in)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "**tick >= end - before && **tick <= end + after",
+  "new": "true",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_acked_books_the_window_and_the_stream_and_the_flush"
+ },
+ {
+  "id": "TX2-31",
+  "name": "TX2: Estimator: the sinc interpolation's argument has the wrong sign",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "kernel(d - m as f64)",
+  "new": "kernel(d + m as f64)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_estimator_reads_a_fractional_delay_within_its_bound"
+ },
+ {
+  "id": "TX2-32",
+  "name": "TX2: Estimator: the refinement is subtracted",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "lo as f64 + top as f64 + refine(&r, top)",
+  "new": "lo as f64 + top as f64 - refine(&r, top)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_estimator_reads_a_fractional_delay_within_its_bound"
+ },
+ {
+  "id": "TX2-33",
+  "name": "TX2: Estimator: the integer peak is reported",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "lo as f64 + top as f64 + refine(&r, top)",
+  "new": "lo as f64 + top as f64",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_estimator_reads_a_fractional_delay_within_its_bound"
+ },
+ {
+  "id": "TX2-34",
+  "name": "TX2: P3: the absolute threshold is 10 dB",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "pub const P3_ABSOLUTE_DB: f64 = 20.0;",
+  "new": "pub const P3_ABSOLUTE_DB: f64 = 10.0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_p3_books_the_three_thresholds_on_both_sides"
+ },
+ {
+  "id": "TX2-35",
+  "name": "TX2: P3: the cross-code margin is 3 dB",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "pub const P3_CROSS_DB: f64 = 10.0;",
+  "new": "pub const P3_CROSS_DB: f64 = 3.0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_p3_books_the_three_thresholds_on_both_sides"
+ },
+ {
+  "id": "TX2-36",
+  "name": "TX2: P3: the second peak's margin is 3 dB",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "pub const P3_SECOND_DB: f64 = 6.0;",
+  "new": "pub const P3_SECOND_DB: f64 = 3.0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_p3_books_the_three_thresholds_on_both_sides"
+ },
+ {
+  "id": "TX2-37",
+  "name": "TX2: P3 on the rehearsal: the cross-code margin is not asked, so the leak peak of an absent code is located",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "&& p.mag2 >= db(P3_CROSS_DB) * x",
+  "new": "&& true",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_a_code_that_is_absent_is_not_located"
+ },
+ {
+  "id": "TX2-38",
+  "name": "TX2: The inverse FFT is not scaled",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(v.0 / n as f64, v.1 / n as f64)",
+  "new": "(v.0, v.1)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_fft_correlation_matches_the_direct_sum_and_the_refinement_is_zero_on_a_symmetric_peak"
+ },
+ {
+  "id": "TX2-39",
+  "name": "TX2: The 100 MS/s cell's slots are closer than 2M + N",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "slots: [0, 20_000, 40_000]",
+  "new": "slots: [0, 2_000, 40_000]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_codes_and_the_layout_hold_the_designs_bounds"
+ },
+ {
+  "id": "TX2-40",
+  "name": "TX2: The devices' link capacity is left to the HG default",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "\"link_gbps\": [10, 10]",
+  "new": "\"link_gbps\": [1, 1]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_healthy_trials_pass_and_print_the_injected_offset"
+ },
+ {
+  "id": "TX2-41",
+  "name": "TX2: The boards check needs both of device 0's front ends to be wrong",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if of(rx0) != Some(Board::Ubx) || of(tx0) != Some(Board::Ubx) {",
+  "new": "if of(rx0) != Some(Board::Ubx) && of(tx0) != Some(Board::Ubx) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_environment_and_the_boards_are_checked"
+ },
+ {
+  "id": "TX2-42",
+  "name": "TX2: The trial starts without the owner's attenuator confirmation",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if get(\"EZSDR_TX2_ATTENUATOR_CONFIRMED\").as_deref() != Some(\"1\") {",
+  "new": "if get(\"EZSDR_TX2_ATTENUATOR_CONFIRMED\").is_none() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_trial_needs_the_owners_confirmation_and_in_the_judge_mode_the_calibration"
+ },
+ {
+  "id": "TX2-43",
+  "name": "TX2: The probe hands the device the original at, not the rewritten one",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "rewrite(stream, class, at),",
+  "new": "at,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_a_payload_mistimed_by_the_leaf_is_a_fail_naming_r1_alone"
+ },
+ {
+  "id": "TX2-44",
+  "name": "TX2: The probe offers a flush to the at rewrite",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "Some(rewrite) if class != SendClass::Flush => rewrite(stream, class, at),",
+  "new": "Some(rewrite) => rewrite(stream, class, at),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "probe_rewrites_the_handed_at_and_the_row_follows_but_never_a_flush"
+ },
+ {
+  "id": "TX2-45",
+  "name": "TX2: The receive rows stay on when they are switched off",
+  "file": "crates/ezsdr-radio-uhd/tests/common/probe_device.rs",
+  "old": "self.recording() && !self.rx_rows_off.load(Ordering::Acquire)",
+  "new": "self.recording()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "probe_rx_rows_off_keeps_the_transmit_rows"
+ },
+ {
+  "id": "TX2-46",
+  "name": "TX2: the reference mode searches +-M around the request like the judge",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if mode == Mode::Judge {\n            return peak(y, &codes[c], cell.pre + cell.slots[s] + ref_samples, cell.m);",
+  "new": "if true {\n            return peak(y, &codes[c], cell.pre + cell.slots[s] + ref_samples, cell.m);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_the_reference_mode_finds_code_a_whatever_its_loop_delay"
+ },
+ {
+  "id": "TX2-47",
+  "name": "TX2: the reference mode's slots all search to the capture's end",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": ".map_or(y.len() as i64, |next| cell.pre + next)",
+  "new": ".map_or(y.len() as i64, |_| y.len() as i64)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_the_reference_mode_finds_code_a_whatever_its_loop_delay"
+ },
+ {
+  "id": "TX2-48",
+  "name": "TX2: the judged capture ignores the expected loop (fast cell)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "len: 46_000 + loop_samples.max(0) as usize",
+  "new": "len: 46_000",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_the_judged_cell_follows_the_expected_loop"
+ },
+ {
+  "id": "TX2-49",
+  "name": "TX2: a loop whose capture passes the bound is not refused",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "loop_samples < 0 || self.len > MAX_CAPTURE_SAMPLES",
+  "new": "loop_samples < 0",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_the_judged_cell_follows_the_expected_loop"
+ },
+ {
+  "id": "TX2-50",
+  "name": "TX2: a negative loop is not refused",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "loop_samples < 0 || self.len > MAX_CAPTURE_SAMPLES",
+  "new": "self.len > MAX_CAPTURE_SAMPLES",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_the_judged_cell_follows_the_expected_loop"
+ },
+ {
+  "id": "TX2-51",
+  "name": "TX2 P3: a peak with no power is located when the floor is zero",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "p.mag2 > 0.0 && p.mag2 >= db(P3_ABSOLUTE_DB)",
+  "new": "p.mag2 >= 0.0 && p.mag2 >= db(P3_ABSOLUTE_DB)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_a_silent_reference_is_not_a_pass"
+ },
+ {
+  "id": "TX2-52",
+  "name": "TX2 \u00a74.2: the RF rules judge a capture that could not be read",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "return (verdict_of(fails, incs), numbers);",
+  "new": "let _ = &numbers;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_location_ambiguity_and_precedence"
+ },
+ {
+  "id": "TX2-53",
+  "name": "TX2 \u00a74.2: a Run with no capture artifact panics instead of being read",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "None => capture_problems.push(\"no capture artifact was written\".to_owned()),",
+  "new": "None => panic!(\"no artifact of rec0\"),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_missing_rf_evidence_is_inconclusive_and_a_fail_beside_it_still_wins"
+ },
+ {
+  "id": "TX2-54",
+  "name": "TX2 R0: a refusal by the Provider after the time setting passed is not a FAIL",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "TimeSetting::Passed(_) | TimeSetting::AtOnce =>",
+  "new": "TimeSetting::AtOnce =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_a_refusal_after_the_time_setting_is_r0_and_a_void_attempt_is_inconclusive"
+ },
+ {
+  "id": "TX2-55",
+  "name": "TX2 R0: every refusal before the time setting passed is a FAIL (a void attempt too)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "_ => refusal_verdict(bundle, error),",
+  "new": "_ => Verdict::Fail(error),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_a_refusal_after_the_time_setting_is_r0_and_a_void_attempt_is_inconclusive"
+ },
+ {
+  "id": "TX2-56",
+  "name": "TX2: R1 acknowledgements at 1 MS/s: the window's early bound is one tick wider",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(ACK_BEFORE_TICKS, ACK_AFTER_TICKS)",
+  "new": "(ACK_BEFORE_TICKS + 1, ACK_AFTER_TICKS)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_acked_books_the_window_and_the_stream_and_the_flush"
+ },
+ {
+  "id": "TX2-57",
+  "name": "TX2: R1 acknowledgements at 100 MS/s: the slot's window reaches the next slot's start",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(N as i64 * self.step, slot - N as i64 * self.step - 1)",
+  "new": "(N as i64 * self.step, slot - N as i64 * self.step)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_acked_books_the_window_and_the_stream_and_the_flush"
+ },
+ {
+  "id": "TX2-58",
+  "name": "TX2 R1: a Run that ended early is asked for every scheduled burst",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if if complete { bursts.len() != requested.len() } else { bursts.len() > requested.len() } {",
+  "new": "if bursts.len() != requested.len() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_missing_rf_evidence_is_inconclusive_and_a_fail_beside_it_still_wins"
+ },
+ {
+  "id": "TX2-59",
+  "name": "TX2 R1: a Run that ended early is asked for every acknowledgement",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if r.rows_problem.is_some() || !complete {",
+  "new": "if r.rows_problem.is_some() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_missing_rf_evidence_is_inconclusive_and_a_fail_beside_it_still_wins"
+ },
+ {
+  "id": "TX2-60",
+  "name": "TX2 R1: acknowledgements are read from rows the Manifest left out",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if r.rows_problem.is_some() || !complete {",
+  "new": "if !complete {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_location_ambiguity_and_precedence"
+ },
+ {
+  "id": "TX2-61",
+  "name": "TX2 R3: the FAIL edge is exclusive",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if ports.abs() - u >= BOUND_TICKS {",
+  "new": "if ports.abs() - u > BOUND_TICKS {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term"
+ },
+ {
+  "id": "TX2-62",
+  "name": "TX2 R3: the INCONCLUSIVE band's end is exclusive",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "} else if ports.abs() + u >= BOUND_TICKS {",
+  "new": "} else if ports.abs() + u > BOUND_TICKS {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r3_on_both_sides_of_both_edges_with_the_branch_and_the_cross_term"
+ },
+ {
+  "id": "TX2-63",
+  "name": "TX2 R4: the band's edge is inside it",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if (l - cal.ref_a).abs() >= allowed {",
+  "new": "if (l - cal.ref_a).abs() > allowed {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r4_and_r5_on_both_sides"
+ },
+ {
+  "id": "TX2-64",
+  "name": "TX2 R5: the tolerance itself is a FAIL",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if (first - second).abs() > tolerance {",
+  "new": "if (first - second).abs() >= tolerance {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_judge_books_r4_and_r5_on_both_sides"
+ },
+ {
+  "id": "TX2-65",
+  "name": "TX2 \u00a74.2: a Module failure, an abort or a completed Run is read as a loss",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "_ => End::Other(text),",
+  "new": "_ => End::Lost(text),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_end_of_a_run_is_classified_by_its_cause"
+ },
+ {
+  "id": "TX2-66",
+  "name": "TX2 UR-29: a Provider thread's panic (a DEVICE_LOST of an unknown device) is read as a real loss",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if event.as_str() == \"ezsdr.DEVICE_LOST\" && real_loss(device_lost_messages)",
+  "new": "if event.as_str() == \"ezsdr.DEVICE_LOST\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_end_of_a_run_is_classified_by_its_cause"
+ },
+ {
+  "id": "TX2-67",
+  "name": "TX2 \u00a74.2: radio.CLOCK_LOST is not a loss",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if event.as_str() == \"radio.CLOCK_LOST\" =>",
+  "new": "if false =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_end_of_a_run_is_classified_by_its_cause"
+ },
+ {
+  "id": "TX2-68",
+  "name": "TX2 \u00a74.2: an unlocked reference refused at arm is an R0 FAIL",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if lost || (*stage == Stage::Arm && unlocked_reference(reason)) {",
+  "new": "if lost {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_an_unlocked_reference_and_a_loss_before_the_run_are_inconclusive"
+ },
+ {
+  "id": "TX2-69",
+  "name": "TX2 \u00a74.2: a loss at a stage is an R0 FAIL",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if lost || (*stage == Stage::Arm && unlocked_reference(reason)) {",
+  "new": "if *stage == Stage::Arm && unlocked_reference(reason) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_an_unlocked_reference_and_a_loss_before_the_run_are_inconclusive"
+ },
+ {
+  "id": "TX2-70",
+  "name": "TX2 \u00a74.2: a loss at a stage is not read from the DEVICE_LOST events",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "return (stage_verdict(stage, reason, real_loss(&lost_messages)), None)",
+  "new": "return (stage_verdict(stage, reason, false), None)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_an_unlocked_reference_and_a_loss_before_the_run_are_inconclusive"
+ },
+ {
+  "id": "TX2-71",
+  "name": "TX2 \u00a74.2: a loss in the Provider's device calls is an assembly refusal",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "if bundle.front_end(Dir::Rx, 0).is_err_and(|e| e.lost) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_an_unlocked_reference_and_a_loss_before_the_run_are_inconclusive"
+ },
+ {
+  "id": "TX2-72",
+  "name": "TX2 R2: an end that is no loss is INCONCLUSIVE",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "End::Other(text) => fails.push(format!(\"R2 the Run ended {text}\")),",
+  "new": "End::Other(text) => incs.push(format!(\"R2 the Run ended {text}\")),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_end_of_a_run_is_classified_by_its_cause"
+ },
+ {
+  "id": "TX2-73",
+  "name": "TX2 R1: only a loss is excused the bursts it never reached (any end that is not the client's is)",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "let complete = !matches!(r.end, End::Lost(_));",
+  "new": "let complete = r.end == End::Client;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_end_of_a_run_is_classified_by_its_cause"
+ },
+ {
+  "id": "TX2-74",
+  "name": "TX2 \u00a74.2: every UR-13: arm refusal is read as an unlocked reference",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "reason.contains(\"UR-13:\") && reason.ends_with(\" reference is not locked\")",
+  "new": "reason.contains(\"UR-13:\")",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rehearsal_tx2_an_arm_refusal_that_is_no_unlock_is_r0_and_a_loss_at_prepare_is_inconclusive"
+ },
+ {
+  "id": "TX2-75",
+  "name": "TX2 \u00a74.2: the unlocked-reference text is excused at any stage",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "(*stage == Stage::Arm && unlocked_reference(reason))",
+  "new": "unlocked_reference(reason)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_end_of_a_run_is_classified_by_its_cause"
+ },
+ {
+  "id": "TX2-76",
+  "name": "TX2 \u00a74.2: no DEVICE_LOST event is a real loss",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "!device_lost_messages.is_empty() && device_lost_messages.iter().all(",
+  "new": "device_lost_messages.iter().all(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_end_of_a_run_is_classified_by_its_cause"
+ },
+ {
+  "id": "TX2-77",
+  "name": "TX2 UR-29: one real DEVICE_LOST beside a panic's is a real loss",
+  "file": "crates/ezsdr-radio-uhd/tests/common/bundle_tx.rs",
+  "old": "device_lost_messages.iter().all(|m| !m.starts_with(\"device unknown:\"))",
+  "new": "device_lost_messages.iter().any(|m| !m.starts_with(\"device unknown:\"))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "tx2_the_end_of_a_run_is_classified_by_its_cause"
+ }
 ]

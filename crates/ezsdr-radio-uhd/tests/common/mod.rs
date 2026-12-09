@@ -39,6 +39,7 @@ pub type Cf32 = [f32; 2];
 
 pub mod bench1115;
 pub mod bundle;
+pub mod bundle_tx;
 pub mod c7;
 pub mod c7_cells;
 pub mod c7_rf;
