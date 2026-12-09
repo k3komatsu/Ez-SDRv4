@@ -4523,3 +4523,41 @@ fn hw_n74_s3_tx_loopback_level() {
     }
     assert!(!delay_failed && run_passes(mode, &[&acked, &clean], level.as_ref()), "a verdict above FAILed, or an s3 run has no level PASS");
 }
+
+// ---------------------------------------------------------------- 8c-2a: the Replay block's smoke set (UR-2b, UR-3b; none transmits)
+// Each check is `common::replay_smoke`'s, the function the FakeDevice rehearsals in `tests/fake.rs` call too.
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_replay_open_info() {
+    let info = replay_smoke::smoke_info(usrp().as_ref()).expect("the block's registers agree with the DRAM rules");
+    println!("8c-2a replay info: {info:?}");
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_replay_open_stop() {
+    let started = Instant::now();
+    replay_smoke::smoke_open_stop(usrp().as_ref(), 100, &|| std::thread::sleep(Wall::from_millis(1))).expect("idle ports stay silent after the open's STOPs");
+    println!("8c-2a replay open/stop: silent for {:?}", started.elapsed());
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_replay_connect() {
+    let device = ezsdr_radio_uhd::UhdDevice::open(&args()).expect("the USRP opens");
+    replay_smoke::smoke_connect(&device, 1e6, &|| device.replay_routes().map_err(|e| e.to_string())).expect("each port reaches its slot's radio, the refusals, and the shared-graph calls");
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_replay_free() {
+    replay_smoke::smoke_free(&usrp, Some(&ezsdr_radio_uhd::uhd_replay_live_handles)).expect("a dropped device leaves no native Replay handle, and the block opens again");
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_replay_info_matches_the_vocabulary() {
+    let info = usrp().replay_open().expect("the block opens");
+    replay_smoke::vocabulary_matches(&info).expect("the registers give the Vocabulary's plan");
+}

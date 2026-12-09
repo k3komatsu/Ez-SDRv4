@@ -10,6 +10,7 @@ pub mod device;
 pub mod host;
 pub mod profile;
 mod provider;
+pub mod replay;
 mod set_time;
 #[cfg(feature = "uhd")]
 #[allow(unsafe_code)]
@@ -25,7 +26,8 @@ use ezsdr_kernel::spec::Namespace;
 pub use authority::{DeviceAuthority, REFERENCE_DID_NOT_LOCK};
 pub use bundle::{Bundle, TimeSetting};
 pub use device::{
-    Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, Iq, RxRecv, SendRecord, Settings, TxCode, TxReport, cf32_from_iq, decimation, from_time_spec, iq_from_cf32, to_time_spec,
+    Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, FakeReplayConfig, Iq, LeftPlaying, RxRecv, SendRecord, Settings, TxCode, TxReport, cf32_from_iq, decimation, from_time_spec,
+    iq_from_cf32, to_time_spec,
 };
 pub use host::{ClockMode, Driver, HostClock};
 pub use provider::{OneDevice, UhdRadio, at_device, check_binding, check_selector, devices, distinct_serials, identify, layout, open_args, record_rows_per_kind};
@@ -33,7 +35,8 @@ pub use set_time::TimeCheck;
 /// UHD's own calls for the C API tests and the bench (feature `uhd`, UR-3).
 #[cfg(feature = "uhd")]
 pub use uhd::{
-    UhdDevice, find as uhd_find, kept_count as uhd_kept_count, streamer_lifecycle as uhd_streamer_lifecycle, struct_sizes as uhd_struct_sizes, subdev_spec_lifecycle as uhd_subdev_spec_lifecycle,
+    UhdDevice, find as uhd_find, kept_count as uhd_kept_count, replay_live_handles as uhd_replay_live_handles, streamer_lifecycle as uhd_streamer_lifecycle, struct_sizes as uhd_struct_sizes,
+    subdev_spec_lifecycle as uhd_subdev_spec_lifecycle,
 };
 
 /// `ezsdr.radio.uhd` 0.4.0 (UR-1).

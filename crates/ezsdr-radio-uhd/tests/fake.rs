@@ -15632,3 +15632,87 @@ mod tx2_pure_tests {
         assert_eq!((reference.mode, reference.cal), (Mode::Reference, None));
     }
 }
+
+// ---------------------------------------------------------------- 8c-2a: the rehearsals of the Replay hardware smoke set (UR-2b)
+// Each calls the function `tests/hardware.rs` calls, on a manual-clock FakeDevice: a rule the hardware test's expectation comes from turns the rehearsal red without a device.
+
+mod replay_rehearsal {
+    use super::common::{fake, replay_smoke};
+    use ezsdr_radio::x3xx;
+    use ezsdr_radio_uhd::replay::ReplayInfo;
+    use ezsdr_radio_uhd::{ClockMode, Device, FakeConfig, FakeReplayConfig};
+    use std::sync::Arc;
+
+    fn config(replay: FakeReplayConfig) -> FakeConfig {
+        FakeConfig { clock: ClockMode::Manual, replay: Some(replay), ..FakeConfig::default() }
+    }
+
+    fn x300() -> FakeConfig {
+        config(FakeReplayConfig::default())
+    }
+
+    fn info_of(replay: FakeReplayConfig) -> ReplayInfo {
+        fake(config(replay)).replay_open().unwrap()
+    }
+
+    #[test]
+    fn replay_smoke_info() {
+        // The X300's registers pass, and are the Vocabulary's (`hw_8c_replay_open_info`, `hw_8c_replay_info_matches_the_vocabulary`).
+        let info = replay_smoke::smoke_info(fake(x300()).as_ref()).unwrap();
+        assert_eq!(info, ReplayInfo { mem_bytes: x3xx::REPLAY_DRAM_BYTES, word_bytes: x3xx::REPLAY_WORD_BYTES as u32, ports: x3xx::REPLAY_PORTS as usize });
+        replay_smoke::vocabulary_matches(&info).unwrap();
+        // One port: the plan for two channels is a refusal, the smoke's own limit moves with the ports.
+        let one_port = info_of(FakeReplayConfig { ports: 1, ..FakeReplayConfig::default() });
+        replay_smoke::check_info(&one_port).unwrap();
+        assert!(replay_smoke::vocabulary_matches(&one_port).is_err(), "a one-port block is not the Vocabulary's");
+        // A memory one word short still plans (the rule is a share per channel), and is no longer the Vocabulary's; a memory that is not a whole number of words fails the smoke.
+        let short = info_of(FakeReplayConfig { mem_bytes: x3xx::REPLAY_DRAM_BYTES - x3xx::REPLAY_WORD_BYTES, ..FakeReplayConfig::default() });
+        replay_smoke::check_info(&short).unwrap();
+        assert!(replay_smoke::vocabulary_matches(&short).is_err());
+        let ragged = ReplayInfo { mem_bytes: x3xx::REPLAY_DRAM_BYTES - 4, ..info };
+        assert!(replay_smoke::check_info(&ragged).is_err(), "a memory that is not a whole number of words");
+        assert!(replay_smoke::check_info(&ReplayInfo { ports: 0, ..info }).is_err(), "a block with no port plans nothing");
+    }
+
+    #[test]
+    fn replay_smoke_open_stop() {
+        replay_smoke::smoke_open_stop(fake(x300()).as_ref(), 100, &|| {}).unwrap();
+        // A port a killed process left playing (`left_playing`) reports only once the radio's buffered samples have run out, after the poll window of a manual clock: that variant is `rp2_29`'s.
+    }
+
+    #[test]
+    fn replay_smoke_connect() {
+        let device = fake(x300());
+        replay_smoke::smoke_connect(device.as_ref(), 1e6, &|| Ok(device.replay_routes())).unwrap();
+        replay_smoke::route_end_cases().unwrap();
+        // The routes decide: a device that lists the other slot's radio for port 0, and one that lists none, fail the smoke.
+        let swapped = fake(x300());
+        assert!(replay_smoke::smoke_connect(swapped.as_ref(), 1e6, &|| Ok("0/Replay#0:0 -> 0/Radio#0:0\n0/Replay#0:1 -> 0/Radio#1:0\n".to_owned())).is_err());
+        let silent = fake(x300());
+        assert!(replay_smoke::smoke_connect(silent.as_ref(), 1e6, &|| Ok(String::new())).is_err());
+        // A device with no Replay block refuses the open itself.
+        let none = fake(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() });
+        assert!(replay_smoke::smoke_connect(none.as_ref(), 1e6, &|| Ok(none.replay_routes())).is_err());
+    }
+
+    #[test]
+    fn replay_smoke_free() {
+        // The native-only live count has no fake (None); the reopen reads the same registers.
+        let open = || -> Arc<dyn Device> { fake(x300()) };
+        replay_smoke::smoke_free(&open, None).unwrap();
+        // A second fake of another config reads another `info`: the comparison is real.
+        let counter = std::cell::Cell::new(0);
+        let alternating = || -> Arc<dyn Device> {
+            counter.set(counter.get() + 1);
+            fake(config(FakeReplayConfig { ports: if counter.get() % 2 == 0 { 1 } else { 2 }, ..FakeReplayConfig::default() }))
+        };
+        assert!(replay_smoke::smoke_free(&alternating, None).is_err());
+        // A live count that does not return to its start is called out.
+        let leak = std::cell::Cell::new(0i64);
+        let growing = || {
+            leak.set(leak.get() + 1);
+            leak.get()
+        };
+        assert!(replay_smoke::smoke_free(&open, Some(&growing)).is_err());
+    }
+}

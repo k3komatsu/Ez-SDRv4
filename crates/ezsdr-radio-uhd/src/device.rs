@@ -12,6 +12,11 @@ use std::time::Duration;
 use ezsdr_kernel::module_api::Fidelity;
 
 use crate::host::{ClockMode, HostClock};
+#[path = "fake_replay.rs"]
+pub(crate) mod fake_replay;
+use crate::replay::{PlayOutcome, ReplayInfo, ReplayLink, ReplayPlay, ReplayPoll};
+use fake_replay::ReplayState;
+pub use fake_replay::{FakeReplayConfig, LeftPlaying};
 
 /// One complex `sc16` sample, UHD's `std::complex<int16_t>` (UR-2, UR-3): the host format of every stream is `sc16`, so no conversion runs between the host buffer and the wire.
 pub type Iq = [i16; 2];
@@ -121,6 +126,11 @@ impl fmt::Display for DeviceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
+}
+
+/// The answer of a Replay method on a device without the block (UR-2b): a refusal, not a loss.
+pub(crate) fn no_replay() -> DeviceError {
+    DeviceError::failed("UR-2b: this device has no Replay block")
 }
 
 /// One `rx_recv` outcome (UR-2; UHD's receive metadata codes, spec 18 §2).
@@ -252,6 +262,42 @@ pub trait Device: Send + Sync {
     /// Frees every streamer of both directions (UR-2, UR-16); called only when no thread
     /// holds one.
     fn close_streams(&self);
+    /// UR-2b: opens the Replay block of this device, reads its registers and STOPs every port, in port order, before it returns. The default refuses: a device without a Replay block.
+    fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: connects a Replay port to a transmit front end.
+    fn replay_connect(&self, _link: &ReplayLink) -> Result<(), DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: points the port's upload at `bytes` from `offset_bytes` and restarts its count.
+    fn replay_record(&self, _port: usize, _offset_bytes: u64, _bytes: u64) -> Result<(), DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: sends one chunk of the port's upload, waiting at most `timeout`; the count of samples taken, which may be short.
+    fn replay_send(&self, _port: usize, _samples: &[Iq], _timeout: Duration) -> Result<usize, DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: the bytes of the port's upload that have landed in memory.
+    fn replay_fullness(&self, _port: usize) -> Result<u64, DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: restarts the port's upload count (the clean-up after a failed or cancelled upload).
+    fn replay_record_restart(&self, _port: usize) -> Result<(), DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: queues one play command.
+    fn replay_play(&self, _play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: STOPs a port.
+    fn replay_stop(&self, _port: usize) -> Result<(), DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: drains the block's report queue, without waiting.
+    fn replay_poll(&self) -> Result<ReplayPoll, DeviceError> {
+        Err(no_replay())
+    }
     /// Everything else the Provider and the Authority read the host's time with (UR-2;
     /// spec 18 UR-33): the real clock, or a manual one a `FakeDevice` may be built with.
     fn host(&self) -> HostClock {
@@ -345,7 +391,7 @@ pub enum FakeFault {
     DropAckOfSend(usize),
     /// Every call fails with `lost: true`.
     Lost(Duration),
-    /// The `nth` (0-based) call of the named `Device` method — `"apply"`, `"rates"`, `"ref_locked"`, `"rx_open"`, `"rx_start"`, `"tx_open"`, `"time_now"`, `"time_last_pps"` or `"set_time_next_pps"` — fails with
+    /// The `nth` (0-based) call of the named `Device` method — `"apply"`, `"rates"`, `"ref_locked"`, `"rx_open"`, `"rx_start"`, `"tx_open"`, `"time_now"`, `"time_last_pps"`, `"set_time_next_pps"` or a Replay method (`"replay_open"`, `"replay_connect"`, `"replay_record"`, `"replay_send"`, `"replay_fullness"`, `"replay_record_restart"`, `"replay_play"`, `"replay_stop"`, `"replay_poll"`) — fails with
     /// `lost: true`, and so does every later call that checks for a lost device: the link is gone from that call on (UR-29).
     LostOnCall(&'static str, usize),
     /// `tx_async` fails from this instant on, with this `lost` (UR-28).
@@ -423,6 +469,17 @@ pub enum FakeFault {
     /// Every transmit `apply` that sets this frequency on this channel is refused, until the
     /// test stops the fake: a configure whose device refuses the value keeps refusing it (UR-21, M3).
     TxApplyRefused(usize, f64),
+    /// The `n`th (0-based) `replay_send` of the device fails, not lost, and lands nothing (spec 18 UR-2b).
+    ReplayUploadFails(usize),
+    /// `replay_fullness` of this port reports one word fewer than has landed, once, when the whole upload has landed.
+    ReplayUploadShort(usize),
+    /// The `n`th (0-based) `replay_play` is answered `QueueFull` though the FIFO has room, and queues nothing: UHD's full-queue `op_failed` (U3).
+    ReplayOpFailed(usize),
+    /// The `n`th (0-based) `replay_send` lands half its bytes and then the device is lost.
+    ReplayUploadLost(usize),
+    /// The first command of this port, if it has no EOB, finds the DRAM dry this long into its run: it is cut there with an UNDERFLOW while the commands behind it stay queued, and the radio is left with
+    /// an `Untimed` DUC: the successor streams on arrival (R11; INFERRED, no bench measures it).
+    ReplayDramUnderflow(usize, Duration),
 }
 
 /// How [`FakeDevice`] behaves (UR-33).
@@ -457,6 +514,8 @@ pub struct FakeConfig {
     pub rx_packet: Option<usize>,
     /// Whether its host clock is the real one or a manual one (spec 18 UR-33, plan 30 §4.4).
     pub clock: ClockMode,
+    /// The Replay block of the device (spec 18 UR-2b); `None`: none, and every Replay call is refused.
+    pub replay: Option<FakeReplayConfig>,
 }
 
 impl Default for FakeConfig {
@@ -478,6 +537,7 @@ impl Default for FakeConfig {
             rx_latency: Duration::ZERO,
             rx_packet: None,
             clock: ClockMode::Real,
+            replay: None,
         }
     }
 }
@@ -805,6 +865,21 @@ const SHORT_GAP_NANOS: i128 = 15_000;
 /// The DUC's wait after a burst's EOB before the next burst starts, in the drain's pad (UR-33; INFERRED, bench cell C3).
 const DUC_WAIT_NANOS: i128 = 10_000;
 
+/// The samples a closed burst of `burst_samples` samples leaves before the next timed start: `max(3, ceil(15 µs × rate))` after a burst of at most 32, three after a longer one, the rate being
+/// `mcr / ratio` (UR-22, UR-33). The one rule of the host-TX fake and of the fake's Replay line (UR-33b).
+pub(crate) fn close_gap_samples(burst_samples: i64, mcr: i64, ratio: i64) -> i64 {
+    if burst_samples > SHORT_BURST_MAX {
+        return LONG_CLOSE_GAP;
+    }
+    samples_in(mcr, SHORT_GAP_NANOS, ratio).max(LONG_CLOSE_GAP)
+}
+
+/// The samples of a stream at `ratio` master ticks a sample that `nanos` takes, rounded up.
+fn samples_in(mcr: i64, nanos: i128, ratio: i64) -> i64 {
+    let ticks = (nanos * i128::from(mcr) + 999_999_999) / 1_000_000_000;
+    i64::try_from((ticks + i128::from(ratio) - 1) / i128::from(ratio.max(1))).unwrap_or(i64::MAX)
+}
+
 /// The model's threshold for that bench result (UR-33): an open first packet of fewer samples faults at interpolation 80 or more.
 /// 29 samples are not measured (design note 48, G3); the model keeps the bench's 30.
 const OPEN_FAULT_BELOW: usize = 30;
@@ -855,22 +930,19 @@ impl Radio {
         }
     }
 
-    /// The samples a closed short burst's successor keeps: `max(3, ceil(15 µs × rate))`, the rate being `mcr / ratio` (UR-22, UR-33).
+    /// The samples a closed short burst's successor keeps (UR-22, UR-33).
     fn short_gap(&self, ratio: i64) -> i64 {
-        self.samples_in(SHORT_GAP_NANOS, ratio).max(LONG_CLOSE_GAP)
+        close_gap_samples(0, self.mcr, ratio)
     }
 
     /// The samples of a stream at `ratio` master ticks a sample that `nanos` takes, rounded up.
     fn samples_in(&self, nanos: i128, ratio: i64) -> i64 {
-        let ticks = (nanos * i128::from(self.mcr) + 999_999_999) / 1_000_000_000;
-        i64::try_from((ticks + i128::from(ratio) - 1) / i128::from(ratio.max(1))).unwrap_or(i64::MAX)
+        samples_in(self.mcr, nanos, ratio)
     }
 
-    /// Arms the guard after a closed device burst that ended at `end`: the short gap past it when it transmitted at most 32, three samples
-    /// past it otherwise (UR-22, UR-33).
+    /// Arms the guard after a closed device burst that ended at `end`: the gap past it (`close_gap_samples`, UR-22, UR-33).
     fn arm_short_guard(&mut self, end: i64, ratio: i64) {
-        let gap = if self.burst_samples <= SHORT_BURST_MAX { self.short_gap(ratio) } else { LONG_CLOSE_GAP };
-        self.short_until = Some(end + gap * ratio);
+        self.short_until = Some(end + close_gap_samples(self.burst_samples, self.mcr, ratio) * ratio);
     }
 
     fn packet(&mut self, packet: &DucPacket, now: i64, channel_count: usize, drop_ack: bool, unended: &mut u64, restarts: &mut u64) -> Option<(i64, i64)> {
@@ -1080,6 +1152,8 @@ struct Fake {
     /// holder's edge and later aborts the process (`bench-results.md`, 2026-10-21), so the
     /// fake's drop fails the test unless the test takes it with `take_abort`.
     aborted: Option<String>,
+    /// The Replay block's model (spec 18 UR-2b).
+    pub(crate) replay: ReplayState,
 }
 
 /// The fake's count or latch is not a tick count (UR-33): an arm near the top of the range, read past its edge. The device's error, not its loss.
@@ -1160,6 +1234,15 @@ impl Drop for FakeDevice {
                 panic!("UR-33: {open} — on UHD 4.10 this aborts the process");
             }
         }
+        if !std::thread::panicking() {
+            let mut st = self.lock();
+            if st.replay.check_drop && !self.marked_lost.load(Ordering::Acquire) && self.lost(&st).is_ok() {
+                let now = self.fold_now(&mut st).unwrap_or(i64::MAX);
+                if let Some(port) = st.replay.unconfirmed(now) {
+                    panic!("UR-33d: Replay port {port} was left playing or its STOP unconfirmed — on UHD 4.10 the block goes on streaming after the process");
+                }
+            }
+        }
     }
 }
 
@@ -1231,6 +1314,7 @@ impl FakeDevice {
                 named_calls: BTreeMap::new(),
                 gone: false,
                 aborted: None,
+                replay: ReplayState::new(config.replay.as_ref(), config.faults.contains(&FakeFault::DropBurstAck), config.master_clock_rate),
             }),
             config,
             host,
@@ -1511,17 +1595,33 @@ impl FakeDevice {
     /// A count that is not a tick count is an error before anything changes: the state stays as it was.
     fn fold_at(&self, st: &mut Fake, at: Duration) -> Result<(), DeviceError> {
         let last = self.latched_at(st, at)?;
-        let folded = match st.pps_arm.filter(|arm| self.pps_index(at) >= arm.edge) {
-            Some(arm) => Some(arm.ticks.checked_sub(self.base_at(st, self.pps_instant(arm.edge))).ok_or_else(pps_out_of_range)?),
+        let armed = st.pps_arm.filter(|arm| self.pps_index(at) >= arm.edge);
+        let folded = match armed {
+            Some(arm) => {
+                let offset = arm.ticks.checked_sub(self.base_at(st, self.pps_instant(arm.edge))).ok_or_else(pps_out_of_range)?;
+                let old_edge = st.offset.checked_add(self.base_at(st, self.pps_instant(arm.edge))).ok_or_else(pps_out_of_range)?;
+                let delta = offset.checked_sub(st.offset).ok_or_else(pps_out_of_range)?;
+                Some((offset, old_edge, delta, arm.ticks))
+            }
             None => None,
         };
         st.pps_last = last;
         st.pps_edge = st.pps_edge.max(self.pps_index(at));
-        if let Some(offset) = folded {
+        if let Some((offset, old_edge, delta, ticks)) = folded {
+            // The count jumps at the edge: the Replay line runs to the old count there, then moves with the new one (as `set_time_now` does).
+            st.replay.line.advance(old_edge);
+            st.replay.line.rebase(delta, ticks);
             st.offset = offset;
             st.pps_arm = None;
         }
         Ok(())
+    }
+
+    /// `fold` at one host instant, and the count at that instant (the top of the range for one that is not a tick count, as `now`): a caller that reads the count to advance the Replay line folds and reads at the same instant.
+    fn fold_now(&self, st: &mut Fake) -> Result<i64, DeviceError> {
+        let at = self.host.now();
+        self.fold_at(st, at)?;
+        Ok(self.count_at(st, at).unwrap_or(i64::MAX))
     }
 
     /// The device's clock without its offset at host time `at`: the host clock's count since `zero`, at the
@@ -1724,6 +1824,9 @@ impl Device for FakeDevice {
         self.lost(&st)?;
         st.calls.push(format!("set_subdev_spec {} {markup}", dir.name()));
         let spec = self.parse_spec(dir, markup)?;
+        if dir == Dir::Tx {
+            crate::replay::check_spec_free(st.replay.links.iter().any(Option::is_some))?;
+        }
         // UHD rebuilds the direction's channel map: its open streamers are disconnected with
         // it (`_set_subdev_spec`'s "Disconnect and clear existing chains",
         // `multi_usrp_rfnoc.cpp:2822-2834`; the other direction's stay). No thread holds one
@@ -1790,11 +1893,18 @@ impl Device for FakeDevice {
             }
         }
         // One host instant for the fold and for the new origin, as the arm path takes: a PPS edge between two reads would be latched with the old count and then read as the new one's.
+        // The Replay block's timeline first runs to the old clock's now (so a poll before and after the preset give one outcome), then moves with the new count (UR-33).
         let at = self.host.now();
         self.fold_at(&mut st, at)?;
+        let old_now = self.count_at(&st, at).unwrap_or(i64::MAX);
+        st.replay.line.advance(old_now);
         st.pps_arm = None;
         st.zero = at;
         st.offset = ticks;
+        let new_now = self.count_at(&st, at).unwrap_or(i64::MAX);
+        if let (true, Some(delta)) = (old_now != i64::MAX && new_now != i64::MAX, new_now.checked_sub(old_now)) {
+            st.replay.line.rebase(delta, new_now);
+        }
         for streamer in st.tx.values_mut() {
             streamer.radio.reset_clock();
             streamer.duc.burst = false;
@@ -2653,6 +2763,34 @@ impl Device for FakeDevice {
 
     fn raise_thread_priority(&self) -> Result<(), DeviceError> {
         Ok(())
+    }
+
+    fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
+        self.rp_open()
+    }
+    fn replay_connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
+        self.rp_connect(link)
+    }
+    fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
+        self.rp_record(port, offset_bytes, bytes)
+    }
+    fn replay_send(&self, port: usize, samples: &[Iq], timeout: Duration) -> Result<usize, DeviceError> {
+        self.rp_send(port, samples, timeout)
+    }
+    fn replay_fullness(&self, port: usize) -> Result<u64, DeviceError> {
+        self.rp_fullness(port)
+    }
+    fn replay_record_restart(&self, port: usize) -> Result<(), DeviceError> {
+        self.rp_restart(port)
+    }
+    fn replay_play(&self, play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
+        self.rp_play(play)
+    }
+    fn replay_stop(&self, port: usize) -> Result<(), DeviceError> {
+        self.rp_stop(port)
+    }
+    fn replay_poll(&self) -> Result<ReplayPoll, DeviceError> {
+        self.rp_poll()
     }
 }
 
@@ -5362,6 +5500,29 @@ mod tests {
         }
         fn raise_thread_priority(&self) -> Result<(), DeviceError> {
             unimplemented!()
+        }
+    }
+
+    #[test]
+    fn rp2_16_the_nine_replay_defaults_refuse_without_a_loss() {
+        // UR-2b: a device with no Replay block, `UhdDevice` until it has one included, refuses all nine calls and is not lost.
+        let device = Minimal;
+        let link = ReplayLink { port: 0, slot: 0, tx_channel: 0 };
+        let play = ReplayPlay { port: 0, offset_bytes: 0, buffer_bytes: 8, num_samps: 2, at: None, eob: true };
+        let answers = [
+            ("replay_open", device.replay_open().err()),
+            ("replay_connect", device.replay_connect(&link).err()),
+            ("replay_record", device.replay_record(0, 0, 8).err()),
+            ("replay_send", device.replay_send(0, &[], Duration::ZERO).err()),
+            ("replay_fullness", device.replay_fullness(0).err()),
+            ("replay_record_restart", device.replay_record_restart(0).err()),
+            ("replay_play", device.replay_play(&play).err()),
+            ("replay_stop", device.replay_stop(0).err()),
+            ("replay_poll", device.replay_poll().err()),
+        ];
+        for (what, error) in answers {
+            let error = error.unwrap_or_else(|| panic!("{what} answered Ok"));
+            assert!(!error.lost && error.device.is_none() && error.message.contains("UR-2b"), "{what}: {error:?}");
         }
     }
 

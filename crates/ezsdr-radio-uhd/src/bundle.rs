@@ -15,6 +15,7 @@ use ezsdr_kernel::module_api::Fidelity;
 
 use crate::device::{Applied, Device, DeviceError, Dir, Iq, RxRecv, Settings, TxReport};
 use crate::host::HostClock;
+use crate::replay::{PlayOutcome, ReplayInfo, ReplayLink, ReplayPlay, ReplayPoll};
 use crate::set_time::TimeCheck;
 
 /// The devices of one radio (UR-2).
@@ -485,6 +486,50 @@ impl Device for Bundle {
     fn raise_thread_priority(&self) -> Result<(), DeviceError> {
         self.stamp(0, self.leaves[0].raise_thread_priority())
     }
+
+    fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
+        self.replay("replay_open", |leaf| leaf.replay_open())
+    }
+
+    fn replay_connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
+        self.replay("replay_connect", |leaf| leaf.replay_connect(link))
+    }
+
+    fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
+        self.replay("replay_record", |leaf| leaf.replay_record(port, offset_bytes, bytes))
+    }
+
+    fn replay_send(&self, port: usize, samples: &[Iq], timeout: Duration) -> Result<usize, DeviceError> {
+        self.replay("replay_send", |leaf| leaf.replay_send(port, samples, timeout))
+    }
+
+    fn replay_fullness(&self, port: usize) -> Result<u64, DeviceError> {
+        self.replay("replay_fullness", |leaf| leaf.replay_fullness(port))
+    }
+
+    fn replay_record_restart(&self, port: usize) -> Result<(), DeviceError> {
+        self.replay("replay_record_restart", |leaf| leaf.replay_record_restart(port))
+    }
+
+    fn replay_play(&self, play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
+        self.replay("replay_play", |leaf| leaf.replay_play(play))
+    }
+
+    fn replay_stop(&self, port: usize) -> Result<(), DeviceError> {
+        self.replay("replay_stop", |leaf| leaf.replay_stop(port))
+    }
+
+    fn replay_poll(&self) -> Result<ReplayPoll, DeviceError> {
+        self.replay("replay_poll", |leaf| leaf.replay_poll())
+    }
+}
+
+impl Bundle {
+    /// A Replay call (UR-2b): the one leaf of a `Bundle` of one, as `only` names it, so the mapping refusal of several comes first as for the singular calls; the leaf's own answer is stamped and a loss latched by `call`.
+    fn replay<T>(&self, call: &str, f: impl FnOnce(&dyn Device) -> Result<T, DeviceError>) -> Result<T, DeviceError> {
+        let leaf = self.only(call)?;
+        self.call(leaf, f)
+    }
 }
 
 /// A leaf that writes down every call the `Bundle` makes on it, for the `Bundle`'s tests (UR-2).
@@ -796,6 +841,42 @@ pub(crate) mod test_leaf {
 
         fn raise_thread_priority(&self) -> Result<(), DeviceError> {
             self.result("raise_thread_priority", "raise_thread_priority".to_owned())
+        }
+
+        fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
+            self.result("replay_open", "replay_open".to_owned()).map(|()| ReplayInfo { mem_bytes: 1 << 20, word_bytes: 8, ports: 2 })
+        }
+
+        fn replay_connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
+            self.result("replay_connect", format!("replay_connect {link:?}"))
+        }
+
+        fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
+            self.result("replay_record", format!("replay_record {port} {offset_bytes} {bytes}"))
+        }
+
+        fn replay_send(&self, port: usize, samples: &[Iq], timeout: Duration) -> Result<usize, DeviceError> {
+            self.result("replay_send", format!("replay_send {port} {} {timeout:?}", samples.len())).map(|()| samples.len())
+        }
+
+        fn replay_fullness(&self, port: usize) -> Result<u64, DeviceError> {
+            self.result("replay_fullness", format!("replay_fullness {port}")).map(|()| 0)
+        }
+
+        fn replay_record_restart(&self, port: usize) -> Result<(), DeviceError> {
+            self.result("replay_record_restart", format!("replay_record_restart {port}"))
+        }
+
+        fn replay_play(&self, play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
+            self.result("replay_play", format!("replay_play {play:?}")).map(|()| PlayOutcome::Queued)
+        }
+
+        fn replay_stop(&self, port: usize) -> Result<(), DeviceError> {
+            self.result("replay_stop", format!("replay_stop {port}"))
+        }
+
+        fn replay_poll(&self) -> Result<ReplayPoll, DeviceError> {
+            self.result("replay_poll", "replay_poll".to_owned()).map(|()| ReplayPoll::from_drained(Vec::new()))
         }
     }
 }
@@ -2129,5 +2210,88 @@ mod tests {
         bundle.set_subdev_spec_of(0, Dir::Rx, "A:0 B:0").unwrap();
         assert_eq!(spy.channel_reads(), reads + 1);
         assert_eq!(bundle.channels(Dir::Rx).unwrap(), 2);
+    }
+
+    type ReplayCall = Box<dyn Fn(&Bundle) -> Result<(), DeviceError>>;
+
+    /// The nine Replay methods as calls on a `Bundle`, each with the line a leaf logs for it.
+    fn replay_calls() -> Vec<(&'static str, String, ReplayCall)> {
+        let link = ReplayLink { port: 0, slot: 1, tx_channel: 1 };
+        let play = ReplayPlay { port: 1, offset_bytes: 8, buffer_bytes: 16, num_samps: 4, at: Some(9), eob: false };
+        let wait = Duration::from_millis(5);
+        vec![
+            ("replay_open", "replay_open".to_owned(), Box::new(|b: &Bundle| b.replay_open().map(|_| ()))),
+            ("replay_connect", format!("replay_connect {link:?}"), Box::new(move |b: &Bundle| b.replay_connect(&link))),
+            ("replay_record", "replay_record 1 8 16".to_owned(), Box::new(|b: &Bundle| b.replay_record(1, 8, 16))),
+            ("replay_send", format!("replay_send 1 1 {wait:?}"), Box::new(move |b: &Bundle| b.replay_send(1, &[[1, 2]], wait).map(|_| ()))),
+            ("replay_fullness", "replay_fullness 1".to_owned(), Box::new(|b: &Bundle| b.replay_fullness(1).map(|_| ()))),
+            ("replay_record_restart", "replay_record_restart 1".to_owned(), Box::new(|b: &Bundle| b.replay_record_restart(1))),
+            ("replay_play", format!("replay_play {play:?}"), Box::new(move |b: &Bundle| b.replay_play(&play).map(|_| ()))),
+            ("replay_stop", "replay_stop 1".to_owned(), Box::new(|b: &Bundle| b.replay_stop(1))),
+            ("replay_poll", "replay_poll".to_owned(), Box::new(|b: &Bundle| b.replay_poll().map(|_| ()))),
+        ]
+    }
+
+    #[test]
+    fn rp2_16_bundle_of_one_passes_replay_calls_and_a_lost_one_stamps_and_latches() {
+        // UR-2b, UR-29: the one leaf sees each call with its arguments, once; a leaf's `lost: true` answer is stamped with device 0, closes admission and marks the leaf, and every later Replay call
+        // is refused with that answer and reaches no leaf.
+        let (spy, bundle, _clock) = solo("a");
+        spy.clear();
+        for (method, line, call) in replay_calls() {
+            call(&bundle).unwrap_or_else(|e| panic!("{method}: {e:?}"));
+            only(&spy, &line);
+            spy.clear();
+        }
+        for (method, line, call) in replay_calls() {
+            let (spy, bundle, _clock) = solo("a");
+            spy.clear();
+            spy.fail_next(method, DeviceError { lost: true, message: format!("{method} gone"), device: None });
+            let got = call(&bundle).unwrap_err();
+            assert_eq!((got.lost, got.device, got.message.as_str()), (true, Some(0), format!("{method} gone").as_str()), "{method}");
+            assert_eq!(spy.log(), vec![line, "mark_lost".to_owned()], "{method}: one call, then the mark");
+            spy.clear();
+            for (later, _, again) in replay_calls() {
+                let refused = again(&bundle).unwrap_err();
+                assert!(refused.lost && refused.device == Some(0) && refused.message == format!("{method} gone"), "{later} after {method}: {refused:?}");
+            }
+            quiet(&spy);
+        }
+    }
+
+    #[test]
+    fn rp2_16_bundle_of_two_refuses_every_replay_call_without_a_loss() {
+        // UR-2b: which leaf owns a port is decided in 8c-2b; until then a Bundle of several refuses, not lost, and calls no leaf.
+        let (a, b, bundle) = two();
+        a.clear();
+        b.clear();
+        for (method, _, call) in replay_calls() {
+            let error = call(&bundle).unwrap_err();
+            assert!(!error.lost && error.message.contains("needs a device to ask"), "{method}: {error:?}");
+        }
+        quiet(&a);
+        quiet(&b);
+    }
+
+    #[test]
+    fn rp2_16c_a_bundle_names_the_mapping_refusal_before_admission_and_stamps_a_plain_error() {
+        // As every singular call: the Bundle's own refusal comes first, so a closed Bundle of two still answers it, not lost and not counted as a refused call.
+        let (_a, _b, bundle) = two();
+        bundle.mark_lost();
+        for (method, _, call) in replay_calls() {
+            let error = call(&bundle).unwrap_err();
+            assert!(!error.lost && error.message.contains("needs a device to ask"), "{method}: {error:?}");
+        }
+        assert_eq!(bundle.refusals(), 0, "no call was refused by admission");
+        // A leaf's plain error is stamped with the leaf, is not a loss, and leaves admission open.
+        for (method, line, call) in replay_calls() {
+            let (spy, bundle, _clock) = solo("a");
+            spy.clear();
+            spy.fail_next(method, DeviceError { lost: false, message: "plain".to_owned(), device: None });
+            let got = call(&bundle).unwrap_err();
+            assert_eq!((got.lost, got.device), (false, Some(0)), "{method}");
+            assert_eq!(spy.log(), vec![line.clone()], "{method}: no mark_lost");
+            call(&bundle).unwrap_or_else(|e| panic!("{method} after a plain error: {e:?}"));
+        }
     }
 }
