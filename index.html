@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#08131b">
-  <meta name="description" content="Ez-SDR v4は、PythonからSDRの送受信を試し、実験条件・受信データ・実行記録を保存するソフトウェアです。PC上の仮想無線機で検証してから、同じ実験条件で実機を動かせます。実機はUSRP X300とOBX子基板1枚で確認済み。AIエージェントからも使いやすい設計です。ネットワーク越しの利用は未実装です。">
+  <meta name="description" content="Ez-SDR v4は、PythonからSDRの送受信を試し、実験条件・受信データ・実行記録を保存するソフトウェアです。PC上の仮想無線機で検証してから、同じ実験条件で実機を動かせます。実機はUSRP X300（OBX・UBX子基板）で確認済みで、2台を同期させた受信も確認しました。AIエージェントからも使いやすい設計です。別のPCからの利用はsshで動かす方式で、まだ確かめていません。">
   <title>Ez-SDR v4 — AI-Native Software-Defined Radio Experiments</title>
   <style>
     :root {
@@ -194,7 +194,7 @@
     .ai-points strong { display: block; margin-bottom: 2px; color: var(--ink); font-size: 14px; }
     .ai .ai-note { margin-top: 12px; font-size: 13px; color: #47645a; }
 
-    .track { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(7, 1fr); gap: 10px; }
+    .track { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
     .track li { padding: 14px 14px 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--lime); font-size: 13px; line-height: 1.6; }
     .track strong { display: block; margin-bottom: 4px; font-size: 14px; }
     .track span { color: var(--muted); }
@@ -291,21 +291,23 @@
         <div class="eyebrow"><i aria-hidden="true"></i>SDR実験を、まずPCの中で</div>
         <h1 id="hero-title"><span>AI-Native</span><br><span>Software-Defined</span><br><em><span>Radio Experiments</span></em></h1>
         <p class="tagline">仮想無線機で検証し、実機で試して記録する</p>
-        <p class="lede">Ez-SDR v4 は、Python から SDR の送受信を試し、<strong>実験条件・受信データ・実行記録</strong>をまとめて保存するソフトウェアです。まず <strong>PC 上の仮想無線機</strong>で実機なしに始め、条件を変えた結果を比べられます。同じ実験条件を実機でも動かせます（確認済みは <strong>USRP X300 と OBX 子基板 1 枚</strong>）。条件も記録も機械が読める形式（JSON）なので、人にも AI エージェントにも使いやすい設計です（AI-Native）。</p>
-        <p class="v3line"><span class="badge v3">v3 は使える</span>N210・複数台・ネットワーク越しの利用を今すぐ使いたい方には、前身の v3 があります。ネットワーク越しの利用は v4 では未実装です。<a href="#v3">詳しく ↓</a></p>
+        <p class="lede">Ez-SDR v4 は、Python から SDR の送受信を試し、<strong>実験条件・受信データ・実行記録</strong>をまとめて保存するソフトウェアです。まず <strong>PC 上の仮想無線機</strong>で実機なしに始め、条件を変えた結果を比べられます。同じ実験条件を実機でも動かせます（確認済みは <strong>USRP X300</strong>。OBX・UBX 子基板、2 台の同期受信まで）。条件も記録も機械が読める形式（JSON）なので、人にも AI エージェントにも使いやすい設計です（AI-Native）。</p>
+        <p class="v3line"><span class="badge v3">v3 は使える</span>N210 など X300 以外の機器や、ネットワーク越しの利用を今すぐ使いたい方には、前身の v3 があります。v4 で別の PC から使う方法（ssh 経由）は、まだ確かめていません。<a href="#v3">詳しく ↓</a></p>
         <div class="cta">
           <a class="btn btn-primary" href="#try">試し方を見る <span aria-hidden="true">↓</span></a>
           <a class="btn btn-ghost" href="#status">今できること・計画中のこと</a>
         </div>
       </div>
       <aside class="status-card" aria-labelledby="status-card-title">
-        <h2 id="status-card-title">CURRENT STATUS · 2026.10.11 確認</h2>
+        <h2 id="status-card-title">CURRENT STATUS · 2026.12.09 確認</h2>
         <ul class="status-list">
           <li>仮想無線機での送受信<span class="badge ok">使える</span></li>
           <li>実験条件・結果の記録<span class="badge ok">使える</span></li>
           <li>Python からの操作<span class="badge ok">使える</span></li>
-          <li>USRP 実機との接続<span class="badges"><span class="badge ok">X300 + OBX 1 枚</span></span></li>
-          <li>ネットワーク越しの USRP 利用<span class="badges"><span class="badge v3">v3 は使える</span><span class="badge plan">v4 は未実装</span></span></li>
+          <li>USRP 実機との接続<span class="badges"><span class="badge ok">X300（OBX・UBX）</span></span></li>
+          <li>2 台の時刻をそろえた受信<span class="badges"><span class="badge ok">X300 × 2</span></span></li>
+          <li>実験の中で動く処理部品<span class="badges"><span class="badge ok">使える（Rust）</span></span></li>
+          <li>ネットワーク越しの USRP 利用<span class="badges"><span class="badge v3">v3 は使える</span><span class="badge plan">v4 は ssh 方式・未確認</span></span></li>
           <li>AI からも使いやすい設計（AI-Native）<span class="badge ok">採用済み</span></li>
         </ul>
       </aside>
@@ -328,17 +330,17 @@
         <article class="qa-card reveal">
           <div class="qa-q"><h3>条件や結果は残る？</h3><span class="badge ok">使える</span></div>
           <p class="qa-a">はい。実行ごとに自動で保存されます。</p>
-          <p>周波数・サンプルレートなどの<strong>実験条件</strong>、使った環境、実行中の操作履歴、受信データを保存します。受信データは SDR の測定データでよく使われる形式（SigMF）です。「あの結果はどの条件だったか」を後から確認できます。</p>
+          <p>周波数・サンプルレートなどの<strong>実験条件</strong>、使った環境、実行中の操作履歴を保存します。受信データは、既定では PC のメモリで受け取り、指定すると SDR の測定データでよく使われる形式（SigMF）のファイルに残します。どちらの場合も、受信データのハッシュ値・大きさ・欠落の有無は記録に残ります。「あの結果はどの条件だったか」を後から確認できます。</p>
         </article>
         <article class="qa-card reveal">
           <div class="qa-q"><h3>同じ条件で再実行・比較できる？</h3><span class="badge ok">使える</span></div>
           <p class="qa-a">はい。仮想無線機で同じ条件を再実行できます。</p>
-          <p>同じビルド・PC 環境・実験条件・乱数の種（シード）なら、仮想無線機の結果を再現できます。条件を書き換えると、実行ごとに別の記録ファイルが残るので、たとえばゲインを 0・10・20 dB と変えた結果を比べられます。異なる OS や CPU の間では、数値が最後の bit まで一致する保証はありません。</p>
+          <p>同じビルド・PC 環境・実験条件・乱数の種（シード）なら、仮想無線機の結果を再現できます。再実行すると、受信データのハッシュ値まで一致します。条件を書き換えると、実行ごとに別の記録ファイルが残るので、たとえばゲインを 0・10・20 dB と変えた結果を比べられます。異なる OS や CPU の間では、数値が最後の bit まで一致する保証はありません。</p>
         </article>
         <article class="qa-card reveal">
           <div class="qa-q"><h3>実機で使える？</h3><span class="badge ok">X300 で確認</span></div>
           <p class="qa-a">はい。ただし確認済みなのは USRP X300 までです。</p>
-          <p>仮想無線機で動かした実験を、機器の指定を替えて USRP 実機で動かせます（2026-10-01 に X300 と OBX 子基板 1 枚で、送受信と接続断の検出まで確認）。ネットワーク越しの利用、複数台、N210 などは未確認・未実装です。そこは、前身の <a href="#v3">v3</a> が使えます。</p>
+          <p>仮想無線機で動かした実験を、機器の指定を替えて USRP 実機で動かせます。X300 2 台（OBX 子基板と UBX 子基板）で送受信を確認し、2 台を共通の基準信号（10 MHz と PPS）でつないで同じ時刻から受信を始めることも確認しました（2026-12-08 まで）。N210 など X300 以外の機種は未確認です。別の PC からの利用は ssh で動かす方式ですが、まだ確かめていません。そこは、前身の <a href="#v3">v3</a> が使えます。</p>
         </article>
       </div>
     </section>
@@ -347,7 +349,7 @@
       <div class="section-head reveal">
         <p class="kicker">02 · 前身の Ez-SDR v3</p>
         <h2 id="v3-title">v3 の実機制御は、v4 でも動きます</h2>
-        <p class="section-lead">Ez-SDR v4 は、Ez-SDR v3 の作り直しです。v3 で動いている実機制御は、v4 でも USRP X300 で動くようになりました。ネットワーク越しの利用は、これから引き継ぎます。v4 では、そこへ仮想無線機での実験、条件と結果の記録、AI から使いやすい設計を加えます。</p>
+        <p class="section-lead">Ez-SDR v4 は、Ez-SDR v3 の作り直しです。v3 で動いている実機制御は、v4 でも USRP X300 で動くようになりました。2 台の同期も X300 で確認しました。ネットワーク越しの利用は、ssh を使う方式に決めましたが、別の PC からはまだ確かめていません。v4 では、そこへ仮想無線機での実験、条件と結果の記録、AI から使いやすい設計を加えます。</p>
       </div>
       <div class="heritage reveal">
         <article class="h-card v3c">
@@ -362,8 +364,9 @@
         <article class="h-card v4c">
           <h3>Ez-SDR v4 <span class="badge ok">実機は X300 で確認</span></h3>
           <ul>
-            <li><strong>USRP 実機の制御</strong><span>UHD 経由で動きます。確認済みは X300 と OBX 子基板 1 枚で、N210 や複数台は未確認です。</span></li>
-            <li class="todo"><strong>ネットワーク越しの利用</strong><span>接続の受け付けと認証を含め、未実装です。実機接続に続く拡張として計画しています。</span></li>
+            <li><strong>USRP 実機の制御</strong><span>UHD 経由で動きます。確認済みは X300（OBX・UBX 子基板）で、N210 など他の機種は未確認です。</span></li>
+            <li><strong>複数台の同期</strong><span>X300 2 台を共通の 10 MHz と PPS でつなぎ、一つの無線機として同じ時刻から受信を始められます。2 台での送信はまだ確かめていません。</span></li>
+            <li class="todo"><strong>ネットワーク越しの利用</strong><span>v4 は独自の接続口を持たず、ssh で USRP 側の PC の実験実行プログラムを起動する方式に決めました。認証は ssh に任せます。送信中に ssh が切れると送信が止まることは確認済みですが（同じ PC の中の ssh で試験）、別の PC からの手順の整備と確認はこれからです。</span></li>
             <li><strong>PC 上の仮想無線機での実験</strong><span>v4 で新しく加わり、すでに使えます。</span></li>
             <li><strong>条件・結果の記録と、AI から使いやすい設計</strong><span>v4 で新しく加わり、すでに使えます。</span></li>
           </ul>
@@ -383,7 +386,7 @@
         <li><h3>機器と環境を選ぶ</h3><p>使う無線機や、周囲の環境（実行環境）を選びます。</p></li>
         <li><h3>実行前に確認</h3><p>機器が条件を満たせるかを事前に確認します。満たせない場合は実行前に理由が分かります。</p></li>
         <li class="hl"><h3>仮想無線機で検証</h3><p>実機の前に、PC 上で実験します。実時間を待たずに、AI が自律的に検証を繰り返せます。</p><span class="badge ok">使える</span></li>
-        <li><h3>実機で実験</h3><p>検証した同じ実験条件で、機器の指定だけを替えて USRP 実機を動かします。ネットワーク越しの利用は今後です。</p><span class="badge ok">X300 で確認</span></li>
+        <li><h3>実機で実験</h3><p>検証した同じ実験条件で、機器の指定だけを替えて USRP 実機を動かします。別の PC からの利用は今後確かめます。</p><span class="badge ok">X300 で確認</span></li>
         <li><h3>条件と結果を保存</h3><p>条件・環境・操作履歴・受信データを、実行ごとにファイルへ残します。</p><span class="badge ok">使える</span></li>
       </ol>
     </section>
@@ -393,35 +396,38 @@
         <div class="section-head reveal">
           <p class="kicker">04 · 試してみる</p>
           <h2>Python で書いて、実行して、記録を見る</h2>
-          <p class="section-lead">下の二つは、リポジトリの <code>python/examples/</code> に入っている動作する例です。2026-10-11 に最新の main からビルドし、両方の実行結果と保存ファイルを確認しました。</p>
+          <p class="section-lead">下の三つは、リポジトリの <code>python/examples/</code> に入っている動作する例です（読みやすく短くしています）。2026-12-09 に main（a3bb23b）からビルドし、仮想無線機で実行して、出力と保存ファイルを確認しました。</p>
         </div>
 
         <div class="reveal">
           <div class="tabs" role="tablist" aria-label="コード例">
             <button class="tab" role="tab" id="tab-a" aria-selected="true" aria-controls="pane-a">信号を送って受信する</button>
             <button class="tab" role="tab" id="tab-b" aria-selected="false" aria-controls="pane-b" tabindex="-1">条件を変えて比べる</button>
+            <button class="tab" role="tab" id="tab-c" aria-selected="false" aria-controls="pane-c" tabindex="-1">時刻をそろえて送受信</button>
           </div>
           <div class="terminal">
             <div id="pane-a" role="tabpanel" aria-labelledby="tab-a">
-              <p class="tab-desc">複素正弦波を作り、仮想無線機から繰り返し送信して、10 万サンプルを受信します。<code>connect()</code> は実験を実行するプログラム（<code>ezsdr-server</code>）を自動で起動します。</p>
+              <p class="tab-desc">複素正弦波を作り、仮想無線機から繰り返し送信して、10 万サンプルを受信します。<code>connect()</code> は実験を実行するプログラム（<code>ezsdr-server</code>）を自動で起動します。受信データは既定では PC のメモリで受け取ります（ファイルに残すときは <code>keep=True</code>）。</p>
 <pre><code><span class="k">import</span> numpy <span class="k">as</span> np
 <span class="k">import</span> ezsdr
 
 <span class="c"># 周期 100 サンプルの複素正弦波（振幅 0.5）を作る</span>
 x = np.exp(<span class="n">2j</span> * np.pi * np.arange(<span class="n">1000</span>) / <span class="n">100</span>).astype(np.complex64) * <span class="n">0.5</span>
 
-<span class="k">with</span> ezsdr.<span class="f">connect</span>() <span class="k">as</span> sdr:       <span class="c"># 仮想無線機を起動</span>
+<span class="k">with</span> ezsdr.<span class="f">connect</span>(rx={<span class="n">0</span>: [<span class="n">0</span>]}, tx={<span class="n">0</span>: [<span class="n">0</span>]}) <span class="k">as</span> sdr:  <span class="c"># 仮想無線機を起動（受信・送信を 1 チャネルずつ）</span>
     sdr.tx.<span class="f">repeat</span>(x)               <span class="c"># 信号を繰り返し送信</span>
     y = sdr.rx.<span class="f">capture</span>(<span class="n">100_000</span>)    <span class="c"># 10 万サンプルを受信</span>
 
 <span class="f">print</span>(<span class="s">f"captured {len(y)} samples, mean power {np.mean(np.abs(y) ** 2):.4f}"</span>)
 <span class="f">print</span>(<span class="s">f"Manifest: {sdr.manifest_path} ({len(sdr.manifest['action_log'])} logged calls)"</span>)</code></pre>
-              <div class="out"><p class="out-label">出力例（2026-10-11 の実行）</p><pre><code>captured 100000 samples, mean power 0.1249
-Manifest: …/ezsdr-runs/session-25452-0/manifest.json (3 logged calls)</code></pre></div>
+              <div class="out"><p class="out-label">出力（2026-12-09 の実行）</p><pre><code>captured 100000 samples, mean power 0.2374
+Manifest: …/ezsdr-runs/session-22-0/manifest.json (2 logged calls)</code></pre></div>
             </div>
             <div id="pane-b" role="tabpanel" aria-labelledby="tab-b" hidden>
-              <p class="tab-desc">受信ゲインを 0・10・20 dB に変えて三回実行します。実験条件は Python の辞書で書き、実行ごとに 10,000 サンプルを取得して、それぞれ別の記録ファイルを残します（<code>examples/sweep.py</code> を読みやすく整形しています）。</p>
-<pre><code><span class="k">import</span> ezsdr
+              <p class="tab-desc">受信ゲインを 0・10・20 dB に変えて、1 回ずつ独立した実行として受信します。実験条件は Python の辞書で書きます。仮想環境では、受信機が −40 dBFS の雑音を聞きます（<code>examples/env/sweep.json</code>）。記録には、実験条件のハッシュ値、無線機が実際に使ったゲイン、受信データのハッシュ値が残ります。最後に 0 dB をもう一度実行し、結果が一致するかを確かめます。</p>
+<pre><code><span class="k">import</span> numpy <span class="k">as</span> np
+<span class="k">import</span> ezsdr
+<span class="k">from</span> _common <span class="k">import</span> profile                  <span class="c"># 例に共通の補助（仮想環境の設定を読む）</span>
 
 <span class="k">def</span> <span class="f">build_experiment</span>(gain_db):
     <span class="s">"""実験条件：指定したゲインで 10,000 サンプルを受信する"""</span>
@@ -429,24 +435,64 @@ Manifest: …/ezsdr-runs/session-25452-0/manifest.json (3 logged calls)</code></
         <span class="s">"version"</span>: <span class="n">1</span>,
         <span class="s">"requirements"</span>: {<span class="s">"vocabularies"</span>: [{<span class="s">"id"</span>: <span class="s">"radio"</span>, <span class="s">"major"</span>: <span class="n">2</span>}, {<span class="s">"id"</span>: <span class="s">"sink"</span>, <span class="s">"major"</span>: <span class="n">1</span>}]},
         <span class="s">"resources"</span>: {<span class="s">"radio"</span>: {
-            <span class="s">"kind"</span>: <span class="s">"radio.device"</span>,                                   <span class="c"># 無線機を 1 台使う</span>
-            <span class="s">"requires"</span>: {<span class="s">"radio.rx.gain_db"</span>: {<span class="s">"kind"</span>: <span class="s">"eq"</span>, <span class="s">"value"</span>: gain_db}}, <span class="c"># 受信ゲイン</span>
+            <span class="s">"kind"</span>: <span class="s">"radio.device"</span>,                                       <span class="c"># 無線機を 1 台使う</span>
+            <span class="s">"requires"</span>: {
+                <span class="s">"radio.rx.c0.stream"</span>: {<span class="s">"kind"</span>: <span class="s">"eq"</span>, <span class="s">"value"</span>: <span class="n">0</span>},
+                <span class="s">"radio.rx.c0.gain_db"</span>: {<span class="s">"kind"</span>: <span class="s">"eq"</span>, <span class="s">"value"</span>: gain_db},  <span class="c"># 受信ゲイン</span>
+            },
         }},
         <span class="s">"outputs"</span>: [{
-            <span class="s">"id"</span>: <span class="s">"rec"</span>, <span class="s">"kind"</span>: <span class="s">"sink.capture"</span>,                        <span class="c"># 受信データをファイルに保存</span>
+            <span class="s">"id"</span>: <span class="s">"rec"</span>, <span class="s">"kind"</span>: <span class="s">"sink.capture"</span>,                            <span class="c"># 受信データをファイルに保存</span>
             <span class="s">"params"</span>: {<span class="s">"sink.capture_samples"</span>: <span class="n">10_000</span>},
-            <span class="s">"feed"</span>: {<span class="s">"port"</span>: {<span class="s">"component"</span>: <span class="s">"radio"</span>, <span class="s">"port"</span>: <span class="s">"rx"</span>}, <span class="s">"policy"</span>: <span class="s">"drop_oldest"</span>, <span class="s">"capacity"</span>: <span class="n">64</span>},
+            <span class="s">"feed"</span>: {<span class="s">"port"</span>: {<span class="s">"component"</span>: <span class="s">"radio"</span>, <span class="s">"port"</span>: <span class="s">"rx0_sc16"</span>}, <span class="s">"policy"</span>: <span class="s">"drop_oldest"</span>, <span class="s">"capacity"</span>: <span class="n">64</span>},
         }],
     }
 
-<span class="k">with</span> ezsdr.<span class="f">connect</span>() <span class="k">as</span> sdr:
-    <span class="k">for</span> gain <span class="k">in</span> (<span class="n">0.0</span>, <span class="n">10.0</span>, <span class="n">20.0</span>):                   <span class="c"># ゲインを変えて 3 回実行</span>
-        result = sdr.<span class="f">run</span>(build_experiment(gain), duration=<span class="n">0.02</span>)   <span class="c"># 実験時間 20 ms</span>
-        y = result.<span class="f">capture</span>(<span class="s">"rec"</span>)
-        <span class="f">print</span>(<span class="s">f"gain {gain:4.1f} dB: {len(y)} samples, Manifest {result.path}"</span>)</code></pre>
-              <div class="out"><p class="out-label">出力例（2026-10-11 の実行）</p><pre><code>gain  0.0 dB: 10000 samples, Manifest …/session-25454-0/child-0.manifest.json
-gain 10.0 dB: 10000 samples, Manifest …/session-25454-0/child-1.manifest.json
-gain 20.0 dB: 10000 samples, Manifest …/session-25454-0/child-2.manifest.json</code></pre></div>
+prof, _ = <span class="f">profile</span>(<span class="s">"sweep"</span>, feed=<span class="k">False</span>)
+
+<span class="k">def</span> <span class="f">point</span>(gain):
+    <span class="k">with</span> ezsdr.<span class="f">run</span>(build_experiment(gain), prof, duration=<span class="n">0.02</span>) <span class="k">as</span> result:  <span class="c"># 実験時間 20 ms</span>
+        y, m = result.<span class="f">capture</span>(<span class="s">"rec"</span>), result.manifest                   <span class="c"># 受信データと実行記録</span>
+        ran = m[<span class="s">"prepare"</span>][<span class="s">"reports"</span>][<span class="s">"radio"</span>][<span class="s">"effective"</span>][<span class="s">"radio.rx.c0.gain_db"</span>]
+        <span class="k">return</span> gain, ran, <span class="n">10</span> * np.log10(np.mean(np.abs(y) ** <span class="n">2</span>)), m[<span class="s">"spec"</span>][<span class="s">"hash"</span>], m[<span class="s">"artifacts"</span>][<span class="s">"rec"</span>][<span class="n">0</span>][<span class="s">"hash"</span>], result.path
+
+points = [point(g) <span class="k">for</span> g <span class="k">in</span> (<span class="n">0.0</span>, <span class="n">10.0</span>, <span class="n">20.0</span>)]                  <span class="c"># ゲインを変えて 3 回実行</span>
+<span class="k">for</span> gain, ran, power, spec, capture, path <span class="k">in</span> points:
+    <span class="f">print</span>(<span class="s">f"gain {gain:4.1f} dB (ran at {ran:4.1f}): {power:6.1f} dBFS"</span>)
+    <span class="f">print</span>(<span class="s">f"    spec {spec[:19]}  capture {capture[:19]}  {path}"</span>)
+again = point(<span class="n">0.0</span>)                                                <span class="c"># 0 dB をもう一度</span>
+<span class="f">print</span>(<span class="s">f"re-run of gain 0.0 dB: same Spec hash {again[3] == points[0][3]}, same capture hash {again[4] == points[0][4]}"</span>)</code></pre>
+              <div class="out"><p class="out-label">出力（2026-12-09、examples/sweep.py を短い設定で実行）</p><pre><code>gain  0.0 dB (ran at  0.0):  -40.1 dBFS
+    spec sha256:cd3186cc1033  capture sha256:8e7886add61a  …/session-36-0/manifest.json
+gain 10.0 dB (ran at 10.0):  -30.1 dBFS
+    spec sha256:7cdac89c8538  capture sha256:29be3123a7b3  …/session-52-0/manifest.json
+gain 20.0 dB (ran at 20.0):  -20.1 dBFS
+    spec sha256:fb5ebc0360e0  capture sha256:e6e2a3e9b2f9  …/session-68-0/manifest.json
+re-run of gain 0.0 dB: same Spec hash True, same capture hash True (reproduced)</code></pre></div>
+            </div>
+            <div id="pane-c" role="tabpanel" aria-labelledby="tab-c" hidden>
+              <p class="tab-desc">送信と受信を、同じ装置時刻に予約します（v3 の <code>onTime</code> と <code>alignSize</code> にあたる使い方）。送ったチャープ信号が受信データの何サンプル目に来るかを、相関で 10 回調べます。毎回同じ位置なら、時刻がサンプル単位でそろっています。仮想環境では、伝搬の遅延 25 サンプルを設定しています（<code>examples/env/timed_loopback.json</code>）。</p>
+<pre><code><span class="k">import</span> numpy <span class="k">as</span> np
+<span class="k">import</span> ezsdr
+<span class="k">from</span> _common <span class="k">import</span> profile
+
+L = <span class="n">1024</span>
+k = np.arange(L)
+x = (<span class="n">0.5</span> * np.exp(<span class="n">1j</span> * np.pi * k * k / L)).astype(np.complex64)  <span class="c"># チャープ：相関の山が鋭い</span>
+prof, _ = <span class="f">profile</span>(<span class="s">"timed_loopback"</span>)
+peaks = []
+<span class="k">with</span> ezsdr.<span class="f">connect</span>(prof, rx={<span class="n">0</span>: [<span class="n">0</span>]}, tx={<span class="n">0</span>: [<span class="n">0</span>]}) <span class="k">as</span> sdr:
+    <span class="k">for</span> _ <span class="k">in</span> range(<span class="n">10</span>):
+        t = sdr.<span class="f">after</span>(<span class="n">0.05</span>)                   <span class="c"># 50 ms 先の時刻を一つ決める</span>
+        sdr.tx.<span class="f">repeat</span>(x, at=t)                <span class="c"># その時刻に送信を始め</span>
+        y = sdr.rx.<span class="f">capture</span>(<span class="n">3</span> * L, at=t)       <span class="c"># 同じ時刻から受信する</span>
+        peaks.append(int(np.argmax(np.abs(np.correlate(y, x, mode=<span class="s">"valid"</span>))[:L])))
+        sdr.tx.<span class="f">stop</span>()
+        sdr.<span class="f">sleep</span>(<span class="n">0.05</span>)
+<span class="f">print</span>(<span class="s">f"peak sample index over 10 repetitions: {peaks}"</span>)</code></pre>
+              <div class="out"><p class="out-label">出力（2026-12-09、examples/timed_loopback.py を実行）</p><pre><code>peak sample index over 10 repetitions: [70, 70, 70, 70, 70, 70, 70, 70, 70, 70]
+expected 70 = 25 (channel delay) + 45 (the radio's own path delay): spread 0 samples</code></pre></div>
+              <p class="tab-desc" style="border-bottom:0">同じ例を 2026-12-07 に USRP X300（OBX 子基板、30 dB 減衰器を挟んだ折り返し）で実行し、10 回とも 44 サンプル目（ばらつき 0）でした。このときのコードは、main に入る直前の版です。</p>
             </div>
           </div>
         </div>
@@ -454,15 +500,17 @@ gain 20.0 dB: 10000 samples, Manifest …/session-25454-0/child-2.manifest.json<
         <div class="after reveal">
           <div class="panel">
             <h3>実行すると、こんなファイルが残る</h3>
-            <p>「条件を変えて比べる」の例を実行した後のフォルダです。</p>
-<pre class="tree"><code><span class="d">ezsdr-runs/session-25454-0/</span>
-├─ manifest.json            <span class="m"># 実験全体の実行記録</span>
-├─ child-0.manifest.json    <span class="m"># ゲイン 0 dB の実行記録</span>
-├─ child-1.manifest.json    <span class="m"># ゲイン 10 dB の実行記録</span>
-├─ child-2.manifest.json    <span class="m"># ゲイン 20 dB の実行記録</span>
-├─ …_rec.sigmf-data  ×3     <span class="m"># 受信した IQ サンプル</span>
-└─ …_rec.sigmf-meta  ×3     <span class="m"># そのサンプルの説明（SigMF）</span></code></pre>
-            <p style="padding-bottom:20px">実行記録（Manifest）は JSON ファイルで、実験条件・実行環境・操作履歴・出力ファイルの一覧・ハッシュ値が入っています。</p>
+            <p>「条件を変えて比べる」の例を実行した後のフォルダです。実行ごとにフォルダが一つでき、実行記録が入ります。</p>
+<pre class="tree"><code><span class="d">ezsdr-runs/</span>
+├─ session-36-0/manifest.json   <span class="m"># ゲイン 0 dB の実行記録</span>
+├─ session-52-0/manifest.json   <span class="m"># ゲイン 10 dB の実行記録</span>
+├─ session-68-0/manifest.json   <span class="m"># ゲイン 20 dB の実行記録</span>
+├─ session-84-0/manifest.json   <span class="m"># 0 dB の再実行の記録</span>
+└─ session-21-0/                <span class="m"># 仮想環境の設定を読み出した接続</span>
+   ├─ manifest.json
+   ├─ …_rec.sigmf-data  ×4      <span class="m"># 受信した IQ サンプル</span>
+   └─ …_rec.sigmf-meta  ×4      <span class="m"># そのサンプルの説明（SigMF）</span></code></pre>
+            <p style="padding-bottom:20px">実行記録（Manifest）は JSON ファイルで、実験条件・実行環境・操作履歴・出力ファイルの場所・ハッシュ値・欠落の有無が入っています。この例では、受信データのファイルは最初の接続のフォルダにまとめて置かれ、その場所は各実行記録に書かれます。</p>
           </div>
           <div class="panel">
             <button class="copy" type="button" data-copy="cmds">コピー</button>
@@ -485,30 +533,30 @@ python python/examples/minimal.py</code></pre>
       <div class="section-head reveal">
         <p class="kicker">05 · 現状と計画</p>
         <h2 id="status-title">今使えるものと、これから作るもの</h2>
-        <p class="section-lead">実装状況は 2026-10-11 時点の main で確認しています。実機での動作確認は 2026-10-01 時点の X300 と OBX 子基板 1 枚までです。「計画中」は、まだ使えないものです。</p>
+        <p class="section-lead">実装状況は 2026-12-09 時点の main で確認しています。実機での動作確認は、2026-12-08 までの USRP X300 2 台（OBX 子基板と UBX 子基板）です。「計画中」は、まだ使えないものです。</p>
       </div>
       <div class="two">
         <div class="col reveal">
           <h3>今使える <span class="badge ok">実装済み</span></h3>
           <ul>
-            <li><strong>PC 上の仮想無線機</strong><span>周波数・サンプルレートなどの条件を確認し、受信データの欠落も検出します。</span></li>
+            <li><strong>PC 上の仮想無線機</strong><span>周波数・サンプルレートなどの条件を確認し、受信データの欠落も検出します。USRP X300 用の設定（遅れの許容や通信速度の上限など）は実機の測定から決めてあり、実機が受け付けない条件は仮想無線機でも拒否されます。</span></li>
             <li><strong>仮想環境での伝搬と障害の再現</strong><span>無線機間の遅延や雑音、指定した障害を PC 上で再現します。</span></li>
-            <li><strong>結果と異常の記録</strong><span>SDR 測定データ用の形式（SigMF）と、実行記録（Manifest）を残します。受信データの欠落や停止の理由も記録し、欠落やサンプルレート変更を含む受信データは、そのまま一つの NumPy 配列として返しません。</span></li>
-            <li><strong>USRP 実機での送受信</strong><span>同じ Python 操作で USRP を動かします。X300 と OBX 子基板 1 枚で、指定時刻での受信、繰り返し送信、受信データ欠落の検出、ケーブルを抜いた際の検出と記録まで確認しました。UHD ドライバ付きでのビルドが必要です。</span></li>
-            <li><strong>応答する処理の実行</strong><span>Rust 製の処理部品が「PING」を受けて、指定した時刻に「PONG」を返す例を動かせます。</span></li>
-            <li><strong>Python からの操作</strong><span>送信・受信・条件の変更と繰り返し実行、記録の取得ができます。送信と受信要求に共通の時刻を指定する <code>aligned()</code> も使えます。複数台の同期は計画中です。</span></li>
+            <li><strong>結果と異常の記録</strong><span>実行記録（Manifest）と、SDR 測定データ用の形式（SigMF）のファイルを残します。受信データの欠落や停止の理由も記録します。欠落を含む受信データは一つの NumPy 配列として返さず、欠落のない部分ごとに取り出せます。</span></li>
+            <li><strong>USRP 実機での送受信</strong><span>同じ Python 操作で USRP を動かします。X300（OBX 子基板と UBX 子基板、10 GbE 接続）で、時刻を指定した送受信、繰り返し送信、受信データ欠落の検出、ケーブルを抜いた際の検出と記録まで確認しました。UHD ドライバ付きでのビルドが必要です。</span></li>
+            <li><strong>2 台の時刻をそろえた受信</strong><span>X300 2 台を共通の 10 MHz 基準信号と 1 秒ごとの時刻パルス（PPS）でつなぎ、一つの無線機として同じ時刻から受信を始めます。分配器を使う配線と、1 台目から 2 台目へ渡す配線の両方で確認しました。2 台の間のサンプルのずれは配線で決まり、自動では確かめません。</span></li>
+            <li><strong>実験の中で動く処理部品</strong><span>Rust で書いた処理部品を実験の中に置き、仮想無線機でも実機でも動かせます。PING を受けて PONG を指定時刻に送り返す例は、X300 の折り返しで 40 回とも時刻どおりでした（2026-12-07、main に入る直前の版）。PONG の中身を部品が受信内容から作る形は、仮想無線機で確認しています。部品は実験実行プログラムに組み込んでビルドします。</span></li>
+            <li><strong>Python からの操作</strong><span>送信・受信・条件の変更と繰り返し実行、記録の取得ができます。送受信に共通の時刻を指定する <code>aligned()</code>、次の PPS の時刻を返す <code>next_pps()</code>、処理部品を含む実験の組み立て（<code>session_spec</code>）も使えます。</span></li>
           </ul>
         </div>
         <div class="col plan reveal">
           <h3>計画中 <span class="badge plan">未実装</span></h3>
           <ul>
-            <li><strong>X300 以外の USRP・複数台の同時利用</strong><span>N210 など他の機種や、複数台を同期させる使い方です。v3 では動いています。</span></li>
-            <li><strong>ネットワーク越しの USRP 利用</strong><span>USRP をつないだ PC で実験実行プログラム（<code>ezsdr-server</code>）を動かし、別の PC の Python から接続します。v3 ではすでに動いており、v4 でも同じことができるようにします。手元の PC の仮想無線機で検証してから、研究室の USRP で動かせる構想です。実機接続に続く段階として計画中ですが、接続受付や認証を含め未実装です。</span></li>
-            <li><strong>仮想実験と実機測定の比較</strong><span>USRP の実測と、仮想無線機の結果を照合し、仮想無線機の性能値を実測に合わせます。次の段階です。</span></li>
-            <li><strong>USRP 内の FPGA を使う処理</strong><span>FPGA 上の信号処理機能を利用する仕組み（RFNoC）で、送信波形の繰り返し再生やサンプルレート変換を行う計画です。実機の FPGA に対応する機能がある場合は FFT も扱います。</span></li>
-            <li><strong>信号処理・応答機能の拡張</strong><span>検出した信号に応じて処理し、応答する機能を追加します。</span></li>
-            <li><strong>パケット通信との連携</strong><span>パケット処理を OS のネットワーク機能とつなぐ計画です。基本機能とデータ形式の確定後に着手します。</span></li>
-            <li><strong>GPU・WebAssembly など、対応する計算方式と機器の拡張</strong><span>さらに先の計画です。</span></li>
+            <li><strong>X300 以外の USRP と、他の SDR</strong><span>N210 など他の USRP は未確認です（v3 では動いています）。HackRF・bladeRF への対応を計画しています。</span></li>
+            <li><strong>別の PC からの USRP 利用</strong><span>USRP をつないだ PC の実験実行プログラム（<code>ezsdr-server</code>）を、別の PC の Python から ssh 経由で起動する方式に決めました。独自の接続口は作らず、認証は ssh に任せます。手順の整備と、別の PC からの確認はこれからです。v3 ではネットワーク越しの利用がすでに動いています。</span></li>
+            <li><strong>USRP 内のメモリからの波形再生</strong><span>USRP 内の FPGA の機能（RFNoC）で、装置のメモリに置いた波形を繰り返し送信します。PC から送り続けると途切れる 200 MS/s の連続送信のためのものです。仮想無線機の側はできており、実機の側を開発中です。</span></li>
+            <li><strong>FPGA のほかの機能</strong><span>サンプルレート変換を FPGA で行う計画です。実機の FPGA に対応する機能がある場合は FFT も扱います。</span></li>
+            <li><strong>Python で書く処理部品と、パケットの外への受け渡し</strong><span>処理部品は今は Rust で書きます。実験の中のパケット（PDU）は今は外へ出せません。OS のネットワーク機能（TUN/TAP）との連携は、基本機能と形式の確定後に着手します。</span></li>
+            <li><strong>GPU・WebAssembly など、対応する計算方式の拡張</strong><span>さらに先の計画です。</span></li>
           </ul>
         </div>
       </div>
@@ -517,7 +565,7 @@ python python/examples/minimal.py</code></pre>
         <div class="ai-mark" aria-hidden="true">AI</div>
         <div>
           <h3>AI-Native とは：<span class="badge ok" style="vertical-align:middle">設計に反映済み</span></h3>
-          <p>AI を内蔵しているという意味ではなく、<strong>ソフトウェア自体が AI エージェントから操作しやすいように設計されている</strong>という意味です。AI エージェントは、人と同じ Python の操作と実験条件を使い、まず<strong>仮想無線機（SDR エミュレーション）で自分で検証してから、同じ実験条件を実機で動かす</strong>という段階を踏めます。実機は USRP X300 と OBX 子基板 1 枚で確認済みなので、この二段階を今すぐ踏めます。</p>
+          <p>AI を内蔵しているという意味ではなく、<strong>ソフトウェア自体が AI エージェントから操作しやすいように設計されている</strong>という意味です。AI エージェントは、人と同じ Python の操作と実験条件を使い、まず<strong>仮想無線機（SDR エミュレーション）で自分で検証してから、同じ実験条件を実機で動かす</strong>という段階を踏めます。実機は USRP X300（OBX・UBX 子基板）で確認済みなので、この二段階を今すぐ踏めます。</p>
           <ul class="ai-points">
             <li><strong>機械が読める形式</strong>実験条件も実行記録も JSON で、その形式（JSON Schema）が定義されています。</li>
             <li><strong>理由つきの拒否</strong>条件を満たさない操作は、理由とともに拒否され、その拒否も記録に残ります。</li>
@@ -536,22 +584,25 @@ python python/examples/minimal.py</code></pre>
         <li><strong>受信への応答</strong><span>PING を受けて PONG を返す実験</span></li>
         <li><strong>Python から操作</strong><span>送受信・条件変更・記録の取得</span></li>
         <li><strong>USRP 実機との接続</strong><span>X300 での送受信と接続断の検出</span></li>
+        <li><strong>仮想と実機の照合</strong><span>X300 2 台で測り、仮想無線機の値を実測に合わせる</span></li>
+        <li><strong>複数台の同期</strong><span>10 MHz と PPS で 2 台の開始時刻をそろえる</span></li>
+        <li><strong>実験の中の処理部品</strong><span>実機でも動く部品、パケット、部品が作る送信波形</span></li>
       </ol>
-      <p class="h-note reveal"><strong>10 月の更新：</strong>実機対応後は、受信の停止・再開、時刻指定の送受信、欠落や失敗の記録を修正・整理しています。現在は次の実機検証に向けて、実験条件と記録の形式を整えている段階です。</p>
+      <p class="h-note reveal"><strong>10〜12 月の更新：</strong>X300 2 台で実機の測定を重ね、遅れの許容や通信速度の値を実測から決めました。あわせて、2 台の同期、ファイルを作らずメモリで受け取る受信、実験の中で動く処理部品を加えました。測った条件の外で分かっている制約は、下の「使う前に知っておくこと」と制約の一覧にまとめています。</p>
       <h3 class="track-title reveal">これから</h3>
       <ol class="track next reveal" aria-label="これからの開発の予定">
-        <li><strong>仮想と実機の比較</strong><span>実測との照合。先に時刻に関するテストを整備</span></li>
-        <li><strong>複数台の同期</strong><span>共通の 10 MHz 基準信号と、1 秒ごとの時刻パルス（PPS）で開始時刻をそろえる計画</span></li>
-        <li><strong>FPGA の機能を利用</strong><span>波形再生・レート変換などを RFNoC 経由で使う計画</span></li>
-        <li><strong>処理・応答の拡張</strong><span>信号に応じた応答</span></li>
-        <li><strong>基本機能・形式の確定後</strong><span>パケット通信連携、GPU・WebAssembly などへ拡張</span></li>
-        <li><strong>ネットワーク越しの利用</strong><span>実機接続に続く拡張。接続の受け付け・認証は未実装</span></li>
+        <li><strong>装置のメモリからの再生</strong><span>200 MS/s の連続送信のため。仮想無線機の側はでき、実機の側を開発中</span></li>
+        <li><strong>FPGA のほかの機能</strong><span>レート変換、対応する場合は FFT</span></li>
+        <li><strong>機種を広げる</strong><span>X300 以外の USRP、HackRF・bladeRF</span></li>
+        <li><strong>基本機能・形式の確定</strong><span>規則を一つずつ確かめてから、v4.0 として固める</span></li>
+        <li><strong>確定の後</strong><span>パケット通信連携、GPU・WebAssembly などへ拡張</span></li>
+        <li><strong>別の PC からの利用</strong><span>ssh 経由で動かす手順の整備と確認</span></li>
       </ol>
 
       <div class="evidence reveal">
-        <div><b>2</b><span>掲載した Python 例を実行確認<br>（2026-10-11・最新の main）</span></div>
-        <div><b>44</b><span>Python のテストが合格<br>（2026-10-11・Python 3.14）</span></div>
-        <div><b>1</b><span>実機で確認した構成<br>X300 + OBX 1 枚（2026-10-01）</span></div>
+        <div><b>7</b><span>リポジトリの Python 例を仮想無線機で実行確認<br>（2026-12-09・main@a3bb23b）</span></div>
+        <div><b>270</b><span>Python のテストが合格<br>（2026-12-09・Python 3.14）</span></div>
+        <div><b>3</b><span>実機で確認した構成<br>X300 + OBX、X300 + UBX、X300 2 台の同期受信（〜2026-12-08）</span></div>
       </div>
     </section>
 
@@ -559,11 +610,12 @@ python python/examples/minimal.py</code></pre>
       <div class="section-head reveal">
         <p class="kicker">06 · 使う前に知っておくこと</p>
         <h2 id="limits-title">現時点の制約</h2>
+        <p class="section-lead">主なものを三つ挙げます。実験者が出会いうる制約は、症状・起きる条件・回避策つきで <a href="https://github.com/k3komatsu/Ez-SDRv4/blob/main/KNOWN_LIMITATIONS.md" target="_blank" rel="noopener noreferrer">制約の一覧（KNOWN_LIMITATIONS.md、英語）</a> にまとめています。</p>
       </div>
       <div class="limits">
-        <article class="limit reveal"><h3>実機で確認できたのは USRP X300 まで</h3><p>実機の動作確認は、X300 と OBX 子基板 1 枚をケーブルでつないだ構成だけです。仮想無線機と実機の数値の照合はこれからで、仮想の結果がそのまま実機の性能を表すとは限りません。N210・複数台・ネットワーク越しは v3 で使えます。</p><a href="https://github.com/k3komatsu/Ez-SDRv4/blob/main/plan/phase7/bench-results.md" target="_blank" rel="noopener noreferrer">実機試験の記録 ↗</a></article>
+        <article class="limit reveal"><h3>実機で確認できたのは USRP X300 まで</h3><p>確認した構成は、X300 と OBX または UBX 子基板を 10 GbE でつなぎ、減衰器を挟んで折り返したものと、その 2 台の同期受信です。PC から送り続ける送信は 1 チャネル 100 MS/s 以下にしてください（200 MS/s では途切れ、100 MS/s でもまれに途切れます）。仮想無線機は実機の完全な写しではなく、折り返しの遅延などが違います。N210・ネットワーク越しは v3 で使えます。</p><a href="https://github.com/k3komatsu/Ez-SDRv4/blob/main/plan/phase8/bench-results.md" target="_blank" rel="noopener noreferrer">実機試験の記録 ↗</a></article>
         <article class="limit reveal"><h3>再現できるのは同じ PC 環境まで</h3><p>同じビルド・同じ環境なら、同じ設定でシミュレーション結果を再現できます。異なる OS や CPU の間で、数値が最後の bit まで一致する保証はありません。</p><a href="https://github.com/k3komatsu/Ez-SDRv4/blob/main/design/11-simulation-channel.md" target="_blank" rel="noopener noreferrer">シミュレーションの仕様 ↗</a></article>
-        <article class="limit reveal"><h3>導入には Rust のビルドが必要</h3><p>配布用のパッケージはまだありません。実験実行プログラムをリポジトリからビルドして使います。実機で使うには、UHD ドライバ（4.10 で確認）を入れたうえで <code>--features uhd</code> を付けてビルドし、使う機器を記した設定ファイルを渡します。研究用途の初期版としてお試しください。</p><a href="https://github.com/k3komatsu/Ez-SDRv4/blob/main/python/examples/minimal.py" target="_blank" rel="noopener noreferrer">最小の例 ↗</a></article>
+        <article class="limit reveal"><h3>導入には Rust のビルドが必要</h3><p>配布用のパッケージはまだありません。実験実行プログラムをリポジトリからビルドして使います。実機で使うには、UHD ドライバ（4.10 で確認）を入れたうえで <code>--features uhd</code> を付けてビルドし、使う機器を記した設定ファイルを渡します。処理部品を使うときは、部品を組み込んだ実験実行プログラムを自分でビルドします（配布のプログラムには部品が入っていません）。研究用途の初期版としてお試しください。</p><a href="https://github.com/k3komatsu/Ez-SDRv4/blob/main/python/examples/minimal.py" target="_blank" rel="noopener noreferrer">最小の例 ↗</a></article>
       </div>
     </section>
 
@@ -603,7 +655,7 @@ python python/examples/minimal.py</code></pre>
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>© Ez-SDR v4 · GitHub Pages</span>
-      <span>実装の基準：<a href="https://github.com/k3komatsu/Ez-SDRv4/commit/a788875acb48d7d91dd66abd1bd9852f1558182e" target="_blank" rel="noopener noreferrer"><code>main@a788875</code></a>（2026-10-11 確認）</span>
+      <span>実装の基準：<a href="https://github.com/k3komatsu/Ez-SDRv4/commit/a3bb23b4535bbc15b10b1ec7a9cf61342975d696" target="_blank" rel="noopener noreferrer"><code>main@a3bb23b</code></a>（2026-12-09 確認）</span>
     </div>
   </footer>
 
