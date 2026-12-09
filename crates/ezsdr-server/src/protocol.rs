@@ -131,6 +131,12 @@ pub enum Request {
         /// The capacity of the Session's capture memory in bytes (EA-10); absent or `null` is 1 GiB.
         #[serde(default)]
         capture_memory_bytes: Option<u64>,
+        /// The Session's graph, inputs, policies and extensions, as a Spec Run's document shape: `version` is required (SB-10); absent, the implicit Spec is unchanged (EA-10).
+        #[serde(default)]
+        session_spec: Option<serde_json::Value>,
+        /// The size of each of the `session_spec`'s inputs in the body, in order (EA-14).
+        #[serde(default)]
+        inputs: Vec<u64>,
     },
     /// Submits one Session Action; the body, if any, is its waveform (EA-11).
     Submit {

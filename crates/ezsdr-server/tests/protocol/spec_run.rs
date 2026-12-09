@@ -7,7 +7,7 @@ use ezsdr_server::test_support::{Watch, watched_server};
 use std::sync::Weak;
 
 /// An opener's record: how often it was called, and the last device it made.
-struct Opens {
+pub(super) struct Opens {
     count: Arc<AtomicU64>,
     device: Arc<Mutex<Weak<FakeDevice>>>,
 }
@@ -17,7 +17,7 @@ impl Opens {
         Opens { count: Arc::default(), device: Arc::new(Mutex::new(Weak::new())) }
     }
 
-    fn count(&self) -> u64 {
+    pub(super) fn count(&self) -> u64 {
         self.count.load(Ordering::SeqCst)
     }
 }
@@ -35,7 +35,7 @@ fn tracked_with(dir: &Path, faults: fn() -> Vec<ezsdr_radio_uhd::FakeFault>) -> 
     (Config { open_device: Some(open), ..config(dir) }, opens)
 }
 
-fn tracked(dir: &Path) -> (Config, Opens) {
+pub(super) fn tracked(dir: &Path) -> (Config, Opens) {
     tracked_with(dir, Vec::new)
 }
 
@@ -243,7 +243,7 @@ fn ea_04_a_run_replaces_connect_and_ends_every_other_request_but_read() {
     let mut server = greeted(&temp.0.join("b"));
     let (manifest, _) = spec_ran(run(&mut server, receive_spec(1_000), None, Some(10_000_000)));
     let requests = [
-        Request::Connect { profile: None, lease: None, initial: None, capture_memory_bytes: None },
+        Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
         Request::Run { spec: receive_spec(10), profile: None, inputs: Vec::new(), duration_ns: Some(1_000_000) },
         Request::Submit { action: SessionAction::Stop { target: None } },
         Request::Advance { to: None, by: None },
@@ -519,13 +519,13 @@ fn ea_10_a_refused_connect_ends_the_server() {
     for (what, profile, lease, initial, runs) in cases {
         let mut server = Server::new(config(&runs));
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-        let handled = handle(&mut server, Request::Connect { profile, lease, initial, capture_memory_bytes: None }, Vec::new());
+        let handled = handle(&mut server, Request::Connect { profile, lease, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
         assert!(handled.exit, "{what}");
         assert!(matches!(handled.reply, Reply::Error(_)), "{what}");
     }
     // A second `connect` is the order error: it does not end the Session it would have replaced.
     let (mut server, _) = connected(&temp.0.join("twice"));
-    let handled = handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(!handled.exit);
     assert_eq!(err(handled).message, "EA-4: a Session is already connected");
     finish(&mut server);
@@ -556,7 +556,8 @@ fn ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens() {
         let (cfg, opens) = tracked(&temp.0.join(format!("c{n}")));
         let mut server = Server::new(cfg);
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-        let handled = handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial, capture_memory_bytes: None }, Vec::new());
+        let handled =
+            handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
         assert!(handled.exit, "{what}");
         let error = err(handled);
         assert!(error.message.contains(message), "{what}: {}", error.message);
@@ -568,7 +569,7 @@ fn ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens() {
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     let mut typo = uhd_profile(&temp.0);
     typo["bindings"]["radio"]["selector"]["recrod_rows_per_kind"] = json!(5);
-    let handled = handle(&mut server, Request::Connect { profile: Some(typo), lease: None, initial: None, capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: Some(typo), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(handled.exit);
     assert!(err(handled).message.contains("UR-5: unsupported selector key `recrod_rows_per_kind`"));
     assert_eq!(opens.count(), 0);
@@ -577,7 +578,7 @@ fn ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens() {
         let (cfg, opens) = tracked(&temp.0.join(format!("doc-{what}")));
         let mut server = Server::new(cfg);
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-        let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, capture_memory_bytes: None }, Vec::new());
+        let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
         assert!(handled.exit, "{what}");
         assert_eq!(err(handled).kind, ErrorKind::Refused, "{what}");
         assert_eq!(opens.count(), 0, "{what}: the device was opened");
@@ -594,7 +595,8 @@ fn ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens() {
     let (cfg, opens) = refusing(&temp.0.join("claim"));
     let mut server = Server::new(cfg);
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-    let handled = handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), capture_memory_bytes: None }, Vec::new());
+    let handled =
+        handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(handled.exit);
     assert_eq!(opens.count(), 1);
 }
@@ -716,7 +718,7 @@ fn ea_15_an_input_that_ends_while_the_device_opens_starts_nothing() {
     let temp = TempDir::new("input-ended-in-open");
     let requests = [
         ("run", Request::Run { spec: fake_receive(10), profile: Some(fake_profile(&temp.0)), inputs: Vec::new(), duration_ns: Some(1_000_000) }),
-        ("connect", Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), capture_memory_bytes: None }),
+        ("connect", Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }),
     ];
     for (what, request) in requests {
         let (entered_tx, entered_rx) = mpsc::channel();

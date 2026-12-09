@@ -173,6 +173,19 @@ impl ContinuityBuilder {
         }
     }
 
+    /// A builder whose first block follows a known `start`: the sample after the last one of an earlier capture, or the capture's own start
+    /// bound. A first block that begins later than `start` records the whole interval `[start, first)` as one Gap with the block's and the carry's
+    /// counts and cause, instead of the zero-extent gap at the block that a builder with no known start records (SC-30b); a first block that
+    /// begins at `start` records none, except for a `DropCarry` pushed with it, which is recorded in a zero-extent gap there (SC-30b), and it
+    /// must not carry `GAP_BEFORE` (nothing is missing before it: `GapFlagWithoutJump`).
+    ///
+    /// Rule: SC-13, SC-30, SC-30b.
+    pub fn starting_at(domain: ClockDomainId, channels: u16, lossless: bool, start: TimePoint) -> ContinuityBuilder {
+        let mut builder = ContinuityBuilder::new(domain, channels, lossless);
+        builder.expected_next = Some(start);
+        builder
+    }
+
     /// Folds one block header in, together with the [`DropCarry`] the link returned
     /// with that block (empty on a lossless path).
     ///
@@ -193,6 +206,8 @@ impl ContinuityBuilder {
         let carried = self.pending_carry;
         let flags = h.flags | carried.flags;
         let first = self.expected_next.is_none();
+        // A builder made with a known start has an `expected_next` before its first block, but this is still the map's first block (SC-30b).
+        let first_block = self.first.is_none();
         let lost = match (h.lost, carried.lost) {
             (None, None) => None,
             (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
@@ -224,7 +239,7 @@ impl ContinuityBuilder {
             // Contiguous, so there is no Gap to record the carry in; it is held whole
             // for the next one (SC-30b). A first block's carry is not: it is recorded
             // at the first block (below), never in a later Gap.
-            std::cmp::Ordering::Equal if !h.flags.contains(BlockFlags::GAP_BEFORE) && !(first && !carried.is_empty()) => {}
+            std::cmp::Ordering::Equal if !h.flags.contains(BlockFlags::GAP_BEFORE) && !(first_block && !carried.is_empty()) => {}
             // A jump; a first block's `GAP_BEFORE` whose `lost` is absent, recorded as a
             // zero-extent gap at the block (SC-13); or a first block's carry, recorded
             // as a zero-extent gap at the block that keeps the known counts (SC-30b).

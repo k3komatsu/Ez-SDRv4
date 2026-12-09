@@ -65,7 +65,7 @@ fn connect_request(c: &GeneratedCarrier) -> (Request, Vec<u8>) {
     profile["bindings"].as_object_mut().unwrap().remove("exec");
     profile["bindings"]["rec"]["feed"] = ezsdr_acceptance::experiments::rx_feed("a", 0);
     profile["placements"] = json!({ "links": [c.profile["placements"]["links"][0].clone()] });
-    (Request::Connect { profile: Some(profile), lease: None, initial: None, capture_memory_bytes: None }, Vec::new())
+    (Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new())
 }
 
 /// The directories the server made under the runs directory of `temp`.
@@ -129,7 +129,7 @@ fn gated() -> (KeeperSeam, Gate) {
 }
 
 enum Command {
-    Handle(Request, Vec<u8>),
+    Handle(Box<Request>, Vec<u8>),
     Drop,
 }
 
@@ -148,7 +148,7 @@ impl Remote {
             for command in incoming {
                 let reply = match command {
                     Command::Handle(request, body) => server.as_mut().map(|server| {
-                        let handled = server.handle(request, body);
+                        let handled = server.handle(*request, body);
                         (handled.reply, handled.exit)
                     }),
                     Command::Drop => {
@@ -163,7 +163,7 @@ impl Remote {
     }
 
     fn send(&self, (request, body): (Request, Vec<u8>)) {
-        self.commands.send(Command::Handle(request, body)).unwrap();
+        self.commands.send(Command::Handle(Box::new(request), body)).unwrap();
     }
 
     /// The reply to the oldest request not yet answered, with whether the server exits after it.

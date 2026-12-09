@@ -834,3 +834,62 @@ fn uhd_59_a_loss_after_an_overrun_stops_the_run_and_keeps_the_tail() {
     assert!(payload.lost > 0);
     assert_eq!(manifest.events.delivered.iter().filter(|event| event.kind.as_str() == EventKind::DEVICE_LOST).count(), 1, "one DEVICE_LOST");
 }
+
+fn cancel(request: u64) -> SessionAction {
+    SessionAction::Vocabulary {
+        ns: Namespace::parse("sink").unwrap(),
+        verb: Ident::parse("cancel").unwrap(),
+        target: output("rec"),
+        at: None,
+        params: BTreeMap::from([(Key::parse("sink.request").unwrap(), Value::from(request as i64))]),
+    }
+}
+
+/// Submits `action` and returns the id its first Kernel Action got and the events that were in the Run's list when `submit` returned (HD-11, F1-21).
+fn submit_and_read(run: &mut Run, action: SessionAction, from: usize) -> (u64, Vec<ezsdr_kernel::event::Event>) {
+    let entry = run.submit(action, None).unwrap();
+    let Outcome::Admitted { dispatched, .. } = entry.outcome else { panic!("{:?}", entry.outcome) };
+    (dispatched[0].0, run.events(from))
+}
+
+fn answers_of(events: &[ezsdr_kernel::event::Event]) -> Vec<(String, u64, Option<bool>)> {
+    events
+        .iter()
+        .filter(|e| e.kind.as_str() == ezsdr_sink::CAPTURE_WRITTEN || e.kind.as_str() == ezsdr_sink::REQUEST_REJECTED)
+        .map(|e| (e.kind.as_str().to_owned(), e.payload["action"].as_u64().unwrap_or(0), e.payload["artifact"]["partial"].as_bool()))
+        .collect()
+}
+
+#[test]
+fn f1_21_a_cancel_on_the_fake_device_has_its_answer_in_the_event_list_when_submit_returns() {
+    // Device-paced, so the Sink steps on the data thread: the answer to a cancel is in `events` the moment `submit` returns, with no further advance or wait (HD-11, KC-21a's drain).
+    let temp = rig::TempDir::new("f1-21");
+    let mut run = uhd_session(&temp);
+    let now = run.now();
+    let (domain, tick) = (now.domain(), now.ticks_in(now.domain()).unwrap());
+
+    // (a) a capture that has filled; the cancel finds nothing queued and is answered on its own id
+    let from = run.events(0).len();
+    let (filled, _) = submit_and_read(&mut run, capture(100, None), from);
+    wait_capture(&mut run, from);
+    let from = run.events(0).len();
+    let (cancel_id, events) = submit_and_read(&mut run, cancel(filled), from);
+    assert_eq!(answers_of(&events), [(ezsdr_sink::REQUEST_REJECTED.to_owned(), cancel_id, None)], "{events:?}");
+
+    // (b) a capture that has started and is cancelled: partial, in the list at once
+    let from = run.events(0).len();
+    let (partial, _) = submit_and_read(&mut run, capture(1_000_000_000, None), from);
+    let now = run.now();
+    run.advance_to(TimePoint::new(domain, now.ticks_in(domain).unwrap() + 20 * MS)).unwrap();
+    let from = run.events(0).len();
+    let (_, events) = submit_and_read(&mut run, cancel(partial), from);
+    assert_eq!(answers_of(&events), [(ezsdr_sink::CAPTURE_WRITTEN.to_owned(), partial, Some(true))], "the answer is the request's own, partial: {events:?}");
+
+    // (c) a request that has not started (its instant is far ahead) is answered on its own id
+    let from = run.events(0).len();
+    let (unstarted, _) = submit_and_read(&mut run, capture(100, Some(TimePoint::new(domain, tick + 100_000 * MS))), from);
+    let from = run.events(0).len();
+    let (_, events) = submit_and_read(&mut run, cancel(unstarted), from);
+    assert_eq!(answers_of(&events), [(ezsdr_sink::REQUEST_REJECTED.to_owned(), unstarted, None)], "{events:?}");
+    run.finish();
+}

@@ -767,7 +767,7 @@ class EasyApi(unittest.TestCase):
             self.assertEqual(sdr.rx.capture(200).shape, (200,))
             with self.assertRaises(ezsdr.CaptureTimeout):
                 sdr.rx.capture(1_000_000, timeout=0.001)
-            self.assertEqual(sdr.rx.capture(100, timeout=3.0).shape, (100,), "not the timed-out request's million")
+            self.assertEqual(sdr.rx.capture(100, timeout=3.0).shape, (100,), "the timed-out request was cancelled: the next one is its own")
             raw = sdr.submit({
                 "kind": "vocabulary", "ns": "sink", "verb": "capture", "target": {"kind": "output", "output": "rec"},
                 "at": None, "params": {"sink.capture_samples": 777},
@@ -793,10 +793,16 @@ class EasyApi(unittest.TestCase):
         # capture's at ~16 ms, and 12 ms is the whole budget.
         with self.connect() as sdr:
             raw = sdr.submit({"kind": "vocabulary", "ns": "sink", "verb": "capture", "target": {"kind": "output", "output": "rec"}, "at": None, "params": {"sink.capture_samples": 10_000}})
-            with self.assertRaises(ezsdr.CaptureTimeout):
+            with self.assertRaises(ezsdr.CaptureTimeout) as raised:
                 sdr.rx.capture(5000, timeout=0.012)
             written = [e for e in sdr.events() if e["kind"] == ezsdr.session.CAPTURE_WRITTEN]
-            self.assertEqual([e["payload"]["action"] for e in written], raw["outcome"]["dispatched"], "the foreign announcement came inside the timeout")
+            # The foreign announcement came inside the timeout and did not restart it: the capture was cut at 12 ms, a partial that begins where the raw capture ended
+            # (the cancel records what it had, HD-11); had the deadline restarted, the capture (16 ms) would have been returned whole.
+            own = raised.exception.artifact
+            self.assertEqual([e["payload"]["action"] for e in written][:1], raw["outcome"]["dispatched"])
+            self.assertTrue(own["partial"] and own["size_bytes"] < 5000 * 4, own)
+            self.assertEqual(own["continuity"][0]["first"], written[0]["payload"]["artifact"]["continuity"][0]["end"])
+            self.assertEqual([e["payload"]["artifact"] for e in written], [written[0]["payload"]["artifact"], own])
 
     def test_ea_17_a_capture_across_a_gap_is_refused(self) -> None:
         # §23: a gap is a flag and a time jump, which one array would hide (Review I, P1-C).
@@ -1063,6 +1069,12 @@ class EasyApi(unittest.TestCase):
             with self.assertRaises(ezsdr.CaptureGap):
                 ezsdr.samples(sdr.read(artifact), artifact, sc16=True)
 
+    @staticmethod
+    def silence(y: np.ndarray) -> int:
+        """The length of ``y`` when it is all zeros: nothing is transmitted in this Run, so a restarted stream records silence (the capture's place is checked by its continuity, below)."""
+        assert not y.any(), "the restarted stream's capture is not silent"
+        return len(y)
+
     def test_ea_16_rx_stop_then_start(self) -> None:
         # EA-16, RM-12, RM-21 (spec 22, VH-1, VH-6): after rx.stop() nothing starts the stream;
         # rx.start() starts it again on a new SampleClock at the configuration in force, and
@@ -1073,13 +1085,13 @@ class EasyApi(unittest.TestCase):
             with self.assertRaises(ezsdr.CaptureTimeout):
                 sdr.rx.capture(1000, timeout=0.2)
             sdr.rx.start()
-            self.assertEqual(len(sdr.rx.capture(1000)), 1000)
+            self.assertEqual(self.silence(sdr.rx.capture(1000)), 1000)
             sdr.rx.stop()
             sdr.sleep(0.01)
             # Booked nearer than the start lead (10 ms on the Mock), so that the lead decides the origin and `at` does not.
             at = sdr.after(0.005)
             sdr.rx.start(at=at)
-            self.assertEqual(len(sdr.rx.capture(1000)), 1000)
+            self.assertEqual(self.silence(sdr.rx.capture(1000)), 1000)
             # RM-21: the stream is streaming, so a start is refused with the Provider's reason and changes nothing.
             with self.assertRaises(ezsdr.Rejected) as raised:
                 sdr.rx.start()
@@ -1090,7 +1102,9 @@ class EasyApi(unittest.TestCase):
                 sdr.rx.capture(1000, timeout=0.2)
             sdr.rx.stop()
             sdr.rx.start()
-            self.assertEqual(len(sdr.rx.capture(1000)), 1000)
+            self.assertEqual(self.silence(sdr.rx.capture(1000)), 1000)
+            # The two requests that timed out were cancelled: only the three that returned wrote a capture (a request left queued would be served late).
+            self.assertEqual(len([e for e in sdr.events() if e["kind"] == ezsdr.session.CAPTURE_WRITTEN]), 3)
             self.assertEqual(len(sdr.effective["radio"]), 20)
         # The first segment, stopped at T0 before its first sample, has no clock (RM-25); the
         # three others end at their cuts, the last at the Session's close.
@@ -1098,6 +1112,9 @@ class EasyApi(unittest.TestCase):
         self.assertEqual(len(clocks), 3, clocks)
         self.assertTrue(all(c.get("ended_at") is not None for c in clocks), clocks)
         self.assertEqual([c["root_ticks_per_tick"]["num"] for c in clocks], [1000, 1000, 1000], clocks)
+        # Each capture after a start takes the new SampleClock's first samples: its continuity begins at that clock's sample 0, not at a block left over from before.
+        written = sdr.manifest["artifacts"]["rec"]
+        self.assertEqual([(a["continuity"][0]["domain"], a["continuity"][0]["first"]["ticks"]) for a in written], [(c["domain"], 0) for c in clocks])
         # The start, received 5 ms before its `at`, is ready then: its clock begins the start
         # lead (the Mock's envelope declares it) after its receipt, the later of that and `at` (RM-25).
         (envelope,) = [s["content"] for s in sdr.manifest["sections"] if s["name"] == "ezsdr.radio.mock.envelope"]
@@ -1351,7 +1368,7 @@ class EasyApi(unittest.TestCase):
         # MR-35: a receive start begins with the head of its rate (1 MS/s: 24 exact zeros); the repeat is heard after it, on its own samples.
         np.testing.assert_array_equal(y[:24], 0)
         rotation(y[24:], x)
-        kinds = [(entry["action"]["kind"], entry["action"].get("key") or entry["action"].get("verb")) for entry in sdr.manifest["action_log"] if not str(entry["action"].get("verb")).startswith("capture")]
+        kinds = [(entry["action"]["kind"], entry["action"].get("key") or entry["action"].get("verb")) for entry in sdr.manifest["action_log"] if str(entry["action"].get("verb")) not in ("capture", "capture_in_memory", "cancel")]
         self.assertEqual(kinds[-3:], [("stop", None), ("set_parameter", "radio.rx.c0.frequency_hz"), ("vocabulary", "start_rx")])
 
     def test_ea_16_a_value_for_a_streaming_stream_is_rejected_and_admitted_value_differs(self) -> None:
@@ -1414,8 +1431,11 @@ class EasyApi(unittest.TestCase):
                 sdr.rx.capture(1000, timeout=0.2)
             sdr.rx.start()
             y = sdr.rx.capture(1000)
-        rotation(y[0] if y.ndim == 2 else y, x)
-        log = [(entry["action"]["kind"], entry["outcome"]["kind"]) for entry in sdr.manifest["action_log"] if not str(entry["action"].get("verb")).startswith("capture")]
+        # The timed-out request was cancelled, so this capture is the first after the start: MR-35's 24 exact zeros, then the repeat heard on its own samples.
+        y0 = y[0] if y.ndim == 2 else y
+        np.testing.assert_array_equal(y0[:24], 0)
+        rotation(y0[24:], x)
+        log = [(entry["action"]["kind"], entry["outcome"]["kind"]) for entry in sdr.manifest["action_log"] if str(entry["action"].get("verb")) not in ("capture", "capture_in_memory", "cancel")]
         self.assertEqual(log[-4:], [("stop", "admitted"), ("set_parameter", "admitted"), ("set_parameter", "rejected"), ("vocabulary", "admitted")], "start_rx only after the corrected start")
 
     def test_ea_16_the_channel_setters_send_one_update_on_a_stopped_stream(self) -> None:
@@ -1631,7 +1651,7 @@ class DurationRequests(unittest.TestCase):
         return ezsdr.Session(connection, connected)
 
     def callers(self, sdr: ezsdr.Session, seconds: object) -> dict:
-        handle = ezsdr.session.CaptureRequest("rec", 0, 1, {"outcome": {"kind": "admitted", "dispatched": []}})
+        handle = ezsdr.session.CaptureRequest("rec", 0, 1, {"outcome": {"kind": "admitted", "dispatched": [5]}}, sdr)
         rx = ezsdr.session.Rx(sdr, "radio", 0)
         return {
             "sleep": lambda: sdr.sleep(seconds),
@@ -1646,7 +1666,7 @@ class DurationRequests(unittest.TestCase):
         # One exact reading and one rounding up, sent as ticks of the 1 GHz root (`run` as
         # nanoseconds); the last two cases are read under numpy's legacy printing, where `str`
         # would write 0.3 for the first.
-        reply = {"now": {}, "index": None, "entry": {"outcome": {"kind": "admitted"}}, "manifest": {}, "path": ""}
+        reply = {"now": {}, "index": None, "entry": {"outcome": {"kind": "admitted"}}, "manifest": {}, "path": "", "events": []}
         cases = [
             (0.0, 0, False), (1e-12, 1, False), (1e-9, 1, False), (1.0000000001e-9, 2, False),
             (0.0041, 4_100_000, False), (np.float64(0.0041), 4_100_000, False),
@@ -1669,8 +1689,9 @@ class DurationRequests(unittest.TestCase):
                                 call()
                         else:
                             call()
-                    sdr._connection.call.assert_called_once()
-                    sent = sdr._connection.call.call_args.args[0][field]
+                    # A `result` that times out sends its `wait_for`, then the cancel and a read of the answers (EA-17); every other caller sends one request.
+                    self.assertEqual(sdr._connection.call.call_count, 3 if caller == "result" else 1)
+                    sent = sdr._connection.call.call_args_list[0].args[0][field]
                     self.assertEqual(sent, expected if caller == "run" else {"domain": self.ROOT, "ticks": expected})
 
     def test_ea_16_bad_seconds_fail_before_a_request(self) -> None:
@@ -1800,15 +1821,19 @@ class DurationRequests(unittest.TestCase):
         sdr._connection.call.side_effect = [
             ({"index": 3, "horizon": horizon, "event": {"source": {"kind": "output", "output": "rec"}, "payload": {"action": 4}}}, b""),
             ({"index": None}, b""),
+            ({"entry": {"outcome": {"kind": "admitted", "dispatched": [6]}}, "refused": []}, b""),  # the cancel (EA-17)
+            ({"events": []}, b""),
         ]
-        handle = ezsdr.session.CaptureRequest("rec", 1, 2, {"outcome": {"kind": "admitted", "dispatched": [5]}})
+        handle = ezsdr.session.CaptureRequest("rec", 1, 2, {"outcome": {"kind": "admitted", "dispatched": [5]}}, sdr)
         with self.assertRaises(ezsdr.CaptureTimeout):
             ezsdr.session.Rx(sdr, "radio", 0).result(handle, 1e-12)
         requests = [call.args[0] for call in sdr._connection.call.call_args_list]
-        self.assertEqual(requests, [
+        self.assertEqual(requests[:2], [
             {"op": "wait_for", "kinds": [ezsdr.session.CAPTURE_WRITTEN, ezsdr.session.REQUEST_REJECTED], "from": 2, "within": {"domain": self.ROOT, "ticks": 1}},
             {"op": "wait_for", "kinds": [ezsdr.session.CAPTURE_WRITTEN, ezsdr.session.REQUEST_REJECTED], "from": 4, "until": horizon},
         ])
+        self.assertEqual([r["op"] for r in requests[2:]], ["submit", "events"], "the cancel, then the answers from the cursor, and no wait")
+        self.assertEqual(requests[3]["from"], 4)
 
 
 class StartValues(unittest.TestCase):

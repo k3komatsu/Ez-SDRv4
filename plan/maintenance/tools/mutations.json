@@ -255,8 +255,8 @@
   "id": "F15",
   "name": "capture leaves its timeout to result, after its request",
   "file": "python/ezsdr/session.py",
-  "old": "        if timeout is not None:\n            # Read before the request, which would otherwise be sent first (EA-16).\n            self._session._duration(timeout)\n",
-  "new": "",
+  "old": "self._session._duration(timeout)",
+  "new": "pass",
   "python": "test_easy_api.DurationRequests.test_ea_16_bad_seconds_fail_before_a_request"
  },
  {
@@ -1322,7 +1322,7 @@
   "id": "J125",
   "name": "item 6 (F20, SC-30b): a first block's carry is held for a later gap",
   "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
-  "old": "if !h.flags.contains(BlockFlags::GAP_BEFORE) && !(first && !carried.is_empty()) => {}",
+  "old": "if !h.flags.contains(BlockFlags::GAP_BEFORE) && !(first_block && !carried.is_empty()) => {}",
   "new": "if !h.flags.contains(BlockFlags::GAP_BEFORE) => {}",
   "crate": "ezsdr-kernel",
   "test_bin": "stream_contract",
@@ -1868,8 +1868,8 @@
   "id": "J182",
   "name": "HD-16 (spec 27 §3): a capture request records a fixed id, not its own",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": ".push_back(Capture::new(None, n as u64, at, Some(id), memory));",
-  "new": ".push_back(Capture::new(None, n as u64, at, Some(ActionId(1)), memory));",
+  "old": ".push_back(Capture::new(None, n as u64, at, Some(id), memory, untimed));",
+  "new": ".push_back(Capture::new(None, n as u64, at, Some(ActionId(1)), memory, untimed));",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_16_each_requester_gets_its_own_answer"
@@ -10876,8 +10876,8 @@
       "id": "P1328",
       "name": "EA-10: the server passes no initial requests to the Kernel",
       "file": "crates/ezsdr-server/src/lib.rs",
-      "old": "coordinator::connect(&profile, &requests, assembly,",
-      "new": "coordinator::connect(&profile, &Default::default(), assembly,",
+      "old": "coordinator::connect_session_spec(&profile, &requests, session_spec.as_ref(), assembly,",
+      "new": "coordinator::connect_session_spec(&profile, &Default::default(), session_spec.as_ref(), assembly,",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_a_direction_list_is_the_whole_channel_set"
@@ -16801,7 +16801,7 @@
  {
   "id": "C89-2-09",
   "name": "#89 (EA-15): the binary exits 1 with a message when a reply meets a closed pipe",
-  "file": "crates/ezsdr-server/src/main.rs",
+  "file": "crates/ezsdr-server/src/process.rs",
   "old": "Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,",
   "new": "",
   "crate": "ezsdr-server",
@@ -16811,9 +16811,9 @@
  {
   "id": "C89-2-10",
   "name": "#89 (EA-15): the binary reads its input on the serving thread (serve, no watch)",
-  "file": "crates/ezsdr-server/src/main.rs",
-  "old": "match serve_watched(Backstop { input: io::stdin(), after }, io::stdout().lock(), config) {",
-  "new": "match ezsdr_server::serve(io::BufReader::new(io::stdin().lock()), io::stdout().lock(), config) {",
+  "file": "crates/ezsdr-server/src/process.rs",
+  "old": "match serve_watched(Backstop { input: io::stdin(), after, fail_stop }, io::stdout().lock(), config) {",
+  "new": "match crate::serve(io::BufReader::new(io::stdin().lock()), io::stdout().lock(), config) {",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_15_the_binary_exits_0_when_its_client_closes_both_pipes_during_a_request"
@@ -17781,7 +17781,7 @@
  {
   "id": "A1-1",
   "name": "A1: the backstop's timer is never started when the input ends",
-  "file": "crates/ezsdr-server/src/main.rs",
+  "file": "crates/ezsdr-server/src/process.rs",
   "old": "if matches!(read, Ok(0)) || read.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::Interrupted) {",
   "new": "if false {",
   "crate": "ezsdr-server",
@@ -17792,7 +17792,7 @@
  {
   "id": "A1-2",
   "name": "A1: the delay EZSDR_SERVER_FAILSTOP_SECS gives is ignored for the default",
-  "file": "crates/ezsdr-server/src/main.rs",
+  "file": "crates/ezsdr-server/src/process.rs",
   "old": "Ok(secs) => Duration::from_secs(secs),",
   "new": "Ok(secs) => { let _: u64 = secs; Duration::from_secs(FAILSTOP_SECS) },",
   "crate": "ezsdr-server",
@@ -17803,7 +17803,7 @@
  {
   "id": "A1-3",
   "name": "A1: the backstop exits at once, without its delay",
-  "file": "crates/ezsdr-server/src/main.rs",
+  "file": "crates/ezsdr-server/src/process.rs",
   "old": "std::thread::sleep(after);",
   "new": "let _ = after;",
   "crate": "ezsdr-server",
@@ -38428,16 +38428,16 @@
   "id": "N73S4-4",
   "name": "S4 keep=True is checked against the memory too",
   "file": "python/ezsdr/session.py",
-  "old": "        if not keep:\n            # The stream's channels",
-  "new": "        if True:\n            # The stream's channels",
+  "old": "        if not keep and channels is not None:",
+  "new": "        if channels is not None:",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_same_capture_is_sent_with_keep"
  },
  {
   "id": "N73S4-5",
   "name": "S4 result reads before it judges the capture whole",
   "file": "python/ezsdr/session.py",
-  "old": "            _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it",
-  "new": "            pass",
+  "old": "        _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it",
+  "new": "        pass",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_gap_is_a_capture_gap_and_nothing_is_read"
  },
  {
@@ -38452,8 +38452,8 @@
   "id": "N73S4-7",
   "name": "S4 a partial capture is whole",
   "file": "python/ezsdr/session.py",
-  "old": "    if artifact.get(\"partial\"):",
-  "new": "    if False:",
+  "old": "    if artifact.get(\"partial\"):\n        return \"is partial",
+  "new": "    if False:\n        return \"is partial",
   "python": "test_capture_memory.WholeCapture.test_ea_17_every_reason_a_capture_is_not_whole_is_a_capture_gap"
  },
  {
@@ -38524,24 +38524,24 @@
   "id": "N73S4-18",
   "name": "S4 a request is in a file by default",
   "file": "python/ezsdr/session.py",
-  "old": "def request(self, n: int, at: Optional[dict] = None, *, keep: bool = False)",
-  "new": "def request(self, n: int, at: Optional[dict] = None, *, keep: bool = True)",
+  "old": "keep: bool = False) -> CaptureRequest:\n        \"\"\"Asks the recorder for ``n`` samples and returns at once (EA-17).",
+  "new": "keep: bool = True) -> CaptureRequest:\n        \"\"\"Asks the recorder for ``n`` samples and returns at once (EA-17).",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_gap_is_a_capture_gap_and_nothing_is_read"
  },
  {
   "id": "N73S4-19",
   "name": "S4 a capture is in a file by default",
   "file": "python/ezsdr/session.py",
-  "old": "timeout: Optional[float] = None, *, keep: bool = False)",
-  "new": "timeout: Optional[float] = None, *, keep: bool = True)",
+  "old": "keep: bool = False) -> np.ndarray:\n        \"\"\"Captures ``n`` samples from this",
+  "new": "keep: bool = True) -> np.ndarray:\n        \"\"\"Captures ``n`` samples from this",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_is_held_in_memory_by_default"
  },
  {
   "id": "N73S4-20",
   "name": "S4 capture does not pass keep to request",
   "file": "python/ezsdr/session.py",
-  "old": "self.result(self.request(n, at, keep=keep), timeout)",
-  "new": "self.result(self.request(n, at), timeout)",
+  "old": "        return self.result(self.request(n, at, keep=keep), timeout)",
+  "new": "        return self.result(self.request(n, at), timeout)",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_keep_writes_a_file"
  },
  {
@@ -38596,8 +38596,8 @@
   "id": "N73S4-27",
   "name": "S4 the check is made after a status frame",
   "file": "python/ezsdr/session.py",
-  "old": "        recorder = self._session._recorder(self._radio, self._number)\n        if not keep:",
-  "new": "        recorder = self._session._recorder(self._radio, self._number)\n        self._session._status()\n        if not keep:",
+  "old": "        if not keep and channels is not None:\n",
+  "new": "        self._status()\n        if not keep and channels is not None:\n",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_over_the_memory_is_refused_before_it_is_sent"
  },
  {
@@ -38612,8 +38612,8 @@
   "id": "N73S4-29",
   "name": "S4 the check counts no channel of the stream",
   "file": "python/ezsdr/session.py",
-  "old": "self._members(self._session._connected_effective.get(self._radio, {}))",
-  "new": "self._members({})",
+  "old": "self._rx._members(self._session._connected_effective.get(self._rx._radio, {}))",
+  "new": "self._rx._members({})",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_check_charges_the_stream_the_capture_is_taken_from"
  },
  {
@@ -38961,8 +38961,8 @@
    "id": "N122-07",
    "name": "#132: a refused connect ends the server",
    "file": "crates/ezsdr-server/src/lib.rs",
-   "old": "None => ends_on_error(self.connect(profile, lease, initial, capture_memory_bytes)),",
-   "new": "None => self.connect(profile, lease, initial, capture_memory_bytes),",
+   "old": "None => ends_on_error(self.connect(profile, lease, initial, capture_memory_bytes, session_spec, (inputs, body))),",
+   "new": "None => self.connect(profile, lease, initial, capture_memory_bytes, session_spec, (inputs, body)),",
    "crate": "ezsdr-server",
    "test_bin": "protocol",
    "filter": "ea_10_a_refused_connect_ends_the_server"
@@ -40837,7 +40837,7 @@
   "id": "N74S4-CHILD-OWNED",
   "name": "#74 S4: a Session does not note the width of the artifacts of a child Run it started",
   "file": "python/ezsdr/session.py",
-  "old": "self._owners[_identity(artifact)] = _bytes_per_sample(feeds[output])",
+  "old": "self._owners[_identity(artifact)] = widths[output]",
   "new": "pass",
   "python": "test_easy_api.EasyApi.test_ea_17_a_child_runs_artifact_is_read_by_the_session_and_by_its_result"
  },
@@ -40861,8 +40861,8 @@
   "id": "N74S4-SNAPSHOT-FEEDS",
   "name": "#74 S4: a recorder's width is read from the caller's profile, not the connected bindings",
   "file": "python/ezsdr/session.py",
-  "old": "return _feed_ports(self._bindings.items())",
-  "new": "return _feed_ports(self.profile[\"bindings\"].items())",
+  "old": "self._bindings.get(recorder)",
+  "new": "self.profile[\"bindings\"].get(recorder)",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_recorder_and_its_width_are_those_the_session_connected_with"
  },
  {
@@ -43239,8 +43239,8 @@
  {
   "id": "N141S2-15",
   "name": "#141 S2: a targeted Stop drops the carry of the blocks still queued",
-  "old": "Action::Stop { target: Some(Target::Output { output }) } if self.output.as_ref() == Some(&output) => { if self.queue.front().is_some_and(|capture| capture.started) { let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());",
-  "new": "Action::Stop { target: Some(Target::Output { output }) } if self.output.as_ref() == Some(&output) => { if self.queue.front().is_some_and(|capture| capture.started) { let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| DropCarry::default());",
+  "old": "let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry()); if let Some(link) = &self.link {",
+  "new": "let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| DropCarry::default()); if let Some(link) = &self.link {",
   "filter": "hd_11_a_stop_then_a_request_with_a_backlog_starts_after_the_queued_blocks",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
@@ -43668,8 +43668,8 @@
   "id": "PD2-P5",
   "name": "EA-17e: Rx.result judges the capture after read, not before",
   "file": "python/ezsdr/session.py",
-  "old": "            _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n            return self._session._read_capture(artifact, self._session._recorder_bps(handle.recorder))",
-  "new": "            data = self._session._read_capture(artifact, self._session._recorder_bps(handle.recorder))\n            _whole_capture(artifact)\n            return data",
+  "old": "        _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n        return self._read_capture(artifact, self._recorder_bps(handle.recorder))",
+  "new": "        data = self._read_capture(artifact, self._recorder_bps(handle.recorder))\n        _whole_capture(artifact)\n        return data",
   "python": "test_capture_memory.WholeCapture.test_ea_17_the_omitted_clause_is_judged_before_any_read"
  },
  {
@@ -43746,8 +43746,8 @@
   "id": "PD2-41",
   "name": "HD-10: a capture finished by a contract change consumes the carry a capture starting in the same block should get",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "self.finish_front(true, if carry_pending { carry } else { DropCarry::default() })?;",
-  "new": "self.finish_front(true, if std::mem::take(&mut carry_pending) { carry } else { DropCarry::default() })?;",
+  "old": "self.finish_front(true, if carry_pending { carry } else { DropCarry::default() }, true)?;",
+  "new": "self.finish_front(true, if std::mem::take(&mut carry_pending) { carry } else { DropCarry::default() }, true)?;",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_10_a_contract_change_does_not_consume_the_carry_of_a_capture_starting_in_the_same_block"
@@ -46040,5 +46040,661 @@
   "crate": "ezsdr-radio",
   "test_bin": "staging",
   "filter": "c2_record_lose_revisits"
+ },
+ {
+  "id": "P10F1-01",
+  "name": "HD-10: an untimed request that inherits a seam ignores the instant the Kernel admitted it",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "sink_seam",
+  "filter": "f1_1b_a_queued_untimed_request_continues_from_the_end_of_the_one_before_it",
+  "old": "seam.is_some() && untimed",
+  "new": "false && untimed"
+ },
+ {
+  "id": "P10F1-02",
+  "name": "HD-10: a timed request takes the later of its `at` and the seam",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_12_the_seam_and_at_take_the_later_and_the_gap_starts_at_the_later",
+  "old": "lower.map_or(seam, |lower| lower.max(seam))",
+  "new": "lower.map_or(seam, |lower| lower)"
+ },
+ {
+  "id": "P10F1-03",
+  "name": "HD-10: a carry is kept only when the known start (the later of `at` and the seam) precedes the block's first sample",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_12c_a_carry_is_taken_only_when_the_known_start_precedes_the_block",
+  "old": "(Some(lower), lower < first)",
+  "new": "(Some(lower), true)"
+ },
+ {
+  "id": "P10F1-04",
+  "name": "HD-10: the seam does not cross a contract change",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_16b_the_seam_does_not_cross_a_contract_change_of_the_same_sample_clock",
+  "old": "&& !contract_change { capture.end }",
+  "new": "&& true { capture.end }"
+ },
+ {
+  "id": "P10F1-05",
+  "name": "HD-10: no seam is kept when the queue is empty behind the finished capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_11_the_seam_is_dropped_when_the_queue_empties_by_completion_cancel_stop_or_a_refusal",
+  "old": "!self.queue.is_empty() && capture.end.is_some()",
+  "new": "capture.end.is_some()"
+ },
+ {
+  "id": "P10F1-06",
+  "name": "HD-11: a timed cancel is refused",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_6_a_cancel_with_an_instant_is_refused_and_one_without_is_taken_whatever_its_origin",
+  "old": "if !untimed {",
+  "new": "if false {"
+ },
+ {
+  "id": "P10F1-07",
+  "name": "HD-11: a cancel of a queued request other than the front leaves the front alone",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_2_cancel_of_a_queued_non_front_request_leaves_the_front_alone",
+  "old": "if position == 0 && self.queue.front()",
+  "new": "if position == 0 || self.queue.front()"
+ },
+ {
+  "id": "P10F1-08",
+  "name": "HD-11: an unstarted request a cancel removes is answered under its own id",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_1_cancel_of_an_unstarted_front_answers_its_own_id_and_the_next_request_takes_the_first_sample",
+  "old": "self.event_for_rejection(request, \"update_parameter\", format!(\"HD-11: cancelled by action {}\", id.0));",
+  "new": "self.event_for_rejection(id, \"update_parameter\", format!(\"HD-11: cancelled by action {}\", id.0));"
+ },
+ {
+  "id": "P10F1-09",
+  "name": "HD-11: a Stop clears the seam",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_8c_a_request_after_cancel_and_stop_starts_on_a_post_stop_block",
+  "old": "\"HD-11: discarded by a Stop for the Sink\".to_owned()); } } self.seam = None;",
+  "new": "\"HD-11: discarded by a Stop for the Sink\".to_owned()); } }"
+ },
+ {
+  "id": "P10F1-10",
+  "name": "HD-10: the end of a capture is recorded as it writes",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_10_a_queued_capture_records_the_whole_seam_interval_with_its_cause",
+  "old": "capture.end = overlap.end_time().ok();",
+  "new": "capture.end = None;"
+ },
+ {
+  "id": "P10F1-11",
+  "name": "SC-30b: a capture with a seam starts its map at the known start",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_10_a_queued_capture_records_the_whole_seam_interval_with_its_cause",
+  "old": "ContinuityBuilder::starting_at(domain, channels, false, start)",
+  "new": "ContinuityBuilder::new(domain, channels, false)"
+ },
+ {
+  "id": "P10F1-12",
+  "name": "SC-30b: a builder with a known start expects its first block there",
+  "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_30b_a_builder_with_a_known_start_records_the_whole_interval_up_to_its_first_block",
+  "old": "builder.expected_next = Some(start);",
+  "new": "builder.expected_next = None;"
+ },
+ {
+  "id": "P10F1-13",
+  "name": "HD-6: the Sink declares the cancel verb as a Command",
+  "file": "crates/ezsdr-sink/src/lib.rs",
+  "crate": "ezsdr-sink",
+  "test_bin": "sink_vocabulary",
+  "filter": "hd_06_vocabulary",
+  "old": "compiles_to: CompileRule::Command {}",
+  "new": "compiles_to: CompileRule::UpdateParameter { key: Key::parse(CAPTURE_SAMPLES).expect(\"a valid Sink key\") }"
+ },
+ {
+  "id": "P10F1-14",
+  "name": "HD-10: the seam moves over the samples a waiting request skips",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_22_the_seam_moves_over_samples_a_waiting_request_skips",
+  "old": "self.seam = Some(end);",
+  "new": "let _ = end;"
+ },
+ {
+  "id": "P10F1-15",
+  "name": "HD-11: a cancel with no `at` of its own is taken whatever its origin",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_6_a_cancel_with_an_instant_is_refused_and_one_without_is_taken_whatever_its_origin",
+  "old": "self.cancel(id, untimed || at.is_none(), &params)?;",
+  "new": "self.cancel(id, untimed, &params)?;"
+ },
+ {
+  "id": "P10F1-16",
+  "name": "HD-10: cancelling the last queued request clears the seam",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_11c_cancelling_the_last_queued_successor_clears_the_seam_and_cancelling_a_middle_one_keeps_it",
+  "old": "id.0)); } if self.queue.is_empty() { self.seam = None; }",
+  "new": "id.0)); }"
+ },
+ {
+  "id": "P10F1-17",
+  "name": "HD-10: cancelling a request keeps the seam while others are queued",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_11c_cancelling_the_last_queued_successor_clears_the_seam_and_cancelling_a_middle_one_keeps_it",
+  "old": "id.0)); } if self.queue.is_empty() {",
+  "new": "id.0)); } if true {"
+ },
+ {
+  "id": "P10F1-18",
+  "name": "HD-14: a refusal that empties the queue clears the seam",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_11_the_seam_is_dropped_when_the_queue_empties_by_completion_cancel_stop_or_a_refusal",
+  "old": "} if self.queue.is_empty() { self.seam = None; } continue;",
+  "new": "} continue;"
+ },
+ {
+  "id": "P10F1-19",
+  "name": "HD-11: a Stop drains the queued blocks whatever the front's state",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_8c_a_request_after_cancel_and_stop_starts_on_a_post_stop_block",
+  "old": "if let Some(link) = &self.link { for _ in 0..self.capacity {",
+  "new": "if let (Some(link), true) = (&self.link, self.queue.front().is_some_and(|capture| capture.started)) { for _ in 0..self.capacity {"
+ },
+ {
+  "id": "P10F1-20",
+  "name": "HD-11: a cancel closes the recording front partial",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_3_cancel_of_a_started_front_closes_it_partial_keeps_the_queued_blocks_and_adds_no_trailing_gap",
+  "old": "self.finish_front(true, DropCarry::default(), false)?;",
+  "new": "self.finish_front(false, DropCarry::default(), false)?;"
+ },
+ {
+  "id": "P10F1-21",
+  "name": "HD-11: a cancel takes no carry from the link",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_14_after_a_partial_cancel_the_next_request_carries_the_drop_once",
+  "old": "self.finish_front(true, DropCarry::default(), false)?;",
+  "new": "self.finish_front(true, self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry()), false)?;"
+ },
+ {
+  "id": "P10F1-22",
+  "name": "HD-14: a cancel that names no queued request is answered on its own id",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "f1_5_a_cancel_that_names_nothing_queued_is_answered_on_its_own_id_and_changes_nothing",
+  "old": "self.event_for_rejection(id, \"command\", format!(\"HD-14: no queued request {}\", request.0));",
+  "new": "let _ = ();"
+ },
+ {
+  "id": "P10F1-23",
+  "name": "SC-30b: a builder with a known start still records a first block's carry at that block (the first-block test is the map's, not expected_next's)",
+  "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_30b_a_builder_with_a_known_start_records_the_whole_interval_up_to_its_first_block",
+  "old": "!(first_block && !carried.is_empty())",
+  "new": "!(first && !carried.is_empty())"
+ },
+ {
+  "id": "P10F2-1",
+  "name": "EA-10: the session_spec is parsed only by the Kernel, after the directory and the open",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "connect_with_a_broken_session_spec_is_refused_before_any_device_is_opened",
+  "old": "ezsdr_kernel::session::SessionSpec::from_json(document)",
+  "new": "Ok::<(), ezsdr_kernel::spec::SpecError>(())"
+ },
+ {
+  "id": "P10F2-2",
+  "name": "EA-10: the inputs' sizes are checked after the Session directory is made",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "connect_inputs_framing",
+  "old": "let inputs = match split_inputs(sizes, &body) { Ok(inputs) => inputs, Err(refused) => return *refused, }; let dir = match self.session_dir() { Ok(dir) => dir, Err(error) => return fail(session_dir_error_kind(&error), format!(\"EA-8: {error}\")), };",
+  "new": "let dir = match self.session_dir() { Ok(dir) => dir, Err(error) => return fail(session_dir_error_kind(&error), format!(\"EA-8: {error}\")), }; let inputs = match split_inputs(sizes, &body) { Ok(inputs) => inputs, Err(refused) => return *refused, };"
+ },
+ {
+  "id": "P10F2-3",
+  "name": "EA-4: a connect carries no body",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "connect_inputs_two_unequal_payloads_and_a_wrong_payload",
+  "old": "Request::Run { .. } | Request::Connect { .. })",
+  "new": "Request::Run { .. })"
+ },
+ {
+  "id": "P10F2-4",
+  "name": "EA-14: a size error is a refusal, not a protocol error",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "connect_inputs_framing",
+  "old": "fail(ErrorKind::Protocol, \"EA-14: the inputs' sizes do not add up to the body\")",
+  "new": "fail(ErrorKind::Refused, \"EA-14: the inputs' sizes do not add up to the body\")"
+ },
+ {
+  "id": "P10F2-5",
+  "name": "EA-10: connect does not pass the session_spec to the Kernel",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "component_actions",
+  "filter": "connect_with_a_session_spec_records_graph_policies_and_extensions_in_manifest_and_hash",
+  "old": "session_spec.as_ref(), assembly, lease.unwrap_or_default()",
+  "new": "None, assembly, lease.unwrap_or_default()"
+ },
+ {
+  "id": "P10F2-6",
+  "name": "EA-10: the connect's input bytes are dropped",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "connect_inputs_two_unequal_payloads_and_a_wrong_payload",
+  "old": "inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)",
+  "new": "BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)"
+ },
+ {
+  "id": "P10F2-7",
+  "name": "EA-14: a child's default profile is the Session's without feeds only",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "component_actions",
+  "filter": "a_child_run_uses_for_child_run_and_a_top_level_run_keeps_the_graph_placements",
+  "old": "serde_json::to_value(parsed.for_child_run()).expect(\"a profile serializes\")",
+  "new": "without_feeds(&live.profile)"
+ },
+ {
+  "id": "P10F2-8",
+  "name": "EA-14a: a top-level run's default profile loses its Island and placements",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "component_actions",
+  "filter": "a_child_run_uses_for_child_run_and_a_top_level_run_keeps_the_graph_placements",
+  "old": "named => without_feeds(&named.unwrap_or_else(|| default_profile(&dir.to_string_lossy()))),",
+  "new": "named => serde_json::to_value(BindingProfile::from_json(&named.unwrap_or_else(|| default_profile(&dir.to_string_lossy()))).unwrap().for_child_run()).unwrap(),"
+ },
+ {
+  "id": "P10F2-9",
+  "name": "EA-10: a broken session_spec is a protocol error",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "connect_with_a_broken_session_spec_is_refused_before_any_device_is_opened",
+  "old": "SessionSpec::from_json(document) { return fail(ErrorKind::Refused,",
+  "new": "SessionSpec::from_json(document) { return fail(ErrorKind::Protocol,"
+ },
+ {
+  "id": "P10F2-10",
+  "name": "EA-10: a bad session_spec is answered before a Detached Lease",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "a_bad_lease_is_answered_before_a_bad_session_spec",
+  "old": "if lease.as_ref().is_some_and(|lease| matches!(lease.mode, LeaseMode::Detached { .. }))",
+  "new": "if session_spec.is_none() && lease.as_ref().is_some_and(|lease| matches!(lease.mode, LeaseMode::Detached { .. }))"
+ },
+ {
+  "id": "P10F2-11",
+  "name": "EA-14: a child's default profile (for_child_run) keeps the output feeds",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_14_run_child",
+  "old": "child.bindings.values_mut().for_each(|binding| binding.feed = None);",
+  "new": "let _ = &mut child.bindings;"
+ },
+ {
+  "id": "P10F3-1",
+  "name": "EA-15: the example binary's fail-stop ends with status 0",
+  "file": "crates/ezsdr-acceptance/src/bin/ezsdr-example-server.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server",
+  "filter": "f3_6_the_example_binary_has_the_failstop_of_the_shipped_one",
+  "old": "_exit(FAILSTOP_STATUS)",
+  "new": "_exit(0)"
+ },
+ {
+  "id": "P10F3-2",
+  "name": "EA-7: the example server compiles in no squelch",
+  "file": "crates/ezsdr-acceptance/src/example_server.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server",
+  "filter": "f3_3_a_burst_through_the_squelch_reaches_the_capture_and_the_silence_before_it_is_an_omission",
+  "old": "vec![crate::squelch::implementation(), crate::responder::implementation()]",
+  "new": "vec![crate::responder::implementation()]"
+ },
+ {
+  "id": "P10F3-3",
+  "name": "F3: a block whose power equals the threshold opens the squelch",
+  "file": "crates/ezsdr-acceptance/src/squelch.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server",
+  "filter": "f3_2_noise_only_gives_no_output",
+  "old": "f64::from(re).powi(2) + f64::from(im).powi(2) > threshold",
+  "new": "f64::from(re).powi(2) + f64::from(im).powi(2) >= threshold"
+ },
+ {
+  "id": "P10F3-4",
+  "name": "F3: a block opens the squelch only when every sample is loud",
+  "file": "crates/ezsdr-acceptance/src/squelch.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server",
+  "filter": "f3_3_a_burst_through_the_squelch_reaches_the_capture_and_the_silence_before_it_is_an_omission",
+  "old": ".any(",
+  "new": ".all("
+ },
+ {
+  "id": "P10F3-5",
+  "name": "F3: the squelch never leaves a block out",
+  "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server",
+  "filter": "f3_2_noise_only_gives_no_output",
+  "old": "self.closed = (!open).then_some((first, first + i64::from(header.len)));",
+  "new": "self.closed = None;"
+ },
+ {
+  "id": "P10F3-6",
+  "name": "F3: the squelch uses the constant 0 as its threshold and ignores the Session's SetParameter",
+  "file": "crates/ezsdr-acceptance/src/squelch.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server",
+  "filter": "f3_2_a_threshold_set_through_the_session_moves_the_interval_the_squelch_passes",
+  "old": "power_threshold(params.value(THRESHOLD, header.first_sample_time)?)?",
+  "new": "power_threshold(&Value::from(0i64))?"
+ },
+ {
+  "id": "P10F3-7",
+  "name": "F3: a mid-block parameter update applies to the block it falls in (the threshold is read at the block's end)",
+  "filter": "f3_2_a_set_in_the_middle_of_a_block_takes_effect_at_the_next_block_boundary",
+  "old": "params.value(THRESHOLD, header.first_sample_time)?",
+  "new": "params.value(THRESHOLD, _until)?",
+  "file": "crates/ezsdr-acceptance/src/squelch.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server"
+ },
+ {
+  "id": "P10F3-8",
+  "name": "F3: the squelch drops the input carry, so loss is reported as an omission",
+  "filter": "sc_13_the_squelch_reports_the_loss_its_input_carries_never_an_omission",
+  "old": "consume_squelched(&block, carry, &self.out, open)",
+  "new": "consume_squelched(&block, ezsdr_kernel::stream::DropCarry::default(), &self.out, open)",
+  "file": "crates/ezsdr-acceptance/src/squelch.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "stream_clock"
+ },
+ {
+  "id": "P10F3-9",
+  "name": "F3: the squelch accepts a non-cf32 input at prepare",
+  "filter": "f3_2_an_input_that_is_not_cf32_is_refused_at_prepare",
+  "old": "rx.contract.as_str() != \"ezsdr.stream.cf32\"",
+  "new": "rx.contract.as_str() == \"never\"",
+  "file": "crates/ezsdr-acceptance/src/squelch.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server"
+ },
+ {
+  "id": "P10F3-10",
+  "name": "F3: the squelch's power ignores the imaginary part",
+  "filter": "f3_2_the_power_is_re_squared_plus_im_squared_against_a_fractional_threshold",
+  "old": "f64::from(re).powi(2) + f64::from(im).powi(2) > threshold",
+  "new": "f64::from(re).powi(2) > threshold",
+  "file": "crates/ezsdr-acceptance/src/squelch.rs",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server"
+ },
+ {
+  "id": "P10F4-1",
+  "name": "EA-17f: a timed-out request is not cancelled",
+  "file": "python/ezsdr/session.py",
+  "old": "            if result[\"index\"] is None:\n                return self._cancel(handle, start, timeout)",
+  "new": "            if result[\"index\"] is None:\n                handle._timed_out = timeout\n                return None, True",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_a_timed_out_request_that_never_started_is_cancelled_and_has_no_artifact"
+ },
+ {
+  "id": "P10F4-2",
+  "name": "EA-17f: after the cancel Python waits again",
+  "file": "python/ezsdr/session.py",
+  "old": "answers = [e for e in self.events(start)",
+  "new": "self._call({\"op\": \"wait_for\", \"kinds\": [CAPTURE_WRITTEN], \"from\": start, \"within\": self._duration(timeout)})\n        answers = [e for e in self.events(start)",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_after_a_cancel_python_does_not_wait_again"
+ },
+ {
+  "id": "P10F4-3",
+  "name": "EA-17f: the post-cancel scan skips the first event the wait did not read",
+  "file": "python/ezsdr/session.py",
+  "old": "answers = [e for e in self.events(start)",
+  "new": "answers = [e for e in self.events(start + 1)",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_the_post_cancel_scan_starts_at_the_outstanding_cursor_and_skips_foreign_events"
+ },
+ {
+  "id": "P10F4-4",
+  "name": "EA-17f: a request cut short by the cancel leaves its handle usable",
+  "file": "python/ezsdr/session.py",
+  "old": "if not missed and artifact.get(\"partial\"):\n                    handle._timed_out = timeout",
+  "new": "if False:\n                    handle._timed_out = timeout",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_a_timed_out_request_that_had_started_returns_the_partial_in_the_exception"
+ },
+ {
+  "id": "P10F4-5",
+  "name": "EA-17f: a capture that filled in the race is a timeout",
+  "file": "python/ezsdr/session.py",
+  "old": "return artifact, not missed and bool(artifact.get(\"partial\"))",
+  "new": "return artifact, True",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_a_request_filled_between_the_wait_and_the_cancel_returns_its_samples"
+ },
+ {
+  "id": "P10F4-6",
+  "name": "EA-17f: the timeout does not carry the partial artifact",
+  "file": "python/ezsdr/session.py",
+  "old": "                artifact,\n            )",
+  "new": "                None,\n            )",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_a_timed_out_request_that_had_started_returns_the_partial_in_the_exception"
+ },
+ {
+  "id": "P10F4-7",
+  "name": "EA-17f: a request the recorder refused before the cancel is a timeout",
+  "file": "python/ezsdr/session.py",
+  "old": "if missed:\n                    raise Rejected(entry, event)",
+  "new": "if False:\n                    raise Rejected(entry, event)",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_a_request_the_stop_discarded_is_rejected_at_the_cancel_too"
+ },
+ {
+  "id": "P10F4-8",
+  "name": "EA-17f: a handle of another Session is not refused",
+  "file": "python/ezsdr/session.py",
+  "old": "        if handle._session is not self:",
+  "new": "        if False:",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_a_handle_of_another_session_is_refused_before_waiting_or_cancelling"
+ },
+ {
+  "id": "P10F4-9",
+  "name": "EA-17f: a handle that timed out is used again",
+  "file": "python/ezsdr/session.py",
+  "old": "        if handle._timed_out is not None:",
+  "new": "        if False:",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_a_handle_is_dead_after_its_timeout"
+ },
+ {
+  "id": "P10F4-10",
+  "name": "EA-17f: pieces of a timeout of an unstarted request is not empty",
+  "file": "python/ezsdr/session.py",
+  "old": "        return [] if artifact is None else self._pieces(artifact, self._recorder_bps(handle.recorder))",
+  "new": "        return self._pieces(artifact, self._recorder_bps(handle.recorder))",
+  "python": "test_cancel.Pieces.test_out_pieces_an_unstarted_timeout_cancels_once_returns_empty_and_kills_the_handle"
+ },
+ {
+  "id": "P10F4-11",
+  "name": "EA-17f: an output that is not a radio stream has a default timeout",
+  "file": "python/ezsdr/session.py",
+  "old": "        if self._rx is None:\n            raise Error(f\"EA-17: output {self.name} is not a radio's receive stream",
+  "new": "        if False:\n            raise Error(f\"EA-17: output {self.name} is not a radio's receive stream",
+  "python": "test_cancel.OutputWidth.test_sdr_output_requires_a_timeout_unless_it_is_a_radio_receive_stream"
+ },
+ {
+  "id": "P10F4-12",
+  "name": "EA-17f: the width of a component's port is its name's, not its contract's",
+  "file": "python/ezsdr/session.py",
+  "old": "    if contract is None:\n        return _bytes_per_sample(port.get(\"port\", \"\"))\n",
+  "new": "    if True:\n        return _bytes_per_sample(port.get(\"port\", \"\"))\n",
+  "python": "test_cancel.OutputWidth.test_sdr_output_decodes_by_the_ports_contract"
+ },
+ {
+  "id": "P10F4-14",
+  "name": "EA-10: connect adds a version to the session_spec",
+  "file": "python/ezsdr/session.py",
+  "old": "        request[\"session_spec\"] = session_spec\n",
+  "new": "        request[\"session_spec\"] = {\"version\": 1, **session_spec}\n",
+  "python": "test_cancel.Connect.test_connect_does_not_add_a_version_and_refuses_bad_documents_before_a_server_starts"
+ },
+ {
+  "id": "P10F4-15",
+  "name": "EA-10: connect sends session_spec null when there is none",
+  "file": "python/ezsdr/session.py",
+  "old": "    if session_spec is not None:\n        request[\"session_spec\"] = session_spec",
+  "new": "    if True:\n        request[\"session_spec\"] = session_spec",
+  "python": "test_cancel.Connect.test_connect_session_spec_and_inputs_have_the_shape_of_run"
+ },
+ {
+  "id": "P10F4-16",
+  "name": "EA-10: connect sends a count, not the sizes, of the inputs",
+  "file": "python/ezsdr/session.py",
+  "old": "        request[\"inputs\"] = [len(data) for _, data in pairs]",
+  "new": "        request[\"inputs\"] = [len(pairs)]",
+  "python": "test_cancel.Connect.test_connect_session_spec_and_inputs_have_the_shape_of_run"
+ },
+ {
+  "id": "P10F4-17",
+  "name": "EA-10: connect starts the server before it tries the encoding",
+  "file": "python/ezsdr/session.py",
+  "old": "    encode_header(request, body)  # an argument that cannot be sent raises before a server is spawned (EA-10)\n",
+  "new": "",
+  "python": "test_cancel.Connect.test_connect_does_not_add_a_version_and_refuses_bad_documents_before_a_server_starts"
+ },
+ {
+  "id": "P10F4-18",
+  "name": "NX-3: the note is added to every RunEnded",
+  "file": "python/ezsdr/session.py",
+  "old": "if isinstance(error, RunEnded) and \"NX-3\" in str(",
+  "new": "if isinstance(error, RunEnded) and \"\" in str(",
+  "python": "test_cancel.Connect.test_run_ended_guidance_for_a_component_on_the_shipped_server"
+ },
+ {
+  "id": "P10F4-19",
+  "name": "EA-17f: the cancel's own HD-14 answer is not read (a Stop's partial or another actor's cancel is taken as ours)",
+  "file": "python/ezsdr/session.py",
+  "old": "missed = any(e.get(\"kind\") == REQUEST_REJECTED and e[\"payload\"][\"action\"] in ours for e in answers)",
+  "new": "missed = False",
+  "python": "test_cancel.CancelMissed.test_ea_17_a_stop_that_cut_the_started_request_short_before_the_cancel_is_a_capture_gap_and_leaves_the_handle"
+ },
+ {
+  "id": "P10F4-20",
+  "name": "EA-17f: a cancel the server does not admit is not refused",
+  "file": "python/ezsdr/session.py",
+  "old": "if (cancel.get(\"outcome\") or {}).get(\"kind\") != \"admitted\":\n            raise Rejected(cancel)",
+  "new": "if False:\n            raise Rejected(cancel)",
+  "python": "test_cancel.CancelMissed.test_ea_17_a_cancel_the_server_does_not_admit_is_rejected_and_the_handle_stays"
+ },
+ {
+  "id": "P10F4-21",
+  "name": "EA-17f: a handle of another output is used",
+  "file": "python/ezsdr/session.py",
+  "old": "if handle.recorder != recorder:",
+  "new": "if False:",
+  "python": "test_cancel.OutputWidth.test_ea_17_a_handle_of_another_output_is_refused_and_never_gets_a_default_timeout"
+ },
+ {
+  "id": "P10F4-23",
+  "name": "EA-17: the default timeout loses its second",
+  "file": "python/ezsdr/session.py",
+  "old": "return n / float(self._rx.sample_rate) + 1.0",
+  "new": "return n / float(self._rx.sample_rate)",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_the_default_timeout_is_still_n_over_rate_plus_one"
+ },
+ {
+  "id": "P10F4-24",
+  "name": "EA-17b: a radio output's capture reads status before the memory check",
+  "file": "python/ezsdr/session.py",
+  "old": "elif self._rx is None:\n            self._timeout(int(n), timeout)",
+  "new": "else:\n            self._timeout(int(n), timeout)",
+  "python": "test_cancel.OutputWidth.test_ea_17b_a_radio_output_capture_over_the_memory_sends_not_even_status"
+ },
+ {
+  "id": "P10F4-25",
+  "name": "EA-16: Output.pieces waits inside aligned",
+  "file": "python/ezsdr/session.py",
+  "old": "        self._session._refuse_inside_aligned(\"pieces\")\n",
+  "new": "",
+  "python": "test_cancel.Pieces.test_out_request_inside_aligned_takes_the_instant_and_every_call_that_waits_is_refused_before_any_frame"
+ },
+ {
+  "id": "P10F4-26",
+  "name": "EA-16: Output.result waits inside aligned",
+  "file": "python/ezsdr/session.py",
+  "old": "self._session._refuse_inside_aligned(\"result\")\n        self._session._owns(handle, self.name)",
+  "new": "self._session._owns(handle, self.name)",
+  "python": "test_cancel.Pieces.test_out_request_inside_aligned_takes_the_instant_and_every_call_that_waits_is_refused_before_any_frame"
+ },
+ {
+  "id": "P10F4-27",
+  "name": "EA-16: Output.capture waits inside aligned",
+  "file": "python/ezsdr/session.py",
+  "old": "self._session._refuse_inside_aligned(\"capture\")\n        if timeout is not None:",
+  "new": "if timeout is not None:",
+  "python": "test_cancel.Pieces.test_out_request_inside_aligned_takes_the_instant_and_every_call_that_waits_is_refused_before_any_frame"
+ },
+ {
+  "id": "P10F4-28",
+  "name": "EA-17: a Spec Run's reader takes a component port's width from its name",
+  "file": "python/ezsdr/session.py",
+  "old": "_port_width(body.get(\"graph\"), o[\"feed\"][\"port\"])",
+  "new": "_bytes_per_sample(o[\"feed\"][\"port\"][\"port\"])",
+  "python": "test_cancel.OutputWidth.test_ea_17_a_spec_runs_readers_and_the_sessions_read_a_components_port_by_its_contract"
+ },
+ {
+  "id": "P10F4-29",
+  "name": "EA-17: connect keeps the caller's session_spec, not the one it sent",
+  "file": "python/ezsdr/session.py",
+  "old": "session_spec = copy.deepcopy(session_spec)  # one value",
+  "new": "session_spec = session_spec  # one value",
+  "python": "test_cancel.OutputWidth.test_ea_17_a_session_spec_changed_while_connect_waits_changes_nothing"
  }
 ]

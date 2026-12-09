@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import unicodedata
 import weakref
 from contextlib import contextmanager
@@ -22,7 +23,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 
 import numpy as np
 
-from ._client import Connection, Error, ProtocolError, ServerError, encode_header
+from ._client import Connection, Error, ProtocolError, RunEnded, ServerError, encode_header
 
 CAPTURE_WRITTEN = "sink.CAPTURE_WRITTEN"
 REQUEST_REJECTED = "sink.REQUEST_REJECTED"
@@ -35,6 +36,11 @@ SC16_STEP = np.float32(1.0 / 32767.0)
 # What the server says when a device is held by another process, and the line `run` adds to that refusal (EA-16).
 CLAIM = "Failed to claim device"
 CLAIM_HINT = "an earlier RunResult or Session of this process may still be open"
+# What `connect` adds to a Run that ended because the server has no implementation of a component the `session_spec` names (NX-3, EA-10).
+NX3_HINT = (
+    "NX-3: the shipped ezsdr-server compiles in no component implementation; use a server that embeds the component's implementation "
+    "(a program built on ezsdr_server::run_process, as ezsdr-example-server) by naming it in EZSDR_SERVER or server="
+)
 
 
 class Rejected(Error):
@@ -54,7 +60,12 @@ class Rejected(Error):
 
 
 class CaptureTimeout(Error):
-    """No capture was written within the timeout, in Run time."""
+    """No capture was written within the timeout, in Run time (EA-17). The request was cancelled: ``artifact`` is ``None`` when it had not started, and
+    the ``ArtifactRef`` of what it had recorded (``partial``) when it had; ``Session.pieces(e.artifact)`` reads it. Its ``CaptureRequest`` is no longer usable."""
+
+    def __init__(self, message: str, artifact: Optional[dict] = None):
+        super().__init__(message)
+        self.artifact = artifact
 
 
 class CaptureGap(Error):
@@ -209,7 +220,7 @@ def _hides(artifact: dict) -> Optional[str]:
     maps = artifact.get("continuity", [])
     omitted = _omitted_clause(maps)
     if artifact.get("partial"):
-        return "is partial (cut short by a Stop or the Run's end)" + omitted
+        return "is partial (cut short by a Stop, a cancel or the Run's end)" + omitted
     if len({int(m["channels"]) for m in maps}) != 1:
         return "does not have one channel count" + omitted
     domains = {json.dumps(m["domain"], sort_keys=True) for m in maps}
@@ -234,14 +245,28 @@ def _bytes_per_sample(port: str) -> int:
     return SC16_BYTES if port.endswith("_sc16") else CF32_BYTES
 
 
-def _feed_ports(bindings: Iterable[Tuple[str, dict]]) -> Dict[str, str]:
-    """Output (or binding) name to the name of the port its ``feed`` leaves from (EA-9, EA-17)."""
-    return {name: item["feed"]["port"]["port"] for name, item in bindings if (item.get("feed") or {}).get("port")}
+def _port_contract(graph: Optional[dict], port: Optional[dict]) -> Optional[str]:
+    """The contract ``graph`` gives the component port ``port`` (``{component, port}``), or ``None`` when it names no such port (a radio's, say)."""
+    port = port or {}
+    descriptor = ((graph or {}).get("components") or {}).get(port.get("component")) or {}
+    return next((p.get("contract") for p in descriptor.get("ports", []) if p.get("name") == port.get("port")), None)
 
 
-def _spec_feeds(manifest: dict) -> Dict[str, str]:
-    """The feeds of the outputs of a Spec Run, from the Spec its Manifest holds (SB-22g: its profile has none)."""
-    return _feed_ports((o["id"], o) for o in manifest.get("spec", {}).get("body", {}).get("outputs", []))
+def _port_width(graph: Optional[dict], port: Optional[dict]) -> Optional[int]:
+    """The bytes per sample of what a feed leaving from ``port`` (``{component, port}``) carries (EA-17): by the contract ``graph`` (a Spec's graph, from ``connect``'s ``session_spec``
+    or a Spec Run's Manifest) gives the component's port (``ezsdr.stream.sc16`` 4, ``ezsdr.stream.cf32`` 8, another ``None``); a port the graph does not name (a radio's) by its
+    name. The one lookup of the Session's readers and of a Spec Run's."""
+    port = port or {}
+    contract = _port_contract(graph, port)
+    if contract is None:
+        return _bytes_per_sample(port.get("port", ""))
+    return {"ezsdr.stream.sc16": SC16_BYTES, "ezsdr.stream.cf32": CF32_BYTES}.get(contract)
+
+
+def _spec_widths(manifest: dict) -> Dict[str, Optional[int]]:
+    """The bytes per sample of each output of a Spec Run, from the Spec its Manifest holds (SB-22g: its profile has none)."""
+    body = manifest.get("spec", {}).get("body", {})
+    return {o["id"]: _port_width(body.get("graph"), o["feed"]["port"]) for o in body.get("outputs", []) if (o.get("feed") or {}).get("port")}
 
 
 def _identity(artifact: dict) -> Tuple[Any, Any, Any, str]:
@@ -261,10 +286,12 @@ def _output_of(manifest: dict, artifact: dict) -> str:
 
 def _manifest_bytes_per_sample(manifest: dict, output: str) -> int:
     """The bytes per sample of what ``output`` of a Spec Run wrote, by the port its feed leaves from in the Manifest's Spec (EA-17)."""
-    feeds = _spec_feeds(manifest)
-    if output not in feeds:
+    widths = _spec_widths(manifest)
+    if output not in widths:
         raise Error(f"EA-17: the Manifest's Spec has no feed for the output {output}, so its bytes per sample are not known")
-    return _bytes_per_sample(feeds[output])
+    if widths[output] is None:
+        raise Error(f"EA-17: the output {output} is fed from a port whose contract is not ezsdr.stream.cf32 or ezsdr.stream.sc16, so its bytes per sample are not known")
+    return widths[output]
 
 
 def _decode(buffer: Any, offset: int, n: int, channels: int, bps: int, into: Optional[np.ndarray] = None) -> np.ndarray:
@@ -510,13 +537,16 @@ class _Stream:
 class CaptureRequest:
     """A capture request the recorder has been sent and not yet answered (EA-17):
     ``Rx.request`` makes one, ``Rx.result`` waits for its samples. The recorder's answer
-    names the Action it answers, one of the entry's ``dispatched`` ids (HD-16)."""
+    names the Action it answers, one of the entry's ``dispatched`` ids (HD-16). It belongs to the Session that made it, and a timeout ends it (EA-17)."""
 
-    def __init__(self, recorder: str, n: int, start: int, entry: dict):
+    def __init__(self, recorder: str, n: int, start: int, entry: dict, session: Optional["Session"] = None):
         self.recorder = recorder
         self.n = n
         self.entry = entry
         self._start = start
+        self._session = session
+        # How long the wait that cancelled it was, once one did (EA-17): a handle that timed out is not used again.
+        self._timed_out: Optional[float] = None
 
 
 class Rx(_Stream):
@@ -591,18 +621,17 @@ class Rx(_Stream):
         index = first + max(0, math.ceil(Fraction(earliest - first, int(period)))) * int(period)
         return {"domain": start["domain"], "ticks": origin + math.ceil(index * per)}
 
+    def _output(self) -> "Output":
+        return Output(self._session, self._session._recorder(self._radio, self._number), self)
+
     def capture(self, n: int, at: Optional[dict] = None, timeout: Optional[float] = None, *, keep: bool = False) -> np.ndarray:
         """Captures ``n`` samples from this stream's recorder and returns them (EA-17).
         ``at`` is a ``TimePoint``; ``timeout`` is in seconds of Run time. The capture is held in the Session's
         memory and read once (``keep=False``); ``keep=True`` writes it to a file instead, which can be read again.
+        A request that is not answered within ``timeout`` is cancelled and ``CaptureTimeout`` raised (``result`` says what it carries).
         An exception that ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as
         ``close`` says."""
-        if self._session._aligned is not None:
-            raise Error("EA-16: capture waits, so it is refused inside aligned; use request, and result after the block")
-        if timeout is not None:
-            # Read before the request, which would otherwise be sent first (EA-16).
-            self._session._duration(timeout)
-        return self.result(self.request(n, at, keep=keep), timeout)
+        return self._output().capture(n, at, timeout, keep=keep)
 
     def request(self, n: int, at: Optional[dict] = None, *, keep: bool = False) -> CaptureRequest:
         """Asks the recorder for ``n`` samples and returns at once (EA-17). Requests are
@@ -610,48 +639,61 @@ class Rx(_Stream):
         requests made before the earlier ones are answered capture contiguous samples.
         Held in the Session's memory unless ``keep=True`` (a file); a capture that alone is more than the Session's
         ``capture_memory`` raises ``Error`` before anything is sent."""
-        recorder = self._session._recorder(self._radio, self._number)
-        if not keep:
-            # The stream's channels are fixed for the Run (EA-16): the check sends nothing, not even `status`.
-            self._session._fits_memory(int(n), len(self._members(self._session._connected_effective.get(self._radio, {}))), self._session._recorder_bps(recorder))
-        start = self._session._status()["events"]
-        action = {
-            "kind": "vocabulary",
-            "ns": "sink",
-            "verb": "capture" if keep else "capture_in_memory",
-            "target": Target.output(recorder),
-            "at": at if at is not None else self._session._aligned,
-            "params": {("sink.capture_samples" if keep else "sink.capture_in_memory_samples"): int(n)},
-        }
-        entry = _admitted(*self._session._submit(action))
-        return CaptureRequest(recorder, int(n), start, entry)
+        return self._output().request(n, at, keep=keep)
 
     def result(self, handle: CaptureRequest, timeout: Optional[float] = None) -> np.ndarray:
         """Waits, in Run time, for ``handle``'s capture and returns its samples (EA-17);
-        ``timeout`` defaults to ``n / rate + 1`` seconds. An exception that ends the call while it
-        waits (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
-        n, entry, start = handle.n, handle.entry, handle._start
-        if timeout is None:
-            timeout = n / float(self.sample_rate) + 1.0
-        dispatched = entry["outcome"]["dispatched"]
-        wait = {"within": self._session._duration(timeout)}
-        while True:
-            request = {"op": "wait_for", "kinds": [CAPTURE_WRITTEN, REQUEST_REJECTED], "from": start}
-            result, _ = self._session._call({**request, **wait})
-            if result["index"] is None:
-                raise CaptureTimeout(f"no capture of {n} samples was written within {timeout} s of Run time")
-            # Waiting again keeps the first wait's deadline (Review H, P2-5).
-            wait = {"until": result["horizon"]}
-            start = result["index"] + 1
-            event = result["event"]
-            # The answer names the Action it answers (HD-16).
-            if event["payload"].get("action") not in dispatched:
-                continue
-            if event["kind"] == REQUEST_REJECTED:
-                raise Rejected(entry, event)
-            artifact = event["payload"]["artifact"]
-            _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it
-            return self._session._read_capture(artifact, self._session._recorder_bps(handle.recorder))
+        ``timeout`` defaults to ``n / rate + 1`` seconds. A request not answered within it is cancelled and
+        ``CaptureTimeout`` raised: its ``artifact`` is ``None`` when the request had not started and what it had recorded (``partial``) when it had, and ``handle`` is no longer
+        usable (``Error``); to wait on, ``wait_for`` the capture's event instead. A capture that filled while it was being cancelled is returned. An exception that
+        ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
+        return self._output().result(handle, timeout)
+
+
+class Output:
+    """The captures of one output, a recorder (EA-17): ``request``, ``result``, ``capture`` and ``pieces``; ``Rx``'s are this, for its stream's recorder. An output
+    that is not a radio's receive stream has no rate to give a default timeout, so ``timeout`` is required for the calls that wait: ``Error`` before anything is sent."""
+
+    def __init__(self, session: "Session", name: str, rx: Optional[Rx]):
+        self._session = session
+        self.name = name
+        self._rx = rx
+
+    def _timeout(self, n: int, timeout: Optional[float]) -> float:
+        if timeout is not None:
+            return timeout
+        if self._rx is None:
+            raise Error(f"EA-17: output {self.name} is not a radio's receive stream, which has no rate to give a default timeout: pass timeout")
+        return n / float(self._rx.sample_rate) + 1.0
+
+    def request(self, n: int, at: Optional[dict] = None, *, keep: bool = False) -> CaptureRequest:
+        """Asks the recorder for ``n`` samples and returns at once, as ``Rx.request``."""
+        channels = None if self._rx is None else len(self._rx._members(self._session._connected_effective.get(self._rx._radio, {})))
+        return self._session._request(self.name, channels, n, at, keep)
+
+    def capture(self, n: int, at: Optional[dict] = None, timeout: Optional[float] = None, *, keep: bool = False) -> np.ndarray:
+        """Requests ``n`` samples and returns them, as ``Rx.capture``."""
+        self._session._refuse_inside_aligned("capture")
+        if timeout is not None:
+            # Read before the request, which would otherwise be sent first (EA-16).
+            self._session._duration(timeout)
+        elif self._rx is None:
+            self._timeout(int(n), timeout)  # the refusal, before anything is sent
+        return self.result(self.request(n, at, keep=keep), timeout)
+
+    def result(self, handle: CaptureRequest, timeout: Optional[float] = None) -> np.ndarray:
+        """Waits for ``handle``'s capture and returns its samples, as ``Rx.result``."""
+        self._session._refuse_inside_aligned("result")
+        self._session._owns(handle, self.name)
+        return self._session._result(handle, self._timeout(handle.n, timeout))
+
+    def pieces(self, handle: CaptureRequest, timeout: Optional[float] = None) -> List[Piece]:
+        """Waits like ``result`` (``timeout``, the cancel, a dead handle) and returns what the capture holds as ``Piece`` s with their times (EA-17): one piece when it is whole, split
+        at each gap, and ``[]`` when a request that had not started timed out. A request that had started and timed out returns the pieces of what it recorded, with no exception:
+        the pieces' samples add up to fewer than ``n`` then. A request the recorder refused is ``Rejected``."""
+        self._session._refuse_inside_aligned("pieces")
+        self._session._owns(handle, self.name)
+        return self._session._pieces_of(handle, self._timeout(handle.n, timeout))
 
 
 class Tx(_Stream):
@@ -917,8 +959,10 @@ class Session(_Readers):
     input and output, which ends the Session: later calls raise ``ProtocolError`` and ``close``
     sends no ``finish`` (EA-16)."""
 
-    def __init__(self, connection: Connection, connected: dict):
+    def __init__(self, connection: Connection, connected: dict, session_spec: Optional[dict] = None):
         self._connection = connection
+        # The graph `connect` was given, from which the width of a component's port is read (EA-17).
+        self._session_spec: Optional[dict] = session_spec  # `connect`'s snapshot, the one it sent
         self.run_id: str = connected["run"]
         self.dir: str = connected["dir"]
         self.profile: dict = connected["profile"]
@@ -967,12 +1011,140 @@ class Session(_Readers):
         """The bytes of capture memory the server holds for this Session, as ``connected`` returned them (EA-10b, EA-17b)."""
         return self._capture_memory
 
-    def _feeds(self) -> Dict[str, str]:
-        return _feed_ports(self._bindings.items())
+    def _port_contract(self, component: Any, port: Any) -> Optional[str]:
+        """The contract the ``session_spec`` gives ``component``'s port ``port``, or ``None`` when it names no such port (a radio's, say)."""
+        return _port_contract((self._session_spec or {}).get("graph"), {"component": component, "port": port})  # `output` tells a component's port from a radio's by it
+
+    def _feed_bps(self, recorder: str) -> Optional[int]:
+        """The bytes per sample of what ``recorder`` writes, or ``None`` when its feed is a component's port of a contract Python does not know (EA-17): a component's port
+        by its contract (``ezsdr.stream.sc16`` 4, ``ezsdr.stream.cf32`` 8), a radio's by its name (the sc16 view is 4, any other 8)."""
+        return _port_width((self._session_spec or {}).get("graph"), ((self._bindings.get(recorder) or {}).get("feed") or {}).get("port"))
 
     def _recorder_bps(self, recorder: str) -> int:
-        """The bytes per sample of what ``recorder`` writes: by the receive port its feed leaves from (EA-17)."""
-        return _bytes_per_sample(self._feeds().get(recorder, ""))
+        """The bytes per sample of what ``recorder`` writes (EA-17); the cf32 view's when the feed's contract is not known (``output`` refuses such a feed)."""
+        return self._feed_bps(recorder) or CF32_BYTES
+
+    def _refuse_inside_aligned(self, call: str) -> None:
+        """``Error`` before anything is sent when ``call`` waits (and so advances the Run past the block's instant, and may cancel) inside ``aligned`` (EA-16)."""
+        if self._aligned is not None:
+            raise Error(f"EA-16: {call} waits, so it is refused inside aligned; use request, and its result or pieces after the block")
+
+    def _owns(self, handle: CaptureRequest, recorder: str) -> None:
+        """``Error`` unless ``handle`` is this Session's, is of ``recorder`` and has not timed out (EA-17): before anything is waited for or sent."""
+        if handle._session is not self:
+            raise Error("EA-17: this request belongs to another Session; wait for it there")
+        if handle.recorder != recorder:
+            raise Error(f"EA-17: this request is of output {handle.recorder}, not {recorder}; wait for it on that output")
+        if handle._timed_out is not None:
+            raise Error(
+                f"EA-17: this request timed out after {handle._timed_out} s and was cancelled, so its handle is no longer usable; make a new request, "
+                f"or wait for a capture you do not cancel with sdr.wait_for([{CAPTURE_WRITTEN!r}], timeout)"
+            )
+
+    def _request(self, recorder: str, channels: Optional[int], n: int, at: Optional[dict], keep: bool) -> CaptureRequest:
+        """Sends the capture request of ``n`` samples to ``recorder`` (EA-17); ``channels`` is its stream's, when known, for the memory check."""
+        if not keep and channels is not None:
+            # The stream's channels are fixed for the Run (EA-16): the check sends nothing, not even `status`.
+            self._fits_memory(int(n), channels, self._recorder_bps(recorder))
+        start = self._status()["events"]
+        action = {
+            "kind": "vocabulary",
+            "ns": "sink",
+            "verb": "capture" if keep else "capture_in_memory",
+            "target": Target.output(recorder),
+            "at": at if at is not None else self._aligned,
+            "params": {("sink.capture_samples" if keep else "sink.capture_in_memory_samples"): int(n)},
+        }
+        entry = _admitted(*self._submit(action))
+        return CaptureRequest(recorder, int(n), start, entry, self)
+
+    def _await(self, handle: CaptureRequest, timeout: float) -> Tuple[Optional[dict], bool]:
+        """Waits for ``handle``'s answer: ``(artifact, False)`` for a capture that finished; ``Rejected`` for a request the recorder refused. After ``timeout`` seconds of Run
+        time the request is cancelled (``_cancel``) and the answer is ``(artifact or None, True)``, ``handle`` ended (EA-17)."""
+        entry, start = handle.entry, handle._start
+        dispatched = entry["outcome"]["dispatched"]
+        wait = {"within": self._duration(timeout)}
+        while True:
+            request = {"op": "wait_for", "kinds": [CAPTURE_WRITTEN, REQUEST_REJECTED], "from": start}
+            result, _ = self._call({**request, **wait})
+            if result["index"] is None:
+                return self._cancel(handle, start, timeout)
+            # Waiting again keeps the first wait's deadline (Review H, P2-5).
+            wait = {"until": result["horizon"]}
+            start = result["index"] + 1
+            event = result["event"]
+            # The answer names the Action it answers (HD-16).
+            if event["payload"].get("action") not in dispatched:
+                continue
+            if event["kind"] == REQUEST_REJECTED:
+                raise Rejected(entry, event)
+            return event["payload"]["artifact"], False
+
+    def _cancel(self, handle: CaptureRequest, start: int, timeout: float) -> Tuple[Optional[dict], bool]:
+        """Cancels ``handle``'s request once, after its wait ended with nothing, and reads its answer from ``start`` (the first event the wait did not read) on, without waiting
+        (EA-17): the Sink answers inside the ``submit`` (HD-11), so the answer is already delivered when it returns. A capture that filled before the cancel is ``(artifact,
+        False)``; the request's ``partial`` capture or its cancellation is ``(artifact or None, True)`` and ends the handle; the request's own refusal (a Stop's) is ``Rejected``."""
+        entry = handle.entry
+        dispatched = entry["outcome"]["dispatched"]
+        action = {"kind": "vocabulary", "ns": "sink", "verb": "cancel", "target": Target.output(handle.recorder), "at": None, "params": {"sink.request": dispatched[0]}}
+        cancel, _ = self._submit(action)
+        if (cancel.get("outcome") or {}).get("kind") != "admitted":
+            raise Rejected(cancel)
+        ours = cancel["outcome"].get("dispatched", [])
+        answers = [e for e in self.events(start) if (e.get("payload") or {}).get("action") in dispatched + ours]
+        # The Sink answers a cancel of a request it does not hold under the cancel's own id (HD-14): the request had left the queue before the cancel, so what it was
+        # answered with, whole or partial, is not the cancel's doing.
+        missed = any(e.get("kind") == REQUEST_REJECTED and e["payload"]["action"] in ours for e in answers)
+        for event in answers:
+            payload = event["payload"]
+            if payload["action"] not in dispatched:
+                continue
+            if event.get("kind") == CAPTURE_WRITTEN:
+                artifact = payload["artifact"]
+                if not missed and artifact.get("partial"):
+                    handle._timed_out = timeout
+                return artifact, not missed and bool(artifact.get("partial"))
+            if event.get("kind") == REQUEST_REJECTED:
+                if missed:
+                    raise Rejected(entry, event)
+                break
+        handle._timed_out = timeout
+        return None, True
+
+    def _result(self, handle: CaptureRequest, timeout: float) -> np.ndarray:
+        artifact, timed_out = self._await(handle, timeout)
+        if timed_out:
+            raise CaptureTimeout(
+                f"no capture of {handle.n} samples was written within {timeout} s of Run time; the request was cancelled"
+                + ("" if artifact is None else ", and what it had recorded is in the exception's artifact"),
+                artifact,
+            )
+        _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it
+        return self._read_capture(artifact, self._recorder_bps(handle.recorder))
+
+    def _pieces_of(self, handle: CaptureRequest, timeout: float) -> List[Piece]:
+        artifact, _ = self._await(handle, timeout)
+        return [] if artifact is None else self._pieces(artifact, self._recorder_bps(handle.recorder))
+
+    def output(self, name: str) -> "Output":
+        """The captures of the output ``name``, a recorder of the Session's profile with a ``feed`` (EA-17): a radio's receive stream, or a component's output port when
+        ``connect`` was given a ``session_spec``. ``Error`` before anything is sent when it is none of these, or when the port's contract is not ``ezsdr.stream.cf32``
+        or ``ezsdr.stream.sc16``."""
+        port = ((self._bindings.get(name) or {}).get("feed") or {}).get("port")
+        if not port:
+            raise Error(f"EA-17: {name} is no output of this Session's profile with a feed")
+        component, port_name = port.get("component"), port.get("port", "")
+        rx = None
+        if any(k.startswith("radio.") for k in self._connected_effective.get(component, {})):
+            found = re.fullmatch(r"rx(\d+)(?:_sc16)?", port_name)
+            if not found:
+                raise Error(f"EA-17: {name} is fed from {component}'s {port_name}, which is no receive stream")
+            rx = Rx(self, component, int(found[1]))
+        elif self._port_contract(component, port_name) is None:
+            raise Error(f"EA-17: {name} is fed from {component}'s {port_name}, which is neither a radio's receive port nor a port of the connect's session_spec")
+        if self._feed_bps(name) is None:
+            raise Error(f"EA-17: {name} is fed from a port of contract {self._port_contract(component, port_name)}, whose samples are not ezsdr.stream.cf32 or ezsdr.stream.sc16")
+        return Output(self, name, rx)
 
     def pieces(self, artifact: dict) -> List[Piece]:
         """A capture's runs without a gap, read once, as ``complex64`` whichever view its recorder is fed from (EA-17). A Session knows the view of what it
@@ -980,7 +1152,7 @@ class Session(_Readers):
         anything is sent for any other artifact."""
         bps = self._owners.get(_identity(artifact))
         if bps is None:
-            raise Error(f"EA-17: {artifact.get('id')}: no request and no child Run of this Session produced it, so its view is not known")
+            raise Error(f"EA-17: {artifact.get('id')}: no request and no child Run of this Session produced it, or its output is fed from a port whose contract is not ezsdr.stream.cf32 or ezsdr.stream.sc16, so its view is not known")
         return self._pieces(artifact, bps)
 
     def _fits_memory(self, n: int, channels: int, bps: int) -> None:
@@ -1019,8 +1191,8 @@ class Session(_Readers):
         """Within the block, ``tx.repeat``, ``rx.start`` and ``rx.request`` of every radio
         that are given no ``at`` take this one, so that what they start begins at the same
         instant (EA-16): ``with sdr.aligned(at): tx1.repeat(x1); tx2.repeat(x2);
-        r = rx1.request(n)``, then ``rx1.result(r)`` after it. ``capture``, which waits, is
-        refused inside the block: the Run's time would pass ``at`` before the calls after it."""
+        r = rx1.request(n)``, then ``rx1.result(r)`` after it. ``capture``, ``result`` and ``pieces``, which wait (``Rx`` and
+        ``Output``), are refused inside the block: the Run's time would pass ``at`` before the calls after it."""
         if self._aligned is not None:
             raise Error("EA-16: aligned blocks do not nest")
         self._aligned = at
@@ -1189,10 +1361,10 @@ class Session(_Readers):
         request, body = _run_request("run_child", spec, profile, inputs, duration)
         result, _ = self._call(request, body)
         entry = _admitted(result["entry"])
-        feeds = _spec_feeds(result["manifest"])
+        widths = _spec_widths(result["manifest"])
         for output, artifacts in result["manifest"].get("artifacts", {}).items():
-            for artifact in artifacts if output in feeds else []:
-                self._owners[_identity(artifact)] = _bytes_per_sample(feeds[output])
+            for artifact in artifacts if widths.get(output) else []:
+                self._owners[_identity(artifact)] = widths[output]
         return RunResult(self, entry, result["manifest"], result["path"])
 
     # -- the end
@@ -1387,6 +1559,8 @@ def connect(
     rx: Optional[Mapping[Union[int, str], Union[Stream, Sequence[int]]]] = None,
     tx: Optional[Mapping[Union[int, str], Union[Stream, Sequence[int]]]] = None,
     capture_memory: Optional[int] = None,
+    session_spec: Optional[dict] = None,
+    inputs: Iterable[Tuple[dict, bytes]] = (),
 ) -> Session:
     """Opens a Session (Vision §3): the server's default profile when ``profile`` is
     ``None``. The Session stands at T0, the instant its devices start. The server runs in a
@@ -1401,9 +1575,15 @@ def connect(
     is its whole channel set — a channel it leaves out is in no stream, and so is every channel
     of a direction left out (RM-30). ``sdr.rx_streams["main"]`` reaches a named stream.
 
+    ``session_spec`` is the Session's own graph, inputs, policies and extensions, a Spec's document shape as ``run`` takes it (EA-10): ``version`` is required and
+    is the caller's to write, and a component it names needs a server that embeds its implementation (the shipped one ends the Session at prepare, NX-3, which this
+    raises as ``RunEnded`` with a note saying so). ``inputs`` are the ``(reference, bytes)`` pairs the ``session_spec`` names, as ``run``'s. A document that cannot be
+    sent raises before the server starts. ``Session.output(name)`` reaches the recorder a component's port feeds.
+
     ``capture_memory`` is the bytes the Session holds of the captures ``capture`` and ``request`` take in memory
     (a positive ``int``; ``None`` is the server's, 1 GiB); ``sdr.capture_memory`` is the value in force (EA-10b, EA-16)."""
     request: Dict[str, Any] = {"op": "connect"}
+    session_spec = copy.deepcopy(session_spec)  # one value for the request and the Session: the caller's dict may change while the server answers (EA-17)
     if capture_memory is not None:
         if isinstance(capture_memory, (bool, np.bool_)) or not isinstance(capture_memory, (int, np.integer)) or not 0 < capture_memory < 2**64:
             raise Error(f"EA-16: capture_memory must be a positive int of bytes, not {capture_memory!r}")
@@ -1415,14 +1595,23 @@ def connect(
     if rx is not None or tx is not None:
         names: set = set()
         request["initial"] = {("radio" if radio is None else radio): {"rx": _stream_inits("rx", rx, names), "tx": _stream_inits("tx", tx, names)}}
-    connection = Connection(server, runs_dir)
     if profile is not None:
         request["profile"] = profile
     if lease is not None:
         request["lease"] = lease
+    if session_spec is not None:
+        request["session_spec"] = session_spec
+    pairs = list(inputs)
+    if pairs:
+        request["inputs"] = [len(data) for _, data in pairs]
+    body = b"".join(data for _, data in pairs)
+    encode_header(request, body)  # an argument that cannot be sent raises before a server is spawned (EA-10)
+    connection = Connection(server, runs_dir)
     try:
-        result, _ = connection.call(request)
-    except BaseException:
+        result, _ = connection.call(request, body)
+    except BaseException as error:
         connection.close()
+        if isinstance(error, RunEnded) and "NX-3" in str((error.termination or {}).get("reason", "")):
+            raise RunEnded(error.kind, f"{error.message}\n{NX3_HINT}", error.reply) from None
         raise
-    return Session(connection, result)
+    return Session(connection, result, session_spec)

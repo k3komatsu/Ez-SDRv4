@@ -1,0 +1,48 @@
+{
+  "about": "squelch.json: the component and the executor binding of the example embedding server's squelch (_squelch.py, gated_frames.py); the server names them, the examples only load them.",
+  "threshold_key": "ext.ezsdr.exec.native.squelch.threshold",
+  "executor_binding": {
+    "module": {
+      "id": "ezsdr.exec.native",
+      "version": {
+        "major": 1,
+        "minor": 0,
+        "patch": 0
+      }
+    },
+    "selector": {}
+  },
+  "component": {
+    "id": "sq",
+    "kind": "reactor",
+    "ports": [
+      {
+        "name": "rx",
+        "direction": "in",
+        "contract": "ezsdr.stream.cf32"
+      },
+      {
+        "name": "out",
+        "direction": "out",
+        "contract": "ezsdr.stream.cf32"
+      }
+    ],
+    "params": [
+      {
+        "key": "ext.ezsdr.exec.native.squelch.threshold",
+        "schema": {},
+        "default": null,
+        "update_class": "block_boundary"
+      }
+    ],
+    "timing": {},
+    "requires": {
+      "executor_kind": "ezsdr.exec.native"
+    },
+    "impl": {
+      "kind": "ezsdr.impl.native",
+      "id": "ezsdr.acceptance.squelch",
+      "hash": "sha256:5caf9df4644c78f3aca251e23f70cd3791a0818ebbdce3435bb84b71fee101d8"
+    }
+  }
+}

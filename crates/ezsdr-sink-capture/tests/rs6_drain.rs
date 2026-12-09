@@ -13,17 +13,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration as Wall;
 
 use ezsdr_kernel::binding::AdmissionCheckRegistry;
-use ezsdr_kernel::coordinator::start_spec_run;
-use ezsdr_kernel::event::EventKind;
+use ezsdr_kernel::coordinator::{connect_session_spec, start_spec_run};
+use ezsdr_kernel::event::{EventKind, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
 use ezsdr_kernel::module_api::{Endpoint, Factories, ModuleError, PrepareContext, Sink, SinkDescriptor, StepOutcome, StopMode};
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
-use ezsdr_kernel::run::{CleanupMode, RunState, StopCause, Termination};
+use ezsdr_kernel::run::{CleanupMode, Lease, RunState, Stage, StopCause, Termination};
+use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::stream::{BackPressure, BlockRef, ContinuityMap, DataLink, DropCarry, Gap, GapCause, PublishOutcome, Segment};
 use ezsdr_kernel::time::TimePoint;
-use support::{Probe, TestLinkModule, ThreadedProvider, mref, paced, provider};
+use support::start_window::{Gate, OpenOnDrop, gate, infra, open, wait};
+use support::{FinishChecked, Probe, TestLinkModule, ThreadedProvider, mref, paced, provider};
 
 const CAPACITY: u32 = 20_000;
 const BLOCK: u32 = 8;
@@ -101,6 +103,8 @@ struct GatedSink {
     allow: u64,
     counts: Counts,
     carry: Option<DropCarry>,
+    /// The data thread's first step waits here (KC-21a: a step that does not return).
+    hold: Option<Gate>,
 }
 
 impl Sink for GatedSink {
@@ -126,6 +130,9 @@ impl Sink for GatedSink {
     }
 
     fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> {
+        if let Some(hold) = &self.hold {
+            wait(hold);
+        }
         self.inner.step(until)
     }
 
@@ -141,6 +148,11 @@ impl Sink for GatedSink {
 
 /// A device-paced Run of `radio` feeding the capture Sink `rec` through a 20 000-block link.
 fn start(probe: &Probe, radio: ThreadedProvider, allow: u64, carry: Option<DropCarry>, dir: &std::path::Path) -> (ezsdr_kernel::coordinator::RunHandle, Counts) {
+    start_with(probe, radio, allow, carry, dir, None)
+}
+
+/// As [`start`]; with a `hold`, a Session instead of a Spec Run, whose Sink's first step waits for the gate.
+fn start_with(probe: &Probe, radio: ThreadedProvider, allow: u64, carry: Option<DropCarry>, dir: &std::path::Path, hold: Option<Gate>) -> (ezsdr_kernel::coordinator::RunHandle, Counts) {
     let (mut spec, mut profile) = support::output_docs(CAPACITY);
     spec["requirements"]["vocabularies"] = serde_json::json!([{ "id": "test", "major": 1 }, { "id": "sink", "major": 1 }]);
     spec["outputs"][0]["kind"] = "sink.capture".into();
@@ -159,9 +171,16 @@ fn start(probe: &Probe, radio: ThreadedProvider, allow: u64, carry: Option<DropC
         allow,
         counts: counts.clone(),
         carry,
+        hold: hold.clone(),
     };
     assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(sink));
     assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(probe)));
+    if hold.is_some() {
+        // A recorder with a `feed` is the Session's output (EA-10); no Spec output names it.
+        profile["bindings"]["rec"]["feed"] = spec["outputs"][0]["feed"].clone();
+        let session_spec = serde_json::json!({ "version": 1, "graph": { "components": {} } });
+        return (connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly, Lease::attached()).expect("the Session connects"), counts);
+    }
     (start_spec_run(&spec, &profile, assembly).expect("the Run starts"), counts)
 }
 
@@ -240,4 +259,40 @@ fn hd_11_an_abort_leaves_the_backlog_unread() {
         artifact.continuity,
         [ContinuityMap { domain: map.domain, channels: 1, valid: vec![vec![Segment { start: map.first, len }]], gaps: vec![gap], channel_gaps: vec![], first: map.first, end }]
     );
+}
+
+#[test]
+fn kc_21a_a_blocked_data_thread_fails_a_capture_cancel_submit() {
+    // F1-19, KC-21a, HD-11: `sink.cancel` is a submit like any Sink verb, so while the data thread is held in the capture Sink's step the wait for the Sink's Action ends in
+    // `Failed { run }`, whatever the cancel would have answered; a client that cancels a timed-out request on a stuck Run gets `ended`, never a hang. The real 5 s is the Run's
+    // own: the test waits for its consequence (the Provider's stop) as a condition and asserts no elapsed time.
+    let dir = TempDir::new("blocked-cancel");
+    let probe = Probe::new();
+    let hold = gate();
+    let _open = OpenOnDrop(hold.clone());
+    let radio = ThreadedProvider::new("radio", "radio", &probe).publishing(BLOCK, Wall::from_millis(5));
+    let (mut run, _) = start_with(&probe, radio, u64::MAX, None, &dir.0, Some(hold.clone()));
+    assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
+    let cancel = SessionAction::Vocabulary {
+        ns: support::ns("sink"),
+        verb: Ident::parse("cancel").unwrap(),
+        target: Target::Output { output: Ident::parse("rec").unwrap() },
+        at: None,
+        params: [(ezsdr_kernel::spec::Key::parse("sink.request").unwrap(), 1_i64.into())].into_iter().collect(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let entry = run.submit(cancel, None);
+        let _ = tx.send(entry);
+        run
+    });
+    assert!(probe.wait_for("radio:stop", Wall::from_secs(60)), "{}", infra("the Run did not abort within 60 s"));
+    assert!(rx.try_recv().is_err(), "`submit` returned while the Sink's step was held: cleanup joins the data thread (KC-46c)");
+    open(&hold);
+    let entry = rx.recv_timeout(Wall::from_secs(10)).unwrap_or_else(|_| panic!("{}", infra("`submit` did not return within 10 s of the hold's opening"))).unwrap();
+    let Outcome::Admitted { dispatched, .. } = entry.outcome else { panic!("{entry:?}") };
+    let manifest = worker.join().unwrap().finish_checked();
+    let Termination::Failed { stage: Stage::Run, reason } = &manifest.termination.reason else { panic!("{:?}", manifest.termination.reason) };
+    assert!(reason.starts_with("KC-21a: rec did not finish its Actions within 5000 ms"), "{reason}");
+    assert_eq!(manifest.termination.undelivered, dispatched, "the cancel the Sink never took");
 }

@@ -51,11 +51,16 @@ fn hd_06_vocabulary() {
     assert_eq!(kinds.get(&written.kind), Some(written));
     // RS-14, RS-52 (pre-freeze item 3): the verb names its key and states no class;
     // the class comes from the key's own declaration at admission.
-    assert_eq!(descriptor.verbs.len(), 2);
+    assert_eq!(descriptor.verbs.len(), 3);
     for (verb, (name, expected)) in descriptor.verbs.iter().zip([("capture", "sink.capture_samples"), ("capture_in_memory", "sink.capture_in_memory_samples")]) {
         assert_eq!(verb.verb.as_str(), name);
         assert!(matches!(&verb.compiles_to, CompileRule::UpdateParameter { key } if key.as_str() == expected));
     }
+    // HD-6, HD-11 (Phase 10 stage F): `cancel` is a Command, not an update of a key, so it names no key and no update class.
+    let cancel = &descriptor.verbs[2];
+    assert_eq!(cancel.verb.as_str(), "cancel");
+    assert!(matches!(&cancel.compiles_to, CompileRule::Command {}));
+    assert_eq!(ezsdr_sink::CANCEL_REQUEST, "sink.request");
 }
 
 /// What one dispatched Action carried, as the Sink read it (MA-14).

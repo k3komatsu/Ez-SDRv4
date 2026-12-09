@@ -10,6 +10,8 @@
 pub mod catalogue;
 mod initial;
 mod keeper;
+mod process;
+pub use process::run_process;
 pub mod protocol;
 
 mod transport;
@@ -220,15 +222,15 @@ impl Server {
                 _ => fail(ErrorKind::Protocol, "EA-3: the first request must be hello").exiting(),
             };
         }
-        let needs_body = matches!(request, Request::Submit { .. } | Request::RunChild { .. } | Request::Run { .. });
+        let needs_body = matches!(request, Request::Submit { .. } | Request::RunChild { .. } | Request::Run { .. } | Request::Connect { .. });
         if !needs_body && !body.is_empty() {
             return fail(ErrorKind::Protocol, "EA-4: this request carries no body");
         }
         match request {
             Request::Hello { .. } => fail(ErrorKind::Protocol, "EA-4: hello was already said"),
-            Request::Connect { profile, lease, initial, capture_memory_bytes } => match self.order_error() {
+            Request::Connect { profile, lease, initial, capture_memory_bytes, session_spec, inputs } => match self.order_error() {
                 Some(refused) => refused,
-                None => ends_on_error(self.connect(profile, lease, initial, capture_memory_bytes)),
+                None => ends_on_error(self.connect(profile, lease, initial, capture_memory_bytes, session_spec, (inputs, body))),
             },
             Request::Run { spec, profile, inputs, duration_ns } => match self.order_error() {
                 Some(refused) => refused,
@@ -306,12 +308,30 @@ impl Server {
         }
     }
 
-    fn connect(&mut self, profile: Option<serde_json::Value>, lease: Option<Lease>, initial: Option<BTreeMap<String, protocol::ResourceInit>>, capture_memory_bytes: Option<u64>) -> Handled {
+    fn connect(
+        &mut self,
+        profile: Option<serde_json::Value>,
+        lease: Option<Lease>,
+        initial: Option<BTreeMap<String, protocol::ResourceInit>>,
+        capture_memory_bytes: Option<u64>,
+        session_spec: Option<serde_json::Value>,
+        (sizes, body): (Vec<u64>, Vec<u8>),
+    ) -> Handled {
         // Read first: whatever comes after (the documents, the directory, the open) is the time in which the input can end (`abandoned`).
         let ended_before = self.input_ended();
         if lease.as_ref().is_some_and(|lease| matches!(lease.mode, LeaseMode::Detached { .. })) {
             return fail(ErrorKind::Refused, "EA-10: this server ends its Session when its input ends (EA-15), so nothing could adopt a Detached Lease");
         }
+        // EA-10: what the request's own documents answer comes before the directory is made and any device opens: the `session_spec` parses and the inputs' sizes add up to the body.
+        if let Some(document) = &session_spec {
+            if let Err(error) = ezsdr_kernel::session::SessionSpec::from_json(document) {
+                return fail(ErrorKind::Refused, error.to_string());
+            }
+        }
+        let inputs = match split_inputs(sizes, &body) {
+            Ok(inputs) => inputs,
+            Err(refused) => return *refused,
+        };
         let dir = match self.session_dir() {
             Ok(dir) => dir,
             Err(error) => return fail(session_dir_error_kind(&error), format!("EA-8: {error}")),
@@ -333,7 +353,7 @@ impl Server {
         // EA-10: the Session's capture memory; it allocates nothing until a Sink accepts an in-memory request (HD-17c).
         let capture_memory_bytes = capture_memory_bytes.unwrap_or(DEFAULT_CAPTURE_MEMORY_BYTES);
         let store = CaptureStore::new(capture_memory_bytes);
-        let mut assembly = match assemble(&profile, BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)) {
+        let mut assembly = match assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)) {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
@@ -343,7 +363,7 @@ impl Server {
         }
         let clocks = assembly.clocks.clone();
         let device_paced = assembly.authority.descriptor().pacing == Pacing::Device;
-        let mut run = match coordinator::connect(&profile, &requests, assembly, lease.unwrap_or_default()) {
+        let mut run = match coordinator::connect_session_spec(&profile, &requests, session_spec.as_ref(), assembly, lease.unwrap_or_default()) {
             Ok(run) => run,
             Err(error) => return fail(ErrorKind::Refused, error.to_string()),
         };
@@ -419,7 +439,11 @@ impl Server {
         if let Err(refused) = require_an_end(&spec, duration_ns, "a child Run") {
             return *refused;
         }
-        let profile = profile.unwrap_or_else(|| without_feeds(&live.profile));
+        let profile = profile.unwrap_or_else(|| {
+            // RS-25a: the Kernel's rule for a child's default profile: the Session's, minus the feeds, the Islands, their executors and the component links they place.
+            let parsed = BindingProfile::from_json(&live.profile).expect("the Session's profile parsed at connect");
+            serde_json::to_value(parsed.for_child_run()).expect("a profile serializes")
+        });
         // A device-paced Session's child would open the device again (EA-14, KG-12).
         let assembled = if live.device_paced {
             Ok(catalogue::empty_assembly())
@@ -839,7 +863,7 @@ fn schedules_a_stop(spec: &serde_json::Value) -> bool {
     spec["schedule"].as_array().is_some_and(|entries| entries.iter().any(|entry| entry["action"]["kind"] == "stop" && entry["action"].get("target").is_none_or(serde_json::Value::is_null)))
 }
 
-/// The Session's profile with every `feed` removed: a child's profile (EA-14).
+/// The profile with every `feed` removed: a top-level `run`'s default profile (EA-14a). A child's is `BindingProfile::for_child_run` (EA-14, RS-25a).
 pub fn without_feeds(profile: &serde_json::Value) -> serde_json::Value {
     let mut child = profile.clone();
     if let Some(bindings) = child["bindings"].as_object_mut() {

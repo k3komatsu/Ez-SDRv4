@@ -18,6 +18,10 @@ pub const VOCABULARY: &str = "sink";
 pub const CAPTURE_SAMPLES: &str = "sink.capture_samples";
 /// The sample-count key requested by the `capture_in_memory` verb (HD-6a).
 pub const CAPTURE_IN_MEMORY_SAMPLES: &str = "sink.capture_in_memory_samples";
+/// The verb that cancels one queued or recording capture request (HD-6, HD-11).
+pub const CANCEL_VERB: &str = "cancel";
+/// The `cancel` verb's one parameter: the ActionId of the request it cancels (HD-6).
+pub const CANCEL_REQUEST: &str = "sink.request";
 /// The kind of artifact written by the capture Sink (HD-6).
 pub const CAPTURE_ARTIFACT_KIND: &str = "sink.capture";
 /// The event kind emitted when a capture request cannot be served (HD-14).
@@ -64,6 +68,7 @@ pub fn vocabulary() -> VocabularyDescriptor {
                 // update class comes from that key's own declaration at admission.
                 compiles_to: CompileRule::UpdateParameter { key: Key::parse(key).expect("a valid Sink key") },
             })
+            .chain(std::iter::once(VerbDecl { verb: Ident::parse(CANCEL_VERB).expect("a valid Session verb"), compiles_to: CompileRule::Command {} }))
             .collect(),
         checks: Vec::new(),
     }

@@ -183,13 +183,13 @@
  },
  {
   "id": "F19",
-  "name": "EA-14 the derived child profile keeps feed",
+  "name": "EA-14a a top-level run's default profile keeps its feed",
   "file": "crates/ezsdr-server/src/lib.rs",
   "old": "                binding.remove(\"feed\");",
   "new": "                let _ = &binding;",
-  "crate": "ezsdr-server",
-  "test_bin": "protocol",
-  "filter": "ea_14_run_child"
+  "crate": "ezsdr-acceptance",
+  "test_bin": "component_actions",
+  "filter": "a_child_run_uses_for_child_run_and_a_top_level_run_keeps_the_graph_placements"
  },
  {
   "id": "F20",
@@ -321,8 +321,8 @@
   "id": "P07",
   "name": "EA-16 a capture timeout is not raised",
   "file": "python/ezsdr/session.py",
-  "old": "            if result[\"index\"] is None:\n                raise CaptureTimeout(",
-  "new": "            if result[\"index\"] is None and False:\n                raise CaptureTimeout(",
+  "old": "        if timed_out:\n            raise CaptureTimeout(",
+  "new": "        if timed_out and False:\n            raise CaptureTimeout(",
   "python": "test_easy_api.EasyApi.test_ea_16_errors"
  },
  {
@@ -523,7 +523,7 @@
   "id": "P13",
   "name": "EA-17 capture drops at",
   "file": "python/ezsdr/session.py",
-  "old": "            \"at\": at if at is not None else self._session._aligned,\n            \"params\": {(\"sink.capture_samples\"",
+  "old": "            \"at\": at if at is not None else self._aligned,\n            \"params\": {(\"sink.capture_samples\"",
   "new": "            \"at\": None,\n            \"params\": {(\"sink.capture_samples\"",
   "python": "test_easy_api.EasyApi.test_ea_17_capture_at_an_instant"
  },

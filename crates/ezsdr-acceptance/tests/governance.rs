@@ -213,8 +213,8 @@ fn po_11_no_hashmap_and_no_wall_clock_in_simulation_code() {
     // The stdio server's input thread reads no clock and only reports the client's departure
     // (KC-36, EA-15); the Simulation end instant it causes is recorded in `termination.at` (#89).
     let input = root.join("crates/ezsdr-server/src/transport.rs");
-    // The binary's fail-stop timer (EA-15, A1) is a wall-clock thread by definition; it runs after the input ended.
-    let backstop = root.join("crates/ezsdr-server/src/main.rs");
+    // The process's fail-stop timer (`run_process`, EA-15, A1) is a wall-clock thread by definition; it runs after the input ended.
+    let backstop = root.join("crates/ezsdr-server/src/process.rs");
     // The capture store's refill thread (HD-17c): this file reads no clock and holds no map, and no record depends on when the thread runs (HD-17).
     // `store/seam.rs` (a timed wait, feature `test-support` only) is not in a default build.
     let refill = root.join("crates/ezsdr-sink-capture/src/store/refill.rs");
@@ -225,7 +225,7 @@ fn po_11_no_hashmap_and_no_wall_clock_in_simulation_code() {
     // stops keeping, recorded in `kept`, `not_kept` and a cleanup failure), `state.rs` (KC-21a's bounded wait of a device-paced Run) and `store/seam.rs` (feature `test-support` only, not in a default build).
     let timed_waits = [root.join("crates/ezsdr-kernel/src/coordinator/keep.rs"), root.join("crates/ezsdr-kernel/src/coordinator/state.rs"), root.join("crates/ezsdr-sink-capture/src/store/seam.rs")];
     for source_root in source_roots {
-        for file in rust_files(&source_root).into_iter().filter(|file| *file != paced && *file != input && *file != backstop && *file != refill) {
+        for file in rust_files(&source_root).into_iter().filter(|file| *file != paced && *file != input && *file != refill) {
             let source = fs::read_to_string(&file).unwrap();
             for (line_number, line) in source.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or_default();
@@ -233,7 +233,8 @@ fn po_11_no_hashmap_and_no_wall_clock_in_simulation_code() {
                     if forbidden == "wait_timeout" && timed_waits.contains(&file) {
                         continue;
                     }
-                    if forbidden == "thread::Builder" && file == keeper {
+                    // `process.rs` is exempt from `thread::Builder` only: the Backstop's timer thread.
+                    if forbidden == "thread::Builder" && (file == keeper || file == backstop) {
                         continue;
                     }
                     assert!(!code.contains(forbidden), "{}:{} contains {forbidden}", file.display(), line_number + 1);
@@ -404,7 +405,7 @@ fn at_pattern(toks: &[Tok], i: usize, pattern: &[&str]) -> bool {
 }
 
 /// Files of `ezsdr-acceptance`'s tests that create no FakeDevice Run: Mock or stepped Runs, a Provider-direct rig, or this scan.
-const ACCEPTANCE_EXEMPT: [&str; 13] = [
+const ACCEPTANCE_EXEMPT: [&str; 15] = [
     "v58.rs",
     "v61.rs",
     "reactive.rs",
@@ -418,6 +419,8 @@ const ACCEPTANCE_EXEMPT: [&str; 13] = [
     "governance.rs",
     "stream_clock.rs",
     "generated_waveforms.rs",
+    "sink_seam.rs",
+    "example_server.rs",
 ];
 const ACCEPTANCE_EXEMPT_DIRS: [&str; 2] = ["support/", "oracle/"];
 

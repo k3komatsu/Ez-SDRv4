@@ -8,6 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "ezsdr-example-server"
+path = "src/bin/ezsdr-example-server.rs"
+
 [dependencies]
 ezsdr-kernel = { path = "../ezsdr-kernel" }
 ezsdr-radio = { path = "../ezsdr-radio" }

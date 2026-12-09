@@ -138,7 +138,7 @@ impl BindingProfile {
         serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-21: {e}") })
     }
 
-    /// The Kernel's rule for the profile of a child Run of a Session whose profile this is (EA-14; the server adopts it in stage F): the
+    /// The Kernel's rule for the profile of a child Run of a Session whose profile this is (EA-14: the server's `run_child` applies it): the
     /// Session's, minus what only the Session's own Run uses. Every output `feed` goes (the child's Spec declares its own outputs), and so
     /// does every Island, with the binding of an Island's `executor`, every link placement that names a component an Island placed, at
     /// either end, and every `ezsdr.arm_order` entry that names an Island's fragment at either end, whatever its other end. Everything

@@ -156,11 +156,16 @@ type Order = Arc<Mutex<Vec<String>>>;
 /// The Rig's Action queue. `log` records every `recv()` as (it returned an Action, receives on the Sink's link so far), the
 /// Kernel's acknowledgement of an Action being the `recv()` after it (HD-11, KC-21a).
 #[derive(Default)]
-struct ActionQueue(Mutex<VecDeque<Action>>, std::sync::atomic::AtomicU64, Mutex<Vec<(bool, u64)>>, Arc<AtomicU64>, Order);
+struct ActionQueue(Mutex<VecDeque<(Action, bool)>>, std::sync::atomic::AtomicU64, Mutex<Vec<(bool, u64)>>, Arc<AtomicU64>, Order);
 
 impl ActionQueue {
     fn push(&self, action: Action) {
-        self.0.lock().expect("action lock").push_back(action);
+        self.0.lock().expect("action lock").push_back((action, false));
+    }
+
+    /// An Action the Kernel chose the instant of because its Session action had no `at` (RS-19): `Dispatched.untimed`.
+    fn push_untimed(&self, action: Action) {
+        self.0.lock().expect("action lock").push_back((action, true));
     }
 }
 
@@ -168,7 +173,11 @@ impl ActionReceiver for ActionQueue {
     /// Ids count from 1, as the Kernel's do (KC-24).
     fn recv(&self) -> Option<ezsdr_kernel::module_api::Dispatched> {
         let id = || ActionId(self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
-        let next = self.0.lock().expect("action lock").pop_front().map(|action| ezsdr_kernel::module_api::Dispatched::new(id(), action, None));
+        let next = self.0.lock().expect("action lock").pop_front().map(|(action, untimed)| {
+            let mut dispatched = ezsdr_kernel::module_api::Dispatched::new(id(), action, None);
+            dispatched.untimed = untimed;
+            dispatched
+        });
         let receives = self.3.load(Ordering::SeqCst);
         self.2.lock().expect("log lock").push((next.is_some(), receives));
         self.4.lock().expect("order lock").push(format!("{}@{receives}", if next.is_some() { "action" } else { "ack" }));
@@ -3014,4 +3023,631 @@ fn hd_11_the_cleanup_loop_drains_a_bounded_sink_completely() {
         assert!(got[0].partial, "the request is larger than the data");
         same_record(&got, &unbounded_reference(&format!("hd11-s5b-ref-{capacity}-{queued}"), params, &blocks));
     }
+}
+
+// ---- Stage F1: sink.cancel and the seam between queued captures (HD-10, HD-11, HD-14; Phase 10 stage F) ----------------
+
+fn cancel(request: i64) -> Action {
+    Action::Command { target: Target::Output { output: ident("rec") }, verb: ident("cancel"), params: BTreeMap::from([(key("sink.request"), Value::from(request))]), at: None }
+}
+
+fn cancel_at(request: i64, at: Option<AbsoluteDeadline>) -> Action {
+    Action::Command { target: Target::Output { output: ident("rec") }, verb: ident("cancel"), params: BTreeMap::from([(key("sink.request"), Value::from(request))]), at }
+}
+
+/// The first sample tick of an artifact's first map.
+fn first_tick(artifact: &ArtifactRef) -> i64 {
+    let map = &artifact.continuity[0];
+    map.first.ticks_in(map.domain).unwrap()
+}
+
+/// Every answer the Sink emitted since the last call, as (kind, the Action it answers, the reason of a rejection).
+fn answers(rig: &Rig) -> Vec<(String, u64, String)> {
+    let drained = rig.env.events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+    drained
+        .into_iter()
+        .map(|event| {
+            let action = event.payload["action"].as_u64().unwrap_or(0);
+            let reason = event.payload["reason"].as_str().unwrap_or("").to_owned();
+            (event.kind.as_str().to_owned(), action, reason)
+        })
+        .collect()
+}
+
+fn rejected(list: &[(String, u64, String)]) -> Vec<(u64, String)> {
+    list.iter().filter(|(kind, _, _)| kind == REQUEST_REJECTED).map(|(_, action, reason)| (*action, reason.clone())).collect()
+}
+
+fn gaps(artifact: &ArtifactRef) -> Vec<(i64, u64, Option<u64>, ezsdr_kernel::stream::GapCause, u32)> {
+    artifact.continuity.iter().flat_map(|map| map.gaps.iter().map(|g| (g.start.ticks_in(map.domain).unwrap(), g.len, g.lost, g.cause, g.link_dropped))).collect()
+}
+
+fn at_tick(rig: &Rig, tick: i64) -> Option<AbsoluteDeadline> {
+    Some(AbsoluteDeadline::new(TimePoint::new(rig.env.sample_clock, tick)))
+}
+
+#[test]
+fn f1_1_cancel_of_an_unstarted_front_answers_its_own_id_and_the_next_request_takes_the_first_sample() {
+    let mut rig = Rig::new("f1-1", BTreeMap::new());
+    let at = at_tick(&rig, 1_000);
+    rig.env.actions.push(request(Value::from(5), at)); // 1, in the future: never starts
+    rig.env.actions.push(request(Value::from(3), None)); // 2
+    rig.push_ramp(0, 10);
+    rig.step().unwrap();
+    rig.env.actions.push_untimed(cancel(1)); // 3
+    rig.push_ramp(10, 10);
+    rig.step().unwrap();
+    let list = answers(&rig);
+    assert_eq!(rejected(&list).iter().map(|(a, _)| *a).collect::<Vec<_>>(), [1], "the cancelled request is answered under its own id: {list:?}");
+    assert!(rejected(&list)[0].1.contains("cancel"), "{list:?}");
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["capture_2"]);
+    assert_ramp(&artifacts[0], 10, 3);
+}
+
+#[test]
+fn f1_2_cancel_of_a_queued_non_front_request_leaves_the_front_alone() {
+    let mut rig = Rig::new("f1-2", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(4), None)); // 1
+    rig.env.actions.push(request(Value::from(2), None)); // 2
+    rig.env.actions.push(request(Value::from(2), None)); // 3
+    rig.push_ramp(0, 2);
+    rig.step().unwrap();
+    rig.env.actions.push_untimed(cancel(3)); // 4
+    rig.push_ramp(2, 20);
+    rig.step().unwrap();
+    let list = answers(&rig);
+    assert_eq!(rejected(&list).iter().map(|(a, _)| *a).collect::<Vec<_>>(), [3], "{list:?}");
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["capture_1", "capture_2"]);
+    assert_ramp(&artifacts[0], 0, 4);
+    assert_ramp(&artifacts[1], 4, 2);
+}
+
+#[test]
+fn f1_3_cancel_of_a_started_front_closes_it_partial_keeps_the_queued_blocks_and_adds_no_trailing_gap() {
+    let mut rig = Rig::new("f1-3", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(10), None)); // 1
+    rig.env.actions.push(request(Value::from(3), None)); // 2
+    rig.push_ramp(0, 4);
+    rig.step().unwrap();
+    rig.push_ramp(4, 10); // already in the link when the cancel is handled
+    rig.env.actions.push_untimed(cancel(1)); // 3
+    rig.step().unwrap();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["capture_1", "capture_2"]);
+    assert!(artifacts[0].partial, "a cancelled started capture is partial");
+    assert_ramp(&artifacts[0], 0, 4);
+    assert!(gaps(&artifacts[0]).is_empty(), "no carry is taken: no zero-extent trailing gap");
+    assert!(!artifacts[1].partial);
+    assert_ramp(&artifacts[1], 4, 3);
+    assert!(gaps(&artifacts[1]).is_empty(), "the queued block was not discarded and is contiguous");
+}
+
+#[test]
+fn f1_5_a_cancel_that_names_nothing_queued_is_answered_on_its_own_id_and_changes_nothing() {
+    for (name, parameter) in [("answered", 1_i64), ("unknown", 99), ("own", 0), ("itself", 3)] {
+        let mut rig = Rig::new(&format!("f1-5-{name}"), sample_count(4));
+        rig.env.actions.push(request(Value::from(2), None)); // 1
+        rig.push_ramp(0, 20);
+        rig.step().unwrap(); // the own capture and request 1 are written
+        let _ = answers(&rig);
+        rig.env.actions.push(request(Value::from(2), None)); // 2
+        rig.env.actions.push_untimed(cancel(parameter)); // 3
+        rig.push_ramp(20, 10);
+        rig.step().unwrap();
+        let list = answers(&rig);
+        let refused = rejected(&list);
+        assert_eq!(refused.iter().map(|(a, _)| *a).collect::<Vec<_>>(), [3], "{name}: the cancel is answered on its own id: {list:?}");
+        assert!(refused[0].1.starts_with("HD-14"), "{name}: {list:?}");
+        let artifacts = rig.stop(StopMode::Orderly);
+        assert_eq!(artifacts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["rec", "capture_1", "capture_2"], "{name}");
+    }
+}
+
+#[test]
+fn f1_5b_a_malformed_cancel_is_refused_on_its_own_id_and_the_queue_is_untouched() {
+    let key_request = key("sink.request");
+    let cases: Vec<(&str, BTreeMap<Key, Value>)> = vec![
+        ("missing", BTreeMap::new()),
+        ("negative", BTreeMap::from([(key_request.clone(), Value::from(-1))])),
+        ("string", BTreeMap::from([(key_request.clone(), Value::from("1"))])),
+        ("extra", BTreeMap::from([(key_request.clone(), Value::from(1)), (key("sink.other"), Value::from(1))])),
+    ];
+    for (name, params) in cases {
+        let mut rig = Rig::new(&format!("f1-5b-{name}"), BTreeMap::new());
+        rig.env.actions.push(request(Value::from(2), None)); // 1
+        rig.env.actions.push_untimed(Action::Command { target: Target::Output { output: ident("rec") }, verb: ident("cancel"), params, at: None }); // 2
+        rig.push_ramp(0, 10);
+        rig.step().unwrap();
+        let list = answers(&rig);
+        let refused = rejected(&list);
+        assert_eq!(refused.iter().map(|(a, _)| *a).collect::<Vec<_>>(), [2], "{name}: {list:?}");
+        assert!(refused[0].1.contains("sink.request"), "{name}: the reason names the parameter: {list:?}");
+        let artifacts = rig.stop(StopMode::Orderly);
+        assert_eq!(artifacts.len(), 1, "{name}: request 1 is still served");
+    }
+}
+
+#[test]
+fn f1_6_a_cancel_with_an_instant_is_refused_and_one_without_is_taken_whatever_its_origin() {
+    // A Session's untimed cancel arrives with the earliest instant and `Dispatched.untimed`; a Module's or a Reactor's has `at: None` and `untimed: false`; a timed one carries an `at`.
+    for (origin, served) in [("timed", 1_usize), ("session", 0), ("module", 0)] {
+        let mut rig = Rig::new(&format!("f1-6-{origin}"), BTreeMap::new());
+        let at = at_tick(&rig, 1_000);
+        rig.env.actions.push(request(Value::from(2), at)); // 1, never starts
+        match origin {
+            "timed" => rig.env.actions.push(cancel_at(1, at_tick(&rig, 5))), // 2, with `at` and not untimed
+            "session" => rig.env.actions.push_untimed(cancel_at(1, at_tick(&rig, 5))),
+            _ => rig.env.actions.push(cancel(1)), // `at: None`, `untimed: false`
+        }
+        rig.push_ramp(0, 10);
+        rig.step().unwrap();
+        let list = answers(&rig);
+        let refused = rejected(&list);
+        if origin == "timed" {
+            assert_eq!(refused.iter().map(|(a, _)| *a).collect::<Vec<_>>(), [2], "the cancel itself is refused: {list:?}");
+            assert!(refused[0].1.starts_with("HD-14"), "{list:?}");
+        } else {
+            assert_eq!(refused.iter().map(|(a, _)| *a).collect::<Vec<_>>(), [1], "{origin}: the request is cancelled: {list:?}");
+        }
+        rig.push_ramp(1_000, 10);
+        rig.step().unwrap();
+        assert_eq!(rig.stop(StopMode::Orderly).len(), served, "{origin}");
+    }
+}
+
+#[test]
+fn f1_7_a_cancel_in_the_step_that_would_fill_the_front_wins_and_one_after_the_fill_loses() {
+    let mut rig = Rig::new("f1-7-first", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(6), None)); // 1
+    rig.push_ramp(0, 4);
+    rig.step().unwrap();
+    rig.push_ramp(4, 4); // would fill request 1
+    rig.env.actions.push_untimed(cancel(1)); // 2
+    rig.step().unwrap();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert!(artifacts[0].partial, "the Action is handled before the block");
+    assert_ramp(&artifacts[0], 0, 4);
+
+    let mut late = Rig::new("f1-7-late", BTreeMap::new());
+    late.env.actions.push(request(Value::from(6), None)); // 1
+    late.push_ramp(0, 8);
+    late.step().unwrap(); // filled and closed
+    let _ = answers(&late);
+    late.env.actions.push_untimed(cancel(1)); // 2
+    late.step().unwrap();
+    let list = answers(&late);
+    assert_eq!(rejected(&list).iter().map(|(a, _)| *a).collect::<Vec<_>>(), [2], "the filled request has left the queue: {list:?}");
+    let artifacts = late.stop(StopMode::Orderly);
+    assert!(!artifacts[0].partial);
+    assert_ramp(&artifacts[0], 0, 6);
+}
+
+#[test]
+fn f1_8_stop_and_cancel_answer_each_request_exactly_once() {
+    for stop_first in [true, false] {
+        let mut rig = Rig::new(&format!("f1-8-{stop_first}"), BTreeMap::new());
+        let at = at_tick(&rig, 1_000);
+        rig.env.actions.push(request(Value::from(2), at)); // 1
+        rig.env.actions.push(request(Value::from(2), at)); // 2
+        if stop_first {
+            rig.env.actions.push(Action::Stop { target: own() }); // 3
+            rig.env.actions.push_untimed(cancel(2)); // 4
+        } else {
+            rig.env.actions.push_untimed(cancel(2)); // 3
+            rig.env.actions.push(Action::Stop { target: own() }); // 4
+        }
+        rig.step().unwrap();
+        let list = answers(&rig);
+        let mut per_action: BTreeMap<u64, usize> = BTreeMap::new();
+        for (action, _) in rejected(&list) {
+            *per_action.entry(action).or_default() += 1;
+        }
+        let expected: BTreeMap<u64, usize> = if stop_first { BTreeMap::from([(1, 1), (2, 1), (4, 1)]) } else { BTreeMap::from([(1, 1), (2, 1)]) };
+        assert_eq!(per_action, expected, "stop_first={stop_first}: {list:?}");
+    }
+}
+
+#[test]
+fn f1_8c_a_request_after_cancel_and_stop_starts_on_a_post_stop_block() {
+    let mut rig = Rig::new("f1-8c", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(10), None)); // 1
+    rig.env.actions.push(request(Value::from(3), None)); // 2
+    rig.push_ramp(0, 4);
+    rig.step().unwrap(); // 1 is recording
+    rig.push_ramp(4, 4);
+    rig.push_ramp(8, 4); // blocks queued before the Stop
+    rig.env.actions.push_untimed(cancel(1)); // 3
+    rig.env.actions.push(Action::Stop { target: own() }); // 4
+    rig.env.actions.push(request(Value::from(2), None)); // 5
+    rig.step().unwrap();
+    rig.push_ramp(12, 4);
+    rig.step().unwrap();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["capture_1", "capture_5"]);
+    assert_ramp(&artifacts[1], 12, 2);
+    assert!(gaps(&artifacts[1]).is_empty() && first_tick(&artifacts[1]) == 12, "the Stop cleared the seam cancel(1) left: {:?}", gaps(&artifacts[1]));
+}
+
+#[test]
+fn f1_8d_a_cancel_after_a_stop_that_closed_the_front_is_answered_as_not_queued() {
+    let mut rig = Rig::new("f1-8d", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(10), None)); // 1
+    rig.push_ramp(0, 4);
+    rig.step().unwrap();
+    rig.env.actions.push(Action::Stop { target: own() }); // 2 closes request 1 partial
+    rig.step().unwrap();
+    rig.env.actions.push_untimed(cancel(1)); // 3
+    rig.step().unwrap();
+    let list = answers(&rig);
+    assert_eq!(list.iter().filter(|(kind, _, _)| kind == CAPTURE_WRITTEN).count(), 1, "answered once, by the Stop: {list:?}");
+    assert_eq!(rejected(&list).iter().map(|(a, _)| *a).collect::<Vec<_>>(), [3], "{list:?}");
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert!(artifacts.len() == 1 && artifacts[0].partial);
+}
+
+#[test]
+fn f1_9_cancelling_one_request_twice_answers_the_second_as_not_queued() {
+    let mut rig = Rig::new("f1-9", BTreeMap::new());
+    let at = at_tick(&rig, 1_000);
+    rig.env.actions.push(request(Value::from(2), at)); // 1
+    rig.env.actions.push_untimed(cancel(1)); // 2
+    rig.env.actions.push_untimed(cancel(1)); // 3
+    rig.step().unwrap();
+    let list = answers(&rig);
+    assert_eq!(rejected(&list).iter().map(|(a, _)| *a).collect::<Vec<_>>(), [1, 3], "{list:?}");
+}
+
+/// R1 (10 samples) ends at tick 10 with R2 (5 samples) queued; the next block starts at tick 30 as `build` says. Returns R2.
+fn seam_artifact(name: &str, build: impl FnOnce(&mut Rig)) -> (ArtifactRef, Vec<f32>) {
+    let mut rig = Rig::new(name, BTreeMap::new());
+    rig.env.actions.push(request(Value::from(10), None)); // 1
+    rig.env.actions.push(request(Value::from(5), None)); // 2
+    rig.push_ramp(0, 10);
+    build(&mut rig);
+    rig.step().unwrap();
+    let mut artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 2, "{name}");
+    let second = artifacts.remove(1);
+    let samples = artifact_samples(&second);
+    (second, samples)
+}
+
+#[test]
+fn f1_10_a_queued_capture_records_the_whole_seam_interval_with_its_cause() {
+    use ezsdr_kernel::stream::GapCause;
+    // omission only: GAP_BEFORE | OMITTED, lost = the jump
+    let (a, a_samples) = seam_artifact("f1-10-omitted", |rig| {
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 30, 30.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(20));
+        rig.link.publish(block);
+    });
+    assert_eq!(a_samples, [30.0, 31.0, 32.0, 33.0, 34.0]);
+    assert_eq!(gaps(&a), [(10, 20, Some(20), GapCause::Omitted {}, 0)]);
+    // a link drop only: a carry of one block, no flags, no lost
+    let (b, _) = seam_artifact("f1-10-linkdrop", |rig| {
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 30, 30.0, 10, BlockFlags::NONE, None);
+        rig.link.publish_with_carry(block, DropCarry { flags: BlockFlags::NONE, lost: None, blocks: 1 });
+    });
+    assert_eq!(gaps(&b), [(10, 20, None, GapCause::LinkDrop {}, 1)]);
+    // an omission of 10 in the delivered block and 10 lost in a dropped block: the loss wins over Omitted
+    let (c, _) = seam_artifact("f1-10-mixed", |rig| {
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 30, 30.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(10));
+        rig.link.publish_with_carry(block, DropCarry { flags: BlockFlags::GAP_BEFORE, lost: Some(10), blocks: 1 });
+    });
+    assert_eq!(gaps(&c), [(10, 20, Some(20), GapCause::Stream {}, 1)]);
+    // an overflow
+    let (d, _) = seam_artifact("f1-10-overflow", |rig| {
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 30, 30.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED, Some(20));
+        rig.link.publish(block);
+    });
+    assert_eq!(gaps(&d), [(10, 20, Some(20), GapCause::OverflowRestart {}, 0)]);
+    // no gap: contiguous
+    let (e, e_samples) = seam_artifact("f1-10-contiguous", |rig| {
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 10, 10.0, 10, BlockFlags::NONE, None);
+        rig.link.publish(block);
+    });
+    assert_eq!(e_samples, [10.0, 11.0, 12.0, 13.0, 14.0]);
+    assert!(gaps(&e).is_empty());
+}
+
+#[test]
+fn f1_11_the_seam_is_dropped_when_the_queue_empties_by_completion_cancel_stop_or_a_refusal() {
+    use ezsdr_kernel::stream::GapCause;
+    for how in ["completion", "cancel", "stop", "refusal"] {
+        let mut rig = Rig::new(&format!("f1-11-{how}"), BTreeMap::new());
+        rig.env.actions.push(request(Value::from(10), None)); // 1
+        if how != "completion" {
+            let at = if how == "refusal" { Some(AbsoluteDeadline::new(TimePoint::new(rig.env.unrelated_root, 0))) } else { None };
+            rig.env.actions.push(request(Value::from(5), at)); // 2
+        }
+        // 1 fills in this step; with 2 queued behind it the seam is 10
+        rig.push_ramp(0, 10);
+        rig.step().unwrap();
+        match how {
+            "cancel" => rig.env.actions.push_untimed(cancel(2)), // 3: the last queued request
+            "stop" => rig.env.actions.push(Action::Stop { target: own() }),
+            _ => {}
+        }
+        // [10, 30) passes unrecorded (and, for the refusal, 2 is refused on this block), then a standalone request arrives and the next block carries its own gap flags
+        rig.push_ramp(30, 10);
+        rig.step().unwrap();
+        rig.env.actions.push(request(Value::from(5), None));
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 5_000, 5_000.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(4_900));
+        rig.link.publish(block);
+        rig.step().unwrap();
+        let artifacts = rig.stop(StopMode::Orderly);
+        let last = artifacts.last().unwrap();
+        assert_ramp(last, 5_000, 5);
+        assert_eq!(gaps(last), Vec::<(i64, u64, Option<u64>, GapCause, u32)>::new(), "{how}: a standalone request carries no seam");
+    }
+}
+
+#[test]
+fn f1_11c_cancelling_the_last_queued_successor_clears_the_seam_and_cancelling_a_middle_one_keeps_it() {
+    use ezsdr_kernel::stream::GapCause;
+    for (label, cancelled, kept) in [("last", 2, false), ("middle", 2, true)] {
+        let mut rig = Rig::new(&format!("f1-11c-{label}"), BTreeMap::new());
+        rig.env.actions.push(request(Value::from(10), None)); // 1
+        rig.env.actions.push(request(Value::from(5), None)); // 2
+        if kept {
+            rig.env.actions.push(request(Value::from(5), None)); // 3
+        }
+        rig.push_ramp(0, 10);
+        rig.step().unwrap();
+        rig.env.actions.push_untimed(cancel(cancelled));
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 30, 30.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(20));
+        rig.link.publish(block);
+        rig.step().unwrap();
+        if !kept {
+            rig.env.actions.push(request(Value::from(5), None)); // a standalone request after the queue emptied
+            let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 80, 80.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(40));
+            rig.link.publish(block);
+            rig.step().unwrap();
+        }
+        let artifacts = rig.stop(StopMode::Orderly);
+        let last = artifacts.last().unwrap();
+        if kept {
+            assert_eq!(gaps(last), [(10, 20, Some(20), GapCause::Omitted {}, 0)]);
+        } else {
+            assert!(gaps(last).is_empty(), "the seam went with the queue: {:?}", gaps(last));
+        }
+    }
+}
+
+#[test]
+fn f1_12_the_seam_and_at_take_the_later_and_the_gap_starts_at_the_later() {
+    use ezsdr_kernel::stream::GapCause;
+    for (at, expected) in [(5, vec![(10, 20, Some(20), GapCause::Omitted {}, 0)]), (20, vec![(20, 10, Some(10), GapCause::Omitted {}, 0)]), (35, vec![])] {
+        let mut rig = Rig::new(&format!("f1-12-{at}"), BTreeMap::new());
+        rig.env.actions.push(request(Value::from(10), None)); // 1
+        let deadline = at_tick(&rig, at);
+        rig.env.actions.push(request(Value::from(5), deadline)); // 2
+        rig.push_ramp(0, 10);
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 30, 30.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(20));
+        rig.link.publish(block);
+        rig.step().unwrap();
+        let artifacts = rig.stop(StopMode::Orderly);
+        assert_eq!(gaps(&artifacts[1]), expected, "at {at}");
+    }
+}
+
+#[test]
+fn f1_12b_a_carry_before_the_later_of_at_and_the_seam_is_not_taken() {
+    // R1 ends at 10; R2's `at` is 5 (or 9.5 ticks), earlier than the seam; the block starts at 10 and brings a carry. `max(at, seam) = 10 = first`: the drops precede the capture.
+    let root = |rig: &Rig, ticks| Some(AbsoluteDeadline::new(TimePoint::new(rig.env.root, ticks)));
+    for (label, make) in [("early", Box::new(|rig: &Rig| at_tick(rig, 5)) as Box<dyn Fn(&Rig) -> Option<AbsoluteDeadline>>), ("fraction", Box::new(move |rig: &Rig| root(rig, 9_500)))] {
+        let mut rig = Rig::new(&format!("f1-12b-{label}"), BTreeMap::new());
+        rig.env.actions.push(request(Value::from(10), None));
+        let at = make(&rig);
+        rig.env.actions.push(request(Value::from(5), at));
+        rig.push_ramp(0, 10);
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 10, 10.0, 10, BlockFlags::NONE, None);
+        rig.link.publish_with_carry(block, DropCarry { flags: BlockFlags::NONE, lost: None, blocks: 1 });
+        rig.step().unwrap();
+        let list = answers(&rig);
+        let artifacts = rig.stop(StopMode::Orderly);
+        assert_eq!(artifacts.len(), 2, "{label}: {list:?}");
+        assert_ramp(&artifacts[1], 10, 5);
+        assert!(gaps(&artifacts[1]).is_empty(), "{label}: the carry precedes the capture's start");
+    }
+}
+
+#[test]
+fn f1_14_after_a_partial_cancel_the_next_request_carries_the_drop_once() {
+    let mut rig = Rig::new("f1-14", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(100), None)); // 1
+    rig.env.actions.push(request(Value::from(5), None)); // 2
+    rig.push_ramp(0, 10);
+    rig.step().unwrap();
+    let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 30, 30.0, 10, BlockFlags::NONE, None);
+    rig.link.publish_with_carry(block, DropCarry { flags: BlockFlags::GAP_BEFORE, lost: Some(20), blocks: 1 });
+    rig.env.actions.push_untimed(cancel(1)); // 3
+    rig.step().unwrap();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert!(artifacts[0].partial);
+    let dropped: u32 = artifacts.iter().flat_map(gaps).map(|g| g.4).sum();
+    assert_eq!(dropped, 1, "the drop is recorded once: {:?}", artifacts.iter().map(gaps).collect::<Vec<_>>());
+    assert!(gaps(&artifacts[0]).is_empty(), "not as the cancelled capture's trailing gap");
+    assert_eq!(gaps(&artifacts[1]).len(), 1);
+}
+
+#[test]
+fn f1_15a_a_seam_is_not_carried_to_another_sample_clock_and_a_valid_at_still_governs() {
+    for timed in [false, true] {
+        let mut rig = Rig::new(&format!("f1-15a-{timed}"), BTreeMap::new());
+        rig.env.actions.push(request(Value::from(10), None)); // 1
+        let at = timed.then(|| AbsoluteDeadline::new(TimePoint::new(rig.env.changed_clock, 2)));
+        rig.env.actions.push(request(Value::from(3), at)); // 2
+        rig.push_ramp(0, 10);
+        let block = ramp_block(&mut rig.pool, rig.env.changed_clock, 0, 100.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(20));
+        rig.link.publish(block);
+        rig.step().unwrap();
+        let list = answers(&rig);
+        assert!(rejected(&list).is_empty(), "no request is refused for the clock change: {list:?}");
+        let artifacts = rig.stop(StopMode::Orderly);
+        assert_eq!(artifacts.len(), 2);
+        assert!(gaps(&artifacts[1]).is_empty(), "timed={timed}: no seam across another SampleClock");
+        assert_eq!(artifact_samples(&artifacts[1]), if timed { vec![102.0, 103.0, 104.0] } else { vec![100.0, 101.0, 102.0] });
+    }
+}
+
+#[test]
+fn f1_16b_the_seam_does_not_cross_a_contract_change_of_the_same_sample_clock() {
+    // R1 (cf32) is finished partial by an sc16 block of the same SampleClock; R2 starts in that block. The outgoing capture owns the block's carry (HD-10), and R2 inherits no interval.
+    let mut rig = Rig::new("f1-16b", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(100), None));
+    rig.env.actions.push(request(Value::from(2), None));
+    rig.push_ramp(0, 2);
+    let clock = rig.env.sample_clock;
+    let bytes = rig.pool.fill(8, |buf| buf.fill(0));
+    let header = BlockHeader {
+        first_sample_time: TimePoint::new(clock, 12),
+        len: 2,
+        channels: 1,
+        direction: Direction::Rx,
+        valid: ChannelMask::full(1),
+        flags: BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED,
+        lost: Some(10),
+        contract: DataContractId::parse("ezsdr.stream.sc16").unwrap(),
+    };
+    rig.link.publish(BlockRef::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, 4).unwrap()));
+    rig.step().unwrap();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 2);
+    assert!(artifacts[0].partial);
+    assert!(gaps(&artifacts[1]).is_empty(), "no seam across a contract change: {:?}", gaps(&artifacts[1]));
+}
+
+#[test]
+fn f1_16c_a_contract_change_after_the_front_filled_exactly_keeps_the_seam() {
+    // R1 (cf32) fills exactly at tick 2 while R2 waits behind it, so the seam is 2; the next block is sc16 at tick 12. No capture is open for the block to close, so R2 inherits the seam: [2, 12) (HD-10).
+    let mut rig = Rig::new("f1-16c", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(2), None));
+    rig.env.actions.push(request(Value::from(2), None));
+    rig.push_ramp(0, 2);
+    let clock = rig.env.sample_clock;
+    let bytes = rig.pool.fill(8, |buf| buf.fill(0));
+    let header = BlockHeader {
+        first_sample_time: TimePoint::new(clock, 12),
+        len: 2,
+        channels: 1,
+        direction: Direction::Rx,
+        valid: ChannelMask::full(1),
+        flags: BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED,
+        lost: Some(10),
+        contract: DataContractId::parse("ezsdr.stream.sc16").unwrap(),
+    };
+    rig.link.publish(BlockRef::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, 4).unwrap()));
+    rig.step().unwrap();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 2);
+    assert!(!artifacts[0].partial);
+    assert_eq!(gaps(&artifacts[1]).iter().map(|g| (g.0, g.1)).collect::<Vec<_>>(), [(2, 10)], "the gap is [2, 12): {:?}", gaps(&artifacts[1]));
+}
+
+#[test]
+fn f1_4_cancel_of_an_in_memory_request_keeps_the_partial_readable_and_holds_nothing_for_an_unstarted_one() {
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("f1-4", "rec", &store);
+    for n in [10, 5, 5] {
+        rig.env.actions.push(request_in_memory(Value::from(n), None)); // 1, 2, 3
+    }
+    rig.feed(0, 4, 4);
+    rig.env.actions.push_untimed(cancel(1)); // 4: the started front
+    rig.env.actions.push_untimed(cancel(3)); // 5: unstarted
+    rig.feed(4, 9, 5);
+    let (written, rejected) = rig.announced();
+    assert_eq!(written.iter().map(|w| (w.artifact.id.as_str().to_owned(), w.artifact.partial)).collect::<Vec<_>>(), [("capture_1".to_owned(), true), ("capture_2".to_owned(), false)]);
+    assert_eq!(rejected.iter().map(|p| p["action"].as_u64().unwrap()).collect::<Vec<_>>(), [3], "{rejected:?}");
+    let (first, second, third) = (MemKey::new(ident("rec"), ActionId(1)), MemKey::new(ident("rec"), ActionId(2)), MemKey::new(ident("rec"), ActionId(3)));
+    assert!(!is_held(&store, &third), "the unstarted request took no space");
+    assert_eq!(held_bytes(&store, &first).len(), 4 * 8, "the partial holds the 4 samples it had");
+    assert_eq!(held_bytes(&store, &second).len(), 5 * 8);
+    rig.stop(StopMode::Orderly);
+    assert_eq!(store.stats().in_progress, 0);
+    store.audit().expect("the store's books balance");
+}
+
+#[test]
+fn f1_10b_a_request_with_no_instant_queued_behind_the_own_capture_records_the_interval() {
+    // A Spec Run's queue: the output's own capture first, then a request that carries no lower bound of its own; the Sink cannot tell it from a Session's (HD-10).
+    use ezsdr_kernel::stream::GapCause;
+    let mut rig = Rig::new("f1-10b", sample_count(10));
+    rig.env.actions.push(request(Value::from(5), None)); // 1
+    rig.push_ramp(0, 10);
+    let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 30, 30.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(20));
+    rig.link.publish(block);
+    rig.step().unwrap();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 2);
+    assert!(gaps(&artifacts[0]).is_empty());
+    assert_eq!(artifact_samples(&artifacts[1]), [30.0, 31.0, 32.0, 33.0, 34.0]);
+    assert_eq!(gaps(&artifacts[1]), [(10, 20, Some(20), GapCause::Omitted {}, 0)]);
+}
+
+#[test]
+fn f1_15b_a_seam_is_dropped_for_a_block_of_an_unrelated_root_and_a_valid_at_still_governs() {
+    let mut rig = Rig::new("f1-15b", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(10), None)); // 1
+    let at = Some(AbsoluteDeadline::new(TimePoint::new(rig.env.unrelated_root, 2)));
+    rig.env.actions.push(request(Value::from(3), at)); // 2
+    rig.push_ramp(0, 10);
+    let block = ramp_block(&mut rig.pool, rig.env.unrelated_root, 0, 100.0, 10, BlockFlags::GAP_BEFORE | BlockFlags::OMITTED, Some(20));
+    rig.link.publish(block);
+    rig.step().unwrap();
+    let list = answers(&rig);
+    assert!(rejected(&list).is_empty(), "the seam's failed conversion refuses nothing: {list:?}");
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 2);
+    assert!(gaps(&artifacts[1]).is_empty());
+    assert_eq!(artifact_samples(&artifacts[1]), [102.0, 103.0, 104.0]);
+}
+
+#[test]
+fn f1_12c_a_carry_is_taken_only_when_the_known_start_precedes_the_block() {
+    use ezsdr_kernel::stream::GapCause;
+    // R1 ends at 10 (seam 10); [10, 20) was dropped; the block [20, 30) brings the carry. The known start is max(ceil(at), seam).
+    let root = |rig: &Rig, ticks| Some(AbsoluteDeadline::new(TimePoint::new(rig.env.root, ticks)));
+    for (label, at_root, expected) in [
+        ("no instant", None, Some((10, 10, 1))),                       // known start 10 < 20: the interval [10, 20) is the carry's
+        ("a fraction before the block", Some(19_500), None),           // ceil(19.5) = 20 = first: the drops precede the capture, and nothing is held for a later gap
+        ("at the block", Some(20_000), None),                          // at = first: no gap, the carry is discarded
+        ("a fraction after the seam", Some(10_500), Some((11, 9, 1))), // ceil(10.5) = 11: the gap is [11, 20)
+    ] {
+        let mut rig = Rig::new(&format!("f1-12c-{label}"), BTreeMap::new());
+        rig.env.actions.push(request(Value::from(10), None));
+        let at = at_root.and_then(|ticks| root(&rig, ticks));
+        rig.env.actions.push(request(Value::from(5), at));
+        rig.push_ramp(0, 10);
+        let block = ramp_block(&mut rig.pool, rig.env.sample_clock, 20, 20.0, 10, BlockFlags::NONE, None);
+        rig.link.publish_with_carry(block, DropCarry { flags: BlockFlags::NONE, lost: None, blocks: 1 });
+        rig.step().unwrap();
+        let artifacts = rig.stop(StopMode::Orderly);
+        assert_eq!(artifacts.len(), 2, "{label}");
+        let want: Vec<_> = expected.into_iter().map(|(start, len, blocks)| (start, len, None, GapCause::LinkDrop {}, blocks)).collect();
+        assert_eq!(gaps(&artifacts[1]), want, "{label}");
+        assert_eq!(artifact_samples(&artifacts[1]).len(), 5, "{label}");
+    }
+}
+
+#[test]
+fn f1_22_the_seam_moves_over_samples_a_waiting_request_skips() {
+    // R2 waits for tick 1 000; the delivered [10, 110) is skipped and nobody records it. When R2 is cancelled, R3 starts after what was skipped, with no gap: the link dropped nothing.
+    let mut rig = Rig::new("f1-22", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(10), None)); // 1
+    let at = at_tick(&rig, 1_000);
+    rig.env.actions.push(request(Value::from(5), at)); // 2
+    rig.env.actions.push(request(Value::from(5), None)); // 3
+    rig.push_ramp(0, 10);
+    rig.step().unwrap();
+    rig.push_ramp(10, 100);
+    rig.step().unwrap();
+    rig.env.actions.push_untimed(cancel(2)); // 4
+    rig.push_ramp(110, 10);
+    rig.step().unwrap();
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["capture_1", "capture_3"]);
+    assert_ramp(&artifacts[1], 110, 5);
+    assert!(gaps(&artifacts[1]).is_empty() && first_tick(&artifacts[1]) == 110, "{:?}", gaps(&artifacts[1]));
 }

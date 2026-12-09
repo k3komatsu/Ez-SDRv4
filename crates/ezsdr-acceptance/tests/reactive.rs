@@ -453,7 +453,8 @@ fn v58_09_a_reactor_runs_in_a_child_run_of_a_session() {
         Reply::Error(error) => panic!("{error:?}"),
     };
     result(server.handle(Request::Hello { protocol: 2 }, Vec::new()));
-    let Response::Connected { run: session, .. } = result(server.handle(Request::Connect { profile: Some(session_profile), lease: None, initial: None, capture_memory_bytes: None }, Vec::new()))
+    let Response::Connected { run: session, .. } =
+        result(server.handle(Request::Connect { profile: Some(session_profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!()
     };

@@ -1014,7 +1014,7 @@ fn ea_14_a_child_whose_island_places_a_component_the_spec_lacks_fails_at_ma_39()
 
 #[test]
 fn ea_14_the_two_default_profile_rules_agree_where_both_apply() {
-    // Until the server adopts `for_child_run` (stage F), `without_feeds` is its own copy of the rule: on a profile with no Island they give the same child.
+    // The server's `run_child` applies `for_child_run` and its top-level `run` only drops the feeds (`without_feeds`, EA-14a): on a profile with no Island the two rules give the same child, which is the one place they must agree.
     let temp = rig::TempDir::new("ea-14-agree");
     let mut profile = carrier(&temp, &[10_000], 5_000_000).profile;
     profile["bindings"]["rec"]["feed"] = experiments::rx_feed("a", 0);
@@ -1024,4 +1024,232 @@ fn ea_14_the_two_default_profile_rules_agree_where_both_apply() {
     let parse = |doc: &Json| serde_json::to_value(ezsdr_kernel::binding::BindingProfile::from_json(doc).unwrap()).unwrap();
     assert_eq!(for_child_run(&profile), parse(&ezsdr_server::without_feeds(&profile)));
     assert!(for_child_run(&profile)["bindings"]["rec"].get("feed").is_none());
+}
+
+// ---------------------------------------------------------------- Phase 10 stage F2: the server's `connect` with a `session_spec` (EA-4, EA-10, EA-14, EA-14a)
+
+use ezsdr_server::protocol::{ChannelRef, Reply, Request, ResourceInit, Response, StreamInit};
+use ezsdr_server::{Config, Handled, Server};
+
+mod f2 {
+    use super::*;
+
+    /// The ping-pong rig's Session as a client would send it: the profile with the recorder fed from `a`, the `session_spec` (the responder, its link, the declared PONG) and the PONG's bytes.
+    pub struct Docs {
+        pub profile: Json,
+        pub session_spec: Json,
+        pub sizes: Vec<u64>,
+        pub body: Vec<u8>,
+        pub initial: Option<BTreeMap<String, ResourceInit>>,
+    }
+
+    pub fn docs(temp: &rig::TempDir) -> Docs {
+        let c = carrier(temp, &[10_000], 5_000_000);
+        let mut profile = c.profile.clone();
+        profile["bindings"]["rec"]["feed"] = experiments::rx_feed("a", 0);
+        let session_spec = json!({ "version": 1, "graph": c.spec["graph"].clone(), "inputs": c.spec["inputs"].clone() });
+        let (ping_bytes, _) = experiments::waveform_of(&constant(1_000, (0.5, 0.0)));
+        let pong = c.inputs.values().find(|bytes| bytes.len() != ping_bytes.len()).unwrap().clone();
+        let stream = |_: ()| ResourceInit {
+            rx: vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }],
+            tx: vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }],
+        };
+        let initial = Some(BTreeMap::from([("a".to_owned(), stream(())), ("b".to_owned(), stream(()))]));
+        Docs { profile, session_spec, sizes: vec![pong.len() as u64], body: pong, initial }
+    }
+
+    pub fn greeted(config: Config) -> Server {
+        let mut server = Server::new(config);
+        let Reply::Result(_) = server.handle(Request::Hello { protocol: 2 }, Vec::new()).reply else { panic!("hello") };
+        server
+    }
+
+    /// The example server of `reactive.rs`: the responder is compiled in.
+    pub fn example(temp: &rig::TempDir) -> Server {
+        greeted(ezsdr_acceptance::example_server::config(temp.0.join("runs")))
+    }
+
+    pub fn connect(server: &mut Server, docs: &Docs, session_spec: Option<Json>) -> Handled {
+        connect_on(server, docs, docs.profile.clone(), session_spec, docs.sizes.clone(), docs.body.clone())
+    }
+
+    pub fn connect_on(server: &mut Server, docs: &Docs, profile: Json, session_spec: Option<Json>, inputs: Vec<u64>, body: Vec<u8>) -> Handled {
+        server.handle(Request::Connect { profile: Some(profile), lease: None, initial: docs.initial.clone(), session_spec, inputs, capture_memory_bytes: None }, body)
+    }
+
+    pub fn connected(handled: Handled) -> Response {
+        match handled.reply {
+            Reply::Result(response @ Response::Connected { .. }) => response,
+            other => panic!("expected connected, got {other:?}"),
+        }
+    }
+
+    /// An `ended` reply from a server that wrote its Manifest: the Termination the reply names, and the written Manifest, whose reason is the same.
+    pub fn ended(server: &Server, handled: Handled) -> (ezsdr_kernel::run::Termination, Manifest) {
+        assert!(handled.exit, "a connect that ended ends the server");
+        let Reply::Error(error) = handled.reply else { panic!("expected ended") };
+        assert_eq!(error.kind, ezsdr_server::protocol::ErrorKind::Ended, "{}", error.message);
+        let termination = error.termination.expect("ended names its reason");
+        let manifest: Manifest = serde_json::from_slice(&std::fs::read(server.dir().expect("a Session directory").join("manifest.json")).expect("the Manifest was written")).unwrap();
+        assert_eq!(manifest.termination.reason, termination);
+        (termination, manifest)
+    }
+
+    pub fn failure_reason(termination: &ezsdr_kernel::run::Termination) -> (Stage, String) {
+        match termination {
+            Termination::Failed { stage, reason, .. } => (*stage, reason.clone()),
+            other => panic!("expected a failed Run, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_component_with_the_shipped_server_ends_as_nx3_and_with_the_example_server_connects() {
+    // NX-3: the shipped server compiles in no implementation, so a `session_spec` naming a component ends the Run at prepare, with a Manifest; the server that compiles the responder in connects.
+    // The refusal is the Kernel's and the Executor's, after the device is opened (the Mock opens none): the server adds no rule of its own about components.
+    let _one = refusing();
+    let temp = rig::TempDir::new("f2-shipped");
+    let docs = f2::docs(&temp);
+    let mut shipped = f2::greeted(Config::new(temp.0.join("runs")));
+    let handled = f2::connect(&mut shipped, &docs, Some(docs.session_spec.clone()));
+    let (termination, _) = f2::ended(&shipped, handled);
+    let (stage, reason) = f2::failure_reason(&termination);
+    assert_eq!(stage, Stage::Prepare, "{reason}");
+    assert!(reason.contains("responder") && reason.contains("NX-3"), "{reason}");
+
+    let temp = rig::TempDir::new("f2-example");
+    let docs = f2::docs(&temp);
+    let mut example = f2::example(&temp);
+    f2::connected(f2::connect(&mut example, &docs, Some(docs.session_spec.clone())));
+    let Reply::Result(Response::Finished { manifest, .. }) = example.handle(Request::Finish {}, Vec::new()).reply else { panic!("finish") };
+    assert!(manifest.components.contains_key(&Ident::parse("responder").unwrap()), "the component is in the Run: {:?}", manifest.components);
+}
+
+#[test]
+fn connect_session_spec_refusals_the_validator_makes_end_with_a_manifest() {
+    // SB-22a, MA-39, KC-9, SB-25: each is a Run that started and failed, so the reply is `ended` and `manifest.json` exists; none is a `refused`.
+    let _one = refusing();
+    type Edit = Box<dyn Fn(&mut f2::Docs)>;
+    let cases: Vec<(&str, Edit, &str)> = vec![
+        (
+            "a name collision",
+            Box::new(|d| {
+                let c = d.session_spec["graph"]["components"]["responder"].clone();
+                d.session_spec["graph"]["components"] = json!({ "a": c });
+            }),
+            "SB-22a",
+        ),
+        (
+            "an input without bytes",
+            Box::new(|d| {
+                d.sizes = Vec::new();
+                d.body = Vec::new();
+            }),
+            "KC-9",
+        ),
+        (
+            "an Island placing a component the graph lacks",
+            Box::new(|d| {
+                d.session_spec["graph"] = json!({ "components": {}, "links": [] });
+                d.profile["placements"]["links"].as_array_mut().unwrap().retain(|link| link["to"]["component"] != "responder");
+            }),
+            "MA-39",
+        ),
+        ("a stale link placement", Box::new(|d| d.session_spec["graph"] = json!({ "components": {}, "links": [] })), "SB-25"),
+    ];
+    for (what, edit, rule) in cases {
+        let temp = rig::TempDir::new("f2-validator");
+        let mut docs = f2::docs(&temp);
+        edit(&mut docs);
+        let mut server = f2::example(&temp);
+        let handled = f2::connect(&mut server, &docs, Some(docs.session_spec.clone()));
+        let (termination, _) = f2::ended(&server, handled);
+        let (_, reason) = f2::failure_reason(&termination);
+        assert!(reason.contains(rule), "{what}: {reason}");
+    }
+}
+
+#[test]
+fn connect_feed_from_a_component_port_in_a_profile_that_misnames_the_component_ends() {
+    // The profile's Island and link placement name `responder`; the `session_spec` calls the component `echo`: the Run ends rather than running with names that do not match (MA-39, SB-25).
+    let _one = refusing();
+    let temp = rig::TempDir::new("f2-misnamed");
+    let mut docs = f2::docs(&temp);
+    let component = docs.session_spec["graph"]["components"]["responder"].clone();
+    docs.session_spec["graph"]["components"] = json!({ "echo": component });
+    for link in docs.session_spec["graph"]["links"].as_array_mut().unwrap() {
+        let text = link.to_string().replace("responder", "echo");
+        *link = serde_json::from_str(&text).unwrap();
+    }
+    let mut server = f2::example(&temp);
+    let handled = f2::connect(&mut server, &docs, Some(docs.session_spec.clone()));
+    let (termination, _) = f2::ended(&server, handled);
+    let (stage, reason) = f2::failure_reason(&termination);
+    assert_eq!(stage, Stage::Plan, "{reason}");
+
+    // A `feed` that names a component the `session_spec` lacks ends at validate (SB-17).
+    let temp = rig::TempDir::new("f2-feed-ghost");
+    let mut docs = f2::docs(&temp);
+    docs.profile["bindings"]["rec"]["feed"]["port"] = json!({ "component": "ghost", "port": "out" });
+    let mut server = f2::example(&temp);
+    let handled = f2::connect(&mut server, &docs, Some(docs.session_spec.clone()));
+    let (termination, _) = f2::ended(&server, handled);
+    let (stage, reason) = f2::failure_reason(&termination);
+    assert_eq!((stage, reason.contains("ghost")), (Stage::Validate, true), "{reason}");
+}
+
+#[test]
+fn connect_with_a_session_spec_records_graph_policies_and_extensions_in_manifest_and_hash() {
+    let _one = refusing();
+    let manifest_of = |edit: &dyn Fn(&mut Json)| {
+        let temp = rig::TempDir::new("f2-hash");
+        let docs = f2::docs(&temp);
+        let mut session_spec = docs.session_spec.clone();
+        edit(&mut session_spec);
+        let mut server = f2::example(&temp);
+        f2::connected(f2::connect(&mut server, &docs, Some(session_spec)));
+        let Reply::Result(Response::Finished { manifest, .. }) = server.handle(Request::Finish {}, Vec::new()).reply else { panic!("finish") };
+        manifest
+    };
+    let base = manifest_of(&|_| {});
+    assert!(base.spec.body["graph"]["components"].get("responder").is_some(), "a non-empty graph is in the Manifest's Spec: {}", base.spec.body["graph"]);
+    assert_eq!(manifest_of(&|_| {}).spec.hash, base.spec.hash, "the same documents, the same hash");
+    let extended = manifest_of(&|spec| spec["extensions"] = json!({ "ext.f2": { "note": 1 } }));
+    assert_eq!(extended.spec.body["extensions"]["ext.f2"]["note"], json!(1));
+    assert_ne!(extended.spec.hash, base.spec.hash, "an extension is part of the hash");
+    let coerced = manifest_of(&|spec| spec["policies"] = json!({ "generated_waveforms": "hash" }));
+    assert_ne!(coerced.spec.hash, base.spec.hash, "a policy is part of the hash");
+}
+
+#[test]
+fn a_child_run_uses_for_child_run_and_a_top_level_run_keeps_the_graph_placements() {
+    let _one = refusing();
+    // (1) A child of a Session with a component, on no profile of its own, is admitted: the default is `for_child_run`'s, which drops the Island, its executor binding and the component link placement.
+    let temp = rig::TempDir::new("f2-child");
+    let docs = f2::docs(&temp);
+    let mut server = f2::example(&temp);
+    f2::connected(f2::connect(&mut server, &docs, Some(docs.session_spec.clone())));
+    let request = Request::RunChild { spec: child_spec(&temp), profile: None, inputs: Vec::new(), duration_ns: None };
+    let Reply::Result(Response::Ran { entry, manifest: Some(child), .. }) = server.handle(request, Vec::new()).reply else { panic!("the child was refused") };
+    assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{entry:?}");
+    assert_eq!(child.termination.reason, Termination::Completed {}, "the child ran to its Stop");
+
+    // (2) A top-level `run` on a configured default profile that has an Island, its executor and a component link placement keeps them (EA-14a): only the feed is dropped.
+    let temp = rig::TempDir::new("f2-top-level");
+    let c = carrier(&temp, &[10_000], 5_000_000);
+    let default_path = temp.0.join("default-profile.json");
+    let mut with_feed = c.profile.clone();
+    with_feed["bindings"]["rec"]["feed"] = experiments::rx_feed("a", 0);
+    std::fs::write(&default_path, serde_json::to_vec(&with_feed).unwrap()).unwrap();
+    let mut server = f2::greeted(Config { default_profile: Some(default_path), ..ezsdr_acceptance::example_server::config(temp.0.join("runs")) });
+    let (sizes, body): (Vec<u64>, Vec<u8>) = c.inputs.values().fold((Vec::new(), Vec::new()), |(mut sizes, mut body), bytes| {
+        sizes.push(bytes.len() as u64);
+        body.extend_from_slice(bytes);
+        (sizes, body)
+    });
+    let handled = server.handle(Request::Run { spec: c.spec.clone(), profile: None, inputs: sizes, duration_ns: Some(25_000_000) }, body);
+    let Reply::Result(Response::SpecRan { manifest, .. }) = handled.reply else { panic!("the top-level run was refused: {:?}", handled.reply) };
+    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} }, "the Run ran to its duration");
+    assert!(manifest.components.contains_key(&Ident::parse("responder").unwrap()), "the component ran on the kept Island");
+    assert!(manifest.binding.body["bindings"]["rec"].get("feed").is_none(), "and the default profile's feed was dropped");
 }

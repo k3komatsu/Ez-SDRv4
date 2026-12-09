@@ -236,6 +236,14 @@ impl Producer {
         Ok(())
     }
 
+    /// [`Producer::consume`] for a squelch: the whole block is left out (and noted as an omission) when `open` is false, whatever span the producer was built with.
+    pub fn consume_squelched(&mut self, block: &SampleBlock, carry: DropCarry, out: &[Arc<dyn DataLink>], open: bool) -> Result<(), ModuleError> {
+        let header = block.header();
+        let first = ticks(header.first_sample_time);
+        self.closed = (!open).then_some((first, first + i64::from(header.len)));
+        self.consume(block, carry, out)
+    }
+
     /// Consumes one input block with its carry and publishes what survives, on every link of `out`.
     pub fn consume(&mut self, block: &SampleBlock, carry: DropCarry, out: &[Arc<dyn DataLink>]) -> Result<(), ModuleError> {
         let header = block.header();

@@ -230,6 +230,16 @@
                 "null"
               ]
             },
+            "inputs": {
+              "default": [],
+              "description": "The size of each of the `session_spec`'s inputs in the body, in order (EA-14).",
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
             "lease": {
               "anyOf": [
                 {
@@ -249,6 +259,10 @@
             "profile": {
               "default": null,
               "description": "A BindingProfile document."
+            },
+            "session_spec": {
+              "default": null,
+              "description": "The Session's graph, inputs, policies and extensions, as a Spec Run's document shape: `version` is required (SB-10); absent, the implicit Spec is unchanged (EA-10)."
             }
           },
           "required": [

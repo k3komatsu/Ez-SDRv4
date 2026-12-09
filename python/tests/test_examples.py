@@ -1,9 +1,9 @@
 """Smoke tests of the examples (python/examples/), each run on the Mock in its quick configuration and held to its key result.
 
-    cargo build -p ezsdr-server
-    EZSDR_SERVER=<target>/debug/ezsdr-server python3 -m unittest discover -s python/tests
+    cargo build -p ezsdr-server -p ezsdr-acceptance --bin ezsdr-server --bin ezsdr-example-server
+    EZSDR_SERVER=<target>/debug/ezsdr-server EZSDR_EXAMPLE_SERVER=<target>/debug/ezsdr-example-server python3 -m unittest discover -s python/tests
 
-The server is required. The examples run in virtual time on the Mock (no profile named, no figure), so no result here depends on a
+Both servers are required (the example server only by ``gated_frames``, which fails, not skips, without it). The examples run in virtual time on the Mock (no profile named, no figure), so no result here depends on a
 wall clock: the noise is seeded (``sim.seed``) and the faults are at fixed instants.
 """
 
@@ -74,6 +74,20 @@ class Examples(unittest.TestCase):
             self.assertAlmostEqual(gain, r["expect"]["coupling_db"] + tx_gain, delta=0.1)
             self.assertAlmostEqual(snr, want_snr, delta=0.5)
         self.assertIn("RM-8: 100 is outside 0..31.5", r["refusal"])
+
+    def test_gated_frames_joins_a_frame_across_two_captures_by_time_and_survives_cancelled_requests(self) -> None:
+        # Needs the example embedding server (README); it fails, not skips, without it. The squelch and the Mock are deterministic, so the numbers are exact.
+        r = example("gated_frames")
+        found = [f["at"] for f in r["found"]]
+        self.assertEqual(len(found), 12, "every frame the transmitter sent in the observed time, none twice")
+        self.assertEqual([b - a for a, b in zip(found, found[1:])], [r["period"]] * 11, "each frame is one period after the one before, on the SampleClock: the joins are by time")
+        self.assertTrue(all(f["spans"] for f in r["found"]), "each frame crossed the boundary of two captures (a capture is shorter than a frame)")
+        self.assertEqual((r["runs"], r["timeouts"], r["omitted"]), (12, 12, 11))
+        # The one request the example gave up before it started: a Warning, the Manifest's record of a cancel (HD-11), which fails neither the Run nor the example (F5-5).
+        ((severity, reason),) = r["cancelled"]
+        self.assertEqual(severity, "warning")
+        self.assertTrue(reason.startswith("HD-11: cancelled by action"), reason)
+        self.assertEqual(example("gated_frames"), r, "a rerun is the same")
 
     def test_a_gap_is_reported_with_its_pieces(self) -> None:
         r = example("gaps")

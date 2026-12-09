@@ -63,6 +63,8 @@ from mutate import E2E, RERUNS, Ran, ran_tests, rerunnable, row_line, settle_tes
 
 IMAGE = "ezsdr-v4-dev:uhd4.10"
 VENV_PYTHON = os.path.expanduser("~/.cache/ezsdr-venv/bin/python")
+# The Python suites' two servers: the shipped one and the example embedding server (EA-7, F3), which the tests of a Session with a component run against.
+EXAMPLE_BUILD = "cargo build -p ezsdr-server -p ezsdr-acceptance --bin ezsdr-server --bin ezsdr-example-server"
 KNOWN_FILE = "plan/maintenance/tools/known-survivors.txt"
 REMOTE_SSH = "ssh -o BatchMode=yes"
 STEPS = ["fmt", "test", "clippy", "rules", "rules-self-test", "uhd-clippy", "uhd-test", "hw-build", "py314", "py39", "e2e", "mutation"]
@@ -330,9 +332,9 @@ def remote_commands_for(name, ctx):
         "uhd-test": [(rdev + ["cargo", "test", *feature, "--lib", "--test", "uhd_api"], {})],
         "hw-build": [(rdev + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
                      (rdev + ["cargo", "test", *reactor, "--no-run"], {})],
-        "py314": [(rdev + ["sh", "-c", "cargo build -p ezsdr-server && python3 -m unittest discover -s python/tests"], {})],
+        "py314": [(rdev + ["sh", "-c", f"{EXAMPLE_BUILD} && EZSDR_EXAMPLE_SERVER=/cargo-target/debug/ezsdr-example-server python3 -m unittest discover -s python/tests"], {})],
         "py39": [(rdev[:-1] + ["--image", "python:3.9-slim", "--", "sh", "-c",
-                               f"pip -q install --user numpy && EZSDR_SERVER=/cargo-target/debug/ezsdr-server PYTHONDONTWRITEBYTECODE=1 {py}"], {})],
+                               f"pip -q install --user numpy && EZSDR_SERVER=/cargo-target/debug/ezsdr-server EZSDR_EXAMPLE_SERVER=/cargo-target/debug/ezsdr-example-server PYTHONDONTWRITEBYTECODE=1 {py}"], {})],
     }
     return table[name] if name in table else local_commands_for(name, ctx)
 
@@ -357,10 +359,11 @@ def local_commands_for(name, ctx):
         "uhd-test": [(uhd + ["cargo", "test", *feature, "--lib", "--test", "uhd_api"], {})],
         "hw-build": [(uhd + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
                      (uhd + ["cargo", "test", *reactor, "--no-run"], {})],
-        "py314": [(["cargo", "build", "-p", "ezsdr-server"], {}),
-                  ([VENV_PYTHON, "-m", "unittest", "discover", "-s", "python/tests"], {"EZSDR_SERVER": ctx.server})],
+        "py314": [(EXAMPLE_BUILD.split(), {}),
+                  ([VENV_PYTHON, "-m", "unittest", "discover", "-s", "python/tests"], {"EZSDR_SERVER": ctx.server, "EZSDR_EXAMPLE_SERVER": ctx.example_server})],
         "py39": [(["docker", "run", "--rm", "--user", uid, "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
-                   "-e", "EZSDR_SERVER=/srv/ezsdr-server", "-v", f"{ROOT}:/work:ro", "-v", f"{ctx.server}:/srv/ezsdr-server:ro",
+                   "-e", "EZSDR_SERVER=/srv/ezsdr-server", "-e", "EZSDR_EXAMPLE_SERVER=/srv/ezsdr-example-server", "-v", f"{ROOT}:/work:ro", "-v", f"{ctx.server}:/srv/ezsdr-server:ro",
+                   "-v", f"{ctx.example_server}:/srv/ezsdr-example-server:ro",
                    "-w", "/work", "python:3.9-slim", "sh", "-c", "pip -q install --user numpy && python -m unittest discover -s python/tests"], {})],
         "e2e": [(["python3", "plan/maintenance/tools/remote/remote_mutate.py", "--e2e", ctx.hosts], {"REMOTE_SSH": REMOTE_SSH})],
         # 16 shards x 2 CPUs a host (owner, 2026-11-21: 23 against 30.5 min for the full lists at 8 x 4, no ERROR either way).
@@ -488,13 +491,14 @@ def run_guarded(out, record, gaps, body):
 def execute(out, record, failures, plan):
     metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], capture_output=True, text=True, check=True).stdout)
     server = os.path.join(metadata["target_directory"], "debug", "ezsdr-server")
-    if plan.remote == "local" and "py39" in plan.selected and "py314" not in plan.selected and not os.path.exists(server):
-        failures.append(f"py39: {server} is missing; run the py314 step first (it builds ezsdr-server)")
+    example_server = os.path.join(metadata["target_directory"], "debug", "ezsdr-example-server")
+    if plan.remote == "local" and "py39" in plan.selected and "py314" not in plan.selected and not (os.path.exists(server) and os.path.exists(example_server)):
+        failures.append(f"py39: {server} or {example_server} is missing; run the py314 step first (it builds both)")
         return
     known = parse_known(open(os.path.join(ROOT, KNOWN_FILE), encoding="utf-8").read())
     rows = [(name, r["id"]) for name in plan.lists for r in json.load(open(f"plan/{name}/tools/mutations.json", encoding="utf-8"))
             if not plan.ids or r["id"] in plan.ids]
-    ctx = SimpleNamespace(base=plan.base, renames=plan.renames, server=server, lists=plan.mutation, hosts=plan.hosts, ids=plan.ids, volume=cargo_target_volume(ROOT), remote=plan.remote)
+    ctx = SimpleNamespace(base=plan.base, renames=plan.renames, server=server, example_server=example_server, lists=plan.mutation, hosts=plan.hosts, ids=plan.ids, volume=cargo_target_volume(ROOT), remote=plan.remote)
     before = identity()
     record["identity"] = {"before": before}
     record["toolchain"] = toolchain(ctx.volume) if plan.remote == "local" else remote_toolchain(plan.remote)
@@ -612,13 +616,21 @@ def self_test():
     assert parse_unittest("Ran 57 tests in 2.1s\n\nOK\n") == {"ran": 57, "result": "OK"}, "self-test: unittest OK"
     assert check_unittest(parse_unittest("Ran 3 tests in 0.1s\n\nFAILED (failures=1)\n")) == ["python tests FAILED"], "self-test: unittest FAILED"
     assert parse_unittest("garbage") is None, "self-test: unittest output without a result is unparsable"
-    remote = SimpleNamespace(remote="sim03", base="HEAD", server="/s", lists="all", hosts="h", ids=[], volume="v")
+    remote = SimpleNamespace(remote="sim03", base="HEAD", server="/s", example_server="/e", lists="all", hosts="h", ids=[], volume="v")
     assert remote_commands_for("test", remote)[0][0][:5] == ["python3", "plan/maintenance/tools/remote/rdev.py", "--host", "sim03", "--"], "self-test: --remote runs tests through rdev"
     assert commands_for("rules", remote)[0][0][0] == "python3" and "rdev.py" not in " ".join(commands_for("rules", remote)[0][0]), "self-test: rules stay local"
     renamed = SimpleNamespace(**{**vars(remote), "renames": "r.txt"})
     assert commands_for("rules", renamed)[0][0][-2:] == ["--renames", "r.txt"] and "--renames" not in commands_for("rules", remote)[0][0], "self-test: --renames reaches the rules step only when given"
     assert all("rdev.py" in " ".join(commands_for(n, remote)[0][0]) for n in ("fmt", "clippy", "uhd-clippy", "uhd-test", "hw-build", "py314", "py39")), "self-test: every build step is remote"
     assert commands_for("test", SimpleNamespace(**{**vars(remote), "remote": "local"}))[0][0][0] == "cargo", "self-test: --remote local runs here"
+    # The Python suites run the example server's tests, which fail (not skip) without it (F4, P-17): every route builds it and names it.
+    for where in (remote, SimpleNamespace(**{**vars(remote), "remote": "local", "volume": "v"})):
+        for step in ("py314", "py39"):
+            joined = " ".join(" ".join(cmd) + " " + " ".join(f"{k}={v}" for k, v in env.items()) for cmd, env in commands_for(step, where))
+            assert "EZSDR_EXAMPLE_SERVER" in joined, f"self-test: {step} ({where.remote}) names the example server"
+        built = " ".join(commands_for("py314", where)[0][0])
+        # `--bin` selects the binary across every `-p` package: each server the tests spawn is named, or only the one is built (a clean target has no other, a warm one a stale other).
+        assert "--bin ezsdr-example-server" in built and "--bin ezsdr-server" in built, f"self-test: py314 ({where.remote}) builds both servers"
 
     counts, mutation, reasons = parse_mutation(MUT_KNOWN, 1, MUT_ROWS, [], {"phase7/G09": "race"})
     assert reasons == [] and mutation["known"] == ["phase7/G09"] and mutation["unexpected"] == [], "self-test: a known survivor passes"

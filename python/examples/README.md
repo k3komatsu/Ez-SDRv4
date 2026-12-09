@@ -1,6 +1,6 @@
 # Examples
 
-Each example is one script that runs unchanged on the **Mock** (software, no hardware, the default) and on an **X310**, prints its key
+Each example, `gated_frames.py` excepted (below), is one script that runs unchanged on the **Mock** (software, no hardware, the default) and on an **X310**, prints its key
 numbers and saves a PNG when matplotlib is installed (without it, numbers only; `EZSDR_FIGURES` names the directory, default the current
 one). They use the public Easy API and numpy; the signal processing in them is their own code.
 
@@ -39,6 +39,16 @@ transmit gain of 100 dB (no profile accepts it): the UBX allows 0 to 31.5 dB, an
 `CaptureGap` before reading a byte, `sdr.pieces(e.artifact)` returns the runs without a gap, and the example prints each piece's start
 sample and length and the gap between them (on the Mock: 50 000 samples, a gap of 144 996 samples, 50 000 samples), then shows that
 the next capture is whole. Saves `gaps.png`: the pieces on a time axis.
+
+**`gated_frames.py`: keeping requests waiting, and joining a frame by time (needs the example server).** A transmitter repeats a 3 000-sample chirp (a frame) and then silence;
+a squelch component between the radio and the recorder passes the 2 000-sample blocks that hold signal and leaves the rest out, so the recorder hears the frames in runs with the silence missing
+between them (gaps of cause `Omitted`). The receiver keeps three requests waiting through `sdr.output("rec")` and adds one each time the oldest ends or times out (a request that has waited
+12 ms is cancelled and `out.pieces` returns what it had), joins each piece to the one before it when its SampleClock time is the other's end, and finds the frames by correlation: on the Mock every frame
+is at the same place of its 20 000-sample period, and each crosses the boundary of two captures. It is the one example that does not run on the shipped server: **the shipped `ezsdr-server` has no
+squelch** (it ships no component implementation, NX-3), so a `connect` with this example's `session_spec` ends `Failed` at prepare and `RunEnded` says so. Build and name the example server:
+`cargo build -p ezsdr-acceptance --bin ezsdr-example-server`, `EZSDR_EXAMPLE_SERVER=<target>/debug/ezsdr-example-server`. The squelch is a demonstration of a
+component a Session feeds a Sink from, not a product API: its one parameter (`ext.ezsdr.exec.native.squelch.threshold`) and its blocks are the example's, and the profile and the `session_spec`
+name the component and its ports alike (`_squelch.py`). It runs in simulation only: it transmits, so with `EZSDR_PROFILE` set it refuses. Saves `gated_frames.png`.
 
 **`ofdm_ber.py`: a communication example.** An OFDM link in numpy (64 subcarriers, 52 used, 16-sample cyclic prefix, QPSK, four training
 symbols and 30 data symbols a frame). The frame start comes from the timed booking, as in `timed_loopback.py`; a correlation with

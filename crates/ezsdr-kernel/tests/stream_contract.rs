@@ -1543,6 +1543,43 @@ fn sc_30c_a_rejected_push_keeps_both_carries() {
 }
 
 #[test]
+fn sc_30b_a_builder_with_a_known_start_records_the_whole_interval_up_to_its_first_block() {
+    // Phase 10 stage F1: a capture that inherits the end of the capture before it knows where its map starts. A first block that begins later records
+    // `[start, first)` as one gap with the carry's and the block's counts; one that begins at `start` records none, and a builder with no start is unchanged.
+    let mut b = ContinuityBuilder::starting_at(dom(), 1, false, t(10));
+    b.push(&header(t(30), 10, 1), DropCarry { flags: BlockFlags::GAP_BEFORE, lost: Some(10), blocks: 1 }).expect("accepted");
+    let map = b.finish(DropCarry::default());
+    assert_eq!(map.gaps, [Gap { start: t(10), len: 20, lost: Some(10), cause: GapCause::Stream {}, link_dropped: 1 }]);
+    assert_eq!((map.first, map.end), (t(10), t(40)));
+
+    let mut b = ContinuityBuilder::starting_at(dom(), 1, false, t(10));
+    let mut h = header(t(30), 10, 1);
+    h.flags = BlockFlags::GAP_BEFORE | BlockFlags::OMITTED;
+    h.lost = Some(20);
+    b.push(&h, DropCarry::default()).expect("accepted");
+    assert_eq!(b.finish(DropCarry::default()).gaps, [Gap { start: t(10), len: 20, lost: Some(20), cause: GapCause::Omitted {}, link_dropped: 0 }]);
+
+    let mut b = ContinuityBuilder::starting_at(dom(), 1, false, t(10));
+    push(&mut b, header(t(10), 10, 1));
+    let map = b.finish(DropCarry::default());
+    assert!(map.gaps.is_empty());
+    assert_eq!(map.first, t(10));
+
+    // a first block at the start with a carry: recorded at the block, never held for a later gap (SC-30b)
+    let mut b = ContinuityBuilder::starting_at(dom(), 1, false, t(10));
+    b.push(&header(t(10), 10, 1), DropCarry { blocks: 1, ..DropCarry::default() }).expect("accepted");
+    push(&mut b, header(t(20), 10, 1));
+    let map = b.finish(DropCarry::default());
+    assert_eq!(map.gaps, [Gap { start: t(10), len: 0, lost: None, cause: GapCause::LinkDrop {}, link_dropped: 1 }]);
+    assert_eq!(map.first, t(10));
+
+    // no known start: the zero-extent gap at the block, as before (SC-30b)
+    let mut b = builder(1, false);
+    b.push(&header(t(30), 10, 1), DropCarry { blocks: 1, ..DropCarry::default() }).expect("accepted");
+    assert_eq!(b.finish(DropCarry::default()).gaps, [Gap { start: t(30), len: 0, lost: None, cause: GapCause::LinkDrop {}, link_dropped: 1 }]);
+}
+
+#[test]
 fn sc_30b_a_first_block_s_carry_is_recorded_at_it() {
     // Blocks dropped before a stream's first delivered block are recorded at that
     // block, never in a later, unrelated gap (SC-30b).

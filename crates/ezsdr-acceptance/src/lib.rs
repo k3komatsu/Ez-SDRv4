@@ -4,10 +4,12 @@
 #![warn(missing_docs)]
 
 pub mod beacon;
+pub mod example_server;
 pub mod experiments;
 pub mod generator;
 pub mod layout;
 pub mod pdu_chain;
 pub mod responder;
 pub mod rig;
+pub mod squelch;
 pub mod stream_clock;

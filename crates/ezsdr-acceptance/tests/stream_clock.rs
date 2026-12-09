@@ -279,6 +279,40 @@ fn reopening(tapped: &[Tapped]) -> (i64, u32, BlockFlags, Option<u64>) {
     *heads(tapped).last().expect("the gate published")
 }
 
+/// The squelch (`example_server`'s component) between the scripted source and the tap: a sample's power is `i²`, so with the threshold 22 500 a block passes when it holds a sample above 150.
+fn squelch_case(steps: Vec<Vec<Json>>) -> Vec<Tapped> {
+    TAPPED.lock().unwrap().clear();
+    let temp = rig::TempDir::new("stream-clock-squelch");
+    let mut shape = Shape::new(Json::Array(steps.into_iter().map(Json::Array).collect()), "gate", vec![(ezsdr_acceptance::squelch::THRESHOLD, json!(22_500))]);
+    shape.link = ("drop_oldest", 1);
+    shape.custom = Some(ezsdr_acceptance::squelch::implementation());
+    shape.sinks = Vec::new();
+    let (spec, profile) = carrier(&temp, &shape);
+    let mut assembly = rig::assemble(&profile, BTreeMap::new());
+    let mut implementations = stream_clock::implementations();
+    implementations.push(ezsdr_acceptance::squelch::implementation());
+    assembly.executors.insert(Ident::parse("exec").unwrap(), recording(implementations).0);
+    let run = ezsdr_kernel::coordinator::start_spec_run(&spec, &profile, assembly).expect("Spec Run starts");
+    let clock = root(&run);
+    clean_stop(&finish_at(run, clock, END));
+    KEEP.lock().unwrap().push(temp);
+    tapped()
+}
+
+#[test]
+fn sc_13_the_squelch_reports_the_loss_its_input_carries_never_an_omission() {
+    // SC-31 through `Squelch::step`: the carry of the dropped blocks reaches the output block. The link keeps one block, so two blocks published in one step leave the first one's loss in the carry.
+    let _guard = guard();
+    let start = vec![clock(ORIGIN, 3), block(0, 100)];
+    // A quiet block `RESTARTED` is dropped by the loud one behind it: the carry says `RESTARTED`, the loud block's own header is plain.
+    let tap = squelch_case(vec![start.clone(), vec![block_with(110, 40, &["gap", "restarted"], Some(10)), block(150, 250)]]);
+    assert_eq!(heads(&tap), vec![(150, 250, G | R, Some(150))], "{tap:#?}");
+    // A plain quiet block dropped the same way: the output reports loss, not `OMITTED`.
+    let tap = squelch_case(vec![start, vec![block(100, 40), block(140, 260)]]);
+    assert_eq!(tap.len(), 1, "{tap:#?}");
+    assert!(tap[0].header.flags.contains(G) && !tap[0].header.flags.contains(OM), "{tap:#?}");
+}
+
 #[test]
 fn sc_13_a_gate_closed_across_input_loss_reports_the_loss() {
     let _guard = guard();

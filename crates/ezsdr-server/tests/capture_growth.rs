@@ -52,7 +52,7 @@ fn n73_record_growth_per_capture() {
         ResourceInit { rx: vec![StreamInit { number: Some(0), channels: (0..channels as u32).map(ChannelRef::Number).collect(), ..StreamInit::default() }], tx: Vec::new() },
     )]));
     let cap = if read { 4 << 30 } else { 4 * 64 * 1024 };
-    ok(&mut server, Request::Connect { profile: None, lease: None, initial, capture_memory_bytes: Some(cap) });
+    ok(&mut server, Request::Connect { profile: None, lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: Some(cap) });
     // The baseline and every row arm the store and wait for the pool to stop growing.
     let store = ezsdr_server::test_support::capture_store(&server).expect("a Session");
     store.arm();

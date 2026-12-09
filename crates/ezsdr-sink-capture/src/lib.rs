@@ -29,7 +29,7 @@ use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ContinuityBuilder, ContinuityMap, DataLink, DropCarry, StreamError};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockRegistry, Converted, Duration, TimeAuthority, TimeError, TimePoint};
-use ezsdr_sink::{CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY_SAMPLES, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
+use ezsdr_sink::{CANCEL_REQUEST, CANCEL_VERB, CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY_SAMPLES, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
 
 const CF32_CONTRACT: &str = "ezsdr.stream.cf32";
 const SC16_CONTRACT: &str = "ezsdr.stream.sc16";
@@ -79,6 +79,13 @@ struct Capture {
     started: bool,
     /// The request's ActionId (HD-16); none for the output's own capture.
     request: Option<ActionId>,
+    /// No lower bound of its own: the output's own capture, a request with no `at`, or one whose instant the Kernel chose (`Dispatched.untimed`, RS-19). Such a
+    /// request that starts after another capture takes that capture's end as its only lower bound (HD-10).
+    untimed: bool,
+    /// Where its first continuity map starts when it inherited the end of the capture before it (HD-10): the whole interval up to its first sample is one gap.
+    known_start: Option<TimePoint>,
+    /// Just past the last sample it recorded.
+    end: Option<TimePoint>,
 }
 
 /// Where a started capture's bytes go: one fact, not a flag beside a file (HD-10, HD-17).
@@ -115,8 +122,24 @@ impl<W: Write> Write for HashedFile<W> {
 }
 
 impl Capture {
-    fn new(id: Option<Ident>, n: u64, at: Option<AbsoluteDeadline>, request: Option<ActionId>, memory: bool) -> Capture {
-        Capture { request, id, n, at, written: 0, memory, dest: None, bps: None, contract: None, builders: Vec::new(), builder: None, started: false }
+    fn new(id: Option<Ident>, n: u64, at: Option<AbsoluteDeadline>, request: Option<ActionId>, memory: bool, untimed: bool) -> Capture {
+        Capture {
+            request,
+            id,
+            n,
+            at,
+            written: 0,
+            memory,
+            dest: None,
+            bps: None,
+            contract: None,
+            builders: Vec::new(),
+            builder: None,
+            started: false,
+            untimed: untimed || at.is_none(),
+            known_start: None,
+            end: None,
+        }
     }
 }
 
@@ -134,6 +157,8 @@ pub struct CaptureSink {
     actions: Option<Arc<dyn ActionReceiver>>,
     link: Option<Arc<dyn DataLink>>,
     queue: VecDeque<Capture>,
+    /// The end of the capture that finished last while another request was queued behind it, in that capture's SampleClock; none once the queue is empty (HD-10).
+    seam: Option<TimePoint>,
     done: Vec<ArtifactRef>,
     /// The Session's store of captures in memory (HD-8); none for a Run that holds nothing in memory.
     store: Option<CaptureStore>,
@@ -182,6 +207,7 @@ impl CaptureSink {
             actions: None,
             link: None,
             queue: VecDeque::new(),
+            seam: None,
             done: Vec::new(),
             store: None,
             step_blocks: None,
@@ -219,6 +245,7 @@ impl CaptureSink {
 
     fn handle_action(&mut self, dispatched: Dispatched) -> Result<(), ModuleError> {
         let id = dispatched.id;
+        let untimed = dispatched.untimed;
         match dispatched.action {
             Action::UpdateParameter { key, value, at, .. } if key.as_str() == CAPTURE_SAMPLES || key.as_str() == CAPTURE_IN_MEMORY_SAMPLES => {
                 let memory = key.as_str() == CAPTURE_IN_MEMORY_SAMPLES;
@@ -228,23 +255,24 @@ impl CaptureSink {
                         if let (true, Some(store)) = (memory, &self.store) {
                             store.arm();
                         }
-                        self.queue.push_back(Capture::new(None, n as u64, at, Some(id), memory));
+                        self.queue.push_back(Capture::new(None, n as u64, at, Some(id), memory, untimed));
                     }
                     _ => self.event_for_rejection(id, "update_parameter", format!("HD-14: {} must be a positive Int", key.as_str())),
                 }
             }
             Action::Stop { target: Some(Target::Output { output }) } if self.output.as_ref() == Some(&output) => {
-                if self.queue.front().is_some_and(|capture| capture.started) {
-                    let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());
-                    // `take_drop_carry` cleared the carry from every queued block, so none may start a later capture: discard them (at most `capacity` are queued at the take).
-                    if let Some(link) = &self.link {
-                        for _ in 0..self.capacity {
-                            if link.receive().is_none() {
-                                break;
-                            }
+                // HD-11: whatever the front's state, the Stop takes the link's carry and discards the blocks queued before it (at most `capacity` are queued at the take),
+                // so no request handled afterwards records them.
+                let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());
+                if let Some(link) = &self.link {
+                    for _ in 0..self.capacity {
+                        if link.receive().is_none() {
+                            break;
                         }
                     }
-                    self.finish_front(true, carry)?;
+                }
+                if self.queue.front().is_some_and(|capture| capture.started) {
+                    self.finish_front(true, carry, false)?;
                 }
                 // A discarded request is answered, so its client does not wait out its
                 // timeout (HD-11; Review I, P2-1).
@@ -253,11 +281,46 @@ impl CaptureSink {
                         self.event_for_rejection(request, "update_parameter", "HD-11: discarded by a Stop for the Sink".to_owned());
                     }
                 }
+                self.seam = None;
+            }
+            Action::Command { target: Target::Output { output }, verb, params, at } if self.output.as_ref() == Some(&output) && verb.as_str() == CANCEL_VERB => {
+                self.cancel(id, untimed || at.is_none(), &params)?;
             }
             other => {
                 let kind = action_kind(&other);
                 self.event_for_rejection(id, kind, format!("HD-14: Action kind `{kind}` is not supported by the capture Sink"));
             }
+        }
+        Ok(())
+    }
+
+    /// HD-11: `sink.cancel` removes one request from the queue. A request that has not started is answered under its own id; the recording front is closed `partial`
+    /// without taking the link's carry or discarding a queued block, so the next request continues from the next block. A request the queue does not hold (answered,
+    /// unknown, another output's, the output's own capture) is not an error of the Run: the cancel is answered under its own id (HD-14), as is a malformed one.
+    fn cancel(&mut self, id: ActionId, untimed: bool, params: &BTreeMap<Key, Value>) -> Result<(), ModuleError> {
+        if !untimed {
+            self.event_for_rejection(id, "command", "HD-14: sink.cancel takes effect when it is received and carries no `at`; this one carries one".to_owned());
+            return Ok(());
+        }
+        let request = match (params.len(), params.get(&Key::parse(CANCEL_REQUEST).expect("a valid Sink key"))) {
+            (1, Some(Value::Scalar(Scalar::Int(n)))) if *n >= 0 => ActionId(*n as u64),
+            _ => {
+                self.event_for_rejection(id, "command", format!("HD-14: sink.cancel needs exactly one parameter, {CANCEL_REQUEST}, an Int >= 0"));
+                return Ok(());
+            }
+        };
+        let Some(position) = self.queue.iter().position(|capture| capture.request == Some(request)) else {
+            self.event_for_rejection(id, "command", format!("HD-14: no queued request {}", request.0));
+            return Ok(());
+        };
+        if position == 0 && self.queue.front().is_some_and(|capture| capture.started) {
+            self.finish_front(true, DropCarry::default(), false)?;
+        } else {
+            self.queue.remove(position);
+            self.event_for_rejection(request, "update_parameter", format!("HD-11: cancelled by action {}", id.0));
+        }
+        if self.queue.is_empty() {
+            self.seam = None;
         }
         Ok(())
     }
@@ -280,32 +343,58 @@ impl CaptureSink {
         let mut starting: Option<(Option<i64>, bool)> = None;
         let mut sample = 0_usize;
         while sample < header.len as usize {
-            let Some(at) = self.queue.front().map(|capture| capture.at) else {
+            let Some((at, untimed)) = self.queue.front().map(|capture| (capture.at, capture.untimed)) else {
                 break;
             };
             let is_started = self.queue.front().is_some_and(|capture| capture.started);
             if !is_started {
+                // HD-10: a seam in this block's SampleClock is the end of the capture before this request, which stood in the queue when it ended.
+                let domain = header.first_sample_time.domain();
+                let seam = self.seam.filter(|seam| seam.domain() == domain).and_then(|seam| seam.ticks_in(domain).ok());
+                // An untimed request that inherits a seam starts at the seam and no later (its `at` is only the instant the Kernel admitted it).
+                let at = if seam.is_some() && untimed { None } else { at };
                 let lower = match lower_tick(&header, at, &clocks) {
                     Ok(lower) => lower,
                     Err(error) => {
                         if let Some(request) = self.queue.pop_front().and_then(|capture| capture.request) {
                             self.event_for_rejection(request, "update_parameter", format!("HD-14: capture start time cannot be converted: {error}"));
                         }
+                        if self.queue.is_empty() {
+                            self.seam = None;
+                        }
                         continue;
                     }
                 };
+                let first = header.first_sample_time.ticks_in(domain).unwrap_or_default(); // own domain
+                let (lower, before_block) = match seam {
+                    // With a seam the capture's known start is `lower`; the carry is the interval's own when that start precedes the block (SC-30b), one rule for both.
+                    Some(seam) => {
+                        let lower = lower.map_or(seam, |lower| lower.max(seam));
+                        (Some(lower), lower < first)
+                    }
+                    None => (lower, at_precedes_block(&header, at, &clocks)),
+                };
                 let Some(start) = sample_at_or_after(sample, &header, lower) else {
+                    // HD-10: samples the Sink skips while this request waits are nobody's to record: the seam moves over them, so a successor never records them as a gap.
+                    if let (Some(seam), Ok(end)) = (seam, header.end_time()) {
+                        if end.ticks_in(domain).is_ok_and(|end| end > seam) {
+                            self.seam = Some(end);
+                        }
+                    }
                     break;
                 };
                 sample = start;
-                starting = Some((lower, at_precedes_block(&header, at, &clocks)));
+                starting = Some((lower, before_block));
                 self.start_front(bps, header.contract.clone(), header.channels)?;
+                if let (Some(_), Some(lower)) = (seam, lower) {
+                    self.queue.front_mut().expect("a capture is queued").known_start = Some(TimePoint::new(domain, lower));
+                }
             }
 
             let same_contract = self.queue.front().is_some_and(|capture| capture.contract.as_ref() == Some(&header.contract));
             if !same_contract {
                 // The carry also stays pending for a capture that starts in this block (HD-10).
-                self.finish_front(true, if carry_pending { carry } else { DropCarry::default() })?;
+                self.finish_front(true, if carry_pending { carry } else { DropCarry::default() }, true)?;
                 continue;
             }
 
@@ -313,7 +402,7 @@ impl CaptureSink {
             let needed = self.queue.front().expect("a capture is queued").n.saturating_sub(self.queue.front().expect("a capture is queued").written);
             let take = available.min(usize::try_from(needed).unwrap_or(usize::MAX));
             if take == 0 {
-                self.finish_front(false, DropCarry::default())?;
+                self.finish_front(false, DropCarry::default(), false)?;
                 continue;
             }
             let mut overlap = sliced_header(&header, sample, take)?;
@@ -349,9 +438,10 @@ impl CaptureSink {
                 }
             }
             capture.written = capture.written.saturating_add(take as u64);
+            capture.end = overlap.end_time().ok();
             sample += take;
             if capture.written == capture.n {
-                self.finish_front(false, DropCarry::default())?;
+                self.finish_front(false, DropCarry::default(), false)?;
             }
         }
         Ok(())
@@ -395,10 +485,12 @@ impl CaptureSink {
         Ok(())
     }
 
-    fn finish_front(&mut self, partial: bool, carry: DropCarry) -> Result<(), ModuleError> {
+    fn finish_front(&mut self, partial: bool, carry: DropCarry, contract_change: bool) -> Result<(), ModuleError> {
         let Some(mut capture) = self.queue.pop_front() else {
             return Ok(());
         };
+        // HD-10: the next request inherits this capture's end, but not across a contract change, where this capture keeps the carry (HD-10).
+        self.seam = if capture.started && !self.queue.is_empty() && capture.end.is_some() && !contract_change { capture.end } else { None };
         if let Some((builder, _, _)) = capture.builder.take() {
             capture.builders.push(builder.finish(carry));
         }
@@ -523,9 +615,10 @@ impl Sink for CaptureSink {
         self.capacity = request.feed.capacity;
         self.step_blocks = ctx.class.device_paced().then(|| step_blocks_for(request.feed.capacity));
         self.queue.clear();
+        self.seam = None;
         self.done.clear();
         if let Some(n) = capture_samples {
-            self.queue.push_back(Capture::new(Some(request.id), n, None, None, false));
+            self.queue.push_back(Capture::new(Some(request.id), n, None, None, false, true));
         }
 
         Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
@@ -562,14 +655,16 @@ impl Sink for CaptureSink {
     fn stop(&mut self, _mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
         if self.queue.front().is_some_and(|capture| capture.started) {
             let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());
-            self.finish_front(true, carry)?;
+            self.finish_front(true, carry, false)?;
         }
         self.queue.clear();
+        self.seam = None;
         Ok(std::mem::take(&mut self.done))
     }
 
     fn cleanup(&mut self) {
         self.queue.clear();
+        self.seam = None;
         self.done.clear();
         self.link = None;
         self.actions = None;
@@ -687,7 +782,11 @@ fn push_continuity(capture: &mut Capture, header: &BlockHeader, carry: DropCarry
     if capture.builder.is_none() {
         let domain = header.first_sample_time.domain();
         let channels = header.channels;
-        capture.builder = Some((ContinuityBuilder::new(domain, channels, false), domain, channels));
+        let builder = match capture.known_start.take() {
+            Some(start) => ContinuityBuilder::starting_at(domain, channels, false, start),
+            None => ContinuityBuilder::new(domain, channels, false),
+        };
+        capture.builder = Some((builder, domain, channels));
     }
     let pushed = capture.builder.as_mut().expect("a continuity builder was created").0.push(header, carry);
     match pushed {

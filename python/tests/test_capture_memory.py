@@ -13,6 +13,7 @@ import json
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -294,22 +295,80 @@ class CaptureInMemory(unittest.TestCase):
             self.assertIn("evicted", lost.exception.message)
             self.assertEqual(len(later), 2)
 
-    def test_ea_17_a_timed_out_capture_has_no_handle_and_is_still_held(self) -> None:
+    def test_ea_17_a_timed_out_request_that_never_started_is_cancelled_on_the_server(self) -> None:
+        # Q1: the request is cancelled, so it produces no artifact now or later; the Manifest records the cancel and the refusal it caused (HD-11, HD-14).
         with self.connect() as sdr:
             with self.assertRaises(ezsdr.CaptureTimeout) as raised:
                 sdr.rx.capture(20_000, timeout=0.001)
-            self.assertFalse(hasattr(raised.exception, "request"))
-            self.assertEqual(sdr.rx.capture(100).shape, (100,))
-            abandoned = self.written(sdr)[0]
-            self.assertEqual(len(sdr.read(abandoned)), abandoned["size_bytes"], "served first, and held until evicted")
+            self.assertIsNone(raised.exception.artifact)
+            self.assertEqual(sdr.rx.capture(100).shape, (100,), "the queue is empty: the next request is its own")
+            self.assertEqual(len(self.written(sdr)), 1, "the cancelled request wrote nothing")
+            refused = [e["payload"] for e in sdr.events() if e["kind"] == ezsdr.session.REQUEST_REJECTED]
+        self.assertEqual([r["reason"] for r in refused], ["HD-11: cancelled by action 2"])
+        log = [(e["action"].get("verb"), e["action"].get("params")) for e in sdr.manifest["action_log"]]
+        self.assertEqual(log[:2], [("capture_in_memory", {"sink.capture_in_memory_samples": 20_000}), ("cancel", {"sink.request": 1})])
 
-    def test_ea_17_a_capture_that_timed_out_is_read_by_pieces_when_its_late_event_comes(self) -> None:
+    def test_ea_17_a_timed_out_request_that_had_started_returns_the_partial_in_the_exception(self) -> None:
+        with self.connect() as sdr:
+            with self.assertRaises(ezsdr.CaptureTimeout) as raised:
+                sdr.rx.capture(20_000, timeout=0.005)
+            artifact = raised.exception.artifact
+            self.assertTrue(artifact["partial"])
+            self.assertLess(artifact["size_bytes"], 20_000 * 4)
+            (piece,) = sdr.pieces(artifact)
+            self.assertEqual(piece.samples.shape, (artifact["size_bytes"] // 4,))
+            end = artifact["continuity"][0]["end"]["ticks"]
+            status = sdr._status()
+            (clock,) = [c for c in status["sample_clocks"] if (c.get("stream") or {}).get("path") == "radio/rx/s0"]
+            per = clock["root_ticks_per_tick"]["num"] // clock["root_ticks_per_tick"]["den"]
+            now = -(-(status["now"]["ticks"] - clock["origin"]["ticks"]) // per)  # the sample the request's instant is at
+            self.assertEqual(sdr.rx.capture(100).shape, (100,))
+        second = sdr.manifest["artifacts"]["rec"][1]["continuity"][0]["first"]["ticks"]
+        self.assertEqual(second, max(end, now), "the next request starts where the partial ended, or at its own instant when that is later: never inside the partial")
+
+    def test_ea_17_a_cancel_is_deterministic_and_comes_a_timeout_after_the_request(self) -> None:
+        # RS-42: the same script cancels at the same Run time and records the same bytes; the cancel is admitted `timeout` after the request (the wait advanced the Run by it).
+        def run(pause: float) -> tuple:
+            with self.connect() as sdr:
+                sdr.rx.request(500)  # another requester's, answered inside the wait: a foreign answer before the deadline
+                with self.assertRaises(ezsdr.CaptureTimeout):
+                    sdr.rx.capture(20_000, timeout=0.005)
+                time.sleep(pause)  # host time passes, once longer than the timeout and once not at all, inside the script: the Run's time does not (F1-17b)
+                sdr.rx.capture(100)
+            log = [(e["time"], e["action"], e["outcome"]["kind"]) for e in sdr.manifest["action_log"]]
+            return log, [{k: a[k] for k in ("id", "hash", "size_bytes", "partial", "continuity")} for a in sdr.manifest["artifacts"]["rec"]]
+
+        first, second = run(0), run(0.02)
+        self.assertEqual(first, second)
+        request, cancel = first[0][1:3]
+        self.assertEqual((request[1]["verb"], cancel[1]["verb"]), ("capture_in_memory", "cancel"))
+        self.assertEqual(request[1]["params"], {"sink.capture_in_memory_samples": 20_000}, "the request that timed out, not the foreign one")
+        self.assertEqual(cancel[0]["ticks"] - request[0]["ticks"], 5_000_000, "5 ms of the 1 GHz root")
+
+    def test_ea_17_repeated_timeouts_leave_one_rejection_each(self) -> None:
+        # KL-48: each cancelled request that had not started is answered once, under its own id; a Stop of the output discards what is left (HD-11).
+        with self.connect() as sdr:
+            later = sdr.after(10)
+            for _ in range(3):
+                with self.assertRaises(ezsdr.CaptureTimeout) as raised:
+                    sdr.rx.capture(100, at=later, timeout=0.05)
+                self.assertIsNone(raised.exception.artifact)
+            refused = [e for e in sdr.events() if e["kind"] == ezsdr.session.REQUEST_REJECTED]
+            self.assertEqual(len(refused), 3)
+            self.assertEqual({e["severity"] for e in refused}, {"warning"})
+            self.assertEqual(len({e["payload"]["action"] for e in refused}), 3, "one answer for each request")
+            leftover = sdr.rx.request(100, at=later)
+            sdr.stop(ezsdr.Target.output("rec"))
+            with self.assertRaises(ezsdr.Rejected) as discarded:
+                sdr.rx.result(leftover, 1.0)
+            self.assertIn("Stop", str(discarded.exception))
+            self.assertEqual(len([e for e in sdr.events() if e["kind"] == ezsdr.session.REQUEST_REJECTED]), 4)
+
+    def test_ea_17_a_late_event_of_a_cancelled_request_does_not_come(self) -> None:
         with self.connect() as sdr:
             with self.assertRaises(ezsdr.CaptureTimeout):
                 sdr.rx.capture(20_000, timeout=0.001)
-            artifact = sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
-            (piece,) = sdr.pieces(artifact)
-            self.assertEqual(piece.samples.shape, (20_000,))
+            self.assertIsNone(sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0), "the cancelled request writes nothing later")
 
     def test_ea_17_another_sessions_artifact_is_refused_before_a_read_and_leaves_the_capture_held(self) -> None:
         # Two Sessions write `capture_1` at the same uri with other bytes (a waveform apart): the identity is id, uri and hash.
@@ -582,7 +641,7 @@ class WholeCapture(unittest.TestCase):
         # Each refusal reason carries the clause (S-M6).
         positive = {
             "has a gap or an invalid stretch": piece([omitted]),
-            "is partial (cut short by a Stop or the Run's end)": piece([omitted], partial=True),
+            "is partial (cut short by a Stop, a cancel or the Run's end)": piece([omitted], partial=True),
             "spans 2 SampleClocks": piece([omitted, self.gapped(["omitted"], DOMAIN_B)]),
             "does not have one channel count": piece([omitted, self.gapped(["omitted"], DOMAIN_A, 2)]),
         }
@@ -618,7 +677,7 @@ class WholeCapture(unittest.TestCase):
                 self.assertEqual(self.refusal(artifact), message(plain))
         # No gap at all, or loss in one of two maps: no clause, the reason's text exactly (a capture with no gap has no "every gap").
         no_gap = {
-            "is partial (cut short by a Stop or the Run's end)": piece_artifact([clean_map()], 40, partial=True),
+            "is partial (cut short by a Stop, a cancel or the Run's end)": piece_artifact([clean_map()], 40, partial=True),
             "spans 2 SampleClocks": piece_artifact([clean_map(), clean_map(DOMAIN_B)], 80),
             "does not have one channel count": piece_artifact([clean_map(channels=1), clean_map(channels=2, domain=DOMAIN_A)], 120),
         }
@@ -632,14 +691,17 @@ class WholeCapture(unittest.TestCase):
     def test_ea_17_the_omitted_clause_is_judged_before_any_read(self) -> None:
         # Through the real entry points: `Rx.result` and `RunResult.capture` refuse an all-Omitted capture before `read` (a capture in memory is read once).
         artifact = {**piece_artifact([self.gapped(["omitted"])], 72), "id": "rec"}
-        session = Mock()
-        session._call.return_value = ({"index": 0, "horizon": 1, "event": {"kind": ezsdr.session.CAPTURE_WRITTEN, "payload": {"action": "a1", "artifact": artifact}}}, b"")
-        handle = ezsdr.session.CaptureRequest("rec", 9, 0, {"outcome": {"dispatched": ["a1"]}})
+        at = tick(DOMAIN_A, 0)
+        sdr = ezsdr.Session(Mock(), {"run": "t", "dir": "", "profile": {"bindings": {"rec": {"feed": {"port": {"component": "radio", "port": "rx0"}}}}}, "start_instant": at, "now": at,
+                                     "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {}})
+        sdr._connection.call = Mock(return_value=({"index": 0, "horizon": 1, "event": {"kind": ezsdr.session.CAPTURE_WRITTEN, "payload": {"action": "a1", "artifact": artifact}}}, b""))
+        sdr._read_capture = Mock()
+        handle = ezsdr.session.CaptureRequest("rec", 9, 0, {"outcome": {"dispatched": ["a1"]}}, sdr)
         with self.assertRaises(ezsdr.CaptureGap) as raised:
-            ezsdr.session.Rx(session, "radio", 0).result(handle, 1.0)
+            ezsdr.session.Rx(sdr, "radio", 0).result(handle, 1.0)
         self.assertIn("every gap is Omitted", str(raised.exception))
-        self.assertEqual([c.args[0]["op"] for c in session._call.call_args_list], ["wait_for"])  # no `read` was sent
-        session._read_capture.assert_not_called()
+        self.assertEqual([c.args[0]["op"] for c in sdr._connection.call.call_args_list], ["wait_for"])  # no `read` was sent
+        sdr._read_capture.assert_not_called()
         session = Mock()
         with self.assertRaises(ezsdr.CaptureGap) as raised:
             ezsdr.session.RunResult(session, {}, {"artifacts": {"rec": [artifact]}}, None).capture("rec")
@@ -692,7 +754,7 @@ class Pieces(unittest.TestCase):
             return {}, into
 
         sdr._connection.call = call
-        handle = ezsdr.session.CaptureRequest("rec", 9, 0, {"outcome": {"dispatched": ["a1"]}})
+        handle = ezsdr.session.CaptureRequest("rec", 9, 0, {"outcome": {"dispatched": ["a1"]}}, sdr)
         with self.assertRaises(ezsdr.CaptureGap) as raised:
             ezsdr.session.Rx(sdr, "radio", 0).result(handle, 1.0)
         self.assertIn("every gap is Omitted", str(raised.exception))
