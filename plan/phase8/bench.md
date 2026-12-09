@@ -2975,3 +2975,77 @@ pyrun ~/local_work/Ez-SDRv4-bench/plan/phase8/tools/q53_capture_churn.py --rates
 ### 流した後（3 日目）
 
 `bench/2026-12-08-n141/`（#141，release `2026-12-08-n141`）と `bench/2026-12-08-8c-b/`（8c の (4)・(6)，release `2026-12-08-8c-b`）．cable 抜きで抜いたのはホストの `enp1s0f1np1` と #1 の 10 GbE（`step04-cable.sh`：リンクの状態を 10 ms ごとに記録）．終わりの状態：#1 は slot A に OBX，slot B に UBX（#2 から移した），各 slot の loopback に 30 dB．#2 は盤なし．
+
+## 次の bench（8c-2a の smoke，P10-B10 の再実行，TX2）
+
+build：`main` `0399eef7`（8c-2a の着地）を `~/local_work/Ez-SDRv4-bench` に detached で（「前日の準備」の形：`git checkout --detach`，`touch`，`--no-run` で温める）．`hw`，`board1`，`board2`，`loadcheck` は 12-07 の「共通（両日）」の定義．状態の始め：12-08 の終わりのまま（#1 slot A OBX，slot B UBX 32BC76F，各 slot の TX/RX → 30 dB → RX2．#2 は盤なし．10 MHz・PPS は #2 → #1 の直結）．2 台とも 10 GbE（owner，2026-12-10）．**att の確認は配線ごと**（owner，2026-12-10）：配線を変えない間は一度の確認で続け，配線を変えたら・日が変わったら確かめ直す．
+
+| # | 項目 | TX | 配線の変更 | 見積り（分） |
+|---|---|---|---|---|
+| 0 | 開始の確認：host の負荷，両台の電源と `uhd_usrp_probe` | なし | なし | 15 |
+| 1 | 8c-2a の smoke（#1）：`hw_8c_replay_*` の 5 本 | なし | なし | 10 |
+| | **owner が #1 の減衰器を確かめる** | | | |
+| 2 | P10-B10（#1，main で再実行）：turnaround 20・10・14・50 ms × 10 | あり | なし | 25 |
+| 3 | 盤の移動：両台の電源を切り，UBX を #1 slot B → #2 slot A．probe で #1 A = OBX，#1 B = 空，#2 A = UBX．8c-2a の smoke を #2 でも | なし | **あり（全面）** | 25 |
+| 4 | TX2 の RF 配線（下の図）．部品の型番・長さを記録．**owner が確かめる** | — | **あり（RF）** | 15 |
+| 5 | TX2 分配（OctoClock-G）：基準 5＋5，枝の測定（付け替え → 確認 → 5 → 戻す → 確認），判定 1 MS/s × 10・100 MS/s × 10 | あり | 10 MHz・PPS と枝 | 45 |
+| 6 | TX2 直結（#2 → #1）：基準 5＋5，判定 1 MS/s × 10・100 MS/s × 10 | あり | 10 MHz・PPS | 25 |
+
+合計 約 160 分．押したら落とす順：① (2) を 20 ms だけ，② (6)．leak の対照（設計 §3 の 4）は入れない（U_leak は INFERRED の 0.3 tick．owner が望めば (5) の後に 8 分）．
+
+```sh
+cd ~/local_work/Ez-SDRv4-bench; DAY=$(date +%F); D=~/.cache/ezsdr-bench/$DAY; mkdir -p "$D"; export D
+HWTREE=~/local_work/Ez-SDRv4-bench HWVOL=ezsdr-v4-cargo-target
+# (1) smoke（送信なし）
+board1; loadcheck
+for t in hw_8c_replay_open_info hw_8c_replay_info_matches_the_vocabulary hw_8c_replay_open_stop hw_8c_replay_connect hw_8c_replay_free; do hw $t; done
+```
+
+- (1) の読み方：open_info は block の register（memory，word，port 数），open_stop は open の STOP の後に空いている port が黙っていること（100 回の poll），connect は各 port が自分の slot の radio に届くこと（`replay_routes`），free は落とした装置が native の handle を残さず block がまた開くこと．どれかが FAIL なら 8c-2b の前に止めて調べる．
+
+```sh
+# (2) P10-B10（#1 の OBX slot A の loopback．att の値は owner がその場で言う）
+board1; export EZSDR_B10_ATTENUATOR_CONFIRMED=1 EZSDR_B10_ATTENUATION_DB=<owner>
+hwb10() { # 12-07 の (8) の hwb10 を main の tree と volume に
+  local log="$D/p10b10.$BOARD.$1.log" status=0 n=1
+  while [[ -e $log ]]; do n=$((n + 1)); log="$D/p10b10.$BOARD.$1.$n.log"; done
+  docker run --rm --network=host --cap-add=SYS_NICE --ulimit rtprio=99 --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,size=4g \
+    -v "$HWTREE:/work" -v "$HWVOL:/cargo-target" -w /work -e CARGO_HOME=/cargo-target/.cargo-home \
+    -e EZSDR_UHD_ARGS -e EZSDR_B10_ATTENUATOR_CONFIRMED -e EZSDR_B10_ATTENUATION_DB -e EZSDR_B10_TURNAROUND_US="$1" -e EZSDR_B10_TRIALS=10 \
+    ezsdr-v4-dev:uhd4.10 cargo test -q --release -p ezsdr-acceptance --features uhd --test hardware_reactor uhd_b10_the_responder_answers_a_ping_on_the_loopback -- --exact --ignored --nocapture --test-threads=1 >"$log" 2>&1 || status=$?
+  grep -h 'B10 \|test result\|panicked\|INCONCLUSIVE' "$log"
+  ((status == 0)) && [[ $(grep -c '^test result:' "$log") == 1 ]] && grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+}
+hwb10 20000; hwb10 10000; hwb10 14000; hwb10 50000
+unset EZSDR_B10_ATTENUATOR_CONFIRMED EZSDR_B10_ATTENUATION_DB
+```
+
+- (2) の読み方は 12-07 の (8) と同じ．Phase 10 の出口の項 4（`plan/phase10/reviews/g-exit-audit.md` の A2）はこの結果で閉じる．記録は `bench/<DAY>-p10-b10/` と `plan/phase10/reviews/b-bench.md`．
+
+**(3) 盤の移動の後**：`board2; for t in hw_8c_replay_open_info hw_8c_replay_connect; do hw $t; done`（#2 の slot A だけ）．
+
+**(4) TX2 の配線**（設計 [tx2-design §2](../phase8b/reviews/tx2-design.md)）：
+
+```
+#2 UBX slot A TX/RX ─ a ─[30 dB]─ a' ─► combiner in 1 ┐   （combiner = 12-02 の splitter を逆向きに）
+#1 OBX slot A TX/RX ─ b ─[30 dB]─ b' ─► combiner in 2 ┤
+                         combiner out ─ c ─[20 dB]─► #2 slot A RX2 だけ
+#1 RX2 は開放，#1 slot B は空，アンテナはどこにも付けない
+```
+
+枝 a＋a′ と b＋b′ は同じ種類・同じ長さの cable．各部品の型番，cable の長さ，どちらの装置がどちらの枝かを記録する．
+
+```sh
+# (5)(6) TX2．device 0 = #2（受信と code A），device 1 = #1（code B）
+export EZSDR_UHD_ARGS=addr=192.168.47.37 EZSDR_UHD_ARGS1=addr=192.168.40.36 BOARD=tx2 EZSDR_TX2_ATTENUATOR_CONFIRMED=1
+export EZSDR_UHD_TOPOLOGY=distributor          # (6) では chain（#2 の REF・PPS OUT → #1 の IN）
+for r in 1e6 100e6; do for i in 1 2 3 4 5; do EZSDR_TX2_RATE=$r hw hw_bundle_transmit_reference_loop; done; done
+# 枝の測定（(5) だけ，100 MS/s × 5）：cable b の装置側を #1 TX/RX → #2 TX/RX に付け替え，cable a の空いた端を終端．owner が確かめてから
+for i in 1 2 3 4 5; do EZSDR_TX2_RATE=100e6 hw hw_bundle_transmit_reference_loop; done
+# 配線を戻して owner が確かめる．ref_A，h_A，branch，U_cal は orchestrator が TX2REF の行から計算して渡す（設計 §3 の 5）
+for r in 1e6 100e6; do for i in $(seq 10); do EZSDR_TX2_RATE=$r EZSDR_TX2_REF_A=<> EZSDR_TX2_REF_SPREAD=<> EZSDR_TX2_BRANCH=<> EZSDR_TX2_U_CAL=<> hw hw_bundle_aligned_transmit_two_devices; done; done
+unset EZSDR_TX2_ATTENUATOR_CONFIRMED EZSDR_UHD_ARGS1 EZSDR_UHD_TOPOLOGY
+```
+
+- TX2 は送信の前に両台の front end を読み，#1 A = OBX，#2 A = UBX でなければ INCONCLUSIVE で何も送らない．`VERDICT tx2 PASS|FAIL|INCONCLUSIVE` の読み方は設計 §4．最初の基準の測定で A の peak が雑音の相関の水準から 30 dB 未満なら，その topology の RX gain を上げるかを owner に聞く（`EZSDR_TX2_RX_GAIN_DB`）．
+- 記録：`bench/<DAY>-8c2a-smoke/`，`bench/<DAY>-p10-b10/`，`bench/<DAY>-tx2/`（conditions.json に commit，盤，att，配線，部品，参照の topology）．生の log は日ごとの release．
