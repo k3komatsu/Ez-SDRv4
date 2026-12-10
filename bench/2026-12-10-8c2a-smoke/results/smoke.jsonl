@@ -1,0 +1,7 @@
+{"log": "hw_8c_replay_connect.36.log", "test": "hw_8c_replay_connect", "board": "36", "result": "ok", "passed": 1, "failed": 0, "lines": []}
+{"log": "hw_8c_replay_connect.37.log", "test": "hw_8c_replay_connect", "board": "37", "result": "ok", "passed": 1, "failed": 0, "lines": []}
+{"log": "hw_8c_replay_free.36.log", "test": "hw_8c_replay_free", "board": "36", "result": "ok", "passed": 1, "failed": 0, "lines": []}
+{"log": "hw_8c_replay_info_matches_the_vocabulary.36.log", "test": "hw_8c_replay_info_matches_the_vocabulary", "board": "36", "result": "ok", "passed": 1, "failed": 0, "lines": []}
+{"log": "hw_8c_replay_open_info.36.log", "test": "hw_8c_replay_open_info", "board": "36", "result": "ok", "passed": 1, "failed": 0, "lines": ["8c-2a replay info: ReplayInfo { mem_bytes: 1073741824, word_bytes: 8, ports: 2 }"]}
+{"log": "hw_8c_replay_open_info.37.log", "test": "hw_8c_replay_open_info", "board": "37", "result": "ok", "passed": 1, "failed": 0, "lines": ["8c-2a replay info: ReplayInfo { mem_bytes: 1073741824, word_bytes: 8, ports: 2 }"]}
+{"log": "hw_8c_replay_open_stop.36.log", "test": "hw_8c_replay_open_stop", "board": "36", "result": "ok", "passed": 1, "failed": 0, "lines": ["8c-2a replay open/stop: silent for 3.529414453s"]}

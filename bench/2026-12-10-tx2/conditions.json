@@ -1,0 +1,60 @@
+{
+  "session": "2026-12-10-tx2",
+  "dates": [
+    "2026-12-10"
+  ],
+  "commit": "15171960 (main; the hardware tests as landed in 0399eef7 and 554c0eb3), tree ~/local_work/Ez-SDRv4-bench, release build, run through docker ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "host": "usrp-lnx03 (shared; load average 0.5-1.8 around the runs, the owner's NAS backup rsync running at times)",
+  "links": {
+    "#1": "10 GbE, host enp1s0f1np1, 192.168.40.36",
+    "#2": "10 GbE, host enp1s0f0np0, 192.168.47.37"
+  },
+  "fpga": "39.3 on both (uhd_usrp_probe)",
+  "boards": {
+    "device 0": "#2 347D541, slot A UBX-160 v2 (receives on RX2, sends code A)",
+    "device 1": "#1 347D545, slot A OBX, slot B empty, RX2 open (sends code B)"
+  },
+  "rf": {
+    "wiring": "#2 TX/RX -> a (50 cm) -> VAT-30A+ -> combiner in 1; #1 TX/RX -> b (50 cm) -> VAT-30A+ -> combiner in 2; combiner out -> VAT-30A+ -> c (50 cm) -> #2 slot A RX2 only; no antenna",
+    "combiner": "Mini-Circuits ZFRSC-183-S+ (resistive, 2-way, used in reverse)",
+    "attenuators": "Mini-Circuits VAT-30A+ x3 (branch 30 + 30, common 30; no 20 dB part on hand, design rule branch >= 30 and branch + common >= 48 met)",
+    "cables": "all 50 cm",
+    "branch_run": "cable a removed, combiner in 1 terminated 50 ohm, cable b moved to #2 TX/RX; restored afterwards (owner confirmed each wiring)",
+    "worst_case_rx2_dbm": "+20 - 30 - 6 + 6 - 30 = -40",
+    "owner_confirmed": "each wiring, owner-confirm.txt"
+  },
+  "reference": {
+    "distributor": "OctoClock-G 10 MHz and PPS to both",
+    "chain": "#2 REF OUT -> #1 REF IN, #2 PPS OUT -> #1 PPS IN, 50 cm each"
+  },
+  "rx_gain_db": {
+    "series tx2 (first 10 reference runs)": 0,
+    "every other series": "20 (owner, 2026-12-10: the 30 dB common pad left the 100 MS/s peak at 16-19 dB)"
+  },
+  "tx": "TX gain 0 dB, |x| <= 0.5, 1 GHz (the test's checks)",
+  "series": {
+    "tx2": "reference, distributor, RX gain 0: 5 x 1 MS/s, 5 x 100 MS/s",
+    "tx2g20": "reference, distributor, RX gain 20: 5 + 5",
+    "tx2branch": "reference at 100 MS/s x 5 on the branch wiring",
+    "tx2judge": "judged, distributor, 10 x 1 MS/s, 10 x 100 MS/s",
+    "tx2chain": "reference, chain: 5 + 5",
+    "tx2chainjudge": "judged, chain, 10 + 10"
+  },
+  "calibration": {
+    "source": "cal-distributor.txt in the raw archive (orchestrator, from the TX2REF rows)",
+    "1 MS/s": {
+      "ref_a": 8878.12,
+      "h_a": 0
+    },
+    "100 MS/s": {
+      "ref_a": 178.53,
+      "h_a": 0.015
+    },
+    "branch": 0,
+    "u_branch": 0.5,
+    "u_leak": "0.3 INFERRED (control not run)",
+    "u_cal": 0.8,
+    "units": "root ticks at 200 MHz",
+    "chain": "same ref_a and h_a measured again on the chain (series tx2chain); branch and u_cal carried"
+  }
+}

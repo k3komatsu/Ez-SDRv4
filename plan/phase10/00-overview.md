@@ -47,6 +47,8 @@ owner の使い方の例（段 D の試験の筋書きに）：受信で信号�
 順：A → B → C → C′ → C″ → D1 → D2 → E → F → G．B と C は同じ crate（exec-native）なので順に．D2・E・F は #74 の着地の後．
 
 **出口**（2026-12-09 に確定，owner の A7：下の六つと Fable の must-have 8 点を書いたとおりに採る）：§58 #9 の全部（detector → PDU → Reactor → 内容の変わる timed PONG を Simulation と FakeDevice で），§58 #12，§66 の reactive packet radio を simulation で，B の実機の試験，新しい schema が `schema_freeze` に入っていること，Module API が外部 process の Executor を妨げないことの確認（P10-6），Fable の must-have 8 点．
+
+出口の B の実機の試験（P10-B10）は 2026-12-10 の bench で 40/40 PASS（[bench/2026-12-10-p10-b10](../../bench/2026-12-10-p10-b10/README.md)）．
 - A1（owner）：「内容の変わる PONG」（#9，§66）は，Reactor が PDU から waveform を生成すること（E の経路）で，宣言した入力の選択だけでは足りない．受け入れ試験の Reactor に生成 mode と Simulation の試験を足す（段 G）．
 - A2（owner）：B の実機の試験は，次の実機の日（8c-3 と同じ日）に，減衰器の確認の後で，着地した main で流し直す．それまで 4 点目は「実機待ち」．
 - A3（orchestrator）：P10-6 の確認は，Opus の subagent が見直す書面の walk-through の note．

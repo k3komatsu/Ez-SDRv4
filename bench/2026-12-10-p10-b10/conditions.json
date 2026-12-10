@@ -1,0 +1,21 @@
+{
+  "session": "2026-12-10-p10-b10",
+  "dates": [
+    "2026-12-10"
+  ],
+  "commit": "15171960 (main; the hardware tests as landed in 0399eef7 and 554c0eb3), tree ~/local_work/Ez-SDRv4-bench, release build, run through docker ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "host": "usrp-lnx03 (shared; load average 0.5-1.8 around the runs, the owner's NAS backup rsync running at times)",
+  "links": {
+    "#1": "10 GbE, host enp1s0f1np1, 192.168.40.36",
+    "#2": "10 GbE, host enp1s0f0np0, 192.168.47.37"
+  },
+  "fpga": "39.3 on both (uhd_usrp_probe)",
+  "board": "#1 347D545, slot A OBX (slot B UBX-160 v2 at the time)",
+  "test": "ezsdr-acceptance hardware_reactor uhd_b10_the_responder_answers_a_ping_on_the_loopback, EZSDR_B10_TRIALS=10, turnaround 20, 10, 14, 50 ms",
+  "rf": {
+    "wiring": "#1 slot A TX/RX -> 30 dB attenuator -> slot A RX2; no antenna",
+    "attenuation_db": 30,
+    "owner_confirmed": "2026-12-10 10:5x, per wiring (owner rule 2026-12-10)"
+  },
+  "transmit": "#1 OBX, 1 GHz, TX gain 0 dB (the test's own settings)"
+}

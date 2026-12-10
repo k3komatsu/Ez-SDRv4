@@ -569,3 +569,12 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 
 - upload は約 106 MB/s．宣言は C＝15 ms，U＝95 MB/s（owner）で，すべての upload を覆う．
 - Stop の上限（T＝10 ms，N＝74 752）は全レートで内．issue lead 5 ms は全 cell で late なし（50 MS/s は受信の監視が 1 GbE に乗らず RF の onset は見ていない）．
+
+## 2026-12-10：8c-2a の smoke，P10-B10 を main で，盤の移動，2 台の時刻をそろえた同時送信（TX2）
+
+条件と機械で読める結果は [bench/2026-12-10-8c2a-smoke](../../bench/2026-12-10-8c2a-smoke/README.md)，[bench/2026-12-10-p10-b10](../../bench/2026-12-10-p10-b10/README.md)，[bench/2026-12-10-tx2](../../bench/2026-12-10-tx2/README.md)（生の log は release `2026-12-10`）．code は main の `15171960`．att の確認は配線ごと（owner 2026-12-10）．
+
+- 8c-2a の smoke：#1 で 5 本，盤の移動の後の #2 で 2 本，すべて PASS．Replay block は両台とも 1 GiB，8 byte の word，2 port．
+- P10-B10：turnaround 20・10・14・50 ms × 10 の 40 回すべて on time，timing error 0．Phase 10 の出口の実機の試験はこれで済み．
+- 盤の移動：UBX-160 v2 を #1 slot B → #2 slot A（probe で確認）．
+- TX2：共通の att が 20 dB でなく 30 dB（部品の都合）なので，100 MS/s は RX gain 0 で code A を捉えられず（山 16〜19 dB），owner の判断で RX gain 20 dB．判定は分配（OctoClock-G）・直結（#2 → #1）とも 1 MS/s・100 MS/s × 10 の 40 回すべて PASS．100 MS/s の port での差は分配で 0.00〜0.06 tick（0.3 ns 以内），直結で 2.09〜2.16 tick（約 10.5 ns，#1 が遅れる．INFERRED：直結の REF・PPS の経路）．枝の差は 0（50 cm の cable で揃えた）．漏れの対照は流していない（U_leak は INFERRED の 0.3 tick のまま）．

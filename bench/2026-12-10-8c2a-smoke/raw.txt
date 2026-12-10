@@ -1,0 +1,6 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-12-10 (private)
+asset:   2026-12-10.tar.xz  10736 bytes
+sha256:  5219e2b78379d3f8c9534231100a6dc3d36376852c60732acf926b13608bcb5d
+source:  ~/.cache/ezsdr-bench/2026-12-10 on usrp-lnx03: every log of the day (hw_8c_replay_*.log, p10b10.36.*.log, hw_bundle_*.log), probe1.txt and probe-after-move.txt, owner-confirm.txt, cal-distributor.txt, env.sh and the step scripts, extract_2026_12_10.py
+fetch:   gh release download 2026-12-10 -R k3komatsu/Ez-SDRv4-bench-raw
+rows:    results/*.jsonl = python3 -I extract_2026_12_10.py <the archive's 2026-12-10> bench

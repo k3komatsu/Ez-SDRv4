@@ -1,0 +1,34 @@
+{
+  "session": "2026-12-10-8c2a-smoke",
+  "dates": [
+    "2026-12-10"
+  ],
+  "commit": "15171960 (main; the hardware tests as landed in 0399eef7 and 554c0eb3), tree ~/local_work/Ez-SDRv4-bench, release build, run through docker ezsdr-v4-dev:uhd4.10 (UHD 4.10.0.0)",
+  "host": "usrp-lnx03 (shared; load average 0.5-1.8 around the runs, the owner's NAS backup rsync running at times)",
+  "links": {
+    "#1": "10 GbE, host enp1s0f1np1, 192.168.40.36",
+    "#2": "10 GbE, host enp1s0f0np0, 192.168.47.37"
+  },
+  "fpga": "39.3 on both (uhd_usrp_probe)",
+  "boards": {
+    "before the move (10:5x)": {
+      "#1 347D545": "slot A OBX, slot B UBX-160 v2",
+      "#2 347D541": "no RF board"
+    },
+    "after the move (12:4x)": {
+      "#1 347D545": "slot A OBX, slot B empty",
+      "#2 347D541": "slot A UBX-160 v2"
+    }
+  },
+  "tests": [
+    "hw_8c_replay_open_info",
+    "hw_8c_replay_info_matches_the_vocabulary",
+    "hw_8c_replay_open_stop",
+    "hw_8c_replay_connect",
+    "hw_8c_replay_free (#1)",
+    "hw_8c_replay_open_info",
+    "hw_8c_replay_connect (#2)"
+  ],
+  "transmit": "none",
+  "rf": "#1 slot A and slot B each TX/RX -> 30 dB -> RX2 before the move; irrelevant (no transmit)"
+}
