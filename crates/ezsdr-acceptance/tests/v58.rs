@@ -1053,6 +1053,30 @@ fn v58_03_channel_noise_reproduces_with_its_seed() {
 }
 
 #[test]
+fn v58_03_a_channel_run_with_a_burst_that_ends_before_the_run_reproduces() {
+    // #144: a burst of 3 000 samples ends, and its delayed tail is heard, well before the Run does, while the receiver is still recording; what it records, and every other number of the Manifest, is
+    // the same in a second Run of the same seed. (That the transmitter's segment is dropped is witnessed by the Mock's own tests; a Run through the server exposes no count.)
+    let samples = ramp(3_000);
+    let temp = rig::TempDir::new("v58-03-retire");
+    let run = || link_run(&temp, "a", "b", "x3xx", false, coupling("a", "b", -6.0, 1_000, Some(-30.0), 7), &samples);
+    let ((first, first_capture), (second, second_capture)) = (run(), run());
+    assert_eq!(rig::determinism_projection(&first), rig::determinism_projection(&second));
+    assert_eq!(artifact(&first, "rec", 0).hash, artifact(&second, "rec", 0).hash);
+    assert_eq!(first_capture, second_capture);
+    // The burst ran to its natural end (one completed record, all its samples) and the receiver recorded past its delayed tail (T0 + 10 ms + 3 000 samples + 1 µs).
+    let bursts = section(&first, "dev_tx", "ezsdr.radio.mock.bursts").as_array().unwrap();
+    assert_eq!((bursts.len(), bursts[0]["samples"].as_u64(), bursts[0]["end"].as_str()), (1, Some(3_000), Some("eob")), "{bursts:?}");
+    assert_eq!(first_capture.len(), 20_000);
+    let power = |window: &[(f32, f32)]| window.iter().map(|(re, im)| f64::from(*re).powi(2) + f64::from(*im).powi(2)).sum::<f64>() / window.len() as f64;
+    assert!(
+        power(&first_capture[10_001..13_001]) > 30.0 * power(&first_capture[14_000..]),
+        "the burst is heard and, past its tail, only noise is: {} {}",
+        power(&first_capture[10_001..13_001]),
+        power(&first_capture[14_000..])
+    );
+}
+
+#[test]
 fn v58_12_the_channel_output_does_not_depend_on_block_lengths() {
     let samples = ramp(3_000);
     let environment = coupling("a", "b", -6.0, 1_000, Some(-30.0), 7);

@@ -2,6 +2,7 @@
 //! exact instants the channel works in, and the shared medium the simulated radios of
 //! one Run transmit into and receive from.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -122,7 +123,7 @@ pub fn named(spec: &ChannelSpec) -> Vec<Ident> {
 }
 
 /// An exact instant in root ticks, `num / den` with `den > 0` (CH-3).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct RootInstant {
     /// The numerator (CH-3).
     pub num: i128,
@@ -156,11 +157,58 @@ impl RootInstant {
         i64::try_from(numerator.div_euclid(denominator)).unwrap_or(if numerator < 0 { i64::MIN } else { i64::MAX })
     }
 
+    /// [`sample_at_or_before`](Self::sample_at_or_before) where it fits: `None` when a product overflows `i128` or the sample does not fit `i64`.
+    pub fn checked_sample_at_or_before(self, origin: i64, ratio: Rational) -> Option<i64> {
+        let numerator = self.num.checked_sub(i128::from(origin).checked_mul(self.den)?)?.checked_mul(i128::from(ratio.den()))?;
+        let denominator = self.den.checked_mul(i128::from(ratio.num()))?;
+        i64::try_from(numerator.div_euclid(denominator)).ok()
+    }
+
     /// Whether root tick `tick` is at or before this instant (CH-3).
     pub fn is_at_or_after(self, tick: i64) -> bool {
         i128::from(tick) * self.den <= self.num
     }
 }
+
+impl Ord for RootInstant {
+    /// By value, never overflowing: the Euclidean quotients first, then the fractional parts by a continued fraction (CH-3, CH-12).
+    fn cmp(&self, other: &RootInstant) -> Ordering {
+        let (q1, q2) = (self.num.div_euclid(self.den), other.num.div_euclid(other.den));
+        if q1 != q2 {
+            return q1.cmp(&q2);
+        }
+        let (mut a, mut b, mut c, mut d) = (self.num.rem_euclid(self.den), self.den, other.num.rem_euclid(other.den), other.den);
+        // a/b against c/d, each in [0, 1): a larger reciprocal is a smaller fraction, so every step flips.
+        let mut flip = false;
+        let order = loop {
+            if a == 0 || c == 0 {
+                break (a != 0).cmp(&(c != 0));
+            }
+            let (q1, q2) = (b / a, d / c);
+            if q1 != q2 {
+                break q2.cmp(&q1);
+            }
+            (a, b, c, d) = (b % a, a, d % c, c);
+            flip = !flip;
+        };
+        // After an odd number of flips the order found is the reverse of the one asked.
+        if flip { order.reverse() } else { order }
+    }
+}
+
+impl PartialOrd for RootInstant {
+    fn partial_cmp(&self, other: &RootInstant) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for RootInstant {
+    fn eq(&self, other: &RootInstant) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for RootInstant {}
 
 /// One radiated sample: the complex baseband value a transmitter emits at an instant,
 /// and the carrier frequency it emits it on (CH-8).
@@ -172,6 +220,17 @@ pub struct Radiated {
     pub im: f64,
     /// The carrier frequency in hertz (CH-4, CH-8).
     pub frequency_hz: f64,
+}
+
+/// A receiver's promise, or a transmit channel's horizon (CH-12).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Floor {
+    /// Nothing is promised.
+    Unknown,
+    /// No call below this instant follows.
+    From(RootInstant),
+    /// No call follows.
+    Never,
 }
 
 /// What a simulated radio exposes to the medium for its transmit side (CH-8).
@@ -199,6 +258,8 @@ struct State {
     paths: Vec<Path>,
     transmitters: BTreeMap<Ident, Arc<dyn Transmitter>>,
     noise: BTreeMap<(Ident, u16), SimRng>,
+    /// What each receiver has promised not to read below (CH-12); no entry is `Unknown`.
+    floors: BTreeMap<Ident, Floor>,
 }
 
 /// The medium the simulated radios of one Run share: it holds the coupling matrix and
@@ -263,6 +324,36 @@ impl Medium {
         Ok(())
     }
 
+    /// Receiver `rx` promises that no later `field` call of it is below `floor` (CH-12). A promise only rises: a lower `From` is ignored, and `Never` is final.
+    pub fn release(&self, rx: &Ident, floor: Floor) {
+        let mut state = lock(&self.state);
+        let entry = state.floors.entry(rx.clone()).or_insert(Floor::Unknown);
+        *entry = match (*entry, floor) {
+            (Floor::Never, _) | (_, Floor::Never) => Floor::Never,
+            (Floor::From(held), Floor::From(new)) => Floor::From(held.max(new)),
+            (Floor::Unknown, other) | (other, Floor::Unknown) => other,
+        };
+    }
+
+    /// The instant before which no receiver will read transmit channel `channel` of `tx`: the least, over the paths from it, of the receiver's floor less the path's delay (CH-12).
+    /// `Unknown` while any receiver of it has promised nothing (or the subtraction overflows), `Never` when none can read it.
+    pub fn horizon(&self, tx: &Ident, channel: u16) -> Floor {
+        let state = lock(&self.state);
+        let mut least: Option<RootInstant> = None;
+        for path in state.paths.iter().filter(|path| path.tx == *tx && path.tx_channel == channel) {
+            match state.floors.get(&path.rx).copied().unwrap_or(Floor::Unknown) {
+                Floor::Never => {}
+                Floor::Unknown => return Floor::Unknown,
+                Floor::From(floor) => {
+                    let Some(num) = i128::from(path.delay_ticks).checked_mul(floor.den).and_then(|delay| floor.num.checked_sub(delay)) else { return Floor::Unknown };
+                    let at = RootInstant { num, den: floor.den };
+                    least = Some(least.map_or(at, |held| held.min(at)));
+                }
+            }
+        }
+        least.map_or(Floor::Never, Floor::From)
+    }
+
     /// The fragments the document names that have not joined, in order (CH-7).
     pub fn missing(&self) -> Vec<Ident> {
         let state = lock(&self.state);
@@ -278,6 +369,12 @@ impl Medium {
     pub fn field(&self, rx: &Ident, channel: u16, frequency_hz: f64, at: RootInstant) -> (f64, f64) {
         let (sources, sigma) = {
             let state = lock(&self.state);
+            // CH-12: a read below the receiver's promise, or after `Never`, would find samples a transmitter has been told it may drop.
+            match state.floors.get(rx) {
+                Some(Floor::Never) => debug_assert!(false, "CH-12: {rx} read channel {channel} after promising never to"),
+                Some(Floor::From(floor)) => debug_assert!(at >= *floor, "CH-12: {rx} read channel {channel} below its released floor ({at:?} < {floor:?})"),
+                _ => {}
+            }
             let sources: Vec<(Arc<dyn Transmitter>, u16, f64, i64)> = state
                 .paths
                 .iter()

@@ -46,6 +46,18 @@ fn module_ref() -> ModuleRef {
     ModuleRef { id: ModuleId::parse("ezsdr.radio.mock").expect("valid module id"), version: Version::new(2, 0, 0) }
 }
 
+/// What [`MockRadio::retained`] counts.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retained {
+    /// Transmit segments in the plan.
+    pub segments: usize,
+    /// Changes held by the transmit channels' gain, frequency and phase timelines.
+    pub tx_changes: usize,
+    /// Changes held by the receive channels' timelines.
+    pub rx_changes: usize,
+}
+
 /// The Module descriptor for `ezsdr.radio.mock` 2.0.0 (MR-1).
 pub fn descriptor() -> ModuleDescriptor {
     ModuleDescriptor {
@@ -532,6 +544,16 @@ impl MockRadio {
     pub fn with_medium(mut self, medium: std::sync::Arc<Medium>) -> MockRadio {
         self.medium = Some(medium);
         self
+    }
+
+    /// What the transmit side still holds (#144); a test hook, on no contract.
+    #[doc(hidden)]
+    pub fn retained(&self) -> Retained {
+        let plan = self.tx.iter().find_map(|stream| stream.plan.clone());
+        let segments = plan.as_ref().map_or(0, |plan| plan.plan().segments.len());
+        let tx_changes = plan.map_or(0, |plan| plan.plan().channel_models.iter().map(|model| model.gain_db.len() + model.frequency_hz.len() + model.phase.len()).sum());
+        let rx_changes = self.channel.as_ref().map_or(0, |mode| mode.rx_channels.iter().map(|model| model.gain_db.len() + model.frequency_hz.len() + model.phase.len()).sum());
+        Retained { segments, tx_changes, rx_changes }
     }
 
     /// The number of receive and of transmit channels (RM-4), known from the binding alone: the stream count of each direction, which `connect` checks a request against before any device opens.
@@ -1428,6 +1450,10 @@ impl MockRadio {
         for k in 0..self.rx.len() {
             self.rx_finish(k, now)?;
         }
+        // CH-12: a stopped or lost device reads nothing more, whatever the other devices still hold of its signal.
+        if let Some(channel) = self.channel.as_ref() {
+            channel.medium.release(&channel.fragment, ezsdr_sim::channel::Floor::Never);
+        }
         if mode == StopMode::Abort {
             self.started = false;
         } else if let (Some(time), Some(root)) = (self.time.clone(), self.root) {
@@ -2155,10 +2181,7 @@ impl MockRadio {
         if let (Some(shared), Some(samples)) = (self.tx[k].plan.clone(), samples) {
             let channel_numbers: Vec<u16> =
                 self.lines.line(Self::tx_key(k)).and_then(|line| line.plan.first()).map(|segment| segment.config.channels.iter().map(|number| number as u16).collect()).unwrap_or_default();
-            shared
-                .plan()
-                .segments
-                .insert((origin, clock_order, k, start), channel::Segment { origin, ratio, start, len: length, repeat, channels: channels as u16, channel_numbers, samples, end: None });
+            shared.plan().admit((origin, clock_order, k, start), channel::Segment { origin, ratio, start, len: length, repeat, channels: channels as u16, channel_numbers, samples, end: None });
         }
         let (_, values) = self.staging.tx_snapshot(k as u32);
         let values: Vec<ChannelValues> = self
@@ -2453,8 +2476,53 @@ impl MockRadio {
                 self.rx_settle(k, u)?;
             }
         }
+        self.release_and_retire(u);
         self.schedule_wakeup()?;
         Ok(progressed)
+    }
+
+    /// MR-32, MR-33: drops the transmit segments and folds the transmit timelines that the medium's horizons make unreachable. A radio without transmit streams has nothing to drop. The horizons are
+    /// read before the plan's lock is taken (CH-8). A lost radio still runs it: its receivers published `Never`, but the receivers of its transmissions read on.
+    fn reclaim_tx(&self) {
+        let (Some(mode), Some(shared)) = (self.channel.as_ref(), self.tx.iter().find_map(|stream| stream.plan.clone())) else { return };
+        let channels = shared.plan().channel_models.len();
+        let horizons: Vec<ezsdr_sim::channel::Floor> = (0..channels).map(|channel| mode.medium.horizon(&mode.fragment, channel as u16)).collect();
+        shared.plan().retire(&horizons);
+        shared.plan().fold(&horizons);
+    }
+
+    /// CH-12, MR-35: publishes what this radio's receive side may still read, and drops the transmit segments that promise makes unreachable (MR-32). Runs once at the end of
+    /// `advance(u)`, after every block up to `u` has been emitted and settled; with `reclaim_tx` in a lost radio's later steps, the only places a segment is retired. A radio that is not started has promised nothing.
+    fn release_and_retire(&mut self, u: i64) {
+        let (Some(mode), true) = (self.channel.as_ref(), self.started) else { return };
+        let delay = mode.rx_channels.iter().map(|model| model.path_delay_samples).max().unwrap_or(0);
+        let streams: Vec<(usize, channel::RxCursor)> = self
+            .rx
+            .iter()
+            .enumerate()
+            .filter(|(_, stream)| stream.linked())
+            .filter_map(|(k, stream)| {
+                let ratio = stream.clock.as_ref()?.root_ticks_per_tick();
+                Some(match stream.running.as_ref().filter(|rx| !rx.ended) {
+                    Some(rx) => (k, channel::RxCursor { origin: rx.origin, ratio, next: Some(rx.next) }),
+                    None => (k, channel::RxCursor { origin: 0, ratio, next: None }),
+                })
+            })
+            .collect();
+        let cursors: Vec<channel::RxCursor> = streams.iter().map(|(_, cursor)| channel::RxCursor { origin: cursor.origin, ratio: cursor.ratio, next: cursor.next }).collect();
+        mode.medium.release(&mode.fragment, channel::read_floor(&cursors, u, delay));
+        self.reclaim_tx();
+        // MR-33: each receive channel's timelines fold at its own stream's next read (CH-12 does not apply: they are local).
+        let sets: Vec<(timeline::Channels, RootInstant)> = streams.iter().map(|(k, cursor)| (self.stream_set(Direction::Rx, *k, &self.config).0, cursor.next_read(u))).collect();
+        if let Some(mode) = self.channel.as_mut() {
+            for (channels, horizon) in sets {
+                for number in channels.iter() {
+                    if let Some(model) = mode.rx_channels.get_mut(number as usize) {
+                        model.fold_to(horizon);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2630,6 +2698,7 @@ impl Provider for MockRadio {
                             phase: channel::Timeline::new(tx_phase[number]),
                             phase_behavior: behavior.to_owned(),
                             path_delay_samples: delay,
+                            clock: None,
                         }
                     })
                     .collect();
@@ -2866,6 +2935,7 @@ impl Provider for MockRadio {
         if self.device_lost_reported {
             // MR-20: a lost device carries out nothing; what reaches it is refused.
             self.refuse_actions(u);
+            self.reclaim_tx();
             return Ok(StepOutcome { progressed: false });
         }
         let mut progressed = false;
@@ -2941,6 +3011,21 @@ mod cancellation_tests {
         radio.tx[0].plan = Some(shared.clone());
         radio.tx[0].book.list.held.insert(20, held(20));
         (radio, shared, events)
+    }
+
+    /// #144: a segment that is missing (retired) is no error for the two writers that look one up by key.
+    #[test]
+    fn i144_u7_end_open_segment_and_cut_segments_with_a_missing_key() {
+        let (mut radio, shared, _events) = radio_with_reservations();
+        let held = radio.tx[0].book.list.held.remove(&20).expect("the fixture's held burst");
+        radio.open_held(0, held);
+        assert!(radio.tx[0].book.open.is_some(), "the booking is open, so end_open_segment reaches its lookup");
+        shared.plan().segments.clear();
+        let before = radio.instance.sections.get(&section("bursts")).cloned();
+        radio.cut_segments(0, 5);
+        radio.end_open_segment(0, 5);
+        assert!(shared.plan().segments.is_empty());
+        assert_eq!(radio.instance.sections.get(&section("bursts")).cloned(), before);
     }
 
     #[test]
@@ -3088,6 +3173,27 @@ mod view_tests {
         }
     }
 
+    /// A link that keeps every block it is given, to read the samples back.
+    #[derive(Default)]
+    struct Keeping(std::sync::Mutex<Vec<std::sync::Arc<SampleBlock>>>);
+    impl DataLink for Keeping {
+        fn publish(&self, block: std::sync::Arc<SampleBlock>) -> PublishOutcome {
+            self.0.lock().unwrap().push(block);
+            PublishOutcome::Accepted
+        }
+        fn receive(&self) -> Option<(std::sync::Arc<SampleBlock>, ezsdr_kernel::stream::DropCarry)> {
+            None
+        }
+        fn drops(&self) -> u64 {
+            0
+        }
+        fn take_drop_carry(&self) -> ezsdr_kernel::stream::DropCarry {
+            ezsdr_kernel::stream::DropCarry::default()
+        }
+        fn policy(&self) -> BackPressure {
+            BackPressure::DropOldest
+        }
+    }
     struct NoActions;
     impl ActionReceiver for NoActions {
         fn recv(&self) -> Option<Dispatched> {
@@ -3139,6 +3245,81 @@ mod view_tests {
         auth.advance_to(TimePoint::new(root, 10_000_000)).unwrap();
         radio.step(TimePoint::new(root, 10_000_000)).unwrap();
         (radio.rx[0].pool.as_ref().unwrap().slots(), radio.rx[0].pool16.as_ref().unwrap().slots())
+    }
+
+    /// #144 (MR-35): a receive path delay of five samples. A marker of 16 samples from 1 982 ends three samples before the block boundary at 2 000, and the next block reads from sample
+    /// 1 995 of the transmit clock; a floor without the delay would drop it after the first block. No profile has a receive delay, so the private field is set.
+    #[test]
+    fn i144_l1_a_receive_path_delay_keeps_the_marker_the_next_block_still_reads() {
+        let binding = Binding {
+            module: module_ref(),
+            selector: BTreeMap::from([(Ident::parse("id").unwrap(), Value::from("radio")), (Ident::parse("rx").unwrap(), Value::from(1_i64)), (Ident::parse("tx").unwrap(), Value::from(1_i64))]),
+            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }),
+            feed: None,
+        };
+        let link = std::sync::Arc::new(Keeping::default());
+        let mut radio = MockRadio::from_binding(&binding).unwrap().with_medium(Medium::new());
+        let root = ClockDomainId::local(80);
+        let clocks = std::sync::Arc::new(ClockRegistry::new());
+        clocks.register(ClockDomain::root(root, Rational::new(1_000_000_000, 1).unwrap(), EpochRef::Arbitrary { set_by: "i144".to_owned() })).unwrap();
+        let auth = std::sync::Arc::new(ManualTimeAuthority::new(clocks.clone(), root, &[], ezsdr_kernel::module_api::Pacing::FreeRunning).unwrap());
+        let (mut registry, mut admission, mut kinds) =
+            (ezsdr_kernel::module_api::ModuleRegistry::new(), ezsdr_kernel::binding::AdmissionCheckRegistry::new(), ezsdr_kernel::policy::EventKindRegistry::with_kernel_kinds());
+        ezsdr_radio::register(&mut registry, &mut admission, &mut kinds).unwrap();
+        ezsdr_sim::register(&mut registry, &mut admission, &mut kinds).unwrap();
+        let event_kinds = kinds.kinds();
+        let sources: Vec<EventSource> = ["radio", "radio/rx/s0", "radio/tx/s0"].iter().map(|node| EventSource::Node { node: ResourceId::parse(node).unwrap() }).collect();
+        let pairs: Vec<_> = sources.iter().flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind))).collect();
+        let events = std::sync::Arc::new(ezsdr_kernel::event::EventCollector::new(&pairs, &event_kinds, 4096, &ezsdr_kernel::policy::Policy::default()));
+        let mut ctx = PrepareContext::testing(sources[0].clone(), auth.clone(), clocks, events, std::sync::Arc::new(NoActions), std::sync::Arc::new(Accepting));
+        ctx.class = ExecutionClass::Simulation;
+        ctx.environment = std::sync::Arc::new(BTreeMap::from([
+            (Namespace::parse("sim.seed").unwrap(), serde_json::json!(5)),
+            (Namespace::parse("sim.channel").unwrap(), serde_json::json!({ "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] })),
+        ]));
+        ctx.links = vec![AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse("rx0").unwrap(), ezsdr_kernel::module_api::Endpoint::StreamOut(link.clone()))];
+        let requested = Requested {
+            resource: ResourceId::parse("radio").unwrap(),
+            constraints: BTreeMap::from([
+                (ezsdr_kernel::spec::Key::parse("radio.rx.c0.stream").unwrap(), ezsdr_kernel::spec::Constraint::Eq { value: Scalar::from(0) }),
+                (ezsdr_kernel::spec::Key::parse("radio.tx.c0.stream").unwrap(), ezsdr_kernel::spec::Constraint::Eq { value: Scalar::from(0) }),
+            ]),
+        };
+        let fragment =
+            Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }), after: Vec::new() };
+        radio.prepare(&fragment, ctx).unwrap();
+        radio.channel.as_mut().unwrap().rx_channels[0].path_delay_samples = 5;
+        radio.arm().unwrap();
+        radio.start(Some(TimePoint::new(root, 0))).unwrap();
+        let plan = radio.tx[0].plan.clone().expect("channel mode");
+        let samples: Vec<f32> = (0..16).flat_map(|n| [0.25 + n as f32 / 64.0, -0.25]).collect();
+        plan.plan().admit(
+            (0, None, 0, 1_982),
+            channel::Segment { origin: 0, ratio: Rational::new(1_000, 1).unwrap(), start: 1_982, len: 16, repeat: false, channels: 1, channel_numbers: vec![0], samples: samples.into(), end: None },
+        );
+        let mut kept = Vec::new();
+        for block in 1..=3i64 {
+            let t = block * 2_000_000;
+            auth.advance_to(TimePoint::new(root, t)).unwrap();
+            radio.step(TimePoint::new(root, t)).unwrap();
+            kept.push(radio.retained().segments);
+        }
+        assert_eq!(kept, vec![1, 0, 0], "kept while the next block still reads it, gone once it has");
+        // The marker is heard five samples late, in both blocks: samples 1 987 … 2 002, rising.
+        let mut heard = Vec::new();
+        let domain = radio.rx[0].running.as_ref().and_then(|rx| rx.domain).expect("the receive segment's SampleClock");
+        for block in link.0.lock().unwrap().iter() {
+            let bytes = block.host_bytes().unwrap();
+            let len = block.header().len as usize;
+            for n in 0..len {
+                let re = f32::from_le_bytes(bytes[8 * n..8 * n + 4].try_into().unwrap());
+                if re != 0.0 {
+                    heard.push((block.header().first_sample_time.ticks_in(domain).unwrap() + n as i64, re));
+                }
+            }
+        }
+        assert_eq!(heard.iter().map(|(sample, _)| *sample).collect::<Vec<_>>(), (1_987..2_003).collect::<Vec<_>>());
+        assert!(heard.windows(2).all(|pair| pair[0].1 < pair[1].1), "{heard:?}");
     }
 
     #[test]

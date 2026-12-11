@@ -39,6 +39,9 @@ mod s4a;
 #[path = "mock_channel/replay.rs"]
 mod replay;
 
+#[path = "mock_channel/segments.rs"]
+mod segments;
+
 const ROOT: ClockDomainId = ClockDomainId::local(7);
 
 fn rid(name: &str) -> ResourceId {
@@ -167,6 +170,8 @@ struct Radio {
     link: Arc<Sink>,
     /// The link on `rx0_sc16`, when the Run asked for the sc16 view (RM-2).
     link16: Option<Arc<Sink>>,
+    /// The link on `rx1`, when the Run asked for the second receive stream (#144's tests; nothing reads it).
+    _link1: Option<Arc<Sink>>,
 }
 
 struct Options<'a> {
@@ -178,11 +183,25 @@ struct Options<'a> {
     medium: bool,
     /// Also attach a link to `rx0_sc16`.
     sc16: bool,
+    /// Also attach a link to `rx1`.
+    rx1: bool,
+    /// Attach no receive link at all (#144's tests).
+    unlinked: bool,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Options { profile: "ideal", fragment: "radio", id: "mock", constraints: &[("radio.tx.c0.stream", Constraint::Eq { value: Scalar::Int(0) })], selector: &[], medium: true, sc16: false }
+        Options {
+            profile: "ideal",
+            fragment: "radio",
+            id: "mock",
+            constraints: &[("radio.tx.c0.stream", Constraint::Eq { value: Scalar::Int(0) })],
+            selector: &[],
+            medium: true,
+            sc16: false,
+            rx1: false,
+            unlinked: false,
+        }
     }
 }
 
@@ -216,28 +235,35 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
     let actions = Arc::new(Queue::default());
     let link = Arc::new(Sink::default());
     let link16 = options.sc16.then(|| Arc::new(Sink::default()));
+    // #144: a transmit-only radio (`rx: 0`) has no receive port to link and no receive channel to request.
+    let no_rx = options.selector.iter().any(|(name, value)| *name == "rx" && *value == Value::from(0_i64));
+    let link1 = (options.rx1 && !options.unlinked).then(|| Arc::new(Sink::default()));
     let ctx = {
         let mut ctx = PrepareContext::testing(EventSource::Node { node: rid(&id) }, world.auth.clone(), world.clocks.clone(), events.clone(), actions.clone(), Arc::new(Accepting));
         ctx.run = RunId::from_string("mock-channel".to_owned());
         ctx.environment = world.environment.clone();
         ctx.inputs = world.inputs.clone();
-        ctx.links = vec![AttachedPort::new(Ident::parse(options.fragment).unwrap(), Ident::parse("rx0").unwrap(), Endpoint::StreamOut(link.clone()))];
+        ctx.links =
+            if no_rx || options.unlinked { Vec::new() } else { vec![AttachedPort::new(Ident::parse(options.fragment).unwrap(), Ident::parse("rx0").unwrap(), Endpoint::StreamOut(link.clone()))] };
         if let Some(link16) = &link16 {
             ctx.links.push(AttachedPort::new(Ident::parse(options.fragment).unwrap(), Ident::parse("rx0_sc16").unwrap(), Endpoint::StreamOut(link16.clone())));
+        }
+        if let Some(link1) = &link1 {
+            ctx.links.push(AttachedPort::new(Ident::parse(options.fragment).unwrap(), Ident::parse("rx1").unwrap(), Endpoint::StreamOut(link1.clone())));
         }
         ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
         ctx
     };
     // RM-30: no channel is in a stream unless a request puts it there; these runs receive on c0.
     let mut constraints: Vec<_> = options.constraints.iter().map(|(name, constraint)| (key(name), constraint.clone())).collect();
-    if !constraints.iter().any(|(name, _)| name.as_str() == "radio.rx.c0.stream") {
+    if !no_rx && !constraints.iter().any(|(name, _)| name.as_str() == "radio.rx.c0.stream") {
         constraints.push((key("radio.rx.c0.stream"), Constraint::Eq { value: Scalar::Int(0) }));
     }
     let requested = Requested { resource: rid(&id), constraints: constraints.into_iter().collect() };
     let fragment =
         Fragment { id: Ident::parse(options.fragment).unwrap(), instance: module_ref(), role: Role::Provider, content: json!({ "selector": {}, "requested": requested }), after: Vec::new() };
     mock.prepare(&fragment, ctx)?;
-    Ok(Radio { mock, id, events, actions, link, link16 })
+    Ok(Radio { mock, id, events, actions, link, link16, _link1: link1 })
 }
 
 impl Radio {

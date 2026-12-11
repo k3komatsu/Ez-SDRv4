@@ -6,7 +6,7 @@ use ezsdr_kernel::id::RunId;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
 use ezsdr_kernel::time::Rational;
 use ezsdr_sim::SimRng;
-use ezsdr_sim::channel::{self, ChannelCheck, ChannelSpec, Coupling, Medium, Radiated, RootInstant, Transmitter};
+use ezsdr_sim::channel::{self, ChannelCheck, ChannelSpec, Coupling, Floor, Medium, Radiated, RootInstant, Transmitter};
 use serde_json::{Value as JsonValue, json};
 
 fn env(value: JsonValue) -> BTreeMap<Namespace, JsonValue> {
@@ -350,4 +350,129 @@ fn ch_06_join_rules_and_missing_fragments() {
     assert!(reused.missing().is_empty(), "a refused first join leaves the medium unjoined");
     reused.join(&run(), &id("a"), &spec, 1, 1_000_000_000, Arc::new(Silent)).unwrap();
     assert_eq!(reused.missing(), vec![id("b"), id("c")], "the refused document was not adopted");
+}
+
+fn at(num: i128, den: i128) -> RootInstant {
+    RootInstant { num, den }
+}
+
+/// CH-3, CH-12: instants are compared by value, for any positive denominator, with no overflow: the order is total, and equal values are equal whatever their denominators.
+#[test]
+fn ch_12_root_instants_are_ordered_by_value_without_overflow() {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let cases: [(RootInstant, RootInstant, std::cmp::Ordering); 12] = [
+        (at(3, 2), at(2, 1), Less),
+        (at(1, 2), at(2, 4), Equal),
+        (at(-3, 2), at(-2, 1), Greater),
+        (at(7030, 3), at(2343, 1), Greater),
+        (at(i128::MIN, 1), at(0, i128::MAX), Less),
+        (at(i128::MAX, i128::MAX), at(1, 1), Equal),
+        (at(i128::MAX - 1, i128::MAX), at(1, 1), Less),
+        (at(i128::MAX, 2), at(i128::MAX / 2, 1), Greater),
+        (at(i128::MAX / 2, 1_000_000_000), at(1_000_000_000, 1_000_000_000), Greater),
+        (at(i128::MIN, i128::MAX), at(i128::MIN, i128::MAX - 1), Greater),
+        (at(0, 1), at(0, i128::MAX), Equal),
+        (at(1, i128::MAX), at(1, i128::MAX - 1), Less),
+    ];
+    for (a, b, expected) in cases {
+        assert_eq!(a.cmp(&b), expected, "{a:?} vs {b:?}");
+        assert_eq!(b.cmp(&a), expected.reverse(), "{b:?} vs {a:?}");
+        assert_eq!(a == b, expected == Equal, "equality is by value: {a:?} {b:?}");
+        assert_eq!(a.partial_cmp(&b), Some(expected));
+    }
+    // Transitivity over a grid of values with different denominators: sorting agrees with the exact order of the numerators over a common denominator.
+    let grid: Vec<(i128, i128)> = (1..=7).flat_map(|den| (-9..=9).map(move |num| (num, den))).collect();
+    let mut sorted: Vec<RootInstant> = grid.iter().map(|(num, den)| at(*num, *den)).collect();
+    sorted.sort();
+    let lcm = 420i128;
+    let scaled: Vec<i128> = sorted.iter().map(|instant| instant.num * (lcm / instant.den)).collect();
+    assert!(scaled.windows(2).all(|pair| pair[0] <= pair[1]), "{scaled:?}");
+}
+
+fn path_medium() -> (Arc<Medium>, Ident, Ident, Ident) {
+    // A 100 MHz root: 7 ns really rounds up to one root tick (CH-4), 60 ns is six.
+    let spec = ChannelSpec {
+        couplings: vec![coupling("a", 0, "b", 0, 0.0, 7), coupling("a", 0, "b", 0, 0.0, 60), coupling("a", 0, "c", 0, 0.0, 0), coupling("a", 1, "c", 0, 0.0, 0)],
+        noise_dbfs: BTreeMap::new(),
+    };
+    let medium = Medium::new();
+    for name in ["a", "b", "c"] {
+        medium.join(&run(), &id(name), &spec, 0, 100_000_000, Arc::new(Silent)).unwrap();
+    }
+    (medium, id("a"), id("b"), id("c"))
+}
+
+/// CH-12: a transmit channel's horizon is, over every path that carries it, the receiver's floor less that path's delay (two paths between one pair both bind), `Unknown` until every receiver
+/// has published, and `Never` when no path can read; a published floor never decreases and `Never` is final.
+#[test]
+fn ch_12_the_horizon_is_the_least_floor_minus_each_path_delay() {
+    let (medium, a, b, c) = path_medium();
+    let tick = RootInstant::tick;
+    assert_eq!(medium.horizon(&a, 0), Floor::Unknown, "nothing published");
+    medium.release(&b, Floor::From(tick(100)));
+    assert_eq!(medium.horizon(&a, 0), Floor::Unknown, "c has not published");
+    medium.release(&c, Floor::From(tick(150)));
+    assert_eq!(medium.horizon(&a, 0), Floor::From(tick(94)), "b's 6-tick path binds, not its 1-tick path");
+    assert_eq!(medium.horizon(&a, 1), Floor::From(tick(150)), "a.1 reaches c alone");
+    medium.release(&c, Floor::From(tick(50)));
+    assert_eq!(medium.horizon(&a, 1), Floor::From(tick(150)), "a lower floor does not lower what was published");
+    medium.release(&b, Floor::From(tick(200)));
+    assert_eq!(medium.horizon(&a, 0), Floor::From(tick(150)), "c now binds (its path has no delay)");
+    medium.release(&b, Floor::From(tick(100)));
+    medium.release(&b, Floor::From(RootInstant { num: 7030, den: 3 }));
+    assert_eq!(medium.horizon(&a, 0), Floor::From(tick(150)));
+    medium.release(&c, Floor::Never);
+    assert_eq!(medium.horizon(&a, 0), Floor::From(RootInstant { num: 7030 - 18, den: 3 }), "a receiver that will never call is skipped");
+    medium.release(&b, Floor::Never);
+    assert_eq!(medium.horizon(&a, 0), Floor::Never, "every receiver skipped");
+    medium.release(&b, Floor::From(tick(1_000_000)));
+    assert_eq!(medium.horizon(&a, 0), Floor::Never, "Never is final");
+    medium.release(&id("nobody"), Floor::From(tick(1)));
+    let uncoupled = Medium::new();
+    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    uncoupled.join(&run(), &id("a"), &spec, 0, 1_000_000_000, Arc::new(Silent)).unwrap();
+    assert_eq!(uncoupled.horizon(&id("a"), 3), Floor::Never, "no path carries a.3");
+    assert_eq!(uncoupled.horizon(&id("a"), 0), Floor::Unknown, "b has not joined, so it has not published");
+}
+
+/// CH-12: a floor whose subtraction does not fit gives `Unknown` for that call, and a fractional floor is exact.
+#[test]
+fn ch_12_a_horizon_that_does_not_fit_is_unknown_and_a_fraction_is_exact() {
+    let (medium, a, b, c) = path_medium();
+    medium.release(&c, Floor::From(RootInstant::tick(0)));
+    medium.release(&b, Floor::From(at(i128::MIN, 1)));
+    assert_eq!(medium.horizon(&a, 0), Floor::Unknown, "i128::MIN less six ticks overflows");
+    let (medium, a, b, c) = path_medium();
+    medium.release(&c, Floor::From(at(1_000_000, 3)));
+    let big = i128::MAX / 8;
+    medium.release(&b, Floor::From(at(0, big)));
+    assert_eq!(medium.horizon(&a, 0), Floor::From(at(-6 * big, big)), "0 less six ticks, over a very large denominator");
+}
+
+/// CH-12: a `field` call below a published floor, or after `Never`, is a contract violation; one at the floor is not.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "CH-12")]
+fn ch_12_a_read_below_a_published_floor_is_a_contract_violation() {
+    let (medium, _, b, _) = path_medium();
+    medium.release(&b, Floor::From(RootInstant::tick(100)));
+    let _ = medium.field(&b, 0, 1.0e9, RootInstant::tick(99));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "CH-12")]
+fn ch_12_a_read_after_never_is_a_contract_violation() {
+    let (medium, _, b, _) = path_medium();
+    medium.release(&b, Floor::Never);
+    let _ = medium.field(&b, 0, 1.0e9, RootInstant::tick(1_000_000));
+}
+
+#[test]
+fn ch_12_a_read_at_the_floor_and_a_read_with_no_floor_are_allowed() {
+    let (medium, _, b, c) = path_medium();
+    let _ = medium.field(&c, 0, 1.0e9, RootInstant::tick(0));
+    medium.release(&b, Floor::From(RootInstant::tick(100)));
+    let _ = medium.field(&b, 0, 1.0e9, RootInstant::tick(100));
+    let _ = medium.field(&b, 0, 1.0e9, at(201, 2));
 }
