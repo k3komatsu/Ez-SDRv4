@@ -55,6 +55,7 @@ def point(gain, prof, runs_dir):
             "spec": m["spec"]["hash"],
             "effective_gain": m["prepare"]["reports"]["radio"]["effective"]["radio.rx.c0.gain_db"],
             "capture": m["artifacts"]["rec"][0]["hash"],
+            "uri": m["artifacts"]["rec"][0]["uri"],
             "path": result.path,
         }
 

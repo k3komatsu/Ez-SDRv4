@@ -47,7 +47,9 @@ def profile(name, runs_dir=None, *, feed=True):
     """``(profile, expect)``: the default profile with the environment of ``env/<name>.json`` merged into its ``environment`` (a member that
     is an object replaces the default's members of the same names, any other member replaces the default's), and the file's ``expect``.
     ``feed=False`` takes the recorder's feed out, as a Spec Run (``ezsdr.run``) wants. ``(None, {})`` on hardware: the server's profile
-    is used as written. It is read from the server each time, so a profile never carries the Session directory of an earlier call."""
+    is used as written. The profile read back names the reading connection's Session directory as the capture Sink's ``dir``, so it is
+    replaced by ``<runs_dir>/captures``: every Run given this profile writes its capture files there (its Manifest names each one), as
+    a hardware profile's fixed ``dir`` does, not in its own Session directory (issue #143)."""
     if on_hardware():
         return None, {}
     with open(os.path.join(ENV_DIR, name + ".json")) as f:
@@ -59,8 +61,11 @@ def profile(name, runs_dir=None, *, feed=True):
             profile["environment"][section].update(members)
         else:
             profile["environment"][section] = members
-    if not feed:
-        for binding in profile["bindings"].values():
+    captures = os.path.abspath(os.path.join(runs_dir or "ezsdr-runs", "captures"))  # the server's default runs directory is in its working directory, which is ours
+    for binding in profile["bindings"].values():
+        if "dir" in binding.get("selector", {}):
+            binding["selector"]["dir"] = captures
+        if not feed:
             binding.pop("feed", None)
     return profile, document["expect"]
 

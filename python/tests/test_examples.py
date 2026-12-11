@@ -65,6 +65,8 @@ class Examples(unittest.TestCase):
         self.assertEqual(len({p["spec"] for p in r["points"]}), len(r["points"]), "each gain is its own Spec")
         self.assertEqual(len({p["capture"] for p in r["points"]}), len(r["points"]), "and its own capture")
         self.assertEqual([p["effective_gain"] for p in r["points"]], r["gains"], "the Manifest records the gain the radio ran with")
+        # #143: every Run's capture file is in the runs directory's `captures`, not in the Session directory of the connection that read the profile.
+        self.assertEqual({os.path.basename(os.path.dirname(p["uri"])) for p in r["points"]}, {"captures"}, [p["uri"] for p in r["points"]])
 
     def test_the_receiver_estimates_what_the_channel_was_set_to_and_the_software_radio_refuses_what_an_x310_refuses(self) -> None:
         r = example("simulation_then_hardware")
