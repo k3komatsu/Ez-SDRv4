@@ -83,6 +83,10 @@ def tree_violations():
                 yield f"mutant {row.get('id')} looks applied in the main tree: {row['file']}"
 
 
+if sys.argv[1:]:  # it takes no arguments: print the usage rather than start watching
+    print(__doc__)
+    sys.exit(0 if sys.argv[1:] in (['-h'], ['--help']) else 2)
+
 while True:
     found = list(process_violations()) + list(tree_violations())
     if found:
