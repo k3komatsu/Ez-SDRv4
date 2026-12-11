@@ -757,6 +757,11 @@ impl FakeDevice {
     /// A Replay call's first steps, under the state lock: the loss check (`lost_at`, naming the call), then the block and its registers.
     fn rp_enter<'a>(&'a self, call: &'static str) -> Result<(std::sync::MutexGuard<'a, super::Fake>, ReplayInfo, i64), DeviceError> {
         let mut st = self.lock();
+        // UR-29a: a device already marked lost refuses a Replay call before the native call, as `UhdDevice`'s own loss check does (`reached: false`). A loss this call is the first to answer (a `Lost` fault coming due,
+        // `LostOnCall`) is the call's own answer and keeps `reached: true`, as does one inside a running call (`replay_send`'s mid-upload loss).
+        if self.marked_lost.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(DeviceError::lost_before_call());
+        }
         self.lost_at(&mut st, call)?;
         // A PPS-armed set whose edge has passed is folded (and the line moved with it) before the call reads the count, at the same host instant: the count it goes on with is the one after the fold.
         let now = self.fold_now(&mut st)?;
@@ -1719,7 +1724,9 @@ mod tests {
         let after_loss = |d: &FakeDevice, what: &str| {
             let log = d.replay_log().len();
             for (name, call) in calls() {
-                assert!(call(d).unwrap_err().lost, "{name} after {what}");
+                // UR-29a: a call on a device already marked lost is refused before the native call, as `UhdDevice` refuses it.
+                let e = call(d).unwrap_err();
+                assert!(e.lost && !e.reached, "{name} after {what}: {e:?}");
             }
             assert_eq!(d.replay_log().len(), log, "no Replay event after the loss ({what})");
             assert!(d.marked_lost.load(std::sync::atomic::Ordering::Acquire));
@@ -1733,20 +1740,22 @@ mod tests {
             d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
             d.replay_record(0, 0, 4096).unwrap();
             let e = call(&d).unwrap_err();
-            assert!(e.lost, "{name}: {e:?}");
+            assert!(e.lost && e.reached, "{name}: the named call's own loss reached the device: {e:?}");
             after_loss(&d, name);
         }
         // A later ordinal: the first send succeeds, the second is lost.
         let (d, _g) = ready(vec![FakeFault::LostOnCall("replay_send", 1)]);
         d.replay_record(0, 0, 4096).unwrap();
         d.replay_send(0, &ramp(100, 0), Duration::from_secs(1)).unwrap();
-        assert!(d.replay_send(0, &ramp(100, 0), Duration::from_secs(1)).unwrap_err().lost);
+        let e = d.replay_send(0, &ramp(100, 0), Duration::from_secs(1)).unwrap_err();
+        assert!(e.lost && e.reached, "{e:?}");
         after_loss(&d, "send 1");
         // A loss in the middle of an upload leaves half the chunk in memory.
         let (d, _g) = ready(vec![FakeFault::ReplayUploadLost(1)]);
         d.replay_record(0, 0, 4096).unwrap();
         d.replay_send(0, &ramp(100, 1), Duration::from_secs(1)).unwrap();
-        assert!(d.replay_send(0, &ramp(100, 1), Duration::from_secs(1)).unwrap_err().lost);
+        let e = d.replay_send(0, &ramp(100, 1), Duration::from_secs(1)).unwrap_err();
+        assert!(e.lost && e.reached, "a loss inside the running call: {e:?}");
         assert_eq!(d.replay_dram(400, 50).iter().flatten().count(), 50);
         assert_eq!(d.replay_dram(600, 50).iter().flatten().count(), 0, "only the first half of the second chunk landed");
         after_loss(&d, "an upload lost half way");
@@ -1754,8 +1763,13 @@ mod tests {
         let (d, _g) = ready(vec![FakeFault::Lost(Duration::from_millis(10))]);
         d.replay_play(&play(0, 0, 4000, 1_000_000, None, false)).unwrap();
         advance_us(&d, 11_000);
-        assert!(d.replay_poll().unwrap_err().lost);
+        let e = d.replay_poll().unwrap_err();
+        assert!(e.lost && e.reached, "the first call to find a `Lost` fault due answers it itself: {e:?}");
         after_loss(&d, "Lost(10 ms)");
+        // `mark_lost` (the Provider's own flag) refuses the next call before the device, the same as an answered loss.
+        let (d, _g) = ready(vec![]);
+        d.mark_lost();
+        after_loss(&d, "mark_lost");
     }
 
     #[test]

@@ -15,6 +15,16 @@
 //! loss as 0). Both providers share `channels::Description`, so a shared mistake inside it
 //! is invisible here: this file is a net for divergences, and the specs' own tests are the
 //! ground truth.
+//!
+//! The Replay radio (8c-2c, the `rp_*` tests at the end): the same selector with `replay: true` and the same Actions on MockRadio and on `UhdRadio` over a `FakeDevice` with a Replay block whose
+//! link carries what the Vocabulary declares. Both Providers decide a Replay booking at one root tick (`rsubmit` pushes at `rel` and steps the Mock to `rel + 1 ms`, the first poll of the UHD control thread
+//! after the push), and their refusals and earliest starts are compared against each other and against `ezsdr_radio::replay`, and each Stop end against the shared bound. The Stop bound is pinned from above twice: S8 by the end the record
+//! shows, F2 by the earliest start of the booking placed right after the Stop. What is not compared there, by design: the poll delay of a real Session (the UHD control thread takes an Action up to 1 ms after its push, which moves its floor and `late_by_ns`
+//! by as much; `rsubmit` aligns the two decision instants); the lease (the UHD Module hands the device one-second commands, two deep; the Mock models none, so `blocks` of a record differ: one command against
+//! the Mock's block cuts); the UHD Manifest's `replay` rows (`upload`, `issue`, `end`: device ticks, the hold, the end kind; the Mock has no section to match them, and only S1, S7, S8, F3 and F5 read them: S1, S7 and S8 their kinds, `at` and `end_tick`, F3 the `upload` row's `bytes`, F5 the rows' counts, `cause`, `radiated`, `end_kind` and `end_tick`) and the queue's raw codes (in `ezsdr.radio.uhd.async`); the instant a Stop ends the record (the Mock records its model, the sample at or after the bound `max(s, at) + W`; the UHD Module
+//! the radio's UNDERFLOW tick, which is inside it: S8 states both); the text of a cancellation (`MR-25: cancelled by stop`, `UR-26: cancelled by Stop`); and a device loss, with one device as with a bundle:
+//! the Mock stops every device at the loss instant, while the UHD Module's healthy devices radiate their lease, up to two commands, about 2.7 s (KL-49), and a lost device's record closes at the end its
+//! last command expected (KL-58, KL-16). That last one is a by-design difference: the Mock models no lease (KL-16), so no test pairs a loss in a Replay radio. The sealed `envelope.replay` object is compared (S1). F2 leaves uncompared the two Providers' `late_by_ns` and moved sample (the two stream clocks' sub-sample phases and the UHD receipt a few ticks after the push enter them; each is asserted against the shared floor with its own clock and Stop instant, and the moved samples may differ by one); F3 leaves uncompared a tiled length on the Mock, which has no upload row (its tiling is in its floor, which the late and on-time bookings bracket).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1987,6 +1997,11 @@ fn tx_device_tick(clocks: &ClockRegistry, stream: usize, sample: i64) -> i64 {
     let node = format!("radio/tx/s{stream}");
     let record =
         clocks.sample_clock_records().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == node)).min_by_key(|record| record.origin.ticks_in(record.root).unwrap()).unwrap();
+    root_of_sample(&record, sample)
+}
+
+/// The root tick of sample `sample` of one SampleClock segment: its origin plus `sample` root ticks per sample.
+fn root_of_sample(record: &ezsdr_kernel::time::SampleClockRecord, sample: i64) -> i64 {
     let ratio = record.root_ticks_per_tick;
     record.origin.ticks_in(record.root).unwrap() + i64::try_from(i128::from(sample) * i128::from(ratio.num()) / i128::from(ratio.den())).unwrap()
 }
@@ -2148,13 +2163,18 @@ fn stop_both(node: &str) -> (Action, Action) {
 
 /// Advances both Providers to `relative_ms`, queues the actions, and waits until each Provider has judged them there.
 fn submit(pair: &mut CancellationPair, token: u64, relative_ms: i64, actions: impl FnOnce(&CancellationPair) -> Vec<(Action, Action)>) {
+    submit_decided_at(pair, token, relative_ms, relative_ms, actions)
+}
+
+/// `submit` with the Mock stepped to `decided_ms` after T0 before the barrier: the instant it decides the pushed Actions at (the UHD Module decides them at its own receipt).
+fn submit_decided_at(pair: &mut CancellationPair, token: u64, relative_ms: i64, decided_ms: i64, actions: impl FnOnce(&CancellationPair) -> Vec<(Action, Action)>) {
     pair.mock.step(pair.t0 + ms(relative_ms));
     pair.uhd.wait_until(pair.uhd_t0 + ms(relative_ms));
     for (mock, uhd) in actions(pair) {
         pair.mock.push(mock);
         pair.uhd.push(uhd);
     }
-    pair.mock.step(pair.t0 + ms(relative_ms));
+    pair.mock.step(pair.t0 + ms(decided_ms));
     pair.uhd_barrier(token);
 }
 
@@ -4233,4 +4253,638 @@ fn uhd_rig_fixture_wait_for_events_horizon() {
     if std::env::var("EZSDR_RIG_FIXTURE").is_ok_and(|name| name == "wait_for_events_horizon") {
         one_stream_rig(FakeConfig::default()).wait_for_events_within("an event that never comes", 1, |_| false, Wall::from_millis(50), Wall::from_secs(5));
     }
+}
+
+// ---------------------------------------------------------------- the Replay radio (8c-2c)
+
+fn replay_selector() -> BTreeMap<Ident, Value> {
+    let mut selector = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
+    selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    selector
+}
+
+/// A FakeDevice whose upload link carries exactly what the Vocabulary declares for the default 1 GbE link (RM-40's `U` and `C`), so a booking's upload takes the declared time on the UHD side as it does on the Mock's model.
+fn replay_fake() -> FakeConfig {
+    replay_fake_link(1)
+}
+
+/// `replay_fake` for a `link_gbps` link.
+fn replay_fake_link(link_gbps: u8) -> FakeConfig {
+    let terms = ezsdr_radio::x3xx::replay_terms(link_gbps);
+    FakeConfig {
+        replay: Some(ezsdr_radio_uhd::FakeReplayConfig { link_bytes_per_s: terms.tx_upload_bytes_per_s, upload_fixed_ns: terms.tx_upload_fixed_ns, ..ezsdr_radio_uhd::FakeReplayConfig::default() }),
+        ..FakeConfig::default()
+    }
+}
+
+fn replay_pair(ramps: &[(u8, usize)]) -> CancellationPair {
+    replay_pair_with(ramps, replay_fake())
+}
+
+fn tx_repeat_action(waveform: &ezsdr_kernel::manifest::ArtifactRef, at: TimePoint, late_policy: ezsdr_kernel::stream::LatePolicy) -> Action {
+    match tx_burst_action_with("tx/s0", waveform, at, late_policy) {
+        Action::TxBurst { target, waveform, at, requested_at, late_policy, metadata, .. } => Action::TxBurst { target, waveform, repeat: true, at, requested_at, late_policy, metadata },
+        _ => unreachable!(),
+    }
+}
+
+/// `replay_fake` with the radio acting on a STOP `stop_in_flight_ns` after the host's call: the Fake's model of the device's delay before it acts (RM-16's `T` is that delay plus what the owner adds to learn of the stop; a delay equal to `T` leaves no room for the owner's poll step and
+/// is outside the model, S8).
+fn replay_fake_with_t(stop_in_flight_ns: i64) -> FakeConfig {
+    let mut fake = replay_fake();
+    if let Some(replay) = fake.replay.as_mut() {
+        replay.stop_in_flight_ns = stop_in_flight_ns;
+    }
+    fake
+}
+
+fn replay_pair_with(ramps: &[(u8, usize)], fake: FakeConfig) -> CancellationPair {
+    let constraints = [("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
+    CancellationPair::new_with(replay_selector(), &constraints, &["rx0"], fake, BTreeMap::new(), ramps)
+}
+
+/// The Replay DRAM plan of one transmit channel on the X300's block: the shares and the alignment the refusals and floors are judged against.
+fn replay_plan() -> ezsdr_radio::replay::Dram {
+    ezsdr_radio::replay::plan_dram(ezsdr_radio::x3xx::REPLAY_DRAM_BYTES, ezsdr_radio::x3xx::REPLAY_WORD_BYTES, 1, 0, ezsdr_radio::x3xx::REPLAY_PORTS).unwrap()
+}
+
+/// The root tick of a stream-0 sample instant, on the SampleClock the instant names.
+fn root_of(clocks: &ClockRegistry, at: TimePoint) -> i64 {
+    let record = clocks.sample_clock_records().into_iter().find(|record| record.domain == at.domain()).expect("a registered clock");
+    root_of_sample(&record, at.ticks_in(at.domain()).unwrap())
+}
+
+/// The earliest start of a booking of `len` samples decided at root tick `decided`, with the Stop term `stop_bound` (`s + W`, unrounded) on a `link_gbps` link, from the shared composition (`ezsdr_radio::replay::booking_floor`, RM-40) on stream 0's clock: the oracle both Providers are compared against.
+fn replay_floor(clocks: &ClockRegistry, decided: i64, len: u64, stop_bound: Option<i64>, link_gbps: u8) -> ezsdr_radio::replay::BookingFloor {
+    let record = clocks
+        .sample_clock_records()
+        .into_iter()
+        .filter(|record| record.stream().is_some_and(|s| s.path() == "radio/tx/s0"))
+        .min_by_key(|record| record.origin.ticks_in(record.root).unwrap())
+        .unwrap();
+    let (origin, num, den) = (record.origin.ticks_in(record.root).unwrap(), i128::from(record.root_ticks_per_tick.num()), i128::from(record.root_ticks_per_tick.den()));
+    let share = replay_plan().repeat_max_samples();
+    ezsdr_radio::replay::booking_floor(
+        &ezsdr_radio::x3xx::replay_terms(link_gbps),
+        ezsdr_radio_uhd::profile::DEVICE_LEAD_NS,
+        len,
+        share,
+        1,
+        decided,
+        stop_bound,
+        None,
+        |ns| Ok::<i64, ()>(i64::try_from((i128::from(ns) * i128::from(ROOT_HZ) + 999_999_999) / 1_000_000_000).unwrap()),
+        |root| Some(i64::try_from((i128::from((root - origin).max(0)) * den + num - 1) / num).unwrap()),
+        |k| Some(origin + i64::try_from(i128::from(k) * num / den).unwrap()),
+    )
+    .unwrap()
+}
+
+/// `submit` for the Replay comparisons: the Actions are pushed at `relative_ms` and each Provider decides them at `relative_ms + 1`. The UHD control thread polls every millisecond and takes an Action at the first poll after its push (`uhd_rig_a_wait_that_ends_on_a_poll_instant_still_receives_at_the_next_poll`),
+/// so that is its receipt, which a Replay booking is decided at (RM-40); the Mock is stepped to the same instant, so both decide at one root tick and any difference in a decision is the Provider's.
+fn rsubmit(pair: &mut CancellationPair, token: u64, relative_ms: i64, actions: impl FnOnce(&CancellationPair) -> Vec<(Action, Action)>) {
+    submit_decided_at(pair, token, relative_ms, relative_ms + 1, actions)
+}
+
+/// A repeat of `waveform` at the transmit sample at or after `at_ms` after T0, on both Providers.
+fn repeat_booking(pair: &CancellationPair, waveform: &ezsdr_kernel::manifest::ArtifactRef, at_ms: i64, policy: ezsdr_kernel::stream::LatePolicy) -> (Action, Action) {
+    let mock_at = tx_sample_time(&pair.mock.clocks, 0, 0, pair.t0 + ms(at_ms));
+    let uhd_at = tx_sample_time(&pair.uhd.clocks, 0, 0, pair.uhd_t0 + ms(at_ms));
+    (tx_repeat_action(waveform, mock_at, policy), tx_repeat_action(waveform, uhd_at, policy))
+}
+
+/// The `at` a booking asked for.
+fn booked_at(action: &Action) -> TimePoint {
+    match action {
+        Action::TxBurst { at, .. } => at.time_point,
+        _ => unreachable!(),
+    }
+}
+
+fn burst_records(instance: &ProviderInstance, namespace: &str) -> Vec<ezsdr_kernel::stream::BurstRecord> {
+    manifest_rows(instance, namespace).into_iter().map(|row| serde_json::from_value(row).unwrap()).collect()
+}
+
+fn events_of<'a>(events: &'a [Event], kind: &str) -> Vec<&'a Event> {
+    events.iter().filter(|event| event.kind.as_str() == kind).collect()
+}
+
+/// Both Providers' run to the end: the instances and events, with the clock at the point the test names (`relative_ms` after T0).
+struct Ended {
+    mock: ProviderInstance,
+    uhd: ProviderInstance,
+    mock_events: Vec<Event>,
+    uhd_events: Vec<Event>,
+}
+
+fn end_replay(mut pair: CancellationPair, relative_ms: i64) -> (Ended, CancellationPair) {
+    pair.uhd.wait_until(pair.uhd_t0 + ms(relative_ms));
+    pair.mock.step(pair.t0 + ms(relative_ms));
+    let mock = pair.mock.finish_in_place();
+    let mock_events = pair.mock.events();
+    let uhd = pair.uhd.finish_in_place();
+    let uhd_events = pair.uhd.events();
+    (Ended { mock, uhd, mock_events, uhd_events }, pair)
+}
+
+/// The root tick of the first sample after a record's last one: where the record ends.
+fn record_end(clocks: &ClockRegistry, r: &ezsdr_kernel::stream::BurstRecord) -> i64 {
+    root_of(clocks, TimePoint::new(r.target.domain(), r.target.ticks_in(r.target.domain()).unwrap() + i64::try_from(r.samples).unwrap()))
+}
+
+/// The root tick at which the UHD Module's control thread received its first Stop of the Run (the `tx_stop_applied` row's `at`: its own clock read, a few ticks after the push's instant, `rsubmit`).
+fn uhd_first_stop_receipt(uhd: &ProviderInstance) -> i64 {
+    manifest_rows(uhd, "ezsdr.radio.uhd.timing").into_iter().find(|row| row["what"] == "tx_stop_applied").expect("a tx_stop_applied row")["at"].as_i64().unwrap()
+}
+
+/// The oracle's `W` at 1 MS/s in root ticks (RM-16, RM-40): `T = tx_in_flight_ns` in ticks plus the held samples at 200 ticks a sample, from the Vocabulary's terms.
+fn replay_window_1msps() -> i64 {
+    let t_ticks = ezsdr_radio::x3xx::timing().tx_in_flight_ns * ROOT_HZ / 1_000_000_000;
+    ezsdr_radio::replay::stop_window_ticks(t_ticks, ezsdr_radio::x3xx::replay_terms(1).tx_stop_held_samples, Rational::new(ROOT_HZ as u64 / 1_000_000, 1).unwrap())
+}
+
+const SEND_ASAP: ezsdr_kernel::stream::LatePolicy = ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag;
+const DROP: ezsdr_kernel::stream::LatePolicy = ezsdr_kernel::stream::LatePolicy::DropAndFlag;
+
+/// S1 (RM-13, RM-40; MR-43, UR-21): a repeat booked for an `at` its upload allows starts at `at`, on time, as one unbroken burst, and a Stop ends it. This compares what each Provider recorded, not the device call: both the record's target and the `issue` row's `at`
+/// derive from the Provider's held booking, so the instant the play command carries is `rp2b_n4_the_play_is_held_until_issue_lead`'s (the FakeDevice's call timestamp). Compared on both: no `TIME_ERROR`, no refusal, one record whose
+/// target is exactly the `TimePoint` booked (each Provider's own stream clock; the two differ by a sub-sample phase), and for the UHD Module the `issue` row's `at` is that sample's instant; no lateness, the same waveform (length and hash), at
+/// least 30 000 samples played, `wraps` the whole periods of `samples`, an end `stop`, and the same sealed `envelope.replay` object. Not compared: `blocks` (the Mock cuts its model into blocks, the UHD Module plays one command) and the cut itself, which S8 pins against the bound.
+#[test]
+fn rp_s1_parity_a_repeat_at_an_at_the_upload_allows_starts_there_and_a_stop_ends_it() {
+    let mut pair = replay_pair(&[(1, 1000)]);
+    let wave = pair.ramp(1, 1000).clone();
+    // Decided at 92 ms: the floor is about 112.4 ms, so 130 ms is on time.
+    let mut booked = None;
+    rsubmit(&mut pair, 301, 91, |pair| {
+        let booking = repeat_booking(pair, &wave, 130, SEND_ASAP);
+        booked = Some((booked_at(&booking.0), booked_at(&booking.1)));
+        vec![booking]
+    });
+    let booked = booked.unwrap();
+    rsubmit(&mut pair, 302, 159, |_| vec![stop_both("tx/s0")]);
+    let (ended, pair) = end_replay(pair, 400);
+    let (mock, uhd) = (burst_records(&ended.mock, "ezsdr.radio.mock.bursts"), burst_records(&ended.uhd, "ezsdr.radio.uhd.bursts"));
+    for (case, events, instance) in [("Mock", &ended.mock_events, &ended.mock), ("UHD", &ended.uhd_events, &ended.uhd)] {
+        assert!(events_of(events, ezsdr_radio::kinds::TIME_ERROR).is_empty(), "{case}: on time: {events:?}");
+        assert!(events_of(events, ezsdr_radio::kinds::COMMAND_REJECTED).iter().all(|e| e.payload["kind"] == "set_timer"), "{case}: no refusal: {events:?}");
+        assert!(events_of(events, ezsdr_radio::kinds::TX_UNDERFLOW).is_empty(), "{case}: a Stop's UNDERFLOW is not a run underflow");
+        let ns = if case == "Mock" { "ezsdr.radio.mock.rejected" } else { "ezsdr.radio.uhd.rejected" };
+        assert!(tx_rejected_rows(instance, ns).is_empty(), "{case}: no rejected row");
+    }
+    assert_eq!((mock.len(), uhd.len()), (1, 1), "one burst on each, no gap: {mock:?} {uhd:?}");
+    let (m, u) = (&mock[0], &uhd[0]);
+    // Each record's target is the sample its booking asked for, exactly: a start one sample early or late is a divergence (the two Providers' stream clocks differ by a sub-sample phase, so the instants are compared per Provider).
+    assert_eq!((m.target, u.target), booked, "each Provider starts the repeat at the sample it was booked for");
+    // The UHD Module's own row of the start: the device tick of the play command is that sample's instant.
+    let issue = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.replay").into_iter().find(|row| row["row"] == "issue").expect("an issue row");
+    assert_eq!(issue["at"].as_i64(), Some(root_of(&pair.uhd.clocks, u.target)), "UHD: the play command's `at` is the booked sample's instant: {issue:?}");
+    let envelope = |instance: &ProviderInstance, name: &str| instance.sections[&Namespace::parse(&format!("ezsdr.radio.{name}.envelope")).unwrap()]["replay"].clone();
+    assert!(envelope(&ended.mock, "mock").is_object() && envelope(&ended.uhd, "uhd").is_object(), "both seal an envelope `replay` object");
+    assert_eq!(envelope(&ended.mock, "mock"), envelope(&ended.uhd, "uhd"), "the sealed envelope's `replay` object (the Replay terms and the share limits) is the same on both");
+    assert_eq!((m.requested_target.is_none(), u.requested_target.is_none(), m.late_by.is_none(), u.late_by.is_none()), (true, true, true, true), "nothing moved or late: {m:?} {u:?}");
+    assert_eq!((m.waveform_len, m.waveform_hash.clone()), (u.waveform_len, u.waveform_hash.clone()), "the same waveform");
+    let rows: Vec<_> = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.replay").into_iter().map(|row| row["row"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(rows, ["upload", "issue", "end"], "UHD: the repeat was uploaded, issued and ended (the rows S7 finds missing)");
+    assert_eq!(m.waveform_len, Some(1000));
+    for (case, r) in [("Mock", m), ("UHD", u)] {
+        assert!(r.samples >= 30_000, "{case}: the repeat played from 130 ms to the Stop at 160 ms: {r:?}");
+        assert_eq!(u64::from(r.wraps), r.samples / 1000, "{case}: wraps counts whole periods: {r:?}");
+        assert_eq!(r.end, ezsdr_kernel::stream::BurstEnd::Stop, "{case}: ended by the Stop");
+    }
+}
+
+/// What one early booking did on one Provider: its `TIME_ERROR`s (outcome, `late_by_ns`), its records and its rejected rows.
+#[derive(Debug)]
+struct Early {
+    errors: Vec<(String, i64)>,
+    records: Vec<ezsdr_kernel::stream::BurstRecord>,
+    dropped_rows: usize,
+}
+
+/// What a Provider recorded of its bookings: from its events and its Manifest sections `ezsdr.radio.<name>.{rejected,bursts}`.
+fn early(events: &[Event], instance: &ProviderInstance, name: &str) -> Early {
+    let ns = format!("ezsdr.radio.{name}");
+    let rejected = tx_rejected_rows(instance, &format!("{ns}.rejected"));
+    Early {
+        errors: events_of(events, ezsdr_radio::kinds::TIME_ERROR).iter().map(|e| (e.payload["outcome"].as_str().unwrap().to_owned(), e.payload["late_by_ns"].as_i64().unwrap())).collect(),
+        records: burst_records(instance, &format!("{ns}.bursts")),
+        dropped_rows: late_drops(&rejected, events).0,
+    }
+}
+
+/// S2 (RM-14, RM-15, RM-40; MR-43, UR-21): a repeat booked for an `at` before its earliest start is moved to it with `TIME_ERROR { send_asap }` (the Spec's `send_asap`), or dropped (`drop`), and the earliest start is the one
+/// `ezsdr_radio::replay::booking_floor` gives for the decision's instant, on each Provider's own clock. Compared: the outcome, and on each Provider the `late_by_ns` and the moved sample exactly against the oracle (the compared instant: a Provider that left
+/// out the upload or the lead would be milliseconds off). The Mock decides at 92 ms; the UHD Module decides at its receipt, 92 ms and the receipt's offset `delta` after its T0, which is read from its first Stop's receipt (the same control thread's poll, `rsubmit`),
+/// so each expected value comes from that Provider's own decision tick and none depends on the phase of `arm()`'s zero upload. The two Providers' values are then compared only to within what their stream clocks' sub-sample phases allow (a sample, 1 000 ns, in `late_by_ns`
+/// and in the moved distance), as in F2.
+#[test]
+fn rp_s2_parity_an_at_before_the_earliest_start_moves_to_it_or_is_dropped_by_the_same_rule() {
+    for policy in [SEND_ASAP, DROP] {
+        let mut pair = replay_pair(&[(1, 1000)]);
+        let wave = pair.ramp(1, 1000).clone();
+        // Decided at 92 ms: the floor is about 112.4 ms, so 100 ms is early.
+        let mut booked = None;
+        rsubmit(&mut pair, 311, 91, |pair| {
+            let booking = repeat_booking(pair, &wave, 100, policy);
+            booked = Some((booked_at(&booking.0), booked_at(&booking.1)));
+            vec![booking]
+        });
+        let booked = booked.unwrap();
+        rsubmit(&mut pair, 312, 159, |_| vec![stop_both("tx/s0")]);
+        let (ended, pair) = end_replay(pair, 400);
+        let (mock, uhd) = (early(&ended.mock_events, &ended.mock, "mock"), early(&ended.uhd_events, &ended.uhd, "uhd"));
+        let outcome = if policy == SEND_ASAP { "send_asap" } else { "drop" };
+        assert_eq!(mock.errors.len(), 1, "{outcome}: {:?}", ended.mock_events);
+        assert_eq!(uhd.errors.len(), 1, "{outcome}: {:?}", ended.uhd_events);
+        assert_eq!((mock.errors[0].0.as_str(), uhd.errors[0].0.as_str()), (outcome, outcome), "the same outcome: {:?}", ended.uhd_events);
+        assert_eq!((mock.dropped_rows, uhd.dropped_rows), (usize::from(policy == DROP), usize::from(policy == DROP)), "{outcome}: a drop is a rejected row on both, a move is none");
+        let delta = uhd_first_stop_receipt(&ended.uhd) - (pair.uhd_t0 + ms(160));
+        assert!((0..200).contains(&delta), "the UHD receipt follows its push by a few ticks, not a sample: {delta}");
+        let m_floor = replay_floor(&pair.mock.clocks, pair.t0 + ms(92), 1000, None, 1);
+        let u_floor = replay_floor(&pair.uhd.clocks, pair.uhd_t0 + ms(92) + delta, 1000, None, 1);
+        let late = |clocks: &ClockRegistry, floor: &ezsdr_radio::replay::BookingFloor, at: TimePoint| (floor.floor.floor - root_of(clocks, at)) * 5;
+        let (ml, ul) = (late(&pair.mock.clocks, &m_floor, booked.0), late(&pair.uhd.clocks, &u_floor, booked.1));
+        assert_eq!((mock.errors[0].1, uhd.errors[0].1), (ml, ul), "{outcome}: `late_by_ns` is the shared floor's shortfall on each Provider, from its own decision tick");
+        assert!((ml - ul).abs() <= 1_000, "{outcome}: the Providers' lateness differs by no more than their clocks' sub-sample phase: {ml} {ul}");
+        if policy == DROP {
+            assert!(mock.records.is_empty() && uhd.records.is_empty(), "a dropped repeat is not transmitted: {:?} {:?}", mock.records, uhd.records);
+            continue;
+        }
+        assert_eq!((mock.records.len(), uhd.records.len()), (1, 1));
+        let (m, u) = (&mock.records[0], &uhd.records[0]);
+        assert_eq!(m.target.ticks_in(m.target.domain()).unwrap(), m_floor.floor.k, "the Mock's moved start is the shared floor's sample");
+        assert_eq!(u.target.ticks_in(u.target.domain()).unwrap(), u_floor.floor.k, "the UHD Module's moved start is the shared floor's sample");
+        let moved = |r: &ezsdr_kernel::stream::BurstRecord| r.target.ticks_in(r.target.domain()).unwrap() - r.requested_target.unwrap().ticks_in(r.target.domain()).unwrap();
+        assert!((moved(m) - moved(u)).abs() <= 1, "the repeat moved by the same number of samples, to within the clocks' sub-sample phase: {m:?} {u:?}");
+        assert!(moved(m) > 0 && m.late_by.is_some(), "{m:?}");
+        let late_ns = |r: &ezsdr_kernel::stream::BurstRecord| r.late_by.map(|d| d.ticks_in(d.domain()).unwrap());
+        assert_eq!((late_ns(m), late_ns(u)), (Some(ml), Some(ul)), "each record's lateness is its event's `late_by_ns`");
+    }
+}
+
+/// The reason of each `COMMAND_REJECTED` of a tx burst (not the rig's barrier).
+fn tx_refusals(events: &[Event]) -> Vec<String> {
+    tx_cancel_events(events).iter().map(|e| e.payload["reason"].as_str().unwrap().to_owned()).collect()
+}
+
+/// A booking the Replay radio refuses at admission, run on both: the refusing Action, then a valid repeat that must be served, then a Stop. Returns the ended pair.
+fn refused_then_served(refused: impl FnOnce(&CancellationPair) -> (Action, Action)) -> (Ended, CancellationPair) {
+    let mut pair = replay_pair(&[(1, 1000), (1, 1001)]);
+    let wave = pair.ramp(1, 1000).clone();
+    rsubmit(&mut pair, 321, 91, |pair| vec![refused(pair)]);
+    rsubmit(&mut pair, 322, 92, |pair| vec![repeat_booking(pair, &wave, 130, SEND_ASAP)]);
+    rsubmit(&mut pair, 323, 159, |_| vec![stop_both("tx/s0")]);
+    end_replay(pair, 400)
+}
+
+fn assert_refused_then_served(ended: &Ended, mock_reason: &str, uhd_reason: &str) {
+    let (mock, uhd) = (tx_refusals(&ended.mock_events), tx_refusals(&ended.uhd_events));
+    assert_eq!((mock.len(), uhd.len()), (1, 1), "one refusal each: {mock:?} {uhd:?}");
+    if !mock_reason.is_empty() {
+        assert_eq!((mock[0].as_str(), uhd[0].as_str()), (mock_reason, uhd_reason));
+    }
+    assert_eq!(mock[0].split_once(": ").unwrap().1, uhd[0].split_once(": ").unwrap().1, "the two Providers word it alike but for their rule id");
+    assert_eq!((tx_rejected_rows(&ended.mock, "ezsdr.radio.mock.rejected").len(), tx_rejected_rows(&ended.uhd, "ezsdr.radio.uhd.rejected").len()), (1, 1), "the refusal is a rejected row on both");
+    // The next Action is served: the valid repeat is one burst at its `at` on both, and nothing else played.
+    let (m, u) = (burst_records(&ended.mock, "ezsdr.radio.mock.bursts"), burst_records(&ended.uhd, "ezsdr.radio.uhd.bursts"));
+    assert_eq!((m.len(), u.len()), (1, 1), "{m:?} {u:?}");
+    assert_eq!((m[0].waveform_len, u[0].waveform_len), (Some(1000), Some(1000)));
+}
+
+/// S3 (RM-13, MR-16, UR-21): an odd length is refused at admission with the shared alignment text, before anything is uploaded, and the next Action is served. The rule ids differ (`MR-16`, `UR-21`) and the rest is `refusal_not_aligned`.
+#[test]
+fn rp_s3_parity_an_odd_repeat_is_refused_at_admission_alike() {
+    let (ended, _pair) = refused_then_served(|pair| repeat_booking(pair, pair.ramp(1, 1001), 130, SEND_ASAP));
+    let align = replay_plan().repeat_align_samples();
+    assert_refused_then_served(&ended, &ezsdr_radio::replay::refusal_not_aligned("MR-16", 1001, align), &ezsdr_radio::replay::refusal_not_aligned("UR-21", 1001, align));
+}
+
+/// S4 (RM-13, MR-16, UR-21): a repeat over the share minus the zero region is refused by the length gate with the shared limit text, whatever bytes are held (the gate comes first on both), and the next Action is served.
+/// The waveform is a reference whose `size_bytes` says `limit + 2` samples.
+#[test]
+fn rp_s4_parity_a_repeat_over_the_share_is_refused_at_admission_alike() {
+    let limit = replay_plan().repeat_max_samples();
+    let (ended, _pair) = refused_then_served(|pair| {
+        let mut over = pair.waveform.clone();
+        over.size_bytes = (limit + 2) * 8;
+        repeat_booking(pair, &over, 130, SEND_ASAP)
+    });
+    assert_refused_then_served(&ended, &ezsdr_radio::replay::refusal_over_limit("MR-16", limit + 2, limit), &ezsdr_radio::replay::refusal_over_limit("UR-21", limit + 2, limit));
+}
+
+/// S5 (RM-12, RM-13, MR-16, UR-21): a finite burst (`send`, which compiles to `drop_and_flag`) on a Replay radio is refused at admission and the next Action is served. Both word it alike but for the rule id.
+#[test]
+fn rp_s5_parity_a_send_is_refused_at_admission_alike() {
+    let (ended, _pair) = refused_then_served(|pair| {
+        let mock_at = tx_sample_time(&pair.mock.clocks, 0, 0, pair.t0 + ms(130));
+        let uhd_at = tx_sample_time(&pair.uhd.clocks, 0, 0, pair.uhd_t0 + ms(130));
+        (tx_burst_action_with("tx/s0", pair.ramp(1, 1000), mock_at, DROP), tx_burst_action_with("tx/s0", pair.ramp(1, 1000), uhd_at, DROP))
+    });
+    assert_refused_then_served(&ended, "", "");
+    assert!(tx_refusals(&ended.mock_events)[0].contains("transmits a repeat only"), "{:?}", tx_refusals(&ended.mock_events));
+}
+
+/// S6 (RM-37, MR-16, UR-21): a repeat switch on a Replay radio is refused at admission and the repeat that plays is unchanged. A repeat is booked first; the switch (the same Action with `radio.repeat_operation = switch`) is refused on both
+/// with one wording but for the rule id, and the repeat goes on as one burst from its `at` until the Stop. Not compared: the Manifest's `switches` section (empty on both here, by the refusal).
+#[test]
+fn rp_s6_parity_a_switch_is_refused_and_the_playing_repeat_is_unchanged() {
+    let mut pair = replay_pair(&[(1, 1000), (2, 1000)]);
+    let (first, switch_to) = (pair.ramp(1, 1000).clone(), pair.ramp(2, 1000).clone());
+    let mut booked = None;
+    rsubmit(&mut pair, 331, 91, |pair| {
+        let booking = repeat_booking(pair, &first, 130, SEND_ASAP);
+        booked = Some((booked_at(&booking.0), booked_at(&booking.1)));
+        vec![booking]
+    });
+    let booked = booked.unwrap();
+    rsubmit(&mut pair, 332, 139, |pair| {
+        let (mut mock, mut uhd) = repeat_booking(pair, &switch_to, 150, SEND_ASAP);
+        for action in [&mut mock, &mut uhd] {
+            if let Action::TxBurst { metadata, .. } = action {
+                metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
+            }
+        }
+        vec![(mock, uhd)]
+    });
+    rsubmit(&mut pair, 333, 159, |_| vec![stop_both("tx/s0")]);
+    let (ended, _pair) = end_replay(pair, 400);
+    let (mock, uhd) = (tx_refusals(&ended.mock_events), tx_refusals(&ended.uhd_events));
+    assert_eq!((mock.len(), uhd.len()), (1, 1), "{mock:?} {uhd:?}");
+    assert!(mock[0].contains("does not switch a repeat") && uhd[0].contains("does not switch a repeat"), "{mock:?} {uhd:?}");
+    assert_eq!(mock[0].split_once(": ").unwrap().1, uhd[0].split_once(": ").unwrap().1);
+    assert_eq!((tx_rejected_rows(&ended.mock, "ezsdr.radio.mock.rejected").len(), tx_rejected_rows(&ended.uhd, "ezsdr.radio.uhd.rejected").len()), (1, 1));
+    let (m, u) = (burst_records(&ended.mock, "ezsdr.radio.mock.bursts"), burst_records(&ended.uhd, "ezsdr.radio.uhd.bursts"));
+    assert_eq!((m.len(), u.len()), (1, 1), "the first repeat plays on as one burst: {m:?} {u:?}");
+    let first_hash = Some(first.hash.clone());
+    for (case, r, at) in [("Mock", &m[0], booked.0), ("UHD", &u[0], booked.1)] {
+        assert_eq!(r.waveform_hash, first_hash, "{case}: the first repeat's waveform, not the switch's");
+        assert_eq!(r.target, at, "{case}: still starts at the first repeat's `at`, to the sample");
+    }
+}
+
+/// S7 (RM-16, MR-25, UR-26): a Stop while the repeat is still uploading cancels it before it starts: a `rejected` row (and no `COMMAND_REJECTED`, no `TIME_ERROR`), no record, and nothing is played. The repeat is decided at 92 ms and its
+/// upload runs to about 107 ms (the shared upload time); the Stop is decided at 100 ms. Not compared: the rows' text (`MR-25: cancelled by stop`, `UR-26: cancelled by Stop`: another rule id and another case), which is matched by the word.
+#[test]
+fn rp_s7_parity_a_stop_during_the_upload_cancels_the_repeat_before_it_starts() {
+    let mut pair = replay_pair(&[(1, 1000)]);
+    let wave = pair.ramp(1, 1000).clone();
+    rsubmit(&mut pair, 341, 91, |pair| vec![repeat_booking(pair, &wave, 130, SEND_ASAP)]);
+    let floor = replay_floor(&pair.mock.clocks, pair.t0 + ms(92), 1000, None, 1);
+    let upload_end_ms = (floor.upload_ticks + ms(92)) / (ROOT_HZ / 1_000);
+    assert!(upload_end_ms > 100, "the Stop at 100 ms falls inside the upload, which ends at {upload_end_ms} ms");
+    rsubmit(&mut pair, 342, 99, |_| vec![stop_both("tx/s0")]);
+    let (ended, _pair) = end_replay(pair, 300);
+    for (case, events, instance, ns) in [("Mock", &ended.mock_events, &ended.mock, "ezsdr.radio.mock"), ("UHD", &ended.uhd_events, &ended.uhd, "ezsdr.radio.uhd")] {
+        assert!(tx_refusals(events).is_empty(), "{case}: a cancellation is no COMMAND_REJECTED: {events:?}");
+        assert!(events_of(events, ezsdr_radio::kinds::TIME_ERROR).is_empty(), "{case}");
+        let rows = tx_rejected_rows(instance, &format!("{ns}.rejected"));
+        assert_eq!(rows.len(), 1, "{case}: one rejected row: {rows:?}");
+        assert!(rows[0]["reason"].as_str().unwrap().to_lowercase().contains("cancelled by stop"), "{case}: {rows:?}");
+        assert!(manifest_rows(instance, &format!("{ns}.bursts")).is_empty(), "{case}: nothing was transmitted");
+    }
+    assert_eq!(mock_tx_blocks(&ended.mock), 0, "the Mock transmitted no block");
+    // The UHD Module's own rows: the Stop met the booking mid-upload (no `upload` row is written until the last send lands), so it ended `cancelled` without a play (S1 shows the rows of a repeat that plays).
+    let replay_rows = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.replay");
+    let end = replay_rows.iter().filter(|row| row["row"] == "end").collect::<Vec<_>>();
+    assert_eq!(replay_rows.iter().filter(|row| row["row"] == "upload" || row["row"] == "issue").count(), 0, "UHD: not uploaded, not issued: {replay_rows:?}");
+    assert_eq!(end.len(), 1, "UHD: one `end` row: {replay_rows:?}");
+    assert_eq!((end[0]["cause"].as_str(), end[0]["radiated"].as_bool()), (Some("cancelled"), Some(false)), "UHD: a `cancelled` end, nothing radiated: {replay_rows:?}");
+}
+
+/// S8 (RM-16, RM-40; MR-43, UR-28, RC1): a Stop during play ends the record inside the shared bound `max(s, at) + W(rate)`, `s` the Stop's decision and `W` from `stop_window_ticks` (here 84.752 ms at 1 MS/s). Each Provider records a different
+/// instant, by design: the Mock has no device and ends the record at its model, the sample at or after the bound; the UHD Module ends it at the radio's UNDERFLOW tick that confirms the Stop (`end_tick` of the replay `end` row), which is
+/// after `s` plus the device's own `T` and the samples held, so inside the bound. Compared: both ends are in `[s, bound]` (the Mock's to the sample at or after the bound), the record's end is a whole sample at or after the UHD's `end_tick`, `wraps` counts whole periods, no
+/// run `TX_UNDERFLOW`. Run with the Fake's `T` at 0 and at 5 ms, which puts the UHD end about 71.6 ms after `s`, inside the 84.75 ms bound (the edge itself is not exercised: the Fake holds 66 560 samples, the terms 74 752). The UHD Module's own Stop bound (`tx_stop_applied`) is
+/// the rule's `s + W` from its receipt, to the sample, its end is observed, and the device is not marked lost.
+#[test]
+fn rp_s8_parity_a_stop_during_play_ends_inside_the_shared_bound() {
+    // 5 ms, the order of B6's measured device overhead: the Fake's `T` must leave room, inside the rule's 10 ms, for the owner's own poll step, or the zero play's ACK misses the bound and the port is left unusable (2c-1 fix round).
+    for t_ns in [0, 5_000_000] {
+        let mut pair = replay_pair_with(&[(1, 1000)], replay_fake_with_t(t_ns));
+        let wave = pair.ramp(1, 1000).clone();
+        rsubmit(&mut pair, 351, 91, |pair| vec![repeat_booking(pair, &wave, 130, SEND_ASAP)]);
+        rsubmit(&mut pair, 352, 159, |_| vec![stop_both("tx/s0")]);
+        let (ended, pair) = end_replay(pair, 500);
+        let w = replay_window_1msps();
+        let (m, u) = (burst_records(&ended.mock, "ezsdr.radio.mock.bursts"), burst_records(&ended.uhd, "ezsdr.radio.uhd.bursts"));
+        assert_eq!((m.len(), u.len()), (1, 1), "T = {t_ns}: {m:?} {u:?}");
+        let (s_mock, s_uhd) = (pair.t0 + ms(160), pair.uhd_t0 + ms(160));
+        let (m_end, u_end) = (record_end(&pair.mock.clocks, &m[0]), record_end(&pair.uhd.clocks, &u[0]));
+        let sample = 200;
+        assert!(m_end >= s_mock + w && m_end < s_mock + w + sample, "T = {t_ns}: the Mock ends at the sample at or after the bound: {} vs {}", m_end - s_mock, w);
+        let end_row = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.replay").into_iter().find(|row| row["row"] == "end").expect("an end row");
+        let u_tick = end_row["end_tick"].as_i64().unwrap();
+        assert_eq!((end_row["cause"].as_str(), end_row["radiated"].as_bool()), (Some("stop"), Some(true)), "{end_row:?}");
+        assert!(u_tick >= s_uhd && u_tick <= s_uhd + w, "T = {t_ns}: the UNDERFLOW tick {} is inside the bound {}", u_tick - s_uhd, w);
+        assert!(u_end >= u_tick && u_end < u_tick + sample && u_end <= s_uhd + w + sample, "T = {t_ns}: the record ends at the sample at or after the UNDERFLOW tick: {u_end} {u_tick}");
+        // The Fake's `T` is observed: the UNDERFLOW comes after the delay and the samples the radio still emits (the Fake's 66 560 samples, 66.56 ms at 1 MS/s).
+        let held = 66_560 * sample;
+        assert!(u_tick - s_uhd >= t_ns * ROOT_HZ / 1_000_000_000 + held, "T = {t_ns}: the Fake's T is in the end: {}", u_tick - s_uhd);
+        assert_eq!(end_row["end_kind"].as_str(), Some("observed"), "T = {t_ns}: the end was read from the UNDERFLOW: {end_row:?}");
+        assert!(!pair.uhd.device.marked_lost(), "T = {t_ns}: the Stop was confirmed in time, so the port is usable and the device is not marked lost");
+        let applied: Vec<_> = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.timing").into_iter().filter(|row| row["what"] == "tx_stop_applied").collect();
+        assert_eq!(applied.len(), 1, "{applied:?}");
+        // The Stop's receipt is the UHD control thread's own clock read, a few ticks after the push's instant (`rsubmit`): the bound is the shared rule's `s + W` from that receipt.
+        let s_receipt = applied[0]["at"].as_i64().unwrap();
+        assert!(s_receipt >= s_uhd && s_receipt < s_uhd + ms(1), "T = {t_ns}: the receipt {} follows the push", s_receipt - s_uhd);
+        let bound = applied[0]["bound"].as_i64().unwrap();
+        assert!(
+            bound >= s_receipt + w && bound < s_receipt + w + sample,
+            "T = {t_ns}: the UHD Module's Stop bound is the shared rule's `s + W` (to the sample at or after it, as the Mock's end is): {applied:?}"
+        );
+        for (case, r) in [("Mock", &m[0]), ("UHD", &u[0])] {
+            assert_eq!(u64::from(r.wraps), r.samples / 1000, "{case}: {r:?}");
+            assert_eq!(r.end, ezsdr_kernel::stream::BurstEnd::Stop, "{case}");
+        }
+        for (case, events) in [("Mock", &ended.mock_events), ("UHD", &ended.uhd_events)] {
+            assert!(events_of(events, ezsdr_radio::kinds::TX_UNDERFLOW).is_empty(), "{case}: the Stop's UNDERFLOW is not a run underflow: {events:?}");
+        }
+    }
+}
+
+/// F2 (RM-16, RM-40; MR-43, UR-28b): at 1 MS/s a Stop's bound is the rate-scaled `s + W`, W = 84.752 ms, not the host's 10 ms, and a booking decided right after the Stop starts no earlier than that bound plus its upload and the lead. A repeat plays from 130 ms and is Stopped
+/// at 160 ms; a repeat of the same waveform is booked at `s + 10 ms + 5 samples`, the old bound (`at_or_after(s + T) + 5`), decided at 162 ms. Compared: on each Provider the booking is late (`TIME_ERROR` with the Spec's policy, `send_asap` or `drop`, and `late_by_ns`), its moved
+/// start is the shared floor's sample for that Provider's own Stop instant (`booking_floor` with the Stop term `s + W`: the Mock's `s` is its decision, 160 ms, and the UHD Module's the control thread's receipt, `tx_stop_applied`'s `at`, a few ticks later), and
+/// `late_by` of the record equals the event's and the oracle's (the floor less the requested sample's instant). This pins the UHD Module's Stop bound from above (a bound that includes the owner's in-flight term twice would move the start later) as S8 pins the end. Not
+/// compared exactly between the Providers: the `late_by_ns` and the moved sample. The two stream clocks have different sub-sample phases (the requested sample's instant differs by up to a sample) and the UHD receipt is a few ticks after the push (the Stop term enters
+/// the floor unrounded, `start_floor`), so each is asserted against the rule with its own clock and `s`, and the moved samples may differ by one.
+#[test]
+fn rp_f2_parity_a_booking_after_a_stop_waits_for_the_rate_scaled_bound_alike() {
+    let w = replay_window_1msps();
+    for policy in [SEND_ASAP, DROP] {
+        let mut pair = replay_pair(&[(1, 1000)]);
+        let wave = pair.ramp(1, 1000).clone();
+        rsubmit(&mut pair, 361, 91, |pair| vec![repeat_booking(pair, &wave, 130, SEND_ASAP)]);
+        rsubmit(&mut pair, 362, 159, |_| vec![stop_both("tx/s0")]);
+        let mut booked = None;
+        rsubmit(&mut pair, 363, 161, |pair| {
+            // The old bound: `at_or_after(s + T) + 5` samples (host radio, `Control` Stop bound), five samples after the sample at or after `s + 10 ms`.
+            let (mock_at, uhd_at) = (tx_samples_after(&pair.mock.clocks, 0, pair.t0 + ms(170), 5), tx_samples_after(&pair.uhd.clocks, 0, pair.uhd_t0 + ms(170), 5));
+            booked = Some((mock_at, uhd_at));
+            vec![(tx_repeat_action(&wave, mock_at, policy), tx_repeat_action(&wave, uhd_at, policy))]
+        });
+        let booked = booked.unwrap();
+        rsubmit(&mut pair, 364, 399, |_| vec![stop_both("tx/s0")]);
+        let (ended, pair) = end_replay(pair, 600);
+        let (m_stop, u_stop) = (pair.t0 + ms(160), uhd_first_stop_receipt(&ended.uhd));
+        assert!(u_stop >= pair.uhd_t0 + ms(160) && u_stop < pair.uhd_t0 + ms(161), "the UHD receipt follows its push: {}", u_stop - pair.uhd_t0);
+        let (m_floor, u_floor) = (replay_floor(&pair.mock.clocks, pair.t0 + ms(162), 1000, Some(m_stop + w), 1), replay_floor(&pair.uhd.clocks, pair.uhd_t0 + ms(162), 1000, Some(u_stop + w), 1));
+        let outcome = if policy == SEND_ASAP { "send_asap" } else { "drop" };
+        let (mock, uhd) = (early(&ended.mock_events, &ended.mock, "mock"), early(&ended.uhd_events, &ended.uhd, "uhd"));
+        // Late on both, by the rate-scaled bound: the old bound's sample is before each floor, and the floor is after `s + W`.
+        for (case, at, floor, stop) in [("Mock", booked.0, &m_floor, m_stop), ("UHD", booked.1, &u_floor, u_stop)] {
+            assert!(at.ticks_in(at.domain()).unwrap() < floor.floor.k, "{outcome} {case}: the old bound is before the floor");
+            assert!(floor.floor.floor > stop + w, "{outcome} {case}: the floor is after s + W, with the upload and the lead");
+        }
+        for (case, early) in [("Mock", &mock), ("UHD", &uhd)] {
+            assert_eq!(early.errors.len(), 1, "{outcome} {case}: one late booking: {early:?}");
+            assert_eq!(early.errors[0].0, outcome, "{outcome} {case}");
+            assert!(early.errors[0].1 > 0, "{outcome} {case}");
+        }
+        let (ml, ul) = (mock.errors[0].1, uhd.errors[0].1);
+        // `late_by_ns` is the unrounded floor less the instant of the sample the booking asked for, on that Provider's own clock: exactly the oracle's, at 5 ns a root tick.
+        let oracle = |clocks: &ClockRegistry, floor: &ezsdr_radio::replay::BookingFloor, at: TimePoint| (floor.floor.floor - root_of(clocks, at)) * 5;
+        assert_eq!((ml, ul), (oracle(&pair.mock.clocks, &m_floor, booked.0), oracle(&pair.uhd.clocks, &u_floor, booked.1)), "{outcome}: late_by_ns is the shared floor's shortfall on each Provider");
+        if policy == DROP {
+            assert!(mock.records.len() == 1 && uhd.records.len() == 1, "{outcome}: only the first repeat was transmitted: {:?} {:?}", mock.records, uhd.records);
+            assert_eq!((mock.dropped_rows, uhd.dropped_rows), (1, 1));
+            continue;
+        }
+        assert_eq!((mock.records.len(), uhd.records.len()), (2, 2), "{:?} {:?}", mock.records, uhd.records);
+        let (m, u) = (&mock.records[1], &uhd.records[1]);
+        assert_eq!(m.target.ticks_in(m.target.domain()).unwrap(), m_floor.floor.k, "the Mock starts at the shared floor's sample");
+        assert_eq!(u.target.ticks_in(u.target.domain()).unwrap(), u_floor.floor.k, "the UHD Module starts at the shared floor's sample");
+        assert_eq!((m.requested_target, u.requested_target), (Some(booked.0), Some(booked.1)));
+        let late_ns = |r: &ezsdr_kernel::stream::BurstRecord| r.late_by.map(|d| d.ticks_in(d.domain()).unwrap());
+        assert_eq!((late_ns(m), late_ns(u)), (Some(ml), Some(ul)), "each record's lateness is its event's");
+        let moved = |r: &ezsdr_kernel::stream::BurstRecord| r.target.ticks_in(r.target.domain()).unwrap() - r.requested_target.unwrap().ticks_in(r.target.domain()).unwrap();
+        assert!((moved(m) - moved(u)).abs() <= 1, "the repeat moved by the same number of samples, to within the receipt's sub-sample offset: {m:?} {u:?}");
+    }
+}
+
+/// F3 (RM-13, RM-40; MR-43, UR-28b): at 200 MS/s on a 10 GbE link a 2-sample repeat is uploaded as its tiling, 8 192 samples (32 768 bytes), not its 8 raw bytes. Compared: the earliest start of the booking (`booking_floor` of the tiled bytes, decided at 92 ms; the raw
+/// bytes would put it 17 242 samples earlier) by two bookings per Provider with the Spec's `drop`, one `MARGIN` samples before the Mock's and the UHD Module's own floor (late: the same `TIME_ERROR`, a `late_by_ns` of about the margin on both, a rejected row, no
+/// record) and one `MARGIN` after (on time: no error, one record at the booked sample with `waveform_len` 2 on both); and the UHD Module's `upload` row, which carries the tiled bytes (`tile_samples` of the share: 8 192 samples at 4 bytes). The margin is not one sample
+/// because at 200 MS/s a sample is one root tick and the UHD control thread's receipt is a few ticks after the push (`rsubmit`), which moves its floor by as many samples; it is far smaller than the 17 242 samples that tell the tiling from the raw bytes. Not compared:
+/// a tiled length on the Mock, which has no upload row (what it uploads is in its floor).
+#[test]
+fn rp_f3_parity_a_two_sample_repeat_at_200_msps_is_uploaded_as_its_tiling_alike() {
+    const MARGIN: i64 = 1_000;
+    let share = replay_plan().repeat_max_samples();
+    assert_eq!(ezsdr_radio::replay::tile_samples(2, share), Some(8_192), "the rule's tiling");
+    for offset in [-MARGIN, MARGIN] {
+        let mut pair = replay_pair_at_200msps(&[(1, 2)]);
+        let wave = pair.ramp(1, 2).clone();
+        let (m_floor, u_floor) = (replay_floor(&pair.mock.clocks, pair.t0 + ms(92), 2, None, 10), replay_floor(&pair.uhd.clocks, pair.uhd_t0 + ms(92), 2, None, 10));
+        let raw = ezsdr_radio::replay::upload_ns(&ezsdr_radio::x3xx::replay_terms(10), 8);
+        assert!(m_floor.upload_ticks > raw * ROOT_HZ / 1_000_000_000 + 10_000, "the upload is the tiling's, not the raw 8 bytes': {} ticks", m_floor.upload_ticks);
+        let (m_domain, u_domain) = (tx_sample_time(&pair.mock.clocks, 0, 0, 0).domain(), tx_sample_time(&pair.uhd.clocks, 0, 0, 0).domain());
+        let (m_at, u_at) = (TimePoint::new(m_domain, m_floor.floor.k + offset), TimePoint::new(u_domain, u_floor.floor.k + offset));
+        rsubmit(&mut pair, 371, 91, |_| vec![(tx_repeat_action(&wave, m_at, DROP), tx_repeat_action(&wave, u_at, DROP))]);
+        rsubmit(&mut pair, 372, 199, |_| vec![stop_both("tx/s0")]);
+        let (ended, _pair) = end_replay(pair, 400);
+        let (mock, uhd) = (early(&ended.mock_events, &ended.mock, "mock"), early(&ended.uhd_events, &ended.uhd, "uhd"));
+        if offset < 0 {
+            assert_eq!((mock.errors.len(), uhd.errors.len(), mock.dropped_rows, uhd.dropped_rows), (1, 1, 1, 1), "{MARGIN} samples before the floor is late: {mock:?} {uhd:?}");
+            assert_eq!((mock.errors[0].0.as_str(), uhd.errors[0].0.as_str()), ("drop", "drop"));
+            // 5 ns a sample: `MARGIN` samples, exactly on the Mock, to within the receipt's few ticks on the UHD Module.
+            let late = |e: &Early| e.errors[0].1;
+            assert!(late(&mock) == 5 * MARGIN && (late(&uhd) - 5 * MARGIN).abs() <= 25, "late_by_ns: {mock:?} {uhd:?}");
+            assert!(mock.records.is_empty() && uhd.records.is_empty());
+            continue;
+        }
+        assert!(mock.errors.is_empty() && uhd.errors.is_empty() && mock.dropped_rows == 0 && uhd.dropped_rows == 0, "{MARGIN} samples after the floor is on time: {mock:?} {uhd:?}");
+        assert_eq!((mock.records.len(), uhd.records.len()), (1, 1));
+        assert_eq!((mock.records[0].target, uhd.records[0].target), (m_at, u_at));
+        assert_eq!((mock.records[0].waveform_len, uhd.records[0].waveform_len), (Some(2), Some(2)), "the record names the repeat's own length");
+        let upload = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.replay").into_iter().find(|row| row["row"] == "upload").expect("an upload row");
+        assert_eq!(upload["bytes"].as_u64(), Some(8_192 * 4), "UHD: the upload row carries the tiling: {upload:?}");
+    }
+}
+
+/// F5 (RM-16, RM-40, UR-26; MR-43): a Stop between a repeat's issue and its `at` still lets the repeat radiate, and the record is `[at, the end the Stop confirms)` within the bound `max(s, at) + W` (here `at + W`, from `at`, not from the earlier `s`); the issue
+/// edge is the shared rule's `unissued(at, issue lead, s)`, the lead from `replay_terms` (5 ms today). A repeat booked for 300 ms (decided at 92 ms); a Stop decided 1 ms before the edge cancels it, one 1 ms after it does not. Before the edge, compared: a rejected row and no
+/// record on both; on the UHD Module the Stop left no radiating bound (`tx_stop_applied`'s `bound` is its `at`) and its `replay` rows are one `upload`, no `issue`, one `end` that is `cancelled` and not radiated; and a booking decided right after the Stop (at 340 ms)
+/// meets no Stop bound on either Provider: on time, one record at its sample (a Stop that wrongly counted as radiating would hold the stream to `at + W` and make it late). After the edge, compared: one record whose target is the booked sample, a Stop end,
+/// no run `TX_UNDERFLOW`, an end in `[at, at + W]` (the Mock's the sample at or after the bound, the UHD Module's the UNDERFLOW tick that confirms the Stop, as S8, at least the Fake's held samples after `at`), and for the UHD Module its `tx_stop_applied` bound counted from
+/// `at` and an observed `stop` end that radiated. Not compared: the instants of the two ends (the Mock records its model, the UHD Module the radio's), as in S8.
+#[test]
+fn rp_f5_parity_a_stop_between_issue_and_at_records_from_at_to_the_confirmation() {
+    let w = replay_window_1msps();
+    let edge_ms = 300 - ezsdr_radio::x3xx::replay_terms(1).tx_issue_lead_ns / 1_000_000;
+    for (decided_ms, issued, follow_up) in [(edge_ms - 1, false, false), (edge_ms - 1, false, true), (edge_ms + 1, true, false)] {
+        let mut pair = replay_pair(&[(1, 1000)]);
+        let wave = pair.ramp(1, 1000).clone();
+        let mut booked = None;
+        rsubmit(&mut pair, 381, 91, |pair| {
+            let booking = repeat_booking(pair, &wave, 300, SEND_ASAP);
+            booked = Some((booked_at(&booking.0), booked_at(&booking.1)));
+            vec![booking]
+        });
+        let booked = booked.unwrap();
+        rsubmit(&mut pair, 382, decided_ms - 1, |_| vec![stop_both("tx/s0")]);
+        let mut later = None;
+        if follow_up {
+            rsubmit(&mut pair, 383, decided_ms, |pair| {
+                let booking = repeat_booking(pair, &wave, 340, SEND_ASAP);
+                later = Some((booked_at(&booking.0), booked_at(&booking.1)));
+                vec![booking]
+            });
+            rsubmit(&mut pair, 384, 399, |_| vec![stop_both("tx/s0")]);
+        }
+        let (ended, pair) = end_replay(pair, 700);
+        let (mock, uhd) = (early(&ended.mock_events, &ended.mock, "mock"), early(&ended.uhd_events, &ended.uhd, "uhd"));
+        for (case, events) in [("Mock", &ended.mock_events), ("UHD", &ended.uhd_events)] {
+            assert!(events_of(events, ezsdr_radio::kinds::TIME_ERROR).is_empty() && tx_refusals(events).is_empty(), "{case}, Stop at {decided_ms}: {events:?}");
+            assert!(events_of(events, ezsdr_radio::kinds::TX_UNDERFLOW).is_empty(), "{case}: no run underflow");
+        }
+        let applied: Vec<_> = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.timing").into_iter().filter(|row| row["what"] == "tx_stop_applied").collect();
+        let replay_rows = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.replay");
+        let end_rows = replay_rows.iter().filter(|row| row["row"] == "end").collect::<Vec<_>>();
+        assert_eq!(applied.len(), if follow_up { 2 } else { 1 }, "{applied:?}");
+        if !issued {
+            let rows = (tx_rejected_rows(&ended.mock, "ezsdr.radio.mock.rejected"), tx_rejected_rows(&ended.uhd, "ezsdr.radio.uhd.rejected"));
+            assert_eq!((rows.0.len(), rows.1.len()), (1, 1), "Stop at {decided_ms}, before the issue edge: cancelled: {rows:?}");
+            assert_eq!(applied[0]["bound"], applied[0]["at"], "UHD: a Stop that cancelled an unissued repeat leaves no radiating bound: {applied:?}");
+            if !follow_up {
+                assert!(mock.records.is_empty() && uhd.records.is_empty(), "Stop at {decided_ms}, before the issue edge: nothing played: {mock:?} {uhd:?}");
+                let count = |row: &str| replay_rows.iter().filter(|r| r["row"] == row).count();
+                assert_eq!((count("upload"), count("issue"), count("end")), (1, 0, 1), "UHD: uploaded, never issued, ended: {replay_rows:?}");
+                assert_eq!((end_rows[0]["cause"].as_str(), end_rows[0]["radiated"].as_bool()), (Some("cancelled"), Some(false)), "{end_rows:?}");
+                continue;
+            }
+            let later = later.unwrap();
+            assert_eq!((mock.records.len(), uhd.records.len()), (1, 1), "the booking after the cancelling Stop plays: {mock:?} {uhd:?}");
+            assert_eq!((mock.records[0].target, uhd.records[0].target), later, "it starts at its booked sample, meeting no Stop bound");
+            continue;
+        }
+        assert_eq!((mock.records.len(), uhd.records.len()), (1, 1), "Stop at {decided_ms}, after the issue edge: the repeat radiates: {mock:?} {uhd:?}");
+        let (m, u) = (&mock.records[0], &uhd.records[0]);
+        assert_eq!((m.target, u.target), booked, "each record starts at the booked sample");
+        assert_eq!((m.end, u.end), (ezsdr_kernel::stream::BurstEnd::Stop, ezsdr_kernel::stream::BurstEnd::Stop));
+        let sample = 200;
+        let (m_at, u_at) = (root_of(&pair.mock.clocks, booked.0), root_of(&pair.uhd.clocks, booked.1));
+        let (m_end, u_end) = (record_end(&pair.mock.clocks, m), record_end(&pair.uhd.clocks, u));
+        assert!(m_end >= m_at + w && m_end < m_at + w + sample, "the Mock's record ends at the sample at or after `at + W`: {} vs {w}", m_end - m_at);
+        assert_eq!(end_rows.len(), 1, "{replay_rows:?}");
+        let end_row = end_rows[0];
+        let u_tick = end_row["end_tick"].as_i64().unwrap();
+        assert_eq!((end_row["cause"].as_str(), end_row["radiated"].as_bool(), end_row["end_kind"].as_str()), (Some("stop"), Some(true), Some("observed")), "{end_row:?}");
+        assert!(!pair.uhd.device.marked_lost(), "the Stop was confirmed in time");
+        // The Fake radiates its held 66 560 samples from `at` before the UNDERFLOW (as S8).
+        assert!(u_tick >= u_at + 66_560 * sample && u_tick <= u_at + w, "UHD: the UNDERFLOW tick {} after `at` is inside `[held, bound {w}]`", u_tick - u_at);
+        assert!(u_end >= u_tick && u_end < u_tick + sample, "UHD: the record ends at the sample at or after the UNDERFLOW tick");
+        assert_eq!(applied.len(), 1, "{applied:?}");
+        let bound = applied[0]["bound"].as_i64().unwrap();
+        assert!(bound >= u_at + w && bound < u_at + w + sample, "UHD: the Stop bound counts from `at`, not from the earlier `s`: {applied:?}");
+    }
+}
+
+/// `replay_pair` for a 200 MS/s transmit stream on a 10 GbE link (RM-32): the only configuration in which a 2-sample repeat's tiling is a large share of its floor.
+fn replay_pair_at_200msps(ramps: &[(u8, usize)]) -> CancellationPair {
+    let mut selector = replay_selector();
+    selector.insert(Ident::parse("link_gbps").unwrap(), Value::List(vec![Scalar::from(10)]));
+    let constraints = [("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(200e6).unwrap()))];
+    CancellationPair::new_with(selector, &constraints, &["rx0"], replay_fake_link(10), BTreeMap::new(), ramps)
 }

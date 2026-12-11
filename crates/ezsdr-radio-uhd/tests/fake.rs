@@ -16252,6 +16252,9 @@ mod replay_entry {
             assert!(near.as_ref().is_err_and(|why| why.contains("does not wait for it")), "{gbps} GbE: a booking too near the issue edge is refused before the wait: {near:?}");
             assert_eq!(replay_run::take_skips(), 0, "a rehearsal cell was skipped");
         }
+        // The Stop's wait grows with the payload to cover its quantizing after `submit`: about 6 s for the hardware test's 1 GiB cell, near the bare half second for the rehearsal's.
+        let (big, small) = (replay_run::upload_only_wait_ns(64 << 20, 2), replay_run::upload_only_wait_ns(512 << 10, 1));
+        assert!(big > 5_800_000_000 && big < 6_000_000_000 && small > 500_000_000 && small < 600_000_000, "{big} {small}");
         must(replay_run::verdict_upload(50, 150, 100));
         assert!(replay_run::verdict_upload(50, 151, 100).is_err());
         assert!(replay_run::verdict_upload(150, 50, 100).is_err(), "a finish before the start is no upload");
@@ -16261,7 +16264,7 @@ mod replay_entry {
     fn rehearsal_hw_8c2b_stop_bound_to_the_tick() {
         // The Fake's STOP acts `stop_in_flight_ns` after the host's and the radio then emits its 66 560 samples and the zero play, so the ACK is at `s + T + 74 752 N` (N root ticks a sample; the Fake's own
         // model, typed above). The rule's bound is `max(s, at) + W` with W = tx_in_flight_ns + tx_stop_held_samples N, so the ACK is on it where `T = 10 ms + (at - s)`. The owner's STOP reaches the Fake
-        // one wake after the Provider's `s`, so a tick-exact placement is not repeatable: the ACK is put 2 ms inside the bound in one run (passes, the port stays usable) and 2 ms outside in the other (the
+        // one wake after the Provider's `s`, so a tick-exact placement is not repeatable (a delay of exactly `T` leaves the ACK about 0.18 ms past the bound, the owner's 0.2 ms poll step, and the port unusable: 8c-2c's S8 run, a value question for 8c-3, not the Fake's model): the ACK is put 2 ms inside the bound in one run (passes, the port stays usable) and 2 ms outside in the other (the
         // verdict fails and the Module made the port unusable). Narrowing W by more than 2 ms or widening it by more than that turns one of the two red; the tick itself is the pure pairs'.
         let model = |t_ns: i64| FakeReplayConfig { stop_in_flight_ns: t_ns, ..FakeReplayConfig::default() };
         let inside = replay_run::stop_once(&with_replay(model(MODEL_T_NS - 2_000_000)), 1e6, 1, ms(20)).unwrap().unwrap();
@@ -16287,18 +16290,24 @@ mod replay_entry {
     fn rehearsal_hw_8c2b_repeat_stop_repeat() {
         // Repeat 2 booked `SMOKE_LAG_NS` past the shared earliest start is on time; one sample before the earliest start read before the submit (`lag` 0) is late.
         let smoke = replay_run::ticks(SMOKE_LAG_NS);
-        for rate in [1e6, 10e6] {
+        must(replay_run::verdict_stop_side(-ms(3), 99, 100));
+        assert!(replay_run::verdict_stop_side(-ms(3), 100, 100).is_err(), "a Stop applied at the start is not before it");
+        must(replay_run::verdict_stop_side(ms(20), 100, 100));
+        for rate in replay_run::REPEAT_STOP_REPEAT_RATES {
             let open = with_replay(FakeReplayConfig::default());
             for stop_after in [ms(20), -ms(3)] {
                 let stopped = replay_run::repeat_stop_repeat(&open, rate, smoke, stop_after, 0).unwrap().unwrap();
                 must(stopped.verdict());
-                must(replay_run::repeat_stop_repeat(&open, rate, 0, stop_after, -1).map(|_| ()));
+                // One sample before the earliest start: late, and the Stop's own verdict holds on the cell too.
+                must(replay_run::repeat_stop_repeat(&open, rate, 0, stop_after, -1).and_then(|stopped| stopped.unwrap().verdict()));
             }
         }
     }
 
     #[test]
     fn rehearsal_hw_8c2b_stop_bound_sweep() {
+        // Every cell of the hardware test (`replay_run::sweep_cells`), once each, and two trials of three of them.
+        must(replay_run::stop_bound_sweep(&with_replay(FakeReplayConfig::default()), &replay_run::sweep_cells(), 1));
         must(replay_run::stop_bound_sweep(&with_replay(FakeReplayConfig::default()), &[(1e6, 1), (10e6, 1), (1e6, 2)], 2));
     }
 
@@ -16309,10 +16318,10 @@ mod replay_entry {
         let t = terms();
         let declared = FakeReplayConfig { link_bytes_per_s: t.tx_upload_bytes_per_s, upload_fixed_ns: t.tx_upload_fixed_ns, ..FakeReplayConfig::default() };
         let smoke = replay_run::ticks(SMOKE_LAG_NS);
-        for ports in [1, 2] {
+        for (rate, ports) in replay_run::ISSUE_LEAD_RATES.into_iter().flat_map(|rate| [(rate, 1), (rate, 2)]) {
             let open = with_replay(declared.clone());
-            must(replay_run::issue_lead(&open, 1e6, ports, smoke, 0).map_err(|why| format!("{ports} port(s): {why}")));
-            must(replay_run::issue_lead(&open, 1e6, ports, 0, -1));
+            must(replay_run::issue_lead(&open, rate, ports, smoke, 0).map_err(|why| format!("{rate} S/s, {ports} port(s): {why}")));
+            must(replay_run::issue_lead(&open, rate, ports, 0, -1));
         }
         let at = |delay: i64| with_replay(FakeReplayConfig { issue_delay_ticks: delay, ..declared.clone() });
         // The issue lead the body's Replay runs with (the terms its profile gives), not a copy typed here.
@@ -16324,6 +16333,165 @@ mod replay_entry {
         must(replay_run::verdict_start(0, &[]));
         assert!(replay_run::verdict_start(0, &[json!({})]).is_err());
         assert!(replay_run::verdict_start(-1, &[]).is_err());
+    }
+
+    fn with_faults(faults: Vec<ezsdr_radio_uhd::FakeFault>) -> impl Fn() -> Arc<dyn ezsdr_radio_uhd::Device> {
+        move || fake(FakeConfig { replay: Some(FakeReplayConfig::default()), faults: faults.clone(), ..config() }) as Arc<dyn ezsdr_radio_uhd::Device>
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_a_refused_repeat_is_not_a_pass() {
+        // A refused play or upload writes no TIME_ERROR: the verdict needs the booking's `issue` rows and BurstRecord (Sol 8c-2c M2). The passing side is every cell above; here the failing side, the device's refusal of
+        // repeat 1 (`issue_lead`: the arm's zero plays are 0 and 1, one a port, so play 2 is the head; R6: the arm uploads its zero once, send 0, so the repeat's upload is send 1) and of repeat 2's head (`repeat_stop_repeat`: head 2, continuation 3, the Stop's zero 4, head 5).
+        use ezsdr_radio_uhd::FakeFault;
+        let queue_full = replay_run::issue_lead(&with_faults(vec![FakeFault::ReplayOpFailed(2)]), 1e6, 1, replay_run::ticks(SMOKE_LAG_NS), 0);
+        assert!(queue_full.as_ref().is_err_and(|why| why.contains("a booking was refused") && why.contains("command queue was full")), "QueueFull on the play: {queue_full:?}");
+        let upload = replay_run::issue_lead(&with_faults(vec![FakeFault::ReplayUploadFails(1)]), 1e6, 1, replay_run::ticks(SMOKE_LAG_NS), 0);
+        assert!(upload.as_ref().is_err_and(|why| why.contains("a booking was refused") && why.contains("the upload failed")), "R6 on the upload: {upload:?}");
+        let second = replay_run::repeat_stop_repeat(&with_faults(vec![FakeFault::ReplayOpFailed(5)]), 1e6, replay_run::ticks(SMOKE_LAG_NS), ms(20), 0);
+        assert!(second.as_ref().is_err_and(|why| why.contains("a booking was refused") && why.contains("command queue was full")), "QueueFull on repeat 2's head: {second:?}");
+        // Without the fault the same cells pass.
+        must(replay_run::issue_lead(&with_faults(vec![]), 1e6, 1, replay_run::ticks(SMOKE_LAG_NS), 0));
+        must(replay_run::repeat_stop_repeat(&with_faults(vec![]), 1e6, replay_run::ticks(SMOKE_LAG_NS), ms(20), 0).and_then(|stopped| stopped.unwrap().verdict()));
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_the_pre_start_stop_is_judged_from_the_applied_bound() {
+        // Sol 8c-2c M3: the Provider's own `tx_stop_applied` bound must be the shared rule's `max(s, at) + W`, to the tick (the pure pairs, and a Stopped carrying a bound one tick off), and a pre-start Stop's repeat 2
+        // is booked from `at + W`, not from the submit allowance: a booking one sample before it is late at every rate (the loop above), and the Stop asked for one tick before the start is applied at or after it
+        // (the Provider receives it at its next poll), so the cell is inconclusive and not a pass, whatever follows.
+        let w = replay_run::window_of(&terms(), 1e6);
+        let (s, at, lattice) = (1_000, 5_000, (40, 200));
+        // On the lattice of 200 ticks a sample from 40: `at + W` rounds up to the sample after it.
+        let bound = |from: i64| (from - 40 + 199).div_euclid(200) * 200 + 40;
+        must(replay_run::verdict_stop_bound(s, at, w, lattice, bound(at + w)));
+        must(replay_run::verdict_stop_bound(9_000, at, w, lattice, bound(9_000 + w)));
+        assert!(replay_run::verdict_stop_bound(s, at, w, lattice, bound(at + w) + 200).is_err(), "a bound a sample late");
+        assert!(replay_run::verdict_stop_bound(s, at, w, lattice, bound(at + w) - 200).is_err(), "a bound a sample early");
+        assert!(replay_run::verdict_stop_bound(9_000, at, w, lattice, bound(at + w)).is_err(), "a bound counted from `at` for a Stop after the start");
+        // At 200 MS/s a sample is a root tick: one tick is the resolution.
+        assert!(replay_run::verdict_stop_bound(s, at, w, (0, 1), at + w + 1).is_err() && replay_run::verdict_stop_bound(s, at, w, (0, 1), at + w).is_ok());
+        let open = with_replay(FakeReplayConfig::default());
+        let stopped = replay_run::stop_once(&open, 1e6, 1, ms(20)).unwrap().unwrap();
+        must(stopped.verdict());
+        let off = replay_run::Stopped { applied_bound: stopped.applied_bound + 1, ..stopped };
+        assert!(off.verdict().is_err_and(|why| why.contains("the Provider's Stop bound")), "a Provider bound a tick late fails the Stop verdict");
+        for result in [replay_run::repeat_stop_repeat(&open, 1e6, 0, -1, 0), replay_run::stop_once(&open, 1e6, 1, -1)] {
+            let verdict = result.and_then(|stopped| stopped.unwrap().verdict());
+            assert!(verdict.as_ref().is_err_and(|why| why.starts_with(replay_run::INCONCLUSIVE)), "a Stop asked for one tick before the start is applied after it: {verdict:?}");
+        }
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_a_late_wake_does_not_hide_a_broken_stop() {
+        // Sol 8c-2c fix 2: the Stop's own verdict (bound, end, ACK, unusable port) is judged before the cell is called inconclusive. The Fake's Stop acts 2 ms late (the ACK is past the bound) and the Stop asked for one
+        // tick before the start is applied after it: a FAIL, in both bodies; the healthy Fake of the test above is inconclusive.
+        let late = with_replay(FakeReplayConfig { stop_in_flight_ns: MODEL_T_NS + 2_000_000, ..FakeReplayConfig::default() });
+        for result in [replay_run::stop_once(&late, 1e6, 1, -1), replay_run::repeat_stop_repeat(&late, 1e6, 0, -1, 0)] {
+            let verdict = result.and_then(|stopped| stopped.unwrap().verdict());
+            assert!(verdict.as_ref().is_err_and(|why| !why.starts_with(replay_run::INCONCLUSIVE)), "a broken Stop is a failure, not an inconclusive cell: {verdict:?}");
+        }
+        // The same on a constructed observation: a failed Stop verdict wins over an inconclusive side, which alone gives the inconclusive result.
+        let healthy = replay_run::stop_once(&with_replay(FakeReplayConfig::default()), 1e6, 1, ms(20)).unwrap().unwrap();
+        let inconclusive = Err(format!("{}: late wake", replay_run::INCONCLUSIVE));
+        let side = replay_run::Stopped { side: inconclusive.clone(), ..healthy };
+        assert!(side.verdict().is_err_and(|why| why.starts_with(replay_run::INCONCLUSIVE)));
+        let both = replay_run::Stopped { applied_bound: side.applied_bound + 1, ..side };
+        assert!(both.verdict().is_err_and(|why| !why.starts_with(replay_run::INCONCLUSIVE)));
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_cells_pass_only_when_a_cell_passed_and_none_failed_or_was_inconclusive() {
+        // Sol 8c-2c fix 2 (Opus A, Neon M2, m2): FAIL when any cell failed; failing none, INCONCLUSIVE when any is inconclusive or none passed (all skipped or inconclusive); PASS otherwise. Each but PASS fails the test.
+        let inconclusive = || Err(format!("{}: late wake", replay_run::INCONCLUSIVE));
+        let outcome = |cells: replay_run::Cells| (cells.word(), cells.finish("t"));
+        let mut cells = replay_run::Cells::default();
+        cells.record("a", Ok(()));
+        cells.record("b", Ok(()));
+        assert_eq!(outcome(cells), ("PASS", Ok(())));
+        let mut cells = replay_run::Cells::default();
+        cells.record("a", Ok(()));
+        cells.record("b", inconclusive());
+        let (word, result) = outcome(cells);
+        assert_eq!(word, "INCONCLUSIVE");
+        assert!(result.is_err_and(|why| why.starts_with(replay_run::INCONCLUSIVE) && why.contains("b: inconclusive: late wake")), "one inconclusive cell is not a pass");
+        let mut cells = replay_run::Cells::default();
+        for cell in ["a", "b", "c"] {
+            cells.record(cell, inconclusive());
+        }
+        assert_eq!(outcome(cells).0, "INCONCLUSIVE", "every cell inconclusive judged nothing");
+        let mut cells = replay_run::Cells::default();
+        cells.record_stopped("a", Ok(None));
+        assert_eq!(outcome(cells).0, "INCONCLUSIVE", "a skipped cell is not a pass, and a test that judged no cell is not one");
+        let mut cells = replay_run::Cells::default();
+        cells.record("a", Ok(()));
+        cells.record_stopped("b", Ok(None));
+        assert_eq!(outcome(cells).0, "PASS", "a skipped cell next to a passed one is counted as skipped (not as a second pass) and does not fail the test");
+        let mut cells = replay_run::Cells::default();
+        cells.record("a", inconclusive());
+        cells.record("b", Err("1 TIME_ERROR".to_owned()));
+        cells.record("c", Ok(()));
+        let (word, result) = outcome(cells);
+        assert_eq!(word, "FAIL");
+        assert!(result.is_err_and(|why| why.contains("b: 1 TIME_ERROR") && !why.contains("late wake")), "a failure fails the test and the cells after the first problem were recorded");
+        // A real cell goes through `record_stopped`.
+        let mut cells = replay_run::Cells::default();
+        cells.record_stopped("a", replay_run::stop_once(&with_replay(FakeReplayConfig::default()), 1e6, 1, ms(20)));
+        assert_eq!(outcome(cells), ("PASS", Ok(())));
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_every_booking_needs_its_play_on_its_ports() {
+        // Sol 8c-2c fix 2 (Neon M1, Opus B and C): `verdict_served`'s passing side and each failing branch, with the per-booking `exact` of an on-time repeat among late ones.
+        use replay_run::{Booked, verdict_served};
+        let issue = |port: u64, at: i64| json!({ "row": "issue", "port": port, "at": at });
+        let b = |at: i64, k: i64, exact: bool| Booked { at, k, exact };
+        let one = [b(100, 5, true)];
+        let two = [b(100, 5, true), b(300, 9, false)];
+        let both = [issue(0, 100), issue(1, 100)];
+        must(verdict_served(&[], false, &[issue(0, 100)], &[Some(5)], 1, &one));
+        must(verdict_served(&[], false, &both, &[Some(5)], 2, &one));
+        must(verdict_served(&[], false, &[issue(0, 100), issue(0, 310)], &[Some(5), Some(10)], 1, &two));
+        let failing: [(&str, Check); 12] = [
+            ("refused", verdict_served(&["QueueFull".to_owned()], false, &[issue(0, 100)], &[Some(5)], 1, &one)),
+            ("device lost", verdict_served(&[], true, &[issue(0, 100)], &[Some(5)], 1, &one)),
+            ("no issue row", verdict_served(&[], false, &[], &[Some(5)], 1, &one)),
+            ("a missing second booking's row", verdict_served(&[], false, &[issue(0, 100)], &[Some(5), Some(9)], 1, &two)),
+            ("port 1 never played, port 0 twice", verdict_served(&[], false, &[issue(0, 100), issue(0, 100)], &[Some(5)], 2, &one)),
+            ("port 0 never played, port 1 twice", verdict_served(&[], false, &[issue(1, 100), issue(1, 100)], &[Some(5)], 2, &one)),
+            ("a row on a port the cell does not use", verdict_served(&[], false, &[issue(0, 100), issue(1, 100)], &[Some(5)], 1, &one)),
+            ("no BurstRecord", verdict_served(&[], false, &[issue(0, 100)], &[], 1, &one)),
+            ("a wrong instant on one port", verdict_served(&[], false, &[issue(0, 100), issue(1, 101)], &[Some(5)], 2, &one)),
+            ("a wrong target", verdict_served(&[], false, &[issue(0, 100)], &[Some(6)], 1, &one)),
+            ("an on-time repeat 1 at a wrong instant, repeat 2 late", verdict_served(&[], false, &[issue(0, 99), issue(0, 310)], &[Some(5), Some(10)], 1, &two)),
+            ("an on-time repeat 1 at a wrong sample, repeat 2 late", verdict_served(&[], false, &[issue(0, 100), issue(0, 310)], &[Some(4), Some(10)], 1, &two)),
+        ];
+        for (name, verdict) in failing {
+            assert!(verdict.is_err(), "{name} passed");
+        }
+        // The two rows of port 0 and none of port 1 do not satisfy two ports, whatever the count.
+        assert!(verdict_served(&[], false, &[issue(0, 100)], &[Some(5)], 2, &one).is_err_and(|why| why.contains("port 1")));
+        // A late booking is not judged against its booked instant or sample.
+        must(verdict_served(&[], false, &[issue(0, 777)], &[Some(1234)], 1, &[b(100, 5, false)]));
+    }
+
+    #[test]
+    #[should_panic(expected = "an advance ended unexpectedly")]
+    fn rehearsal_hw_8c2b_a_device_lost_after_the_play_is_not_a_pass() {
+        // The play is issued, then the device is lost (the Stop's call): the Run ends on DEVICE_LOST while the body still advances it, and the body fails there, loudly. `verdict_served`'s own `lost` branch (a loss
+        // that ends the Run only at `finish`) is booked in the pure cases of `rehearsal_hw_8c2b_every_booking_needs_its_play_on_its_ports`.
+        use ezsdr_radio_uhd::FakeFault;
+        let _ = replay_run::issue_lead(&with_faults(vec![FakeFault::LostOnCall("replay_stop", 0)]), 1e6, 1, replay_run::ticks(SMOKE_LAG_NS), 0);
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_each_port_has_its_own_end_row() {
+        // Sol 8c-2c m6: two `end` rows of port 0 and none of port 1 are not two ports' ends.
+        let row = |port: u64, tick: i64| json!({ "row": "end", "port": port, "end_tick": tick });
+        assert_eq!(replay_run::end_ticks_of(&[row(0, 5), row(1, 7)], 2), Ok(vec![5, 7]));
+        assert_eq!(replay_run::end_ticks_of(&[row(1, 7), row(0, 5)], 2), Ok(vec![5, 7]), "matched by port, not by position");
+        assert!(replay_run::end_ticks_of(&[row(0, 5), row(0, 6)], 2).is_err_and(|why| why.contains("port 1")));
+        assert!(replay_run::end_ticks_of(&[row(0, 5), json!({ "row": "end", "port": 1, "radiated": false })], 2).is_err(), "a port's end row without an end tick");
     }
 
     #[test]

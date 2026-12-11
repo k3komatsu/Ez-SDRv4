@@ -52279,5 +52279,255 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "mr_16_o1_two_cancels_in_a_row"
+ },
+ {
+  "id": "RP2C-1",
+  "name": "8c-2c: a Replay call on a device already marked lost is refused before the native call (`reached: false`), as UhdDevice refuses it",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "if self.marked_lost.load(std::sync::atomic::Ordering::Acquire) { return Err(DeviceError::lost_before_call()); }",
+  "new": "if false { return Err(DeviceError::lost_before_call()); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2_15_loss_in_each_call"
+ },
+ {
+  "id": "RP2C-2",
+  "name": "8c-2c S1: the Mock starts an on-time Replay repeat one sample after its `at`",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let mut start = target;",
+  "new": "let mut start = target.saturating_add(1);",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s1_parity"
+ },
+ {
+  "id": "RP2C-3",
+  "name": "8c-2c S2: the UHD Module's Replay floor takes half the upload and lead time",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay.rs",
+  "old": "|ns| Ok(core.ticks(ns)),",
+  "new": "|ns| Ok(core.ticks(ns / 2)),",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s2_parity"
+ },
+ {
+  "id": "RP2C-4",
+  "name": "8c-2c S2: the Mock's Replay floor takes half the upload and lead time",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let ticks = |ns: i64| time::ns_to_v(clocks, root, ns).map_err(|error| format!(\"MR-17: {error}\"));",
+  "new": "let ticks = |ns: i64| time::ns_to_v(clocks, root, ns / 2).map_err(|error| format!(\"MR-17: {error}\"));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s2_parity"
+ },
+ {
+  "id": "RP2C-5",
+  "name": "8c-2c S3: the UHD Module does not refuse an odd Replay repeat",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if len as u64 % align.max(1) != 0 {",
+  "new": "if false {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s3_parity"
+ },
+ {
+  "id": "RP2C-6",
+  "name": "8c-2c S3: the Mock does not refuse an odd Replay repeat",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "} else if length as u64 % align != 0 {",
+  "new": "} else if false {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s3_parity"
+ },
+ {
+  "id": "RP2C-7",
+  "name": "8c-2c S4: the UHD Module's length gate lets a repeat of up to twice the share through",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if len as u64 > max {",
+  "new": "if len as u64 > max.saturating_mul(2) {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s4_parity"
+ },
+ {
+  "id": "RP2C-8",
+  "name": "8c-2c S4: the Mock's length gate lets a repeat of up to twice the share through",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let reason = if length as u64 > max {",
+  "new": "let reason = if length as u64 > max.saturating_mul(2) {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s4_parity"
+ },
+ {
+  "id": "RP2C-9",
+  "name": "8c-2c S5: the UHD Module accepts a `send` on a Replay radio",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if replay.is_some() && (switch || !repeat) {",
+  "new": "if replay.is_some() && switch {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s5_parity"
+ },
+ {
+  "id": "RP2C-10",
+  "name": "8c-2c S6: the UHD Module accepts a switch on a Replay radio",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if replay.is_some() && (switch || !repeat) {",
+  "new": "if replay.is_some() && !repeat {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s6_parity"
+ },
+ {
+  "id": "RP2C-11",
+  "name": "8c-2c S5: the Mock accepts a `send` on a Replay radio",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if replay.is_some() && (switch || !repeat) {",
+  "new": "if replay.is_some() && switch {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s5_parity"
+ },
+ {
+  "id": "RP2C-12",
+  "name": "8c-2c S6: the Mock accepts a switch on a Replay radio",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if replay.is_some() && (switch || !repeat) {",
+  "new": "if replay.is_some() && !repeat {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s6_parity"
+ },
+ {
+  "id": "RP2C-13",
+  "name": "8c-2c S7: a Stop does not cancel the Mock's unissued Replay repeats",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".filter(|start| ezsdr_radio::replay::unissued(time::v_of(origin, ratio, *start).unwrap_or(i64::MAX), lead, now))",
+  "new": ".filter(|_| false)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s7_parity"
+ },
+ {
+  "id": "RP2C-14",
+  "name": "8c-2c S7: a Stop does not cancel the UHD Module's Replay repeat that is still uploading",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "Phase::Uploading | Phase::Held => { self.cancel_before_issue()?;",
+  "new": "Phase::Uploading => Ok(false), Phase::Held => { self.cancel_before_issue()?;",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s7_parity"
+ },
+ {
+  "id": "RP2C-15",
+  "name": "8c-2c S8: the Mock's Replay Stop window leaves out the held samples",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ezsdr_radio::replay::stop_window_ticks(self.tx_window()?, terms.tx_stop_held_samples, ratio)",
+  "new": "ezsdr_radio::replay::stop_window_ticks(self.tx_window()?, 0, ratio)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s8_parity"
+ },
+ {
+  "id": "RP2C-16",
+  "name": "8c-2c S8: the UHD Module's Replay Stop window leaves out the held samples",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay.rs",
+  "old": "replay::stop_window_ticks(core.tx_in_flight(), terms.tx_stop_held_samples,",
+  "new": "replay::stop_window_ticks(core.tx_in_flight(), 0,",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s8_parity"
+ },
+ {
+  "id": "RP2C-17",
+  "name": "8c-2c S1: the UHD Module starts an on-time Replay repeat one sample before its `at`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "let mut start = match at.time_point.ticks_in(clock.domain) { Ok(k) => k,",
+  "new": "let mut start = match at.time_point.ticks_in(clock.domain) { Ok(k) => k.saturating_sub(1),",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_s1_parity"
+ },
+ {
+  "id": "RP2C-18",
+  "name": "8c-2c F2: the Mock's earliest start of a booking leaves out the Stop term",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let stop = self.tx[k].replay_stop.map(|stop| stop.bound);",
+  "new": "let stop = None::<i64>;",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_f2_parity"
+ },
+ {
+  "id": "RP2C-19",
+  "name": "8c-2c F2: the UHD Module's earliest start of a booking takes a Stop term 5 us late",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay.rs",
+  "old": "stop.map(|stop| stop.bound),",
+  "new": "stop.map(|stop| stop.bound + 1_000),",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_f2_parity"
+ },
+ {
+  "id": "RP2C-20",
+  "name": "8c-2c F3: the Mock takes the repeat's own length as the share, so it uploads the raw 8 bytes of a 2-sample repeat",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.profile.device_lead_ns(), len, self.profile.repeat_max_samples(), channels,",
+  "new": "self.profile.device_lead_ns(), len, len, channels,",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_f3_parity"
+ },
+ {
+  "id": "RP2C-21",
+  "name": "8c-2c F3: the UHD Module uploads a repeat untiled",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "(replay::tile_samples(len, share_samples), replay::upload_bytes(",
+  "new": "(Some(len), replay::upload_bytes(",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_f3_parity"
+ },
+ {
+  "id": "RP2C-22",
+  "name": "8c-2c F5: the Mock bounds a Stop that finds an issued repeat from the Stop, not from the repeat's start",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "Ok(held.or(self.tx[k].book.open.is_some().then_some(now)))",
+  "new": "Ok(held.map(|_| now).or(self.tx[k].book.open.is_some().then_some(now)))",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_f5_parity"
+ },
+ {
+  "id": "RP2C-23",
+  "name": "8c-2c F5: the UHD Module bounds a Stop that finds an issued repeat from the Stop, not from the repeat's start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "streams.replay.issued_at(k, now, lead, super::replay::instant_of(clock)))?;",
+  "new": "streams.replay.issued_at(k, now, lead, super::replay::instant_of(clock)).map(|_| now))?;",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_f5_parity"
+ },
+ {
+  "id": "RP2C-24",
+  "name": "8c-2c F5: the Mock's issue edge is half the issue lead before the start",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "terms.tx_issue_lead_ns).map_err(|error| ModuleError::rejected(format!(\"MR-25: {error}\")))",
+  "new": "terms.tx_issue_lead_ns / 2).map_err(|error| ModuleError::rejected(format!(\"MR-25: {error}\")))",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_f5_parity"
+ },
+ {
+  "id": "RP2C-25",
+  "name": "8c-2c F5: the UHD Module's Stop puts the issue edge twice the lead before the start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "let lead = self.core.ticks(terms.tx_issue_lead_ns);",
+  "new": "let lead = self.core.ticks(terms.tx_issue_lead_ns) * 2;",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_f5_parity"
  }
 ]
