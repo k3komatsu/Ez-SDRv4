@@ -2,6 +2,7 @@
 //! No state and no clock: the Mock and, in 8c-2b, the UHD Module call these functions, so that a rule is written once.
 
 use crate::x3xx::{self, ReplayTerms};
+use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::stream::{LateOutcome, LatePolicy};
 use ezsdr_kernel::time::{Duration, Rational};
 
@@ -166,12 +167,25 @@ pub fn link_free_at(uploads: &[Upload]) -> Option<i64> {
     link_schedule(uploads).last().map(|&(_, end)| end)
 }
 
-/// RM-40: the booking `order` is cancelled at `now`: it frees its own share and no more. It counts as ended at the earlier of its end and `now`, so each upload
-/// behind it (a greater `order`) starts no earlier than that, and the time already spent on the wire is not given back. `false` when `order` is not in `uploads`.
-pub fn cancel_upload(uploads: &mut Vec<Upload>, order: u64, now: i64) -> bool {
-    let Some(end) = link_schedule(uploads).into_iter().find(|(o, _)| *o == order).map(|(_, end)| end) else { return false };
-    uploads.iter_mut().filter(|upload| upload.order > order).for_each(|upload| upload.ready = upload.ready.max(end.min(now)));
-    uploads.retain(|upload| upload.order != order);
+/// RM-40: the largest chunk a Replay upload hands to the link in one call (256 KiB, UR-28b).
+pub const UPLOAD_CHUNK_BYTES: u64 = 256 * 1024;
+
+/// RM-40: the link time of one upload chunk, `ceil(UPLOAD_CHUNK_BYTES * 10^9 / U)` in nanoseconds, without the fixed term `C` (a booking pays `C` once, before its first byte, so a chunk already
+/// on the wire has paid it): what a cancelled upload still holds the link for.
+pub fn chunk_hold_ns(terms: &ReplayTerms) -> i64 {
+    upload_ns(terms, UPLOAD_CHUNK_BYTES).saturating_sub(terms.tx_upload_fixed_ns)
+}
+
+/// RM-40: the booking `order` is cancelled at `now`: it frees its own share and no more. Whether or not its declared start has passed (a Provider's owner may start an upload before it), it may have a chunk on
+/// the wire, so the link is held until that chunk has landed, at the earlier of the upload's end and `now + hold` (`hold` = [`chunk_hold_ns`] in root ticks). The booking stays in `uploads` as a tombstone, of
+/// no duration, ready at that instant: every upload behind it, and a booking made later when none is behind it, starts no earlier than that, and the time already spent on the wire is not given back. `false`
+/// when `order` is not in `uploads`.
+pub fn cancel_upload(uploads: &mut [Upload], order: u64, now: i64, hold: i64) -> bool {
+    let Some(end) = link_schedule(uploads).into_iter().find(|(o, _)| *o == order).map(|(_, end)| end) else {
+        return false;
+    };
+    let freed = end.min(now.saturating_add(hold));
+    uploads.iter_mut().filter(|upload| upload.order == order).for_each(|upload| (upload.ready, upload.dur) = (freed, 0));
     true
 }
 
@@ -214,11 +228,11 @@ pub fn stop_window_ticks(t_ticks: i64, n_samples: u64, ticks_per_sample: Rationa
     x3xx::rx_span_ticks(n_samples, ticks_per_sample, t_ticks)
 }
 
-/// What a Replay Stop at `now` bounds (RM-16, RM-40): `end = s + W` unrounded, the exclusive payload `cut`, the first transmit sample at or after `end`, and `busy_until`,
+/// What a Replay Stop at `now` bounds (RM-16, RM-40): `end = max(s, at) + W` unrounded (`s + W` when no issued repeat starts later), the exclusive payload `cut`, the first transmit sample at or after `end`, and `busy_until`,
 /// the root tick of that sample, until which a transmit value is refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct StopReach {
-    /// `s + W`, unrounded: the next booking's Stop term.
+    /// `max(s, at) + W`, unrounded: the next booking's Stop term.
     pub end: i64,
     /// The first sample not radiated.
     pub cut: i64,
@@ -226,13 +240,119 @@ pub struct StopReach {
     pub busy_until: i64,
 }
 
-/// RM-16, RM-40: the reach of a Replay Stop at `now` with the stream's window `window`, in checked arithmetic and without the host's close margin; `None` when `now`, `s + W`, its
+/// R4's text for a repeated waveform over RM-13's limit (UR-39, MR-43); `rule` is the Provider's rule id (`UR-21`, `MR-16`).
+pub fn refusal_over_limit(rule: &str, len: u64, max: u64) -> String {
+    format!("{rule}: a repeated waveform of {len} samples is over RM-13's limit of {max} samples")
+}
+
+/// R4's text for a repeated waveform that is not a multiple of RM-13's alignment.
+pub fn refusal_not_aligned(rule: &str, len: u64, align: u64) -> String {
+    format!("{rule}: a repeated waveform of {len} samples is not a multiple of RM-13's alignment of {align} samples")
+}
+
+/// RM-16, RM-40: the reach of a Replay Stop at `now` with the stream's window `window`, in checked arithmetic and without the host's close margin. `at` is the start of the issued repeat
+/// the Stop finds (the latest, in root ticks), `None` when none was issued: a repeat issued and not yet started is bounded from its start, `max(s, at) + W`, because the device may still
+/// start it after the Stop. `None` when `now`, `max(s, at) + W`, its
 /// sample or that sample's instant does not fit the clock (the Stop is refused). `at_or_after` and `instant` are the stream's clock, as for [`start_floor`].
-pub fn stop_reach(now: i64, window: i64, at_or_after: impl Fn(i64) -> Option<i64>, instant: impl Fn(i64) -> Option<i64>) -> Option<StopReach> {
+pub fn stop_reach(now: i64, at: Option<i64>, window: i64, at_or_after: impl Fn(i64) -> Option<i64>, instant: impl Fn(i64) -> Option<i64>) -> Option<StopReach> {
     at_or_after(now)?;
-    let end = now.checked_add(window)?;
+    let end = now.max(at.unwrap_or(now)).checked_add(window)?;
     let cut = at_or_after(end)?;
     Some(StopReach { end, cut, busy_until: instant(cut)? })
+}
+
+/// Why [`booking_floor`] has no floor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FloorRefusal<E> {
+    /// The waveform has no upload ([`upload_bytes`]: odd, empty or over the share).
+    NoUpload,
+    /// The caller's nanosecond-to-tick conversion failed.
+    Ticks(E),
+    /// The earliest start, or the one the upload's own start needs, does not fit the clock ([`start_floor`]).
+    DoesNotFit,
+}
+
+/// A Replay booking's earliest start and its upload (RM-40): the floor of [`start_floor`], the upload's own `ready` instant and its duration in root ticks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BookingFloor {
+    /// The earliest start: the Stop term, the device link's earlier uploads, this upload and the lead.
+    pub floor: StartFloor,
+    /// The upload's `ready`: the floor without the link's term, the upload and the lead (an [`Upload`]'s `ready`).
+    pub ready: i64,
+    /// The upload's duration (an [`Upload`]'s `dur`).
+    pub upload_ticks: i64,
+}
+
+/// RM-40: the one composition of a Replay booking's earliest start, which the Mock and the UHD Module's admission both call: the tiled bytes of `len` samples on `channels` ports
+/// ([`upload_bytes`]), their upload and the lead ([`upload_ns`], [`lead_ns`]) each converted to root ticks by `ticks` (rounded up), then [`start_floor`] with the Stop term `stop_bound`
+/// and the link's free instant `link_free_at`. `decided` is the receipt (owner, 2026-12-09), never raised to the clock's origin less the lead.
+#[allow(clippy::too_many_arguments)]
+pub fn booking_floor<E>(
+    terms: &ReplayTerms,
+    device_lead_ns: i64,
+    len: u64,
+    repeat_max_samples: u64,
+    channels: u64,
+    decided: i64,
+    stop_bound: Option<i64>,
+    link_free_at: Option<i64>,
+    ticks: impl Fn(i64) -> Result<i64, E>,
+    at_or_after: impl Fn(i64) -> Option<i64>,
+    instant: impl Fn(i64) -> Option<i64>,
+) -> Result<BookingFloor, FloorRefusal<E>> {
+    let bytes = upload_bytes(len, repeat_max_samples, channels).ok_or(FloorRefusal::NoUpload)?;
+    let upload = ticks(upload_ns(terms, bytes)).map_err(FloorRefusal::Ticks)?;
+    let lead = ticks(lead_ns(device_lead_ns, terms)).map_err(FloorRefusal::Ticks)?;
+    let floor = start_floor(decided, stop_bound, link_free_at, lead, upload, &at_or_after, &instant).ok_or(FloorRefusal::DoesNotFit)?;
+    let ready = start_floor(decided, stop_bound, None, 0, 0, at_or_after, instant).ok_or(FloorRefusal::DoesNotFit)?.floor;
+    Ok(BookingFloor { floor, ready, upload_ticks: upload })
+}
+
+/// A Replay Stop that radiated: the unrounded bound `max(s, at) + W` (the next booking's Stop term), the exclusive payload cut at the sample at or after it, and the busy end
+/// `instant(cut)` that refuses a transmit value, on the SampleClock `domain`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ReplayStop {
+    /// The transmit SampleClock the Stop was made on.
+    pub domain: ClockDomainId,
+    /// `max(s, at) + W`, unrounded.
+    pub bound: i64,
+    /// The first sample not radiated.
+    pub cut: i64,
+    /// The root tick of `cut`.
+    pub busy_until: i64,
+}
+
+/// What a Replay Stop decides for the stream's record: the busy `bound` the record refuses a value until, the `region` `(first sample, cut)` it halts, and the new `stop` term when the Stop radiated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StopDecision {
+    /// The root tick a transmit value is refused until: this Stop's `busy_until` when it radiated, an earlier radiating Stop's while that holds, else `now`.
+    pub bound: i64,
+    /// `(the sample at the Stop, the payload cut)`; `None` when the Stop's instant has no sample.
+    pub region: Option<(i64, i64)>,
+    /// The stream's term after a Stop that radiated; `None` when it did not (the earlier term stays).
+    pub stop: Option<ReplayStop>,
+}
+
+/// RM-16, RM-40: the one selection of a Replay Stop at `now` on the clock `domain`, with `reach` from [`stop_reach`] and `at_stop` the sample at or after `now`. A Stop that radiates bounds the
+/// stream until its `busy_until` and cuts at `cut`; one that cancelled only unissued bookings while an earlier radiating Stop still holds (`handover`, same `domain`, `busy_until > now`) keeps
+/// that Stop's bound and cut (RM-21); otherwise it leaves no region and no busy end.
+pub fn stop_term(earlier: Option<ReplayStop>, domain: ClockDomainId, radiates: bool, handover: bool, now: i64, reach: StopReach, at_stop: Option<i64>) -> StopDecision {
+    if radiates {
+        StopDecision { bound: reach.busy_until, region: at_stop.map(|at| (at, reach.cut)), stop: Some(ReplayStop { domain, bound: reach.end, cut: reach.cut, busy_until: reach.busy_until }) }
+    } else if let Some(earlier) = earlier.filter(|earlier| handover && earlier.domain == domain && earlier.busy_until > now) {
+        StopDecision { bound: earlier.busy_until, region: at_stop.map(|at| (at, earlier.cut)), stop: None }
+    } else {
+        StopDecision { bound: now, region: at_stop.map(|at| (at, at)), stop: None }
+    }
+}
+
+/// RM-40: whole periods of `len` samples in one lease command at `samples_per_s`: the periods in one second, rounded to the nearest (a tie up), at least one. A period over a second is one
+/// command of one period; [`sub_period_parts`] cuts it. The UHD Module's lease length; the Mock models no lease.
+pub fn periods_per_command(len: u64, samples_per_s: Rational) -> u64 {
+    let (num, period) = (u128::from(samples_per_s.num()), u128::from(samples_per_s.den()) * u128::from(len.max(1)));
+    // Nearest with a tie up, as `(2 num + period) / (2 period)`, written so that no product leaves u128 (`period` is below 2^128).
+    let (whole, rest) = (num / period, num % period);
+    u64::try_from(whole + u128::from(rest >= period - rest)).unwrap_or(u64::MAX).max(1)
 }
 
 /// RM-40: whether a held repeat starting at root tick `start` is not yet issued at `now`: it is handed to the device `issue_lead` before its start, so a Stop strictly before that

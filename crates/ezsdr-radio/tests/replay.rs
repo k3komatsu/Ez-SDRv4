@@ -278,6 +278,78 @@ fn rp_13_the_late_outcome_is_on_time_at_the_floor_sample_and_late_by_the_unround
 }
 
 #[test]
+fn rp_14b_a_cancelled_upload_holds_the_link_for_the_chunk_it_may_have_on_the_wire() {
+    use ezsdr_radio::replay::{UPLOAD_CHUNK_BYTES, Upload, cancel_upload, chunk_hold_ns, link_schedule};
+    // The hold is one chunk's link time, without `C`: 256 KiB at 380 MB/s and at 95 MB/s, rounded up.
+    assert_eq!(UPLOAD_CHUNK_BYTES, 262_144);
+    assert_eq!((chunk_hold_ns(&x3xx::replay_terms(10)), chunk_hold_ns(&x3xx::replay_terms(1))), (689_853, 2_759_411));
+    let up = |order, ready, dur| Upload { order, ready, dur };
+    // Started (now 40 is past its start 0) and not through: the one behind it is ready at now + hold = 47, not at 40.
+    let mut uploads = vec![up(1, 0, 100), up(2, 5, 15)];
+    assert!(cancel_upload(&mut uploads, 1, 40, 7));
+    assert_eq!(link_schedule(&uploads), vec![(1, 47), (2, 62)]);
+    // The hold never runs past the upload's own end.
+    let mut uploads = vec![up(1, 0, 100), up(2, 5, 15)];
+    assert!(cancel_upload(&mut uploads, 1, 95, 20));
+    assert_eq!(link_schedule(&uploads), vec![(1, 100), (2, 115)], "min(end 100, 95 + 20)");
+    // Not started (its start is 50, now 30; and now exactly at its start): the hold counts all the same (a Provider's owner may start before the declared start).
+    for (now, end) in [(30, 41), (50, 61)] {
+        let mut uploads = vec![up(1, 50, 10), up(2, 0, 4)];
+        assert!(cancel_upload(&mut uploads, 1, now, 7));
+        assert_eq!(link_schedule(&uploads), vec![(1, now + 7), (2, end)], "now {now}: order 2 is ready at `now + hold`");
+    }
+    let mut uploads = vec![up(1, 50, 10), up(2, 55, 4)];
+    assert!(cancel_upload(&mut uploads, 1, 30, 7));
+    assert_eq!(link_schedule(&uploads), vec![(1, 37), (2, 59)], "an upload not started holds the link too");
+    // One tick past its start it has started: the hold counts.
+    let mut uploads = vec![up(1, 50, 10), up(2, 0, 4)];
+    assert!(cancel_upload(&mut uploads, 1, 51, 7));
+    assert_eq!(link_schedule(&uploads), vec![(1, 58), (2, 62)], "ready at min(60, 51 + 7) = 58, ends 62");
+    // A hold of 0 is the plain cancel.
+    let mut uploads = vec![up(1, 0, 10), up(2, 5, 15)];
+    assert!(cancel_upload(&mut uploads, 1, 4, 0));
+    assert_eq!(link_schedule(&uploads), vec![(1, 4), (2, 20)]);
+}
+
+#[test]
+fn rp_14c_a_cancel_holds_the_link_with_nothing_behind_it_and_two_cancels_in_a_row_keep_both_holds() {
+    use ezsdr_radio::replay::{Upload, cancel_upload, link_free_at, link_schedule, prune_uploads};
+    let up = |order, ready, dur| Upload { order, ready, dur };
+    // The only upload, started and not through, cancelled at 40 with a hold of 7: the link is free at 47, not at once (a booking made after the cancel reads the schedule).
+    let mut uploads = vec![up(1, 0, 100)];
+    assert!(cancel_upload(&mut uploads, 1, 40, 7));
+    assert_eq!(link_free_at(&uploads), Some(47));
+    // The last of two, with nothing behind it: the hold is its own.
+    let mut uploads = vec![up(1, 0, 10), up(2, 0, 100)];
+    assert!(cancel_upload(&mut uploads, 2, 40, 7));
+    assert_eq!(link_free_at(&uploads), Some(47));
+    // Two in a row: the second cancelled later keeps the first's hold behind it as long as it is later, and its own hold from its own cancel.
+    let mut uploads = vec![up(1, 0, 100), up(2, 0, 100)];
+    assert!(cancel_upload(&mut uploads, 1, 40, 7));
+    assert_eq!(link_schedule(&uploads), vec![(1, 47), (2, 147)]);
+    assert!(cancel_upload(&mut uploads, 2, 50, 7));
+    assert_eq!(link_free_at(&uploads), Some(57), "order 2 started at 47, now 50: min(147, 50 + 7)");
+    // Cancel 2 before hold 1 has run out (at 42, hold 1 ends at 47): the link is free at 42 + 7.
+    let mut early = vec![up(1, 0, 100), up(2, 0, 100)];
+    assert!(cancel_upload(&mut early, 1, 40, 7) && cancel_upload(&mut early, 2, 42, 7));
+    assert_eq!(link_free_at(&early), Some(49));
+    // A booking made after the cancel is behind the tombstone.
+    uploads.push(up(3, 0, 5));
+    assert_eq!(link_free_at(&uploads), Some(62));
+    // Before, at and after its start tick the hold is the same.
+    for (now, free) in [(30, 37), (50, 57), (51, 58)] {
+        let mut uploads = vec![up(1, 50, 100)];
+        assert!(cancel_upload(&mut uploads, 1, now, 7));
+        assert_eq!(link_free_at(&uploads), Some(free), "cancelled at {now}");
+    }
+    // A tombstone that ended is dropped as any upload that ended.
+    let mut uploads = vec![up(1, 0, 100)];
+    assert!(cancel_upload(&mut uploads, 1, 40, 7));
+    prune_uploads(&mut uploads, 47);
+    assert!(uploads.is_empty());
+}
+
+#[test]
 fn rp_14_the_link_schedule_cancel_and_prune() {
     use ezsdr_radio::replay::{Upload, cancel_upload, link_free_at, link_schedule, prune_uploads};
     let up = |order, ready, dur| Upload { order, ready, dur };
@@ -288,12 +360,12 @@ fn rp_14_the_link_schedule_cancel_and_prune() {
     assert_eq!(link_free_at(&[]), None);
     // order 2 cancelled at 12: it counts as ended at 12, so the one behind it is ready no earlier than 12 (its own ready 40 is later)
     let mut cancelled = uploads.clone();
-    assert!(cancel_upload(&mut cancelled, 2, 12));
-    assert_eq!(link_schedule(&cancelled), vec![(1, 10), (3, 45)]);
+    assert!(cancel_upload(&mut cancelled, 2, 12, 0));
+    assert_eq!(link_schedule(&cancelled), vec![(1, 10), (2, 12), (3, 45)]);
     // order 1 cancelled at 4: the second is ready at max(5, min(10, 4)) = 5, runs 5..20
-    assert!(cancel_upload(&mut uploads, 1, 4));
-    assert_eq!(link_schedule(&uploads), vec![(2, 20), (3, 45)]);
-    assert!(!cancel_upload(&mut uploads, 9, 4), "an unknown order changes nothing");
+    assert!(cancel_upload(&mut uploads, 1, 4, 0));
+    assert_eq!(link_schedule(&uploads), vec![(1, 4), (2, 20), (3, 45)]);
+    assert!(!cancel_upload(&mut uploads, 9, 4, 0), "an unknown order changes nothing");
     // pruning what ended by `now` leaves the schedule of the rest unchanged, for every `now`
     let all = vec![up(1, 0, 10), up(2, 5, 15), up(3, 40, 5), up(4, 41, 30)];
     for now in [0, 9, 10, 24, 25, 26, 44, 45, 80] {
@@ -314,17 +386,162 @@ fn rp_15_the_stop_reach_and_the_issue_edge() {
     // 1 MS/s on a 1 GHz root, origin 0; the last sample whose instant fits is k_max at `b`
     let at_or_after = |t: i64| (t >= 0).then(|| (i128::from(t) + 999).div_euclid(1000)).and_then(|k| i64::try_from(k).ok());
     let instant = |k: i64| k.checked_mul(1000);
-    assert_eq!(stop_reach(20_000_000, 84_752_000, at_or_after, instant), Some(StopReach { end: 104_752_000, cut: 104_752, busy_until: 104_752_000 }));
+    assert_eq!(stop_reach(20_000_000, None, 84_752_000, at_or_after, instant), Some(StopReach { end: 104_752_000, cut: 104_752, busy_until: 104_752_000 }));
     // off the lattice: the cut is the sample at or after, and the busy end its instant
-    assert_eq!(stop_reach(20_000_500, 84_752_000, at_or_after, instant), Some(StopReach { end: 104_752_500, cut: 104_753, busy_until: 104_753_000 }));
+    assert_eq!(stop_reach(20_000_500, None, 84_752_000, at_or_after, instant), Some(StopReach { end: 104_752_500, cut: 104_753, busy_until: 104_753_000 }));
     // exactly the last sample that fits is taken, a tick later is not, nor is a sum that overflows, nor a Stop before the clock
     let b = (i64::MAX / 1000) * 1000;
-    assert_eq!(stop_reach(b - 84_752_000, 84_752_000, at_or_after, instant).map(|r| (r.end, r.cut, r.busy_until)), Some((b, b / 1000, b)));
-    assert_eq!(stop_reach(b - 84_752_000 + 1, 84_752_000, at_or_after, instant), None);
-    assert_eq!(stop_reach(i64::MAX, 1, at_or_after, instant), None);
-    assert_eq!(stop_reach(-1, 1, at_or_after, instant), None);
+    assert_eq!(stop_reach(b - 84_752_000, None, 84_752_000, at_or_after, instant).map(|r| (r.end, r.cut, r.busy_until)), Some((b, b / 1000, b)));
+    assert_eq!(stop_reach(b - 84_752_000 + 1, None, 84_752_000, at_or_after, instant), None);
+    assert_eq!(stop_reach(i64::MAX, None, 1, at_or_after, instant), None);
+    assert_eq!(stop_reach(-1, None, 1, at_or_after, instant), None);
     // the issue edge: a Stop strictly before `start - lead` cancels, at it or after it does not
     assert!(unissued(100_000_000, 5_000_000, 94_999_999));
     assert!(!unissued(100_000_000, 5_000_000, 95_000_000));
     assert!(!unissued(100_000_000, 5_000_000, 96_000_000));
+}
+
+// ------------------------------------------------------------ 8c-2b-1: the shared composition (RM-40)
+
+/// 1 MS/s on a 1 GHz root, origin 0: sample k is at 1000 * k ticks; nanoseconds are ticks.
+fn grid() -> (impl Fn(i64) -> Option<i64>, impl Fn(i64) -> Option<i64>) {
+    (|t: i64| (t >= 0).then(|| (i128::from(t) + 999).div_euclid(1000)).and_then(|k| i64::try_from(k).ok()), |k: i64| k.checked_mul(1000))
+}
+
+#[test]
+fn rp2b_u01_booking_floor_is_the_one_composition_of_the_earliest_start() {
+    use ezsdr_radio::replay::{FloorRefusal, booking_floor};
+    let (at_or_after, instant) = grid();
+    let terms = x3xx::replay_terms(10); // C 10 ms, U 380 MB/s, issue lead 5 ms; the device lead below is 2 ms, so the issue lead is the lead (rp_08)
+    let max = 268_427_264;
+    let floor = |len, channels, decided, stop, link| {
+        let f = booking_floor::<()>(&terms, 2_000_000, len, max, channels, decided, stop, link, Ok, &at_or_after, &instant).unwrap();
+        (f.floor.floor, f.floor.k, f.ready, f.upload_ticks)
+    };
+    // len 1000 on one port: 36_000 B, 10_094_737 ns (rp_07), lead 5_000_000: floor 15_094_737, sample 15_095, ready the receipt's sample 0 (the device lead alone gives 12_094_737)
+    assert_eq!(floor(1000, 1, 0, None, None), (15_094_737, 15_095, 0, 10_094_737));
+    // two ports: 72_000 B, 10_000_000 + ceil(72_000e9 / 380e6 = 189_473.68) = 10_189_474 (one port's bytes would give 15_094_737); floor 15_189_474
+    assert_eq!(floor(1000, 2, 0, None, None), (15_189_474, 15_190, 0, 10_189_474));
+    // a 2-sample waveform is tiled to 8192 samples: 32_768 B, 10_086_232 ns
+    assert_eq!(floor(2, 1, 0, None, None), (15_086_232, 15_087, 0, 10_086_232));
+    // the Stop term enters the floor and the ready; the link's free instant enters the floor only
+    assert_eq!(floor(1000, 1, 0, Some(3_000_000), None), (18_094_737, 18_095, 3_000_000, 10_094_737));
+    assert_eq!(floor(1000, 1, 0, None, Some(20_000_000)), (35_094_737, 35_095, 0, 10_094_737));
+    assert_eq!(floor(1000, 1, 0, Some(84_752_000), Some(20_000_000)), (99_846_737, 99_847, 84_752_000, 10_094_737));
+    // the receipt is snapped to its sample (100 -> 1000)
+    assert_eq!(floor(1000, 1, 100, None, None), (15_095_737, 15_096, 1000, 10_094_737));
+    // a device lead above the issue lead is the lead
+    let seven = booking_floor::<()>(&terms, 7_000_000, 1000, max, 1, 0, None, None, Ok, &at_or_after, &instant).unwrap();
+    assert_eq!(seven.floor.floor, 17_094_737);
+    // len = the share: the waveform is its own tiling (no longer cut), 4 bytes a sample on each port; the terms' own arithmetic, not typed values, on both links
+    for (gbps, rate, fixed) in [(10u8, 380_000_000u128, 10_000_000i64), (1, 95_000_000, 15_000_000)] {
+        let terms = x3xx::replay_terms(gbps);
+        for (len, channels) in [(max, 1u64), (max, 2), (max / 2, 2)] {
+            let bytes = u128::from(len) * 4 * u128::from(channels);
+            let upload = i64::try_from((bytes * 1_000_000_000).div_ceil(rate)).unwrap() + fixed;
+            let f = booking_floor::<()>(&terms, 2_000_000, len, max, channels, 0, None, None, Ok, &at_or_after, &instant).unwrap();
+            assert_eq!((f.upload_ticks, f.floor.floor), (upload, upload + 5_000_000), "{gbps} GbE len {len} x {channels}");
+        }
+    }
+    // refusals: no upload (odd), a conversion that fails, a start that does not fit the clock
+    assert_eq!(booking_floor::<()>(&terms, 2_000_000, 3, max, 1, 0, None, None, Ok, &at_or_after, &instant), Err(FloorRefusal::NoUpload));
+    assert_eq!(booking_floor(&terms, 2_000_000, 1000, max, 1, 0, None, None, |ns| if ns > 9_000_000 { Err("convert") } else { Ok(ns) }, &at_or_after, &instant), Err(FloorRefusal::Ticks("convert")));
+    assert_eq!(booking_floor::<()>(&terms, 2_000_000, 1000, max, 1, -1, None, None, Ok, &at_or_after, &instant), Err(FloorRefusal::DoesNotFit));
+}
+
+#[test]
+fn rp2b_u03_periods_per_command_is_one_second_of_whole_periods_at_least_one() {
+    use ezsdr_radio::replay::periods_per_command;
+    let one_mega = Rational::new(1_000_000, 1).unwrap();
+    assert_eq!(periods_per_command(1000, one_mega), 1000);
+    assert_eq!(periods_per_command(3_000_000, one_mega), 1, "a period over a second: one command (at least one)");
+    assert_eq!(periods_per_command(700_000, one_mega), 1, "1.43 rounds to 1");
+    assert_eq!(periods_per_command(300_000, one_mega), 3, "3.33 rounds to 3");
+    // the tie 2.5 rounds up; a hair either side of it falls to its side
+    assert_eq!(periods_per_command(400_000, one_mega), 3);
+    assert_eq!(periods_per_command(400_002, one_mega), 2);
+    assert_eq!(periods_per_command(399_998, one_mega), 3);
+    // a rate with a denominator: 200e6 / 11 samples a second, a period of 1000 samples: 18_181.8 periods
+    assert_eq!(periods_per_command(1000, Rational::new(200_000_000, 11).unwrap()), 18_182);
+    // the u64 extremes: no overflow, the answer is a count of periods (the numerator and denominator at their largest, a period of the largest length)
+    let wide = Rational::new(u64::MAX, u64::MAX - 1).unwrap();
+    assert_eq!(periods_per_command(u64::MAX, wide), 1);
+    assert_eq!(periods_per_command(1, Rational::new(u64::MAX, 1).unwrap()), u64::MAX, "saturates");
+    assert_eq!(periods_per_command(1, Rational::new(u64::MAX, u64::MAX).unwrap()), 1);
+    assert_eq!(periods_per_command(2, Rational::new(u64::MAX, u64::MAX - 1).unwrap()), 1);
+    assert_eq!(periods_per_command(u64::MAX, Rational::new(u64::MAX, 1).unwrap()), 1);
+}
+
+#[test]
+fn rp2b_u04_stop_term_a_radiating_stop_bounds_and_a_later_one_inside_it_keeps_the_first() {
+    use ezsdr_kernel::id::ClockDomainId;
+    use ezsdr_radio::replay::{ReplayStop, StopDecision, stop_reach, stop_term};
+    let (at_or_after, instant) = grid();
+    let (domain, other) = (ClockDomainId::local(7), ClockDomainId::local(8));
+    let reach = |now| stop_reach(now, None, 84_752_000, &at_or_after, &instant).unwrap();
+    // a Stop at 20_000_000 that radiated: s + W = 104_752_000, cut sample 104_752, busy until its instant
+    let first = stop_term(None, domain, true, true, 20_000_000, reach(20_000_000), at_or_after(20_000_000));
+    let held = ReplayStop { domain, bound: 104_752_000, cut: 104_752, busy_until: 104_752_000 };
+    assert_eq!(first, StopDecision { bound: 104_752_000, region: Some((20_000, 104_752)), stop: Some(held) });
+    // a later Stop that cancelled only unissued bookings, between the bound and the cut (the cut is off the bound): keeps the first's bound and cut, and no new term
+    let off = ReplayStop { domain, bound: 104_752_500, cut: 104_753, busy_until: 104_753_000 };
+    let second = stop_term(Some(off), domain, false, true, 104_752_700, reach(104_752_700), at_or_after(104_752_700));
+    assert_eq!(second, StopDecision { bound: 104_753_000, region: Some((104_753, 104_753)), stop: None }, "the earlier Stop's busy end holds until its busy_until, and its cut is the region's");
+    // inside the earlier Stop: its busy end and cut, not the new Stop's own
+    let third = stop_term(Some(held), domain, false, true, 50_000_000, reach(50_000_000), at_or_after(50_000_000));
+    assert_eq!(third, StopDecision { bound: 104_752_000, region: Some((50_000, 104_752)), stop: None });
+    // after its busy end (equality too), at another domain, or not a hand-over: nothing is held
+    for (earlier, dom, handover, now) in [(held, domain, true, 104_752_000), (held, other, true, 50_000_000), (held, domain, false, 50_000_000)] {
+        let d = stop_term(Some(earlier), dom, false, handover, now, reach(now), at_or_after(now));
+        assert_eq!(d, StopDecision { bound: now, region: Some((at_or_after(now).unwrap(), at_or_after(now).unwrap())), stop: None }, "{now} {handover}");
+    }
+    // the Stop's instant has no sample: no region
+    assert_eq!(stop_term(None, domain, false, true, 5, reach(5), None).region, None);
+}
+
+#[test]
+fn rp2b_u05_a_floor_or_a_stop_that_does_not_fit_the_clock_is_an_error_not_a_saturation() {
+    use ezsdr_radio::replay::{FloorRefusal, booking_floor, stop_reach};
+    let (at_or_after, instant) = grid();
+    let terms = x3xx::replay_terms(10);
+    // the last sample whose instant fits is b / 1000; a receipt after it has no floor, and a floor past it neither (no clamped result is returned)
+    let b = (i64::MAX / 1000) * 1000;
+    assert_eq!(booking_floor::<()>(&terms, 2_000_000, 1000, 268_427_264, 1, b + 1, None, None, Ok, &at_or_after, &instant), Err(FloorRefusal::DoesNotFit));
+    assert_eq!(
+        booking_floor::<()>(&terms, 2_000_000, 1000, 268_427_264, 1, b, None, None, Ok, &at_or_after, &instant),
+        Err(FloorRefusal::DoesNotFit),
+        "the upload and the lead push the floor past the last sample"
+    );
+    assert_eq!(booking_floor::<()>(&terms, 2_000_000, 1000, 268_427_264, 1, 0, Some(b + 1), None, Ok, &at_or_after, &instant), Err(FloorRefusal::DoesNotFit));
+    // a Stop whose s + W does not fit is refused (None), and a Replay Stop has no host close margin: busy_until is the cut's own instant
+    assert_eq!(stop_reach(b - 84_752_000 + 1, None, 84_752_000, &at_or_after, &instant), None);
+    assert_eq!(stop_reach(20_000_000, None, 84_752_000, &at_or_after, &instant).map(|r| (r.cut, r.busy_until)), Some((104_752, 104_752_000)));
+}
+
+#[test]
+fn rp2b_u04_stop_reach_is_bound_from_the_start_of_an_issued_repeat_ahead_of_the_stop() {
+    // 2b-4c (owner, 2026-12-10): `end = max(s, at) + W`; `at` is the issued repeat's start in root ticks, none when nothing was issued.
+    use ezsdr_radio::replay::stop_reach;
+    let (at_or_after, instant) = grid();
+    let w = 84_752_000;
+    // s before `at`: the bound counts from `at`; the cut and the busy end follow it
+    let r = stop_reach(97_000_000, Some(100_000_000), w, &at_or_after, &instant).unwrap();
+    assert_eq!((r.end, r.cut, r.busy_until), (184_752_000, 184_752, 184_752_000));
+    // an `at` off the lattice: the sum is rounded once, up
+    let r = stop_reach(97_000_000, Some(100_000_500), w, &at_or_after, &instant).unwrap();
+    assert_eq!((r.end, r.cut, r.busy_until), (184_752_500, 184_753, 184_753_000));
+    // s at `at`, and after it: s + W
+    assert_eq!(stop_reach(100_000_000, Some(100_000_000), w, &at_or_after, &instant).map(|r| r.end), Some(184_752_000));
+    assert_eq!(stop_reach(120_000_000, Some(100_000_000), w, &at_or_after, &instant).map(|r| r.end), Some(204_752_000));
+    // nothing issued: s + W
+    assert_eq!(stop_reach(97_000_000, None, w, &at_or_after, &instant).map(|r| r.end), Some(181_752_000));
+    // an `at` whose bound overflows is refused
+    assert_eq!(stop_reach(0, Some(i64::MAX), 1, &at_or_after, &instant), None);
+}
+
+#[test]
+fn rp_16_the_r4_refusal_texts_are_the_specs() {
+    // UR-39 (R4), MR-43: the two texts a Provider gives for a repeat over RM-13's limit and off its alignment, each Provider's rule id in front.
+    assert_eq!(ezsdr_radio::replay::refusal_over_limit("UR-21", 300, 200), "UR-21: a repeated waveform of 300 samples is over RM-13's limit of 200 samples");
+    assert_eq!(ezsdr_radio::replay::refusal_not_aligned("MR-16", 101, 2), "MR-16: a repeated waveform of 101 samples is not a multiple of RM-13's alignment of 2 samples");
 }

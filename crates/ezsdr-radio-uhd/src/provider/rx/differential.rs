@@ -934,7 +934,7 @@ impl Device for Scripted {
     fn rx_start(&self, _stream: usize, at: i64) -> Result<(), DeviceError> {
         let mut world = lock(&self.world);
         if world.lost {
-            return Err(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None });
+            return Err(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None, reached: true });
         }
         world.call(format!("rx_start {at}"));
         let applied = world.last_apply.take();
@@ -966,7 +966,7 @@ impl Device for Scripted {
     fn rx_stop(&self, _stream: usize) -> Result<(), DeviceError> {
         let mut world = lock(&self.world);
         if world.lost {
-            return Err(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None });
+            return Err(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None, reached: true });
         }
         world.call("rx_stop now".to_owned());
         // UHD's START behind the stop: the first stop after an overrun, before a sample at or after its restart came back,
@@ -988,7 +988,7 @@ impl Device for Scripted {
 
     fn rx_recv(&self, _stream: usize, n: usize, timeout: Wall, _one_packet: bool) -> RxRecv {
         let mut world = lock(&self.world);
-        let gone = || RxRecv::Failed(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None });
+        let gone = || RxRecv::Failed(DeviceError { lost: true, message: "scripted: the device is gone".to_owned(), device: None, reached: true });
         if world.lost {
             return gone();
         }

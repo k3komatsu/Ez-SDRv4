@@ -33,6 +33,13 @@ pub struct FakeReplayConfig {
     /// Device ticks between the host's issue of a command and its arrival at an idle port's radio (0 by default: an on-time issue arrives on time; the bench saw late arrivals after an issue a millisecond
     /// ahead, 65 in 20 port-trials at 1 MS/s, item08, so a test that needs the Provider's pre-issue check to pass and the command to be late sets a value; any non-zero default is a bench value and the owner's).
     pub issue_delay_ticks: i64,
+    /// The fixed cost of an upload, in nanoseconds (RM-40's `C`): the booking's first record on an idle link keeps the link busy this long before its first byte moves, whatever that record's port; the booking's other ports add nothing (the rule's `C` is once a booking).
+    pub upload_fixed_ns: i64,
+    /// Nanoseconds between the host's `replay_stop` and the radio acting on it (0 by default; the rule's `T` is `tx_in_flight_ns` = 10 ms, which a test of the Stop bound types in as its model of the device).
+    pub stop_in_flight_ns: i64,
+    /// Nanoseconds a send's samples stay on the block's input after `send` returns (0 by default: they land before it returns). The recorder's restart resets its address and counters but keeps what is on
+    /// the input (VERIFIED `axis_replay.v:638-666`), so a restart does not drop these: they land in whatever record is current when the time comes (INFERRED: the delay on the bench).
+    pub input_tail_ns: i64,
 }
 
 /// What a port was left doing: a continuous play (a STOP ends it with an EOB ACK) or a no-EOB chain (a STOP ends it with an UNDERFLOW and leaves the DUC without a time).
@@ -59,6 +66,9 @@ impl Default for FakeReplayConfig {
             left_playing: Vec::new(),
             stop_samples: STOP_SAMPLES,
             issue_delay_ticks: 0,
+            upload_fixed_ns: 0,
+            stop_in_flight_ns: 0,
+            input_tail_ns: 0,
         }
     }
 }
@@ -257,14 +267,17 @@ pub(crate) struct Line {
     next_id: u64,
     /// The ids of the `Play` events of the log, in order.
     play_ids: Vec<u64>,
-    played: Vec<usize>,
     /// `FakeFault::DropBurstAck`: an EOB ACK is not queued.
     drop_acks: bool,
+    /// `FakeFault::ReplayDropAckOfPlay`: the plays (by their position among the accepted ones) whose EOB ACK is not queued.
+    drop_ack_of: Vec<usize>,
     /// The samples left in the block after a STOP (`FakeReplayConfig::stop_samples`).
     depth: i64,
     log: Vec<ReplayEvent>,
     /// The master clock rate, for the gap after a closed burst.
     mcr: u64,
+    /// Device ticks between a `replay_stop` and the radio acting on it (`FakeReplayConfig::stop_in_flight_ns`).
+    stop_delay: i64,
 }
 
 fn ceil_div(a: i64, b: i64) -> i64 {
@@ -272,7 +285,7 @@ fn ceil_div(a: i64, b: i64) -> i64 {
 }
 
 impl Line {
-    fn new(ports: usize, drop_acks: bool, depth: i64, mcr: u64) -> Line {
+    fn new(ports: usize, drop_acks: bool, drop_ack_of: Vec<usize>, depth: i64, mcr: u64) -> Line {
         let idle = Port { radio: Radio::Idle { since: i64::MIN / 4, after_eob: false, gap: 0 }, q: VecDeque::new(), duc: Duc::Fresh, burst: 0 };
         Line {
             ports: vec![idle; ports],
@@ -281,11 +294,12 @@ impl Line {
             res: Vec::new(),
             next_id: 0,
             play_ids: Vec::new(),
-            played: vec![0; ports],
             drop_acks,
+            drop_ack_of,
             depth,
             log: Vec::new(),
             mcr,
+            stop_delay: 0,
         }
     }
 
@@ -343,7 +357,8 @@ impl Line {
 
     /// A report enters the queue at its tick, dropping the oldest when the queue is full (U6). `queued_after` is how many commands of the port are queued behind the current one.
     fn report(&mut self, port: usize, code: TxCode, tick: i64, id: Option<u64>) {
-        if code == TxCode::BurstAck && self.drop_acks {
+        let dropped_play = id.is_some_and(|id| self.play_ids.iter().position(|p| *p == id).is_some_and(|n| self.drop_ack_of.contains(&n)));
+        if code == TxCode::BurstAck && (self.drop_acks || dropped_play) {
             return;
         }
         if self.reports.len() == REPLAY_QUEUE {
@@ -686,9 +701,16 @@ pub(crate) struct ReplayState {
     pub(crate) line: Line,
     /// Bumped by every `record` and `record_restart`: a send whose record changed while its chunk was on the link lands nothing.
     rec_gen: Vec<u64>,
+    /// Per port, the samples still on the block's input and the host time each lands (`FakeReplayConfig::input_tail_ns`).
+    input: Vec<Vec<(Duration, Vec<Iq>)>>,
     sends: usize,
     /// The host time the upload link is busy until: sends take the link one after the other.
     link_free: Duration,
+    /// The bytes sent since the current booking's first record: the link takes `ceil(cumulative bytes / rate)` over the booking, as RM-40's `upload_ns` has it, not a ceiling for each chunk.
+    link_sent: u64,
+    /// The ports recorded since the current booking began. The Fake is not told a booking's ports, so a record starts a booking when none is begun or its port is already in the set (a booking records each of its ports once); a
+    /// restart ends it. A booking on ports none of the previous booking's used joins that booking's cumulative ceiling and pays no fixed term: the Fake is faster than the rule there, never slower (UR-33b).
+    booked: Vec<bool>,
     plays: usize,
     short_fired: Vec<bool>,
     /// Whether a drop of the device checks that no port is playing (UR-33d); a test that takes the flag clears it.
@@ -696,11 +718,12 @@ pub(crate) struct ReplayState {
 }
 
 impl ReplayState {
-    pub(crate) fn new(config: Option<&FakeReplayConfig>, drop_acks: bool, mcr: u64) -> ReplayState {
+    pub(crate) fn new(config: Option<&FakeReplayConfig>, drop_acks: bool, drop_ack_of: Vec<usize>, mcr: u64) -> ReplayState {
         let ports = config.map_or(0, |c| c.ports);
         let info = config.map(|c| ReplayInfo { mem_bytes: c.mem_bytes, word_bytes: c.word_bytes, ports: c.ports });
         assert!(config.is_none_or(|c| c.packet_samples > 0 && c.stop_samples >= c.packet_samples as i64), "FakeReplayConfig::stop_samples is below one packet (or packet_samples is zero)");
-        let mut line = Line::new(ports, drop_acks, config.map_or(STOP_SAMPLES, |c| c.stop_samples), mcr);
+        let mut line = Line::new(ports, drop_acks, drop_ack_of, config.map_or(STOP_SAMPLES, |c| c.stop_samples), mcr);
+        line.stop_delay = config.map_or(0, |c| (i128::from(c.stop_in_flight_ns) * i128::from(mcr) / 1_000_000_000) as i64);
         for &(port, kind) in config.map_or(&[][..], |c| &c.left_playing) {
             line.left_playing(port, kind == LeftPlaying::Continuous);
         }
@@ -712,8 +735,11 @@ impl ReplayState {
             rec: vec![None; ports],
             line,
             rec_gen: vec![0; ports],
+            input: vec![Vec::new(); ports],
             sends: 0,
             link_free: Duration::ZERO,
+            link_sent: 0,
+            booked: vec![false; ports],
             plays: 0,
             short_fired: vec![false; ports],
             check_drop: true,
@@ -735,7 +761,28 @@ impl FakeDevice {
         // A PPS-armed set whose edge has passed is folded (and the line moved with it) before the call reads the count, at the same host instant: the count it goes on with is the one after the fold.
         let now = self.fold_now(&mut st)?;
         let info = st.replay.info.ok_or_else(no_replay)?;
+        Self::rp_settle_input(&mut st, self.host.now());
         Ok((st, info, now))
+    }
+
+    /// The samples on a port's input whose time has come land at the end of the port's current record, as many as it has room for (the rest stay on the input).
+    fn rp_settle_input(st: &mut super::Fake, host_now: Duration) {
+        for port in 0..st.replay.input.len() {
+            while let Some(&(due, _)) = st.replay.input[port].first() {
+                let Some(rec) = st.replay.rec[port] else { break };
+                if due > host_now {
+                    break;
+                }
+                let (_, mut samples) = st.replay.input[port].remove(0);
+                let room = ((rec.bytes - rec.landed) / SAMPLE_BYTES) as usize;
+                let rest = samples.split_off(samples.len().min(room));
+                Self::rp_land(st, port, rec.landed, &samples);
+                if !rest.is_empty() {
+                    st.replay.input[port].insert(0, (due, rest));
+                    break;
+                }
+            }
+        }
     }
 
     fn rp_port(st: &super::Fake, info: &ReplayInfo, port: usize) -> Result<(), DeviceError> {
@@ -780,6 +827,16 @@ impl FakeDevice {
         let (mut st, info, _) = self.rp_enter("replay_record")?;
         Self::rp_port(&st, &info, port)?;
         check_record(&info, offset_bytes, bytes)?;
+        let fixed = self.config.replay.as_ref().map_or(0, |c| c.upload_fixed_ns);
+        let now = self.host.now();
+        if !st.replay.booked.iter().any(|b| *b) || st.replay.booked[port] {
+            st.replay.booked.fill(false);
+            st.replay.link_sent = 0;
+            if fixed > 0 && st.replay.link_free <= now {
+                st.replay.link_free = now + Duration::from_nanos(fixed as u64);
+            }
+        }
+        st.replay.booked[port] = true;
         st.replay.rec[port] = Some(Rec { offset: offset_bytes, bytes, landed: 0, reserved: 0 });
         st.replay.rec_gen[port] += 1;
         st.replay.line.log.push(ReplayEvent::Record { port, offset: offset_bytes, bytes });
@@ -810,17 +867,26 @@ impl FakeDevice {
             // The link takes ceil(bytes / rate) nanoseconds; past `timeout` (the whole call's deadline, from when the link is free to this send) the send is short, by whole words (a short send is the caller's
             // to handle, not an error).
             let terms = ezsdr_radio::x3xx::ReplayTerms { tx_upload_bytes_per_s: config.link_bytes_per_s, tx_upload_fixed_ns: 0, tx_stop_held_samples: 0, tx_issue_lead_ns: 0 };
-            let need = ezsdr_radio::replay::upload_ns(&terms, bytes) as u128;
+            let (done, total) = (st.replay.link_sent, st.replay.link_sent + bytes);
+            let need = (ezsdr_radio::replay::upload_ns(&terms, total) - ezsdr_radio::replay::upload_ns(&terms, done)) as u128;
             let (sent, transfer) = if need > timeout.as_nanos() {
                 let words = (bytes as u128 * timeout.as_nanos() / need) as u64 / u64::from(info.word_bytes);
                 ((words * u64::from(info.word_bytes) / SAMPLE_BYTES) as usize, timeout)
             } else {
                 (samples.len(), Duration::from_nanos(need as u64))
             };
+            let (sent, transfer) = if self.config.faults.contains(&FakeFault::ReplaySendShort(n)) {
+                let word_samples = (u64::from(info.word_bytes) / SAMPLE_BYTES) as usize;
+                let half = samples.len() / 2 / word_samples * word_samples;
+                (half, transfer / 2)
+            } else {
+                (sent, transfer)
+            };
             // One link: a send starts when the sends before it are through, as the native path's one send mutex has it (UR-3b), whichever port it is for.
             let at = self.host.now();
             let start = st.replay.link_free.max(at);
             st.replay.link_free = start + transfer;
+            st.replay.link_sent += sent as u64 * SAMPLE_BYTES;
             let wait = start + transfer - at;
             let cursor = rec.reserved;
             if self.config.faults.contains(&FakeFault::ReplayUploadLost(n)) {
@@ -829,7 +895,7 @@ impl FakeDevice {
                 Self::rp_land(&mut st, port, cursor, &samples[..half]);
                 st.gone = true;
                 self.marked_lost.store(true, std::sync::atomic::Ordering::Release);
-                return Err(DeviceError { lost: true, message: "fake: the device is gone (lost in an upload)".to_owned(), device: None });
+                return Err(DeviceError { lost: true, message: "fake: the device is gone (lost in an upload)".to_owned(), device: None, reached: true });
             }
             if let Some(rec) = st.replay.rec[port].as_mut() {
                 rec.reserved += sent as u64 * SAMPLE_BYTES;
@@ -847,7 +913,12 @@ impl FakeDevice {
         if sent == 0 && !samples.is_empty() {
             return Err(DeviceError::failed("fake: the upload send moved nothing within its timeout (UHD error 47, op_timeout)"));
         }
-        Self::rp_land(&mut st, port, cursor, &samples[..sent]);
+        if self.config.replay.as_ref().is_some_and(|c| c.input_tail_ns > 0) {
+            let due = self.host.now() + Duration::from_nanos(self.config.replay.as_ref().map_or(0, |c| c.input_tail_ns) as u64);
+            st.replay.input[port].push((due, samples[..sent].to_vec()));
+        } else {
+            Self::rp_land(&mut st, port, cursor, &samples[..sent]);
+        }
         Ok(sent)
     }
 
@@ -880,6 +951,8 @@ impl FakeDevice {
             rec.reserved = 0;
         }
         st.replay.rec_gen[port] += 1;
+        st.replay.booked.fill(false);
+        st.replay.link_sent = 0;
         st.replay.line.log.push(ReplayEvent::Restart { port });
         Ok(())
     }
@@ -900,12 +973,13 @@ impl FakeDevice {
         // The rate is the linked channel's at play time, not at connect (the chain's length in ticks follows it).
         let rate = st.settings[1].get(link.tx_channel).map_or(1e6, |c| c.rate);
         let ratio = self.ratio(rate);
-        // R11 (INFERRED): the port's first command, if it has no EOB, finds the DRAM dry `after` into its run; the commands queued behind it go on.
+        // R11 (INFERRED): the Nth no-EOB command of the port, if a fault names it, finds the DRAM dry `after` into its run; the commands queued behind it go on.
+        let earlier = st.replay.line.log.iter().filter(|e| matches!(e, ReplayEvent::Play { port, no_eob: true, .. } if *port == play.port)).count();
         let fault_after = self.config.faults.iter().find_map(|f| match f {
-            FakeFault::ReplayDramUnderflow(p, after) if *p == play.port && st.replay.line.played[play.port] == 0 && !play.eob => Some(self.ticks_of(*after)),
+            FakeFault::ReplayDramUnderflow(p, after) if *p == play.port && earlier == 0 && !play.eob => Some(self.ticks_of(*after)),
+            FakeFault::ReplayDramUnderflowNth(p, n, after) if *p == play.port && earlier == *n && !play.eob => Some(self.ticks_of(*after)),
             _ => None,
         });
-        st.replay.line.played[play.port] += 1;
         let first = play.offset_bytes / SAMPLE_BYTES;
         let garbage = (0..play.buffer_bytes / SAMPLE_BYTES).any(|i| !st.replay.dram.contains_key(&(first + i)));
         let early = config.starve_early_ticks.unwrap_or_else(|| starve_early_ticks(rate));
@@ -948,7 +1022,8 @@ impl FakeDevice {
         Self::rp_port(&st, &info, port)?;
         let ratio = self.rp_ratio(&st, port);
         st.replay.line.advance(now);
-        st.replay.line.stop(port, now, ratio);
+        let acts = now + st.replay.line.stop_delay;
+        st.replay.line.stop(port, acts, ratio);
         Ok(())
     }
 
@@ -1212,14 +1287,32 @@ mod tests {
         let (d, _g) = ready(vec![]);
         d.replay_record(0, 0, 3 * MIB).unwrap();
         let chunk = vec![[1i16, 2]; (MIB / 4) as usize];
-        // 1 MiB at 380 MB/s is 2 759 410.5 ns: the chunk ends at the ceiling, never the floor.
-        let need = Duration::from_nanos((u128::from(MIB) * 1_000_000_000).div_ceil(380_000_000) as u64);
+        // 1 MiB at 380 MB/s is 2 759 410.5 ns: the booking's k-th MiB ends at the ceiling of k MiB (RM-40's `upload_ns` of the whole), never the floor and not a ceiling for each chunk.
+        let upto = |k: u64| (u128::from(k * MIB) * 1_000_000_000).div_ceil(380_000_000) as u64;
         assert_ne!(u128::from(MIB) * 1_000_000_000 % 380_000_000, 0);
         for k in 1..=3u64 {
             let before = d.host().now();
             assert_eq!(d.replay_send(0, &chunk, Duration::from_secs(1)).unwrap(), chunk.len());
-            assert_eq!(d.host().now() - before, need, "send {k} ends one link time after it started");
+            assert_eq!(d.host().now() - before, Duration::from_nanos(upto(k) - upto(k - 1)), "send {k} ends at the cumulative ceiling");
             assert_eq!(d.replay_fullness(0).unwrap(), k * MIB);
+        }
+    }
+
+    #[test]
+    fn rp2_03d_a_booking_takes_c_plus_one_ceiling_whatever_its_port_order() {
+        // UR-33b: every booking, ports listed [1, 0] twice and then port 1 alone, takes `C + ceil(bytes / U)` of the booking's bytes; the second booking does not continue the first's ceiling.
+        let fixed = 10_000_000u64;
+        let (d, _g) = ready_with(FakeReplayConfig { upload_fixed_ns: fixed as i64, ..small() });
+        let chunk = vec![[1i16, 2]; (MIB / 4) as usize];
+        let upto = |bytes: u64| (u128::from(bytes) * 1_000_000_000).div_ceil(380_000_000) as u64;
+        for (ports, name) in [(vec![1usize, 0], "[1, 0]"), (vec![1, 0], "[1, 0] again"), (vec![1], "port 1 alone"), (vec![1], "port 1 alone again")] {
+            let before = d.host().now();
+            for port in &ports {
+                d.replay_record(*port, 0, MIB).unwrap();
+                d.replay_send(*port, &chunk, Duration::from_secs(1)).unwrap();
+            }
+            assert_eq!(d.host().now() - before, Duration::from_nanos(fixed + upto(ports.len() as u64 * MIB)), "{name}");
+            advance_us(&d, 1_000);
         }
     }
 
@@ -1670,7 +1763,7 @@ mod tests {
         let (d, _g) = with(None, vec![]);
         assert!(d.replay_open().is_err());
         let e = d.replay_poll().unwrap_err();
-        assert!(!e.lost && e.message.contains("UR-2b"), "{e:?}");
+        assert!(!e.lost && e.message.contains("has no Replay block"), "{e:?}");
     }
 
     #[test]
@@ -1718,7 +1811,7 @@ mod tests {
         let (d, _g) = with(None, vec![]);
         for (name, call) in calls() {
             let e = call(&d).unwrap_err();
-            assert!(!e.lost && e.message.contains("UR-2b"), "{name}: {e:?}");
+            assert!(!e.lost && e.message.contains("has no Replay block"), "{name}: {e:?}");
         }
     }
 

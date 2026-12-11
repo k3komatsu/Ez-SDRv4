@@ -152,7 +152,11 @@ def rows_exact_once(rows_of, read):
     problems = []
     texts = {}
     for name in LISTS:
+        seen = set()
         for row in rows_of(name):
+            if row["id"] in seen:
+                problems.append(f"mutation row {name}/{row['id']} id used twice")
+            seen.add(row["id"])
             if row["file"] not in texts:
                 texts[row["file"]] = read(row["file"])
             try:
@@ -297,6 +301,9 @@ def self_test():
             assert f"scope matches {count} times" in str(error), error
         else:
             raise AssertionError(f"self-test: expected invalid scope {scope!r}")
+    twice = [{"id": "X-1", "file": "a.rs", "old": "let x", "new": "let y"}] * 2
+    got = rows_exact_once(lambda n: twice if n == LISTS[0] else [], lambda f: "fn f() { let x = 1; }")
+    assert any("id used twice" in g for g in got), f"self-test: a duplicate row id: {got}"
     quoted = 'fn f(){ let s = "a  b"; /* one  two */ x(); }'
     assert len(anchor.find(quoted, 'let s="a  b";', path="a.rs")) == 1, "self-test: whitespace around tokens"
     assert not anchor.find(quoted, 'let s = "a b";', path="a.rs"), "self-test: string whitespace is significant"

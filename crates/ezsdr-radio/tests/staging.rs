@@ -1210,7 +1210,7 @@ fn txlist_read(list: &mut TxList<u32>) -> String {
     match list.read() {
         None => "none".into(),
         Some(Read::Booking(p)) => format!("book {p}"),
-        Some(Read::Halt { reason, cancelled }) => format!("halt {reason:?} {:?}", cancelled.keys().collect::<Vec<_>>()),
+        Some(Read::Halt { reason, cancelled, .. }) => format!("halt {reason:?} {:?}", cancelled.keys().collect::<Vec<_>>()),
     }
 }
 
@@ -1819,7 +1819,7 @@ fn txbook_halt_cancels_an_open_booking_that_issued_nothing_and_keeps_one_that_di
         }
         book.list.held.insert(300, pl(9));
         book.list.halt(CancelReason::Stop);
-        let Some(Read::Halt { reason, cancelled }) = book.read() else { panic!("{case}: the halt") };
+        let Some(Read::Halt { reason, cancelled, .. }) = book.read() else { panic!("{case}: the halt") };
         assert_eq!(reason, CancelReason::Stop);
         let want: BTreeMap<i64, Pl> = if sent { [(300, pl(9))].into() } else { [(100, pl(7)), (300, pl(9))].into() };
         assert_eq!(cancelled, want, "{case}");

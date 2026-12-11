@@ -357,19 +357,34 @@ impl Control {
                     let now = self.core.now();
                     // RM-16: a Stop with no bound that fits the stream's clock is refused with its id, nothing changed; the other streams go on.
                     let window = self.core.tx_in_flight();
-                    if streams.stream_mut(stream).clock.is_some_and(|clock| !ezsdr_radio::staging::stop_fits(now, window, |t| clock.try_at_or_after(t), |k| clock.try_instant(k))) {
+                    let replay = self.core.description.replay;
+                    // RM-16, RM-40: a Replay Stop's reach is `max(s, at) + W` at the stream's rate (`at` the start of the issued repeat), with no host close margin.
+                    let lead = replay.map_or(0, |terms| self.core.ticks(terms.tx_issue_lead_ns));
+                    let clock = streams.stream_mut(stream).clock;
+                    let fits = |clock: Clock| match replay {
+                        Some(terms) => super::replay::reach(&self.core, &terms, clock, now, streams.replay.issued_at(k, now, lead, super::replay::instant_of(clock))).is_some(),
+                        None => ezsdr_radio::staging::stop_fits(now, window, |t| clock.try_at_or_after(t), |k| clock.try_instant(k)),
+                    };
+                    if clock.is_some_and(|clock| !fits(clock)) {
                         drop(streams);
                         self.core.command_rejected(Some(id), "stop", "UR-26: the Stop's bound overflows the transmit clock");
                         continue;
                     }
                     let seq = streams.next_seq();
-                    if streams.book(&self.core, stream, Item { e: now, seq, ready: now, delivered: None, refused: false, kind: Kind::Stop }, Some(id)) {
-                        if let Some(bound) = streams.stream_mut(stream).stop_at(now, self.core.tx_in_flight(), false) {
-                            self.core.timing(json!({ "what": "tx_stop_applied", "stream": k, "at": now, "bound": bound }));
-                        }
+                    let booked = streams.book(&self.core, stream, Item { e: now, seq, ready: now, delivered: None, refused: false, kind: Kind::Stop }, Some(id));
+                    // A Replay Stop frees its cancelled bookings from the ledger and the link schedule whether or not the line booked it, as the Mock's `stop_tx` does.
+                    let bound = match replay {
+                        Some(terms) => self.stop_replay(&mut streams, &terms, k, now),
+                        None if booked => streams.stream_mut(stream).stop_at(now, self.core.tx_in_flight(), false),
+                        None => None,
+                    };
+                    if let Some(bound) = bound {
+                        self.core.timing(json!({ "what": "tx_stop_applied", "stream": k, "at": now, "bound": bound }));
                     }
                     // The Stop reaches uhd-tx whether or not the line booked it, in receipt order with the bookings (UR-26).
-                    streams.stream_mut(stream).book.list.halt(ezsdr_radio::CancelReason::Stop);
+                    // The Stop term in force at this receipt travels with it (`stream.replay_stop` is overwritten by a later Stop): the owner settles this halt against it, never a later receipt's.
+                    let receipt_bound = replay.and(streams.stream(stream).replay_stop).map(|stop| stop.bound);
+                    streams.stream_mut(stream).book.list.halt_bounded(ezsdr_radio::CancelReason::Stop, receipt_bound);
                     self.core.release_streams(streams);
                 }
                 if !rx.is_empty() {
@@ -425,6 +440,22 @@ impl Control {
         self.core.description.addressed(&self.core, node)
     }
 
+    /// RM-16, RM-21, RM-40: a Stop of Replay stream `k` at `now`, booked: the bookings not yet issued are cancelled and free their share of the link, a Stop that radiates (a booking was issued)
+    /// bounds the stream until `max(s, at) + W` and cuts there, one that cancelled only unissued bookings keeps an earlier Stop's bound. Writes the stream's record and Stop term; returns the busy bound.
+    fn stop_replay(&self, streams: &mut super::core::Streams, terms: &ezsdr_radio::x3xx::ReplayTerms, k: usize, now: i64) -> Option<i64> {
+        let clock = streams.stream(stream_key(Dir::Tx, k)).clock?;
+        let lead = self.core.ticks(terms.tx_issue_lead_ns);
+        let reach = super::replay::reach(&self.core, terms, clock, now, streams.replay.issued_at(k, now, lead, super::replay::instant_of(clock)))?;
+        let radiates = streams.replay.stop(k, now, lead, super::replay::chunk_hold(&self.core, terms), super::replay::instant_of(clock));
+        let stream = streams.stream_mut(stream_key(Dir::Tx, k));
+        let decision = super::replay::stop_decision(stream.replay_stop, clock, radiates, now, reach);
+        if let Some(stop) = decision.stop {
+            stream.replay_stop = Some(stop);
+        }
+        stream.book.stop_played((decision.bound, decision.region), i64::MAX);
+        Some(decision.bound)
+    }
+
     fn ceil_root(&self, at: Option<AbsoluteDeadline>) -> Result<Option<i64>, TimeError> {
         let Some(t) = at.map(|deadline| deadline.time_point) else {
             return Ok(None);
@@ -469,14 +500,18 @@ impl Control {
             let streams = lock(&self.core.streams);
             let stream = stream_key(Dir::Tx, k);
             let last = streams.line(stream).and_then(|line| line.plan.last()).filter(|segment| segment.cut.is_none());
-            streams.stream(stream).clock.zip(last.map(|segment| segment.config.channels.count() as usize))
+            streams.stream(stream).clock.zip(last.map(|segment| (segment.config.channels.count() as usize, segment.config.channels.iter().next().unwrap_or(0) as usize)))
         };
         if current.is_none() {
             return reject("UR-21: no transmit channel is configured");
         }
-        let Some((clock, channels)) = current else {
+        let Some((clock, (channels, first_channel))) = current else {
             return reject("UR-21: no transmit channel is configured");
         };
+        // RM-40: a Replay radio's transmit streams are Replay; its terms and the device of this stream's first channel (the link its upload shares).
+        let replay = self.core.description.replay;
+        // The device whose link this stream's upload shares: the one of its first channel's front end (the ledger entry keeps it).
+        let device = self.core.tx_place(first_channel).0;
         if at.time_point.domain() != clock.domain {
             return reject("UR-21: the start is not on the current transmit SampleClock");
         }
@@ -488,9 +523,23 @@ impl Control {
         if !(metadata.is_empty() || switch) {
             return reject("UR-21: TxBurst.metadata must be empty or the repeat-switch mark");
         }
+        // RM-13, MR-16: a Replay radio plays a repeated waveform only, and does not switch one (RM-37).
+        if replay.is_some() && (switch || !repeat) {
+            return reject(if switch {
+                "UR-21: a Replay radio does not switch a repeat; stop it and book the next one (RM-13)"
+            } else {
+                "UR-21: a Replay radio transmits a repeat only; book `repeat` and end it with a Stop (RM-13)"
+            });
+        }
         let len = (waveform.size_bytes() / unit) as usize;
-        if repeat && len as u64 > self.core.description.repeat_max_samples {
-            return reject("UR-21: the repeated waveform exceeds radio.tx.repeat_max_samples");
+        if repeat {
+            let (max, align) = (self.core.description.repeat_max_samples, self.core.description.repeat_align_samples);
+            if len as u64 > max {
+                return reject(&ezsdr_radio::replay::refusal_over_limit("UR-21", len as u64, max));
+            }
+            if len as u64 % align.max(1) != 0 {
+                return reject(&ezsdr_radio::replay::refusal_not_aligned("UR-21", len as u64, align));
+            }
         }
         let bytes = waveform.bytes(carried.as_ref(), &*self.core.inputs);
         if let Some(reason) = ezsdr_radio::staging::waveform_bytes_refusal(bytes.as_deref(), waveform.size_bytes()) {
@@ -532,14 +581,37 @@ impl Control {
             // RM-14 on the device lead, RM-15's origin bound (VE-2; N-P0-1).
             let lead = self.core.device_lead();
             let receipt = self.core.now();
-            let now = timeline::decided_at(receipt, clock.origin, lead);
-            let now_k = clock.at_or_after(now);
+            // The host path's decision instant, raised to the clock's origin less the lead (VE-2). A Replay booking is decided at its receipt instead (owner, 2026-12-09).
+            let host_decided = || timeline::decided_at(receipt, clock.origin, lead);
+            // RM-40: a Replay repeat's earliest start: the stream's Stop term, the device link's declared schedule, its own upload and the lead (the shared composition).
+            let floor = match replay {
+                Some(terms) => {
+                    let (stop, link) = (streams.stream(stream_key(Dir::Tx, k)).replay_stop, streams.replay.link_free_at(device));
+                    match super::replay::floor(&self.core, &terms, clock, len as u64, channels as u64, receipt, stop, link) {
+                        Ok(floor) => Some(floor),
+                        Err(ezsdr_radio::replay::FloorRefusal::NoUpload) => break 'section Err(Early::Reject(super::replay::tx::text::NO_UPLOAD.into())),
+                        Err(ezsdr_radio::replay::FloorRefusal::DoesNotFit) => break 'section Err(Early::Reject("UR-21: the repeat's earliest start does not fit the transmit clock".into())),
+                        Err(ezsdr_radio::replay::FloorRefusal::Ticks(never)) => match never {},
+                    }
+                }
+                None => None,
+            };
+            let order = floor.map(|_| streams.replay.reserve());
             // RM-37: a switch's boundary is not judged late at receipt: it is the first of its grid the device can still take (UR-38).
             // RM-15: an untimed burst's late policy is not consulted; it is placed (below).
             let decided = if switch || untimed {
                 Ok(LateOutcome::OnTime {})
+            } else if let Some(floor) = floor {
+                // RM-40: the target is judged against the unrounded floor, so a late burst reports the shortfall the device would feel.
+                let target = at.time_point.ticks_in(clock.domain);
+                match target {
+                    Ok(target) => {
+                        ezsdr_radio::replay::late_outcome(late_policy, target, floor.floor, clock.try_instant(target).unwrap_or(i64::MIN), |behind| self.core.late_by_in(self.core.root, behind))
+                    }
+                    Err(error) => Err(error),
+                }
             } else {
-                late_policy.decide(&self.core.clocks, at.time_point, TimePoint::new(clock.domain, now_k), Duration::new(ClockDomainId::HOST_MONOTONIC, DEVICE_LEAD_NS))
+                late_policy.decide(&self.core.clocks, at.time_point, TimePoint::new(clock.domain, clock.at_or_after(host_decided())), Duration::new(ClockDomainId::HOST_MONOTONIC, DEVICE_LEAD_NS))
             };
             let mut outcome = match decided {
                 Ok(outcome) => outcome,
@@ -564,7 +636,7 @@ impl Control {
                 }
             }
             let join_by = |e: i64| self.core.join_by(clock, e);
-            let ordinary = ordinary_k(now, lead, |t| clock.at_or_after(t), |k| clock.instant(k));
+            let ordinary = floor.map_or_else(|| ordinary_k(host_decided(), lead, |t| clock.at_or_after(t), |k| clock.instant(k)), |floor| floor.floor.k);
             let window = self.core.ticks(self.core.description.timing.tx_in_flight_ns);
             let horizon = handover_horizon(receipt, window, |t| clock.at_or_after(t));
             let refusal = {
@@ -667,12 +739,18 @@ impl Control {
                         target: at.time_point,
                         settings,
                         moved_from: None,
+                        order,
                     };
                     stream.book.play(repeat, id, start, len as i64);
                     stream.book.book(held, end.flatten());
                 }
                 refusal
             };
+            if let (None, Some(floor), Some(order)) = (refusal, floor, order) {
+                streams.replay.admit(order, device, k, start, &floor, receipt);
+                // The order joins the device's link queue in the same section as the ledger.
+                streams.replay.register(device, order);
+            }
             drop(streams);
             Ok(refusal)
         };
@@ -2186,7 +2264,7 @@ mod tests {
         let mut control = control(&core, &[]);
         let _drive = core.device.host().drive();
         for _ in 0..2 {
-            leaf.fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
+            leaf.fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None, reached: true });
         }
         control.check_device(0);
         assert!(!core.is_lost(), "one failed read is not a loss");
@@ -2413,7 +2491,7 @@ mod tests {
     fn ur_27_a_failed_reference_read_is_recorded_with_its_device() {
         // UR-27: a reference read that fails without a loss is recorded only, `ref_locked_failed {device, error}`, and the poll goes on to the device's time.
         let mut rig = poll_rig(&[true, true]);
-        rig.leaves[1].fail_next("ref_locked", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
+        rig.leaves[1].fail_next("ref_locked", DeviceError { lost: false, message: "a read failed".to_owned(), device: None, reached: true });
         for _ in 0..2 {
             rig.step(250);
         }
@@ -2429,7 +2507,7 @@ mod tests {
 
     /// `n` reads of `leaf`'s time that fail without a loss, then its reads succeed.
     fn fail_time_reads(leaf: &PollSpy, n: usize) {
-        (0..n).for_each(|_| leaf.fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None }));
+        (0..n).for_each(|_| leaf.fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None, reached: true }));
     }
 
     #[test]
@@ -2454,7 +2532,7 @@ mod tests {
 
         // Recovery: device 1's second read succeeds, and its failures start a new count after it.
         let mut rig = poll_rig(&[false, false]);
-        rig.leaves[1].fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
+        rig.leaves[1].fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None, reached: true });
         for _ in 0..12 {
             rig.step(250);
         }
@@ -2466,7 +2544,7 @@ mod tests {
         // UR-29: device 1 fails for 0.5 s (one read at 500 ms), succeeds at 1000 ms and fails again from 1500 ms: no loss for the second failing run's first second, and at 2500 ms (1.0 s since 1500 ms) the loss. One-line wrong
         // change: the count not reset by the device's own success (the loss at 1500 ms, 1.0 s after the first failure).
         let mut rig = poll_rig(&[false, false]);
-        rig.leaves[1].fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None });
+        rig.leaves[1].fail_next("time_now", DeviceError { lost: false, message: "a read failed".to_owned(), device: None, reached: true });
         for _ in 0..4 {
             rig.step(250);
         }
@@ -2560,7 +2638,7 @@ mod tests {
         rig.step(250);
         let first: Vec<String> = rig.reads().into_iter().map(|(_, line)| line).collect();
         assert_eq!(first, ["d0 ref_locked", "d0 time_now"], "the twin: device 0's turn");
-        rig.leaves[0].fail_next("time_now", crate::DeviceError { lost: true, message: "d0 link down".to_owned(), device: None });
+        rig.leaves[0].fail_next("time_now", crate::DeviceError { lost: true, message: "d0 link down".to_owned(), device: None, reached: true });
         assert!(rig.core.device.time_now_of(0).unwrap_err().lost, "owner A's call: the Bundle is closed, nothing is published");
         assert!(!rig.core.is_lost());
         let reads = rig.reads();

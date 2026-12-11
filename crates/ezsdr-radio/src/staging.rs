@@ -290,7 +290,7 @@ pub struct SwitchRecord {
 /// One receipt on a transmit stream's list, not yet read by the executor.
 enum Arrival<P> {
     Booking(P),
-    Halt(CancelReason),
+    Halt(CancelReason, Option<i64>),
 }
 
 /// What the executor reads next from a [`TxList`].
@@ -303,6 +303,8 @@ pub enum Read<P> {
         reason: CancelReason,
         /// The bookings read before the halt and not yet taken, by first sample.
         cancelled: BTreeMap<i64, P>,
+        /// The bound the receipt carries (a Replay Stop's `max(s, at) + W`), as the receipt wrote it: a later receipt never changes it.
+        bound: Option<i64>,
     },
 }
 
@@ -331,20 +333,25 @@ impl<P> TxList<P> {
 
     /// Receipt: a halt, in the critical section that decided it.
     pub fn halt(&mut self, reason: CancelReason) {
-        self.unread.push_back(Arrival::Halt(reason));
+        self.halt_bounded(reason, None);
+    }
+
+    /// Receipt: a halt that carries the bound its own decision wrote.
+    pub fn halt_bounded(&mut self, reason: CancelReason, bound: Option<i64>) {
+        self.unread.push_back(Arrival::Halt(reason, bound));
     }
 
     /// The executor: the oldest receipt it has not read.
     pub fn read(&mut self) -> Option<Read<P>> {
         Some(match self.unread.pop_front()? {
             Arrival::Booking(booking) => Read::Booking(booking),
-            Arrival::Halt(reason) => Read::Halt { reason, cancelled: std::mem::take(&mut self.held) },
+            Arrival::Halt(reason, bound) => Read::Halt { reason, cancelled: std::mem::take(&mut self.held), bound },
         })
     }
 
     /// Whether a halt waits to be read.
     pub fn halted(&self) -> bool {
-        self.unread.iter().any(|arrival| matches!(arrival, Arrival::Halt(_)))
+        self.unread.iter().any(|arrival| matches!(arrival, Arrival::Halt(..)))
     }
 
     /// Whether a receipt waits to be read.
@@ -958,9 +965,9 @@ impl<P: Booked, T: Copy> TxBook<P, T> {
     /// The executor reads the list's oldest receipt: a halt cancels what [`TxBook::cancel_all`] takes.
     pub fn read(&mut self) -> Option<Read<P>> {
         Some(match self.list.read()? {
-            Read::Halt { reason, mut cancelled } => {
+            Read::Halt { reason, mut cancelled, bound } => {
                 cancelled.append(&mut self.cancel_all());
-                Read::Halt { reason, cancelled }
+                Read::Halt { reason, cancelled, bound }
             }
             booking => booking,
         })

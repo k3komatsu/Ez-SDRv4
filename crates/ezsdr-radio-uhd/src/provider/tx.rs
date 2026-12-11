@@ -27,6 +27,15 @@ use crate::profile::DEVICE_LEAD_NS;
 use ezsdr_radio::timeline::{Channels, StreamKey};
 use ezsdr_radio::x3xx::PACKETS;
 
+/// A booking cancelled by a Stop or `Provider::stop` is a rejected command when the cancel reason reports one, else a note (UR-26); the host owner and the Replay owner say it the same way.
+pub(super) fn report_cancelled(core: &Core, reason: &str, cancel_reason: ezsdr_radio::CancelReason) {
+    if ezsdr_radio::cancellation_reports(cancel_reason) {
+        core.command_rejected(None, "tx_burst", reason);
+    } else {
+        core.reject_note(json!({ "kind": "tx_burst", "reason": reason }));
+    }
+}
+
 /// A burst uhd-control booked (UR-21).
 pub(crate) struct Held {
     pub k: i64,
@@ -45,6 +54,8 @@ pub(crate) struct Held {
     pub settings: Arc<ColdConfig>,
     /// A repeat switch the gap of the repeat it replaces moved (UR-22): the boundary it had before the first move. Its first send says it started late.
     pub moved_from: Option<i64>,
+    /// A Replay booking's order of receipt on its device's link (RM-40): the key of the link queue and of the admission ledger. `None` for a host booking.
+    pub order: Option<u64>,
 }
 
 impl ezsdr_radio::staging::Booked for Held {
@@ -330,7 +341,7 @@ impl Tx {
             match read {
                 None => break,
                 Some(Read::Booking(held)) => self.receive(held),
-                Some(Read::Halt { reason, cancelled }) => self.stop_now(reason, cancelled),
+                Some(Read::Halt { reason, cancelled, .. }) => self.stop_now(reason, cancelled),
             }
         }
     }
@@ -587,11 +598,7 @@ impl Tx {
         core.probe("tx_configure_before_mark", None);
         {
             let mut streams = lock(&core.streams);
-            match &result {
-                Ok(()) if !core.is_lost() => streams.record_configured(key, Some(generation)),
-                Ok(()) => {}
-                Err(_) => streams.record_configured(key, None),
-            }
+            streams.note_tx_configure(key, generation, &result, core.is_lost());
             streams.give_back(claim);
         }
         let refused = lock(&core.streams).stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost));
@@ -1307,11 +1314,7 @@ impl Tx {
     }
 
     fn report_cancelled_burst(&self, reason: &str, cancel_reason: ezsdr_radio::CancelReason) {
-        if ezsdr_radio::cancellation_reports(cancel_reason) {
-            self.core.command_rejected(None, "tx_burst", reason);
-        } else {
-            self.core.reject_note(json!({ "kind": "tx_burst", "reason": reason }));
-        }
+        report_cancelled(&self.core, reason, cancel_reason);
     }
 
     /// A halt read from the list (UR-23, UR-26): ends the open burst and cancels `cancelled`, the bookings read before it.
@@ -1646,6 +1649,7 @@ mod tests {
             target: TimePoint::new(clock.domain, k),
             settings: Arc::new(super::ColdConfig::new(BTreeMap::new())),
             moved_from: None,
+            order: None,
         }
     }
 
@@ -3937,7 +3941,7 @@ mod tests {
                 let clock = core.register(Dir::Tx, 200, 0).unwrap();
                 let (_to_tx, cmds) = std::sync::mpsc::channel();
                 let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
-                *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost, message: "controlled EOB failure".to_owned(), device: None });
+                *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost, message: "controlled EOB failure".to_owned(), device: None, reached: true });
                 tx.close_device_burst(tail, 100, clock, ezsdr_radio::staging::CLOSE_GAP);
                 assert_eq!(core.is_lost(), lost, "EOB failure must reach UR-29");
                 let emitted = events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
@@ -3999,7 +4003,7 @@ mod tests {
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(old), Channels::first(1));
         tx.chain().open_device_burst(0, 100, Some(Tail { samples: [[8192, 0]; TX_CHANNELS_MAX], channels: 1 }));
-        *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost: true, message: "controlled EOB loss at the cut".to_owned(), device: None });
+        *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost: true, message: "controlled EOB loss at the cut".to_owned(), device: None, reached: true });
         let before = device.calls().len();
         tx.end_clock();
         tx.reports(std::time::Duration::ZERO);
@@ -4017,7 +4021,7 @@ mod tests {
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
         tx.chain().open_device_burst(0, 100, None);
         hold(&tx, held(&clock, 3000, 10, LatePolicy::DropAndFlag));
-        *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost: true, message: "controlled EOB loss after underflow".to_owned(), device: None });
+        *device.eob_error.lock().unwrap() = Some(crate::device::DeviceError { lost: true, message: "controlled EOB loss after underflow".to_owned(), device: None, reached: true });
         let before = device.calls().len();
         tx.report(crate::device::TxReport { code: crate::device::TxCode::Underflow, tick: None, channel: 0 });
         assert!(core.is_lost());
@@ -4474,6 +4478,7 @@ mod tests {
             target: TimePoint::new(clock.domain, k),
             settings: Arc::new(super::ColdConfig::new(BTreeMap::new())),
             moved_from: None,
+            order: None,
         }
     }
 
@@ -6500,7 +6505,7 @@ mod tests {
     fn ur_23_p4_a_refused_priority_is_recorded_and_the_burst_still_goes_out() {
         // The real device maps a priority error to `lost: false`; a `lost: true` answer would close the Bundle (UR-29, #129) and the burst could not go out.
         let (core, device, spy, events) =
-            txp_owners(1, |spy| spy.refuse_priority(crate::DeviceError { lost: false, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None }, None));
+            txp_owners(1, |spy| spy.refuse_priority(crate::DeviceError { lost: false, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None, reached: true }, None));
         assert!(!core.is_lost(), "a refused priority is not a lost device");
         let rejected = lock(&core.rec).rejected.clone();
         let rows: Vec<_> = rejected.iter().filter(|row| row["call"] == "set_thread_priority").collect();

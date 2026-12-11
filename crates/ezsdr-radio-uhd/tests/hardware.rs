@@ -4561,3 +4561,73 @@ fn hw_8c_replay_info_matches_the_vocabulary() {
     let info = usrp().replay_open().expect("the block opens");
     replay_smoke::vocabulary_matches(&info).expect("the registers give the Vocabulary's plan");
 }
+
+// ---------------------------------------------------------------- 8c-2b-5: the Replay radio through the Module (UR-13, UR-21, UR-28)
+// Each body is `common::replay_run`'s, the function the FakeDevice rehearsals in `tests/fake.rs` call too. The TX tests transmit into the 30 dB loopback: the owner confirms the attenuator before every run
+// (bench.md): `hw_8c2b_repeat_stop_repeat`, `hw_8c2b_stop_bound_sweep`, `hw_8c2b_issue_lead` and `hw_8c2b_two_port_aligned` radiate. `hw_8c2b_arm_stop_free` books nothing, and `hw_8c2b_upload_only` and
+// the follow-up booking of a Stop test (booked half a second ahead and Stopped at once; `stop_once` asserts it was never issued) are Stopped before their issue edge and assert that nothing was issued, so none of the three radiates and they need
+// no attenuator check. The covered-window RF onset checks, the starvation stall and the dead-host test (a helper process stops the test's own) are the 8c-3 bench's (plan/phase8c/01-replay.md).
+
+/// The allowance the bench bodies add to the earliest start of a booking for its submit's latency, in root ticks: INFERRED (no bench measured the receipt's delay: uhd-control's 1 ms poll, the owner's wake and the
+/// Kernel's hand-over), 5 ms by default; `EZSDR_REPLAY_SUBMIT_LAG_MS` overrides it, and the bench record (`conditions.json`) states the value a session used. A value below the real latency gives a false failure
+/// (a TIME_ERROR on a booking at the earliest start), a value above it only a later start.
+fn submit_lag() -> i64 {
+    let ms_value = std::env::var("EZSDR_REPLAY_SUBMIT_LAG_MS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(5);
+    ms(ms_value)
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c2b_arm_stop_free() {
+    replay_run::arm_stop_free(&usrp).expect("a Replay radio arms, idles and ends cleanly");
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c2b_upload_only() {
+    // 16 Ki, 2 Mi and 64 Mi frames (64 KiB, 8 MiB and 256 MiB a port), one and two ports, NO RF: each repeat is booked a minute past the earliest start the shared rule gives (the measured upload on the
+    // profile's link, 1 GbE or 10 GbE, plus the issue lead), Stopped half a second after its declared upload, and the body fails if nothing guarantees the Stop comes first or if anything was issued.
+    for channels in [1, 2] {
+        for len in [16 << 10, 2 << 20, 64 << 20] {
+            replay_run::upload_only(&usrp, len, channels, replay_run::UPLOAD_ONLY_MARGIN_NS).unwrap_or_else(|why| panic!("{len} frames, {channels} port(s): {why}"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c2b_repeat_stop_repeat() {
+    // A Stop after the start and one between the issue and the start, at the three rates of the 2026-12-08 bench; repeat 2 at the shared earliest start plus the submit's latency (`submit_lag`); the
+    // one-sample-early negative is the rehearsal's.
+    for rate in [1e6, 10e6, 200e6] {
+        for stop_after in [ms(20), -ms(3)] {
+            if let Some(stopped) = replay_run::repeat_stop_repeat(&usrp, rate, submit_lag(), stop_after, 0).unwrap_or_else(|why| panic!("{rate} S/s, Stop {stop_after}: {why}")) {
+                stopped.verdict().unwrap_or_else(|why| panic!("{rate} S/s, Stop {stop_after}: {why}"));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c2b_stop_bound_sweep() {
+    let cells: Vec<(f64, usize)> = [1e6, 5e6, 10e6, 50e6, 200e6].into_iter().flat_map(|rate| [(rate, 1), (rate, 2)]).collect();
+    replay_run::stop_bound_sweep(&usrp, &cells, 10).expect("every Stop is by max(s, at) + W");
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c2b_issue_lead() {
+    // The earliest start the shared rule gives, plus `submit_lag` (INFERRED, 5 ms by default) for the submit's own latency, is issued on time; a one-sample-early start is the rehearsal's negative, not the bench's.
+    for rate in [1e6, 10e6, 50e6] {
+        for ports in [1, 2] {
+            replay_run::issue_lead(&usrp, rate, ports, submit_lag(), 0).unwrap_or_else(|why| panic!("{rate} S/s, {ports} port(s): {why}"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c2b_two_port_aligned() {
+    replay_run::two_port_aligned(&usrp, 1e6).expect("both ports' repeats end by the Stop's bound");
+}

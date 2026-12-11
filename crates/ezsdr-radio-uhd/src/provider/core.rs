@@ -294,6 +294,8 @@ pub(crate) struct Streams {
     /// Refusals decided under this lock, published by [`Core::release_streams`] once it is dropped (UR-25: no event under the line
     /// lock): the Action, its kind and the reason.
     refused: Vec<(Option<ActionId>, &'static str, String)>,
+    /// What `Control` admitted of the Replay bookings (RM-40): the declared link schedules and the bookings a Stop may cancel.
+    pub replay: super::replay::Admission,
 }
 
 impl Default for Streams {
@@ -315,6 +317,7 @@ impl Streams {
             stop: None,
             lost_at: None,
             refused: Vec::new(),
+            replay: Default::default(),
         }
     }
 }
@@ -403,6 +406,8 @@ pub(crate) struct StreamState {
     /// The transmit stream's book (RM-21): the record a receipt is judged by (never the hand-over state), the accepted bookings and halts
     /// in receipt order (UR-21, UR-26), the repeat a switch replaces (RM-37) and the device chain only the owner writes, under one lock.
     pub book: TxBook<Held, Tail>,
+    /// A Replay stream's last Stop that radiated (RM-21, RM-40): the Stop term the next booking's floor and a later Stop's bound are read from.
+    pub replay_stop: Option<ezsdr_radio::replay::ReplayStop>,
 }
 
 impl Default for StreamState {
@@ -417,6 +422,7 @@ impl Default for StreamState {
             delivered: None,
             clock: None,
             book: TxBook::new(Started::AtFirstIssue),
+            replay_stop: None,
         }
     }
 }
@@ -755,6 +761,16 @@ impl Streams {
         self.stream_mut(stream).configured = mark;
     }
 
+    /// The record of a transmit configure of value generation `generation` and its `result` (UR-36): marked when it succeeded on a device that is not lost, unknown when it failed, and left
+    /// alone when it succeeded on a lost one. The one place the host owner and the Replay owner both mark a configure.
+    pub fn note_tx_configure(&mut self, stream: StreamKey, generation: u64, result: &Result<(), DeviceError>, lost: bool) {
+        match result {
+            Ok(()) if !lost => self.record_configured(stream, Some(generation)),
+            Ok(()) => {}
+            Err(_) => self.record_configured(stream, None),
+        }
+    }
+
     /// A plan changed: a transmit clock whose segment the plan now cuts ends at the cut (RM-25,
     /// VH-2). uhd-tx reads the cut on its next turn (UR-25).
     pub fn changed(&mut self, core: &Core, stream: StreamKey, id: Option<ActionId>) {
@@ -825,6 +841,8 @@ pub(crate) struct Core {
     /// The description built from the binding's layout (RM-29).
     pub description: ezsdr_radio::channels::Description,
     pub block_len: usize,
+    /// The Replay blocks' report routers (UR-28): one per device, each with its own lock, drain, watch and stash (R3.1); read through `replay_block`.
+    replay_blocks: Vec<Mutex<super::replay::block::ReplayBlock>>,
     pub rec: Mutex<Records>,
     /// UR-22's `m` in nanoseconds: the profile's 10 ms unless a measurement Run replaced it (`UhdRadio::with_measurement_resume_margin`).
     resume_margin_ns: i64,
@@ -937,6 +955,7 @@ impl Core {
             links,
             links16,
             description,
+            replay_blocks: (0..device_count).map(|_| Mutex::new(Default::default())).collect(),
             rec: Mutex::new(Records::with_limit(record_rows)),
             resume_margin_ns,
             streams: Mutex::new(Streams::with_streams(rx_count, tx_count)),
@@ -1008,7 +1027,12 @@ impl Core {
 
     /// RM-14, UR-21: a span of `ticks` on `clock` as the host's late duration, the one rescale a late verdict and its record share (a ceiling when inexact).
     pub fn late_by(&self, clock: Clock, ticks: i64) -> Result<Duration, TimeError> {
-        match self.clocks.rescale(Duration::new(clock.domain, ticks), ClockDomainId::HOST_MONOTONIC)? {
+        self.late_by_in(clock.domain, ticks)
+    }
+
+    /// [`Core::late_by`] for a span of `ticks` of any clock domain (a Replay floor's shortfall is in root ticks).
+    pub fn late_by_in(&self, domain: ClockDomainId, ticks: i64) -> Result<Duration, TimeError> {
+        match self.clocks.rescale(Duration::new(domain, ticks), ClockDomainId::HOST_MONOTONIC)? {
             Rescaled::Exact { duration } => Ok(duration),
             Rescaled::Inexact { floor, .. } => floor.checked_add(Duration::new(ClockDomainId::HOST_MONOTONIC, 1)),
         }
@@ -1044,8 +1068,42 @@ impl Core {
         (ticks as i128 * 1_000_000_000 / self.mcr as i128) as i64
     }
 
+    /// Device `device`'s Replay block router (R3.1).
+    pub fn replay_block(&self, device: usize) -> &Mutex<super::replay::block::ReplayBlock> {
+        &self.replay_blocks[device]
+    }
+
+    /// A layout port whose Stop was never confirmed or that could not be cleared of an unfinished upload, on any device: it makes the whole radio unusable for Replay (UR-39, R5).
+    pub fn unusable_port(&self) -> Option<(usize, super::replay::block::Why)> {
+        self.replay_blocks().find_map(|block| lock(block).unusable_port())
+    }
+
+    /// Every device's Replay block router, in device order.
+    pub fn replay_blocks(&self) -> impl Iterator<Item = &Mutex<super::replay::block::ReplayBlock>> {
+        self.replay_blocks.iter()
+    }
+
+    /// The device and that device's own port of transmit channel `port` (the layout's position): a Replay port is the channel's number among the transmit channels of its device (UR-2, UR-13).
+    pub fn tx_place(&self, port: usize) -> (usize, usize) {
+        let device = |channel: &ezsdr_radio::channels::Channel| channel.element.map_or(0, |element| element.timekeeper as usize);
+        let tx = &self.description.tx;
+        let on = tx.get(port).map_or(0, device);
+        (on, tx[..port.min(tx.len())].iter().filter(|channel| device(channel) == on).count())
+    }
+
+    /// The transmit channels (layout positions) of device `device`, in order: its Replay ports 0, 1, ...
+    pub fn tx_ports_of(&self, device: usize) -> Vec<usize> {
+        (0..self.description.tx.len()).filter(|port| self.tx_place(*port).0 == device).collect()
+    }
+
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
+    }
+
+    /// A test's loss that the `Bundle` does not know: the flag alone, so that a call a Provider path makes after it is stopped by the Provider's own check and not by the Bundle's admission (UR-29).
+    #[cfg(test)]
+    pub(crate) fn set_lost_flag_only(&self) {
+        self.lost.swap(true, Ordering::AcqRel);
     }
 
     pub fn stat(&self, name: &'static str, n: i64) {
@@ -1065,6 +1123,12 @@ impl Core {
 
     pub fn reject_note(&self, row: Json) {
         lock(&self.rec).rejected.push(rejected_key(&row), row);
+    }
+
+    /// A Replay stream's row of `ezsdr.radio.uhd.replay` (UR-28d): its `row` names the kind the bound counts it under.
+    pub fn replay_row(&self, row: Json) {
+        let kind = row["row"].as_str().unwrap_or("other").to_owned();
+        lock(&self.rec).replay.push(records::RowKey::kind(kind), row);
     }
 
     /// An asynchronous report's row (UR-28); `booked_ack`: it acknowledges the end of a booked burst, which the bound never leaves out (UR-30).
@@ -1176,7 +1240,7 @@ impl Core {
     pub fn check_rates(&self, dir: Dir, chan: usize) -> Result<(), DeviceError> {
         self.probe("rates", None);
         if self.is_lost() {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned(), device: None });
+            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned(), device: None, reached: false });
         }
         let device = self.device.channel_device(dir, chan).unwrap_or(0);
         if let Some(outcome) = &lock(&self.rates)[device][dir as usize] {
@@ -1186,7 +1250,7 @@ impl Core {
         self.probe("rates_before_gate", None);
         let device_gate = self.lock_device_gate();
         if self.is_lost() {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned(), device: None });
+            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the rate comparison".to_owned(), device: None, reached: false });
         }
         // The outcome another owner stored while this one waited for the gate is the one every open sees: the set is read once.
         if let Some(outcome) = &lock(&self.rates)[device][dir as usize] {
@@ -1239,7 +1303,7 @@ impl Core {
             // UR-29: the device was lost between two channels of one configuration; the rest
             // is not applied (the owner's configure comes through here too).
             if self.is_lost() {
-                return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the next channel's apply".to_owned(), device: None });
+                return Err(DeviceError { lost: true, message: "UR-29: the device is lost before the next channel's apply".to_owned(), device: None, reached: false });
             }
             let applied = self.device.apply(dir, *chan, settings)?;
             let at = self.at(self.now());
@@ -1471,7 +1535,7 @@ impl Core {
     /// The loss or `Provider::stop` that ends a flush loop, with the texts of the open flush.
     fn t3_interrupted(&self) -> Result<(), DeviceError> {
         if self.is_lost() {
-            return Err(DeviceError { lost: true, message: "UR-29: device lost during TX open flush".to_owned(), device: None });
+            return Err(DeviceError { lost: true, message: "UR-29: device lost during TX open flush".to_owned(), device: None, reached: false });
         }
         if lock(&self.streams).stop.is_some() {
             return Err(DeviceError::failed("UR-25: Provider::stop during TX open flush"));
@@ -1544,7 +1608,7 @@ impl Core {
         }
         let device_gate = self.lock_device_gate();
         if self.is_lost() {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before opening a streamer".to_owned(), device: None });
+            return Err(DeviceError { lost: true, message: "UR-29: the device is lost before opening a streamer".to_owned(), device: None, reached: false });
         }
         let list = channel_list(set);
         let opened = match dir {
@@ -1731,7 +1795,7 @@ mod tests {
                 let result = match outcome {
                     0 => Ok(()),
                     1 => Err(DeviceError::failed("scripted refusal")),
-                    _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None }),
+                    _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None, reached: true }),
                 };
                 let actual = chain.begin_result(rx_segment(), 90, result);
                 match outcome {
@@ -1765,7 +1829,7 @@ mod tests {
                     match outcome {
                         0 => Ok(()),
                         1 => Err(DeviceError::failed("scripted refusal")),
-                        _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None }),
+                        _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None, reached: true }),
                     },
                 );
                 match outcome {
@@ -1806,7 +1870,7 @@ mod tests {
             let result = chain.stop_result(match outcome {
                 0 => Ok(()),
                 1 => Err(DeviceError::failed("scripted refusal")),
-                _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None }),
+                _ => Err(DeviceError { lost: true, message: "scripted loss".to_owned(), device: None, reached: true }),
             });
             let expected = match outcome {
                 0 => RxDevice::Off,
@@ -2356,7 +2420,7 @@ mod tests {
         reader.join().unwrap();
         // The refusal is the Provider's own (UR-29): the read never reached the Bundle, whose admission would also have refused it (#129).
         let error = result_rx.recv_timeout(Wall::from_secs(10)).unwrap().unwrap_err();
-        assert!(error.lost);
+        assert!(error.lost && !error.reached, "a refusal before any device call");
         assert_eq!(error.message, "UR-29: the device is lost before the rate comparison");
         assert_eq!(core.device.refusals(), 0, "the Bundle refused nothing: the read was stopped before it");
         assert!(!spy.log().iter().any(|call| call.starts_with("rates ")), "the rate read called a lost device: {:?}", spy.log());
@@ -2686,8 +2750,8 @@ mod tests {
         // Instance channel 1 is leaf 1's and channel 0 leaf 0's: stream 0 lives on leaf 1, stream 1 on leaf 0.
         bundle.rx_open(0, &[1]).unwrap();
         bundle.rx_open(1, &[0]).unwrap();
-        b.fail_next("rx_recv", DeviceError { lost: true, message: "UR-29: the receive failed".to_owned(), device: None });
-        a.fail_next("rx_start", DeviceError { lost: true, message: "UR-29: the start failed".to_owned(), device: None });
+        b.fail_next("rx_recv", DeviceError { lost: true, message: "UR-29: the receive failed".to_owned(), device: None, reached: true });
+        a.fail_next("rx_start", DeviceError { lost: true, message: "UR-29: the start failed".to_owned(), device: None, reached: true });
 
         let first = match bundle.rx_recv(0, 10, Wall::from_millis(1), false) {
             RxRecv::Failed(error) => error,
@@ -2726,7 +2790,7 @@ mod tests {
         let (core, _time, events) = crate::provider::test_support::rig_on_bundle(bundle.clone());
         bundle.rx_open(0, &[1]).unwrap();
         bundle.rx_open(1, &[0]).unwrap();
-        b.fail_next("rx_recv", DeviceError { lost: true, message: "UR-29: the receive failed".to_owned(), device: None });
+        b.fail_next("rx_recv", DeviceError { lost: true, message: "UR-29: the receive failed".to_owned(), device: None, reached: true });
         a.clear();
         let first = match bundle.rx_recv(0, 10, Wall::from_millis(1), false) {
             RxRecv::Failed(error) => error,

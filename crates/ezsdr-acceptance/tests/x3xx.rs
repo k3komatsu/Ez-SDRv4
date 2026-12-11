@@ -274,17 +274,19 @@ fn d3_the_two_providers_share_every_comparable_value() {
     }
 }
 
-/// `replay` is a selector key of the Vocabulary's layout reader (RM-28): MockRadio carries it since 8c-1c (MR-2, MR-43), the UHD Module not yet (8c-2b) and refuses it by name,
-/// as it refuses any key it does not read (UR-5). 8c-2b replaces the UHD half of this test.
+/// `replay` is a selector key of the Vocabulary's layout reader (RM-28) and both Providers take it (MR-2, MR-43; UR-5, the UHD Module since 8c-2b-5): over a device with a Replay block the two build from the
+/// same selector and give the same stream children. (A device without the block is refused later, at the arm, UR-2b; not at the build.)
 #[test]
-fn d3_the_uhd_module_refuses_the_replay_key_until_it_carries_it() {
+fn d3_both_providers_take_the_replay_key() {
     let elements = vec!["0:A:ubx:0".to_owned()];
     let mut selector = ezsdr_acceptance::layout::x3xx_selector(&elements, &elements);
     selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
-    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["UBX"], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
-    let uhd = UhdRadio::from_binding(&uhd_binding(selector.clone()), ezsdr_radio_uhd::Bundle::one(device)).err().expect("the UHD Module refuses `replay`");
-    assert!(uhd.to_string().contains("replay"), "{uhd}");
-    assert!(MockRadio::from_binding(&mock_binding(selector)).is_ok(), "MockRadio takes `replay`");
+    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["UBX"], replay: Some(ezsdr_radio_uhd::FakeReplayConfig::default()), ..FakeConfig::default() }))
+        as Arc<dyn ezsdr_radio_uhd::Device>;
+    let mock = MockRadio::from_binding(&mock_binding(selector.clone())).expect("MockRadio takes `replay`");
+    let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).expect("the UHD Module takes `replay`");
+    let children = |provider: &dyn Provider| provider.instance().tree.children.iter().map(|child| child.id.path().rsplit('/').take(2).collect::<Vec<_>>().join("/")).collect::<Vec<_>>();
+    assert_eq!(children(&mock), children(&uhd));
 }
 
 /// Stage 4a: one 10 GbE link carries 800 MB/s a direction on both Providers: one channel at 200 MS/s and two of 100 MS/s are admitted, and

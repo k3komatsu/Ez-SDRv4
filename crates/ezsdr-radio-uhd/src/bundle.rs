@@ -105,7 +105,10 @@ impl Bundle {
         }
         #[cfg(test)]
         self.refused.fetch_add(1, Ordering::SeqCst);
-        Err(self.cause.get().cloned().unwrap_or_else(|| DeviceError { lost: true, message: "UR-29: the device was lost before the call".to_owned(), device: None }))
+        Err(self.cause.get().cloned().map_or_else(
+            || DeviceError { lost: true, message: "UR-29: the device was lost before the call".to_owned(), device: None, reached: false },
+            |cause| DeviceError { reached: false, ..cause },
+        ))
     }
 
     /// How many calls admission has refused (tests).
@@ -488,47 +491,95 @@ impl Device for Bundle {
     }
 
     fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
-        self.replay("replay_open", |leaf| leaf.replay_open())
+        self.replay_open_of(self.only("replay_open")?)
     }
 
     fn replay_connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
-        self.replay("replay_connect", |leaf| leaf.replay_connect(link))
+        self.replay_connect_of(self.only("replay_connect")?, link)
     }
 
     fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
-        self.replay("replay_record", |leaf| leaf.replay_record(port, offset_bytes, bytes))
+        self.replay_record_of(self.only("replay_record")?, port, offset_bytes, bytes)
     }
 
     fn replay_send(&self, port: usize, samples: &[Iq], timeout: Duration) -> Result<usize, DeviceError> {
-        self.replay("replay_send", |leaf| leaf.replay_send(port, samples, timeout))
+        self.replay_send_of(self.only("replay_send")?, port, samples, timeout)
     }
 
     fn replay_fullness(&self, port: usize) -> Result<u64, DeviceError> {
-        self.replay("replay_fullness", |leaf| leaf.replay_fullness(port))
+        self.replay_fullness_of(self.only("replay_fullness")?, port)
     }
 
     fn replay_record_restart(&self, port: usize) -> Result<(), DeviceError> {
-        self.replay("replay_record_restart", |leaf| leaf.replay_record_restart(port))
+        self.replay_record_restart_of(self.only("replay_record_restart")?, port)
     }
 
     fn replay_play(&self, play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
-        self.replay("replay_play", |leaf| leaf.replay_play(play))
+        self.replay_play_of(self.only("replay_play")?, play)
     }
 
     fn replay_stop(&self, port: usize) -> Result<(), DeviceError> {
-        self.replay("replay_stop", |leaf| leaf.replay_stop(port))
+        self.replay_stop_of(self.only("replay_stop")?, port)
     }
 
     fn replay_poll(&self) -> Result<ReplayPoll, DeviceError> {
-        self.replay("replay_poll", |leaf| leaf.replay_poll())
+        self.replay_poll_of(self.only("replay_poll")?)
     }
 }
 
 impl Bundle {
-    /// A Replay call (UR-2b): the one leaf of a `Bundle` of one, as `only` names it, so the mapping refusal of several comes first as for the singular calls; the leaf's own answer is stamped and a loss latched by `call`.
-    fn replay<T>(&self, call: &str, f: impl FnOnce(&dyn Device) -> Result<T, DeviceError>) -> Result<T, DeviceError> {
-        let leaf = self.only(call)?;
-        self.call(leaf, f)
+    /// Device `i`'s Replay calls (UR-2b), as `serial_of` and `time_now_of` are: the leaf's own answer is stamped with `i` and a loss latched by `call`, which refuses a device no leaf is. A stream lives on one device
+    /// (RM-39), so the Provider names the device of its stream and the port is that device's own.
+    pub fn replay_open_of(&self, i: usize) -> Result<ReplayInfo, DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_open())
+    }
+
+    /// Connects Replay port `link.port` of device `i` (UR-13).
+    pub fn replay_connect_of(&self, i: usize, link: &ReplayLink) -> Result<(), DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_connect(link))
+    }
+
+    /// Begins a record on device `i`'s port (UR-13d).
+    pub fn replay_record_of(&self, i: usize, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_record(port, offset_bytes, bytes))
+    }
+
+    /// Sends samples into device `i`'s open record.
+    pub fn replay_send_of(&self, i: usize, port: usize, samples: &[Iq], timeout: Duration) -> Result<usize, DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_send(port, samples, timeout))
+    }
+
+    /// The bytes landed in device `i`'s port record.
+    pub fn replay_fullness_of(&self, i: usize, port: usize) -> Result<u64, DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_fullness(port))
+    }
+
+    /// Restarts device `i`'s port record.
+    pub fn replay_record_restart_of(&self, i: usize, port: usize) -> Result<(), DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_record_restart(port))
+    }
+
+    /// A play command on device `i`.
+    pub fn replay_play_of(&self, i: usize, play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_play(play))
+    }
+
+    /// A STOP of device `i`'s port.
+    pub fn replay_stop_of(&self, i: usize, port: usize) -> Result<(), DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_stop(port))
+    }
+
+    /// One drain of device `i`'s report queue.
+    pub fn replay_poll_of(&self, i: usize) -> Result<ReplayPoll, DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_poll())
+    }
+
+    /// A call on device `i`: the mapping refusal of a device no leaf is comes first, not lost and not counted as a refused call, as for the indexed calls of UR-2.
+    fn replay_call<T>(&self, i: usize, f: impl FnOnce(&dyn Device) -> Result<T, DeviceError>) -> Result<T, DeviceError> {
+        if i >= self.leaves.len() {
+            return Err(DeviceError::failed(format!("UR-2: no device {i} among the {} of this Bundle", self.leaves.len())));
+        }
+        self.call(i, f)
     }
 }
 
@@ -1112,7 +1163,7 @@ mod tests {
             // A fresh Bundle for each method: a lost answer closes admission (UR-29), so the next call on the same Bundle would be refused.
             let (spy, bundle, _clock) = solo("a");
             let lost = i % 2 == 0;
-            let error = DeviceError { lost, message: format!("{method} failed"), device: None };
+            let error = DeviceError { lost, message: format!("{method} failed"), device: None, reached: true };
             spy.clear();
             spy.fail_next(method, error.clone());
             let got = failing(&bundle, method, &samples).unwrap_err();
@@ -1126,12 +1177,12 @@ mod tests {
 
         // A leaf's own `device` is the Bundle's: the stamp wins.
         let (spy, bundle, _clock) = solo("a");
-        spy.fail_next("serial", DeviceError { lost: false, message: "nine".to_owned(), device: Some(9) });
+        spy.fail_next("serial", DeviceError { lost: false, message: "nine".to_owned(), device: Some(9), reached: true });
         assert_eq!(bundle.serial().unwrap_err().device, Some(0));
 
         // A `rx_recv` failure is an `RxRecv::Failed` with the stamp; a non-failure passes through as it is.
         let (spy, bundle, _clock) = solo("a");
-        spy.fail_next("rx_recv", DeviceError { lost: true, message: "rx_recv failed".to_owned(), device: None });
+        spy.fail_next("rx_recv", DeviceError { lost: true, message: "rx_recv failed".to_owned(), device: None, reached: true });
         match bundle.rx_recv(5, 10, Duration::from_millis(1), false) {
             RxRecv::Failed(error) => {
                 assert_eq!(error.device, Some(0));
@@ -1496,12 +1547,12 @@ mod tests {
         let (a, b, bundle) = two();
         bundle.rx_open(5, &[1]).unwrap();
         bundle.rx_open(7, &[0]).unwrap();
-        b.fail_next("rx_start", DeviceError { lost: true, message: "b's start".to_owned(), device: None });
+        b.fail_next("rx_start", DeviceError { lost: true, message: "b's start".to_owned(), device: None, reached: true });
         let error = bundle.rx_start(5, 1).unwrap_err();
         assert_eq!(error.device, Some(1));
         assert_eq!(error.message, "b's start");
         a.clear();
-        a.fail_next("rx_start", DeviceError { lost: true, message: "a's start".to_owned(), device: None });
+        a.fail_next("rx_start", DeviceError { lost: true, message: "a's start".to_owned(), device: None, reached: true });
         let error = bundle.rx_start(7, 1).unwrap_err();
         assert_eq!((error.lost, error.device, error.message.as_str()), (true, Some(1), "b's start"), "refused with the first answer, not leaf a's");
         quiet(&a);
@@ -1529,7 +1580,7 @@ mod tests {
     fn bundle_reads_no_channel_count_before_a_call_so_a_lost_leaf_answers_its_own() {
         // UR-29: a device that is gone answers its channel count with 0 (`UhdDevice::channels` ignores the return code). A call that read the count first would refuse with
         // "no channel" and a plain failure; it must reach the leaf, whose own error says `lost`.
-        let gone = || DeviceError { lost: true, message: "the link is gone".to_owned(), device: None };
+        let gone = || DeviceError { lost: true, message: "the link is gone".to_owned(), device: None, reached: true };
         for (method, line) in [("apply", format!("apply Tx 1 {:?}", Settings::default())), ("rates", "rates Tx 1".to_owned()), ("front_end", "front_end Tx 1".to_owned())] {
             // A fresh Bundle for each: a lost answer closes admission (UR-29).
             let (spy, bundle, _) = solo("a");
@@ -1555,7 +1606,7 @@ mod tests {
         spy.set_channels(Dir::Rx, 2);
         assert_eq!(bundle.channels(Dir::Rx).unwrap(), 1, "no read until the spec is set");
         bundle.front_end(Dir::Rx, 1).unwrap_err();
-        spy.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        spy.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
         bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap_err();
         assert_eq!(bundle.channels(Dir::Rx).unwrap(), 1, "a refused spec changes nothing");
         bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap();
@@ -1669,11 +1720,11 @@ mod tests {
         quiet(&a);
         assert_eq!((b.channel_reads(), a.channel_reads()), (3, 2), "device 1's count is read again (after the two of the construction); device 0's is not");
         assert_eq!(bundle.channels(Dir::Tx).unwrap(), 1 + 4, "device 1's new count, device 0's old one");
-        b.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        b.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
         let error = bundle.set_subdev_spec_of(1, Dir::Rx, "A:0").unwrap_err();
         assert_eq!((error.message.as_str(), error.device), ("refused", Some(1)));
         assert_eq!(bundle.channels(Dir::Rx).unwrap(), 3, "a refused spec changes no count");
-        a.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        a.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
         assert_eq!(bundle.set_subdev_spec_of(0, Dir::Rx, "A:0").unwrap_err().device, Some(0));
         assert!(bundle.set_subdev_spec(Dir::Rx, "A:0").unwrap_err().message.contains("needs a device to ask"));
     }
@@ -1684,7 +1735,7 @@ mod tests {
         let clock = HostClock::manual();
         let a = RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
         let b = RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
-        b.fail_next("channels", DeviceError { lost: true, message: "b's count".to_owned(), device: None });
+        b.fail_next("channels", DeviceError { lost: true, message: "b's count".to_owned(), device: None, reached: true });
         let Err(error) = Bundle::new(vec![a, b]) else { panic!("a failed count read refuses the construction") };
         assert!(error.lost, "the leaf's own error: {error:?}");
         assert_eq!(error.device, Some(1), "the leaf that failed is named");
@@ -1698,7 +1749,7 @@ mod tests {
         let build = |lost: bool| {
             let a = RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
             let b = RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
-            b.fail_next("channels", DeviceError { lost, message: "b's count".to_owned(), device: None });
+            b.fail_next("channels", DeviceError { lost, message: "b's count".to_owned(), device: None, reached: true });
             assert!(Bundle::new(vec![a.clone(), b.clone()]).is_err());
             (a, b)
         };
@@ -1721,14 +1772,14 @@ mod tests {
         let marks = |spy: &Arc<RecSpy>| spy.log().iter().filter(|line| *line == "mark_lost").count();
         let (a, b) = build();
         let bundle = Bundle::new(vec![a.clone(), b.clone()]).unwrap();
-        b.fail_next("front_end", DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        b.fail_next("front_end", DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
         bundle.front_end(Dir::Rx, 1).unwrap_err();
         assert_eq!((marks(&a), marks(&b)), (0, 0), "a failure that is not a loss marks nothing");
-        b.fail_next("front_end", DeviceError { lost: true, message: "gone".to_owned(), device: None });
+        b.fail_next("front_end", DeviceError { lost: true, message: "gone".to_owned(), device: None, reached: true });
         bundle.front_end(Dir::Rx, 1).unwrap_err();
         assert_eq!((marks(&a), marks(&b)), (1, 1), "every leaf is marked by one leaf's loss");
         // A closed Bundle refuses the next call (UR-29), so a second lost answer never comes: the second marking is an explicit one, and marks nothing again.
-        a.fail_next("rates", DeviceError { lost: true, message: "gone too".to_owned(), device: None });
+        a.fail_next("rates", DeviceError { lost: true, message: "gone too".to_owned(), device: None, reached: true });
         let error = bundle.rates(Dir::Rx, 0).unwrap_err();
         assert!(error.lost && error.message == "gone", "refused with the first answer: {error:?}");
         assert!(!a.log().iter().any(|line| line.starts_with("rates")), "the refused call did not reach the leaf: {:?}", a.log());
@@ -1736,7 +1787,7 @@ mod tests {
         assert_eq!((marks(&a), marks(&b)), (1, 1), "the second marking marks nothing again");
         // A lost `set_subdev_spec` of a Bundle of one: the Provider's construction refuses on it and drops the Bundle.
         let (spy, solo_bundle, _) = solo("c");
-        spy.fail_next("set_subdev_spec", DeviceError { lost: true, message: "gone".to_owned(), device: None });
+        spy.fail_next("set_subdev_spec", DeviceError { lost: true, message: "gone".to_owned(), device: None, reached: true });
         solo_bundle.set_subdev_spec(Dir::Rx, "A:0").unwrap_err();
         assert_eq!(marks(&spy), 1);
         assert!(!spy.log().iter().any(|line| line.contains("close")), "nothing is closed: {:?}", spy.log());
@@ -1747,7 +1798,7 @@ mod tests {
         // UR-2: the re-read after a `set_subdev_spec` that went through returns a failure as the leaf's error; the cached count is not replaced by it.
         let (spy, bundle, _) = solo("a");
         spy.set_channels(Dir::Rx, 2);
-        spy.fail_next("channels", DeviceError { lost: true, message: "gone".to_owned(), device: None });
+        spy.fail_next("channels", DeviceError { lost: true, message: "gone".to_owned(), device: None, reached: true });
         let error = bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap_err();
         assert!(error.lost, "{error:?}");
         assert_eq!(error.device, Some(0));
@@ -1760,7 +1811,7 @@ mod tests {
         // A failure that is not a loss: the old count stays and the next read is taken.
         let (spy, bundle, _) = solo("b");
         spy.set_channels(Dir::Rx, 2);
-        spy.fail_next("channels", DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        spy.fail_next("channels", DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
         assert!(!bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap_err().lost);
         assert_eq!(bundle.channels(Dir::Rx).unwrap(), 1, "a failed read caches nothing");
         bundle.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap();
@@ -1823,17 +1874,17 @@ mod tests {
         };
         for method in ["set_sources", "serial", "time_now", "time_last_pps", "set_time_next_pps", "set_time_now"] {
             for (i, spy) in [(0, &a), (1, &b)] {
-                spy.fail_next(method, DeviceError { lost: false, message: "refused".to_owned(), device: None });
+                spy.fail_next(method, DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
                 let error = run(method, i).unwrap_err();
                 assert_eq!((error.lost, error.device), (false, Some(i)), "{method} on device {i}: the error carries the device it came from");
             }
         }
         assert_eq!((marks(&a), marks(&b)), (0, 0), "a failure that is not a loss marks nothing");
-        b.fail_next("time_last_pps", DeviceError { lost: true, message: "gone".to_owned(), device: None });
+        b.fail_next("time_last_pps", DeviceError { lost: true, message: "gone".to_owned(), device: None, reached: true });
         let error = bundle.time_last_pps_of(1).unwrap_err();
         assert_eq!((error.lost, error.device), (true, Some(1)));
         assert_eq!((marks(&a), marks(&b)), (1, 1), "one device's loss marks every device");
-        a.fail_next("set_time_next_pps", DeviceError { lost: true, message: "gone too".to_owned(), device: None });
+        a.fail_next("set_time_next_pps", DeviceError { lost: true, message: "gone too".to_owned(), device: None, reached: true });
         let before = a.log();
         let error = bundle.set_time_next_pps_of(0, 1).unwrap_err();
         assert_eq!((error.lost, error.device, error.message.as_str()), (true, Some(1), "gone"), "refused with the first answer");
@@ -1865,7 +1916,7 @@ mod tests {
         bundle.raise_thread_priority().unwrap();
         only(&a, "raise_thread_priority");
         quiet(&b);
-        a.fail_next("raise_thread_priority", DeviceError { lost: false, message: "no priority".to_owned(), device: None });
+        a.fail_next("raise_thread_priority", DeviceError { lost: false, message: "no priority".to_owned(), device: None, reached: true });
         assert_eq!(bundle.raise_thread_priority().unwrap_err().device, Some(0), "the call is device 0's");
 
         let alone = RecSpy::new("alone", clock.clone(), 200_000_000, Fidelity::NONE, 1, 1);
@@ -1912,7 +1963,7 @@ mod tests {
         let (spy, bundle, _) = solo("a");
         bundle.rx_open(5, &[0]).unwrap();
         bundle.tx_open(3, &[0]).unwrap();
-        spy.fail_next("serial", DeviceError { lost: true, message: "gone".to_owned(), device: None });
+        spy.fail_next("serial", DeviceError { lost: true, message: "gone".to_owned(), device: None, reached: true });
         assert_eq!(bundle.serial().unwrap_err().message, "gone");
         spy.clear();
         (spy, bundle)
@@ -1922,7 +1973,7 @@ mod tests {
     fn bundle_a_refused_call_returns_the_first_lost_answer() {
         // UR-29: after the first lost answer every call is refused with that answer's device and message, whichever leaf the call names, and no leaf is called; a later `mark_lost` changes neither.
         let (a, b, bundle) = two();
-        b.fail_next("time_now", DeviceError { lost: true, message: "link down".to_owned(), device: None });
+        b.fail_next("time_now", DeviceError { lost: true, message: "link down".to_owned(), device: None, reached: true });
         let first = bundle.time_now_of(1).unwrap_err();
         assert_eq!((first.lost, first.device, first.message.as_str()), (true, Some(1), "link down"));
         let marks = |spy: &Arc<RecSpy>| spy.log().iter().filter(|line| *line == "mark_lost").count();
@@ -1948,7 +1999,7 @@ mod tests {
         bundle.mark_lost();
         a.clear();
         let error = bundle.time_now_of(0).unwrap_err();
-        assert_eq!((error.lost, error.device, error.message.as_str()), (true, None, "UR-29: the device was lost before the call"));
+        assert_eq!((error.lost, error.device, error.message.as_str(), error.reached), (true, None, "UR-29: the device was lost before the call", false));
         assert_eq!(a.log(), Vec::<String>::new());
         // `close_admission` alone (what Core calls under its stream lock) refuses as well and calls no leaf.
         let (a, _b, bundle) = two();
@@ -1964,7 +2015,7 @@ mod tests {
         // stamping thread) is refused with the answer and reaches no leaf.
         let (a, b, bundle) = two();
         let bundle = Arc::new(bundle);
-        b.fail_next("time_now", DeviceError { lost: true, message: "link down".to_owned(), device: None });
+        b.fail_next("time_now", DeviceError { lost: true, message: "link down".to_owned(), device: None, reached: true });
         let during = Arc::new(Mutex::new(None));
         {
             let (bundle, during) = (Arc::downgrade(&bundle), during.clone());
@@ -1991,7 +2042,7 @@ mod tests {
                 bundle.close_admission();
             }
         });
-        spy.fail_next("time_now", DeviceError { lost: true, message: "in flight".to_owned(), device: None });
+        spy.fail_next("time_now", DeviceError { lost: true, message: "in flight".to_owned(), device: None, reached: true });
         assert_eq!(bundle.time_now_of(0).unwrap_err().message, "in flight", "the admitted call ran to its end");
         let error = bundle.serial_of(0).unwrap_err();
         assert_eq!((error.lost, error.device, error.message.as_str()), (true, Some(0), "in flight"));
@@ -2010,7 +2061,7 @@ mod tests {
                 bundle.cause.get_or_init(|| {
                     inside.send(()).unwrap();
                     let _ = held.recv();
-                    DeviceError { lost: true, message: "late cause".to_owned(), device: Some(0) }
+                    DeviceError { lost: true, message: "late cause".to_owned(), device: Some(0), reached: true }
                 });
             })
         };
@@ -2046,7 +2097,7 @@ mod tests {
     fn bundle_a_failure_that_is_not_a_loss_closes_nothing_and_the_next_call_is_made() {
         // UR-29, UR-27: only `lost: true` closes the Bundle; a read that fails otherwise is followed by one that is made (the 1 s rule needs it).
         let (spy, bundle, _) = solo("a");
-        spy.fail_next("time_now", DeviceError { lost: false, message: "late".to_owned(), device: None });
+        spy.fail_next("time_now", DeviceError { lost: false, message: "late".to_owned(), device: None, reached: true });
         assert!(!bundle.time_now_of(0).unwrap_err().lost);
         spy.set_now(9);
         assert_eq!(bundle.time_now_of(0), Ok(9));
@@ -2246,7 +2297,7 @@ mod tests {
         for (method, line, call) in replay_calls() {
             let (spy, bundle, _clock) = solo("a");
             spy.clear();
-            spy.fail_next(method, DeviceError { lost: true, message: format!("{method} gone"), device: None });
+            spy.fail_next(method, DeviceError { lost: true, message: format!("{method} gone"), device: None, reached: true });
             let got = call(&bundle).unwrap_err();
             assert_eq!((got.lost, got.device, got.message.as_str()), (true, Some(0), format!("{method} gone").as_str()), "{method}");
             assert_eq!(spy.log(), vec![line, "mark_lost".to_owned()], "{method}: one call, then the mark");
@@ -2257,6 +2308,66 @@ mod tests {
             }
             quiet(&spy);
         }
+    }
+
+    type ReplayCallOf = Box<dyn Fn(&Bundle, usize) -> Result<(), DeviceError>>;
+
+    /// The nine Replay methods as calls on device `i` of a `Bundle`, each with the line a leaf logs for it.
+    fn replay_calls_of() -> Vec<(&'static str, String, ReplayCallOf)> {
+        let link = ReplayLink { port: 0, slot: 1, tx_channel: 1 };
+        let play = ReplayPlay { port: 1, offset_bytes: 8, buffer_bytes: 16, num_samps: 4, at: Some(9), eob: false };
+        let wait = Duration::from_millis(5);
+        vec![
+            ("replay_open", "replay_open".to_owned(), Box::new(|b: &Bundle, i| b.replay_open_of(i).map(|_| ()))),
+            ("replay_connect", format!("replay_connect {link:?}"), Box::new(move |b: &Bundle, i| b.replay_connect_of(i, &link))),
+            ("replay_record", "replay_record 1 8 16".to_owned(), Box::new(|b: &Bundle, i| b.replay_record_of(i, 1, 8, 16))),
+            ("replay_send", format!("replay_send 1 1 {wait:?}"), Box::new(move |b: &Bundle, i| b.replay_send_of(i, 1, &[[1, 2]], wait).map(|_| ()))),
+            ("replay_fullness", "replay_fullness 1".to_owned(), Box::new(|b: &Bundle, i| b.replay_fullness_of(i, 1).map(|_| ()))),
+            ("replay_record_restart", "replay_record_restart 1".to_owned(), Box::new(|b: &Bundle, i| b.replay_record_restart_of(i, 1))),
+            ("replay_play", format!("replay_play {play:?}"), Box::new(move |b: &Bundle, i| b.replay_play_of(i, &play).map(|_| ()))),
+            ("replay_stop", "replay_stop 1".to_owned(), Box::new(|b: &Bundle, i| b.replay_stop_of(i, 1))),
+            ("replay_poll", "replay_poll".to_owned(), Box::new(|b: &Bundle, i| b.replay_poll_of(i).map(|_| ()))),
+        ]
+    }
+
+    #[test]
+    fn rp2b_md01_each_replay_call_of_a_device_reaches_exactly_its_leaf_with_the_local_port() {
+        // R3.1: `replay_*_of(i, ..)` is the leaf `i`'s call with the arguments given (the device's own port), once, and no other leaf sees it; the singular calls stay refused on a Bundle of two (rp2_16_bundle_of_two_*).
+        for device in [0usize, 1] {
+            for (method, line, call) in replay_calls_of() {
+                let (a, b, bundle) = two();
+                a.clear();
+                b.clear();
+                call(&bundle, device).unwrap_or_else(|e| panic!("{method} on device {device}: {e:?}"));
+                let (own, other) = if device == 0 { (&a, &b) } else { (&b, &a) };
+                only(own, &line);
+                quiet(other);
+            }
+        }
+        let (_, _, bundle) = two();
+        let error = bundle.replay_open().unwrap_err();
+        assert!(!error.lost && error.message.contains("needs a device to ask"), "{error:?}");
+    }
+
+    #[test]
+    fn rp2b_md02_a_device_no_leaf_has_is_refused_without_a_leaf_call_or_a_loss() {
+        let (a, b, bundle) = two();
+        a.clear();
+        b.clear();
+        for (method, _, call) in replay_calls_of() {
+            let error = call(&bundle, 2).unwrap_err();
+            assert!(!error.lost && error.message.contains("no device 2"), "{method}: {error:?}");
+        }
+        quiet(&a);
+        quiet(&b);
+        assert_eq!(bundle.refusals(), 0, "the mapping refusal, not admission's");
+        // A loss on one leaf closes admission for every leaf (UR-29): the other's call is then refused with the loss, and reaches no leaf.
+        b.fail_next("replay_stop", DeviceError { lost: true, message: "gone".to_owned(), device: None, reached: true });
+        assert!(bundle.replay_stop_of(1, 0).unwrap_err().lost);
+        a.clear();
+        let refused = bundle.replay_stop_of(0, 0).unwrap_err();
+        assert!(refused.lost && refused.message == "gone", "{refused:?}");
+        quiet(&a);
     }
 
     #[test]
@@ -2287,7 +2398,7 @@ mod tests {
         for (method, line, call) in replay_calls() {
             let (spy, bundle, _clock) = solo("a");
             spy.clear();
-            spy.fail_next(method, DeviceError { lost: false, message: "plain".to_owned(), device: None });
+            spy.fail_next(method, DeviceError { lost: false, message: "plain".to_owned(), device: None, reached: true });
             let got = call(&bundle).unwrap_err();
             assert_eq!((got.lost, got.device), (false, Some(0)), "{method}");
             assert_eq!(spy.log(), vec![line.clone()], "{method}: no mark_lost");

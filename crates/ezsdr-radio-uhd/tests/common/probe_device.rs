@@ -688,7 +688,7 @@ impl Device for ProbeDevice {
         let before = self.host_ns();
         let packet_samples = self.inner.rx_packet_samples(stream);
         let mut result = if self.rx_blocks_returned.load(Ordering::Acquire) >= self.rx_lost_after.load(Ordering::Acquire) {
-            RxRecv::Failed(DeviceError { lost: true, message: "probe: the device is gone".to_owned(), device: None })
+            RxRecv::Failed(DeviceError { lost: true, message: "probe: the device is gone".to_owned(), device: None, reached: true })
         } else {
             self.inner.rx_recv(stream, n, timeout, one_packet)
         };

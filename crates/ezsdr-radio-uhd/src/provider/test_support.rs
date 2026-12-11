@@ -1,7 +1,7 @@
 //! A controlled Provider clock for command-order tests without host deadlines.
 use super::core::{Core, DEFAULT_RECORD_ROWS};
 use crate::bundle::Bundle;
-use crate::device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, Iq, RxRecv, Settings, TxReport};
+use crate::device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, Iq, RxRecv, Settings, TxCode, TxReport};
 use crate::host::{ClockMode, HostClock};
 use crate::profile::RESUME_MARGIN_NS;
 use ezsdr_kernel::event::{ActionId, Event, EventCollector, EventHandle, EventSink, EventSource, Target};
@@ -155,6 +155,16 @@ pub(super) fn rig_with_views(
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
     let (core, time, events) = rig_on_bundle_views(Bundle::one(device.clone()), vec![links], vec![links16], default_description(2_000));
     (core, device, time, events)
+}
+
+/// A rig on a ready `Bundle` with the inputs and the description of a Replay rig (several devices, R3.1).
+pub(super) fn rig_on_bundle_inputs(
+    bundle: Arc<Bundle>,
+    links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
+    inputs: BTreeMap<ContentHash, Arc<[u8]>>,
+    description: ezsdr_radio::channels::Description,
+) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
+    rig_on_bundle_description(bundle, links, Vec::new(), inputs, description, RESUME_MARGIN_NS, |collector| collector)
 }
 
 fn rig_on_bundle_description(
@@ -975,7 +985,7 @@ impl Device for ApplyFails {
         self.attempts.lock().unwrap().push((dir, chan));
         if dir == self.dir && self.chan.is_none_or(|want| want == chan) && !self.fired.swap(true, Ordering::SeqCst) {
             return if self.lost {
-                Err(DeviceError { lost: true, message: "test: scripted loss on an apply".to_owned(), device: None })
+                Err(DeviceError { lost: true, message: "test: scripted loss on an apply".to_owned(), device: None, reached: true })
             } else {
                 Err(DeviceError::failed("test: scripted refusal of an apply"))
             };
@@ -1470,6 +1480,353 @@ pub(super) fn assert_one_device_lost(core: &Core, events: &EventCollector, named
     assert_eq!(rows[0]["device"], serde_json::json!(device), "{rows:?}");
     let prefix = device.map_or_else(|| "device unknown: ".to_owned(), |i| format!("device {i}: "));
     assert_eq!(named, format!("{prefix}{}", rows[0]["message"].as_str().unwrap()), "the row's message is the event's without the name");
+}
+
+/// A hook run inside the next call of a name (`ReplaySpy::on_call`).
+type CallHook = Box<dyn FnOnce() + Send>;
+
+/// W1 (8c-2b): a `Device` decorator over a `FakeDevice` that forwards every call and keeps **one ordered log** for both APIs (the C API's opens and the nine Replay calls), the arguments of the Replay
+/// calls included, so that a test sees what was submitted and in which order across the two (the Fake's own log is what the device did). A scripted refusal fails the `n`th call of a name once without
+/// a loss (`fail_nth`). `on_call` runs a hook inside the next call of a name, and `stop_before` holds it at a gate.
+pub(super) struct ReplaySpy {
+    pub inner: Arc<FakeDevice>,
+    log: Mutex<Vec<String>>,
+    fails: Mutex<Vec<(&'static str, usize)>>,
+    lost_fails: Mutex<Vec<(&'static str, usize)>>,
+    unreached_fails: Mutex<Vec<(&'static str, usize)>>,
+    always: Mutex<Vec<&'static str>>,
+    seen: Mutex<BTreeMap<&'static str, usize>>,
+    hooks: Mutex<BTreeMap<&'static str, CallHook>>,
+    overflow_poll: std::sync::atomic::AtomicBool,
+    /// The next poll is padded with idle reports up to this many (0: not padded).
+    pad_poll: std::sync::atomic::AtomicUsize,
+    fullness_short: std::sync::atomic::AtomicU64,
+    withheld_acks: std::sync::atomic::AtomicBool,
+    withheld_underflows: std::sync::atomic::AtomicBool,
+    marks: std::sync::atomic::AtomicUsize,
+    /// Once marked lost, a Replay call answers lost before the device is called, as a `UhdDevice`'s own check under its lock does (UR-29).
+    refuse_marked: AtomicBool,
+}
+
+impl ReplaySpy {
+    pub fn new(inner: Arc<FakeDevice>) -> ReplaySpy {
+        ReplaySpy {
+            inner,
+            log: Mutex::new(Vec::new()),
+            fails: Mutex::new(Vec::new()),
+            lost_fails: Mutex::new(Vec::new()),
+            unreached_fails: Mutex::new(Vec::new()),
+            always: Mutex::new(Vec::new()),
+            seen: Mutex::new(BTreeMap::new()),
+            hooks: Mutex::new(BTreeMap::new()),
+            overflow_poll: AtomicBool::new(false),
+            pad_poll: std::sync::atomic::AtomicUsize::new(0),
+            fullness_short: AtomicU64::new(0),
+            withheld_acks: AtomicBool::new(false),
+            withheld_underflows: AtomicBool::new(false),
+            marks: std::sync::atomic::AtomicUsize::new(0),
+            refuse_marked: AtomicBool::new(false),
+        }
+    }
+
+    /// From now on a call made after `mark_lost` is refused as a lost device's own pre-call check refuses it (`reached: false`).
+    pub fn refuse_when_marked(&self) {
+        self.refuse_marked.store(true, Ordering::SeqCst);
+    }
+
+    /// Every logged call, oldest first: its name and, for a Replay call, its arguments.
+    pub fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// The names of the logged calls, oldest first.
+    pub fn names(&self) -> Vec<String> {
+        self.log().into_iter().map(|line| line.split(' ').next().unwrap_or_default().to_owned()).collect()
+    }
+
+    /// The log lines of the calls of `name`, oldest first.
+    pub fn lines_of(&self, name: &str) -> Vec<String> {
+        self.log().into_iter().filter(|line| line.split(' ').next() == Some(name)).collect()
+    }
+
+    /// How many calls of `name` were made.
+    pub fn count(&self, name: &str) -> usize {
+        self.names().iter().filter(|n| *n == name).count()
+    }
+
+    /// The `n`th (0-based) call of `name` is refused once, not as a loss.
+    pub fn fail_nth(&self, name: &'static str, n: usize) {
+        self.fails.lock().unwrap().push((name, n));
+    }
+
+    /// The call of `name` that is `skip` calls after the next one is refused once, not as a loss (`skip` 0: the next call).
+    pub fn fail_after(&self, name: &'static str, skip: usize) {
+        let seen = self.seen.lock().unwrap().get(name).copied().unwrap_or(0);
+        self.fails.lock().unwrap().push((name, seen + skip));
+    }
+
+    /// The call of `name` that is `skip` calls after the next one is refused once before it is made (not a loss, `reached: false`: nothing went to the device).
+    pub fn fail_unreached_after(&self, name: &'static str, skip: usize) {
+        let seen = self.seen.lock().unwrap().get(name).copied().unwrap_or(0);
+        self.unreached_fails.lock().unwrap().push((name, seen + skip));
+    }
+
+    /// The call of `name` that is `skip` calls after the next one answers a loss once.
+    pub fn lose_after(&self, name: &'static str, skip: usize) {
+        let seen = self.seen.lock().unwrap().get(name).copied().unwrap_or(0);
+        self.lost_fails.lock().unwrap().push((name, seen + skip));
+    }
+
+    /// Every call of `name` from now on is refused, not as a loss.
+    pub fn fail_always(&self, name: &'static str) {
+        self.always.lock().unwrap().push(name);
+    }
+
+    /// Runs `hook` inside the next call of `name`, before it reaches the device (a clock advance, a gate): the one per-call hook of W1.
+    pub fn on_call(&self, name: &'static str, hook: impl FnOnce() + Send + 'static) {
+        self.hooks.lock().unwrap().insert(name, Box::new(hook));
+    }
+
+    /// Holds the next call of `name` before it reaches the device until the returned gate is released.
+    pub fn stop_before(&self, name: &'static str) -> Gate {
+        let (gate, hold) = gate();
+        self.on_call(name, move || {
+            let _ = hold.reached.send(());
+            let _ = hold.release.recv();
+        });
+        gate
+    }
+
+    /// Every `replay_fullness` answers `bytes` less than the device (an upload that never lands in full).
+    pub fn short_fullness(&self, bytes: u64) {
+        self.fullness_short.store(bytes, Ordering::SeqCst);
+    }
+
+    /// How many times the device was marked lost (kept, not freed) through this spy.
+    pub fn mark_losts(&self) -> usize {
+        self.marks.load(Ordering::SeqCst)
+    }
+
+    /// From now on `replay_poll` leaves out every `BurstAck` (a zero play's confirmation that never reaches the host).
+    pub fn withhold_acks(&self) {
+        self.withheld_acks.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on `replay_poll` leaves out every UNDERFLOW (a STOP's confirmation that never reaches the host).
+    pub fn withhold_underflows(&self) {
+        self.withheld_underflows.store(true, Ordering::SeqCst);
+    }
+
+    /// The next `replay_poll` answers 128 reports (the device's queue full): the device's own, padded with `BurstAck`s on port 0.
+    /// The next poll holds `n` reports (padded with idle ones on channel 0), a full queue only when `n` reaches the queue's size.
+    pub fn pad_next_poll(&self, n: usize) {
+        self.pad_poll.store(n, Ordering::SeqCst);
+    }
+
+    pub fn overflow_next_poll(&self) {
+        self.overflow_poll.store(true, Ordering::SeqCst);
+    }
+
+    /// Logs the call and answers the scripted refusal, if any.
+    fn enter(&self, name: &'static str, detail: String) -> Result<(), DeviceError> {
+        self.log.lock().unwrap().push(if detail.is_empty() { name.to_owned() } else { format!("{name} {detail}") });
+        let hook = self.hooks.lock().unwrap().remove(name);
+        if let Some(hook) = hook {
+            hook();
+        }
+        if self.refuse_marked.load(Ordering::SeqCst) && self.marks.load(Ordering::SeqCst) > 0 {
+            return Err(DeviceError::lost_before_call());
+        }
+        self.scripted(name)
+    }
+
+    /// The scripted refusal of the next call of `name`, if any (a call that is not logged asks it alone).
+    fn scripted(&self, name: &'static str) -> Result<(), DeviceError> {
+        let nth = {
+            let mut seen = self.seen.lock().unwrap();
+            let n = seen.entry(name).or_default();
+            *n += 1;
+            *n - 1
+        };
+        let lost = {
+            let mut lost_fails = self.lost_fails.lock().unwrap();
+            lost_fails.iter().position(|f| *f == (name, nth)).map(|i| lost_fails.remove(i))
+        };
+        if lost.is_some() {
+            return Err(DeviceError { lost: true, message: format!("test: scripted loss at {name} #{nth}"), device: Some(0), reached: true });
+        }
+        let unreached = {
+            let mut unreached = self.unreached_fails.lock().unwrap();
+            unreached.iter().position(|f| *f == (name, nth)).map(|i| unreached.remove(i))
+        };
+        if unreached.is_some() {
+            return Err(DeviceError { lost: false, message: format!("test: scripted refusal of {name} #{nth} before the call"), device: None, reached: false });
+        }
+        if self.always.lock().unwrap().contains(&name) {
+            return Err(DeviceError::failed(format!("test: {name} keeps failing")));
+        }
+        let mut fails = self.fails.lock().unwrap();
+        match fails.iter().position(|f| *f == (name, nth)) {
+            Some(i) => {
+                fails.remove(i);
+                Err(DeviceError::failed(format!("test: scripted refusal of {name} #{nth}")))
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+impl Device for ReplaySpy {
+    fn describe(&self) -> serde_json::Value {
+        self.inner.describe()
+    }
+    fn fidelity(&self) -> Fidelity {
+        self.inner.fidelity()
+    }
+    fn master_clock_rate(&self) -> u64 {
+        self.inner.master_clock_rate()
+    }
+    fn channels(&self, dir: Dir) -> Result<usize, DeviceError> {
+        self.inner.channels(dir)
+    }
+    fn front_end(&self, dir: Dir, chan: usize) -> Result<String, DeviceError> {
+        self.inner.front_end(dir, chan)
+    }
+    fn serial(&self) -> Result<String, DeviceError> {
+        self.inner.serial()
+    }
+    fn set_subdev_spec(&self, dir: Dir, markup: &str) -> Result<(), DeviceError> {
+        self.inner.set_subdev_spec(dir, markup)
+    }
+    fn rates(&self, dir: Dir, chan: usize) -> Result<Vec<(f64, f64, f64)>, DeviceError> {
+        self.enter("rates", String::new())?;
+        self.inner.rates(dir, chan)
+    }
+    fn set_sources(&self, clock: &str, time: &str) -> Result<(), DeviceError> {
+        self.inner.set_sources(clock, time)
+    }
+    fn set_time_now(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_now(ticks)
+    }
+    fn time_now(&self) -> Result<i64, DeviceError> {
+        self.scripted("time_now")?;
+        self.inner.time_now()
+    }
+    fn time_last_pps(&self) -> Result<i64, DeviceError> {
+        self.inner.time_last_pps()
+    }
+    fn set_time_next_pps(&self, ticks: i64) -> Result<(), DeviceError> {
+        self.inner.set_time_next_pps(ticks)
+    }
+    fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
+        self.inner.ref_locked()
+    }
+    fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
+        self.enter("apply", format!("{dir:?} chan={chan} freq={:?}", s.freq))?;
+        self.inner.apply(dir, chan, s)
+    }
+    fn rx_open(&self, stream: usize, channels: &[usize]) -> Result<(), DeviceError> {
+        self.enter("rx_open", String::new())?;
+        self.inner.rx_open(stream, channels)
+    }
+    fn rx_start(&self, stream: usize, at: i64) -> Result<(), DeviceError> {
+        self.inner.rx_start(stream, at)
+    }
+    fn rx_packet_samples(&self, stream: usize) -> usize {
+        self.inner.rx_packet_samples(stream)
+    }
+    fn rx_stop(&self, stream: usize) -> Result<(), DeviceError> {
+        self.inner.rx_stop(stream)
+    }
+    fn rx_recv(&self, stream: usize, n: usize, timeout: Wall, one_packet: bool) -> RxRecv {
+        self.inner.rx_recv(stream, n, timeout, one_packet)
+    }
+    fn tx_open(&self, stream: usize, channels: &[usize]) -> Result<(), DeviceError> {
+        self.enter("tx_open", String::new())?;
+        self.inner.tx_open(stream, channels)
+    }
+    fn tx_send(&self, stream: usize, samples: &[&[Iq]], at: Option<i64>, sob: bool, eob: bool, timeout: Wall) -> Result<usize, DeviceError> {
+        self.enter("tx_send", String::new())?;
+        self.inner.tx_send(stream, samples, at, sob, eob, timeout)
+    }
+    fn tx_async(&self, stream: usize, timeout: Wall) -> Result<Option<TxReport>, DeviceError> {
+        self.enter("tx_async", String::new())?;
+        self.inner.tx_async(stream, timeout)
+    }
+    fn rx_close(&self, stream: usize) {
+        self.inner.rx_close(stream)
+    }
+    fn tx_close(&self, stream: usize) {
+        self.inner.tx_close(stream)
+    }
+    fn close_streams(&self) {
+        self.inner.close_streams()
+    }
+    fn replay_open(&self) -> Result<crate::replay::ReplayInfo, DeviceError> {
+        self.enter("replay_open", String::new())?;
+        self.inner.replay_open()
+    }
+    fn replay_connect(&self, link: &crate::replay::ReplayLink) -> Result<(), DeviceError> {
+        self.enter("replay_connect", format!("port={} slot={} tx_channel={}", link.port, link.slot, link.tx_channel))?;
+        self.inner.replay_connect(link)
+    }
+    fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
+        self.enter("replay_record", format!("port={port} offset={offset_bytes} bytes={bytes}"))?;
+        self.inner.replay_record(port, offset_bytes, bytes)
+    }
+    fn replay_send(&self, port: usize, samples: &[Iq], timeout: Wall) -> Result<usize, DeviceError> {
+        self.enter("replay_send", format!("port={port} n={} timeout={timeout:?}", samples.len()))?;
+        self.inner.replay_send(port, samples, timeout)
+    }
+    fn replay_fullness(&self, port: usize) -> Result<u64, DeviceError> {
+        self.enter("replay_fullness", format!("port={port}"))?;
+        Ok(self.inner.replay_fullness(port)?.saturating_sub(self.fullness_short.load(Ordering::SeqCst)))
+    }
+    fn replay_record_restart(&self, port: usize) -> Result<(), DeviceError> {
+        self.enter("replay_record_restart", format!("port={port}"))?;
+        self.inner.replay_record_restart(port)
+    }
+    fn replay_play(&self, play: &crate::replay::ReplayPlay) -> Result<crate::replay::PlayOutcome, DeviceError> {
+        self.enter("replay_play", format!("port={} offset={} bytes={} num={} at={:?} eob={}", play.port, play.offset_bytes, play.buffer_bytes, play.num_samps, play.at, play.eob))?;
+        self.inner.replay_play(play)
+    }
+    fn replay_stop(&self, port: usize) -> Result<(), DeviceError> {
+        self.enter("replay_stop", format!("port={port}"))?;
+        self.inner.replay_stop(port)
+    }
+    fn replay_poll(&self) -> Result<crate::replay::ReplayPoll, DeviceError> {
+        self.enter("replay_poll", String::new())?;
+        let mut poll = self.inner.replay_poll()?;
+        if self.withheld_acks.load(Ordering::SeqCst) {
+            poll.reports.retain(|report| report.code != TxCode::BurstAck);
+        }
+        if self.withheld_underflows.load(Ordering::SeqCst) {
+            poll.reports.retain(|report| !matches!(report.code, TxCode::Underflow | TxCode::UnderflowInPacket));
+        }
+        let pad = self.pad_poll.swap(0, Ordering::SeqCst);
+        if pad > 0 {
+            let idle = TxReport { code: TxCode::BurstAck, tick: None, channel: 0 };
+            poll.reports.resize(pad, idle);
+            poll = crate::replay::ReplayPoll::from_drained(poll.reports);
+        }
+        if self.overflow_poll.swap(false, Ordering::SeqCst) {
+            let pad = TxReport { code: TxCode::BurstAck, tick: None, channel: 0 };
+            poll.reports.resize(crate::replay::REPLAY_QUEUE, pad);
+            poll = crate::replay::ReplayPoll::from_drained(poll.reports);
+        }
+        Ok(poll)
+    }
+    fn mark_lost(&self) {
+        self.marks.fetch_add(1, Ordering::SeqCst);
+        self.inner.mark_lost()
+    }
+    fn raise_thread_priority(&self) -> Result<(), DeviceError> {
+        self.enter("raise_thread_priority", String::new())?;
+        self.inner.raise_thread_priority()
+    }
+    fn host(&self) -> HostClock {
+        self.inner.host()
+    }
 }
 
 #[cfg(test)]

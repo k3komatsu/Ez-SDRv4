@@ -968,7 +968,7 @@ mod tests {
                 })
                 .expect("a participant thread");
             if close {
-                spy.fail_next("serial", DeviceError { lost: true, message: "UR-29: the link went down".to_owned(), device: None });
+                spy.fail_next("serial", DeviceError { lost: true, message: "UR-29: the link went down".to_owned(), device: None, reached: true });
                 assert!(bundle.serial().unwrap_err().lost);
             }
             spy.clear();

@@ -9,6 +9,7 @@ mod devices;
 #[path = "../../../ezsdr-radio/tests/generator/mod.rs"]
 pub(crate) mod generator;
 mod mode;
+mod replay;
 mod rx;
 #[cfg(test)]
 mod test_support;
@@ -749,6 +750,11 @@ impl Provider for UhdRadio {
         // link; a receive stream with no link has no stream. The rates the device reports
         // are the profile's, compared after each direction's first streamer opened
         // (design 33 D5).
+        // A Replay radio's graph changes precede every streamer (UR-13): its arm opens the block and connects the ports first, and opens no transmit streamer.
+        let replay = core.description.replay.is_some() && prepared.tx.iter().any(|stream| !stream.channels.is_empty());
+        if replay {
+            replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;
+        }
         for stream in &mut prepared.rx {
             if stream.channels.is_empty() || !core.linked(stream.k) {
                 continue;
@@ -760,7 +766,9 @@ impl Provider for UhdRadio {
             if stream.channels.is_empty() {
                 continue;
             }
-            core.open_streamer(Dir::Tx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;
+            if !replay {
+                core.open_streamer(Dir::Tx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;
+            }
             // RM-21: the open keeps the connect values the device was configured with, generation 0.
             lock(&core.streams).record_configured(stream_key(Dir::Tx, stream.k), Some(0));
             // RM-25: the first lattice instant at or after the arm instant.
@@ -862,9 +870,17 @@ impl Provider for UhdRadio {
         }
         if failed.is_none() {
             for stream in &tx_streams {
-                let tx = Tx::new(core.clone(), stream.k, from_control_tx[stream.k].take().expect("one receiver per stream"), stream.clock, stream.channels);
+                let cmds = from_control_tx[stream.k].take().expect("one receiver per stream");
                 let name = tx_name(stream.k);
-                if let Err(error) = self.spawn(&core, name, move || tx.run()) {
+                // A Replay stream's owner is the Replay one.
+                let spawned = if core.description.replay.is_some() && !stream.channels.is_empty() {
+                    let tx = replay::tx::ReplayTx::new(core.clone(), stream.k, cmds, stream.clock, stream.channels);
+                    self.spawn(&core, name, move || tx.run())
+                } else {
+                    let tx = Tx::new(core.clone(), stream.k, cmds, stream.clock, stream.channels);
+                    self.spawn(&core, name, move || tx.run())
+                };
+                if let Err(error) = spawned {
                     failed = Some(error.message);
                     break;
                 }
@@ -948,6 +964,10 @@ impl Provider for UhdRadio {
             #[cfg(test)]
             core.assert_rx_chains_reusable();
             self.device.close_streams();
+        }
+        // R3.7: a Replay port whose stop was not confirmed (or an owner still inside a call) leaves the device kept, not freed: its reclaim STOPs and drains the ports before it frees the handle.
+        if core.description.replay.is_some() && !core.is_lost() && (!self.detached.is_empty() || core.replay_blocks().any(|block| lock(block).unconfirmed())) {
+            self.device.mark_lost();
         }
         self.write_sections(&core);
         self.running = None;
@@ -1309,7 +1329,7 @@ mod tests {
             rx: vec![PreparedStream { k: 0, handle: None, channels: Channels::first(1), clock: None }],
             tx: Vec::new(),
         });
-        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: lost at the open's stop".to_owned(), device: None });
+        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: lost at the open's stop".to_owned(), device: None, reached: true });
 
         let error = radio.arm().unwrap_err();
         // M1: the open path rewrites the error's message (`DeviceError { message: .., ..e }`) and must keep the `Bundle`'s stamp.
@@ -1633,7 +1653,7 @@ mod tests {
         }
         fn rx_recv(&self, stream: usize, n: usize, timeout: Wall, one_packet: bool) -> crate::device::RxRecv {
             if stream == 0 {
-                return crate::device::RxRecv::Failed(crate::DeviceError { lost: true, message: "test: lost in stream 0's receive".to_owned(), device: None });
+                return crate::device::RxRecv::Failed(crate::DeviceError { lost: true, message: "test: lost in stream 0's receive".to_owned(), device: None, reached: true });
             }
             self.inner.rx_recv(stream, n, timeout, one_packet)
         }

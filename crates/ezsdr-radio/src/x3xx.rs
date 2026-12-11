@@ -20,7 +20,7 @@ pub const PROFILE_VERSION: Version = Version::new(0, 1, 0);
 pub const MASTER_CLOCK_HZ: u64 = 200_000_000;
 /// The selector keys both Providers read (design 33 D5). A Provider adds its own keys to
 /// these, and refuses every other key of its binding.
-pub const SELECTOR_KEYS: [&str; 6] = ["master_clock_hz", "image", "links", "link_gbps", "rx", "tx"];
+pub const SELECTOR_KEYS: [&str; 7] = ["master_clock_hz", "image", "links", "link_gbps", "rx", "tx", "replay"];
 
 /// The profile this Module's binding must name (design 33 D5).
 pub fn profile_ref() -> ProfileRef {

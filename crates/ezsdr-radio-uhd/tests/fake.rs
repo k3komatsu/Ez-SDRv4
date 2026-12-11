@@ -6132,7 +6132,7 @@ impl Device for LostAtShutdown {
     fn tx_async(&self, s: usize, t: Wall) -> Result<Option<ezsdr_radio_uhd::TxReport>, ezsdr_radio_uhd::DeviceError> {
         self.call("tx_async");
         if !t.is_zero() && self.timed_send.load(std::sync::atomic::Ordering::SeqCst) && !self.lost.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return Err(ezsdr_radio_uhd::DeviceError { lost: true, message: "fake: the link went down during the shutdown".to_owned(), device: None });
+            return Err(ezsdr_radio_uhd::DeviceError { lost: true, message: "fake: the link went down during the shutdown".to_owned(), device: None, reached: true });
         }
         self.inner.tx_async(s, t)
     }
@@ -7474,7 +7474,7 @@ impl Device for ReadFails {
             if self.peer_blocks.is_some() && !self.waited.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(PEER_RECORDER_PAUSE);
             }
-            return ezsdr_radio_uhd::RxRecv::Failed(ezsdr_radio_uhd::DeviceError { lost: true, message: "fake: the device is gone (after its first blocks)".to_owned(), device: None });
+            return ezsdr_radio_uhd::RxRecv::Failed(ezsdr_radio_uhd::DeviceError { lost: true, message: "fake: the device is gone (after its first blocks)".to_owned(), device: None, reached: true });
         }
         let got = self.inner.rx_recv(s, n, t, one_packet);
         if matches!(got, ezsdr_radio_uhd::RxRecv::Samples { .. }) {
@@ -9521,7 +9521,7 @@ impl ezsdr_radio_uhd::Device for OnceFails {
                 waits += 1;
             }
             assert!(self.recv0.load(std::sync::atomic::Ordering::SeqCst), "stream 0's owner began before stream 1's start");
-            return Err(ezsdr_radio_uhd::DeviceError { lost: self.lost, message: "test: stream 1's start fails".to_owned(), device: None });
+            return Err(ezsdr_radio_uhd::DeviceError { lost: self.lost, message: "test: stream 1's start fails".to_owned(), device: None, reached: true });
         }
         self.inner.rx_start(s, at)
     }
@@ -10208,7 +10208,7 @@ fn the_guard_latches_a_failed_channel_count_read_and_refuses_it_afterwards() {
     let device = Arc::new(CountFault { inner: inner.clone(), error: Mutex::new(None) });
     let guard = measurement::GuardedDevice::new(device.clone(), measurement::Latch::new());
     assert_eq!(guard.channels(Dir::Rx).unwrap(), inner.channels(Dir::Rx).unwrap(), "an unlatched guard forwards");
-    *device.error.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "the link is gone".to_owned(), device: None });
+    *device.error.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "the link is gone".to_owned(), device: None, reached: true });
     assert!(guard.channels(Dir::Rx).unwrap_err().lost);
     assert!(guard.latched().is_some_and(|reason| reason.contains("the link is gone")), "{:?}", guard.latched());
     *device.error.lock().unwrap() = None;
@@ -10219,7 +10219,8 @@ fn the_guard_latches_a_failed_channel_count_read_and_refuses_it_afterwards() {
 #[test]
 fn a_guard_built_on_a_device_whose_describe_could_not_read_its_counts_is_latched() {
     // UR-34: `describe` swallows a failed count read as `null`, before the guard's latch exists: the guard latches on it at construction, so no later call reaches the device.
-    let device = Arc::new(CountFault { inner: fake(one_obx()), error: Mutex::new(Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "the link is gone".to_owned(), device: None })) });
+    let device =
+        Arc::new(CountFault { inner: fake(one_obx()), error: Mutex::new(Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "the link is gone".to_owned(), device: None, reached: true })) });
     let guard = measurement::GuardedDevice::new(device.clone(), measurement::Latch::new());
     assert!(guard.latched().is_some_and(|reason| reason.contains("channel count")), "{:?}", guard.latched());
     *device.error.lock().unwrap() = None;
@@ -10676,7 +10677,7 @@ fn a_forwarded_receive_timeout_or_loss_latches_and_blocks_later_calls() {
     for (message, lost) in [("Control operation timed out", false), ("the device is gone", true)] {
         let inner = fake(one_obx());
         let probe = Arc::new(common::probe_device::ProbeDevice::new(inner.clone()));
-        let failed = ezsdr_radio_uhd::RxRecv::Failed(ezsdr_radio_uhd::DeviceError { lost, message: message.to_owned(), device: None });
+        let failed = ezsdr_radio_uhd::RxRecv::Failed(ezsdr_radio_uhd::DeviceError { lost, message: message.to_owned(), device: None, reached: true });
         probe.script_rx(vec![failed]);
         let guard = measurement::GuardedDevice::new(probe.clone(), measurement::Latch::new());
         assert!(matches!(guard.rx_recv(0, 100, Wall::from_millis(1), false), ezsdr_radio_uhd::RxRecv::Failed(_)));
@@ -11079,7 +11080,7 @@ fn ur_23_p1b_a_provider_run_raises_the_priority_of_each_transmit_thread_once() {
 #[test]
 fn ur_23_g1_a_refused_priority_does_not_latch_the_measurement_guard() {
     let device = recording(ClockMode::Manual);
-    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: false, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None });
+    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: false, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None, reached: true });
     let guard = Arc::new(measurement::GuardedDevice::new(device.clone(), measurement::Latch::new()));
     let (mut run, _dir) = tx_session_on(guard.clone());
     let at = tx_at(&run, ms(20));
@@ -11099,7 +11100,7 @@ fn ur_23_g1_a_refused_priority_does_not_latch_the_measurement_guard() {
 #[test]
 fn ur_23_g1b_a_refused_priority_call_does_not_latch_the_guard() {
     let device = recording(ClockMode::Manual);
-    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None });
+    *device.priority.lock().unwrap() = Some(ezsdr_radio_uhd::DeviceError { lost: true, message: "uhd_set_thread_priority: UHD error 31: EPERM".to_owned(), device: None, reached: true });
     let guard = measurement::GuardedDevice::new(device.clone(), measurement::Latch::new());
     assert!(guard.raise_thread_priority().unwrap_err().message.contains("EPERM"));
     assert_eq!(guard.latched(), None, "the refusal latched the guard");
@@ -15714,5 +15715,624 @@ mod replay_rehearsal {
             leak.get()
         };
         assert!(replay_smoke::smoke_free(&open, Some(&growing)).is_err());
+    }
+}
+
+// ---------------------------------------------------------------- 8c-2b-5: a Replay radio through the public entry point (UR-5, UR-13, UR-21, UR-28, UR-30)
+// Each test runs a Session through the real coordinator (`from_binding`, `prepare`, `arm`, `start`, Actions) on a manual-clock FakeDevice with a Replay block, as `tx_session_with` does, with the
+// selector `replay: true`. The owner's endings are pinned at the owner (`provider/replay/owner_tests.rs`); these pin that the entry point reaches them and what the user reads.
+
+mod replay_entry {
+    use super::*;
+    use ezsdr_kernel::run::Lease;
+    use ezsdr_radio_uhd::FakeReplayConfig;
+
+    fn config() -> FakeConfig {
+        FakeConfig { clock: ClockMode::Manual, replay: Some(FakeReplayConfig::default()), ..FakeConfig::default() }
+    }
+
+    fn run_with(config: FakeConfig) -> (Run, Arc<FakeDevice>, TempDir) {
+        tx_session_with(config, json!({ "replay": true }))
+    }
+
+    fn rows(manifest: &Manifest, kind: &str) -> Vec<Json> {
+        section(manifest, "replay").as_array().unwrap().iter().filter(|row| row["row"] == kind).cloned().collect()
+    }
+
+    fn stop(run: &mut Run) {
+        assert!(admitted(&run.submit(SessionAction::Stop { target: Some(resource("radio/tx/s0")) }, None).unwrap()));
+    }
+
+    /// The Stop window `W` of a 1 MS/s stream in samples (RM-16, RM-40), from the shared rule (200 root ticks a sample).
+    fn w_samples() -> u64 {
+        (replay_run::window_of(&terms(), 1e6) / 200) as u64
+    }
+
+    #[test]
+    fn rp2b_e02_a09_the_selector_replay_true_false_and_absent() {
+        // UR-5, UR-13: `replay: true` arms a Replay radio and writes the envelope's `replay` object; `false` and an absent key are the host path with no such object.
+        let build = |selector: Json| {
+            let mut selector = selector;
+            selector["args"] = json!([ARGS]);
+            UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).unwrap()
+        };
+        let envelope = |radio: &UhdRadio| section_of(radio.instance(), "envelope");
+        let on = envelope(&build(json!({ "replay": true })));
+        assert!(on.get("replay").is_some_and(|terms| terms["tx_issue_lead_ns"] == 5_000_000), "{on}");
+        for selector in [json!({ "replay": false }), json!({})] {
+            assert!(envelope(&build(selector.clone())).get("replay").is_none(), "{selector}");
+        }
+        // The text of a key that is not this Module's names that key, not `replay`.
+        let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "replays": true }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
+        assert_eq!(refused, "UR-5: unsupported selector key `replays`");
+        let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "replay": 1 }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
+        assert!(refused.starts_with("UR-5:") && refused.contains("replay"), "{refused}");
+    }
+
+    #[test]
+    fn rp2b_e03_a_repeat_is_stopped_and_closed() {
+        // UR-21, UR-28, UR-30: a repeat radiates from its start; a Stop settles it by `s + W`: one `end` row (cause `stop`, radiated, confirmed), one record ending `stop`, nothing rejected, nothing left
+        // playing on the device.
+        let (mut run, device, _dir) = run_with(config());
+        let at = tx_at(&run, ms(60));
+        let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with("usrp/tx/s0")) && r.ended_at.is_none()).unwrap();
+        let at_root = clock.origin.ticks_in(clock.root).unwrap() + at.ticks_in(at.domain()).unwrap() * 200;
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(90));
+        stop(&mut run);
+        wait(&mut run, ms(150));
+        let manifest = run.finish();
+        let s = section(&manifest, "timing").as_array().unwrap().iter().find(|row| row["what"] == "tx_stop_applied").unwrap()["at"].as_i64().unwrap();
+        let end = rows(&manifest, "end");
+        assert_eq!((end.len(), end[0]["cause"].as_str(), end[0]["radiated"].as_bool(), end[0]["end_kind"].as_str()), (1, Some("stop"), Some(true), Some("observed")), "{end:?}");
+        let records = bursts(&manifest);
+        assert_eq!((records.len(), records[0].end, records[0].target), (1, BurstEnd::Stop, at), "{records:?}");
+        assert!(records[0].samples > 0 && records[0].samples <= ((s - at_root) / 200) as u64 + w_samples(), "the record ends by `s + W` of the Stop the Provider decided: {:?}", records[0]);
+        assert!(rejections(&manifest).is_empty(), "{:?}", rejections(&manifest));
+        assert_eq!(device.take_replay_unconfirmed(), None);
+    }
+
+    /// A Session over two devices, each with one transmit channel (`c0` on device 0 in stream 0, `c1` on device 1 in stream 1) and a Replay radio (R3.1).
+    fn two_device_session(configs: Vec<FakeConfig>) -> (Run, Vec<Arc<FakeDevice>>, TempDir) {
+        let (fakes, bundle) = bundle_of(configs);
+        let dir = TempDir::new();
+        let selector =
+            json!({ "args": ["a", "b"], "clock_source": ["internal", "external"], "time_source": ["internal", "external"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0", "1:A:ubx:0"], "replay": true });
+        let profile = profile(&dir, selector, json!({}), true);
+        let mut initial = rx0_tx0(&profile);
+        initial.get_mut(&Ident::parse("radio").unwrap()).unwrap().insert(Key::parse("radio.tx.c1.stream").unwrap(), Scalar::from(1));
+        let mut run = session_on(&profile, &initial, assembly_on(&profile, bundle, BTreeMap::new(), |radio| radio, |authority| Box::new(authority)));
+        past_t0(&mut run, ms(1));
+        let origin = |k: usize| run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.path() == format!("usrp/tx/s{k}")) && r.ended_at.is_none()).expect("a transmit clock");
+        let to = origin(0).origin.ticks_in(origin(0).root).unwrap().max(origin(1).origin.ticks_in(origin(1).root).unwrap()) + ms(1);
+        let domain = origin(0).origin.domain();
+        let _ = run.advance_to(TimePoint::new(domain, to));
+        (run, fakes, dir)
+    }
+
+    fn at_of(run: &Run, k: usize, lead: i64) -> TimePoint {
+        let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.path() == format!("usrp/tx/s{k}")) && r.ended_at.is_none()).unwrap();
+        let n = clock.root_ticks_per_tick.num() as i64;
+        TimePoint::new(clock.domain, (run.now().ticks_in(clock.root).unwrap() + lead - clock.origin.ticks_in(clock.root).unwrap() + n - 1).div_euclid(n))
+    }
+
+    /// Stream 1's sample at the instant stream 0's sample `at0` is (both lattices are of 1 MS/s on the one root, so an instant on both is a whole sample of each).
+    fn same_instant_on(run: &Run, at0: TimePoint) -> TimePoint {
+        let clock = |k: usize| run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.path() == format!("usrp/tx/s{k}")) && r.ended_at.is_none()).unwrap();
+        let (c0, c1) = (clock(0), clock(1));
+        let n = c0.root_ticks_per_tick.num() as i64;
+        let root = c0.origin.ticks_in(c0.root).unwrap() + at0.ticks_in(at0.domain()).unwrap() * n;
+        let offset = root - c1.origin.ticks_in(c1.root).unwrap();
+        assert_eq!(offset.rem_euclid(n), 0, "the two lattices share the instant");
+        TimePoint::new(c1.domain, offset / n)
+    }
+
+    fn start_on(run: &mut Run, k: usize, at: TimePoint) -> bool {
+        let (bytes, _) = waveform_of(&tone(100));
+        admitted(&run.submit(verb("start_repeat", resource(&format!("radio/tx/s{k}")), Some(at), &[]), Some(&bytes)).unwrap())
+    }
+
+    #[test]
+    fn rp2b_md04_one_at_on_two_streams_of_two_devices_radiates_on_both_and_stops_both() {
+        // R3.1: stream 0 on device 0 and stream 1 on device 1, one `at` (the same instant on both clocks): each device's own block plays from it and a Stop of each is settled by its own device's reports,
+        // with one `end` row per stream, each `stop`, `confirmed`, and neither device left playing.
+        let (mut run, fakes, _dir) = two_device_session(vec![config(), config()]);
+        let a0 = at_of(&run, 0, ms(60));
+        let a1 = same_instant_on(&run, a0);
+
+        assert!(start_on(&mut run, 0, a0) && start_on(&mut run, 1, a1));
+        wait(&mut run, ms(90));
+        for k in 0..2 {
+            assert!(admitted(&run.submit(SessionAction::Stop { target: Some(resource(&format!("radio/tx/s{k}"))) }, None).unwrap()));
+        }
+        wait(&mut run, ms(150));
+        let manifest = run.finish();
+        let end = rows(&manifest, "end");
+        assert_eq!(end.len(), 2, "{end:?}");
+        let mut streams: Vec<_> = end.iter().map(|row| row["stream"].as_u64()).collect();
+        streams.sort();
+        assert_eq!(streams, [Some(0), Some(1)], "one end row for each stream: {end:?}");
+        let issues = rows(&manifest, "issue");
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert_eq!(issues[0]["at"], issues[1]["at"], "both heads carry one start instant: {issues:?}");
+        let devices = section(&manifest, "device");
+        for (k, row) in devices.as_array().unwrap().iter().enumerate() {
+            assert_eq!(row["rates_checked"]["tx"], json!(true), "device {k}: {row}");
+        }
+        assert!(section(&manifest, "envelope").get("replay").is_some_and(|terms| terms["tx_issue_lead_ns"] == 5_000_000), "{}", section(&manifest, "envelope"));
+        for row in &end {
+            assert_eq!((row["cause"].as_str(), row["end_kind"].as_str()), (Some("stop"), Some("observed")), "{row}");
+        }
+        assert!(rejections(&manifest).is_empty(), "{:?}", rejections(&manifest));
+        for (k, device) in fakes.iter().enumerate() {
+            assert_eq!(device.take_replay_unconfirmed(), None, "device {k}");
+        }
+    }
+
+    #[test]
+    fn rp2b_md06_the_loss_of_one_device_leaves_the_other_to_its_lease_and_keeps_its_handle() {
+        // R3.9 G4: device 1 is lost while both radiate; the Module sends the healthy device no call after the loss (admission is closed for every leaf, up to and through `finish`), its repeat ends by its lease, and
+        // its handle is kept: a port that has not confirmed its end is still outstanding on the device (KL-49).
+        let lost = FakeConfig { faults: vec![FakeFault::LostOnCall("replay_poll", 30)], ..config() };
+        let (run, fakes, _dir) = two_device_session(vec![config(), lost]);
+        let mut run = run.expecting(Expect::Policy("ezsdr.DEVICE_LOST"));
+        let (a0, a1) = (at_of(&run, 0, ms(60)), at_of(&run, 1, ms(60)));
+        assert!(start_on(&mut run, 0, a0) && start_on(&mut run, 1, a1));
+        // The loss falls inside the observation: the Run's advance fails when it is published.
+        let mut at_loss = None;
+        for _ in 0..400 {
+            if run.advance_to(after(&run, ms(5))).is_err() {
+                at_loss = Some(fakes[0].calls());
+                break;
+            }
+        }
+        let at_loss = at_loss.expect("the loss was published within the observation");
+        let _ = run.advance_to(after(&run, ms(60)));
+        let manifest = run.finish();
+        assert_eq!(fakes[0].calls(), at_loss, "no call reached the healthy device after the loss, `finish` included");
+        let end = rows(&manifest, "end");
+        assert_eq!(end.len(), 2, "one end row per stream: {end:?}");
+        assert!(end.iter().all(|row| row["cause"] == "lost" && row["end_kind"] == "expected"), "{end:?}");
+        assert_eq!(fakes[0].take_replay_unconfirmed(), Some(0), "device 0's repeat is still outstanding on the device: its handle is kept, not settled by cleanup");
+    }
+
+    #[test]
+    fn rp2b_e04_a_stop_between_issue_and_at_radiates_from_at_and_is_bound_from_it() {
+        // UR-21, RM-40 (2b-4c): the repeat is issued 5 ms before `at`; a Stop between that and `at` cannot recall it. The device radiates from `at`, and the Stop's bound, the record's end and the next booking
+        // count from `at`: `max(s, at) + W`. The next booking is timed at the earliest start the shared rule gives from the bound `at + W` (plus the upload and the lead): on time at it, late one sample before
+        // it; a bound from `s + W` (the Stop is 3 ms or more before `at`) puts the floor earlier, so the one-sample-early booking is then on time and the test fails. The Stop is sent at an absolute instant 4 ms before `at`, so
+        // its poll (at most 1 ms) leaves 3 ms to `at` and 1 ms past the issue edge; the bound dominates the receipt, and the Stop's own instant is read from the Manifest (`tx_stop_applied`) to check that
+        // premise and the bound the Module recorded.
+        for shift in [0, -1] {
+            let (mut run, device, _dir) = run_with(config());
+            let at = tx_at(&run, ms(60));
+            let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with("usrp/tx/s0")) && r.ended_at.is_none()).unwrap();
+            let origin = clock.origin.ticks_in(clock.root).unwrap();
+            let at_root = origin + at.ticks_in(at.domain()).unwrap() * 200;
+            let bound = at_root + replay_run::window_of(&terms(), 1e6);
+            // The session's profile has `link_gbps: [2]`, so the terms are the 1 GbE ones (RM-40).
+            let t = ezsdr_radio::x3xx::replay_terms(2);
+            let upload = replay_run::ticks(ezsdr_radio::replay::upload_ns(&t, ezsdr_radio::replay::upload_bytes(100, 1 << 27, 1).unwrap()));
+            let lead = replay_run::ticks(ezsdr_radio::replay::lead_ns(ezsdr_radio_uhd::profile::DEVICE_LEAD_NS, &t));
+            let floor_k = (bound + upload + lead - origin + 199).div_euclid(200);
+            assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+            // To an absolute instant, 4 ms before `at` (the issue edge is 5 ms before it): the booking's own latency does not move the Stop.
+            let now = run.now().ticks_in(clock.root).unwrap();
+            wait(&mut run, at_root - ms(4) - now);
+            stop(&mut run);
+            let _ = send_at(&mut run, "start_repeat", Some(TimePoint::new(at.domain(), floor_k + shift)), &tone(100));
+            wait(&mut run, ms(300));
+            let manifest = run.finish();
+            let stop_row = section(&manifest, "timing").as_array().unwrap().iter().find(|row| row["what"] == "tx_stop_applied").unwrap().clone();
+            let s = stop_row["at"].as_i64().unwrap();
+            assert!(
+                s < at_root && s >= at_root - replay_run::ticks(ezsdr_radio::replay::lead_ns(ezsdr_radio_uhd::profile::DEVICE_LEAD_NS, &t)),
+                "the Stop is between the issue edge and `at`: s {s}, at {at_root}"
+            );
+            assert_eq!(stop_row["bound"].as_i64(), Some(bound), "the Module's Stop bound is `max(s, at) + W` from `at`: {stop_row}");
+            let end = rows(&manifest, "end");
+            assert_eq!((end[0]["cause"].as_str(), end[0]["radiated"].as_bool()), (Some("stop"), Some(true)), "{end:?}");
+            let records = bursts(&manifest);
+            assert_eq!((records.len(), records[0].end, records[0].target), (2, BurstEnd::Stop, at), "{records:?}");
+            assert_eq!(
+                time_errors(&manifest).len(),
+                usize::from(shift < 0),
+                "shift {shift}: a booking at the earliest start from `at + W` is on time, one sample before it is late: {:?}",
+                time_errors(&manifest)
+            );
+            assert!(records[0].samples > 0 && records[0].samples <= w_samples(), "the record ends by `at + W`: {:?}", records[0]);
+            assert_eq!(device.take_replay_unconfirmed(), None, "the port was confirmed within the bound");
+        }
+    }
+
+    #[test]
+    fn rp2b_e05_a_stop_before_the_issue_cancels_and_radiates_nothing() {
+        // UR-21: a Stop before `at - issue lead` cancels the booking: no record, one `end` row (cause `cancelled`, not radiated), the rejection says the booking was cancelled.
+        let (mut run, device, _dir) = run_with(config());
+        let at = tx_at(&run, ms(60));
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(20));
+        stop(&mut run);
+        wait(&mut run, ms(60));
+        let manifest = run.finish();
+        let end = rows(&manifest, "end");
+        assert_eq!((end.len(), end[0]["cause"].as_str(), end[0]["radiated"].as_bool()), (1, Some("cancelled"), Some(false)), "{end:?}");
+        assert!(bursts(&manifest).is_empty());
+        assert_eq!(device.take_replay_unconfirmed(), None);
+    }
+
+    #[test]
+    fn rp2b_e06_a_repeat_the_device_radiates_late_after_its_issue_says_so() {
+        // UR-28, RM-11 (S9): the command reaches the radio after its start (the Fake's `issue_delay_ticks`): the device radiates it from its own later start. One `TIME_ERROR { late_radiated }`, the record's
+        // `requested_target` is the booking's `at`, its `target` the first sample counted, `late_by` the lateness.
+        let mut late = config();
+        late.replay.as_mut().unwrap().issue_delay_ticks = ms(8);
+        let (mut run, _device, _dir) = run_with(late);
+        let at = tx_at(&run, ms(60));
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(90));
+        stop(&mut run);
+        wait(&mut run, ms(150));
+        let manifest = run.finish();
+        let errors = time_errors(&manifest);
+        assert_eq!(errors.iter().filter(|e| e.outcome == TimeErrorOutcome::LateRadiated).count(), 1, "{errors:?}");
+        let records = bursts(&manifest);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].requested_target, Some(at), "{records:?}");
+        assert!(records[0].target != at && records[0].late_by.is_some(), "{records:?}");
+    }
+
+    #[test]
+    fn rp2b_e07_a_dram_underflow_ends_the_repeat_with_cause_device() {
+        // UR-28 (S10): the device's own memory runs dry under a repeat: `TX_UNDERFLOW { cause: device }`, an `end` row with cause `device`, a record ending at the observed end, and the radio stays usable.
+        let mut faulty = config();
+        faulty.faults = vec![FakeFault::ReplayDramUnderflow(0, std::time::Duration::from_millis(20))];
+        let (mut run, device, _dir) = run_with(faulty);
+        let at = tx_at(&run, ms(60));
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(150));
+        let manifest = run.finish();
+        let underflows = events_of(&manifest, "radio.TX_UNDERFLOW");
+        assert_eq!(underflows.len(), 1, "{underflows:?}");
+        assert_eq!(underflows[0].payload["cause"], "device");
+        let end = rows(&manifest, "end");
+        assert_eq!((end.len(), end[0]["cause"].as_str()), (1, Some("device")), "{end:?}");
+        assert_eq!(bursts(&manifest).len(), 1);
+        assert_eq!(device.take_replay_unconfirmed(), None);
+    }
+
+    #[test]
+    fn rp2b_e09_a_lost_device_closes_the_replay_record() {
+        // UR-29, Q10: the link goes during a lease refill, mid-repeat (the arm's zero play, the head and its continuation are plays 0 to 2; the refill, due when the head ends, is play 3): the Run ends with
+        // `ezsdr.DEVICE_LOST`, one `end` row with cause `lost` and end kind `expected` (nothing the device said vouches for the span), and one record that ends `stop` (SC-25: a repeat has no end of its own) and counts its samples to that expected end.
+        let mut lossy = config();
+        lossy.faults = vec![FakeFault::LostOnCall("replay_play", 3)];
+        let dir = TempDir::new();
+        let device = fake(lossy);
+        let profile = profile(&dir, json!({ "replay": true }), json!({}), true);
+        let mut run = session_with(&profile, device.clone(), &rx0_tx0(&profile)).expecting(Expect::Policy("ezsdr.DEVICE_LOST"));
+        past_t0(&mut run, ms(1));
+        past_tx_origin(&mut run);
+        let at = tx_at(&run, ms(60));
+        let clock = run.sample_clocks().into_iter().rev().find(|r| r.stream().is_some_and(|s| s.to_string().ends_with("usrp/tx/s0")) && r.ended_at.is_none()).unwrap();
+        let at_root = clock.origin.ticks_in(clock.root).unwrap() + at.ticks_in(at.domain()).unwrap() * 200;
+        let _ = send_at(&mut run, "start_repeat", Some(at), &tone(100));
+        wait(&mut run, ms(1_200));
+        let manifest = run.finish();
+        let end = rows(&manifest, "end");
+        assert_eq!((end.len(), end[0]["cause"].as_str(), end[0]["end_kind"].as_str()), (1, Some("lost"), Some("expected")), "{end:?}");
+        let records = bursts(&manifest);
+        assert_eq!(records.len(), 1, "{records:?}");
+        let expected_end = end[0]["end_tick"].as_i64().unwrap();
+        assert_eq!(
+            (records[0].end, i64::try_from(records[0].samples).unwrap()),
+            (BurstEnd::Stop, (expected_end - at_root) / 200),
+            "the record counts its samples to the expected end: {:?}",
+            records[0]
+        );
+    }
+
+    #[test]
+    fn rp2b_e12_the_run_ending_while_a_repeat_plays_closes_it_and_confirms_the_port() {
+        // UR-28c, UR-29a: no Stop is booked; the Session closes while the repeat plays. The owner's shutdown STOPs the port, the zero close is confirmed, the record ends `stop` and the device is not kept.
+        let (mut run, device, _dir) = run_with(config());
+        let at = tx_at(&run, ms(60));
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(150));
+        let manifest = run.finish();
+        let end = rows(&manifest, "end");
+        assert_eq!((end.len(), end[0]["radiated"].as_bool(), end[0]["cause"].as_str(), end[0]["end_kind"].as_str()), (1, Some(true), Some("stop"), Some("observed")), "{end:?}");
+        let records = bursts(&manifest);
+        assert_eq!((records.len(), records[0].target, records[0].end), (1, at, BurstEnd::Stop), "{records:?}");
+        assert!(records[0].samples > 0, "{:?}", records[0]);
+        assert_eq!(device.take_replay_unconfirmed(), None, "the port was confirmed");
+    }
+
+    #[test]
+    fn rp2b_e10_the_manifest_section_counts_its_rows() {
+        // UR-30: the `replay` section holds `upload`, `issue` and `end` rows, each bounded by `record_rows_per_kind`; a repeat that radiated has one of each and the section is not marked omitted.
+        let (mut run, _device, _dir) = run_with(config());
+        let at = tx_at(&run, ms(60));
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(90));
+        stop(&mut run);
+        wait(&mut run, ms(150));
+        let manifest = run.finish();
+        for kind in ["upload", "issue", "end"] {
+            assert_eq!(rows(&manifest, kind).len(), 1, "{kind}: {:?}", section(&manifest, "replay"));
+        }
+        assert!(omitted_rows(&manifest).is_empty(), "{:?}", omitted_rows(&manifest));
+    }
+
+    #[test]
+    fn rp2b_e11_the_refusal_texts_of_a_replay_radio() {
+        // Q3 (owner, 2026-12-10), UR-13, UR-21: each refusal a user reads has its dedicated text. R2: a device with no Replay block; R3: a DRAM plan that is not the profile's.
+        let (_none, device) = (0, fake(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
+        let dir = TempDir::new();
+        let profile = profile(&dir, json!({ "replay": true }), json!({}), true);
+        let run =
+            Run::connect(&profile, &rx0_tx0(&profile), assembly(&profile, device.clone(), BTreeMap::new(), |r| r), Lease::attached(), Declared { end: Some(Expect::Refused), ..Default::default() })
+                .unwrap();
+        let manifest = run.finish();
+        let text = failure(&manifest);
+        assert!(text.contains("UR-13: the device's FPGA image has no Replay block (selector replay)"), "R2: {text}");
+        let small = FakeConfig { replay: Some(FakeReplayConfig { mem_bytes: 16 << 20, ..FakeReplayConfig::default() }), ..config() };
+        let device = fake(small);
+        let run =
+            Run::connect(&profile, &rx0_tx0(&profile), assembly(&profile, device, BTreeMap::new(), |r| r), Lease::attached(), Declared { end: Some(Expect::Refused), ..Default::default() }).unwrap();
+        let text = failure(&run.finish());
+        assert!(text.contains("UR-13: the device's DRAM plan"), "R3: {text}");
+    }
+
+    /// The reasons of the Provider's `rejected` rows and `COMMAND_REJECTED` events of a finished Run.
+    fn reasons(manifest: &Manifest) -> Vec<String> {
+        let mut all = rejections(manifest);
+        all.extend(events_of(manifest, "radio.COMMAND_REJECTED").iter().filter_map(|e| e.payload["reason"].as_str().map(str::to_owned)));
+        all
+    }
+
+    #[test]
+    fn rp2b_e13_r4_a_replay_radio_refuses_a_burst_and_a_misaligned_repeat_with_its_texts() {
+        // UR-39 (R4), through the Actions: a Replay radio transmits a repeat only, and a repeat is a multiple of RM-13's alignment.
+        let (mut run, _device, _dir) = run_with(config());
+        let at = tx_at(&run, ms(60));
+        let burst = send_at(&mut run, "send", Some(at), &tone(100));
+        let odd = send_at(&mut run, "start_repeat", Some(at), &tone(101));
+        wait(&mut run, ms(100));
+        let _ = (burst, odd);
+        let manifest = run.finish();
+        let all = reasons(&manifest);
+        assert!(all.iter().any(|r| r == "UR-21: a Replay radio transmits a repeat only; book `repeat` and end it with a Stop (RM-13)"), "{all:?}");
+        // The Fake's DRAM word is 8 bytes, so RM-13's alignment is 2 samples.
+        let align = u64::from(FakeReplayConfig::default().word_bytes) / 4;
+        assert!(all.iter().any(|r| *r == ezsdr_radio::replay::refusal_not_aligned("UR-21", 101, align)), "{all:?}");
+    }
+
+    #[test]
+    fn rp2b_e14_r6_a_refused_upload_says_so_with_the_devices_message() {
+        // UR-39 (R6): the repeat's first upload send fails (the arm's zero upload was send 0); the booking is refused with the text and nothing radiates.
+        let mut faulty = config();
+        faulty.faults = vec![FakeFault::ReplayUploadFails(1)];
+        let (mut run, _device, _dir) = run_with(faulty);
+        let at = tx_at(&run, ms(60));
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(200));
+        let manifest = run.finish();
+        assert!(reasons(&manifest).iter().any(|r| r == "UR-21: the upload failed: fake: the upload failed"), "{:?}", reasons(&manifest));
+        assert!(bursts(&manifest).is_empty(), "{:?}", bursts(&manifest));
+    }
+
+    #[test]
+    fn rp2b_e15_r7_a_play_the_device_does_not_take_says_so_with_its_port() {
+        // UR-39 (R7): the head's play (play 1, after the arm's zero play) is answered full: the booking is refused with the text, nothing radiates, and no port is left playing.
+        let mut faulty = config();
+        faulty.faults = vec![FakeFault::ReplayOpFailed(1)];
+        let (mut run, device, _dir) = run_with(faulty);
+        let at = tx_at(&run, ms(60));
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(200));
+        let manifest = run.finish();
+        assert!(reasons(&manifest).iter().any(|r| r == "UR-21: the device's command queue was full for port 0"), "{:?}", reasons(&manifest));
+        assert!(bursts(&manifest).is_empty(), "{:?}", bursts(&manifest));
+        assert_eq!(device.take_replay_unconfirmed(), None);
+    }
+
+    #[test]
+    fn rp2b_e15b_r7_two_ports_the_second_refused_settles_the_first_and_names_its_port() {
+        // UR-39 (R7), UR-21: a stream on two ports whose second head play (play 3: the arm's two zeros, port 0's head, port 1's) is answered full: port 0's accepted play is settled (stopped and
+        // confirmed, one `end` row that radiated), port 1 is named in the refusal and its `end` row did not radiate, nothing is left playing.
+        let device = fake(FakeConfig { replay: Some(FakeReplayConfig::default()), faults: vec![FakeFault::ReplayOpFailed(3)], ..config() });
+        let open = || device.clone() as Arc<dyn ezsdr_radio_uhd::Device>;
+        let mut replay = replay_run::Replay::open(&open, 1e6, 2).unwrap();
+        let _ = replay.repeat(ms(60));
+        replay.wait(ms(300));
+        let manifest = replay.run.finish();
+        assert!(reasons(&manifest).iter().any(|r| r == "UR-21: the device's command queue was full for port 1"), "{:?}", reasons(&manifest));
+        let end = rows(&manifest, "end");
+        let radiated: Vec<(u64, bool)> = end.iter().map(|row| (row["port"].as_u64().unwrap(), row["radiated"].as_bool().unwrap())).collect();
+        assert_eq!(radiated, vec![(0, true), (1, false)], "{end:?}");
+        assert!(rows(&manifest, "issue").iter().all(|row| row["port"] == 0), "only the accepted port issued: {:?}", rows(&manifest, "issue"));
+        assert_eq!(device.take_replay_unconfirmed(), None, "port 0's accepted play was stopped and confirmed");
+    }
+
+    #[test]
+    fn rp2b_e16_r5_a_port_that_does_not_confirm_its_stop_makes_the_radio_unusable_with_its_text() {
+        // UR-39 (R5): the zero play that closes the Stop (play 3: the arm's zero, the head, its continuation) is never acknowledged. Past its deadline the port is unusable and the next booking is refused
+        // with the text naming the port and the consequence.
+        let mut faulty = config();
+        faulty.faults = vec![FakeFault::ReplayDropAckOfPlay(3)];
+        let (mut run, device, _dir) = run_with(faulty);
+        let at = tx_at(&run, ms(60));
+        assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
+        wait(&mut run, ms(90));
+        stop(&mut run);
+        wait(&mut run, ms(400));
+        let late = tx_at(&run, ms(60));
+        let _ = send_at(&mut run, "start_repeat", Some(late), &tone(100));
+        wait(&mut run, ms(100));
+        let manifest = run.finish();
+        assert!(reasons(&manifest).iter().any(|r| r == "UR-21: Replay port 0 did not confirm its stop; the radio is not usable until the device is opened again"), "{:?}", reasons(&manifest));
+        let _ = device.take_replay_unconfirmed();
+    }
+
+    #[test]
+    fn rp2b_e16b_r5_an_upload_whose_input_cannot_be_cleared_makes_the_radio_unusable_with_its_own_text() {
+        // UR-39, UR-28b (owner, 2026-12-11): the first send of the upload fails after its call was made, so the bytes it handed over are not counted and the port's input is not known to be clear: the port is
+        // unusable and the next booking is refused with the text naming the port and this cause, not the Stop's.
+        let mut faulty = config();
+        faulty.faults = vec![FakeFault::ReplayUploadFails(1)];
+        let (mut run, device, _dir) = run_with(faulty);
+        let at = tx_at(&run, ms(60));
+        let _ = send_at(&mut run, "start_repeat", Some(at), &tone(100));
+        wait(&mut run, ms(100));
+        let late = tx_at(&run, ms(60));
+        let _ = send_at(&mut run, "start_repeat", Some(late), &tone(100));
+        wait(&mut run, ms(100));
+        let manifest = run.finish();
+        assert!(
+            reasons(&manifest).iter().any(|r| r == "UR-21: Replay port 0 could not be cleared of an unfinished upload; the radio is not usable until the device is opened again"),
+            "{:?}",
+            reasons(&manifest)
+        );
+        assert!(!reasons(&manifest).iter().any(|r| r.contains("did not confirm its stop")), "{:?}", reasons(&manifest));
+        let _ = device.take_replay_unconfirmed();
+    }
+
+    // ------------------------------------------------ the rehearsals of the 8c-2b-5 hardware tests (`common::replay_run`)
+    // Each runs the hardware body on a FakeDevice set to the rule's boundary (AGENTS 9): one setting that passes at it and one that fails just over it.
+
+    use super::common::replay_run::{self, Check};
+
+    /// A positive booking of a Fake smoke is estimated this late (10 ms, far over uhd-control's 1 ms poll and any test-thread stall of a loaded host); a negative is booked one sample before the earliest start
+    /// read before its `submit`, which is late whatever the receipt's delay is (the receipt is never before the read). The one-sample boundary is `rp2b_e04`'s and the pure `verdict_start` pairs'.
+    const SMOKE_LAG_NS: i64 = 10_000_000;
+
+    /// The Fake's own model of the device's Stop, typed here and not read from the rule (RM-16: `T` = 10 ms from the host's STOP to the radio acting on it, B6): `FakeReplayConfig::stop_in_flight_ns`.
+    const MODEL_T_NS: i64 = 10_000_000;
+
+    fn must(check: Check) {
+        check.unwrap_or_else(|why| panic!("{why}"));
+        // A cell a body skipped passes vacuously: on the Fake's layout every cell runs, so a skip is a failure here.
+        assert_eq!(replay_run::take_skips(), 0, "a rehearsal cell was skipped");
+    }
+
+    fn with_replay(replay: FakeReplayConfig) -> impl Fn() -> Arc<dyn ezsdr_radio_uhd::Device> {
+        move || fake(FakeConfig { replay: Some(replay.clone()), ..config() }) as Arc<dyn ezsdr_radio_uhd::Device>
+    }
+
+    fn terms() -> ezsdr_radio::x3xx::ReplayTerms {
+        ezsdr_radio::x3xx::replay_terms(10)
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_arm_stop_free() {
+        must(replay_run::arm_stop_free(&with_replay(FakeReplayConfig::default())));
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_upload_only() {
+        // The Fake's link carries the declared rate and fixed term, so the upload takes the declared time; a link a quarter as fast is over it by 16 ms or more. The body books its
+        // repeat a minute past the shared earliest start and refuses to wait when the Stop would come near the issue edge (the near case below books 0.1 s past it, closer than the body's own half-second wait allows).
+        let margin = replay_run::UPLOAD_ONLY_MARGIN_NS;
+        for gbps in [10, 1] {
+            let t = ezsdr_radio::x3xx::replay_terms(gbps);
+            let exact = FakeReplayConfig { link_bytes_per_s: t.tx_upload_bytes_per_s, upload_fixed_ns: t.tx_upload_fixed_ns, ..FakeReplayConfig::default() };
+            let selector = json!({ "link_gbps": [gbps] });
+            for channels in [1, 2] {
+                must(with_selector(selector.clone(), || replay_run::upload_only(&with_replay(exact.clone()), 512 << 10, channels, margin)));
+            }
+            let slow = FakeReplayConfig { link_bytes_per_s: t.tx_upload_bytes_per_s / 4, ..exact.clone() };
+            let over = with_selector(selector.clone(), || replay_run::upload_only(&with_replay(slow), 512 << 10, 1, margin));
+            assert!(over.as_ref().is_err_and(|why| why.contains("the upload took")), "{gbps} GbE: a link a quarter as fast as declared is over the declared upload time: {over:?}");
+            // The upload is measured on the device's clock with no tolerance: a link 1 % slower than declared (hundreds of microseconds over) fails too.
+            let step = FakeReplayConfig { link_bytes_per_s: t.tx_upload_bytes_per_s / 100 * 99, ..exact.clone() };
+            let over = with_selector(selector.clone(), || replay_run::upload_only(&with_replay(step), 512 << 10, 1, margin));
+            assert!(over.as_ref().is_err_and(|why| why.contains("the upload took")), "{gbps} GbE: a link 1 % slower than declared is over the declared upload time: {over:?}");
+            let near = with_selector(selector, || replay_run::upload_only(&with_replay(exact), 512 << 10, 1, 100_000_000));
+            assert!(near.as_ref().is_err_and(|why| why.contains("does not wait for it")), "{gbps} GbE: a booking too near the issue edge is refused before the wait: {near:?}");
+            assert_eq!(replay_run::take_skips(), 0, "a rehearsal cell was skipped");
+        }
+        must(replay_run::verdict_upload(50, 150, 100));
+        assert!(replay_run::verdict_upload(50, 151, 100).is_err());
+        assert!(replay_run::verdict_upload(150, 50, 100).is_err(), "a finish before the start is no upload");
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_stop_bound_to_the_tick() {
+        // The Fake's STOP acts `stop_in_flight_ns` after the host's and the radio then emits its 66 560 samples and the zero play, so the ACK is at `s + T + 74 752 N` (N root ticks a sample; the Fake's own
+        // model, typed above). The rule's bound is `max(s, at) + W` with W = tx_in_flight_ns + tx_stop_held_samples N, so the ACK is on it where `T = 10 ms + (at - s)`. The owner's STOP reaches the Fake
+        // one wake after the Provider's `s`, so a tick-exact placement is not repeatable: the ACK is put 2 ms inside the bound in one run (passes, the port stays usable) and 2 ms outside in the other (the
+        // verdict fails and the Module made the port unusable). Narrowing W by more than 2 ms or widening it by more than that turns one of the two red; the tick itself is the pure pairs'.
+        let model = |t_ns: i64| FakeReplayConfig { stop_in_flight_ns: t_ns, ..FakeReplayConfig::default() };
+        let inside = replay_run::stop_once(&with_replay(model(MODEL_T_NS - 2_000_000)), 1e6, 1, ms(20)).unwrap().unwrap();
+        must(inside.verdict());
+        let outside = replay_run::stop_once(&with_replay(model(MODEL_T_NS + 2_000_000)), 1e6, 1, ms(20)).unwrap().unwrap();
+        assert!(outside.verdict().is_err(), "an ACK 2 ms past the bound passed: {:?}", outside.acks);
+        assert!(outside.refusal.is_some(), "the Module did not make the port unusable for an ACK 2 ms past the bound");
+        // A Stop between the issue and the start (the Fake's STOP lands on a command still waiting for its start, so its in-flight time does not move the ACK there) is inside the bound, counted from `at`.
+        must(replay_run::stop_once(&with_replay(FakeReplayConfig::default()), 1e6, 1, -ms(3)).unwrap().unwrap().verdict());
+        let w = replay_run::window_of(&terms(), 1e6);
+        let (s, at) = (1_000, 5_000);
+        must(replay_run::verdict_stop(s, at, w, 1, &[at + w], &[at + w], None));
+        assert!(replay_run::verdict_stop(s, at, w, 1, &[at + w], &[at + w + 1], None).is_err());
+        assert!(replay_run::verdict_stop(s, at, w, 1, &[at + w + 1], &[at + w], None).is_err());
+        assert!(replay_run::verdict_stop(s, at, w, 1, &[at + w], &[at + w], Some("UR-21: Replay port 0 did not confirm its stop")).is_err(), "the Module's own refusal fails a run whose ticks pass");
+        // A Stop after the start counts from the Stop; one before it counts from `at` (a bound from `s` alone would be 4 000 ticks early, and the last line takes an ACK past it).
+        must(replay_run::verdict_stop(9_000, at, w, 1, &[9_000 + w], &[9_000 + w], None));
+        assert!(replay_run::verdict_stop(9_000, at, w, 1, &[9_000 + w], &[9_000 + w + 1], None).is_err());
+        must(replay_run::verdict_stop(s, at, w, 1, &[s + w + 1], &[s + w + 1], None));
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_repeat_stop_repeat() {
+        // Repeat 2 booked `SMOKE_LAG_NS` past the shared earliest start is on time; one sample before the earliest start read before the submit (`lag` 0) is late.
+        let smoke = replay_run::ticks(SMOKE_LAG_NS);
+        for rate in [1e6, 10e6] {
+            let open = with_replay(FakeReplayConfig::default());
+            for stop_after in [ms(20), -ms(3)] {
+                let stopped = replay_run::repeat_stop_repeat(&open, rate, smoke, stop_after, 0).unwrap().unwrap();
+                must(stopped.verdict());
+                must(replay_run::repeat_stop_repeat(&open, rate, 0, stop_after, -1).map(|_| ()));
+            }
+        }
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_stop_bound_sweep() {
+        must(replay_run::stop_bound_sweep(&with_replay(FakeReplayConfig::default()), &[(1e6, 1), (10e6, 1), (1e6, 2)], 2));
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_issue_lead() {
+        // The earliest start the shared rule gives, `SMOKE_LAG_NS` late, is on time and one sample before the earliest start read before the submit is late, on one and two ports; a command that reaches the radio
+        // `issue_delay_ticks` after its issue is late once the delay passes the issue lead (read from the profile's terms; the Fake's upload carries the declared rate and fixed term).
+        let t = terms();
+        let declared = FakeReplayConfig { link_bytes_per_s: t.tx_upload_bytes_per_s, upload_fixed_ns: t.tx_upload_fixed_ns, ..FakeReplayConfig::default() };
+        let smoke = replay_run::ticks(SMOKE_LAG_NS);
+        for ports in [1, 2] {
+            let open = with_replay(declared.clone());
+            must(replay_run::issue_lead(&open, 1e6, ports, smoke, 0).map_err(|why| format!("{ports} port(s): {why}")));
+            must(replay_run::issue_lead(&open, 1e6, ports, 0, -1));
+        }
+        let at = |delay: i64| with_replay(FakeReplayConfig { issue_delay_ticks: delay, ..declared.clone() });
+        // The issue lead the body's Replay runs with (the terms its profile gives), not a copy typed here.
+        let lead = replay_run::ticks(replay_run::Replay::open(&at(0), 1e6, 1).expect("the Fake has the block").terms.tx_issue_lead_ns);
+        must(replay_run::issue_lead(&at(lead - ms(1)), 1e6, 1, smoke, 0));
+        let late = replay_run::issue_lead(&at(lead + ms(1)), 1e6, 1, smoke, 0);
+        assert!(late.is_err(), "a command that arrives after its start is late");
+        assert_eq!(replay_run::take_skips(), 0, "a rehearsal cell was skipped");
+        must(replay_run::verdict_start(0, &[]));
+        assert!(replay_run::verdict_start(0, &[json!({})]).is_err());
+        assert!(replay_run::verdict_start(-1, &[]).is_err());
+    }
+
+    #[test]
+    fn rehearsal_hw_8c2b_two_port_aligned() {
+        must(replay_run::two_port_aligned(&with_replay(FakeReplayConfig::default()), 1e6));
+        // A stop with one port's ACK missing or late is a failure naming it.
+        let w = replay_run::window_of(&terms(), 1e6);
+        assert!(replay_run::verdict_stop(0, 0, w, 2, &[w, w], &[w], None).is_err(), "a missing ACK");
+        assert!(replay_run::verdict_stop(0, 0, w, 2, &[w, w], &[w, w + 1], None).is_err(), "port 1 one tick past the bound");
+        must(replay_run::verdict_stop(0, 0, w, 2, &[w, w], &[w, w], None));
     }
 }

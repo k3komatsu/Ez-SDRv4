@@ -2107,6 +2107,28 @@ fn mr_16_a_switch_at_the_end_of_the_range_is_refused_with_its_id_and_the_next_on
     assert_eq!(switch_rows(&harness).iter().map(|row| (row["new_period"].clone(), row["outcome"].clone())).collect::<Vec<_>>(), [(serde_json::json!(1_000), serde_json::json!("applied"))]);
 }
 
+/// 2b-4c fix round (Neon m3): the Stop's fit check counts the issued repeat's start. At 1 MS/s `W = 84 752 000` ticks; the repeat starts at `MAX - 81 752 000` (a sample) and is issued at
+/// `at - 4 ms`, where `s + W` fits the clock and `at + W` does not: the Stop is refused with its id.
+#[test]
+fn mr_25_a_replay_stop_whose_bound_from_the_issued_start_does_not_fit_is_refused() {
+    let overrides: Vec<(&str, Value)> = vec![("replay", Value::Scalar(Scalar::Bool(true)))];
+    let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &overrides, &[], None);
+    harness.arm_start(2_000_000_000).unwrap();
+    let domain = tx_domain(&harness);
+    let at = (i64::MAX - 81_752_000) / 1_000;
+    harness.actions.push(tx_action(domain, at, 1_000, true, LatePolicy::DropAndFlag));
+    harness.step(2_000_000_000).unwrap();
+    let issued = at * 1_000 - 4_000_000;
+    assert!(issued.checked_add(84_752_000).is_some() && (at * 1_000).checked_add(84_752_000).is_none(), "s + W fits, at + W does not");
+    harness.step(issued).unwrap();
+    harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
+    harness.step(issued).unwrap();
+    let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+    let rejected: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).collect();
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    assert_eq!(rejected[0].payload["reason"], "MR-25: the Stop's bound overflows the transmit clock");
+}
+
 /// RM-16, RM-40, #95: a Stop whose bound `s + W` does not fit the transmit clock is refused with its Action id and the Run goes on. At 1 MS/s with `s = i64::MAX - 20 ms`
 /// the host window (10 ms) fits and a Replay stream's `W = 84.752 ms` does not.
 #[test]

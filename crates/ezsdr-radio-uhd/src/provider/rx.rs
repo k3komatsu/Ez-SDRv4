@@ -515,7 +515,7 @@ impl Rx {
                 }
                 chain.finish();
                 drop(chain);
-                self.refuse_segment(&next, None, crate::device::DeviceError { lost: false, message: format!("UR-25: {error}"), device: None });
+                self.refuse_segment(&next, None, crate::device::DeviceError { lost: false, message: format!("UR-25: {error}"), device: None, reached: true });
             }
         }
         self.core.timing(json!({ "what": "rx_segment", "origin": origin, "channels": channels.iter().collect::<Vec<_>>(), "at": self.core.now() }));
@@ -1339,7 +1339,7 @@ mod tests {
         let (spy, core, events, _guard) = spied_open_rig();
         let (mut rx, _) = rx_unopened(&core, 1);
         plan(&core, &[(core.ticks(5_000_000_000), None, Some(1))]);
-        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: lost at the open's stop".to_owned(), device: None });
+        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: lost at the open's stop".to_owned(), device: None, reached: true });
         assert!(rx.begin());
         assert!(core.is_lost());
         let order = spy.order();
@@ -1359,7 +1359,7 @@ mod tests {
         spy.set_time(core.now());
         let (mut rx, _) = rx(&core, 1);
 
-        rx.receive(RxRecv::Failed(crate::DeviceError { lost: true, message: "scripted loss during RX receive".to_owned(), device: None }));
+        rx.receive(RxRecv::Failed(crate::DeviceError { lost: true, message: "scripted loss during RX receive".to_owned(), device: None, reached: true }));
         let calls_at_loss = spy.log().len();
         rx.try_end();
 
@@ -3328,7 +3328,7 @@ mod tests {
             assert!(rx.stream.as_ref().unwrap().pending == [Pending::Overrun], "lost {lost}");
             book(&core, ms(6), 1, Kind::Stop);
             rx.poll();
-            spy.refuse_rx_stop(crate::DeviceError { lost, message: "test: scripted refusal".to_owned(), device: None });
+            spy.refuse_rx_stop(crate::DeviceError { lost, message: "test: scripted refusal".to_owned(), device: None, reached: true });
             end_quietly(&mut rx, &core, &time);
 
             assert!(rx.stream.is_none(), "lost {lost}");
@@ -3364,7 +3364,7 @@ mod tests {
         // UR-29, C4: the receive call answers `Failed` with `lost` (the only failing call): the owner publishes it through `publish_loss`, which reads the `Bundle`'s stamp.
         // One-line wrong change: the stamp not read (`None`) or a constant: `device unknown` or the wrong index in the event and the row.
         let Second { mut rx, spy, core, events, .. } = second_stop_rig();
-        spy.script_rx_recv(|_| RxRecv::Failed(crate::DeviceError { lost: true, message: "test: the receive call is lost".to_owned(), device: None }));
+        spy.script_rx_recv(|_| RxRecv::Failed(crate::DeviceError { lost: true, message: "test: the receive call is lost".to_owned(), device: None, reached: true }));
         rx.turn();
         assert!(core.is_lost(), "the receive call's loss was published");
         super::super::test_support::assert_one_device_lost(&core, &events, "device 0: test: the receive call is lost", Some(0));
@@ -3378,7 +3378,7 @@ mod tests {
         rx.receive(RxRecv::Overflow { out_of_sequence: false });
         book(&core, ms(6), 1, Kind::Stop);
         rx.poll();
-        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: scripted refusal".to_owned(), device: None });
+        spy.refuse_rx_stop(crate::DeviceError { lost: true, message: "test: scripted refusal".to_owned(), device: None, reached: true });
         end_quietly(&mut rx, &core, &time);
         assert_eq!(spy.seen("rx_stop"), 1, "the refused first stop is the call that found the loss");
         super::super::test_support::assert_one_device_lost(&core, &events, "device 0: test: scripted refusal", Some(0));
@@ -3397,7 +3397,7 @@ mod tests {
             book(&core, ms(6), 1, Kind::Stop);
             rx.poll();
             spy.script_rx_stop(|result| result);
-            spy.script_rx_stop(move |_| Err(crate::DeviceError { lost, message: "test: second stop".to_owned(), device: None }));
+            spy.script_rx_stop(move |_| Err(crate::DeviceError { lost, message: "test: second stop".to_owned(), device: None, reached: true }));
             end_quietly(&mut rx, &core, &time);
 
             assert!(rx.stream.is_none(), "lost {lost}");

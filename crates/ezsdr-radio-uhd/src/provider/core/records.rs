@@ -128,6 +128,8 @@ pub(crate) struct Records {
     pub bursts: Bounded,
     pub device_async: Bounded,
     pub rejected: Bounded,
+    /// A Replay stream's `upload`, `issue` and `end` rows (UR-28d), each kind bounded on its own.
+    pub replay: Bounded,
     pub switches: Vec<Json>,
     pub timing: Bounded,
     pub stats: BTreeMap<&'static str, i64>,
@@ -166,6 +168,7 @@ impl Records {
             bursts: Bounded::new(rows_per_kind),
             device_async: Bounded::new(rows_per_kind),
             rejected: Bounded::new(rows_per_kind),
+            replay: Bounded::new(rows_per_kind),
             switches: Vec::new(),
             timing: Bounded::new(rows_per_kind),
             stats,
@@ -176,12 +179,12 @@ impl Records {
     /// Every section the Module writes from these records, with `record_bound`, from one borrow: the rows and the count of what was left out agree.
     pub fn written(&self) -> Vec<(&'static str, Json)> {
         let mut omitted = serde_json::Map::new();
-        for (section, rows) in [("bursts", &self.bursts), ("async", &self.device_async), ("rejected", &self.rejected), ("timing", &self.timing)] {
+        for (section, rows) in [("bursts", &self.bursts), ("async", &self.device_async), ("rejected", &self.rejected), ("timing", &self.timing), ("replay", &self.replay)] {
             if !rows.omitted().is_empty() {
                 omitted.insert(section.to_owned(), json!(rows.omitted()));
             }
         }
-        vec![
+        let mut sections = vec![
             ("applied", Json::Array(self.applied.clone())),
             ("bursts", Json::Array(self.bursts.to_vec())),
             ("async", Json::Array(self.device_async.to_vec())),
@@ -190,7 +193,12 @@ impl Records {
             ("timing", Json::Array(self.timing.to_vec())),
             ("stats", json!(self.stats)),
             ("record_bound", json!({ "rows_per_kind": self.rows_per_kind, "omitted": omitted })),
-        ]
+        ];
+        // Only a Run that booked a Replay repeat has the section.
+        if !self.replay.is_empty() || !self.replay.omitted().is_empty() {
+            sections.push(("replay", Json::Array(self.replay.to_vec())));
+        }
+        sections
     }
 }
 

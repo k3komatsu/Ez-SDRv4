@@ -60,6 +60,7 @@ pub mod observations;
 pub mod pps;
 pub mod probe_device;
 pub mod raw;
+pub mod replay_run;
 pub mod replay_smoke;
 pub mod rig;
 pub mod run;

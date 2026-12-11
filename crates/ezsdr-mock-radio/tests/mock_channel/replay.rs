@@ -431,6 +431,25 @@ fn stopped_at(tick: i64) -> Rig {
     rig
 }
 
+/// 2b-4c (owner, 2026-12-10): a Stop 3 ms before the start of an issued repeat bounds the stream at `at + W` (sample 100 000 + 84 752 = 184 752), not `s + W`: the record ends at the
+/// cut sample 184 752 (84 752 samples) and the next booking's floor, `184 752 000 + 15 094 737 = 199 846 737` ticks, is sample 199 847.
+#[test]
+fn mr_16_n6h_a_stop_between_issue_and_start_bounds_from_the_start() {
+    for (at, late) in [(199_846, true), (199_847, false)] {
+        let mut rig = started(10, true, true);
+        rig.repeat(0, 1_000, 100_000, LatePolicy::DropAndFlag);
+        rig.step(T0);
+        rig.stop(0, T0 + 97_000_000);
+        rig.events();
+        rig.repeat(0, 1_000, at, LatePolicy::SendAsapAndFlag);
+        rig.step(T0 + 97_000_000);
+        let events = rig.events();
+        assert_eq!(time_errors(&events).len(), usize::from(late), "at {at}: {events:?}");
+        let records = rig.finished(0, T0 + 400_000_000);
+        assert_eq!((records[0].samples, records.last().unwrap().target.ticks_in(rig.domain(0)).unwrap() - rig.s0), (84_752, 199_847), "at {at}: {records:?}");
+    }
+}
+
 /// N6a: after a Stop that radiated, a repeat starts no earlier than the bound plus its upload plus its lead, not at the bound plus the upload (5 ms early).
 #[test]
 fn mr_16_n6a_a_repeat_after_a_stop_waits_for_the_bound_then_the_upload_then_the_lead() {
@@ -502,13 +521,13 @@ fn mr_16_n6c_a_cleared_stop_adds_nothing() {
     rig.step(T0 + 110_000_000);
     assert!(time_errors(&rig.events()).is_empty(), "125 095 is the floor");
 
-    // A repeat booked for 1 s and Stopped at 100 ms was never issued: the Stop holds nothing, and the next floor is `100 000 000 + 15 094 737`, sample 115 095.
+    // A repeat booked for 1 s and Stopped at 100 ms was never issued: the Stop holds nothing, and the Stop holds the link for one chunk (689 853 ns at 10 GbE) and nothing more, so the next floor is `100 000 000 + 689 853 + 15 094 737`, sample 115 785.
     let mut rig = started(10, true, true);
     rig.repeat(0, 1_000, 1_000_000, LatePolicy::DropAndFlag);
     rig.step(T0 + 100_000_000);
     rig.stop(0, T0 + 100_000_000);
     rig.events();
-    for (at, late) in [(115_094, true), (115_095, false)] {
+    for (at, late) in [(115_784, true), (115_785, false)] {
         rig.repeat(0, 1_000, at, LatePolicy::DropAndFlag);
         rig.step(T0 + 100_000_000);
         assert_eq!(time_errors(&rig.events()).len(), usize::from(late), "at {at}");
@@ -571,14 +590,14 @@ fn mr_16_o1_a_cancelled_booking_frees_only_its_own_share_of_the_link() {
     assert_eq!(rig.finished(1, T0 + 400_000_000).first().map(|record| record.target.ticks_in(rig.domain(1)).unwrap() - rig.s0), Some(211_603));
 }
 
-/// O1, Neon M1: cancelling the first booking while the second is live frees the first's share: `s0` and `s1` upload one behind the other (`s1` until 206 602 274 ns);
-/// `s0` is Stopped at 1 ms, so `s1` is moved up to upload from 1 ms (no upload starts before the cancel), ends at `1 ms + 103 301 137 = 104 301 137` ns, and a booking
-/// of `s0` at 2 ms has the floor `104 301 137 + 103 301 137 + 5 000 000 = 212 602 274`, sample 212 603 (a link time frozen at `s1`'s booking gives 314.9 ms and drops
-/// it at 250 ms). Cancelled after its upload ended, at 150 ms, `s1` stays at 103.3 ms: its end 206 602 274 gives the floor 314 903 411, sample 314 904 (a link given
-/// back to `now` gives 361 603). Cancelled mid-upload, at 50 ms, `s1` starts at 50 ms: the floor is `153 301 137 + 103 301 137 + 5 000 000`, sample 261 603.
+/// O1, Neon M1: cancelling the first booking while the second is live frees the first's share, less the chunk it may have on the wire (owner, 2026-12-11: one chunk's link time, 256 KiB at 95 MB/s =
+/// 2 759 411 ns, no `C`): `s0` and `s1` upload one behind the other (`s1` until 206 602 274 ns); `s0` is Stopped at 1 ms, so `s1` is moved up to upload from `1 ms + 2 759 411`, ends at
+/// `3 759 411 + 103 301 137 = 107 060 548` ns, and a booking of `s0` at 2 ms has the floor `107 060 548 + 103 301 137 + 5 000 000 = 215 361 685`, sample 215 362 (a link time frozen at `s1`'s booking
+/// gives 314.9 ms and drops it at 250 ms). Cancelled after its upload ended, at 150 ms, `s1` stays at 103.3 ms: its end 206 602 274 gives the floor 314 903 411, sample 314 904 (a link given
+/// back to `now` gives 361 603). Cancelled mid-upload, at 50 ms, `s1` starts at `50 ms + 2 759 411`: the floor is `156 060 548 + 103 301 137 + 5 000 000`, sample 264 362.
 #[test]
 fn mr_16_o1_cancelling_the_first_frees_its_share_while_the_second_is_live() {
-    for (cancel_ms, floor) in [(1, 212_603), (50, 261_603), (150, 314_904)] {
+    for (cancel_ms, floor) in [(1, 215_362), (50, 264_362), (150, 314_904)] {
         for (at, late) in [(floor - 1, true), (floor, false), (floor + 20_000, false)] {
             let mut rig = two_streams();
             rig.repeat(0, EIGHT_MIB, 600_000, LatePolicy::DropAndFlag);
@@ -592,6 +611,46 @@ fn mr_16_o1_cancelling_the_first_frees_its_share_while_the_second_is_live() {
             let events = rig.events();
             assert_eq!(time_errors(&events).len(), usize::from(late), "cancelled at {cancel_ms} ms, at {at}: {events:?}");
         }
+    }
+}
+
+/// O1 (Neon M1 of the Sol fix round): a cancelled upload with nothing behind it still holds the link for the chunk it may have on the wire. The only upload, cancelled at 1 ms or 50 ms (started), leaves the link
+/// free at `cancel + 2 759 411` ns: a booking decided 1 ms after the cancel has the floor `cancel + 2 759 411 + 103 301 137 + 5 000 000` (sample 112 061 and 161 061), not the decision's `+ 1 ms` (111 302, 160 302).
+#[test]
+fn mr_16_o1_cancelling_the_only_upload_holds_the_link_for_one_chunk() {
+    for (cancel_ms, floor) in [(1, 112_061), (50, 161_061)] {
+        for (at, late) in [(floor - 1, true), (floor, false)] {
+            let mut rig = two_streams();
+            rig.repeat(0, EIGHT_MIB, 600_000, LatePolicy::DropAndFlag);
+            rig.step(T0);
+            rig.stop(0, T0 + cancel_ms * 1_000_000);
+            rig.step(T0 + cancel_ms * 1_000_000 + 1_000_000);
+            rig.events();
+            rig.repeat(0, EIGHT_MIB, at, LatePolicy::DropAndFlag);
+            rig.step(T0 + cancel_ms * 1_000_000 + 1_000_000);
+            let events = rig.events();
+            assert_eq!(time_errors(&events).len(), usize::from(late), "cancelled at {cancel_ms} ms, at {at}: {events:?}");
+        }
+    }
+}
+
+/// O1 (second re-check, Neon minor 1): two cancels in a row, the second 1 ms after the first and before its hold (2 759 411 ns on 1 GbE) has run out, with nothing behind either: the link is free at the second
+/// cancel plus its hold, `2 ms + 2 759 411`, so a booking decided at 3 ms has the floor `4 759 411 + 103 301 137 + 5 000 000`, sample 113 061 (112 061 if the second hold were lost: the link would be free at the first hold's end, 3 759 411 ns).
+#[test]
+fn mr_16_o1_two_cancels_in_a_row_keep_the_later_hold() {
+    for (at, late) in [(113_060, true), (113_061, false)] {
+        let mut rig = two_streams();
+        rig.repeat(0, EIGHT_MIB, 600_000, LatePolicy::DropAndFlag);
+        rig.repeat(1, EIGHT_MIB, 600_000, LatePolicy::DropAndFlag);
+        rig.step(T0);
+        rig.stop(0, T0 + 1_000_000);
+        rig.stop(1, T0 + 2_000_000);
+        rig.step(T0 + 3_000_000);
+        rig.events();
+        rig.repeat(0, EIGHT_MIB, at, LatePolicy::DropAndFlag);
+        rig.step(T0 + 3_000_000);
+        let events = rig.events();
+        assert_eq!(time_errors(&events).len(), usize::from(late), "at {at}: {events:?}");
     }
 }
 
@@ -777,7 +836,7 @@ fn mr_17_s1_a_replay_repeat_booked_a_lead_ahead_is_on_time_by_that_lead_and_late
 }
 
 /// RM-16, RM-40 (F5): a Stop inside the issue window (the repeat is issued 5 ms before its start) radiates from the repeat's start to the cut `s + W`, exclusive, with
-/// no host `+5`: at 1 MS/s `W = 10 ms + 74 752 samples = 84 752 000` ns, so a Stop 3 ms before the start leaves `s + W - start = 81 752` samples; the receiver hears
+/// no host `+5`: at 1 MS/s `W = 10 ms + 74 752 samples = 84 752 000` ns, so a Stop 3 ms before the start is bound from the start (2b-4c: `max(s, at) + W`) and leaves `W = 84 752` samples; the receiver hears
 /// that many, and the record agrees.
 #[test]
 fn mr_25_f5_a_stop_in_the_issue_window_radiates_from_at_to_the_cut() {
@@ -787,18 +846,18 @@ fn mr_25_f5_a_stop_in_the_issue_window_radiates_from_at_to_the_cut() {
     rig.step(T0);
     rig.events();
     rig.stop(0, T0 + 97_000_000);
-    rig.step(T0 + 97_000_000 + 84_752_000 + 100_000_000);
+    rig.step(T0 + 100_000_000 + 84_752_000 + 100_000_000);
     let records = rig.records();
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].target.ticks_in(rig.domain(0)).unwrap() - rig.s0, 100_000);
-    assert_eq!(records[0].samples, 81_752, "{records:?}");
+    assert_eq!(records[0].samples, 84_752, "{records:?}");
     assert_eq!(records[0].end, BurstEnd::Stop);
     // The receiver counts samples from the Run's start and hears the loopback `delay` samples late: the first is the target and the last the sample before the cut,
     // each by the same delay.
     let (count, first, last) = radiated_span(&rig).expect("radiated");
     let delay = first - 100_000;
     assert!((0..100).contains(&delay), "delay {delay}");
-    assert_eq!((count, last), (81_752, 97_000 + 84_752 - 1 + delay), "the sample at the cut is not radiated");
+    assert_eq!((count, last), (84_752, 100_000 + 84_752 - 1 + delay), "the sample at the cut is not radiated");
 }
 
 /// RM-16, RM-40 (N4, S7c): a held repeat is issued at its start less 5 ms; a Stop from that instant on radiates it, an earlier one cancels it with no radiation. The
@@ -1243,4 +1302,28 @@ fn mr_42_a_loss_does_not_settle_another_stream_s_switch_that_shares_a_sample_num
     assert_eq!(rows[0]["outcome"], "applied", "s0 radiated its new waveform: {rows:?}");
     let records = rig.records();
     assert!(records.iter().all(|record| record.target.domain() != domain1), "s1's burst never radiated, so it has no record: {records:?}");
+}
+
+/// RM-14, RM-25, RM-40 (8c-2b-1 fix round, item 1): the transmit clock begins at the first lattice instant at or after the arm instant, and a booking is received after the arm,
+/// so its receipt is at most one sample before the origin. Armed at root tick 500 on a 1 000-tick lattice the origin is 1 000; a repeat received at 600 is decided at its
+/// receipt, which snaps to sample 0 (instant 1 000), so the floor is `1 000 + 15 094 737 = 15 095 737`, sample 15 095 of the clock (counted from the origin): on time there, late one sample earlier. (Whether the snap is
+/// clamped at sample 0 changes nothing here: a receipt at or before `origin - 1 000`, which only a clamp could move, cannot follow the arm.)
+#[test]
+fn mr_17_a_repeat_received_in_the_sample_before_the_clock_s_origin_is_decided_at_its_receipt() {
+    for (at, late) in [(15_094i64, true), (15_095, false)] {
+        let environment = json!({ "sim.seed": 1, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
+        let world = World::with_root(environment, 1_000_000_000);
+        let selector = vec![("link_gbps", Value::List(vec![Scalar::from(10)])), ("replay", Value::Scalar(Scalar::Bool(true))), ("tx", Value::List(vec![Scalar::from("0:A:ubx:0")]))];
+        let constraints = vec![("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.gain_db", eq(Scalar::try_from(0.0).unwrap())), ("radio.rx.c0.gain_db", eq(Scalar::try_from(0.0).unwrap()))];
+        let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, selector: &selector, ..Options::default() }).unwrap();
+        step(&world, &mut [&mut radio], 500);
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, T0 + 500))).unwrap();
+        let mut rig = Rig { world, radio, t0: T0, s0: 0 };
+        rig.repeat(0, 1_000, at, LatePolicy::DropAndFlag);
+        rig.step(600);
+        let events = rig.events();
+        assert_eq!(time_errors(&events).len(), usize::from(late), "at {at}: {events:?}");
+        // an on-time repeat this early is refused for beginning before synchronisation, after the late decision; only the decision is under test
+    }
 }

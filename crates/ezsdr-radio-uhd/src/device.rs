@@ -113,12 +113,19 @@ pub struct DeviceError {
     pub message: String,
     /// The index in the binding's `args` of the device whose call failed: `None` from a leaf, set by the [`Bundle`](crate::Bundle) on every error it returns (UR-2).
     pub device: Option<usize>,
+    /// For a `lost` error: whether it comes from the call itself, after it was handed to the device (UR-29a). `false` for a loss refused before the call: the Provider's loss flag, the [`Bundle`](crate::Bundle)'s closed admission, a leaf's own check for a lost device. A command whose call did not reach the device is not one the device may hold. A failure that is not a loss (`DeviceError::failed`) says `true`; a Replay `send` that fails with `false` put nothing on the wire (UR-13d).
+    pub reached: bool,
 }
 
 impl DeviceError {
+    /// The loss a call is refused with before it is made (UR-29): nothing was handed to the device.
+    pub fn lost_before_call() -> DeviceError {
+        DeviceError { lost: true, message: "UR-29: the device is lost".to_owned(), device: None, reached: false }
+    }
+
     /// A failure that does not mean the device is gone.
     pub fn failed(message: impl Into<String>) -> DeviceError {
-        DeviceError { lost: false, message: message.into(), device: None }
+        DeviceError { lost: false, message: message.into(), device: None, reached: true }
     }
 }
 
@@ -130,7 +137,7 @@ impl fmt::Display for DeviceError {
 
 /// The answer of a Replay method on a device without the block (UR-2b): a refusal, not a loss.
 pub(crate) fn no_replay() -> DeviceError {
-    DeviceError::failed("UR-2b: this device has no Replay block")
+    DeviceError::failed("the device's FPGA image has no Replay block (selector replay)")
 }
 
 /// One `rx_recv` outcome (UR-2; UHD's receive metadata codes, spec 18 §2).
@@ -475,11 +482,17 @@ pub enum FakeFault {
     ReplayUploadShort(usize),
     /// The `n`th (0-based) `replay_play` is answered `QueueFull` though the FIFO has room, and queues nothing: UHD's full-queue `op_failed` (U3).
     ReplayOpFailed(usize),
+    /// The EOB ACK of the `n`th (0-based) `replay_play` the device accepted is never reported: a port whose Stop cannot be confirmed (R5).
+    ReplayDropAckOfPlay(usize),
+    /// The `n`th (0-based) `replay_send` lands half its words and returns the short count: not an error, the caller sends the rest (UR-3b).
+    ReplaySendShort(usize),
     /// The `n`th (0-based) `replay_send` lands half its bytes and then the device is lost.
     ReplayUploadLost(usize),
     /// The first command of this port, if it has no EOB, finds the DRAM dry this long into its run: it is cut there with an UNDERFLOW while the commands behind it stay queued, and the radio is left with
     /// an `Untimed` DUC: the successor streams on arrival (R11; INFERRED, no bench measures it).
     ReplayDramUnderflow(usize, Duration),
+    /// As `ReplayDramUnderflow`, for the port's `n`th (0-based) command without an EOB: the commands the arm's zero plays and an EOB close made do not count.
+    ReplayDramUnderflowNth(usize, usize, Duration),
 }
 
 /// How [`FakeDevice`] behaves (UR-33).
@@ -1314,7 +1327,12 @@ impl FakeDevice {
                 named_calls: BTreeMap::new(),
                 gone: false,
                 aborted: None,
-                replay: ReplayState::new(config.replay.as_ref(), config.faults.contains(&FakeFault::DropBurstAck), config.master_clock_rate),
+                replay: ReplayState::new(
+                    config.replay.as_ref(),
+                    config.faults.contains(&FakeFault::DropBurstAck),
+                    config.faults.iter().filter_map(|f| if let FakeFault::ReplayDropAckOfPlay(n) = f { Some(*n) } else { None }).collect(),
+                    config.master_clock_rate,
+                ),
             }),
             config,
             host,
@@ -1694,7 +1712,7 @@ impl FakeDevice {
         let gone = st.gone || self.config.faults.iter().any(|f| matches!(f, FakeFault::Lost(at) if now >= self.ticks_of(*at)));
         if gone {
             self.marked_lost.store(true, Ordering::Release);
-            Err(DeviceError { lost: true, message: "fake: the device is gone".to_owned(), device: None })
+            Err(DeviceError { lost: true, message: "fake: the device is gone".to_owned(), device: None, reached: true })
         } else {
             Ok(())
         }
@@ -1708,7 +1726,7 @@ impl FakeDevice {
         if self.config.faults.contains(&FakeFault::LostOnCall(call, this)) {
             st.gone = true;
             self.marked_lost.store(true, Ordering::Release);
-            return Err(DeviceError { lost: true, message: format!("fake: the device is gone (lost on {call})"), device: None });
+            return Err(DeviceError { lost: true, message: format!("fake: the device is gone (lost on {call})"), device: None, reached: true });
         }
         self.lost(st)
     }
@@ -2676,7 +2694,7 @@ impl Device for FakeDevice {
                 for fault in &self.config.faults {
                     if let FakeFault::TxAsyncFails(at, lost) = fault {
                         if now >= self.ticks_of(*at) {
-                            return Err(DeviceError { lost: *lost, message: "fake: uhd_tx_streamer_recv_async_msg failed".to_owned(), device: None });
+                            return Err(DeviceError { lost: *lost, message: "fake: uhd_tx_streamer_recv_async_msg failed".to_owned(), device: None, reached: true });
                         }
                     }
                 }
@@ -5522,7 +5540,7 @@ mod tests {
         ];
         for (what, error) in answers {
             let error = error.unwrap_or_else(|| panic!("{what} answered Ok"));
-            assert!(!error.lost && error.device.is_none() && error.message.contains("UR-2b"), "{what}: {error:?}");
+            assert!(!error.lost && error.device.is_none() && error.message.contains("has no Replay block"), "{what}: {error:?}");
         }
     }
 
@@ -5931,7 +5949,7 @@ mod tests {
         device.time_now().unwrap();
         device.time_now().unwrap();
         assert_eq!(clock.now(), start + Duration::from_millis(1_300), "every `time_now` sleeps");
-        device.fail_next_time_now(DeviceError { lost: false, message: "refused".to_owned(), device: None });
+        device.fail_next_time_now(DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
         assert!(!device.fail_next_time_now_taken());
         let error = device.time_now().unwrap_err();
         assert!(!error.lost && error.message == "refused", "{error:?}");

@@ -339,7 +339,7 @@ fn check_with(device: Option<&AtomicBool>, call: &str, code: uhd_error, streamin
             device.store(true, Ordering::Release);
         }
     }
-    Err(DeviceError { lost, message: format!("{call}: UHD error {code}: {}", message()), device: None })
+    Err(DeviceError { lost, message: format!("{call}: UHD error {code}: {}", message()), device: None, reached: true })
 }
 
 /// A call with no handle of its own: UHD's process-global text, which another
@@ -578,7 +578,7 @@ impl UhdDevice {
     fn replay_slot(&self) -> Result<Arc<ReplayHandle>, DeviceError> {
         // A lost device answers lost before anything else, opened or not (UR-29: the Fake's order).
         if self.lost.load(Ordering::Acquire) {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost".to_owned(), device: None });
+            return Err(DeviceError::lost_before_call());
         }
         lock(&self.replay).clone().ok_or_else(|| DeviceError::failed("UR-2b: the Replay block is not open"))
     }
@@ -597,7 +597,7 @@ impl UhdDevice {
     pub(crate) fn replay_open_from(&self, acquire: impl FnOnce(&AtomicBool) -> Result<*mut ffi::ezsdr_replay, PartialOpen>) -> Result<ReplayInfo, DeviceError> {
         let _control = lock(&self.control);
         if self.lost.load(Ordering::Acquire) {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost".to_owned(), device: None });
+            return Err(DeviceError::lost_before_call());
         }
         if let Some(h) = lock(&self.replay).clone() {
             let _handle = lock(&h.control);
@@ -680,6 +680,8 @@ impl UhdDevice {
     /// Opens the device `args` names; refuses one whose master clock is not a positive
     /// whole number of hertz (UR-3).
     pub fn open(args: &str) -> Result<UhdDevice, String> {
+        // One open at a time: a reclaim waits for a kept Replay's reports, and an open of the same `args` in that time would find neither the kept entry nor a live handle (NB-T4).
+        let _claim = lock(&OPEN_CLAIM);
         reclaim(args);
         let c_args = cstring(args).map_err(|e| e.message)?;
         let mut usrp: uhd_usrp_handle = std::ptr::null_mut();
@@ -818,6 +820,13 @@ unsafe impl Send for Kept {}
 
 static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
+/// A test's hook, run by `Drop` between the removal from `LIVE` and the publication in `KEPT`.
+#[cfg(test)]
+static DROP_GAP: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+/// Held by `UhdDevice::open` from its reclaim to its registration in `LIVE`.
+static OPEN_CLAIM: Mutex<()> = Mutex::new(());
+
 /// The live `UhdDevice`s per `args`: a kept device is freed only when none of its `args`
 /// lives, since its teardown writes the X300's registers and releases its claim (Review T,
 /// NB-T4).
@@ -862,8 +871,13 @@ fn native_text(call: impl FnOnce(*mut c_char, usize) -> c_int) -> (c_int, [c_cha
 /// The classifier for the native Replay layer's code and text (UR-29: through `check_with`, with `streaming` as for a streamer call except at open, info and connect).
 fn check_replay(device: &AtomicBool, call: &str, code: c_int, streaming: bool, buffer: &[c_char; 512]) -> Result<(), DeviceError> {
     // SAFETY: the native layer ends its text with a NUL inside the buffer (`rp2_u04`).
+    // R2 (UR-39): the native open's lookup error for a device with no Replay block reads as the one text the Fake gives too (`cpp/replay.cpp`, `setup`).
     check_with(Some(device), call, code, streaming, || unsafe { CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned() })
+        .map_err(|error| if !error.lost && error.message.contains(NO_REPLAY_BLOCK_NATIVE) { crate::device::no_replay() } else { error })
 }
+
+/// The text `cpp/replay.cpp` throws (a `uhd::lookup_error`) when the graph has no Replay block.
+const NO_REPLAY_BLOCK_NATIVE: &str = "this device has no Replay block";
 
 /// A native open that failed: the error and the handle it left, when it made one (null when it made none).
 pub(crate) struct PartialOpen {
@@ -890,13 +904,42 @@ impl ReplayHandle {
     /// Checked under the call's own lock, so a loss published before the lock was taken is seen (mech `loss-checked-apart-from-call`).
     fn check_not_lost(&self) -> Result<(), DeviceError> {
         if self.lost.load(Ordering::Acquire) {
-            return Err(DeviceError { lost: true, message: "UR-29: the device is lost".to_owned(), device: None });
+            return Err(DeviceError::lost_before_call());
         }
         Ok(())
     }
 
     fn info(&self) -> Result<ReplayInfo, DeviceError> {
         self.info.get().copied().ok_or_else(|| DeviceError::failed("UR-2b: the Replay block's registers are not read"))
+    }
+
+    /// One drain of the report queue: the native reports, in drain order. The one place `ezsdr_replay_poll` is called (`replay_poll` and a reclaim's drain).
+    fn poll_raw(&self) -> Result<Vec<ffi::ezsdr_replay_report>, DeviceError> {
+        let _drain = lock(&self.drain);
+        self.check_not_lost()?;
+        let mut out = vec![ffi::ezsdr_replay_report::default(); REPLAY_QUEUE + 1];
+        let mut n = 0usize;
+        self.call("ezsdr_replay_poll", true, |err, len| unsafe { ffi::ezsdr_replay_poll(self.raw, out.as_mut_ptr(), REPLAY_QUEUE, &mut n, err, len) })?;
+        assert!(n <= REPLAY_QUEUE, "UR-3b: the native drain wrote {n} reports into a cap of {REPLAY_QUEUE}");
+        out.truncate(n);
+        Ok(out)
+    }
+
+    /// A reclaim's settle (UR-29, 8c-2b): STOP every port through this handle, wait `wait` for the Stop window's reports, drain them, so that a port a dead owner left playing is idle before the handle
+    /// is freed. A failure is the call's error and the caller keeps the handle. A handle whose registers were never read has no port to STOP.
+    fn settle(&self, wait: Duration) -> Result<(), DeviceError> {
+        self.settle_with(|| std::thread::sleep(wait))
+    }
+
+    /// `settle`, the wait given as a call (a test observes what has been done when it runs).
+    fn settle_with(&self, wait: impl FnOnce()) -> Result<(), DeviceError> {
+        let Ok(info) = self.info() else { return Ok(()) };
+        {
+            let _control = lock(&self.control);
+            (0..info.ports).try_for_each(|port| self.call("ezsdr_replay_stop", false, |err, n| unsafe { ffi::ezsdr_replay_stop(self.raw, port, err, n) }))?;
+        }
+        wait();
+        self.poll_raw().map(|_| ())
     }
 }
 
@@ -925,6 +968,15 @@ fn answers(usrp: uhd_usrp_handle) -> bool {
 /// device, which a live link takes (NB-S2). Called before a new open of `args`, so that
 /// its writes go out on its own transport.
 fn reclaim(args: &str) {
+    reclaim_with(args, RECLAIM_WAIT);
+}
+
+/// How long a reclaim waits after STOPping a kept device's Replay ports before it drains them: a Stop window and its report (RM-40), with margin. INFERRED (the X310 bench line of 8c-3 measures it).
+const RECLAIM_WAIT: Duration = Duration::from_millis(500);
+
+/// `reclaim`, with the wait after the STOPs given (a test passes zero). A kept device with a Replay handle is freed only after every port was STOPped through the handle and its reports drained; a
+/// STOP or a drain that fails keeps the device, handle and all, for the next open (UR-29).
+fn reclaim_with(args: &str, wait: Duration) {
     if lock(&LIVE).iter().any(|live| live == args) {
         return;
     }
@@ -942,6 +994,13 @@ fn reclaim(args: &str) {
             continue;
         }
         kept.lost.store(false, Ordering::Release);
+        if let Some(handle) = &kept.replay {
+            if handle.settle(wait).is_err() {
+                kept.lost.store(true, Ordering::Release);
+                lock(&KEPT).push(kept);
+                continue;
+            }
+        }
         kept.streams = (BTreeMap::new(), BTreeMap::new());
         // The Replay handle goes before the usrp, as in `Drop for UhdDevice`; its `lost` is the one cleared above, so it is freed now.
         drop(kept.replay.take());
@@ -962,18 +1021,23 @@ impl Drop for UhdDevice {
         if !self.lost.load(Ordering::Acquire) && !answers(self.usrp) {
             self.lost.store(true, Ordering::Release);
         }
-        {
-            let mut live = lock(&LIVE);
-            if let Some(i) = live.iter().position(|a| *a == self.args) {
-                live.swap_remove(i);
-            }
+        // The entry leaves `LIVE` and the kept device joins `KEPT` in one section under the `LIVE` lock (taken before `KEPT`, as nowhere else holds both): an open of the same `args` is then in
+        // `reclaim` before the section or after it, never between, where it would find neither and leave a kept Replay handle running.
+        let mut live = lock(&LIVE);
+        if let Some(i) = live.iter().position(|a| *a == self.args) {
+            live.swap_remove(i);
         }
         if self.lost.load(Ordering::Acquire) {
             let streams = (std::mem::take(&mut *lock(&self.rx)), std::mem::take(&mut *lock(&self.tx)));
             let replay = lock(&self.replay).take();
+            #[cfg(test)]
+            if let Some(hook) = lock(&DROP_GAP).take() {
+                hook();
+            }
             lock(&KEPT).push(Kept { args: self.args.clone(), usrp: self.usrp, lost: self.lost.clone(), streams, replay });
             return;
         }
+        drop(live);
         // The Replay handle is freed before the device (design S12).
         drop(lock(&self.replay).take());
         self.close_streams();
@@ -1364,7 +1428,7 @@ impl Device for UhdDevice {
                     CStr::from_ptr(text.as_ptr()).to_string_lossy().into_owned()
                 };
                 // Not a lost device: UR-29's list names none of these codes.
-                RxRecv::Failed(DeviceError { lost: false, message: format!("uhd_rx_streamer_recv: metadata error {other:#x}: {text}"), device: None })
+                RxRecv::Failed(DeviceError { lost: false, message: format!("uhd_rx_streamer_recv: metadata error {other:#x}: {text}"), device: None, reached: true })
             }
         }
     }
@@ -1521,13 +1585,8 @@ impl Device for UhdDevice {
     fn replay_poll(&self) -> Result<ReplayPoll, DeviceError> {
         // The native drain waits for nothing and takes only the drain mutex (one drain at a time, the loss re-checked after waiting for it); one spare slot, so a cap bug is an assertion and not a smash.
         let h = self.replay_slot()?;
-        let _drain = lock(&h.drain);
-        h.check_not_lost()?;
-        let mut out = vec![ffi::ezsdr_replay_report::default(); REPLAY_QUEUE + 1];
-        let mut n = 0usize;
-        h.call("ezsdr_replay_poll", true, |err, len| unsafe { ffi::ezsdr_replay_poll(h.raw, out.as_mut_ptr(), REPLAY_QUEUE, &mut n, err, len) })?;
-        assert!(n <= REPLAY_QUEUE, "UR-3b: the native drain wrote {n} reports into a cap of {REPLAY_QUEUE}");
-        let reports = out[..n].iter().map(|r| self.tx_report(r.event, r.port, r.has_time != 0, r.full_secs, r.frac_secs)).collect();
+        let reports = h.poll_raw()?;
+        let reports = reports.iter().map(|r| self.tx_report(r.event, r.port, r.has_time != 0, r.full_secs, r.frac_secs)).collect();
         Ok(ReplayPoll::from_drained(reports))
     }
 
@@ -2699,12 +2758,15 @@ mod ffi_tests {
 
     /// The Replay handles the native layer held each time `uhd_usrp_free` ran (`rp2_u07`, `rp2_u08`: the handle is freed before the device), and the code a time read answers (`answers`).
     pub(super) static LIVE_AT_USRP_FREE: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+    /// How many `args` were live each time `uhd_usrp_free` ran (`rp2_k05`: a kept device is freed only when none of its `args` lives).
+    pub(super) static LIVE_ARGS_AT_USRP_FREE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     pub(super) static TIME_NOW_CODE: AtomicI32Code = AtomicI32Code::new(UHD_ERROR_NONE);
 
     #[unsafe(no_mangle)]
     extern "C" fn uhd_usrp_free(_h: *mut uhd_usrp_handle) -> uhd_error {
         USRP_FREES.fetch_add(1, Ordering::SeqCst);
         lock(&LIVE_AT_USRP_FREE).push(replay_live_handles());
+        lock(&LIVE_ARGS_AT_USRP_FREE).push(lock(&super::LIVE).len());
         UHD_ERROR_NONE
     }
 
@@ -3040,7 +3102,7 @@ mod replay_tests {
     //! (`ezsdr_replay_selftest_*`): the production functions run their real guards, bounds and marshalling on it, and `UhdDevice::replay_open_from` runs
     //! the real open sequence on a handle the test hands it. Serialised on `ffi_tests::TEST_LOCK`: the native counters are process-global.
 
-    use super::ffi_tests::{LIVE_AT_USRP_FREE, TEST_LOCK, TIME_NOW_CODE, TX_SPEC};
+    use super::ffi_tests::{LIVE_ARGS_AT_USRP_FREE, LIVE_AT_USRP_FREE, TEST_LOCK, TIME_NOW_CODE, TX_SPEC};
     use super::*;
     use std::sync::mpsc;
 
@@ -3374,12 +3436,35 @@ mod replay_tests {
         assert!(lock(&KEPT).iter().any(|k| k.args == "u07-silent" && k.replay.is_some()));
         // The device answers again: `reclaim` frees each handle once, and before `uhd_usrp_free` (the stub records the count it saw).
         lock(&LIVE_AT_USRP_FREE).clear();
-        reclaim("u07-lost");
+        reclaim_with("u07-lost", Duration::ZERO);
         assert_eq!(stats().1, live + 1, "reclaim frees the handle");
         assert_eq!(*lock(&LIVE_AT_USRP_FREE), [live + 1], "the usrp is freed after its handle");
-        reclaim("u07-silent");
+        reclaim_with("u07-silent", Duration::ZERO);
         assert_eq!(stats().1, live);
         assert!(lock(&KEPT).iter().all(|k| k.args != "u07-lost" && k.args != "u07-silent"));
+    }
+
+    #[test]
+    fn rp2_u07b_an_open_of_the_same_args_never_runs_between_a_drops_live_removal_and_its_kept_entry() {
+        // Review of 8c-2b (Sol, minor): `Drop` takes the device out of `LIVE` and publishes it in `KEPT` in one section, so a reclaim of its `args` (an open's first step) that starts in between waits for the
+        // `KEPT` entry and frees the handle, rather than finding nothing and leaving it kept.
+        let _test = lock(&TEST_LOCK);
+        let live = stats().1;
+        let lost = fresh("u07b");
+        opened(&lost, &[]).unwrap();
+        lost.mark_lost();
+        let reclaimer = Arc::new(Mutex::new(None));
+        let slot = reclaimer.clone();
+        *lock(&DROP_GAP) = Some(Box::new(move || {
+            let thread = std::thread::spawn(|| reclaim_with("u07b", Duration::ZERO));
+            // Long enough for a reclaim that is not held back to have finished.
+            std::thread::sleep(Duration::from_millis(200));
+            *lock(&slot) = Some(thread);
+        }));
+        drop(lost);
+        lock(&reclaimer).take().expect("the hook ran").join().unwrap();
+        assert_eq!(stats().1, live, "the reclaim that started in the gap freed the handle");
+        assert!(lock(&KEPT).iter().all(|k| k.args != "u07b"));
     }
 
     #[test]
@@ -3426,7 +3511,7 @@ mod replay_tests {
             ("poll", device.replay_poll().err()),
         ];
         for (name, error) in results {
-            assert!(error.is_some_and(|e| e.lost), "{name}: the lost error");
+            assert!(error.is_some_and(|e| e.lost && !e.reached), "{name}: the lost error, refused before the native layer");
         }
         assert_eq!(stats().0, calls + 1, "no native function was entered (the reading of the counter is itself one guarded call)");
         assert_eq!(log(h), Vec::<String>::new(), "the native layer was not called");
@@ -3436,7 +3521,7 @@ mod replay_tests {
             acquired.set(true);
             Ok(std::ptr::null_mut())
         });
-        assert!(refused.is_err_and(|e| e.lost) && !acquired.get(), "a lost device with an open block answers lost and acquires nothing");
+        assert!(refused.is_err_and(|e| e.lost && !e.reached) && !acquired.get(), "a lost device with an open block answers lost and acquires nothing");
         forget(device);
         // The same on a lost device whose block was never opened.
         let bare = fresh("u09-bare");
@@ -3445,7 +3530,7 @@ mod replay_tests {
             acquired.set(true);
             Ok(std::ptr::null_mut())
         });
-        assert!(refused.is_err_and(|e| e.lost) && !acquired.get());
+        assert!(refused.is_err_and(|e| e.lost && !e.reached) && !acquired.get());
         forget(bare);
     }
 
@@ -3519,6 +3604,7 @@ mod replay_tests {
                 ctl(h, &format!("fail {name} {code}"));
                 let error = call(&device).unwrap_err();
                 assert_eq!((error.lost, device.lost.swap(false, Ordering::SeqCst)), (lost, lost), "{name} answering {code}: {error}");
+                assert!(!error.lost || error.reached, "{name} answering {code}: an answer of the native call itself is reached");
             }
         }
         // The play, by the codes UHD's own numbers give it (48 is the scripted full queue, above; 47 is any other `op_failed`).
@@ -3526,6 +3612,7 @@ mod replay_tests {
             ctl(h, &format!("fail issue_stream_cmd {code}"));
             let error = device.replay_play(&play(0, None, true)).unwrap_err();
             assert_eq!((error.lost, device.lost.swap(false, Ordering::SeqCst)), (lost, lost), "play answering {code}: {error}");
+            assert!(!error.lost || error.reached, "play answering {code}: an answer of the native call itself is reached");
         }
         forget(device);
         // `connect` is not a streaming call: RUNTIME is a refusal there; IO is a loss. A failed connect leaves the port unconnected.
@@ -3549,6 +3636,13 @@ mod replay_tests {
         }
         let flag = AtomicBool::new(false);
         let blank = [0 as c_char; 512];
+        // R2: the native lookup error for a missing block is the text the Fake gives (`no_replay`), whatever the code the native layer gives it.
+        let mut text = [0 as c_char; 512];
+        for (slot, byte) in text.iter_mut().zip(b"LookupError: this device has no Replay block\0") {
+            *slot = *byte as c_char;
+        }
+        let error = check_replay(&flag, "ezsdr_replay_open", 40, false, &text).unwrap_err();
+        assert_eq!((error.lost, error.message.as_str()), (false, crate::device::no_replay().message.as_str()));
         for (code, lost) in [(44, false), (47, false), (43, false), (30, true)] {
             flag.store(false, Ordering::SeqCst);
             let error = check_replay(&flag, "ezsdr_replay_open", code, false, &blank).unwrap_err();
@@ -3790,6 +3884,129 @@ mod replay_tests {
         }
     }
 
+    /// A device with its block open, dropped marked lost so that it is kept; returns its substitute handle (valid while the kept entry holds it).
+    fn kept_open(args: &str) -> *mut ffi::ezsdr_replay {
+        let device = fresh(args);
+        opened(&device, &[]).unwrap();
+        let h = raw_of(&device);
+        device.mark_lost();
+        drop(device);
+        h
+    }
+
+    #[test]
+    fn rp2_k01_reclaim_stops_every_port_and_drains_before_freeing() {
+        // UR-29: a kept device's Replay handle is STOPped on every port and drained through the handle itself, then freed before the usrp. Two ports: stop, stop, poll are the native calls between.
+        let _test = lock(&TEST_LOCK);
+        let live = stats().1;
+        let h = kept_open("k01");
+        ctl(h, "clear");
+        // A second owner keeps the handle readable through the reclaim: the substitute's log is what the STOPs and the drain did through the kept handle.
+        let held = lock(&KEPT).iter().find(|k| k.args == "k01").and_then(|k| k.replay.clone()).expect("the kept handle");
+        lock(&LIVE_AT_USRP_FREE).clear();
+        reclaim_with("k01", Duration::ZERO);
+        assert_eq!(log(h), ["stop 0", "stop 1", "poll"], "every port STOPped through the kept handle, in order, then the drain");
+        assert_eq!(*lock(&LIVE_AT_USRP_FREE), [live + 1], "the usrp was freed (the handle's last owner is the test's)");
+        drop(held);
+        assert_eq!(stats().1, live, "the handle is freed with its last owner");
+        assert!(lock(&KEPT).iter().all(|k| k.args != "k01"));
+    }
+
+    #[test]
+    fn rp2_k02_a_failed_stop_keeps_the_device_and_its_handle() {
+        let _test = lock(&TEST_LOCK);
+        let live = stats().1;
+        let h = kept_open("k02");
+        ctl(h, "clear");
+        ctl(h, "fail stop 47");
+        lock(&LIVE_AT_USRP_FREE).clear();
+        reclaim_with("k02", Duration::ZERO);
+        assert_eq!(stats().1, live + 1, "the handle is not freed");
+        assert!(lock(&LIVE_AT_USRP_FREE).is_empty(), "nor the usrp");
+        assert!(lock(&KEPT).iter().any(|k| k.args == "k02" && k.replay.is_some()), "still kept, handle and all");
+        assert_eq!(log(h), ["stop 0"], "the first STOP failed and nothing follows it: no second STOP, no drain");
+        ctl(h, "clear");
+        reclaim_with("k02", Duration::ZERO);
+        assert_eq!(stats().1, live, "a later reclaim, the device answering and the STOPs succeeding, frees it");
+    }
+
+    #[test]
+    fn rp2_k03_a_failed_drain_keeps_the_device_and_its_handle() {
+        let _test = lock(&TEST_LOCK);
+        let live = stats().1;
+        let h = kept_open("k03");
+        ctl(h, "clear");
+        ctl(h, "fail poll 47");
+        lock(&LIVE_AT_USRP_FREE).clear();
+        reclaim_with("k03", Duration::ZERO);
+        assert_eq!(stats().1, live + 1, "the handle is not freed");
+        assert!(lock(&LIVE_AT_USRP_FREE).is_empty());
+        assert!(lock(&KEPT).iter().any(|k| k.args == "k03" && k.replay.is_some()));
+        assert_eq!(log(h), ["stop 0", "stop 1", "poll"], "every port STOPped through the kept handle, then the drain");
+        ctl(h, "clear");
+        reclaim_with("k03", Duration::ZERO);
+        assert_eq!(stats().1, live);
+    }
+
+    #[test]
+    fn rp2_k04_the_wait_sits_between_the_stops_and_the_drain_and_a_live_device_is_left_alone() {
+        let _test = lock(&TEST_LOCK);
+        let live = stats().1;
+        // A kept device of `args` while another of the same `args` lives: nothing is called, nothing freed.
+        let h = kept_open("k04");
+        lock(&LIVE).push("k04".to_owned());
+        let calls = stats().0;
+        reclaim_with("k04", Duration::ZERO);
+        assert_eq!(stats().0 - calls, 1, "no native call but the reading of the counter");
+        assert_eq!(stats().1, live + 1);
+        lock(&LIVE).retain(|args| args != "k04");
+        // The wait runs after the STOPs and before the drain.
+        let handle = lock(&KEPT).iter().find(|k| k.args == "k04").and_then(|k| k.replay.clone()).expect("the kept handle");
+        ctl(h, "clear");
+        handle.lost.store(false, Ordering::SeqCst);
+        let mut at_the_wait = Vec::new();
+        handle.settle_with(|| at_the_wait = log(h)).unwrap();
+        assert_eq!(at_the_wait, ["stop 0", "stop 1"], "the wait ran after both STOPs and before the poll");
+        assert_eq!(log(h), ["stop 0", "stop 1", "poll"]);
+        drop(handle);
+        reclaim_with("k04", Duration::ZERO);
+        assert_eq!(stats().1, live);
+        assert!(RECLAIM_WAIT >= Duration::from_millis(100), "the production wait is a Stop window, not zero");
+    }
+
+    #[test]
+    fn rp2_k05_a_second_open_of_the_args_waits_for_a_reclaim_in_progress() {
+        // NB-T4: a kept usrp is freed only when no live handle of its `args` exists. A reclaim waits 500 ms for the STOPs' reports; an `open` of the same `args` in that time finds neither the kept entry
+        // (taken out) nor a live handle, so the opens are serialised: the kept usrp is freed while no `args` lives, and the second open comes after.
+        let _test = lock(&TEST_LOCK);
+        lock(&LIVE).clear();
+        lock(&LIVE_ARGS_AT_USRP_FREE).clear();
+        kept_open("k05");
+        let first = std::thread::spawn(|| UhdDevice::open("k05"));
+        std::thread::sleep(Duration::from_millis(100));
+        let second = std::thread::spawn(|| UhdDevice::open("k05"));
+        let (first, second) = (first.join().unwrap().unwrap(), second.join().unwrap().unwrap());
+        assert_eq!(*lock(&LIVE_ARGS_AT_USRP_FREE), [0], "no `args` lived when the kept usrp was freed");
+        drop((first, second));
+        lock(&KEPT).retain(|k| k.args != "k05");
+    }
+
+    #[test]
+    fn rp2_k06_a_kept_device_that_does_not_answer_is_not_touched() {
+        let _test = lock(&TEST_LOCK);
+        let live = stats().1;
+        kept_open("k06");
+        TIME_NOW_CODE.store(UHD_ERROR_IO, Ordering::SeqCst);
+        let calls = stats().0;
+        reclaim_with("k06", Duration::ZERO);
+        TIME_NOW_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+        assert_eq!(stats().0 - calls, 1, "no native Replay call but the reading of the counter");
+        assert_eq!(stats().1, live + 1, "the handle is not freed");
+        assert!(lock(&KEPT).iter().any(|k| k.args == "k06" && k.replay.is_some()));
+        reclaim_with("k06", Duration::ZERO);
+        assert_eq!(stats().1, live);
+    }
+
     #[test]
     fn rp2_u19_the_admission_race() {
         let _test = lock(&TEST_LOCK);
@@ -3816,7 +4033,7 @@ mod replay_tests {
             release.release();
             assert!(holder.join().unwrap().is_ok(), "the record that was already running finishes");
             let error = queued.join().unwrap().unwrap_err();
-            assert!(error.lost, "{error}");
+            assert!(error.lost && !error.reached, "{error}");
             assert_eq!(log(h), ["record 0 0 64", "restart 0"], "the queued play never reached the native layer");
             forget(device);
         }
@@ -3937,7 +4154,7 @@ mod replay_tests {
         let bare = fresh("s11-bare");
         bare.mark_lost();
         for (name, error) in all_calls(&bare) {
-            assert!(error.is_some_and(|e| e.lost), "{name}: a lost device that never opened its block answers lost, not `not open`");
+            assert!(error.is_some_and(|e| e.lost && !e.reached), "{name}: a lost device that never opened its block answers lost, not `not open`");
         }
         forget(bare);
         let open = fresh("s11-open");
