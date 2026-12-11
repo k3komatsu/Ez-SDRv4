@@ -1,6 +1,6 @@
 # Phase 10 — Processor/Reactor の実行エンジンと最小の PDU 経路
 
-| 状態 | 設計の決定は済み（owner 2026-12-05，P10-1〜P10-7 と Fable のレビューの後の 5 点）．段 A は済（2026-12-05，記録 `reviews/a-*`，gate `reviews/p10a-gate.json`）．段 B〜D1 は 2026-12-07 に #74 の後へ rebase して一つの commit で着地（記録 `reviews/{b,c,cp,cpp,cpp2,d1,land}-*`，gate `reviews/p10bd1-gate.json`）．D2 は 2026-12-08 に着地（記録 `reviews/d2-*`，gate `reviews/d2-gate.json`）．E は 2026-12-08 に済．F は 2026-12-09 に着地（記録 `reviews/f-*`）．G（出口の残り）は 2026-12-09 に着地（記録 `reviews/g-*`），出口の B10 は 2026-12-10 の bench で 40/40 PASS．owner の受理の記録はまだない．Phase 8 と並行し，lane 2（worktree `~/local_work/Ez-SDRv4-p10`，branch `work/p10`）で進める（owner 2026-12-05） |
+| 状態 | 設計の決定は済み（owner 2026-12-05，P10-1〜P10-7 と Fable のレビューの後の 5 点）．段 A は済（2026-12-05，記録 `reviews/a-*`，gate `reviews/p10a-gate.json`）．段 B〜D1 は 2026-12-07 に #74 の後へ rebase して一つの commit で着地（記録 `reviews/{b,c,cp,cpp,cpp2,d1,land}-*`，gate `reviews/p10bd1-gate.json`）．D2 は 2026-12-08 に着地（記録 `reviews/d2-*`，gate `reviews/d2-gate.json`）．E は 2026-12-08 に済．F は 2026-12-09 に着地（記録 `reviews/f-*`）．G（出口の残り）は 2026-12-09 に着地（記録 `reviews/g-*`），出口の B10 は 2026-12-10 の bench で 40/40 PASS．**Gate X 受理**（owner 2026-12-11「Phase 10 は ok です」．出口は B10 を含めて済み）．Phase 8 と並行し，lane 2（worktree `~/local_work/Ez-SDRv4-p10`，branch `work/p10`）で進める（owner 2026-12-05） |
 |---|---|
 
 - 設計の草稿（AGENTS §9 step 0，Opus）：[01-design.md](01-design.md)．§8 の推奨のうち，P10-3，P10-4，P10-6 は下の表のとおり改めた．草稿の本文は直していない．決定はこの表と草稿の末尾の Orchestrator log．
@@ -55,3 +55,4 @@ owner の使い方の例（段 D の試験の筋書きに）：受信で信号�
 - A4（orchestrator）：Executor の決定性は spec 14 の producer obligation（Simulation の Run を受ける Executor は再現するか，prepare で断る）．descriptor に field を足さない（段 G）．
 - A5（orchestrator）：Fable の must-have 2 は一つ目の案（データ thread の単位は Executor の instance という規則）．Island ごとの thread は凍結の外せる拒否の一覧に足す（段 G）．
 - A6（orchestrator）：FakeDevice の #9 は，Action の deadline と，booking された位置の capture で足りる（時刻どおりの booking は単一 component の responder で検査済み）．
+- Gate X（owner 2026-12-11）：Phase 10 を受理．段 A〜G は main に着地（G は `a3bb23b4`），出口の B10 は 2026-12-10 の bench で 40/40 PASS（[bench/2026-12-10-p10-b10](../../bench/2026-12-10-p10-b10/README.md)）．
