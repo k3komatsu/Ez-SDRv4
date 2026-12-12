@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 pub mod channels;
 pub mod device;
 pub mod measurement;
+pub mod records;
 pub mod replay;
 pub mod rx_link;
 pub mod segment;

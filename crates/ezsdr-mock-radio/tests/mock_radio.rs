@@ -753,7 +753,7 @@ fn mr_03_profile_values_reach_the_capabilities_and_the_envelope_section() {
         assert_eq!(capabilities[&key("radio.perf.wire_bytes_per_sample")], one(Scalar::from(wire)));
         // The common sections and layout segment table are filed under the instance source.
         let names: Vec<String> = radio.instance().sections.keys().map(|name| name.as_str().to_owned()).collect();
-        assert_eq!(names, ["bursts", "envelope", "faults", "rejected", "segments", "stats", "switches"].map(|suffix| format!("ezsdr.radio.mock.{suffix}")));
+        assert_eq!(names, ["bursts", "envelope", "faults", "record_bound", "rejected", "segments", "stats", "switches"].map(|suffix| format!("ezsdr.radio.mock.{suffix}")));
         assert_eq!(envelope["profile"]["name"], name);
         let version = if name == "x3xx" { serde_json::json!({ "major": 0, "minor": 1, "patch": 0 }) } else { serde_json::json!({ "major": 2, "minor": 0, "patch": 0 }) };
         assert_eq!(envelope["profile"]["version"], version);
@@ -5180,4 +5180,288 @@ fn mr_25_a_replay_stop_whose_cut_is_the_last_sample_that_fits_is_taken() {
         let rejected = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).count();
         assert_eq!(rejected, refused, "Stop at b - W + {}: {events:?}", now - (b - 84_752_000));
     }
+}
+
+// ---------------------------------------------------------------- note 55 A3: the record bound (RM-42, MR-23)
+
+fn rows_n(n: i64) -> [(&'static str, Value); 1] {
+    [("record_rows_per_kind", Value::Scalar(Scalar::from(n)))]
+}
+
+fn record_bound(harness: &Harness) -> serde_json::Value {
+    harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.record_bound").unwrap()].clone()
+}
+
+fn stats_of(harness: &Harness) -> serde_json::Value {
+    harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.stats").unwrap()].clone()
+}
+
+/// An `ideal` Mock with transmit streams 0 and 1 and the first-N bound `n`, each stream sending the finite 1 000-sample bursts at the given samples.
+fn two_stream_run(n: Option<i64>, s0: &[i64], s1: &[i64]) -> Harness {
+    let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c1.stream", eq(Scalar::from(1)))];
+    let overrides: Vec<(&str, Value)> = n.map(rows_n).into_iter().flatten().collect();
+    let mut harness = Harness::new("ideal", &constraints, &overrides, &[], None);
+    harness.arm_start(0).unwrap();
+    let domain_of = |harness: &Harness, stream: &str| harness.clocks.sample_clock_records().iter().rev().find(|record| record.stream() == Some(&rid(stream))).unwrap().domain;
+    for (stream, targets) in [("mock/tx/s0", s0), ("mock/tx/s1", s1)] {
+        let domain = domain_of(&harness, stream);
+        for target in targets {
+            let mut action = tx_action(domain, *target, 1_000, false, LatePolicy::DropAndFlag);
+            if let Action::TxBurst { target: slot, .. } = &mut action {
+                *slot = tgt(stream);
+            }
+            harness.actions.push(action);
+        }
+    }
+    harness.step(0).unwrap();
+    harness.step(20_000_000).unwrap();
+    harness.mock.stop(StopMode::Orderly).unwrap();
+    harness
+}
+
+/// The row of the burst targeting tick 5 000 (stream 0's third) in a full Run's `bursts`.
+fn full_third_of_s0(full: &Harness) -> serde_json::Value {
+    let rows: Vec<_> = bursts(full).iter().map(|row| serde_json::to_value(row).unwrap()).collect();
+    rows.iter().find(|row| row["target"]["ticks"] == 5_000).unwrap_or_else(|| panic!("no burst targeting 5000: {rows:?}")).clone()
+}
+
+#[test]
+fn rm_42_n2_keeps_each_stream_s_first_two_bursts_and_counts_the_rest_exactly() {
+    // RM-42, MR-23: three bursts on stream 0 and one on stream 1 at N = 2.
+    let bounded = two_stream_run(Some(2), &[1_000, 3_000, 5_000], &[2_000]);
+    let full = two_stream_run(None, &[1_000, 3_000, 5_000], &[2_000]);
+    assert_eq!(bursts(&bounded).len(), 3, "s0's first two and s1's one");
+    assert_eq!(bursts(&full).len(), 4);
+    // Which rows survived: the full Run's rows with stream 0's third (its 5 000 target) taken out.
+    let rows = |harness: &Harness| bursts(harness).iter().map(|row| serde_json::to_value(row).unwrap()).collect::<Vec<_>>();
+    let third = full_third_of_s0(&full);
+    let expected: Vec<_> = rows(&full).into_iter().filter(|row| *row != third).collect();
+    assert_eq!(rows(&bounded), expected, "the kept rows are stream 0's first two and stream 1's one");
+    assert_eq!(record_bound(&bounded), serde_json::json!({ "rows_per_kind": 2, "omitted": { "bursts": { "s0": 1 } } }));
+    assert_eq!(record_bound(&full), serde_json::json!({ "rows_per_kind": 1000, "omitted": {} }));
+    for name in ["tx_bursts", "tx_blocks"] {
+        assert_eq!(stat(&bounded, name), stat(&full, name), "{name}: counted where the block is sent, not from the kept rows");
+    }
+    assert_eq!(stat(&bounded, "tx_bursts"), 4);
+}
+
+#[test]
+fn rm_42_a_switch_row_past_n_still_counts_its_outcome() {
+    // RM-42, RM-13: N = 1 and two switches; the second row is left out, both outcomes are counted as in the unbounded Run, the first row settles.
+    let run = |n: i64| {
+        let mut harness = Harness::new("ideal", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &rows_n(n), &[], None);
+        let domain = playing_ideal(&mut harness);
+        harness.actions.push(switch_action(domain, 5_000, 2_000));
+        harness.step(5_000_000).unwrap();
+        harness.actions.push(switch_action(domain, 7_000, 3_000));
+        harness.step(7_000_000).unwrap();
+        harness.step(20_000_000).unwrap();
+        harness.mock.stop(StopMode::Orderly).unwrap();
+        harness
+    };
+    let (full, bounded) = (run(1_000), run(1));
+    assert_eq!(switch_rows(&full).len(), 2);
+    let rows = switch_rows(&bounded);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["outcome"], switch_rows(&full)[0]["outcome"], "the kept row settles");
+    assert_eq!(record_bound(&bounded)["omitted"]["switches"]["switch"], 1);
+    let outcomes = |harness: &Harness| ["tx_switches_applied", "tx_switches_cancelled", "tx_switches_uncertain"].map(|name| stat(harness, name));
+    assert_eq!(outcomes(&bounded), outcomes(&full));
+    assert_eq!(stat(&bounded, "tx_switches_applied"), 2, "{:?}", stats_of(&bounded));
+}
+
+#[test]
+fn rm_42_the_stop_counters_start_at_0_and_count_an_accepted_stop_per_direction() {
+    // RM-42, MR-23, note 55 step A review m1: `tx_stops_applied` and `rx_stops_applied` are in `stats` from construction (at 0) and count each Stop the Mock accepted, as the UHD Module's do.
+    let mut harness = Harness::new("ideal", &[("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
+    let zero = |harness: &Harness| (stat(harness, "tx_stops_applied"), stat(harness, "rx_stops_applied"));
+    assert_eq!(zero(&harness), (serde_json::json!(0), serde_json::json!(0)));
+    playing_ideal(&mut harness);
+    harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
+    harness.step(6_000_000).unwrap();
+    assert_eq!(zero(&harness), (serde_json::json!(1), serde_json::json!(0)), "a transmit Stop");
+    harness.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    harness.step(7_000_000).unwrap();
+    harness.step(30_000_000).unwrap();
+    assert_eq!(zero(&harness), (serde_json::json!(1), serde_json::json!(1)), "a receive Stop that ended a running segment");
+    // A second Stop finds the stream stopped: it ends nothing and counts nothing.
+    harness.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    harness.step(40_000_000).unwrap();
+    harness.step(50_000_000).unwrap();
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(1), "a Stop on a stopped stream is not counted");
+    // A segment a later `start_rx` begins and the Provider's own stop cuts counts, as a UHD device stop does.
+    harness.actions.push(start_rx("mock/rx/s0", None));
+    harness.step(60_000_000).unwrap();
+    harness.step(70_000_000).unwrap();
+    harness.mock.stop(StopMode::Orderly).unwrap();
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(2), "the Provider's own stop ends the restarted segment");
+}
+
+/// A linked `ideal` Mock with receive stream 0 running from tick 0.
+fn rx_stop_harness(env: &[(&str, serde_json::Value)]) -> Harness {
+    let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], env, Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(0).unwrap();
+    harness.step(1_000_000).unwrap();
+    harness
+}
+
+#[test]
+fn rm_42_rx_stops_applied_counts_every_segment_a_cut_ends_but_a_loss() {
+    // RM-42, note 55 step A re-check M1: as the UHD Module's `rx_stops_applied`, every receive segment a cut ends counts once: a Stop Action's, the Provider's own stop's (UHD: 1 for
+    // a Run that ends with `Provider::stop` and no Stop Action) and a segment that began in the step its Stop is dispatched in; a device loss's cut counts nothing.
+    let mut run = rx_stop_harness(&[]);
+    run.step(2_000_000).unwrap();
+    run.mock.stop(StopMode::Orderly).unwrap();
+    assert_eq!(stat(&run, "rx_stops_applied"), serde_json::json!(1), "the Provider's own stop");
+    let mut same_step = rx_stop_harness(&[]);
+    same_step.actions.push(rx_stop());
+    same_step.step(5_000_000).unwrap();
+    assert_eq!(stat(&same_step, "rx_stops_applied"), serde_json::json!(1), "a Stop Action");
+    same_step.actions.push(start_rx("mock/rx/s0", Some(20_000_000)));
+    same_step.step(10_000_000).unwrap();
+    same_step.actions.push(rx_stop());
+    same_step.step(25_000_000).unwrap();
+    assert_eq!(stat(&same_step, "rx_stops_applied"), serde_json::json!(2), "a segment that began in the step its Stop was dispatched in");
+    let loss = [("sim.faults", serde_json::json!([{ "at_ns": 3_000_000, "fault": "device_lost", "target": "radio" }]))];
+    let mut lost = rx_stop_harness(&loss);
+    assert_eq!(lost.step(4_000_000).unwrap_err().kind, ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost, "the fault ends the Run");
+    assert_eq!(stat(&lost, "rx_stops_applied"), serde_json::json!(0), "a loss is not a stop");
+}
+
+#[test]
+fn rm_42_a_stop_before_the_receive_segment_s_origin_counts_as_a_stop_of_an_armed_stream() {
+    // RM-42: the UHD Module's `try_end` counts a stop of an `Armed` stream (before its start time) as applied; the Mock's cut at the segment's origin (RM-25, the `None` branch of
+    // `rx_settle`) counts it once too.
+    let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(10_000_000).unwrap();
+    harness.step(1_000_000).unwrap();
+    harness.actions.push(rx_stop());
+    harness.step(2_000_000).unwrap();
+    harness.step(20_000_000).unwrap();
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(1), "a Stop before the origin ends the segment at its origin");
+}
+
+#[test]
+fn rm_42_tx_stops_applied_counts_only_a_stream_with_a_clock() {
+    // RM-42, note 55 step A re-check M2: an RX-only Run's device-wide Stop applies to no transmit stream (UHD: no clock, no bound, no count).
+    let mut harness = Harness::new("x3xx", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(2_000_000_000).unwrap();
+    harness.step(2_001_000_000).unwrap();
+    harness.actions.push(Action::Stop { target: Some(tgt("mock")) });
+    harness.step(2_002_000_000).unwrap();
+    assert_eq!(stat(&harness, "tx_stops_applied"), serde_json::json!(0));
+}
+
+#[test]
+fn rm_42_faults_and_receive_segments_are_bounded_per_kind() {
+    // RM-42, MR-27: N = 1, two overflow faults (one kind) and a second receive segment of stream 0 (kind `rx:s0`): the second of each is counted, not listed.
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": 500_000, "fault": "rx_overflow", "target": "radio" }, { "at_ns": 600_000, "fault": "rx_overflow", "target": "radio" }]))];
+    let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &rows_n(1), &env, Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(0).unwrap();
+    harness.step(1_000_000).unwrap();
+    harness.actions.push(rx_stop());
+    harness.actions.push(start_rx("mock/rx/s0", None));
+    harness.step(3_000_000).unwrap();
+    harness.step(4_000_000).unwrap();
+    harness.mock.stop(StopMode::Orderly).unwrap();
+    let sections = &harness.mock.instance().sections;
+    assert_eq!(sections[&Namespace::parse("ezsdr.radio.mock.faults").unwrap()].as_array().unwrap().len(), 1);
+    assert_eq!(sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().unwrap().len(), 1);
+    assert_eq!(record_bound(&harness)["omitted"], serde_json::json!({ "faults": { "rx_overflow": 1 }, "segments": { "rx:s0": 1 } }));
+}
+
+#[test]
+fn rm_42_a_loss_in_a_stop_s_tail_rolls_rows_and_counters_back_together() {
+    // MR-20, RM-42: a Stop emits three 1 000-sample bursts at 2 004 000, 2 006 000 and 2 008 000; a loss at sample 2 006 500 cuts the second to 500 samples and removes the third.
+    // At N = 1 only the first row is kept; the omitted ones roll back too, so the counters and `omitted` equal the unbounded Run's.
+    let run = |n: Option<i64>| {
+        let env = [("sim.faults", serde_json::json!([device_lost_at(6_500_000)]))];
+        let overrides: Vec<(&str, Value)> = n.map(rows_n).into_iter().flatten().collect();
+        let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &overrides, &env, None);
+        harness.arm_start(T0).unwrap();
+        let domain = tx_domain(&harness);
+        for target in [2_004_000, 2_006_000, 2_008_000] {
+            harness.actions.push(tx_action(domain, target, 1_000, false, LatePolicy::DropAndFlag));
+        }
+        harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
+        harness.step(T0).unwrap();
+        assert_eq!(harness.step(T0 + 6_500_000).unwrap_err().kind, ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost);
+        harness
+    };
+    let full = run(None);
+    let bounded = run(Some(1));
+    let samples = |harness: &Harness| bursts(harness).iter().map(|record| record.samples).collect::<Vec<_>>();
+    assert_eq!(samples(&full), [1_000, 500], "the third is removed, the second cut");
+    assert_eq!(samples(&bounded), [1_000], "the first row is kept");
+    assert_eq!(record_bound(&bounded)["omitted"]["bursts"]["s0"], 1, "the cut second burst is left out; the removed third is not counted");
+    for name in ["tx_bursts", "tx_blocks"] {
+        assert_eq!(stat(&bounded, name), stat(&full, name), "{name}");
+    }
+    assert_eq!(stat(&full, "tx_bursts"), 2);
+}
+
+#[test]
+fn rm_42_record_rows_per_kind_is_a_checked_selector_key() {
+    for bad in [Value::Scalar(Scalar::from(0)), Value::Scalar(Scalar::from(100_001)), Value::Scalar(Scalar::from("many"))] {
+        let mut b = binding("ideal");
+        b.selector.insert(Ident::parse("record_rows_per_kind").unwrap(), bad);
+        let error = MockRadio::from_binding(&b).err().expect("refused");
+        assert!(error.message.starts_with("MR-2: selector `record_rows_per_kind` must be an Int in 1..=100000"), "{}", error.message);
+    }
+}
+
+fn x3xx_stop_with_bursts(targets: &[i64], at_ns: i64, harness: &mut Harness, domain: ClockDomainId) {
+    for target in targets {
+        harness.actions.push(tx_action(domain, *target, 1_000, false, LatePolicy::DropAndFlag));
+    }
+    harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
+    harness.step(at_ns).unwrap();
+}
+
+#[test]
+fn rm_42_a_stop_s_tail_records_are_held_only_until_device_time_passes_them() {
+    // MR-20, RM-42: the records a Stop emitted ahead are held for a loss (`at_risk`) until device time passes their end, however long the Run goes on with no second Stop.
+    let mut harness = tx_harness("x3xx");
+    harness.arm_start(T0).unwrap();
+    let domain = tx_domain(&harness);
+    x3xx_stop_with_bursts(&[2_004_000, 2_006_000, 2_008_000], T0, &mut harness, domain);
+    assert_eq!(harness.mock.retained().at_risk, 3, "all three end after the Stop");
+    harness.step(T0 + 7_000_000).unwrap();
+    assert_eq!(harness.mock.retained().at_risk, 1, "device time passed the first two");
+    harness.step(T0 + 50_000_000).unwrap();
+    assert_eq!(harness.mock.retained().at_risk, 0, "and the third, with no second Stop");
+}
+
+#[test]
+fn rm_42_a_loss_holds_nothing_it_cut_or_closed() {
+    // MR-20, RM-42: a loss is terminal, so what it cuts (ending at its cut) and what it closes are not held for a further one.
+    let env = [("sim.faults", serde_json::json!([device_lost_at(6_500_000)]))];
+    let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &[], &env, None);
+    harness.arm_start(T0).unwrap();
+    let domain = tx_domain(&harness);
+    x3xx_stop_with_bursts(&[2_004_000, 2_006_000, 2_008_000], T0, &mut harness, domain);
+    assert!(harness.mock.retained().at_risk > 0, "a Stop holds its tail");
+    assert_eq!(harness.step(T0 + 6_500_000).unwrap_err().kind, ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost);
+    assert_eq!(harness.mock.retained().at_risk, 0, "the cut burst and the removed one are gone");
+    // A loss that closes an open repeat holds its record no more.
+    let env = [("sim.faults", serde_json::json!([device_lost_at(5_000_000)]))];
+    let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &[], &env, None);
+    harness.arm_start(T0).unwrap();
+    let domain = tx_domain(&harness);
+    harness.actions.push(tx_action(domain, 2_002_000, 2_000, true, LatePolicy::DropAndFlag));
+    harness.step(T0).unwrap();
+    assert_eq!(harness.step(T0 + 5_000_000).unwrap_err().kind, ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost);
+    assert_eq!(bursts(&harness).len(), 1);
+    assert_eq!(harness.mock.retained().at_risk, 0);
+}
+
+#[test]
+fn rm_42_a_rejected_row_is_keyed_by_its_kind_and_the_rule_its_reason_starts_with() {
+    // RM-42: two bursts a Stop cancels (`tx_burst`, "MR-25: ...") share a kind; N = 1 keeps one and counts the other under `tx_burst:MR-25`.
+    let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &rows_n(1), &[], None);
+    harness.arm_start(T0).unwrap();
+    let domain = tx_domain(&harness);
+    x3xx_stop_with_bursts(&[2_100_000, 2_200_000], T0, &mut harness, domain);
+    assert_eq!(rejected_rows(&harness).len(), 1);
+    assert_eq!(record_bound(&harness)["omitted"], serde_json::json!({ "rejected": { "tx_burst:MR-25": 1 } }));
 }

@@ -255,7 +255,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 1 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -267,7 +267,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 1 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -279,7 +279,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 2 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=2",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=2 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -291,7 +291,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 2 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=2",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=2 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -303,7 +303,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 3 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=3",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=3 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -315,7 +315,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 3 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=3",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=3 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -327,7 +327,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 4 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=4",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=4 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -339,7 +339,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 4 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=4",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=4 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -351,7 +351,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 5 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=5",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=5 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -363,7 +363,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 5 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=5",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=5 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -375,7 +375,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 31 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=31",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=31 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -387,7 +387,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 31 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=31",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=31 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -399,7 +399,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 32 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=32",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=32 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -411,7 +411,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 32 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=32",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=32 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -423,7 +423,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 33 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=33",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=33 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -436,7 +436,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 33 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=33",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=33 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -448,7 +448,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 34 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=34",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=34 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -461,7 +461,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 34 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=34",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=34 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -473,7 +473,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 40 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=40",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=40 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -486,7 +486,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 40 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=40",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=40 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -498,7 +498,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 100 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -511,7 +511,7 @@ const C1: Expected = &[
             "open next None first None",
             "record 5000 samples 100 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
 ];
@@ -598,7 +598,7 @@ const C3: Expected = &[
             "record 5050 samples 4 wraps 1 blocks 1 end eob",
             "record 5054 samples 1 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=4 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=55",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=4 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=55 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -616,7 +616,7 @@ const C3: Expected = &[
             "record 5050 samples 4 wraps 1 blocks 1 end eob",
             "record 5054 samples 1 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=4 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=55",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=4 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=55 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -629,7 +629,7 @@ const C3: Expected = &[
             "record 5000 samples 100 wraps 1 blocks 1 end eob",
             "record 5100 samples 1 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=101",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=101 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -643,7 +643,7 @@ const C3: Expected = &[
             "record 5000 samples 100 wraps 1 blocks 1 end eob",
             "record 5100 samples 1 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=101",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=101 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -657,7 +657,7 @@ const C3: Expected = &[
             "record 5000 samples 33 wraps 1 blocks 1 end eob",
             "record 5033 samples 33 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=66",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=66 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -672,7 +672,7 @@ const C3: Expected = &[
             "record 5000 samples 33 wraps 1 blocks 1 end eob",
             "record 5033 samples 33 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=66",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=66 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
 ];
@@ -689,7 +689,7 @@ const C4: Expected = &[
             "record 5000 samples 1500 wraps 1 blocks 1 end eob",
             "record 6500 samples 300 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1800",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1800 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -704,7 +704,7 @@ const C4: Expected = &[
             "record 5000 samples 1500 wraps 1 blocks 1 end eob",
             "record 6500 samples 300 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1800",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1800 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -719,7 +719,7 @@ const C4: Expected = &[
             "record 5000 samples 60 wraps 0 blocks 1 end eob",
             "record 5060 samples 50 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=110",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=110 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -734,7 +734,7 @@ const C4: Expected = &[
             "record 5000 samples 60 wraps 0 blocks 1 end eob",
             "record 5060 samples 50 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=110",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=110 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -746,7 +746,7 @@ const C4: Expected = &[
             "open next None first None",
             "record 5000 samples 20 wraps 0 blocks 1 end eob",
             "rejected 1",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=20",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=20 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -758,7 +758,7 @@ const C4: Expected = &[
             "open next None first None",
             "record 5000 samples 20 wraps 0 blocks 1 end eob",
             "rejected 1",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=20",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=20 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -773,7 +773,7 @@ const C4: Expected = &[
             "record 5000 samples 100 wraps 1 blocks 1 end eob",
             "record 5100 samples 50 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=150",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=150 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -788,7 +788,7 @@ const C4: Expected = &[
             "record 5000 samples 100 wraps 1 blocks 1 end eob",
             "record 5100 samples 50 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=150",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=150 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -803,7 +803,7 @@ const C4: Expected = &[
             "record 5000 samples 1000 wraps 1 blocks 1 end eob",
             "record 6000 samples 300 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1300",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1300 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -818,7 +818,7 @@ const C4: Expected = &[
             "record 5000 samples 1000 wraps 1 blocks 1 end eob",
             "record 6000 samples 300 wraps 1 blocks 1 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1300",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=2 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=1300 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
 ];
@@ -834,7 +834,7 @@ const C5: Expected = &[
             "open next None first None",
             "record 5000 samples 100 wraps 1 blocks 2 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -847,7 +847,7 @@ const C5: Expected = &[
             "open next None first None",
             "record 5000 samples 100 wraps 1 blocks 2 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
     (
@@ -860,7 +860,7 @@ const C5: Expected = &[
             "open next None first None",
             "record 5000 samples 100 wraps 1 blocks 2 end eob",
             "rejected 0",
-            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100",
+            "stats link_drops_seen=0 rx_before_origin=0 rx_blocks=0 rx_errors=0 rx_first_blocks=0 rx_link_discarded_samples=0 rx_off_lattice=0 rx_overflows=0 rx_overlapping=0 rx_samples=0 rx_segments=0 rx_stops_applied=0 rx_stops_late=0 rx_stops_untimed=0 tx_bursts=1 tx_errors=0 tx_gap_samples=0 tx_resumes=0 tx_samples=100 tx_stops_applied=0 tx_switches_applied=0 tx_switches_cancelled=0 tx_switches_uncertain=0",
         ],
     ),
 ];

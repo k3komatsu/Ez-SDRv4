@@ -25,6 +25,7 @@ use ezsdr_kernel::stream::{
     BackPressure, BlockFlags, BlockHeader, BurstEnd, BurstOpen, BurstRecord, BurstStep, BurstTracker, ChannelMask, DataLink, Direction, LateOutcome, LatePolicy, PublishOutcome, SampleBlock,
 };
 use ezsdr_kernel::time::{ClockRegistry, Duration, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimePoint};
+use ezsdr_radio::records::{Budget, RowKey, Slot, rows_per_kind, rule_id};
 use ezsdr_radio::replay::Upload;
 use ezsdr_radio::segment::{self, Extent, Pending, Waveform};
 use ezsdr_radio::staging::{
@@ -56,6 +57,8 @@ pub struct Retained {
     pub tx_changes: usize,
     /// Changes held by the receive channels' timelines.
     pub rx_changes: usize,
+    /// Burst records a loss can still cut (MR-20, RM-42).
+    pub at_risk: usize,
 }
 
 /// The Module descriptor for `ezsdr.radio.mock` 2.0.0 (MR-1).
@@ -120,11 +123,35 @@ pub struct MockRadio {
     sync_end: Option<i64>,
     wakeup: Option<ScheduleHandle>,
     device_lost_reported: bool,
+    /// Set while a device loss settles the receive streams' cuts, which count no stop (RM-42).
+    losing: bool,
     next_order: u64,
     medium: Option<std::sync::Arc<Medium>>,
     channel: Option<ChannelMode>,
     /// The Run's inputs, read at every `TxBurst` in every mode (RM-13).
     inputs: Option<std::sync::Arc<dyn InputStore>>,
+    /// RM-42, MR-23: what each row list keeps, and the burst records a loss can still cut.
+    records: Records,
+}
+
+/// RM-42: the Mock's row lists live in `instance.sections`; a [`Budget`] per list decides which rows go in and counts the rest, and `record_bound` states the counts.
+struct Records {
+    budgets: BTreeMap<&'static str, Budget>,
+    /// The burst records a Stop emitted (kept or counted), until device time passes their end: a later loss cuts them (MR-20), and `tx_blocks` and `tx_bursts` follow.
+    at_risk: Vec<AtRisk>,
+    /// Set while a Stop's tail is emitted: the records pushed meanwhile are `at_risk`. A loss sets nothing: it is terminal.
+    collecting: bool,
+    /// Per transmit stream, the switch last counted and the `stats` counter it went to: a revisit by a loss (RM-37) moves the count (MR-42).
+    last_switch: BTreeMap<usize, (ActionId, &'static str)>,
+    /// The newest switch whose row was kept: a later one has none (RM-42), and settling it searches no row.
+    newest_kept_switch: Option<ActionId>,
+}
+
+struct AtRisk {
+    record: BurstRecord,
+    slot: Slot,
+    /// The kept row as written, to find it again.
+    row: Option<serde_json::Value>,
 }
 
 /// The channel-coupled state of a Mock whose environment declares `sim.channel` (MR-31).
@@ -443,7 +470,7 @@ impl MockRadio {
             .into_iter()
             .chain(x3xx::SELECTOR_KEYS.into_iter().filter(|_| kind == ProfileKind::X3xx))
             .chain(["devices"].into_iter().filter(|_| kind == ProfileKind::X3xx))
-            .chain(["rx", "tx"])
+            .chain(["rx", "tx", "record_rows_per_kind"])
             .collect();
         if let Some(name) = binding.selector.keys().find(|name| !allowed.contains(&name.as_str())) {
             return Err(reject(&format!("unsupported selector key `{name}`")));
@@ -481,6 +508,7 @@ impl MockRadio {
             Some(Value::Scalar(Scalar::Int(n))) if (1..=64).contains(n) => *n as usize,
             _ => return Err(reject("selector `devices` must be an Int in 1..=64")),
         };
+        let record_rows = rows_per_kind(&binding.selector, "MR-2").map_err(ModuleError::rejected)?;
         let layout = match kind {
             ProfileKind::X3xx => channels::from_selector_with(&binding.selector, devices).map_err(|why| reject(&why))?,
             ProfileKind::Ideal => channels::ideal_from_selector(&binding.selector).map_err(|why| reject(&why))?,
@@ -492,9 +520,10 @@ impl MockRadio {
         sections.insert(section("bursts"), serde_json::json!([]));
         sections.insert(section("faults"), serde_json::json!([]));
         sections.insert(section("rejected"), serde_json::json!([]));
-        sections.insert(section("stats"), serde_json::json!({"rx_blocks": 0, "rx_samples": 0, "rx_link_discarded_samples": 0, "tx_blocks": 0, "rx_clipped": 0, "tx_clipped": 0}));
+        sections.insert(section("stats"), serde_json::json!({"rx_blocks": 0, "rx_samples": 0, "rx_link_discarded_samples": 0, "tx_blocks": 0, "rx_clipped": 0, "tx_clipped": 0, "tx_bursts": 0, "tx_switches_applied": 0, "tx_switches_cancelled": 0, "tx_switches_uncertain": 0, "tx_stops_applied": 0, "rx_stops_applied": 0}));
         sections.insert(section("segments"), serde_json::json!([]));
         sections.insert(section("switches"), serde_json::json!([]));
+        sections.insert(section("record_bound"), serde_json::json!({ "rows_per_kind": record_rows, "omitted": {} }));
         let instance = ProviderInstance {
             id: id.clone(),
             module: module_ref(),
@@ -532,10 +561,18 @@ impl MockRadio {
             sync_end: None,
             wakeup: None,
             device_lost_reported: false,
+            losing: false,
             next_order: 0,
             medium: None,
             channel: None,
             inputs: None,
+            records: Records {
+                budgets: LISTS.into_iter().map(|list| (list, Budget::new(record_rows))).collect(),
+                at_risk: Vec::new(),
+                collecting: false,
+                last_switch: BTreeMap::new(),
+                newest_kept_switch: None,
+            },
         })
     }
 
@@ -553,7 +590,7 @@ impl MockRadio {
         let segments = plan.as_ref().map_or(0, |plan| plan.plan().segments.len());
         let tx_changes = plan.map_or(0, |plan| plan.plan().channel_models.iter().map(|model| model.gain_db.len() + model.frequency_hz.len() + model.phase.len()).sum());
         let rx_changes = self.channel.as_ref().map_or(0, |mode| mode.rx_channels.iter().map(|model| model.gain_db.len() + model.frequency_hz.len() + model.phase.len()).sum());
-        Retained { segments, tx_changes, rx_changes }
+        Retained { segments, tx_changes, rx_changes, at_risk: self.records.at_risk.len() }
     }
 
     /// The number of receive and of transmit channels (RM-4), known from the binding alone: the stream count of each direction, which `connect` checks a request against before any device opens.
@@ -916,9 +953,8 @@ impl MockRadio {
         }
         let fault = &self.faults[index];
         let record = Record { at: TimePoint::new(self.root.expect("prepared root"), fault.tick), fault: fault.entry.fault, applied: fault.applied, lost };
-        if let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section("faults")) {
-            rows.push(serde_json::to_value(record).expect("fault section row"));
-        }
+        let kind = serde_json::to_value(record.fault).expect("fault kind").as_str().map(str::to_owned);
+        self.push_row("faults", RowKey::kind(kind.unwrap_or_else(|| "other".to_owned())), serde_json::to_value(record).expect("fault section row"));
     }
 
     /// MR-20: the faults not yet fired are recorded in the order they would have fired (SE-4): by instant, document order (`self.faults`' own) breaking ties.
@@ -1012,9 +1048,9 @@ impl MockRadio {
             at: TimePoint,
         }
         let time = TimePoint::new(self.root.expect("prepared root"), at);
-        if let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section("rejected")) {
-            rows.push(serde_json::to_value(Rejected { kind: kind.to_owned(), reason: reason.to_owned(), at: time }).expect("rejection section row"));
-        }
+        // RM-42: a row's kind is its `kind` and the rule id its `reason` starts with.
+        let key = rule_id(reason).map_or_else(|| kind.to_owned(), |id| format!("{kind}:{id}"));
+        self.push_row("rejected", RowKey::kind(key), serde_json::to_value(Rejected { kind: kind.to_owned(), reason: reason.to_owned(), at: time }).expect("rejection section row"));
     }
 
     /// RM-22: `COMMAND_REJECTED`, naming the Action by `id` when it is refused at receipt; the refusal of a named Action is its answer (`emit_answer`), the Action-less one an ordinary control event.
@@ -1025,9 +1061,41 @@ impl MockRadio {
         self.emit_event_for(id, "", ezsdr_radio::kinds::COMMAND_REJECTED, Severity::Error, payload, time)
     }
 
-    fn record_burst(&mut self, record: BurstRecord) {
-        if let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section("bursts")) {
-            rows.push(serde_json::to_value(record).expect("burst record"));
+    /// RM-42: appends `row` to the section `list` if its kind has budget, else counts it in `record_bound`.
+    fn push_row(&mut self, list: &'static str, key: RowKey, row: serde_json::Value) -> Slot {
+        let slot = self.records.budgets.get_mut(list).expect("a bounded list").admit(key);
+        if slot.is_kept() {
+            if let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section(list)) {
+                rows.push(row);
+            }
+        } else {
+            self.refresh_bound();
+        }
+        slot
+    }
+
+    /// RM-42: writes the `record_bound` section from the lists' budgets.
+    fn refresh_bound(&mut self) {
+        let omitted: serde_json::Map<String, serde_json::Value> =
+            self.records.budgets.iter().filter(|(_, budget)| !budget.omitted().is_empty()).map(|(list, budget)| ((*list).to_owned(), serde_json::json!(budget.omitted()))).collect();
+        let rows_per_kind = self.records.budgets["bursts"].limit();
+        self.instance.sections.insert(section("record_bound"), serde_json::json!({ "rows_per_kind": rows_per_kind, "omitted": omitted }));
+    }
+
+    /// MR-23: a burst record of transmit stream `k`; `tx_bursts` counts it here, and a Stop's tail is held in `at_risk` until a loss can no longer cut it.
+    fn record_burst(&mut self, k: usize, record: BurstRecord) {
+        let row = serde_json::to_value(&record).expect("burst record");
+        let slot = self.push_row("bursts", RowKey::stream(None, k), row.clone());
+        self.add_stat("tx_bursts", 1);
+        if self.records.collecting {
+            self.records.at_risk.push(AtRisk { record, row: slot.is_kept().then_some(row), slot });
+        }
+    }
+
+    fn sub_stat(&mut self, name: &str) {
+        if let Some(serde_json::Value::Object(stats)) = self.instance.sections.get_mut(&section("stats")) {
+            let total = stats.get(name).and_then(serde_json::Value::as_u64).unwrap_or(0);
+            stats.insert(name.to_owned(), serde_json::json!(total.saturating_sub(1)));
         }
     }
 
@@ -1055,26 +1123,22 @@ impl MockRadio {
         }
     }
 
-    /// MR-20: a loss cuts the records as it cuts the signal. A finalized record of the SampleClock `domain` that planned samples at or after sample `cut` (a Stop's tail, emitted
-    /// at the Stop) keeps those before it: its `samples`, `wraps` and `blocks` (each repetition is `ceil(len / block_len)` blocks, the last repetition's rest likewise) are
-    /// recomputed, it ends by the loss (`Stop`), a record with nothing left is removed, and `stats.tx_blocks` loses the blocks taken out.
+    /// MR-20: a loss cuts the records as it cuts the signal. A burst record of the SampleClock `domain` that planned samples at or after sample `cut` (a Stop's tail, emitted
+    /// at the Stop, so one of `at_risk`, kept or only counted) keeps those before it: its `samples`, `wraps` and `blocks` (each repetition is `ceil(len / block_len)` blocks, the last
+    /// repetition's rest likewise) are recomputed, it ends by the loss (`Stop`), a record with nothing left is removed (its row, or its place in `record_bound`, with it), and
+    /// `stats.tx_blocks` and `stats.tx_bursts` lose what was taken out.
     fn settle_records_to(&mut self, domain: ClockDomainId, cut: i64) {
         let chunk = u64::from(self.profile.block_len().max(1));
-        let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section("bursts")) else { return };
-        let mut removed = 0u64;
-        let mut settled = Vec::with_capacity(rows.len());
-        for row in rows.drain(..) {
-            let Ok(mut record) = serde_json::from_value::<BurstRecord>(row.clone()) else {
-                settled.push(row);
-                continue;
-            };
+        let (mut removed_blocks, mut removed_bursts) = (0u64, 0u64);
+        let mut risk = std::mem::take(&mut self.records.at_risk);
+        risk.retain_mut(|entry| {
+            let record = &mut entry.record;
             let kept = match record.target.ticks_in(domain) {
                 Ok(target) if record.target.domain() == domain => u64::try_from(cut.saturating_sub(target)).unwrap_or(0),
                 _ => u64::MAX,
             };
             if record.samples <= kept {
-                settled.push(row);
-                continue;
+                return true;
             }
             let blocks = match record.waveform_len.filter(|len| *len > 0) {
                 Some(len) => {
@@ -1084,20 +1148,43 @@ impl MockRadio {
                 None => kept.div_ceil(chunk),
             };
             let blocks = blocks.min(u64::from(record.blocks));
-            removed += u64::from(record.blocks) - blocks;
+            removed_blocks += u64::from(record.blocks) - blocks;
+            let rows = match self.instance.sections.get_mut(&section("bursts")) {
+                Some(serde_json::Value::Array(rows)) => Some(rows),
+                _ => None,
+            };
+            let at = entry.row.as_ref().and_then(|old| rows.as_ref().and_then(|rows| rows.iter().rposition(|row| row == old)));
             if kept == 0 {
-                continue;
+                removed_bursts += 1;
+                self.records.budgets.get_mut("bursts").expect("the bursts list").release(&entry.slot);
+                if let (Some(rows), Some(at)) = (rows, at) {
+                    rows.remove(at);
+                }
+                return false;
             }
             record.samples = kept;
             record.blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
             record.wraps = record.waveform_len.filter(|len| *len > 0).map_or(record.wraps, |len| u32::try_from(kept / u64::from(len)).unwrap_or(u32::MAX));
             record.end = BurstEnd::Stop;
-            settled.push(serde_json::to_value(record).expect("burst record"));
-        }
-        *rows = settled;
-        if let Some(serde_json::Value::Object(stats)) = self.instance.sections.get_mut(&section("stats")) {
-            let total = stats.get("tx_blocks").and_then(serde_json::Value::as_u64).unwrap_or(0);
-            stats.insert("tx_blocks".to_owned(), serde_json::json!(total.saturating_sub(removed)));
+            let row = serde_json::to_value(&*record).expect("burst record");
+            if let (Some(rows), Some(at)) = (rows, at) {
+                rows[at] = row.clone();
+                entry.row = Some(row);
+            }
+            true
+        });
+        // A loss is terminal: what it cut ends at its cut and can be cut no more.
+        risk.retain(|entry| end_in(&entry.record, domain).is_none());
+        self.records.at_risk = risk;
+        if removed_blocks > 0 || removed_bursts > 0 {
+            if let Some(serde_json::Value::Object(stats)) = self.instance.sections.get_mut(&section("stats")) {
+                for (name, removed) in [("tx_blocks", removed_blocks), ("tx_bursts", removed_bursts)] {
+                    if let Some(total) = stats.get(name).and_then(serde_json::Value::as_u64) {
+                        stats.insert(name.to_owned(), serde_json::json!(total.saturating_sub(removed)));
+                    }
+                }
+            }
+            self.refresh_bound();
         }
     }
 
@@ -1147,7 +1234,7 @@ impl MockRadio {
         if let Some(open) = self.tx[k].book.open.as_ref() {
             debug_assert_eq!(open.next, next, "only a switch at the open booking's next sample meets it here");
             if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) {
-                self.record_burst(record);
+                self.record_burst(k, record);
             }
             self.tx[k].device.close();
             self.tx[k].book.end_open(DeviceEnd::Keep);
@@ -1313,9 +1400,7 @@ impl MockRadio {
         if let Some(values) = values {
             row["values"] = values;
         }
-        if let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section("segments")) {
-            rows.push(row);
-        }
+        self.push_row("segments", RowKey::stream(Some(if direction == Direction::Rx { "rx" } else { "tx" }), k), row);
     }
 
     fn record_cancelled_burst(&mut self, reason: &str, now: i64, cancel_reason: ezsdr_radio::CancelReason) -> Result<(), ModuleError> {
@@ -1346,7 +1431,20 @@ impl MockRadio {
         Ok(())
     }
 
+    /// RM-16, MR-25: ends transmit stream `k`'s bookings at `now`. On a Stop (a handover) the burst records emitted meanwhile are the ones a later loss can cut (`at_risk`,
+    /// released as device time passes them, `prune_at_risk`); a loss's own Stop holds nothing, as it is terminal.
     fn stop_tx(&mut self, k: usize, now: i64, reason: &str, cancel_reason: ezsdr_radio::CancelReason) -> Result<(), ModuleError> {
+        let result = self.stop_tx_records(k, now, reason, cancel_reason);
+        self.records.collecting = false;
+        result
+    }
+
+    /// The records of `domain` that end at or before sample `now_k` can no longer be cut: a cut is never before device time.
+    fn prune_at_risk(&mut self, domain: ClockDomainId, now_k: i64) {
+        self.records.at_risk.retain(|entry| end_in(&entry.record, domain).is_none_or(|end| end > now_k));
+    }
+
+    fn stop_tx_records(&mut self, k: usize, now: i64, reason: &str, cancel_reason: ezsdr_radio::CancelReason) -> Result<(), ModuleError> {
         self.tx[k].book.list.halt(cancel_reason);
         if let Some(clock) = self.tx_now(k) {
             let (ratio, origin, domain) = (clock.handle.root_ticks_per_tick(), clock.origin, clock.domain);
@@ -1356,6 +1454,7 @@ impl MockRadio {
             let instant = |k: i64| time::v_of(origin, ratio, k).unwrap_or(i64::MAX);
             // MR-25's payload cut and MR-17's later-booking margin stay separate.
             let handover = matches!(cancel_reason, ezsdr_radio::CancelReason::Stop | ezsdr_radio::CancelReason::ProviderStop);
+            self.records.collecting = handover;
             // RM-16, RM-40: a Replay stream's Stop has no host `+5` front: a Stop that radiates cuts the payload at the exclusive `max(s, at) + W` and bounds the next booking there;
             // one that cancelled only unissued bookings (`radiates` false) leaves no region and no busy end.
             let issued_at = if replay && handover { self.replay_issued_at(k, now)? } else { None };
@@ -1405,7 +1504,7 @@ impl MockRadio {
             }
         }
         if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) {
-            self.record_burst(record);
+            self.record_burst(k, record);
         }
         self.tx[k].device.close();
         // The halt pushed above cancels the held bookings and an open one that has emitted no block (#85, the book's one rule).
@@ -1447,9 +1546,11 @@ impl MockRadio {
                 self.emit_rx_until(k, now)?;
             }
         }
+        self.losing = cancel_reason == ezsdr_radio::CancelReason::Loss;
         for k in 0..self.rx.len() {
             self.rx_finish(k, now)?;
         }
+        self.losing = false;
         // CH-12: a stopped or lost device reads nothing more, whatever the other devices still hold of its signal.
         if let Some(channel) = self.channel.as_ref() {
             channel.medium.release(&channel.fragment, ezsdr_sim::channel::Floor::Never);
@@ -1485,6 +1586,14 @@ impl MockRadio {
         Ok(domain)
     }
 
+    /// RM-42: a cut that ends stream `k`'s running segment counts `rx_stops_applied` once, as a successful device stop does on the UHD Module: a Stop Action's cut and the Provider's own
+    /// stop's, not a device loss's (nothing is stopped then).
+    fn count_rx_stop(&mut self) {
+        if !self.losing {
+            self.add_stat("rx_stops_applied", 1);
+        }
+    }
+
     /// RM-16, RM-25: once the items in effect by `t` cut receive stream `k`'s segment, its
     /// SampleClock, if it has published a block (accepted or refused), ends at the cut's
     /// instant; a segment cut at its origin has none unless a refused first block registered
@@ -1494,6 +1603,7 @@ impl MockRadio {
         let Some(line) = self.lines.line(Self::rx_key(k)) else { return Ok(()) };
         match line.made(origin, config, t, u64::MAX).map_err(rm25)? {
             None => {
+                self.count_rx_stop();
                 // RM-25: a segment cut at or before its origin ends at its origin, whatever instant `t` the cut is settled at: it has no clock, except one whose refused first block registered it (MR-19), which ends there too.
                 let registered = self.rx[k].running.as_ref().and_then(|rx| rx.domain);
                 if let Some(domain) = registered {
@@ -1508,6 +1618,7 @@ impl MockRadio {
                 self.rx[k].from = origin;
             }
             Some(Segment { cut: Some(cut), .. }) if !ended => {
+                self.count_rx_stop();
                 self.rx_tail(k, cut)?;
                 let at = time::v_of(origin, config.ratio, cut).ok_or_else(|| self.reject("MR-12: receive cut overflow"))?;
                 if let Some(domain) = self.rx[k].running.as_ref().and_then(|rx| rx.domain) {
@@ -1823,6 +1934,10 @@ impl MockRadio {
                             continue;
                         }
                         self.stop_tx(k, now, "MR-25: cancelled by stop", ezsdr_radio::CancelReason::Stop)?;
+                        // A stream with no transmit clock has nothing to stop (RM-42; the UHD Module finds no bound for it).
+                        if self.tx_now(k).is_some() {
+                            self.add_stat("tx_stops_applied", 1);
+                        }
                     } else {
                         let seq = self.arrival();
                         self.book_rx(k, Item { e: now, seq, ready: now, delivered: None, refused: false, kind: Kind::Stop })?;
@@ -2241,16 +2356,29 @@ impl MockRadio {
             boundary,
             outcome: "pending",
         };
-        if let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section("switches")) {
-            rows.push(serde_json::to_value(row).expect("switch section row"));
+        if self.push_row("switches", RowKey::kind("switch"), serde_json::to_value(row).expect("switch section row")).is_kept() {
+            self.records.newest_kept_switch = Some(self.records.newest_kept_switch.map_or(id, |kept| kept.max(id)));
         }
     }
 
     /// RM-13: writes the outcome of every switch the stream's record settled since the last call into its row.
     fn settle_switches(&mut self, k: usize) {
         let settled = self.tx[k].book.record.take_settled();
+        // RM-42: the outcome is counted where it is decided, whether or not its row was kept.
+        for s in &settled {
+            let name = match s.outcome {
+                ezsdr_radio::staging::SwitchOutcome::Applied => "tx_switches_applied",
+                ezsdr_radio::staging::SwitchOutcome::Cancelled => "tx_switches_cancelled",
+                ezsdr_radio::staging::SwitchOutcome::Uncertain => "tx_switches_uncertain",
+            };
+            // A loss before the boundary re-settles the switch a Stop applied (RM-37): its count moves, so the counters sum to the switches settled.
+            if let Some((_, old)) = self.records.last_switch.insert(k, (s.id, name)).filter(|(id, _)| *id == s.id) {
+                self.sub_stat(old);
+            }
+            self.add_stat(name, 1);
+        }
         if let Some(serde_json::Value::Array(rows)) = self.instance.sections.get_mut(&section("switches")) {
-            write_settled(rows, settled);
+            write_settled(rows, settled, self.records.newest_kept_switch);
         }
     }
 
@@ -2261,6 +2389,9 @@ impl MockRadio {
             if let Some((ratio, origin)) = self.tx_now(k).map(|clock| (clock.handle.root_ticks_per_tick(), clock.origin)) {
                 if let Some(now_k) = time::k_at_or_after(origin, ratio, u) {
                     self.tx[k].book.advance(now_k);
+                    if let Some(domain) = self.tx_now(k).map(|clock| clock.domain) {
+                        self.prune_at_risk(domain, now_k);
+                    }
                 }
             }
             self.settle_switches(k);
@@ -2298,11 +2429,11 @@ impl MockRadio {
             };
             let tracker_result = self.tx[k].tracker.as_mut().expect("tracker").on_block(&header, first.then_some(burst_open));
             match tracker_result {
-                Ok(BurstStep::Ended { record }) => self.record_burst(record),
+                Ok(BurstStep::Ended { record }) => self.record_burst(k, record),
                 Ok(BurstStep::Discontinuity { closed, then_ended, .. }) => {
-                    self.record_burst(closed);
+                    self.record_burst(k, closed);
                     if let Some(record) = then_ended {
-                        self.record_burst(record);
+                        self.record_burst(k, record);
                     }
                     self.reject_action_at(None, "tx_burst", "MR-15: the burst's blocks were not contiguous", until)?;
                 }
@@ -2311,7 +2442,7 @@ impl MockRadio {
                     self.reject_action_at(None, "tx_burst", &format!("MR-15: {error}"), until)?;
                     self.end_open_segment(k, next);
                     if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) {
-                        self.record_burst(record);
+                        self.record_burst(k, record);
                     }
                     self.tx[k].device.close();
                     self.tx[k].book.end_open(DeviceEnd::Keep);
@@ -2331,7 +2462,7 @@ impl MockRadio {
                 self.record_rejected_action("tx_burst", "MR-24: the device rejected an unclosed burst", until);
                 self.end_open_segment(k, next);
                 if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) {
-                    self.record_burst(record);
+                    self.record_burst(k, record);
                 }
                 self.tx[k].device.close();
                 self.tx[k].book.end_open(DeviceEnd::Keep);
@@ -2551,7 +2682,15 @@ fn num_config(config: &BTreeMap<ezsdr_kernel::spec::Key, Value>, name: &str) -> 
     }
 }
 
-/// One of a MockRadio instance's seven Manifest sections, `ezsdr.radio.mock.<suffix>`; the
+/// The sample a burst record ends at in the sample clock `domain`, if it is a record of that clock.
+fn end_in(record: &BurstRecord, domain: ClockDomainId) -> Option<i64> {
+    (record.target.domain() == domain).then(|| record.target.ticks_in(domain).ok()).flatten().map(|target| target.saturating_add(i64::try_from(record.samples).unwrap_or(i64::MAX)))
+}
+
+/// The row lists RM-42 bounds, by section name.
+const LISTS: [&str; 5] = ["bursts", "faults", "rejected", "segments", "switches"];
+
+/// One of a MockRadio instance's eight Manifest sections, `ezsdr.radio.mock.<suffix>`; the
 /// Kernel files it under the instance's source root (MR-27, RS-39).
 fn section(suffix: &str) -> Namespace {
     Namespace::parse(&format!("ezsdr.radio.mock.{suffix}")).expect("module section")
@@ -2820,6 +2959,7 @@ impl Provider for MockRadio {
         let fault_offsets: Vec<i64> = self.faults.iter().map(|fault| fault.tick).collect();
         let fault_ticks: Vec<i64> = fault_offsets.iter().map(|offset| target.checked_add(*offset).ok_or_else(|| ModuleError::rejected("MR-20: fault time overflow"))).collect::<Result<_, _>>()?;
         let segment_rows_before = self.instance.sections.get(&section("segments")).and_then(serde_json::Value::as_array).map(Vec::len);
+        let segment_budget_before = self.records.budgets["segments"].clone();
         // RM-21, RM-25: every receive stream with a link runs from T0, its first segment's
         // clock registered at its first block.
         for k in 0..self.rx.len() {
@@ -2868,6 +3008,8 @@ impl Provider for MockRadio {
             if let (Some(length), Some(serde_json::Value::Array(rows))) = (segment_rows_before, self.instance.sections.get_mut(&section("segments"))) {
                 rows.truncate(length);
             }
+            self.records.budgets.insert("segments", segment_budget_before);
+            self.refresh_bound();
             for (fault, offset) in self.faults.iter_mut().zip(fault_offsets) {
                 fault.tick = offset;
             }
@@ -2900,6 +3042,8 @@ impl Provider for MockRadio {
     }
 
     fn cleanup(&mut self) {
+        self.records.at_risk.clear();
+        self.records.last_switch.clear();
         if self.root.is_some() {
             self.record_pending_faults();
         }

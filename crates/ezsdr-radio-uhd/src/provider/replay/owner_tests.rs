@@ -3760,7 +3760,9 @@ fn rp2b_m02b_the_replay_section_is_bounded_per_kind() {
     let written = lock(&o.core.rec).written();
     let bound = written.iter().find(|(name, _)| *name == "record_bound").map(|(_, rows)| rows.clone()).expect("record_bound");
     assert_eq!(bound["omitted"]["replay"], json!({ "upload": 1, "issue": 1, "end": 1 }), "{bound:?}");
-    assert_eq!(burst_rows(&o).len(), 3, "bursts are never bounded away");
+    assert_eq!(burst_rows(&o).len(), 2, "a stream's `bursts` rows are bounded like any other (RM-42)");
+    assert_eq!(lock(&o.core.rec).stats.get("tx_bursts"), Some(&3), "`tx_bursts` counts all three repeats, as the bound cuts rows only");
+    assert_eq!(bound["omitted"]["bursts"], json!({ "s0": 1 }), "{bound:?}");
 }
 
 #[test]

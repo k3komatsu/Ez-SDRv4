@@ -393,7 +393,7 @@ impl Tx {
     }
 
     /// Each channel's reports are ordered independently in UHD's shared queue. A tickless report retires only an `Ack`'s first pending burst. Also tells
-    /// whether a device burst it retired carries a booked burst's end (UR-30): an `Ack` of that is never left out of the record.
+    /// whether a device burst it retired carries a booked burst's end (UR-30): an `Ack` of that has its own kind per stream, `BurstAck:s<k>`.
     fn retire(&mut self, channel: usize, tick: Option<i64>, reach: Reach) -> (Vec<Reached>, bool) {
         let root = self.core.root;
         let start = |pending: &PendingReport| self.core.clocks.convert(pending.target, root).and_then(|converted| converted.floor().ticks_in(root)).ok();
@@ -444,12 +444,21 @@ impl Tx {
         let now = {
             let mut streams = lock(&self.core.streams);
             let stream = streams.stream_mut(stream_key(Dir::Tx, self.k));
-            (!stream.book.list.unread()).then(|| {
-                let now = self.core.now();
-                // RM-37: the record applies a pending switch once device time reaches its boundary, whether or not a booking comes.
-                stream.book.advance(clock.at_or_after(now));
-                now
-            })
+            (!stream.book.list.unread())
+                .then(|| {
+                    let now = self.core.now();
+                    // RM-37: the record applies a pending switch once device time reaches its boundary, whether or not a booking comes.
+                    stream.book.advance(clock.at_or_after(now));
+                    now
+                })
+                .inspect(|_| {
+                    // Taken and recorded in this one section, so the final drain finds a switch in the record or already in `rec`, never in this owner's hands (UR-16, UR-30).
+                    let settled = stream.book.record.take_settled();
+                    if !settled.is_empty() {
+                        self.core.probe("tx_settled_taken", None);
+                    }
+                    self.core.record_settled(settled);
+                })
         };
         self.core.probe("tx_step_guarded", None);
         let Some(now) = now else {
@@ -745,6 +754,13 @@ impl Tx {
             match result {
                 Ok(accepted) => {
                     self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: a send did not complete within 1 s" }));
+                    // UR-30: the device took `accepted` samples, a length known here: the burst and those samples are counted (an error's accepted length is unknown, and counts neither).
+                    if accepted > 0 {
+                        if first {
+                            self.core.stat("tx_bursts", 1);
+                        }
+                        self.core.stat("tx_samples", (accepted as i64).min(count));
+                    }
                     if device_sob && accepted > 0 {
                         self.remember_part(TimePoint::new(clock.domain, next), resume_part);
                     } else if continuing && accepted > 0 {
@@ -839,12 +855,12 @@ impl Tx {
     fn record(&self, step: Result<BurstStep, ezsdr_kernel::stream::StreamError>) {
         let mut rec = lock(&self.core.rec);
         match step {
-            Ok(BurstStep::Ended { record }) => rec.bursts.push(burst_key(false), serde_json::to_value(record).expect("a record")),
+            Ok(BurstStep::Ended { record }) => rec.bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect("a record")),
             Ok(BurstStep::Discontinuity { closed, then_ended, .. }) => {
                 // The record a start of burst closes is an intermediate part when a resume opened it (UR-30).
-                rec.bursts.push(burst_key(self.open_part), serde_json::to_value(closed).expect("a record"));
+                rec.bursts.push(burst_key(self.k, self.open_part), serde_json::to_value(closed).expect("a record"));
                 if let Some(ended) = then_ended {
-                    rec.bursts.push(burst_key(false), serde_json::to_value(ended).expect("a record"));
+                    rec.bursts.push(burst_key(self.k, false), serde_json::to_value(ended).expect("a record"));
                 }
             }
             Ok(_) => {}
@@ -881,7 +897,7 @@ impl Tx {
         self.with_book(|book| book.end_open(end));
         // A switch that replaced a paused repeat is cancelled by a halt with nothing of it sent (UR-22): the repeat's record is the tracker's open one.
         if let Some(record) = self.tracker.as_mut().and_then(BurstTracker::stop) {
-            lock(&self.core.rec).bursts.push(burst_key(false), serde_json::to_value(record).expect("a record"));
+            lock(&self.core.rec).bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect("a record"));
         }
     }
 
@@ -994,7 +1010,7 @@ impl Tx {
     /// which the caller reports once the lock is released (UR-25).
     fn halt_failed_reopen(&mut self, streams: &mut Streams, key: StreamKey) {
         if let Some(record) = self.tracker.as_mut().and_then(BurstTracker::stop) {
-            lock(&self.core.rec).bursts.push(burst_key(false), serde_json::to_value(record).expect("a record"));
+            lock(&self.core.rec).bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect("a record"));
         }
         streams.finished(key);
         self.clock = None;
@@ -1190,7 +1206,7 @@ impl Tx {
             }
         }
         if let Some(record) = self.tracker.as_mut().and_then(BurstTracker::stop) {
-            lock(&self.core.rec).bursts.push(burst_key(false), serde_json::to_value(record).expect("a record"));
+            lock(&self.core.rec).bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect("a record"));
         }
         self.with_book(|book| book.end_open(end));
         true
@@ -1409,7 +1425,7 @@ impl Tx {
         let raw = json!({
             "code": format!("{:?}", report.code), "tick": report.tick, "channel": report.channel, "stream": self.k,
         });
-        // An `Ack`'s row waits for what it retires: a booked burst's acknowledgement is never left out of the record (UR-30).
+        // An `Ack`'s row waits for what it retires: a booked burst's acknowledgement is keyed `BurstAck:s<k>`, any other `BurstAck` (UR-30).
         if report.code != TxCode::BurstAck {
             self.core.async_row(raw.clone(), false);
         }
@@ -4683,6 +4699,32 @@ mod tests {
     }
 
     #[test]
+    fn ur_30_n55_a_first_send_cut_short_counts_the_burst_and_the_samples_the_device_took() {
+        // RM-42, note 55 step A review M2: a short first send (UHD accepted 499 of 1 000) is a burst the device took part of, so `tx_bursts` and `tx_samples` count it and what was
+        // accepted; an error whose accepted length is unknown counts neither.
+        for (fault, bursts, samples) in [(crate::device::FakeFault::ShortSend(0), 1, 499), (crate::device::FakeFault::FailSend(0), 0, 0)] {
+            let what = format!("{fault:?}");
+            let config = FakeConfig { faults: vec![fault], ..FakeConfig::default() };
+            let (core, device, time, _events) = crate::provider::test_support::rig_with(config, Vec::new());
+            let _guard = crate::provider::test_support::clock_guard(&device.host());
+            device_at(&core, &time, &device, 0);
+            core.device.tx_open(0, &[0]).unwrap();
+            device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
+            let clock = core.register(Dir::Tx, 200, 0).unwrap();
+            let (_to_tx, cmds) = std::sync::mpsc::channel();
+            std::mem::forget(_to_tx);
+            let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
+            let mut burst = held(&clock, 40_000, 1_000, LatePolicy::DropAndFlag);
+            burst.samples = Arc::new(vec![(0..1_000).map(|i| [8_192 + i as i16, -4_096]).collect()]);
+            give(&mut tx, burst);
+            device_at(&core, &time, &device, core.ticks(31_000_000));
+            assert!(tx.step(), "{what}: the first send");
+            let rec = lock(&core.rec);
+            assert_eq!((rec.stats.get("tx_bursts").copied(), rec.stats.get("tx_samples").copied()), (Some(bursts), Some(samples)), "{what}");
+        }
+    }
+
+    #[test]
     fn ur_22_a_first_send_cut_short_keeps_the_reports_paired() {
         // Review Q, TG-Q1: A's acknowledgement stays paired ahead of B's late-at-device
         // report after a short send or an error that may have accepted samples.
@@ -7545,6 +7587,66 @@ mod tests {
     }
 
     #[test]
+    fn ur_30_n55_a_switch_settled_mid_run_is_counted_and_drained_before_the_sections_are_written() {
+        // RM-42, note 55 A2: N = 1 and two switches. The first applies, the second's row is past N (never written) and applies too. Each outcome is counted in `stats` where
+        // it is decided, with no `settle_switches` call of the test's and no Manifest write: the record's `settled` list is empty after the turn that applied each; the kept row
+        // settles to its outcome; the omitted row's outcome is only counted, and nothing panics.
+        let mut rig = switch_rig(vec![vec![OLD; 1_000], vec![NEW; 1_000], vec![NEW; 300]]);
+        *lock(&rig.core.rec) = Records::with_limit(1);
+        let settled_left = |rig: &SwitchRig| lock(&rig.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.record.take_settled().len();
+        book_repeat(&mut rig, 1, 2_000, 0);
+        run(&mut rig, 0, 3);
+        book_switch(&mut rig, 2, 3_000, 1);
+        run(&mut rig, 3, 20);
+        assert_eq!(lock(&rig.core.rec).stats.get("tx_switches_applied"), Some(&1), "counted at the turn that applied it");
+        assert_eq!(settled_left(&rig), 0, "the record's settled list is drained mid-Run");
+        assert_eq!(lock(&rig.core.rec).switches[0]["outcome"], "applied", "the kept row settled");
+        book_switch(&mut rig, 3, 21_000, 2);
+        run(&mut rig, 20, 40);
+        assert!(refusals(&rig.events).is_empty(), "{:?}", lock(&rig.core.rec).rejected);
+        let rec = lock(&rig.core.rec);
+        assert_eq!(rec.switches.len(), 1, "the second row is past N");
+        assert_eq!(rec.switches.omitted().get("switch"), Some(&1));
+        assert_eq!((rec.stats.get("tx_switches_applied"), rec.stats.get("tx_switches_cancelled")), (Some(&2), Some(&0)), "both outcomes counted exactly");
+        drop(rec);
+        assert_eq!(settled_left(&rig), 0, "the omitted row's settlement is drained too");
+    }
+
+    #[test]
+    fn ur_30_n55_a_settled_switch_is_never_between_the_record_and_the_manifest() {
+        // RM-42, note 55 step A review M1: the owner takes a settled switch and records it in one section of the streams lock, so the final drain (the one cleanup runs before
+        // the sections are written) either sees it still in the record or finds it already recorded. The probe holds the owner after it took the switch; a second thread
+        // runs the final drain and reads the row. It must read `applied`, whether the drain waited for the owner (the fix) or not.
+        let mut rig = switch_rig(vec![vec![OLD; 1_000], vec![NEW; 1_000]]);
+        book_repeat(&mut rig, 1, 2_000, 0);
+        run(&mut rig, 0, 3);
+        book_switch(&mut rig, 2, 3_000, 1);
+        run(&mut rig, 3, 6);
+        assert_eq!(switch_row(&rig.core, 0)["outcome"], "pending");
+        let reader = Arc::new(std::sync::Mutex::new(None));
+        let (core, seen) = (rig.core.clone(), reader.clone());
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::provider::test_support::probe(&rig.core, "tx_settled_taken", move |_| {
+            if !armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let (core, (sender, receiver)) = (core.clone(), std::sync::mpsc::channel::<()>());
+            let handle = std::thread::spawn(move || {
+                core.settle_switches();
+                let outcome = lock(&core.rec).switches[0]["outcome"].clone();
+                let _ = sender.send(());
+                outcome
+            });
+            // A drain that does not wait for the owner is done within milliseconds; one that waits is still blocked after this bound (generous, so a loaded host cannot hide a regression).
+            let _ = receiver.recv_timeout(std::time::Duration::from_secs(2));
+            *seen.lock().unwrap() = Some(handle);
+        });
+        run(&mut rig, 6, 20);
+        let handle = reader.lock().unwrap().take().expect("the owner took a settled switch");
+        assert_eq!(handle.join().unwrap(), "applied", "the final drain saw the switch neither in the record nor in the row");
+    }
+
+    #[test]
     fn ur_23_stop_before_the_boundary_cancels_the_pending_switch() {
         // Q-2 (D42): a Stop at 4 ms bounds the stream at 14 003, before the boundary 15 000: the switch is cancelled, and no sample of
         // the new waveform is sent.
@@ -7557,6 +7659,7 @@ mod tests {
         stop(&mut rig);
         assert!(!rig.device.transmitted(rig.clock.instant(0), 20_000).contains(&Some(NEW)), "{:?}", rig.device.calls());
         assert_eq!(switch_row(&rig.core, 0)["outcome"], "cancelled");
+        assert_eq!(lock(&rig.core.rec).stats.get("tx_switches_cancelled"), Some(&1), "a cancelled switch is counted as cancelled");
     }
 
     #[test]

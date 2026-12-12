@@ -14,6 +14,7 @@ import math
 import os
 import re
 import unicodedata
+import warnings
 import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -41,6 +42,61 @@ NX3_HINT = (
     "NX-3: the shipped ezsdr-server compiles in no component implementation; use a server that embeds the component's implementation "
     "(a program built on ezsdr_server::run_process, as ezsdr-example-server) by naming it in EZSDR_SERVER or server="
 )
+
+
+class RecordBoundWarning(UserWarning):
+    """The Run's Manifest left rows or event bodies out (RM-42, RS-34a): the counts remain, the rows past the bound do not."""
+
+
+def _source_text(source: Any) -> str:
+    """An event source as the Manifest writes it (``{"kind": "node", "node": {"path": ...}}``), as a path."""
+    if isinstance(source, dict):
+        node = source.get("node")
+        # A component, output or island source keeps its identity: its whole JSON, not only its kind.
+        return str(node.get("path", node)) if isinstance(node, dict) else json.dumps(source, sort_keys=True, separators=(",", ":"))
+    return str(source)
+
+
+def _omitted_of(section: dict) -> dict:
+    """The ``omitted`` map of a ``<namespace>.record_bound`` section, the Radio Model's form (RM-42): its content is exactly ``{rows_per_kind: int >= 1, omitted: {list: {kind: int >= 1}}}``.
+    Any other section of that suffix is another Module's opaque content (RS-39) and reads as nothing."""
+    content = section.get("content")
+    if not str(section.get("name", "")).endswith(".record_bound") or not isinstance(content, dict) or set(content) != {"rows_per_kind", "omitted"}:
+        return {}
+    omitted = content["omitted"]
+    rows = content["rows_per_kind"]
+    count = lambda n: isinstance(n, int) and not isinstance(n, bool) and n >= 1  # noqa: E731
+    kinds = isinstance(omitted, dict) and all(isinstance(kind, dict) and kind and all(count(n) for n in kind.values()) for kind in omitted.values())
+    return omitted if count(rows) and kinds else {}
+
+
+def _left_out_warning(manifest: Optional[dict]) -> Optional[str]:
+    """The text of the one warning a Run owes when a radio Provider's ``record_bound.omitted`` or the Kernel's event ``omitted`` is not empty (RM-42, RS-34a), else ``None``."""
+    if not manifest:
+        return None
+    parts: List[str] = []
+    for section in manifest.get("sections", []):
+        omitted = _omitted_of(section)
+        if omitted:
+            left = "; ".join(f"{name}: " + ", ".join(f"{kind} x{count}" for kind, count in sorted(kinds.items())) for name, kinds in sorted(omitted.items()))
+            parts.append(f"radio {_source_text(section.get('source'))} ({section['name']}) left rows out of {left}")
+    events = [row for row in (manifest.get("events") or {}).get("counters", []) if row.get("omitted")]
+    if not parts and not events:
+        return None
+    text = "the Manifest keeps only the first rows of each kind: " + "; ".join(parts) if parts else ""
+    if parts:
+        text += ". Raise `record_rows_per_kind` (at most 100000) in the radio binding's selector to keep more; the outcome counts stay in the section `stats` (`tx_switches_*`, `tx_bursts`)"
+    if events:
+        text += ("; " if parts else "") + "the Kernel omitted event bodies of " + ", ".join(f"{_source_text(row['source'])} {row['kind']} x{row['omitted']}" for row in events)
+        text += ". Raise `delivered_per_source_kind` in the profile environment's `ezsdr.events` section (RS-34a)"
+    return text
+
+
+def _warn_left_out(manifest: Optional[dict], stacklevel: int) -> None:
+    """One warning per Run end, never one per row; ``stacklevel`` counts from the caller of this function (1 is the caller)."""
+    text = _left_out_warning(manifest)
+    if text is not None:
+        warnings.warn(text, RecordBoundWarning, stacklevel=stacklevel + 1)
 
 
 class Rejected(Error):
@@ -748,7 +804,10 @@ class Tx(_Stream):
         in the Manifest's ``events.counters``. The outcome of a switch is one of
         ``applied``, ``cancelled`` or ``uncertain`` in the Manifest's ``switches`` section (read it from
         ``sdr.manifest``): ``uncertain`` means the send that carried the new waveform's first sample ended in an
-        exception, so whether any of it was sent is unknown."""
+        exception, so whether any of it was sent is unknown. The section keeps the first ``record_rows_per_kind``
+        rows (RM-42, 1000 unless the radio binding's selector says more); past them only the counts remain, the
+        ``tx_switches_applied``, ``tx_switches_cancelled`` and ``tx_switches_uncertain`` of the radio's ``stats``
+        section, and ``close()`` warns once with ``RecordBoundWarning``."""
         channels, data = _cf32(x)
         self._check_channels(channels)
         action = {
@@ -1365,12 +1424,19 @@ class Session(_Readers):
         for output, artifacts in result["manifest"].get("artifacts", {}).items():
             for artifact in artifacts if widths.get(output) else []:
                 self._owners[_identity(artifact)] = widths[output]
-        return RunResult(self, entry, result["manifest"], result["path"])
+        child = RunResult(self, entry, result["manifest"], result["path"])
+        # The child's Manifest is its own document (the Session's keeps only its hash), so only its result can say what it left out.
+        _warn_left_out(child.manifest, 2)
+        return child
 
     # -- the end
 
     def close(self) -> Optional[dict]:
         """Ends the Session and returns its Manifest, also kept in ``manifest`` (EA-15, EA-16).
+
+        Warns once (``RecordBoundWarning``) when a radio Provider left rows out of the Manifest past its
+        ``record_rows_per_kind`` (RM-42; only the outcome counts in ``stats``, such as ``tx_switches_*``, remain for them),
+        or the Kernel omitted event bodies (RS-34a); the message names the sections, the kinds and the key to raise.
 
         After a call that ended while its reply was awaited (``KeyboardInterrupt`` or any other
         exception), the connection is closed and the Session has ended: ``close`` sends no
@@ -1381,6 +1447,10 @@ class Session(_Readers):
         the Manifest). ``close`` may be called again.
         When ``close``'s own ``finish`` fails it raises ``ProtocolError``, unless the server
         wrote the Manifest."""
+        return self._end(3)
+
+    def _end(self, stacklevel: Optional[int]) -> Optional[dict]:
+        """``close``'s body; ``stacklevel`` places the warning on the caller of ``close`` or of ``__exit__``, ``None`` gives none."""
         if self.manifest is None:
             failed: Optional[ProtocolError] = None
             try:
@@ -1400,13 +1470,16 @@ class Session(_Readers):
                 except (OSError, ValueError):
                     if failed is not None:
                         raise failed from None
+            if stacklevel is not None:
+                _warn_left_out(self.manifest, stacklevel)
         return self.manifest
 
     def __enter__(self) -> "Session":
         return self
 
     def __exit__(self, *exc: Any) -> None:
-        self.close()
+        # An exception in flight gets no warning: it must neither be replaced (an error filter) nor accompanied.
+        self._end(3 if exc[0] is None else None)
 
 
 @dataclass(frozen=True)
@@ -1540,13 +1613,20 @@ def run(
     try:
         connection = Connection(server, runs_dir)
         result, _ = connection.call(request, body)
-        return RunResult(_Held(connection), None, result["manifest"], result.get("path"), connection)
+        run_result = RunResult(_Held(connection), None, result["manifest"], result.get("path"), connection)
     except BaseException as error:
         if connection is not None:
             _close_quietly(connection)
         if isinstance(error, ServerError) and error.kind == "refused" and CLAIM in error.message:
             raise ServerError(error.kind, f"{error.message}\n{CLAIM_HINT}", error.reply) from None
         raise
+    try:
+        _warn_left_out(run_result.manifest, 2)
+    except BaseException:
+        # An error filter turns the warning into an exception: the finished Run's result is unreachable then, so its server ends here.
+        run_result.close()
+        raise
+    return run_result
 
 
 def connect(

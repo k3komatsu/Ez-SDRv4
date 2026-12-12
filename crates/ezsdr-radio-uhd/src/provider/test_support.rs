@@ -1,5 +1,5 @@
 //! A controlled Provider clock for command-order tests without host deadlines.
-use super::core::{Core, DEFAULT_RECORD_ROWS};
+use super::core::Core;
 use crate::bundle::Bundle;
 use crate::device::{Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, Iq, RxRecv, Settings, TxCode, TxReport};
 use crate::host::{ClockMode, HostClock};
@@ -13,6 +13,7 @@ use ezsdr_kernel::run::RunError;
 use ezsdr_kernel::spec::{Ident, Scalar, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockRef, DataLink, DropCarry, PublishOutcome};
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, EpochRef, ManualTimeAuthority, Rational, TimeAuthority};
+use ezsdr_radio::records::DEFAULT_RECORD_ROWS;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

@@ -22,7 +22,7 @@ use ezsdr_radio::x3xx;
 use serde_json::json;
 
 use super::control::Planned;
-use super::core::{Clock, Core, Holder, RxChain, RxDevice, SegmentKey, lock, stream_key};
+use super::core::{Clock, Core, Holder, RxChain, RxDevice, SegmentKey, applied_key, lock, stream_key};
 use super::mode::DescriptionExt;
 use crate::device::{Device, Dir, Iq, RxRecv};
 use crate::host::HostClock;
@@ -344,7 +344,11 @@ impl Rx {
             // No stop was made, so none is applied: the loss ends the chain below.
             match result.map(|result| chain.stop_result(result)) {
                 Some(Ok(())) => {
-                    lock(&self.core.rec).applied.push(json!({ "key": "rx_stop", "at": self.core.at(cut), "issued": self.core.at(now) }));
+                    let row = json!({ "key": "rx_stop", "at": self.core.at(cut), "issued": self.core.at(now) });
+                    let mut rec = lock(&self.core.rec);
+                    *rec.stats.entry("rx_stops_applied").or_default() += 1;
+                    rec.applied.push(applied_key(&row), row);
+                    drop(rec);
                     self.last_stop = Some(self.core.now() + self.core.ticks(DEVICE_LEAD_NS)).or(self.last_stop);
                 }
                 Some(Err(error)) => self.core.device_failed(None, "stop", &error),
@@ -2910,6 +2914,7 @@ mod tests {
         rx.command(RxCmd::Shutdown(StopMode::Abort));
         assert_eq!(device.calls().iter().filter(|c| c.starts_with("rx_stop ")).count(), 1);
         assert_eq!(lock(&core.rec).applied.iter().filter(|r| r["key"] == "rx_stop").count(), 1);
+        assert_eq!(lock(&core.rec).stats.get("rx_stops_applied"), Some(&1), "the stop is counted where it is applied");
         assert_eq!(device.calls().iter().filter(|c| c.starts_with("rx_start ")).count(), 1, "only the initial start");
     }
 

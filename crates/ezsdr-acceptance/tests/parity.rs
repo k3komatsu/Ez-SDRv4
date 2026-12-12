@@ -868,6 +868,7 @@ fn sequence_of(row: &serde_json::Value) -> Option<u64> {
 
 /// The Mock's `ezsdr.radio.mock.segments` rows (MR-27).
 fn mock_segments(instance: &ProviderInstance, t0: i64) -> Vec<SegmentRow> {
+    assert_left_nothing_out(instance, "ezsdr.radio.mock.segments");
     let rows = instance.sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().expect("the Mock's segments");
     let mut segments: Vec<SegmentRow> = rows
         .iter()
@@ -888,6 +889,7 @@ fn mock_segments(instance: &ProviderInstance, t0: i64) -> Vec<SegmentRow> {
 /// The UHD's `ezsdr.radio.uhd.timing` plan row as the same rows: its `rx` and `tx` arrays
 /// name the direction the Mock's column names (UR-30).
 fn uhd_plan(instance: &ProviderInstance, t0: i64) -> Vec<SegmentRow> {
+    assert_left_nothing_out(instance, "ezsdr.radio.uhd.timing");
     let timing = instance.sections[&Namespace::parse("ezsdr.radio.uhd.timing").unwrap()].as_array().expect("the UHD's timing");
     let plan = timing.iter().find(|row| row["what"] == "plan").expect("the plan row at the stop");
     let mut segments = Vec::new();
@@ -1135,6 +1137,7 @@ fn assert_loss_law(blocks: &[BlockRef], events: &[Event], refused: &[(i64, u32)]
 }
 
 fn assert_fault_rows(pair: &Started, expected_lost: &[u64]) {
+    assert_left_nothing_out(pair.mock.mock.instance(), "ezsdr.radio.mock.faults");
     let rows = &pair.mock.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.faults").unwrap()];
     let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), expected_lost.len(), "{rows:?}");
@@ -1372,9 +1375,11 @@ fn vh_8_an_overrun_cut_before_its_restart_emits_the_tail_on_both_providers() {
     assert_eq!(uhd.sections[&Namespace::parse("ezsdr.radio.uhd.stats").unwrap()]["rx_overflows"], 1, "the UHD report was received before stop despite no block carrying it");
     // Each Provider's own cut sample: the Mock's segment end and the UHD's applied Stop, as samples at 1 MS/s from the origin.
     let per_sample = ROOT_HZ / 1_000_000;
+    assert_left_nothing_out(&mock, "ezsdr.radio.mock.segments");
     let segments = mock.sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().expect("the Mock's segments");
     let segment = segments.iter().find(|row| row["direction"] == "rx" && row["stream"].as_u64() == Some(0)).expect("the receive segment");
     let mock_cut = (segment["ended_at"]["ticks"].as_i64().expect("the segment's end") - t0) / per_sample;
+    assert_left_nothing_out(&uhd, "ezsdr.radio.uhd.applied");
     let applied = uhd.sections[&Namespace::parse("ezsdr.radio.uhd.applied").unwrap()].as_array().expect("the UHD's applied rows");
     let stop = applied.iter().find(|row| row["key"] == "rx_stop").expect("the receive Stop");
     let uhd_cut = (stop["at"]["ticks"].as_i64().expect("the Stop's instant") - uhd_t0) / per_sample;
@@ -1492,6 +1497,7 @@ fn stat(instance: &ProviderInstance, section: &str, key: &str) -> u64 {
 
 /// The Mock's receive segment cut in samples from T0 (MR-27's `ended_at`).
 fn mock_segment_cut(instance: &ProviderInstance, t0: i64) -> i64 {
+    assert_left_nothing_out(instance, "ezsdr.radio.mock.segments");
     let segments = instance.sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().expect("the Mock's segments");
     let segment = segments.iter().find(|row| row["direction"] == "rx" && row["stream"].as_u64() == Some(0)).expect("the receive segment");
     (segment["ended_at"]["ticks"].as_i64().expect("the segment's end") - t0) / (ROOT_HZ / 1_000_000)
@@ -1508,6 +1514,7 @@ fn clock_end_samples(records: &[ClockRow], what: &str) -> i64 {
 /// The UHD's receive cut in root ticks, with the three places that must state it in agreement:
 /// the plan's booked cut, the applied `rx_stop` and the SampleClock's end (UR-17, SC-20a).
 fn uhd_cut_ticks(instance: &ProviderInstance, records: &[ClockRow], what: &str) -> i64 {
+    assert_left_nothing_out(instance, "ezsdr.radio.uhd.timing");
     let timing = instance.sections[&Namespace::parse("ezsdr.radio.uhd.timing").unwrap()].as_array().expect("the UHD's timing");
     let planned = timing.iter().find(|row| row["what"] == "rx_stop_untimed").unwrap_or_else(|| panic!("{what}: the untimed Stop's plan row: {timing:?}"))["cut"].as_i64().expect("a cut");
     let applied = instance.sections[&Namespace::parse("ezsdr.radio.uhd.applied").unwrap()].as_array().expect("the UHD's applied rows");
@@ -2201,7 +2208,15 @@ fn late_drops(rejected: &[serde_json::Value], events: &[ezsdr_kernel::event::Eve
     (rows, targets)
 }
 
+/// A Provider's `record_bound` (RM-42, UR-30): a reader that counts rows is right only when the Provider left none out, as UHD's `section` helper asserts. The section must exist.
+fn assert_left_nothing_out(instance: &ProviderInstance, namespace: &str) {
+    let source = if namespace.starts_with("ezsdr.radio.mock.") { "mock" } else { "uhd" };
+    let bound = instance.sections.get(&Namespace::parse(&format!("ezsdr.radio.{source}.record_bound")).unwrap()).unwrap_or_else(|| panic!("the {source} Provider writes record_bound"));
+    assert_eq!(bound["omitted"], serde_json::json!({}), "RM-42: the Provider left rows out ({bound}); the reader of `{namespace}` counts nothing then");
+}
+
 fn manifest_rows(instance: &ProviderInstance, namespace: &str) -> Vec<serde_json::Value> {
+    assert_left_nothing_out(instance, namespace);
     instance.sections[&Namespace::parse(namespace).unwrap()].as_array().unwrap().clone()
 }
 
@@ -2274,6 +2289,7 @@ fn planned_with_anchors() -> (Vec<SegmentRow>, Vec<SegmentRow>, [(i64, i64); 2])
     pair.uhd.settle(Wall::from_millis(20));
     let (t0, uhd_t0) = (pair.t0, pair.uhd_t0);
     let (mock, uhd) = pair.finish(700);
+    assert_left_nothing_out(&uhd, "ezsdr.radio.uhd.timing");
     let uhd_timing = uhd.sections[&Namespace::parse("ezsdr.radio.uhd.timing").unwrap()].as_array().unwrap();
     let uhd_arm = uhd_timing.iter().find(|row| row["what"] == "arm").expect("the arm row")["at"].as_i64().unwrap();
     (mock_segments(&mock, t0), uhd_plan(&uhd, uhd_t0), [(t0, 0), (uhd_t0, uhd_arm)])

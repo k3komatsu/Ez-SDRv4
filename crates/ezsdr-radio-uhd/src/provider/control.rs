@@ -718,7 +718,7 @@ impl Control {
                             boundary: start,
                             outcome: "pending",
                         };
-                        lock(&self.core.rec).switches.push(serde_json::to_value(row).expect("a switch row"));
+                        lock(&self.core.rec).push_switch(id, serde_json::to_value(row).expect("a switch row"));
                     }
                     let open = BurstOpen {
                         waveform_len: u32::try_from(len).ok(),
@@ -973,9 +973,8 @@ mod tests {
     }
 
     #[test]
-    fn ur_30_a_stop_per_action_is_never_bounded_past_n() {
-        // UR-30: the `tx_stop_applied` row is the only place a Stop's applied instant and bound exist, so the record bound never leaves one out: N = 2 and five Stops keep
-        // five rows, and `record_bound` counts nothing.
+    fn ur_30_a_stop_per_action_is_bounded_past_n_and_counted_exactly() {
+        // UR-30, RM-42: no row is exempt: N = 2 and five Stops keep the first two `tx_stop_applied` rows and count the other three, and `stats.tx_stops_applied` is 5.
         let (core, mut control, time, _events) = tx_rig();
         *lock(&core.rec) = crate::provider::core::Records::with_limit(2);
         for i in 0..5i64 {
@@ -984,8 +983,9 @@ mod tests {
             control.book(Dispatched::new(ActionId(11 + i as u64 * 2), Action::Stop { target: Some(crate::provider::test_support::target_of(&core.tx_id)) }, Some(core.tx_id.clone())));
         }
         let rec = lock(&core.rec);
-        assert_eq!(rec.timing.iter().filter(|row| row["what"] == "tx_stop_applied").count(), 5);
-        assert!(rec.written().iter().any(|(name, value)| *name == "record_bound" && value["omitted"] == serde_json::json!({})));
+        assert_eq!(rec.timing.iter().filter(|row| row["what"] == "tx_stop_applied").count(), 2);
+        assert!(rec.written().iter().any(|(name, value)| *name == "record_bound" && value["omitted"]["timing"] == serde_json::json!({ "tx_stop_applied": 3 })));
+        assert_eq!(rec.stats["tx_stops_applied"], 5, "counted where the Stop is applied, never derived from the kept rows");
     }
 
     #[test]

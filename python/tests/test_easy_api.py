@@ -280,6 +280,27 @@ class EasyApi(unittest.TestCase):
                 sdr.tx.switch(ramp(1000))
             self.assertIn("does not switch a repeat", raised.exception.event["payload"]["reason"])
 
+    def test_ea_16_a_session_past_the_record_bound_warns_once_from_the_real_manifest(self) -> None:
+        # RM-42, note 55 decision 8: N = 1 and two refused switches (no repeat plays, one rejected kind): the second row is counted, not listed, and `close()` warns once.
+        import warnings
+
+        profile = self.default_profile()
+        profile["bindings"]["radio"]["selector"]["record_rows_per_kind"] = 1
+        sdr = self.connect(profile, tx={0: [0]})
+        for _ in range(2):
+            with self.assertRaises(ezsdr.Rejected):
+                sdr.tx.switch(ramp(1000))
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            sdr.close()
+        seen = [w for w in seen if issubclass(w.category, ezsdr.RecordBoundWarning)]
+        self.assertEqual(len(seen), 1)
+        (bound,) = [s["content"] for s in sdr.manifest["sections"] if s["name"] == "ezsdr.radio.mock.record_bound"]
+        self.assertEqual(bound["rows_per_kind"], 1)
+        self.assertEqual(list(bound["omitted"]), ["rejected"])
+        for part in ("ezsdr.radio.mock.record_bound", "rejected: ", "record_rows_per_kind"):
+            self.assertIn(part, str(seen[0].message))
+
     def test_ea_16_a_transmit_value_on_an_empty_stream_is_used_by_the_next_repeat(self) -> None:
         # S1 (EA-16, RM-21): after a repeat stops and its in-flight window passes, a transmit value is taken and the next repeat radiates it.
         x = ramp()

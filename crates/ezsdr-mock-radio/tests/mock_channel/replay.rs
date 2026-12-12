@@ -1257,6 +1257,50 @@ fn mr_42_a_loss_between_a_stop_and_a_switch_boundary_cancels_the_switch() {
     assert_eq!(rows[0]["boundary"].as_i64(), Some(2_000_000 + 2_000 + 14_000), "{rows:?}");
     assert_eq!(rows[0]["outcome"], "cancelled", "the new waveform never radiated: {rows:?}");
     assert_eq!(rig.records().len(), 1, "the new waveform has no record: {:?}", rig.records());
+    // RM-42: the Stop settled it `applied` and the loss re-settled it `cancelled`; the counters follow the row, one switch counted once.
+    let stats = rig.radio.section("stats");
+    let counted = |name: &str| stats[name].as_u64().unwrap_or(0);
+    assert_eq!((counted("tx_switches_applied"), counted("tx_switches_cancelled"), counted("tx_switches_uncertain")), (0, 1, 0), "{stats}");
+}
+
+/// RM-42 (Astra m5): N = 1, so the second switch's row is left out. A first switch is applied at its boundary (row kept, `applied` 1); the second is received later, a Stop whose
+/// cut is past its boundary applies it (`applied` 2), and a loss before the boundary cancels it: the counters follow, each switch counted once, at every point.
+#[test]
+fn mr_42_n1_an_omitted_switch_is_applied_at_a_stop_then_cancelled_by_a_loss() {
+    let dt = 100_000_000;
+    let environment = json!({ "sim.seed": 1, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] },
+        "sim.faults": [{ "at_ns": 9_000_000 + dt, "fault": "device_lost", "target": "radio" }] });
+    let mut rig = rig_in(environment, 10, true, false, &[], &[("record_rows_per_kind", Value::Scalar(Scalar::from(1)))], 1_000_000_000, T0, 2_000_000);
+    let (first, second, third) = (tone(&rig, 1_000), tone(&rig, 1_000), tone(&rig, 1_000));
+    let switch_of = |rig: &Rig, wave: ArtifactRef, at: i64| {
+        let mut switch = rig.book_with(0, wave, at, true, LatePolicy::SendAsapAndFlag);
+        if let Action::TxBurst { metadata, .. } = &mut switch {
+            metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
+        }
+        switch
+    };
+    let counted = |rig: &Rig| {
+        let stats = rig.radio.section("stats");
+        ["tx_switches_applied", "tx_switches_cancelled", "tx_switches_uncertain"].map(|name| stats[name].as_u64().unwrap_or(0))
+    };
+    assert_eq!(counted(&rig), [0, 0, 0], "every counter starts at 0");
+    rig.radio.push(rig.book_with(0, first, 2_000, true, LatePolicy::DropAndFlag));
+    rig.step(T0);
+    rig.step(T0 + 4_000_000);
+    rig.radio.push(switch_of(&rig, second, 4_000));
+    rig.step(T0 + 4_000_000);
+    rig.step(T0 + 50_000_000);
+    assert_eq!(counted(&rig), [1, 0, 0], "the first switch applied at its boundary");
+    rig.step(T0 + dt + 4_000_000);
+    rig.radio.push(switch_of(&rig, third, 4_000 + dt / 1_000));
+    rig.step(T0 + dt + 4_000_000);
+    rig.stop(0, T0 + dt + 6_600_000);
+    let rows = rig.radio.section("switches");
+    assert_eq!(rows.as_array().unwrap().len(), 1, "the second switch's row is past N: {rows}");
+    assert_eq!(counted(&rig), [2, 0, 0], "the Stop applied the omitted switch: {}", rig.radio.section("stats"));
+    run_over_loss(&mut rig, T0 + 300_000_000);
+    assert_eq!(rig.radio.section("record_bound")["omitted"]["switches"]["switch"], 1);
+    assert_eq!(counted(&rig), [1, 1, 0], "the loss re-settled it cancelled, counted once: {}", rig.radio.section("stats"));
 }
 
 /// MR-20, MR-42 (Neon, round 3): a loss settles a switch through its own stream's record, never by a sample number another stream's record shares. s0 (2 MS/s) switches at

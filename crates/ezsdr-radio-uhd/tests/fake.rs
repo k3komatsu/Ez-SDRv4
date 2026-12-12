@@ -635,6 +635,23 @@ fn ur_30_the_time_check_survives_a_run_refused_at_prepare() {
 }
 
 #[test]
+fn ur_30_n55_record_bound_and_the_rows_so_far_survive_a_run_refused_at_prepare_or_before() {
+    // RM-42, note 55 step A review M3: `record_bound` is written whatever stage refuses the Run, with the effective N (3 here), and the rows a refused `prepare` had already taken
+    // (the receive channel's applied rows, written before the device's wrong rate was refused) are kept.
+    let dir = TempDir::new();
+    let device = fake(FakeConfig { faults: vec![FakeFault::WrongRate { claimed: 20e6, applied: 19.9e6, nth: 0 }], ..FakeConfig::default() });
+    let manifest = spec_run_ended(&receive_spec(1, 20e6, 1e9, None), &profile(&dir, json!({ "record_rows_per_kind": 3 }), json!({}), false), device, BTreeMap::new());
+    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Prepare, .. }), "{:?}", manifest.termination.reason);
+    assert_eq!(common::section_unchecked(&manifest, "record_bound")["rows_per_kind"], 3);
+    let applied = common::section_unchecked(&manifest, "applied").as_array().unwrap().clone();
+    assert!(applied.iter().any(|row| row["key"] == "radio.rx.s0.sample_rate_hz" && row["read_back"] == 19.9e6), "{applied:?}");
+    let profile = profile(&dir, json!({ "record_rows_per_kind": 3, "clock_source": ["external"], "time_source": ["external"] }), json!({}), false);
+    let manifest = spec_run_ended(&receive_spec(1, 1e9, 1e9, None), &profile, fake(FakeConfig::default()), BTreeMap::new());
+    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate | Stage::Plan, .. }), "{:?}", manifest.termination.reason);
+    assert_eq!(common::section_unchecked(&manifest, "record_bound"), &json!({ "rows_per_kind": 3, "omitted": {} }));
+}
+
+#[test]
 fn ur_30_the_time_check_survives_a_run_refused_before_prepare() {
     // A Run that ends at Validate or Plan never calls the UHD fragment's `prepare` or `cleanup`; the Kernel reads the section from `instance()`, so the record must already be in it.
     let dir = TempDir::new();
@@ -4619,11 +4636,8 @@ fn ur_29_a_loss_at_prepare_or_arm_ends_the_run_as_a_lost_receive_open_does() {
         assert!(failure(&manifest).contains(&format!("(lost on {call})")), "{call}: {}", failure(&manifest));
         let lost = events_of(&manifest, EventKind::DEVICE_LOST);
         let expected = format!("device 0: fake: the device is gone (lost on {call})");
-        match manifest.section(&usrp(), "ezsdr.radio.uhd.timing") {
-            Some(timing) => assert_loss_named(&lost, timing, &expected, json!(0)),
-            // A Run that failed at `prepare` writes none of the Module's sections: the event alone.
-            None => assert_eq!(lost.iter().map(|event| event.payload["message"].clone()).collect::<Vec<_>>(), [json!(expected)], "{call}"),
-        }
+        // A Run refused at `prepare` writes the records it had taken (UR-30), so the section is there for every case.
+        assert_loss_named(&lost, manifest.section(&usrp(), "ezsdr.radio.uhd.timing").expect("the timing section"), &expected, json!(0));
         let calls = device.calls();
         assert_eq!(calls.iter().filter(|c| *c == "mark_lost").count(), 1, "{call}: {calls:?}");
         assert!(!calls.iter().any(|c| c == "close_streams"), "{call}: {calls:?}");
@@ -4663,6 +4677,15 @@ fn ur_30_the_sections_are_written() {
     // UR-30: `record_bound` is always written; a Run that left nothing out says so, with the N in effect.
     assert_eq!(section(&manifest, "record_bound"), &json!({ "rows_per_kind": 1_000, "omitted": {} }));
     let stats = section(&manifest, "stats");
+    // Owner decision 10 (2026-12-12): every exact outcome counter is there from the start, at 0 when nothing was counted.
+    for key in ["tx_switches_applied", "tx_switches_cancelled", "tx_switches_uncertain", "tx_stops_applied", "rx_stops_late"] {
+        assert_eq!(stats[key], 0, "{key}: {stats}");
+    }
+    // The Run ends with `Provider::stop` and no Stop Action: one device stop (the Mock's parity test counts the same Run as 1).
+    assert_eq!(stats["rx_stops_applied"], 1, "{stats}");
+    for key in ["rx_stops_untimed", "rx_segments", "rx_first_blocks"] {
+        assert!(stats.get(key).is_some(), "{key}: {stats}");
+    }
     for key in [
         "rx_blocks",
         "rx_samples",
@@ -4865,9 +4888,9 @@ fn ur_30_a_run_past_the_bound_says_what_it_left_out() {
 }
 
 #[test]
-fn ur_30_a_clean_run_with_more_than_n_booked_bursts_keeps_every_booked_row() {
-    // UR-30: N = 3 and eight timed one-shot bursts: a Run with no fault keeps every row an Action's outcome is in: each booked burst's record and the
-    // acknowledgement of its end (the recovery flush's own acknowledgement is another kind), and nothing is left out.
+fn ur_30_a_clean_run_with_more_than_n_booked_bursts_keeps_the_first_n_and_counts_the_rest() {
+    // UR-30, RM-42: N = 3 and eight timed one-shot bursts: a booked burst's record and the acknowledgement of its end are bounded like any row (no row is exempt):
+    // the first three of each are kept, the other five counted under `s0` and `BurstAck:s0`, and `stats.tx_bursts` counts all eight.
     let (mut run, _, _dir) = tx_session_with(FakeConfig::default(), json!({ "record_rows_per_kind": 3 }));
     for i in 0..8 {
         let _ = send(&mut run, "send", Some(ms(20 + 10 * i)), &tone(10));
@@ -4875,15 +4898,16 @@ fn ur_30_a_clean_run_with_more_than_n_booked_bursts_keeps_every_booked_row() {
     wait(&mut run, ms(200));
     let manifest = run.finish();
     let acks = section_unchecked(&manifest, "async").as_array().unwrap().iter().filter(|row| row["code"] == "BurstAck" && row["tx_flush"] != true).count();
-    assert_eq!(acks, 8, "{}", section_unchecked(&manifest, "async"));
-    assert_eq!(section_unchecked(&manifest, "bursts").as_array().unwrap().len(), 8);
-    assert_eq!(omitted_rows(&manifest), Vec::<String>::new(), "a clean Run leaves nothing out");
+    assert_eq!(acks, 3, "{}", section_unchecked(&manifest, "async"));
+    assert_eq!(section_unchecked(&manifest, "bursts").as_array().unwrap().len(), 3);
+    assert_eq!(section_unchecked(&manifest, "record_bound")["omitted"], json!({ "bursts": { "s0": 5 }, "async": { "BurstAck:s0": 5 } }));
+    assert_eq!(section_unchecked(&manifest, "stats")["tx_bursts"], 8, "the count is exact");
 }
 
 #[test]
-fn ur_30_a_repeat_the_device_drops_late_every_time_keeps_its_first_and_closing_records() {
-    // UR-30, UR-22 (#106): N = 1 and a repeat every part of which the fake drops late: it keeps resuming. The counters are exact whatever the rows keep; the repeat's
-    // booked record and its closing record are kept, the intermediate parts past the first are counted. How many cycles fit is virtual time: the test pins the relations
+fn ur_30_a_repeat_the_device_drops_late_every_time_keeps_its_first_record_and_counts_the_rest() {
+    // UR-30, UR-22, RM-42 (#106): N = 1 and a repeat every part of which the fake drops late: it keeps resuming. The counters are exact whatever the rows keep; the repeat's
+    // booked record is kept, the intermediate parts past the first and the closing record are counted. How many cycles fit is virtual time: the test pins the relations
     // and a floor (4 resumes, so that 2 or more parts are intermediate and one is left out), not the count.
     let (mut run, _, _dir) = tx_session_with(FakeConfig { faults: vec![FakeFault::SlowSend(Wall::from_millis(20))], ..FakeConfig::default() }, json!({ "record_rows_per_kind": 1 }));
     let _ = send(&mut run, "start_repeat", Some(ms(8)), &tone(100));
@@ -4896,12 +4920,12 @@ fn ur_30_a_repeat_the_device_drops_late_every_time_keeps_its_first_and_closing_r
     let kept = section_unchecked(&manifest, "timing").as_array().unwrap().iter().filter(|row| row["what"] == "tx_resume").count() as i64;
     assert_eq!((kept, kept + left_out("timing", "tx_resume")), (1, resumes), "every resume is counted: {stats}");
     let records: Vec<ezsdr_kernel::stream::BurstRecord> = serde_json::from_value(section_unchecked(&manifest, "bursts").clone()).unwrap();
-    let omitted_parts = left_out("bursts", "resumed_part");
+    let omitted_parts = left_out("bursts", "resumed_part:s0");
     assert!(omitted_parts >= 1, "an intermediate part was left out: {}", section_unchecked(&manifest, "record_bound"));
-    let total = records.len() as i64 + omitted_parts;
+    let total = records.len() as i64 + omitted_parts + left_out("bursts", "s0");
     assert!(total == resumes || total == resumes + 1, "the booked record and one per part: {total} for {resumes} resumes");
     assert_eq!(records[0].end, BurstEnd::Discontinuity, "the booked record is kept");
-    assert_eq!(records.last().unwrap().end, BurstEnd::Stop, "the closing record is kept");
+    assert_eq!(left_out("bursts", "s0"), 1, "the closing record is stream 0's second: counted");
     let time_errors = section_unchecked(&manifest, "async").as_array().unwrap().iter().filter(|row| row["code"] == "TimeError").count();
     assert_eq!(time_errors, 1, "the first TimeError row");
     assert!(left_out("async", "TimeError") >= 1, "{}", section_unchecked(&manifest, "record_bound"));
@@ -8796,6 +8820,49 @@ fn burst_in(direct: &Direct, node: &str, record: &ezsdr_kernel::time::SampleCloc
 
 fn clock_of(direct: &Direct, path: &str) -> ezsdr_kernel::time::SampleClockRecord {
     direct.clocks.sample_clock_records().into_iter().find(|record| record.stream().is_some_and(|s| s.path() == path)).unwrap_or_else(|| panic!("no clock {path}"))
+}
+
+#[test]
+fn ur_30_bursts_are_bounded_per_transmit_stream_and_counted_exactly() {
+    // UR-30, RM-42: N = 2; three bursts on stream 0 and one on stream 1. `bursts` keeps stream 0's first two and stream 1's one (each stream is its own kind), the
+    // third of stream 0 and its acknowledgement are counted under `s0` and `BurstAck:s0`, and `stats.tx_bursts` counts all four.
+    let run = |rows: Option<u64>| {
+        let (bytes, waveform) = waveform_of(&tone(1_000));
+        let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
+        let mut selector = layout_selector();
+        if let Some(rows) = rows {
+            selector["record_rows_per_kind"] = json!(rows);
+        }
+        let mut constraints = tx_two();
+        constraints.extend([("radio.rx.c0.stream", Scalar::from(0))]);
+        let (r0, _l0) = attached_reading("rx0");
+        let mut direct = Direct::build_with(FakeConfig::default(), &constraints, vec![r0], selector, inputs);
+        direct.settle(Wall::from_millis(50));
+        let (s0, s1) = (clock_of(&direct, "usrp/tx/s0"), clock_of(&direct, "usrp/tx/s1"));
+        for lead in [40, 60, 80] {
+            burst_in(&direct, "usrp/tx/s0", &s0, &waveform, false, ms(lead));
+        }
+        burst_in(&direct, "usrp/tx/s1", &s1, &waveform, false, ms(40));
+        direct.settle(Wall::from_millis(200));
+        (direct.finish(), s0.domain, s1.domain)
+    };
+    let (instance, s0_domain, s1_domain) = run(Some(2));
+    let targets_of = |instance: &ezsdr_kernel::module_api::ProviderInstance, domain| -> Vec<Json> {
+        section_of(instance, "bursts").as_array().unwrap().iter().filter(|row| row["target"]["domain"] == json!(domain)).map(|row| row["target"].clone()).collect()
+    };
+    let (s0, s1) = (targets_of(&instance, s0_domain), targets_of(&instance, s1_domain));
+    assert_eq!((s0.len(), s1.len()), (2, 1), "stream 0 keeps its first two, stream 1 its one: {s0:?} {s1:?}");
+    // Which rows survived: the same Run with no cut lists the three of stream 0, and the kept two are its first two.
+    let (full, full_s0, _) = run(None);
+    // (the instants differ by a few ticks between two Runs, since each books relative to its own `now`; the next burst is 40 000 ticks away).
+    let ticks = |rows: &[Json]| rows.iter().map(|target| target["ticks"].as_i64().unwrap()).collect::<Vec<_>>();
+    let all = ticks(&targets_of(&full, full_s0));
+    assert_eq!(all.len(), 3);
+    assert!(ticks(&s0).iter().zip(&all).all(|(kept, first)| (kept - first).abs() < 1_000), "the kept rows are stream 0's first two: {:?} of {all:?}", ticks(&s0));
+    let bound = section_of(&instance, "record_bound");
+    assert_eq!(bound["omitted"]["bursts"], json!({ "s0": 1 }), "{bound}");
+    assert_eq!(bound["omitted"]["async"]["BurstAck:s0"], 1, "{bound}");
+    assert_eq!(section_of(&instance, "stats")["tx_bursts"], 4, "the count is exact");
 }
 
 #[test]

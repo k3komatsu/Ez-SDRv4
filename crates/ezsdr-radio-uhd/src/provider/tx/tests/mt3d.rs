@@ -905,10 +905,10 @@ fn with_limit(rig: &SwitchRig, limit: usize) {
     *lock(&rig.core.rec) = Records::with_limit(limit);
 }
 
-/// The records of this rig keep one row of each kind, and the one of `resumed_part` is spent: the next intermediate part's record is counted and left out.
+/// The records of this rig keep one row of each kind, and the one of `resumed_part:s0` is spent: the next intermediate part's record is counted and left out.
 fn spend_resumed_part_budget(rig: &SwitchRig) {
     with_limit(rig, 1);
-    lock(&rig.core.rec).bursts.push(burst_key(true), serde_json::json!({ "spent": true }));
+    lock(&rig.core.rec).bursts.push(burst_key(0, true), serde_json::json!({ "spent": true }));
 }
 
 /// The burst records of this rig but the one `spend_resumed_part_budget` wrote.
@@ -941,7 +941,7 @@ fn mt3d_many_resumes_past_the_bound_keep_going_and_are_counted_exactly() {
         ["discontinuity", "discontinuity", "discontinuity", "discontinuity", "stop"],
         "the booked record, three intermediate parts and the closing record: {records:?}"
     );
-    assert_eq!(omitted_now(&rig.core), serde_json::json!({ "timing": { "tx_resume": 5 }, "async": { "Underflow": 5 }, "bursts": { "resumed_part": 3 } }));
+    assert_eq!(omitted_now(&rig.core), serde_json::json!({ "timing": { "tx_resume": 5 }, "async": { "Underflow": 5 }, "bursts": { "resumed_part:s0": 3 } }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
@@ -1556,12 +1556,12 @@ fn report_nothing_yet(rig: &mut SwitchRig) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
-// Sub-step B (UR-30, #106): the record bound. Which acknowledgement and which burst record is a booked burst's (never left out) and which a resume's (bounded).
+// Sub-step B (UR-30, #106): the record bound. Which acknowledgement and which burst record is a booked burst's (its own stream kind) and which a resume's (`BurstAck`, `resumed_part:s<k>`).
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
 
 #[test]
-fn mt3d_a_booked_bursts_ack_is_kept_and_a_resume_closes_are_bounded() {
-    // W2 (UR-30): N = 2. The booked first device burst's acknowledgement is kept whatever the bound; the acknowledgements of the four parts that resumed the repeat are
+fn mt3d_a_booked_bursts_ack_has_its_own_kind_and_a_resume_closes_are_bounded() {
+    // W2 (UR-30): N = 2. The booked first device burst's acknowledgement is its own kind, `BurstAck:s0`; the acknowledgements of the four parts that resumed the repeat are
     // a resume's: the first two are kept and the other two counted. Each report is checked to have retired its entry (`unacked`), so the row is keyed by what it matched.
     let mut rig = repeat_rig();
     with_limit(&rig, 2);
@@ -1603,9 +1603,9 @@ fn mt3d_a_report_driven_resume_leaves_its_close_ack_unmatched_and_so_bounded() {
 }
 
 #[test]
-fn mt3d_the_bound_keeps_the_booked_record_the_first_intermediate_part_and_the_closing_record() {
-    // W4a (UR-30): N = 1. A booked repeat resumed four times (parts P1..P4), then stopped: A's record is a booked burst's (kept), P1 the first intermediate part
-    // (kept), P2 and P3 are closed by a later resume (counted), P4 is the closing record (kept, though the budget of `resumed_part` is spent).
+fn mt3d_the_bound_keeps_each_streams_first_record_and_the_first_intermediate_part_and_counts_the_rest() {
+    // W4a (UR-30, RM-42): N = 1. A booked repeat resumed four times (parts P1..P4), then stopped: A's record is stream 0's first (kept), P1 the first intermediate
+    // part (kept), P2 and P3 are closed by a later resume (counted under `resumed_part:s0`), P4 is the closing record, the stream's second (counted under `s0`).
     let mut rig = repeat_rig();
     with_limit(&rig, 1);
     starved(&mut rig, 4);
@@ -1615,18 +1615,17 @@ fn mt3d_the_bound_keeps_the_booked_record_the_first_intermediate_part_and_the_cl
     stop(&mut rig);
     let records = written_now(&rig.core, "bursts");
     let targets: Vec<i64> = records.iter().map(|row| row["target"]["ticks"].as_i64().unwrap()).collect();
-    assert_eq!(targets.len(), 3, "{records:?}");
-    assert_eq!((targets[0], targets[2]), (20_000, r4), "{records:?}");
-    assert!(targets[0] < targets[1] && targets[1] < targets[2], "P1 lies between: {records:?}");
-    assert_eq!(records.iter().map(|row| row["end"].as_str().unwrap()).collect::<Vec<_>>(), ["discontinuity", "discontinuity", "stop"]);
-    assert_eq!(omitted_now(&rig.core)["bursts"], serde_json::json!({ "resumed_part": 2 }));
+    assert_eq!(targets.len(), 2, "{records:?}");
+    assert!(targets[0] < targets[1] && targets[1] < r4, "A, then P1: {records:?}");
+    assert_eq!(records.iter().map(|row| row["end"].as_str().unwrap()).collect::<Vec<_>>(), ["discontinuity", "discontinuity"]);
+    assert_eq!(omitted_now(&rig.core)["bursts"], serde_json::json!({ "resumed_part:s0": 2, "s0": 1 }));
 }
 
 #[test]
 fn mt3d_a_switch_that_replaced_a_paused_repeat_is_a_booked_record() {
-    // W4b (UR-22, UR-30): N = 1. The switch S replaced the paused repeat A at R (`first` while paused), so S's record is a booked burst's. S is dropped (Underflow) and
-    // its part P resumes the repeat; P is dropped and P2 resumes; then a Stop. A and S are kept, P is the first intermediate part (kept), P2 the closing record: nothing
-    // is left out of `bursts`. (A switch counted as a part would spend the budget on S and leave P out.)
+    // W4b (UR-22, UR-30, RM-42): N = 1. The switch S replaced the paused repeat A at R (`first` while paused), so S's record is stream 0's, not a part's. S is dropped
+    // (Underflow) and its part P resumes the repeat; P is dropped and P2 resumes; then a Stop. A is kept, S is stream 0's second and counted, P is the first
+    // intermediate part (kept), P2 the closing record, counted under `s0`. (A switch counted as a part would spend `resumed_part:s0` on S and leave P out.)
     let mut rig = gap_rig(ramp(1, 1_000));
     with_limit(&rig, 1);
     owner_at(&rig, 3 * MS);
@@ -1646,17 +1645,16 @@ fn mt3d_a_switch_that_replaced_a_paused_repeat_is_a_booked_record() {
     }
     stop(&mut rig);
     let records = written_now(&rig.core, "bursts");
-    assert_eq!(records.len(), 4, "A, S, P and the closing record P2: {records:?}");
-    assert_eq!(records.iter().map(|row| row["end"].as_str().unwrap()).collect::<Vec<_>>(), ["discontinuity", "discontinuity", "discontinuity", "stop"]);
-    assert_eq!(records[1]["target"]["ticks"], 20_000, "{records:?}");
-    assert_eq!(omitted_now(&rig.core)["bursts"], serde_json::Value::Null, "no burst record was left out: {records:?}");
+    assert_eq!(records.len(), 2, "A and P: {records:?}");
+    assert_eq!(records.iter().map(|row| row["end"].as_str().unwrap()).collect::<Vec<_>>(), ["discontinuity", "discontinuity"]);
+    assert_eq!(omitted_now(&rig.core)["bursts"], serde_json::json!({ "s0": 2 }), "S and the closing record P2 are counted, P is not: {records:?}");
 }
 
 #[test]
 fn mt3d_a_resumed_part_that_a_switch_replaces_is_bounded_like_any_part_a_resume_closes() {
     // W4c (UR-22, UR-30; decided by the orchestrator, OQ-3): A's drop resumes the repeat at R1 = 20 000 and its part P1 is dropped in turn: the repeat waits for R2, and a
     // switch S booked in that gap replaces it there. S's start of burst closes P1's record, which a resume opened, so it is an intermediate part: with its budget spent,
-    // it is counted and left out; A's record (a booked burst's) and S's are kept.
+    // it is counted and left out, and so is S's own record (stream 0's second, N = 1); A's record is kept.
     let mut rig = gap_rig(ramp(1, 1_000));
     spend_resumed_part_budget(&rig);
     owner_at(&rig, 3 * MS);
@@ -1670,8 +1668,8 @@ fn mt3d_a_resumed_part_that_a_switch_replaces_is_bounded_like_any_part_a_resume_
     assert_eq!(part_start(&rig), Some(r2), "S starts at R2: {:?}", rig.device.calls());
     stop(&mut rig);
     let records = real_rows(&rig);
-    assert_eq!(records.iter().map(|row| row["target"]["ticks"].as_i64().unwrap()).collect::<Vec<_>>(), [2_000, r2], "A and S, not P1: {records:?}");
-    assert_eq!(omitted_now(&rig.core)["bursts"], serde_json::json!({ "resumed_part": 1 }), "{records:?}");
+    assert_eq!(records.iter().map(|row| row["target"]["ticks"].as_i64().unwrap()).collect::<Vec<_>>(), [2_000], "A only: {records:?}");
+    assert_eq!(omitted_now(&rig.core)["bursts"], serde_json::json!({ "resumed_part:s0": 1, "s0": 1 }), "P1 and S are counted: {records:?}");
 }
 
 #[test]
@@ -1697,8 +1695,12 @@ fn mt3d_a_joined_booked_burst_makes_its_device_burst_s_ack_a_booked_ack() {
         }
         assert!(rig.tx.unacked.is_empty(), "joined: {joined}");
         let acks = written_now(&rig.core, "async").iter().filter(|row| row["code"] == "BurstAck").count();
-        // Two unmatched acks (one kept, one counted), then the part's two: kept when booked, counted when not.
-        assert_eq!((acks, omitted_now(&rig.core)["async"]["BurstAck"].as_u64()), if joined { (3, Some(1)) } else { (1, Some(3)) }, "joined: {joined}");
+        // Two unmatched acks (one kept, one counted), then the part's two: booked ones are `BurstAck:s0` (one kept, one counted at N = 1), the others `BurstAck`.
+        assert_eq!(
+            (acks, omitted_now(&rig.core)["async"]["BurstAck"].as_u64(), omitted_now(&rig.core)["async"]["BurstAck:s0"].as_u64()),
+            if joined { (2, Some(1), Some(1)) } else { (1, Some(3), None) },
+            "joined: {joined}"
+        );
     }
 }
 

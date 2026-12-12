@@ -3215,8 +3215,22 @@ fn txbook_the_abandon_of_a_repeat_a_switch_replaced_cancels_it_with_one_report()
 fn txbook_a_settled_switch_s_row_takes_the_boundary_it_settled_at() {
     let id = serde_json::to_value(ActionId(2)).unwrap();
     let mut rows = vec![serde_json::json!({ "action_id": id, "boundary": 20, "outcome": "pending" })];
-    write_settled(&mut rows, [Settled { id: ActionId(2), outcome: SwitchOutcome::Applied, boundary: 50 }]);
+    write_settled(&mut rows, [Settled { id: ActionId(2), outcome: SwitchOutcome::Applied, boundary: 50 }], Some(ActionId(2)));
     assert_eq!((rows[0]["outcome"].as_str(), rows[0]["boundary"].as_i64()), (Some("applied"), Some(50)));
+}
+
+#[test]
+fn txbook_a_settled_switch_past_the_newest_kept_row_is_not_searched_for() {
+    // RM-42: a switch whose row was left out has none; with no kept row, or a kept row older than it, `write_settled` touches nothing (and does not scan N rows to learn that).
+    let kept = |id: u64| serde_json::json!({ "action_id": serde_json::to_value(ActionId(id)).unwrap(), "boundary": 20, "outcome": "pending" });
+    let settled = |id: u64| Settled { id: ActionId(id), outcome: SwitchOutcome::Applied, boundary: 50 };
+    let mut rows = vec![kept(2)];
+    write_settled(&mut rows, [settled(2)], None);
+    assert_eq!(rows[0]["outcome"], "pending", "no kept row: nothing is written");
+    write_settled(&mut rows, [settled(3)], Some(ActionId(2)));
+    assert_eq!(rows[0]["outcome"], "pending");
+    write_settled(&mut rows, [settled(2)], Some(ActionId(2)));
+    assert_eq!(rows[0]["outcome"], "applied");
 }
 
 fn cf32(samples: &[f32]) -> Vec<u8> {

@@ -10426,7 +10426,7 @@
        "id": "P1209",
        "name": "a failed reopen finishes the in-flight burst record (D9b-1a fix 4)",
        "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-       "old": "if let Some(record) = self.tracker.as_mut().and_then(BurstTracker::stop) { lock(&self.core.rec).bursts.push(burst_key(false), serde_json::to_value(record).expect(\"a record\")); } streams.finished(key);",
+       "old": "if let Some(record) = self.tracker.as_mut().and_then(BurstTracker::stop) { lock(&self.core.rec).bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect(\"a record\")); } streams.finished(key);",
        "new": "let _ = self.tracker.as_mut(); streams.finished(key);",
        "crate": "ezsdr-radio-uhd",
        "test_bin": "lib",
@@ -19562,7 +19562,7 @@
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
-  "old": "if let Some(open) = self.tx[k].book.open.as_ref() { debug_assert_eq!(open.next, next, \"only a switch at the open booking's next sample meets it here\"); if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) { self.record_burst(record); } self.tx[k].device.close(); self.tx[k].book.end_open(DeviceEnd::Keep); }",
+  "old": "if let Some(open) = self.tx[k].book.open.as_ref() { debug_assert_eq!(open.next, next, \"only a switch at the open booking's next sample meets it here\"); if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) { self.record_burst(k, record); } self.tx[k].device.close(); self.tx[k].book.end_open(DeviceEnd::Keep); }",
   "new": "",
   "filter": "mr_16_a_switch_at_the_open_repeat_s_next_sample_replaces_it"
  },
@@ -19592,7 +19592,7 @@
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
-  "old": "if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) { self.record_burst(record); } self.tx[k].device.close(); self.tx[k].book.end_open(DeviceEnd::Keep); } self.tx[k].book.take(held, next);",
+  "old": "if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) { self.record_burst(k, record); } self.tx[k].device.close(); self.tx[k].book.end_open(DeviceEnd::Keep); } self.tx[k].book.take(held, next);",
   "new": "self.tx[k].device.close(); self.tx[k].book.end_open(DeviceEnd::Keep); } self.tx[k].book.take(held, next);",
   "filter": "mr_16_a_switch_at_the_open_repeat_s_next_sample_replaces_it"
  },
@@ -26044,60 +26044,50 @@
  {
   "id": "N106-07",
   "name": "a row is left out without being counted (UR-30, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "*self.omitted.entry(bucket).or_default() += 1;",
-  "new": "let _ = bucket;",
-  "crate": "ezsdr-radio-uhd",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "*self.omitted.entry(bucket.clone()).or_default() += 1;",
+  "new": "let _ = bucket.clone();",
+  "crate": "ezsdr-radio",
   "test_bin": "lib",
   "filter": "bound_a_kind_keeps_its_first_n_rows_and_counts_the_rest"
  },
  {
   "id": "N106-08",
   "name": "a kind keeps one row more than its limit (UR-30, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "if *kept < self.limit {",
-  "new": "if *kept <= self.limit {",
-  "crate": "ezsdr-radio-uhd",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "let keep = *kept < self.limit;",
+  "new": "let keep = *kept <= self.limit;",
+  "crate": "ezsdr-radio",
   "test_bin": "lib",
   "filter": "bound_a_limit_of_one"
  },
  {
   "id": "N106-09",
   "name": "one kept counter for the whole section instead of one per kind (UR-30, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "file": "crates/ezsdr-radio/src/records.rs",
   "old": "let kept = self.kept.entry(bucket.clone()).or_default();",
   "new": "let kept = self.kept.entry(OTHER.to_owned()).or_default();",
-  "crate": "ezsdr-radio-uhd",
+  "crate": "ezsdr-radio",
   "test_bin": "lib",
   "filter": "bound_two_kinds_keep_their_own_budgets"
  },
  {
-  "id": "N106-10",
-  "name": "an exempt row is tracked as a kind of its own (UR-30, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "let RowKey::Kind(kind) = key else { self.rows.push(row); return; };",
-  "new": "let kind = match key { RowKey::Kind(kind) => kind, RowKey::Exempt => \"exempt\".to_owned() };",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "bound_an_exempt_key_is_never_bounded"
- },
- {
   "id": "N106-11",
   "name": "a section tells any number of kinds apart (UR-30, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "let bucket = if self.kept.contains_key(&kind) || named < KIND_CAP { kind } else { OTHER.to_owned() };",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "let bucket = if stream || self.kept.contains_key(&kind) || named < KIND_CAP { kind } else { OTHER.to_owned() };",
   "new": "let bucket = kind; let _ = named;",
-  "crate": "ezsdr-radio-uhd",
+  "crate": "ezsdr-radio",
   "test_bin": "lib",
   "filter": "bound_the_65th_kind_goes_to_other"
  },
  {
   "id": "N106-12",
   "name": "a row of a kind past the 64th is neither kept nor counted (UR-30, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "let bucket = if self.kept.contains_key(&kind) || named < KIND_CAP { kind } else { OTHER.to_owned() };",
-  "new": "let bucket = if self.kept.contains_key(&kind) || named < KIND_CAP { kind } else { return; };",
-  "crate": "ezsdr-radio-uhd",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "let bucket = if stream || self.kept.contains_key(&kind) || named < KIND_CAP { kind } else { OTHER.to_owned() };",
+  "new": "let bucket = if self.kept.contains_key(&kind) || named < KIND_CAP { kind } else { return Slot { bucket: OTHER.to_owned(), kept: false }; };",
+  "crate": "ezsdr-radio",
   "test_bin": "lib",
   "filter": "bound_the_65th_kind_goes_to_other"
  },
@@ -26105,8 +26095,8 @@
   "id": "N106-13",
   "name": "timing's omitted counts are written under async and async's under timing (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "[(\"bursts\", &self.bursts), (\"async\", &self.device_async), (\"rejected\", &self.rejected), (\"timing\", &self.timing), (\"replay\", &self.replay)]",
-  "new": "[(\"bursts\", &self.bursts), (\"timing\", &self.device_async), (\"rejected\", &self.rejected), (\"async\", &self.timing), (\"replay\", &self.replay)]",
+  "old": "[(\"applied\", &self.applied), (\"bursts\", &self.bursts), (\"async\", &self.device_async), (\"rejected\", &self.rejected), (\"switches\", &self.switches), (\"timing\", &self.timing), (\"replay\", &self.replay), ]",
+  "new": "[(\"applied\", &self.applied), (\"bursts\", &self.bursts), (\"timing\", &self.device_async), (\"rejected\", &self.rejected), (\"switches\", &self.switches), (\"async\", &self.timing), (\"replay\", &self.replay), ]",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "records_written_builds_every_section_and_record_bound_from_one_borrow"
@@ -26133,23 +26123,23 @@
  },
  {
   "id": "N106-16",
-  "name": "a Stop's applied instant is bounded like any timing row (UR-30, #106)",
+  "name": "a transmit Stop's timing row is not counted in tx_stops_applied (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "const TIMING_EXEMPT: [&str; 5] = [\"tx_stop_applied\", \"rx_segment\",",
-  "new": "const TIMING_EXEMPT: [&str; 5] = [\"tx_stop_applied_\", \"rx_segment\",",
+  "old": "const TIMING_COUNTED: [(&str, &str); 5] = [(\"tx_stop_applied\", \"tx_stops_applied\"),",
+  "new": "const TIMING_COUNTED: [(&str, &str); 5] = [(\"tx_stop_applied_\", \"tx_stops_applied\"),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "ur_30_a_stop_per_action_is_never_bounded_past_n"
+  "filter": "ur_30_a_stop_per_action_is_bounded_past_n_and_counted_exactly"
  },
  {
   "id": "N106-17",
-  "name": "a receive segment's row is bounded like any timing row (UR-30, #106)",
+  "name": "a receive late stop's timing row is not counted in rx_stops_late (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "\"first_rx_block\", \"rx_stop_untimed\", \"rx_stop_late\"];",
-  "new": "\"first_rx_block\", \"rx_stop_untimed\", \"rx_stop_late_\"];",
+  "old": "(\"rx_stop_late\", \"rx_stops_late\")];",
+  "new": "(\"rx_stop_late_\", \"rx_stops_late\")];",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "key_timing_by_what_and_the_five_exempt_names"
+  "filter": "key_timing_by_what_and_the_five_counted_names"
  },
  {
   "id": "N106-18",
@@ -26189,7 +26179,7 @@
   "new": "Some(\"BurstAck\") if row[\"tx_flush\"] == true => RowKey::kind(\"BurstAck\"),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "key_async_by_code_with_booked_acks_exempt"
+  "filter": "key_async_by_code_with_booked_acks_per_stream"
  },
  {
   "id": "N106-22",
@@ -26199,17 +26189,17 @@
   "new": "self.core.async_row(raw, false);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "mt3d_a_booked_bursts_ack_is_kept_and_a_resume_closes_are_bounded"
+  "filter": "mt3d_a_booked_bursts_ack_has_its_own_kind_and_a_resume_closes_are_bounded"
  },
  {
   "id": "N106-23",
-  "name": "a resume's acknowledgement is never bounded (UR-30, #106)",
+  "name": "a resume's acknowledgement is keyed as a booked burst's (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
   "old": "self.core.async_row(raw, booked);",
   "new": "self.core.async_row(raw, true);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "mt3d_a_booked_bursts_ack_is_kept_and_a_resume_closes_are_bounded"
+  "filter": "mt3d_a_booked_bursts_ack_has_its_own_kind_and_a_resume_closes_are_bounded"
  },
  {
   "id": "N106-24",
@@ -26229,42 +26219,42 @@
   "new": "if part { self.open_part = resume_part; } self.record(step);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "mt3d_the_bound_keeps_the_booked_record_the_first_intermediate_part_and_the_closing_record"
+  "filter": "mt3d_the_bound_keeps_each_streams_first_record_and_the_first_intermediate_part_and_counts_the_rest"
  },
  {
   "id": "N106-26",
   "name": "a record a start of burst closes is always an intermediate part (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "rec.bursts.push(burst_key(self.open_part), serde_json::to_value(closed).expect(\"a record\"));",
-  "new": "rec.bursts.push(burst_key(true), serde_json::to_value(closed).expect(\"a record\"));",
+  "old": "rec.bursts.push(burst_key(self.k, self.open_part), serde_json::to_value(closed).expect(\"a record\"));",
+  "new": "rec.bursts.push(burst_key(self.k, true), serde_json::to_value(closed).expect(\"a record\"));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "mt3d_the_bound_keeps_the_booked_record_the_first_intermediate_part_and_the_closing_record"
+  "filter": "mt3d_the_bound_keeps_each_streams_first_record_and_the_first_intermediate_part_and_counts_the_rest"
  },
  {
   "id": "N106-27",
   "name": "a burst that ended is bounded as an intermediate part (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "Ok(BurstStep::Ended { record }) => rec.bursts.push(burst_key(false), serde_json::to_value(record).expect(\"a record\")),",
-  "new": "Ok(BurstStep::Ended { record }) => rec.bursts.push(burst_key(true), serde_json::to_value(record).expect(\"a record\")),",
+  "old": "Ok(BurstStep::Ended { record }) => rec.bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect(\"a record\")),",
+  "new": "Ok(BurstStep::Ended { record }) => rec.bursts.push(burst_key(self.k, true), serde_json::to_value(record).expect(\"a record\")),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
-  "filter": "ur_30_a_clean_run_with_more_than_n_booked_bursts_keeps_every_booked_row"
+  "filter": "ur_30_a_clean_run_with_more_than_n_booked_bursts_keeps_the_first_n_and_counts_the_rest"
  },
  {
   "id": "N106-28",
   "name": "a Stop's closing record is bounded as an intermediate part (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": ".bursts.push(burst_key(false), serde_json::to_value(record).expect(\"a record\")); } }",
-  "new": ".bursts.push(burst_key(true), serde_json::to_value(record).expect(\"a record\")); } }",
+  "old": ".bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect(\"a record\")); } }",
+  "new": ".bursts.push(burst_key(self.k, true), serde_json::to_value(record).expect(\"a record\")); } }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "mt3d_the_bound_keeps_the_booked_record_the_first_intermediate_part_and_the_closing_record"
+  "filter": "mt3d_the_bound_keeps_each_streams_first_record_and_the_first_intermediate_part_and_counts_the_rest"
  },
  {
   "id": "N106-29",
   "name": "record_rows_per_kind accepts 100001 (UR-5, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "file": "crates/ezsdr-radio/src/records.rs",
   "old": "if (1..=100_000).contains(n)",
   "new": "if (1..=100_001).contains(n)",
   "crate": "ezsdr-radio-uhd",
@@ -26274,7 +26264,7 @@
  {
   "id": "N106-30",
   "name": "record_rows_per_kind accepts 0 (UR-5, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "file": "crates/ezsdr-radio/src/records.rs",
   "old": "if (1..=100_000).contains(n)",
   "new": "if (0..=100_000).contains(n)",
   "crate": "ezsdr-radio-uhd",
@@ -26284,8 +26274,8 @@
  {
   "id": "N106-31",
   "name": "record_rows_per_kind defaults to another value (UR-5, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "None => Ok(core::DEFAULT_RECORD_ROWS),",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "None => Ok(DEFAULT_RECORD_ROWS),",
   "new": "None => Ok(1_001),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -26294,9 +26284,9 @@
  {
   "id": "N106-32",
   "name": "the selector's record_rows_per_kind is ignored: the default is used (UR-5, #106)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "file": "crates/ezsdr-radio/src/records.rs",
   "old": "=> Ok(*n as usize),",
-  "new": "=> Ok(core::DEFAULT_RECORD_ROWS),",
+  "new": "=> Ok(DEFAULT_RECORD_ROWS),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_30_a_run_past_the_bound_says_what_it_left_out"
@@ -26336,7 +26326,7 @@
   "name": "the Core keeps the default N, not the one the binding gave (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
   "old": "self.record_rows, self.resume_margin_ns.unwrap_or(crate::profile::RESUME_MARGIN_NS), )?);",
-  "new": "core::DEFAULT_RECORD_ROWS, self.resume_margin_ns.unwrap_or(crate::profile::RESUME_MARGIN_NS), )?);",
+  "new": "ezsdr_radio::records::DEFAULT_RECORD_ROWS, self.resume_margin_ns.unwrap_or(crate::profile::RESUME_MARGIN_NS), )?);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_30_a_run_past_the_bound_says_what_it_left_out"
@@ -26345,8 +26335,8 @@
   "id": "N106-37",
   "name": "an abandon's closing record is bounded as an intermediate part (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": ".bursts.push(burst_key(false), serde_json::to_value(record).expect(\"a record\")); } self.with_book(|book| book.end_open(end)); true",
-  "new": ".bursts.push(burst_key(self.open_part), serde_json::to_value(record).expect(\"a record\")); } self.with_book(|book| book.end_open(end)); true",
+  "old": ".bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect(\"a record\")); } self.with_book(|book| book.end_open(end)); true",
+  "new": ".bursts.push(burst_key(self.k, self.open_part), serde_json::to_value(record).expect(\"a record\")); } self.with_book(|book| book.end_open(end)); true",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_the_closing_record_of_an_abandon_is_kept_when_the_intermediate_parts_budget_is_spent"
@@ -26355,8 +26345,8 @@
   "id": "N106-38",
   "name": "a failed reopen's closing record is bounded as an intermediate part (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": ".bursts.push(burst_key(false), serde_json::to_value(record).expect(\"a record\")); } streams.finished(key);",
-  "new": ".bursts.push(burst_key(self.open_part), serde_json::to_value(record).expect(\"a record\")); } streams.finished(key);",
+  "old": ".bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect(\"a record\")); } streams.finished(key);",
+  "new": ".bursts.push(burst_key(self.k, self.open_part), serde_json::to_value(record).expect(\"a record\")); } streams.finished(key);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_the_closing_record_of_a_failed_reopen_is_kept_when_the_intermediate_parts_budget_is_spent"
@@ -27642,7 +27632,7 @@
   "name": "the stop pair records an `applied` row per call: two rows for one stop (UR-26, S18a; stage 4b)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
   "old": "self.core.timing(json!({ \"what\": \"rx_stop_overrun_clear\", \"at\": self.core.now() }));",
-  "new": "self.core.timing(json!({ \"what\": \"rx_stop_overrun_clear\", \"at\": self.core.now() }));\n                    lock(&self.core.rec).applied.push(json!({ \"key\": \"rx_stop\", \"at\": self.core.at(cut), \"issued\": self.core.at(now) }));",
+  "new": "self.core.timing(json!({ \"what\": \"rx_stop_overrun_clear\", \"at\": self.core.now() }));\n                    lock(&self.core.rec).applied.push(applied_key(&json!({ \"key\": \"rx_stop\" })), json!({ \"key\": \"rx_stop\", \"at\": self.core.at(cut), \"issued\": self.core.at(now) }));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_26_a_second_stop_follows_only_an_unanswered_overrun_report"
@@ -32702,16 +32692,6 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_27_clock_lost_has_a_timing_row_naming_the_device"
- },
- {
-  "id": "N8B2C-13",
-  "name": "the `clock_lost` kind is not bounded (UR-30)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "const TIMING_EXEMPT: [&str; 5] = [\"tx_stop_applied\", \"rx_segment\", \"first_rx_block\", \"rx_stop_untimed\", \"rx_stop_late\"];",
-  "new": "const TIMING_EXEMPT: [&str; 6] = [\"tx_stop_applied\", \"rx_segment\", \"first_rx_block\", \"rx_stop_untimed\", \"rx_stop_late\", \"clock_lost\"];",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "ur_30_clock_lost_is_a_bounded_kind"
  },
  {
   "id": "N8B2C-14",
@@ -45964,8 +45944,8 @@
  {
   "id": "RP1-42",
   "name": "8c-1: a loss keeps a record with nothing radiated (Neon M1)",
-  "old": "if kept == 0 { continue; }",
-  "new": "if kept == 0 && false { continue; }",
+  "old": "if kept == 0 { removed_bursts += 1;",
+  "new": "if kept == 0 && false { removed_bursts += 1;",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
@@ -51479,7 +51459,7 @@
   "id": "RP2B-223",
   "name": "8c-2b-4 fix 2: the replay section's omitted rows are not counted",
   "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "(\"timing\", &self.timing), (\"replay\", &self.replay)] {",
+  "old": "(\"timing\", &self.timing), (\"replay\", &self.replay), ] {",
   "new": "(\"timing\", &self.timing)] {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -52569,5 +52549,637 @@
   {"id": "I144-38", "name": "a fold at a change's own instant does not take that change (MR-33)", "file": "crates/ezsdr-mock-radio/src/channel.rs", "old": "rposition(|(from, _)| *from <= h)", "new": "rposition(|(from, _)| *from < h)", "crate": "ezsdr-mock-radio", "test_bin": "lib", "filter": "i144_u10"},
   {"id": "I144-37", "name": "the plan's fold is never called (MR-33)", "file": "crates/ezsdr-mock-radio/src/lib.rs", "old": "shared.plan().fold(&horizons);", "new": "let _ = &horizons;", "crate": "ezsdr-mock-radio", "test_bin": "mock_channel", "filter": "i144_t1_"},
   {"id": "I144-40", "name": "a lost radio's later steps do not reclaim its transmit history (MR-32, MR-33)", "file": "crates/ezsdr-mock-radio/src/lib.rs", "old": "self.reclaim_tx();\n            return Ok(StepOutcome { progressed: false });", "new": "return Ok(StepOutcome { progressed: false });", "crate": "ezsdr-mock-radio", "test_bin": "mock_channel", "filter": "i144_s8d"},
-  {"id": "I144-41", "name": "admission looks at no earlier segment of its stream (MR-32)", "file": "crates/ezsdr-mock-radio/src/channel.rs", "old": "(key.0, key.1, key.2, i64::MIN)..key", "new": "(key.0, key.1, key.2, key.3)..key", "crate": "ezsdr-mock-radio", "test_bin": "lib", "filter": "i144_u6_admit"}
+  {"id": "I144-41", "name": "admission looks at no earlier segment of its stream (MR-32)", "file": "crates/ezsdr-mock-radio/src/channel.rs", "old": "(key.0, key.1, key.2, i64::MIN)..key", "new": "(key.0, key.1, key.2, key.3)..key", "crate": "ezsdr-mock-radio", "test_bin": "lib", "filter": "i144_u6_admit"},
+ {
+  "id": "N55A-01",
+  "name": "a stream-keyed kind loses its `s` (RM-42, note 55)",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "Some(prefix) => format!(\"{prefix}:s{k}\"),",
+  "new": "Some(prefix) => format!(\"{prefix}:{k}\"),",
+  "crate": "ezsdr-radio",
+  "test_bin": "lib",
+  "filter": "bound_stream_kinds_are_outside_the_cap_and_keep_their_own_budget"
+ },
+ {
+  "id": "N55A-02",
+  "name": "stream kinds count against the 64-kind cap (RM-42, note 55)",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "name.as_str() != OTHER && !self.streams.contains(*name)",
+  "new": "name.as_str() != OTHER",
+  "crate": "ezsdr-radio",
+  "test_bin": "lib",
+  "filter": "bound_stream_kinds_are_outside_the_cap_and_keep_their_own_budget"
+ },
+ {
+  "id": "N55A-03",
+  "name": "a stream kind past the cap goes to `other` (RM-42, note 55)",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "if stream || self.kept.contains_key(&kind) || named < KIND_CAP",
+  "new": "if self.kept.contains_key(&kind) || named < KIND_CAP",
+  "crate": "ezsdr-radio",
+  "test_bin": "lib",
+  "filter": "bound_stream_kinds_are_outside_the_cap_and_keep_their_own_budget"
+ },
+ {
+  "id": "N55A-04",
+  "name": "every burst record is keyed to stream 0 (UR-30, RM-42, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "RowKey::stream(intermediate_part.then_some(\"resumed_part\"), k)",
+  "new": "RowKey::stream(intermediate_part.then_some(\"resumed_part\"), 0)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_bursts_are_bounded_per_transmit_stream_and_counted_exactly"
+ },
+ {
+  "id": "N55A-05",
+  "name": "a booked burst's BurstAck loses its kind prefix (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "|k| RowKey::stream(Some(\"BurstAck\"), k as usize)",
+  "new": "|k| RowKey::stream(None, k as usize)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "key_async_by_code_with_booked_acks_per_stream"
+ },
+ {
+  "id": "N55A-06",
+  "name": "an Action's timing row is not counted in its stats counter (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if let Some(stat) = timing_stat(&row) { *rec.stats.entry(stat).or_default() += 1; }",
+  "new": "if let Some(stat) = timing_stat(&row) { let _ = stat; }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_a_stop_per_action_is_bounded_past_n_and_counted_exactly"
+ },
+ {
+  "id": "N55A-07",
+  "name": "a settled switch's outcome is not counted (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "*rec.stats.entry(stat).or_default() += 1; } let newest = rec.newest_kept_switch;",
+  "new": "let _ = stat; } let newest = rec.newest_kept_switch;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_n55_a_switch_settled_mid_run_is_counted_and_drained_before_the_sections_are_written"
+ },
+ {
+  "id": "N55A-08",
+  "name": "a cancelled switch is counted as applied (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "ezsdr_radio::staging::SwitchOutcome::Cancelled => \"tx_switches_cancelled\",",
+  "new": "ezsdr_radio::staging::SwitchOutcome::Cancelled => \"tx_switches_applied\",",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_23_stop_before_the_boundary_cancels_the_pending_switch"
+ },
+ {
+  "id": "N55A-09",
+  "name": "a transmit turn does not drain the settled switches (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "let settled = stream.book.record.take_settled(); if !settled.is_empty() {",
+  "new": "let settled = Vec::new(); if !settled.is_empty() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_n55_a_switch_settled_mid_run_is_counted_and_drained_before_the_sections_are_written"
+ },
+ {
+  "id": "N55A-10",
+  "name": "an applied setting's rows share one kind (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "row[\"key\"].as_str().map_or_else(|| RowKey::kind(OTHER), RowKey::kind)",
+  "new": "RowKey::kind(OTHER)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "records_written_builds_every_section_and_record_bound_from_one_borrow"
+ },
+ {
+  "id": "N55A-11",
+  "name": "a receive stop is not counted (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "*rec.stats.entry(\"rx_stops_applied\").or_default() += 1;",
+  "new": "let _ = &rec;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_26_a_late_start_after_abort_does_not_stop_again"
+ },
+ {
+  "id": "N55A-12",
+  "name": "a booked burst's BurstAck is keyed to the wrong stream index (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "|k| RowKey::stream(Some(\"BurstAck\"), k as usize)",
+  "new": "|k| RowKey::stream(Some(\"BurstAck\"), (k as usize).min(0))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "key_async_by_code_with_booked_acks_per_stream"
+ },
+ {
+  "id": "N55A-13",
+  "name": "an uncertain switch is counted as applied (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "ezsdr_radio::staging::SwitchOutcome::Uncertain => \"tx_switches_uncertain\",",
+  "new": "ezsdr_radio::staging::SwitchOutcome::Uncertain => \"tx_switches_applied\",",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "c2_a_boundary_send_whose_worker_panicked_is_uncertain_in_the_manifest"
+ },
+ {
+  "id": "N55A-14",
+  "name": "a receive segment's timing row is not counted (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "const TIMING_COUNTED: [(&str, &str); 5] = [(\"tx_stop_applied\", \"tx_stops_applied\"), (\"rx_segment\", \"rx_segments\"),",
+  "new": "const TIMING_COUNTED: [(&str, &str); 5] = [(\"tx_stop_applied\", \"tx_stops_applied\"), (\"rx_segment_\", \"rx_segments\"),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "key_timing_by_what_and_the_five_counted_names"
+ },
+ {
+  "id": "N55A-15",
+  "name": "a first receive block's timing row is not counted (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "const TIMING_COUNTED: [(&str, &str); 5] = [(\"tx_stop_applied\", \"tx_stops_applied\"), (\"rx_segment\", \"rx_segments\"), (\"first_rx_block\", \"rx_first_blocks\"),",
+  "new": "const TIMING_COUNTED: [(&str, &str); 5] = [(\"tx_stop_applied\", \"tx_stops_applied\"), (\"rx_segment\", \"rx_segments\"), (\"first_rx_block_\", \"rx_first_blocks\"),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "key_timing_by_what_and_the_five_counted_names"
+ },
+ {
+  "id": "N55A-16",
+  "name": "an untimed receive stop's timing row is not counted (UR-30, note 55)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "const TIMING_COUNTED: [(&str, &str); 5] = [(\"tx_stop_applied\", \"tx_stops_applied\"), (\"rx_segment\", \"rx_segments\"), (\"first_rx_block\", \"rx_first_blocks\"), (\"rx_stop_untimed\", \"rx_stops_untimed\"),",
+  "new": "const TIMING_COUNTED: [(&str, &str); 5] = [(\"tx_stop_applied\", \"tx_stops_applied\"), (\"rx_segment\", \"rx_segments\"), (\"first_rx_block\", \"rx_first_blocks\"), (\"rx_stop_untimed_\", \"rx_stops_untimed\"),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "key_timing_by_what_and_the_five_counted_names"
+ },
+ {
+  "id": "N55A-17",
+  "name": "a burst row is keyed by one kind for every stream, so streams share a budget (RM-42, MR-23)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let slot = self.push_row(\"bursts\", RowKey::stream(None, k), row.clone());",
+  "new": "let slot = self.push_row(\"bursts\", RowKey::stream(None, 0), row.clone());",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_n2_keeps_each_stream"
+ },
+ {
+  "id": "N55A-18",
+  "name": "tx_bursts is not counted (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.add_stat(\"tx_bursts\", 1);",
+  "new": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_n2_keeps_each_stream"
+ },
+ {
+  "id": "N55A-19",
+  "name": "an omitted row is kept anyway (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if slot.is_kept() {",
+  "new": "if slot.is_kept() || true {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_n2_keeps_each_stream"
+ },
+ {
+  "id": "N55A-20",
+  "name": "an omission is not written to record_bound (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "} else { self.refresh_bound(); } slot",
+  "new": "} else { } slot",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_n2_keeps_each_stream"
+ },
+ {
+  "id": "N55A-21",
+  "name": "an applied switch is counted as cancelled (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ezsdr_radio::staging::SwitchOutcome::Applied => \"tx_switches_applied\",",
+  "new": "ezsdr_radio::staging::SwitchOutcome::Applied => \"tx_switches_cancelled\",",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_switch_row_past_n"
+ },
+ {
+  "id": "N55A-22",
+  "name": "a loss removes a record without freeing its place in the bound (RM-42, MR-20)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.records.budgets.get_mut(\"bursts\").expect(\"the bursts list\").release(&entry.slot);",
+  "new": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_loss_in_a_stop_s_tail"
+ },
+ {
+  "id": "N55A-23",
+  "name": "a loss removes a record without taking it from tx_bursts (RM-42, MR-20)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(\"tx_bursts\", removed_bursts)",
+  "new": "(\"tx_bursts\", 0)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_loss_in_a_stop_s_tail"
+ },
+ {
+  "id": "N55A-24",
+  "name": "a Stop's records are not held for a later loss (RM-42, MR-20)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if self.records.collecting {",
+  "new": "if false {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_loss_in_a_stop_s_tail"
+ },
+ {
+  "id": "N55A-25",
+  "name": "record_rows_per_kind is not a selector key of the Mock (MR-2)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".chain([\"rx\", \"tx\", \"record_rows_per_kind\"])",
+  "new": ".chain([\"rx\", \"tx\"])",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_record_rows_per_kind_is_a_checked"
+ },
+ {
+  "id": "N55A-26",
+  "name": "a segment row is keyed by one kind for both directions' streams (RM-42, MR-27)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.push_row(\"segments\", RowKey::stream(Some(if direction == Direction::Rx { \"rx\" } else { \"tx\" }), k), row);",
+  "new": "self.push_row(\"segments\", RowKey::kind(\"segment\"), row);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_faults_and_receive_segments"
+ },
+ {
+  "id": "N55A-27",
+  "name": "a fault row goes to another list's budget and section (RM-42, MR-20)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.push_row(\"faults\", RowKey::kind(",
+  "new": "self.push_row(\"rejected\", RowKey::kind(",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_faults_and_receive_segments"
+ },
+ {
+  "id": "N55A-28",
+  "name": "a released kept row does not free its place in the budget (RM-42)",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "*kept = kept.saturating_sub(1);",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "lib",
+  "filter": "budget_release_frees"
+ },
+ {
+  "id": "N55A-29",
+  "name": "a released omitted row is still counted (RM-42)",
+  "file": "crates/ezsdr-radio/src/records.rs",
+  "old": "*omitted = omitted.saturating_sub(1);",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "lib",
+  "filter": "budget_release_frees"
+ },
+ {
+  "id": "N55A-30",
+  "name": "a switch a loss re-settles keeps its first count (RM-42, MR-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.sub_stat(old);",
+  "new": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_42_a_loss_between_a_stop_and_a_switch"
+ },
+ {
+  "id": "N55A-31",
+  "name": "a second switch takes back the first one's count (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".filter(|(id, _)| *id == s.id)",
+  "new": ".filter(|(id, _)| *id != s.id)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_switch_row_past_n"
+ },
+ {
+  "id": "N55A-32",
+  "name": "a roll-back leaves record_bound stale (RM-42, MR-20)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "stats.insert(name.to_owned(), serde_json::json!(total.saturating_sub(removed))); } } } self.refresh_bound();",
+  "new": "stats.insert(name.to_owned(), serde_json::json!(total.saturating_sub(removed))); } } }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_loss_in_a_stop_s_tail"
+ },
+ {
+  "id": "N55A-33",
+  "name": "a rejected row is keyed by its kind alone (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "rule_id(reason).map_or_else(|| kind.to_owned(), |id| format!(\"{kind}:{id}\"))",
+  "new": "kind.to_owned()",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_rejected_row_is_keyed"
+ },
+ {
+  "id": "N55A-34",
+  "name": "device time does not release the records of a passed tail (RM-42, MR-20)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.prune_at_risk(domain, now_k); } } } self.settle_switches(k);",
+  "new": "} } } self.settle_switches(k);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_stop_s_tail_records_are_held"
+ },
+ {
+  "id": "N55A-38",
+  "name": "a loss holds the records it closes (RM-42, MR-20)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.records.collecting = handover;",
+  "new": "self.records.collecting = true;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_loss_holds_nothing"
+ },
+ {
+  "id": "N55A-39",
+  "name": "a loss keeps the records it cut held (RM-42, MR-20)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "risk.retain(|entry| end_in(&entry.record, domain).is_none());",
+  "new": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_loss_holds_nothing"
+ },
+ {
+  "id": "N55A-40",
+  "name": "a cancelled switch is counted as applied (RM-42, MR-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ezsdr_radio::staging::SwitchOutcome::Cancelled => \"tx_switches_cancelled\",",
+  "new": "ezsdr_radio::staging::SwitchOutcome::Cancelled => \"tx_switches_applied\",",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_42_a_loss_between_a_stop_and_a_switch"
+ },
+ {
+  "id": "N55A-41",
+  "name": "a Run within the bound is warned about too (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "    if not parts and not events:\n        return None",
+  "new": "    if not parts and not events and False:\n        return None",
+  "python": "test_record_bound.RecordBoundWarning.test_a_session_within_n_does_not_warn"
+ },
+ {
+  "id": "N55A-42",
+  "name": "omitted event bodies are read from the dropped column (RS-34a)",
+  "file": "python/ezsdr/session.py",
+  "old": "if row.get(\"omitted\")]",
+  "new": "if row.get(\"dropped\")]",
+  "python": "test_record_bound.RecordBoundWarning.test_omitted_event_bodies_warn_and_name_the_kernel_knob"
+ },
+ {
+  "id": "N55A-43",
+  "name": "close does not warn (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "_warn_left_out(self.manifest, stacklevel)",
+  "new": "pass",
+  "python": "test_record_bound.RecordBoundWarning.test_a_session_past_n_warns_once_naming_the_radio_the_kinds_and_the_key"
+ },
+ {
+  "id": "N55A-44",
+  "name": "ezsdr.run does not warn (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "        _warn_left_out(run_result.manifest, 2)",
+  "new": "        pass",
+  "python": "test_record_bound.RecordBoundWarning.test_ezsdr_run_warns_once_at_its_return"
+ },
+ {
+  "id": "N55A-45",
+  "name": "the warning does not name the key to raise (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "Raise `record_rows_per_kind` (at most 100000) in",
+  "new": "Raise `rows` (at most 100000) in",
+  "python": "test_record_bound.RecordBoundWarning.test_a_session_past_n_warns_once_naming_the_radio_the_kinds_and_the_key"
+ },
+ {
+  "id": "N55A-46",
+  "name": "a second close warns again (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "if stacklevel is not None:\n                _warn_left_out(self.manifest, stacklevel)\n        return self.manifest",
+  "new": "pass\n        if stacklevel is not None:\n            _warn_left_out(self.manifest, stacklevel)\n        return self.manifest",
+  "python": "test_record_bound.RecordBoundWarning.test_a_session_past_n_warns_once_naming_the_radio_the_kinds_and_the_key"
+ },
+ {
+  "id": "N55A-47",
+  "name": "a child Run's result does not warn (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "        _warn_left_out(child.manifest, 2)",
+  "new": "        pass",
+  "python": "test_record_bound.RecordBoundWarning.test_a_child_run_past_n_warns_at_its_result_and_the_close_does_not_repeat_it"
+ },
+ {
+  "id": "N55A-48",
+  "name": "a component source is named by its kind alone (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "else json.dumps(source, sort_keys=True, separators=(\",\", \":\"))",
+  "new": "else str(source.get(\"kind\"))",
+  "python": "test_record_bound.RecordBoundWarning.test_a_component_or_output_source_keeps_its_identity_in_the_message"
+ },
+ {
+  "id": "N55A-49",
+  "name": "an error filter leaves the finished run's server open (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "        run_result.close()\n        raise",
+  "new": "        raise",
+  "python": "test_record_bound.RecordBoundWarning.test_an_error_filter_does_not_leave_the_finished_run_s_server_open"
+ },
+ {
+  "id": "N55A-50",
+  "name": "a with block's warning points into the package (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "self._end(3 if exc[0] is None else None)",
+  "new": "self._end(2 if exc[0] is None else None)",
+  "python": "test_record_bound.RecordBoundWarning.test_the_warning_points_at_the_user_s_line_also_when_a_with_block_ends"
+ },
+ {
+  "id": "N55A-51",
+  "name": "an exception in flight gets the warning too (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "3 if exc[0] is None else None",
+  "new": "3",
+  "python": "test_record_bound.RecordBoundWarning.test_an_error_filter_does_not_replace_an_exception_in_flight"
+ },
+ {
+  "id": "N55A-52",
+  "name": "an error filter at a with block's end never raises (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "self._end(3 if exc[0] is None else None)",
+  "new": "self._end(None)",
+  "python": "test_record_bound.RecordBoundWarning.test_an_error_filter_raises_at_the_end_of_a_with_block_when_no_exception_is_in_flight"
+ },
+ {
+  "id": "N55A-53",
+  "name": "a child Run's warning reads the parent Session's Manifest, not the child's (RM-42)",
+  "file": "python/ezsdr/session.py",
+  "old": "        _warn_left_out(child.manifest, 2)",
+  "new": "        _warn_left_out(self.manifest, 2)",
+  "python": "test_record_bound.RecordBoundWarning.test_a_parent_and_a_child_past_n_warn_twice_each_at_its_own_call"
+ },
+ {
+  "id": "N55A-54",
+  "name": "the owner takes a settled switch and never records it (UR-30, note 55 review M1)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "self.core.record_settled(settled);",
+  "new": "let _ = settled;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_n55_a_settled_switch_is_never_between_the_record_and_the_manifest"
+ },
+ {
+  "id": "N55A-55",
+  "name": "a short first send's samples are not counted (UR-30, review M2)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "self.core.stat(\"tx_samples\", (accepted as i64).min(count));",
+  "new": "let _ = (accepted, count);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_n55_a_first_send_cut_short_counts"
+ },
+ {
+  "id": "N55A-56",
+  "name": "a short first send's burst is not counted (UR-30, review M2)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if first { self.core.stat(\"tx_bursts\", 1); } self.core.stat(\"tx_samples\", (accepted",
+  "new": "if false { self.core.stat(\"tx_bursts\", 1); } self.core.stat(\"tx_samples\", (accepted",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_n55_a_first_send_cut_short_counts"
+ },
+ {
+  "id": "N55A-57",
+  "name": "record_bound is not set at construction (UR-30, review M3)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "sections.insert(section(\"record_bound\"), json!({ \"rows_per_kind\": record_rows, \"omitted\": {} }));",
+  "new": "let _ = record_rows;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_n55_record_bound_and_the_rows_so_far_survive"
+ },
+ {
+  "id": "N55A-58",
+  "name": "a refused prepare drops the records it took (UR-30, review M3)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "for (suffix, value) in lock(&core.rec).written() { self.instance.sections.insert(section(suffix), value); } return Err(error);",
+  "new": "return Err(error);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_n55_record_bound_and_the_rows_so_far_survive"
+ },
+ {
+  "id": "N55A-59",
+  "name": "a settled switch past the newest kept row is searched for anyway (RM-42, review m3)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "newest_kept.is_none_or(|kept| settled.id > kept)",
+  "new": "false",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "txbook_a_settled_switch_past_the_newest_kept_row"
+ },
+ {
+  "id": "N55A-60",
+  "name": "the Mock does not count an applied transmit Stop (RM-42, review m1)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.add_stat(\"tx_stops_applied\", 1);",
+  "new": "{}",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_the_stop_counters_start_at_0"
+ },
+ {
+  "id": "N55A-61",
+  "name": "the Mock does not count an accepted receive Stop (RM-42, review m1)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.add_stat(\"rx_stops_applied\", 1);",
+  "new": "{}",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_the_stop_counters_start_at_0"
+ },
+ {
+  "id": "N55A-62",
+  "name": "the Mock's receive Stop counter is absent until counted (owner decision 10)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "\"tx_stops_applied\": 0, \"rx_stops_applied\": 0}",
+  "new": "\"tx_stops_applied\": 0}",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_the_stop_counters_start_at_0"
+ },
+ {
+  "id": "N55A-63",
+  "name": "a UHD switch counter is absent until counted (owner decision 10)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "\"tx_switches_applied\", \"tx_switches_cancelled\", \"tx_switches_uncertain\",",
+  "new": "\"tx_switches_applied\", \"tx_switches_cancelled\",",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_the_sections_are_written"
+ },
+ {
+  "id": "N55A-64",
+  "name": "a record_bound section of another shape is read (RM-42, RS-39)",
+  "file": "python/ezsdr/session.py",
+  "old": "set(content) != {\"rows_per_kind\", \"omitted\"}",
+  "new": "False",
+  "python": "test_record_bound.RecordBoundWarning.test_another_module_s_record_bound_section_is_opaque"
+ },
+ {
+  "id": "N55A-65",
+  "name": "a device loss's cut counts as a receive stop (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if !self.losing {",
+  "new": "if true {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_rx_stops_applied_counts_every_segment"
+ },
+ {
+  "id": "N55A-66",
+  "name": "the loss flag is never set while a loss settles the receive cuts (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.losing = cancel_reason == ezsdr_radio::CancelReason::Loss;",
+  "new": "self.losing = false;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_rx_stops_applied_counts_every_segment"
+ },
+ {
+  "id": "N55A-67",
+  "name": "a clockless transmit stream's Stop is counted (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if self.tx_now(k).is_some() { self.add_stat(\"tx_stops_applied\", 1);",
+  "new": "{ self.add_stat(\"tx_stops_applied\", 1);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_tx_stops_applied_counts_only"
+ },
+ {
+  "id": "N55A-68",
+  "name": "a Stop Action's cut of a running receive segment is not counted (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "Some(Segment { cut: Some(cut), .. }) if !ended => { self.count_rx_stop(); self.rx_tail(k, cut)?;",
+  "new": "Some(Segment { cut: Some(cut), .. }) if !ended => { self.rx_tail(k, cut)?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_rx_stops_applied_counts_every_segment"
+ },
+ {
+  "id": "N55A-69",
+  "name": "a receive segment cut at its origin is not counted as a Stop (RM-42)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "None => { self.count_rx_stop();",
+  "new": "None => {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_42_a_stop_before_the_receive_segment_s_origin"
+ }
 ]

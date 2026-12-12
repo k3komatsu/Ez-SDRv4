@@ -481,6 +481,8 @@ pub fn generated_carrier_with_channels(temp: &rig::TempDir, mode: &str, script: 
         { "tx": "b", "tx_channel": 0, "rx": "a", "rx_channel": 0, "gain_db": -6.0, "delay_ns": 1_000 }
     ] } });
     let mut profile = rig::ping_pong_profile("x3xx", "a", "b", false, &temp.0, environment);
+    // RM-42: the Generator tests read one `bursts` row per burst, so the Mock keeps up to 100 000 rows of a kind.
+    profile["bindings"]["b"]["selector"]["record_rows_per_kind"] = json!(100_000);
     for channel in 1..channels {
         let requires = spec["resources"]["b"]["requires"].as_object_mut().unwrap();
         requires.insert(experiments::channel_key("tx", channel as u32, "frequency_hz"), json!({ "kind": "eq", "value": 1.0e9 }));

@@ -243,11 +243,7 @@ pub struct UhdRadio {
 /// The rows of each kind the Module keeps per section (UR-5, UR-30): the binding's `record_rows_per_kind`, an Int in 1..=100000, else 1000. Pure and
 /// device-free, so that the server refuses a bad value before it opens the device.
 pub fn record_rows_per_kind(binding: &Binding) -> Result<usize, ModuleError> {
-    match binding.selector.get(&Ident::parse("record_rows_per_kind").expect("a selector key")) {
-        None => Ok(core::DEFAULT_RECORD_ROWS),
-        Some(Value::Scalar(Scalar::Int(n))) if (1..=100_000).contains(n) => Ok(*n as usize),
-        Some(_) => Err(rejected("UR-5: selector `record_rows_per_kind` must be an Int in 1..=100000")),
-    }
+    ezsdr_radio::records::rows_per_kind(&binding.selector, "UR-5").map_err(rejected)
 }
 
 /// The layout the binding's selector describes for `devices` devices (UR-5, RM-28): pure and device-free, so that the server refuses a bad layout before it opens a device.
@@ -392,6 +388,8 @@ impl UhdRadio {
         sections.insert(section("device"), rows);
         let (tree, min_command_lead, envelope) = description_surfaces(&description, &resource);
         sections.insert(section("envelope"), envelope);
+        // RM-42: the bound's section is there from construction, so a Run refused at any stage carries the effective N.
+        sections.insert(section("record_bound"), json!({ "rows_per_kind": record_rows, "omitted": {} }));
         let instance = ProviderInstance {
             id: resource.clone(),
             module: crate::module_ref(),
@@ -723,8 +721,17 @@ impl Provider for UhdRadio {
             }
             Ok(streams)
         };
-        let rx = prepared(Dir::Rx)?;
-        let tx = prepared(Dir::Tx)?;
+        let streams = prepared(Dir::Rx).and_then(|rx| prepared(Dir::Tx).map(|tx| (rx, tx)));
+        let (rx, tx) = match streams {
+            Ok(streams) => streams,
+            Err(error) => {
+                // A refused prepare discards this Core, and cleanup then has none: its records so far (rows, omissions, `record_bound`) go into the sections now.
+                for (suffix, value) in lock(&core.rec).written() {
+                    self.instance.sections.insert(section(suffix), value);
+                }
+                return Err(error);
+            }
+        };
         self.prepared = Some(Prepared { core, actions: ctx.actions, config: config.clone(), rx, tx });
         Ok(PrepareReport { effective: config, coercions: report.coercions, warnings: Vec::new() })
     }
@@ -2155,13 +2162,19 @@ mod tests {
                     record.switch(ezsdr_kernel::event::ActionId(2), boundary, 0, true, ezsdr_radio::staging::Carried::Unissued).unwrap();
                     record.issued(ezsdr_kernel::event::ActionId(2));
                 }
-                lock(&core.rec).switches.push(json!({ "action_id": 2, "boundary": boundary, "outcome": "pending" }));
+                lock(&core.rec).push_switch(ezsdr_kernel::event::ActionId(2), json!({ "action_id": 2, "boundary": boundary, "outcome": "pending" }));
                 let release = panics_when_released(&mut radio, &core, "uhd-tx-s0");
                 release.send(()).unwrap();
                 all_finished(&radio);
                 radio.stop(StopMode::Orderly).unwrap();
                 radio.cleanup();
                 assert_eq!(switch_outcome(&radio), expected.as_str(), "clock {clock}, boundary {boundary}");
+                let stat = match expected.as_str() {
+                    "applied" => "tx_switches_applied",
+                    "cancelled" => "tx_switches_cancelled",
+                    _ => "tx_switches_uncertain",
+                };
+                assert_eq!(lock(&core.rec).stats.get(stat), Some(&1), "the outcome is counted where it is decided: clock {clock}, boundary {boundary}");
             });
         }
     }

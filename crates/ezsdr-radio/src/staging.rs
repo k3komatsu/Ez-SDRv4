@@ -1058,8 +1058,8 @@ impl<P: Booked, T: Copy> TxBook<P, T> {
 
     /// RM-37, UR-22 (A1): the book's side of the cancellation of the switch `id`, which the record has settled cancelled
     /// ([`Bookings::abandon`]): it stops being the playing repeat, and its payload leaves the held bookings and the unread receipts, so its
-    /// new waveform is never sent. [`TxBook::abandon`] finds the switch in the record's settled switches, which are drained only when the
-    /// Provider writes its sections (`take_settled`). Returns whether a payload was removed, which the Provider reports with one note.
+    /// new waveform is never sent. [`TxBook::abandon`] finds the switch in the record's settled switches, which the Provider drains (`take_settled`)
+    /// at each transmit turn and when it writes its sections. Returns whether a payload was removed, which the Provider reports with one note.
     pub fn cancel_switch(&mut self, id: ActionId) -> bool {
         if self.playing.is_some_and(|playing| playing.id == id) {
             self.playing = None;
@@ -1707,8 +1707,12 @@ pub fn handover_horizon(now: i64, in_flight: i64, at_or_after: impl Fn(i64) -> i
 }
 
 /// RM-37: writes each settled switch's outcome into its row of the `switches` section. Both Providers call it, so the row has one writer.
-pub fn write_settled(rows: &mut [serde_json::Value], settled: impl IntoIterator<Item = Settled>) {
+/// `newest_kept` is the id of the newest switch whose row was kept (RM-42): a switch past it has no row, and no row is searched for it.
+pub fn write_settled(rows: &mut [serde_json::Value], settled: impl IntoIterator<Item = Settled>, newest_kept: Option<ActionId>) {
     for settled in settled {
+        if newest_kept.is_none_or(|kept| settled.id > kept) {
+            continue;
+        }
         let id = serde_json::to_value(settled.id).expect("an action id");
         if let Some(row) = rows.iter_mut().rev().find(|row| row["action_id"] == id) {
             row["outcome"] = serde_json::json!(settled.outcome.label());

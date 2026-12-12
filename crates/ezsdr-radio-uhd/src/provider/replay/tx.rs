@@ -1098,7 +1098,7 @@ impl ReplayTx {
         self.core.stat("tx_samples", i64::from(header.len));
         let Some(tracker) = self.tracker.as_mut() else { return };
         match tracker.on_block(&block, open) {
-            Ok(BurstStep::Ended { record }) => lock(&self.core.rec).bursts.push(burst_key(false), serde_json::to_value(record).expect("a record")),
+            Ok(BurstStep::Ended { record }) => lock(&self.core.rec).bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect("a record")),
             Ok(_) => {}
             Err(error) => {
                 let row = json!({ "burst_tracker": error.to_string() });
@@ -1183,7 +1183,7 @@ impl ReplayTx {
         // A repeat has no end of its own: a Stop, a starvation, a device ending and a loss all close the burst as the Run's stop does (SC-25).
         if opened {
             if let Some(record) = self.tracker.as_mut().and_then(BurstTracker::stop) {
-                lock(&self.core.rec).bursts.push(burst_key(false), serde_json::to_value(record).expect("a record"));
+                lock(&self.core.rec).bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect("a record"));
             }
         }
         observed

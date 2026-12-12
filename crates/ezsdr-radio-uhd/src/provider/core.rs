@@ -28,7 +28,7 @@ use crate::host::{ClockGuard, ClockMutex};
 use crate::profile::{DELIVERY_ALLOWANCE_NS, DEVICE_LEAD_NS};
 
 mod records;
-pub(crate) use records::{DEFAULT_RECORD_ROWS, Records, async_key, burst_key, rejected_key, timing_key};
+pub(crate) use records::{Records, applied_key, async_key, burst_key, rejected_key, timing_key, timing_stat};
 
 /// A guard of the instance's state (UR-25): a `MutexGuard`, except that the test build counts
 /// how many `core::lock` guards this thread holds — `streams`, `rec` and `rates` all
@@ -1117,8 +1117,13 @@ impl Core {
         *stat = (*stat).max(n);
     }
 
+    /// A `timing` row; one only an Action writes is also counted in its `stats` counter, here, so the count outlives the row (UR-30).
     pub fn timing(&self, row: Json) {
-        lock(&self.rec).timing.push(timing_key(&row), row);
+        let mut rec = lock(&self.rec);
+        if let Some(stat) = timing_stat(&row) {
+            *rec.stats.entry(stat).or_default() += 1;
+        }
+        rec.timing.push(timing_key(&row), row);
     }
 
     pub fn reject_note(&self, row: Json) {
@@ -1128,10 +1133,10 @@ impl Core {
     /// A Replay stream's row of `ezsdr.radio.uhd.replay` (UR-28d): its `row` names the kind the bound counts it under.
     pub fn replay_row(&self, row: Json) {
         let kind = row["row"].as_str().unwrap_or("other").to_owned();
-        lock(&self.rec).replay.push(records::RowKey::kind(kind), row);
+        lock(&self.rec).replay.push(ezsdr_radio::records::RowKey::kind(kind), row);
     }
 
-    /// An asynchronous report's row (UR-28); `booked_ack`: it acknowledges the end of a booked burst, which the bound never leaves out (UR-30).
+    /// An asynchronous report's row (UR-28); `booked_ack`: it acknowledges the end of a booked burst of the row's `stream`, kept under `BurstAck:s<k>` (UR-30, RM-42).
     pub fn async_row(&self, row: Json, booked_ack: bool) {
         lock(&self.rec).device_async.push(async_key(&row, booked_ack), row);
     }
@@ -1283,13 +1288,32 @@ impl Core {
         (0..self.description.stream_count(Dir::Tx)).for_each(|k| streams.stream_mut(stream_key(Dir::Tx, k)).book.record.settle_unresolved());
     }
 
-    /// RM-37, UR-30: writes the outcome of every switch the transmit records settled into its row of the `switches` section.
+    /// RM-37, UR-30: drains every switch the transmit records settled: each outcome is counted in `stats` here, where it is decided, and written into
+    /// its row of the `switches` section when the row was kept (a row past N was never written, and its outcome is only counted). Every transmit
+    /// turn drains its own stream through [`Core::record_settled`], so `Bookings.settled` does not grow; this drains every stream before the sections are written.
     pub fn settle_switches(&self) {
-        let settled: Vec<ezsdr_radio::staging::Settled> = {
-            let mut streams = lock(&self.streams);
-            (0..self.description.stream_count(Dir::Tx)).flat_map(|k| streams.stream_mut(stream_key(Dir::Tx, k)).book.record.take_settled()).collect()
-        };
-        ezsdr_radio::staging::write_settled(&mut lock(&self.rec).switches, settled);
+        let mut streams = lock(&self.streams);
+        let settled = (0..self.description.stream_count(Dir::Tx)).flat_map(|k| streams.stream_mut(stream_key(Dir::Tx, k)).book.record.take_settled()).collect();
+        // Recorded under the streams lock, as the owner's turn does: nothing settled is held outside both (UR-30).
+        self.record_settled(settled);
+    }
+
+    /// [`Core::settle_switches`] for switches a caller took from a record inside a streams section it still holds (the order is `streams`, then `rec`).
+    pub fn record_settled(&self, settled: Vec<ezsdr_radio::staging::Settled>) {
+        if settled.is_empty() {
+            return;
+        }
+        let mut rec = lock(&self.rec);
+        for s in &settled {
+            let stat = match s.outcome {
+                ezsdr_radio::staging::SwitchOutcome::Applied => "tx_switches_applied",
+                ezsdr_radio::staging::SwitchOutcome::Cancelled => "tx_switches_cancelled",
+                ezsdr_radio::staging::SwitchOutcome::Uncertain => "tx_switches_uncertain",
+            };
+            *rec.stats.entry(stat).or_default() += 1;
+        }
+        let newest = rec.newest_kept_switch;
+        ezsdr_radio::staging::write_settled(rec.switches.rows_mut(), settled, newest);
     }
 
     /// **Configuring a direction** (UR-12): each given channel's own settings, untimed,
@@ -1309,16 +1333,18 @@ impl Core {
             let at = self.at(self.now());
             let mut rec = lock(&self.rec);
             for (name, claimed, read) in [("sample_rate_hz", Some(rate), applied.rate), ("frequency_hz", settings.freq, applied.freq), ("gain_db", settings.gain, applied.gain)] {
-                rec.applied.push(json!({
+                let row = json!({
                     "key": self.description.applied_key(dir, *chan, k, name), "channel": chan,
                     "claimed": claimed, "read_back": read, "difference": claimed.map(|c| read - c), "at": at,
-                }));
+                });
+                rec.applied.push(applied_key(&row), row);
             }
             if let Some(antenna) = &settings.antenna {
-                rec.applied.push(json!({
+                let row = json!({
                     "key": self.description.applied_key(dir, *chan, k, "antenna"), "channel": chan,
                     "claimed": antenna, "read_back": applied.antenna, "at": at,
-                }));
+                });
+                rec.applied.push(applied_key(&row), row);
             }
             drop(rec);
             if applied.rate != rate {
