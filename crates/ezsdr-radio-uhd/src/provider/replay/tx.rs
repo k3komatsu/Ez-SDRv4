@@ -3,6 +3,7 @@
 //! of about a second each (RM-40): each port's command is refilled when the one before it ends. A Stop, a refused issue or a report that ends a port settles every port that accepted a command (STOP,
 //! its own UNDERFLOW, the zero play and its matched `BurstAck`) before the stream is `Idle`; a port that does not confirm by its deadline is unusable and refuses the next booking. The causes of an
 //! ending and the Manifest rows are in `write_end`. One thread per stream, one `pass` per turn, no lock held across a device call (UR-3b); every device call goes through `ReplayCall` (UR-29).
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration as Wall;
@@ -343,6 +344,7 @@ impl ReplayTx {
     pub(crate) fn pass(&mut self) -> bool {
         if self.core.is_lost() {
             self.enter_lost();
+            self.drain_lost();
             return false;
         }
         let mut did = self.read_list();
@@ -390,16 +392,38 @@ impl ReplayTx {
                     lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.list.held.insert(held.k, held);
                 }
                 Some(ezsdr_radio::staging::Read::Halt { reason, cancelled, bound }) => {
-                    let text = if reason == ezsdr_radio::CancelReason::Stop { "UR-26: cancelled by Stop" } else { "UR-26: cancelled by Provider::stop" };
-                    for held in cancelled.into_values() {
-                        self.leave_queue(held.order);
-                        report_cancelled(&self.core, text, reason);
-                    }
+                    let text = self.report_cancelled(reason, cancelled);
                     let step = self.halt(reason, text, bound);
                     self.guard(step);
                 }
             }
             did = true;
+        }
+    }
+
+    /// The bookings a read halt cancelled leave the link queue and are reported (UR-26); the halt's text.
+    fn report_cancelled(&self, reason: ezsdr_radio::CancelReason, cancelled: BTreeMap<i64, Held>) -> &'static str {
+        let text = if reason == ezsdr_radio::CancelReason::Stop { "UR-26: cancelled by Stop" } else { "UR-26: cancelled by Provider::stop" };
+        for held in cancelled.into_values() {
+            self.leave_queue(held.order);
+            report_cancelled(&self.core, text, reason);
+        }
+        text
+    }
+
+    /// A lost device ends the owner's calls, not its reports (UR-26): the halts the list holds still cancel the bookings they were queued after, which are reported and leave the link queue, with no device call.
+    fn drain_lost(&mut self) {
+        loop {
+            let read = lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.read();
+            match read {
+                None => return,
+                Some(ezsdr_radio::staging::Read::Booking(held)) => {
+                    lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.list.held.insert(held.k, held);
+                }
+                Some(ezsdr_radio::staging::Read::Halt { reason, cancelled, .. }) => {
+                    self.report_cancelled(reason, cancelled);
+                }
+            }
         }
     }
 
@@ -515,7 +539,8 @@ impl ReplayTx {
     fn give_back(&self, order: u64, start: i64, close_at: Option<i64>) {
         let mut streams = lock(&self.core.streams);
         let now = self.core.now();
-        if streams.replay.holds(order) {
+        // The record of a Run that has ended or a device that was lost is not rewritten (RM-16): `Provider::stop` and a loss leave the ledger entry, which only a Stop removes.
+        if streams.replay.holds(order) && !streams.ended {
             let stream = streams.stream_mut(stream_key(Dir::Tx, self.k));
             // A repeat the device ended did radiate: its record ends at the end the device reported (`close_at`), by the Replay Stop rule (no host close margin: `stop_decision` of a Stop that radiated nothing
             // more), and keeps its radiated span. A booking refused or never started leaves the record (RM-15).
@@ -577,7 +602,7 @@ impl ReplayTx {
                 return Ok(true);
             }
             if active.cursor[i] < active.tile {
-                let wave = &active.held.samples[i];
+                let wave = &active.held.waveform()[i];
                 let n = (active.tile - active.cursor[i]).min(CHUNK_SAMPLES as u64) as usize;
                 let chunk: Vec<Iq> = (0..n).map(|j| wave[((active.cursor[i] + j as u64) % wave.len() as u64) as usize]).collect();
                 match call.send(port, &chunk, CHUNK_WAIT) {
@@ -721,7 +746,7 @@ impl ReplayTx {
     // ---------------------------------------------------------------- Held -> Issuing -> Issued
 
     /// The issue edge: at `issue_due` the owner claims the booking (no Stop booked before the claim), judges it against the declared device lead and issues it.
-    fn issue_edge(&mut self) -> Result<bool, DeviceError> {
+    pub(super) fn issue_edge(&mut self) -> Result<bool, DeviceError> {
         let (Some(clock), Some(at_k)) = (self.clock, self.active.as_ref().map(|active| active.held.k)) else { return Ok(false) };
         let Some(due) = clock.try_instant(at_k).and_then(|at| at.checked_sub(self.core.ticks(self.terms.tx_issue_lead_ns))) else { return Ok(false) };
         let call = ReplayCall::new(&self.core, self.device);
@@ -742,7 +767,8 @@ impl ReplayTx {
             super::claim_floor(&self.core, clock, now).map(|floor| (floor, replay::late_outcome(active.held.policy, at_k, floor, target, |behind| self.core.late_by_in(self.core.root, behind))));
         let unknown = || LateOutcome::Drop { late_by: ezsdr_kernel::time::Duration::new(ClockDomainId::HOST_MONOTONIC, 0) };
         let mut streams = lock(&self.core.streams);
-        if streams.stream(stream_key(Dir::Tx, self.k)).book.list.halted() {
+        // A halt wins (RM-16, RM-41): a Stop queued, or a loss (`Streams::end` pushes no halt for it) published since the time was read, leaves the booking to be cancelled and the record as it is.
+        if self.core.is_lost() || streams.stream(stream_key(Dir::Tx, self.k)).book.list.halted() {
             return Ok(false);
         }
         self.core.probe("replay_claim", Some(&streams));
@@ -751,7 +777,7 @@ impl ReplayTx {
             Some((floor, Ok(LateOutcome::SendAsap { late_by }))) if clock.try_instant(floor.k).is_some() => {
                 // The record follows the booking (a refused move drops its piece, RM-14) and so do the ledger and the booking itself (carry-in m1).
                 let (old, order, id) = (active.held.k, active.order, active.held.settings.action());
-                if streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(id, old, floor.k, None).is_err() {
+                if streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(id, old, floor.k, None, None).is_err() {
                     // The refused move dropped the record's piece; the ledger entry goes in the same section.
                     streams.replay.dropped(order, self.core.now(), super::chunk_hold(&self.core, &self.terms));
                     drop(streams);

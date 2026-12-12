@@ -15,7 +15,7 @@ use super::c7_verdict::{self, Class, Fail};
 use super::*;
 
 /// The Module's default per-kind record bound, restated here so that a change of the Module's constant fails a test instead of being followed; the Manifest's own
-/// declared `rows_per_kind` is checked AGAINST it.
+/// declared `limits.record_rows_per_kind` is checked AGAINST it.
 pub const DEFAULT_BOUND: usize = 1_000;
 
 /// Everything the storm's verdict reads, taken from one finished storm.
@@ -38,7 +38,7 @@ pub struct StormEvidence {
     /// `Common::check` for each kept row, in the Manifest's order (the same `expected_r` and `r_check` as a trial row, over the sends of the row's own incident); an
     /// `ambiguous` text is a row whose own incident lacks the data the rule needs.
     pub row_checks: Vec<Result<(), String>>,
-    /// The Module's per-kind bound this Run recorded (`record_bound.rows_per_kind`).
+    /// The Module's per-kind bound this Run recorded (`limits.record_rows_per_kind`).
     pub bound: usize,
     /// Any probe `tx_send` of class close with `held_ns > 0`.
     pub close_held: bool,
@@ -189,14 +189,15 @@ pub fn kept_rows_are_the_first(row_ticks: &[i64], start_ticks: &[i64]) -> Result
 /// The evidence of a finished storm. `fake` is true on the `FakeDevice`, whose idle sample is its ramp.
 pub fn storm_evidence(storm: &Storm, fake: bool) -> StormEvidence {
     let manifest = &storm.manifest;
-    let missing = c7_verdict::missing_evidence(manifest, &["timing", "stats", "record_bound"]);
+    let missing = c7_verdict::missing_evidence(manifest, &["timing", "stats", "record_bound", "limits"]);
     let record_bound = manifest.section(&usrp(), "ezsdr.radio.uhd.record_bound").cloned().unwrap_or_default();
+    let limits = manifest.section(&usrp(), "ezsdr.radio.uhd.limits").cloned().unwrap_or_default();
     let timing = manifest.section(&usrp(), "ezsdr.radio.uhd.timing").cloned().unwrap_or_default();
     let stats = manifest.section(&usrp(), "ezsdr.radio.uhd.stats").cloned().unwrap_or_default();
     let rows_kept = timing.as_array().map_or(0, |rows| rows.iter().filter(|row| row["what"] == "tx_resume").count());
     let omitted_resumes = record_bound["omitted"]["timing"]["tx_resume"].as_i64().unwrap_or(0);
     let stats_resumes = stats["tx_resumes"].as_i64().unwrap_or(0);
-    let bound = record_bound["rows_per_kind"].as_u64().unwrap_or(0) as usize;
+    let bound = limits["record_rows_per_kind"].as_u64().unwrap_or(0) as usize;
     let close_held = storm.probe.iter().any(|row| row["call"] == "tx_send" && row["class"] == "close" && row["held_ns"].as_u64().is_some_and(|held| held > 0));
     let held_first_at = storm.probe.iter().find(|row| row["call"] == "tx_send" && row["held_ns"].as_u64().is_some_and(|held| held > 0)).and_then(|row| row["at"].as_i64());
     let resumes = storm.resumes();

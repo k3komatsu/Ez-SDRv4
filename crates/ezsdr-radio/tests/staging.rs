@@ -7,7 +7,7 @@ use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::spec::{Key, Value};
 use ezsdr_radio::CancelReason;
 use ezsdr_radio::staging::{
-    Booked, Bookings, Carried, DeviceChain, DeviceEnd, DeviceSend, OpId, Outcome, Overlap, Paused, Playing, Read, Recovery, Refusal, Reopen, STOP_FRONT, Settle, Settled, Staging, Started,
+    Booked, Bookings, Carried, DeviceChain, DeviceEnd, DeviceSend, OpId, Outcome, Overlap, Paused, Playing, Read, Receipt, Recovery, Refusal, Reopen, STOP_FRONT, Settle, Settled, Staging, Started,
     SwitchAccepted, SwitchOutcome, SwitchRefusal, TxBook, TxList, TxSend, Until, closed_short_gap, ordinary_k, repeat_boundary, stop_bound, stop_fits, write_settled,
 };
 
@@ -51,7 +51,7 @@ fn staging() -> Staging {
 }
 
 const NEVER: fn(u32) -> bool = |_| false;
-const IDLE: fn(u32) -> Bookings = |_| Bookings::unarmed();
+const IDLE: fn(u32) -> Option<Until> = |_| None;
 
 /// RM-15: the samples a closed short burst's front keeps past its padded end at 1 MS/s on a 200 MHz root: ceil(15 µs × 1 MS/s).
 const GAP_1M: i64 = 15;
@@ -120,7 +120,7 @@ fn rm_21_a_peer_stream_s_state_does_not_matter() {
     let mut staging = transmit_staging();
     let mut busy = armed();
     busy.book(Some(100));
-    let stream_0_busy = |stream: u32| if stream == 0 { busy.clone() } else { armed() };
+    let stream_0_busy = |stream: u32| if stream == 0 { busy.until() } else { None };
     assert_eq!(staging.set(&key("radio.tx.c0.frequency_hz"), num(2.0e9), false, 50, NEVER, stream_0_busy), Err(Refusal::TxBusy { until: Until::At(100) }));
     assert_eq!(staging.set(&key("radio.tx.c1.frequency_hz"), num(2.0e9), false, 50, NEVER, stream_0_busy), Ok(()));
     assert_eq!(staging.tx_snapshot(1).0, 1, "stream 1 counts its own value");
@@ -317,7 +317,7 @@ fn rm_21_a_transmit_value_is_refused_by_the_booked_end_and_a_refusal_keeps_the_g
     let mut staging = transmit_staging();
     let mut busy = armed();
     busy.book(Some(100));
-    let booked = |_: u32| busy.clone();
+    let booked = |_: u32| busy.until();
     assert_eq!(staging.set(&key("radio.tx.c0.frequency_hz"), num(2.0e9), false, 50, NEVER, booked), Err(Refusal::TxBusy { until: Until::At(100) }));
     assert_eq!(staging.tx_snapshot(0).0, 0, "a refused value is not counted");
     assert_eq!(staging.set(&key("radio.tx.c0.frequency_hz"), num(2.0e9), false, 100, NEVER, booked), Ok(()));
@@ -377,11 +377,11 @@ fn rm_15_1_to_3_sample_burst_front_is_transmitted_end_plus_gap() {
         assert_eq!(closed_short_gap(200_000_000, ratio, 1), gap);
         for len in 1..=3 {
             let mut bookings = armed_with(gap);
-            bookings.accept(0, Some(len), 0, ON_TIME, UNHANDED).unwrap();
+            bookings.accept(0, Some(len), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
             for k in 4..4 + gap {
-                assert_eq!(bookings.accept(k, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "ratio {ratio}, len {len}: {k} is inside the padded close and its gap");
+                assert_eq!(bookings.accept(k, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "ratio {ratio}, len {len}: {k} is inside the padded close and its gap");
             }
-            assert_eq!(bookings.accept(4 + gap, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "ratio {ratio}, len {len}: the padded end 4 plus the gap is the front");
+            assert_eq!(bookings.accept(4 + gap, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "ratio {ratio}, len {len}: the padded end 4 plus the gap is the front");
         }
     }
 }
@@ -392,76 +392,76 @@ fn rm_15_closed_burst_front_is_end_plus_gap() {
     for gap in [15, 30] {
         for len in 4..=32 {
             let mut bookings = armed_with(gap);
-            bookings.accept(0, Some(len), 0, ON_TIME, UNHANDED).unwrap();
+            bookings.accept(0, Some(len), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
             for k in len..len + gap {
-                assert_eq!(bookings.accept(k, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "gap {gap}, len {len}: {k} is inside the close and its gap");
+                assert_eq!(bookings.accept(k, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "gap {gap}, len {len}: {k} is inside the close and its gap");
             }
-            assert_eq!(bookings.accept(len + gap, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "gap {gap}, len {len}: end + gap is the front");
+            assert_eq!(bookings.accept(len + gap, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "gap {gap}, len {len}: end + gap is the front");
         }
     }
     let mut at_33 = armed();
-    at_33.accept(0, Some(33), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(at_33.accept(33, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "33 samples hold a tail: the booking at its end joins it");
+    at_33.accept(0, Some(33), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(at_33.accept(33, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "33 samples hold a tail: the booking at its end joins it");
 }
 
 #[test]
 fn rm_15_held_tail_front_is_end_plus_four() {
     let mut head = armed();
-    head.accept(0, Some(33), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(head.accept(36, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "end + 3 is inside the tail's close");
-    assert_eq!(head.accept(37, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "end + 4 is the front");
+    head.accept(0, Some(33), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(head.accept(36, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "end + 3 is inside the tail's close");
+    assert_eq!(head.accept(37, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "end + 4 is the front");
     let mut joined = armed();
-    joined.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    joined.accept(40, Some(5), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(joined.accept(48, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "a joined piece of 5 keeps the chain's front at its end + 4");
-    assert_eq!(joined.accept(49, Some(1), 0, ON_TIME, UNHANDED), Ok(()));
+    joined.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    joined.accept(40, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(joined.accept(48, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "a joined piece of 5 keeps the chain's front at its end + 4");
+    assert_eq!(joined.accept(49, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
 }
 
 #[test]
 fn rm_15_contiguous_booking_joins_a_long_head() {
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(bookings.accept(40, Some(5), 0, ON_TIME, UNHANDED), Ok(()), "one chain: the booking at the end joins it");
-    assert_eq!(bookings.accept(48, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the joined chain ends at 45 and fronts at 49");
-    assert_eq!(bookings.accept(49, Some(1), 0, ON_TIME, UNHANDED), Ok(()));
+    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(bookings.accept(40, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "one chain: the booking at the end joins it");
+    assert_eq!(bookings.accept(48, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the joined chain ends at 45 and fronts at 49");
+    assert_eq!(bookings.accept(49, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
 }
 
 #[test]
 fn rm_15_short_burst_joins_a_long_chain_with_the_chain_front() {
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(40, Some(10), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(bookings.accept(53, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "B's end + 3 is inside the device burst's close");
-    assert_eq!(bookings.accept(54, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "B's end + 4 is the chain's front");
+    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(40, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(bookings.accept(53, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "B's end + 3 is inside the device burst's close");
+    assert_eq!(bookings.accept(54, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "B's end + 4 is the chain's front");
 }
 
 #[test]
 fn rm_15_candidate_running_into_a_later_booking_is_refused() {
     let mut bookings = armed();
-    bookings.accept(50, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(bookings.accept(0, Some(55), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "a candidate that runs into the later booking is refused");
-    assert_eq!(bookings.accept(0, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "one that ends before it is accepted");
+    bookings.accept(50, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(bookings.accept(0, Some(55), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "a candidate that runs into the later booking is refused");
+    assert_eq!(bookings.accept(0, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "one that ends before it is accepted");
 }
 
 #[test]
 fn rm_15_back_to_back_bookings_are_accepted() {
     let mut later = armed();
-    later.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(later.accept(81, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "its front is 100, the chain's start");
+    later.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(later.accept(81, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "its front is 100, the chain's start");
     let mut earlier = armed();
-    earlier.accept(81, Some(1), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(earlier.accept(100, Some(40), 0, ON_TIME, UNHANDED), Ok(()), "the front 100 is the next start");
+    earlier.accept(81, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(earlier.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the front 100 is the next start");
 }
 
 #[test]
 fn rm_15_join_is_accepted_up_to_the_deadline_and_refused_after() {
     let deadline = |e: i64| 100 + e;
     let mut at_deadline = armed();
-    at_deadline.accept(0, Some(40), 0, deadline, UNHANDED).unwrap();
-    assert_eq!(at_deadline.accept(40, Some(5), 140, deadline, UNHANDED), Ok(()), "received exactly at J(e)");
+    at_deadline.accept(0, Some(40), 0, deadline, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(at_deadline.accept(40, Some(5), 140, deadline, UNHANDED, Receipt::input()), Ok(()), "received exactly at J(e)");
     let mut after = armed();
-    after.accept(0, Some(40), 0, deadline, UNHANDED).unwrap();
-    assert_eq!(after.accept(40, Some(5), 141, deadline, UNHANDED), Err(Overlap::Booking), "one tick after J(e) it is refused");
+    after.accept(0, Some(40), 0, deadline, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(after.accept(40, Some(5), 141, deadline, UNHANDED, Receipt::input()), Err(Overlap::Booking), "one tick after J(e) it is refused");
 }
 
 #[test]
@@ -469,12 +469,12 @@ fn rm_16_every_joined_piece_keeps_its_join_point_open() {
     // S1 (note 47 stage 5, sol-code): A(40), B(40) joined at 40, C(40) joined at 80, all received on time; the owner holds
     // A's tail at 40 before any of them is drained. The join at 40 stays open, though C is the newest piece.
     let mut head = armed();
-    head.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    head.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(head.continuation_open(0, 0, ON_TIME), "a head alone is open at its own start");
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(40, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(80, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(40, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(80, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(bookings.continuation_open(40, 0, ON_TIME), "B is accepted at 40 and not yet sent");
     assert!(bookings.continuation_open(80, 0, ON_TIME), "C is accepted at 80");
     assert!(!bookings.continuation_open(0, 0, ON_TIME), "no piece starts at the head's own start");
@@ -485,13 +485,13 @@ fn rm_15_a_short_head_left_alone_is_closed_and_takes_no_join() {
     // S2 (UR-23, a consequence of a refused configure): A(40) at 100 with B(10) joined at 140. A is refused and leaves, so B is
     // closed at its standalone front (165). A booking at B's end (150) received before the join deadline is refused, not joined.
     let mut bookings = armed();
-    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.drop_piece(100, Some(40));
     assert!(!bookings.continuation_open(150, 0, ON_TIME), "B is closed, so nothing continues it");
-    assert_eq!(bookings.accept(150, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
-    assert_eq!(bookings.accept(164, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "B's front is 165, so 164 is inside it");
-    assert_eq!(bookings.accept(165, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "B's front is 165");
+    assert_eq!(bookings.accept(150, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
+    assert_eq!(bookings.accept(164, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "B's front is 165, so 164 is inside it");
+    assert_eq!(bookings.accept(165, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "B's front is 165");
 }
 
 #[test]
@@ -499,12 +499,12 @@ fn rm_15_a_head_left_alone_with_joined_pieces_keeps_their_regions() {
     // S2 (Opus re-check): A(40) at 100 000 is refused and leaves. B(10) at 100 040 is the head, but C(4) at 100 050 and D(10) at
     // 100 054 remain: the chain keeps its front (D's, 100 066) and takes no join, so E(10) at 100 056, received before D is dispatched, is refused.
     let mut bookings = armed();
-    bookings.accept(100000, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(100040, Some(10), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(100050, Some(4), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(100054, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100000, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(100040, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(100050, Some(4), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(100054, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.drop_piece(100000, Some(40));
-    assert_eq!(bookings.accept(100056, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
+    assert_eq!(bookings.accept(100056, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
     assert!(!bookings.continuation_open(100064, 0, ON_TIME), "the chain takes no join once its head has left");
 }
 
@@ -512,13 +512,13 @@ fn rm_15_a_head_left_alone_with_joined_pieces_keeps_their_regions() {
 fn rm_15_a_short_piece_left_behind_keeps_its_own_front() {
     // S2 (Opus re-check): as above, with C one sample long. As a standalone head C fronts at 100 069 (its padded end plus the gap, 15), so a booking at 100 068 is refused.
     let mut bookings = armed();
-    bookings.accept(100000, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(100040, Some(10), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(100050, Some(1), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100000, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(100040, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(100050, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.drop_piece(100000, Some(40));
-    assert_eq!(bookings.accept(100053, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
-    assert_eq!(bookings.accept(100068, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "C's own front is 100 069");
-    assert_eq!(bookings.accept(100069, Some(1), 0, ON_TIME, UNHANDED), Ok(()));
+    assert_eq!(bookings.accept(100053, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
+    assert_eq!(bookings.accept(100068, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "C's own front is 100 069");
+    assert_eq!(bookings.accept(100069, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
 }
 
 #[test]
@@ -526,9 +526,9 @@ fn rm_16_a_passed_join_point_is_dropped_and_the_newest_is_kept() {
     // S1 (bound): B(10) at 140 and C(10) at 150 join A(40) at 100. Device time has passed 145, so B's join point is dropped; C,
     // the newest, stays, and a booking at C's end still joins the chain.
     let mut bookings = armed();
-    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(150, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(150, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(bookings.continuation_open(140, 0, ON_TIME));
     bookings.prune(145);
     assert!(!bookings.continuation_open(140, 0, ON_TIME), "B's join point has passed");
@@ -541,117 +541,117 @@ fn rm_16_a_passed_join_point_is_dropped_and_the_newest_is_kept() {
 fn rm_16_continuation_is_open_to_its_deadline_and_close_ends_it() {
     let deadline = |e: i64| 100 + e;
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, deadline, UNHANDED).unwrap();
+    bookings.accept(0, Some(40), 0, deadline, UNHANDED, Receipt::input()).unwrap();
     assert!(bookings.continuation_open(40, 140, deadline), "a chain ending at 40 is open at its deadline");
     assert!(!bookings.continuation_open(40, 141, deadline), "one tick after the deadline it is not");
     assert!(!bookings.continuation_open(39, 0, deadline), "only the chain's end continues it");
     assert_eq!(bookings.close(40), Some(44), "close returns the chain's front");
     assert!(!bookings.continuation_open(40, 0, deadline), "a closed chain takes no join");
-    assert_eq!(bookings.accept(40, Some(5), 0, deadline, UNHANDED), Err(Overlap::Booking), "so a booking at 40 is refused");
+    assert_eq!(bookings.accept(40, Some(5), 0, deadline, UNHANDED, Receipt::input()), Err(Overlap::Booking), "so a booking at 40 is refused");
     assert_eq!(bookings.close(40), None, "a second close finds no open chain");
 }
 
 #[test]
 fn rm_16_second_stop_keeps_the_earlier_bound() {
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(100, 110);
     bookings.halt(105, 200);
-    assert_eq!(bookings.accept(109, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the tail still runs to 110");
-    assert_eq!(bookings.accept(110, Some(5), 0, ON_TIME, UNHANDED), Ok(()), "the earlier bound stands");
+    assert_eq!(bookings.accept(109, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the tail still runs to 110");
+    assert_eq!(bookings.accept(110, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the earlier bound stands");
 }
 
 #[test]
 fn rm_16_stop_cancels_bookings_starting_at_or_after_the_stop() {
     let mut cancelled = armed();
-    cancelled.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    cancelled.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     cancelled.halt(100, 110);
-    assert_eq!(cancelled.accept(105, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the cancelled span is refused by the Stop's region");
-    assert_eq!(cancelled.accept(115, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the booking at the Stop's instant is gone");
+    assert_eq!(cancelled.accept(105, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the cancelled span is refused by the Stop's region");
+    assert_eq!(cancelled.accept(115, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the booking at the Stop's instant is gone");
     let mut kept = armed();
-    kept.accept(99, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    kept.accept(99, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     kept.halt(100, 110);
-    assert_eq!(kept.accept(109, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "a booking starting before the Stop keeps its front, capped at the bound");
-    assert_eq!(kept.accept(110, Some(1), 0, ON_TIME, UNHANDED), Ok(()));
+    assert_eq!(kept.accept(109, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "a booking starting before the Stop keeps its front, capped at the bound");
+    assert_eq!(kept.accept(110, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
 }
 
 #[test]
 fn rm_16_stop_region_refuses_the_span_the_stop_cut() {
     let mut bookings = armed();
-    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(100, 110);
-    assert_eq!(bookings.accept(105, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the region [100, 110) holds the span the Stop cut");
+    assert_eq!(bookings.accept(105, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the region [100, 110) holds the span the Stop cut");
     assert_eq!(bookings.first_free(105, true, 0, ON_TIME, UNHANDED), Some(110), "first_free skips the region");
-    assert_eq!(bookings.accept(110, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the bound is free");
+    assert_eq!(bookings.accept(110, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the bound is free");
 }
 
 #[test]
 fn rm_16_a_later_booking_after_a_stop_on_a_long_burst_is_accepted() {
     let mut bookings = armed();
-    bookings.accept(0, Some(1_000_000), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(1_000_000), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(100_000, 110_003);
-    assert_eq!(bookings.accept(110_003, Some(5), 0, ON_TIME, UNHANDED), Ok(()), "the kept burst's front is capped at the Stop's bound, not its end");
+    assert_eq!(bookings.accept(110_003, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the kept burst's front is capped at the Stop's bound, not its end");
 }
 
 #[test]
 fn rm_16_second_stop_that_drops_a_booking_extends_the_region_to_the_hull() {
     let mut repeat = armed();
-    repeat.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    repeat.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     repeat.halt(100, 110);
-    repeat.accept(110, Some(1000), 0, ON_TIME, UNHANDED).unwrap();
+    repeat.accept(110, Some(1000), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     repeat.halt(105, 200);
-    assert_eq!(repeat.accept(111, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the booking the second Stop dropped leaves its span to the region");
+    assert_eq!(repeat.accept(111, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the booking the second Stop dropped leaves its span to the region");
     // The first head (10 at 50, front 75) is cut by the first Stop, so its region is [50, 75); the second head (5 at 75, front 95) is
     // dropped by the second Stop, and the hull is [50, 95): the second head's own front, not its bound 85, is the hull's end.
     let mut hull = armed();
-    hull.accept(50, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    hull.accept(50, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     hull.halt(50, 60);
-    hull.accept(75, Some(5), 0, ON_TIME, UNHANDED).unwrap();
+    hull.accept(75, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     hull.halt(55, 85);
-    assert_eq!(hull.accept(40, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "its own front 59 reaches the first cut at 50: the hull keeps that start");
-    assert_eq!(hull.accept(36, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "its own front 55 reaches 50, the hull's start, not the second Stop's 55");
-    assert_eq!(hull.accept(70, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "inside the hull");
-    assert_eq!(hull.accept(80, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "inside the hull's later half [75, 95), up to the dropped head's own front");
-    assert_eq!(hull.accept(95, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the dropped head's own front");
+    assert_eq!(hull.accept(40, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "its own front 59 reaches the first cut at 50: the hull keeps that start");
+    assert_eq!(hull.accept(36, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "its own front 55 reaches 50, the hull's start, not the second Stop's 55");
+    assert_eq!(hull.accept(70, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "inside the hull");
+    assert_eq!(hull.accept(80, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "inside the hull's later half [75, 95), up to the dropped head's own front");
+    assert_eq!(hull.accept(95, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the dropped head's own front");
 }
 
 #[test]
 fn rm_16_a_stop_that_drops_nothing_adds_no_region() {
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(10, 20);
-    bookings.accept(40, Some(5), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(40, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(40, 60);
-    assert_eq!(bookings.accept(20, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the second Stop's region starts at 40, not at the first Stop's 10");
+    assert_eq!(bookings.accept(20, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the second Stop's region starts at 40, not at the first Stop's 10");
 }
 
 #[test]
 fn rm_16_a_stop_that_cancels_a_booking_past_its_bound_adds_no_region() {
     let mut far = armed();
-    far.accept(1_000_000, Some(100), 0, ON_TIME, UNHANDED).unwrap();
+    far.accept(1_000_000, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     far.halt(100, 10_103);
-    assert_eq!(far.accept(5_000, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "the far booking was never handed: its cancel adds no region");
+    assert_eq!(far.accept(5_000, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the far booking was never handed: its cancel adds no region");
     let mut head = armed();
-    head.accept(50, Some(1), 0, ON_TIME, UNHANDED).unwrap();
+    head.accept(50, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     head.halt(10, 20);
-    assert_eq!(head.accept(15, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "a booking at or after the bound cancels no span before it");
+    assert_eq!(head.accept(15, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "a booking at or after the bound cancels no span before it");
 }
 
 #[test]
 fn rm_16_repeat_occupies_until_a_stop() {
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(bookings.accept(1_000, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
-    assert_eq!(bookings.accept(-20, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "a booking whose region ends before the repeat's start");
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(bookings.accept(1_000, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
+    assert_eq!(bookings.accept(-20, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "a booking whose region ends before the repeat's start");
     bookings.halt(500, 510);
-    assert_eq!(bookings.accept(509, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
-    assert_eq!(bookings.accept(510, Some(5), 0, ON_TIME, UNHANDED), Ok(()), "a booking at the bound is accepted");
+    assert_eq!(bookings.accept(509, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
+    assert_eq!(bookings.accept(510, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "a booking at the bound is accepted");
 }
 
 #[test]
 fn rm_16_first_free_skips_an_accepted_span() {
     let mut bookings = armed();
-    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(bookings.first_free(110, true, 0, ON_TIME, UNHANDED), Some(144), "inside [100, 144) it returns the front");
     assert_eq!(bookings.first_free(99, true, 0, ON_TIME, UNHANDED), Some(99), "before it, the instant is free");
     assert_eq!(bookings.first_free(140, true, 0, ON_TIME, UNHANDED), Some(140), "the chain's end is a join point");
@@ -662,7 +662,7 @@ fn rm_16_first_free_skips_an_accepted_span() {
     bookings.halt(120, 130);
     assert_eq!(bookings.first_free(125, true, 0, ON_TIME, UNHANDED), Some(130), "after a Stop the span is skipped to the capped front");
     let mut open = armed();
-    open.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    open.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(open.first_free(5, true, 0, ON_TIME, UNHANDED), None, "an open repeat holds every later sample: no start is free");
 }
 
@@ -671,20 +671,20 @@ fn rm_16_a_repeat_at_a_join_point_skips_it_to_the_front() {
     // The ideal profile (no lead): 40 samples at 0, then a repeat targeted at 39 and decided at 40 is placed at the front, 44.
     let at_its_deadline = |e: i64| e;
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(bookings.first_free(40, true, 40, at_its_deadline, UNHANDED), Some(40), "a booking with a length may join at its deadline");
     assert_eq!(bookings.first_free(40, false, 40, at_its_deadline, UNHANDED), Some(44), "a repeat may not join: its first free sample is the front");
-    assert_eq!(bookings.accept(44, None, 40, at_its_deadline, UNHANDED), Ok(()), "and is accepted there");
+    assert_eq!(bookings.accept(44, None, 40, at_its_deadline, UNHANDED, Receipt::input()), Ok(()), "and is accepted there");
 }
 
 #[test]
 fn rm_16_prune_keeps_a_chain_whose_front_is_past_the_receipt() {
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.prune(43);
-    assert_eq!(bookings.accept(43, Some(1), 43, ON_TIME, UNHANDED), Err(Overlap::Booking), "a chain whose front is one sample past the receipt still holds its span");
+    assert_eq!(bookings.accept(43, Some(1), 43, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "a chain whose front is one sample past the receipt still holds its span");
     bookings.prune(44);
-    assert_eq!(bookings.accept(44, Some(1), 44, ON_TIME, UNHANDED), Ok(()), "once the receipt reaches its front the chain is dropped");
+    assert_eq!(bookings.accept(44, Some(1), 44, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "once the receipt reaches its front the chain is dropped");
 }
 
 #[test]
@@ -701,21 +701,21 @@ fn rm_16_ordinary_k_is_decide_s_threshold() {
 #[test]
 fn rm_15_a_booking_before_a_chain_inside_the_hand_over_horizon_is_refused() {
     let mut inside = armed();
-    inside.accept(9_999, Some(1), 0, ON_TIME, 10_000).unwrap();
-    assert_eq!(inside.accept(2_000, Some(40), 0, ON_TIME, 10_000), Err(Overlap::Handed), "a chain one sample inside the horizon may already be on the device");
+    inside.accept(9_999, Some(1), 0, ON_TIME, 10_000, Receipt::input()).unwrap();
+    assert_eq!(inside.accept(2_000, Some(40), 0, ON_TIME, 10_000, Receipt::input()), Err(Overlap::Handed), "a chain one sample inside the horizon may already be on the device");
     let mut repeat = armed();
-    repeat.accept(5_000, None, 0, ON_TIME, 10_000).unwrap();
-    assert_eq!(repeat.accept(2_000, Some(40), 0, ON_TIME, 10_000), Err(Overlap::Handed), "a handable repeat is refused the same way");
+    repeat.accept(5_000, None, 0, ON_TIME, 10_000, Receipt::input()).unwrap();
+    assert_eq!(repeat.accept(2_000, Some(40), 0, ON_TIME, 10_000, Receipt::input()), Err(Overlap::Handed), "a handable repeat is refused the same way");
     let mut beyond = armed();
-    beyond.accept(10_000, Some(1), 0, ON_TIME, 10_000).unwrap();
-    assert_eq!(beyond.accept(2_000, Some(40), 0, ON_TIME, 10_000), Ok(()), "one sample beyond the horizon is not handed: judged as before");
+    beyond.accept(10_000, Some(1), 0, ON_TIME, 10_000, Receipt::input()).unwrap();
+    assert_eq!(beyond.accept(2_000, Some(40), 0, ON_TIME, 10_000, Receipt::input()), Ok(()), "one sample beyond the horizon is not handed: judged as before");
     let mut after = armed();
-    after.accept(5_000, Some(40), 0, ON_TIME, 10_000).unwrap();
-    assert_eq!(after.accept(6_000, Some(10), 0, ON_TIME, 10_000), Ok(()), "a booking after the chain is not before it: the region rule alone decides");
+    after.accept(5_000, Some(40), 0, ON_TIME, 10_000, Receipt::input()).unwrap();
+    assert_eq!(after.accept(6_000, Some(10), 0, ON_TIME, 10_000, Receipt::input()), Ok(()), "a booking after the chain is not before it: the region rule alone decides");
     let mut cancelled = armed();
-    cancelled.accept(5_000, Some(40), 0, ON_TIME, 10_000).unwrap();
+    cancelled.accept(5_000, Some(40), 0, ON_TIME, 10_000, Receipt::input()).unwrap();
     cancelled.halt(4_000, 4_010);
-    assert_eq!(cancelled.accept(2_000, Some(40), 0, ON_TIME, 10_000), Ok(()), "a Stop cancelled the chain, so nothing is on the device there");
+    assert_eq!(cancelled.accept(2_000, Some(40), 0, ON_TIME, 10_000, Receipt::input()), Ok(()), "a Stop cancelled the chain, so nothing is on the device there");
 }
 
 #[test]
@@ -723,41 +723,41 @@ fn rm_15_a_chain_behind_an_open_join_is_not_yet_handed() {
     let deadline = |e: i64| e + 100;
     // The chain at 70 (front 114) is inside the horizon 80; a booking at 45 fronts at 64, which meets neither chain.
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, deadline, 0).unwrap();
-    bookings.accept(70, Some(40), 0, deadline, 80).unwrap();
-    assert_eq!(bookings.accept(45, Some(1), 0, deadline, 80), Ok(()), "the chain at 70 is held while the one ending at 40 may still be joined");
+    bookings.accept(0, Some(40), 0, deadline, 0, Receipt::input()).unwrap();
+    bookings.accept(70, Some(40), 0, deadline, 80, Receipt::input()).unwrap();
+    assert_eq!(bookings.accept(45, Some(1), 0, deadline, 80, Receipt::input()), Ok(()), "the chain at 70 is held while the one ending at 40 may still be joined");
     let mut expired = armed();
-    expired.accept(0, Some(40), 0, deadline, 0).unwrap();
-    expired.accept(70, Some(40), 0, deadline, 80).unwrap();
-    assert_eq!(expired.accept(45, Some(1), 141, deadline, 80), Err(Overlap::Handed), "past the join deadline the chain at 70 may be handed");
+    expired.accept(0, Some(40), 0, deadline, 0, Receipt::input()).unwrap();
+    expired.accept(70, Some(40), 0, deadline, 80, Receipt::input()).unwrap();
+    assert_eq!(expired.accept(45, Some(1), 141, deadline, 80, Receipt::input()), Err(Overlap::Handed), "past the join deadline the chain at 70 may be handed");
 }
 
 #[test]
 fn rm_16_first_free_moves_past_a_chain_inside_the_hand_over_horizon() {
     let mut bookings = armed();
-    bookings.accept(5_000, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(5_000, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(bookings.first_free(2_000, true, 0, ON_TIME, 10_000), Some(5_044), "a start before the handable chain is refused, so the first free one is its front");
     assert_eq!(bookings.first_free(2_000, true, 0, ON_TIME, 5_000), Some(2_000), "a chain at the horizon is not handable: the instant is free");
     assert_eq!(bookings.first_free(5_044, true, 0, ON_TIME, 10_000), Some(5_044), "from the front on, the instant is free");
     let mut repeat = armed();
-    repeat.accept(5_000, None, 0, ON_TIME, UNHANDED).unwrap();
+    repeat.accept(5_000, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(repeat.first_free(2_000, true, 0, ON_TIME, 10_000), None, "a handable repeat holds every later sample");
 }
 
 #[test]
 fn rm_16_stop_truncates_the_front_and_ends_the_join() {
     let mut repeat = armed();
-    repeat.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    repeat.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     repeat.halt(50, 60);
-    assert_eq!(repeat.accept(59, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
-    assert_eq!(repeat.accept(60, Some(5), 0, ON_TIME, UNHANDED), Ok(()));
+    assert_eq!(repeat.accept(59, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
+    assert_eq!(repeat.accept(60, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
     let mut finite = armed();
-    finite.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    finite.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     finite.halt(101, 110);
-    assert_eq!(finite.accept(110, Some(5), 0, ON_TIME, UNHANDED), Ok(()), "the finite front is capped at the bound: 110 is free");
-    assert_eq!(finite.accept(140, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the Stop cleared the join: the booking at the old end is a new chain");
-    assert_eq!(finite.accept(143, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "its front is 159, not the joined 143");
-    assert_eq!(finite.accept(146, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the booking at 140 is a standalone head (front 159), not a joined piece (front 145)");
+    assert_eq!(finite.accept(110, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the finite front is capped at the bound: 110 is free");
+    assert_eq!(finite.accept(140, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the Stop cleared the join: the booking at the old end is a new chain");
+    assert_eq!(finite.accept(143, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "its front is 159, not the joined 143");
+    assert_eq!(finite.accept(146, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the booking at 140 is a standalone head (front 159), not a joined piece (front 145)");
 }
 
 #[test]
@@ -766,39 +766,39 @@ fn rm_15_a_booking_at_the_end_of_a_long_chain_joins_it_before_its_deadline() {
     // `J(e)` is refused (RM-15).
     let deadline = |e: i64| e + 100;
     let mut on_time = armed();
-    on_time.accept(0, Some(40), 0, deadline, UNHANDED).unwrap();
-    assert_eq!(on_time.accept(40, Some(5), 140, deadline, UNHANDED), Ok(()), "received at J(e) = 140: it joins");
-    assert_eq!(on_time.accept(48, Some(1), 140, deadline, UNHANDED), Err(Overlap::Booking), "the joined chain fronts at 49");
-    assert_eq!(on_time.accept(49, Some(1), 140, deadline, UNHANDED), Ok(()));
+    on_time.accept(0, Some(40), 0, deadline, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(on_time.accept(40, Some(5), 140, deadline, UNHANDED, Receipt::input()), Ok(()), "received at J(e) = 140: it joins");
+    assert_eq!(on_time.accept(48, Some(1), 140, deadline, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the joined chain fronts at 49");
+    assert_eq!(on_time.accept(49, Some(1), 140, deadline, UNHANDED, Receipt::input()), Ok(()));
     let mut late = armed();
-    late.accept(0, Some(40), 0, deadline, UNHANDED).unwrap();
-    assert_eq!(late.accept(40, Some(5), 141, deadline, UNHANDED), Err(Overlap::Booking), "received after J(e): refused");
+    late.accept(0, Some(40), 0, deadline, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(late.accept(40, Some(5), 141, deadline, UNHANDED, Receipt::input()), Err(Overlap::Booking), "received after J(e): refused");
 }
 
 #[test]
 fn rm_16_a_stop_that_cuts_nothing_adds_no_region() {
     let mut idle = armed();
     idle.halt(10, 20);
-    assert_eq!(idle.accept(10, Some(1), 0, ON_TIME, UNHANDED), Ok(()));
+    assert_eq!(idle.accept(10, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
     // A closed short head the Stop keeps keeps its own front (19), so the span up to it is held.
     let mut ended = armed();
-    ended.accept(0, Some(1), 0, ON_TIME, UNHANDED).unwrap();
+    ended.accept(0, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     ended.halt(10, 20);
-    assert_eq!(ended.accept(10, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "its own front 19 is kept");
-    assert_eq!(ended.accept(19, Some(1), 0, ON_TIME, UNHANDED), Ok(()));
+    assert_eq!(ended.accept(10, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "its own front 19 is kept");
+    assert_eq!(ended.accept(19, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
     let mut cut = armed();
-    cut.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    cut.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     cut.halt(10, 20);
-    assert_eq!(cut.accept(19, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "a Stop that cut the repeat leaves [10, 20)");
+    assert_eq!(cut.accept(19, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "a Stop that cut the repeat leaves [10, 20)");
 }
 
 #[test]
 fn rm_16_a_stop_lowers_a_finite_front_to_its_bound() {
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(10, 20);
-    assert_eq!(bookings.accept(19, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the span before the bound is kept");
-    assert_eq!(bookings.accept(20, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the span after the bound is not reserved: the Stop cut it");
+    assert_eq!(bookings.accept(19, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the span before the bound is kept");
+    assert_eq!(bookings.accept(20, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the span after the bound is not reserved: the Stop cut it");
 }
 
 #[test]
@@ -809,12 +809,12 @@ fn rm_16_a_stop_keeps_an_uncut_short_head_s_front() {
     for gap in [15, 30] {
         for len in 1..=3 {
             let mut bookings = armed_with(gap);
-            bookings.accept(c - 1, Some(len), 0, ON_TIME, UNHANDED).unwrap();
+            bookings.accept(c - 1, Some(len), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
             bookings.halt(c, c + 5);
             for k in c + 3..c + 3 + gap {
-                assert_eq!(bookings.accept(k, Some(3), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "gap {gap}, len {len}: {k} is inside the head's span");
+                assert_eq!(bookings.accept(k, Some(3), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "gap {gap}, len {len}: {k} is inside the head's span");
             }
-            assert_eq!(bookings.accept(c + 3 + gap, Some(3), 0, ON_TIME, UNHANDED), Ok(()), "gap {gap}, len {len}: c + 3 + gap is the head's own front, not the bound c + 5");
+            assert_eq!(bookings.accept(c + 3 + gap, Some(3), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "gap {gap}, len {len}: c + 3 + gap is the head's own front, not the bound c + 5");
         }
     }
 }
@@ -826,15 +826,15 @@ fn rm_16_a_stop_that_cuts_a_short_head_adds_its_front_to_the_region() {
     let c = 100;
     for gap in [15, 30] {
         let mut bookings = armed_with(gap);
-        bookings.accept(c - 1, Some(1), 0, ON_TIME, UNHANDED).unwrap();
+        bookings.accept(c - 1, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
         bookings.halt(c - 1, c + 5);
         for k in c - 1..c + 5 {
-            assert_eq!(bookings.accept(k, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "gap {gap}: {k} is inside the dropped head's region");
+            assert_eq!(bookings.accept(k, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "gap {gap}: {k} is inside the dropped head's region");
         }
         for k in c + 5..c + 3 + gap {
-            assert_eq!(bookings.accept(k, Some(3), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "gap {gap}: {k} is inside the region, not only before the bound");
+            assert_eq!(bookings.accept(k, Some(3), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "gap {gap}: {k} is inside the region, not only before the bound");
         }
-        assert_eq!(bookings.accept(c + 3 + gap, Some(3), 0, ON_TIME, UNHANDED), Ok(()), "gap {gap}: the dropped head's own front");
+        assert_eq!(bookings.accept(c + 3 + gap, Some(3), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "gap {gap}: the dropped head's own front");
     }
 }
 
@@ -843,20 +843,20 @@ fn rm_16_a_stop_inside_a_32_sample_head_keeps_its_front() {
     // Sequence 5c (F1, Sol's counterexample): a closed head of 32 starts at 100 and the Stop at 101 (bound 106) keeps it: its payload was handed as
     // one send, so its front is 147, not the bound.
     let mut bookings = armed();
-    bookings.accept(100, Some(32), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(32), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(101, 106);
-    assert_eq!(bookings.accept(106, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "106 is inside the kept head's front 147");
-    assert_eq!(bookings.accept(147, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the kept head's own front");
+    assert_eq!(bookings.accept(106, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "106 is inside the kept head's front 147");
+    assert_eq!(bookings.accept(147, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the kept head's own front");
 }
 
 #[test]
 fn rm_16_a_stop_caps_a_33_sample_head_at_the_bound() {
     // The length bound of a closed short head (m3): a head of 33 is not one, so the Stop caps its front (35) at its bound 20.
     let mut bookings = armed();
-    bookings.accept(0, Some(33), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(33), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(1, 20);
-    assert_eq!(bookings.accept(19, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the span before the bound is kept");
-    assert_eq!(bookings.accept(20, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "capped at the bound, not its own front 35");
+    assert_eq!(bookings.accept(19, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the span before the bound is kept");
+    assert_eq!(bookings.accept(20, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "capped at the bound, not its own front 35");
 }
 
 #[test]
@@ -865,15 +865,15 @@ fn rm_16_a_stop_keeps_a_short_head_s_front_with_joined_pieces() {
     // head at its end plus the gap, 165. C(150, 4) starts above the Stop's handed bound (141), so the owner has not handed it and the region
     // ends at B's own front, 165, not C's 169. The Stop at 141 does not cap it at 146.
     let mut bookings = armed();
-    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(150, Some(4), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(150, Some(4), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.drop_piece(100, Some(40));
     bookings.halt(141, 146);
-    assert_eq!(bookings.accept(145, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the span before the bound is kept");
-    assert_eq!(bookings.accept(146, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "not capped at the bound: the head keeps its front 165");
-    assert_eq!(bookings.accept(164, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the span up to B's own front is kept");
-    assert_eq!(bookings.accept(165, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "C, joined behind B and above the handed bound, does not extend it to 169");
+    assert_eq!(bookings.accept(145, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the span before the bound is kept");
+    assert_eq!(bookings.accept(146, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "not capped at the bound: the head keeps its front 165");
+    assert_eq!(bookings.accept(164, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the span up to B's own front is kept");
+    assert_eq!(bookings.accept(165, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "C, joined behind B and above the handed bound, does not extend it to 169");
 }
 
 #[test]
@@ -882,12 +882,12 @@ fn rm_16_a_stop_keeps_a_short_head_s_own_front_past_its_joined_pieces() {
     // a standalone closed short burst fronting at 40 015 (its end plus the gap, 15 samples at 1 MS/s, UR-22), and C fronts at 40 019. A Stop at 30 000 with bound 40 003
     // cancels B and C: the region reaches their front, so D(40 003, 40) received after the Stop is refused at receipt.
     let mut bookings = armed();
-    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(40000, Some(4), 30000, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(40000, Some(4), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.drop_piece(39950, Some(40));
     bookings.halt(30000, 40003);
-    assert_eq!(bookings.accept(40003, Some(40), 30000, ON_TIME, UNHANDED), Err(Overlap::Booking), "B's own front 40 015 is inside the region the Stop kept");
+    assert_eq!(bookings.accept(40003, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "B's own front 40 015 is inside the region the Stop kept");
 }
 
 #[test]
@@ -896,14 +896,14 @@ fn rm_16_a_stop_cutting_a_dropped_short_head_stops_at_its_own_front_not_a_long_p
     // whose front is 140 004. The owner sends B standalone, fronting at 40 015, and C is late at dispatch. A Stop at 30 000 with bound 40 005
     // cancels B and C: the region ends at B's own front, so a booking inside it is refused and one after it is admitted as asked.
     let mut bookings = armed();
-    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(40000, Some(100_000), 30000, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(40000, Some(100_000), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.drop_piece(39950, Some(40));
     bookings.halt(30000, 40005);
-    assert_eq!(bookings.accept(40014, Some(40), 30000, ON_TIME, UNHANDED), Err(Overlap::Booking), "inside B's own front 40 015");
-    assert_eq!(bookings.accept(40015, Some(40), 30000, ON_TIME, UNHANDED), Ok(()), "B's own front ends the region");
-    assert_eq!(bookings.accept(50000, Some(40), 30000, ON_TIME, UNHANDED), Ok(()), "C's front 140 004 does not hold the stream");
+    assert_eq!(bookings.accept(40014, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "inside B's own front 40 015");
+    assert_eq!(bookings.accept(40015, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "B's own front ends the region");
+    assert_eq!(bookings.accept(50000, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "C's front 140 004 does not hold the stream");
 }
 
 #[test]
@@ -911,13 +911,13 @@ fn rm_16_a_stop_keeping_a_short_head_keeps_its_own_front_not_a_long_piece() {
     // Sol fix round, item 1: the sequence of the test above, with a Stop at 39 995. B started before it and is kept, and the owner is idle
     // from B's front 40 010: a booking inside it is refused, and one at 50 000 is admitted as asked.
     let mut bookings = armed();
-    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(40000, Some(100_000), 30000, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(40000, Some(100_000), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.drop_piece(39950, Some(40));
     bookings.halt(39995, 40003);
-    assert_eq!(bookings.accept(40005, Some(40), 30000, ON_TIME, UNHANDED), Err(Overlap::Booking), "inside B's own front 40 010, kept");
-    assert_eq!(bookings.accept(50000, Some(40), 30000, ON_TIME, UNHANDED), Ok(()), "C's front 140 002 does not hold the kept head");
+    assert_eq!(bookings.accept(40005, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "inside B's own front 40 010, kept");
+    assert_eq!(bookings.accept(50000, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "C's front 140 002 does not hold the kept head");
 }
 
 #[test]
@@ -925,13 +925,13 @@ fn rm_16_a_long_piece_handed_before_the_bound_does_not_extend_a_short_head() {
     // Sol fix round, item 1: the sequence of the dropped case, with a Stop at 30 000 and bound 40 012, so C(40 000, 100 000) starts below
     // the handed cursor (40 007). C is longer than a closed burst, so it is not a standalone short piece: the region ends at B's own front.
     let mut bookings = armed();
-    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(40000, Some(100_000), 30000, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(40000, Some(100_000), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.drop_piece(39950, Some(40));
     bookings.halt(30000, 40012);
-    assert_eq!(bookings.accept(40014, Some(1), 30000, ON_TIME, UNHANDED), Err(Overlap::Booking), "inside B's own front 40 015");
-    assert_eq!(bookings.accept(40015, Some(40), 30000, ON_TIME, UNHANDED), Ok(()), "C does not extend the region to 140 004");
+    assert_eq!(bookings.accept(40014, Some(1), 30000, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "inside B's own front 40 015");
+    assert_eq!(bookings.accept(40015, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "C does not extend the region to 140 004");
 }
 
 #[test]
@@ -940,11 +940,11 @@ fn rm_16_a_stop_caps_a_33_sample_head_with_a_short_piece_at_the_bound() {
     // chain's front is 41 (its joined end 37 plus four) and the piece's own front 52 (33 + 4 + the gap 15), which starts below the handed
     // cursor 35 (the bound 40 less five): the front is capped at 40. Counted as a short head the chain would keep 41.
     let mut bookings = armed();
-    bookings.accept(0, Some(33), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(33, Some(4), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(33), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(33, Some(4), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(1, 40);
-    assert_eq!(bookings.accept(39, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the span before the bound is kept");
-    assert_eq!(bookings.accept(40, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "capped at the bound, not the joined end's front 41 or the short piece's 52");
+    assert_eq!(bookings.accept(39, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the span before the bound is kept");
+    assert_eq!(bookings.accept(40, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "capped at the bound, not the joined end's front 41 or the short piece's 52");
 }
 
 #[test]
@@ -978,7 +978,7 @@ fn rm_37_a_switch_taken_at_the_abandoned_cursor_is_cancelled() {
     // S4 (Opus re-check): the owner takes the switch at boundary 100, and the repeat is abandoned at the same handed cursor. The new
     // waveform never starts, so the switch is cancelled, not applied.
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(bookings.switch(ActionId(2), 100, 10, true, Carried::Sent).is_ok());
     assert_eq!(bookings.abandon(100, 100, 105 * 200), [Settled { id: ActionId(2), outcome: SwitchOutcome::Cancelled, boundary: 100 }]);
     assert_eq!(settled(&mut bookings), [(ActionId(2), SwitchOutcome::Cancelled)]);
@@ -987,21 +987,21 @@ fn rm_37_a_switch_taken_at_the_abandoned_cursor_is_cancelled() {
 #[test]
 fn rm_16_switch_pending_until_the_boundary_is_reached() {
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(bookings.switch(ActionId(2), 100, 10, true, Carried::Sent).is_ok());
     assert!(bookings.switch(ActionId(3), 200, 99, true, Carried::Sent).is_err(), "pending before its boundary: a second switch is refused");
     bookings.advance(99);
     assert_eq!(settled(&mut bookings), [], "not applied before its boundary");
     bookings.advance(100);
     assert_eq!(settled(&mut bookings), [(ActionId(2), SwitchOutcome::Applied)], "applied at its boundary");
-    assert_eq!(bookings.accept(100, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the new repeat holds its boundary");
-    assert_eq!(bookings.accept(-20, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the old repeat ends at the boundary; its front is -6, before it");
+    assert_eq!(bookings.accept(100, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the new repeat holds its boundary");
+    assert_eq!(bookings.accept(-20, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the old repeat ends at the boundary; its front is -6, before it");
 }
 
 #[test]
 fn rm_16_advance_runs_inside_every_call() {
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(bookings.switch(ActionId(2), 100, 10, true, Carried::Sent).is_ok());
     bookings.prune(101);
     assert_eq!(settled(&mut bookings), [(ActionId(2), SwitchOutcome::Applied)], "a receipt at 101 applies the switch due at 100");
@@ -1010,7 +1010,7 @@ fn rm_16_advance_runs_inside_every_call() {
     assert_eq!(settled(&mut bookings), [(ActionId(3), SwitchOutcome::Cancelled)], "a Stop before its boundary cancels it");
 
     let mut direct = armed();
-    direct.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    direct.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(direct.switch(ActionId(2), 100, 10, true, Carried::Sent).is_ok());
     assert!(direct.switch(ActionId(3), 200, 101, true, Carried::Sent).is_ok(), "the switch itself applies the first switch due at 100");
     assert_eq!(settled(&mut direct), [(ActionId(2), SwitchOutcome::Applied)]);
@@ -1019,35 +1019,35 @@ fn rm_16_advance_runs_inside_every_call() {
 #[test]
 fn rm_16_a_stop_after_a_boundary_cuts_the_new_repeat_at_its_bound() {
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(bookings.switch(ActionId(2), 100, 10, true, Carried::Sent).is_ok());
     bookings.halt(150, 160);
     assert_eq!(settled(&mut bookings), [(ActionId(2), SwitchOutcome::Applied)], "a switch whose boundary the Stop has passed is applied");
-    assert_eq!(bookings.accept(159, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the new repeat holds up to the bound");
-    assert_eq!(bookings.accept(160, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "and no further");
+    assert_eq!(bookings.accept(159, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the new repeat holds up to the bound");
+    assert_eq!(bookings.accept(160, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "and no further");
 }
 
 #[test]
 fn rm_16_switch_refused_unless_a_repeat_is_playing() {
     let mut finite = armed();
-    finite.accept(0, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    finite.accept(0, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(finite.switch(ActionId(2), 100, 5, true, Carried::Sent).is_err(), "a finite burst");
     let mut booked = armed();
-    booked.accept(50, None, 0, ON_TIME, UNHANDED).unwrap();
+    booked.accept(50, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(booked.switch(ActionId(2), 100, 10, true, Carried::Sent).is_err(), "a repeat booked but not started");
     let mut stopped = armed();
-    stopped.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    stopped.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     stopped.halt(20, 30);
     assert!(stopped.switch(ActionId(2), 100, 25, true, Carried::Sent).is_err(), "a stopped repeat");
     let mut playing = armed();
-    playing.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    playing.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert!(playing.switch(ActionId(2), 100, 0, true, Carried::Sent).is_ok(), "a repeat that has started");
 }
 
 /// What both Providers do for an untimed booking: place it, then accept it at the placed start.
 fn book_untimed(bookings: &mut Bookings, at: i64, ordinary: i64, len: Option<i64>, now: i64) -> Result<i64, Overlap> {
     let start = bookings.place_untimed(at, ordinary, len, now, ON_TIME, UNHANDED).ok_or(Overlap::Booking)?;
-    bookings.accept(start, len, now, ON_TIME, UNHANDED)?;
+    bookings.accept(start, len, now, ON_TIME, UNHANDED, Receipt::input())?;
     Ok(start)
 }
 
@@ -1055,17 +1055,17 @@ fn book_untimed(bookings: &mut Bookings, at: i64, ordinary: i64, len: Option<i64
 fn rm_15_an_untimed_booking_is_placed_after_the_booking_it_meets() {
     // Sequence 3: B (len 10) at 100 is accepted, its front 125; an untimed A whose earliest start is 103 queues behind it, at 125.
     let mut bookings = armed();
-    bookings.accept(100, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(book_untimed(&mut bookings, 103, 0, Some(10), 0), Ok(125));
-    assert_eq!(bookings.accept(125, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the untimed booking is accepted at 125");
-    assert_eq!(bookings.accept(110, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "B's span reaches 125");
+    assert_eq!(bookings.accept(125, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the untimed booking is accepted at 125");
+    assert_eq!(bookings.accept(110, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "B's span reaches 125");
 }
 
 #[test]
 fn rm_15_place_tests_the_full_front() {
     // A candidate of len 40 at 100 has front 144, which a booking at 120 (front 145) meets though 100 is free: place jumps past its front, 145.
     let mut bookings = armed();
-    bookings.accept(120, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(120, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(bookings.first_free(100, true, 0, ON_TIME, UNHANDED), Some(100));
     assert_eq!(bookings.place(100, Some(40), 0, ON_TIME, UNHANDED), Some(145));
 }
@@ -1075,24 +1075,24 @@ fn rm_15_an_untimed_booking_meeting_a_booking_beyond_the_horizon_is_placed_after
     // Re-check (a): B (10 samples, front 145) at 120 is beyond the hand-over horizon (110), so first_free passes 100; A (30 samples) at 100 has
     // front 145, which B's region meets. place moves A to B's front, 145; accepted at 100 it would be refused.
     let mut bookings = armed();
-    bookings.accept(120, Some(10), 0, ON_TIME, 110).unwrap();
+    bookings.accept(120, Some(10), 0, ON_TIME, 110, Receipt::input()).unwrap();
     assert_eq!(bookings.first_free(100, true, 0, ON_TIME, 110), Some(100));
     assert_eq!(bookings.place_untimed(100, 100, Some(30), 0, ON_TIME, 110), Some(145));
-    assert_eq!(bookings.clone().accept(100, Some(30), 0, ON_TIME, 110), Err(Overlap::Booking));
-    assert_eq!(bookings.accept(131, Some(30), 0, ON_TIME, 110), Err(Overlap::Booking), "131 is inside B's span");
-    assert_eq!(bookings.accept(145, Some(30), 0, ON_TIME, 110), Ok(()));
+    assert_eq!(bookings.clone().accept(100, Some(30), 0, ON_TIME, 110, Receipt::input()), Err(Overlap::Booking));
+    assert_eq!(bookings.accept(131, Some(30), 0, ON_TIME, 110, Receipt::input()), Err(Overlap::Booking), "131 is inside B's span");
+    assert_eq!(bookings.accept(145, Some(30), 0, ON_TIME, 110, Receipt::input()), Ok(()));
 }
 
 #[test]
 fn rm_16_untimed_booking_skips_the_stop_region() {
     // Shape 1: a repeat at 0 cut by a Stop at 10 with bound 20 keeps [0, 20); an untimed repeat at 12 starts at 20.
     let mut repeat = armed();
-    repeat.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    repeat.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     repeat.halt(10, 20);
     assert_eq!(book_untimed(&mut repeat, 12, 12, None, 12), Ok(20));
     // Shape 2: a repeat at 15, cancelled by the Stop, adds the region [10, 20); an untimed burst at 12 starts at 20 (first_free sees it too).
     let mut region = armed();
-    region.accept(15, None, 0, ON_TIME, UNHANDED).unwrap();
+    region.accept(15, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     region.halt(10, 20);
     assert_eq!(region.first_free(12, false, 12, ON_TIME, UNHANDED), Some(20));
     assert_eq!(book_untimed(&mut region, 12, 12, Some(5), 12), Ok(20));
@@ -1101,7 +1101,7 @@ fn rm_16_untimed_booking_skips_the_stop_region() {
 #[test]
 fn rm_15_an_untimed_repeat_on_a_playing_repeat_is_refused() {
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(book_untimed(&mut bookings, 5, 5, None, 5), Err(Overlap::Booking));
 }
 
@@ -1109,7 +1109,7 @@ fn rm_15_an_untimed_repeat_on_a_playing_repeat_is_refused() {
 fn rm_15_an_untimed_repeat_meeting_a_later_booking_starts_after_it() {
     // Re-check (b): a repeat from 50 would meet the booking at 100 (front 125), so it starts at 125, after that booking.
     let mut bookings = armed();
-    bookings.accept(100, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(book_untimed(&mut bookings, 50, 50, None, 0), Ok(125));
 }
 
@@ -1118,12 +1118,12 @@ fn rm_15_an_untimed_booking_after_a_padded_head_is_placed_at_end_plus_gap() {
     // Sequence 3: a head of 1 or 3 samples at 0 is padded to four and fronts at 19; an untimed burst of 5 samples at 2 is placed at 19.
     for len in [1, 3] {
         let mut bookings = armed();
-        bookings.accept(0, Some(len), 0, ON_TIME, UNHANDED).unwrap();
+        bookings.accept(0, Some(len), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
         assert_eq!(book_untimed(&mut bookings, 2, 2, Some(5), 2), Ok(19), "len {len}: the padded end plus the gap");
     }
     // After a 33-sample head (a held tail, join deadline passed) it is placed at the end plus four.
     let mut long = armed();
-    long.accept(0, Some(33), 0, ON_TIME, UNHANDED).unwrap();
+    long.accept(0, Some(33), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(long.place_untimed(2, 2, Some(5), 0, |_| i64::MIN, UNHANDED), Some(37), "a head of 33 fronts at its end plus four");
 }
 
@@ -1132,7 +1132,7 @@ fn rm_16_an_untimed_booking_meeting_a_stop_region_from_before_the_stop_is_placed
     // Re-check (c): a Stop at 10 with bound 22 cuts the head of 3 at 15, whose own front is 34 (its padded end plus the gap): the region is
     // [10, 34). A burst at 8 of 5 samples has its front (28) in it and is placed at 34.
     let mut bookings = armed();
-    bookings.accept(15, Some(3), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(15, Some(3), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(10, 22);
     assert_eq!(book_untimed(&mut bookings, 8, 8, Some(5), 8), Ok(34));
 }
@@ -1141,7 +1141,7 @@ fn rm_16_an_untimed_booking_meeting_a_stop_region_from_before_the_stop_is_placed
 fn rm_16_a_timed_send_asap_moves_past_only_the_stop_region() {
     // A Stop at 10 with bound 22 cancels the head of 3 at 15, leaving the region [10, 34) (its own front): a timed booking at 12 moves to 34.
     let mut bookings = armed();
-    bookings.accept(15, Some(3), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(15, Some(3), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(10, 22);
     assert_eq!(bookings.region_move(12, Some(5), 0, ON_TIME, UNHANDED), Ok(34));
 }
@@ -1150,18 +1150,18 @@ fn rm_16_a_timed_send_asap_moves_past_only_the_stop_region() {
 fn rm_16_a_timed_send_asap_meeting_a_chain_is_refused() {
     // A chain at 0 of length 4 (front 19) lies over 12, and the region [10, 38) is there too: the booking stays at 12 and accept refuses it.
     let mut bookings = armed();
-    bookings.accept(0, Some(4), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(19, Some(3), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(4), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(19, Some(3), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(10, 25);
     assert_eq!(bookings.region_move(12, Some(5), 0, ON_TIME, UNHANDED), Ok(12));
-    assert_eq!(bookings.accept(12, Some(5), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
+    assert_eq!(bookings.accept(12, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
 }
 
 #[test]
 fn rm_16_a_moved_untimed_head_does_not_block_itself() {
     // At dispatch the head of 40 samples at 100 is moved to 100: its own span is removed before placing it.
     let mut bookings = armed();
-    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(bookings.move_untimed(100, 100, Some(40)), Some(100));
     assert_eq!(bookings.move_untimed(100, 110, Some(40)), Some(110), "the head's old span is gone, so it moves to 110");
 }
@@ -1171,8 +1171,8 @@ fn rm_16_a_moved_untimed_head_goes_after_its_joined_pieces() {
     // Head H (40 at 100) with a joined piece P (10 at 140, joined front 152). Once H leaves, P is the only piece and at most 32
     // samples, so it is closed at its standalone front (165, S2): H, moved to a bound of 120, lands after that.
     let mut bookings = armed();
-    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
-    bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(bookings.move_untimed(100, 120, Some(40)), Some(165));
 }
 
@@ -1183,7 +1183,7 @@ fn rm_15_a_front_past_the_clock_is_refused_without_a_panic_or_a_change() {
     let mut bookings = armed();
     assert_eq!(bookings.place(near, Some(40), 0, ON_TIME, UNHANDED), None);
     assert_eq!(bookings.region_move(near, Some(40), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
-    bookings.accept(10, Some(5), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(10, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     let before = bookings.clone();
     assert_eq!(bookings.move_untimed(10, near, Some(40)), None);
     assert_eq!(bookings.move_start(10, near, Some(40)), Err(Overlap::Booking));
@@ -1194,7 +1194,7 @@ fn rm_15_a_front_past_the_clock_is_refused_without_a_panic_or_a_change() {
 fn rm_15_place_moves_a_booking_past_a_later_booking_its_region_meets() {
     // A late SendAsap is placed with place: a candidate of 20 at 90 meets the booking at 100 (front 144) and moves to 144.
     let mut bookings = armed();
-    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(bookings.place(90, Some(20), 0, ON_TIME, UNHANDED), Some(144));
 }
 
@@ -1202,7 +1202,7 @@ fn rm_15_place_moves_a_booking_past_a_later_booking_its_region_meets() {
 fn rm_15_place_honours_a_join_point() {
     // A chain of 40 at 0 (joinable, end 40) takes a booking of 5 at 40: the join is not a conflict, so place keeps 40.
     let mut bookings = armed();
-    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     assert_eq!(bookings.place(40, Some(5), 0, ON_TIME, UNHANDED), Some(40));
 }
 
@@ -1308,28 +1308,28 @@ fn rm_15_closed_short_gap_is_fifteen_microseconds_or_three_samples() {
 #[test]
 fn rm_15_an_unarmed_record_refuses_a_closed_short_head() {
     let mut bookings = Bookings::unarmed();
-    assert_eq!(bookings.accept(0, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "no rate, no guard: a short head is refused, not booked with none");
-    assert_eq!(bookings.accept(0, Some(33), 0, ON_TIME, UNHANDED), Ok(()), "a head of 33 needs no gap");
-    assert_eq!(Bookings::unarmed().accept(100, None, 0, ON_TIME, UNHANDED), Ok(()), "nor does a repeat");
+    assert_eq!(bookings.accept(0, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "no rate, no guard: a short head is refused, not booked with none");
+    assert_eq!(bookings.accept(0, Some(33), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "a head of 33 needs no gap");
+    assert_eq!(Bookings::unarmed().accept(100, None, 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "nor does a repeat");
     bookings.arm(15);
-    assert_eq!(bookings.accept(200, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "armed, the same head is accepted");
+    assert_eq!(bookings.accept(200, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "armed, the same head is accepted");
 }
 
 #[test]
 fn rm_15_arming_again_replaces_the_gap() {
     let mut bookings = armed_with(15);
-    bookings.accept(0, Some(4), 0, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(bookings.accept(18, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "armed at 15: the front is 4 + 15");
+    bookings.accept(0, Some(4), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(bookings.accept(18, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "armed at 15: the front is 4 + 15");
     bookings.prune(19);
     bookings.arm(30);
-    bookings.accept(100, Some(4), 100, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(bookings.accept(133, Some(1), 100, ON_TIME, UNHANDED), Err(Overlap::Booking), "re-armed at 30: the front is 104 + 30");
-    assert_eq!(bookings.accept(134, Some(1), 100, ON_TIME, UNHANDED), Ok(()));
+    bookings.accept(100, Some(4), 100, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(bookings.accept(133, Some(1), 100, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "re-armed at 30: the front is 104 + 30");
+    assert_eq!(bookings.accept(134, Some(1), 100, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
     bookings.prune(135);
     bookings.arm(15);
-    bookings.accept(200, Some(4), 200, ON_TIME, UNHANDED).unwrap();
-    assert_eq!(bookings.accept(218, Some(1), 200, ON_TIME, UNHANDED), Err(Overlap::Booking), "back at 15: the front is 204 + 15");
-    assert_eq!(bookings.accept(219, Some(1), 200, ON_TIME, UNHANDED), Ok(()));
+    bookings.accept(200, Some(4), 200, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(bookings.accept(218, Some(1), 200, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "back at 15: the front is 204 + 15");
+    assert_eq!(bookings.accept(219, Some(1), 200, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
 }
 
 #[test]
@@ -1337,10 +1337,10 @@ fn rm_16_a_dropped_short_head_inside_five_of_the_bound_was_not_handed() {
     // The Stop at 50 has bound 100, so the handed cursor is at most 95: a dropped head starting at 96 was never handed and leaves only
     // [50, 100), not its own front 115 (a bound read as `stop - 3` would call it handed).
     let mut bookings = armed();
-    bookings.accept(96, Some(1), 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(96, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(50, 100);
-    assert_eq!(bookings.accept(99, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "inside the Stop's region");
-    assert_eq!(bookings.accept(100, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the region ends at the bound");
+    assert_eq!(bookings.accept(99, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "inside the Stop's region");
+    assert_eq!(bookings.accept(100, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the region ends at the bound");
 }
 
 #[test]
@@ -1348,10 +1348,10 @@ fn rm_16_a_stop_cutting_a_repeat_fronts_at_the_cursor_plus_five() {
     // Sequence 5: a Stop with no window at cursor c cuts a repeat; its two-zero close ends at c + 2 and the front is c + 5.
     let c = 100;
     let mut bookings = armed();
-    bookings.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.halt(c, stop_sample_with_no_window(c));
-    assert_eq!(bookings.accept(c + 4, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "c + 4 is inside the close and its gap");
-    assert_eq!(bookings.accept(c + 5, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "c + 5 is the front");
+    assert_eq!(bookings.accept(c + 4, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "c + 4 is inside the close and its gap");
+    assert_eq!(bookings.accept(c + 5, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "c + 5 is the front");
 }
 
 /// The Stop bound at sample `c` with no in-flight window, on the identity clock.
@@ -1405,11 +1405,11 @@ fn reach(c: i64) -> (i64, Option<(i64, i64)>) {
 fn txbook_a_repeat_booking_sets_playing_and_a_finite_one_does_not() {
     let mut book = new_book();
     book.record.arm(GAP_1M);
-    book.record.accept(100, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    book.record.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     book.play(false, ActionId(1), 0, 10);
     book.book(pl(7), Some(20_000));
     assert_eq!(book.playing, None, "a finite booking is not a repeat");
-    book.record.accept(400, None, 0, ON_TIME, UNHANDED).unwrap();
+    book.record.accept(400, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     book.play(true, ActionId(1), 0, 10);
     book.book(pl(8), None);
     assert_eq!(book.playing, Some(Playing { started: false, ..PLAYING }), "a repeat becomes the playing one, not started before its first issue");
@@ -1420,9 +1420,9 @@ fn txbook_a_repeat_booking_sets_playing_and_a_finite_one_does_not() {
     mock.play(true, ActionId(1), 0, 10);
     assert_eq!(mock.playing, Some(PLAYING), "a Provider whose repeats start at acceptance");
     let mut manual = armed();
-    manual.accept(100, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    manual.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     manual.book(Some(20_000));
-    manual.accept(400, None, 0, ON_TIME, UNHANDED).unwrap();
+    manual.accept(400, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     manual.book(None);
     manual.book(Some(30_000));
     assert_eq!(book.record, manual, "the record's end is booked with the booking");
@@ -1434,7 +1434,7 @@ fn txbook_a_repeat_booking_sets_playing_and_a_finite_one_does_not() {
 fn txbook_stop_applies_the_record_stop_and_its_region() {
     let mut book = new_book();
     book.record.arm(GAP_1M);
-    book.record.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    book.record.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     book.record.book(None);
     let mut manual = book.record.clone();
     book.stop(reach(20));
@@ -1443,7 +1443,7 @@ fn txbook_stop_applies_the_record_stop_and_its_region() {
     assert_eq!(book.record, manual, "stop is the record's stop and its halt");
     let mut no_region = new_book();
     no_region.record.arm(GAP_1M);
-    no_region.record.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    no_region.record.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     no_region.record.book(None);
     let mut manual = no_region.record.clone();
     no_region.stop((4_000, None));
@@ -1459,7 +1459,7 @@ fn abandon_bound(c: i64) -> i64 {
 /// A repeat R (id 1) at `start`, booked.
 fn repeat_at(start: i64) -> Bookings {
     let mut r = armed();
-    r.accept(start, None, 0, ON_TIME, UNHANDED).unwrap();
+    r.accept(start, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     r.book(None);
     r
 }
@@ -1485,12 +1485,12 @@ fn abandon_rows() -> Vec<(&'static str, Bookings, Vec<i64>)> {
     stopped.stop(1_000);
     stopped.halt(30, 30 + STOP_FRONT);
     let mut finite = armed();
-    finite.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    finite.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     finite.book(Some(8_000));
     let mut before = armed();
-    before.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    before.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     before.book(Some(8_000));
-    before.accept(100, None, 0, ON_TIME, UNHANDED).unwrap();
+    before.accept(100, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     before.book(None);
     vec![
         ("R alone", repeat_at(0), vec![5, 10, 15]),
@@ -1543,14 +1543,14 @@ fn txbook_abandon_keeps_a_later_booking_its_chain_playing_and_busy_end() {
     let b_repeat = Playing { id: ActionId(3), origin: 300, period: 10, started: true };
     for (case, len) in [("B finite", Some(10)), ("B repeat", None)] {
         let mut record = stopped();
-        record.accept(300, len, 0, ON_TIME, UNHANDED).unwrap();
+        record.accept(300, len, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
         record.book(len.map(|len| (300 + len) * 200));
         let playing = if len.is_none() { b_repeat } else { PLAYING };
         let mut book = TxBook { record, playing: Some(playing), ..new_book() };
         book.abandon(true, Some(ActionId(1)), 20, 20, abandon_bound(20), None);
-        assert_eq!(book.record.accept(300, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "{case}: B's chain stays");
-        assert_eq!(book.record.accept(24, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "{case}: R's footprint is [0, 25)");
-        assert_eq!(book.record.clone().accept(25, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "{case}: 25 is free");
+        assert_eq!(book.record.accept(300, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "{case}: B's chain stays");
+        assert_eq!(book.record.accept(24, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "{case}: R's footprint is [0, 25)");
+        assert_eq!(book.record.clone().accept(25, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "{case}: 25 is free");
         match len {
             Some(_) => {
                 assert_eq!(book.record.stageable(310 * 200 - 1), Err(Refusal::TxBusy { until: Until::At(310 * 200) }), "{case}: busy until B's end");
@@ -1581,8 +1581,8 @@ fn txbook_abandon_at_a_switch_boundary_extends_the_old_repeat_to_its_footprint()
     book.abandon(true, Some(ActionId(1)), c, c, abandon_bound(c), None);
     assert_eq!(settled(&mut book.record), [(ActionId(2), SwitchOutcome::Cancelled)]);
     assert_eq!(book.record.region_move(11, Some(100), 0, ON_TIME, UNHANDED), Ok(11), "not moved");
-    assert_eq!(book.record.accept(11, Some(100), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "refused at receipt");
-    assert_eq!(book.record.accept(c + STOP_FRONT, Some(100), 0, ON_TIME, UNHANDED), Ok(()), "the footprint ends at c + 5");
+    assert_eq!(book.record.accept(11, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "refused at receipt");
+    assert_eq!(book.record.accept(c + STOP_FRONT, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the footprint ends at c + 5");
 }
 
 #[test]
@@ -1593,8 +1593,8 @@ fn txbook_abandon_sets_the_repeat_s_front_to_its_footprint_even_when_a_stop_cut_
     record.halt(2, 2 + STOP_FRONT);
     let mut book = TxBook { record, ..new_book() };
     book.abandon(true, Some(ActionId(1)), 10, 10, abandon_bound(10), None);
-    assert_eq!(book.record.accept(10 + STOP_FRONT - 1, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "R holds [0, c + 5)");
-    assert_eq!(book.record.accept(10 + STOP_FRONT, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "the footprint ends at c + 5");
+    assert_eq!(book.record.accept(10 + STOP_FRONT - 1, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "R holds [0, c + 5)");
+    assert_eq!(book.record.accept(10 + STOP_FRONT, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the footprint ends at c + 5");
 }
 
 #[test]
@@ -1602,9 +1602,9 @@ fn txbook_a_finite_abandon_ends_its_chain_and_changes_nothing_else() {
     // P13 (KL-39, RM-15): a finite booking abandoned at its cursor keeps its whole region and ends its chain's join at its end; a switch pending on a
     // repeat behind it is left as it is: the record's other chains, its settled switches and `playing` are unchanged. A repeat's abandon ignores the end.
     let mut record = armed();
-    record.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    record.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     record.book(Some(40 * 200));
-    record.accept(100, None, 0, ON_TIME, UNHANDED).unwrap();
+    record.accept(100, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     record.book(None);
     assert!(record.switch(ActionId(2), 120, 100, true, Carried::Sent).is_ok());
     let mut ended = record.clone();
@@ -1614,8 +1614,8 @@ fn txbook_a_finite_abandon_ends_its_chain_and_changes_nothing_else() {
     book.abandon(false, Some(ActionId(5)), 20, 20, abandon_bound(20), Some(40));
     assert_eq!((&book.record, book.playing), (&ended, Some(PLAYING)));
     assert!(settled(&mut book.record).is_empty());
-    assert_eq!(book.record.accept(40, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "no booking at its end joins it");
-    assert_eq!(book.record.accept(44, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "its footprint ends at its end plus four");
+    assert_eq!(book.record.accept(40, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "no booking at its end joins it");
+    assert_eq!(book.record.accept(44, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "its footprint ends at its end plus four");
     // The Provider passes no end for a lost device: the abandon changes nothing.
     let mut lost = TxBook { record: record.clone(), playing: Some(PLAYING), ..new_book() };
     lost.abandon(false, Some(ActionId(5)), 20, 20, abandon_bound(20), None);
@@ -1628,9 +1628,9 @@ fn txbook_a_finite_abandon_after_a_halt_changes_nothing() {
     // abandon the owner makes before it reads that halt (its send was in flight, or a report came first) leaves the record as the halt left it: a head of
     // 100 and a piece of 10 behind it, a Stop at 50 with the bound 400 keeps the chain's front at the piece's 114.
     let mut record = armed();
-    record.accept(0, Some(100), 0, ON_TIME, UNHANDED).unwrap();
+    record.accept(0, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     record.book(Some(100 * 200));
-    record.accept(100, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+    record.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     record.book(Some(110 * 200));
     record.halt(50, 400);
     assert_eq!(verdicts(&record, 100, 130), " ERR@100 ok@114", "after the Stop: the chain's front is the piece's");
@@ -1646,11 +1646,11 @@ fn txbook_a_finite_abandon_after_a_halt_changes_nothing() {
     assert!(matches!(book.read(), Some(Read::Halt { .. })));
     assert!(!book.list.halted());
     let mut after = TxBook { record: record.clone(), ..new_book() };
-    after.record.accept(500, Some(100), 0, ON_TIME, UNHANDED).unwrap();
+    after.record.accept(500, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     after.record.book(Some(600 * 200));
-    assert_eq!(after.record.clone().accept(600, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "a booking received after the Stop takes a join at its end");
+    assert_eq!(after.record.clone().accept(600, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "a booking received after the Stop takes a join at its end");
     after.abandon(false, Some(ActionId(6)), 520, 520, abandon_bound(520), Some(600));
-    assert_eq!(after.record.clone().accept(600, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "its abandon, with no halt unread, ends its join");
+    assert_eq!(after.record.clone().accept(600, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "its abandon, with no halt unread, ends its join");
     assert_eq!(verdicts(&after.record, 100, 130), " ERR@100 ok@114", "and leaves the chain the Stop ended as it was");
 }
 
@@ -1658,7 +1658,7 @@ fn txbook_a_finite_abandon_after_a_halt_changes_nothing() {
 fn chain_of(pieces: &[(i64, i64)]) -> Bookings {
     let mut record = armed();
     for &(start, len) in pieces {
-        record.accept(start, Some(len), 0, ON_TIME, UNHANDED).unwrap();
+        record.accept(start, Some(len), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
         record.book(Some((start + len) * 200));
     }
     record
@@ -1669,7 +1669,7 @@ fn verdicts(record: &Bookings, from: i64, to: i64) -> String {
     let mut runs = String::new();
     let mut last = None;
     for start in from..=to {
-        let ok = record.clone().accept(start, Some(1), 0, ON_TIME, UNHANDED).is_ok();
+        let ok = record.clone().accept(start, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()).is_ok();
         if last != Some(ok) {
             runs += &format!(" {}@{start}", if ok { "ok" } else { "ERR" });
             last = Some(ok);
@@ -1682,10 +1682,10 @@ fn verdicts(record: &Bookings, from: i64, to: i64) -> String {
 fn n99_p1_an_abandoned_finite_chain_takes_no_join_and_keeps_its_footprint() {
     // A head of 40 abandoned at its end: a booking there no longer joins it (before: accepted), and its footprint is its end plus four (KL-39).
     let mut record = chain_of(&[(0, 40)]);
-    assert!(record.clone().accept(40, Some(10), 0, ON_TIME, UNHANDED).is_ok(), "before: a booking at the end joins");
+    assert!(record.clone().accept(40, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).is_ok(), "before: a booking at the end joins");
     record.end_finite(40);
     assert_eq!(verdicts(&record, 39, 60), " ERR@39 ok@44");
-    assert_eq!(record.clone().accept(40, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
+    assert_eq!(record.clone().accept(40, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
     // A piece joined at 40 and abandoned: the chain keeps both and takes no join at 50.
     let mut record = chain_of(&[(0, 40), (40, 10)]);
     record.end_finite(50);
@@ -1709,18 +1709,18 @@ fn n99_p2_the_pieces_behind_the_abandoned_booking_are_a_chain_of_their_own() {
     // A single long piece behind it is a chain that still takes a join (RM-15: a booking at the end of a chain of more than 32 samples joins it).
     let mut record = chain_of(&[(0, 40), (40, 100)]);
     record.end_finite(40);
-    assert_eq!(record.clone().accept(140, Some(10), 0, ON_TIME, UNHANDED), Ok(()));
+    assert_eq!(record.clone().accept(140, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
     assert_eq!(verdicts(&record, 40, 150), " ERR@40 ok@140 ERR@141 ok@144", "the long piece joins at its start 140 and fronts at 144");
     // A single short piece behind it is closed at its standalone front: 50 + 15.
     let mut record = chain_of(&[(0, 40), (40, 10)]);
     record.end_finite(40);
     assert_eq!(verdicts(&record, 40, 80), " ERR@40 ok@65");
-    assert_eq!(record.clone().accept(50, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "no booking at its end joins it");
+    assert_eq!(record.clone().accept(50, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "no booking at its end joins it");
     // The abandoned piece in the middle: the long piece behind it still takes a join, the pieces before it keep the chain.
     let mut record = chain_of(&[(0, 40), (40, 10), (50, 100)]);
     record.end_finite(50);
-    assert_eq!(record.clone().accept(150, Some(10), 0, ON_TIME, UNHANDED), Ok(()));
-    assert_eq!(record.clone().accept(50, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
+    assert_eq!(record.clone().accept(150, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
+    assert_eq!(record.clone().accept(50, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
 }
 
 #[test]
@@ -1746,7 +1746,11 @@ fn n99_p4_a_head_that_leaves_and_an_abandoned_one_leave_the_same_chain_behind_th
         let mut abandoned = chain_of(&pieces);
         abandoned.end_finite(40);
         assert_eq!(verdicts(&left, 44, 200), verdicts(&abandoned, 44, 200), "{pieces:?}");
-        assert_eq!(left.clone().accept(150, Some(10), 0, ON_TIME, UNHANDED), abandoned.clone().accept(150, Some(10), 0, ON_TIME, UNHANDED), "{pieces:?}: a join at 150");
+        assert_eq!(
+            left.clone().accept(150, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()),
+            abandoned.clone().accept(150, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()),
+            "{pieces:?}: a join at 150"
+        );
     }
 }
 
@@ -1757,8 +1761,8 @@ fn n99_p5_a_receipt_s_prune_does_not_hide_the_abandoned_booking_s_chain() {
     record.prune(12_001);
     record.end_finite(12_000);
     assert_eq!(verdicts(&record, 11_990, 14_040), " ERR@11990 ok@14025");
-    assert_eq!(record.clone().accept(14_010, Some(4), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "C is not continued");
-    assert_eq!(record.clone().accept(12_000, Some(4), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
+    assert_eq!(record.clone().accept(14_010, Some(4), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "C is not continued");
+    assert_eq!(record.clone().accept(12_000, Some(4), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
 }
 
 #[test]
@@ -1767,12 +1771,12 @@ fn n99_p6_a_chain_a_stop_cut_is_not_the_abandoned_booking_s_chain() {
     // 220 from 80, received after the Stop, ends at 300 too: its abandon ends its own chain, and the stale one is not touched.
     let mut record = chain_of(&[(0, 100), (100, 100), (200, 100)]);
     record.halt(50, 70);
-    record.accept(80, Some(220), 0, ON_TIME, UNHANDED).unwrap();
+    record.accept(80, Some(220), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     record.book(Some(300 * 200));
-    assert_eq!(record.clone().accept(300, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "before the abandon the booking's chain takes a join");
+    assert_eq!(record.clone().accept(300, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "before the abandon the booking's chain takes a join");
     let mut ended = record.clone();
     ended.end_finite(300);
-    assert_eq!(ended.clone().accept(300, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the booking's chain takes no join");
+    assert_eq!(ended.clone().accept(300, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the booking's chain takes no join");
     assert_eq!(verdicts(&ended, 0, 79), verdicts(&record, 0, 79), "the stale chain is as it was");
 }
 
@@ -1780,12 +1784,12 @@ fn n99_p6_a_chain_a_stop_cut_is_not_the_abandoned_booking_s_chain() {
 fn n99_p7_a_booking_before_the_abandoned_one_does_not_hold_its_chain() {
     // A chain booked at 5 000 before the abandoned one: the abandon of the booking ending at 40 does not touch it.
     let mut record = chain_of(&[(5_000, 100)]);
-    record.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    record.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     record.book(Some(40 * 200));
     let mut ended = record.clone();
     ended.end_finite(40);
-    assert_eq!(ended.clone().accept(5_100, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "the chain at 5 000 still takes its join");
-    assert_eq!(ended.clone().accept(40, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
+    assert_eq!(ended.clone().accept(5_100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the chain at 5 000 still takes its join");
+    assert_eq!(ended.clone().accept(40, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking));
     assert_eq!(verdicts(&ended, 44, 4_900), " ok@44", "nothing between the two chains is held: the abandon split no chain at 40");
 }
 
@@ -1798,7 +1802,7 @@ fn n99_p8_successive_abandons_leave_each_footprint_and_the_last_piece_alone_move
     record.end_finite(40);
     record.end_finite(140);
     assert_eq!(verdicts(&record, 0, 200), " ERR@0 ok@165", "A's and B's footprints end at 44 and 144; C's own front is 140 + 10 + 15");
-    assert_eq!(record.clone().accept(140, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "no booking at B's end joins it");
+    assert_eq!(record.clone().accept(140, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "no booking at B's end joins it");
     let mut dropped = record.clone();
     dropped.drop_piece(140, Some(10));
     assert_eq!(verdicts(&dropped, 0, 200), " ERR@0 ok@144", "C leaves; A's and B's footprints stay");
@@ -1833,25 +1837,25 @@ fn txbook_halt_cancels_an_open_booking_that_issued_nothing_and_keeps_one_that_di
 fn txbook_dispatched_verdicts_equal_the_record_calls() {
     let mut base = armed();
     for (at, len) in [(100, Some(10)), (130, Some(10)), (400, None)] {
-        base.accept(at, len, 0, ON_TIME, UNHANDED).unwrap();
+        base.accept(at, len, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
         base.book(len.map(|len| (at + len) * 200));
     }
     // A move that fits, untimed and timed; and a refused move, which drops the piece.
     let mut book = TxBook { record: base.clone(), ..new_book() };
     let mut manual = base.clone();
-    assert_eq!(book.move_untimed(None, 130, 160, Some(10)), manual.move_untimed(130, 160, Some(10)));
+    assert_eq!(book.move_untimed(None, 130, 160, Some(10), None), manual.move_untimed(130, 160, Some(10)));
     assert_eq!(book.record, manual, "untimed move");
-    assert_eq!(book.move_start(None, 130, 104, Some(10)).is_ok(), manual.move_start(130, 104, Some(10)).is_ok(), "the first move");
+    assert_eq!(book.move_start(None, 130, 104, Some(10), None).is_ok(), manual.move_start(130, 104, Some(10)).is_ok(), "the first move");
     let mut book = TxBook { record: base.clone(), ..new_book() };
     let mut manual = base.clone();
-    assert_eq!(book.move_start(None, 130, 170, Some(10)), manual.move_start(130, 170, Some(10)));
+    assert_eq!(book.move_start(None, 130, 170, Some(10), None), manual.move_start(130, 170, Some(10)));
     assert_eq!(book.record, manual, "timed move");
     let mut book = TxBook { record: base.clone(), ..new_book() };
     let mut manual = base.clone();
     let refused = manual.move_start(130, 105, Some(10));
     assert!(refused.is_err());
     manual.drop_piece(130, Some(10));
-    assert_eq!(book.move_start(None, 130, 105, Some(10)), refused);
+    assert_eq!(book.move_start(None, 130, 105, Some(10), None), refused);
     assert_eq!(book.record, manual, "a refused move drops the piece");
     // Drop: the piece leaves the record (no switch waits on a repeat dropped at dispatch: UR-38).
     let mut book = TxBook { record: base.clone(), ..new_book() };
@@ -1864,7 +1868,7 @@ fn txbook_dispatched_verdicts_equal_the_record_calls() {
 /// A book whose record holds a repeat with a pending switch, `playing` set, and booking 7 open at sample 100.
 fn open_book() -> TxBook<Pl> {
     let mut record = armed();
-    record.accept(0, None, 0, ON_TIME, UNHANDED).unwrap();
+    record.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     record.book(None);
     record.switch(ActionId(2), 10, 0, true, Carried::Sent).unwrap();
     let mut book = TxBook { record, playing: Some(PLAYING), ..new_book() };
@@ -1938,8 +1942,8 @@ fn txbook_issue_reopen_with_a_configure_in_flight_panics() {
 fn txbook_complete_configure_twice_panics() {
     let mut book = busy_book();
     let id = book.issue_configure(300, Some(10));
-    book.complete_configure(id, true);
-    book.complete_configure(id, true);
+    book.complete_configure(id, true, false);
+    book.complete_configure(id, true, false);
 }
 
 #[test]
@@ -1947,7 +1951,7 @@ fn txbook_complete_configure_twice_panics() {
 fn txbook_complete_configure_with_a_send_in_flight_panics() {
     let mut book = busy_book();
     let id = book.issue(SEND);
-    book.complete_configure(id, true);
+    book.complete_configure(id, true, false);
 }
 
 #[test]
@@ -2002,7 +2006,7 @@ fn txbook_a_completion_names_the_operation_in_flight() {
             "Configure",
             |book| book.issue_configure(300, Some(10)),
             |book, id, harmful| {
-                book.complete_configure(id, !harmful);
+                book.complete_configure(id, !harmful, false);
             },
         ),
         (
@@ -2050,7 +2054,7 @@ fn txbook_configured_changes_nothing_and_refused_takes_the_booking_and_its_regio
     let base = || {
         let mut book = new_book();
         book.record.arm(GAP_1M);
-        book.record.accept(100, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+        book.record.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
         book.record.book(Some(110 * 200));
         book.list.held.insert(100, pl(1));
         book
@@ -2058,32 +2062,32 @@ fn txbook_configured_changes_nothing_and_refused_takes_the_booking_and_its_regio
     let mut book = base();
     let before = shape(&book);
     let id = book.issue_configure(100, Some(10));
-    assert_eq!(book.complete_configure(id, true), None);
+    assert_eq!(book.complete_configure(id, true, false), None);
     assert_eq!(shape(&book), before, "configured");
 
     let mut book = base();
     let mut manual = book.record.clone();
     manual.drop_piece(100, Some(10));
     let id = book.issue_configure(100, Some(10));
-    assert_eq!(book.complete_configure(id, false), Some(pl(1)));
+    assert_eq!(book.complete_configure(id, false, false), Some(pl(1)));
     assert!(book.list.held.is_empty());
     assert_eq!(book.record, manual, "(a) the refused configure's region is gone");
-    assert_eq!(book.record.accept(100, Some(10), 0, ON_TIME, UNHANDED), Ok(()), "W6: the region is free");
+    assert_eq!(book.record.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "W6: the region is free");
 
     for (case, stop_at, y_at) in [("(b) a Stop at or before X, Y after it", 100, Some(100 + STOP_FRONT)), ("(c) a Stop inside X", 105, None)] {
         let mut book = base();
         book.stop(reach(stop_at));
         if let Some(y_at) = y_at {
-            book.record.accept(y_at, Some(10), 0, ON_TIME, UNHANDED).unwrap();
+            book.record.accept(y_at, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
             book.record.book(Some((y_at + 10) * 200));
         }
         let mut manual = book.record.clone();
         manual.drop_piece(100, Some(10));
         let id = book.issue_configure(100, Some(10));
-        book.complete_configure(id, false);
+        book.complete_configure(id, false, false);
         assert_eq!(book.record, manual, "{case}");
         if let Some(y_at) = y_at {
-            assert_eq!(book.record.accept(y_at, Some(10), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "{case}: Y's chain survives");
+            assert_eq!(book.record.accept(y_at, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "{case}: Y's chain survives");
         }
     }
 }
@@ -2233,7 +2237,7 @@ fn txbook_a_refused_switch_changes_nothing() {
     let mut stopped = repeat_at(0);
     stopped.halt(20, 25);
     let mut finite = armed();
-    finite.accept(0, Some(40), 0, ON_TIME, UNHANDED).unwrap();
+    finite.accept(0, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     let mut pending = playing_book(true);
     pending.receive_switch(ActionId(2), 10, 0, 15, false, 0).unwrap();
     let cases = [
@@ -2305,19 +2309,19 @@ fn txbook_cancel_switch_removes_its_payload_from_held_and_unread_and_clears_play
 fn txbook_dispatched_move_moves_the_playing_origin_of_that_repeat_only() {
     // P20 (#88): a repeat moved at dispatch repeats from its new start; a move of another booking, or a refused move, leaves the grid.
     let mut base = armed();
-    base.accept(100, Some(10), 0, ON_TIME, UNHANDED).unwrap();
-    base.accept(400, None, 0, ON_TIME, UNHANDED).unwrap();
+    base.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    base.accept(400, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     let r = Playing { id: ActionId(3), origin: 400, period: 10, started: false };
     let mut book = TxBook { record: base.clone(), playing: Some(r), ..new_book() };
-    assert_eq!(book.move_start(Some(ActionId(1)), 100, 130, Some(10)), Ok(()));
+    assert_eq!(book.move_start(Some(ActionId(1)), 100, 130, Some(10), None), Ok(()));
     assert_eq!(book.playing, Some(r), "another booking moved");
-    assert!(book.move_start(Some(ActionId(3)), 400, 105, None).is_err());
+    assert!(book.move_start(Some(ActionId(3)), 400, 105, None, None).is_err());
     assert_eq!(book.playing, Some(r), "a refused move");
     let mut book = TxBook { record: base.clone(), playing: Some(r), ..new_book() };
-    assert_eq!(book.move_start(Some(ActionId(3)), 400, 455, None), Ok(()));
+    assert_eq!(book.move_start(Some(ActionId(3)), 400, 455, None, None), Ok(()));
     assert_eq!(book.playing, Some(Playing { origin: 455, ..r }), "a timed move");
     let mut book = TxBook { record: base, playing: Some(r), ..new_book() };
-    assert_eq!(book.move_untimed(Some(ActionId(3)), 400, 461, None), Some(461));
+    assert_eq!(book.move_untimed(Some(ActionId(3)), 400, 461, None, None), Some(461));
     assert_eq!(book.playing, Some(Playing { origin: 461, ..r }), "an untimed move");
 }
 
@@ -2680,8 +2684,8 @@ fn c2_record_a_second_halt_keeps_the_first_bound() {
     record.halt(120, 170);
     record.carried(ActionId(2), Carried::Sent);
     assert_eq!(settled(&mut record), [(ActionId(2), SwitchOutcome::Applied)]);
-    assert_eq!(record.accept(149, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the new repeat holds up to the first bound");
-    assert_eq!(record.accept(150, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "and no further: a second bound of 170 does not extend it");
+    assert_eq!(record.accept(149, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the new repeat holds up to the first bound");
+    assert_eq!(record.accept(150, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "and no further: a second bound of 170 does not extend it");
 }
 
 #[test]
@@ -2733,8 +2737,8 @@ fn c2_record_an_abandon_halts_at_device_time_and_cuts_the_chains_at_the_cursor()
     assert_eq!(settled(&mut record), [], "device time below b");
     record.advance(100);
     assert_eq!(settled(&mut record), [(ActionId(2), SwitchOutcome::Applied)], "device time reached b");
-    assert_eq!(record.accept(150 + STOP_FRONT - 1, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "the new repeat holds up to the cursor's front");
-    assert_eq!(record.accept(150 + STOP_FRONT, Some(1), 0, ON_TIME, UNHANDED), Ok(()));
+    assert_eq!(record.accept(150 + STOP_FRONT - 1, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "the new repeat holds up to the cursor's front");
+    assert_eq!(record.accept(150 + STOP_FRONT, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
     for (loss, expected) in [(90, Some(SwitchOutcome::Cancelled)), (100, Some(SwitchOutcome::Cancelled)), (101, None)] {
         let mut record = abandoned();
         record.lose(loss);
@@ -2765,7 +2769,7 @@ fn c2_record_an_abandon_after_a_stop_keeps_its_footprint_whatever_the_waiting_sw
     // Opus re-check of fix round 3: a Stop leaves a sent switch waiting (bound 200), then the owner abandons at the cursor 150 before
     // device time reaches b = 100. The record refuses the same starts whether the switch applies later, applied at the abandon or was
     // cancelled by a loss: the abandon's footprint `[start, 150 + STOP_FRONT)` (RM-15), not the Stop's bound.
-    let footprint = |record: &Bookings| (90..260).map(|start| record.clone().accept(start, Some(1), 0, ON_TIME, UNHANDED).is_ok()).collect::<Vec<_>>();
+    let footprint = |record: &Bookings| (90..260).map(|start| record.clone().accept(start, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()).is_ok()).collect::<Vec<_>>();
     let waiting = || {
         let mut record = switch_carried(Carried::Sent);
         record.halt(50, 200);
@@ -2806,7 +2810,7 @@ fn c2_record_the_footprint_does_not_depend_on_the_outcome() {
     let answers = |carried: Carried| {
         let mut record = switch_carried(carried);
         record.halt(50, 150);
-        (90..200).map(|start| record.clone().accept(start, Some(1), 0, ON_TIME, UNHANDED)).collect::<Vec<_>>()
+        (90..200).map(|start| record.clone().accept(start, Some(1), 0, ON_TIME, UNHANDED, Receipt::input())).collect::<Vec<_>>()
     };
     let sent = answers(Carried::Sent);
     assert_eq!(answers(Carried::Unknown), sent, "uncertain");
@@ -2865,8 +2869,8 @@ fn c2_record_a_stop_and_a_loss_in_flight_keep_the_first_bound_and_the_earliest_l
             record.carried(ActionId(2), Carried::Sent);
             assert_eq!(settled(&mut record), [(ActionId(2), expected)], "loss at {loss}, stop first {stop_first}");
             if expected == SwitchOutcome::Applied {
-                assert_eq!(record.accept(149, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "loss at {loss}, stop first {stop_first}: the first bound is 150");
-                assert_eq!(record.accept(150, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "loss at {loss}, stop first {stop_first}");
+                assert_eq!(record.accept(149, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "loss at {loss}, stop first {stop_first}: the first bound is 150");
+                assert_eq!(record.accept(150, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "loss at {loss}, stop first {stop_first}");
             }
         }
     }
@@ -2892,7 +2896,7 @@ fn c2_record_a_loss_after_a_halt_in_flight_keeps_the_earliest_sample() {
         record.carried(ActionId(2), Carried::Sent);
         assert_eq!(settled(&mut record), [(ActionId(2), expected)], "losses {losses:?}");
         if expected == SwitchOutcome::Applied {
-            assert_eq!(record.accept(149, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "losses {losses:?}: the first bound is 150");
+            assert_eq!(record.accept(149, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "losses {losses:?}: the first bound is 150");
         }
     }
     let mut unhalted = switch_carried(Carried::InFlight);
@@ -2927,8 +2931,8 @@ fn c2_record_a_stop_before_device_time_reaches_b_leaves_the_switch_to_a_later_lo
         assert_eq!(settled(&mut record), [], "{case}: device time below b");
         record.advance(100);
         assert_eq!(settled(&mut record), [(ActionId(2), SwitchOutcome::Applied)], "{case}: device time reached b");
-        assert_eq!(record.accept(149, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "{case}: the new repeat holds up to the Stop's bound");
-        assert_eq!(record.accept(150, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "{case}");
+        assert_eq!(record.accept(149, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "{case}: the new repeat holds up to the Stop's bound");
+        assert_eq!(record.accept(150, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "{case}");
 
         for (loss, expected) in [(90, Some(SwitchOutcome::Cancelled)), (100, Some(SwitchOutcome::Cancelled)), (101, None)] {
             let mut record = reached();
@@ -2947,8 +2951,8 @@ fn c2_record_a_stop_before_device_time_reaches_b_leaves_the_switch_to_a_later_lo
         let mut later = reached();
         later.halt(110, 170);
         assert_eq!(settled(&mut later), [(ActionId(2), SwitchOutcome::Applied)], "{case}: a second Stop at device time 110, past b, settles it, with the first bound");
-        assert_eq!(later.accept(149, Some(1), 0, ON_TIME, UNHANDED), Err(Overlap::Booking), "{case}");
-        assert_eq!(later.accept(150, Some(1), 0, ON_TIME, UNHANDED), Ok(()), "{case}: the first bound 150, not 170");
+        assert_eq!(later.accept(149, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "{case}");
+        assert_eq!(later.accept(150, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "{case}: the first bound 150, not 170");
 
         let mut manifest = reached();
         manifest.settle_unresolved();
@@ -3286,4 +3290,24 @@ fn c2_record_lose_revisits_a_switch_a_stop_held_as_halt_played_does() {
         record.lose(loss);
         assert_eq!(settled(&mut record), expected.map(|outcome| (ActionId(2), outcome)).into_iter().collect::<Vec<_>>(), "loss at {loss}");
     }
+}
+
+#[test]
+fn rm_21_the_configuration_snapshot_is_shared_until_a_set() {
+    // H4: a snapshot is a reference to the values of record, so bookings that no value was set between share one map; a set copies it on write and leaves the earlier snapshots as they were.
+    let mut staging = staging();
+    let frequency = key("radio.rx.c0.frequency_hz");
+    let (first, second) = (staging.snapshot(), staging.snapshot());
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert!(std::sync::Arc::ptr_eq(&first, &staging.tx_snapshot(0).1), "a transmit snapshot is the same map");
+    let many: Vec<_> = (0..1000).map(|_| staging.snapshot()).collect();
+    assert_eq!(std::sync::Arc::strong_count(&first), 1003, "1000 snapshots, the two above and the Staging's own: one map");
+    drop(many);
+    staging.set(&frequency, num(2.0e9), false, 0, NEVER, IDLE).unwrap();
+    let third = staging.snapshot();
+    assert!(!std::sync::Arc::ptr_eq(&first, &third), "a set starts a new map");
+    assert_eq!((first[&frequency].clone(), third[&frequency].clone()), (num(1.0e9), num(2.0e9)), "the earlier snapshot keeps the old value");
+    staging.set(&key("radio.rx.c0.gain_db"), num(3.0), false, 0, NEVER, IDLE).unwrap();
+    let gain = key("radio.rx.c0.gain_db");
+    assert_eq!((third.get(&gain).cloned(), staging.snapshot().get(&gain).cloned()), (first.get(&gain).cloned(), Some(num(3.0))), "a snapshot taken before a set does not see it");
 }

@@ -79,7 +79,6 @@ pub(crate) struct Records {
     pub newest_kept_switch: Option<ActionId>,
     pub timing: Bounded,
     pub stats: BTreeMap<&'static str, i64>,
-    rows_per_kind: usize,
 }
 
 impl Default for Records {
@@ -129,7 +128,6 @@ impl Records {
             newest_kept_switch: None,
             timing: Bounded::new(rows_per_kind),
             stats,
-            rows_per_kind,
         }
     }
 
@@ -164,7 +162,7 @@ impl Records {
             ("switches", Json::Array(self.switches.to_vec())),
             ("timing", Json::Array(self.timing.to_vec())),
             ("stats", json!(self.stats)),
-            ("record_bound", json!({ "rows_per_kind": self.rows_per_kind, "omitted": omitted })),
+            ("record_bound", json!({ "omitted": omitted })),
         ];
         // Only a Run that booked a Replay repeat has the section.
         if !self.replay.is_empty() || !self.replay.omitted().is_empty() {
@@ -208,10 +206,10 @@ mod tests {
         assert_eq!((written["applied"].as_array().unwrap().len(), written["switches"].as_array().unwrap().len()), (3, 3), "applied and switches are bounded too");
         assert_eq!(
             written["record_bound"],
-            json!({ "rows_per_kind": 3, "omitted": { "timing": { "tx_resume": 2 }, "async": { "Underflow": 1 }, "rejected": { "tx_burst:UR-22": 2 }, "bursts": { "resumed_part:s0": 1 }, "applied": { "tx0.gain_db": 7 }, "switches": { "switch": 7 } } })
+            json!({ "omitted": { "timing": { "tx_resume": 2 }, "async": { "Underflow": 1 }, "rejected": { "tx_burst:UR-22": 2 }, "bursts": { "resumed_part:s0": 1 }, "applied": { "tx0.gain_db": 7 }, "switches": { "switch": 7 } } })
         );
         let clean: BTreeMap<_, _> = Records::with_limit(7).written().into_iter().collect();
-        assert_eq!(clean["record_bound"], json!({ "rows_per_kind": 7, "omitted": {} }), "a clean Run still writes record_bound");
+        assert_eq!(clean["record_bound"], json!({ "omitted": {} }), "a clean Run still writes record_bound");
     }
 
     // K1

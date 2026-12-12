@@ -338,7 +338,7 @@ fn e2a_f4_a_late_underflow_with_nothing_issued_sends_nothing_and_keeps_the_booki
     // with no note, and it plays whole once its window opens.
     let (core, device, time, _events, clock, mut tx, _guard) = txp_rig(Some(2_100_000), 2_000);
     let burst = txp_burst(&clock, 3_000, 100, false, LatePolicy::DropAndFlag);
-    let samples = burst.samples[0].clone();
+    let samples = burst.waveform()[0].clone();
     txp_give(&mut tx, burst);
     device_at(&core, &time, &device, txp_ticks(928));
     txp_drain(&mut tx);

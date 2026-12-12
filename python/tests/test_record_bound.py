@@ -24,7 +24,11 @@ def manifest(sections: list = (), counters: list = ()) -> dict:
 
 
 def bound(provider: str, omitted: dict, source: str = "radio") -> dict:
-    return {"source": source, "name": f"ezsdr.radio.{provider}.record_bound", "content": {"rows_per_kind": 2, "omitted": omitted}}
+    return {"source": source, "name": f"ezsdr.radio.{provider}.record_bound", "content": {"omitted": omitted}}
+
+
+def limits(provider: str, rows: int = 2, source: str = "radio", **content: object) -> dict:
+    return {"source": source, "name": f"ezsdr.radio.{provider}.limits", "content": {"record_rows_per_kind": rows, "tx_booked_bytes": 8, **content}}
 
 
 def session(finished: dict) -> ezsdr.Session:
@@ -144,15 +148,47 @@ class RecordBoundWarning(unittest.TestCase):
 
         self.assertEqual(caught(block), [])
 
+    def test_the_warning_reads_the_new_record_bound_shape_and_names_n_from_limits(self) -> None:
+        for provider in ("uhd", "mock"):
+            with self.subTest(provider):
+                seen = caught(session(manifest([bound(provider, {"bursts": {"s0": 3}}), limits(provider, 2)])).close)
+                self.assertEqual(len(seen), 1)
+                text = str(seen[0].message)
+                for part in ("radio", "bursts: s0 x3", "record_rows_per_kind", "keeps the first 2 rows of each kind"):
+                    self.assertIn(part, text)
+
+    def test_a_record_bound_without_a_limits_section_still_warns_without_n(self) -> None:
+        seen = caught(session(manifest([bound("uhd", {"bursts": {"s0": 3}})])).close)
+        self.assertEqual(len(seen), 1)
+        text = str(seen[0].message)
+        self.assertIn("record_rows_per_kind", text)
+        self.assertNotIn("keeps the first", text)
+
+    def test_two_radios_with_different_limits_match_their_own_record_bound(self) -> None:
+        sections = [limits("uhd", 2, "a"), limits("mock", 5, "b"), bound("uhd", {"bursts": {"s0": 1}}, "a"), bound("mock", {"bursts": {"s0": 1}}, "b")]
+        text = str(caught(session(manifest(sections)).close)[0].message)
+        first, second = text.split("; radio ")[0], text.split("; radio ")[1]
+        self.assertIn("keeps the first 2 rows", first)
+        self.assertIn("keeps the first 5 rows", second)
+        # A `limits` of another source, or of another namespace, never supplies N.
+        for other in (limits("uhd", 9, "elsewhere"), limits("mock", 9, "a")):
+            text = str(caught(session(manifest([other, bound("uhd", {"bursts": {"s0": 1}}, "a")])).close)[0].message)
+            self.assertNotIn("keeps the first", text)
+
     def test_another_module_s_record_bound_section_is_opaque(self) -> None:
-        # RM-42's form is `<namespace>.record_bound` with exactly `{rows_per_kind, omitted: {list: {kind: int}}}`; anything else is ignored, neither raising nor warning.
-        for content in ([1], {"omitted": {"bursts": {"s0": 3}}}, {"rows_per_kind": 2, "omitted": {"bursts": {"s0": 3}}, "x": 1}, {"rows_per_kind": 2, "omitted": [1]}, {"rows_per_kind": 2, "omitted": {"bursts": 3}},
-                        {"rows_per_kind": "2", "omitted": {"bursts": {"s0": 3}}}, {"rows_per_kind": 0, "omitted": {"bursts": {"s0": 3}}},
-                        {"rows_per_kind": 2, "omitted": {"bursts": {"s0": 0}}}, {"rows_per_kind": 2, "omitted": {"bursts": {}}}, None):
+        # RM-42's form is `<namespace>.record_bound` with exactly `{omitted: {list: {kind: int}}}`; anything else is ignored, neither raising nor warning.
+        for content in ([1], {}, {"omitted": {"bursts": {"s0": 0}}}, {"omitted": [1]}, {"omitted": {"bursts": 3}}, {"omitted": {"bursts": {}}}, {"omitted": {"bursts": {"s0": 3}}, "x": 1}, None,
+                        {"rows_per_kind": 2, "omitted": {"bursts": {"s0": 3}}}):
             other = {"source": "x", "name": "org.example.record_bound", "content": content}
             self.assertEqual(caught(session(manifest([other])).close), [], content)
-        shaped = {"source": "x", "name": "org.example.record_bound", "content": {"rows_per_kind": 2, "omitted": {"bursts": {"s0": 3}}}}
+        shaped = {"source": "x", "name": "org.example.record_bound", "content": {"omitted": {"bursts": {"s0": 3}}}}
         self.assertEqual(len(caught(session(manifest([shaped])).close)), 1, "the form is the Radio Model's, whichever Module's namespace carries it")
+        # A malformed `limits` never supplies N.
+        for content in ({"record_rows_per_kind": "2", "tx_booked_bytes": 8}, {"record_rows_per_kind": 0, "tx_booked_bytes": 8}, {"record_rows_per_kind": True, "tx_booked_bytes": 8}, {"record_rows_per_kind": 2},
+                        {"record_rows_per_kind": 2, "tx_booked_bytes": 8, "x": 1}, {"record_rows_per_kind": 2, "tx_booked_bytes": 0}, [2], None):
+            foreign = {"source": "radio", "name": "ezsdr.radio.uhd.limits", "content": content}
+            text = str(caught(session(manifest([foreign, bound("uhd", {"bursts": {"s0": 1}})])).close)[0].message)
+            self.assertNotIn("keeps the first", text, content)
 
     def test_ezsdr_run_warns_once_at_its_return(self) -> None:
         def run(finished: dict) -> list:

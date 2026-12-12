@@ -2051,6 +2051,21 @@ fn ea_07_a_bad_record_rows_per_kind_is_refused_with_the_ur_5_text_before_the_dev
 }
 
 #[test]
+fn ea_07_a_bad_tx_booked_bytes_is_refused_with_the_ur_5_text_before_the_device_opens() {
+    // S14' (RM-41, UR-5): the binding's `tx_booked_bytes` is an Int >= 1; the refusal is the UR-5 selector's, before the device opens, like `record_rows_per_kind`'s.
+    for value in [json!(0), json!(-1), json!("1"), json!(1.5)] {
+        let temp = TempDir::new("uhd-tx-booked");
+        let (mut server, opened) = fake_server(&temp.0);
+        let mut profile = uhd_profile(&temp.0);
+        profile["bindings"]["radio"]["selector"]["tx_booked_bytes"] = value.clone();
+        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+        assert_eq!(error.kind, ErrorKind::Refused, "{value}");
+        assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: selector `tx_booked_bytes` must be an Int >= 1", "{value}");
+        assert_eq!(opened.load(Ordering::SeqCst), 0, "{value}: refused before the device opens");
+    }
+}
+
+#[test]
 fn ea_07_a_lost_device_ends_the_session_with_its_manifest() {
     // Review S, TG-S3 (F4): a device lost during a Session stops the Run by Policy; Finish
     // still returns the Manifest and writes it, and the device was marked lost first.

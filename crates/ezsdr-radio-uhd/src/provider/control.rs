@@ -3,6 +3,7 @@
 //! and every 500 ms checks the reference and reads the device's time. It never waits for a
 //! device instant.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,7 +18,7 @@ use ezsdr_kernel::stream::{BurstOpen, Direction, LateOutcome};
 use ezsdr_kernel::time::{AbsoluteDeadline, Duration, Rational, TimeError, TimePoint};
 use ezsdr_radio::kinds;
 use ezsdr_radio::payloads::{ClockLostPayload, ClockReference, TimeErrorCause, TimeErrorOutcome, TimeErrorPayload};
-use ezsdr_radio::staging::{Bookings, Overlap, Staging, SwitchRefusal, handover_horizon, ordinary_k};
+use ezsdr_radio::staging::{Overlap, Staging, SwitchRefusal, handover_horizon, ordinary_k};
 use ezsdr_radio::timeline::{self, Channels, Config, Item, Kind, Line, Segment, StreamKey};
 use serde_json::json;
 
@@ -38,7 +39,8 @@ const CHECK: Wall = Wall::from_millis(500);
 /// segment's origin (UR-12, UR-17), its rate and channel set the segment's. It is the
 /// configuration `start_rx` snapshots at its booking (RM-21, UR-26).
 pub(crate) struct ColdConfig {
-    base: BTreeMap<Key, Value>,
+    /// The values of record when the snapshot was taken, shared with every other snapshot taken while no value was set (RM-21, RM-41: a booking does not copy the map).
+    base: Arc<BTreeMap<Key, Value>>,
     /// The Action that took this snapshot, which a refusal of its configuration names.
     action: Option<ActionId>,
     /// The transmit stream's generation the snapshot carries (RM-21); none for a receive start.
@@ -47,22 +49,28 @@ pub(crate) struct ColdConfig {
 
 impl ColdConfig {
     #[cfg(test)]
-    pub(crate) fn new(base: BTreeMap<Key, Value>) -> Self {
-        Self { base, action: None, generation: None }
+    pub(crate) fn new(base: impl Into<Arc<BTreeMap<Key, Value>>>) -> Self {
+        Self { base: base.into(), action: None, generation: None }
     }
 
     /// The snapshot of the `start_rx` `id`.
-    pub(crate) fn of(base: BTreeMap<Key, Value>, id: ActionId) -> Self {
-        Self { base, action: Some(id), generation: None }
+    pub(crate) fn of(base: impl Into<Arc<BTreeMap<Key, Value>>>, id: ActionId) -> Self {
+        Self { base: base.into(), action: Some(id), generation: None }
     }
 
     /// The snapshot of the transmit burst `id` at the stream's `generation` (RM-21).
-    pub(crate) fn of_tx(base: BTreeMap<Key, Value>, id: ActionId, generation: u64) -> Self {
-        Self { base, action: Some(id), generation: Some(generation) }
+    pub(crate) fn of_tx(base: impl Into<Arc<BTreeMap<Key, Value>>>, id: ActionId, generation: u64) -> Self {
+        Self { base: base.into(), action: Some(id), generation: Some(generation) }
     }
 
     pub(crate) fn action(&self) -> Option<ActionId> {
         self.action
+    }
+
+    /// The values map this snapshot refers to (a test counts the references to it).
+    #[cfg(test)]
+    pub(crate) fn values(&self) -> &Arc<BTreeMap<Key, Value>> {
+        &self.base
     }
 
     /// Configures the direction for `segment` (UR-12), each of its channels' own settings;
@@ -99,6 +107,12 @@ impl ColdConfig {
 
     pub(crate) fn generation(&self) -> Option<u64> {
         self.generation
+    }
+
+    /// The snapshot of a booking a halt released (RM-41): the Action and the generation the owner still reads, and no values.
+    pub(crate) fn released(&self) -> ColdConfig {
+        static NONE: std::sync::OnceLock<Arc<BTreeMap<Key, Value>>> = std::sync::OnceLock::new();
+        ColdConfig { base: NONE.get_or_init(Default::default).clone(), action: self.action, generation: self.generation }
     }
 }
 
@@ -150,6 +164,77 @@ pub(crate) struct Control {
     poller: Option<Poller>,
     /// The device's host clock (plan 30 §4.3): the control poll and its checks run on it.
     host: HostClock,
+    /// The decoded copies of the Run's inputs the transmit bookings hold (RM-41, UR-21), shared per `(hash, stream)`.
+    share: InputShare,
+}
+
+/// The decoded copies of input waveforms that the transmit bookings of a stream hold (RM-41, UR-21). Booking one input many times on a stream holds one decoded copy, not one per booking: a
+/// copy lives while some booking, or an open burst holds it (a repeat's tiling gives it a copy of its own), and the cache keeps only a `Weak` to it, so it never keeps a copy alive. A generated waveform is never shared
+/// (its bytes are the booking's own, and RM-41 counts each). The key carries the stream because the decoded shape (channels) is the stream's.
+///
+/// It is a field of `Control` and is read and written only by uhd-control's own thread, before the booking's critical section: no decode and no lookup runs under the streams lock the
+/// transmit owner shares.
+#[derive(Default)]
+struct InputShare {
+    copies: std::collections::HashMap<(ezsdr_kernel::hash::ContentHash, usize), std::sync::Weak<Vec<Vec<Iq>>>>,
+    /// The map's size at which dead entries are swept next: twice what the last sweep left (at least [`SHARE_SWEEP_FLOOR`]), so a miss costs amortised constant work, not a scan of the map.
+    sweep_at: usize,
+    /// The sweeps made (a test reads it).
+    #[cfg(test)]
+    sweeps: u64,
+    /// The decodes made (a test reads it).
+    #[cfg(test)]
+    decodes: u64,
+    /// Whether the streams lock was free at each decode and each lookup (a test reads it).
+    #[cfg(test)]
+    lock_free: Vec<bool>,
+}
+
+/// The fewest entries an [`InputShare`] holds before it sweeps the dead ones.
+const SHARE_SWEEP_FLOOR: usize = 8;
+
+impl InputShare {
+    /// The decoded copy of `bytes` for transmit stream `k` of `channels` channels: the live copy of an input already decoded for the stream, else a new one.
+    fn get(&mut self, core: &Core, waveform: &ezsdr_kernel::event::WaveformRef, bytes: &[u8], k: usize, channels: usize) -> Arc<Vec<Vec<Iq>>> {
+        #[cfg(test)]
+        self.lock_free.push(core.streams.try_lock().is_ok());
+        #[cfg(not(test))]
+        let _ = core;
+        let key = match waveform {
+            ezsdr_kernel::event::WaveformRef::Input { artifact } => Some((artifact.hash.clone(), k)),
+            ezsdr_kernel::event::WaveformRef::Generated { .. } => None,
+        };
+        if let Some(copy) = key.as_ref().and_then(|key| self.copies.get(key)).and_then(std::sync::Weak::upgrade) {
+            return copy;
+        }
+        #[cfg(test)]
+        {
+            self.decodes += 1;
+            self.lock_free.push(core.streams.try_lock().is_ok());
+        }
+        let unit = 8 * channels;
+        let mut samples: Vec<Vec<Iq>> = vec![Vec::with_capacity(bytes.len() / unit); channels];
+        for frame in bytes.chunks_exact(unit) {
+            for (chan, pair) in frame.chunks_exact(8).enumerate() {
+                let re = f32::from_le_bytes(pair[0..4].try_into().expect("four bytes"));
+                let im = f32::from_le_bytes(pair[4..8].try_into().expect("four bytes"));
+                samples[chan].push([ezsdr_hostmem::quantize(re), ezsdr_hostmem::quantize(im)]);
+            }
+        }
+        let copy = Arc::new(samples);
+        if let Some(key) = key {
+            if self.copies.len() >= self.sweep_at {
+                self.copies.retain(|_, copy| copy.strong_count() > 0);
+                self.sweep_at = (2 * self.copies.len()).max(SHARE_SWEEP_FLOOR);
+                #[cfg(test)]
+                {
+                    self.sweeps += 1;
+                }
+            }
+            self.copies.insert(key, Arc::downgrade(&copy));
+        }
+        copy
+    }
 }
 
 /// One device's facts in the control poll, kept with the device so that a read of another cannot change them.
@@ -202,6 +287,39 @@ pub(crate) struct Start {
     pub rx: Vec<Option<(Channels, i64)>>,
     /// Per transmit stream `k`: its clock and channel set, when it has channels.
     pub tx: Vec<Option<(Clock, Channels)>>,
+}
+
+#[cfg(test)]
+impl Control {
+    /// The input decodes uhd-control has made (RM-41: the input share).
+    pub(crate) fn decodes(&self) -> u64 {
+        self.share.decodes
+    }
+
+    /// Whether the streams lock was free at each decode and each lookup of the input share.
+    pub(crate) fn share_lock_free(&self) -> &[bool] {
+        &self.share.lock_free
+    }
+
+    /// An independent `Weak` to the decoded copy of input `hash` on transmit stream `k`, when the share has one.
+    pub(crate) fn copy_of(&self, hash: &ezsdr_kernel::hash::ContentHash, k: usize) -> Option<std::sync::Weak<Vec<Vec<Iq>>>> {
+        self.share.copies.get(&(hash.clone(), k)).cloned()
+    }
+
+    /// The sweeps of dead entries the input share has made.
+    pub(crate) fn share_sweeps(&self) -> u64 {
+        self.share.sweeps
+    }
+
+    /// The entries the input share holds, dead ones included.
+    pub(crate) fn share_entries(&self) -> usize {
+        self.share.copies.len()
+    }
+
+    /// The decoded copies of stream `k`'s inputs that some booking still holds.
+    pub(crate) fn live_decoded(&self, k: usize) -> usize {
+        self.share.copies.iter().filter(|((_, stream), copy)| *stream == k && copy.strong_count() > 0).count()
+    }
 }
 
 impl Control {
@@ -260,13 +378,13 @@ impl Control {
                 let stream = streams.stream_mut(stream_key(Dir::Tx, k));
                 stream.clock = clock;
                 if let Some(clock) = clock {
-                    stream.arm_record(core.mcr, clock);
+                    stream.arm_record(core.mcr, clock, core.tx_booked_bytes);
                 }
                 streams.lines.insert(stream_key(Dir::Tx, k), line.clone());
             }
         }
         let watch = monitored.into_iter().map(|monitored| Watch { monitored, clock_lost: false, failing_since: None }).collect();
-        Control { core, actions, staging: Staging::new(config), watch, poller: None, host }
+        Control { core, actions, staging: Staging::new(config), watch, poller: None, host, share: InputShare::default() }
     }
 
     pub fn run(mut self) {
@@ -329,7 +447,7 @@ impl Control {
                     at.is_some(),
                     receipt,
                     |k| streams.line(stream_key(Dir::Rx, k as usize)).is_some_and(Line::streaming),
-                    |k| streams.tx.get(k as usize).map_or(Bookings::unarmed(), |stream| stream.book.record.clone()),
+                    |k| streams.tx.get(k as usize).and_then(|stream| stream.book.record.until()),
                 );
                 drop(streams);
                 if let Err(refusal) = staged {
@@ -384,7 +502,9 @@ impl Control {
                     // The Stop reaches uhd-tx whether or not the line booked it, in receipt order with the bookings (UR-26).
                     // The Stop term in force at this receipt travels with it (`stream.replay_stop` is overwritten by a later Stop): the owner settles this halt against it, never a later receipt's.
                     let receipt_bound = replay.and(streams.stream(stream).replay_stop).map(|stop| stop.bound);
-                    streams.stream_mut(stream).book.list.halt_bounded(ezsdr_radio::CancelReason::Stop, receipt_bound);
+                    // The bookings the owner has not read are cancelled by this Stop whatever happens: their payloads go now, and are dropped after the lock (`release_streams`).
+                    let released = streams.stream_mut(stream).book.list.halt_bounded(ezsdr_radio::CancelReason::Stop, receipt_bound, Held::release);
+                    streams.released.extend(released);
                     self.core.release_streams(streams);
                 }
                 if !rx.is_empty() {
@@ -541,19 +661,14 @@ impl Control {
                 return reject(&ezsdr_radio::replay::refusal_not_aligned("UR-21", len as u64, align));
             }
         }
+        // RM-41: the class and weight of the booking, decided once for the record and for the held booking.
+        let generated = ezsdr_radio::staging::generated_weight(&waveform, channels as u64);
         let bytes = waveform.bytes(carried.as_ref(), &*self.core.inputs);
         if let Some(reason) = ezsdr_radio::staging::waveform_bytes_refusal(bytes.as_deref(), waveform.size_bytes()) {
             return reject(reason);
         }
         let bytes = bytes.expect("present: waveform_bytes_refusal passed");
-        let mut samples: Vec<Vec<Iq>> = vec![Vec::with_capacity(len); channels];
-        for frame in bytes.chunks_exact(unit as usize) {
-            for (chan, pair) in frame.chunks_exact(8).enumerate() {
-                let re = f32::from_le_bytes(pair[0..4].try_into().expect("four bytes"));
-                let im = f32::from_le_bytes(pair[4..8].try_into().expect("four bytes"));
-                samples[chan].push([ezsdr_hostmem::quantize(re), ezsdr_hostmem::quantize(im)]);
-            }
-        }
+        let samples = self.share.get(&self.core, &waveform, &bytes, k, channels);
         let (generation, values) = self.staging.tx_snapshot(k as u32);
         let settings = Arc::new(ColdConfig::of_tx(values, id, generation));
         self.core.probe("tx_book_cut_checked", None);
@@ -572,7 +687,7 @@ impl Control {
         };
         // An early refusal or drop is decided inside the section and emitted after the guard is released (an emit may block on the collector).
         let mut send_asap = None;
-        let early: Result<Option<&str>, Early> = 'section: {
+        let early: Result<Option<Cow<'static, str>>, Early> = 'section: {
             let mut streams = lock(&self.core.streams);
             // The cut was checked above in another section: a `Provider::stop` cut may have come in between, and a booking after a cut is refused.
             if streams.line(stream_key(Dir::Tx, k)).and_then(|line| line.plan.last()).is_none_or(|segment| segment.cut.is_some()) {
@@ -683,9 +798,9 @@ impl Control {
                 let end = (!repeat).then(|| clock.try_instant(start.saturating_add(len as i64)));
                 let overflow = "UR-21: the burst time overflows the transmit clock";
                 let refusal = if clock.try_instant(start).is_none() || end.is_some_and(|end| end.is_none()) {
-                    Some(overflow)
+                    Some(overflow.into())
                 } else if clock.instant(start) < self.core.start_up.load(Ordering::Acquire) {
-                    Some("UR-21: the burst begins before the device's start-up")
+                    Some("UR-21: the burst begins before the device's start-up".into())
                 } else if switch {
                     match stream.book.receive_switch(id, len as i64, at_k, switch_bound, untimed, clock.at_or_after(receipt)) {
                         Ok(accepted) => {
@@ -694,17 +809,23 @@ impl Control {
                             requested = requested.or(accepted.requested_target.map(|_| at.time_point));
                             None
                         }
-                        Err(SwitchRefusal::NotStarted) => Some("UR-38: the repeat the switch replaces has not started on the device"),
-                        Err(SwitchRefusal::NoPlayingRepeat | SwitchRefusal::PendingSwitch) => Some("UR-21: a repeat switch needs a playing repeat and no pending switch"),
-                        Err(SwitchRefusal::TimeOverflow) => Some(overflow),
+                        Err(SwitchRefusal::NotStarted) => Some("UR-38: the repeat the switch replaces has not started on the device".into()),
+                        Err(SwitchRefusal::NoPlayingRepeat | SwitchRefusal::PendingSwitch) => Some("UR-21: a repeat switch needs a playing repeat and no pending switch".into()),
+                        Err(SwitchRefusal::TimeOverflow) => Some(overflow.into()),
                     }
                 } else if unplaced {
-                    Some("UR-21: the burst overlaps an accepted booking")
+                    Some("UR-21: the burst overlaps an accepted booking".into())
                 } else {
-                    stream.book.record.accept(start, (!repeat).then_some(len as i64), receipt, join_by, horizon).err().map(|overlap| match overlap {
-                        Overlap::Booking => "UR-21: the burst overlaps an accepted booking",
-                        Overlap::Handed => "UR-21: the burst starts before a booking that may already be handed",
-                    })
+                    stream
+                        .book
+                        .record
+                        .accept(start, (!repeat).then_some(len as i64), receipt, join_by, horizon, ezsdr_radio::staging::Receipt { generated, now_k: clock.at_or_after(receipt) })
+                        .err()
+                        .map(|overlap| match overlap {
+                            Overlap::Booking => "UR-21: the burst overlaps an accepted booking".into(),
+                            Overlap::Handed => "UR-21: the burst starts before a booking that may already be handed".into(),
+                            booked @ Overlap::Booked { .. } => booked.booked_reason().expect("RM-41's text").into(),
+                        })
                 };
                 if refusal.is_none() {
                     // The row exists before uhd-tx can read the switch.
@@ -729,7 +850,7 @@ impl Control {
                     let held = Held {
                         k: start,
                         domain: clock.domain,
-                        samples: Arc::new(samples),
+                        samples: Some(samples),
                         waveform_len: len,
                         repeat,
                         switch,
@@ -740,13 +861,14 @@ impl Control {
                         settings,
                         moved_from: None,
                         order,
+                        generated,
                     };
                     stream.book.play(repeat, id, start, len as i64);
                     stream.book.book(held, end.flatten());
                 }
                 refusal
             };
-            if let (None, Some(floor), Some(order)) = (refusal, floor, order) {
+            if let (None, Some(floor), Some(order)) = (refusal.as_ref(), floor, order) {
                 streams.replay.admit(order, device, k, start, &floor, receipt);
                 // The order joins the device's link queue in the same section as the ledger.
                 streams.replay.register(device, order);
@@ -766,7 +888,7 @@ impl Control {
             if let Some(late_by) = send_asap {
                 time_error(TimeErrorOutcome::Refused, late_by);
             }
-            return reject(reason);
+            return reject(&reason);
         }
         if let Some(late_by) = send_asap {
             time_error(TimeErrorOutcome::SendAsap, late_by);
@@ -1141,7 +1263,7 @@ mod tests {
         let held = next_booking(&core).expect("production booking hands the repeat to uhd-tx");
         assert_eq!(held.waveform_len, 997);
         assert_eq!(held.open.waveform_len, Some(997));
-        assert_eq!(held.samples[0].len(), 997, "booking stores the untiled waveform");
+        assert_eq!(held.waveform()[0].len(), 997, "booking stores the untiled waveform");
         assert!(held.repeat);
     }
 
@@ -1177,12 +1299,12 @@ mod tests {
         // UR-21, RM-13 (#74): each component is stored as its sc16 code `Q(x)`, once, at booking. (i) Every code survives: a waveform of `D(q)` for all 65 536 q comes back as `q`.
         let all: Vec<Vec<[f32; 2]>> = (i16::MIN..=i16::MAX).map(|q| vec![[ezsdr_hostmem::dequantize(q), ezsdr_hostmem::dequantize(!q)]]).collect();
         let held = book_cf32(&all, false);
-        assert_eq!(held.samples.len(), 1);
-        for (i, sample) in held.samples[0].iter().enumerate() {
+        assert_eq!(held.waveform().len(), 1);
+        for (i, sample) in held.waveform()[0].iter().enumerate() {
             let q = (i as i32 + i32::from(i16::MIN)) as i16;
             assert_eq!(*sample, [q, !q], "sample {i}");
         }
-        assert_eq!(held.samples[0].len(), 65_536);
+        assert_eq!(held.waveform()[0].len(), 65_536);
     }
 
     #[test]
@@ -1192,12 +1314,12 @@ mod tests {
         let expect = [8192i16, -8192, 13107, 32767, -32767, 32767, 32767, -32768, 32767, -32768, 0, 0];
         let frames: Vec<Vec<[f32; 2]>> = inputs.iter().map(|x| vec![[*x, 0.0]]).collect();
         let held = book_cf32(&frames, false);
-        assert_eq!(held.samples[0].iter().map(|s| s[0]).collect::<Vec<_>>(), expect);
+        assert_eq!(held.waveform()[0].iter().map(|s| s[0]).collect::<Vec<_>>(), expect);
         // Ties: x * 32767 is exactly 0.5 or 2.5 in f32 (a precondition), so ties-to-even gives 0 and 2 where ties-away gives 1 and 3.
         let (half, two_and_half) = (0.5f32 / 32767.0, 2.5f32 / 32767.0);
         assert_eq!((half * 32767.0, two_and_half * 32767.0), (0.5, 2.5));
         let held = book_cf32(&[vec![[half, -half]], vec![[two_and_half, -two_and_half]]], false);
-        assert_eq!(held.samples[0].as_slice(), &[[0, 0], [2, -2]]);
+        assert_eq!(held.waveform()[0].as_slice(), &[[0, 0], [2, -2]]);
     }
 
     #[test]
@@ -1208,13 +1330,13 @@ mod tests {
         let mut held = book_cf32(&frames, true);
         let ch0 = [[8192i16, -8192], [-16384, 13107], [32767, -32767]];
         let ch1 = [[16384i16, 0], [8192, 8192], [0, 16384]];
-        assert_eq!(held.samples.len(), 2);
-        assert_eq!((held.samples[0].as_slice(), held.samples[1].as_slice()), (&ch0[..], &ch1[..]), "the held booking, before dispatch");
+        assert_eq!(held.waveform().len(), 2);
+        assert_eq!((held.waveform()[0].as_slice(), held.waveform()[1].as_slice()), (&ch0[..], &ch1[..]), "the held booking, before dispatch");
         held.tile_repeat();
-        let tiled_len = held.samples[0].len();
+        let tiled_len = held.waveform()[0].len();
         assert!(tiled_len >= ezsdr_radio::segment::SEND_CAP_MAX as usize && tiled_len % 3 == 0, "{tiled_len}");
         for (c, wave) in [ch0, ch1].iter().enumerate() {
-            for (i, sample) in held.samples[c].iter().enumerate() {
+            for (i, sample) in held.waveform()[c].iter().enumerate() {
                 assert_eq!(*sample, wave[i % 3], "channel {c}, sample {i} of the tiled payload");
             }
         }

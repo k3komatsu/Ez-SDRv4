@@ -69,11 +69,6 @@ impl Budget {
         Budget { limit, kept: BTreeMap::new(), streams: BTreeSet::new(), omitted: BTreeMap::new() }
     }
 
-    /// The rows kept per kind.
-    pub fn limit(&self) -> usize {
-        self.limit
-    }
-
     /// Counts a row against its kind and says whether to keep it. A [`RowKey::Kind`] that arrives after [`KIND_CAP`] others goes to `other`.
     pub fn admit(&mut self, key: RowKey) -> Slot {
         let (kind, stream) = match key {
@@ -176,6 +171,23 @@ pub fn rows_per_kind(selector: &BTreeMap<Ident, Value>, rule: &str) -> Result<us
         Some(Value::Scalar(Scalar::Int(n))) if (1..=100_000).contains(n) => Ok(*n as usize),
         Some(_) => Err(format!("{rule}: selector `record_rows_per_kind` must be an Int in 1..=100000")),
     }
+}
+
+/// RM-41's default `tx_booked_bytes`: 1 GiB.
+pub const DEFAULT_TX_BOOKED_BYTES: u64 = 1 << 30;
+
+/// The binding selector's `tx_booked_bytes` (RM-41): an Int >= 1, else [`DEFAULT_TX_BOOKED_BYTES`]. `rule` is the refusing Provider's rule id.
+pub fn tx_booked_bytes(selector: &BTreeMap<Ident, Value>, rule: &str) -> Result<u64, String> {
+    match selector.get(&Ident::parse("tx_booked_bytes").expect("a selector key")) {
+        None => Ok(DEFAULT_TX_BOOKED_BYTES),
+        Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => Ok(*n as u64),
+        Some(_) => Err(format!("{rule}: selector `tx_booked_bytes` must be an Int >= 1")),
+    }
+}
+
+/// The Provider section `<namespace>.limits` (RM-42): the effective values of the binding's two bounds, under their selector key names. Written once for both Providers.
+pub fn limits_section(record_rows_per_kind: usize, tx_booked_bytes: u64) -> Json {
+    serde_json::json!({ "record_rows_per_kind": record_rows_per_kind, "tx_booked_bytes": tx_booked_bytes })
 }
 
 #[cfg(test)]
@@ -349,5 +361,22 @@ mod tests {
         assert!(!budget.admit(kind("k")).is_kept(), "the kept row still holds the budget");
         budget.release(&first);
         assert!(budget.admit(kind("k")).is_kept(), "a released kept row frees its place");
+    }
+
+    #[test]
+    fn rm_41_tx_booked_bytes_is_an_int_from_1_and_defaults_to_1_gib() {
+        let selector = |value: Option<Value>| value.into_iter().map(|value| (Ident::parse("tx_booked_bytes").unwrap(), value)).collect::<BTreeMap<_, _>>();
+        assert_eq!(tx_booked_bytes(&selector(None), "XX-1"), Ok(1 << 30));
+        for n in [1, 4096, 1 << 40] {
+            assert_eq!(tx_booked_bytes(&selector(Some(Value::Scalar(Scalar::Int(n)))), "XX-1"), Ok(n as u64));
+        }
+        for bad in [Value::Scalar(Scalar::Int(0)), Value::Scalar(Scalar::Int(-1)), Value::num(1.5).unwrap(), Value::Scalar(Scalar::Str("1".into())), Value::Scalar(Scalar::Bool(true))] {
+            assert_eq!(tx_booked_bytes(&selector(Some(bad)), "XX-1"), Err("XX-1: selector `tx_booked_bytes` must be an Int >= 1".to_owned()));
+        }
+    }
+
+    #[test]
+    fn rm_42_the_limits_section_names_both_bounds_by_their_selector_keys() {
+        assert_eq!(limits_section(7, 4096), json!({ "record_rows_per_kind": 7, "tx_booked_bytes": 4096 }));
     }
 }

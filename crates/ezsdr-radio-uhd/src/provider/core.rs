@@ -294,6 +294,9 @@ pub(crate) struct Streams {
     /// Refusals decided under this lock, published by [`Core::release_streams`] once it is dropped (UR-25: no event under the line
     /// lock): the Action, its kind and the reason.
     refused: Vec<(Option<ActionId>, &'static str, String)>,
+    /// The payloads of the bookings a halt received under this lock cancels before the owner reads them (RM-41, UR-26), dropped by [`Core::release_streams`] once the lock is released: a
+    /// decoded waveform is large, and its drop is not work for the lock the owner and uhd-control share.
+    pub released: Vec<super::tx::Released>,
     /// What `Control` admitted of the Replay bookings (RM-40): the declared link schedules and the bookings a Stop may cancel.
     pub replay: super::replay::Admission,
 }
@@ -317,6 +320,7 @@ impl Streams {
             stop: None,
             lost_at: None,
             refused: Vec::new(),
+            released: Vec::new(),
             replay: Default::default(),
         }
     }
@@ -436,8 +440,9 @@ pub fn stream_gap(mcr: u64, clock: Clock) -> i64 {
 impl StreamState {
     /// RM-15: a transmit stream's record learns its closed short burst gap from its clock (one root tick is one master-clock tick, so the
     /// stream's rate is `mcr / n`). Called wherever the stream's clock is registered; the rate is fixed for the Run (RM-27).
-    pub fn arm_record(&mut self, mcr: u64, clock: Clock) {
+    pub fn arm_record(&mut self, mcr: u64, clock: Clock, tx_booked_bytes: u64) {
         self.book.record.arm(stream_gap(mcr, clock));
+        self.book.record.limit(tx_booked_bytes);
     }
 
     /// RM-16: a `Stop` taking effect at root tick `at` ends the stream's transmit bookings: the
@@ -674,11 +679,12 @@ impl Streams {
             return;
         }
         let seq = if lost { 0 } else { self.next_seq() };
+        let mut released = Vec::new();
         for stream in &mut self.tx {
             stream.stop_at(at, core.tx_in_flight(), lost);
             // A loss pushes nothing: the owner idles and its shutdown cancels with ProviderStop (UR-26).
             if !lost {
-                stream.book.list.halt(ezsdr_radio::CancelReason::ProviderStop);
+                released.extend(stream.book.list.halt_bounded(ezsdr_radio::CancelReason::ProviderStop, None, Held::release));
             }
         }
         for dir in [Dir::Rx, Dir::Tx] {
@@ -686,6 +692,7 @@ impl Streams {
                 self.book(core, stream_key(dir, k), Item { e: at, seq, ready: at, delivered: None, refused: false, kind: Kind::End { abort } }, None);
             }
         }
+        self.released.append(&mut released);
     }
 
     /// #63: once its owner has ended the segment command `by` began, the items before that
@@ -844,6 +851,8 @@ pub(crate) struct Core {
     /// The Replay blocks' report routers (UR-28): one per device, each with its own lock, drain, watch and stash (R3.1); read through `replay_block`.
     replay_blocks: Vec<Mutex<super::replay::block::ReplayBlock>>,
     pub rec: Mutex<Records>,
+    /// RM-41's `tx_booked_bytes`: the bound each transmit stream's record is armed with.
+    pub tx_booked_bytes: u64,
     /// UR-22's `m` in nanoseconds: the profile's 10 ms unless a measurement Run replaced it (`UhdRadio::with_measurement_resume_margin`).
     resume_margin_ns: i64,
     pub streams: Mutex<Streams>,
@@ -909,6 +918,7 @@ impl Core {
         mut links16: Vec<Vec<Arc<dyn DataLink>>>,
         description: ezsdr_radio::channels::Description,
         record_rows: usize,
+        tx_booked_bytes: u64,
         resume_margin_ns: i64,
     ) -> Result<Core, ModuleError> {
         #[cfg(test)]
@@ -957,6 +967,7 @@ impl Core {
             description,
             replay_blocks: (0..device_count).map(|_| Mutex::new(Default::default())).collect(),
             rec: Mutex::new(Records::with_limit(record_rows)),
+            tx_booked_bytes,
             resume_margin_ns,
             streams: Mutex::new(Streams::with_streams(rx_count, tx_count)),
             rates: Mutex::new(vec![[None, None]; device_count]),
@@ -1163,10 +1174,12 @@ impl Core {
         self.emit_at(source, kind, severity, payload, self.at(self.now()));
     }
 
-    /// Drops the streams guard, then publishes the refusals booked under it (UR-25: no event under the line lock).
+    /// Drops the streams guard, then the payloads the halts booked under it released (RM-41) and publishes the refusals booked under it (UR-25: no event under the line lock).
     pub(crate) fn release_streams(&self, mut streams: Locked<'_, Streams>) {
         let refused = std::mem::take(&mut streams.refused);
+        let released = std::mem::take(&mut streams.released);
         drop(streams);
+        drop(released);
         for (id, kind, reason) in refused {
             self.command_rejected(id, kind, &reason);
         }
@@ -1786,7 +1799,7 @@ impl Core {
         let domain = self.clocks.register_sample_clock(&handle, origin).map_err(|e| e.to_string())?;
         let clock = Clock { domain, origin, n };
         if dir == Dir::Tx {
-            lock(&self.streams).stream_mut(stream_key(Dir::Tx, k)).arm_record(self.mcr, clock);
+            lock(&self.streams).stream_mut(stream_key(Dir::Tx, k)).arm_record(self.mcr, clock, self.tx_booked_bytes);
         }
         Ok(clock)
     }

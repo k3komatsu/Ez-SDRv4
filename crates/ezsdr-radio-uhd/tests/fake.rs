@@ -642,13 +642,14 @@ fn ur_30_n55_record_bound_and_the_rows_so_far_survive_a_run_refused_at_prepare_o
     let device = fake(FakeConfig { faults: vec![FakeFault::WrongRate { claimed: 20e6, applied: 19.9e6, nth: 0 }], ..FakeConfig::default() });
     let manifest = spec_run_ended(&receive_spec(1, 20e6, 1e9, None), &profile(&dir, json!({ "record_rows_per_kind": 3 }), json!({}), false), device, BTreeMap::new());
     assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Prepare, .. }), "{:?}", manifest.termination.reason);
-    assert_eq!(common::section_unchecked(&manifest, "record_bound")["rows_per_kind"], 3);
+    assert_eq!(common::section_unchecked(&manifest, "limits")["record_rows_per_kind"], 3);
     let applied = common::section_unchecked(&manifest, "applied").as_array().unwrap().clone();
     assert!(applied.iter().any(|row| row["key"] == "radio.rx.s0.sample_rate_hz" && row["read_back"] == 19.9e6), "{applied:?}");
     let profile = profile(&dir, json!({ "record_rows_per_kind": 3, "clock_source": ["external"], "time_source": ["external"] }), json!({}), false);
     let manifest = spec_run_ended(&receive_spec(1, 1e9, 1e9, None), &profile, fake(FakeConfig::default()), BTreeMap::new());
     assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate | Stage::Plan, .. }), "{:?}", manifest.termination.reason);
-    assert_eq!(common::section_unchecked(&manifest, "record_bound"), &json!({ "rows_per_kind": 3, "omitted": {} }));
+    assert_eq!(common::section_unchecked(&manifest, "record_bound"), &json!({ "omitted": {} }));
+    assert_eq!(common::section_unchecked(&manifest, "limits"), &json!({ "record_rows_per_kind": 3, "tx_booked_bytes": 1_073_741_824_u64 }));
 }
 
 #[test]
@@ -4671,11 +4672,12 @@ fn ur_29_a_lost_device_is_found_while_idle() {
 #[test]
 fn ur_30_the_sections_are_written() {
     let (manifest, _dir) = receive_run(FakeConfig::default(), 1, 1_000);
-    for suffix in ["device", "envelope", "applied", "bursts", "async", "rejected", "switches", "timing", "stats", "record_bound"] {
+    for suffix in ["device", "envelope", "applied", "bursts", "async", "rejected", "switches", "timing", "stats", "record_bound", "limits"] {
         assert!(manifest.section(&usrp(), &format!("ezsdr.radio.uhd.{suffix}")).is_some(), "{suffix}");
     }
-    // UR-30: `record_bound` is always written; a Run that left nothing out says so, with the N in effect.
-    assert_eq!(section(&manifest, "record_bound"), &json!({ "rows_per_kind": 1_000, "omitted": {} }));
+    // UR-30: `record_bound` is always written; a Run that left nothing out says so. `limits` carries the values in effect (RM-42, owner decision 1).
+    assert_eq!(section(&manifest, "record_bound"), &json!({ "omitted": {} }));
+    assert_eq!(section(&manifest, "limits"), &json!({ "record_rows_per_kind": 1_000, "tx_booked_bytes": 1_073_741_824_u64 }));
     let stats = section(&manifest, "stats");
     // Owner decision 10 (2026-12-12): every exact outcome counter is there from the start, at 0 when nothing was counted.
     for key in ["tx_switches_applied", "tx_switches_cancelled", "tx_switches_uncertain", "tx_stops_applied", "rx_stops_late"] {
@@ -4869,22 +4871,23 @@ fn rs_34a_the_s9_trial_refuses_a_cut_list() {
 #[test]
 fn ur_30_a_run_past_the_bound_says_what_it_left_out() {
     // UR-30: N = 3 (the binding's `record_rows_per_kind`, not the default 1000). Six reports of one code: the first three are rows, the other three are counted in
-    // `record_bound`, whose `rows_per_kind` is the N in effect; the sections keep their array shape. A reader that counts rows (`section`) refuses such a Manifest;
+    // `record_bound`, and `limits.record_rows_per_kind` is the N in effect; the sections keep their array shape. A reader that counts rows (`section`) refuses such a Manifest;
     // `section_unchecked` is the opt-out of the tests about the bound itself.
     let reports = vec![FakeFault::TxReport(Wall::from_millis(2_100), TxCode::Other(7)); 6];
-    let (mut run, _, _dir) = tx_session_with(FakeConfig { faults: reports, ..FakeConfig::default() }, json!({ "record_rows_per_kind": 3 }));
+    let (mut run, _, _dir) = tx_session_with(FakeConfig { faults: reports, ..FakeConfig::default() }, json!({ "record_rows_per_kind": 3, "tx_booked_bytes": 4096 }));
     wait(&mut run, ms(200));
     let manifest = run.finish();
     let other = |row: &&Json| row["code"] == "Other(7)";
     assert_eq!(section_unchecked(&manifest, "async").as_array().unwrap().iter().filter(other).count(), 3);
-    assert_eq!(section_unchecked(&manifest, "record_bound"), &json!({ "rows_per_kind": 3, "omitted": { "async": { "Other(7)": 3 } } }));
+    assert_eq!(section_unchecked(&manifest, "record_bound"), &json!({ "omitted": { "async": { "Other(7)": 3 } } }));
+    assert_eq!(section_unchecked(&manifest, "limits"), &json!({ "record_rows_per_kind": 3, "tx_booked_bytes": 4096 }), "the effective values, unmoved by what was left out (L2)");
     assert_eq!(omitted_rows(&manifest), ["async.Other(7): 3"]);
     let typed: Vec<ezsdr_kernel::stream::BurstRecord> = serde_json::from_value(section_unchecked(&manifest, "bursts").clone()).unwrap();
     assert!(typed.is_empty(), "no burst was booked");
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| section(&manifest, "async").clone())).is_err(), "a reader that counts rows refuses a bounded Manifest");
     // The pure reading of `record_bound`: nothing left out, or the lines of what was.
-    assert!(omitted_in(&json!({ "rows_per_kind": 1_000, "omitted": {} })).is_empty());
-    assert_eq!(omitted_in(&json!({ "rows_per_kind": 2, "omitted": { "timing": { "tx_resume": 5 }, "async": { "BurstAck": 2 } } })), ["async.BurstAck: 2", "timing.tx_resume: 5"]);
+    assert!(omitted_in(&json!({ "omitted": {} })).is_empty());
+    assert_eq!(omitted_in(&json!({ "omitted": { "timing": { "tx_resume": 5 }, "async": { "BurstAck": 2 } } })), ["async.BurstAck: 2", "timing.tx_resume: 5"]);
 }
 
 #[test]

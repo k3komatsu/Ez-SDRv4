@@ -7,6 +7,7 @@ mod device;
 mod profile;
 mod time;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use ezsdr_hostmem::{HOST_MEMORY, HostPool, dequantize, quantize, saturates, write_cf32, write_sc16};
@@ -25,12 +26,11 @@ use ezsdr_kernel::stream::{
     BackPressure, BlockFlags, BlockHeader, BurstEnd, BurstOpen, BurstRecord, BurstStep, BurstTracker, ChannelMask, DataLink, Direction, LateOutcome, LatePolicy, PublishOutcome, SampleBlock,
 };
 use ezsdr_kernel::time::{ClockRegistry, Duration, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimePoint};
-use ezsdr_radio::records::{Budget, RowKey, Slot, rows_per_kind, rule_id};
+use ezsdr_radio::records::{Budget, RowKey, Slot, limits_section, rows_per_kind, rule_id, tx_booked_bytes};
 use ezsdr_radio::replay::Upload;
 use ezsdr_radio::segment::{self, Extent, Pending, Waveform};
 use ezsdr_radio::staging::{
-    Bookings, DeviceEnd, Outcome, Overlap, Playing, Read, Staging, SwitchRecord, SwitchRefusal, TxBook, TxSend, handover_horizon, is_switch, ordinary_k, stop_bound, stop_fits, stop_sample,
-    write_settled,
+    DeviceEnd, Outcome, Overlap, Playing, Read, Staging, SwitchRecord, SwitchRefusal, TxBook, TxSend, handover_horizon, is_switch, ordinary_k, stop_bound, stop_fits, stop_sample, write_settled,
 };
 use ezsdr_radio::timeline::{self, Item, Kind, Line, Segment, StreamKey};
 use ezsdr_radio::{Addressed, channels, x3xx};
@@ -132,6 +132,8 @@ pub struct MockRadio {
     inputs: Option<std::sync::Arc<dyn InputStore>>,
     /// RM-42, MR-23: what each row list keeps, and the burst records a loss can still cut.
     records: Records,
+    /// RM-41's `tx_booked_bytes`: the bound each transmit stream's record is armed with (MR-2).
+    tx_booked_bytes: u64,
 }
 
 /// RM-42: the Mock's row lists live in `instance.sections`; a [`Budget`] per list decides which rows go in and counts the rest, and `record_bound` states the counts.
@@ -258,7 +260,7 @@ struct RxStream {
     /// The last segment whose untimed tunes were taken, by its origin and arrival order (MR-34).
     tuned: Option<(i64, Option<u64>)>,
     /// The configuration each `start_rx` took at its booking, by arrival order: what the segment it begins starts with (RM-21, MR-33).
-    snapshots: BTreeMap<u64, BTreeMap<ezsdr_kernel::spec::Key, Value>>,
+    snapshots: BTreeMap<u64, std::sync::Arc<BTreeMap<ezsdr_kernel::spec::Key, Value>>>,
 }
 
 impl RxStream {
@@ -470,7 +472,7 @@ impl MockRadio {
             .into_iter()
             .chain(x3xx::SELECTOR_KEYS.into_iter().filter(|_| kind == ProfileKind::X3xx))
             .chain(["devices"].into_iter().filter(|_| kind == ProfileKind::X3xx))
-            .chain(["rx", "tx", "record_rows_per_kind"])
+            .chain(["rx", "tx", "record_rows_per_kind", "tx_booked_bytes"])
             .collect();
         if let Some(name) = binding.selector.keys().find(|name| !allowed.contains(&name.as_str())) {
             return Err(reject(&format!("unsupported selector key `{name}`")));
@@ -509,6 +511,7 @@ impl MockRadio {
             _ => return Err(reject("selector `devices` must be an Int in 1..=64")),
         };
         let record_rows = rows_per_kind(&binding.selector, "MR-2").map_err(ModuleError::rejected)?;
+        let tx_booked_bytes = tx_booked_bytes(&binding.selector, "MR-2").map_err(ModuleError::rejected)?;
         let layout = match kind {
             ProfileKind::X3xx => channels::from_selector_with(&binding.selector, devices).map_err(|why| reject(&why))?,
             ProfileKind::Ideal => channels::ideal_from_selector(&binding.selector).map_err(|why| reject(&why))?,
@@ -523,7 +526,8 @@ impl MockRadio {
         sections.insert(section("stats"), serde_json::json!({"rx_blocks": 0, "rx_samples": 0, "rx_link_discarded_samples": 0, "tx_blocks": 0, "rx_clipped": 0, "tx_clipped": 0, "tx_bursts": 0, "tx_switches_applied": 0, "tx_switches_cancelled": 0, "tx_switches_uncertain": 0, "tx_stops_applied": 0, "rx_stops_applied": 0}));
         sections.insert(section("segments"), serde_json::json!([]));
         sections.insert(section("switches"), serde_json::json!([]));
-        sections.insert(section("record_bound"), serde_json::json!({ "rows_per_kind": record_rows, "omitted": {} }));
+        sections.insert(section("limits"), limits_section(record_rows, tx_booked_bytes));
+        sections.insert(section("record_bound"), serde_json::json!({ "omitted": {} }));
         let instance = ProviderInstance {
             id: id.clone(),
             module: module_ref(),
@@ -573,6 +577,7 @@ impl MockRadio {
                 last_switch: BTreeMap::new(),
                 newest_kept_switch: None,
             },
+            tx_booked_bytes,
         })
     }
 
@@ -1078,8 +1083,7 @@ impl MockRadio {
     fn refresh_bound(&mut self) {
         let omitted: serde_json::Map<String, serde_json::Value> =
             self.records.budgets.iter().filter(|(_, budget)| !budget.omitted().is_empty()).map(|(list, budget)| ((*list).to_owned(), serde_json::json!(budget.omitted()))).collect();
-        let rows_per_kind = self.records.budgets["bursts"].limit();
-        self.instance.sections.insert(section("record_bound"), serde_json::json!({ "rows_per_kind": rows_per_kind, "omitted": omitted }));
+        self.instance.sections.insert(section("record_bound"), serde_json::json!({ "omitted": omitted }));
     }
 
     /// MR-23: a burst record of transmit stream `k`; `tx_bursts` counts it here, and a Stop's tail is held in `at_risk` until a loss can no longer cut it.
@@ -1355,7 +1359,7 @@ impl MockRadio {
     /// MR-27, MR-33: the frequency, gain and antenna the receive segment begun by `sequence` starts with, per channel:
     /// its `start_rx`'s snapshot, or the Run's configuration for the stream's first segment.
     fn rx_values(&self, k: usize, sequence: Option<u64>, channels: timeline::Channels) -> serde_json::Value {
-        let snapshot = sequence.and_then(|seq| self.rx[k].snapshots.get(&seq)).unwrap_or(&self.config);
+        let snapshot = sequence.and_then(|seq| self.rx[k].snapshots.get(&seq).map(|snapshot| &**snapshot)).unwrap_or(&self.config);
         let mut values = serde_json::Map::new();
         for number in channels.iter() {
             let mut channel = serde_json::Map::new();
@@ -2198,9 +2202,12 @@ impl MockRadio {
         let mut unplaced = false;
         let mut switched_from = None;
         let sync_k = self.sync_end.and_then(|sync| time::k_at_or_after(origin, ratio, sync)).unwrap_or(i64::MIN);
-        let overlap_text = |overlap: Overlap| match overlap {
-            Overlap::Booking => "MR-16: burst overlaps an accepted booking",
-            Overlap::Handed => "MR-16: burst starts before a booking that may already be handed",
+        let overlap_text = |overlap: Overlap| -> Cow<'static, str> {
+            match overlap {
+                Overlap::Booking => "MR-16: burst overlaps an accepted booking".into(),
+                Overlap::Handed => "MR-16: burst starts before a booking that may already be handed".into(),
+                booked @ Overlap::Booked { .. } => booked.booked_reason().expect("RM-41's text").into(),
+            }
         };
         if untimed && !switch {
             match self.tx[k].book.record.place_untimed(target, ordinary.max(sync_k), (!repeat).then_some(length), now, join_by, horizon) {
@@ -2261,9 +2268,9 @@ impl MockRadio {
         let end = (!repeat).then(|| time::v_of(origin, ratio, start.saturating_add(length)));
         let overflow = "MR-16: the burst time overflows the transmit clock";
         let refusal = if start_v.is_none() || end.is_some_and(|end| end.is_none()) {
-            Some(overflow)
+            Some(overflow.into())
         } else if start_v.is_some_and(|start_v| start_v < self.sync_end.unwrap_or(i64::MIN)) {
-            Some("MR-16: burst begins before synchronization")
+            Some("MR-16: burst begins before synchronization".into())
         } else if switch {
             match self.tx[k].book.receive_switch(id, length, target, switch_bound, untimed, now_k) {
                 Ok(accepted) => {
@@ -2272,20 +2279,32 @@ impl MockRadio {
                     requested = requested.or(accepted.requested_target.map(|_| at.time_point));
                     None
                 }
-                Err(SwitchRefusal::TimeOverflow) => Some(overflow),
-                Err(_) => Some("MR-16: a repeat switch needs a playing repeat and no pending switch"),
+                Err(SwitchRefusal::TimeOverflow) => Some(overflow.into()),
+                Err(_) => Some("MR-16: a repeat switch needs a playing repeat and no pending switch".into()),
             }
         } else if unplaced {
-            Some("MR-16: burst overlaps an accepted booking")
+            Some("MR-16: burst overlaps an accepted booking".into())
         } else {
-            self.tx[k].book.record.accept(start, (!repeat).then_some(length), now, join_by, horizon).err().map(overlap_text)
+            self.tx[k]
+                .book
+                .record
+                .accept(
+                    start,
+                    (!repeat).then_some(length),
+                    now,
+                    join_by,
+                    horizon,
+                    ezsdr_radio::staging::Receipt { generated: ezsdr_radio::staging::generated_weight(&waveform, channels as u64), now_k },
+                )
+                .err()
+                .map(overlap_text)
         };
         self.settle_switches(k);
         if let Some(reason) = refusal {
             if let Some(late_by) = send_asap_late_by {
                 self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Refused)?;
             }
-            self.reject_action_at(Some(id), "tx_burst", reason, now)?;
+            self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
             return Ok(());
         }
         if let Some(late_by) = send_asap_late_by {
@@ -2492,14 +2511,7 @@ impl MockRadio {
         }
         let lines = &self.lines;
         let tx = &self.tx;
-        match self.staging.set(
-            &key,
-            value,
-            has_at,
-            now,
-            |k| lines.line(Self::rx_key(k as usize)).is_some_and(Line::streaming),
-            |k| tx.get(k as usize).map_or(Bookings::unarmed(), |stream| stream.book.record.clone()),
-        ) {
+        match self.staging.set(&key, value, has_at, now, |k| lines.line(Self::rx_key(k as usize)).is_some_and(Line::streaming), |k| tx.get(k as usize).and_then(|stream| stream.book.record.until())) {
             Ok(()) => Ok(()),
             Err(refusal) => self.reject_action_at(Some(id), "update_parameter", &format!("MR-18: {}", refusal.reason()), now),
         }
@@ -2757,6 +2769,7 @@ impl Provider for MockRadio {
             let node = self.tx[k].node.clone();
             // RM-15: the stream's record learns its closed short burst gap with its clock (the rate is fixed for the Run, RM-27).
             self.tx[k].book.record.arm(ezsdr_radio::staging::closed_short_gap(root_rate.num(), ratio.num(), ratio.den()));
+            self.tx[k].book.record.limit(self.tx_booked_bytes);
             self.tx[k].clock = Some(ctx.clocks.declare_sample_clock(node, root, ratio).map_err(|error| self.reject(format!("MR-7: {error}")))?);
         }
         // MR-7, RM-29: every attached link is this fragment's, on one of its receive

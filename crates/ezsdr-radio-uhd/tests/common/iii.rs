@@ -771,7 +771,7 @@ pub fn long_close_shape(sends: &[Json], per: i64, gap: i64) -> Result<(), String
 /// `Bookings`: the head is accepted and the first sample a booking after it may take is asked of the record.
 pub fn head_front(start: i64, len: i64, rate: f64) -> i64 {
     let mut bookings = armed_record(rate);
-    bookings.accept(start, Some(len), 0, |_| 0, i64::MIN).expect("the first booking is accepted");
+    bookings.accept(start, Some(len), 0, |_| 0, i64::MIN, ezsdr_radio::staging::Receipt::input()).expect("the first booking is accepted");
     bookings.first_free(start, false, 0, |_| 0, i64::MIN).expect("a front")
 }
 
@@ -1876,13 +1876,13 @@ mod stage5_tests {
         // R5-m5 (h): the head at c−1 starts at the Stop's cut t and is dropped; the region holds it to its own front (RM-16), not to c+5 = stop.
         let (c, stop) = (1_000, 1_005);
         let mut bookings = armed_record(1e6);
-        bookings.accept(c - 1, Some(1), 0, |_| 0, i64::MIN).unwrap();
+        bookings.accept(c - 1, Some(1), 0, |_| 0, i64::MIN, ezsdr_radio::staging::Receipt::input()).unwrap();
         bookings.halt(c - 1, stop);
         // The head is handed over (start c − 1 < stop − 5), so the region reaches its own front, c + 3 + 15 = c + 18 (RM-16).
         for k in 3..18 {
-            assert!(bookings.accept(c + k, Some(3), 0, |_| 0, i64::MIN).is_err(), "a booking at c + {k} is inside the head's front");
+            assert!(bookings.accept(c + k, Some(3), 0, |_| 0, i64::MIN, ezsdr_radio::staging::Receipt::input()).is_err(), "a booking at c + {k} is inside the head's front");
         }
-        assert!(bookings.accept(c + 18, Some(3), 0, |_| 0, i64::MIN).is_ok(), "c + 18 is the front");
+        assert!(bookings.accept(c + 18, Some(3), 0, |_| 0, i64::MIN, ezsdr_radio::staging::Receipt::input()).is_ok(), "c + 18 is the front");
     }
 
     #[test]

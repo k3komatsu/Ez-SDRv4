@@ -753,7 +753,7 @@ fn mr_03_profile_values_reach_the_capabilities_and_the_envelope_section() {
         assert_eq!(capabilities[&key("radio.perf.wire_bytes_per_sample")], one(Scalar::from(wire)));
         // The common sections and layout segment table are filed under the instance source.
         let names: Vec<String> = radio.instance().sections.keys().map(|name| name.as_str().to_owned()).collect();
-        assert_eq!(names, ["bursts", "envelope", "faults", "record_bound", "rejected", "segments", "stats", "switches"].map(|suffix| format!("ezsdr.radio.mock.{suffix}")));
+        assert_eq!(names, ["bursts", "envelope", "faults", "limits", "record_bound", "rejected", "segments", "stats", "switches"].map(|suffix| format!("ezsdr.radio.mock.{suffix}")));
         assert_eq!(envelope["profile"]["name"], name);
         let version = if name == "x3xx" { serde_json::json!({ "major": 0, "minor": 1, "patch": 0 }) } else { serde_json::json!({ "major": 2, "minor": 0, "patch": 0 }) };
         assert_eq!(envelope["profile"]["version"], version);
@@ -5192,6 +5192,10 @@ fn record_bound(harness: &Harness) -> serde_json::Value {
     harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.record_bound").unwrap()].clone()
 }
 
+fn limits(harness: &Harness) -> serde_json::Value {
+    harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.limits").unwrap()].clone()
+}
+
 fn stats_of(harness: &Harness) -> serde_json::Value {
     harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.stats").unwrap()].clone()
 }
@@ -5237,8 +5241,10 @@ fn rm_42_n2_keeps_each_stream_s_first_two_bursts_and_counts_the_rest_exactly() {
     let third = full_third_of_s0(&full);
     let expected: Vec<_> = rows(&full).into_iter().filter(|row| *row != third).collect();
     assert_eq!(rows(&bounded), expected, "the kept rows are stream 0's first two and stream 1's one");
-    assert_eq!(record_bound(&bounded), serde_json::json!({ "rows_per_kind": 2, "omitted": { "bursts": { "s0": 1 } } }));
-    assert_eq!(record_bound(&full), serde_json::json!({ "rows_per_kind": 1000, "omitted": {} }));
+    assert_eq!(record_bound(&bounded), serde_json::json!({ "omitted": { "bursts": { "s0": 1 } } }));
+    assert_eq!(record_bound(&full), serde_json::json!({ "omitted": {} }));
+    assert_eq!(limits(&bounded)["record_rows_per_kind"], 2, "N is the `limits` section's (RM-42), not `record_bound`'s");
+    assert_eq!(limits(&full)["record_rows_per_kind"], 1000);
     for name in ["tx_bursts", "tx_blocks"] {
         assert_eq!(stat(&bounded, name), stat(&full, name), "{name}: counted where the block is sent, not from the kept rows");
     }
@@ -5408,6 +5414,115 @@ fn rm_42_record_rows_per_kind_is_a_checked_selector_key() {
         let error = MockRadio::from_binding(&b).err().expect("refused");
         assert!(error.message.starts_with("MR-2: selector `record_rows_per_kind` must be an Int in 1..=100000"), "{}", error.message);
     }
+}
+
+#[test]
+fn rm_41_tx_booked_bytes_is_a_checked_selector_key() {
+    for bad in [Value::Scalar(Scalar::from(0)), Value::Scalar(Scalar::from(-1)), Value::try_from(1.5).unwrap(), Value::Scalar(Scalar::from("1")), Value::Scalar(Scalar::from(true))] {
+        let mut b = binding("ideal");
+        b.selector.insert(Ident::parse("tx_booked_bytes").unwrap(), bad.clone());
+        let error = MockRadio::from_binding(&b).err().expect("refused");
+        assert_eq!(error.message, "MR-2: selector `tx_booked_bytes` must be an Int >= 1", "{bad:?}");
+    }
+    for good in [1_i64, 1 << 40] {
+        let mut b = binding("ideal");
+        b.selector.insert(Ident::parse("tx_booked_bytes").unwrap(), Value::Scalar(Scalar::from(good)));
+        assert!(MockRadio::from_binding(&b).is_ok(), "{good}");
+    }
+}
+
+/// L1, L2 (RM-42, owner decision 1): `limits` is the effective values, written from construction and never rewritten by the omitted counts; `record_bound` holds the outcome only.
+#[test]
+fn rm_41_limits_section_is_written_with_the_defaults_and_the_effective_values() {
+    for profile in ["x3xx", "ideal"] {
+        let radio = MockRadio::from_binding(&binding(profile)).expect("an unset binding");
+        let section = |suffix: &str| radio.instance().sections[&Namespace::parse(&format!("ezsdr.radio.mock.{suffix}")).unwrap()].clone();
+        assert_eq!(section("limits"), serde_json::json!({ "record_rows_per_kind": 1000, "tx_booked_bytes": 1_073_741_824_u64 }), "{profile}: the defaults, from construction");
+        assert_eq!(section("record_bound"), serde_json::json!({ "omitted": {} }));
+    }
+    let overrides = [("record_rows_per_kind", Value::Scalar(Scalar::from(2))), ("tx_booked_bytes", Value::Scalar(Scalar::from(4096)))];
+    let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c1.stream", eq(Scalar::from(1)))];
+    let mut harness = Harness::new("ideal", &constraints, &overrides, &[], None);
+    let want = serde_json::json!({ "record_rows_per_kind": 2, "tx_booked_bytes": 4096 });
+    assert_eq!(limits(&harness), want);
+    harness.arm_start(0).unwrap();
+    let domain = harness.clocks.sample_clock_records().iter().rev().find(|record| record.stream() == Some(&rid("mock/tx/s0"))).unwrap().domain;
+    for target in [1_000, 3_000, 5_000] {
+        harness.actions.push(tx_action(domain, target, 1_000, false, LatePolicy::DropAndFlag));
+    }
+    harness.step(0).unwrap();
+    harness.step(20_000_000).unwrap();
+    harness.mock.stop(StopMode::Orderly).unwrap();
+    assert_eq!(record_bound(&harness), serde_json::json!({ "omitted": { "bursts": { "s0": 1 } } }), "the omitted rewrite moved only `record_bound`");
+    assert_eq!(limits(&harness), want, "and left `limits` alone");
+}
+
+/// D4a, Mock half (RM-41): `now_k` is the first sample at or after the receipt instant. A is a 1 000-sample generated burst at sample 20 000; a probe is received around A's sample 20 500
+/// (one root tick before, at, and past it), and A's played part leaves the count: 8 * (1000 - now_k + 20 000) + 1 024 bytes.
+#[test]
+fn rm_41_the_receipt_sample_is_rounded_up_and_a_played_part_leaves_the_count() {
+    let generated = |samples: usize| GeneratedWaveform::new(vec![0u8; 8 * samples]);
+    // (receipt ticks from A's sample 500, bound, probe accepted)
+    let cases = [(1, 5020, true), (1, 5016, false), (0, 5025, true), (0, 5024, false), (-1, 5025, true), (-1, 5024, false), (500, 1, true)];
+    for (offset, bound, accepted) in cases {
+        let overrides = [("tx_booked_bytes", Value::Scalar(Scalar::from(bound)))];
+        let mut harness = Harness::new("ideal", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &overrides, &[], None);
+        harness.arm_start(0).unwrap();
+        let record = harness.clocks.sample_clock_records().iter().rev().find(|record| record.stream() == Some(&rid("mock/tx/s0"))).unwrap().clone();
+        let (origin, ratio) = (record.origin.ticks_in(record.root).unwrap(), record.root_ticks_per_tick);
+        assert_eq!(ratio.den(), 1, "a whole number of root ticks a sample");
+        let tick = |sample: i64| origin + sample * ratio.num() as i64;
+        let burst = |target: i64, samples: usize| {
+            let wave = generated(samples);
+            let mut action = tx_action(record.domain, target, samples, false, LatePolicy::DropAndFlag);
+            if let Action::TxBurst { waveform, .. } = &mut action {
+                *waveform = wave.reference();
+            }
+            (action, wave)
+        };
+        let (a, wave) = burst(20_000, 1_000);
+        harness.step(0).unwrap();
+        harness.actions.push_generated(a, Some(wave));
+        harness.step(0).unwrap();
+        let receipt = tick(20_500) + if offset == 500 { tick(500) - origin } else { offset };
+        harness.step(receipt).unwrap();
+        let (probe, wave) = burst(30_000, 10);
+        harness.actions.push_generated(probe, Some(wave));
+        harness.step(receipt).unwrap();
+        let refused: Vec<_> = rejected_rows(&harness).into_iter().filter(|(_, reason, _)| reason.starts_with("RM-41:")).collect();
+        assert_eq!(refused.is_empty(), accepted, "receipt offset {offset}, bound {bound}: {refused:?}");
+    }
+}
+
+/// B1 note 13 (RM-41), Mock half: the Mock decides the late policy at receipt, before the record, so a generated burst it drops late never enters the ledger. The bound is one booking's charge:
+/// the dropped burst leaves the stream empty, the next is accepted, and the one after it is refused.
+#[test]
+fn rm_41_a_burst_the_mock_drops_late_never_enters_the_ledger() {
+    let overrides = [("tx_booked_bytes", Value::Scalar(Scalar::from(8 * 2 + 1024)))];
+    let mut harness = Harness::new("ideal", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &overrides, &[], None);
+    harness.arm_start(0).unwrap();
+    let domain = tx_domain(&harness);
+    let burst = |target: i64| {
+        let wave = GeneratedWaveform::new(vec![0u8; 16]);
+        let mut action = tx_action(domain, target, 2, false, LatePolicy::DropAndFlag);
+        if let Action::TxBurst { waveform, .. } = &mut action {
+            *waveform = wave.reference();
+        }
+        (action, wave)
+    };
+    harness.step(10_000_000).unwrap();
+    for target in [10, 50_000, 60_000] {
+        let (action, wave) = burst(target);
+        harness.actions.push_generated(action, Some(wave));
+    }
+    harness.step(10_000_000).unwrap();
+    let reasons: Vec<String> = rejected_rows(&harness).into_iter().map(|(_, reason, _)| reason).collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(reasons[0].contains("the late policy dropped"), "{reasons:?}");
+    assert_eq!(
+        reasons[1], "RM-41: the stream already holds 1040 bytes of generated bookings not yet played (each charged its cf32 bytes plus 1 KiB); the bound is 1040",
+        "the first on-time burst was accepted, the second refused"
+    );
 }
 
 fn x3xx_stop_with_bursts(targets: &[i64], at_ns: i64, harness: &mut Harness, domain: ClockDomainId) {

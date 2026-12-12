@@ -239,8 +239,22 @@ fn core_on(
 ) -> Arc<Core> {
     let root = time.primary_root();
     Arc::new(
-        Core::new(bundle, ResourceId::parse("usrp").unwrap(), root, time, clocks, events, Arc::new(inputs), links, links16, description, DEFAULT_RECORD_ROWS, margin_ns)
-            .expect("the rx node is inside the instance root"),
+        Core::new(
+            bundle,
+            ResourceId::parse("usrp").unwrap(),
+            root,
+            time,
+            clocks,
+            events,
+            Arc::new(inputs),
+            links,
+            links16,
+            description,
+            DEFAULT_RECORD_ROWS,
+            ezsdr_radio::records::DEFAULT_TX_BOOKED_BYTES,
+            margin_ns,
+        )
+        .expect("the rx node is inside the instance root"),
     )
 }
 

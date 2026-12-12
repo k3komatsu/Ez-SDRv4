@@ -16,7 +16,7 @@ use ezsdr_kernel::run::{StopCause, Termination};
 use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::stream::BurstRecord;
 use observe::*;
-use support::{T0, finish_at, root, section};
+use support::{T0, delivered_of, finish_at, root, section};
 
 fn run(carrier: &GeneratedCarrier, end: i64) -> (Manifest, Log) {
     run_limited(carrier, end, None)
@@ -263,4 +263,54 @@ fn rs_42_keep_records_the_same_waveforms_in_two_simulation_runs_at_any_disk_spee
         records.push((manifest.generated_waveforms.clone(), rows));
     }
     assert_eq!(records[0], records[1], "RS-42: the disk's speed is not in the record");
+}
+
+// ---------------------------------------------------------------- note 55 step B3: RM-41 in a Run (the Mock)
+
+/// What RM-41 charges a generated booking of four one-channel samples: its cf32 bytes and the fixed charge per booking.
+const CHARGE_4: u64 = 8 * 4 + ezsdr_radio::staging::BOOKING_CHARGE;
+
+#[test]
+fn rm_41_a_spec_schedule_of_inputs_is_never_refused() {
+    // S10a (RM-41, decision 7): a Spec's bursts are inputs, never counted. 200 more input bursts on radio `a` with `tx_booked_bytes` = 1: every one is sent and nothing is refused on either radio.
+    let _trace = trace_lock();
+    let temp = rig::TempDir::new("rm-41-spec-inputs");
+    let mut c = generated_carrier(&temp, "count", "seq:4", "fresh", 0);
+    c.profile["bindings"]["a"]["selector"]["tx_booked_bytes"] = serde_json::json!(1);
+    let ping = c.spec["schedule"][0]["action"].clone();
+    for i in 0..200 {
+        schedule(&mut c.spec, "a", 30_000 + 2_000 * i, ping.clone());
+    }
+    let (manifest, _log) = run(&c, T0 + 1_000_000_000);
+    for node in ["dev_a", "dev_b"] {
+        let rejected = section(&manifest, node, "ezsdr.radio.mock.rejected");
+        assert!(rejected.as_array().unwrap().iter().all(|row| !row["reason"].as_str().unwrap().starts_with("RM-41:")), "{node}: {rejected}");
+    }
+    let sent: Vec<BurstRecord> = serde_json::from_value(section(&manifest, "dev_a", "ezsdr.radio.mock.bursts").clone()).unwrap();
+    assert_eq!(sent.iter().filter(|record| record.samples == 1_000).count(), 201, "the Spec's own burst and the 200 added: every input burst was sent");
+    assert_eq!(section(&manifest, "dev_a", "ezsdr.radio.mock.limits")["tx_booked_bytes"], 1);
+}
+
+#[test]
+fn rm_41_a_generator_that_books_ahead_loses_its_tail_and_the_kernel_still_counts_it() {
+    // S10b, S11 (RM-41, RS-44b): the Generator books 30 four-sample bursts 3 ms ahead, 20 us apart, so every receipt is before the first plays. The bound is ten bookings' charge: the first ten are
+    // accepted and sent, the other twenty are refused with `RM-41:` at receipt, each an event with its Action and a `rejected` row. The Kernel's count is of what it admitted: all thirty.
+    let _trace = trace_lock();
+    let temp = rig::TempDir::new("rm-41-generator-tail");
+    let mut c = generated_carrier(&temp, "count", "seq:4", "fresh", 30);
+    c.profile["bindings"]["b"]["selector"]["tx_booked_bytes"] = serde_json::json!(10 * CHARGE_4);
+    let (manifest, _log) = run(&c, T0 + 100_000_000);
+    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} });
+    assert_eq!(manifest.generated_waveforms.admitted, 30, "S11: the Kernel counts every burst it admitted, the refused ones included");
+    let sent: Vec<BurstRecord> = bursts(&manifest).into_iter().filter(|record| record.samples == 4).collect();
+    assert_eq!(sent.len(), 10, "the first ten were sent");
+    let text = format!("RM-41: the stream already holds {} bytes of generated bookings not yet played (each charged its cf32 bytes plus 1 KiB); the bound is {}", 10 * CHARGE_4, 10 * CHARGE_4);
+    let rejected = section(&manifest, "dev_b", "ezsdr.radio.mock.rejected");
+    let reasons: Vec<&str> = rejected.as_array().unwrap().iter().map(|row| row["reason"].as_str().unwrap()).filter(|reason| reason.starts_with("RM-41:")).collect();
+    assert_eq!(reasons, vec![text.as_str(); 20], "a row for each refused burst");
+    let events: Vec<_> =
+        delivered_of(&manifest, ezsdr_radio::kinds::COMMAND_REJECTED).into_iter().filter(|event| event.payload["reason"].as_str().is_some_and(|reason| reason.starts_with("RM-41:"))).collect();
+    assert_eq!(events.len(), 20, "an event for each, with the Action's id");
+    assert!(events.iter().all(|event| event.payload["kind"] == "tx_burst" && event.payload["action"].is_u64()));
+    assert_eq!(section(&manifest, "dev_b", "ezsdr.radio.mock.limits"), &serde_json::json!({ "record_rows_per_kind": 100_000, "tx_booked_bytes": 10 * CHARGE_4 }));
 }

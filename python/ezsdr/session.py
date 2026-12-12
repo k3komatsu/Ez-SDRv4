@@ -57,17 +57,30 @@ def _source_text(source: Any) -> str:
     return str(source)
 
 
+def _posint(n: Any) -> bool:
+    return isinstance(n, int) and not isinstance(n, bool) and n >= 1
+
+
 def _omitted_of(section: dict) -> dict:
-    """The ``omitted`` map of a ``<namespace>.record_bound`` section, the Radio Model's form (RM-42): its content is exactly ``{rows_per_kind: int >= 1, omitted: {list: {kind: int >= 1}}}``.
+    """The ``omitted`` map of a ``<namespace>.record_bound`` section, the Radio Model's form (RM-42): its content is exactly ``{omitted: {list: {kind: int >= 1}}}``.
     Any other section of that suffix is another Module's opaque content (RS-39) and reads as nothing."""
     content = section.get("content")
-    if not str(section.get("name", "")).endswith(".record_bound") or not isinstance(content, dict) or set(content) != {"rows_per_kind", "omitted"}:
+    if not str(section.get("name", "")).endswith(".record_bound") or not isinstance(content, dict) or set(content) != {"omitted"}:
         return {}
     omitted = content["omitted"]
-    rows = content["rows_per_kind"]
-    count = lambda n: isinstance(n, int) and not isinstance(n, bool) and n >= 1  # noqa: E731
-    kinds = isinstance(omitted, dict) and all(isinstance(kind, dict) and kind and all(count(n) for n in kind.values()) for kind in omitted.values())
-    return omitted if count(rows) and kinds else {}
+    kinds = isinstance(omitted, dict) and all(isinstance(kind, dict) and kind and all(_posint(n) for n in kind.values()) for kind in omitted.values())
+    return omitted if kinds else {}
+
+
+def _limits_rows(manifest: dict) -> dict:
+    """``record_rows_per_kind`` of each ``<namespace>.limits`` section of the Radio Model's form (RM-42: exactly ``{record_rows_per_kind, tx_booked_bytes}``, both ints >= 1), keyed by the
+    section's source and namespace, so a ``record_bound`` reads the N of the same Provider only. Any other content reads as nothing."""
+    rows = {}
+    for section in manifest.get("sections", []):
+        content, name = section.get("content"), str(section.get("name", ""))
+        if name.endswith(".limits") and isinstance(content, dict) and set(content) == {"record_rows_per_kind", "tx_booked_bytes"} and all(_posint(n) for n in content.values()):
+            rows[(json.dumps(section.get("source"), sort_keys=True), name[: -len("limits")])] = content["record_rows_per_kind"]
+    return rows
 
 
 def _left_out_warning(manifest: Optional[dict]) -> Optional[str]:
@@ -75,11 +88,14 @@ def _left_out_warning(manifest: Optional[dict]) -> Optional[str]:
     if not manifest:
         return None
     parts: List[str] = []
+    limits = _limits_rows(manifest)
     for section in manifest.get("sections", []):
         omitted = _omitted_of(section)
         if omitted:
             left = "; ".join(f"{name}: " + ", ".join(f"{kind} x{count}" for kind, count in sorted(kinds.items())) for name, kinds in sorted(omitted.items()))
-            parts.append(f"radio {_source_text(section.get('source'))} ({section['name']}) left rows out of {left}")
+            rows = limits.get((json.dumps(section.get("source"), sort_keys=True), section["name"][: -len("record_bound")]))
+            kept = f", which keeps the first {rows} row{'' if rows == 1 else 's'} of each kind" if rows else ""
+            parts.append(f"radio {_source_text(section.get('source'))} ({section['name']}{kept}) left rows out of {left}")
     events = [row for row in (manifest.get("events") or {}).get("counters", []) if row.get("omitted")]
     if not parts and not events:
         return None

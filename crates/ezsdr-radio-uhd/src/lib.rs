@@ -30,7 +30,7 @@ pub use device::{
     iq_from_cf32, to_time_spec,
 };
 pub use host::{ClockMode, Driver, HostClock};
-pub use provider::{OneDevice, UhdRadio, at_device, check_binding, check_selector, devices, distinct_serials, identify, layout, open_args, record_rows_per_kind};
+pub use provider::{OneDevice, UhdRadio, at_device, check_binding, check_selector, devices, distinct_serials, identify, layout, open_args, record_rows_per_kind, tx_booked_bytes};
 pub use set_time::TimeCheck;
 /// UHD's own calls for the C API tests and the bench (feature `uhd`, UR-3).
 #[cfg(feature = "uhd")]

@@ -2724,7 +2724,7 @@ fn rp2b_r4_a_repeat_that_ended_on_the_device_closes_its_record() {
     assert!(!lock(&o.core.streams).replay.holds(0), "the ledger gave the booking back");
     // The radiated span still refuses an overlapping booking (before any later booking prunes it).
     let k = o.clocks[0].at_or_after(start) + 1_000;
-    let overlap = lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.record.accept(k, Some(100), o.core.now(), |_| i64::MIN, 0);
+    let overlap = lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.record.accept(k, Some(100), o.core.now(), |_| i64::MIN, 0, ezsdr_radio::staging::Receipt::input());
     assert!(overlap.is_err(), "the radiated span stays in the record");
     // Immediately at idle: a cold value and a booking at its floor.
     let action = Action::UpdateParameter { target: target_of(&o.core.id), key: Key::parse("radio.tx.c0.frequency_hz").unwrap(), value: Value::num(2.3e9).unwrap(), class: UpdateClass::Cold, at: None };
@@ -3871,7 +3871,7 @@ fn rp2b_k15_a_device_ended_repeat_whose_port_never_confirmed_keeps_its_span_in_t
     assert_eq!(o.owners[0].ports()[0].state, PortState::Unusable);
     assert!(!lock(&o.core.streams).replay.holds(0), "the ledger gave the booking back");
     let k = o.clocks[0].at_or_after(start) + 1_000;
-    let overlap = lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.record.accept(k, Some(100), o.core.now(), |_| i64::MIN, 0);
+    let overlap = lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.record.accept(k, Some(100), o.core.now(), |_| i64::MIN, 0, ezsdr_radio::staging::Receipt::input());
     assert!(overlap.is_err(), "the radiated span stays in the record");
     let _ = o.fake.take_replay_unconfirmed();
 }
@@ -4339,4 +4339,105 @@ fn rp2b_md10_an_unusable_port_of_either_device_refuses_every_replay_booking_of_t
             let _ = o.fakes[u].take_replay_unconfirmed();
         }
     }
+}
+
+/// The booking on stream 0 held at its issue edge (uploaded, not yet issued), the device's time at `due + extra_ns`, and the owner not yet passed.
+fn held_past_edge(policy: LatePolicy, extra_ns: Option<i64>) -> Own {
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let at = ahead(&o, 0, 10_000);
+    o.book(1, 0, LEN, at, policy);
+    let (_, due) = edge(&o, 0, at);
+    o.drive(due - 1);
+    assert_eq!(o.phase(0), Phase::Held);
+    if let Some(extra_ns) = extra_ns {
+        o.advance_ns(o.core.ns(2) + extra_ns);
+        assert!(o.dev() >= due);
+    }
+    o
+}
+
+#[test]
+fn rp2b_b2_a_loss_between_the_edge_check_and_the_claim_wins_over_the_claim() {
+    // B2 (Neon M1): the owner decided to claim, and a loss is published before its claim section (`Streams::end` pushes no halt on a loss, so `list.halted()` is false). The claim leaves the record as the loss
+    // made it, emits no TIME_ERROR after the loss, and the end row's cause is `lost`. SendAsap and Drop are late at the claim, OnTime is not.
+    let mut wrong = Vec::new();
+    for (policy, extra_ns, what) in [
+        (LatePolicy::SendAsapAndFlag, 3_000_000, "send_asap"),
+        (LatePolicy::DropAndFlag, 3_000_000, "drop"),
+        (LatePolicy::DropAndFlag, 0, "on time"),
+        (LatePolicy::SendAsapAndFlag, 6_000_000, "send_asap past at"),
+        (LatePolicy::DropAndFlag, 6_000_000, "drop past at"),
+    ] {
+        let mut o = held_past_edge(policy, Some(extra_ns));
+        // The loss lands after the owner read the device's time and before its claim section (the probe `replay_claim` is inside the section; no hook reaches this seam but the lock's own).
+        let after_loss = Arc::new(std::sync::Mutex::new(None));
+        let (core, seen) = (o.core.clone(), after_loss.clone());
+        super::super::test_support::on_next_lock(&o.core.streams, move || {
+            core.device_lost(None, "the device was lost between the edge check and the claim");
+            *seen.lock().unwrap() = Some(lock(&core.streams).stream(stream_key(Dir::Tx, 0)).book.record.clone());
+        });
+        let claimed = o.owners[0].issue_edge();
+        if !matches!(claimed, Ok(false)) || o.phase(0) != Phase::Held {
+            wrong.push(format!("{what}: issue_edge returned {claimed:?} and left phase {:?}", o.phase(0)));
+        }
+        let after_loss = after_loss.lock().unwrap().take().expect("the loss was published before the claim");
+        if lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).book.record != after_loss {
+            wrong.push(format!("{what}: the record is not as the loss left it"));
+        }
+        if !o.events(kinds::TIME_ERROR).is_empty() {
+            wrong.push(format!("{what}: a TIME_ERROR after the loss"));
+        }
+        o.pass_all();
+        let end = replay_rows(&o, "end");
+        if (end.len(), end.first().and_then(|row| row["cause"].as_str()), o.phase(0)) != (1, Some("lost"), Phase::Lost) {
+            wrong.push(format!("{what}: end rows {end:?}, phase {:?}", o.phase(0)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn rp2b_b2_a_booking_given_back_after_the_runs_end_leaves_the_record_as_the_end_made_it() {
+    // B2 (Neon m2): `Provider::stop` ends the record and queues a halt, but the ledger still holds the booking (only a Stop removes it), so the owner's `give_back` on reading the halt would drop the piece of a
+    // record the end already cut. A halted record is not rewritten.
+    let mut o = held_past_edge(LatePolicy::DropAndFlag, Some(6_000_000));
+    let now = o.core.now();
+    super::super::test_support::end_streams(&o.core, now, false, false);
+    let after_end = lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).book.record.clone();
+    o.pass_all();
+    assert!(lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).book.record == after_end, "the record is as the end left it");
+    assert!(!lock(&o.core.streams).replay.holds(0), "the ledger gave the booking back");
+}
+
+#[test]
+fn rp2b_b2_h6c_a_repeat_unread_at_a_stop_is_released_and_the_replay_owner_leaves_its_queue() {
+    // H6 (c): a Replay booking the owner has not read when a Stop arrives loses its payload at the Stop's receipt (an independent `Weak`); the owner's read of the booking and the halt neither touches the
+    // waveform nor leaves the booking behind.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    let weak =
+        lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.unread_bookings().iter().map(|held| std::sync::Arc::downgrade(held.waveform())).next().expect("the booking is unread");
+    assert!(weak.strong_count() > 0);
+    o.stop(2, 0);
+    assert_eq!(weak.strong_count(), 0, "released at the Stop's receipt");
+    o.pass_all();
+    settle_all(&mut o);
+    assert_eq!(o.phase(0), Phase::Idle);
+    assert!(lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.unread_bookings().is_empty());
+    assert!(!lock(&o.core.streams).replay.is_head(0, 0), "the booking left the Replay link queue");
+}
+
+#[test]
+fn rp2b_b2_h6c_a_loss_after_a_stop_still_reports_the_released_booking_and_frees_its_queue_entry() {
+    // Review B step-end (Astra M2): the Stop released the unread booking's payload; a loss published before the owner's first read ends its device calls, not its report: the booking's `rejected` row is written
+    // and its link-queue entry goes, with no device call.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    o.stop(2, 0);
+    o.core.device_lost(None, "the device was lost between the Stop and the owner's first read");
+    o.pass_all();
+    let cancelled = o.rejected_rows().iter().filter(|row| row["reason"].as_str().is_some_and(|r| r.contains("cancelled by Stop"))).count();
+    assert_eq!(cancelled, 1, "the released booking is reported once: {:?}", o.rejected_rows());
+    assert!(lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.unread_bookings().is_empty());
+    assert!(!lock(&o.core.streams).replay.is_head(0, 0), "the booking left the Replay link queue");
 }

@@ -2,7 +2,7 @@
 //! inputs and results written out from the rules, never read from a Provider.
 
 use ezsdr_radio::segment::{Extent, Pending, Plan, SEND_CAP_MAX, Waveform, extent, handed_end, plan_send, send_cap};
-use ezsdr_radio::staging::{Bookings, CLOSE_GAP, HELD_TAIL_FRONT, Overlap};
+use ezsdr_radio::staging::{Bookings, CLOSE_GAP, HELD_TAIL_FRONT, Overlap, Receipt};
 use ezsdr_radio::x3xx::{PACKETS, PacketRules};
 
 const LEAD: i64 = 400_000;
@@ -264,14 +264,14 @@ fn record_front(gap: i64, head: i64, piece: Option<i64>) -> i64 {
     let build = || {
         let mut book = Bookings::unarmed();
         book.arm(gap);
-        book.accept(0, Some(head), 0, |_| i64::MAX, i64::MIN).unwrap();
+        book.accept(0, Some(head), 0, |_| i64::MAX, i64::MIN, Receipt::input()).unwrap();
         if let Some(piece) = piece {
-            book.accept(head, Some(piece), 0, |_| i64::MAX, i64::MIN).unwrap();
+            book.accept(head, Some(piece), 0, |_| i64::MAX, i64::MIN, Receipt::input()).unwrap();
         }
         book
     };
     let end = head + piece.unwrap_or(0);
-    (end + 1..end + gap + 100).find(|&k| build().accept(k, Some(1), 0, |_| i64::MAX, i64::MIN) != Err(Overlap::Booking)).expect("a front")
+    (end + 1..end + gap + 100).find(|&k| build().accept(k, Some(1), 0, |_| i64::MAX, i64::MIN, Receipt::input()) != Err(Overlap::Booking)).expect("a front")
 }
 
 /// The front the device burst's close leaves, as the executor computes it: a direct close at the send's padded end plus the gap, a held tail's
@@ -348,20 +348,20 @@ fn e3b_p_cf_the_receipt_front_near_the_end_of_the_range() {
         ("long head 33", 33, i64::MAX - 33 - HELD_TAIL_FRONT),
         ("long head 100", 100, i64::MAX - 100 - HELD_TAIL_FRONT),
     ] {
-        assert_eq!(new().accept(last, Some(len), 0, on_time, i64::MIN), Ok(()), "{shape}: the largest start that fits");
-        assert_eq!(new().accept(last + 1, Some(len), 0, on_time, i64::MIN), Err(Overlap::Booking), "{shape}: one more does not fit: refused");
+        assert_eq!(new().accept(last, Some(len), 0, on_time, i64::MIN, Receipt::input()), Ok(()), "{shape}: the largest start that fits");
+        assert_eq!(new().accept(last + 1, Some(len), 0, on_time, i64::MIN, Receipt::input()), Err(Overlap::Booking), "{shape}: one more does not fit: refused");
     }
     for (shape, piece, last) in [("a joined piece of 10", 10, i64::MAX - 54), ("a joined one-sample piece", 1, i64::MAX - 45)] {
         let book = |head: i64| {
             let mut bookings = new();
-            bookings.accept(head, Some(40), 0, on_time, i64::MIN).map(|()| bookings)
+            bookings.accept(head, Some(40), 0, on_time, i64::MIN, Receipt::input()).map(|()| bookings)
         };
         let mut ok = book(last).expect("the head fits");
-        assert_eq!(ok.accept(last + 40, Some(piece), 0, on_time, i64::MIN), Ok(()), "{shape}: the largest start whose piece's front fits");
+        assert_eq!(ok.accept(last + 40, Some(piece), 0, on_time, i64::MIN, Receipt::input()), Ok(()), "{shape}: the largest start whose piece's front fits");
         let mut over = book(last + 1).expect("the head still fits");
-        assert_eq!(over.accept(last + 1 + 40, Some(piece), 0, on_time, i64::MIN), Err(Overlap::Booking), "{shape}: one more does not fit: refused");
+        assert_eq!(over.accept(last + 1 + 40, Some(piece), 0, on_time, i64::MIN, Receipt::input()), Err(Overlap::Booking), "{shape}: one more does not fit: refused");
     }
-    assert_eq!(new().accept(i64::MAX - 3, None, 0, on_time, i64::MIN), Ok(()), "a repeat's front is the end of the range, not a sum");
+    assert_eq!(new().accept(i64::MAX - 3, None, 0, on_time, i64::MIN, Receipt::input()), Ok(()), "a repeat's front is the end of the range, not a sum");
 }
 
 #[test]
@@ -374,8 +374,8 @@ fn e3b_p_mh_the_receipt_rule_against_the_handed_end() {
     let receipt = |start: i64, len: Option<i64>| {
         let mut book = Bookings::unarmed();
         book.arm(15);
-        book.accept(start, len, 0, ON_TIME_J, UNHANDED).unwrap();
-        book.accept(start - 1_000, Some(10), 0, ON_TIME_J, H)
+        book.accept(start, len, 0, ON_TIME_J, UNHANDED, Receipt::input()).unwrap();
+        book.accept(start - 1_000, Some(10), 0, ON_TIME_J, H, Receipt::input())
     };
     for (len, label) in [(Some(10), "10"), (Some(31), "31"), (Some(32), "32"), (Some(100), "100"), (None, "a repeat")] {
         let first = len.map_or(32, |len: i64| len.min(32));
@@ -399,9 +399,9 @@ fn e3b_p_mh_the_join_exemption_is_not_in_handed_end() {
     let deadline = |e: i64| e + 100;
     let book = |now: i64| {
         let mut bookings = armed_gap(15);
-        bookings.accept(0, Some(40), 0, deadline, UNHANDED).unwrap();
-        bookings.accept(70, Some(40), 0, deadline, UNHANDED).unwrap();
-        bookings.accept(45, Some(1), now, deadline, 200)
+        bookings.accept(0, Some(40), 0, deadline, UNHANDED, Receipt::input()).unwrap();
+        bookings.accept(70, Some(40), 0, deadline, UNHANDED, Receipt::input()).unwrap();
+        bookings.accept(45, Some(1), now, deadline, 200, Receipt::input())
     };
     let c = Pending { start: 70, len: 40, repeat: false, open: false };
     assert_eq!(handed_end(&PACKETS, c, 200), Some(110), "C's first send fits the window");

@@ -296,7 +296,9 @@ class EasyApi(unittest.TestCase):
         seen = [w for w in seen if issubclass(w.category, ezsdr.RecordBoundWarning)]
         self.assertEqual(len(seen), 1)
         (bound,) = [s["content"] for s in sdr.manifest["sections"] if s["name"] == "ezsdr.radio.mock.record_bound"]
-        self.assertEqual(bound["rows_per_kind"], 1)
+        (limits,) = [s["content"] for s in sdr.manifest["sections"] if s["name"] == "ezsdr.radio.mock.limits"]
+        self.assertEqual(limits["record_rows_per_kind"], 1)
+        self.assertIn("keeps the first 1 row of each kind", str(seen[0].message))
         self.assertEqual(list(bound["omitted"]), ["rejected"])
         for part in ("ezsdr.radio.mock.record_bound", "rejected: ", "record_rows_per_kind"):
             self.assertIn(part, str(seen[0].message))

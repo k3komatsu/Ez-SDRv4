@@ -23,6 +23,7 @@ use hold::*;
 use observe::*;
 use reactor::*;
 use serde_json::json;
+use support::section;
 
 const TURNAROUND_KEY: &str = "ext.ezsdr.exec.native.ping.turnaround_ns";
 /// The turnaround the responder changes to.
@@ -296,6 +297,33 @@ fn rs_44c_the_fake_device_records_a_generated_run_s_waveform_fields() {
         assert_eq!(record.waveform_len, Some(4), "row {i}");
         assert_eq!(record.waveform_hash, Some(ezsdr_kernel::hash::ContentHash::of_bytes(&ezsdr_acceptance::generator::waveform_bytes("seq", 4, 1, i as u64 + 1, false))), "row {i}");
     }
+}
+
+#[test]
+fn rm_41_the_fake_device_refuses_a_generator_s_bookings_past_the_bound() {
+    // S10c (RM-41, UR-21): the Generator books four four-sample bursts 120 ms ahead, 1 ms apart, so the first plays 117 ms after the fourth is received (a stalled data thread cannot reorder them). The bound is two bookings' charge: the first two
+    // are accepted and sent, the third and fourth are refused with `RM-41:` at receipt on the device-paced path, as on the Mock; the Kernel counts all four.
+    let _trace = trace_lock();
+    const SHORT_PERIOD_US: i64 = 1_000;
+    let temp = rig::TempDir::new("rm-41-fake-generator");
+    let mut c = beacon_carrier(&temp, 0, FIRST + 3 * SHORT_PERIOD_US + LEAD_US + 100_000 + 1_000);
+    c.spec["graph"]["components"].as_object_mut().unwrap().remove("beacon");
+    c.profile["placements"]["islands"][0]["components"] = json!([]);
+    c.spec["schedule"].as_array_mut().unwrap().retain(|entry| entry["action"]["kind"] != "set_timer");
+    c.spec["policies"] = json!({ "generated_waveforms": "count" });
+    let charge = 8 * 4 + ezsdr_radio::staging::BOOKING_CHARGE;
+    c.profile["bindings"]["radio"]["selector"]["tx_booked_bytes"] = json!(2 * charge);
+    add_generator(&mut c.spec, &mut c.profile, "gen", "radio", "seq:4", "fresh", 1, 4, LEAD_US, SHORT_PERIOD_US);
+    schedule(&mut c.spec, "radio", FIRST, set_timer("gen", 1));
+    let (executor, _) = recording(vec![ezsdr_acceptance::generator::implementation()]);
+    let manifest = run_with(&c, executor);
+    assert_eq!(manifest.generated_waveforms.admitted, 4, "the Kernel counts every burst it admitted");
+    assert_eq!(of_length(&manifest, 4).len(), 2, "{:?}", bursts(&manifest));
+    let text = format!("RM-41: the stream already holds {} bytes of generated bookings not yet played (each charged its cf32 bytes plus 1 KiB); the bound is {}", 2 * charge, 2 * charge);
+    let rejected = section(&manifest, "usrp", "ezsdr.radio.uhd.rejected");
+    let reasons: Vec<&str> = rejected.as_array().unwrap().iter().map(|row| row["reason"].as_str().unwrap()).filter(|reason| reason.starts_with("RM-41:")).collect();
+    assert_eq!(reasons, vec![text.as_str(); 2], "{rejected}");
+    assert_eq!(section(&manifest, "usrp", "ezsdr.radio.uhd.limits")["tx_booked_bytes"], 2 * charge);
 }
 
 /// A keeper that holds every waveform it is offered until the test answers them all.

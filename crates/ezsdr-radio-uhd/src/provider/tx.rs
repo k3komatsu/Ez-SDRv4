@@ -40,7 +40,9 @@ pub(super) fn report_cancelled(core: &Core, reason: &str, cancel_reason: ezsdr_r
 pub(crate) struct Held {
     pub k: i64,
     pub domain: ClockDomainId,
-    pub samples: Arc<Vec<Vec<Iq>>>,
+    /// The decoded waveform, one vector per channel; `None` once a halt released it ([`Held::release`]). The owner reads a booking it will dispatch through [`Held::waveform`]; a released one
+    /// is only cancelled and reported.
+    pub samples: Option<Arc<Vec<Vec<Iq>>>>,
     pub waveform_len: usize,
     pub repeat: bool,
     /// The burst is a repeat switch (RM-37), taken at receipt at its boundary (`k`): the owner continues the device burst into it there.
@@ -56,6 +58,8 @@ pub(crate) struct Held {
     pub moved_from: Option<i64>,
     /// A Replay booking's order of receipt on its device's link (RM-40): the key of the link queue and of the admission ledger. `None` for a host booking.
     pub order: Option<u64>,
+    /// RM-41: the bytes of one sample when the booking is a generated waveform (the receipt's weight); the ledger charges it again when a dispatch move finds its piece pruned.
+    pub generated: Option<u64>,
 }
 
 impl ezsdr_radio::staging::Booked for Held {
@@ -68,28 +72,66 @@ impl ezsdr_radio::staging::Booked for Held {
     }
 }
 
+/// What a halt took out of a booking before the owner read it (RM-41, UR-26): the decoded waveform and the booking's configuration snapshot. It only waits to be dropped, after the streams lock.
+pub(crate) struct Released {
+    _samples: Arc<Vec<Vec<Iq>>>,
+    _settings: Arc<ColdConfig>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's hook, run when a [`Released`] drops on this thread: where a test reads whether the streams lock is free.
+    pub(crate) static ON_RELEASED_DROP: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+impl Drop for Released {
+    fn drop(&mut self) {
+        ON_RELEASED_DROP.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
+    }
+}
+
 impl Held {
     /// The length the booking record holds for this burst: `None` for a repeat, which never ends.
     pub(super) fn record_len(&self) -> Option<i64> {
         (!self.repeat).then_some(self.waveform_len as i64)
     }
 
+    /// The decoded waveform of a booking the owner dispatches: never a released one, which a halt cancels before any dispatch.
+    pub(super) fn waveform(&self) -> &Arc<Vec<Vec<Iq>>> {
+        self.samples.as_ref().expect("a booking is dispatched before a halt that released it is read")
+    }
+
+    /// RM-41, UR-26: the halt received after this booking, which the owner has not read, cancels it whatever the owner does next, so its payload is not kept until the owner reads the halt:
+    /// the waveform and the configuration snapshot go (what the owner still reports is the booking's id, instant and order). `None` for a booking already released.
+    pub(crate) fn release(&mut self) -> Option<Released> {
+        let samples = self.samples.take()?;
+        let stripped = Arc::new(self.settings.released());
+        let settings = std::mem::replace(&mut self.settings, stripped);
+        Some(Released { _samples: samples, _settings: settings })
+    }
+
     pub(super) fn tile_repeat(&mut self) {
         let len = self.waveform_len;
         let cap = SEND_CAP_MAX as usize;
+        let Some(samples) = &self.samples else { return };
         if !self.repeat || len == 0 || len >= cap {
             return;
         }
         let tiled_len = ((cap + 2 * len - 2) / len) * len;
-        let mut channels = Vec::with_capacity(self.samples.len());
-        for channel in self.samples.iter() {
+        let mut channels = Vec::with_capacity(samples.len());
+        for channel in samples.iter() {
             let mut tiled = Vec::with_capacity(tiled_len);
             while tiled.len() < tiled_len {
                 tiled.extend_from_slice(&channel[..len]);
             }
             channels.push(tiled);
         }
-        self.samples = Arc::new(channels);
+        self.samples = Some(Arc::new(channels));
     }
 }
 
@@ -499,8 +541,8 @@ impl Tx {
             debug_assert!(stale.is_none(), "a held burst starts before the open burst's next sample (RM-15)");
             if let Some(h) = stale {
                 let held = self.take_held(h).expect("the first key");
+                let Ok(held) = self.drop_unless_halted(held) else { return true };
                 self.refuse(&held, Duration::new(ClockDomainId::HOST_MONOTONIC, 0), "UR-21: the burst starts before the open burst's next sample; it is refused");
-                lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.drop_piece(h, held.record_len());
                 return true;
             }
             let held_cut = self.held_first();
@@ -610,7 +652,13 @@ impl Tx {
             streams.note_tx_configure(key, generation, &result, core.is_lost());
             streams.give_back(claim);
         }
-        let refused = lock(&core.streams).stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost));
+        let refused = {
+            let mut streams = lock(&core.streams);
+            let lost = core.is_lost();
+            streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost), lost)
+        };
+        // `refused` is the booking a failed configure leaves in the owner's hand. With a Stop queued or the device lost (`lost`, read in the completing section) the record is left to the halt, but the booking is
+        // still reported below as `device_failed`, as before B2: the halt's `cancelled` does not take it, because it is no longer held.
         match (refused, result) {
             (Some(held), Err(error)) => core.device_failed(held.settings.action(), "tx_burst", &error),
             (None, Err(error)) => core.device_failed(None, "tx_burst", &error),
@@ -645,7 +693,7 @@ impl Tx {
         let paused = open.paused;
         let resume_part = is_resume_part(first, paused.is_some());
         let len = open.booking.waveform_len as i64;
-        let tiled = open.booking.repeat && open.booking.samples[0].len() > len as usize;
+        let tiled = open.booking.repeat && open.booking.waveform()[0].len() > len as usize;
         let waveform = Waveform { start, len, repeat: open.booking.repeat, tiled };
         let Some(extent) = segment::extent(waveform, next, chunk, held_cut, None) else {
             debug_assert!(false, "a send has samples left before the next held start");
@@ -664,7 +712,7 @@ impl Tx {
         };
         let (count, eob, hold, device_eob) = (plan.count, plan.eob, plan.hold, plan.device_eob);
         let (sending, pad, device_count) = (plan.sending as usize, plan.pad as usize, plan.device_count as usize);
-        let (samples, burst_open, target) = (open.booking.samples.clone(), open.booking.open, open.booking.target);
+        let (samples, burst_open, target) = (open.booking.waveform().clone(), open.booking.open, open.booking.target);
         let planned = if first { open.booking.moved_from } else { None }.or(paused.map(|paused| paused.planned));
         let mut busy = (clock.instant(next), device_count as i64);
         let op = book.issue(TxSend { count, device_count: device_count as i64, ends: eob });
@@ -1250,6 +1298,30 @@ impl Tx {
         policy.decide(&self.core.clocks, TimePoint::new(clock.domain, k), TimePoint::new(clock.domain, now), Duration::new(ClockDomainId::HOST_MONOTONIC, DEVICE_LEAD_NS))
     }
 
+    /// RM-16, RM-41: a halt wins over what the owner is about to do to the booking it holds (move it, drop it, refuse it). True when a halt is queued (a Stop, `Provider::stop` or the Run's end the
+    /// owner has not read) or the device is lost. Read in the section that changes the record: the halt's record change (`halt_played`) was made at its receipt, and a move or a drop made after it
+    /// would re-create or remove what the halt cut, including a later booking's chain at the same start.
+    fn halt_wins(&self, streams: &Streams) -> bool {
+        self.core.is_lost() || streams.stream(stream_key(Dir::Tx, self.k)).book.list.halted()
+    }
+
+    /// The booking stays held where the halt will find it, and the owner's turn ends: the halt cancels and reports it (UR-26). The record is left as the halt (or the loss) made it.
+    fn leave_for_halt(&self, mut streams: Locked<'_, Streams>, held: Held) -> Option<Held> {
+        streams.stream_mut(stream_key(Dir::Tx, self.k)).book.list.held.insert(held.k, held);
+        None
+    }
+
+    /// RM-15 (C6), RM-41: the owner refuses the booking `held`: its region and piece leave the record, unless a halt wins, which leaves it held for the halt to cancel (`Err`).
+    fn drop_unless_halted(&self, held: Held) -> Result<Held, ()> {
+        let mut streams = lock(&self.core.streams);
+        if self.halt_wins(&streams) {
+            self.leave_for_halt(streams, held);
+            return Err(());
+        }
+        streams.stream_mut(stream_key(Dir::Tx, self.k)).book.drop_piece(held.k, held.record_len());
+        Ok(held)
+    }
+
     /// `front` is the device chain's front.
     fn dispatch_start(&mut self, clock: Clock, mut held: Held, front: Option<(ClockDomainId, i64)>) -> Option<Held> {
         let lead = self.core.device_lead();
@@ -1267,7 +1339,10 @@ impl Tx {
             Ok(LateOutcome::SendAsap { .. }) if held.untimed => {
                 let moved = {
                     let mut streams = lock(&self.core.streams);
-                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, bound, held.record_len())
+                    if self.halt_wins(&streams) {
+                        return self.leave_for_halt(streams, held);
+                    }
+                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, bound, held.record_len(), held.generated)
                 };
                 match moved {
                     Some(start) => {
@@ -1284,7 +1359,10 @@ impl Tx {
                 let start = bound;
                 let moved = {
                     let mut streams = lock(&self.core.streams);
-                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(held.settings.action(), held.k, start, held.record_len())
+                    if self.halt_wins(&streams) {
+                        return self.leave_for_halt(streams, held);
+                    }
+                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(held.settings.action(), held.k, start, held.record_len(), held.generated)
                 };
                 if moved.is_err() {
                     self.refuse(&held, late_by, "UR-21: the moved start overlaps an accepted booking");
@@ -1299,17 +1377,21 @@ impl Tx {
             Ok(LateOutcome::Drop { late_by }) => {
                 // The region goes as a refused head's does (RM-15). No switch replaces a repeat dropped here: a switch is accepted only on a
                 // repeat that has started on the device (UR-38), which is never judged at dispatch again.
-                lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.drop_piece(held.k, held.record_len());
+                let Ok(held) = self.drop_unless_halted(held) else { return None };
                 self.time_error(TimeErrorOutcome::Drop, late_by, held.target);
                 self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-21: the late policy dropped the burst" }));
                 None
             }
             Ok(LateOutcome::PlanViolation { late_by }) => {
+                let Ok(held) = self.drop_unless_halted(held) else { return None };
                 self.time_error(TimeErrorOutcome::PlanViolation, late_by, held.target);
                 self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-21: the planned burst arrived late" }));
                 None
             }
             Err(error) => {
+                if self.drop_unless_halted(held).is_err() {
+                    return None;
+                }
                 self.core.command_rejected(None, "tx_burst", &format!("UR-21: {error}"));
                 None
             }
@@ -1639,6 +1721,7 @@ mod tests {
     use ezsdr_radio::timeline::Channels;
 
     mod b10;
+    mod b2;
     mod c2;
     mod e1;
     mod e2a;
@@ -1655,7 +1738,7 @@ mod tests {
         Held {
             k,
             domain: clock.domain,
-            samples: Arc::new(vec![vec![[8192, 0]; len]]),
+            samples: Some(Arc::new(vec![vec![[8192, 0]; len]])),
             waveform_len: len,
             repeat: false,
             switch: false,
@@ -1665,6 +1748,7 @@ mod tests {
             target: TimePoint::new(clock.domain, k),
             settings: Arc::new(super::ColdConfig::new(BTreeMap::new())),
             moved_from: None,
+            generated: None,
             order: None,
         }
     }
@@ -2301,7 +2385,7 @@ mod tests {
         let burst = held(&clock, 0, 100_000, LatePolicy::SendAsapAndFlag);
         // Prime an untimed device burst to make starvation independent of a
         // host deadline for the initial timed SOB (covered by UR-21 tests).
-        device.tx_send(0, &[&burst.samples[0][..2_000]], None, true, false, std::time::Duration::from_secs(1)).unwrap();
+        device.tx_send(0, &[&burst.waveform()[0][..2_000]], None, true, false, std::time::Duration::from_secs(1)).unwrap();
         tx.poke_open(burst, 2_000, false);
         // The primed send is the owner's device burst: an underflow ends only an open one (A5).
         tx.chain().open_device_burst(0, 2_000, None);
@@ -3437,7 +3521,7 @@ mod tests {
             let mut streams = lock(&core.streams);
             let busy = &mut streams.stream_mut(stream_key(Dir::Tx, 0)).book.record;
             let horizon = ezsdr_radio::staging::handover_horizon(core.now(), core.tx_in_flight(), |t| clock.at_or_after(t));
-            let decided = busy.accept(20_040, Some(10), core.now(), |k| core.join_by(clock, k), horizon);
+            let decided = busy.accept(20_040, Some(10), core.now(), |k| core.join_by(clock, k), horizon, ezsdr_radio::staging::Receipt::input());
             drop(streams);
             assert_eq!(decided.is_ok(), accepted, "{case}");
         }
@@ -3490,7 +3574,7 @@ mod tests {
                     let mut streams = lock(&core.streams);
                     let busy = &mut streams.stream_mut(stream_key(Dir::Tx, 0)).book.record;
                     let horizon = ezsdr_radio::staging::handover_horizon(core.now(), core.tx_in_flight(), |t| clock.at_or_after(t));
-                    receipt = Some(busy.accept(40_056, Some(10), core.now(), |k| core.join_by(clock, k), horizon));
+                    receipt = Some(busy.accept(40_056, Some(10), core.now(), |k| core.join_by(clock, k), horizon, ezsdr_radio::staging::Receipt::input()));
                 }
                 if !tx.step() {
                     break;
@@ -4450,7 +4534,7 @@ mod tests {
     fn continuation(clock: &Clock, k: i64, len: usize) -> Held {
         let samples: Vec<Iq> = (0..len).map(|i| [-8_192 - (i % 20_000) as i16, 4_096]).collect();
         let mut burst = held(clock, k, len, LatePolicy::DropAndFlag);
-        burst.samples = Arc::new(vec![samples]);
+        burst.samples = Some(Arc::new(vec![samples]));
         burst
     }
 
@@ -4484,7 +4568,7 @@ mod tests {
         Held {
             k,
             domain: clock.domain,
-            samples: Arc::new(vec![samples; channels.max(1)]),
+            samples: Some(Arc::new(vec![samples; channels.max(1)])),
             waveform_len,
             repeat: false,
             switch: false,
@@ -4494,6 +4578,7 @@ mod tests {
             target: TimePoint::new(clock.domain, k),
             settings: Arc::new(super::ColdConfig::new(BTreeMap::new())),
             moved_from: None,
+            generated: None,
             order: None,
         }
     }
@@ -4506,7 +4591,7 @@ mod tests {
         let (core, device, time, mut tx, _guard) = at_a_held_tail(Vec::new());
         let clock = tx.clock.expect("a transmit clock");
         let b = continuation(&clock, 70_000, 1_000);
-        let second = b.samples[0].clone();
+        let second = b.waveform()[0].clone();
         give(&mut tx, b);
         device_at(&core, &time, &device, core.ticks(62_000_000));
         assert!(tx.step(), "A's held sample is not taken ahead of B");
@@ -4597,7 +4682,7 @@ mod tests {
         let (core, device, time, mut tx, _guard) = at_a_held_tail(Vec::new());
         let clock = tx.clock.expect("a transmit clock");
         let b = continuation(&clock, 70_004, 1_000);
-        let second = b.samples[0].clone();
+        let second = b.waveform()[0].clone();
         give(&mut tx, b);
         device_at(&core, &time, &device, core.ticks(62_000_000));
         assert!(tx.step(), "A's device burst is not ended at c");
@@ -4715,7 +4800,7 @@ mod tests {
             std::mem::forget(_to_tx);
             let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
             let mut burst = held(&clock, 40_000, 1_000, LatePolicy::DropAndFlag);
-            burst.samples = Arc::new(vec![(0..1_000).map(|i| [8_192 + i as i16, -4_096]).collect()]);
+            burst.samples = Some(Arc::new(vec![(0..1_000).map(|i| [8_192 + i as i16, -4_096]).collect()]));
             give(&mut tx, burst);
             device_at(&core, &time, &device, core.ticks(31_000_000));
             assert!(tx.step(), "{what}: the first send");
@@ -4742,7 +4827,7 @@ mod tests {
             let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
             let a: Vec<Iq> = (0..1_000).map(|i| [8_192 + i as i16, -4_096]).collect();
             let mut burst = held(&clock, 40_000, 1_000, LatePolicy::DropAndFlag);
-            burst.samples = Arc::new(vec![a.clone()]);
+            burst.samples = Some(Arc::new(vec![a.clone()]));
             give(&mut tx, burst);
             device_at(&core, &time, &device, core.ticks(31_000_000));
             assert!(tx.step(), "{what}: A's first send");
@@ -4808,7 +4893,7 @@ mod tests {
             let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
             let wave: Vec<Iq> = (0..len).map(|i| [8_192 + (i % 20_000) as i16, -4_096]).collect();
             let mut burst = held(&clock, 40_000, len, LatePolicy::DropAndFlag);
-            burst.samples = Arc::new(vec![wave.clone()]);
+            burst.samples = Some(Arc::new(vec![wave.clone()]));
             give(&mut tx, burst);
             // The first buffer is 100 samples (the window reaches 100 samples past the start),
             // then a whole 2 000-sample buffer once the window takes it (UR-23), one per ten 200 us steps:
@@ -4847,7 +4932,7 @@ mod tests {
             device_at(&core, &time, &device, clock.instant(start - 400_000));
             let wave: Vec<Iq> = (0..997).map(|i| [i as i16, -(i as i16) / 2]).collect();
             let mut burst = txp_burst(&clock, start, wave.len(), true, LatePolicy::DropAndFlag);
-            burst.samples = Arc::new(vec![wave.clone()]);
+            burst.samples = Some(Arc::new(vec![wave.clone()]));
             txp_give(&mut tx, burst);
             assert!(tx.step(), "{fault:?}: first tiled send");
             assert!(tx.step(), "{fault:?}: the second tiled send is cut");
@@ -5169,7 +5254,7 @@ mod tests {
     /// Sample `i` of burst `k` is `tag(burst_tag(k), i)`, so a played-out sample names its place.
     fn txp_burst(clock: &Clock, k: i64, len: usize, repeat: bool, policy: LatePolicy) -> Held {
         let mut burst = held(clock, k, len, policy);
-        burst.samples = Arc::new(vec![(0..len).map(|i| tag(burst_tag(k), i)).collect()]);
+        burst.samples = Some(Arc::new(vec![(0..len).map(|i| tag(burst_tag(k), i)).collect()]));
         burst.open.waveform_len = u32::try_from(len).ok();
         burst.repeat = repeat;
         burst
@@ -5185,7 +5270,8 @@ mod tests {
         let mut streams = lock(&core.streams);
         let busy = &mut streams.stream_mut(stream_key(Dir::Tx, 0)).book.record;
         let horizon = ezsdr_radio::staging::handover_horizon(core.now(), core.tx_in_flight(), |t| clock.at_or_after(t));
-        busy.accept(burst.k, (!burst.repeat).then_some(burst.waveform_len as i64), core.now(), |k| core.join_by(clock, k), horizon).expect("the record takes the test's booking");
+        busy.accept(burst.k, (!burst.repeat).then_some(burst.waveform_len as i64), core.now(), |k| core.join_by(clock, k), horizon, ezsdr_radio::staging::Receipt::input())
+            .expect("the record takes the test's booking");
         busy.book((!burst.repeat).then(|| clock.instant(burst.k + burst.waveform_len as i64)));
     }
 
@@ -5227,11 +5313,11 @@ mod tests {
         let wave: Vec<Iq> = (0..997).map(|i| tag(2, i)).collect();
         let start = 2_000_000 - 996;
         let mut burst = txp_burst(&clock, start, wave.len(), true, LatePolicy::DropAndFlag);
-        burst.samples = Arc::new(vec![wave.clone()]);
+        burst.samples = Some(Arc::new(vec![wave.clone()]));
         txp_give(&mut tx, burst);
         txp_drain(&mut tx);
 
-        let held = tx.open_booking(|held| held.samples.clone()).expect("the repeat remains open");
+        let held = tx.open_booking(|held| held.waveform().clone()).expect("the repeat remains open");
         let tiled = &held[0];
         assert_eq!(sends(&device), [(996, true, false)], "the first timed SOB takes the available prefix");
         assert_eq!(tiled.len() % wave.len(), 0, "the tile contains whole original periods");
@@ -5242,11 +5328,11 @@ mod tests {
         device_at(&core, &time, &device, clock.instant(20_000));
         assert!(tx.step(), "the continuation now has a full 20,000-sample window");
         assert_eq!(*sends(&device).last().unwrap(), (20_000, false, false));
-        assert!(Arc::ptr_eq(&held, &tx.open_booking(|held| held.samples.clone()).unwrap()), "the burst is not re-tiled between sends");
+        assert!(Arc::ptr_eq(&held, &tx.open_booking(|held| held.waveform().clone()).unwrap()), "the burst is not re-tiled between sends");
         device_at(&core, &time, &device, clock.instant(40_000));
         assert!(tx.step(), "a second continuation crosses another original-waveform wrap");
         assert_eq!(*sends(&device).last().unwrap(), (20_000, false, false));
-        assert!(Arc::ptr_eq(&held, &tx.open_booking(|held| held.samples.clone()).unwrap()), "the burst is not re-tiled between sends");
+        assert!(Arc::ptr_eq(&held, &tx.open_booking(|held| held.waveform().clone()).unwrap()), "the burst is not re-tiled between sends");
         let expected: Vec<_> = (0..40_996).map(|i| Some(wave[i % wave.len()])).collect();
         assert_eq!(device.transmitted(clock.instant(start), expected.len()), expected, "continuations keep the original 997-sample phase");
 
@@ -5275,13 +5361,13 @@ mod tests {
         let start = 500_000;
         device_at(&core, &time, &device, clock.instant(start - 400_000));
         let repeat = txp_burst(&clock, start, 50_000, true, LatePolicy::DropAndFlag);
-        let a = repeat.samples[0].clone();
+        let a = repeat.waveform()[0].clone();
         txp_give(&mut tx, repeat);
         assert!(tx.step());
         assert_eq!(sends(&device), [(20_000, true, false)]);
 
         let next = txp_burst(&clock, start + 30_000, 1_000, false, LatePolicy::DropAndFlag);
-        let b = next.samples[0].clone();
+        let b = next.waveform()[0].clone();
         txp_give(&mut tx, next);
         assert!(tx.step(), "the repeat sends only to the held start");
         assert_eq!(*sends(&device).last().unwrap(), (10_000, false, false));
@@ -5315,7 +5401,7 @@ mod tests {
         action(&mut a, 2);
         txp_book(&mut tx, &core, clock, a);
         let b = txp_burst(&clock, 50_000, 1_000, false, LatePolicy::DropAndFlag);
-        let b_samples = b.samples[0].clone();
+        let b_samples = b.waveform()[0].clone();
         txp_book(&mut tx, &core, clock, b);
         device_at(&core, &time, &device, txp_ticks(40_000));
         txp_drain(&mut tx);
@@ -5340,7 +5426,7 @@ mod tests {
         action(&mut a, 2);
         txp_book(&mut tx, &core, clock, a);
         let b = txp_burst(&clock, 33_000, 10, false, LatePolicy::DropAndFlag);
-        let b_samples = b.samples[0].clone();
+        let b_samples = b.waveform()[0].clone();
         txp_book(&mut tx, &core, clock, b);
         device_at(&core, &time, &device, txp_ticks(1_001));
         txp_drain(&mut tx);
@@ -5440,12 +5526,12 @@ mod tests {
         let start = 500_000;
         device_at(&core, &time, &device, clock.instant(start - 400_000));
         let repeat = txp_burst(&clock, start, 30_000, true, LatePolicy::DropAndFlag);
-        let a = repeat.samples[0].clone();
+        let a = repeat.waveform()[0].clone();
         txp_give(&mut tx, repeat);
         assert!(tx.step(), "first send");
         assert_eq!(tx.open_next().unwrap(), 520_000, "first unhanded sample");
         let next = txp_burst(&clock, 520_000, 4, false, LatePolicy::DropAndFlag);
-        let b = next.samples[0].clone();
+        let b = next.waveform()[0].clone();
         txp_give(&mut tx, next);
         assert!(tx.step(), "the frontier burst is decided");
         assert_eq!(held_keys(&tx), [520_000]);
@@ -5468,7 +5554,7 @@ mod tests {
         let start = 500_000;
         device_at(&core, &time, &device, clock.instant(start - 400_000));
         let repeat = txp_burst(&clock, start, 30_000, true, LatePolicy::DropAndFlag);
-        let expected: Vec<_> = repeat.samples[0][..20_000].iter().copied().map(Some).collect();
+        let expected: Vec<_> = repeat.waveform()[0][..20_000].iter().copied().map(Some).collect();
         txp_give(&mut tx, repeat);
         assert!(tx.step());
         halt(&mut tx);
@@ -5485,7 +5571,7 @@ mod tests {
             device_at(&core, &time, &device, clock.instant(start + len as i64 - 1_200_000));
             let wave: Vec<Iq> = (0..len).map(|i| tag(1, i)).collect();
             let mut burst = txp_burst(&clock, start, len, false, LatePolicy::DropAndFlag);
-            burst.samples = Arc::new(vec![wave.clone()]);
+            burst.samples = Some(Arc::new(vec![wave.clone()]));
             txp_book(&mut tx, &core, clock, burst);
             txp_drain(&mut tx);
             assert!(tx.chain().tail().is_some());
@@ -5513,7 +5599,7 @@ mod tests {
         device.rx_start(1, clock.instant(start) - head() as i64).unwrap();
         let waves: Vec<Vec<Iq>> = (0..2).map(|channel| (0..997).map(|i| [16 * (channel * 997 + i + 1) as i16, -16 * (channel * 997 + i) as i16]).collect()).collect();
         let mut burst = txp_burst(&clock, start, 997, true, LatePolicy::DropAndFlag);
-        burst.samples = Arc::new(waves.clone());
+        burst.samples = Some(Arc::new(waves.clone()));
         txp_give(&mut tx, burst);
         assert!(tx.step());
         assert!(tx.step());
@@ -5540,7 +5626,7 @@ mod tests {
         let ch0: [Iq; 3] = [[8192, -8192], [-16384, 13107], [32767, -32767]];
         let ch1: [Iq; 3] = [[16384, 0], [8192, 8192], [0, 16384]];
         let mut burst = txp_burst(&clock, start, 3, true, LatePolicy::DropAndFlag);
-        burst.samples = Arc::new(vec![ch0.to_vec(), ch1.to_vec()]);
+        burst.samples = Some(Arc::new(vec![ch0.to_vec(), ch1.to_vec()]));
         txp_give(&mut tx, burst);
         assert!(tx.step());
         let sent = device.sends();
@@ -5563,7 +5649,7 @@ mod tests {
         device.trace_sends(8);
         device_at(&core, &time, &device, clock.instant(0));
         let mut burst = txp_burst(&clock, 3_000, 1, false, LatePolicy::DropAndFlag);
-        burst.samples = Arc::new(vec![vec![[5, -7]]]);
+        burst.samples = Some(Arc::new(vec![vec![[5, -7]]]));
         txp_give(&mut tx, burst);
         assert!(tx.step());
         assert_eq!(device.sends().iter().map(|send| send.samples[0].clone()).collect::<Vec<_>>(), vec![vec![[5, -7], [0, 0], [0, 0], [0, 0]]], "{:?}", device.calls());
@@ -5576,12 +5662,12 @@ mod tests {
             let start = 500_000;
             device_at(&core, &time, &device, clock.instant(start - 400_000));
             let mut burst = txp_burst(&clock, start, len, true, LatePolicy::DropAndFlag);
-            burst.samples = Arc::new(vec![(0..len).map(|i| [(i % 30_000) as i16, 8_192]).collect()]);
-            let input = burst.samples.clone();
+            burst.samples = Some(Arc::new(vec![(0..len).map(|i| [(i % 30_000) as i16, 8_192]).collect()]));
+            let input = burst.waveform().clone();
             txp_give(&mut tx, burst);
-            assert!(Arc::ptr_eq(&input, &tx.with_held(|map| map[&start].samples.clone())), "holding length {len} does not copy");
+            assert!(Arc::ptr_eq(&input, &tx.with_held(|map| map[&start].waveform().clone())), "holding length {len} does not copy");
             assert!(tx.step());
-            assert!(Arc::ptr_eq(&input, &tx.open_booking(|held| held.samples.clone()).unwrap()), "sending length {len} does not copy");
+            assert!(Arc::ptr_eq(&input, &tx.open_booking(|held| held.waveform().clone()).unwrap()), "sending length {len} does not copy");
             assert_eq!(*sends(&device).last().unwrap(), (20_000, true, false));
             let expected: Vec<_> = input[0][..20_000].iter().copied().map(Some).collect();
             assert_eq!(device.transmitted(clock.instant(start), expected.len()), expected);
@@ -5702,7 +5788,7 @@ mod tests {
                 let mut streams = lock(&core.streams);
                 let busy = &mut streams.stream_mut(stream_key(Dir::Tx, 0)).book.record;
                 let horizon = ezsdr_radio::staging::handover_horizon(core.now(), core.tx_in_flight(), |t| clock.at_or_after(t));
-                let mut book = |start| busy.accept(start, Some(1), core.now(), |k| core.join_by(clock, k), horizon);
+                let mut book = |start| busy.accept(start, Some(1), core.now(), |k| core.join_by(clock, k), horizon, ezsdr_radio::staging::Receipt::input());
                 assert!(book(front - 1).is_err(), "{rate} S/s, len {len}: the record refuses one sample before the front");
                 assert!(book(front).is_ok(), "{rate} S/s, len {len}: and takes the front");
             }
@@ -5720,7 +5806,7 @@ mod tests {
             let mut streams = lock(&core.streams);
             let busy = &mut streams.stream_mut(stream_key(Dir::Tx, 0)).book.record;
             let horizon = ezsdr_radio::staging::handover_horizon(core.now(), core.tx_in_flight(), |t| clock.at_or_after(t));
-            let mut book = |start| busy.accept(start, Some(1), core.now(), |k| core.join_by(clock, k), horizon);
+            let mut book = |start| busy.accept(start, Some(1), core.now(), |k| core.join_by(clock, k), horizon, ezsdr_radio::staging::Receipt::input());
             assert!(book(5_000 + 4 + gap - 1).is_err(), "{rate} S/s: the record refuses one sample before the front");
             assert!(book(5_000 + 4 + gap).is_ok(), "{rate} S/s: and takes the front");
         }
@@ -5751,7 +5837,7 @@ mod tests {
                 let mut streams = lock(&core.streams);
                 let busy = &mut streams.stream_mut(stream_key(Dir::Tx, 0)).book.record;
                 let horizon = ezsdr_radio::staging::handover_horizon(core.now(), core.tx_in_flight(), |t| clock.at_or_after(t));
-                let mut book = |at| busy.accept(at, Some(1), core.now(), |k| core.join_by(clock, k), horizon);
+                let mut book = |at| busy.accept(at, Some(1), core.now(), |k| core.join_by(clock, k), horizon, ezsdr_radio::staging::Receipt::input());
                 if !stop {
                     assert!(book(front - 1).is_err(), "{rate} S/s: the record refuses one sample before the front");
                     assert!(book(front).is_ok(), "{rate} S/s: and takes the front");
@@ -6033,7 +6119,7 @@ mod tests {
         device.rx_start(0, clock.instant(start) - head() as i64).unwrap();
         device_at(&core, &time, &device, clock.instant(start - 400_000));
         let mut burst = txp_burst(&clock, start, 1, false, LatePolicy::DropAndFlag);
-        burst.samples = Arc::new(vec![vec![[3277, 0]], vec![[6553, 0]]]);
+        burst.samples = Some(Arc::new(vec![vec![[3277, 0]], vec![[6553, 0]]]));
         txp_give(&mut tx, burst);
         txp_drain(&mut tx);
         assert_eq!(sends(&device), [(4, true, true)], "{:?}", device.calls());
@@ -6414,14 +6500,14 @@ mod tests {
 
         let a: Vec<Vec<Iq>> = (0..2).map(|c| (0..33).map(|i| [512 * (i + 1) as i16, 2_048 * (c + 1) as i16]).collect()).collect();
         let mut first = one_shot(&clock, start, 33, a[0].clone());
-        first.samples = Arc::new(a.clone());
+        first.samples = Some(Arc::new(a.clone()));
         txp_give(&mut tx, first);
         assert!(tx.step());
         assert_eq!(sends(&device), [(32, true, false)]);
 
         let b: Vec<Vec<Iq>> = (0..2).map(|c| (0..2).map(|i| [512 * (40 + i) as i16, 2_048 * (c + 3) as i16]).collect()).collect();
         let mut next = one_shot(&clock, start + 33, 2, b[0].clone());
-        next.samples = Arc::new(b.clone());
+        next.samples = Some(Arc::new(b.clone()));
         txp_give(&mut tx, next);
         assert!(tx.step());
         assert_eq!(sends(&device)[1..], [(1, false, false), (1, false, false)], "the first tail precedes the next burst payload");
@@ -6463,7 +6549,7 @@ mod tests {
         tx.channels = Channels::first(2);
         device.tx_open(0, &[0, 1]).unwrap();
         let mut burst = txp_burst(&clock, 3_000, 30_000, true, LatePolicy::DropAndFlag);
-        burst.samples = Arc::new(vec![burst.samples[0].clone(), burst.samples[0].clone()]);
+        burst.samples = Some(Arc::new(vec![burst.waveform()[0].clone(), burst.waveform()[0].clone()]));
         txp_give(&mut tx, burst);
         txp_drain(&mut tx);
         assert_eq!(sends(&device), [(2_500, true, false), (2_500, false, false)]);
@@ -6672,7 +6758,7 @@ mod tests {
     /// A burst of `len` samples at sample `k` on each of `channels`, whose values are `frequency` on every channel at
     /// `generation`: the snapshot the Control takes at booking (R3).
     fn valued(clock: &Clock, k: i64, len: usize, id: u64, generation: u64, frequency: f64, channels: usize) -> Held {
-        let base = (0..channels).map(|chan| (crate::provider::core::key(&format!("radio.tx.c{chan}.frequency_hz")), ezsdr_kernel::spec::Value::num(frequency).unwrap())).collect();
+        let base: BTreeMap<_, _> = (0..channels).map(|chan| (crate::provider::core::key(&format!("radio.tx.c{chan}.frequency_hz")), ezsdr_kernel::spec::Value::num(frequency).unwrap())).collect();
         let mut burst = one_shot(clock, k, channels, vec![[8192, 0]; len]);
         burst.settings = Arc::new(super::ColdConfig::of_tx(base, ActionId(id), generation));
         burst
@@ -7342,7 +7428,7 @@ mod tests {
         let a = two_channel_input("a", &[[[0.25, 0.4], [-0.25, 0.5]]; 1_000]);
         let b = two_channel_input("b", &[[[0.25, tie], [1.0001, -1.5]]; 1_000]);
         let mut rig = switch_rig_inputs(vec![a, b], Vec::new(), 200, crate::profile::RESUME_MARGIN_NS, 2);
-        let held_codes = |tx: &Tx, key: i64| tx.with_held(|held| held[&key].samples.iter().map(|channel| channel[..3].to_vec()).collect::<Vec<_>>());
+        let held_codes = |tx: &Tx, key: i64| tx.with_held(|held| held[&key].waveform().iter().map(|channel| channel[..3].to_vec()).collect::<Vec<_>>());
         book_repeat(&mut rig, 1, 2_000, 0);
         drain_tx(&mut rig.tx);
         assert_eq!(held_keys(&rig.tx), [2_000]);

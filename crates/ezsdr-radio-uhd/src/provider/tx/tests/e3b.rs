@@ -84,10 +84,11 @@ pub(super) fn receipt_runs(core: &Core, clock: Clock, from: i64, to: i64) -> Str
     };
     let mut runs: Vec<(i64, i64, char)> = Vec::new();
     for k in from..to {
-        let verdict = match record.clone().accept(k, Some(1), now, |e| core.join_by(clock, e), horizon) {
+        let verdict = match record.clone().accept(k, Some(1), now, |e| core.join_by(clock, e), horizon, ezsdr_radio::staging::Receipt::input()) {
             Ok(()) => '.',
             Err(Overlap::Booking) => 'E',
             Err(Overlap::Handed) => 'H',
+            Err(Overlap::Booked { .. }) => 'B',
         };
         match runs.last_mut() {
             Some((_, last, c)) if *c == verdict => *last = k,
@@ -102,7 +103,7 @@ pub(super) fn accepted(core: &Core, clock: Clock, at: i64, len: i64) -> Result<(
         let streams = lock(&core.streams);
         (streams.stream(stream_key(Dir::Tx, 0)).book.record.clone(), core.now(), ezsdr_radio::staging::handover_horizon(core.now(), core.tx_in_flight(), |t| clock.at_or_after(t)))
     };
-    record.accept(at, Some(len), now, |e| core.join_by(clock, e), horizon)
+    record.accept(at, Some(len), now, |e| core.join_by(clock, e), horizon, ezsdr_radio::staging::Receipt::input())
 }
 
 /// The device's sends, the chain and the record's runs over `from..to`.
