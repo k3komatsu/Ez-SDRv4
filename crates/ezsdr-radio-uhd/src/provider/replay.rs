@@ -49,6 +49,12 @@ impl Admission {
         self.link.get(&device).is_some_and(|queue| queue.is_head(order))
     }
 
+    /// Whether `order` is in device `device`'s link queue, head or not (a test reads it).
+    #[cfg(test)]
+    pub fn in_link(&self, device: usize, order: u64) -> bool {
+        self.link.get(&device).is_some_and(|queue| queue.contains(order))
+    }
+
     /// Booking `order` leaves device `device`'s link queue (uploaded, cancelled or refused).
     pub fn done(&mut self, device: usize, order: u64) {
         if let Some(queue) = self.link.get_mut(&device) {

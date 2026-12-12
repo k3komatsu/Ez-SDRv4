@@ -21,7 +21,7 @@ use ezsdr_radio::timeline::Channels;
 use ezsdr_radio::x3xx::{REPLAY_ZERO_SAMPLES, ReplayTerms};
 use serde_json::json;
 
-use super::super::core::{Clock, Core, burst_key, lock, rejected_key, stream_key};
+use super::super::core::{Clock, Core, Locked, Streams, burst_key, lock, rejected_key, stream_key};
 use super::super::tx::{Held, TxCmd, report_cancelled};
 use super::arm::check_record;
 use super::block::{self, Why};
@@ -256,6 +256,11 @@ struct Settle {
     order: u64,
 }
 
+/// `ReplayTx::halt_or_lost` on the parts it reads, for a caller that holds a borrow of the owner's booking (the claim).
+fn halt_or_lost_on(core: &Core, k: usize, streams: &Streams) -> bool {
+    core.is_lost() || streams.stream(stream_key(Dir::Tx, k)).book.list.halted()
+}
+
 pub(crate) struct ReplayTx {
     core: Arc<Core>,
     k: usize,
@@ -335,16 +340,31 @@ impl ReplayTx {
                 Phase::Idle | Phase::Lost => {}
             }
         }
+        // UR-26: after a loss the list holds no halt for what is left (a loss pushes none, a Stop after it is dropped): every booking received and never issued is reported by `Provider::stop` and leaves the link queue.
+        if self.core.is_lost() {
+            self.cancel_remaining_at_shutdown();
+        }
         // Whatever is not idle or lost now was not confirmed.
         let unconfirmed = !matches!(self.phase, Phase::Idle | Phase::Lost) || self.ports.iter().any(|rec| rec.state == PortState::Unusable);
         lock(self.core.replay_block(self.device)).set_unconfirmed(self.k, unconfirmed);
+    }
+
+    /// A halt is queued on the stream's list (a Stop, `Provider::stop` or the Run's end the owner has not read) or the device is lost: it wins over what the owner is about to do to its booking (RM-16, RM-41).
+    fn halt_or_lost(&self, streams: &Streams) -> bool {
+        halt_or_lost_on(&self.core, self.k, streams)
+    }
+
+    /// The bookings a loss left that no halt took (held, unread or begun and unissued) are reported by `Provider::stop` and leave the link queue, once; no device call (UR-26, UR-29).
+    fn cancel_remaining_at_shutdown(&mut self) {
+        self.drain_lost();
+        let held = lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.cancel_all();
+        self.report_cancelled(ezsdr_radio::CancelReason::ProviderStop, held);
     }
 
     /// One turn: the list, then the phase's step. True when the turn did something (the run loop's idle wait follows a false).
     pub(crate) fn pass(&mut self) -> bool {
         if self.core.is_lost() {
             self.enter_lost();
-            self.drain_lost();
             return false;
         }
         let mut did = self.read_list();
@@ -382,7 +402,7 @@ impl ReplayTx {
     }
 
     /// The stream's list in receipt order: a booking is held, a halt cancels what was held before it and ends what the owner is doing (UR-21, UR-26).
-    fn read_list(&mut self) -> bool {
+    pub(super) fn read_list(&mut self) -> bool {
         let mut did = false;
         loop {
             let read = lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.read();
@@ -411,7 +431,8 @@ impl ReplayTx {
         text
     }
 
-    /// A lost device ends the owner's calls, not its reports (UR-26): the halts the list holds still cancel the bookings they were queued after, which are reported and leave the link queue, with no device call.
+    /// A lost device ends the owner's calls, not its reports (UR-26): the halts the list holds were received before the loss and cancel the bookings they were queued after, as without it: each is reported
+    /// and leaves the link queue, the begun one too (its `end` rows `cancelled`), with no device call.
     fn drain_lost(&mut self) {
         loop {
             let read = lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.read();
@@ -421,10 +442,23 @@ impl ReplayTx {
                     lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.list.held.insert(held.k, held);
                 }
                 Some(ezsdr_radio::staging::Read::Halt { reason, cancelled, .. }) => {
-                    self.report_cancelled(reason, cancelled);
+                    let text = self.report_cancelled(reason, cancelled);
+                    self.cancel_begun_at_loss(text, reason);
                 }
             }
         }
+    }
+
+    /// The booking the owner had begun and not issued is cancelled by a halt read at a loss as `halt` cancels it, with no device call.
+    fn cancel_begun_at_loss(&mut self, text: &str, reason: ezsdr_radio::CancelReason) {
+        if !matches!(self.phase, Phase::Uploading | Phase::Held) {
+            return;
+        }
+        let Some(active) = self.active.take() else { return };
+        self.phase = Phase::Idle;
+        self.cancelled_rows(Cause::Cancelled);
+        self.leave_queue(Some(active.order));
+        report_cancelled(&self.core, text, reason);
     }
 
     fn leave_queue(&self, order: Option<u64>) {
@@ -433,12 +467,13 @@ impl ReplayTx {
         }
     }
 
-    /// A halt reaches the booking the owner holds: before its issue it is cancelled (no RF: nothing was handed over), after it every port that accepted a command is stopped (F5).
+    /// A halt reaches the booking the owner holds: before its issue it is cancelled (no RF: nothing was handed over), after it every port that accepted a command is stopped (F5). A booking cancelled before its issue is reported whether or not a restart answered lost (UR-26).
     fn halt(&mut self, reason: ezsdr_radio::CancelReason, text: &str, bound: Option<i64>) -> Result<bool, DeviceError> {
         match self.phase {
             Phase::Uploading | Phase::Held => {
-                self.cancel_before_issue()?;
+                let cancelled = self.cancel_before_issue();
                 report_cancelled(&self.core, text, reason);
+                cancelled?;
                 Ok(true)
             }
             Phase::Issuing | Phase::Issued | Phase::Live => {
@@ -453,7 +488,7 @@ impl ReplayTx {
     // ---------------------------------------------------------------- Idle -> Uploading
 
     /// A held booking, the earliest first, begins its upload; a port that did not confirm its stop refuses it (R5).
-    fn begin(&mut self) -> Result<bool, DeviceError> {
+    pub(super) fn begin(&mut self) -> Result<bool, DeviceError> {
         if self.clock.is_none() {
             return Ok(false);
         }
@@ -476,17 +511,26 @@ impl ReplayTx {
         // The radio is unusable once any Replay port of the radio, on any device, did not confirm its stop, this stream's or another's.
         let unusable = self.core.unusable_port().or_else(|| self.ports.iter().find(|rec| rec.state == PortState::Unusable).map(|rec| (rec.port, Why::Stop)));
         if let Some((port, why)) = unusable {
-            self.refuse_unstarted(order, held.k, held.settings.action(), text::unusable_for(port, why));
+            // A halt queued or a loss published since the turn began owns the booking (RM-16, UR-26): it stays in the list for it.
+            let core = self.core.clone();
+            let mut streams = lock(&core.streams);
+            if self.halt_or_lost(&streams) {
+                streams.stream_mut(key).book.list.held.insert(held.k, held);
+                return Ok(false);
+            }
+            self.refuse_unstarted(Some(streams), order, held.k, held.settings.action(), text::unusable_for(port, why));
             return Ok(true);
         }
         let len = held.waveform_len as u64;
         let (Some(tile), Some(bytes)) = (replay::tile_samples(len, share_samples), replay::upload_bytes(len, share_samples, self.ports.len() as u64)) else {
-            self.refuse_unstarted(order, held.k, held.settings.action(), text::NO_UPLOAD.to_owned());
+            self.refuse_unstarted(None, order, held.k, held.settings.action(), text::NO_UPLOAD.to_owned());
             return Ok(true);
         };
         // Staged values (RM-21): the radio is idle here (the last repeat is settled), so the booking's snapshot goes to the device before this repeat is uploaded, and long before its issue.
         if let Err(error) = self.apply_values(&held) {
             if error.lost {
+                // The booking stays in the list: a halt read at the loss or the shutdown reports it (UR-26).
+                lock(&self.core.streams).stream_mut(key).book.list.held.insert(held.k, held);
                 return Err(error);
             }
             self.cancelled_rows(Cause::Cancelled);
@@ -537,7 +581,11 @@ impl ReplayTx {
     /// A booking the owner gave up, dropped or refused leaves the ledger, the declared link schedule and the stream's overlap record (RM-15, C6), in one section. The record piece goes only while the ledger
     /// still holds the booking: a Stop that cancelled it has cleared the record already, and a later booking at the same start owns that piece now.
     fn give_back(&self, order: u64, start: i64, close_at: Option<i64>) {
-        let mut streams = lock(&self.core.streams);
+        self.give_back_in(&mut lock(&self.core.streams), order, start, close_at);
+    }
+
+    /// `give_back` in a section of the streams lock the caller holds (a refusal checks for a halt or a loss and gives the booking back in one section).
+    fn give_back_in(&self, streams: &mut Streams, order: u64, start: i64, close_at: Option<i64>) {
         let now = self.core.now();
         // The record of a Run that has ended or a device that was lost is not rewritten (RM-16): `Provider::stop` and a loss leave the ledger entry, which only a Stop removes.
         if streams.replay.holds(order) && !streams.ended {
@@ -558,11 +606,13 @@ impl ReplayTx {
         streams.replay.dropped(order, now, super::chunk_hold(&self.core, &self.terms));
     }
 
-    /// A booking that never reached the device: out of the ledger and the queue, a rejected command with its id.
-    fn refuse_unstarted(&mut self, order: u64, start: i64, id: Option<ActionId>, reason: String) {
+    /// A booking that never reached the device: out of the ledger and the queue, a rejected command with its id. `streams` is the section the caller checked for a halt or a loss in, when it did.
+    fn refuse_unstarted(&mut self, streams: Option<Locked<'_, Streams>>, order: u64, start: i64, id: Option<ActionId>, reason: String) {
+        let mut streams = streams.unwrap_or_else(|| lock(&self.core.streams));
+        self.give_back_in(&mut streams, order, start, None);
+        streams.replay.done(self.device, order);
+        drop(streams);
         self.cancelled_rows(Cause::Cancelled);
-        self.give_back(order, start, None);
-        self.leave_queue(Some(order));
         self.core.command_rejected(id, "tx_burst", &reason);
     }
 
@@ -653,29 +703,53 @@ impl ReplayTx {
 
     /// An upload that failed or ran out of time: every record begun is restarted, the booking leaves the queue and the ledger, and its command is rejected with its id.
     fn refuse_upload(&mut self, reason: String) -> Result<bool, DeviceError> {
+        self.refuse_upload_in(None, reason)
+    }
+
+    /// `refuse_upload` with the section of the streams lock the caller checked for a halt or a loss in (the booking is given back in it).
+    fn refuse_upload_in(&mut self, streams: Option<Locked<'_, Streams>>, reason: String) -> Result<bool, DeviceError> {
         let id = self.active.as_ref().and_then(|active| active.held.settings.action());
-        self.cancel_before_issue()?;
+        let cancelled = self.cancel_in(streams);
         self.core.command_rejected(id, "tx_burst", &reason);
+        cancelled?;
         Ok(true)
     }
 
     /// The booking is given up before anything was issued: each begun record restarted (RM-16), its place in the link queue and the ledger given back.
     fn cancel_before_issue(&mut self) -> Result<(), DeviceError> {
-        let Some(active) = self.active.take() else { return Ok(()) };
-        // An upload whose memory reported full has all its samples in it; any other that sent something may still have samples on the block's input (UR-13d).
-        let held = active.landed;
-        self.phase = Phase::Idle;
+        self.cancel_in(None)
+    }
+
+    fn cancel_in(&mut self, streams: Option<Locked<'_, Streams>>) -> Result<(), DeviceError> {
+        let Some((active, freed)) = self.leave_ledger(streams) else { return Ok(()) };
         self.cancelled_rows(Cause::Cancelled);
-        self.give_back(active.order, active.held.k, None);
+        self.restart_ports(active, freed)
+    }
+
+    /// The booking leaves the owner, the ledger and (when no tombstone holds the link) the queue, in one section of the streams lock: the caller's, when it checked for a halt or a loss in it. Returns the
+    /// booking and its tombstone for `restart_ports`.
+    fn leave_ledger(&mut self, streams: Option<Locked<'_, Streams>>) -> Option<(Active, Option<(u64, i64)>)> {
+        let active = self.active.take()?;
+        self.phase = Phase::Idle;
+        let mut streams = streams.unwrap_or_else(|| lock(&self.core.streams));
+        self.give_back_in(&mut streams, active.order, active.held.k, None);
         // The link is the next upload's from the instant the shared rule frees it (RM-40); a drain that runs past it keeps its port, not the link.
-        let freed = lock(&self.core.streams).replay.freed_at(self.device, active.order).map(|at| (active.order, at));
+        let freed = streams.replay.freed_at(self.device, active.order).map(|at| (active.order, at));
         // No tombstone: its instant has passed (a later booking pruned it) or the Stop counted the booking as issued, so the link is free now.
         if freed.is_none() {
-            self.leave_queue(Some(active.order));
+            streams.replay.done(self.device, active.order);
         }
+        Some((active, freed))
+    }
+
+    /// Each begun record of a booking given up is restarted (no call after a loss).
+    fn restart_ports(&mut self, active: Active, freed: Option<(u64, i64)>) -> Result<(), DeviceError> {
+        // An upload whose memory reported full has all its samples in it; any other that sent something may still have samples on the block's input (UR-13d).
+        let held = active.landed;
         // The port whose send is unknown is marked unusable first: the drains of the others, which can take a bound each, then run with the radio already refusing.
         let mut order: Vec<usize> = (0..self.ports.len()).collect();
         order.sort_by_key(|&i| active.unknown_send != Some(i));
+        let mut lost = None;
         for i in order {
             if !active.recorded[i] {
                 continue;
@@ -689,14 +763,18 @@ impl ReplayTx {
                 ReplayCall::new(&self.core, self.device).restart(port)
             };
             match result {
-                Err(error) if error.lost => return Err(error),
+                // A loss ends the owner's calls: the other ports get none, and the booking still leaves the queue.
+                Err(error) if error.lost => {
+                    lost = Some(error);
+                    break;
+                }
                 Err(error) => self.core.reject_note(json!({ "what": "replay_restart", "port": port, "error": error.message })),
                 Ok(()) => {}
             }
         }
         // Free at the latest after the restarts.
         self.leave_queue(Some(active.order));
-        Ok(())
+        lost.map_or(Ok(()), Err)
     }
 
     /// A cancelled upload's record, restarted only once every sample it was handed has landed (UR-13d, UR-28b): a restart resets the address and counters but keeps what is still queued on the block's
@@ -757,7 +835,13 @@ impl ReplayTx {
         // The radio is unusable once any Replay port of the radio, on any device, did not confirm its stop (UR-39, R5), also one that went unusable after this booking was uploaded: nothing is issued.
         let unusable = self.core.unusable_port();
         if let Some((port, why)) = unusable {
-            return self.refuse_upload(text::unusable_for(port, why));
+            // A halt queued or a loss published since the time was read owns the booking: the refusal waits for it (RM-16, UR-26).
+            let core = self.core.clone();
+            let streams = lock(&core.streams);
+            if self.halt_or_lost(&streams) {
+                return Ok(false);
+            }
+            return self.refuse_upload_in(Some(streams), text::unusable_for(port, why));
         }
         // The claim, in one section of the streams lock (no device call inside): a Stop booked before it is read first and cancels the booking; one booked after it finds the booking claimed, so a Stop
         // radiates exactly when a play was handed over. The lateness is judged on the device's time read above.
@@ -766,9 +850,10 @@ impl ReplayTx {
         let verdict =
             super::claim_floor(&self.core, clock, now).map(|floor| (floor, replay::late_outcome(active.held.policy, at_k, floor, target, |behind| self.core.late_by_in(self.core.root, behind))));
         let unknown = || LateOutcome::Drop { late_by: ezsdr_kernel::time::Duration::new(ClockDomainId::HOST_MONOTONIC, 0) };
-        let mut streams = lock(&self.core.streams);
+        let core = self.core.clone();
+        let mut streams = lock(&core.streams);
         // A halt wins (RM-16, RM-41): a Stop queued, or a loss (`Streams::end` pushes no halt for it) published since the time was read, leaves the booking to be cancelled and the record as it is.
-        if self.core.is_lost() || streams.stream(stream_key(Dir::Tx, self.k)).book.list.halted() {
+        if halt_or_lost_on(&self.core, self.k, &streams) {
             return Ok(false);
         }
         self.core.probe("replay_claim", Some(&streams));
@@ -780,8 +865,7 @@ impl ReplayTx {
                 if streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(id, old, floor.k, None, None).is_err() {
                     // The refused move dropped the record's piece; the ledger entry goes in the same section.
                     streams.replay.dropped(order, self.core.now(), super::chunk_hold(&self.core, &self.terms));
-                    drop(streams);
-                    return self.drop_late(LateOutcome::Drop { late_by });
+                    return self.drop_late(streams, LateOutcome::Drop { late_by });
                 }
                 active.held.k = floor.k;
                 active.obs = Observed::new(floor.k);
@@ -790,12 +874,10 @@ impl ReplayTx {
                 Some(late_by)
             }
             Some((_, Ok(late))) => {
-                drop(streams);
-                return self.drop_late(late);
+                return self.drop_late(streams, late);
             }
             Some((_, Err(_))) | None => {
-                drop(streams);
-                return self.drop_late(unknown());
+                return self.drop_late(streams, unknown());
             }
         };
         streams.replay.claim(active.order);
@@ -809,27 +891,34 @@ impl ReplayTx {
 
     fn time_error(&self, outcome: TimeErrorOutcome, late_by: ezsdr_kernel::time::Duration) {
         let Some(active) = self.active.as_ref() else { return };
-        let payload = serde_json::to_value(TimeErrorPayload {
-            cause: TimeErrorCause::Late,
-            outcome,
-            late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX),
-            target: active.held.target,
-            resumes_at: None,
-        })
-        .expect("a payload");
+        self.time_error_at(active.held.target, outcome, late_by);
+    }
+
+    fn time_error_at(&self, target: TimePoint, outcome: TimeErrorOutcome, late_by: ezsdr_kernel::time::Duration) {
+        let payload =
+            serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX), target, resumes_at: None })
+                .expect("a payload");
         self.core.emit(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload);
     }
 
     /// A booking too late at the claim whose policy drops it (or whose plan was violated): nothing was handed over; the burst is told late and the booking leaves the ledger.
-    fn drop_late(&mut self, late: LateOutcome) -> Result<bool, DeviceError> {
+    fn drop_late(&mut self, streams: Locked<'_, Streams>, late: LateOutcome) -> Result<bool, DeviceError> {
         let (outcome, late_by) = match late {
             LateOutcome::PlanViolation { late_by } => (TimeErrorOutcome::PlanViolation, late_by),
             LateOutcome::Drop { late_by } | LateOutcome::SendAsap { late_by } => (TimeErrorOutcome::Drop, late_by),
             LateOutcome::OnTime {} => return Ok(false),
         };
-        self.time_error(outcome, late_by);
+        // The claim section the caller checked for a halt or a loss in gives the booking back; the reports follow outside the lock.
+        let target = self.active.as_ref().map(|active| active.held.target);
+        let left = self.leave_ledger(Some(streams));
+        if let Some(target) = target {
+            self.time_error_at(target, outcome, late_by);
+        }
         self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-21: the late policy dropped the burst" }));
-        self.cancel_before_issue()?;
+        if let Some((active, freed)) = left {
+            self.cancelled_rows(Cause::Cancelled);
+            self.restart_ports(active, freed)?;
+        }
         Ok(true)
     }
 
@@ -1223,11 +1312,18 @@ impl ReplayTx {
     }
 
     /// The device was lost (UR-29): what the repeat had been handed counts to the end of the last command, including a play the device answered lost (`expected`, Q10), with `confirmed_until` apart from
-    /// it; a booking held but not issued is closed with `radiated: false`. Once, because it is entered from the `Lost` phase only by a phase that wrote nothing; no device call.
+    /// it; a booking held but not issued is closed with `radiated: false` and goes back to the list, where the shutdown reports it by `Provider::stop` with the bookings no halt took (UR-26). Once, because it is entered from the `Lost` phase only by a phase that wrote nothing; no device call.
     fn enter_lost(&mut self) {
+        // The halts received before the loss were queued first: they cancel what they cancel as without it (UR-26).
+        self.drain_lost();
         if self.active.is_some() {
             match self.phase {
-                Phase::Held | Phase::Uploading => self.cancelled_rows(Cause::Lost),
+                Phase::Held | Phase::Uploading => {
+                    self.cancelled_rows(Cause::Lost);
+                    if let Some(active) = self.active.take() {
+                        lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.list.held.insert(active.held.k, active.held);
+                    }
+                }
                 Phase::Issuing => {
                     self.write_issue_rows();
                     self.write_end(Cause::Lost, None, None);
@@ -1248,7 +1344,7 @@ impl ReplayTx {
         if self.ports.iter().all(|rec| rec.accepted.is_empty()) {
             self.active = None;
             self.phase = Phase::Idle;
-            self.refuse_unstarted(order, start, id, reason);
+            self.refuse_unstarted(None, order, start, id, reason);
             return Ok(true);
         }
         self.write_issue_rows();

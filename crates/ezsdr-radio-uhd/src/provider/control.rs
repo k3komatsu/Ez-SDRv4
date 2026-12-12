@@ -472,6 +472,11 @@ impl Control {
                 for k in tx {
                     let stream = stream_key(Dir::Tx, k);
                     let mut streams = lock(&self.core.streams);
+                    // UR-26: a Stop received after the loss was published (read under this lock) is dropped as `run` drops an action after a loss it sees first: nothing of it is applied or recorded, and what it would
+                    // cut is the shutdown's, reported by `Provider::stop`.
+                    if streams.lost_at.is_some() {
+                        continue;
+                    }
                     let now = self.core.now();
                     // RM-16: a Stop with no bound that fits the stream's clock is refused with its id, nothing changed; the other streams go on.
                     let window = self.core.tx_in_flight();
@@ -510,10 +515,13 @@ impl Control {
                 if !rx.is_empty() {
                     let mut streams = lock(&self.core.streams);
                     let now = self.core.now();
-                    for k in rx {
-                        let stream = stream_key(Dir::Rx, k);
-                        let seq = streams.next_seq();
-                        streams.book(&self.core, stream, Item { e: now, seq, ready: now, delivered: None, refused: false, kind: Kind::Stop }, Some(id));
+                    // UR-26: each stream's receipt is ordered against the loss in its own section: a receive Stop received after the loss is dropped as the transmit one is.
+                    if streams.lost_at.is_none() {
+                        for k in rx {
+                            let stream = stream_key(Dir::Rx, k);
+                            let seq = streams.next_seq();
+                            streams.book(&self.core, stream, Item { e: now, seq, ready: now, delivered: None, refused: false, kind: Kind::Stop }, Some(id));
+                        }
                     }
                     self.core.release_streams(streams);
                 }

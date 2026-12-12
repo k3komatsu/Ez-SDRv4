@@ -50449,8 +50449,8 @@
   "id": "RP2B-117",
   "name": "8c-2b-3a: a booking late at the claim is issued anyway",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "return self.drop_late(late);",
-  "new": "return self.issue(clock);",
+  "old": "return self.drop_late(streams, late);",
+  "new": "{ drop(streams); return self.issue(clock); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_s13"
@@ -50489,7 +50489,7 @@
   "id": "RP2B-121",
   "name": "8c-2b-3a: a refused first play is not told",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.refuse_unstarted(order, start, id, reason);",
+  "old": "self.refuse_unstarted(None, order, start, id, reason);",
   "new": "{ self.cancelled_rows(Cause::Cancelled); self.give_back(order, start, None); self.leave_queue(Some(order)); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -50620,7 +50620,7 @@
   "name": "8c-2b-3a: the claim's Stop check and its transition are two sections",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
   "old": "self.core.probe(\"replay_claim\", Some(&streams));",
-  "new": "drop(streams); self.core.probe(\"replay_claim\", None); let mut streams = lock(&self.core.streams);",
+  "new": "drop(streams); self.core.probe(\"replay_claim\", None); let mut streams = lock(&core.streams);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_fx4_"
@@ -50649,8 +50649,8 @@
   "id": "RP2B-138",
   "name": "8c-2b-3a: a cancelled upload keeps its place in the link queue",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.leave_queue(Some(active.order));\n        Ok(())",
-  "new": "();\n        Ok(())",
+  "old": "self.leave_queue(Some(active.order)); lost.map_or(Ok(()), Err)",
+  "new": "(); lost.map_or(Ok(()), Err)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_s07a"
@@ -51289,8 +51289,8 @@
   "id": "RP2B-206",
   "name": "8c-2b-4 fix: a loss before the issue leaves no cancelled row",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "Phase::Held | Phase::Uploading => self.cancelled_rows(Cause::Lost),",
-  "new": "Phase::Held | Phase::Uploading => {}",
+  "old": "Phase::Held | Phase::Uploading => { self.cancelled_rows(Cause::Lost);",
+  "new": "Phase::Held | Phase::Uploading => { ();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_k04_"
@@ -51389,8 +51389,8 @@
   "id": "RP2B-216",
   "name": "8c-2b-4 fix 2: a loss during the upload writes no end row",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "Phase::Held | Phase::Uploading => self.cancelled_rows(Cause::Lost),",
-  "new": "Phase::Held => self.cancelled_rows(Cause::Lost),",
+  "old": "Phase::Held | Phase::Uploading => { self.cancelled_rows(Cause::Lost);",
+  "new": "Phase::Held => { self.cancelled_rows(Cause::Lost);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_k16_"
@@ -51702,8 +51702,8 @@
   "id": "RP2B-247",
   "name": "8c-2b-5: a held booking is issued although another stream's port went unusable (the refusal body; RP2B-267 mutates the lookup)",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "if let Some((port, why)) = unusable {\n            return self.refuse_upload(text::unusable_for(port, why));\n        }",
-  "new": "if let Some(_port) = unusable {}",
+  "old": "return self.refuse_upload_in(Some(streams), text::unusable_for(port, why));",
+  "new": "let _ = (port, why);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_n6d"
@@ -51892,8 +51892,8 @@
   "id": "RP2B-267",
   "name": "8c-2b-6 fix2: a held booking's issue edge looks only at its own device's unusable port",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "let unusable = self.core.unusable_port();\n        if let Some((port, why)) = unusable {\n            return self.refuse_upload(text::unusable_for(port, why));\n        }",
-  "new": "let unusable = lock(self.core.replay_block(self.device)).unusable_port();\n        if let Some((port, why)) = unusable {\n            return self.refuse_upload(text::unusable_for(port, why));\n        }",
+  "old": "let unusable = self.core.unusable_port();",
+  "new": "let unusable = lock(self.core.replay_block(self.device)).unusable_port();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_md10"
@@ -52224,8 +52224,8 @@
   "id": "RP2B-301",
   "name": "8c-2b fix 3 (Neon M1): the owner holds the link through the drain when the cancelled booking left no instant to wait for",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "if freed.is_none() {\n            self.leave_queue(Some(active.order));\n        }",
-  "new": "if false {\n            self.leave_queue(Some(active.order));\n        }",
+  "old": "if freed.is_none() { streams.replay.done(self.device, active.order); }",
+  "new": "if false { streams.replay.done(self.device, active.order); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_s07m"
@@ -52394,8 +52394,8 @@
   "id": "RP2C-14",
   "name": "8c-2c S7: a Stop does not cancel the UHD Module's Replay repeat that is still uploading",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "Phase::Uploading | Phase::Held => { self.cancel_before_issue()?;",
-  "new": "Phase::Uploading => Ok(false), Phase::Held => { self.cancel_before_issue()?;",
+  "old": "Phase::Uploading | Phase::Held => { let cancelled = self.cancel_before_issue();",
+  "new": "Phase::Uploading => Ok(false), Phase::Held => { let cancelled = self.cancel_before_issue();",
   "crate": "ezsdr-acceptance",
   "test_bin": "parity",
   "filter": "rp_s7_parity"
@@ -53736,7 +53736,7 @@
   "id": "N55B-91",
   "name": "UR-26: a Replay claim ignores a loss published since the time was read",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "if self.core.is_lost() || streams.stream(stream_key(Dir::Tx, self.k)).book.list.halted() { return Ok(false); }",
+  "old": "if halt_or_lost_on(&self.core, self.k, &streams) { return Ok(false); }",
   "new": "if streams.stream(stream_key(Dir::Tx, self.k)).book.list.halted() { return Ok(false); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -54050,8 +54050,8 @@
   "id": "N55B-123",
   "name": "UR-26: a loss before the Replay owner's first read suppresses the cancellation of a released booking",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.enter_lost(); self.drain_lost(); return false;",
-  "new": "self.enter_lost(); return false;",
+  "old": "self.drain_lost(); if self.active.is_some() {",
+  "new": "if self.active.is_some() {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_b2_h6c_a_loss_after_a_stop_still_reports_the_released_booking_and_frees_its_queue_entry"
@@ -54075,5 +54075,235 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_rm_41_bookings_a_prune_retired_and_the_owner_moves_are_charged_again"
+ },
+ {
+  "id": "I148-1",
+  "name": "UR-26: shutdown after a loss does not report the bookings the list held",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.report_cancelled(ezsdr_radio::CancelReason::ProviderStop, held);",
+  "new": "drop(held);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r4_a_pending_booking"
+ },
+ {
+  "id": "I148-2",
+  "name": "UR-26: a begun booking at a loss is not returned to the list for the shutdown",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.list.held.insert(active.held.k, active.held);",
+  "new": "drop(active);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r5_a_begun_booking"
+ },
+ {
+  "id": "I148-3",
+  "name": "UR-26: a booking a halt cancels at a loss keeps its link-queue entry",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.leave_queue(held.order); report_cancelled(&self.core, text, reason);",
+  "new": "let _ = held.order; report_cancelled(&self.core, text, reason);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r4_a_pending_booking"
+ },
+ {
+  "id": "I148-4",
+  "name": "UR-26: a loss found by the owner's own call does not read the halts queued before it",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.core.publish_loss(error); self.enter_lost();",
+  "new": "self.core.publish_loss(error); self.phase = Phase::Lost;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_d1_a_loss_found"
+ },
+ {
+  "id": "I148-5",
+  "name": "UR-26: a begun booking a Stop cancelled at a loss has end rows `lost`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.cancelled_rows(Cause::Cancelled); self.leave_queue(Some(active.order)); report_cancelled(&self.core, text, reason);",
+  "new": "self.cancelled_rows(Cause::Lost); self.leave_queue(Some(active.order)); report_cancelled(&self.core, text, reason);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r1_r2_a_stop"
+ },
+ {
+  "id": "I148-6",
+  "name": "UR-26: a begun booking a halt cancelled at a loss keeps its link-queue entry",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.leave_queue(Some(active.order)); report_cancelled(&self.core, text, reason);",
+  "new": "report_cancelled(&self.core, text, reason);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r1_r2_a_stop"
+ },
+ {
+  "id": "I148-7",
+  "name": "UR-26: a begun booking a halt cancelled at a loss is not reported",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.cancelled_rows(Cause::Cancelled); self.leave_queue(Some(active.order)); report_cancelled(&self.core, text, reason);",
+  "new": "self.cancelled_rows(Cause::Cancelled); self.leave_queue(Some(active.order));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r1_r2_a_stop"
+ },
+ {
+  "id": "I148-8",
+  "name": "UR-26: the halts drained at a loss do not reach the begun booking",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.cancel_begun_at_loss(text, reason);",
+  "new": "let _ = text;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r1_r2_a_stop"
+ },
+ {
+  "id": "I148-9",
+  "name": "UR-26: a halt read at a loss cancels an issued booking too",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if !matches!(self.phase, Phase::Uploading | Phase::Held) { return; }",
+  "new": "if false { return; }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r3_an_issued_booking"
+ },
+ {
+  "id": "I148-10",
+  "name": "UR-26: a begun booking at a loss has end rows `cancelled`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "Phase::Held | Phase::Uploading => { self.cancelled_rows(Cause::Lost);",
+  "new": "Phase::Held | Phase::Uploading => { self.cancelled_rows(Cause::Cancelled);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r5_a_begun_booking"
+ },
+ {
+  "id": "I148-11",
+  "name": "UR-26: the cancellation of a held booking by a Stop read at a loss drops the bookings that halt cancelled",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "let text = self.report_cancelled(reason, cancelled); self.cancel_begun_at_loss(text, reason);",
+  "new": "let text = self.report_cancelled(reason, BTreeMap::new()); self.cancel_begun_at_loss(text, reason);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r6b_two_streams"
+ },
+ {
+  "id": "I148-12",
+  "name": "UR-26: the Replay owner's shutdown never cancels what a loss left",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if self.core.is_lost() { self.cancel_remaining_at_shutdown(); }",
+  "new": "if false { self.cancel_remaining_at_shutdown(); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r4_a_pending_booking"
+ },
+ {
+  "id": "I148-13",
+  "name": "UR-26: a rollback whose restart answers lost returns before the booking leaves the link queue",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "lost = Some(error); break;",
+  "new": "return Err(error);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r7_a_stop_read"
+ },
+ {
+  "id": "I148-14",
+  "name": "UR-26: a refused upload whose restart answers lost is not rejected",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.core.command_rejected(id, \"tx_burst\", &reason); cancelled?;",
+  "new": "cancelled?; self.core.command_rejected(id, \"tx_burst\", &reason);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r7b_a_refused_upload"
+ },
+ {
+  "id": "I148-15",
+  "name": "UR-26: a Stop whose rollback answers lost is not reported",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "report_cancelled(&self.core, text, reason); cancelled?;",
+  "new": "cancelled?; report_cancelled(&self.core, text, reason);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_r7_a_stop_read"
+ },
+ {
+  "id": "I148-16",
+  "name": "UR-26: a booking whose first configure answers lost is not put back in the list",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "lock(&self.core.streams).stream_mut(key).book.list.held.insert(held.k, held); return Err(error);",
+  "new": "return Err(error);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_d3_a_lost_configure"
+ },
+ {
+  "id": "I148-17",
+  "name": "UR-26: a Stop received after the loss is still applied",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if streams.lost_at.is_some() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "i148_d2_a_stop_received_after"
+ },
+ {
+  "id": "I148-18",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "name": "UR-26: a booking the unusable port would refuse is refused though the loss was published",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if self.halt_or_lost(&streams) { streams.stream_mut(key)",
+  "new": "if false { streams.stream_mut(key)",
+  "filter": "i148_m1_a_loss_published"
+ },
+ {
+  "id": "I148-19",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "name": "UR-26: a held booking the unusable port would refuse is refused though a halt or the loss came first",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if self.halt_or_lost(&streams) { return Ok(false); } return self.refuse_upload_in",
+  "new": "if false { return Ok(false); } return self.refuse_upload_in",
+  "filter": "i148_m1_a_halt_or_a_loss"
+ },
+ {
+  "id": "I148-20",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "name": "UR-26: an unusable-port refusal gives the booking back in another section than its check",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "let mut streams = streams.unwrap_or_else(|| lock(&self.core.streams)); self.give_back_in(&mut streams, active.order",
+  "new": "let mut streams = { drop(streams); lock(&self.core.streams) }; self.give_back_in(&mut streams, active.order",
+  "filter": "i148_m7_"
+ },
+ {
+  "id": "I148-21",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "name": "UR-26: a late drop gives the booking back in another section than its check",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "let left = self.leave_ledger(Some(streams));",
+  "new": "drop(streams); let left = self.leave_ledger(None);",
+  "filter": "i148_m7_"
+ },
+ {
+  "id": "I148-22",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "name": "UR-26: a receive Stop received after the loss is still booked",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if streams.lost_at.is_none() { for k in rx {",
+  "new": "if true { for k in rx {",
+  "filter": "i148_d2_a_stop_received_after"
+ },
+ {
+  "id": "I148-23",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "name": "UR-26: an unusable-port refusal of an unbegun booking gives it back in another section than its check",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "let mut streams = streams.unwrap_or_else(|| lock(&self.core.streams)); self.give_back_in(&mut streams, order, start, None);",
+  "new": "let mut streams = { drop(streams); lock(&self.core.streams) }; self.give_back_in(&mut streams, order, start, None);",
+  "filter": "i148_m7_"
  }
 ]

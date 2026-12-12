@@ -37,6 +37,11 @@ impl LinkQueue {
     pub fn done(&mut self, order: u64) {
         self.pending.remove(&order);
     }
+
+    #[cfg(test)]
+    pub fn contains(&self, order: u64) -> bool {
+        self.pending.contains(&order)
+    }
 }
 
 /// Why a Replay port makes the radio unusable (UR-39): the refusal text names it.

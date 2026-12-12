@@ -4441,3 +4441,584 @@ fn rp2b_b2_h6c_a_loss_after_a_stop_still_reports_the_released_booking_and_frees_
     assert!(lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.unread_bookings().is_empty());
     assert!(!lock(&o.core.streams).replay.is_head(0, 0), "the booking left the Replay link queue");
 }
+
+// ---------------------------------------------------------------- #148: the Replay owner reports its bookings at a device loss as the host owner does (UR-26)
+
+/// The cancellation notes so far: (by Stop, by Provider::stop).
+fn cancel_notes(o: &Own) -> (usize, usize) {
+    let rows = o.rejected_rows();
+    let count = |text: &str| rows.iter().filter(|row| row["reason"].as_str().is_some_and(|r| r.contains(text))).count();
+    (count("cancelled by Stop"), count("cancelled by Provider::stop"))
+}
+
+/// The `replay` end rows so far: (cause, radiated).
+fn end_causes(o: &Own) -> Vec<(String, bool)> {
+    replay_rows(o, "end").iter().map(|row| (row["cause"].as_str().unwrap().to_owned(), row["radiated"].as_bool().unwrap())).collect()
+}
+
+/// Whether any of the orders 0..8 is still in the link queue of the device stream `k` lives on (the queue, not the admission ledger).
+fn in_link(o: &Own, k: usize) -> Vec<u64> {
+    let streams = lock(&o.core.streams);
+    (0..8).filter(|&order| streams.replay.in_link(o.device_of(k), order)).collect()
+}
+
+/// The Provider's stop after a loss: every owner's shutdown.
+fn finish(o: &mut Own) {
+    for owner in std::mem::take(&mut o.owners) {
+        owner.shutdown();
+    }
+}
+
+/// Passes (100 us apart) until the owner of stream 0 is lost, at most 20 times.
+fn run_until_lost(o: &mut Own) {
+    for _ in 0..20 {
+        if o.phase(0) == Phase::Lost {
+            return;
+        }
+        o.pass_all();
+        o.advance_ns(100_000);
+    }
+    assert_eq!(o.phase(0), Phase::Lost);
+}
+
+fn lose(o: &Own) {
+    o.core.device_lost(None, "the device was lost (#148)");
+}
+
+fn weaks(o: &Own) -> Vec<std::sync::Weak<Vec<Vec<crate::device::Iq>>>> {
+    let mut streams = lock(&o.core.streams);
+    (0..o.chans.len())
+        .flat_map(|k| streams.stream_mut(stream_key(Dir::Tx, k)).book.list.unread_bookings().iter().filter_map(|held| held.samples.as_ref().map(Arc::downgrade)).collect::<Vec<_>>())
+        .collect()
+}
+
+/// A booking on stream 0 after the last Stop, at its floor, with the length `len`.
+fn rebook(o: &mut Own, id: u64, k: usize, len: usize) {
+    let f = o.floor(k, len);
+    o.book(id, k, len, f.floor.k, LatePolicy::DropAndFlag);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Begun {
+    Uploading,
+    Held,
+}
+
+/// A booking (order 0) the owner has begun: uploading, or uploaded and held before its issue edge. Returns the rig and the booking's `Weak`.
+fn begun(state: Begun, ports: usize) -> (Own, Vec<std::sync::Weak<Vec<Vec<crate::device::Iq>>>>) {
+    let mut o = own(small(380_000_000), &[ports], &[LEN]);
+    let at = ahead(&o, 0, 10_000);
+    o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+    let weak = weaks(&o);
+    match state {
+        Begun::Uploading => {
+            o.pass_all();
+        }
+        Begun::Held => {
+            let (_, due) = edge(&o, 0, at);
+            o.drive(due - 1);
+        }
+    }
+    assert_eq!(o.phase(0), if matches!(state, Begun::Uploading) { Phase::Uploading } else { Phase::Held });
+    assert!(o.rejected_rows().is_empty() && weak.iter().all(|w| w.strong_count() > 0));
+    (o, weak)
+}
+
+#[test]
+fn i148_r1_r2_a_stop_before_a_loss_cancels_the_begun_booking_by_stop() {
+    // R1, R2: the Stop was received before the loss, the owner reads it after: the begun booking is cancelled by Stop (end rows `cancelled`, nothing radiated), leaves the link queue, no device call.
+    for state in [Begun::Uploading, Begun::Held] {
+        let (mut o, weak) = begun(state, 1);
+        o.stop(2, 0);
+        lose(&o);
+        let calls = o.spy.log().len();
+        o.pass_all();
+        o.pass_all();
+        finish(&mut o);
+        assert_eq!(cancel_notes(&o), (1, 0), "{state:?}: {:?}", o.rejected_rows());
+        assert_eq!(end_causes(&o), [("cancelled".to_owned(), false)], "{state:?}");
+        assert_eq!(in_link(&o, 0), Vec::<u64>::new(), "{state:?}: the order left the link queue");
+        assert_eq!(o.spy.log().len(), calls, "{state:?}: no call after the loss");
+        assert!(weak.iter().all(|w| w.strong_count() == 0), "{state:?}: the decoded copy is dropped");
+    }
+}
+
+#[test]
+fn i148_r3_an_issued_booking_at_a_loss_is_lost_with_no_cancellation_note() {
+    // R3: an issued booking (Live) is as on main: end row `lost`, no note, with or without a Stop before the loss.
+    for stop in [true, false] {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        issued_floor(&mut o, LEN);
+        let end0 = accepted(&o, 0)[0].end;
+        o.advance_to(end0);
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Live, "stop {stop}");
+        if stop {
+            o.stop(2, 0);
+        }
+        lose(&o);
+        o.pass_all();
+        o.pass_all();
+        finish(&mut o);
+        assert_eq!(cancel_notes(&o), (0, 0), "stop {stop}: {:?}", o.rejected_rows());
+        assert_eq!(end_causes(&o).iter().map(|(cause, _)| cause.as_str()).collect::<Vec<_>>(), ["lost"], "stop {stop}");
+    }
+}
+
+#[test]
+fn i148_r3_a_loss_in_the_first_play_is_lost_with_no_cancellation_note() {
+    // R3, the `Issuing` exception: the first play answers lost with a Stop already queued: the booking was claimed for issue, so it is not cancelled: `lost`, no note.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let at = ahead(&o, 0, 10_000);
+    o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+    let (_, due) = edge(&o, 0, at);
+    o.drive(due - 1);
+    assert_eq!(o.phase(0), Phase::Held);
+    let (control, stop) = (o.control.clone(), o.stop_action(2, 0));
+    o.spy.on_call("replay_play", move || control.lock().unwrap().book(stop));
+    o.spy.lose_after("replay_play", 0);
+    o.advance_to(due + 1);
+    o.pass_all();
+    assert_eq!(o.phase(0), Phase::Lost);
+    assert_eq!(lock(&o.core.rec).stats.get("tx_stops_applied").copied().unwrap_or(0), 1, "the Stop was received before the loss: it was applied");
+    finish(&mut o);
+    assert_eq!(cancel_notes(&o), (0, 0), "{:?}", o.rejected_rows());
+    assert_eq!(end_causes(&o).iter().map(|(cause, _)| cause.as_str()).collect::<Vec<_>>(), ["lost"]);
+}
+
+#[test]
+fn i148_r4_a_pending_booking_at_a_loss_is_cancelled_by_provider_stop_at_the_shutdown() {
+    // R4: booked, never read or begun, a loss, no Stop: the lost passes report nothing; the shutdown reports it once by Provider::stop, frees the queue entry, drops the copy, makes no device call.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    let weak = weaks(&o);
+    lose(&o);
+    let calls = o.spy.log().len();
+    o.pass_all();
+    o.pass_all();
+    assert_eq!(cancel_notes(&o), (0, 0), "nothing before the shutdown");
+    finish(&mut o);
+    assert_eq!(cancel_notes(&o), (0, 1), "{:?}", o.rejected_rows());
+    let streams = lock(&o.core.streams);
+    assert!(streams.stream(stream_key(Dir::Tx, 0)).book.list.held.is_empty() && !streams.stream(stream_key(Dir::Tx, 0)).book.list.halted());
+    drop(streams);
+    assert_eq!(in_link(&o, 0), Vec::<u64>::new());
+    assert_eq!(o.spy.log().len(), calls, "no call after the loss");
+    assert!(weak.iter().all(|w| w.strong_count() == 0));
+}
+
+#[test]
+fn i148_r5_a_begun_booking_at_a_loss_is_lost_and_cancelled_by_provider_stop() {
+    // R5: begun, a loss, no Stop: end rows `lost` as on main, plus one note by Provider::stop at the shutdown and the queue entry freed.
+    for state in [Begun::Uploading, Begun::Held] {
+        let (mut o, weak) = begun(state, 1);
+        lose(&o);
+        let calls = o.spy.log().len();
+        o.pass_all();
+        o.pass_all();
+        assert_eq!(cancel_notes(&o), (0, 0), "{state:?}: nothing before the shutdown");
+        finish(&mut o);
+        assert_eq!(cancel_notes(&o), (0, 1), "{state:?}: {:?}", o.rejected_rows());
+        assert_eq!(end_causes(&o), [("lost".to_owned(), false)], "{state:?}");
+        assert_eq!(in_link(&o, 0), Vec::<u64>::new(), "{state:?}");
+        assert_eq!(o.spy.log().len(), calls, "{state:?}");
+        assert!(weak.iter().all(|w| w.strong_count() == 0), "{state:?}");
+    }
+}
+
+#[test]
+fn i148_r6a_each_booking_follows_the_halt_that_came_after_it() {
+    // R6 (a), on one stream, Stops separating the repeats: B1 begun, Stop 1, B2, Stop 2, B3, then a loss before the owner reads any of it: B1 and B2 are cancelled by Stop, B3 by Provider::stop.
+    let mut o = own(small(380_000_000), &[1], &[LEN, LEN + 16, LEN + 32]);
+    o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    let mut weak = weaks(&o);
+    assert_eq!(weak.len(), 1);
+    o.pass_all();
+    assert_eq!(o.phase(0), Phase::Uploading);
+    o.stop(2, 0);
+    rebook(&mut o, 3, 0, LEN + 16);
+    weak.extend(weaks(&o));
+    o.stop(4, 0);
+    rebook(&mut o, 5, 0, LEN + 32);
+    weak.extend(weaks(&o));
+    assert!(o.rejected_rows().is_empty(), "{:?}", o.rejected_rows());
+    lose(&o);
+    let calls = o.spy.log().len();
+    o.pass_all();
+    o.pass_all();
+    finish(&mut o);
+    assert_eq!(cancel_notes(&o), (2, 1), "{:?}", o.rejected_rows());
+    assert_eq!(end_causes(&o), [("cancelled".to_owned(), false)]);
+    assert_eq!(in_link(&o, 0), Vec::<u64>::new());
+    assert_eq!(o.spy.log().len(), calls);
+    assert!(weak.iter().all(|w| w.strong_count() == 0));
+}
+
+#[test]
+fn i148_r6b_two_streams_an_instance_stop_and_a_later_booking() {
+    // R6 (b): B1 begun on stream 0, B2 pending (unread) on stream 1, an instance Stop, B3 on stream 0 after it; a loss before either owner reads the Stop: B1 and B2 by Stop, B3 by Provider::stop.
+    let mut o = own(small(380_000_000), &[1, 1], &[LEN, LEN + 16]);
+    o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    let mut weak = weaks(&o);
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Uploading);
+    o.book(2, 1, LEN + 16, ahead(&o, 1, 10_000), LatePolicy::DropAndFlag);
+    weak.extend(weaks(&o));
+    let node = o.core.id.clone();
+    let stop = ezsdr_kernel::module_api::Dispatched::new(ActionId(3), Action::Stop { target: Some(target_of(&node)) }, Some(node));
+    o.control.lock().unwrap().book(stop);
+    rebook(&mut o, 4, 0, LEN + 16);
+    weak.extend(weaks(&o));
+    assert!(o.rejected_rows().is_empty(), "{:?}", o.rejected_rows());
+    lose(&o);
+    let calls = o.spy.log().len();
+    o.pass_all();
+    finish(&mut o);
+    assert_eq!(cancel_notes(&o), (2, 1), "{:?}", o.rejected_rows());
+    assert_eq!(end_causes(&o), [("cancelled".to_owned(), false)]);
+    assert_eq!((in_link(&o, 0), in_link(&o, 1)), (Vec::new(), Vec::new()));
+    assert_eq!(o.spy.log().len(), calls);
+    assert!(weak.iter().all(|w| w.strong_count() == 0));
+}
+
+#[test]
+fn i148_r7_a_stop_read_with_a_restart_that_answers_lost_still_reports_and_leaves_the_queue() {
+    // R7: the owner reads a Stop on a begun booking of two ports and the first restart answers lost: the note is written, the order leaves the link queue (a tombstone is left; an upload still under way is
+    // at the head of the queue, so the queue entry is the owner's to free), the second port gets no call, the end rows are `cancelled`, and the loss then adds nothing.
+    for held in [true, false] {
+        let (mut o, weak) = if held {
+            begun(Begun::Held, 2)
+        } else {
+            let mut o = own(small(1_000_000), &[2], &[LEN]);
+            o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+            let weak = weaks(&o);
+            o.pass_all();
+            o.pass_all();
+            assert_eq!(o.phase(0), Phase::Uploading);
+            assert_eq!(in_link(&o, 0), [0], "the upload is under way: the booking is in the queue");
+            (o, weak)
+        };
+        o.stop(2, 0);
+        assert!(lock(&o.core.streams).replay.freed_at(0, 0).is_some(), "held {held}: the Stop left a tombstone for the booking");
+        o.spy.lose_after("replay_record_restart", 0);
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Lost, "held {held}");
+        assert_eq!(o.spy.count("replay_record_restart"), 1, "held {held}: port 1 gets no call after port 0's lost restart");
+        let calls = o.spy.log().len();
+        o.pass_all();
+        finish(&mut o);
+        assert_eq!(cancel_notes(&o), (1, 0), "held {held}: {:?}", o.rejected_rows());
+        assert_eq!(end_causes(&o), [("cancelled".to_owned(), false), ("cancelled".to_owned(), false)], "held {held}");
+        assert_eq!(in_link(&o, 0), Vec::<u64>::new(), "held {held}");
+        assert_eq!(o.spy.log().len(), calls, "held {held}");
+        assert!(weak.iter().all(|w| w.strong_count() == 0), "held {held}");
+    }
+}
+
+#[test]
+fn i148_r7b_a_refused_upload_whose_restart_answers_lost_is_still_rejected_once() {
+    // D4: the send is refused before it reached the device and the restart that follows answers lost: one COMMAND_REJECTED with the booking's id and the upload's refusal, no cancellation note, the order leaves
+    // the link queue, the end rows are `cancelled`.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    let weak = weaks(&o);
+    o.pass_all();
+    assert_eq!(o.phase(0), Phase::Uploading);
+    assert!(lock(&o.core.streams).replay.freed_at(0, 0).is_none(), "no tombstone before the refusal");
+    o.spy.fail_unreached_after("replay_send", 0);
+    o.spy.lose_after("replay_record_restart", 0);
+    run_until_lost(&mut o);
+    assert!(lock(&o.core.streams).replay.freed_at(0, 0).is_some(), "the refusal left a tombstone");
+    let calls = o.spy.log().len();
+    o.pass_all();
+    finish(&mut o);
+    let rejected = o.events(kinds::COMMAND_REJECTED);
+    assert_eq!(rejected.iter().map(|e| (e.payload["action"].clone(), e.payload["kind"].clone())).collect::<Vec<_>>(), [(json!(1), json!("tx_burst"))]);
+    assert!(rejected[0].payload["reason"].as_str().is_some_and(|reason| reason.starts_with("UR-21: the upload failed:")), "{:?}", rejected[0].payload);
+    assert_eq!(cancel_notes(&o), (0, 0), "{:?}", o.rejected_rows());
+    assert_eq!(end_causes(&o), [("cancelled".to_owned(), false)]);
+    assert_eq!(in_link(&o, 0), Vec::<u64>::new());
+    assert_eq!(o.spy.count("replay_record_restart"), 1, "one restart, the lost one");
+    assert_eq!(o.spy.log().len(), calls, "no call after the lost restart");
+    assert!(weak.iter().all(|w| w.strong_count() == 0));
+}
+
+#[test]
+fn i148_d1_a_loss_found_by_the_owners_own_call_reads_the_stop_queued_before_it() {
+    // D1 (Sol M2, Neon M4): a Stop is booked while the upload's send is in flight and that send answers lost: the loss is found inside the step (`lose`), not at the top of a pass; the Stop still cancels
+    // the begun booking, by Stop, end rows `cancelled`.
+    let (mut o, weak) = begun(Begun::Uploading, 1);
+    let (control, stop) = (o.control.clone(), o.stop_action(2, 0));
+    o.spy.on_call("replay_send", move || control.lock().unwrap().book(stop));
+    o.spy.lose_after("replay_send", 0);
+    run_until_lost(&mut o);
+    let calls = o.spy.log().len();
+    o.pass_all();
+    finish(&mut o);
+    assert_eq!(cancel_notes(&o), (1, 0), "{:?}", o.rejected_rows());
+    assert_eq!(end_causes(&o), [("cancelled".to_owned(), false)]);
+    assert_eq!(in_link(&o, 0), Vec::<u64>::new());
+    assert_eq!(o.spy.log().len(), calls);
+    assert!(weak.iter().all(|w| w.strong_count() == 0));
+}
+
+#[test]
+fn i148_d1_a_provider_stop_queued_before_a_loss_cancels_as_without_it() {
+    // D1 (Neon M5): the Run's end (`Provider::stop`) is queued before the loss is published: its halt cancels the begun booking and an unread one by Provider::stop, once, with no second note at the shutdown.
+    for state in [Some(Begun::Uploading), Some(Begun::Held), None] {
+        let (mut o, weak) = match state {
+            Some(state) => begun(state, 1),
+            None => {
+                let mut o = own(small(380_000_000), &[1], &[LEN]);
+                o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+                let weak = weaks(&o);
+                (o, weak)
+            }
+        };
+        let now = o.core.now();
+        super::super::test_support::end_streams(&o.core, now, false, false);
+        lose(&o);
+        let calls = o.spy.log().len();
+        o.pass_all();
+        o.pass_all();
+        finish(&mut o);
+        assert_eq!(cancel_notes(&o), (0, 1), "{state:?}: {:?}", o.rejected_rows());
+        let rows = if state.is_some() { vec![("cancelled".to_owned(), false)] } else { Vec::new() };
+        assert_eq!(end_causes(&o), rows, "{state:?}");
+        assert_eq!(in_link(&o, 0), Vec::<u64>::new(), "{state:?}");
+        assert_eq!(o.spy.log().len(), calls, "{state:?}");
+        assert!(weak.iter().all(|w| w.strong_count() == 0), "{state:?}");
+    }
+}
+
+#[test]
+fn i148_d2_a_stop_received_after_the_loss_cancels_nothing_in_the_list_and_records_nothing() {
+    // D2: the loss is published, then a Stop is received (past `Control::run`'s check): it is dropped as `run` drops an action after a loss: no halt queued, no payload released, no ledger change, no
+    // `tx_stop_applied`. The begun booking is `lost` and, with the booking unread on the other stream, reported by Provider::stop at the shutdown, never by Stop.
+    let mut o = own(small(380_000_000), &[1, 1], &[LEN, LEN + 16]);
+    o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    let mut weak = weaks(&o);
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Uploading);
+    o.book(2, 1, LEN + 16, ahead(&o, 1, 10_000), LatePolicy::DropAndFlag);
+    weak.extend(weaks(&o));
+    lose(&o);
+    let items = |o: &Own| -> Vec<usize> {
+        [(Dir::Tx, 0), (Dir::Tx, 1), (Dir::Rx, 0)].into_iter().map(|(dir, k)| lock(&o.core.streams).lines.line(stream_key(dir, k)).map_or(0, |line| line.items.len())).collect()
+    };
+    let before = items(&o);
+    o.stop(3, 0);
+    o.stop(4, 1);
+    let node = o.core.id.clone();
+    o.control.lock().unwrap().book(ezsdr_kernel::module_api::Dispatched::new(ActionId(5), Action::Stop { target: Some(target_of(&node)) }, Some(node)));
+    assert_eq!(items(&o), before, "no Stop item was added to a line");
+    for k in 0..2 {
+        assert!(!lock(&o.core.streams).stream(stream_key(Dir::Tx, k)).book.list.halted(), "stream {k}: no halt was queued after the loss");
+    }
+    assert!(weak.iter().all(|w| w.strong_count() > 0), "the Stop released nothing");
+    assert!(lock(&o.core.streams).replay.holds(0) && lock(&o.core.streams).replay.holds(1), "the ledger is as the loss left it");
+    assert_eq!(lock(&o.core.rec).stats.get("tx_stops_applied").copied().unwrap_or(0), 0, "no Stop was applied");
+    o.pass_all();
+    finish(&mut o);
+    assert_eq!(cancel_notes(&o), (0, 2), "{:?}", o.rejected_rows());
+    assert_eq!(end_causes(&o), [("lost".to_owned(), false)]);
+    assert_eq!((in_link(&o, 0), in_link(&o, 1)), (Vec::new(), Vec::new()));
+    assert!(weak.iter().all(|w| w.strong_count() == 0));
+}
+
+#[test]
+fn i148_d3_a_lost_configure_leaves_the_booking_to_be_reported() {
+    // D3 (Sol M3, Neon M3): the first configure of a staged generation answers lost after `begin` took the booking from the list: it is put back, so a Stop queued before reports it by Stop, and without a Stop the
+    // shutdown reports it by Provider::stop; its queue entry goes either way.
+    use ezsdr_kernel::module_api::{Dispatched, UpdateClass};
+    for stop in [true, false] {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        let action =
+            Action::UpdateParameter { target: target_of(&o.core.id), key: Key::parse("radio.tx.c0.frequency_hz").unwrap(), value: Value::num(2.3e9).unwrap(), class: UpdateClass::Cold, at: None };
+        o.control.lock().unwrap().book(Dispatched::new(ActionId(10), action, Some(o.core.id.clone())));
+        o.spy.lose_after("apply", 0);
+        let f = o.floor(0, LEN);
+        o.book(1, 0, LEN, f.floor.k, LatePolicy::DropAndFlag);
+        let weak = weaks(&o);
+        if stop {
+            let (control, stop) = (o.control.clone(), o.stop_action(2, 0));
+            o.spy.on_call("apply", move || control.lock().unwrap().book(stop));
+        }
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Lost, "stop {stop}");
+        let calls = o.spy.log().len();
+        o.pass_all();
+        finish(&mut o);
+        assert_eq!(cancel_notes(&o), if stop { (1, 0) } else { (0, 1) }, "stop {stop}: {:?}", o.rejected_rows());
+        assert_eq!(in_link(&o, 0), Vec::<u64>::new(), "stop {stop}");
+        assert_eq!(o.spy.log().len(), calls, "stop {stop}");
+        assert!(weak.iter().all(|w| w.strong_count() == 0), "stop {stop}");
+    }
+}
+
+#[test]
+fn i148_r8_no_booking_is_reported_twice() {
+    // R8: after the lost passes repeat (before the shutdown) and the shutdown, a booking is reported once: the notes are as many as the bookings, whatever the path that reported it.
+    for (name, stop, notes) in [("a begun booking, no Stop", false, 1usize), ("a Stop before the loss", true, 1)] {
+        let (mut o, _weak) = begun(Begun::Held, 1);
+        if stop {
+            o.stop(2, 0);
+        }
+        lose(&o);
+        for _ in 0..5 {
+            o.pass_all();
+        }
+        finish(&mut o);
+        let (by_stop, by_provider) = cancel_notes(&o);
+        assert_eq!(by_stop + by_provider, notes, "{name}: {:?}", o.rejected_rows());
+        assert_eq!(replay_rows(&o, "end").len(), 1, "{name}: one end row");
+    }
+}
+
+/// A booking of stream 0 with a port of the radio unusable (another stream's: the radio-wide refusal of UR-39).
+fn with_unusable_port(o: &Own) {
+    lock(o.core.replay_block(0)).set_unusable(7, Some((3, super::block::Why::Stop)));
+}
+
+fn unusable_rejections(o: &Own) -> usize {
+    o.rejected_rows().iter().filter(|row| row["reason"].as_str().is_some_and(|reason| reason.contains("did not confirm its stop"))).count()
+}
+
+#[test]
+fn i148_m1_a_loss_published_after_the_turn_began_owns_a_booking_the_unusable_port_would_refuse() {
+    // Astra M1: the loss lands after the owner's turn passed its loss check (at its first read of the list). `begin` then finds an unusable port: the refusal is not made, the booking stays in the list for the loss,
+    // and the shutdown reports it by Provider::stop; no refusal, no `cancelled` end rows.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    with_unusable_port(&o);
+    o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    let weak = weaks(&o);
+    let core = o.core.clone();
+    super::super::test_support::on_next_lock(&o.core.streams, move || core.device_lost(None, "the device was lost after the turn's loss check"));
+    o.owners[0].pass();
+    assert_eq!((unusable_rejections(&o), end_causes(&o).len()), (0, 0), "{:?}", o.rejected_rows());
+    assert!(o.events(kinds::COMMAND_REJECTED).is_empty());
+    o.pass_all();
+    finish(&mut o);
+    assert_eq!(cancel_notes(&o), (0, 1), "{:?}", o.rejected_rows());
+    assert!(end_causes(&o).is_empty(), "nothing was begun");
+    assert_eq!(in_link(&o, 0), Vec::<u64>::new());
+    assert!(weak.iter().all(|w| w.strong_count() == 0));
+}
+
+#[test]
+fn i148_m1_a_halt_or_a_loss_after_the_time_read_owns_a_held_booking_the_unusable_port_would_refuse() {
+    // Astra M1 (held): the owner read the time at the issue edge, then a Stop is queued (or the loss published) before the refusal: the refusal is not made. A Stop cancels the held booking by Stop (rows
+    // `cancelled`); the loss leaves it `lost` and reported by Provider::stop.
+    for stop in [true, false] {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        let at = ahead(&o, 0, 10_000);
+        o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+        let weak = weaks(&o);
+        let (_, due) = edge(&o, 0, at);
+        o.drive(due - 1);
+        assert_eq!(o.phase(0), Phase::Held);
+        with_unusable_port(&o);
+        o.advance_to(due + 1);
+        let (core, control, action) = (o.core.clone(), o.control.clone(), o.stop_action(2, 0));
+        super::super::test_support::on_next_lock(&o.core.streams, move || {
+            if stop {
+                control.lock().unwrap().book(action);
+            } else {
+                core.device_lost(None, "the device was lost after the time read");
+            }
+        });
+        assert!(matches!(o.owners[0].issue_edge(), Ok(false)), "stop {stop}");
+        assert_eq!((unusable_rejections(&o), end_causes(&o).len()), (0, 0), "stop {stop}: {:?}", o.rejected_rows());
+        o.pass_all();
+        finish(&mut o);
+        assert_eq!(cancel_notes(&o), if stop { (1, 0) } else { (0, 1) }, "stop {stop}: {:?}", o.rejected_rows());
+        assert_eq!(end_causes(&o), [(if stop { "cancelled" } else { "lost" }.to_owned(), false)], "stop {stop}");
+        assert_eq!(in_link(&o, 0), Vec::<u64>::new(), "stop {stop}");
+        assert!(weak.iter().all(|w| w.strong_count() == 0), "stop {stop}");
+    }
+}
+
+/// Runs `f` before the `n`th lock of the streams from now on (the first when `n` is 1).
+fn on_streams_lock_n(core: &Arc<Core>, n: usize, f: impl FnOnce() + 'static) {
+    if n <= 1 {
+        super::super::test_support::on_next_lock(&core.streams, f);
+    } else {
+        let again = core.clone();
+        super::super::test_support::on_next_lock(&core.streams, move || on_streams_lock_n(&again, n - 1, f));
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Gap {
+    Begin,
+    IssueEdge,
+    DropLate,
+}
+
+/// A refusal's streams changes are one section with its check for a halt or a loss (Neon M1): a Stop (past the booking's due instant) or the loss lands before each of the first locks of the streams the refusal takes
+/// (whichever is its check and whichever its `give_back`), and the outcome is always one of the two orders: the halt or the loss first (no refusal, the halt's or the shutdown's report), or the refusal first (the
+/// booking left the ledger before the Stop, so the Stop radiates nothing).
+fn gap_case(gap: Gap, stop: bool, n: usize) {
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let at = ahead(&o, 0, 10_000);
+    o.book(1, 0, LEN, at, if matches!(gap, Gap::DropLate) { LatePolicy::DropAndFlag } else { LatePolicy::SendAsapAndFlag });
+    let (_, due) = edge(&o, 0, at);
+    let what = format!("{gap:?}, stop {stop}, lock {n}");
+    match gap {
+        Gap::Begin => {
+            with_unusable_port(&o);
+            o.owners[0].read_list();
+            o.advance_to(due + 1);
+        }
+        Gap::IssueEdge | Gap::DropLate => {
+            o.drive(due - 1);
+            assert_eq!(o.phase(0), Phase::Held, "{what}");
+            if matches!(gap, Gap::IssueEdge) {
+                with_unusable_port(&o);
+                o.advance_to(due + 1);
+            } else {
+                o.advance_to(due + 6_000_000 / 5);
+            }
+        }
+    }
+    let (core, control, action) = (o.core.clone(), o.control.clone(), o.stop_action(2, 0));
+    on_streams_lock_n(&o.core, n, move || {
+        if stop {
+            control.lock().unwrap().book(action);
+        } else {
+            core.device_lost(None, "the device was lost in the refusal's gap");
+        }
+    });
+    let _ = match gap {
+        Gap::Begin => o.owners[0].begin(),
+        _ => o.owners[0].issue_edge(),
+    };
+    // The hook may not have fired (fewer locks): fire it now, after the refusal.
+    let _ = lock(&o.core.streams);
+    let _ = lock(&o.core.streams);
+    let _ = lock(&o.core.streams);
+    o.pass_all();
+    finish(&mut o);
+    let refused = if matches!(gap, Gap::DropLate) { o.rejected_rows().iter().filter(|row| row["reason"].as_str().is_some_and(|r| r.contains("late policy"))).count() } else { unusable_rejections(&o) };
+    let (by_stop, by_provider) = cancel_notes(&o);
+    let radiating = lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).replay_stop.is_some();
+    if stop {
+        assert_eq!(refused + by_stop, 1, "{what}: reported once: {:?}", o.rejected_rows());
+        assert!(!(refused > 0 && radiating), "{what}: a refused booking left a radiating Stop bound");
+    } else if refused > 0 {
+        assert_eq!((by_provider, end_causes(&o).iter().all(|(cause, _)| cause == "cancelled")), (0, true), "{what}: {:?}", end_causes(&o));
+    } else {
+        assert_eq!((by_provider, end_causes(&o).iter().all(|(cause, _)| cause == "lost")), (1, true), "{what}: {:?} {:?}", o.rejected_rows(), end_causes(&o));
+    }
+}
+
+#[test]
+fn i148_m7_a_refusal_is_one_section_with_its_check_for_a_halt_or_a_loss() {
+    for gap in [Gap::Begin, Gap::IssueEdge, Gap::DropLate] {
+        for stop in [true, false] {
+            for n in 1..=4 {
+                gap_case(gap, stop, n);
+            }
+        }
+    }
+}
