@@ -82,6 +82,7 @@ Required for any step changing a Kernel/Vocabulary contract or schema, user-faci
   PYTHONDONTWRITEBYTECODE=1 python3 plan/maintenance/tools/gate.py \
       --out ~/.cache/ezsdr-fixes/gates/<tag> --mutation all --base <pre-change-commit>
   ```
+  Pass `--parallel-local` when no RF hardware bench test is running on `usrp-lnx03` to run the local build/test lane (`fmt`..`py39`) concurrently with remote `e2e` + `mutation` on `sim02`/`sim03`.
   Verdict counts only with its `gate.json` manifest (checked against `plan/maintenance/tools/known-survivors.txt`). Every step in `gate.py` (including `e2e`) is mandatory for a full `PASS`.
 - **Python:** always `PYTHONDONTWRITEBYTECODE=1` (and tools set `sys.dont_write_bytecode = True`), venv outside tree (`~/.cache/ezsdr-venv`), `EZSDR_SERVER` pointing at the same tree's `ezsdr-server`.
 - **Parallel lanes:**

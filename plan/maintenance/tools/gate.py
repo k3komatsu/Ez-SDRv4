@@ -4,7 +4,7 @@ and a verdict in <dir>/gate.json.
 
 Usage (from the checkout's root or any directory inside it):
     python3 plan/maintenance/tools/gate.py --out <dir> [--base <commit>] [--renames <file>] [--mutation all|<list>[,<list>...]]
-        [--ids ID,ID,...] [--hosts sim02:16,sim03:16] [--only step,step] [--remote sim02|local]
+        [--ids ID,ID,...] [--hosts sim02:16,sim03:16] [--only step,step] [--remote sim02|local] [--parallel-local]
     python3 plan/maintenance/tools/gate.py --self-test
 
 Steps, in this order: fmt, test, clippy, rules, rules-self-test, uhd-clippy, uhd-test, hw-build,
@@ -35,12 +35,15 @@ gate (exit 0). An exception ends the run as FAIL. <dir>/gate.json is removed whe
 and is written atomically: RUNNING first, then the verdict. It also records the Cargo target volume
 (one per checkout) and the mutation image id on each remote host. Writes every path with $HOME as ~.
 --remote (default sim02) runs every build and test step on that host through remote/rdev.py, so the
-local PC carries no build load (owner, 2026-11-01); `--renames <file>` is passed to the rules step as rules.py's
+local PC carries no build load (owner, 2026-11-01); `--parallel-local` runs the build/test/rules steps
+(`fmt`..`py39`) locally on this host in parallel with `e2e` and `mutation` on `--hosts` (use only when
+no RF hardware bench test is running locally); `--renames <file>` is passed to the rules step as rules.py's
 `--renames` (a test whose citation a recorded decision drops) and recorded in gate.json; rules and rules-self-test stay local (they need
 git and are light); --remote local runs everything here as before. Standard library only.
 """
 import argparse
 import ast
+import concurrent.futures
 import contextlib
 import glob
 import hashlib
@@ -54,6 +57,7 @@ import subprocess
 import sys
 sys.dont_write_bytecode = True
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -70,6 +74,7 @@ EXAMPLE_BUILD = "cargo build -p ezsdr-server -p ezsdr-acceptance --bin ezsdr-ser
 KNOWN_FILE = "plan/maintenance/tools/known-survivors.txt"
 REMOTE_SSH = "ssh -o BatchMode=yes"
 STEPS = ["fmt", "test", "clippy", "rules", "rules-self-test", "uhd-clippy", "uhd-test", "hw-build", "py314", "py39", "e2e", "mutation"]
+REMOTE_ONLY_STEPS = {"e2e", "mutation"}
 HOME = os.path.expanduser("~")
 ROOT = None
 LIST_SUMMARY = re.compile(r"^(\w+): (\d+)/(\d+) passed; not passed or missing: (\[.*\])$")
@@ -357,7 +362,9 @@ def remote_commands_for(name, ctx):
 
 
 def commands_for(name, ctx):
-    return remote_commands_for(name, ctx) if ctx.remote != "local" else local_commands_for(name, ctx)
+    if getattr(ctx, "parallel_local", False) or ctx.remote == "local":
+        return local_commands_for(name, ctx)
+    return remote_commands_for(name, ctx)
 
 
 def local_commands_for(name, ctx):
@@ -393,11 +400,13 @@ def local_commands_for(name, ctx):
     return table[name]
 
 
-def run_step(name, commands, out):
+def run_step(name, commands, out, stop=None):
     started = time.monotonic()
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     text, code = [], 0
     for argv, extra in commands:
+        if stop is not None and stop.is_set():
+            break
         proc = subprocess.run(argv, cwd=ROOT, env={**env, **extra}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         text.append(f"$ {show(argv, extra)}\n{proc.stdout}")
         if proc.returncode:
@@ -530,38 +539,108 @@ def run_guarded(out, record, gaps, body):
     return finish(out, record, failures, gaps)
 
 
+def partition_lanes(selected):
+    """Split `selected` steps into `(local_lane, remote_lane)` preserving canonical `STEPS` order."""
+    local_lane = [s for s in selected if s not in REMOTE_ONLY_STEPS]
+    remote_lane = [s for s in selected if s in REMOTE_ONLY_STEPS]
+    return local_lane, remote_lane
+
+
+def run_ordered_lanes(selected, parallel, run_one, completed=None, stop=None):
+    """Execute `selected` steps serially or as two concurrent lanes (local `fmt`..`py39` vs remote `e2e`/`mutation`).
+    Populates `completed[name]` as each step finishes so mid-run exceptions preserve prior steps, and sets `stop`
+    on any exception or `KeyboardInterrupt` so queued steps are not launched while in-flight cleanup finishes."""
+    results = {} if completed is None else completed
+    stop = stop or threading.Event()
+    if not parallel:
+        for name in selected:
+            if stop.is_set():
+                break
+            results[name] = run_one(name, stop)
+        return results
+    local_lane, remote_lane = partition_lanes(selected)
+    lanes = [lane for lane in (local_lane, remote_lane) if lane]
+    if len(lanes) <= 1:
+        for name in selected:
+            if stop.is_set():
+                break
+            results[name] = run_one(name, stop)
+        return results
+
+    def run_lane(lane):
+        for name in lane:
+            if stop.is_set():
+                break
+            try:
+                results[name] = run_one(name, stop)
+            except BaseException:
+                stop.set()
+                raise
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        futures = [pool.submit(run_lane, lane) for lane in lanes]
+        try:
+            for fut in futures:
+                fut.result()
+        except BaseException:
+            stop.set()
+            raise
+    return results
+
+
 def execute(out, record, failures, plan):
+    parallel_local = getattr(plan, "parallel_local", False)
+    use_local = parallel_local or plan.remote == "local"
     metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], capture_output=True, text=True, check=True).stdout)
     server = os.path.join(metadata["target_directory"], "debug", "ezsdr-server")
     example_server = os.path.join(metadata["target_directory"], "debug", "ezsdr-example-server")
-    if plan.remote == "local" and "py39" in plan.selected and "py314" not in plan.selected and not (os.path.exists(server) and os.path.exists(example_server)):
+    if use_local and "py39" in plan.selected and "py314" not in plan.selected and not (os.path.exists(server) and os.path.exists(example_server)):
         failures.append(f"py39: {server} or {example_server} is missing; run the py314 step first (it builds both)")
         return
     known = parse_known(open(os.path.join(ROOT, KNOWN_FILE), encoding="utf-8").read())
     rows = [(name, r["id"]) for name in plan.lists for r in json.load(open(f"plan/{name}/tools/mutations.json", encoding="utf-8"))
             if not plan.ids or r["id"] in plan.ids]
-    ctx = SimpleNamespace(base=plan.base, renames=plan.renames, server=server, example_server=example_server, lists=plan.mutation, hosts=plan.hosts, ids=plan.ids, volume=cargo_target_volume(ROOT), remote=plan.remote)
+    ctx = SimpleNamespace(base=plan.base, renames=plan.renames, server=server, example_server=example_server, lists=plan.mutation, hosts=plan.hosts, ids=plan.ids, volume=cargo_target_volume(ROOT), remote=plan.remote, parallel_local=parallel_local)
     before = identity()
     record["identity"] = {"before": before}
-    record["toolchain"] = toolchain(ctx.volume) if plan.remote == "local" else remote_toolchain(plan.remote)
-    for name in plan.selected:
-        code, seconds, text, log = run_step(name, commands_for(name, ctx), out)
+    record["toolchain"] = ({**toolchain(ctx.volume), "parallel_local": True} if parallel_local else toolchain(ctx.volume) if plan.remote == "local" else remote_toolchain(plan.remote))
+    print_lock = threading.Lock()
+    step_remote = "local" if use_local else plan.remote
+
+    def execute_step(name, stop):
+        cmds = commands_for(name, ctx)
+        code, seconds, text, log = run_step(name, cmds, out, stop=stop)
+        mutation_record = None
         if name == "mutation":
             counts, mutation, reasons = parse_mutation(text, code, rows, plan.ids, known)
             images = remote_images(plan.hosts, text)
-            record["mutation"] = {**(mutation or {}), "hosts": plan.hosts, "images": images}
+            mutation_record = {**(mutation or {}), "hosts": plan.hosts, "images": images}
             reasons += [f"mutation: image id on {host} {image}" for host, image in images.items() if image.startswith("unavailable")]
         else:
             counts, reasons = judge(name, code, text)
             if name == "test":
                 reruns = []
-                counts, reasons = excuse_timing(name, counts, reasons, text, lambda p, b, t: reruns.append(run_rerun(rerun_argv(p, b, t, plan.remote))) or reruns[-1])
+                counts, reasons = excuse_timing(name, counts, reasons, text, lambda p, b, t: reruns.append(run_rerun(rerun_argv(p, b, t, step_remote))) or reruns[-1])
                 if reruns:
                     log.write_text(log.read_text(encoding="utf-8") + "".join(again for _, again in reruns), encoding="utf-8")
-        failures.extend(reasons)
-        record["steps"].append({"name": name, "command": " && ".join(show(argv, extra) for argv, extra in commands_for(name, ctx)), "exit": code,
-                                "seconds": seconds, "counts": counts, "log": str(log), "ok": not reasons})
-        print(f"{name:<16}{'PASS' if not reasons else 'FAIL':<6}exit {code:<4}{seconds:>8.1f}s  {json.dumps(counts) if counts else 'unparsed'}", flush=True)
+        step_entry = {"name": name, "command": " && ".join(show(argv, extra) for argv, extra in cmds), "exit": code,
+                      "seconds": seconds, "counts": counts, "log": str(log), "ok": not reasons}
+        with print_lock:
+            print(f"{name:<16}{'PASS' if not reasons else 'FAIL':<6}exit {code:<4}{seconds:>8.1f}s  {json.dumps(counts) if counts else 'unparsed'}", flush=True)
+        return step_entry, reasons, mutation_record
+
+    completed = {}
+    try:
+        run_ordered_lanes(plan.selected, parallel_local, execute_step, completed=completed)
+    finally:
+        for name in plan.selected:
+            if name not in completed:
+                continue
+            step_entry, reasons, mutation_record = completed[name]
+            if mutation_record is not None:
+                record["mutation"] = mutation_record
+            failures.extend(reasons)
+            record["steps"].append(step_entry)
     after = identity()
     record["identity"]["after"] = after
     failures.extend(identity_reasons(before, after))
@@ -584,8 +663,13 @@ def main(argv):
     parser.add_argument("--ids")
     parser.add_argument("--hosts", default="sim02:16,sim03:16")
     parser.add_argument("--only")
-    parser.add_argument("--remote", default="sim02")
+    parser.add_argument("--remote", default=None)
+    parser.add_argument("--parallel-local", action="store_true",
+                        help="Run local build/test/rules steps (fmt..py39) on this host in parallel with remote e2e/mutation on --hosts")
     args = parser.parse_args(argv)
+    if args.parallel_local and args.remote not in (None, "local"):
+        return die("--parallel-local cannot be combined with --remote <host>; build/test steps run locally while e2e/mutation use --hosts")
+    remote = args.remote or "sim02"
     try:
         ROOT = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
     except subprocess.CalledProcessError:
@@ -612,7 +696,7 @@ def main(argv):
         return die(f"unknown mutation list; lists are all,{','.join(available)}")
     ids = args.ids.split(",") if args.ids else []
     selected = [s for s in STEPS if (only is None or s in only) and (s != "mutation" or args.mutation)]
-    plan = SimpleNamespace(base=args.base, renames=args.renames, mutation=args.mutation, lists=lists, hosts=args.hosts, ids=ids, selected=selected, remote=args.remote)
+    plan = SimpleNamespace(base=args.base, renames=args.renames, mutation=args.mutation, lists=lists, hosts=args.hosts, ids=ids, selected=selected, remote=remote, parallel_local=args.parallel_local)
     record = {"verdict": "RUNNING", "reasons": [], "started": now(), "finished": None, "renames": args.renames, "identity": None, "toolchain": None, "steps": [], "mutation": None}
     return run_guarded(out, record, coverage_gaps(only, args.mutation, ids, available), lambda failures: execute(out, record, failures, plan))
 
@@ -683,6 +767,44 @@ def self_test():
     assert commands_for("rules", renamed)[0][0][-2:] == ["--renames", "r.txt"] and "--renames" not in commands_for("rules", remote)[0][0], "self-test: --renames reaches the rules step only when given"
     assert all("rdev.py" in " ".join(commands_for(n, remote)[0][0]) for n in ("fmt", "clippy", "uhd-clippy", "uhd-test", "hw-build", "py314", "py39")), "self-test: every build step is remote"
     assert commands_for("test", SimpleNamespace(**{**vars(remote), "remote": "local"}))[0][0][0] == "cargo", "self-test: --remote local runs here"
+    par = SimpleNamespace(**{**vars(remote), "parallel_local": True})
+    assert commands_for("test", par)[0][0][0] == "cargo" and "rdev.py" not in " ".join(commands_for("clippy", par)[0][0]), "self-test: --parallel-local routes build/test steps locally"
+    assert "remote_mutate.py" in " ".join(commands_for("e2e", par)[0][0]) and "remote_mutate.py" in " ".join(commands_for("mutation", par)[0][0]), "self-test: --parallel-local keeps e2e/mutation remote"
+    loc_lane, rem_lane = partition_lanes(STEPS)
+    assert loc_lane + rem_lane == STEPS and rem_lane == ["e2e", "mutation"] and not (set(loc_lane) & set(rem_lane)), f"self-test: lane partition: {loc_lane}, {rem_lane}"
+    # Prove `run_ordered_lanes` actually runs local and remote lanes concurrently and returns all steps.
+    barrier = threading.Barrier(2, timeout=5)
+
+    def run_bar(name, _stop):
+        if name in ("fmt", "e2e"):
+            barrier.wait()
+        return f"done:{name}"
+
+    par_res = run_ordered_lanes(["fmt", "test", "e2e", "mutation"], True, run_bar)
+    assert [par_res[s] for s in ("fmt", "test", "e2e", "mutation")] == ["done:fmt", "done:test", "done:e2e", "done:mutation"], f"self-test: parallel lanes executed concurrently: {par_res}"
+    # Prove an exception in one lane sets `stop` so queued steps in the other lane are not launched while completed steps survive.
+    started, partial = [], {}
+    b2 = threading.Barrier(2, timeout=5)
+
+    def run_fail(name, stop):
+        started.append(name)
+        if name == "fmt":
+            b2.wait()
+            raise OSError("boom")
+        if name == "e2e":
+            b2.wait()
+            assert stop.wait(timeout=5), "self-test: expected failing lane to set stop event"
+            return "done:e2e"
+        return f"done:{name}"
+
+    try:
+        run_ordered_lanes(["fmt", "test", "e2e", "mutation"], True, run_fail, completed=partial)
+        raise AssertionError("self-test: expected OSError from failing lane")
+    except OSError:
+        pass
+    assert "test" not in started and "mutation" not in started and partial.get("e2e") == "done:e2e", f"self-test: lane cancellation prevented queued steps and kept completed ones: {started}, {partial}"
+    with contextlib.redirect_stderr(io.StringIO()):
+        assert main(["--out", "/tmp/unused", "--remote", "sim03", "--parallel-local"]) == 2, "self-test: conflicting --remote and --parallel-local refused"
     real_which = shutil.which
     try:
         shutil.which = lambda name: "/usr/local/bin/cargo-nextest" if name == "cargo-nextest" else None
@@ -694,7 +816,7 @@ def self_test():
     finally:
         shutil.which = real_which
     # The Python suites run the example server's tests, which fail (not skip) without it (F4, P-17): every route builds it and names it.
-    for where in (remote, SimpleNamespace(**{**vars(remote), "remote": "local", "volume": "v"})):
+    for where in (remote, SimpleNamespace(**{**vars(remote), "remote": "local", "volume": "v"}), par):
         for step in ("py314", "py39"):
             joined = " ".join(" ".join(cmd) + " " + " ".join(f"{k}={v}" for k, v in env.items()) for cmd, env in commands_for(step, where))
             assert "EZSDR_EXAMPLE_SERVER" in joined, f"self-test: {step} ({where.remote}) names the example server"
