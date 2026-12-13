@@ -12755,8 +12755,11 @@ fn bench1115_the_cleanup_drain_ends_at_a_failure_and_keeps_draining_past_an_over
 
 #[test]
 fn bench1115_t3_probes_rehearse_on_the_fake() {
-    // (a) on the fake: every call succeeds, T3 is ACKed and B is ACKed at its end. The capture cannot show B: before a transmit the fake's receive samples
-    // are a ramp above the tone (`device.rs` `sample_at`), so each trial is judged "not in the capture" (the onset is unit-tested on a synthetic capture).
+    // (a) on the fake: every call succeeds, T3 is ACKed and B is ACKed at its end. Whether the capture shows B depends on the idle ramp (`device.rs`
+    // `sample_at`, a wrapping int16 that crosses zero every 65 536 samples): at 200 MS/s the 100 000-sample capture holds fewer than 50 000 samples under the
+    // tone, so `burst_onset`'s median floor hides B in every trial; at 1 MS/s a B that lands near a zero crossing is seen, exactly where it was sent (#149),
+    // which depends on the host's clock. So every trial is checked to be clean and B seen nowhere else, and the capture verdicts are checked per rate only
+    // where no trial saw B (the onset is unit-tested on a synthetic capture).
     // (b) the fake's reports belong to their streamer, (c) its ACK is kept 150 ms.
     use common::bench1115::*;
     use common::tone::Verdict;
@@ -12769,16 +12772,24 @@ fn bench1115_t3_probes_rehearse_on_the_fake() {
         for trial in trials {
             assert!(trial.error.is_none() && trial.reports.len() == 1, "{kind:?}: {:?}", trial.trace());
             assert_eq!(trial.t3_ack.is_some(), *kind == SkipKind::OpenThenFlush, "{kind:?}");
-            assert_eq!(trial.reports[0].tick, Some(trial.b_end + 1));
+            assert_eq!((trial.reports[0].code, trial.reports[0].tick), (TxCode::BurstAck, Some(trial.b_end + 1)));
+            assert!(trial.clean(), "{kind:?}: {:?}", trial.trace());
+            assert!(trial.onset.is_none() || (trial.offset(), trial.length) == (Some(0), Some(trial.b_end - trial.b_start)), "{kind:?}: B seen elsewhere: {:?}", trial.trace());
         }
     }
     let verdicts = skip_report(&skip);
     println!("{}", skip_decision(&skip, &[1e6, 200e6], 2));
     assert_eq!(verdicts.len(), 2 * (3 + 2 + 2 + 1));
-    let of = |kind: &str| verdicts.iter().filter(|(claim, _)| claim.contains(kind)).map(|(_, v)| v).collect::<Vec<_>>();
-    assert!(of("n75 a open_then_flush").iter().all(|v| matches!(v, Verdict::Fail(text) if text == "burst B is not in the capture")), "{verdicts:?}");
-    assert!(of("skip").iter().all(|v| matches!(v, Verdict::Inconclusive(text) if text.contains("no stable bracketing control"))), "{verdicts:?}");
-    assert!(of("control stability").iter().all(|v| matches!(v, Verdict::Inconclusive(_))), "{verdicts:?}");
+    let hidden = |rate: f64| skip.iter().filter(|(r, _, _)| *r == rate).all(|(_, _, trials)| trials.iter().all(|trial| trial.onset.is_none()));
+    assert!(hidden(200e6), "at 200 MS/s the ramp hides B: {:?}", skip.iter().flat_map(|(_, _, trials)| trials.iter().map(SkipTrial::trace)).collect::<Vec<_>>());
+    for rate in [1e6, 200e6].into_iter().filter(|rate| hidden(*rate)) {
+        let at = format!(" {} MS/s", rate / 1e6);
+        let of = |kind: &str| verdicts.iter().filter(|(claim, _)| claim.contains(kind) && claim.contains(&at)).map(|(_, v)| v).collect::<Vec<_>>();
+        assert_eq!([of("n75 a open_then_flush").len(), of("skip").len(), of("control stability").len()], [3, 4, 1], "{verdicts:?}");
+        assert!(of("n75 a open_then_flush").iter().all(|v| matches!(v, Verdict::Fail(text) if text == "burst B is not in the capture")), "{verdicts:?}");
+        assert!(of("skip").iter().all(|v| matches!(v, Verdict::Inconclusive(text) if text.contains("no stable bracketing control"))), "{verdicts:?}");
+        assert!(of("control stability").iter().all(|v| matches!(v, Verdict::Inconclusive(_))), "{verdicts:?}");
+    }
     assert!(skip_decision(&skip, &[1e6, 200e6], 2).contains("INCONCLUSIVE"));
     let rest = routing_and_late_probe(&*device, &[1e6], 2);
     assert_eq!(rest.len(), 6);
