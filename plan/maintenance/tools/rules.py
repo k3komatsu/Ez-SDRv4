@@ -9,14 +9,15 @@ Compares the accepted texts at a base revision with the working tree and fails w
 - a test name the base cites is no longer cited and not listed in `--renames`, a renamed
   test is not cited or not a test, or a newly cited name is no test (`#[test] fn` or
   `def test_`) — only the names in KNOWN_MISSING may be cited without existing;
-- a relative link does not resolve, in the accepted texts or in any other tracked Markdown file
-  (links inside code spans and fenced blocks are text, not links);
+- a relative link does not resolve, in the accepted texts or in any other tracked or untracked
+  non-ignored Markdown file (links inside code spans and fenced blocks are text, not links);
 - a mutation row's `old`, or its `old2` after `old` is replaced, does not match exactly once
   with the runner's anchor matcher (`mutate.py` is not run);
 - a file's history markers or lines over 1 500 characters grow outside its closing
   Changes table (the table under a `## Changes` heading; text after the table counts);
-- handoff.md is missing or exceeds 300 lines or 40 000 bytes (AGENTS.md §9: handoff holds
-  only the present).
+- handoff.md is missing or exceeds 300 lines or 25 000 bytes (AGENTS.md §9: handoff holds
+  only the present);
+- AGENTS.md is missing or exceeds 16 000 bytes (so every agent harness loads it untruncated).
 A file deleted since the base is compared as empty, so its rules and citations count.
 
 Usage (from the repository root):
@@ -34,6 +35,7 @@ import os
 import re
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 import anchor
 
 RID = r"[A-Z]{2,3}-\d+[a-z]?\d*"
@@ -45,7 +47,8 @@ CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 MARKER = re.compile(r"\((?:Phase \d+|K[ABD-Z]-\d+|Review [A-Z]\b|review [A-Z0-9-]+|issue #\d+|owner, 20\d\d)[^)]*\)"
                     r"|\*(?:Settled in|Forward|Superseded)|Amended in Phase|(?<![\w/])#\d{2,3}\b")
 LONG = 1500
-HANDOFF_LINES, HANDOFF_BYTES = 300, 40000
+HANDOFF_LINES, HANDOFF_BYTES = 300, 25000
+AGENTS_BYTES = 16000
 # The OV and PO rules still bind (the accepted specs cite them) although they live in plan/,
 # among history: only their ids are protected there.
 LIVE_PLAN = ["plan/phase1/00-overview.md", "plan/phase2/00-overview.md"]
@@ -128,16 +131,32 @@ def check(base, head, tests, renames, exists=os.path.exists, known_missing=KNOWN
     return problems
 
 
+def _raw_bytes(content):
+    return content if isinstance(content, (bytes, bytearray)) else content.encode("utf-8")
+
+
 def handoff_problems(handoff):
-    """handoff.md's size limit (AGENTS.md §9); a missing file is None."""
+    """handoff.md's size limit (AGENTS.md §9); accepts raw bytes or str, missing is None."""
     if handoff is None:
         return ["handoff.md is missing"]
+    raw = _raw_bytes(handoff)
+    text = raw.decode("utf-8", errors="replace")
     problems = []
-    lines = handoff.count("\n") + (not handoff.endswith("\n") and handoff != "")
-    if lines > HANDOFF_LINES or len(handoff.encode("utf-8")) > HANDOFF_BYTES:
-        problems.append(f"handoff.md has {lines} lines and {len(handoff.encode('utf-8'))} bytes, over {HANDOFF_LINES} or "
+    lines = text.count("\n") + (not text.endswith("\n") and text != "")
+    if lines > HANDOFF_LINES or len(raw) > HANDOFF_BYTES:
+        problems.append(f"handoff.md has {lines} lines and {len(raw)} bytes, over {HANDOFF_LINES} or "
                         f"{HANDOFF_BYTES}: move finished records to their plan files, do not raise the limit")
     return problems
+
+
+def agents_problems(agents):
+    """AGENTS.md's physical byte limit so every agent harness loads it untruncated; accepts raw bytes or str, missing is None."""
+    if agents is None:
+        return ["AGENTS.md is missing"]
+    size = len(_raw_bytes(agents))
+    if size > AGENTS_BYTES:
+        return [f"AGENTS.md has {size} bytes, over {AGENTS_BYTES}: move operational detail to plan/maintenance/workflow-ops.md"]
+    return []
 
 
 def broken_links(path, text, exists=os.path.exists):
@@ -351,9 +370,15 @@ def self_test():
     ok = "x\n" * 300
     assert handoff_problems(ok) == [], "self-test: 300 lines"
     assert handoff_problems(ok + "x"), "self-test: 301 lines, the last without a newline"
-    assert handoff_problems("あ" * 13333 + "\n") == [], "self-test: 40 000 bytes"
-    assert handoff_problems("あ" * 13334), "self-test: one long line over 40 000 bytes"
+    assert handoff_problems("あ" * 8333 + "\n") == [], "self-test: 25 000 bytes"
+    assert handoff_problems("あ" * 8334), "self-test: one long line over 25 000 bytes"
     assert handoff_problems(None) == ["handoff.md is missing"], "self-test: missing handoff"
+    assert agents_problems("a" * AGENTS_BYTES) == [], "self-test: AGENTS.md at byte limit"
+    assert agents_problems("a" * (AGENTS_BYTES + 1)), "self-test: AGENTS.md over byte limit"
+    assert agents_problems(b"a\r\n" * (AGENTS_BYTES // 3 + 1)), "self-test: physical CRLF bytes count toward AGENTS_BYTES"
+    assert handoff_problems((b"a" * 124 + b"\n") * 200) == [], "self-test: 200 LF lines at 25 000 bytes"
+    assert handoff_problems((b"a" * 124 + b"\r\n") * 200), "self-test: physical CRLF bytes count toward HANDOFF_BYTES (under 300 lines)"
+    assert agents_problems(None) == ["AGENTS.md is missing"], "self-test: missing AGENTS.md"
     print("rules.py self-test: ok")
 
 
@@ -379,9 +404,12 @@ def main():
     problems += rows_exact_once(lambda n: json.load(open(f"plan/{n}/tools/mutations.json", encoding="utf-8")),
                                 lambda f: open(f, encoding="utf-8").read() if os.path.exists(f) else "")
     read = lambda f: open(f, encoding="utf-8").read() if os.path.exists(f) else None
-    problems += handoff_problems(read("handoff.md"))
-    tracked = subprocess.run(["git", "ls-files", "*.md"], capture_output=True, text=True, check=True).stdout.split()
-    for path in sorted(set(tracked) - set(paths)):
+    read_bytes = lambda f: open(f, "rb").read() if os.path.exists(f) else None
+    problems += handoff_problems(read_bytes("handoff.md"))
+    problems += agents_problems(read_bytes("AGENTS.md"))
+    md_files = (subprocess.run(["git", "ls-files", "*.md"], capture_output=True, text=True, check=True).stdout.split()
+                + subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "*.md"], capture_output=True, text=True, check=True).stdout.split())
+    for path in sorted(set(md_files) - set(paths)):
         problems += broken_links(path, read(path) or "")
     if "--sentences" in args:
         sentences(base, head)

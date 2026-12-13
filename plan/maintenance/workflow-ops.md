@@ -1,0 +1,106 @@
+# Workflow Operations — multi-model coordination, gates, and records
+
+Operational reference for the orchestrator and tooling, extracted from `AGENTS.md` so the core rule file stays small enough to load untruncated in every agent harness. Core safety rules, architectural constraints, and the high-level step order live in [AGENTS.md](../../AGENTS.md). Current state and open items live in [handoff.md](../../handoff.md).
+
+## 1. Current Model Assignments (Single Source of Truth)
+
+| Role | Model / Tool | Notes |
+|---|---|---|
+| Orchestrator | Claude Opus (Claude Code) | Owns owner decisions, briefs, adjudication, gates, commits, and pushes. |
+| Implementer | Claude Code Sonnet subagent (`general-purpose`, `model: sonnet`, default since 2026-11-21) | Optionally offloads mechanical bulk edits (large rewrites, test-double boilerplate) to DeepSeek (`opencode2 run --standalone -m opencode-go/deepseek-v4.1-flash#max --auto "<task>"`; foreground, one at a time, touch no files while it runs, inspect diff & run tests before accepting; prompt template `~/.cache/ezsdr-fixes/tools/deepseek-offload.txt`). |
+| Design reviewer (step 0) | Fable 5.2 (`model: fable` if `claude-fable-5-2`, else `claude -p --model claude-fable-5-2` with prompt on stdin) + GPT-6.3 Astra + Gemini 4 Neon high | Three model families on the chosen direction, same prompt, each writing its own failure scenarios first. Report Fable's model and cost (no budget cap). Avoid running an Astra design review in the same 5-hour Codex window as an Astra code review. |
+| Test-plan reviewer (step 3) | Sol 6.2 (`codex exec -m gpt-6.2-sol -c model_reasoning_effort=high -s read-only -C <checkout> -o <file> "<prompt>"`) + Gemini 4 Neon high (when Gemini window allows) | Same prompt; each writes its own failure scenarios before reading the brief or checklist. |
+| Sub-step reviewer | Claude Opus subagent (`model: opus`, effort `high`, read-only) + Gemini 4 Neon high | Both run in parallel on every sub-step that changes behaviour. A mechanical sub-step that changes no behaviour runs Neon alone. |
+| Fix re-check reviewer (step 8) | Gemini 4 Neon high alone for test / mutation-row / single-branch / text-only fixes; Opus (`effort: high`) + Neon in parallel for concurrency, lock, lifecycle, or design-level fixes | Replaces running both Opus and Neon on every minor/local fix round; preserves dual-model coverage where design and concurrency blind spots diverge. |
+| Step-end independent code reviewer (step 7) | GPT-6.3 Astra (`codex exec -m gpt-6.3-astra -c model_reasoning_effort=high -s read-only -C <checkout> -o <file> "<prompt>"`) + Gemini 4 Neon high (when Gemini window allows) | Runs without seeing the orchestrator's findings. |
+| Fallback second reviewer | GPT-6.1 Terra (`CODEX_HOME=<second account> codex exec -m gpt-6.1-terra -c model_reasoning_effort=high -s read-only … < /dev/null`) | Used only when the Gemini weekly/5-hour window is low. Gemini Hydrogen and Carbon are not used. |
+
+## 2. CLI Invocation & Quota Discipline
+
+- **Neon (`agy`):** always runs in a disposable `/tmp` copy, never in a checkout:
+  ```sh
+  rsync -a --no-times --exclude .cargo --exclude target --exclude .git <checkout>/ /tmp/<copy>/
+  # copy referenced brief / plan / diff into /tmp/<copy>/ and point prompt there
+  (cd /tmp/<copy> && agy -p "<prompt>" --model gemini-4-neon-high --mode plan --sandbox --dangerously-skip-permissions --print-timeout 1800s < /dev/null > <review-file>)
+  rm -rf /tmp/<copy>
+  ```
+  Run one `agy` call at a time and check `agy usage` beforehand. Neon may run beside Sol, Astra, or Opus (different accounts).
+- **Codex (`Sol` / `Astra`):** check both windows without spending a turn via `python3 plan/maintenance/tools/codex_limits.py` (prefix `CODEX_HOME=~/.codex-2` for the second account). One Astra code review uses ~22–29 % of the 5-hour window (at most two per window). Run one Codex review at a time (launching two in parallel can hang at 0 bytes). When the 5-hour window runs low, wait for reset while continuing work that does not need that review.
+- **OpenCode2 (when used for DeepSeek offload or legacy sessions):** `--standalone` for one-shot offload. If using the background service (`opencode serve`), delete finished sessions with `opencode2 session delete` and verify `opencode2 session list` before restarting the service (restarting resumes interrupted sessions against the checkout). Never send a new task to an idle session with `-s` (can hang); start a fresh run instead. Check `~/.local/share/opencode/log/opencode.log` before killing an apparent hang (initial snapshot can take >4 min). Watch for `Session interrupted: inactivity` in DeepSeek logs, not only report files.
+- **Every review prompt** asks the reviewer to write its own failure scenarios before reading the checklist, the plan, or earlier reviews.
+
+## 3. Detailed Step Procedures & Guardrails
+
+### Step 0 (Design) & UX Check
+Required for any step changing a Kernel/Vocabulary contract or schema, user-facing API meaning, a rule shared by both Providers, a user-visible Ceiling or `KNOWN_LIMITATIONS.md` entry, or anything hard to reverse.
+1. An Opus subagent (`effort: max`) drafts: user-facing contract, >=2 alternatives with rejection reasons, deciding principles, check against existing promises (EA, RM, KL), hardware evidence (`VERIFIED`/`INFERRED`), and what becomes impossible later.
+2. **UX 3-question check** (required whenever the step touches user-facing API, errors, Profile keys, or `KNOWN_LIMITATIONS.md`):
+   - Can an experimenter who does not know internal rule IDs (`RM-xx`, `UR-xx`, `KC-xx`) tell what to do next from the error text alone? (Prefer actionable text with the rule ID at the end, e.g., `... (RM-8)`.)
+   - How few lines does it take from Python, and is there a working example or update in `python/examples/`?
+   - Is any new `KNOWN_LIMITATIONS.md` entry a real user limit rather than internal architecture notes?
+3. Orchestrator owns the draft and brings decisions to the owner one at a time before spending review quota.
+4. Fable 5.2 + Astra + Neon review the chosen direction with the same prompt. Owner settles remaining points (and may reopen direction).
+
+### Steps 1–3 (Brief, Test Plan, Plan Review)
+- **Risky step:** changes a queue, deadline, identity, lifecycle, FFI ownership, or fake-vs-hardware boundary. Non-risky steps skip steps 2–3.
+- **Risky brief requirements (mandatory):**
+  - List the operation sequences that matter, each with its expected result (short sequences, not a Cartesian product of every state and operation), and the hardware or UHD behaviour they rely on marked `VERIFIED` or `INFERRED` (keep shared multi-step behaviour once with its sources in the shared plan file).
+  - Check every refusal the step adds against `EA-16` and the user-facing specs before the brief fixes it.
+  - Check state-machine discipline: (a) do not overload an existing composite state machine with a second meaning; (b) share rules between MockRadio and UHD via pure functions in `ezsdr-radio`.
+  - List prior stage error patterns as explicit prohibitions; list affected `#[ignore]` hardware tests for the implementer's audit table (test, expectation, still right / fixed / cannot tell).
+- **Brief operational checklist (always include):**
+  - Target ~1,500 lines (prod + tests) per stage; factor repeated setup into helpers; 1–2 assertions per planned sequence.
+  - Mutation runs only via `remote_mutate.py` (never local `mutate.py`, never mutate the checkout); `cargo fmt --all` before reporting; foreground waits for reviews/builds/gates (backgrounding stops on agent exit).
+  - Never delete a reachable sequence's test without a replacement; grep deleted names in `mutations.json` (`new` and `filter`); add no wall-clock-dependent tests.
+- **Test plan (step 2, risky steps, before code):**
+  - For each planned sequence, state the test, what it asserts, how the assertion observes the behaviour, and the wrong behaviour that would fail it.
+  - **Differential / model-based default (state machines):** for risky steps touching `staging`, `timeline`, `tx`, `rx`, or `replay`, pair a small independent reference model with randomized/exhaustive sequence tests (like `T-D` or `ended_differential.rs`), keeping FakeDevice/thread integration tests focused on wiring, locks, and hardware boundaries. Keep test plans concise (target <= 20 KB where practical).
+  - **Implementation extension (step 4):** the implementer extends the test plan for every state or failure path the implementation adds.
+- **Plan review cap (step 3):** Sol (+ Neon) reviews once; at most **one** narrow re-check of the corrected plan (Opus + Neon). Remaining plan items move to failing-first tests and the first sub-step review, or back to step 0 if they are design questions.
+
+### Steps 4–8 (Implementation, Reviews, Fix-Loop Cap, Gate)
+- **Self-review (step 5, optional when sub-step reviews cover it):** one fresh read-only round; waive in brief when non-risky or covered by immediate sub-step review. Checklist: planned sequences & mutation power, scope (missing/extra), caller/transition grep for every "every/only/all" claim, `design/` contradictions, and maintainability checks below.
+- **Local sub-step commits:** keep one local commit per sub-step on a work branch (`work/<step>`, **never pushed**); the orchestrator commits only **after the implementer has exited**.
+- **2-FAIL Fix-Loop Cap (anti-churn rule):** if a sub-step's fix round fails review **twice in a row** (especially on the same `mech:` failure mechanism), **do not attempt a third local patch**. Stop and either (a) decouple the new responsibility from the existing state machine or (b) return to step 0 to revise the design.
+- **Step 6 (pre-code-review checks):** orchestrator checks brief fidelity, unchanged behaviour, and design intent. Runs the **full mutation lists** (`remote_mutate.py all`) once before Astra's code review and settles every failing row, so cross-sub-step broken rows surface before spending code-review quota.
+- **Step 8 (fix rounds & gate):** after a major fix, re-check per §1. Repeat new timing-sensitive tests 20 times (not pure tests). Run the full gate once before landing, and **re-gate for any code, test, schema, configuration, or tooling change** made after it; closing records (`dispositions`, `brief`, final `test-plan`, `gate.json`, `handoff.md`) may be added afterwards without re-gating if nothing else changed and `rules.py` passes.
+- **Watchdog:** run `plan/maintenance/tools/mutation_watchdog.py` in the background during implementation runs and stop it at gate close. Note it can false-alarm on deletion mutants or common words in `new`.
+
+## 4. Build, Test, Mutation & Parallel Lanes
+
+- **Build output** never lives in the tree: main checkout uses `~/.cache/cargo-target/Ez-SDRv4` (untracked `.cargo/config.toml`); host review copies use `CARGO_TARGET_DIR=~/.cache/cargo-target/Ez-SDRv4-review` with `CARGO_INCREMENTAL=0` and fresh timestamps (`rsync -a --no-times --exclude .cargo`, `find <copy> -type f -exec touch {} +` before each build session, never interleaving two copies). Local post-commit hook deletes `Ez-SDRv4-review` when no `cargo`/`rustc` runs.
+- **Remote builds (`rdev.py`):** run builds, tests, clippy, and Python suites on `sim02`/`sim03` via `python3 plan/maintenance/tools/remote/rdev.py [--host sim03] -- <cmd>` (per-checkout copy + target volume; run one call per checkout at a time). Local builds/tests are also allowed on `usrp-lnx03` (`gate.py --remote local`), though remote is the default to keep the bench PC quiet.
+- **Mutation runs (`remote_mutate.py`):**
+  - Fix rounds: touched/added rows only.
+  - Sub-step local commits: `plan/maintenance/tools/impact_rows.py --base <sub-step start>`.
+  - Full gate: `REMOTE_SSH="ssh -o BatchMode=yes" REMOTE_CPUS=2 python3 plan/maintenance/tools/remote/remote_mutate.py all sim02:16,sim03:16`.
+  - Keep `shards * REMOTE_CPUS <= 32` per host. Outcome comes from structured `EZSDR-ROW` lines (signals/timeouts/infra markers are `ERROR` unless `"kill": "bound"`).
+  - Adding rows: prefer 1 row per rule condition, refusal, or lock boundary; where a pure function already has a differential/model-based test suite, keep 1–2 representative sanity rows rather than duplicating every branch.
+- **One gate command:**
+  ```sh
+  PYTHONDONTWRITEBYTECODE=1 python3 plan/maintenance/tools/gate.py \
+      --out ~/.cache/ezsdr-fixes/gates/<tag> --mutation all --base <pre-change-commit>
+  ```
+  Verdict counts only with its `gate.json` manifest (checked against `plan/maintenance/tools/known-survivors.txt`). Every step in `gate.py` (including `e2e`) is mandatory for a full `PASS`.
+- **Python:** always `PYTHONDONTWRITEBYTECODE=1` (and tools set `sys.dont_write_bytecode = True`), venv outside tree (`~/.cache/ezsdr-venv`), `EZSDR_SERVER` pointing at the same tree's `ezsdr-server`.
+- **Parallel lanes:**
+  - At most two active lanes: lane 1 in main tree, lane 2 in a worktree (`~/local_work/Ez-SDRv4-<topic>` with its own ignored `.cargo/config.toml` and work branch). Never edit the same files concurrently. A third worktree is allowed only while one lane is stopped waiting on the owner.
+  - Heavy compute uses `~/.cache/ezsdr-fixes/tools/simq`: pass `--host sim02` or `--host sim03` for single-host jobs, and omit `--host` for full two-host mutation runs (acquires `sim02` then `sim03` in fixed order). The `--host` flag must match every host the command actually touches (note: `gate.py --hosts sim03:16` still defaults remote build steps to `sim02` unless `--remote sim03` is also passed). Do not nest `simq` calls or spawn background processes that inherit lock fds 8/9.
+  - Each lane rebases on `main` and lands squashed via `~/.cache/ezsdr-fixes/tools/land.sh` (which verifies `mech:` labels and `failure-mechanisms.md`). Only the orchestrator lands; no sub-orchestrators. Remove obsolete worktree Docker volumes (`docker volume rm ezsdr-v4-cargo-target-<hash>`) when deleting a worktree.
+
+## 5. Quality Standards (Hardware, Maintainability, Counterexamples)
+
+- **Hardware tests & bench values:** every `#[ignore]` hardware test whose expectations come from a rule needs a FakeDevice rehearsal in the default suite covering both sides of the boundary. Bench-derived values must record exact conditions (rates, shapes, trials/cell, boards); extrapolating requires a reviewed sweep plan (>= 10 trials/cell near boundaries) checked against raw records, never summaries.
+- **Maintainability checks (steps 5–7; enforce only debt introduced or worsened by the step):**
+  1. **Duplication:** search for an existing helper/decision before adding a copy; name copies and co-change risk.
+  2. **State:** keep lifecycle facts with their owning state and transitions, not scattered flags/caches.
+  3. **Tests:** test pure decisions at that level; reserve rig/concurrency tests for wiring and ordering; add new rig builders only with a stated reason.
+  4. **Leftovers:** remove obsolete code, params, tests, and mutation rows (including outside edited hunks).
+  5. **Mutation rows:** minimal uniquely matching anchors; no production scaffolding solely as anchors.
+- **Counterexamples:** a major finding states a minimal operation sequence and its observable wrong outcome (pseudocode for read-only reviewers; turned into a failing-first test by the implementer where practical, except unsafe FFI, RF hazards, and deadlocks).
+
+## 6. Durable Records
+
+- **Step records (`plan/phaseN/reviews/<step>-*`):** commit `brief`, the final `test-plan` if any, `dispositions` (the disposition of every finding — adopted, fixed, or rejected with its reason — plus finding counts by source, severity, and mechanism matched against `failure-mechanisms.md`), and `gate.json`. Strip credentials/private infra details. Raw logs and transcripts stay outside git in `~/.cache/ezsdr-fixes/`.
+- **Bench records (`bench/<YYYY-MM-DD>-<topic>/`):** `conditions.json`, machine-generated `results/`, `README.md`, and `raw.txt` (release tag + sha256 of `.tar.xz` uploaded to private repo `k3komatsu/Ez-SDRv4-bench-raw`). Link from `plan/phaseN/bench-results.md`.
+- **Orchestrator in-flight edits:** while an implementer runs, the orchestrator may edit process/plan/record files (`AGENTS.md`, `handoff.md`, `plan/maintenance/*`, review records) outside the files assigned to the implementer.

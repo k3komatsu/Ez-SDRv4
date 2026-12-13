@@ -1,156 +1,83 @@
 # Ez-SDR v4 — Handoff (2026-12-13)
 
-次のセッション（人間・AI どちらでも）が最初に読む現状メモ．**今のことだけ**を書く：どこに何があるか，何が未解決か，owner の判断待ち，次に何をするか．終わった作業の記録はその置き場（`plan/phaseN/00-overview.md` か各計画ファイル）に書き，ここには1行の参照だけ残す（AGENTS.md §9．`rules.py` が 300 行・40 000 byte を超えると落ちる）．2026-10-14 までここにあった記録も同じ日に各置き場へ移した．
+次のセッション（人間・AI どちらでも）が最初に読む現状メモ．**今のことだけ**を書く：どこに何があるか，何が未解決か，owner の判断待ち，次に何をするか．終わった作業の記録はその置き場（`plan/phaseN/00-overview.md` か各計画ファイル）に書き，ここには 1 行の参照だけ残す（[AGENTS.md](AGENTS.md) §9．`rules.py` が 300 行・25,000 byte を超えると落ちる）．
 
-開発の恒常的なルールは [AGENTS.md](AGENTS.md)．
+恒常ルール：[AGENTS.md](AGENTS.md) ／ 運用手順・現行モデル割当（旧 §5）：[plan/maintenance/workflow-ops.md](plan/maintenance/workflow-ops.md) ／ 実機環境（旧 §6）：[plan/maintenance/bench-env.md](plan/maintenance/bench-env.md)．
 
 ## 1. 今の状態
 
-- **Phase 1〜7 は Gate X 受理済み**．Phase 7（UHD Provider `ezsdr.radio.uhd`）は 2026-10-01 に X300＋OBX で bench B0–B9 を通してクローズ（[plan/phase7/00-overview.md](plan/phase7/00-overview.md) §11，[bench-results.md](plan/phase7/bench-results.md)）．accepted specs の一覧は AGENTS.md §1・§2．
-- **凍結前の改修（項目1〜8）は完了**（[plan/maintenance/24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）．最後の項目8（spec 01〜06 を DA-1 形式に）は 2026-10-14 に完了（[計画31](plan/maintenance/31-item8-kernel-specs.md) §10）．その前の保守の記録は各計画ファイル（Phase 7 クローズから spec 20 までは [audits-2026-10.md](plan/maintenance/audits-2026-10.md)）．
-- **spec 22 の DA-3 手順2（spec 07・09・18 を DA-1 形式に）は 2026-10-15 に完了**（spec 22 の Status 行）．残る手順3・5 と文書監査の残りは §3．
-- **Phase 10（Processor/Reactor の実行エンジン）は Gate X 受理**（owner 2026-12-11，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
-- **Phase 8（Mock ↔ X310 parity）は Gate X 受理**（owner 2026-12-08，§8．Gate P 10-17）：計画 [plan/phase8/00-overview.md](plan/phase8/00-overview.md)（判断 P1〜P6，段階，bench BP0〜BP5，出口条件），設計 [33-channels-and-streams.md](plan/phase8/33-channels-and-streams.md)（channel と stream，混在 board，`x3xx`，Kernel の変更は `KeyDecl` の番号付き segment だけ）．レビューと調査は `plan/phase8/reviews/`・`research/`．
-- **Phase 8 の段階 1（channel と stream，1a〜1b-7b），設計メモ 35〜43，段階 3（測定と実機の準備：3a〜3g，D9a，MA1，43a，TXP，3c-3b，TXS）は完了**（2026-10-17〜29）．各段階の記録は [計画](plan/phase8/00-overview.md) §8 の判断ログ，レビューは `plan/phase8/reviews/`，実機の結果は [bench-results.md](plan/phase8/bench-results.md)．
-- 実装：13 crate（`crates/`），schema（`schemas/`），Python package（`python/ezsdr`）．確認の手順は §5．
-- open issue（2026-12-13）：#130（RM-32 を装置ごとに，先に 2 台の実機で測る），#133（`raw=True`，需要が出たら），#142（lease の STOP の後の時刻つきの Replay の再生が時刻を守らない．FakeDevice は 8c-2a で模した．RF での確かめは 8c-3），#145（受信の区間の履歴が Run の間増え続ける，P3．UHD の `PendingReport.joined` も），#146（予約の記録の走査が予約数の 2 乗，P3．#147 の段 B として自分の step 0 から．2026-12-12 の treap の試み〈手元の `work/i146`，着地せず〉は振る舞いの差 3 件で FAIL．段 A の旧記録〈`staging/old.rs`〉と shadow を基準に使い，先にその判定と differential の届く範囲を強める．[i147-dispositions](plan/phase8/reviews/i147-dispositions.md) item 7），済んだ issue の記録は各 issue と `plan/phase8/reviews/`・`plan/phase8b/reviews/`（三振の設計メモ：`reviews/sb9a-*`，`reviews/n111-note.md`．Phase 8 の締めの振り返り：[52](plan/phase8/52-phase8-end-review.md)，D1〜D7 は owner が 2026-11-20 に決定）．mutation の全リストは 16 shard × 2 CPU（2026-11-21）．
+- **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Processor/Reactor 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
+- **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
+- **直近の着地（`main` = `733c75b8`）**：
+  - note 55（[55-provider-memory-bounds.md](plan/phase8/55-provider-memory-bounds.md)）段 A（#138，RM-42，[記録](plan/phase8/reviews/n55a-dispositions.md)）と段 B（#137，RM-41，`<ns>.limits`，KL-59，[記録](plan/phase8/reviews/n55b-dispositions.md)），#144，#148（[記録](plan/phase8/reviews/i148-dispositions.md)），8c-2c（Replay parity，[記録](plan/phase8c/reviews/8c2c-dispositions.md)）が着地済み．
+  - **#147 段 A**（Stop が予約の列を終わらせる．[設計 56](plan/phase8/56-halt-ends-chains.md)，owner 2026-12-13，[記録](plan/phase8/reviews/i147-dispositions.md)）が `main`（`733c75b8`）に着地済み．gate i147 PASS（test 5,410，mutation 5,853/5,854，既知の `phase7/G09` のみ）．作業メモ：`~/.cache/ezsdr-fixes/state-2026-12-13.md`．
+- **実装規模**：13 crate（`crates/`），schema（`schemas/`），Python package（`python/ezsdr`）．
+- **open issue（2026-12-13）**：
+  - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
+  - **#133**：`raw=True`（需要が出たら）．
+  - **#142**：lease STOP 後の時刻つき Replay 再生が時刻を守らない（FakeDevice は 8c-2a で模倣済み．RF 確認は 8c-3）．
+  - **#145**：受信区間の履歴が Run 中増え続ける（P3．UHD の `PendingReport.joined` と送信 timeline の Stop 項目も含む）．step 0 済み（Revision 1，O1・O2 は owner 決定済み），**O3（始まる前に切られた受信区間の記録が Mock と UHD で違うまま残すか）が owner 待ち**．設計草稿：`~/.cache/ezsdr-fixes/2026-12-12-d145/`．
+  - **#146**：予約記録の走査が予約数の 2 乗（P3．#147 の段 B として自分の step 0 から）．2026-12-12 の treap の試み（`work/i146`，着地せず）は振る舞いの差 3 件で FAIL．段 A の旧記録（`staging/old.rs`）と shadow を基準に使い，**先にその判定と differential の届く範囲を強める**（[i147-dispositions](plan/phase8/reviews/i147-dispositions.md) item 7）．
 
 ## 2. 次にすること
 
-0. **今（2026-12-13）**：note 55（[設計](plan/phase8/55-provider-memory-bounds.md)）は段 A（#138，RM-42，[記録](plan/phase8/reviews/n55a-dispositions.md)）と段 B（#137：生成した送信の予約を流ごとに `tx_booked_bytes` まで．RM-41，`<ns>.limits`，KL-59．UHD の入力の共有と Stop での解放．[記録](plan/phase8/reviews/n55b-dispositions.md)）が main に着地し，終わり．#144 も着地．#148（Replay の送信も装置を失ったときの予約を host と同じく報告する．owner 2026-12-12．[記録](plan/phase8/reviews/i148-dispositions.md)）も着地．#147 の段 A（Stop が予約の列を終わらせる．[設計 56](plan/phase8/56-halt-ends-chains.md)，owner 2026-12-13．[記録](plan/phase8/reviews/i147-dispositions.md)）も着地．gate i147 は PASS（test 5410，mutation 5853/5854，残りは既知の phase7/G09）．**owner の指示で 2026-12-13 にここで止めている**：次に何から始めるかは owner に聞く．**次の候補**：#145（受信の区間の履歴．step 0 済み〈Revision 1，O1・O2 は owner 決定〉，O3〈始まる前に切られた受信区間の記録が Mock と UHD で違うまま残すか〉を owner に問い中．設計の草稿は `~/.cache/ezsdr-fixes/2026-12-12-d145/`），#146（段 B，step 0 から）．8c-2c（Mock と FakeDevice の Replay の parity，Replay の hardware test の rehearsal と bench の判定の強化，KL-16）は main に着地（[記録](plan/phase8c/reviews/8c2c-dispositions.md)）．動いている agent・script・未 commit の作業はない．**次**：8c-3 の bench（[01-replay.md](plan/phase8c/01-replay.md) §10.1．INFERRED の残りと 8c-2c から足した bench の前提は §7.2．brief には 2 channel の layout，`VERDICT` 行の読み方，−3 ms の Stop の INCONCLUSIVE を入れる）．8c の後に受信側の Replay（§11，自分の step 0）．Phase 10 は **Gate X 受理**（owner 2026-12-11．段 A〜G 着地，出口の B10 40/40 PASS，[00-overview](plan/phase10/00-overview.md)）．bench 2026-12-07・08・10 は済み（[bench-results.md](plan/phase8/bench-results.md)）．作業メモ：`~/.cache/ezsdr-fixes/state-2026-12-13.md`．
-1. **今の順番**：Phase 8 の段階 1〜5 と Gate X までの順番の記録は [00-overview](plan/phase8/00-overview.md) の末尾の「handoff §2 の 1 の順番の記録」（2026-12-09 に handoff から移した（その 4））．
-2. **その後**：TXP の B3（道具は 11-27 の記録を置いた後に作り，11-30 に流す），段階 4（4a・4b は済〈4b：2026-11-19，記録 `reviews/4b-*`〉．送信 1 channel 200 MS/s は host から送り続けると underflow する〈KL-5，8c の Replay で〉，`tx_in_flight_ns` 10 ms は INFERRED のまま．それを測る群は preemption に頼っていたので段階 5 で消えた．測るなら Stop を使う方法を実機の項目に足す），H3 は段階 4．**owner に（最初の bench の後）**：`overflow_restart_gap_ns` は `unmeasured` のままで，読み直しから再開までの推定を値とするか（基準は設計メモ 41 §8 の末尾）．**owner に（段階 4 の前後）**：今の UHD Module は流れていない chain にも時刻つきの周波数を渡しうり，DDC/DUC に残った設定が後の構成を上書きする（D9 で確認．設計メモ 39 §3 の推奨は `src/` の仕事，D9b と重なる所は D9b で）．**Phase 8 の終わり（8b の前）にコードとテストの組み立ての振り返り**（owner 2026-10-31．段階 1 の後の crate ごとの冗長の棚卸し〈owner 2026-10-19〉を広げたもの）：UHD の provider はテストが本体の約 5 倍（本体約 6 100 行，内のテスト約 18 700 行，`tests/` 約 11 800 行），手書きの mutation 行は約 2 000 行（Rust の字句で照合）．純粋な遷移のテストと操作の列の生成は設計メモ 45 の実験が答えるので，ここに残るのは mutant の自動生成（cargo-mutants など）と手書きの行の役割分担，テストの準備の共通化．まず過去の段階の増え方（変えた本体 1 行あたりのテスト行，振り直した test と row の数）を測り，設計メモで比べて owner に諮る．道具の選び方は v4.0 の凍結の前に決める．各段階のレビューで見つかった既存の保守の負債（AGENTS.md §9 Maintainability）はここへ集める（Phase 10 の着地の Neon：FakeDevice の idle ramp の式が 9 か所に写されている．`device.rs` の private な `sample_at` を公開して一つに）．
-   - **持ち越し**：[1b-4a の修正の報告](plan/phase8/reviews/1b4a-fix-reports.md) §9，[1b4e2-opus](plan/phase8/reviews/1b4e2-opus.md) §1（待ちが origin を越える場合，close の時点で読めない TX の report，`effective != e` の到達性），4d-3 の 1 件（plan の e2e は Manifest ファイルまで通さない．`rx_segment` の `channels` は 8b-2 で list にした）．
-   - **進め方**：AGENTS.md §9．実装役とセルフレビューは §5．1 段階は本体とテストで約 1,500 行，テストの繰り返しは helper に，テスト計画は順序ごとに assert 1〜2 個．セルフレビューは 1 回，checklist 4 項目，`timeout 2400`，mutation を流さないと明記．指示書には「orchestrator のファイルは読むだけ，到達できる系列のテストを代わりなしで消さない，消した名前を `new` に持つ行と消したテストを `filter` に持つ行を grep する，実時間に頼るテストを足さない」を入れる．`mutation_watchdog.py` は削除の mutant と `new` がよくある語の行で誤報を出す．
-3. **実機**（2026-10-29 の構成．2026-11-09 は att が三つの board とも 30 dB，#1 の `ref_locked` は false〈電源を入れ直しても変わらない〉，送信中の ssh 切断は #1 の TX/RX → 30 dB → splitter → #1 RX2 と #2 UBX RX2，[bench-results.md](plan/phase8/bench-results.md)）：#1 X300＋OBX（192.168.40.36，enp1s0f1np1，att 40 dB），#2 X300＋UBX（slot A）・CBX（slot B）（192.168.47.37，enp1s0f0np0，att 各 30 dB），#1 → #2 に PPS と 10 MHz（UHD の `test_pps_input` は成功．Module の外部 ref の道〈UR-7〉は未試験で 8b）．**送信の前に毎回 owner に att を確かめる**．CBX の 1.2〜6 GHz は raw probe の `SAFE_TX_HZ`（999.5〜1000.5 MHz）の外．残り：混在構成（BP4b）と XG（BP4c）は汎用性の点検へ（owner 2026-12-05），8b の 2 台の時刻差を測る RF 配線（1 つの信号を分配して両方の RX へ，減衰器付き）．8c は FPGA image に Replay・DDC/DUC（・FFT）の block があるかを `uhd_usrp_probe` で確かめる．
-4. **その後の順番**（owner 2026-10-10，Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断7）：8 → 8b（複数台：1 instance・1 root，判断1．`Session.aligned(at)`・`next_pps(k)`・`EpochRef::Pps` は実装済み，U12 は 8b）→ 8c（RFNoC：Replay，DDC/DUC．device FFT は FPGA image に block があるときだけ．UHD の RFNoC API は C++ のみなので UHD Module に薄い C++ 層が要る）→ **Radio Model と UHD Module の汎用性の点検**（owner 2026-10-24．設計メモ：A 別の SDR 系〈HackRF One・Pro，bladeRF 2.0．v3 の `v3/source/device/hackrf.d` が証拠〉，B X4xx・N3xx〈UHD 4.10 のソースを読むだけ〉．その後 HackRF One → bladeRF 2.0 の Module．Phase 8 の後・凍結前．紙の作業は段階 2 の合間に先にしてよい）→ 10（Processor/Reactor の実行エンジン，最小の PDU 経路．段 A〜G 着地，[00-overview](plan/phase10/00-overview.md)．汎用性の点検の判断4〈UC-6〉は段 A で済み，判断1〈`untimed`〉は owner が取り下げ）→ 全規則の確認 → 凍結レビュー → **v4.0 凍結** → 11+（Packet/PDU + TUN/TAP＝旧 Phase 9，WASM，GPU…）．
+0. **owner 停止中（2026-12-13）**：**owner の指示で 2026-12-13 にここで止めている．次に何から始めるかは owner に聞く**（動いている agent・script はない）．
+1. **次の候補**：
+   - **#145**：O3 の owner 判断を受けて step 0 を閉じ実装へ（上記 §1 参照）．
+   - **#146（#147 段 B）**：まず oracle・differential 範囲を強化してから step 0（[i147-dispositions](plan/phase8/reviews/i147-dispositions.md) item 7）．
+   - **8c-3 の bench（owner の att 確認が必要）**：[01-replay.md](plan/phase8c/01-replay.md) §10.1（INFERRED の残りと 8c-2c 前提は §7.2．brief に 2 channel layout，`VERDICT` 行の読み方，−3 ms Stop の INCONCLUSIVE を入れる）．8c-3 の後に受信側 Replay（§11，step 0 から）．
+   - **Mutant Schemata Stage 2**：`~/.cache/ezsdr-fixes/2026-12-07-mutopt/`（`opus-review.md` M1〜M3 準拠の no-op survivor run → 着地で mutation 23 分 → ~8〜10 分へ短縮）．
+2. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
+   - 8c 完了（Replay bench＋受信 Replay 判断）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
+3. **持ち越し負債・bench 前提**：
+   - Phase 10 Neon 指摘：FakeDevice の idle ramp 式が 9 か所に重複（`device.rs` の `sample_at` を公開して 1 か所にまとめる）．
+   - 過去の持ち越し参照：[1b4a-fix-reports](plan/phase8/reviews/1b4a-fix-reports.md) §9，[1b4e2-opus](plan/phase8/reviews/1b4e2-opus.md) §1（4d-3 の `plan` e2e Manifest 残りは 52 §2d #6 で捨てる判断済み）．
+   - 残る bench 前提：8b の 2 台時刻差 RF 配線（1 信号を分配して両 RX へ，減衰器付き），8c の FPGA image ブロック確認（`uhd_usrp_probe`），BP4b（混在構成）と BP4c（XG）は汎用性の点検へ移管済み（owner 2026-12-05）．
+   - `docker/uhd4.10/Dockerfile` への `cargo-nextest` 導入と `gate.py` の `test` 並列化（`sim02`/`sim03` イメージ再ビルド＋壁時計テスト耐性実測が前提）．
 
 ## 3. 未解決と owner の判断待ち（一覧はここだけ）
 
 | 項目 | 中身 | いつ・どこで |
 |---|---|---|
-| 汎用性の点検の続き | 判断1は取り下げ（owner 2026-12-05：note 47 で radio の key はすべて `cold` になり，狭める key が無い）．判断4（UC-6 の文言）は Phase 10 の段 A で済む．判断2〜4は決定（owner 2026-10-25）：2 HackRF を受け入れ，時刻を持たない装置の模型は設計メモで（故障の時刻は厳密でなくてよい），3 bladeRF の Run の中の rate の変更は許し，変更の後の時刻は同じメモの模型で保証の外，4 UC-6 の command の格子を広げる．2 と 3 は凍結前に設計メモが要る | 凍結前（Phase 10 の前後，順番は owner と決める）．[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6 |
-| H1〜H5 | 記録あり．出口の棚卸しで閉じた（2026-12-05，[50](plan/phase8/50-remaining-work.md) の「最後」の表） | なし |
-| 受信の start lead | `rx_start_lead_ns` は 10 ms（段階 4a）．2026-11-18 に両盤の 10・100 MS/s で全 trial 成功（周波数を変える再開は 7.5 ms 要る．[bench/2026-11-18-mt3](bench/2026-11-18-mt3/README.md)）．200 MS/s は INFERRED．overflow と再開が重なると遅れる（#108，KL-7） | #108 は段階 4b |
-| 測って決め直す値 | 受信の start lead の 200 MS/s（上の行），overflow の gap（`overflow_restart_gap_ns`，段階 4b），UR-17 の受信要求長の上限（残すと決定済み，実測で見直す） | 次の bench・段階 4b |
-| 保守表の 3 の実機 | 決まった（2026-12-05）：C1・C3・C4・C6・C7 は両盤 PASS，C5 は RM-11・KL-45，C2 の 100・200 MS/s と C5 の別の盤は流さない（orchestrator．理由は [50](plan/phase8/50-remaining-work.md) の「最後」の表） | なし |
-| spec 22 の残り | 手順3（DA-5 (b)：spec 11 を 08 へ統合）と手順5（spec 10・14・16）．受理済み（2026-10-07）で未実施，Phase 8 の後（手順3は取りやめも owner に確認）．手順2（spec 07・09・18 を DA-1 形式に．文書監査の D4・D5・D3 の spec 側・D11 を含む）は 2026-10-14〜15 に済み，記録は spec 22 の Status 行と各 spec の Changes 行 | 手順3の取りやめ（owner） |
-| 文書監査の残り（2026-10-14） | D2（RX_OVERFLOW の `restart_gap_ns`・`lost`・件数が Mock と UHD で違う，#51 と同じ機構）・D10（値ごとの「緩い向き」）は Phase 8 の計画で（D12〜D14 は 2026-10-16 に済み：`rules.py` が OV/PO の ID を守る，AGENTS.md §2 に OV/PO の扱い，凍結チェックリストに PO，AGENTS.md と handoff の重複を削った） | Phase 8（D2 は段階2，D10 は P2 の比較テスト．D3 は段階1a で済み） |
-| テストのない条件（2026-10-16） | Test 行の網羅調査（[計画32](plan/maintenance/32-test-line-sweep.md)）が `none named` に書いた 130 条件を仕分けた．A1（30 件，Kernel・Sink など）はテストを足し済み（2026-10-16，T01〜T33）．A2（14 件，RM/MR/UR）は 2026-10-25 に済み（T34〜T45，[reviews/a2-opus](plan/phase8/reviews/a2-opus.md)）．B（4 件，実機が要る）は Phase 8 の段階 4．C（82 件）は `none named` のまま | Phase 8 段階4（B） |
-| Test 行の sweep（3 回目，2026-11-15） | 済み：全 spec を DeepSeek が確かめて直し，Sol がレビュー．SB-46・KC-30・KC-35 は本文をコードに合わせた（owner）．記録は [計画32](plan/maintenance/32-test-line-sweep.md) の Third sweep | なし |
-| Provider の id を名乗る写し | 受け取り時の拒否で id を名乗る処理が MockRadio・UHD に約15か所ずつ（MR-18・UR-26 の一部は未固定）．1か所で id を渡す形にまとめると減る | 任意 |
-| 規則ごとの確認への記録 | TM-21 の budget/block period 比較は未実装．TM-16c の既存テストは ManualTimeAuthority で paced Authority の規則を固定しない．SC-29 の SOB なし time jump の `requested_target` 不在と SOB 付き time jump の組合せは未固定．Authority の `now/schedule/cancel` の panic の扱いは規則との対応を要確認．RM-8 の `number()` は `Int` を `f64` に直すので，2^53 を超える整数の格子では別の値が coercion なしで適用されうる（今の格子では届かない．#124 の Terra） | 凍結前の全規則の確認（§4） |
-| feature `uhd` の mutation | `uhd.rs` の規則は mutation の gate の外（image に libuhd がない）．Phase 8 の締めの振り返りで変異の道具の選び方と一緒に決める（orchestrator 2026-11-14，[50](plan/phase8/50-remaining-work.md) §2 D） | Phase 8 の締め |
-| リモートからの利用 | owner 決定（2026-10-30）：ネットワークの listener は作らず，ssh で server の標準入出力を運ぶ（`EZSDR_SERVER` を `ssh -T <host> ezsdr-server` の wrapper に向ける．path は server 側のもの）．Phase 6 S9・Phase 7 §11 の「listener・server 所有の profile・認証は後の phase」を置き換える．送信中に ssh が切れたとき送信が止まることは 2026-11-09 の実機で確かめた（(i) の C1〜C3 PASS）．残り：ファイルを作らない capture（#73，既定をメモリに傾く．設計は 2026-11-20 に決定済の [53](plan/phase8/53-capture-in-memory.md)．S1 = #97 は 2026-12-02 に済，S2・S3 は 2026-12-03 に着地，S4 が次）と host の `sc16`（#74） | #73・#74 は Phase 8 の後・8b の前（owner 2026-10-30） |
-| server の小さな文言 | `Ran.path` の doc と schema の説明に「書けなかったときは無い」を足せる（第6監査） | 任意 |
-| 後の phase へ | Session replay と artifact store（frontend）．Phase 10 へ（Phase 5 から）：event edge，component parameter を適用する Executor（UC-2〜UC-6，MA-24），component の budget を仮想時間で課す，MA-30 の Action latency．Phase 2 の test ceilings は [implementation-notes.md](plan/phase2/implementation-notes.md) | 各 phase |
-| GitHub Pages | https://k3komatsu.github.io/Ez-SDRv4/ の状態表示は 2026-10-11 時点の実装と 2026-10-01 の実機確認まで反映済み．更新は owner の依頼があるときだけ（AGENTS.md §1） | owner |
-| v3 → v4 の残り | (1) ghcr の image 名 `ezsdr:latest` を v3 と取り合う：v4 の名前を変えるか v3 利用者を固定 tag へ．(2) v3 readme の `k3kaimu` と現 owner `k3komatsu` の不一致（未確認）．(3) v3 の readme に `Ez-SDRv4` への1行 | v4 リリース前（owner） |
+| #145 O3（owner 待ち） | 始まる前に切られた受信区間の記録が Mock と UHD で違うまま残すか（O1・O2 は決定済み，`~/.cache/ezsdr-fixes/2026-12-12-d145/`） | 次の着手時（owner） |
+| 汎用性の点検の続き | 判断 1（`untimed`）取下げ済み，判断 4（UC-6）Phase 10 段 A で済み．残る判断 2（HackRF の時刻なし模型）・判断 3（bladeRF の Run 中 rate 変更）の設計メモが凍結前に必要 | 凍結前（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6） |
+| 未測定の実機値・owner 判断 | 受信 start lead の 200 MS/s（10・100 MS/s は 10 ms 確認済み，[bench/2026-11-18-mt3](bench/2026-11-18-mt3/README.md)）；`overflow_restart_gap_ns`（140 ms，読み直しから再開までの推定を値とするか：設計メモ 41 §8 末尾）；`tx_in_flight_ns` 10 ms（Stop を使う測定を足す）；UR-17 受信要求長上限の実測見直し | 次の bench 機会（owner） |
+| リモートからの利用（決定済み） | owner 決定（2026-10-30）：ネットワークの listener は作らず ssh で server の標準入出力を運ぶ（`EZSDR_SERVER` を `ssh -T <host> ezsdr-server` wrapper に向ける．Phase 6 S9・Phase 7 §11 の listener 構想を置換；送信中 ssh 切断テスト済み；#73・#74 着地済み） | 完了（参照保持） |
+| spec 22 の残り | DA-3 手順 3（spec 11 を 08 へ統合：取りやめ可否を owner に確認）と手順 5（spec 10・14・16 の DA-1 形式化） | 凍結前（owner 判断） |
+| テストのない条件（B） | [計画32](plan/maintenance/32-test-line-sweep.md) の実機必須 4 件（A1/A2 は完了，C 82 件は `none named` のまま） | 次の実機機会 |
+| Provider の id 名乗り重複 | 拒否時の id 付与が MockRadio・UHD に約 15 か所ずつ | 3 つ目の radio Provider 実装時（52 §2d #8） |
+| 規則ごとの確認への記録 | TM-21 budget/block period 比較未実装；TM-16c paced Authority 未固定；SC-29 SOB なし/あり time jump 未固定；Authority panic 扱い；RM-8 `number()` の 2^53 超整数（#124 Terra）；`RunStateMachine` の HostClock 呼び出し箇所（KC-24a）；KC-24 手順 10/12 文言差 | 凍結前の全規則確認（§4） |
+| server の小さな文言 | `Ran.path` doc/schema に「書けなかったときは無い」を追記可（第 6 監査） | 任意 |
+| 後の phase へ | Session replay・artifact store（frontend）；Phase 2 test ceilings（[implementation-notes.md](plan/phase2/implementation-notes.md)）；#130 装置ごとの RM-32 | Phase 11+ |
+| GitHub Pages | https://k3komatsu.github.io/Ez-SDRv4/ の更新は owner 依頼時のみ（[AGENTS.md](AGENTS.md) §1） | owner |
+| v3 → v4 の残り | (1) ghcr の `ezsdr:latest` 名の衝突解決；(2) v3 README の `k3kaimu`/`k3komatsu` 確認；(3) v3 README に `Ez-SDRv4` への 1 行追加 | v4 リリース前（owner） |
 
-## 4. v4.0 凍結のチェックリスト（残り，Phase 10 の後）
+## 4. v4.0 凍結のチェックリスト（残り）
 
-済んだ項目（項目1〜8，F19・F21）と根拠は [24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)．凍結レビューは次の全項目が済んでから：
+済んだ項目（項目 1〜8，F19・F21，#128 イベント上限）は [24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)．凍結レビューは以下すべて完了後：
 
-- [ ] 全 accepted spec の規則と OV・PO 規則を DeepSeek で1つずつ確認（spec 01〜06 と OV・PO の実装の確認は 2026-11-15 に先に済み：[計画32](plan/maintenance/32-test-line-sweep.md) の Kernel rule sweep，コード側は #102〜#105．凍結前に差分を流し直す）：3つの決まった問い，JSON，根拠必須．Claude は印の付いた行を検証し，残りを抜き取り（[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 末尾）．Test 行の確認は [計画32](plan/maintenance/32-test-line-sweep.md) の `tools/sweep/` で流し直す．§3 の「規則ごとの確認への記録」もここで．
-- [x] Run の event の一覧（`delivered`・`marks`）に（発生元・種類）ごとの上限をつけ，数は正確に保つ（owner 2026-11-17，#106 の Q1：途切れては再開する repeat で 1 回に約 1 件ずつ増える．RS-34/35，KC-29a/b，KC-31/42，Python の `events()` の番号）．2026-12-01 に #128 で済（`ezsdr.events.delivered_per_source_kind`，既定 1000，KL-48）．
-- [ ] Kernel の約束を厳密さの 3 分類に振り分ける（owner 2026-12-08）：1 実行の安全，2 記録が嘘をつかない（event の数，欠けの印，名前としてのハッシュ）は Kernel が保証し，3 証拠をどれだけ作るか（capture のハッシュなど）は利用者が選べ，選ばなかったことも記録する．3 なのに必須のもの（今は capture のハッシュ，KL-5）を洗い出すメモを作り，凍結レビューで扱う．
-- [ ] OV・PO 規則の置き場：今は `plan/phase1/00-overview.md`・`plan/phase2/00-overview.md` の経緯の中にあり，`rules.py` は ID だけを守る．`design/` へ移すかを凍結レビューで決める．
-- [ ] MA-16a の公開 API 許可リスト（`kernel_surface_allow.txt`）の見直し．
-- [ ] 文書の種類ごとに受け付ける版を設定する（今は共通の `SUPPORTED_VERSIONS`．項目5で凍結時に延期，[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md) の 2026-10-09 item 5 の行）．
-- [ ] Kernel API を 4.0.0 に，`SCHEMA_CHANGELOG.md` の見出しを凍結後の形式に．凍結までは版を上げず changelog も書かない（AGENTS.md §6）．
-- [ ] 凍結後の OV-12 を道具で守る：`EZSDR_UPDATE_SCHEMAS=1` は形の変わった `*.v1.json` を書き換えず拒否する（説明文の修正だけ許す）．
-- [ ] 生成器の見渡し：workspace 全体は流さない（D1 の試し 2026-11-20，`reviews/tools2-*`：約 14.7 時間で一晩に入らない．owner）．純粋な規則の crate（`ezsdr-radio` など）を crate ごとに `sweep_mutants.py`（`simq` の下）で流し，生き残りを仕分ける（テストを足す／同値と理由／受け入れる）．
-- [ ] 凍結の定義に，Kernel の major なしで凍結の後に外してよい拒否の一覧を入れる（Phase 10 の Fable のレビューの must-have 6）．外してよい拒否は少なくとも次の 9 つ（網羅ではない．一覧にない拒否を外すときは Kernel major が要るかを凍結のレビューで決める）：
-  - `cross_process: true` の Link（`crates/ezsdr-kernel/src/plan/islands.rs`，MA-28）．
-  - Island の `affinity` と `rt_policy`（KC-2a）．
-  - RealtimeEmulation（KC-2）．
-  - 装置に律速される子 Run（KC-37a）．
-  - MA-22 の resource 単位の循環の node（同じ radio への link-fed TX に要る）．
-  - Simulation クラスの Authority が主 root 以外の instant を `next_wakeup` で返すこと（MA-29，KC-30．今ある Authority はどれも返さない．複数 root を持つ Simulation Authority を入れるときの設計の問い）．
-  - Island ごとの data thread（NX-14）．
-  - NX-13 の `prepare` での拒否（`deterministic` を false にする宣言へ）．
-  - data thread の pass の外で動く Executor（自前の thread，外部 process）．
-- [ ] 独自の伝搬路の model（`ezsdr-sim` の trait を Rust で実装し embedding に組み込む形）を凍結の後に足せるよう，その出所（id と実装の hash）を Kernel を変えずに Manifest に残せることを確かめる（owner 2026-12-09．今は spec 11 の C1・C2 で式が固定）．
-- [ ] MockRadio と FakeDevice の二重実装を見る：送信の経路（Replay の命令，Stop，遅れ，stale）を両方が別々に持つなら `ezsdr-radio` の一つの model にするか（owner 2026-12-09．8c-3 の bench の後）．
-- [ ] 将来の設定エディタ（GUI，[34-future-config-editor.md](plan/maintenance/34-future-config-editor.md)）のために Kernel の型を変える必要がないことを確かめる．
+- [ ] 全 accepted spec の規則と OV・PO 規則を DeepSeek で 1 つずつ差分再確認（spec 01〜06・OV・PO は 2026-11-15 に初回実施済み：[計画32](plan/maintenance/32-test-line-sweep.md)）：**3 つの決まった問い，JSON，根拠必須**．Claude は印の付いた行を検証し，残りを抜き取り（[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 末尾）．`tools/sweep/` で Test 行も流し直し，§3「規則ごとの確認への記録」を消化．
+- [ ] Kernel の約束を厳密さ 3 分類へ整理（owner 2026-12-08：1 実行安全・2 記録の不偽証は Kernel 保証，3 証拠生成〈capture の SHA-256 等，KL-5〉は利用者選択＋未選択記録）．3 なのに必須の項目を洗い出すメモを作成．
+- [ ] OV・PO 規則（`plan/phase1/00-overview.md`・`plan/phase2/00-overview.md`）を `design/` へ移すか決定．
+- [ ] MA-16a の公開 API 許可リスト（`kernel_surface_allow.txt`）と `Admitter::admit` 表面の見直し．
+- [ ] 文書種別ごとの対応版設定（現状の共通 `SUPPORTED_VERSIONS` から移行）．
+- [ ] Kernel API を `4.0.0` に，`schemas/SCHEMA_CHANGELOG.md` を凍結後形式へ（凍結まで版上げ禁止）．
+- [ ] 凍結後 OV-12 の機械ガード：`EZSDR_UPDATE_SCHEMAS=1` が構造変化した `*.v1.json` の書き換えを拒否．
+- [ ] 生成器見渡し：純粋規則 crate（`ezsdr-radio` 等）を crate ごとに `sweep_mutants.py`（`simq` 下）で流し生き残りを仕分け（workspace 全体は 14.7 h のため流さない，52 D1）．
+- [ ] 凍結定義に「Kernel major なしで凍結後に外してよい拒否」一覧を明記（少なくとも 9 件：`cross_process: true` Link [MA-28]，Island `affinity`/`rt_policy` [KC-2a]，`RealtimeEmulation` [KC-2]，装置律速の子 Run [KC-37a]，MA-22 resource 単位循環，Simulation Authority の主 root 外 `next_wakeup` [MA-29/KC-30]，Island ごと data thread [NX-14]，NX-13 `prepare` 拒否，data thread 外 Executor）．
+- [ ] 独自伝搬路モデル（`ezsdr-sim` trait）の出所（id＋実装 hash）を Kernel 無変更で Manifest に残せることを確認．
+- [ ] MockRadio と FakeDevice の送信経路二重実装を `ezsdr-radio` へ統合するか判断（8c-3 bench 後）．
+- [ ] 将来の設定エディタ（[34-future-config-editor.md](plan/maintenance/34-future-config-editor.md)）のために Kernel 型変更が不要であることを確認．
+- [ ] クリーン環境（個人 venv なし）での `README.md` クイックスタート＋全 `python/examples/` 実行確認．
 
-## 5. 進め方と道具
+## 5. リポジトリと記録の索引
 
-- **分担と方針**は AGENTS.md §9（分担・順番）と §6（owner の方針）．
-- **実装役**（AGENTS §9 が名前を書くのはここだけ）：**2026-11-21 から既定は Claude Code の Sonnet の subagent 単独**（owner：Sonnet 単独と Sonnet＋DeepSeek を 11 段で比べ，質・Claude の使用量・時間に差が見えなかった．記録は `~/.cache/ezsdr-fixes/implementer-comparison.md`）．DeepSeek には，Sonnet が自分の判断で機械的な一括作業（大量の書き換え，test double の追加など）だけを渡す（2026-11-13 の形，文面 `~/.cache/ezsdr-fixes/tools/deepseek-offload.txt`．`opencode2 run --standalone -m opencode-go/deepseek-v4.1-flash#max --auto "<作業>"`，決まりは三つ：前面で 1 本ずつ，その間は木に触らない，任せたものを報告に書く．差分を読み試験を流してから受け取る）．比べる表は続けて付ける．それまでの実装役の移り変わり（2026-10-31〜11-21）は git の履歴（`git log -p -S"実装役" -- handoff.md`）．小段ごとのレビューは新しい Opus の subagent（effort high，読むだけ．owner 2026-11-11）．設計のレビューは Fable 5.2（AGENTS §9 step 0，owner 2026-11-11）：更新した Claude Code で開き直したセッションでは，まず subagent に自分のモデル ID だけを答えさせ，`model: fable` が `claude-fable-5-2` なら subagent で，違えば `claude -p --model claude-fable-5-2`（prompt は stdin）で走らせる．直しの後の再確認は Opus の subagent（effort high），二番目のレビューは Gemini 4 Neon high（`agy`，AGENTS §9，owner 2026-12-06．Terra は控え．呼ぶ前に `agy usage`），独立レビューは Sol 6.2（Codex CLI：`codex exec -m gpt-6.2-sol -c model_reasoning_effort=high -s read-only`，effort high，owner 2026-11-18）．**起動**（owner 2026-10-31）：実装役は常駐サーバー経由（`--standalone` を付けない．逸脱したら `opencode2 run -s <id> -m <model> --auto "…"` で途中に指示を送れる）．常駐サーバーを再起動すると途中で止まったセッションが勝手に再開する（2026-10-31，10-26 の古いセッションが main tree を 12 分書き換えた）ので，段階を閉じたらその段階のセッションを `opencode2 session delete` で消し，再起動の前に `opencode2 session list` で作業中がないことを確かめる．Sol の残り枠は `python3 plan/maintenance/tools/codex_limits.py`（2 つ目の account は `CODEX_HOME=~/.codex-2` を前に付ける．2026-12-06 から Codex の週枠がいちばん厳しい：Sol は最初のレビューに使い，再確認は Opus と Neon）．
-- **実装役への指示書に毎回書くこと**：mutation は `remote_mutate.py` だけ（手元の `mutate.py` も作業ツリーへの mutant も禁止，実験はリポジトリ外のコピーで）．報告の前に `cargo fmt --all`（rustfmt.toml，2026-10-31 から）．手元（usrp-lnx03）で負荷をかけない．セルフレビューも gate や遠隔の mutation もフォアグラウンドで終わるまで待つ（裏に回したまま報告を終えると実行ごと止まる．2026-10-31 に Luna と Haiku で2回）．DeepSeek のツールは1コマンド120秒で打ち切るので，長い処理（`rules.py --sentences` 約5分など）は時間を延ばすよう書く．前の段階で出た誤りの型は禁止として列挙する（8g で効いた）．
-- **このPCに build と test の負荷をかけない**（owner 2026-11-01）：cargo の build・test・clippy と Python の suite は `python3 plan/maintenance/tools/remote/rdev.py [--host sim03] -- cargo …` で sim02/sim03 の `ezsdr-v4-dev:uhd4.10`（両ホストに写した）の中で回す．手元は編集，git，`rules.py`，ssh・rsync だけ．
-- **gate**（段階の最後）：`PYTHONDONTWRITEBYTECODE=1 python3 plan/maintenance/tools/gate.py --out ~/.cache/ezsdr-fixes/<日付>-<作業>/gate --mutation all [--base <変更前の commit>]`（build と test の段は既定で sim02 で rdev を通す〈`--remote local` で手元〉．遠隔で約 3 分＋mutation 約 17 分〈16 shard × 2 CPU，shard ごとに 1 回の `--batch`，2026-12-07．以前は約 21〜28 分〉．1 shard だけが長く残る）．判定は `gate.json`（source の同一性，道具の版，各段の数，mutation の全行の勘定）．既知の生き残りは `plan/maintenance/tools/known-survivors.txt`（今は phase7/G09）．fix round は `--only` と `--mutation <lists> --ids <IDs>`．変異の行の結果は出力から決める（note 51 段階 M，2026-11-12）：上限の印・signal・timeout は `ERROR`（理由は行の `why`），上限でしか殺せない行は `"kill": "bound"` を宣言（今は phase7 G16 だけ），gate には `e2e` の段（`remote_mutate.py --e2e`）がある．shard × CPU は1ホスト32コア以内〈gate は 16 × 2〉．`rules.py --self-test` も gate に入っている．docker の Cargo target は checkout ごとの volume（`ezsdr-v4-cargo-target-<path の sha256 の先頭12桁>`）なので，worktree を消すときは `docker volume rm` も．
-- **見張りと機械チェック**（モデルなし）：
-  - `plan/maintenance/tools/mutation_watchdog.py`：Mac の `mutate.py`・作業ツリーに当たった mutant・親のいない／20分を超える test を見つけたら終了して知らせる．実装役を動かす間バックグラウンドで流し，gate を閉じたら止める．判定は実行中のスクリプト名で（文字列一致は誤検出した）．
-  - 段階ごとの道具（`~/.cache/ezsdr-fixes/2026-10-13-item8/` の `check05.py`・`drive04.sh`・`watchdog-04.sh` が雛形）：指示書の機械で確かめられる項目を検査し，未達を新しい実装役セッションへ最大3回差し戻す．**起動前に `--calibrate` などで誤検出がないことを確かめる**（8f では誤検出3件で差し戻しが空回りした）．
-  - セルフレビューのレビュー役が API 待ちで固まることがある（8g で約20分，CPU 0%，ログが進まない）：ログの更新時刻を見て，レビュー役だけを止める．
-- **sim02/sim03**：`ssh sim02`．usrp-lnx03 からは直接つながる．
-- **外部モデルの運用で分かったこと**：DeepSeek は有料の `opencode-go/deepseek-v4.1-flash`（無料版は並行で数分のうちに 429）．Sol は同時に起動すると全部 0 byte で固まる：1本ずつ，前のものが書き始めてから起動する．出力が約4分 0 byte なら止めてやり直す（2026-11-09：この repo では OpenCode が起動時に作業ツリーの snapshot を取るので最初の出力まで 4 分を超えることがある．止める前に `~/.local/share/opencode/log/opencode.log` の最後を見る）．DeepSeek は `Session interrupted: inactivity` で途中終了し古い報告の STATUS を残すことがある：報告だけでなくログを見る．
-
-## 6. 実機環境と開発 PC（Phase 8 から．2026-10-16 に移行を決定）
-
-手順の本体は [plan/phase7/bench.md](plan/phase7/bench.md)（B0–B9，RF 安全，合格条件）．結果は [bench-results.md](plan/phase7/bench-results.md)．
-
-### 6.1 Mac からの移行（2026-10-16，残り2項目）
-
-済み（2026-10-16）：`restore.sh`（メモリ・`.cargo/config.toml`・post-commit hook・`v3/` worktree．`v3/` の引用はすべて解決），venv（Python 3.14 + numpy），opencode2 の3モデル（Sol は応答も確認），`codex_limits.py`，ssh sim02/sim03，image `ezsdr-v4-dev:uhd4.10` の再 build．usrp-lnx03 で gate が通った：`cargo test --workspace`（1139 passed），clippy（host と image 内の `--features uhd`），Python suite（3.14 と 3.9 で 47 passed），`remote_mutate.py all` は 767/768（生き残りは既知の phase7/G09）．ホストの UHD に pkg-config が無いのは問題ない（`--features uhd` は image の中だけ）．
-
-- [x] X300 をつなぎ，`uhd_usrp_probe` で見えることを確かめる（2026-10-20，2 台とも．[bench-results.md](plan/phase8/bench-results.md)）．
-- [ ] ホスト側の NIC と sysctl の設定（下の 6.3）．`sudo` にパスワードが要るので owner が流す．2026-10-20 は tree の外の `~/ezsdr-bench/usrp-net.sh`（`set_addr.sh` を縮めたもの）で当てた．再起動で戻る．段階 3 でこのリポジトリの script にする．
-- [ ] 2つとも済んだら，この 6.1 を消して1行の記録にする．
-
-### 6.2 usrp-lnx03
-
-| 項目 | 値 |
-|---|---|
-| サーバー | `usrp-lnx03`（学内に常設．`ssh sim02`・`ssh sim03`・`ssh ydev` は直接つながる．踏み台の設定は要らない） |
-| Rust / UHD | ホストの Rust で普段の開発をする．標準の build は libuhd を使わない（UR-35）．ホストの UHD は 4.9 で，X300 の FPGA は UHD 4.10 の image（書き換えない）．互換番号が合わず，ホストの `uhd_usrp_probe` は弾かれる（別プロジェクトで確認済み）．そのため `--features uhd` の build・clippy と実機テストは，すべて Docker image `ezsdr-v4-dev:uhd4.10`（`docker/uhd4.10/Dockerfile`）の中で行う．build 出力は volume `ezsdr-v4-cargo-target` |
-| NIC | 10 GbE × 4（X710，driver i40e）：`enp1s0f0np0`・`enp1s0f1np1`・`enp1s0f2np2`・`enp1s0f3np3`．X300 との対応は配線で決まり，NIC 名からは分からない．ホスト側の IP は `ip` で X300 の subnet に合わせる |
-| 装置 | #1：USRP X300（serial 347D545）．FPGA は UHD 4.10 の HG image．slot A に OBX，slot B は空．`ARGS=addr=192.168.40.36`，`enp1s0f1np1`．#2：USRP X300（serial 347D541），`addr=192.168.47.37`，`enp1s0f0np0`（2026-10-29 から），UHD 4.10 の HG image（2026-10-20 に書き換え），slot A に UBX-160 v2，slot B に CBX，UBX の TX/RX → 30 dB → RX2．2 台は同時につながない（owner） |
-| RF | OBX の TX/RX → 30 dB 減衰器 → RX2．利得 0 dB，振幅 ≤ 0.5，1 GHz（envelope 999–1001 MHz） |
-| 既知の癖 | ref PLL の lock 失敗が open の約4%（UR-7 の1回の開き直しで救える）．X300 は受信の timed stop を無視する（F1，対処済み）．抜線すると UHD が static teardown で abort する（UR-29） |
-
-### 6.3 200 Msps を落とさないホスト設定
-
-ホスト側の設定はコンテナからは変えられない．別プロジェクト（v3 で X300 3台を 200 Msps）の `ibfd_sefdm/set_addr.sh` が実測で決めた．このスクリプトは Phase 8 の計画でこのリポジトリに移す（X300 のアドレスは `EZSDR_UHD_ARGS` か引数から読む）．どの設定も再起動で戻る．
-
-- **NIC の PCIe ASPM を切る**．同じ物理リンクの全ファンクションで切る．これが受信の取りこぼしの本当の原因だった．2026-10-13 にパケット損失率が 4.0 % から 0.00 % に下がった．深い C-state ではなかった．
-- **MTU 9000**．X300 の ICMP には FPGA の ZPU が答えるので，大きい ping は返らなくて正常．ジャンボが効いているかは UHD のログ `[X300] Maximum frame size: NNNN bytes.` で見る．8000 前後なら効いている．
-- **sysctl**：`net.core.wmem_max` を 32 MiB，`rmem_max` を 50 MB，`netdev_max_backlog` を 30000 にする．恒久化は `/etc/sysctl.d/`．
-- **NIC のリング**を上限まで上げる（`ethtool -G`）．
-- **NetworkManager の管理から外す**．外さないと DHCP のつなぎ直しが手で付けた IP を消す．
-
-実行の形（`-w /work` を忘れない）：
-
-```sh
-docker run --rm --network=host --cap-add=SYS_NICE --ulimit rtprio=99 --user "$(id -u):$(id -g)" \
-  -v "$PWD:/work" -v "$HOME/ezsdr-bench:/bench" -v ezsdr-v4-cargo-target:/cargo-target -w /work \
-  -e EZSDR_UHD_ARGS=addr=192.168.40.36 ezsdr-v4-dev:uhd4.10 \
-  cargo test -q --release -p ezsdr-radio-uhd --features uhd --test hardware <test> -- --ignored --nocapture \
-  > ~/ezsdr-bench/<test>.log 2>&1
-```
-
-装置の確認は `docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_usrp_probe --args addr=192.168.40.36` で行う．
-
-- 長い出力はファイルに書いてから読む．
-- リンクが上がった直後の `uhd_find_devices` は空振りすることがある．
-- 実機で失敗したら，その場でコードを直さない．記録する → FakeDevice で再現するテストを書く → 修正する，の順にする．
-
-## 7. リポジトリと記録の索引
-
-- branch と remote は AGENTS.md §1．`origin` = `k3komatsu/Ez-SDRv4`（`main` に push）．v3 は `k3komatsu/Ez-SDR`．**`git push --tags`/`--all` をしない**．
-- ローカル（usrp-lnx03）：`~/local_work/Ez-SDRv4`（`main`），`v3/`（v3 の git worktree，`4a474e99` に detached で固定．消さない・動かさない．設計文書の `v3/...` の引用はこの commit を指す．AGENTS.md §1）．ほかの worktree（2026-12-11）：`Ez-SDRv4-8c`（`work/8c`，bench の `replay_probe`．main に入っていない．8c-3 で使う），`Ez-SDRv4-bench`・`-bench-p10`・`-bench-t0`（bench の build 用．`-bench-t0` の未 commit の試験は意図したもの），`Ez-SDRv4-p10`（`work/tx2`，main に入り済み），`Ez-SDRv4-pages`（`gh-pages`）．`v3/` を消したら `git worktree prune && git worktree add --detach v3 4a474e99`，リンクが切れたら `git worktree repair v3`．引用の確認：
-
-  ```bash
-  [ "$(git -C v3 rev-parse HEAD)" = 4a474e995e2fbbf13fbf5b7d57350b718f6770c0 ] || echo 'v3/ is not at the pinned commit'
-  grep -rhoE 'v3/[A-Za-z0-9_./-]+' design plan Ez-SDR_v4_ARCHITECTURE_VISION.md | sort -u | while read p; do test -e "$p" || echo "MISSING $p"; done
-  ```
-
-- 記録の置き場：
-  - 各 Phase：`plan/phase1/` 〜 `plan/phase7/` の `00-overview.md`（決定ログと governance）．
-  - 保守：`plan/maintenance/20-*.md` 〜 `31-*.md`（spec 20〜22 の修正，設計メモ 23・25，凍結前監査 24，spec 26・27，前向き監査 28，項目3 の 29，#60 の 30，項目8 の 31）．失敗機構の一覧は [failure-mechanisms.md](plan/maintenance/failure-mechanisms.md)．
-  - UHD spike（branch `spike/uhd`，merge しない）：[plan/spikes/2026-09-26-uhd.md](plan/spikes/2026-09-26-uhd.md)．
-  - 段階の最小の記録（指示書，テスト計画，指摘の扱い，`gate.json`）：`plan/phaseN/reviews/<段階>-*`（AGENTS §9，2026-10-31 から）．生のログと実装役の記録は `~/.cache/ezsdr-fixes/<日付>-<作業>/`（リポジトリ外，消えうる）．
-  - Phase 7 クローズ（2026-10-01）から spec 20 までの保守と監査（#1〜#38）：[audits-2026-10.md](plan/maintenance/audits-2026-10.md)．
-  - 2026-10-14 までの handoff の全文は git の履歴（`git show c5bb58e:plan/handoff-archive.md`）．そこから移した記録は，上の各ファイル（と Phase 7 の bench 手順 `plan/phase7/bench.md`）の末尾の節「handoff からの記録（2026-10-14 に移動）」にある（`grep -rl "handoff からの記録" plan`）．
+- **旧節番号の対応**（過去記録からの参照用）：旧 `handoff.md` §5（進め方・モデル・gate・道具）→ [plan/maintenance/workflow-ops.md](plan/maintenance/workflow-ops.md) ／ 旧 `handoff.md` §6（`usrp-lnx03`・NIC・Docker 実機環境）→ [plan/maintenance/bench-env.md](plan/maintenance/bench-env.md)．
+- **ローカル worktree（`usrp-lnx03`）**：
+  - `~/local_work/Ez-SDRv4`（`main`），`v3/`（v3 detached `4a474e99`，移動・削除禁止．確認：`[ "$(git -C v3 rev-parse HEAD)" = 4a474e995e2fbbf13fbf5b7d57350b718f6770c0 ]` および `grep -rhoE 'v3/[A-Za-z0-9_./-]+' design plan Ez-SDR_v4_ARCHITECTURE_VISION.md | sort -u | while read p; do test -e "$p" || echo "MISSING $p"; done`）．
+  - その他：`Ez-SDRv4-8c`（`work/8c`，8c-3 用 `replay_probe`），`Ez-SDRv4-bench` / `-bench-p10` / `-bench-t0`（bench build 用），`Ez-SDRv4-pages`（`gh-pages`）．不要 worktree 削除時は対応 Docker volume（`ezsdr-v4-cargo-target-<hash>`）も削除．
+- **記録の置き場**：
+  - Phase 記録：`plan/phase1/`〜`plan/phase10/` の `00-overview.md`．
+  - 失敗機構台帳：[plan/maintenance/failure-mechanisms.md](plan/maintenance/failure-mechanisms.md)．
+  - 段階の永続記録：`plan/phaseN/reviews/<段階>-*`（生ログ・作業メモは `~/.cache/ezsdr-fixes/`）．
+  - 2026-10-14 以前の旧 handoff：`git show c5bb58e:plan/handoff-archive.md`（移設先は `grep -rl "handoff からの記録" plan`）．

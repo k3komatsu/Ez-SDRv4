@@ -2,6 +2,7 @@
 
 Uses `codex app-server`'s `account/rateLimits/read` (codex-cli 0.160). AGENTS.md §9: Sol draws on this quota."""
 import json, subprocess, sys, time, datetime
+sys.dont_write_bytecode = True
 p = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 def send(m): p.stdin.write(json.dumps(m) + "\n"); p.stdin.flush()
 send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "limits-probe", "version": "0"}}})

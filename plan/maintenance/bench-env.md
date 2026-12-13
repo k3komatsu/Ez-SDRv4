@@ -1,0 +1,54 @@
+# Bench Environment & Hardware Setup (`usrp-lnx03`)
+
+Moved from `handoff.md` §6 so `handoff.md` stays short and holds only the present state. Bench procedures live in [plan/phase7/bench.md](../phase7/bench.md) and [plan/phase8/bench.md](../phase8/bench.md); results live in [plan/phase7/bench-results.md](../phase7/bench-results.md) and [plan/phase8/bench-results.md](../phase8/bench-results.md).
+
+**RF safety rule:** before every transmit on the bench, the owner confirms the attenuators (>= 30 dB) are in the loopback.
+
+## 1. Development & Bench PC (`usrp-lnx03`)
+
+| Item | Value |
+|---|---|
+| Host | `usrp-lnx03` (lab-resident Linux PC; direct `ssh sim02`, `ssh sim03`, `ssh ydev`) |
+| Rust / UHD | Standard builds need no libuhd (UR-35). Host UHD is 4.9 while X300 FPGAs run UHD 4.10 HG images (do not reflash). All `--features uhd` builds, clippy checks, and hardware tests run inside Docker image `ezsdr-v4-dev:uhd4.10` ([docker/uhd4.10/Dockerfile](../../docker/uhd4.10/Dockerfile)), build output in volume `ezsdr-v4-cargo-target`. |
+| NICs | 10 GbE x 4 (Intel X710, `i40e`): `enp1s0f0np0`, `enp1s0f1np1`, `enp1s0f2np2`, `enp1s0f3np3`. Port-to-X300 mapping is physical wiring; set host IPs to match each X300 subnet. |
+| Device #1 | USRP X300 (serial `347D545`), UHD 4.10 HG FPGA, slot A: OBX, slot B: empty. `ARGS=addr=192.168.40.36`, NIC `enp1s0f1np1`. RF loopback: OBX TX/RX -> 30–40 dB att -> RX2 (gain 0 dB, amp <= 0.5, 1 GHz, envelope 999–1001 MHz). Note: `ref_locked` reads false on #1 even after power cycle. |
+| Device #2 | USRP X300 (serial `347D541`), UHD 4.10 HG FPGA, slot A: UBX-160 v2, slot B: CBX. `ARGS=addr=192.168.47.37`, NIC `enp1s0f0np0`. RF loopback: UBX TX/RX -> 30 dB att -> RX2 (CBX 1.2–6 GHz is outside raw probe's `SAFE_TX_HZ` 999.5–1000.5 MHz). |
+| Reference wiring | #1 REF/PPS OUT -> #2 (or OctoClock-G distributor for two-device benches). Both X300s may be connected simultaneously (earlier single-device restriction lifted, owner 2026-12-13). |
+| Known quirks | Internal ref PLL lock fails on ~4 % of opens (UR-7 auto-reopen recovers). X300 ignores timed RX stop (handled). Unplugging 10 GbE aborts UHD in static teardown (UR-29). |
+
+## 2. Host Settings Required for 200 MS/s (Revert on Reboot)
+
+Apply with `plan/phase8/tools/bench-host.sh --nic <nic> --subnet <n> --apply` as root after every reboot (check without `--apply`):
+
+- **Disable NIC PCIe ASPM** on all functions of the same physical link (root cause of 4.0 % -> 0.00 % RX packet loss, 2026-10-13).
+- **MTU 9000** (large pings to X300 ZPU go unanswered; confirm via UHD log `[X300] Maximum frame size: 8000 bytes`).
+- **sysctl:** `net.core.wmem_max=33554432` (32 MiB), `net.core.rmem_max=50000000` (50 MB), `net.core.netdev_max_backlog=30000`.
+- **NIC rings:** maximize with `ethtool -G`.
+- **NetworkManager:** mark the USRP NIC unmanaged so DHCP does not drop manual IPs.
+
+## 3. Running Bench Tests & Probes
+
+Hardware test container invocation (keep `-w /work`):
+
+```sh
+docker run --rm --network=host --cap-add=SYS_NICE --ulimit rtprio=99 --user "$(id -u):$(id -g)" \
+  -v "$PWD:/work" -v "$HOME/ezsdr-bench:/bench" -v ezsdr-v4-cargo-target:/cargo-target -w /work \
+  -e EZSDR_UHD_ARGS=addr=192.168.40.36 ezsdr-v4-dev:uhd4.10 \
+  cargo test -q --release -p ezsdr-radio-uhd --features uhd --test hardware <test> -- --ignored --nocapture \
+  > ~/ezsdr-bench/<test>.log 2>&1
+```
+
+Device probe:
+
+```sh
+docker run --rm --network=host ezsdr-v4-dev:uhd4.10 uhd_usrp_probe --args addr=192.168.40.36
+```
+
+Bench discipline:
+- Write long outputs to a file before reading.
+- `uhd_find_devices` may return empty immediately after link-up; retry.
+- On hardware failure, never hot-patch in place: record -> write a reproducing FakeDevice test -> fix.
+
+## 4. Remaining Host Setup Item (from 2026-10-16 Mac Migration)
+
+- [ ] Persist NIC/sysctl settings on `usrp-lnx03` (or run `sudo plan/phase8/tools/bench-host.sh --nic <nic> --apply` after reboots; requires `sudo` by the owner).

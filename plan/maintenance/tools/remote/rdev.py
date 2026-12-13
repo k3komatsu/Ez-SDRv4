@@ -22,6 +22,7 @@ import os
 import shlex
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 
 IMAGE = "ezsdr-v4-dev:uhd4.10"
 TIMEOUT = int(os.environ.get("RDEV_TIMEOUT", "3600"))

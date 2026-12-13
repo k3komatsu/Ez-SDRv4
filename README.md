@@ -1,15 +1,46 @@
 # Ez-SDR v4
 
-Ez-SDR v4 is a clean-sheet Rust rewrite of Ez-SDR — an SDR experiment runtime built around a small experiment microkernel (the Core tier) and replaceable Modules, with software simulation treated as a first-class execution target equal to physical SDR hardware. Phases 1–7's accepted specifications are in `design/`; the Kernel, Radio Model, Simulation Engine, MockRadio, SimulationChannel, native Executor and server are implemented in `crates/` and `schemas/`, and the Python client is in `python/`. The v3 line lives in a separate repository.
+Ez-SDR v4 is a clean-sheet Rust rewrite of Ez-SDR — an SDR experiment runtime built around a small experiment microkernel (the Core tier) and replaceable Modules, with software simulation (`MockRadio` + `SimulationChannel`) treated as a first-class execution target equal to physical SDR hardware (USRP X300/X310 via UHD 4.10).
+
+Phases 1–8 (Kernel, Radio Model, Simulation Engine, MockRadio, SimulationChannel, Native Executor, Server & Python Easy API, Native UHD Provider, Mock <-> X310 parity) and Phase 10 (in-experiment native Processor/Reactor components) are accepted; multi-device (8b) and RFNoC Replay (8c) are in active development toward the v4.0 Kernel freeze. The v3 line lives in a separate repository.
+
+## Quick Start (Software Mock — no hardware required)
+
+Requires Rust (`>= 1.85`), Python (`>= 3.9`), and `numpy`:
+
+```sh
+cargo build -p ezsdr-server
+TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=python EZSDR_SERVER="$TARGET_DIR/debug/ezsdr-server" python3 python/examples/minimal.py
+```
+
+See [python/examples/README.md](python/examples/README.md) for runnable examples (timed loopback, reproducible sweeps, simulation-to-hardware, gap handling, and OFDM BER run unchanged on Mock and X310; `gated_frames.py` is simulation-only and requires `ezsdr-example-server`).
+
+## Running on a USRP X300/X310
+
+- Build `ezsdr-server` with `--features uhd` inside the UHD 4.10 image ([docker/uhd4.10/Dockerfile](docker/uhd4.10/Dockerfile)) and point `EZSDR_SERVER` at it.
+- Point `EZSDR_PROFILE` at a hardware `BindingProfile` (see `plan/phase8/bench.md` for bench profiles) and apply the host NIC/sysctl settings (`sudo plan/phase8/tools/bench-host.sh --nic <nic> --apply`).
+- **RF safety:** always transmit through >= 30 dB of attenuation in loopback.
+- Read [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) before relying on hardware timing, throughput, or multi-device behaviour.
+
+## Documentation
 
 - Project site: <https://k3komatsu.github.io/Ez-SDRv4/>
-- [AGENTS.md](AGENTS.md) — the rules for working in this repository.
-- [Ez-SDR_v4_ARCHITECTURE_VISION.md](Ez-SDR_v4_ARCHITECTURE_VISION.md) — the design; the accepted specs live under `design/`.
-- [handoff.md](handoff.md) — the current state and the next step.
-- [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) — limits you can run into on MockRadio, the simulator or a USRP, and how to work around them.
-- [k3komatsu/Ez-SDR](https://github.com/k3komatsu/Ez-SDR) — the v3 implementation (behavioural compatibility only, not a template).
+- [python/examples/README.md](python/examples/README.md) — Easy API examples (Mock and USRP).
+- [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) — active limits on MockRadio, simulator, and USRP X300/X310, with workarounds.
+- [Ez-SDR_v4_ARCHITECTURE_VISION.md](Ez-SDR_v4_ARCHITECTURE_VISION.md) — architecture design; accepted normative specs live in `design/`.
+- [AGENTS.md](AGENTS.md) — repository rules for contributors and agents.
+- [handoff.md](handoff.md) — current development state and next steps.
+- [k3komatsu/Ez-SDR](https://github.com/k3komatsu/Ez-SDR) — v3 line (behavioural reference only).
 
-Tests:
+## Tests
 
-    cargo test --workspace --no-fail-fast
-    PYTHONDONTWRITEBYTECODE=1 EZSDR_SERVER=~/.cache/cargo-target/Ez-SDRv4/debug/ezsdr-server ~/.cache/ezsdr-venv/bin/python -m unittest discover -s python/tests
+```sh
+cargo test --workspace --no-fail-fast
+cargo build -p ezsdr-server -p ezsdr-acceptance --bin ezsdr-server --bin ezsdr-example-server
+TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=python \
+    EZSDR_SERVER="$TARGET_DIR/debug/ezsdr-server" \
+    EZSDR_EXAMPLE_SERVER="$TARGET_DIR/debug/ezsdr-example-server" \
+    python3 -m unittest discover -s python/tests
+```

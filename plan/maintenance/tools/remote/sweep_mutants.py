@@ -25,6 +25,7 @@ import os
 import shlex
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 import time
 
 import remote_mutate as rm

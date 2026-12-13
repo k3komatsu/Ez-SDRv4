@@ -19,6 +19,7 @@ import json
 import pathlib
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 
 TOOLS = "plan/maintenance/tools/"
 EVERYTHING = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",

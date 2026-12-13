@@ -10,7 +10,20 @@ Each entry gives the **Symptom** (what you see), **When** it happens, a **Workar
 - *Awaiting bench* — waits for the named bench check.
 - *To be fixed in* — a known defect with a named Phase 8 stage.
 
-Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `design/`; bench records are cited by file and line. Timing values and byte rates are the `x3xx` 0.1.0 profile's as decided in Phase 8 stages 4a (2026-11-17) and 4b (2026-11-18) from the bench of 2026-10-28 to 2026-11-16 (KL-15). Entry numbers are never reused.
+Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `design/`; bench records are cited by file and line. Timing values and byte rates are the `x3xx` 0.1.0 profile's as decided in Phase 8 stages 4a (2026-11-17) and 4b (2026-11-18) from the bench of 2026-10-28 to 2026-11-16 (KL-15). Entry numbers are never reused; retired (`Gone`) entries (`KL-9`–`KL-12`, `KL-33`–`KL-34`, `KL-42`) live in [plan/maintenance/kl-archive.md](plan/maintenance/kl-archive.md).
+
+## Active Limitations at a Glance
+
+| Area | Entries | Key user takeaway / workaround |
+|---|---|---|
+| **USRP & Host** | KL-1, KL-2, KL-3, KL-4, KL-5, KL-6, KL-49, KL-50, KL-51, KL-56 | Run `sudo plan/phase8/tools/bench-host.sh --nic <nic> --apply` after reboot (KL-4); host-fed TX at 200 MS/s underflows (100 MS/s also underflowed in 2/10 bench trials) — use `replay` for sustained 200 MS/s repeats (KL-5); one process per USRP (KL-56); calibrate LO phase per Session (KL-3) and multi-USRP sample offset with a distributor (KL-50, KL-51). |
+| **Components & Data Thread** | KL-53, KL-54, KL-55 | One shared data thread steps all native components and Sinks; keep `step()` short/non-blocking and set `timing.budget` (KL-53). |
+| **Receive (UHD)** | KL-7, KL-8, KL-32, KL-47 | Every RX restart pauses (duration varies with rate, block size, and lead; ~15 ms derived at 1 MS/s, 2 000-sample blocks) and starts a new `SampleClock` (KL-7) with a settling head (exact zeros on MockRadio; on USRP, exact-zero count drops with signal level, KL-47); after overflow, timestamps round to nearest sample (KL-8). |
+| **Transmit (UHD)** | KL-13, KL-36, KL-37, KL-38, KL-39, KL-40, KL-41, KL-44, KL-45, KL-46 | TX rates on `x3xx` start at 1 MS/s (KL-40); book bursts in start order (KL-37) and leave `g` samples after short <= 32-sample bursts (KL-36) or >= 5 ms lead for continuations (KL-13); repeats auto-resume on underflow (KL-13). |
+| **`x3xx` & Replay** | KL-14, KL-15, KL-58 | Declare 10 GbE link above 25 MS/s on HG image (KL-14); timing profile assumes a quiet host (KL-15); check Replay upload/Stop bounds (KL-58). |
+| **Mock & Simulator** | KL-16, KL-17, KL-18, KL-19, KL-20 | MockRadio matches envelopes and major paths and supports device-loss injection, but omits transmit-fault and hardware-specific distortion models (KL-16); channel-coupled sim runs near real time (KL-19). |
+| **Python Easy API** | KL-21, KL-22, KL-23, KL-24, KL-35, KL-43, KL-52 | `capture()` raises `CaptureGap` on gaps — read pieces with `sdr.pieces(e.artifact)` (KL-21); radio params change only on stopped streams (KL-35); in-memory captures are read once unless `keep=True` (KL-52). |
+| **Specs & Records** | KL-25–KL-31, KL-48, KL-57, KL-59 | Events and Manifest rows keep the first `N` entries per kind with exact total counts (KL-46, KL-48); generated bursts are capped by `tx_booked_bytes` (KL-59) and recorded per `policies.generated_waveforms` (KL-57). |
 
 ## USRP X300/X310 and the host
 
@@ -114,13 +127,6 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Evidence:** UR-17, UR-18 (`design/18-uhd-radio.md`); `plan/phase7/bench-results.md:51, 259, 261`; `plan/phase8/bench-results.md:466`; `bench/2026-11-16-stage4/` (`README.md:20`, `results/trials.jsonl`); `plan/phase8/reviews/stage4-proposal.md:96` (the figures' sources: 68.7–87.2 ms in the trials, 139.1 ms in the proposal).
 - **Status:** Ceiling (the rounding, UR-17). That UHD's restart instant is the cause is VERIFIED against UHD's source (`OVERRUN_RESTART_DELAY` runs from the overflow result, which `recv` returns after the host has read the buffered samples: UHD 4.10 `radio_control_impl.cpp:48, 105-125`, `rx_streamer_zero_copy.hpp:209-245, 306-332`).
 
-### KL-9 A receive DDC value can remain after bounded recovery (D9b R2′, L1)
-- **Symptom:** the Run records `rejected` with `call: "rx_drain"`; a timed DDC value was not shown consumed by the normal drain or its one bounded flush and may still override a later receive configuration. L1 keeps the reported value in `left` on its stream chain until qualifying samples consume it. If the channel moves to another stream, that `left` stays on the old chain and can continue to block restoration. A failed `rx_restore` means the device's RX frequency may also differ from the value in force at `Provider::stop`.
-- **When:** a handed timed receive frequency is not consumed by sample evidence before the drain deadline, the one bounded immediate-start/read/stop flush also fails to show consumption, or the device refuses the RX stop; restoration can independently fail. A moved channel may be physically consumed by its new stream while its software `left` remains on the old chain.
-- **Workaround:** keep the channel on the same RX chain until a post-acceptance sample at or after the command instant consumes `left`; do not assume close/open clears the device's DDC. After a move, return the channel to the old chain for sample evidence or recover/power-cycle the device before trusting a later capture.
-- **Evidence:** UR-24, UR-26 (`design/18-uhd-radio.md`); design note 39 §6.7 (`plan/phase8/39-dsp-timed-commands.md`); design note 44 §§3.4, 3.7 (`plan/phase8/44-device-chain-state.md`); FakeDevice P4 A/C (`ur_24_d9_p4_a_and_c_keep_a_pre_stop_ddc_entry_until_restart_samples`); L1 chain-reuse, restore, and move tests (ur_24_a_left_and_latest_survive_close_open_and_chain_reuse, ur_24_provider_stop_skips_restore_for_left_on_this_chain, ur_24_a_left_stays_on_the_old_chain_after_channel_move); hardware P4 A/C on UBX and OBX (`plan/phase8/bench-results.md`, 2026-10-29).
-- **Status:** Gone in note 47 stage 2 (2026-11-04): no timed receive frequency is handed to the device, so no DDC value is left behind and no `rx_drain` or `rx_restore` runs (UR-24 is withdrawn). The FakeDevice DDC FIFO and the P4 A/C FIFO test named above went in note 48 S2a-i-β (2026-11-05). The entry stays for its number.
-
 ### KL-32 A receive frequency gives no phase guarantee (MA-1)
 - **Symptom:** the loop phase after a receive frequency is random from one Session to the next, where a timed tune would have given the same phase each time. MockRadio shows it too (MR-34): every tune there is untimed, with a fresh random phase.
 - **When:** OBX and UBX (`random_unless_timed_tune`), for every receive frequency: it is set at connect (before T0) or on a stopped stream before a `start_rx` (KL-35), so the Module applies it untimed, because no sample passes the DDC then (UR-12).
@@ -128,42 +134,7 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Evidence:** UR-12 (`design/18-uhd-radio.md`); `plan/phase8/42-d9-production-fix.md`; `plan/phase8/reviews/d9a-opus.md` §5; bench 2026-10-28 (`plan/phase8/bench-results.md`): over 5 Sessions on X300 #1 with OBX, the loopback phase spread 164.5° when both frequencies were set before T0 and 2.3° when set again with `at` while streaming (the relative phase of the two LOs; the receive LO's share is not separated); that second case is gone (note 47).
 - **Status:** Ceiling (owner, 2026-10-28).
 
-### KL-33 A receive frequency set while the channel does not receive can be lost after a refused change
-- **Symptom:** a timed receive frequency (`radio.rx.c<n>.frequency_hz` with `at`) never reaches the device: the samples after its instant keep the old frequency, while the configuration of record shows the new one.
-- **When:** the frequency's instant falls where no receive segment of the channel runs, and a `cold` change or start before it is then refused so that the next segment begins earlier than planned, before the frequency's instant (RM-25 then removed the refused segment and advanced later origins). It needs the refusal to be booked after the frequency's release, so it is rare (INFERRED).
-- **Workaround:** set the frequency again with `at` after the receive stream has begun.
-- **Evidence:** design note 43 (`plan/phase8/43-refusal-keeps-origins.md`); the code path was verified by review (`plan/phase8/reviews/ma1-opus.md` §4).
-- **Status:** Gone in note 47 stage 2 (2026-11-04): no `cold` change or timed receive frequency exists during a Run (RM-21), so none can be refused or lost. The entry stays for its number.
-
-### KL-34 A delayed RX frequency can hold later timed commands (L1)
-- **Symptom:** a timed RX frequency remains held until its covering stream has begun; commands behind it in the instance's release order, including another stream's RX update or a TX update, are delayed too. When the head is finally handed after `e`, UHD applies the past-due timed command on arrival, and its physical LO phase is not guaranteed.
-- **When:** the RX owner has not published the covering segment as running when the release window opens, or an earlier held command blocks the ordered release. A held value may wait until the segment begins or the plan changes or ends.
-- **Workaround:** arrange for the RX owner to begin its segment before the release window for the timed frequency, and avoid depending on a later command reaching the device while an earlier RX frequency is held. Schedule a fresh timed tune after the stream is running if phase matters; a Session `set` has no time.
-- **Evidence:** UR-24 (`design/18-uhd-radio.md`); design note 44 §3.8 (`plan/phase8/44-device-chain-state.md`); ur_24_a_blocked_rx_head_holds_later_rx_and_tx_updates, ur_24_a_held_frequency_is_handed_after_its_instant, ur_24_a_release_waits_until_begin_publishes_eligibility.
-- **Status:** Gone in note 47 stage 2 (2026-11-04): no timed receive frequency is held or released (UR-24 is withdrawn). The entry stays for its number.
-
 ## UHD Module: transmit
-
-### KL-10 A transmit retune inside a burst or a repeat is half applied (D9 F3′)
-- **Symptom:** the LO moves at the update's instant, but the DSP part of the tune (UHD's fine correction) keeps its old value until the next device burst, so the rest of the burst is off by the difference (its size depends on how UHD splits the tune; not measured).
-- **When:** a timed `radio.tx.c<n>.frequency_hz` update whose instant falls after a burst's first send (an instant inside the first, time-stamped send is applied on time) (at most 2 000 samples by default and at most 2.5 ms): anywhere in a `repeat`, which is one device burst until it ends, and in bursts joined back to back into one device burst (KL-13).
-- **Workaround:** none; every payload-bearing send is timed since D9b-1a, so a timed retune can take effect inside a burst.
-- **Evidence:** UR-22, UR-23 (`design/18-uhd-radio.md`); design note 42 §1 F3′ (`plan/phase8/42-d9-production-fix.md`); `plan/phase8/bench-results.md:140–141` (a DUC value applies only with time-stamped samples).
-- **Status:** Gone in note 47 stage 2 (2026-11-04): no transmit frequency is updated during a Run (RM-21), so none is half applied inside a burst. The entry stays for its number.
-
-### KL-11 Transmit retunes between bursts: leftovers (D9 S2)
-- **Symptom:** the first burst after a transmit channel re-joins its stream carries an older retune's DSP part instead of the latest one's.
-- **When:** a timed transmit retune whose instant falls between bursts, after which, before any burst on that channel, the channel leaves its stream (`radio.tx.c<n>.stream`), is retuned while out, and re-joins.
-- **Workaround:** let a burst run on the channel before it leaves, or retune only after it re-joins.
-- **Evidence:** design note 42 §1–§2 (`plan/phase8/42-d9-production-fix.md`); `plan/phase8/bench-results.md:141` (a queued timed value overrides a later untimed one).
-- **Status:** Gone in note 47 stage 2 (2026-11-04): no timed transmit retune exists, and a channel cannot leave or re-join a stream during a Run (RM-21). Stage 4 stages an untimed transmit value only after the channel's bursts end (RM-21, UR-26). The entry stays for its number.
-
-### KL-12 The first timed transmit retune after opening can apply early (D9 F7)
-- **Symptom:** a timed transmit retune takes effect early instead of at its instant: as soon as it is handed to the device, or at the start of the burst it falls in (about 19 ms early in the bench probes); a later one may then be early too.
-- **When:** before the first burst after the device is opened (every Run or Session opens it and sets its time to zero), if the previous process's last transmit packet carried a timestamp later than the instant; visible only when the instant falls in the first ~3 ms of a burst.
-- **Workaround:** none needed: the open-time flush that resets the stale header is confirmed (a whole send and a fresh acknowledgement, up to three attempts), and three unconfirmed attempts refuse Connect: the termination reason (`failed`, stage `arm`; Python raises `RunEnded`, its `termination["reason"]`) reads `KC-30: <radio>: UR-13: the open flush (UR-22) was not confirmed after 3 attempts: …`; connect again.
-- **Evidence:** UR-7, UR-24 (`design/18-uhd-radio.md`); design note 42 §1–§2 (`plan/phase8/42-d9-production-fix.md`); `plan/phase8/bench-results.md:140` (P2: a DUC value given before the burst moved at the burst's start, about 19 ms early); bench 2026-10-28, probe P5 on X300 #2 with UBX: with a stale timed header the new value applied about 19 ms before its instant, without one it applied 25 µs after.
-- **Status:** Gone in note 47 stage 2 (2026-11-04): no timed transmit retune is issued (RM-21); the open-time flush (UR-22) stays and, since stage 4a, refuses Connect when it is not confirmed (the check guards an unobserved hazard: no acknowledgement has been missed in 90 opens and about 240 recovery flushes; measured at 1, 2 and 10 MS/s, one channel on both boards and two on #1, 2026-11-16; other rates INFERRED). The entry stays for its number.
 
 ### KL-13 Burst timing on the USRP
 - **Symptom:** a burst meant to start exactly where another ends is late (per its LatePolicy it is moved to the safe start, a few samples later (15 after a short burst at 1 MS/s), or dropped); after `Stop` the transmitter keeps sending for 10–12 ms; an underflow ends a one-shot burst and the rest is not sent, while a repeat pauses and resumes at a later period boundary, with silence in between, after every underflow or late drop until it is stopped; on a loaded host a burst can end with `TX_UNDERFLOW`.
@@ -215,13 +186,6 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Workaround:** retry the switch once the repeat sounds (a few milliseconds later); a repeat dropped at dispatch has to be started again. A switch booked well after the repeat's start is not affected.
 - **Evidence:** UR-38 (`design/18-uhd-radio.md`), RM-37 (`design/07-radio-model.md`); design note 49 §12.1 (N2 = (b1), owner); `e2a_b1_a_switch_behind_an_unstarted_finite_burst_is_refused`, `o1_uhd_t8_a_switch_whose_repeat_the_host_has_not_issued_is_refused_at_receipt` and `e2a_84_a_second_switch_on_a_switch_the_host_has_not_issued_is_refused`; MockRadio's acceptance by `mr_42_a_switch_in_a_step_that_jumped_over_the_repeat_s_start_is_accepted`.
 - **Status:** Ceiling (owner, 2026-11-10: a refusal the caller learns at once, rather than a switch accepted and dropped later).
-
-### KL-42 A switch read `applied` after a Stop although none of its waveform was sent
-- **Symptom:** a `Stop` read after an accepted repeat switch whose boundary `b` is before the Stop's bound `B` left the switch's `switches` row `applied`, yet no sample of the new waveform was sent. On the UHD Module its payload was cancelled with a `UR-26: cancelled by Stop` note. MockRadio had the same defect for a `b` between its payload cut for the Stop (MR-25) and `B`: the row said `applied` and none of the new waveform was radiated.
-- **When:** the Provider has not handed the sample at `b` when it reads the Stop: on UHD a host stall, or a `Stop` sent right after the switch; on MockRadio a Stop whose window edge is at or before `b`.
-- **Workaround:** none needed.
-- **Evidence:** UR-38 (`design/18-uhd-radio.md`), RM-37 (`design/07-radio-model.md`), MR-42 (`design/09-mock-radio.md`); `e2a_s11_a_stop_after_a_switch_whose_boundary_is_before_the_bound_cancels_it_and_its_payload`, `c2_s4_a_stop_before_the_boundary_send_cancels_the_switch`, `c2_mr_25_a_stop_settles_a_switch_by_the_payload_cut` and `c2_parity_a_stop_right_after_a_switch_cancels_it_alike`; design note 49 §5.4.5, the table row "Stop が b の操作の発行の前に来る".
-- **Status:** Gone in note 49 stage C2: a switch's outcome follows whether the sample at its boundary was sent (`applied` only when it was, `cancelled` when a Stop, a loss or an abandon came before it, `uncertain` when the send that carried it ended in an exception). The entry stays for its number.
 
 ### KL-44 A transmit stream ends after a failed recovery flush
 - **Symptom:** after an uncertain close the Module replaces the transmit streamer and sends a four-zero flush (T3) that it must see acknowledged before it sends payload. When three attempts in a row are not confirmed, or the device's time reads before an attempt's send keep failing for 2 s, the stream's clock ends for the Run: a `radio.COMMAND_REJECTED` of kind `tx_reopen` (`UR-22: the recovery flush was not confirmed after 3 attempts: <the last attempt's problem>`, or `UR-22: the recovery flush could not read the device time for 2s: flush time read failed: <the device's error>`), one of kind `tx_burst` for each held burst it cancels (`UR-22: cancelled because the TX streamer could not be reopened`), and one `tx_burst` for each later burst (`UR-25: its transmit clock ended before the burst could start`). Receive and the other streams go on. Each unconfirmed attempt writes a `tx_flush` row with its `attempt` number in `rejected` and no event.

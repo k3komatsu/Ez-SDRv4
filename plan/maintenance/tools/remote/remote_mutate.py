@@ -31,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 import time
 import uuid
 
@@ -145,11 +146,25 @@ def e2e_run(host, work):
                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
 
 
-# Relative cost of one row of a heavy test target, and of a target's first build on a shard. They are estimates and
-# only balance the shards: a wrong value costs wall time, never a verdict.
-HEAVY = {("ezsdr-radio-uhd", "None", "fake"): 1.2, ("ezsdr-radio-uhd", "None", "lib"): 0.35, ("ezsdr-server", "None", "protocol"): 1.5,
-         ("ezsdr-acceptance", "None", "parity"): 1.5, ("ezsdr-kernel", "None", "device_paced"): 0.8}
-ROW_COST, COLD_COST = 0.22, 40.0
+# Estimated warm seconds per row per target and cold first-build charge (interpolated from crate-level
+# timings in 2026-12-07-mutopt/neon-report.md §2.2 under CARGO_PROFILE_DEV_DEBUG=0, CARGO_BUILD_JOBS=2;
+# the 0.5 baseline multiplier and 20s cold charge are heuristics). Used only for shard balance, never verdicts.
+HEAVY = {
+    ("ezsdr-radio-uhd", "None", "fake"): 5.2,
+    ("ezsdr-radio-uhd", "None", "lib"): 2.3,
+    ("ezsdr-radio-uhd", "['uhd']", "lib"): 2.6,
+    ("ezsdr-server", "None", "protocol"): 3.7,
+    ("ezsdr-acceptance", "None", "parity"): 4.0,
+    ("ezsdr-kernel", "None", "device_paced"): 4.5,
+    ("ezsdr-kernel", "None", "coordinator"): 3.3,
+    ("ezsdr-kernel", "None", "spec_binding"): 3.3,
+    ("ezsdr-radio", "None", "staging"): 0.8,
+    ("ezsdr-radio", "None", "channels"): 0.8,
+    ("ezsdr-mock-radio", "None", "mock_radio"): 0.7,
+    ("ezsdr-mock-radio", "None", "mock_channel"): 0.7,
+    "python": 0.5,
+}
+ROW_COST, COLD_COST = 1.2, 20.0
 
 
 def pack_shards(records, slots):
@@ -161,7 +176,7 @@ def pack_shards(records, slots):
     for name, row in records:
         units.setdefault(baseline_key(row), []).append((name, row))
     shards, load, built = {slot: [] for slot in slots}, {slot: 0.0 for slot in slots}, {slot: set() for slot in slots}
-    cost = lambda rows: HEAVY.get(target_key(rows[0][1]), ROW_COST) * (1 + len(rows))  # the baseline counts as a row
+    cost = lambda rows: HEAVY.get(target_key(rows[0][1]), ROW_COST) * (len(rows) + 0.5)  # rows + one baseline run
     for rows in sorted(units.values(), key=lambda rows: -cost(rows)):
         t = target_key(rows[0][1])
         slot = min(slots, key=lambda slot: load[slot] + (0 if t in built[slot] else COLD_COST))
@@ -183,6 +198,20 @@ def self_test():
     many = [("m", row(f"R{i}", filter=f"f{i}", crate="big")) for i in range(60)]
     spread = pack_shards(many, slots)
     assert sorted(len(v) for v in spread.values()) == [20, 20, 20], f"self-test: a large target is split evenly: {spread}"
+    uhd_rows = [("m", row(f"U{i}", filter=f"u{i}", crate="ezsdr-radio-uhd", test_bin="lib", features=["uhd"])) for i in range(30)]
+    uhd_spread = pack_shards(uhd_rows, slots)
+    assert max(len(v) for v in uhd_spread.values()) <= 12, f"self-test: feature=uhd rows spread across shards: {uhd_spread}"
+    # Mixed-target calibration check: with calibrated HEAVY=2.6, 15 feature=uhd rows (40.3s) outweigh
+    # 6 fake rows (33.8s), so the smaller staging group (12.4s) lands with fake; if the uhd key missed
+    # and fell back to ROW_COST=1.2 (18.6s), fake would be heaviest and staging would land with uhd instead.
+    mixed = ([("m", row(f"F{i}", filter="f_big", crate="ezsdr-radio-uhd", test_bin="fake")) for i in range(6)]
+             + [("m", row(f"U{i}", filter="u_big", crate="ezsdr-radio-uhd", test_bin="lib", features=["uhd"])) for i in range(15)]
+             + [("m", row(f"P{i}", filter="p_big", crate="ezsdr-radio", test_bin="staging")) for i in range(15)])
+    assert target_key(mixed[6][1]) in HEAVY and target_key(mixed[0][1]) in HEAVY and "python" in HEAVY, "self-test: calibrated keys match target_key()"
+    mixed_packed = pack_shards(mixed, [("h", 0), ("h", 1)])
+    slot_for = lambda rid: next(sl for sl, items in mixed_packed.items() if any(i == rid for _, i in items))
+    assert slot_for("F0") != slot_for("U0"), f"self-test: heavy fake and feature=uhd groups land on separate shards: {mixed_packed}"
+    assert slot_for("P0") == slot_for("F0"), f"self-test: lighter staging group pairs with fake (smaller than calibrated uhd 40.3s): {mixed_packed}"
     assert pack_shards([], slots) == {slot: [] for slot in slots}, "self-test: no rows"
     print("remote_mutate.py self-test: ok")
     return 0
