@@ -11,7 +11,7 @@ The change is `git diff <base>` of the working tree plus untracked files. A row 
   (normal and dev dependencies, transitively, from `cargo metadata`);
 - it is a Python row and `python/` changed, or a crate the server is built from changed.
 A change to schemas/ counts as a change of ezsdr-kernel; a change to Cargo.toml, Cargo.lock,
-rust-toolchain*, mutate.py, anchor.py or remote_mutate.py selects every row. Documents
+rust-toolchain*, mutate.py, anchor.py, schema.py or remote_mutate.py selects every row. Documents
 (design/, plan/ outside the tools, *.md) select only rows that mutate them.
 The full lists still run before Sol's code review and at the gate. Standard library only.
 """
@@ -23,7 +23,7 @@ sys.dont_write_bytecode = True
 
 TOOLS = "plan/maintenance/tools/"
 EVERYTHING = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
-              TOOLS + "mutate.py", TOOLS + "anchor.py", TOOLS + "remote/remote_mutate.py")
+              TOOLS + "mutate.py", TOOLS + "anchor.py", TOOLS + "schema.py", TOOLS + "remote/remote_mutate.py")
 
 
 def git(*args):
@@ -99,6 +99,7 @@ def self_test():
     assert select(rows, old, {"python/ezsdr/s.py", "design/02.md"}, graph) == ["P", "D"]
     assert select(rows, {k: v for k, v in old.items() if k != "U"}, set(), graph) == ["U"]
     assert select(rows, old, {"Cargo.lock"}, graph) == ["K", "U", "A", "P", "D"]
+    assert select(rows, old, {TOOLS + "schema.py"}, graph) == ["K", "U", "A", "P", "D"]
     print("impact_rows self-test: ok")
 
 

@@ -58,10 +58,23 @@ the baseline key and the declaration to the row, so two rows that share a baseli
 carry an `EZSDR-TIMING:` marker is re-run alone (at most twice each) and the baseline is good when a re-run passes marker-free;
 its re-runs are counted in the `reruns` of the first row that uses it. A build runs with `CARGO_PROFILE_DEV_DEBUG=0` (no test reads debug info).
 
-`--self-test` checks the verdict table and the re-run rule on strings. `--e2e <scratch-dir>` runs the
-`infra_fixture_*` tests of `crates/ezsdr-radio-uhd/tests/infra_fixtures/` through the same `cargo_test()`
-and prints `EZSDR-E2E {...}` per case; run it through `remote_mutate.py --e2e`, in the mutation image.
-Standard library only.
+Mutant schemata (Stage 2, enabled by default; disable with `--no-schema` or `EZSDR_MUTATE_SCHEMA=0`):
+for each Rust `(crate, features, test_bin)` target with at least two switchable rows, `schema.py`
+combines eligible `.rs` rows into one compiled binary switched via `EZSDR_MUTANT=<id>` and restores
+the clean `.rs` files on disk before executing the built test binary directly. `kill: "bound"` rows,
+rows whose baseline carries `real_clock`, `equivalent` rows, and rows in `SOURCE_SCAN_BINS` (a time
+saver; restoring clean files and fallback also protect source scans) always run textually. Any schema
+row that yields `SURVIVED` or a non-`UNDECLARED` `ERROR` falls back to textual `run_one`, and all
+paths share the single verdict function `evaluate_row`. Mutants always run serially (`jobs = 1`).
+With `EZSDR_MUTATE_NOOP=1` (used by `remote_mutate.py --noop-schema`), every row is tested with
+`new := old` (`new2 := old2`) and emits a free-text `EZSDR-SCHEMA-PHASE {...}` line before fallback
+to prove zero schema-induced false kills at full load.
+
+`--self-test` checks the verdict table, the re-run rule, direct-binary normalization, and schema
+fallback on strings. `--e2e <scratch-dir>` runs the `infra_fixture_*` tests of
+`crates/ezsdr-radio-uhd/tests/infra_fixtures/` through `cargo_test()` (plus a direct-binary parity
+check) and prints `EZSDR-E2E {...}` per case; run it through `remote_mutate.py --e2e`, in the
+mutation image. Standard library only.
 """
 import contextlib
 import io
@@ -75,6 +88,7 @@ import sys
 sys.dont_write_bytecode = True
 import tempfile
 import anchor
+import schema
 
 IGNORED = {".git", "target", "v3", "tmp", ".cargo", "ezsdr-runs", ".claude"}
 MARKER = ".ezsdr-mutation-scratch"
@@ -151,6 +165,75 @@ def test_command(mutation):
     target = ["--lib"] if mutation["test_bin"] == "lib" else ["--test", mutation["test_bin"]]
     features = ["--features", ",".join(mutation["features"])] if mutation.get("features") else []
     return ["cargo", "+stable", "test", "-q", "-p", mutation["crate"], *features, *target, mutation["filter"]]
+
+
+def _schema_build_command(mutation):
+    target = ["--lib"] if mutation["test_bin"] == "lib" else ["--test", mutation["test_bin"]]
+    features = ["--features", ",".join(mutation["features"])] if mutation.get("features") else []
+    return ["cargo", "+stable", "test", "-p", mutation["crate"], *features, *target, "--no-run", "--message-format=json"]
+
+
+def parse_build_json(output, crate, test_bin):
+    """Extract `(exe_path, error_spans, rendered_errors)` from `cargo test --no-run --message-format=json`."""
+    exe, error_spans, rendered = None, [], []
+    want_lib, lib_name = test_bin == "lib", crate.replace("-", "_")
+    for line in output.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        reason = msg.get("reason")
+        if reason == "compiler-artifact" and msg.get("executable") and msg.get("profile", {}).get("test"):
+            target = msg.get("target", {})
+            kinds = target.get("kind", [])
+            if (want_lib and "lib" in kinds and target.get("name") == lib_name) or (not want_lib and "test" in kinds and target.get("name") == test_bin):
+                exe = msg["executable"]
+        elif reason == "compiler-message":
+            m = msg.get("message", {})
+            if m.get("level") == "error":
+                if m.get("rendered"):
+                    rendered.append(m["rendered"])
+                for sp in m.get("spans", []):
+                    error_spans.append((sp.get("file_name", ""), sp.get("line_start", 0), sp.get("line_end", 0)))
+    return exe, error_spans, "".join(rendered)
+
+
+def build_test_exe(scratch, env, mutation):
+    """Compile a Rust test target once and return `(exe_path, Ran, error_spans)` (`exe_path` is None on failure/timeout)."""
+    build = timed(_schema_build_command(mutation), scratch, env, BUILD_TIMEOUT, "build")
+    if build.timeout:
+        return None, build, []
+    exe, error_spans, rendered = parse_build_json(build.output, mutation["crate"], mutation["test_bin"])
+    if build.returncode != 0:
+        return None, Ran(build.returncode, rendered + "\n" + build.output), error_spans
+    return exe, build, error_spans
+
+
+def format_exe_result(exe, returncode, output, mutation):
+    """Normalize a direct test-binary result so `verdict()`, `failed_tests()` and `rerunnable()` see cargo's exact contract."""
+    if returncode < 0:
+        output += f"\nerror: test failed\n  process didn't exit successfully: `{exe}` (signal: {-returncode})\n"
+        return Ran(101, output)
+    if returncode != 0 and "test result: FAILED" in output:
+        target_flag = "--lib" if mutation["test_bin"] == "lib" else f"--test {mutation['test_bin']}"
+        if output and not output.endswith("\n"):
+            output += "\n"
+        output += f"error: test failed, to rerun pass `-p {mutation['crate']} {target_flag}`\n"
+    return Ran(returncode, output)
+
+
+def run_test_exe(exe, scratch, env, mutation, show_output=False):
+    """Run an already-built Rust test binary directly (used by mutant schemata after clean `.rs` files are restored)."""
+    flags = (["--exact", "--test-threads=1"] if mutation.get("exact") else []) + (["--show-output"] if show_output else [])
+    filt = [mutation["filter"]] if mutation.get("filter") else []
+    command = [exe, "-q", *filt, *flags]
+    crate_dir = os.path.join(scratch, "crates", mutation["crate"])
+    cwd = crate_dir if os.path.isdir(crate_dir) else scratch
+    run_env = dict(env, CARGO_MANIFEST_DIR=cwd)
+    ran = timed(command, cwd, run_env, TEST_TIMEOUT, "test")
+    return ran if ran.timeout else format_exe_result(exe, ran.returncode, ran.output, mutation)
 
 
 def cargo_test(scratch, env, mutation, show_output=False):
@@ -296,8 +379,75 @@ BASELINES = {}  # key -> [good, real_clock, re-runs not yet counted in a row]
 ORIGINALS = {}
 
 
-def exact_rerun(scratch, env, features=None):
+def exact_rerun(scratch, env, features=None, exe=None):
+    if exe is not None:
+        return lambda package, binary, path: run_test_exe(
+            exe, scratch, env, {"crate": package, "test_bin": binary, "filter": path, "exact": True, "features": features}
+        )
     return lambda package, binary, path: cargo_test(scratch, env, {"crate": package, "test_bin": binary, "filter": path, "exact": True, "features": features})
+
+
+# Time-saver only: these test binaries primarily scan `.rs` files on disk (restoring clean files and SURVIVED fallback
+# already protect verdicts, so skipping schemata here avoids wasted builds).
+SOURCE_SCAN_BINS = {"governance", "kernel_surface"}
+# Test functions that compile-time `include_str!` a `.rs` file: restoring clean files on disk after build
+# cannot undo a compile-time `include_str!` baked into the schema binary, so route any row whose filter
+# substring-matches one of these tests on the same `(crate, test_bin)` target textually up front.
+SOURCE_SCAN_TESTS = {
+    ("ezsdr-radio-uhd", "lib"): (
+        "uhd::ffi_tests::uhd_every_uhd_return_code_is_classified_by_check_with",
+        "uhd::replay_tests::rp2_u03_the_guard_is_in_every_function",
+        "uhd::replay_tests::rp2_u05_the_header_and_the_declarations_agree",
+        "uhd::replay_tests::rp2_u06_free_is_once_and_zeroes_the_handle",
+    ),
+    ("ezsdr-radio-uhd", "uhd_api"): ("ur_03_the_declared_pps_functions_match_the_installed_header",),
+    ("ezsdr-acceptance", "example_server"): ("f3_6_the_example_binary_has_the_failstop_of_the_shipped_one",),
+    ("ezsdr-acceptance", "v58"): ("v58_10_experiments_name_no_mock_type",),
+}
+SCHEMA_MAX_RETRIES = 3
+
+
+def _hits_source_scan(mutation):
+    """True when `mutation` runs a source-scanning test binary or a filter substring-matching an `include_str!` test."""
+    if mutation.get("test_bin") in SOURCE_SCAN_BINS:
+        return True
+    tests = SOURCE_SCAN_TESTS.get((mutation.get("crate"), mutation.get("test_bin")), ())
+    flt = mutation.get("filter", "")
+    return any(flt in name for name in tests)
+
+
+def schema_enabled(env):
+    return env.get("EZSDR_MUTATE_SCHEMA", "1") != "0"
+
+
+def noop_mode(env):
+    return env.get("EZSDR_MUTATE_NOOP", "0") == "1"
+
+
+def attribute_schema_errors(error_spans, file_ranges):
+    """Map `rustc` error `(file_name, line_start, line_end)` spans back to offending schema mutant IDs."""
+    bad = set()
+    for fn, l1, l2 in error_spans:
+        for rel_file, ranges in file_ranges.items():
+            if fn == rel_file or fn.endswith("/" + rel_file):
+                for mid, (a, b) in ranges.items():
+                    if a <= l2 and l1 <= b:
+                        bad.add(mid)
+    return bad
+
+
+def evaluate_row(mutation, entry, ran, rerun_fn, consume_baseline=True):
+    """The ONE verdict function shared by textual Rust, schema Rust and Python rows.
+    Returns `(outcome, real_clock, reruns, why, declared)`. Consumes `entry[2]` (pending baseline re-runs)
+    only when `consume_baseline` is True, so a schema fallback preserves baseline re-runs for the final verdict."""
+    declared = mutation.get("kill") == "bound"
+    _ok, real_clock, baseline_reruns = entry
+    if consume_baseline:
+        entry[2] = 0
+    outcome, reruns, reason = judge(ran, declared, rerun_fn)
+    if real_clock and not declared and outcome in ("killed", "SURVIVED"):
+        outcome, reason = "ERROR", UNDECLARED
+    return outcome, real_clock, (baseline_reruns if consume_baseline else 0) + reruns, reason, declared
 
 
 def check_row(mutation):
@@ -320,33 +470,41 @@ def baseline_key(mutation):
     return mutation["python"] if "python" in mutation else (*target_key(mutation), mutation["filter"])
 
 
-def baseline(scratch, env, mutation):
-    """The row's baseline, `[good, real_clock, pending re-runs]`, run once per key. It goes through `judge` like a mutated run
-    (a timing-marked baseline is re-run alone); `run_one` adds its pending re-runs to the first row that uses it."""
+def _read_original(scratch, rel_file):
+    if rel_file not in ORIGINALS:
+        ORIGINALS[rel_file] = open(os.path.join(scratch, rel_file), encoding="utf-8").read()
+    return ORIGINALS[rel_file]
+
+
+def baseline(scratch, env, mutation, runner=None, rerun_exe=None, cache=None):
+    """The row's baseline, `[good, real_clock, pending re-runs]`, run once per key in `cache` (default `BASELINES`).
+    It goes through `judge` like a mutated run (a timing-marked baseline is re-run alone); `evaluate_row` adds its
+    pending re-runs to the first final row that uses it. Schemata pass a separate per-target `cache` so textual
+    fallback rows (including `kill: bound` and `real_clock`) always establish an uninstrumented baseline in `BASELINES`."""
+    store = BASELINES if cache is None else cache
     features = mutation.get("features")
     key = baseline_key(mutation)
-    if key not in BASELINES:
-        ran = cargo_test(scratch, dict(env, EZSDR_REAL_CLOCK_PROBE="1"), mutation, show_output=True)
-        outcome, reruns, _ = judge(ran, False, exact_rerun(scratch, env, features))
-        BASELINES[key] = [outcome == "SURVIVED" and (reruns > 0 or ran_tests(ran.output)), REAL_CLOCK in ran.output, reruns]
-    return BASELINES[key]
+    if key not in store:
+        run_fn = runner or cargo_test
+        ran = run_fn(scratch, dict(env, EZSDR_REAL_CLOCK_PROBE="1"), mutation, show_output=True)
+        outcome, reruns, _ = judge(ran, False, exact_rerun(scratch, env, features, exe=rerun_exe))
+        store[key] = [outcome == "SURVIVED" and (reruns > 0 or ran_tests(ran.output)), REAL_CLOCK in ran.output, reruns]
+    return store[key]
 
 
 def run_one(scratch, env, mutation):
-    """The one verdict function of a row, `(outcome, real_clock, reruns, why, declared)` (`declared`: it says `"kill": "bound"`):
-    its baseline (cached; `run_rows` has run it already), the mutated run, `judge`, the real-clock rule."""
+    """Textual verdict of a row, `(outcome, real_clock, reruns, why, declared)` (`declared`: it says `"kill": "bound"`):
+    its baseline (cached; `run_rows` has run it already), the mutated run, `evaluate_row`."""
     if bad := check_row(mutation):
         return bad, False, 0, "", False
     declared = mutation.get("kill") == "bound"
     entry = baseline(scratch, env, mutation)
     ok, real_clock, baseline_reruns = entry
-    entry[2] = 0
     if not ok:
+        entry[2] = 0
         return "BASELINE FAILED", real_clock, baseline_reruns, "", declared
     path = os.path.join(scratch, mutation["file"])
-    if mutation["file"] not in ORIGINALS:
-        ORIGINALS[mutation["file"]] = open(path, encoding="utf-8").read()
-    original = ORIGINALS[mutation["file"]]
+    original = _read_original(scratch, mutation["file"])
     try:
         mutated = anchor.apply(original, mutation)
     except anchor.AnchorError as error:
@@ -354,27 +512,189 @@ def run_one(scratch, env, mutation):
     open(path, "w", encoding="utf-8").write(mutated)
     try:
         ran = cargo_test(scratch, env, mutation)
-        outcome, reruns, reason = judge(ran, declared, exact_rerun(scratch, env, mutation.get("features")))
-        if real_clock and not declared and outcome in ("killed", "SURVIVED"):
-            outcome, reason = "ERROR", UNDECLARED
-        return outcome, real_clock, baseline_reruns + reruns, reason, declared
+        return evaluate_row(mutation, entry, ran, exact_rerun(scratch, env, mutation.get("features")), consume_baseline=True)
     finally:
         open(path, "w", encoding="utf-8").write(original)
 
 
+def _emit_excluded(item, reason):
+    print("EZSDR-SCHEMA-EXCLUDED " + json.dumps({"id": item["mutation"].get("id", ""), "reason": reason}),
+          file=item.get("out", sys.stdout), flush=True)
+
+
+def _run_schema_target(scratch, env, group, emit):
+    """Compile switchable `.rs` rows of one Rust target into one binary switched via `EZSDR_MUTANT` (serially, jobs=1).
+    `kill: "bound"`, `real_clock`, `equivalent`, `SOURCE_SCAN_BINS`, non-`.rs`, bad-anchor, unswitchable, rustc-excluded,
+    failed-baseline, and `SURVIVED`/non-`UNDECLARED` `ERROR` rows fall back to textual `run_one` (returned as a list).
+    Switch-0 baselines live in a per-target `schema_baselines` cache separate from `BASELINES`; any executed reruns
+    (baseline or mutant) are transferred via `item["prior_reruns"]` on fallback so no rerun is ever dropped or double-counted."""
+    is_noop = noop_mode(env)
+    if not group or "python" in group[0]["mutation"] or group[0]["mutation"]["test_bin"] in SOURCE_SCAN_BINS:
+        if is_noop:
+            reason = "source_scan" if (group and group[0]["mutation"].get("test_bin") in SOURCE_SCAN_BINS) else "ineligible"
+            for item in group:
+                _emit_excluded(item, reason)
+        return list(group)
+
+    candidates, fallback = [], []
+    for item in group:
+        m = item["mutation"]
+        if _hits_source_scan(m):
+            if is_noop:
+                _emit_excluded(item, "source_scan")
+            fallback.append(item)
+            continue
+        if check_row(m) or not m["file"].endswith(".rs") or "equivalent" in m or m.get("kill") == "bound":
+            if is_noop:
+                _emit_excluded(item, "ineligible")
+            fallback.append(item)
+            continue
+        try:
+            anchor.apply(_read_original(scratch, m["file"]), m)
+        except anchor.AnchorError:
+            if is_noop:
+                _emit_excluded(item, "ineligible")
+            fallback.append(item)
+            continue
+        candidates.append(item)
+
+    if len(candidates) < 2:
+        if is_noop:
+            for item in candidates:
+                _emit_excluded(item, "too_few_candidates")
+        return list(group)
+
+    id_to_item, by_file = {}, {}
+    for mid, item in enumerate(candidates, 1):
+        id_to_item[mid] = item
+        by_file.setdefault(item["mutation"]["file"], []).append((mid, item["mutation"]))
+
+    excluded, included, exe = set(), set(), None
+    stop_reason = "build_failed"
+    sample_mut = candidates[0]["mutation"]
+    for _ in range(SCHEMA_MAX_RETRIES):
+        file_ranges, included, modified_files = {}, set(), []
+        try:
+            for rel_file, fitems in by_file.items():
+                active = [(mid, m) for mid, m in fitems if mid not in excluded]
+                if not active:
+                    continue
+                new_text, inc, lranges = schema.build_file_schema(_read_original(scratch, rel_file), active)
+                if inc:
+                    included |= inc
+                    file_ranges[rel_file] = lranges
+                    modified_files.append(rel_file)
+                    with open(os.path.join(scratch, rel_file), "w", encoding="utf-8") as f:
+                        f.write(new_text)
+            if len(included) < 2:
+                exe = None
+                stop_reason = "too_few_candidates"
+                break
+            exe, build, error_spans = build_test_exe(scratch, env, sample_mut)
+        finally:
+            # Restore clean `.rs` files on disk BEFORE running tests (protects source-scanning tests and scratch cleanliness).
+            for rel_file in modified_files:
+                with open(os.path.join(scratch, rel_file), "w", encoding="utf-8") as f:
+                    f.write(ORIGINALS[rel_file])
+
+        if exe and not build.timeout and build.returncode == 0:
+            stop_reason = ""
+            break
+        bad = attribute_schema_errors(error_spans, file_ranges)
+        if not bad:
+            exe = None
+            stop_reason = "build_failed"
+            break
+        excluded |= bad
+        exe = None
+
+    if not exe or not included:
+        if is_noop:
+            for mid, item in id_to_item.items():
+                if mid in excluded:
+                    _emit_excluded(item, "rustc_excluded")
+                elif mid not in included:
+                    _emit_excluded(item, "unswitchable")
+                else:
+                    _emit_excluded(item, stop_reason or "build_failed")
+        return list(group)
+
+    for mid, item in id_to_item.items():
+        if mid not in included:
+            if is_noop:
+                _emit_excluded(item, "rustc_excluded" if mid in excluded else "unswitchable")
+            fallback.append(item)
+
+    # Run switch-off baselines (EZSDR_MUTANT=0) serially on the schema binary in a separate `schema_baselines`
+    # cache so textual fallback always establishes an uninstrumented baseline in `BASELINES` (and shared failing
+    # schema baselines run once per key, never repeated per row).
+    schema_baselines = {}
+    base_env = dict(env, EZSDR_MUTANT="0")
+    exe_runner = lambda sc, e, mut, show_output=False: run_test_exe(exe, sc, e, mut, show_output=show_output)
+    for mid in sorted(included):
+        baseline(scratch, base_env, id_to_item[mid]["mutation"], runner=exe_runner, rerun_exe=exe, cache=schema_baselines)
+
+    for mid in sorted(included):
+        item = id_to_item[mid]
+        m = item["mutation"]
+        k = baseline_key(m)
+        entry = schema_baselines.get(k)
+        # Opus M1: failed switch-0 baseline or real-clock baseline always goes to textual fallback on an uninstrumented binary.
+        if entry is None or not entry[0] or entry[1]:
+            if entry is not None and entry[2]:
+                item["prior_reruns"] = item.get("prior_reruns", 0) + entry[2]
+                entry[2] = 0
+            if is_noop:
+                _emit_excluded(item, "real_clock" if (entry is not None and entry[1]) else "failed_schema_baseline")
+            fallback.append(item)
+            continue
+        mut_env = dict(env, EZSDR_MUTANT=str(mid))
+        ran = run_test_exe(exe, scratch, mut_env, m)
+        outcome, real_clock, mut_reruns, reason, declared = evaluate_row(
+            m, entry, ran, exact_rerun(scratch, mut_env, m.get("features"), exe=exe), consume_baseline=False
+        )
+        if is_noop:
+            # Free-text diagnostic line for `--noop-schema` (never alters `EZSDR-ROW` fields).
+            print("EZSDR-SCHEMA-PHASE " + json.dumps({"id": m.get("id", ""), "outcome": outcome, "why": reason}), file=item.get("out", sys.stdout), flush=True)
+            b_reruns = entry[2]
+            entry[2] = 0
+            if outcome == "SURVIVED":
+                emit(item, (outcome, real_clock, b_reruns + mut_reruns, reason, declared))
+            else:
+                item["prior_reruns"] = item.get("prior_reruns", 0) + b_reruns + mut_reruns
+                fallback.append(item)
+            continue
+        # Only a clean kill (or UNDECLARED) is final from schemata; SURVIVED or other ERROR falls back to textual `run_one`.
+        if outcome == "killed" or (outcome == "ERROR" and reason == UNDECLARED):
+            b_reruns = entry[2]
+            entry[2] = 0
+            emit(item, (outcome, real_clock, b_reruns + mut_reruns, reason, declared))
+        else:
+            b_reruns = entry[2]
+            entry[2] = 0
+            item["prior_reruns"] = item.get("prior_reruns", 0) + b_reruns + mut_reruns
+            fallback.append(item)
+    return fallback
+
+
 def run_rows(scratch, env, items, emit):
-    """Runs `items` (`{"mutation": row, ...}`) through `run_one`, calling `emit(item, result)` for each. Grouped by `target_key`:
-    a group's baselines first, while its tree is unmutated (a restored file is newer than its build, so a baseline run after a
-    mutant would rebuild), then its rows by file."""
+    """Runs `items` (`{"mutation": row, ...}`) grouped by `target_key`. When schemata are enabled, switchable Rust
+    rows of each target compile once and run serially via `EZSDR_MUTANT`; all other rows (and any schema fallbacks,
+    including in `--noop-schema` mode) run textually through `run_one` with uninstrumented baselines first."""
     groups = {}
     for item in items:
         groups.setdefault(target_key(item["mutation"]), []).append(item)
+    use_schema = schema_enabled(env)
     for group in groups.values():
-        for item in group:
+        textual = _run_schema_target(scratch, env, group, emit) if use_schema else list(group)
+        if not textual:
+            continue
+        for item in textual:
             if not check_row(item["mutation"]):
                 baseline(scratch, env, item["mutation"])
-        for item in sorted(group, key=lambda item: item["mutation"].get("file", "")):
-            emit(item, run_one(scratch, env, item["mutation"]))
+        for item in sorted(textual, key=lambda item: item["mutation"].get("file", "")):
+            outcome, real_clock, reruns, reason, declared = run_one(scratch, env, item["mutation"])
+            emit(item, (outcome, real_clock, reruns + item.get("prior_reruns", 0), reason, declared))
 
 
 # The end-to-end cases (note 51 §6.4): fixture, extra environment, whether the row declares `"kill": "bound"`,
@@ -440,6 +760,22 @@ def e2e(scratch_arg):
             result = e2e_case(scratch, env, case, state)
             print("EZSDR-E2E " + json.dumps(result), flush=True)
             failures += not result["ok"]
+        # Also verify direct test-binary execution (`build_test_exe` + `run_test_exe`) on representative E2E fixtures
+        # (assert failure, signal with marker, signal without marker, timing rerun) without altering EZSDR-E2E lines.
+        exe, build, _ = build_test_exe(scratch, env, {"crate": "ezsdr-radio-uhd", "test_bin": "fake", "filter": ""})
+        if not exe or build.timeout or build.returncode != 0:
+            print("direct-exe e2e build failed", flush=True)
+            return 1
+        for cid in ("1-assert-failure", "2-stopped-clock", "5-abort-without-marker", "T1-timing-always"):
+            case = next(c for c in E2E if c["id"] == cid)
+            mut = {"crate": "ezsdr-radio-uhd", "test_bin": "fake", "filter": f"infra_fixture_{case['fixture']}"}
+            cenv = dict(env, EZSDR_INFRA_FIXTURE=case["fixture"], **{k: v.format(state=state) for k, v in case["env"].items()})
+            ran = run_test_exe(exe, scratch, cenv, mut)
+            outcome, reruns, _ = judge(ran, case["bound"], exact_rerun(scratch, cenv, exe=exe))
+            _, ok = e2e_seen(case, ran, outcome, reruns)
+            if not ok:
+                print(f"direct-exe e2e mismatch on {cid}: got {outcome} (reruns={reruns}), want {case['expect']}", flush=True)
+                failures += 1
     return 1 if failures else 0
 
 
@@ -672,6 +1008,150 @@ def self_test():
     assert not e2e_seen(dict(cell, has=[r"never printed"]), shown, "ERROR", 0)[1] and not e2e_seen(cell, shown, "killed", 0)[1] and not e2e_seen(dict(cell, markers=0), shown, "ERROR", 0)[1], "self-test: `has`, the outcome and the counts still decide"
     fixtures = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "crates", "ezsdr-radio-uhd", "tests", "infra_fixtures", "mod.rs"), encoding="utf-8").read()
     assert all(f"fn infra_fixture_{case['fixture']}()" in fixtures for case in E2E), "self-test: every e2e case names a fixture test"
+
+    # Stage 2 self-tests: direct binary normalization, rustc error attribution, schema path + fallback preserving
+    # baseline re-runs (Opus M3), and routing `kill: bound` / `real_clock` rows to textual fallback (Opus M1).
+    assert schema.self_test() == 0
+    sig_ran = format_exe_result("/tmp/fake", -6, "EZSDR-INFRA: a: b\n", {"crate": "p", "test_bin": "b"})
+    assert verdict(sig_ran, False) == "ERROR" and verdict(sig_ran, True) == "killed (bound)" and SIGNAL in sig_ran.output, "self-test: direct-exe signal normalization"
+    fail_ran = format_exe_result("/tmp/fake", 101, tm("t::a") + "test t::a ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n", {"crate": "p", "test_bin": "b"})
+    assert rerunnable(fail_ran.output) == [("p", "b", "t::a")], "self-test: direct-exe failure footer feeds rerunnable()"
+    assert parse_build_json(
+        json.dumps({"reason": "compiler-artifact", "executable": "/x/lib", "profile": {"test": True}, "target": {"kind": ["lib"], "name": "ezsdr_foo"}}) + "\n"
+        + json.dumps({"reason": "compiler-artifact", "executable": "/x/t", "profile": {"test": True}, "target": {"kind": ["test"], "name": "fake"}}) + "\n",
+        "ezsdr-foo", "lib",
+    )[0] == "/x/lib", "self-test: parse_build_json selects exact lib target"
+    assert attribute_schema_errors([("crates/a/src/lib.rs", 12, 12)], {"crates/a/src/lib.rs": {1: (10, 15), 2: (20, 25)}}) == {1}, "self-test: schema error span attribution"
+    assert _hits_source_scan({"crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "rp2_u"}) is True, "self-test: substring filter hits include_str! test"
+    assert _hits_source_scan({"crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "uhd::replay_tests::rp2_u"}) is True, "self-test: module-qualified filter hits include_str! test"
+    assert _hits_source_scan({"crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "uhd::ffi_tests::uhd_every"}) is True, "self-test: module-qualified ffi_tests filter hits include_str! test"
+    assert _hits_source_scan({"crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "uhd_every_uhd_return_code_is_classified_by_check_with"}) is True
+    assert _hits_source_scan({"crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "unrelated_test"}) is False
+    assert _hits_source_scan({"crate": "ezsdr-radio-uhd", "test_bin": "fake", "filter": "rp2_u"}) is False, "self-test: source-scan match is scoped to (crate, test_bin)"
+
+    # Drive `_run_schema_target` + `run_rows` end-to-end with stubbed `build_test_exe`, `run_test_exe`, and `cargo_test`:
+    # - row S1: killed in schema (never falls back to textual)
+    # - row S2: timing-rerun baseline + SURVIVED in schema -> textual fallback preserves the 1 schema baseline rerun (Opus M3)
+    # - row B1 (`kill: bound`, sharing filter `t_s1` with S1): excluded up front, MUST establish its own uninstrumented textual baseline (Minor 2)
+    # - row R1 (`real_clock` baseline): routed to textual fallback, establishes uninstrumented textual baseline (Opus M1 + Minor 2)
+    # - row M1: schema mutant hits 1 timing rerun, passes (`SURVIVED`), falls back to textual kill -> MUST preserve rerun=1 (Minor 1)
+    # - rows F1, F2: share a failing switch-0 baseline that runs 2 timing reruns -> schema baseline runs ONCE (not twice!),
+    #   both fall back to textual where baseline passes, and F1 carries reruns=2, F2 carries reruns=0 (Minor 1)
+    # - row E1: triggers rustc error span on build attempt 1 -> excluded & rebuilt on attempt 2, runs textually (Note 1)
+    global build_test_exe, run_test_exe
+    real_build_exe, real_run_exe = build_test_exe, run_test_exe
+    schema_runs, textual_runs, build_attempts = [], [], []
+    src_rs = (
+        "fn f(a: i32) -> i32 {\n"
+        "    let mut r: i32 = 0;\n"
+        "    r += a + 1;\n"
+        "    r += a + 2;\n"
+        "    r += a + 3;\n"
+        "    r += a + 4;\n"
+        "    r += a + 5;\n"
+        "    r += a + 6;\n"
+        "    r += a + 7;\n"
+        "    r += a + 8;\n"
+        "    r\n"
+        "}\n"
+    )
+    try:
+        with tempfile.TemporaryDirectory() as dir_:
+            open(os.path.join(dir_, "m.rs"), "w").write(src_rs)
+            def fake_build(sc, e, mut):
+                txt = open(os.path.join(sc, "m.rs")).read()
+                assert "EZSDR_MUTANT" in txt
+                build_attempts.append("a - 8" in txt)
+                if len(build_attempts) == 1:
+                    # Point compiler error directly at the line containing E1 (`a - 8`)
+                    err_line = next(i for i, l in enumerate(txt.splitlines(), 1) if "a - 8" in l)
+                    return None, Ran(101, "error"), [("m.rs", err_line, err_line)]
+                assert "a - 8" not in txt, "self-test: excluded E1 must be absent on rebuild"
+                return "/tmp/fake-exe", Ran(0, ""), []
+            def fake_run_exe(exe, sc, e, mut, show_output=False):
+                # Clean `.rs` file must already be restored before running tests!
+                assert open(os.path.join(sc, "m.rs")).read() == src_rs
+                mid = e.get("EZSDR_MUTANT")
+                schema_runs.append((mid, mut["filter"], "EZSDR_REAL_CLOCK_PROBE" in e, bool(mut.get("exact"))))
+                if "EZSDR_REAL_CLOCK_PROBE" in e:
+                    if mut["filter"] == "t_s2":
+                        return Ran(101, one)
+                    if mut["filter"] == "t_fail":
+                        return Ran(101, tm("t::fail_b") + fails("t::fail_b"))
+                    if mut["filter"] == "t_r1":
+                        return Ran(0, marked)
+                    return Ran(0, ok)
+                if mut.get("exact"):
+                    if mid == "0" and mut["filter"] == "t::fail_b":
+                        return Ran(101, tm("t::fail_b") + fails("t::fail_b"))  # fails both timing reruns -> failed schema baseline with reruns=2
+                    return Ran(0, ok)  # t_s2 baseline rerun or t_m1 mutant rerun passes
+                if mut["filter"] == "t_s1":
+                    return Ran(101, fails("t::a"))  # killed in schema
+                if mut["filter"] == "t_s2":
+                    return Ran(0, ok)  # SURVIVED in schema -> falls back to textual
+                if mut["filter"] == "t_m1":
+                    return Ran(101, one)  # timing-marked failure -> exact rerun passes -> SURVIVED -> textual fallback
+                raise AssertionError(f"unexpected schema run for {mut['filter']}")
+            def fake_textual(sc, e, mut, show_output=False):
+                textual_runs.append((mut["filter"], "EZSDR_REAL_CLOCK_PROBE" in e))
+                if "EZSDR_REAL_CLOCK_PROBE" in e:
+                    if mut["filter"] == "t_r1":
+                        return Ran(0, marked)
+                    return Ran(0, ok)
+                return Ran(101, fails("t::a"))
+            build_test_exe, run_test_exe, cargo_test = fake_build, fake_run_exe, fake_textual
+            srows = [
+                {"id": "S1", "name": "s1", "crate": "p", "test_bin": "b", "filter": "t_s1", "file": "m.rs", "old": "a + 1", "new": "a - 1"},
+                {"id": "S2", "name": "s2", "crate": "p", "test_bin": "b", "filter": "t_s2", "file": "m.rs", "old": "a + 2", "new": "a - 2"},
+                {"id": "B1", "name": "b1", "crate": "p", "test_bin": "b", "filter": "t_s1", "file": "m.rs", "old": "a + 3", "new": "a - 3", "kill": "bound"},
+                {"id": "R1", "name": "r1", "crate": "p", "test_bin": "b", "filter": "t_r1", "file": "m.rs", "old": "a + 4", "new": "a - 4"},
+                {"id": "M1", "name": "m1", "crate": "p", "test_bin": "b", "filter": "t_m1", "file": "m.rs", "old": "a + 5", "new": "a - 5"},
+                {"id": "F1", "name": "f1", "crate": "p", "test_bin": "b", "filter": "t_fail", "file": "m.rs", "old": "a + 6", "new": "a - 6"},
+                {"id": "F2", "name": "f2", "crate": "p", "test_bin": "b", "filter": "t_fail", "file": "m.rs", "old": "a + 7", "new": "a - 7"},
+                {"id": "E1", "name": "e1", "crate": "p", "test_bin": "b", "filter": "t_e1", "file": "m.rs", "old": "a + 8", "new": "a - 8"},
+            ]
+            out_res = {}
+            BASELINES.clear(), ORIGINALS.clear()
+            run_rows(dir_, {"EZSDR_MUTATE_SCHEMA": "1"}, [{"mutation": r} for r in srows], lambda it, res: out_res.__setitem__(it["mutation"]["id"], res))
+            assert build_attempts == [True, False], f"self-test: rustc error excluded E1 and rebuilt: {build_attempts}"
+            assert out_res["S1"] == ("killed", False, 0, "", False), f"self-test: S1 killed in schema: {out_res['S1']}"
+            assert out_res["S2"] == ("killed", False, 1, "", False), f"self-test: S2 fallback preserved schema baseline rerun: {out_res['S2']}"
+            assert out_res["B1"] == ("killed", False, 0, "", True), f"self-test: B1 bound row ran textually: {out_res['B1']}"
+            assert out_res["R1"] == ("ERROR", True, 0, UNDECLARED, False), f"self-test: R1 real_clock row ran textually: {out_res['R1']}"
+            assert out_res["M1"] == ("killed", False, 1, "", False), f"self-test: M1 fallback preserved schema mutant timing rerun: {out_res['M1']}"
+            assert out_res["F1"] == ("killed", False, RERUNS, "", False) and out_res["F2"] == ("killed", False, 0, "", False), f"self-test: shared failed schema baseline reruns conserved: {out_res['F1']}, {out_res['F2']}"
+            assert out_res["E1"] == ("killed", False, 0, "", False), f"self-test: E1 rustc-excluded fell back to textual: {out_res['E1']}"
+            # Minor 2: B1 (sharing filter `t_s1` with S1) and R1 MUST each run an uninstrumented textual baseline.
+            assert ("t_s1", True) in textual_runs and ("t_r1", True) in textual_runs, f"self-test: textual rows use uninstrumented baselines: {textual_runs}"
+            # Minor 1: shared failing schema baseline `t_fail` ran its probe ONCE, not twice.
+            assert sum(1 for mid, f, probe, _ in schema_runs if mid == "0" and f == "t_fail" and probe) == 1, f"self-test: failing schema baseline not repeated: {schema_runs}"
+            assert all(not (mid != "0" and f == "t_r1") for mid, f, _, _ in schema_runs), f"self-test: real_clock mutant never ran on schema exe: {schema_runs}"
+            assert ("t_s1", False) in textual_runs and sum(1 for f, probe in textual_runs if f == "t_s1" and not probe) == 1, f"self-test: only B1 ran textually on t_s1: {textual_runs}"
+
+            # Major 2: `--noop-schema` runs textual fallback for excluded rows and accounts for every candidate with SURVIVED.
+            noop_stream = io.StringIO()
+            noop_list = os.path.join(dir_, "noop.json")
+            open(os.path.join(dir_, "m2.rs"), "w").write("const K: i32 = 1;\nfn g(a: i32) -> i32 {\n    let mut r: i32 = a;\n    r += 1;\n    r += 2;\n    r\n}\n")
+            json.dump([
+                {"id": "N1", "name": "n1", "crate": "p", "test_bin": "b", "filter": "t1", "file": "m2.rs", "old": "r += 1;", "new": "r += 10;"},
+                {"id": "N2", "name": "n2", "crate": "p", "test_bin": "b", "filter": "t2", "file": "m2.rs", "old": "r += 2;", "new": "r += 20;"},
+                {"id": "NC", "name": "nc", "crate": "p", "test_bin": "b", "filter": "tc", "file": "m2.rs", "old": "const K: i32 = 1;", "new": "const K: i32 = 2;"},
+            ], open(noop_list, "w"))
+            build_test_exe = lambda sc, e, mut: ("/tmp/fake-exe", Ran(0, ""), [])
+            run_test_exe = lambda exe, sc, e, mut, show_output=False: Ran(0, ok)
+            cargo_test = lambda sc, e, mut, show_output=False: Ran(0, ok)
+            BASELINES.clear(), ORIGINALS.clear()
+            nfails = run_lists(dir_, {"EZSDR_MUTATE_SCHEMA": "1", "EZSDR_MUTATE_NOOP": "1"}, [(noop_list, set(), noop_stream)])
+            nlines = noop_stream.getvalue().splitlines()
+            nrows = {json.loads(l[10:])["id"]: json.loads(l[10:])["outcome"] for l in nlines if l.startswith("EZSDR-ROW ")}
+            nphase = {json.loads(l[19:])["id"]: json.loads(l[19:])["outcome"] for l in nlines if l.startswith("EZSDR-SCHEMA-PHASE ")}
+            nexcl = {json.loads(l[22:])["id"]: json.loads(l[22:])["reason"] for l in nlines if l.startswith("EZSDR-SCHEMA-EXCLUDED ")}
+            assert nfails == 0 and nrows == {"N1": "SURVIVED", "N2": "SURVIVED", "NC": "SURVIVED"}, f"self-test: noop accounts for every row including fallback: {nfails}, {nrows}"
+            assert nphase == {"N1": "SURVIVED", "N2": "SURVIVED"} and nexcl == {"NC": "unswitchable"}, f"self-test: noop phase/excluded records: {nphase}, {nexcl}"
+    finally:
+        build_test_exe, run_test_exe, cargo_test = real_build_exe, real_run_exe, real_cargo_test
+        BASELINES.clear(), ORIGINALS.clear()
+
     print("mutate.py self-test: ok")
     return 0
 
@@ -687,14 +1167,24 @@ def settle(mutation, outcome):
 def run_lists(scratch, env, entries):
     """Runs the rows of `entries` (`(mutations.json path, selected ids or empty, output stream)`) and writes each row's `EZSDR-ROW`
     line and free-text line to its list's stream; the number of rows that did not pass."""
-    items = [{"mutation": m, "out": out} for path, ids, out in entries for m in json.load(open(path, encoding="utf-8")) if not ids or m["id"] in ids]
+    is_noop = noop_mode(env)
+    items = []
+    for path, ids, out in entries:
+        for m in json.load(open(path, encoding="utf-8")):
+            if not ids or m["id"] in ids:
+                if is_noop:
+                    m = dict(m, new=m["old"], **({"new2": m["old2"]} if "old2" in m else {}))
+                items.append({"mutation": m, "out": out})
     failures = 0
 
     def emit(item, result):
         nonlocal failures
         mutation, out = item["mutation"], item["out"]
         outcome, real_clock, reruns, reason, declared = result
-        outcome, failed = settle(mutation, outcome)  # recorded as equivalent: a kill means the record is wrong, not the code
+        if is_noop:
+            failed = outcome != "SURVIVED"
+        else:
+            outcome, failed = settle(mutation, outcome)  # recorded as equivalent: a kill means the record is wrong, not the code
         print(row_line(mutation["id"], outcome, real_clock, reruns, reason, declared), file=out)
         print(f"{mutation['id']} {mutation['name']}: {outcome}", file=out, flush=True)
         failures += failed
@@ -703,26 +1193,35 @@ def run_lists(scratch, env, entries):
 
 
 def main():
-    if sys.argv[1:2] == ["--self-test"]:
+    argv = list(sys.argv[1:])
+    extra_env = {}
+    while argv and argv[0] in ("--no-schema", "--noop-schema"):
+        flag = argv.pop(0)
+        if flag == "--no-schema":
+            extra_env["EZSDR_MUTATE_SCHEMA"] = "0"
+        elif flag == "--noop-schema":
+            extra_env["EZSDR_MUTATE_NOOP"] = "1"
+    if argv[:1] == ["--self-test"]:
         return self_test()
-    if len(sys.argv) < 3 or (sys.argv[1] == "--batch" and len(sys.argv) != 4):
+    if len(argv) < 2 or (argv[0] == "--batch" and len(argv) != 3):
         print(__doc__)
         return 2
-    if sys.argv[1] == "--e2e":
-        return e2e(sys.argv[2])
+    if argv[0] == "--e2e":
+        return e2e(argv[1])
     root = os.getcwd()
     if not os.path.isfile(os.path.join(root, "Cargo.toml")) or not os.path.isdir(os.path.join(root, "plan", "maintenance")):
         refuse("run from the repository root")
-    if sys.argv[1] == "--batch":
-        manifest = json.load(open(sys.argv[2], encoding="utf-8"))
-        scratch = prepare_scratch(root, os.path.abspath(sys.argv[3]))
+    env = dict(default_env(), **extra_env)
+    if argv[0] == "--batch":
+        manifest = json.load(open(argv[1], encoding="utf-8"))
+        scratch = prepare_scratch(root, os.path.abspath(argv[2]))
         with contextlib.ExitStack() as stack:
             if any("ids" in e and not e["ids"] for e in manifest):
                 refuse('a manifest entry with "ids": [] selects nothing; leave "ids" out to run every row')
             entries = [(e["json"], set(e.get("ids") or ()), stack.enter_context(open(e["log"], "w", encoding="utf-8"))) for e in manifest]
-            return 1 if run_lists(scratch, default_env(), entries) else 0
-    scratch = prepare_scratch(root, os.path.abspath(sys.argv[2]))
-    return 1 if run_lists(scratch, default_env(), [(sys.argv[1], set(sys.argv[3:]), sys.stdout)]) else 0
+            return 1 if run_lists(scratch, env, entries) else 0
+    scratch = prepare_scratch(root, os.path.abspath(argv[1]))
+    return 1 if run_lists(scratch, env, [(argv[0], set(argv[2:]), sys.stdout)]) else 0
 
 
 if __name__ == "__main__":

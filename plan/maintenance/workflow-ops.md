@@ -74,6 +74,7 @@ Required for any step changing a Kernel/Vocabulary contract or schema, user-faci
   - Fix rounds: touched/added rows only.
   - Sub-step local commits: `plan/maintenance/tools/impact_rows.py --base <sub-step start>`.
   - Full gate: `REMOTE_SSH="ssh -o BatchMode=yes" REMOTE_CPUS=2 python3 plan/maintenance/tools/remote/remote_mutate.py all sim02:16,sim03:16`.
+  - Mutant schemata (`plan/maintenance/tools/schema.py`) are enabled by default (`EZSDR_MUTATE_SCHEMA=1`, serial `jobs=1`; `kill: "bound"`, `real_clock`, `equivalent`, and source-scan rows run textually). Disable with `EZSDR_MUTATE_SCHEMA=0` or `mutate.py --no-schema`; validate full-load zero-false-kill invariance with `remote_mutate.py --noop-schema all sim02:16,sim03:16`.
   - Keep `shards * REMOTE_CPUS <= 32` per host. Outcome comes from structured `EZSDR-ROW` lines (signals/timeouts/infra markers are `ERROR` unless `"kill": "bound"`).
   - Adding rows: prefer 1 row per rule condition, refusal, or lock boundary; where a pure function already has a differential/model-based test suite, keep 1–2 representative sanity rows rather than duplicating every branch.
 - **One gate command:**

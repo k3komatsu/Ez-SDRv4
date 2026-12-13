@@ -26,7 +26,6 @@
    - **#145**：O3 の owner 判断を受けて step 0 を閉じ実装へ（上記 §1 参照）．
    - **#146（#147 段 B）**：まず oracle・differential 範囲を強化してから step 0（[i147-dispositions](plan/phase8/reviews/i147-dispositions.md) item 7）．
    - **8c-3 の bench（owner の att 確認が必要）**：[01-replay.md](plan/phase8c/01-replay.md) §10.1（INFERRED の残りと 8c-2c 前提は §7.2．brief に 2 channel layout，`VERDICT` 行の読み方，−3 ms Stop の INCONCLUSIVE を入れる）．8c-3 の後に受信側 Replay（§11，step 0 から）．
-   - **Mutant Schemata Stage 2**：`~/.cache/ezsdr-fixes/2026-12-07-mutopt/`（`opus-review.md` M1〜M3 準拠の no-op survivor run → 着地で mutation 23 分 → ~8〜10 分へ短縮）．
 2. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 8c 完了（Replay bench＋受信 Replay 判断）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 3. **持ち越し負債・bench 前提**：
