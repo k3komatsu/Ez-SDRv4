@@ -69,7 +69,7 @@ Required for any step changing a Kernel/Vocabulary contract or schema, user-faci
 ## 4. Build, Test, Mutation & Parallel Lanes
 
 - **Build output** never lives in the tree: main checkout uses `~/.cache/cargo-target/Ez-SDRv4` (untracked `.cargo/config.toml`); host review copies use `CARGO_TARGET_DIR=~/.cache/cargo-target/Ez-SDRv4-review` with `CARGO_INCREMENTAL=0` and fresh timestamps (`rsync -a --no-times --exclude .cargo`, `find <copy> -type f -exec touch {} +` before each build session, never interleaving two copies). Local post-commit hook deletes `Ez-SDRv4-review` when no `cargo`/`rustc` runs.
-- **Remote builds (`rdev.py`):** run builds, tests, clippy, and Python suites on `sim02`/`sim03` via `python3 plan/maintenance/tools/remote/rdev.py [--host sim03] -- <cmd>` (per-checkout copy + target volume; run one call per checkout at a time). Local builds/tests are also allowed on `usrp-lnx03` (`gate.py --remote local`), though remote is the default to keep the bench PC quiet.
+- **Remote builds (`rdev.py`):** run builds, tests (`cargo nextest run` is installed in `ezsdr-v4-dev:uhd4.10`; `gate.py` pairs it with `cargo test --workspace --doc`), clippy, and Python suites on `sim02`/`sim03` via `python3 plan/maintenance/tools/remote/rdev.py [--host sim03] -- <cmd>` (per-checkout copy + target volume; run one call per checkout at a time). Local builds/tests are also allowed on `usrp-lnx03` (`gate.py --remote local`), though remote is the default to keep the bench PC quiet.
 - **Mutation runs (`remote_mutate.py`):**
   - Fix rounds: touched/added rows only.
   - Sub-step local commits: `plan/maintenance/tools/impact_rows.py --base <sub-step start>`.

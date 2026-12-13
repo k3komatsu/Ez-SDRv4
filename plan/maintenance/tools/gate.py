@@ -49,6 +49,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 sys.dont_write_bytecode = True
@@ -60,7 +61,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "remote"))
 from remote_mutate import E2E_LINE, HEADER, KILLED, PASSED, fixed_field, row_outcome, row_record  # one parser for mutate.py's result lines
-from mutate import E2E, RERUNS, Ran, ran_tests, rerunnable, row_line, settle_test, timing_tests  # the timing rule is mutate.py's too
+from mutate import E2E, INFRA, RERUNS, SIGNAL, Ran, ran_tests, rerunnable, row_line, settle_test, timing_tests  # the timing rule is mutate.py's too
 
 IMAGE = "ezsdr-v4-dev:uhd4.10"
 VENV_PYTHON = os.path.expanduser("~/.cache/ezsdr-venv/bin/python")
@@ -83,12 +84,26 @@ def check_fmt(counts):
     return [f"{counts['diffs']} rustfmt hunk(s) differ"] if counts["diffs"] else []
 
 
+NEXTEST_SUMMARY = re.compile(r"^\s+Summary\s+\[[^\]]+\]\s+(\d+)\s+tests?\s+run:\s+(\d+)\s+passed\b(.*)$", re.M)
+NEXTEST_FAIL = re.compile(r"^\s+(FAIL|TIMEOUT|ABORT|EXECFAIL|LEAK-FAIL|SIG[A-Z0-9]+)\s+\[[^\]]+\]\s+(?:\([^)]+\)\s+)?(\S+)\s+(\S+)$", re.M)
+NEXTEST_NON_TIMING = re.compile(r"^\s+(?:TIMEOUT|ABORT|EXECFAIL|LEAK-FAIL|SIG[A-Z0-9]+)\s+\[|(?:aborted|terminated) with signal|process didn't exit successfully", re.M)
+
+
 def parse_test(text):
-    results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed;", text, re.M)
-    if not results:
+    """Parse `cargo test` (`test result:` at column 0, incl. doctests) and/or `cargo nextest run` (`Summary [...]`).
+    Indented `    test result:` inside nextest's captured failure stdout is ignored by the column-0 anchor."""
+    cargo = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed;", text, re.M)
+    nextest = NEXTEST_SUMMARY.findall(text)
+    if not cargo and not nextest:
         return None
-    return {"passed": sum(int(p) for p, _ in results), "failed": sum(int(f) for _, f in results),
-            "results": len(results), "failing": re.findall(r"^test (.+) \.\.\. FAILED$", text, re.M)}
+    passed = sum(int(p) for p, _ in cargo) + sum(int(p) for _, p, _ in nextest)
+    failed = sum(int(f) for _, f in cargo)
+    for n_run, n_passed, rest in nextest:
+        m_fail = re.search(r"\b(\d+)\s+failed\b", rest)
+        failed += max(int(m_fail[1]) if m_fail else 0, int(n_run) - int(n_passed))
+    cargo_failing = re.findall(r"^test (.+) \.\.\. FAILED$", text, re.M)
+    nextest_failing = list(dict.fromkeys(f"{target} {path}" for _, target, path in NEXTEST_FAIL.findall(text)))
+    return {"passed": passed, "failed": failed, "results": len(cargo) + len(nextest), "failing": cargo_failing + nextest_failing}
 
 
 def check_test(counts):
@@ -324,13 +339,14 @@ def remote_commands_for(name, ctx):
     feature = ["-p", "ezsdr-radio-uhd", "--features", "uhd"]
     reactor = ["-p", "ezsdr-acceptance", "--features", "uhd", "--test", "hardware_reactor"]  # GZ-8's second hardware file
     py = "python -m unittest discover -s python/tests"
+    nextest_ws = "cargo test --workspace --doc && cargo nextest run --color never --workspace --no-fail-fast --status-level fail --final-status-level slow"
     table = {
         "fmt": [(rdev + ["cargo", "fmt", "--all", "--check"], {})],
-        "test": [(rdev + ["cargo", "test", "--workspace", "--no-fail-fast"], {})],
+        "test": [(rdev + ["sh", "-c", nextest_ws], {})],
         "clippy": [(rdev + ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {})],
         "uhd-clippy": [(rdev + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {}),
                        (rdev + ["cargo", "clippy", *reactor, "--", "-D", "warnings"], {})],
-        "uhd-test": [(rdev + ["cargo", "test", *feature, "--lib", "--test", "uhd_api"], {})],
+        "uhd-test": [(rdev + ["cargo", "nextest", "run", "--color", "never", *feature, "--lib", "--test", "uhd_api", "--no-fail-fast", "--status-level", "fail"], {})],
         "hw-build": [(rdev + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
                      (rdev + ["cargo", "test", *reactor, "--no-run"], {})],
         "py314": [(rdev + ["sh", "-c", f"{EXAMPLE_BUILD} && EZSDR_EXAMPLE_SERVER=/cargo-target/debug/ezsdr-example-server python3 -m unittest discover -s python/tests"], {})],
@@ -349,15 +365,18 @@ def local_commands_for(name, ctx):
     uhd = ["docker", "run", "--rm", "--user", uid, "-v", f"{ROOT}:/work", "-v", f"{ctx.volume}:/cargo-target", "-w", "/work", IMAGE]
     feature = ["-p", "ezsdr-radio-uhd", "--features", "uhd"]
     reactor = ["-p", "ezsdr-acceptance", "--features", "uhd", "--test", "hardware_reactor"]  # GZ-8's second hardware file
+    local_test = ([(["cargo", "test", "--workspace", "--doc"], {}),
+                   (["cargo", "nextest", "run", "--color", "never", "--workspace", "--no-fail-fast", "--status-level", "fail", "--final-status-level", "slow"], {})]
+                  if shutil.which("cargo-nextest") else [(["cargo", "test", "--workspace", "--no-fail-fast"], {})])
     table = {
         "fmt": [(["cargo", "fmt", "--all", "--check"], {})],
-        "test": [(["cargo", "test", "--workspace", "--no-fail-fast"], {})],
+        "test": local_test,
         "clippy": [(["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {})],
         "rules": [(["python3", "plan/maintenance/tools/rules.py", "--base", ctx.base, *(["--renames", ctx.renames] if getattr(ctx, "renames", None) else [])], {})],
         "rules-self-test": [(["python3", "plan/maintenance/tools/rules.py", "--self-test"], {})],
         "uhd-clippy": [(uhd + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {}),
                        (uhd + ["cargo", "clippy", *reactor, "--", "-D", "warnings"], {})],
-        "uhd-test": [(uhd + ["cargo", "test", *feature, "--lib", "--test", "uhd_api"], {})],
+        "uhd-test": [(uhd + ["cargo", "nextest", "run", "--color", "never", *feature, "--lib", "--test", "uhd_api", "--no-fail-fast", "--status-level", "fail"], {})],
         "hw-build": [(uhd + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
                      (uhd + ["cargo", "test", *reactor, "--no-run"], {})],
         "py314": [(EXAMPLE_BUILD.split(), {}),
@@ -401,7 +420,8 @@ def judge(name, code, text):
 
 
 def rerun_argv(package, binary, path, remote):
-    cargo = ["cargo", "test", "-p", package, "--test", binary, "--", "--exact", "--test-threads=1", path]
+    target = ["--lib"] if binary == "--lib" else ["--test", binary]
+    cargo = ["cargo", "test", "-p", package, *target, "--", "--exact", "--test-threads=1", path]
     return cargo if remote == "local" else ["python3", "plan/maintenance/tools/remote/rdev.py", "--host", remote, "--", *cargo]
 
 
@@ -410,13 +430,34 @@ def run_rerun(argv):
     return proc.returncode, f"$ {shlex.join(argv)}\n{proc.stdout}"
 
 
+def nextest_rerunnable(text, counts):
+    """Timing-only re-run selection for `cargo nextest run` output: mirrors `mutate.rerunnable`, excusing
+    only when a single nextest `Summary` ran, every failed test is named by a `FAIL` line and carries a
+    matching `EZSDR-TIMING:` marker, and no doctest failure, infra marker, signal, timeout, abort, or
+    compile error occurred anywhere in `text`."""
+    if (not counts or len(NEXTEST_SUMMARY.findall(text)) != 1 or INFRA in text or SIGNAL in text
+            or "could not compile" in text or NEXTEST_NON_TIMING.search(text)
+            or re.search(r"^test result: FAILED\.", text, re.M)):
+        return []
+    failed = set()
+    for status, target, path in NEXTEST_FAIL.findall(text):
+        if status != "FAIL":
+            return []
+        pkg, binary = target.split("::", 1) if "::" in target else (target, "--lib")
+        failed.add((pkg, binary, path))
+    marked = timing_tests(text)
+    if not failed or counts["failed"] != len(failed) or not failed <= set(marked):
+        return []
+    return [test for test in marked if test in failed]
+
+
 def excuse_timing(name, counts, reasons, text, rerun):
     """The result of a test step after the serial re-runs of its timing-marked failures (note 51 Q16 b'').
-    Only when `rerunnable` finds every failed test named and marked, and nothing else wrong in the output (a signal or
-    an infra marker anywhere, another binary's included, is never excused): each is re-run alone by `settle_test`, and
-    the step passes if every one passes with no marker. A conclusive failure, or two marked re-runs, keeps the reasons.
-    `rerun(package, binary, path)` returns (exit code, output)."""
-    tests = rerunnable(text)
+    Only when `rerunnable` (or `nextest_rerunnable`) finds every failed test named and marked, and nothing else wrong
+    in the output (a signal or an infra marker anywhere, another binary's included, is never excused): each is re-run
+    alone by `settle_test`, and the step passes if every one passes with no marker. A conclusive failure, or two marked
+    re-runs, keeps the reasons. `rerun(package, binary, path)` returns (exit code, output)."""
+    tests = rerunnable(text) or nextest_rerunnable(text, counts)
     if not counts or not counts["failed"] or not tests:
         return counts, reasons
     attempts = {}
@@ -607,6 +648,24 @@ def self_test():
     assert parse_test(TEST_OK) == {"passed": 3, "failed": 0, "results": 2, "failing": []}, "self-test: a passing summary"
     assert check_test(parse_test(TEST_FAIL)) == ["1 failed: x::y"], "self-test: a failing summary names the test"
     assert parse_test("error[E0432]: unresolved import\n") is None, "self-test: a test run that did not compile is unparsable"
+    nt_ok = "     Summary [ 161.570s] 5408 tests run: 5408 passed (4 slow), 2 skipped\n"
+    assert parse_test(nt_ok) == {"passed": 5408, "failed": 0, "results": 1, "failing": []}, "self-test: nextest passing summary"
+    assert parse_test(TEST_OK + nt_ok) == {"passed": 5411, "failed": 0, "results": 3, "failing": []}, "self-test: combined doctest + nextest summary"
+    nt_fail_timeout = (
+        "        FAIL [   0.002s] (1/3) ntf bad_t\n"
+        "  stdout ───\n"
+        "    test bad_t ... FAILED\n"
+        "    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+        "     TIMEOUT [   1.001s] (3/3) ntf slow_t\n"
+        "     Summary [   1.002s] 3 tests run: 1 passed, 1 failed, 1 timed out, 0 skipped\n"
+        "        FAIL [   0.002s] ntf bad_t\n"
+        "     TIMEOUT [   1.001s] ntf slow_t\n"
+    )
+    assert parse_test(nt_fail_timeout) == {"passed": 1, "failed": 2, "results": 1, "failing": ["ntf bad_t", "ntf slow_t"]}, f"self-test: nextest fail+timeout deduplicated & ignores indented stdout: {parse_test(nt_fail_timeout)}"
+    nt_only_to = "     Summary [   1.001s] 1 test run: 0 passed, 1 timed out, 0 skipped\n     TIMEOUT [   1.001s] ntf slow_t\n"
+    assert parse_test(nt_only_to) == {"passed": 0, "failed": 1, "results": 1, "failing": ["ntf slow_t"]}, "self-test: singular timeout counted as failure"
+    nt_sig = "     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped\n      SIGABRT [   0.010s] p::b crash_t\n  aborted with signal 6\n"
+    assert parse_test(nt_sig) == {"passed": 0, "failed": 1, "results": 1, "failing": ["p::b crash_t"]}, "self-test: SIGABRT crash parsed with test name"
     assert parse_build("    Finished `dev` profile in 3.2s\n") == {"errors": 0, "warnings": 0, "executables": 0}, "self-test: a build summary"
     assert parse_build("error: could not compile\n") is None, "self-test: a build without Finished is unparsable"
     assert parse_fmt("Diff in /x/a.rs at line 3:\n") == {"diffs": 1} and check_fmt({"diffs": 1}), "self-test: fmt hunks"
@@ -624,6 +683,16 @@ def self_test():
     assert commands_for("rules", renamed)[0][0][-2:] == ["--renames", "r.txt"] and "--renames" not in commands_for("rules", remote)[0][0], "self-test: --renames reaches the rules step only when given"
     assert all("rdev.py" in " ".join(commands_for(n, remote)[0][0]) for n in ("fmt", "clippy", "uhd-clippy", "uhd-test", "hw-build", "py314", "py39")), "self-test: every build step is remote"
     assert commands_for("test", SimpleNamespace(**{**vars(remote), "remote": "local"}))[0][0][0] == "cargo", "self-test: --remote local runs here"
+    real_which = shutil.which
+    try:
+        shutil.which = lambda name: "/usr/local/bin/cargo-nextest" if name == "cargo-nextest" else None
+        loc_nt = local_commands_for("test", SimpleNamespace(**{**vars(remote), "remote": "local"}))
+        assert len(loc_nt) == 2 and "--doc" in loc_nt[0][0] and "nextest" in loc_nt[1][0] and "--color" in loc_nt[1][0], f"self-test: local nextest runs doctests then nextest: {loc_nt}"
+        shutil.which = lambda name: None
+        loc_fb = local_commands_for("test", SimpleNamespace(**{**vars(remote), "remote": "local"}))
+        assert len(loc_fb) == 1 and loc_fb[0][0][:3] == ["cargo", "test", "--workspace"], f"self-test: local fallback uses cargo test: {loc_fb}"
+    finally:
+        shutil.which = real_which
     # The Python suites run the example server's tests, which fail (not skip) without it (F4, P-17): every route builds it and names it.
     for where in (remote, SimpleNamespace(**{**vars(remote), "remote": "local", "volume": "v"})):
         for step in ("py314", "py39"):
@@ -722,6 +791,24 @@ def self_test():
     assert excuse_timing("test", parse_test(TEST_FAIL), ["test: exit 101"], TEST_FAIL, reruns()) == (parse_test(TEST_FAIL), ["test: exit 101"]), "self-test: no marker, no re-run"
     assert rerun_argv("p", "b", "m::t", "local")[:3] == ["cargo", "test", "-p"] and rerun_argv("p", "b", "m::t", "sim03")[2:5] == ["--host", "sim03", "--"], "self-test: the re-run command is local or through rdev"
     assert rerun_argv("p", "b", "m::t", "local")[-3:] == ["--exact", "--test-threads=1", "m::t"], "self-test: the re-run is exact and serial"
+    assert "--lib" in rerun_argv("p", "--lib", "m::t", "local") and "--test" not in rerun_argv("p", "--lib", "m::t", "local"), "self-test: lib re-run uses --lib"
+    nt_timing = (
+        "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        "        FAIL [   0.020s] p::b m::t\n"
+        "  stderr ───\n"
+        "    EZSDR-TIMING: p b m::t: late\n"
+        "     Summary [   0.020s] 2 tests run: 1 passed, 1 failed, 0 skipped\n"
+        "        FAIL [   0.020s] p::b m::t\n"
+    )
+    nt_excused, nt_reasons = excused_by(nt_timing, (0, TEST_OK))
+    assert nt_reasons == [] and nt_excused["timing_reruns"] == {"m::t": 1} and calls == [("p", "b", "m::t")], f"self-test: nextest timing-marked failure excused on clean re-run: {nt_reasons}, {calls}"
+    assert excused_by(nt_timing + "     TIMEOUT [   1.000s] p::b m::u\n", (0, TEST_OK))[1] and calls == [], "self-test: nextest timeout is never excused"
+    assert excused_by(nt_timing + "      SIGABRT [   0.010s] p::b m::u\n", (0, TEST_OK))[1] and calls == [], "self-test: nextest SIGABRT is never excused"
+    assert excused_by(nt_timing + "  aborted with signal 6\n", (0, TEST_OK))[1] and calls == [], "self-test: nextest aborted-with-signal is never excused"
+    assert excused_by(nt_timing + "EZSDR-INFRA: x::y: bound\n", (0, TEST_OK))[1] and calls == [], "self-test: nextest infra marker is never excused"
+    assert excused_by(nt_timing + "        FAIL [   0.020s] p::b m::extra\n", (0, TEST_OK))[1] and calls == [], "self-test: mismatched FAIL count is never excused"
+    assert excused_by(nt_timing + "     Summary [   0.020s] 1 test run: 1 passed, 0 skipped\n", (0, TEST_OK))[1] and calls == [], "self-test: duplicate Summary is never excused"
+    assert excused_by("test result: FAILED. 0 passed; 1 failed;\n" + nt_timing, (0, TEST_OK))[1] and calls == [], "self-test: doctest failure beside nextest timing failure is never excused"
     e2e_ok = "".join("EZSDR-E2E " + json.dumps({"id": c["id"], "outcome": c["expect"], "expected": c["expect"], "ok": True}) + "\n" for c in E2E)
     summary = f"e2e: {len(E2E)}/{len(E2E)} ok; failed: []; self-test: ok\n"
     counts = parse_e2e(e2e_ok + summary)

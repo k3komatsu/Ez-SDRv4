@@ -1047,8 +1047,8 @@ fn sc_30a_channel_count_change_ends_map() {
     assert!(matches!(b.push(&header(t(100), 100, 2), DropCarry::default()), Err(StreamError::ChannelsChanged { from: 4, to: 2 })));
     let map = b.finish(DropCarry::default());
     assert_eq!(map.channels, 4);
-    for c in 0..4 {
-        assert_eq!(map.valid[c], vec![Segment { start: t(0), len: 100 }], "channel {c}");
+    for (c, valid) in map.valid[..4].iter().enumerate() {
+        assert_eq!(*valid, vec![Segment { start: t(0), len: 100 }], "channel {c}");
     }
 }
 

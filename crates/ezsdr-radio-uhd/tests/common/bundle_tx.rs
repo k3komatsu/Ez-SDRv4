@@ -676,9 +676,9 @@ pub fn judge(r: &Reading, cal: Option<&Cal>) -> (Verdict, Numbers) {
         incs.push(format!("the peak of {text} is ambiguous"));
     }
     let loop_of = |c: usize, s: usize| r.arrival[c][s].map(|arrival| arrival - cell.request(r.t0, s) as f64);
-    for c in 0..2 {
-        for s in 0..3 {
-            numbers.loops[c][s] = loop_of(c, s);
+    for (c, row) in numbers.loops.iter_mut().enumerate() {
+        for (s, cell_loop) in row.iter_mut().enumerate() {
+            *cell_loop = loop_of(c, s);
         }
     }
     // R5: each device plays the same with and without the other. R4: device 0 plays as it does alone on the same path (judge mode).

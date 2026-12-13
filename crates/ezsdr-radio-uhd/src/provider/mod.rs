@@ -3114,8 +3114,8 @@ mod tests {
         assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(1)));
         rig.radio.cleanup();
         rig.radio.cleanup();
-        for i in 0..2 {
-            let calls = rig.fakes[i].calls();
+        for (i, fake) in rig.fakes[..2].iter().enumerate() {
+            let calls = fake.calls();
             assert!(!calls.iter().any(|call| call.starts_with("rx_open") || call.starts_with("rx_close") || call == "close_streams"), "device {i}: {calls:?}");
             assert_eq!(calls.iter().filter(|call| *call == "mark_lost").count(), 1, "device {i} is marked once: {calls:?}");
         }
@@ -3185,8 +3185,8 @@ mod tests {
         assert_eq!(*rig.core.lost_device.lock().unwrap(), Some(Some(1)));
         assert!(rig.core.rates_checked_of(0, Dir::Rx) && !rig.core.rates_checked_of(1, Dir::Rx), "device 0 compared, device 1's lost read compared nothing");
         rig.radio.cleanup();
-        for i in 0..2 {
-            let calls = rig.fakes[i].calls();
+        for (i, fake) in rig.fakes[..2].iter().enumerate() {
+            let calls = fake.calls();
             assert!(!calls.iter().any(|call| call.starts_with("rx_close") || call == "close_streams"), "device {i}: {calls:?}");
             assert_eq!(calls.last().map(String::as_str), Some("mark_lost"), "device {i}: {calls:?}");
         }

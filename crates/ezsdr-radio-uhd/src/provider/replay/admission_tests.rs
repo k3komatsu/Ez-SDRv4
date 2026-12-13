@@ -78,13 +78,13 @@ fn rig_at(streams: usize, channels: usize, n: i64, origin: i64, lens: &[usize]) 
     let mut config = core.description.defaults();
     let mut start = Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
     let mut clocks = Vec::new();
-    for k in 0..streams {
+    for (k, slot) in start.tx[..streams].iter_mut().enumerate() {
         let clock = core.register_in(Dir::Tx, k, n, origin).unwrap();
         clocks.push(clock);
         for c in 0..channels {
             config.insert(Key::parse(&format!("radio.tx.c{}.stream", k * channels + c)).unwrap(), Value::from(k as i64));
         }
-        start.tx[k] = Some((clock, Channels::first(channels as u32)));
+        *slot = Some((clock, Channels::first(channels as u32)));
     }
     let control = Control::new(core.clone(), Arc::new(NoActions), config, vec![false], start);
     Rig { core, control, time, events, device, clocks, inputs, channels }
