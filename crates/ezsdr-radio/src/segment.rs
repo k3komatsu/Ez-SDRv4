@@ -194,7 +194,8 @@ pub fn handed_end(rules: &PacketRules, pending: Pending, window_end: i64) -> Opt
 /// does not fit an `i64` (the booking is refused, not wrapped), or when a short head's `gap` is not known.
 pub fn predicted_front(rules: &PacketRules, gap: Option<i64>, start: i64, len: Option<i64>, joined: bool) -> Option<i64> {
     match len {
-        None => Some(i64::MAX),
+        // A repeat at the last sample would own an empty region: it meets nothing, and a second one would share its start.
+        None => (start < i64::MAX).then_some(i64::MAX),
         Some(len) if joined || len > rules.min_open_first_send => start.checked_add(len)?.checked_add(HELD_TAIL_FRONT),
         Some(len) => checked_close_front(start, len.max(rules.min_first_send), gap?),
     }

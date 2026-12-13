@@ -488,6 +488,23 @@ fn c2_mr_25_a_stop_below_b_settles_the_row_at_the_stop() {
 }
 
 #[test]
+fn o1_mock_i147_a_second_stop_below_b_leaves_the_booking_where_one_stop_does() {
+    // Astra M1 (A1, owner-accepted change of Revision 3): the Mock settles the switch at the first Stop and adds no region for the new repeat, so a second Stop below `b` changes nothing: a
+    // timed `SendAsapAndFlag` booking inside the span is refused as meeting the repeat's region, as after one Stop (it was moved past the Stop's region with TIME_ERROR before).
+    let (s, recv) = (X + 2_000, X + 4_000);
+    let mut m = switched(1_000, 1_000, recv, recv);
+    let b = o::switch_boundary(&m.p, s, 1_000, m.tick(recv), Some(recv)).unwrap();
+    m.go(b + 600 - 10_000);
+    m.stop();
+    m.stop();
+    assert_eq!(m.switch_rows()[0]["outcome"], "applied");
+    m.refusals();
+    m.book(1, b + 100, false, LatePolicy::SendAsapAndFlag);
+    assert_eq!(m.refusals().len(), 1, "the booking inside the region is refused");
+    assert_eq!(m.time_errors(), Vec::<String>::new(), "and not moved");
+}
+
+#[test]
 fn o1_mock_t4d_a_stop_with_b_before_its_bound_leaves_the_row_applied() {
     // RM-37, MR-25, MR-42 (seq 4): the Mock installed the switch at receipt, so with b < B it is applied and its new repeat is cut at MR-25's
     // point: the window edge is b + 600 and the new repeat's first 32 samples fit, so [b, b + 600) of it radiates, and the row says so (C2:

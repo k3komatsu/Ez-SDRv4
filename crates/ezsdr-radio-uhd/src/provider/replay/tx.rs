@@ -587,7 +587,8 @@ impl ReplayTx {
     /// `give_back` in a section of the streams lock the caller holds (a refusal checks for a halt or a loss and gives the booking back in one section).
     fn give_back_in(&self, streams: &mut Streams, order: u64, start: i64, close_at: Option<i64>) {
         let now = self.core.now();
-        // The record of a Run that has ended or a device that was lost is not rewritten (RM-16): `Provider::stop` and a loss leave the ledger entry, which only a Stop removes.
+        // The record of a Run that has ended or a device that was lost is not rewritten (RM-16): `Provider::stop` and a loss leave the ledger entry, which only a Stop removes. A repeat settling across
+        // `Provider::stop` reaches here with its `close_at`, which would lower the end's `until` and ended regions.
         if streams.replay.holds(order) && !streams.ended {
             let stream = streams.stream_mut(stream_key(Dir::Tx, self.k));
             // A repeat the device ended did radiate: its record ends at the end the device reported (`close_at`), by the Replay Stop rule (no host close margin: `stop_decision` of a Stop that radiated nothing

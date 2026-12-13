@@ -13850,8 +13850,8 @@
     "id": "N47S5-07",
     "name": "5a: the overlap test is one-sided: a candidate that runs into a later booking is accepted (RM-15)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "c.start < front && start < c.front)",
-    "new": "start < c.front)",
+    "old": "r.start < front && start < r.front",
+    "new": "start < r.front",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_15_candidate_running_into_a_later_booking_is_refused"
@@ -13860,8 +13860,8 @@
     "id": "N47S5-08",
     "name": "5a: back-to-back regions overlap at their shared sample (RM-15 half-open)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "c.start < front && start < c.front",
-    "new": "c.start <= front && start < c.front",
+    "old": "r.start < front && start < r.front",
+    "new": "r.start <= front && start < r.front",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_15_back_to_back_bookings_are_accepted"
@@ -13890,7 +13890,7 @@
     "id": "N47S5-11",
     "name": "5a: a repeat's region ends at its first sample, not at infinity (RM-16)",
     "file": "crates/ezsdr-radio/src/segment.rs",
-    "old": "None => Some(i64::MAX),",
+    "old": "None => (start < i64::MAX).then_some(i64::MAX),",
     "new": "None => Some(start),",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
@@ -13920,8 +13920,8 @@
     "id": "N47S5-14",
     "name": "5a: a Stop leaves a chain joinable at its end",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "c.front = c.front.min(if c.short_head() { stop.max(c.own_fronts(handed, gap)) } else { stop }); c.join = false;",
-    "new": "c.front = c.front.min(if c.short_head() { stop.max(c.own_fronts(handed, gap)) } else { stop }); c.join = c.join;",
+    "old": "self.ended.push(Ended { start: c.start, front, floor: if c.short_head() { own.min(front) } else { i64::MIN } });",
+    "new": "self.chains.push(Chain { front, ..c });",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_16_stop_truncates_the_front_and_ends_the_join"
@@ -14120,8 +14120,8 @@
     "id": "N47S5-62",
     "name": "5a: a Stop never lowers a finite front (the superseded M2 rule; a kept chain is capped at the Stop's bound, rev 4)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "c.front = c.front.min(if c.short_head() { stop.max(c.own_fronts(handed, gap)) } else { stop });",
-    "new": "c.front = c.front;",
+    "old": "let front = c.front.min(if c.short_head() { stop.max(own) } else { stop });",
+    "new": "let front = c.front;",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_16_a_stop_lowers_a_finite_front_to_its_bound"
@@ -14170,8 +14170,8 @@
     "id": "N47S5-68",
     "name": "5a: first_free takes a join point on a chain end after its join deadline (RM-15, m3)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "!(joins && c.join && c.end == k && now <= join_by(k))",
-    "new": "!(joins && c.join && c.end == k)",
+    "old": "!(joins && r.join_at == Some(k) && now <= join_by(k))",
+    "new": "!(joins && r.join_at == Some(k))",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_16_first_free_skips_an_accepted_span"
@@ -14350,8 +14350,8 @@
     "id": "N47S5-71",
     "name": "5d-M: a switch does not apply a pending switch whose boundary has passed (advance in switch)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "self.advance(now_k); if !self.chains",
-    "new": "if !self.chains",
+    "old": "self.advance(now_k); if boundary == i64::MAX",
+    "new": "if boundary == i64::MAX",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_16_advance_runs_inside_every_call"
@@ -14452,8 +14452,8 @@
     "id": "N47S5-82",
     "name": "5h: the receipt rule refuses a booking that starts after a handable chain (the 'starts before' predicate is reversed)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "start < c.start && self.may_be_handed(c, now, horizon, &join_by)",
-    "new": "c.start < start && self.may_be_handed(c, now, horizon, &join_by)",
+    "old": "start < s && self.may_be_handed(s, now, horizon, &join_by)",
+    "new": "s < start && self.may_be_handed(s, now, horizon, &join_by)",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_15_a_booking_before_a_chain_inside_the_hand_over_horizon_is_refused"
@@ -14462,8 +14462,8 @@
     "id": "N47S5-83",
     "name": "5h: first_free does not skip a handable chain that starts after the instant (the skip term is removed)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "filter(|c| k < c.start && self.may_be_handed(c, now, horizon, join_by))",
-    "new": "filter(|_| false)",
+    "old": ".filter(|&(start, _)| k < start && self.may_be_handed(start, now, horizon, join_by))",
+    "new": ".filter(|_| false)",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_16_first_free_moves_past_a_chain_inside_the_hand_over_horizon"
@@ -14472,8 +14472,8 @@
     "id": "N47S5-84",
     "name": "5h: a chain behind an open join is treated as handable (the joinable-blocker term is removed)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "may_have_handed(c.start, horizon, || self.chains.iter().any(|x| x.join && x.end <= c.start && now <= join_by(x.end)))",
-    "new": "may_have_handed(c.start, horizon, || false)",
+    "old": "may_have_handed(start, horizon, || self.chains.iter().any(|x| x.join && x.end <= start && now <= join_by(x.end)))",
+    "new": "may_have_handed(start, horizon, || false)",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_15_a_chain_behind_an_open_join_is_not_yet_handed"
@@ -14482,8 +14482,8 @@
     "id": "N47S5-85",
     "name": "5i (F3): a repeat at a join point is held there (held_until's joins term is removed)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "!(joins && c.join && c.end == k && now <= join_by(k))",
-    "new": "!(c.join && c.end == k && now <= join_by(k))",
+    "old": "!(joins && r.join_at == Some(k) && now <= join_by(k))",
+    "new": "!(r.join_at == Some(k) && now <= join_by(k))",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_16_a_repeat_at_a_join_point_skips_it_to_the_front"
@@ -14890,8 +14890,8 @@
     "id": "N47S5-138",
     "name": "rev 29 (F49): a dispatch move that finds no sample leaves its head out of the record: move_head does not restore the saved chains",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "self.chains = saved;",
-    "new": "",
+    "old": "if let Some((i, chain, count)) = saved { if self.chains.len() < count { self.chains.insert(i, chain) } else { self.chains[i] = chain } }",
+    "new": "let _ = saved;",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_15_a_front_past_the_clock_is_refused_without_a_panic_or_a_change"
@@ -15449,7 +15449,7 @@
     "id": "N49B-03",
     "name": "5a (B1): a Stop caps a kept closed short head at its bound (RM-16, #82: the kept head keeps its own front)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "if c.short_head() { stop.max(c.own_fronts(handed, gap)) } else { stop }",
+    "old": "if c.short_head() { stop.max(own) } else { stop }",
     "new": "stop",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
@@ -15559,8 +15559,8 @@
     "id": "N49B-15",
     "name": "B (Sol finding 1): a Stop caps a kept short head with joined pieces at the Stop (RM-16)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "c.short_head() { stop.max(c.own_fronts(handed, gap)) } else { stop }",
-    "new": "c.closed_short() { stop.max(c.own_fronts(handed, gap)) } else { stop }",
+    "old": "c.short_head() { stop.max(own) } else { stop }",
+    "new": "c.closed_short() { stop.max(own) } else { stop }",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_16_a_stop_keeps_a_short_head_s_front_with_joined_pieces"
@@ -15609,8 +15609,8 @@
     "id": "N49B-20",
     "name": "Sol fix round, item 1: a Stop keeps a short head's front past its own front, through a long piece behind it (RM-16)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "c.front = c.front.min(if c.short_head() { stop.max(c.own_fronts(handed, gap)) } else { stop });",
-    "new": "c.front = if c.short_head() { c.front } else { c.front.min(stop) };",
+    "old": "let front = c.front.min(if c.short_head() { stop.max(own) } else { stop });",
+    "new": "let front = if c.short_head() { c.front } else { c.front.min(stop) };",
     "crate": "ezsdr-radio",
     "test_bin": "staging",
     "filter": "rm_16_a_stop_keeping_a_short_head_keeps_its_own_front_not_a_long_piece"
@@ -16330,7 +16330,7 @@
   "id": "E2A2B-02",
   "name": "#80: the abandon caps the busy end though a later booking remains (RM-21)",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "if later.is_empty() { self.stop(bound); }",
+  "old": "if first_later.is_none() { self.stop(bound); }",
   "new": "self.stop(bound);",
   "crate": "ezsdr-radio",
   "test_bin": "staging",
@@ -16348,13 +16348,13 @@
  },
  {
   "id": "E2A2B-04",
-  "name": "F3: the abandoned repeat's footprint lowers its front with min instead of setting it to the cursor plus STOP_FRONT (RM-15)",
+  "name": "#147: a later halt or an abandon sets an ended region's front to its own cap instead of lowering it with min (an abandon after a Stop raises the older stopped repeat)",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "repeat.front = stop;",
-  "new": "repeat.front = repeat.front.min(stop);",
+  "old": "e.front = e.front.min(stop.max(e.floor));",
+  "new": "e.front = stop.max(e.floor);",
   "crate": "ezsdr-radio",
   "test_bin": "staging",
-  "filter": "txbook_abandon_sets_the_repeat_s_front_to_its_footprint_even_when_a_stop_cut_it_lower"
+  "filter": "txbook_an_abandon_keeps_the_lower_front_a_stop_left_the_repeat"
  },
  {
   "id": "E2A2B-05",
@@ -19288,13 +19288,13 @@
  },
  {
   "id": "C2-18",
-  "name": "C2: a second halt in flight overwrites the first bound, the apply geometry (RM-37, RM-16)",
+  "name": "C2 (#147): a second halt over a waiting switch moves its Stop bound, which decides whether it waits or is cancelled",
   "file": "crates/ezsdr-radio/src/staging.rs",
   "crate": "ezsdr-radio",
-  "test_bin": "staging",
+  "test_bin": "ended",
   "old": "stop: first.stop,",
   "new": "stop,",
-  "filter": "c2_record_a_second_halt_keeps_the_first_bound"
+  "filter": "rm_37_t2_a_switch_whose_halt_bound_is_at_or_before_its_boundary_adds_nothing"
  },
  {
   "id": "C2-19",
@@ -19438,13 +19438,13 @@
  },
  {
   "id": "C2-33",
-  "name": "C2: a switch applied by device time after a Stop gets the open geometry instead of the Stop's bound (RM-37, RM-16)",
+  "name": "C2, #147 (Revision 3): a switch a halt reached takes the no-halt branch of `apply`: it removes the live repeat booked after the halt and splits it at the boundary (t2b), or settles cancelled when the halt left none (t1, c2)",
   "file": "crates/ezsdr-radio/src/staging.rs",
   "crate": "ezsdr-radio",
-  "test_bin": "staging",
-  "old": "self.apply(switch, switch.halted.map_or(i64::MAX, |halted| halted.stop), SwitchOutcome::Applied);",
-  "new": "self.apply(switch, i64::MAX, SwitchOutcome::Applied);",
-  "filter": "c2_record_a_stop_before_device_time_reaches_b_leaves_the_switch_to_a_later_loss"
+  "test_bin": "ended",
+  "old": "if switch.halted.is_none() {",
+  "new": "if true {",
+  "filter": "rm_37_t2b_a_live_repeat_booked_after_two_halts_is_not_the_halted_switch_s_predecessor"
  },
  {
   "id": "C2-34",
@@ -19462,8 +19462,8 @@
   "file": "crates/ezsdr-radio/src/staging.rs",
   "crate": "ezsdr-radio",
   "test_bin": "staging",
-  "old": "self.apply(switch, halted.stop, SwitchOutcome::Applied)",
-  "new": "self.apply(switch, halted.stop, SwitchOutcome::Uncertain)",
+  "old": "self.early = Some(switch); self.apply(switch, SwitchOutcome::Applied)",
+  "new": "self.early = Some(switch); self.apply(switch, SwitchOutcome::Uncertain)",
   "filter": "c2_record_a_stop_before_device_time_reaches_b_leaves_the_switch_to_a_later_loss"
  },
  {
@@ -19527,16 +19527,6 @@
   "filter": "c2_txbook_an_abandon_that_leaves_the_switch_waiting_ends_the_playing_repeat"
  },
  {
-  "id": "C2-42",
-  "name": "C2: the Manifest write applies a held switch without its chains (RM-37)",
-  "file": "crates/ezsdr-radio/src/staging.rs",
-  "crate": "ezsdr-radio",
-  "test_bin": "staging",
-  "old": "self.apply(switch, halted.stop, SwitchOutcome::Applied)",
-  "new": "self.settled.push(Settled { id: switch.id, outcome: SwitchOutcome::Applied, boundary: switch.boundary })",
-  "filter": "c2_record_a_stop_before_device_time_reaches_b_leaves_the_switch_to_a_later_loss"
- },
- {
   "id": "C2-43",
   "name": "C2: a failed reopen leaves a switch a Stop is holding pending (RM-37, UR-22)",
   "file": "crates/ezsdr-radio/src/staging.rs",
@@ -19545,16 +19535,6 @@
   "old": "self.record.cancel_switch();",
   "new": "",
   "filter": "c2_txbook_a_failed_reopen_cancels_a_switch_a_stop_is_holding"
- },
- {
-  "id": "C2-44",
-  "name": "C2 (Opus re-check of fix round 3): an abandon leaves a waiting switch the earlier Stop's bound, so its later apply widens the footprint (RM-15)",
-  "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "halted.stop = stop;",
-  "new": "",
-  "crate": "ezsdr-radio",
-  "test_bin": "staging",
-  "filter": "c2_record_an_abandon_after_a_stop_keeps_its_footprint_whatever_the_waiting_switch_becomes"
  },
  {
   "id": "N100-1",
@@ -20034,8 +20014,8 @@
   "id": "N99-01",
   "name": "#99: the chain an abandon ends may start at or after the abandoned end, so a chain booked before it is split at the abandoned end",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "c.start < e && e <= c.end && e < c.front",
-  "new": "e <= c.end && e < c.front",
+  "old": "c.start < e && e <= c.end && c.end < i64::MAX",
+  "new": "e <= c.end && c.end < i64::MAX",
   "crate": "ezsdr-radio",
   "test_bin": "staging",
   "filter": "n99_p7"
@@ -20044,21 +20024,21 @@
   "id": "N99-02",
   "name": "#99: the abandoned booking's chain is found though it ends below the abandoned end (a one-sample piece the chain's last)",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "c.start < e && e <= c.end && e < c.front",
-  "new": "c.start < e && e < c.front",
+  "old": "c.start < e && e <= c.end && c.end < i64::MAX",
+  "new": "c.start < e && c.end < i64::MAX",
   "crate": "ezsdr-radio",
   "test_bin": "staging",
   "filter": "n99_p1"
  },
  {
   "id": "N99-03",
-  "name": "#99: the chain an abandon ends is found even when a Stop cut its front below the abandoned end (the stale chain is taken for the booking's)",
+  "name": "#99, #147: the chain a finite abandon ends is found among the repeats too (a repeat is never a finite booking)",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "c.start < e && e <= c.end && e < c.front",
+  "old": "c.start < e && e <= c.end && c.end < i64::MAX",
   "new": "c.start < e && e <= c.end",
   "crate": "ezsdr-radio",
-  "test_bin": "staging",
-  "filter": "n99_p6"
+  "test_bin": "ended",
+  "filter": "rm_15_end_finite_skips_a_repeat"
  },
  {
   "id": "N99-04",
@@ -20189,16 +20169,6 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "n99_u6"
- },
- {
-  "id": "N99-17",
-  "name": "#99, F1: the Provider passes the abandon's end for a lost device, whose loss already ended every chain",
-  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "finite_end.filter(|_| !self.core.is_lost())",
-  "new": "finite_end",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "n99_u7"
  },
  {
   "id": "N67-01",
@@ -38825,16 +38795,6 @@
   "filter": "bundle_closed_by_a_bare_mark_lost_refuses_with_the_generic_cause"
  },
  {
-  "id": "N129-22",
-  "name": "#129: the abandon passes its end for a lost device after a loss inside an admitted short send (#99 F1, N99-17 on u7b alone)",
-  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "finite_end.filter(|_| !self.core.is_lost())",
-  "new": "finite_end",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "n99_u7b"
- },
- {
    "id": "N122-01",
    "name": "#122: the Spec is parsed before the directory and the open",
    "file": "crates/ezsdr-server/src/lib.rs",
@@ -53406,8 +53366,8 @@
   "id": "N55B-58",
   "name": "RM-41: an abandon cuts through the later chains' pieces too",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "later.iter().map(|c| c.start).min().unwrap_or(i64::MAX)",
-  "new": "i64::MAX",
+  "old": "self.cut_pieces(stop, first_later.unwrap_or(i64::MAX))",
+  "new": "self.cut_pieces(stop, i64::MAX)",
   "crate": "ezsdr-radio",
   "test_bin": "booked_bytes",
   "filter": "rm_41_an_abandon_cuts_below_the_first_later_booking_and_leaves_the_later_ones"
@@ -53416,7 +53376,7 @@
   "id": "N55B-59",
   "name": "RM-41: an abandon leaves the ledger alone",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "self.cut_pieces(stop, later.iter().map(|c| c.start).min().unwrap_or(i64::MAX));",
+  "old": "self.cut_pieces(stop, first_later.unwrap_or(i64::MAX));",
   "new": "",
   "crate": "ezsdr-radio",
   "test_bin": "booked_bytes",
@@ -53446,8 +53406,8 @@
   "id": "N55B-62",
   "name": "RM-41: a refused move leaves the piece charged",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "self.chains = saved; self.take_piece(old);",
-  "new": "self.chains = saved;",
+  "old": "if let Some((i, chain, count)) = saved { if self.chains.len() < count { self.chains.insert(i, chain) } else { self.chains[i] = chain } } self.take_piece(old);",
+  "new": "if let Some((i, chain, count)) = saved { if self.chains.len() < count { self.chains.insert(i, chain) } else { self.chains[i] = chain } }",
   "crate": "ezsdr-radio",
   "test_bin": "booked_bytes",
   "filter": "rm_41_a_refused_move_takes_the_piece_out_of_the_ledger"
@@ -53456,8 +53416,8 @@
   "id": "N55B-63",
   "name": "RM-41: a refused move of a joined piece that is not a head leaves the piece charged",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "self.take_piece(old); return None; } let saved = self.chains.clone();",
-  "new": "return None; } let saved = self.chains.clone();",
+  "old": "self.take_piece(old); return None; } let saved = head.map(|i| (i, self.chains[i].clone(), self.chains.len()));",
+  "new": "return None; } let saved = head.map(|i| (i, self.chains[i].clone(), self.chains.len()));",
   "crate": "ezsdr-radio",
   "test_bin": "booked_bytes",
   "filter": "rm_41_a_refused_move_takes_the_piece_out_of_the_ledger"
@@ -53741,16 +53701,6 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_b2_a_loss_between_the_edge_check_and_the_claim_wins_over_the_claim"
- },
- {
-  "id": "N55B-92",
-  "name": "UR-26: a Replay give_back rewrites the record of a Run that has ended",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "if streams.replay.holds(order) && !streams.ended {",
-  "new": "if streams.replay.holds(order) {",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "rp2b_b2_a_booking_given_back_after_the_runs_end_leaves_the_record_as_the_end_made_it"
  },
  {
   "id": "N55B-93",
@@ -54305,5 +54255,225 @@
   "old": "let mut streams = streams.unwrap_or_else(|| lock(&self.core.streams)); self.give_back_in(&mut streams, order, start, None);",
   "new": "let mut streams = { drop(streams); lock(&self.core.streams) }; self.give_back_in(&mut streams, order, start, None);",
   "filter": "i148_m7_"
+ },
+ {
+  "id": "I147-01",
+  "name": "#147: a later halt lowers an ended short head below its own front (the floor is ignored)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "e.front = e.front.min(stop.max(e.floor));",
+  "new": "e.front = e.front.min(stop);",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_16_a_second_halt_over_an_ended_short_head_keeps_its_floor"
+ },
+ {
+  "id": "I147-02",
+  "name": "#147: a halt leaves a kept short head no floor",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "floor: if c.short_head() { own.min(front) } else { i64::MIN }",
+  "new": "floor: i64::MIN",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_16_a_second_halt_over_an_ended_short_head_keeps_its_floor"
+ },
+ {
+  "id": "I147-03",
+  "name": "#147: a halt keeps an ended region that is empty",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "self.ended.retain(|e| e.front > e.start);",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_15_a_halt_below_an_ended_region_s_start_removes_the_region"
+ },
+ {
+  "id": "I147-04",
+  "name": "#147: a switch takes a repeat that starts after its boundary for the repeat it replaces (no halt)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "c.end == i64::MAX && c.start <= b",
+  "new": "c.end == i64::MAX",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_37_t3b_a_switch_whose_repeat_moved_past_its_boundary_settles_cancelled"
+ },
+ {
+  "id": "I147-05",
+  "name": "#147: a switch at its repeat's own start leaves an empty ended region",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "if repeat.start < b {",
+  "new": "if repeat.start <= b {",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_37_t7_a_switch_at_its_repeat_s_own_start_leaves_one_repeat"
+ },
+ {
+  "id": "I147-09",
+  "name": "#147: a dropped head restarts its chain past the first join point the record holds",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "old.saturating_add(len).min(c.head_end())",
+  "new": "old.saturating_add(len)",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_15_a_drop_with_a_length_past_the_first_join_point_removes_the_head_whole"
+ },
+ {
+  "id": "I147-10",
+  "name": "#147: a move of a start an ended region holds is taken for a pruned head's",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "|| self.ended.iter().any(|e| e.start <= old && old < e.front)",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_15_transitions_aimed_inside_an_ended_region_change_nothing"
+ },
+ {
+  "id": "I147-11",
+  "name": "#147: first_free passes an ended region without holding",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": ".filter(|r| r.start <= k && k < r.front &&",
+  "new": ".filter(|r| r.chain.is_some() && r.start <= k && k < r.front &&",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_16_first_free_passes_an_ended_region_alone"
+ },
+ {
+  "id": "I147-12",
+  "name": "#147: a booking meeting an ended region is accepted",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "self.all_regions().filter(|r| skip.is_none_or(|i| r.chain != Some(i)) &&",
+  "new": "self.all_regions().filter(|r| r.chain.is_some() && skip.is_none_or(|i| r.chain != Some(i)) &&",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_15_the_three_ways_a_front_was_raised_past_a_cap"
+ },
+ {
+  "id": "I147-13",
+  "name": "#147: the regions a booking may have been handed with leave out the ended ones",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "chains.chain(self.ended.iter().map(|e| Span { chain: None, start: e.start, front: e.front, join_at: None }))",
+  "new": "chains",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_15_an_ended_region_the_owner_may_have_handed_holds_a_placement_before_it"
+ },
+ {
+  "id": "I147-14",
+  "name": "#147: an abandon's busy end ignores a later ended region",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": ".chain(later_ended.iter().map(|e| e.start)).min()",
+  "new": ".min()",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_16_an_abandon_below_a_later_ended_region_keeps_the_stream_busy_and_the_region_whole"
+ },
+ {
+  "id": "I147-15",
+  "name": "#147: a prune keeps an ended region past its front",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "self.ended.retain(|e| e.front > now_k);",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_15_a_prune_drops_ended_regions_at_their_front_and_a_switch_s_ended_repeat_too"
+ },
+ {
+  "id": "I147-16",
+  "name": "#147: the abandon's later ended regions are cut with the kept ones",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "partition(|e| e.start >= stop)",
+  "new": "partition(|e| e.start >= i64::MAX)",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_16_an_abandon_below_a_later_ended_region_keeps_the_stream_busy_and_the_region_whole"
+ },
+ {
+  "id": "N99-17",
+  "name": "#99, F1: the Provider passes the abandon's end for a lost device, whose loss already ended every chain (a generated booking: the ledger is observed, #147)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "finite_end.filter(|_| !self.core.is_lost())",
+  "new": "finite_end",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "n99_u7c"
+ },
+ {
+  "id": "N55B-92",
+  "name": "UR-26: a Replay give_back rewrites the record of a Run that has ended",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if streams.replay.holds(order) && !streams.ended {",
+  "new": "if streams.replay.holds(order) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2b_b2_a_"
+ },
+ {
+  "id": "I147-18",
+  "name": "#147: a switch no repeat is live for settles applied (T3)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "None => outcome = SwitchOutcome::Cancelled,",
+  "new": "None => {}",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_37_t3b_a_switch_whose_repeat_moved_past_its_boundary_settles_cancelled"
+ },
+ {
+  "id": "I147-20",
+  "name": "#147: a switch does not take a repeat that starts at its boundary for the one it replaces (T7)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "c.end == i64::MAX && c.start <= b",
+  "new": "c.end == i64::MAX && c.start < b",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_37_t7_a_switch_at_its_repeat_s_own_start_leaves_one_repeat"
+ },
+ {
+  "id": "I147-21",
+  "name": "#147: a dropped head restarts at the booked end even past the first join point the record holds",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "old.saturating_add(len).min(c.head_end())",
+  "new": "c.head_end()",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_15_a_drop_after_a_prune_keeps_the_pieces_the_prune_thinned"
+ },
+ {
+  "id": "I147-27",
+  "name": "#147: a repeat at the last sample is accepted, moved or placed (an empty region; every caller goes through predicted_front)",
+  "file": "crates/ezsdr-radio/src/segment.rs",
+  "old": "(start < i64::MAX).then_some(i64::MAX)",
+  "new": "Some(i64::MAX)",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_15_neon_m3_no_caller_gives_a_repeat_the_empty_region_at_the_last_sample"
+ },
+ {
+  "id": "I147-28",
+  "name": "#147 (Neon m1): `Record::switch` takes a boundary at the last sample (an empty repeat chain)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "if boundary == i64::MAX {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_37_neon_m1_a_switch_boundary_at_the_last_sample_is_refused_wherever_it_is_taken"
+ },
+ {
+  "id": "I147-29",
+  "name": "#147 (Neon m1): the repeat grid gives the last sample as a switch boundary",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": ".ok().filter(|&boundary| boundary < i64::MAX)",
+  "new": ".ok()",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_37_neon_m1_a_switch_boundary_at_the_last_sample_is_refused_wherever_it_is_taken"
+ },
+ {
+  "id": "I147-30",
+  "name": "#147 (Neon m1): a pending switch is moved to the last sample",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "switch.id == id && to < i64::MAX",
+  "new": "switch.id == id",
+  "crate": "ezsdr-radio",
+  "test_bin": "ended",
+  "filter": "rm_37_neon_m1_a_switch_boundary_at_the_last_sample_is_refused_wherever_it_is_taken"
  }
 ]

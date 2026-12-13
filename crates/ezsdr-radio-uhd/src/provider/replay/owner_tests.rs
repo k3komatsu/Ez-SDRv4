@@ -4410,6 +4410,24 @@ fn rp2b_b2_a_booking_given_back_after_the_runs_end_leaves_the_record_as_the_end_
 }
 
 #[test]
+fn rp2b_b2_a_repeat_settling_across_the_runs_end_leaves_the_record_as_the_end_made_it() {
+    // N55B-92 (Astra M4, Neon M2): an issued repeat starves and enters Settling; `Provider::stop` ends the record then (the owner's read of its halt does nothing in Settling); the settlement then
+    // gives the booking back with the device's end (`close_at`), which would lower the end's busy end and ended region. The record is as the end left it.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    issued_floor(&mut o, LEN);
+    let end1 = accepted(&o, 0)[1].end;
+    o.advance_to(end1 + 1_000_000);
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Settling, "{:?}", o.names());
+    let now = o.core.now();
+    super::super::test_support::end_streams(&o.core, now, false, false);
+    let after_end = lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).book.record.clone();
+    settle_all_owner(&mut o, 0);
+    assert_eq!(o.phase(0), Phase::Idle);
+    assert!(lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).book.record == after_end, "the record is as the end left it");
+}
+
+#[test]
 fn rp2b_b2_h6c_a_repeat_unread_at_a_stop_is_released_and_the_replay_owner_leaves_its_queue() {
     // H6 (c): a Replay booking the owner has not read when a Stop arrives loses its payload at the Stop's receipt (an independent `Weak`); the owner's read of the booking and the halt neither touches the
     // waveform nor leaves the booking behind.

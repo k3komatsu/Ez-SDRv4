@@ -965,9 +965,10 @@ fn rm_37_a_repeat_boundary_that_does_not_fit_is_none_never_a_panic_or_a_wrapped_
     assert_eq!(repeat_boundary(5, 10, i64::MAX), None, "an origin offsets the grid");
     assert_eq!(repeat_boundary(i64::MAX - 3, 10, i64::MAX - 3), Some(i64::MAX - 3), "a bound on the origin needs no step");
     assert_eq!(repeat_boundary(i64::MAX - 3, 10, i64::MAX), None, "the next step passes i64::MAX");
-    assert_eq!(repeat_boundary(0, 1, i64::MAX), Some(i64::MAX), "the last sample is a boundary when the period is one");
+    assert_eq!(repeat_boundary(0, 1, i64::MAX), None, "the last sample is no boundary (its repeat's region would be empty, #147), whatever the period");
     assert_eq!(repeat_boundary(0, 10, i64::MAX - 7), Some(i64::MAX - 7), "the last grid point that fits");
-    assert_eq!(repeat_boundary(i64::MAX, 10, i64::MIN), Some(i64::MAX), "the difference of a bound and an origin overflows in i64 only");
+    assert_eq!(repeat_boundary(i64::MAX - 10, 10, i64::MIN), Some(i64::MAX - 10), "the difference of a bound and an origin overflows in i64 only");
+    assert_eq!(repeat_boundary(i64::MAX, 10, i64::MIN), None, "the origin is the last sample: no boundary");
     assert_eq!(repeat_boundary(-1, 10, i64::MAX), None, "a bound minus an origin that passes i64::MAX");
     assert_eq!(repeat_boundary(0, 0, 5), None, "no period, no grid");
     assert_eq!(repeat_boundary(0, -3, 5), None, "no period, no grid");
@@ -1586,15 +1587,20 @@ fn txbook_abandon_at_a_switch_boundary_extends_the_old_repeat_to_its_footprint()
 }
 
 #[test]
-fn txbook_abandon_sets_the_repeat_s_front_to_its_footprint_even_when_a_stop_cut_it_lower() {
-    // F3 (RM-15): R plays from 0 and a Stop at 2 capped it at 7; what the device had been handed reaches the abandon's cursor 10, so R's
-    // footprint is [0, 15): the abandon sets its front to c + STOP_FRONT, not to the lower of the two.
+fn txbook_an_abandon_keeps_the_lower_front_a_stop_left_the_repeat() {
+    // RM-15 (#147): R plays from 0 and a Stop at 2 capped it at 7. Nothing after a halt extends what it left, so the abandon at the cursor 10 (whose own footprint would be [0, 15))
+    // leaves R's region at the Stop's 7: a booking from 7 on is accepted. (F3 used to set R's front to c + STOP_FRONT.) Without a Stop the abandon's footprint is [0, c + 5).
     let mut record = repeat_at(0);
     record.halt(2, 2 + STOP_FRONT);
     let mut book = TxBook { record, ..new_book() };
     book.abandon(true, Some(ActionId(1)), 10, 10, abandon_bound(10), None);
-    assert_eq!(book.record.accept(10 + STOP_FRONT - 1, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "R holds [0, c + 5)");
-    assert_eq!(book.record.accept(10 + STOP_FRONT, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the footprint ends at c + 5");
+    assert_eq!(book.record.clone().accept(2 + STOP_FRONT - 1, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "R holds [0, 7)");
+    assert_eq!(book.record.clone().accept(2 + STOP_FRONT, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the Stop's cap");
+    assert_eq!(book.record.accept(10 + STOP_FRONT - 1, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "not extended to c + 5");
+    let mut plain = TxBook { record: repeat_at(0), ..new_book() };
+    plain.abandon(true, Some(ActionId(1)), 10, 10, abandon_bound(10), None);
+    assert_eq!(plain.record.clone().accept(10 + STOP_FRONT - 1, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "R holds [0, c + 5)");
+    assert_eq!(plain.record.accept(10 + STOP_FRONT, Some(1), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the footprint ends at c + 5");
 }
 
 #[test]
@@ -1638,10 +1644,10 @@ fn txbook_a_finite_abandon_after_a_halt_changes_nothing() {
     book.list.halt(CancelReason::Stop);
     book.abandon(false, Some(ActionId(5)), 60, 60, abandon_bound(60), Some(100));
     assert_eq!(book.record, record, "a halt waits on the list: the abandon writes nothing");
-    // The same abandon with no halt on the list re-frames the piece (the front rises to its own: 110 + 15): the guard is the halt, not the record's shape.
+    // The same abandon with no halt on the list changes nothing either (#147: the chain the Stop ended is an ended region, which an abandon never reaches); the guard is for the ledger (the test below).
     let mut free = TxBook { record: record.clone(), ..new_book() };
     free.abandon(false, Some(ActionId(5)), 60, 60, abandon_bound(60), Some(100));
-    assert_eq!(verdicts(&free.record, 100, 130), " ERR@100 ok@125");
+    assert_eq!(verdicts(&free.record, 100, 130), " ERR@100 ok@114", "the chain the Stop ended is not re-framed (#147)");
     // Once the owner has read the halt the guard is gone; a booking received after the Stop is then abandoned as any other.
     assert!(matches!(book.read(), Some(Read::Halt { .. })));
     assert!(!book.list.halted());
@@ -1652,6 +1658,22 @@ fn txbook_a_finite_abandon_after_a_halt_changes_nothing() {
     after.abandon(false, Some(ActionId(6)), 520, 520, abandon_bound(520), Some(600));
     assert_eq!(after.record.clone().accept(600, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "its abandon, with no halt unread, ends its join");
     assert_eq!(verdicts(&after.record, 100, 130), " ERR@100 ok@114", "and leaves the chain the Stop ended as it was");
+}
+
+#[test]
+fn txbook_a_finite_abandon_after_a_halt_leaves_the_ledger_alone_too() {
+    // N99-12 (#147: the record no longer reads the halt, so the ledger observes the guard): a generated booking [0, 100) halted at 50 with the bound 400 keeps its piece; the abandon the
+    // owner makes before it reads the halt (its close front is 65) must not clip the piece.
+    let mut record = armed();
+    record.accept(0, Some(100), 0, ON_TIME, UNHANDED, Receipt { generated: Some(8), now_k: 0 }).unwrap();
+    record.book(Some(100 * 200));
+    record.halt(50, 400);
+    let held = record.held_bytes(0);
+    let mut book = TxBook { record, ..new_book() };
+    book.list.halt(CancelReason::Stop);
+    book.abandon(false, Some(ActionId(5)), 60, 60, abandon_bound(60), Some(100));
+    assert_eq!(book.record.held_bytes(0), held, "a halt waits on the list: the ledger is not clipped");
+    assert_eq!(held, 8 * 100 + ezsdr_radio::staging::BOOKING_CHARGE);
 }
 
 /// The chain of `pieces` (start, length), each accepted and booked in order at receipt.

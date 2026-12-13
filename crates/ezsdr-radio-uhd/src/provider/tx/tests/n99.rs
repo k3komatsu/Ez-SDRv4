@@ -4,6 +4,7 @@
 //! `g` = 15): device time moves only through `at` and `run`, so no verdict depends on when a thread runs. The record is read as a receipt reads it
 //! (`receipt_runs`, `accepted`), never through its fields.
 
+use super::b2::{book_generated, record};
 use super::e1::{at, book, stop_receipt};
 use super::e3b::{accepted, at_nth_lock, dev_front, evs, receipt_runs};
 use super::*;
@@ -255,6 +256,28 @@ fn n99_u7b_a_loss_published_inside_an_admitted_short_send_is_not_undone_by_its_a
     assert!(core.is_lost());
     assert_eq!(sends(&device), [(500, true, false)], "the admitted send was made and nothing after it: {:?}", device.calls());
     assert_eq!(receipt_runs(&core, clock, 11_990, 12_100), "E11990..=12013 .12014..=12099", "the halt's record stands");
+}
+
+#[test]
+fn n99_u7c_a_loss_published_inside_an_admitted_short_send_leaves_the_ledger_as_the_loss_made_it() {
+    // #147 (Astra M3, Neon M3): u7b with a generated A (RM-41 charges its bytes). A loss queues no halt (`list.halted()` stays false), so only the Provider's `is_lost` guard keeps the abandon's
+    // `clip_piece` from rewriting the ledger: the loss kept A's piece whole, and the clip would shorten it to the cursor's close front.
+    let rig = abc(vec![FakeFault::ShortSend(0)]);
+    let SwitchRig { core, device, time, mut control, mut tx, clock, waves, _guard, .. } = rig;
+    book_generated(&mut control, &core, 1, clock, 10_000, 2_000, false, LatePolicy::DropAndFlag);
+    book_with(&mut control, &core, 2, 0, clock, 12_000, &waves[1], false, LatePolicy::DropAndFlag, BTreeMap::new());
+    CONTROL.with(|slot| *slot.borrow_mut() = Some(control));
+    {
+        let (c, t, d) = (core.clone(), time.clone(), device.clone());
+        probe(&core, "tx_send_planned", move |_| device_at(&c, &t, &d, c.ticks(500_000_000)));
+        let c = core.clone();
+        device.on_next_send(move || c.device_lost(Some(0), "n99"));
+    }
+    let held = |core: &Core| record(core).held_bytes(0);
+    turns(&core, &time, &device, &mut tx, 0, 1, 1);
+    assert!(core.is_lost());
+    assert_eq!(sends(&device), [(500, true, false)], "the admitted send was made and nothing after it: {:?}", device.calls());
+    assert_eq!(held(&core), 2_000 * 8 + ezsdr_radio::staging::BOOKING_CHARGE, "A's piece is as the loss left it, not clipped to the 500 samples taken");
 }
 
 #[test]

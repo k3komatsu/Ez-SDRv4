@@ -704,3 +704,25 @@ fn c2_s17b_two_accepted_switches_settle_each_on_its_own_boundary_send() {
     assert_eq!((first["action_id"].as_u64(), first["outcome"].as_str()), (Some(2), Some("applied")), "{first} {second}");
     assert_eq!((second["action_id"].as_u64(), second["predecessor"].as_u64(), second["outcome"].as_str()), (Some(3), Some(2), Some("uncertain")), "{first} {second}");
 }
+
+#[test]
+fn c2_neon_m1_a_second_stop_after_an_uncertain_switch_leaves_a_timed_burst_in_the_new_span_refused() {
+    // #147 A, Revision 3 re-check (Neon M1; A1 reached on the UHD): a Stop comes while the boundary send is in flight, the send fails without a loss (an exception: the row is `uncertain` before
+    // b), and a second Stop follows at the same instant. A timed `SendAsapAndFlag` burst inside [b, B1) is then refused as meeting the repeat's region (the record keeps the repeat's [r, B1) and the
+    // switch adds no region); main cancelled the switch's chain into the Stop region and moved the burst to B1 with `TIME_ERROR`.
+    let rig = switched(vec![FakeFault::FailSend(5)]);
+    let mut rig = run_acting_at_the_boundary_send(rig, 3, 8, |hook| hook.stop());
+    assert_eq!(switch_row(&rig.core, 0)["outcome"], "uncertain");
+    let t = rig.core.now();
+    let (_, bound) = e1::params().stop_bound(t);
+    assert!(B < bound, "the Stop's bound {bound} is past b {B}");
+    stop_receipt(&mut rig);
+    rig.tx.read_list();
+    drop(e1::rejection_events(&rig.events));
+    let wave = rig.waves[1].clone();
+    book_with(&mut rig.control, &rig.core, 3, 0, rig.clock, B + 100, &wave, false, LatePolicy::SendAsapAndFlag, BTreeMap::new());
+    let refused = e1::rejection_events(&rig.events);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].payload["action"].as_u64(), Some(3), "{refused:?}");
+    assert_eq!(refused[0].payload["reason"], "UR-21: the burst overlaps an accepted booking", "refused as meeting an accepted booking: {refused:?}");
+}

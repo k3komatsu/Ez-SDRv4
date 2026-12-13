@@ -20,7 +20,7 @@ fn generated(samples: usize) -> (WaveformRef, GeneratedWaveform) {
 
 /// Books a generated burst of `samples` samples at sample `k` (`untimed`: as the Kernel stamps one with no `at`).
 #[allow(clippy::too_many_arguments)]
-fn book_generated(control: &mut Control, core: &Core, id: u64, clock: Clock, k: i64, samples: usize, untimed: bool, policy: LatePolicy) {
+pub(super) fn book_generated(control: &mut Control, core: &Core, id: u64, clock: Clock, k: i64, samples: usize, untimed: bool, policy: LatePolicy) {
     let node = core.description.stream_node(&core.id, Dir::Tx, 0);
     let (waveform, carried) = generated(samples);
     let action = Action::TxBurst {
@@ -36,7 +36,7 @@ fn book_generated(control: &mut Control, core: &Core, id: u64, clock: Clock, k: 
     control.book(dispatched.with_waveform(carried));
 }
 
-fn record(core: &Core) -> ezsdr_radio::staging::Bookings {
+pub(super) fn record(core: &Core) -> ezsdr_radio::staging::Bookings {
     lock(&core.streams).stream(stream_key(Dir::Tx, 0)).book.record.clone()
 }
 

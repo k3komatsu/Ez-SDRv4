@@ -316,6 +316,46 @@ fn e2a_80_an_abandon_at_the_repeat_s_own_start_keeps_today_s_answers() {
     assert_eq!(moved, [r + STOP_FRONT], "the SendAsap booking is moved to the region's front: {:?}", rows(&rig));
 }
 
+/// #147 (M1): R1 (a repeat) is handed, a Stop ends it at its bound B, and R2 (a repeat) is booked 5 000 samples past B; with `fault` its first send takes nothing. The device time is B - 4 000.
+/// Returns the rig, B and R2's start.
+fn stop_then_a_second_repeat(fault: Option<FakeFault>) -> (SwitchRig, i64, i64) {
+    let mut rig = switch_rig_with(vec![ramp(21, 1_000), ramp(22, 1_000)], fault.into_iter().collect());
+    book_repeat(&mut rig, 1, 2_000, 0);
+    run(&mut rig, 0, 1);
+    let t = 5 * MS / 2;
+    at(&rig, t);
+    stop_receipt(&mut rig);
+    let (_, bound) = params().stop_bound(t);
+    turn(&mut rig);
+    let r2 = bound + 5_000;
+    book_repeat(&mut rig, 3, r2, 1);
+    at(&rig, (r2 - 9_000) * 200);
+    turn(&mut rig);
+    (rig, bound, r2)
+}
+
+#[test]
+fn e2a_147_a_repeat_abandoned_at_its_own_start_after_a_stop_leaves_the_older_repeat_s_cap() {
+    // #147, Astra M1 = Neon M1 (RM-15, UR-22): R1 is ended at the Stop's bound B; R2, booked after the Stop, has its first send take nothing (`StalledSend`, the send after the dry run's
+    // count) and is abandoned at its own start. The record keeps R1's region at B (it was raised to R2's cursor plus five on main), so a burst in the free span between them is accepted,
+    // one just before B is refused as overlapping R1, and R2's own footprint [r2, r2 + 5) is held.
+    let (dry, bound, r2) = stop_then_a_second_repeat(None);
+    let first =
+        dry.device.calls().iter().filter(|call| call.starts_with("tx_send 0 ")).position(|call| call.contains(&format!("at={} ", dry.clock.instant(r2)))).expect("R2's first send in the dry run");
+    let (mut rig, bound_again, _) = stop_then_a_second_repeat(Some(FakeFault::StalledSend(first)));
+    assert_eq!(bound, bound_again);
+    assert!(rig.device.calls().iter().any(|call| call.starts_with("tx_send n=0 stalled")), "R2's first send took nothing: {:?}", rig.device.calls());
+    assert_eq!(rig.tx.open_next(), None, "R2 is abandoned");
+    rejected(&rig.events);
+    book(&mut rig, 4, 1, bound - 1);
+    book(&mut rig, 5, 1, bound + 3_000);
+    assert_eq!(refused_ids(&rig.events), [4], "only the burst inside R1's region is refused: {:?}", lock(&rig.core.rec).rejected);
+    let reason = lock(&rig.core.rec).rejected.iter().rev().find_map(|row| row["reason"].as_str().map(str::to_owned)).expect("a refusal");
+    assert!(reason.starts_with("UR-21") && reason.contains("overlaps an accepted booking"), "{reason}");
+    book_with(&mut rig.control, &rig.core, 6, 0, rig.clock, r2 + 2, &rig.waves[1], false, LatePolicy::DropAndFlag, BTreeMap::new());
+    assert_eq!(refused_ids(&rig.events), [6], "R2's footprint [r2, r2 + 5) is held: {:?}", lock(&rig.core.rec).rejected);
+}
+
 #[test]
 fn e2a_85_provider_stop_cancels_an_unsent_open_booking_with_a_note() {
     // #85 (RM-16, UR-26): H (100 samples at 10 000) is open with its first send waiting for 32 samples of window space (the window ends at

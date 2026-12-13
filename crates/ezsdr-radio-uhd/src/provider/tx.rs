@@ -1234,7 +1234,7 @@ impl Tx {
             // An abandoned repeat ends in the record at the handed cursor, with no in-flight window (the device has nothing past it) (S4,
             // #80). A switch joined at the cursor but not yet opened continues the repeat it replaces.
             // A finite booking ends its chain's join at its end in the same section (#99): the waiting device burst, with no open booking, ends at the
-            // cursor; a lost device ends nothing, as its loss already ended every chain.
+            // cursor; a lost device ends nothing: its loss already ended every chain, and a loss queues no halt for the record's own guard, so the abandon would clip RM-41's ledger (n99_u7c).
             let (repeat, id, finite_end) = self
                 .with_book(|book| book.open.as_ref().map(|open| (open.booking.repeat, open.booking.settings.action(), open.booking.record_len().map(|len| open.booking.k + len))))
                 .unwrap_or_else(|| (self.with_book(|book| book.switch_at_cursor().is_some_and(|held| held.k == cursor)), None, Some(cursor)));

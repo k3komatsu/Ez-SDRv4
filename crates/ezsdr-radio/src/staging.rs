@@ -19,6 +19,20 @@ use crate::segment::{CLOSE_SAMPLES, checked_close_front, close_front, may_have_h
 use crate::x3xx::PACKETS;
 use crate::{CancelReason, Concrete, concrete};
 
+#[cfg(feature = "old-record")]
+mod old;
+#[cfg(feature = "old-record")]
+mod shadow;
+#[cfg(feature = "old-record")]
+pub use shadow::Shadow;
+
+/// The booking record Providers hold. Test builds with the feature `shadow` hold today's record beside it ([`Shadow`], #147); otherwise this is [`Record`] itself.
+#[cfg(not(feature = "shadow"))]
+pub type Bookings = Record;
+/// The same record with today's beside it, under feature `shadow`.
+#[cfg(feature = "shadow")]
+pub type Bookings = Shadow;
+
 /// Why a receive value is not staged (RM-21). Each cause has its own text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
@@ -168,16 +182,36 @@ pub fn closed_short_gap(root_hz: u64, ticks_num: u64, ticks_den: u64) -> i64 {
 struct Chain {
     /// The head's first sample.
     start: i64,
-    /// The last piece's exclusive end; `i64::MAX` for a repeat. A Stop caps `front` only: `end` is read
-    /// only with `join`, which a Stop clears.
+    /// The last piece's exclusive end; `i64::MAX` for a repeat.
     end: i64,
     /// The first samples of the joined pieces, in order: each is a join point the owner must not close at (RM-16). Empty
     /// for a head alone.
     joined: Vec<i64>,
-    /// Exclusive: no other booking may start in `[start, front)`.
+    /// Exclusive: no other booking may start in `[start, front)`. A chain is one no halt has reached, so its front is never capped: a finite chain's is at least `end` plus
+    /// [`HELD_TAIL_FRONT`] and a repeat's is `i64::MAX`.
     front: i64,
     /// A booking at exactly `end` continues the chain.
     join: bool,
+}
+
+/// An accepted region as the readers see it (`Record::all_regions`): `chain` is the index of the chain it is, `join_at` the join point of a chain that still takes one.
+struct Span {
+    chain: Option<usize>,
+    start: i64,
+    front: i64,
+    join_at: Option<i64>,
+}
+
+/// What a halt (a Stop, `Provider::stop`, a loss, a Replay device end, the owner's repeat abandon) kept of a chain (RM-15, RM-16, #147): the region `[start, front)` and nothing else. It has
+/// no end, no join point and no join, so no transition that reads a booking's structure can reach it, and nothing after the halt extends it: it only shrinks, at a later halt (never below
+/// `floor`) or a prune.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Ended {
+    start: i64,
+    /// Exclusive: no other booking may start in `[start, front)`; always above `start`.
+    front: i64,
+    /// The front below which no later halt cuts it: a short head a halt may have handed keeps its own front (RM-16); `i64::MIN` for any other.
+    floor: i64,
 }
 
 impl Chain {
@@ -581,6 +615,10 @@ pub enum Settle {
 /// A Stop's reach on the record (RM-16): the root tick bound of the value rule, and the Stop region's first and end samples (none when
 /// the stream's clock cannot place the first sample).
 pub type StopReach = (i64, Option<(i64, i64)>);
+
+/// Test-only (#147): the accepted regions `(start, front)` and the Stop's region, as [`Record::view`] returns them.
+#[doc(hidden)]
+pub type Regions = (Vec<(i64, i64)>, Option<(i64, i64)>);
 
 /// The device burst the executor has open on a transmit stream (UR-22, UR-23). `T` is the payload of its held tail, which only a Provider that
 /// drives the device (the UHD Module) holds.
@@ -1132,8 +1170,8 @@ impl<P: Booked, T: Copy> TxBook<P, T> {
     /// UR-22, RM-37: the owner abandons the open booking `id` at the handed cursor `cursor_k`, device time being the sample `now_k`
     /// ([`Bookings::abandon`], `bound` the root tick of `cursor_k + STOP_FRONT`). A `repeat` reaches the record through [`Bookings::abandon`]; a finite booking
     /// keeps its whole region and ends its chain's join there ([`Bookings::end_finite`] at `finite_end`, the end of the abandoned booking; RM-41's piece of it ends at the close front of `cursor_k`, since nothing past it is sent), unless a halt waits in
-    /// the list: a Stop or `Provider::stop` the record already holds ended every chain it had (RM-16), and the Provider passes `None` for a lost device, whose
-    /// loss did the same, so the abandon changes nothing then. The playing repeat
+    /// the list: a Stop or `Provider::stop` the record already holds ended every chain it had (RM-16), and so did a device's loss (published before the
+    /// Provider can abandon), so the abandon finds no chain to end then. The playing repeat
     /// stops being one only when it is the abandoned booking or a switch the abandon settled; each switch it cancelled goes through
     /// [`TxBook::cancel_switch`]. Returns the number of switch payloads removed, each of which the Provider reports with one note.
     pub fn abandon(&mut self, repeat: bool, id: Option<ActionId>, cursor_k: i64, now_k: i64, bound: i64, finite_end: Option<i64>) -> usize {
@@ -1219,15 +1257,21 @@ impl<P: Booked, T: Copy> TxBook<P, T> {
 
 /// The transmit bookings of one stream (RM-15, RM-16, RM-21), written once here; each Provider
 /// keeps one per transmit stream. Two representations of the same accepted bookings: `until`
-/// is the value rule in root ticks (today's `Busy`, unchanged), and the chains and the stop
+/// is the value rule in root ticks (today's `Busy`, unchanged), and the chains, the ended regions and the stop
 /// region are the overlap rule in sample indices.
+///
+/// A halt ends the chains it keeps (#147): each leaves `chains` and becomes an [`Ended`] region, so the structure transitions (a join, a drop, a move, an abandon, a switch) read
+/// `chains` only and cannot raise what a halt left, and the region readers read chains and ended regions (and the Stop's region by its own two readers).
+///
+/// `join_by` (every function that takes one) is non-decreasing in the sample, as both Providers' forms are; the record reads it at single samples only.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bookings {
+pub struct Record {
     /// The samples a closed short head's front keeps past its padded end ([`closed_short_gap`]); none until the stream's clock is known
     /// ([`Bookings::arm`]): an unarmed record refuses a finite short head rather than book it with no guard.
     gap: Option<i64>,
     until: Option<Until>,
     chains: Vec<Chain>,
+    ended: Vec<Ended>,
     region: Option<(i64, i64)>,
     /// RM-41: the bound on [`Bookings::held_bytes`] a generated finite booking is refused at; none until the Provider sets it ([`Bookings::limit`]).
     bound: Option<u64>,
@@ -1242,10 +1286,10 @@ pub struct Bookings {
     settled: Vec<Settled>,
 }
 
-impl Bookings {
+impl Record {
     /// A record whose stream's rate is not known yet: it refuses a short head until [`Bookings::arm`]. The value for a stream that books nothing.
-    pub fn unarmed() -> Bookings {
-        Bookings { gap: None, until: None, chains: Vec::new(), region: None, bound: None, pieces: BTreeMap::new(), total: 0, pending: None, early: None, settled: Vec::new() }
+    pub fn unarmed() -> Record {
+        Record { gap: None, until: None, chains: Vec::new(), ended: Vec::new(), region: None, bound: None, pieces: BTreeMap::new(), total: 0, pending: None, early: None, settled: Vec::new() }
     }
 
     /// RM-41: the bound on the scheduled generated bytes ([`Bookings::held_bytes`]) at or past which a generated finite booking is refused. A record with none refuses nothing.
@@ -1328,6 +1372,7 @@ impl Bookings {
     /// Sets the samples a closed short head's front keeps past its padded end, [`closed_short_gap`] of the stream's clock. The rate is fixed
     /// for a Run (RM-27), so this is called where the stream's clock is registered; a later call replaces the gap.
     pub fn arm(&mut self, gap: i64) {
+        debug_assert!(gap >= CLOSE_GAP, "every Provider arms at least the close gap");
         self.gap = Some(gap);
         self.early = None;
     }
@@ -1374,7 +1419,7 @@ impl Bookings {
     pub fn accept(&mut self, start: i64, len: Option<i64>, now: i64, join_by: impl Fn(i64) -> i64, horizon: i64, receipt: Receipt) -> Result<(), Overlap> {
         let join = self.joinable(start, len, now, &join_by);
         let front = predicted_front(&PACKETS, self.gap, start, len, join.is_some()).ok_or(Overlap::Booking)?;
-        let early = self.chains.iter().any(|c| start < c.start && self.may_be_handed(c, now, horizon, &join_by));
+        let early = self.regions().any(|(s, _)| start < s && self.may_be_handed(s, now, horizon, &join_by));
         if self.meets(start, front, join) {
             return Err(Overlap::Booking);
         }
@@ -1415,11 +1460,12 @@ impl Bookings {
     /// RM-15, UR-22: the owner abandons the finite booking that ends at `e`. The chain that holds its last sample `e - 1` takes no join from now on and keeps
     /// the abandoned piece's footprint (KL-39); the pieces joined behind it, accepted before the abandon was known, are a chain of their own from `e`, by the
     /// rule for a head that leaves ([`Chain::left_without_head`]). The chain is found by the samples it holds below its front, not by a join point (a receipt's
-    /// [`Bookings::prune`] drops those) or its end: a chain a Stop cut has its front at the cut, below the samples of a booking received after it. No such
-    /// chain: the record is unchanged.
+    /// [`Bookings::prune`] drops those) or its end. A repeat is never split, and a booking a halt reached is an ended region, which has no chain to end: no such chain, and the
+    /// record is unchanged.
     pub fn end_finite(&mut self, e: i64) {
         let gap = self.gap;
-        let Some(c) = self.chains.iter_mut().find(|c| c.start < e && e <= c.end && e < c.front) else { return };
+        let Some(c) = self.chains.iter_mut().find(|c| c.start < e && e <= c.end && c.end < i64::MAX) else { return };
+        debug_assert!(e < c.front, "a chain's front is past the end of every booking it holds");
         let joinable = std::mem::replace(&mut c.join, false);
         if c.end == e {
             return;
@@ -1500,7 +1546,7 @@ impl Bookings {
     }
 
     /// Advances the record to the receipt's sample `now_k` (RM-13's switch, note 47 m3), then drops the
-    /// chains and the region whose fronts are at or before `now_k`, the first sample at or
+    /// chains, the ended regions and the region whose fronts are at or before `now_k`, the first sample at or
     /// after the receipt. A booking received from then on starts at or after `now_k` (an on-time
     /// start is at least the lead after its receipt, a late one moves to the ordinary bound), and
     /// its join deadline has passed for any chain that ends before `now_k`, so none of them blocks it.
@@ -1508,6 +1554,7 @@ impl Bookings {
     pub fn prune(&mut self, now_k: i64) {
         self.advance(now_k);
         self.chains.retain(|c| c.front > now_k);
+        self.ended.retain(|e| e.front > now_k);
         // RM-41: a piece whose last sample has played charges nothing any more: it leaves from the front, so a rolling join keeps only what is chargeable.
         while let Some(at) = self.pieces.first_key_value().filter(|(_, piece)| piece.end <= now_k).map(|(at, _)| *at) {
             self.take_piece(at);
@@ -1523,10 +1570,10 @@ impl Bookings {
     }
 
     /// RM-16 (a Stop taking effect at the sample `t`, with `stop` the first sample a booking may
-    /// start at after it): every kept chain's front is capped at `stop` unless it is a short head
+    /// start at after it): every chain that starts before `t` ends (#147) and leaves an [`Ended`] region whose front is capped at `stop`, unless it is a short head
     /// (at most 32 samples before its first joined piece), which is capped at `stop` or its pieces' own
-    /// fronts ([`Chain::own_fronts`]), whichever is later; no chain joins
-    /// any more, and bookings starting at or after `t` are cancelled. A cancelled booking may already
+    /// fronts ([`Chain::own_fronts`]), whichever is later, and keeps that front as its floor; bookings starting at or after `t` are cancelled. Every ended region an
+    /// earlier halt left takes `min(front, max(stop, floor))` too, whatever its start: a halt shortens a region, never raises it and never cuts a short head below its floor. A cancelled booking may already
     /// be handed, so a Stop that cancels one starting before `stop` adds the region `[t, stop)` (hulled
     /// with an earlier region), and a cancelled short head that starts below the handed cursor's bound
     /// (`stop - STOP_FRONT`) reaches the own fronts of its short pieces that start below that bound. A Stop that cancels nothing adds no region. A booking starting at or after
@@ -1552,13 +1599,17 @@ impl Bookings {
         // as one send, so the region reaches the own fronts of its short pieces below it (`own_fronts`), not only `stop`.
         let handed = stop - STOP_FRONT;
         let cut = self.chains.iter().filter(|c| c.start >= t && c.start < stop).map(|c| if c.start < handed && c.short_head() { c.own_fronts(handed, self.gap).max(stop) } else { stop }).max();
-        self.chains.retain(|c| c.start < t);
-        let gap = self.gap;
-        for c in &mut self.chains {
-            // A kept short head was handed as one send, which a Stop does not recall: it keeps its own front, not a longer piece's.
-            c.front = c.front.min(if c.short_head() { stop.max(c.own_fronts(handed, gap)) } else { stop });
-            c.join = false;
+        for e in &mut self.ended {
+            e.front = e.front.min(stop.max(e.floor));
         }
+        let gap = self.gap;
+        for c in std::mem::take(&mut self.chains).into_iter().filter(|c| c.start < t) {
+            // A kept short head was handed as one send, which a Stop does not recall: it keeps its own front, not a longer piece's.
+            let own = c.own_fronts(handed, gap);
+            let front = c.front.min(if c.short_head() { stop.max(own) } else { stop });
+            self.ended.push(Ended { start: c.start, front, floor: if c.short_head() { own.min(front) } else { i64::MIN } });
+        }
+        self.ended.retain(|e| e.front > e.start);
         if let Some(switch) = pending {
             let halted = switch.halted.map_or(Halted { at, stop, played }, |first| Halted { at: first.at.max(at), stop: first.stop, played: first.played.min(played) });
             self.pending = Some(Switch { halted: Some(halted), ..switch });
@@ -1578,6 +1629,9 @@ impl Bookings {
     /// `started` (UR-38). The caller chooses `boundary` ([`TxBook::switch_boundary`]).
     pub fn switch(&mut self, id: ActionId, boundary: i64, now_k: i64, started: bool, carried: Carried) -> Result<(), SwitchRefusal> {
         self.advance(now_k);
+        if boundary == i64::MAX {
+            return Err(SwitchRefusal::TimeOverflow);
+        }
         if !self.chains.iter().any(|c| c.end == i64::MAX && c.front == i64::MAX && c.start <= now_k) {
             return Err(SwitchRefusal::NoPlayingRepeat);
         }
@@ -1628,7 +1682,8 @@ impl Bookings {
 
     /// UR-22: the pending switch `id` takes the boundary `to`, past the gap of the repeat it replaces.
     pub fn move_switch(&mut self, id: ActionId, to: i64) {
-        if let Some(switch) = self.pending.as_mut().filter(|switch| switch.id == id) {
+        // The grid never gives the last sample ([`repeat_boundary`]); a move there is ignored, since it would leave an empty repeat at the boundary.
+        if let Some(switch) = self.pending.as_mut().filter(|switch| switch.id == id && to < i64::MAX) {
             switch.boundary = to;
         }
     }
@@ -1644,9 +1699,9 @@ impl Bookings {
     pub fn settle_unresolved(&mut self) {
         let Some(switch) = self.pending.take_if(|switch| switch.carried == Carried::InFlight || (switch.carried == Carried::Sent && switch.halted.is_some())) else { return };
         match switch.halted {
-            Some(halted) if switch.carried == Carried::Sent => {
+            Some(_) if switch.carried == Carried::Sent => {
                 self.early = Some(switch);
-                self.apply(switch, halted.stop, SwitchOutcome::Applied)
+                self.apply(switch, SwitchOutcome::Applied)
             }
             _ => self.settled.push(Settled { id: switch.id, outcome: SwitchOutcome::Uncertain, boundary: switch.boundary }),
         }
@@ -1671,8 +1726,8 @@ impl Bookings {
 
     /// RM-37: settles `switch` at a Stop or loss with the bound `stop` (the first sample a booking may start at after it) that played the
     /// samples before `played`, by what became of its boundary send `carried` (the Stop's reach is on the chains already). A bound at or before
-    /// the boundary cancels it; otherwise it is applied, and its new repeat is cut at the bound like any other (the samples handed are not
-    /// recalled, RM-16), when the device took the sample at the boundary and played it, uncertain when the send ended in an exception, and
+    /// the boundary cancels it; otherwise it is applied (the samples handed are not recalled, RM-16; the new repeat adds no region: the halt's
+    /// ended region of the repeat it replaces, or the Stop region, holds them), when the device took the sample at the boundary and played it, uncertain when the send ended in an exception, and
     /// cancelled when the sample was not taken or not played.
     fn settle_halted(&mut self, switch: Switch, carried: Carried, stop: i64, played: i64) {
         let outcome = match carried {
@@ -1684,7 +1739,7 @@ impl Bookings {
         if outcome == SwitchOutcome::Cancelled {
             self.settled.push(Settled { id: switch.id, outcome, boundary: switch.boundary });
         } else {
-            self.apply(switch, stop, outcome);
+            self.apply(switch, outcome);
         }
     }
 
@@ -1705,9 +1760,10 @@ impl Bookings {
     /// - a pending switch whose boundary is at or after the cursor never starts and is cancelled (an applied one cannot be: it applied
     ///   only once its boundary send was taken, so the cursor is past its boundary). A pending one before the cursor is settled by what
     ///   became of its boundary send, cut at `cursor_k + STOP_FRONT` (`s`), as a Stop there would settle it ([`Bookings::halt`]);
-    /// - a chain starting in `[cursor_k, s)` goes, with the region a Stop at the cursor leaves ([`Bookings::halt`]); the last repeat chain
-    ///   starting before the cursor keeps the footprint `[start, s)` (RM-15), whatever front an applied switch gave it;
-    /// - a chain starting at or after `s` (a booking received after a Stop) is kept as it is, and the value rule is capped at `bound` only
+    /// - a chain starting in `[cursor_k, s)` goes, with the region a Stop at the cursor leaves ([`Bookings::halt`]); the repeat chain
+    ///   starting before the cursor ends there with the footprint `[start, s)` (RM-15, the halt's cap), and a region an earlier halt left is
+    ///   shortened to `s` or kept, never extended (#147);
+    /// - a chain or an ended region starting at or after `s` (a booking received after a Stop) is kept as it is, and the value rule is capped at `bound` only
     ///   when none is.
     ///
     /// The one switch the record can hold replaces the abandoned repeat: a switch is accepted only on the repeat that plays and has
@@ -1727,20 +1783,16 @@ impl Bookings {
             }
         }
         let (later, kept): (Vec<Chain>, Vec<Chain>) = std::mem::take(&mut self.chains).into_iter().partition(|c| c.start >= stop);
-        self.chains = kept;
+        let (later_ended, kept_ended): (Vec<Ended>, Vec<Ended>) = std::mem::take(&mut self.ended).into_iter().partition(|e| e.start >= stop);
+        (self.chains, self.ended) = (kept, kept_ended);
         self.halt_at(cursor_k, now_k, stop, i64::MAX);
-        self.cut_pieces(stop, later.iter().map(|c| c.start).min().unwrap_or(i64::MAX));
-        // RM-15: the abandon's footprint `[start, s)` holds whatever a waiting switch later becomes, not an earlier Stop's bound.
-        if let Some(Switch { halted: Some(halted), .. }) = self.pending.as_mut() {
-            halted.stop = stop;
-        }
-        if let Some(repeat) = self.chains.iter_mut().filter(|c| c.end == i64::MAX && c.start < cursor_k).max_by_key(|c| c.start) {
-            repeat.front = stop;
-        }
-        if later.is_empty() {
+        let first_later = later.iter().map(|c| c.start).chain(later_ended.iter().map(|e| e.start)).min();
+        self.cut_pieces(stop, first_later.unwrap_or(i64::MAX));
+        if first_later.is_none() {
             self.stop(bound);
         }
         self.chains.extend(later);
+        self.ended.extend(later_ended);
         self.settled.iter().filter(|s| settled.contains(&s.id)).copied().collect()
     }
 
@@ -1752,7 +1804,7 @@ impl Bookings {
         self.early = self.early.filter(|early| early.boundary > now_k);
         if let Some(switch) = self.pending.filter(|s| s.carried == Carried::Sent && s.boundary <= now_k) {
             self.pending = None;
-            self.apply(switch, switch.halted.map_or(i64::MAX, |halted| halted.stop), SwitchOutcome::Applied);
+            self.apply(switch, SwitchOutcome::Applied);
         }
     }
 
@@ -1761,13 +1813,26 @@ impl Bookings {
         std::mem::take(&mut self.settled)
     }
 
-    /// The old repeat's region ends at the switch's boundary, and the new one begins there with the given front.
-    fn apply(&mut self, switch: Switch, front: i64, outcome: SwitchOutcome) {
-        for c in self.chains.iter_mut().filter(|c| c.end == i64::MAX && c.start < switch.boundary) {
-            c.front = c.front.min(switch.boundary);
+    /// RM-37: the old repeat ends at the switch's boundary `b` and the new one begins there. Only a switch no halt reached changes the chains (#147): the live repeat chain that starts at or
+    /// before `b` leaves them and, when it starts before `b`, becomes the ended region `[start, b)`; the new repeat is a live chain at `b`; when no repeat was live (it was dropped or moved)
+    /// the switch settles cancelled and nothing is added. A switch a halt reached settles its outcome only: the halt already holds what the device can play from `b` (the repeat's ended region
+    /// or the Stop region), and a live repeat is one booked after the halt and is not touched.
+    fn apply(&mut self, switch: Switch, outcome: SwitchOutcome) {
+        let b = switch.boundary;
+        let mut outcome = outcome;
+        if switch.halted.is_none() {
+            let old = self.chains.iter().position(|c| c.end == i64::MAX && c.start <= b);
+            match old.map(|i| self.chains.remove(i)) {
+                None => outcome = SwitchOutcome::Cancelled,
+                Some(repeat) => {
+                    if repeat.start < b {
+                        self.ended.push(Ended { start: repeat.start, front: b, floor: i64::MIN });
+                    }
+                    self.chains.push(Chain { start: b, end: i64::MAX, joined: Vec::new(), front: i64::MAX, join: false });
+                }
+            }
         }
-        self.chains.push(Chain { start: switch.boundary, end: i64::MAX, joined: Vec::new(), front, join: false });
-        self.settled.push(Settled { id: switch.id, outcome, boundary: switch.boundary });
+        self.settled.push(Settled { id: switch.id, outcome, boundary: b });
     }
 
     /// RM-14, UR-23: a chain head that host lateness moves at dispatch, from `old` to `new` with its length `len` (`None` for a
@@ -1783,14 +1848,15 @@ impl Bookings {
     /// RM-14, RM-15, D24: takes the chain head `old` out of the record and puts it back at the start that `place` returns, with its
     /// length and join point: the one rewrite both dispatch moves share. `place` sees the record without the head, and `None` refuses
     /// the move, which leaves the chains unchanged and takes the booking's piece out of RM-41's ledger (the Provider rejects it). A joined piece that is not a head cannot move, so it is refused.
-    fn move_head(&mut self, old: i64, len: Option<i64>, place: impl FnOnce(&Bookings) -> Option<i64>) -> Option<i64> {
+    fn move_head(&mut self, old: i64, len: Option<i64>, place: impl FnOnce(&Record) -> Option<i64>) -> Option<i64> {
         let head = self.chains.iter().position(|c| c.start == old);
-        if head.is_none() && self.chains.iter().any(|c| c.start < old && old <= c.last()) {
+        if head.is_none() && (self.chains.iter().any(|c| c.start < old && old <= c.last()) || self.ended.iter().any(|e| e.start <= old && old < e.front)) {
             // The Provider rejects the booking: it leaves the ledger.
             self.take_piece(old);
             return None;
         }
-        let saved = self.chains.clone();
+        let saved = head.map(|i| (i, self.chains[i].clone(), self.chains.len()));
+        // The rollback restores the head's chain only, at its index: `remove_head` rewrites it in place or removes it.
         let join = head.is_some_and(|i| self.chains[i].join && self.chains[i].last() == old);
         if let Some(i) = head {
             self.remove_head(i, old, len);
@@ -1798,7 +1864,9 @@ impl Bookings {
         let gap = self.gap;
         let placed = place(self).and_then(|start| Some((start, predicted_front(&PACKETS, gap, start, len, false)?)));
         let Some((start, region_front)) = placed else {
-            self.chains = saved;
+            if let Some((i, chain, count)) = saved {
+                if self.chains.len() < count { self.chains.insert(i, chain) } else { self.chains[i] = chain }
+            }
             self.take_piece(old);
             return None;
         };
@@ -1827,7 +1895,8 @@ impl Bookings {
         match len {
             Some(len) if self.chains[i].last() != old => {
                 let c = &mut self.chains[i];
-                c.start = old + len;
+                // The head's booked end, or the first join point the record still holds if that is sooner (a prune thinned the points; a length past them is wrong).
+                c.start = old.saturating_add(len).min(c.head_end());
                 c.joined.retain(|&j| j > c.start);
                 c.left_without_head(gap);
             }
@@ -1848,9 +1917,21 @@ impl Bookings {
         self.chain_front(start, front, skip).into_iter().chain(self.region_met(start, front)).max()
     }
 
-    /// The largest front of the chains other than `skip` that `[start, front)` meets, if any.
+    /// The one enumeration of the accepted regions: the chains and the ended regions (#147). The Stop's region is not one: it has its own readers ([`Record::region_met`], the last term
+    /// of [`Record::held_until`]), since it meets a burst and holds a sample but never keeps `region_move` at its instant and is never a booking that may have been handed.
+    fn all_regions(&self) -> impl Iterator<Item = Span> + '_ {
+        let chains = self.chains.iter().enumerate().map(|(i, c)| Span { chain: Some(i), start: c.start, front: c.front, join_at: c.join.then_some(c.end) });
+        chains.chain(self.ended.iter().map(|e| Span { chain: None, start: e.start, front: e.front, join_at: None }))
+    }
+
+    /// The accepted regions `(start, front)`.
+    fn regions(&self) -> impl Iterator<Item = (i64, i64)> + '_ {
+        self.all_regions().map(|r| (r.start, r.front))
+    }
+
+    /// The largest front of the accepted regions other than the chain `skip` that `[start, front)` meets, if any.
     fn chain_front(&self, start: i64, front: i64, skip: Option<usize>) -> Option<i64> {
-        self.chains.iter().enumerate().filter(|(i, c)| Some(*i) != skip && c.start < front && start < c.front).map(|(_, c)| c.front).max()
+        self.all_regions().filter(|r| skip.is_none_or(|i| r.chain != Some(i)) && r.start < front && start < r.front).map(|r| r.front).max()
     }
 
     /// The front of the Stop's region, if `[start, front)` meets it.
@@ -1864,23 +1945,63 @@ impl Bookings {
         len.and_then(|_| self.chains.iter().position(|c| c.join && c.end == start && now <= join_by(start)))
     }
 
-    /// RM-15 (note 47 stage 5 §1.3): whether the owner may already have handed chain `c` to the device when a booking is received at
+    /// RM-15 (note 47 stage 5 §1.3): whether the owner may already have handed the chain or ended region that starts at `start` to the device when a booking is received at
     /// `now`. Its start must lie below `horizon`. It cannot have reached the device while a joinable chain that ends before it is
-    /// still open to a join (`now <= join_by(end)`): the owner holds that device burst until its join deadline (`tx.rs`, `continuation_open`).
-    fn may_be_handed(&self, c: &Chain, now: i64, horizon: i64, join_by: &impl Fn(i64) -> i64) -> bool {
-        may_have_handed(c.start, horizon, || self.chains.iter().any(|x| x.join && x.end <= c.start && now <= join_by(x.end)))
+    /// still open to a join (an ended region has no join, so only chains are read here) (`now <= join_by(end)`): the owner holds that device burst until its join deadline (`tx.rs`, `continuation_open`).
+    fn may_be_handed(&self, start: i64, now: i64, horizon: i64, join_by: &impl Fn(i64) -> i64) -> bool {
+        may_have_handed(start, horizon, || self.chains.iter().any(|x| x.join && x.end <= start && now <= join_by(x.end)))
     }
 
     /// The front of the accepted region that holds `k`, if any; a join point (the end of a chain
     /// with `join`, received at `now` on time) is not held.
     fn held_until(&self, k: i64, joins: bool, now: i64, join_by: &impl Fn(i64) -> i64, horizon: i64) -> Option<i64> {
-        self.chains
-            .iter()
-            .filter(|c| c.start <= k && k < c.front && !(joins && c.join && c.end == k && now <= join_by(k)))
-            .map(|c| c.front)
-            .chain(self.chains.iter().filter(|c| k < c.start && self.may_be_handed(c, now, horizon, join_by)).map(|c| c.front))
+        self.all_regions()
+            .filter(|r| r.start <= k && k < r.front && !(joins && r.join_at == Some(k) && now <= join_by(k)))
+            .map(|r| r.front)
+            .chain(self.regions().filter(|&(start, _)| k < start && self.may_be_handed(start, now, horizon, join_by)).map(|(_, front)| front))
             .chain(self.region.filter(|&(start, front)| start <= k && k < front).map(|(_, front)| front))
             .max()
+    }
+
+    /// Test-only (#147): the accepted regions `(start, front)`, chains and ended regions, sorted, and the Stop's region.
+    #[doc(hidden)]
+    pub fn view(&self) -> Regions {
+        let mut regions: Vec<(i64, i64)> = self.regions().collect();
+        regions.sort_unstable();
+        (regions, self.region)
+    }
+
+    /// Test-only (#147): the ended regions `(start, front)`, sorted: the harnesses assert that none of them ever rises.
+    #[doc(hidden)]
+    pub fn ended_view(&self) -> Vec<(i64, i64)> {
+        let mut ended: Vec<(i64, i64)> = self.ended.iter().map(|e| (e.start, e.front)).collect();
+        ended.sort_unstable();
+        ended
+    }
+
+    /// Test-only (#147): the end of every chain that takes a join, for the probes of `continuation_open`.
+    #[doc(hidden)]
+    pub fn chain_ends(&self) -> Vec<i64> {
+        self.chains.iter().map(|c| c.end).filter(|&e| e < i64::MAX).collect()
+    }
+
+    /// Test-only (#147): asserts the record's invariants. Chain starts are unique across chains and ended regions and chain payloads `[start, end)` are disjoint; no chain is capped (a finite
+    /// chain's front is past its end by at least the close gap, a repeat's is `i64::MAX`); a chain and an ended region are not empty and an ended region's floor is not above its front.
+    #[doc(hidden)]
+    pub fn check(&self) {
+        let mut starts: Vec<i64> = self.regions().map(|(start, _)| start).collect();
+        starts.sort_unstable();
+        assert!(starts.windows(2).all(|w| w[0] < w[1]), "a start is held twice: {self:?}");
+        let mut payloads: Vec<(i64, i64)> = self.chains.iter().map(|c| (c.start, c.end)).collect();
+        payloads.sort_unstable();
+        assert!(payloads.windows(2).all(|w| w[0].1 <= w[1].0), "chain payloads overlap: {self:?}");
+        for c in &self.chains {
+            assert!(if c.end == i64::MAX { c.front == i64::MAX } else { c.front >= c.end.saturating_add(CLOSE_GAP) }, "a chain is capped: {c:?} in {self:?}");
+            assert!(c.start < c.front, "a chain is empty: {c:?} in {self:?}");
+        }
+        for e in &self.ended {
+            assert!(e.start < e.front && e.floor <= e.front, "an ended region is empty or below its floor: {e:?} in {self:?}");
+        }
     }
 }
 
@@ -1941,7 +2062,8 @@ pub fn repeat_boundary(origin: i64, period: i64, bound: i64) -> Option<i64> {
     }
     let (origin, period) = (i128::from(origin), i128::from(period));
     let wait = (i128::from(bound) - origin).max(0);
-    i64::try_from(origin + (wait + period - 1) / period * period).ok()
+    // The last sample is no boundary: the new repeat's region from there would be empty.
+    i64::try_from(origin + (wait + period - 1) / period * period).ok().filter(|&boundary| boundary < i64::MAX)
 }
 
 /// RM-13: whether a burst is a repeat switch: a repeat under `send_asap_and_flag` whose metadata is exactly the mark `radio.repeat_operation = "switch"`.

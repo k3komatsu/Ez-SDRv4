@@ -724,7 +724,9 @@ impl Naive {
     }
 }
 
-/// A chain as the model needs it for an abandon's `until`: the starts of its bookings, its end, and whether a booking at its end may still join it. Nothing of the record's fronts.
+/// A chain as the model needs it for an abandon's `until`: the starts of its bookings, its end, and whether a booking at its end may still join it. Nothing of the record's fronts. A halt
+/// takes the chain out of the model: the record keeps it as an ended region (#147), which no later halt or abandon cancels, and the generator keeps every halt and abandon at or past the
+/// last halt's instant (the grammar), so such a region starts below every later abandon's stop and never bounds its `until`.
 struct Model {
     starts: Vec<i64>,
     end: i64,
@@ -746,6 +748,7 @@ fn rm_41_held_bytes_equals_a_naive_ledger_over_the_booking_operations() {
         let mut all: std::collections::BTreeMap<i64, (i64, Option<u64>)> = std::collections::BTreeMap::new();
         let mut chains: Vec<Model> = Vec::new();
         let mut now_k = 0_i64;
+        let mut last_halt = 0_i64;
         let mut log = Vec::new();
         for _ in 0..16 {
             match rng.next(14) {
@@ -796,7 +799,7 @@ fn rm_41_held_bytes_equals_a_naive_ledger_over_the_booking_operations() {
                     ledger.prune(now_k);
                 }
                 7 | 8 => {
-                    let t = now_k + rng.next(1500) as i64;
+                    let t = now_k.max(last_halt) + rng.next(1500) as i64;
                     let stop = t + STOP_FRONT;
                     log.push(format!("halt {t}"));
                     if rng.next(2) == 0 {
@@ -807,10 +810,11 @@ fn rm_41_held_bytes_equals_a_naive_ledger_over_the_booking_operations() {
                     ledger.cut(stop, i64::MAX);
                     chains.retain(|c| c.starts[0] < t);
                     chains.iter_mut().for_each(|c| c.joinable = false);
+                    last_halt = t;
                 }
                 9 => {
                     // The abandon of a repeat at a cursor at or past device time: chains from the cursor to `stop` go, the later ones stay.
-                    let cursor = now_k + rng.next(1500) as i64;
+                    let cursor = now_k.max(last_halt) + rng.next(1500) as i64;
                     let stop = cursor + STOP_FRONT;
                     log.push(format!("abandon {cursor}"));
                     let until = chains.iter().map(|c| c.starts[0]).filter(|&s| s >= stop).min();
@@ -819,6 +823,7 @@ fn rm_41_held_bytes_equals_a_naive_ledger_over_the_booking_operations() {
                     ledger.cut(stop, until.unwrap_or(i64::MAX));
                     chains.retain(|c| c.starts[0] < cursor || c.starts[0] >= stop);
                     chains.iter_mut().filter(|c| c.starts[0] < cursor).for_each(|c| c.joinable = false);
+                    last_halt = last_halt.max(cursor);
                 }
                 10 => {
                     // The owner's abandon of the finite booking that ends a chain: the chain takes no join from now on. The ledger is the Provider's to clip (`TxBook::abandon`), not the record's.
