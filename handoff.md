@@ -18,6 +18,7 @@
   - **#142**：lease STOP 後の時刻つき Replay 再生が時刻を守らない（FakeDevice は 8c-2a で模倣済み．RF 確認は 8c-3）．
   - **#145**：受信区間の履歴が Run 中増え続ける（P3．UHD の `PendingReport.joined` と送信 timeline の Stop 項目も含む）．step 0 済み（Revision 1，O1・O2 は owner 決定済み），**O3（始まる前に切られた受信区間の記録が Mock と UHD で違うまま残すか）が owner 待ち**．設計草稿：`~/.cache/ezsdr-fixes/2026-12-12-d145/`．
   - **#146**：予約記録の走査が予約数の 2 乗（P3．#147 の段 B として自分の step 0 から）．2026-12-12 の treap の試み（`work/i146`，着地せず）は振る舞いの差 3 件で FAIL．段 A の旧記録（`staging/old.rs`）と shadow を基準に使い，**先にその判定と differential の届く範囲を強める**（[i147-dispositions](plan/phase8/reviews/i147-dispositions.md) item 7）．
+  - **#149**：`bench1115_t3_probes_rehearse_on_the_fake`（`fake.rs:12757`）が `fake_real` の `b_start` が `FakeDevice` idle ramp のゼロ交差（65.536 ms 周期）付近に当たると burst B を `onset +0 ticks` で正常検出し `all(Fail)` 仮定で落ちる（`mech:wall-clock-test-oracle`）．
 
 ## 2. 次にすること
 
