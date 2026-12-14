@@ -700,6 +700,9 @@ fn rm_15_a_drop_after_a_prune_keeps_the_pieces_the_prune_thinned() {
     b.check();
     assert_eq!(at(&b, 60, 5), Err(Overlap::Booking), "the piece [50, 100) is held");
     assert_eq!(at(&b, 10, 5), Ok(()), "the dropped head's region is free");
+    // (#146 B1.8) the survivor [50, 150) keeps its point 100 and its front 154, and takes no join: both are free only if the point was lost with the head.
+    assert_eq!(first_free(&b, 150), Some(154));
+    assert_eq!(at(&b, 150, 50), Err(Overlap::Booking));
 }
 
 #[test]

@@ -54,7 +54,7 @@ Required for any step changing a Kernel/Vocabulary contract or schema, user-faci
   - Never delete a reachable sequence's test without a replacement; grep deleted names in `mutations.json` (`new` and `filter`); add no wall-clock-dependent tests.
 - **Test plan (step 2, risky steps, before code):**
   - For each planned sequence, state the test, what it asserts, how the assertion observes the behaviour, and the wrong behaviour that would fail it.
-  - **Differential / model-based default (state machines):** for risky steps touching `staging`, `timeline`, `tx`, `rx`, or `replay`, pair a small independent reference model with randomized/exhaustive sequence tests (like `T-D` or `ended_differential.rs`), keeping FakeDevice/thread integration tests focused on wiring, locks, and hardware boundaries. Keep test plans concise (target <= 20 KB where practical).
+  - **Differential / model-based default (state machines):** for risky steps touching `staging`, `timeline`, `tx`, `rx`, or `replay`, pair a small independent reference model with randomized/exhaustive sequence tests (like `T-D` or the sorted-`Vec` model test of `staging/index/tests.rs`), keeping FakeDevice/thread integration tests focused on wiring, locks, and hardware boundaries. Keep test plans concise (target <= 20 KB where practical).
   - **Implementation extension (step 4):** the implementer extends the test plan for every state or failure path the implementation adds.
 - **Plan review cap (step 3):** Astra at medium effort (+ Neon) reviews once; at most **one** narrow re-check of the corrected plan (Opus + Neon). Remaining plan items move to failing-first tests and the first sub-step review, or back to step 0 if they are design questions.
 

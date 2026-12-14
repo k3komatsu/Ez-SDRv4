@@ -13,10 +13,5 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 schemars = "1.2.2"
 
-[features]
-# #147, test-only: today's booking record beside the new one (src/staging/old.rs); `shadow` also puts the pair in the place of `Bookings` (src/staging/shadow.rs).
-old-record = []
-shadow = ["old-record"]
-
 [dev-dependencies]
 ezsdr-kernel = { path = "../ezsdr-kernel", features = ["testing"] }

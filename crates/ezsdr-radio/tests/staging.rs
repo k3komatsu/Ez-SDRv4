@@ -533,8 +533,86 @@ fn rm_16_a_passed_join_point_is_dropped_and_the_newest_is_kept() {
     bookings.prune(145);
     assert!(!bookings.continuation_open(140, 0, ON_TIME), "B's join point has passed");
     assert!(bookings.continuation_open(150, 0, ON_TIME), "C's join point is kept");
+    bookings.prune(150);
+    assert!(bookings.continuation_open(150, 0, ON_TIME), "the newest point is kept even when the receipt is at it (#146 B1)");
     bookings.drop_piece(100, Some(40));
     assert!(!bookings.continuation_open(150, 0, ON_TIME), "A's removal leaves B, then C, closed: the head is at most 32 samples (S2)");
+}
+
+/// `accept` of an input of `len` samples at `start`, on time and unhanded.
+fn input_at(bookings: &mut Bookings, start: i64, len: i64) {
+    bookings.accept(start, Some(len), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+}
+
+#[test]
+fn rm_15_a_head_drop_keeps_the_largest_piece_front_near_the_last_sample() {
+    // B1.1 (#146): the pieces' fronts near `i64::MAX`: the last piece's standalone front overflows and has none, the one before it fronts at exactly `MAX`, the first is long and fronts at its end + 4.
+    let m = i64::MAX;
+    let mut bookings = armed_with(100);
+    input_at(&mut bookings, m - 144, 40);
+    input_at(&mut bookings, m - 104, 4);
+    input_at(&mut bookings, m - 100, 1);
+    bookings.drop_piece(m - 144, Some(40));
+    bookings.check();
+    assert_eq!(bookings.view().0, vec![(m - 104, m)]);
+    // The stop's bound is summed wide: the middle piece ends at M-102, so its end + 103 passes `i64::MAX` while the long last piece (front M-58) has not yet found the larger front M-2 of the short piece before it.
+    let mut bookings = armed_with(100);
+    input_at(&mut bookings, m - 146, 40);
+    input_at(&mut bookings, m - 106, 4);
+    input_at(&mut bookings, m - 102, 40);
+    bookings.drop_piece(m - 146, Some(40));
+    bookings.check();
+    assert_eq!(bookings.view().0, vec![(m - 106, m - 2)]);
+}
+
+#[test]
+fn rm_15_a_one_sample_piece_before_a_long_one_keeps_its_front() {
+    // B1.2: a 1-sample piece pads to 4 samples, so its front (40 + 4 + 3000 = 3044) lies past the long piece behind it (41 + 2998 + 4 = 3043): the fold must read past the long piece to it.
+    let mut bookings = armed_with(3000);
+    input_at(&mut bookings, 0, 40);
+    input_at(&mut bookings, 40, 1);
+    input_at(&mut bookings, 41, 2998);
+    bookings.drop_piece(0, Some(40));
+    bookings.check();
+    assert_eq!(bookings.view().0, vec![(40, 3044)]);
+}
+
+#[test]
+fn rm_16_a_join_point_at_the_receipt_is_dropped() {
+    // B1.3: a receipt at 40 drops the join point 40 (the device has played it), keeps 80.
+    let mut bookings = armed();
+    input_at(&mut bookings, 0, 40);
+    input_at(&mut bookings, 40, 40);
+    input_at(&mut bookings, 80, 40);
+    assert!(bookings.continuation_open(40, 0, ON_TIME));
+    bookings.prune(40);
+    assert!(!bookings.continuation_open(40, 0, ON_TIME), "the point at the receipt is gone");
+    assert!(bookings.continuation_open(80, 0, ON_TIME), "the next is kept");
+}
+
+#[test]
+fn rm_15_a_refused_move_of_a_head_with_pieces_changes_nothing() {
+    // B1.4 (a): a chain [0, 120) with points 40 and 80, and a chain at 200; moving the head onto the chain at 200 is refused, with and without a length, and nothing changes.
+    let mut bookings = armed();
+    input_at(&mut bookings, 0, 40);
+    input_at(&mut bookings, 40, 40);
+    input_at(&mut bookings, 80, 40);
+    input_at(&mut bookings, 200, 40);
+    let before = bookings.clone();
+    assert_eq!(bookings.move_start(0, 210, None), Err(Overlap::Booking));
+    assert_eq!(bookings, before, "a refused move of a whole head");
+    assert_eq!(bookings.move_start(0, 210, Some(40)), Err(Overlap::Booking));
+    assert_eq!(bookings, before, "a refused move of a head with pieces behind it");
+    // (b) the removal raised the front (the 10-sample piece behind the head fronts at 40 + 10 + 3000), and the refusal puts it back.
+    let mut bookings = armed_with(3000);
+    input_at(&mut bookings, 0, 40);
+    input_at(&mut bookings, 40, 10);
+    input_at(&mut bookings, 50, 40);
+    let before = bookings.clone();
+    assert_eq!(before.view().0, vec![(0, 94)]);
+    assert_eq!(bookings.move_start(0, 100, Some(40)), Err(Overlap::Booking));
+    assert_eq!(bookings, before, "the raised front and the popped point are back");
+    bookings.check();
 }
 
 #[test]
@@ -1757,6 +1835,17 @@ fn n99_p3_the_abandoned_footprint_outlives_the_pieces_behind_it() {
     record.end_finite(50);
     record.drop_piece(50, Some(4));
     assert_eq!(verdicts(&record, 50, 70), " ERR@50 ok@54");
+}
+
+#[test]
+fn n99_p3b_the_abandoned_head_is_gone_whole_when_it_leaves() {
+    // #146 B1: the point at the abandoned end goes behind it, not to the head: the head (0, 40) abandoned keeps no point of its own, so when it leaves nothing of it stays and the piece behind it
+    // (40, 10) is a closed chain at its standalone front 50 + 15.
+    let mut record = chain_of(&[(0, 40), (40, 10)]);
+    record.end_finite(40);
+    record.drop_piece(0, Some(40));
+    record.check();
+    assert_eq!(record.view().0, vec![(40, 65)]);
 }
 
 #[test]
@@ -3332,4 +3421,162 @@ fn rm_21_the_configuration_snapshot_is_shared_until_a_set() {
     staging.set(&key("radio.rx.c0.gain_db"), num(3.0), false, 0, NEVER, IDLE).unwrap();
     let gain = key("radio.rx.c0.gain_db");
     assert_eq!((third.get(&gain).cloned(), staging.snapshot().get(&gain).cloned()), (first.get(&gain).cloned(), Some(num(3.0))), "a snapshot taken before a set does not see it");
+}
+
+// ---- B0's named regressions (the counterexamples that failed the treap attempt of #146: Astra M1-M4, Neon M1-M3), moved here from the differential at landing. Each asserts the answer the #147-A record gave, so a record that is wrong in the same way as any reference still fails. ----
+
+/// A `join_by` of the Providers' kind: non-decreasing in the sample.
+#[derive(Clone, Copy)]
+enum JoinBy {
+    OnTime,
+    Expired,
+    /// Expired below `cut`, on time from it.
+    Before(i64),
+}
+
+impl JoinBy {
+    fn at(self, e: i64) -> i64 {
+        match self {
+            JoinBy::OnTime => i64::MAX,
+            JoinBy::Expired => i64::MIN,
+            JoinBy::Before(cut) => {
+                if e < cut {
+                    i64::MIN
+                } else {
+                    i64::MAX
+                }
+            }
+        }
+    }
+}
+
+fn reg_acc(s: &mut Bookings, start: i64, len: i64) -> Result<(), Overlap> {
+    s.accept(start, Some(len), 0, ON_TIME, UNHANDED, Receipt::input())
+}
+
+fn reg_starts(s: &Bookings) -> Vec<i64> {
+    s.full_view().chains.iter().map(|c| c.0).collect()
+}
+
+#[test]
+fn an_overlap_error_is_a_booking_error_only() {
+    let mut s = armed_with(15);
+    assert_eq!(reg_acc(&mut s, 0, 100), Ok(()));
+    assert_eq!(reg_acc(&mut s, 50, 10), Err(Overlap::Booking));
+}
+
+#[test]
+fn astra_m1_a_halt_leaves_no_join_behind_a_surviving_piece() {
+    // A(100,100), A(200,10) joins it; the halt at 110 ends the chain whole as one region [100,150); A(150,100) is a chain of its own, and dropping the head at 100 finds none.
+    let mut s = armed_with(15);
+    reg_acc(&mut s, 100, 100).unwrap();
+    reg_acc(&mut s, 200, 10).unwrap();
+    s.halt(110, 150);
+    assert_eq!(s.full_view().ended, [(100, 150, UNHANDED)]);
+    reg_acc(&mut s, 150, 100).unwrap();
+    s.drop_piece(100, Some(100));
+    assert_eq!(reg_starts(&s), [150]);
+    assert_eq!(s.first_free(250, true, 0, ON_TIME, UNHANDED), Some(250), "the join point at the chain's end is free");
+    assert!(s.continuation_open(250, 0, ON_TIME));
+    assert_eq!(reg_acc(&mut s, 250, 10), Ok(()), "and a booking there joins the chain");
+}
+
+#[test]
+fn astra_m2_the_restored_head_keeps_its_place_in_arrival_order() {
+    // Three chains arrive 500, 100, 300; a refused move puts the head back where it was, and the head of a joined chain that is dropped leaves its survivor where the chain was.
+    let mut s = armed_with(15);
+    reg_acc(&mut s, 500, 100).unwrap();
+    reg_acc(&mut s, 100, 100).unwrap();
+    reg_acc(&mut s, 300, 50).unwrap();
+    assert_eq!(reg_starts(&s), [500, 100, 300]);
+    assert_eq!(s.move_start(100, 520, Some(100)), Err(Overlap::Booking));
+    assert_eq!(reg_starts(&s), [500, 100, 300], "a refused move restores the chain at its index");
+    reg_acc(&mut s, 1_000, 100).unwrap();
+    reg_acc(&mut s, 1_100, 100).unwrap();
+    reg_acc(&mut s, 700, 20).unwrap();
+    assert_eq!(reg_starts(&s), [500, 100, 300, 1_000, 700]);
+    s.drop_piece(1_000, Some(100));
+    assert_eq!(reg_starts(&s), [500, 100, 300, 1_100, 700], "the survivor of a dropped head is promoted in place");
+    assert_eq!(s.first_free(1_100, false, 0, ON_TIME, UNHANDED), Some(1_204), "its region holds 1100 up to its front");
+}
+
+#[test]
+fn astra_m3_end_finite_splits_the_chain_that_holds_the_sample_and_the_rest_arrives_last() {
+    let mut s = armed_with(15);
+    reg_acc(&mut s, 500, 100).unwrap();
+    reg_acc(&mut s, 100, 100).unwrap();
+    reg_acc(&mut s, 200, 40).unwrap();
+    assert_eq!(reg_starts(&s), [500, 100]);
+    s.end_finite(200);
+    assert_eq!(reg_starts(&s), [500, 100, 200], "the piece left behind is a chain of its own, the newest");
+    assert!(s.continuation_open(200, 0, ON_TIME), "the rest, a head alone at 200, takes a join at its own start");
+    assert!(!s.continuation_open(150, 0, ON_TIME));
+    assert!(!s.continuation_open(250, 0, ON_TIME));
+}
+
+fn reg_packed(n: usize, base: i64) -> Bookings {
+    let mut s = armed_with(3);
+    let mut last = base;
+    for i in 0..n {
+        let len = 100;
+        let start = s.place(last, Some(len), 0, ON_TIME, UNHANDED).unwrap();
+        assert_eq!(reg_acc(&mut s, start, len), Ok(()));
+        assert!(i == 0 || start == last + 104, "front to front");
+        last = start;
+    }
+    s
+}
+
+#[test]
+fn astra_m4_placement_from_the_front_of_a_packed_run_ends_at_the_run_s_end() {
+    let s = reg_packed(300, 1_000);
+    let end = s.full_view().chains.last().unwrap().3;
+    assert_eq!(end, 1_000 + 299 * 104 + 104);
+    for _ in 0..3 {
+        assert_eq!(s.place_untimed(1_000, 1_000, Some(100), 0, ON_TIME, UNHANDED), Some(end), "the same answer each time from the same origin");
+        assert_eq!(s.place_untimed(0, 0, Some(100), 0, ON_TIME, UNHANDED), Some(0), "before the run, where the whole booking and its front fit");
+    }
+    assert_eq!(s.place_untimed(900, 900, Some(100), 0, ON_TIME, UNHANDED), Some(end), "a booking whose front meets the first chain goes past the run");
+}
+
+#[test]
+fn astra_m4_an_expired_prefix_does_not_change_where_the_run_ends() {
+    let s = reg_packed(300, 1_000);
+    let end = s.full_view().chains.last().unwrap().3;
+    let cut = 1_000 + 150 * 104;
+    for jb in [JoinBy::Before(cut), JoinBy::OnTime, JoinBy::Expired] {
+        // No chain is handed below the horizon `UNHANDED`: 950 is free. Below `i64::MAX` the first chain is handed whatever the deadlines, and the hop from its front runs the whole run.
+        for (horizon, free) in [(UNHANDED, 950), (i64::MAX, end)] {
+            assert_eq!(s.first_free(950, true, 0, |e| jb.at(e), horizon), Some(free));
+            assert_eq!(s.place(950, Some(10), 0, |e| jb.at(e), horizon), Some(free));
+        }
+    }
+    // The owner may have handed the chains below the horizon; a booking before them is refused as `Handed`, one in the expired half too.
+    let mut t = s.clone();
+    assert_eq!(t.accept(100, Some(10), 0, |e| JoinBy::Before(cut).at(e), i64::MAX, Receipt::input()), Err(Overlap::Handed));
+}
+
+#[test]
+fn astra_m4_a_cut_mid_record_changes_where_the_run_ends_on_a_sparse_record() {
+    // Twenty chains of 100 samples 150 apart (a gap of 46 between fronts and the next start): at a chain's end the join point is free while the deadline holds, so the cut decides.
+    let mut s = armed_with(3);
+    for i in 0..20 {
+        reg_acc(&mut s, 1_000 + 150 * i, 100).unwrap();
+    }
+    let front = |i: i64| 1_000 + 150 * i + 104;
+    let cut = 1_000 + 150 * 10 + 100;
+    let jb = JoinBy::Before(cut);
+    for i in 0..20 {
+        let end = 1_000 + 150 * i + 100;
+        let expect = if end >= cut { end } else { front(i) };
+        assert_eq!(s.first_free(end, true, 0, |e| jb.at(e), UNHANDED), Some(expect), "chain {i}: the join point is free from the cut on");
+        assert_eq!(s.first_free(end, false, 0, |e| jb.at(e), UNHANDED), Some(front(i)), "a booking with no length never joins");
+    }
+    // Under the horizon past the run a region is handed when no chain behind it is open to a join: the cut decides how many.
+    assert_eq!(s.first_free(950, true, 0, |e| JoinBy::OnTime.at(e), i64::MAX), Some(front(0)));
+    assert_eq!(s.first_free(950, true, 0, |e| jb.at(e), i64::MAX), Some(front(10)));
+    assert_eq!(s.first_free(950, true, 0, |e| JoinBy::Expired.at(e), i64::MAX), Some(front(19)));
+    // The horizon exactly at a region's start hands nothing (`start < horizon`), one past it hands that region.
+    assert_eq!(s.first_free(950, true, 0, |e| JoinBy::OnTime.at(e), 1_000), Some(950));
+    assert_eq!(s.first_free(950, true, 0, |e| JoinBy::OnTime.at(e), 1_001), Some(front(0)));
 }
