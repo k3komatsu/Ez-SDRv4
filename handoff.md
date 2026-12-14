@@ -25,10 +25,11 @@
 
 ## 2. 次にすること
 
-0. **8c-3 の bench を始める（owner 2026-12-14）**（動いている agent・script はない）：
-   - **配線（owner 決定 2026-12-14）**：UBX を #2 の slot B から **#1 の slot B へ移す**（電源を切ってから．#1 = slot A OBX + slot B UBX，12-08 後半の 8c-0 と同じ条件．2 port の再生・RF の揃い・issue lead に 1 台で 2 TX が要る）．#1 slot B にも TX/RX → 30 dB 以上の att → RX2 の loopback．10 GbE は SFP1 → `enp1s0f1np1`，1 GbE の日だけ SFP0 → `enp1s0f2np2`．**owner の移設完了の連絡待ち**．
-   - 二台同時の再生（U の二台，8b の束での再生）は #2 に板がなくなるので外し，8b の二台時刻差の bench でまとめて測る．
-   - **順番**：measurement brief（§10.1 の 8c-3 行と §7.2 の項目，期待と判定，`VERDICT` 行の読み方，2 channel layout，−3 ms Stop の INCONCLUSIVE，issue lead の sweep 計画）→ Astra（medium）が UHD ソースと照らして確認 → owner の att 確認（送信の前に毎回，配線ごと・日ごと）→ 測定（host 負荷も記録，ケーブル抜きは owner の手で各 rate 2 回以上）→ owner が U・W の定数・issue lead・K・零の領域を採る．
+0. **8c-3**（動いている agent・script はない．配線：#1 = slot A OBX＋slot B UBX，各 slot TX/RX → 30 dB → RX2，#2 は盤なし）：
+   - **段 1 済み（2026-12-14）**：Module を通して決めた値（W，issue lead 5 ms，C・U）が slot A の OBX で守られる．Python client から slot B 単独と OBX＋UBX の 2 port（混在構成の初の実機 Run）で 300 s の再生，時刻つきの始まり，#142 の RF，2 port の揃い（host と同じ ±1〜2 sample），probe で lease の B7 late と 200 MS/s の issue lead．全て PASS（[記録](bench/2026-12-14-8c3/README.md)，[brief](plan/phase8c/reviews/8c3-brief.md)）．
+   - **段 2（次）**：hardware test で slot B 単独・2 port を選べるようにする（`tests/common/mod.rs` `layout_of` は slot A の板の種類しか拾わず，2 port の場面は skip して PASS になる）→ 2 port の Stop の上限・issue lead・upload．Module での kill とケーブル抜き（`DEVICE_LOST` までの時間．RF の外部監視が要る：#2 に盤がない），零の再生の間の RF，送信の値の設定時間（OBX・UBX，owner 2026-12-10），RECLAIM_WAIT と poll の負荷，KL-49．
+   - 二台同時の再生（U の二台，8b の束での再生）は 8b の二台時刻差の bench でまとめて測る．
+   - W・issue lead・C・U・零の領域 8192 は 12-08 に owner が決定済み（[01-replay-decisions.md](plan/phase8c/01-replay-decisions.md)）．8c-3 はその確認と残りの項目．
 1. **次の候補**：
    - **#153**（P2，panic）：拒否の文面を owner に確認してから．
    - **#150**（O7）．

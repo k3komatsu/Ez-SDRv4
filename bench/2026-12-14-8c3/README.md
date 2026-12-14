@@ -1,0 +1,33 @@
+# 2026-12-14：8c-3 段 1 — Replay radio を UHD Module を通して（slot A・slot B・OBX＋UBX の 2 port）
+
+brief：[plan/phase8c/reviews/8c3-brief.md](../../plan/phase8c/reviews/8c3-brief.md)（Astra medium の確認つき）．条件：[conditions.json](conditions.json)．行：[results/](results)（hardware test の出力，`bench_8c3.py` の JSON 行，probe の要約行．生の log と Manifest は `~/.cache/ezsdr-bench/2026-12-14/`）．
+
+装置：X300 #1（`347D545`，FPGA 39.3 HG，UHD 4.10，10 GbE），slot A = OBX，slot B = UBX-160 v2，各 slot の TX/RX → 30 dB → RX2．送信は 1 GHz，gain 0 dB，振幅 ≤ 0.5．owner の att 確認は最初の送信の前（`results/owner-confirm.txt`）．host の load1 は全体で 0.62 以下．build は `main` `398755a3`．
+
+## 結果
+
+| # | 項目 | 道具 | 結果 |
+|---|---|---|---|
+| 1 | smoke（送信なし） | `hw_8c_replay_*` 5 本，`hw_8c2b_arm_stop_free` | 6/6 PASS |
+| 2 | upload（RM-40） | `hw_8c2b_upload_only` | PASS（1 port の 16 Ki，2 Mi，64 Mi frame：観測 ≤ 宣言 `C + ⌈bytes/U⌉`）．2 port の 3 つは skip |
+| 3 | Stop → 次の repeat | `hw_8c2b_repeat_stop_repeat` × 3 | 3/3 `VERDICT PASS`（各回 6 場面：1・10・200 MS/s × Stop +20 ms と −3 ms，INCONCLUSIVE 0） |
+| 4 | Stop の上限 W(rate) | `hw_8c2b_stop_bound_sweep` | PASS：1・5・10・50・200 MS/s × 10 回（1 port）．どの port の end も零の再生の ACK も `max(s, at) + W` の内側．2 port の 50 回は skip |
+| 5 | issue lead | `hw_8c2b_issue_lead` × 3 | 3/3 PASS（1・10・50 MS/s，1 port，TIME_ERROR なし，発行され再生された） |
+| 6 | 200 MS/s，300 s（B3/B4 を Module で） | `bench_8c3.py long` | `A`，`B`，`AB`（OBX＋UBX）とも：`radio.TX_UNDERFLOW`・`radio.TIME_ERROR`・`ezsdr.DEVICE_LOST` 0．`end` は port ごとに 1 行，`cause: stop`，`end_kind: observed`．upload・issue は port ごとに 1 行 |
+| 7 | 時刻つきの始まり，#142 の RF，2 port の揃い | `bench_8c3.py onset`，10 trial × {1，10 MS/s} × {`A`，`B`，`AB`} × {Replay，host} | 12 run × 10 trial の全 channel が `class` ok（最初の 5 ms は idle + 3 dB 以下，onset は `at` の後）．onset は Replay も host も 40〜42 sample（1 MS/s），40〜41 sample（10 MS/s）．Stop と零の再生の後の 2 回目の repeat も同じ範囲．`AB` の channel 差は 1 MS/s で −2〜+2，10 MS/s で −1〜+1 sample で，host の `AB` と同じ |
+| 8 | lease の mode の B7 late（50 ms 過去） | `replay_probe2 edge --case late --mode lease`，rate ごとに 10 回（毎回別の process） | 30/30 `VERDICT B7 INFO`，`rx_covered=1`，`radiated=1`，STOP は UNDERFLOW で確認．発行から電波まで：1 MS/s 2.18〜2.22 ms，10 MS/s 0.39〜0.55 ms，200 MS/s 0.21〜0.35 ms．late event：1 MS/s 63〜68，10 MS/s 20，200 MS/s 1 |
+| 9 | issue lead 200 MS/s（1 port） | `replay_probe2 edge --case issue-lead` | lead 5，2，1，0.5 ms × 10 の全てで late 0，early・missing・late の RF 0，`ok=10`．submit は中央値 0.41〜0.42 ms，最大 0.62 ms |
+
+## 読み（orchestrator）
+
+- **VERIFIED**（上の条件で）：Module の Replay radio は，owner が 12-08 に決めた値（W：T = 10 ms，N = 74 752．issue lead 5 ms．C・U）を slot A の OBX，1 port の実機で守る（#2〜#5）．
+- **VERIFIED**：OBX＋UBX の混在 layout は Module で動く．300 s の 2 port の再生，時刻つきの始まり，Stop の後の時刻つきの repeat（#142 の直し方：零の EOB 再生）を，Module を通して RF で確かめた（#6，#7）．混在構成の Run が実機で動いたのは初めて（KL の Ceiling と BP4b の一部．Basic/LF・CBX・XG は未確認）．
+- **VERIFIED**：2 port の RF の揃いは，Replay でも host radio と同じ幅（検出の分解能 ±1〜2 sample の内）．板の違い（OBX と UBX）による差は検出の幅より小さい．
+- **VERIFIED**：lease の mode で過去の時刻の play はすぐ電波になる（continuous の B7 と同じ形）．10 MS/s の 0.39〜0.55 ms は 12-07 の continuous（0.39〜0.49 ms）と同じ範囲．1 MS/s の 2.2 ms と 200 MS/s の 0.2〜0.35 ms は新しい値．
+- **VERIFIED**：200 MS/s の 1 port では issue lead 0.5 ms でも late なし．決めた 5 ms に余裕がある（12-08 の 1〜50 MS/s と同じ傾向）．
+- onset が 1 MS/s でも 10 MS/s でも約 41 sample なので，loopback の遅れは sample 数で決まる（DUC・DDC の filter の遅れ．INFERRED）．Mock の宣言（x3xx の path delay の和，Mock の実行で 45 sample）とは 3〜5 sample 違う．parity の判定は別の test の役目で，ここでは記録だけ．
+- `UU`（UHD の underflow 表示）は repeat を Stop するたびに出る．lease の STOP の確認が UNDERFLOW で来る（RC1）ためで，Manifest の `radio.TX_UNDERFLOW` は 0（INFERRED：表示と確認の対応は時刻で見ていない）．
+
+## 測っていないもの（段 2）
+
+hardware test で slot B 単独・2 port を回すこと（Stop の上限・issue lead・upload を 2 port で），Module での kill とケーブル抜き（`DEVICE_LOST` までの時間．#2 に盤がないので RF の外部監視がない），零の再生の間の RF（LO の漏れ），送信の値の設定時間（OBX・UBX，owner 2026-12-10），RECLAIM_WAIT と poll の負荷，KL-49（複数装置の喪失）．

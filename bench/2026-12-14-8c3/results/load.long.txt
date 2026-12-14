@@ -1,0 +1,4 @@
+ 16:36:10 up 12 days,  1:05,  2 users,  load average: 0.13, 0.07, 0.09
+ 16:41:16 up 12 days,  1:10,  2 users,  load average: 0.11, 0.13, 0.10
+ 16:46:22 up 12 days,  1:15,  2 users,  load average: 0.26, 0.21, 0.13
+ 16:51:30 up 12 days,  1:21,  2 users,  load average: 0.28, 0.25, 0.17

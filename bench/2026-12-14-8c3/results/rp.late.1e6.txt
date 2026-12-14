@@ -1,0 +1,60 @@
+# 2026-12-14T16:51:47+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=76356912 play_issue_tick=86385345 past_ms=50.0 issue_error="" underflow=0 late=66 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186516740 confirm=underflow confirm_tick=199886646 radiated=1 onset_vs_play_issue_ms=2.214105 noise_dbfs=-80.0 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186516740 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:51:51+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=76370447 play_issue_tick=86389220 past_ms=50.0 issue_error="" underflow=0 late=63 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186562917 confirm=underflow confirm_tick=199884334 radiated=1 onset_vs_play_issue_ms=2.183435 noise_dbfs=-80.0 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186562917 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:51:56+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=76010995 play_issue_tick=86038485 past_ms=50.0 issue_error="" underflow=0 late=65 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186169394 confirm=underflow confirm_tick=199538245 radiated=1 onset_vs_play_issue_ms=2.206825 noise_dbfs=-79.9 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186169394 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:52:01+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=75943806 play_issue_tick=85969347 past_ms=50.0 issue_error="" underflow=0 late=66 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186207932 confirm=underflow confirm_tick=199468362 radiated=1 onset_vs_play_issue_ms=2.203230 noise_dbfs=-79.9 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186207932 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:52:06+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=76186862 play_issue_tick=86231624 past_ms=50.0 issue_error="" underflow=0 late=64 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186390929 confirm=underflow confirm_tick=199727753 radiated=1 onset_vs_play_issue_ms=2.188555 noise_dbfs=-80.0 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186390929 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:52:10+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=75992679 play_issue_tick=86018202 past_ms=50.0 issue_error="" underflow=0 late=68 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186328286 confirm=underflow confirm_tick=199519690 radiated=1 onset_vs_play_issue_ms=2.215450 noise_dbfs=-79.8 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186328286 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:52:15+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=76532880 play_issue_tick=86573725 past_ms=50.0 issue_error="" underflow=0 late=64 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186851057 confirm=underflow confirm_tick=200071433 radiated=1 onset_vs_play_issue_ms=2.196180 noise_dbfs=-80.1 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186851057 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:52:20+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=76394119 play_issue_tick=86417368 past_ms=50.0 issue_error="" underflow=0 late=66 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186657715 confirm=underflow confirm_tick=199916505 radiated=1 onset_vs_play_issue_ms=2.203710 noise_dbfs=-79.9 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186657715 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:52:24+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=76178364 play_issue_tick=86200047 past_ms=50.0 issue_error="" underflow=0 late=66 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186549278 confirm=underflow confirm_tick=199701613 radiated=1 onset_vs_play_issue_ms=2.215975 noise_dbfs=-79.9 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186549278 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0
+# 2026-12-14T16:52:29+09:00 replay_probe2 edge --case late --mode lease --rate 1e6 --trials 1 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=0.9994 depth=2
+B7 case=late trial=0 requested_tick=76401134 play_issue_tick=86423145 past_ms=50.0 issue_error="" underflow=0 late=66 seq_error=0 eob_ack=0 other=0 stop_issue_tick=186610617 confirm=underflow confirm_tick=199923223 radiated=1 onset_vs_play_issue_ms=2.207685 noise_dbfs=-79.8 peak_dbfs=-19.8 rx_rate_actual=1000000.0 rx_failed=0 rx_covered=1
+VERDICT B7 INFO late: what the queue says and whether RF appeared; stop-before-at: what was radiated after `at` (M4)
+CLEANUP port=0 stop_issue_tick=186610617 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0

@@ -1,0 +1,89 @@
+# 2026-12-14T16:54:18+09:00 replay_probe2 edge --case issue-lead --rates 200e6 --issue-lead-ms 0.5,1,2,5 --trials 10 --close-burst zero --zero-samples 8192 --rx-ant RX2 --args addr=192.168.40.36 --poll-ms 1 --attenuator-confirmed
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=0 at_tick=91717703 submit_pre_tick=90717703 submit_post_tick=90798821 submit_us=405.6 remaining_us=4594.4 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=1 at_tick=181068567 submit_pre_tick=180068567 submit_post_tick=180162574 submit_us=470.0 remaining_us=4530.0 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=2 at_tick=272517608 submit_pre_tick=271517608 submit_post_tick=271587389 submit_us=348.9 remaining_us=4651.1 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=3 at_tick=363998042 submit_pre_tick=362998042 submit_post_tick=363073630 submit_us=377.9 remaining_us=4622.1 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=4 at_tick=453255381 submit_pre_tick=452255381 submit_post_tick=452344588 submit_us=446.0 remaining_us=4554.0 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=5 at_tick=542636137 submit_pre_tick=541636137 submit_post_tick=541708162 submit_us=360.1 remaining_us=4639.9 onset_minus_at_ns=1880.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=6 at_tick=632138992 submit_pre_tick=631138992 submit_post_tick=631223395 submit_us=422.0 remaining_us=4578.0 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=7 at_tick=721311902 submit_pre_tick=720311902 submit_post_tick=720387323 submit_us=377.1 remaining_us=4622.9 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=8 at_tick=810746230 submit_pre_tick=809746230 submit_post_tick=809830948 submit_us=423.6 remaining_us=4576.4 onset_minus_at_ns=1880.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=5.00 port=0 trial=9 at_tick=900982455 submit_pre_tick=899982455 submit_post_tick=900070071 submit_us=438.1 remaining_us=4561.9 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUEsum rate=200000000 lead_ms=5.00 ports=1 n=10 late=0 early_rf=0 missing_rf=0 late_rf=0 ok=10 uncovered_or_unreferenced=0 submit_median_us=422.0 submit_max_us=470.0 remaining_min_us=4530.0
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=0 at_tick=990911842 submit_pre_tick=990511842 submit_post_tick=990582545 submit_us=353.5 remaining_us=1646.5 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=1 at_tick=1082571804 submit_pre_tick=1082171804 submit_post_tick=1082249253 submit_us=387.2 remaining_us=1612.8 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=2 at_tick=1173797041 submit_pre_tick=1173397041 submit_post_tick=1173472322 submit_us=376.4 remaining_us=1623.6 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=3 at_tick=1265252519 submit_pre_tick=1264852519 submit_post_tick=1264930249 submit_us=388.6 remaining_us=1611.3 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=4 at_tick=1356545280 submit_pre_tick=1356145280 submit_post_tick=1356218974 submit_us=368.5 remaining_us=1631.5 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=5 at_tick=1447764351 submit_pre_tick=1447364351 submit_post_tick=1447447683 submit_us=416.7 remaining_us=1583.3 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=6 at_tick=1538647154 submit_pre_tick=1538247154 submit_post_tick=1538332850 submit_us=428.5 remaining_us=1571.5 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=7 at_tick=1630223656 submit_pre_tick=1629823656 submit_post_tick=1629911293 submit_us=438.2 remaining_us=1561.8 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=8 at_tick=1719539456 submit_pre_tick=1719139456 submit_post_tick=1719220467 submit_us=405.1 remaining_us=1594.9 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=2.00 port=0 trial=9 at_tick=1808905657 submit_pre_tick=1808505657 submit_post_tick=1808603402 submit_us=488.7 remaining_us=1511.3 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUEsum rate=200000000 lead_ms=2.00 ports=1 n=10 late=0 early_rf=0 missing_rf=0 late_rf=0 ok=10 uncovered_or_unreferenced=0 submit_median_us=405.1 submit_max_us=488.7 remaining_min_us=1511.3
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=0 at_tick=1898024205 submit_pre_tick=1897824205 submit_post_tick=1897906581 submit_us=411.9 remaining_us=588.1 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=1 at_tick=1988568086 submit_pre_tick=1988368086 submit_post_tick=1988448811 submit_us=403.6 remaining_us=596.4 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=2 at_tick=2079145302 submit_pre_tick=2078945302 submit_post_tick=2079068373 submit_us=615.4 remaining_us=384.6 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=3 at_tick=2169424829 submit_pre_tick=2169224829 submit_post_tick=2169308276 submit_us=417.2 remaining_us=582.8 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=4 at_tick=2259995175 submit_pre_tick=2259795175 submit_post_tick=2259872347 submit_us=385.9 remaining_us=614.1 onset_minus_at_ns=1900.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=5 at_tick=2350684686 submit_pre_tick=2350484686 submit_post_tick=2350567242 submit_us=412.8 remaining_us=587.2 onset_minus_at_ns=1900.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=6 at_tick=2441463681 submit_pre_tick=2441263681 submit_post_tick=2441349599 submit_us=429.6 remaining_us=570.4 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=7 at_tick=2532187056 submit_pre_tick=2531987056 submit_post_tick=2532067815 submit_us=403.8 remaining_us=596.2 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=8 at_tick=2622910316 submit_pre_tick=2622710316 submit_post_tick=2622788549 submit_us=391.2 remaining_us=608.8 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=1.00 port=0 trial=9 at_tick=2713494726 submit_pre_tick=2713294726 submit_post_tick=2713375604 submit_us=404.4 remaining_us=595.6 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUEsum rate=200000000 lead_ms=1.00 ports=1 n=10 late=0 early_rf=0 missing_rf=0 late_rf=0 ok=10 uncovered_or_unreferenced=0 submit_median_us=411.9 submit_max_us=615.4 remaining_min_us=384.6
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+LEASE_SUMMARY port=0 topups=0 max_interval_ms=0.000 min_slack_ms=-1.000 starvations=0 feeder_failed=0 cmds=2 cmd_s=1.0000 depth=2
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=0 at_tick=2804152119 submit_pre_tick=2804052119 submit_post_tick=2804131700 submit_us=397.9 remaining_us=102.1 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=1 at_tick=2894932364 submit_pre_tick=2894832364 submit_post_tick=2894912262 submit_us=399.5 remaining_us=100.5 onset_minus_at_ns=1880.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=2 at_tick=2985294754 submit_pre_tick=2985194754 submit_post_tick=2985276380 submit_us=408.1 remaining_us=91.9 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=3 at_tick=3076373030 submit_pre_tick=3076273030 submit_post_tick=3076354715 submit_us=408.4 remaining_us=91.6 onset_minus_at_ns=1880.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=4 at_tick=3166805577 submit_pre_tick=3166705577 submit_post_tick=3166792693 submit_us=435.6 remaining_us=64.4 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=5 at_tick=3257575262 submit_pre_tick=3257475262 submit_post_tick=3257552600 submit_us=386.7 remaining_us=113.3 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=6 at_tick=3348690628 submit_pre_tick=3348590628 submit_post_tick=3348677105 submit_us=432.4 remaining_us=67.6 onset_minus_at_ns=1885.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=7 at_tick=3439827442 submit_pre_tick=3439727442 submit_post_tick=3439812686 submit_us=426.2 remaining_us=73.8 onset_minus_at_ns=1890.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=8 at_tick=3530497492 submit_pre_tick=3530397492 submit_post_tick=3530481968 submit_us=422.4 remaining_us=77.6 onset_minus_at_ns=1880.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUE rate=200000000 lead_ms=0.50 port=0 trial=9 at_tick=3621388317 submit_pre_tick=3621288317 submit_post_tick=3621379158 submit_us=454.2 remaining_us=45.8 onset_minus_at_ns=1895.000000 ref_ns=1895 tol_ns=60 class=ok
+ISSUEsum rate=200000000 lead_ms=0.50 ports=1 n=10 late=0 early_rf=0 missing_rf=0 late_rf=0 ok=10 uncovered_or_unreferenced=0 submit_median_us=422.4 submit_max_us=454.2 remaining_min_us=45.8
+ISSUEmin rate=200000000 least_lead_ms=0.50 (the least issue lead of the sweep with no late event, no early, missing or late RF in all trials; -1 none)
+VERDICT B7 INFO issue-lead sweep: see ISSUEsum / ISSUEmin per rate (the value is the owner's to adopt from >= 10 trials per cell)
+CLEANUP port=0 stop_issue_tick=3629599679 confirmed=1 confirm=underflow confirm_tick=0 (already confirmed) zero_close_pending=0 zero_close_confirmed=1
+# exit 0

@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-14",
+  "build": {"tree": "~/local_work/Ez-SDRv4-bench", "commit": "398755a3", "image": "ezsdr-v4-dev:uhd4.10", "cargo_volume": "ezsdr-v4-cargo-target"},
+  "script": "plan/phase8c/tools/bench_8c3.py (this commit)",
+  "probe": {"binary": "replay_probe2", "source": "work/8c 0aba2bc1", "sha256": "5a6ba2e2c7fd980b2dfd3013722b3d6007cad6210a98d28b5eae4af9de1e48e1"},
+  "device": {"name": "X300 #1", "serial": "347D545", "args": "addr=192.168.40.36", "fpga": "39.3 HG", "uhd": "4.10", "link": "10 GbE SFP1 -> enp1s0f1np1",
+             "slot_a": "OBX 3654040", "slot_b": "UBX-160 v2 32BC76F"},
+  "rf": {"loopback": "each slot TX/RX -> 30 dB -> RX2", "freq_hz": 1e9, "tx_gain_db": 0, "amplitude_max": 0.5, "owner_confirmation": "chat 2026-12-14, before the first transmit"},
+  "device_2": "X300 #2 without RF boards, powered off",
+  "host": "usrp-lnx03; bench-host.sh check all OK; load1 <= 0.62 throughout (results/load.*.txt)",
+  "probe_log": "~/ezsdr-bench/probe-2026-12-14.log (uhd_usrp_probe)"
+}

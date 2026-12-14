@@ -1,0 +1,12 @@
+{"item": "idle", "slots": "A", "rate": 1000000.0, "host": true, "idle_db": [-81.5]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 0, "first": [{"onset_samples": 40, "baseline_db": -81.5, "class": "ok"}], "second": [{"onset_samples": 42, "baseline_db": -81.5, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 1, "first": [{"onset_samples": 42, "baseline_db": -81.1, "class": "ok"}], "second": [{"onset_samples": 42, "baseline_db": -81.4, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 2, "first": [{"onset_samples": 40, "baseline_db": -80.9, "class": "ok"}], "second": [{"onset_samples": 42, "baseline_db": -81.4, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 3, "first": [{"onset_samples": 40, "baseline_db": -82.0, "class": "ok"}], "second": [{"onset_samples": 42, "baseline_db": -81.6, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 4, "first": [{"onset_samples": 42, "baseline_db": -81.4, "class": "ok"}], "second": [{"onset_samples": 42, "baseline_db": -80.8, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 5, "first": [{"onset_samples": 40, "baseline_db": -81.5, "class": "ok"}], "second": [{"onset_samples": 42, "baseline_db": -81.2, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 6, "first": [{"onset_samples": 42, "baseline_db": -81.4, "class": "ok"}], "second": [{"onset_samples": 40, "baseline_db": -81.5, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 7, "first": [{"onset_samples": 40, "baseline_db": -81.7, "class": "ok"}], "second": [{"onset_samples": 40, "baseline_db": -81.8, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 8, "first": [{"onset_samples": 40, "baseline_db": -81.0, "class": "ok"}], "second": [{"onset_samples": 42, "baseline_db": -81.3, "class": "ok"}]}
+{"item": "onset", "slots": "A", "rate": 1000000.0, "host": true, "trial": 9, "first": [{"onset_samples": 42, "baseline_db": -81.6, "class": "ok"}], "second": [{"onset_samples": 40, "baseline_db": -81.2, "class": "ok"}]}
+{"item": "onset_run", "slots": "A", "rate": 1000000.0, "host": true, "event_kinds": {"sink.CAPTURE_WRITTEN": 21}, "manifest": "/home/komatsu/.cache/ezsdr-bench/2026-12-14/py/onset-A.163226.manifest.json"}
