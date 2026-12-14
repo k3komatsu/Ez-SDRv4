@@ -172,7 +172,8 @@ pub struct Line {
     pub stream: Stream,
     /// Every command and fault booked and not pruned, in the order booked.
     pub items: Vec<Item>,
-    /// Their plan, the segments of the pruned items included.
+    /// The segments the kept items make, the running one included; `prune` hands back the
+    /// others.
     pub plan: Vec<Segment>,
     /// The planner's state once the pruned items have taken effect (#63).
     start: State,
@@ -213,15 +214,27 @@ impl Line {
     }
 
     /// Prunes the items whose effective instant is before `before`, folding them into the
-    /// state the stream is planned from, so that the plan stays as it was (#63). The caller
-    /// guarantees that every item booked later takes effect at or after `before` and that
-    /// no pruned item is refused later.
-    pub fn prune(&mut self, before: i64) {
+    /// state the stream is planned from, and hands back the segments they ended, which it
+    /// drains from `plan` (#63, #145): what it returns, followed by the plan after it, is the
+    /// plan before it, consecutive prunes included. The caller guarantees that every item
+    /// booked later takes effect at or after `before`, that no pruned item is refused later,
+    /// and that nothing asks for a segment it hands back or for `made` at an instant before
+    /// `before` (RM-25).
+    pub fn prune(&mut self, before: i64) -> Vec<Segment> {
         let mut order = sorted(&self.items);
         let kept = order.iter().position(|item| item.e >= before).unwrap_or(order.len());
-        let keep: Vec<u64> = order.split_off(kept).iter().map(|item| item.seq).collect();
+        order.truncate(kept);
         self.start.replay(&self.stream, &order).expect("the plan made these cuts already");
-        self.items.retain(|item| keep.contains(&item.seq));
+        self.items.retain(|item| item.e >= before);
+        let handed = std::mem::take(&mut self.start.out);
+        debug_assert!(self.plan.starts_with(&handed), "the folded cuts are a prefix of the plan");
+        self.plan.drain(..handed.len());
+        handed
+    }
+
+    /// Whether a segment of the plan began with the command `seq`: what keeps a Provider's record of that command (its configuration) after the command's item has folded (#145).
+    pub fn names(&self, seq: u64) -> bool {
+        self.plan.iter().any(|segment| segment.by == Some(seq))
     }
 
     /// The planned segment from `origin` with `config`: a receive segment cut at its origin is
@@ -314,13 +327,14 @@ impl Lines {
         self.line_mut(stream).refuse(seq)
     }
 
-    /// RM-25: prunes `stream`'s line before `before` (#63).
+    /// RM-25: prunes `stream`'s line before `before` and hands back the segments it ended (#63,
+    /// #145).
     ///
     /// # Panics
     ///
     /// Panics when the instance holds no line for `stream`.
-    pub fn prune_stream(&mut self, stream: StreamKey, before: i64) {
-        self.line_mut(stream).prune(before);
+    pub fn prune_stream(&mut self, stream: StreamKey, before: i64) -> Vec<Segment> {
+        self.line_mut(stream).prune(before)
     }
 
     fn line_mut(&mut self, stream: StreamKey) -> &mut Line {

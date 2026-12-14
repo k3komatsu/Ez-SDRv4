@@ -650,6 +650,7 @@ fn ur_30_n55_record_bound_and_the_rows_so_far_survive_a_run_refused_at_prepare_o
     assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate | Stage::Plan, .. }), "{:?}", manifest.termination.reason);
     assert_eq!(common::section_unchecked(&manifest, "record_bound"), &json!({ "omitted": {} }));
     assert_eq!(common::section_unchecked(&manifest, "limits"), &json!({ "record_rows_per_kind": 3, "tx_booked_bytes": 1_073_741_824_u64 }));
+    assert_eq!(common::section_unchecked(&manifest, "segments"), &json!([]), "UR-30: `segments` is always written");
 }
 
 #[test]
@@ -2105,16 +2106,23 @@ fn section_of(instance: &ezsdr_kernel::module_api::ProviderInstance, suffix: &st
     instance.sections[&Namespace::parse(&format!("ezsdr.radio.uhd.{suffix}")).unwrap()].clone()
 }
 
-/// The `timing` section's `plan` row (UR-30), each stream's segments in stream order.
-fn plan_row(timing: &Json) -> Json {
-    let plans: Vec<&Json> = timing.as_array().unwrap().iter().filter(|row| row["what"] == "plan").collect();
-    assert_eq!(plans.len(), 1, "UR-30: exactly one plan row: {timing}");
-    plans[0].clone()
+/// The `segments` section's rows (RM-43, UR-30).
+fn segments_section(manifest: &Json) -> Vec<Json> {
+    manifest.as_array().expect("the segments section").clone()
 }
 
-/// The plan's rows of `dir`'s stream `k`, in order (UR-30).
-fn plan_stream(plan: &Json, dir: &str, k: u64) -> Vec<Json> {
-    plan[dir].as_array().unwrap().iter().filter(|row| row["stream"] == k).cloned().collect()
+/// The `segments` rows of `dir`'s stream `k`, in order (RM-43, UR-30).
+fn segments_of(rows: &[Json], dir: &str, k: u64) -> Vec<Json> {
+    rows.iter().filter(|row| row["direction"] == dir && row["stream"] == k).cloned().collect()
+}
+
+/// A row's `origin` and `ended_at` as root ticks.
+fn origin_of(row: &Json) -> i64 {
+    row["origin"]["ticks"].as_i64().expect("an origin")
+}
+
+fn end_of(row: &Json) -> Option<i64> {
+    row["ended_at"]["ticks"].as_i64()
 }
 
 #[test]
@@ -3406,13 +3414,13 @@ fn ur_25_a_receive_session_follows_its_recorded_plan() {
     }
     let manifest = run.finish();
     let timing = section(&manifest, "timing").clone();
-    let plan = plan_row(&timing);
-    let segments: Vec<(i64, Option<i64>)> = plan["rx"].as_array().unwrap().iter().map(|s| (s["origin"].as_i64().unwrap(), s["end"].as_i64())).collect();
-    assert_eq!(segments.len(), 3, "{plan}");
+    let plan = segments_section(section(&manifest, "segments"));
+    let segments: Vec<(i64, Option<i64>)> = segments_of(&plan, "rx", 0).iter().map(|s| (origin_of(s), end_of(s))).collect();
+    assert_eq!(segments.len(), 3, "{plan:?}");
     for pair in segments.windows(2) {
-        assert!(pair[0].1.is_some_and(|end| end <= pair[1].0), "segments out of order or overlapping: {plan}");
+        assert!(pair[0].1.is_some_and(|end| end <= pair[1].0), "segments out of order or overlapping: {plan:?}");
     }
-    assert!(segments[2].1.is_some(), "the Run's stop ends the last: {plan}");
+    assert!(segments[2].1.is_some(), "the Run's stop ends the last: {plan:?}");
     let clocks: Vec<(i64, Option<i64>)> = manifest
         .clocks
         .sample_clocks
@@ -4672,7 +4680,7 @@ fn ur_29_a_lost_device_is_found_while_idle() {
 #[test]
 fn ur_30_the_sections_are_written() {
     let (manifest, _dir) = receive_run(FakeConfig::default(), 1, 1_000);
-    for suffix in ["device", "envelope", "applied", "bursts", "async", "rejected", "switches", "timing", "stats", "record_bound", "limits"] {
+    for suffix in ["device", "envelope", "applied", "bursts", "async", "rejected", "switches", "timing", "segments", "stats", "record_bound", "limits"] {
         assert!(manifest.section(&usrp(), &format!("ezsdr.radio.uhd.{suffix}")).is_some(), "{suffix}");
     }
     // UR-30: `record_bound` is always written; a Run that left nothing out says so. `limits` carries the values in effect (RM-42, owner decision 1).
@@ -8535,8 +8543,8 @@ fn ur_25_a_successful_start_clears_a_later_stream_s_halt() {
     assert!(link0.receive().is_some(), "stream 0 delivers throughout");
     // RM-25: the refusal is booked on stream 1's own line, so its segment is left out of stream 1's plan (the first and the third segments remain).
     let instance = direct.finish();
-    let plan = plan_row(&section_of(&instance, "timing"));
-    assert_eq!(plan_stream(&plan, "rx", 1).len(), 2, "{plan}");
+    let plan = segments_section(&section_of(&instance, "segments"));
+    assert_eq!(segments_of(&plan, "rx", 1).len(), 2, "{plan:?}");
 }
 
 /// The profile's receive start lead in whole milliseconds (`radio.timing.rx_start_lead_ns`): the lead the receive restarts below are judged against.
@@ -9023,19 +9031,20 @@ fn ur_26_two_receive_streams_end_at_their_own_stops() {
     direct.radio.stop(ezsdr_kernel::module_api::StopMode::Abort).unwrap();
     direct.radio.cleanup();
     let instance = direct.radio.instance();
-    let plan = plan_row(&section_of(instance, "timing"));
-    let rx = plan["rx"].as_array().unwrap();
-    assert_eq!(rx.len(), 2, "{plan}");
-    let (s0, s1) = (rx[0]["end"].as_i64().unwrap(), rx[1]["end"].as_i64().unwrap());
+    let plan = segments_section(&section_of(instance, "segments"));
+    // Each stream's rows are in origin order; across streams they are in the order they were written (a stream whose owner ended its segment is pruned before the stop's record).
+    let rx: Vec<Json> = [segments_of(&plan, "rx", 0), segments_of(&plan, "rx", 1)].into_iter().flatten().collect();
+    assert_eq!(rx.len(), 2, "{plan:?}");
+    let (s0, s1) = (end_of(&rx[0]).unwrap(), end_of(&rx[1]).unwrap());
     let delivered: i64 = std::iter::from_fn(|| link0.receive().map(|(block, _)| block.header().len as i64)).sum();
-    let origin = rx[0]["origin"].as_i64().unwrap();
+    let origin = origin_of(&rx[0]);
     let n = rx[0]["ticks_per_sample"][0].as_i64().unwrap();
-    assert_eq!(s0, origin + delivered * n, "the abort cuts stream 0 at its own delivered samples: {delivered} vs {s0} in {plan}");
+    assert_eq!(s0, origin + delivered * n, "the abort cuts stream 0 at its own delivered samples: {delivered} vs {s0} in {plan:?}");
     // Stream 1's own Stop cuts it at its own instant, and the abort follows it: the recorded
     // stop's instant is later than both cuts, whichever way a delayed test thread shifted them.
     let abort_at = section_of(instance, "timing").as_array().unwrap().iter().find(|row| row["what"] == "stop").expect("the abort's row")["at"].as_i64().unwrap();
-    assert!(s1 > rx[1]["origin"].as_i64().unwrap(), "stream 1's own Stop does not end its segment: {s1} in {plan}");
-    assert!(s0 <= abort_at && s1 <= abort_at, "a cut is later than the abort: {s0}, {s1} vs {abort_at} in {plan}");
+    assert!(s1 > origin_of(&rx[1]), "stream 1's own Stop does not end its segment: {s1} in {plan:?}");
+    assert!(s0 <= abort_at && s1 <= abort_at, "a cut is later than the abort: {s0}, {s1} vs {abort_at} in {plan:?}");
     let records = direct.clocks.sample_clock_records();
     let ended = |path: &str| records.iter().filter(|record| record.stream().is_some_and(|s| s.path() == path)).filter_map(|record| record.ended_at.map(|at| at.ticks_in(record.root).unwrap())).max();
     let (end0, end1) = (ended("usrp/rx/s0").expect("stream 0's clock ends"), ended("usrp/rx/s1").expect("stream 1's clock ends"));
@@ -9429,12 +9438,12 @@ fn ur_25_a_receive_cut_counts_its_own_stream_s_packet_size() {
     direct.start_rx_at("usrp/rx/s1", None);
     direct.settle(Wall::from_millis(700));
     let instance = direct.finish();
-    let plan = plan_row(&section_of(&instance, "timing"));
-    let rx = plan["rx"].as_array().unwrap();
-    assert_eq!(rx.len(), 2, "{plan}");
-    let gap = rx[1]["origin"].as_i64().unwrap() - rx[0]["end"].as_i64().unwrap();
+    let plan = segments_section(&section_of(&instance, "segments"));
+    let rx: Vec<Json> = plan.iter().filter(|row| row["direction"] == "rx").cloned().collect();
+    assert_eq!(rx.len(), 2, "{plan:?}");
+    let gap = origin_of(&rx[1]) - end_of(&rx[0]).unwrap();
     let expected = 4_000 * 200 + ms(3) + ms(start_lead_ms());
-    assert!((expected..expected + 400).contains(&gap), "4000 samples at 200 ticks + 3 ms allowance + the start lead, rounded to the lattice: {gap} in {plan}");
+    assert!((expected..expected + 400).contains(&gap), "4000 samples at 200 ticks + 3 ms allowance + the start lead, rounded to the lattice: {gap} in {plan:?}");
 }
 
 #[test]
@@ -9694,7 +9703,7 @@ fn ur_29_a_lost_later_start_is_published_before_the_owners_are_stopped() {
 
 #[test]
 fn ur_30_the_plan_names_every_stream_at_the_stop() {
-    // UR-30, design 33 D3's6: after `Provider::stop`, a 2×2 layout's plan holds the rows
+    // UR-30, design 33 D3's6: after `Provider::stop`, a 2×2 layout's `segments` hold the rows
     // for every stream, each naming its stream, the command that began the segment (`null`
     // when no command began it) and its logical channels in block order; every receive
     // stream's last segment ends at the stop instant's sample, and a transmit one has none —
@@ -9715,28 +9724,28 @@ fn ur_30_the_plan_names_every_stream_at_the_stop() {
     let clocks = direct.clocks.clone();
     let instance = direct.finish();
     let timing = section_of(&instance, "timing");
-    let plan = plan_row(&timing);
+    let plan = segments_section(&section_of(&instance, "segments"));
     let stop = timing.as_array().unwrap().iter().find(|row| row["what"] == "stop").expect("the stop row")["at"].as_i64().unwrap();
     for k in [0u64, 1] {
-        let rx = plan_stream(&plan, "rx", k);
-        assert!(!rx.is_empty(), "stream {k} has no receive row: {plan}");
-        assert_eq!(rx[0]["sequence"], Json::Null, "a first segment has no command: {plan}");
-        assert_eq!(rx[0]["channels"], json!([k]), "each stream holds its own channel: {plan}");
+        let rx = segments_of(&plan, "rx", k);
+        assert!(!rx.is_empty(), "stream {k} has no receive row: {plan:?}");
+        assert_eq!(rx[0]["sequence"], Json::Null, "a first segment has no command: {plan:?}");
+        assert_eq!(rx[0]["channels"], json!([k]), "each stream holds its own channel: {plan:?}");
         let last = rx.last().unwrap();
-        let (origin, num, den) = (last["origin"].as_i64().unwrap(), last["ticks_per_sample"][0].as_i64().unwrap(), last["ticks_per_sample"][1].as_i64().unwrap());
+        let (origin, num, den) = (origin_of(last), last["ticks_per_sample"][0].as_i64().unwrap(), last["ticks_per_sample"][1].as_i64().unwrap());
         let cut = (stop - origin) * den;
         let end = origin + ((cut + num - 1) / num * num + den - 1) / den;
-        assert_eq!(last["end"].as_i64(), Some(end), "the stop cuts stream {k} at its sample: {plan}");
-        let tx = plan_stream(&plan, "tx", k);
-        assert_eq!(tx[0]["sequence"], Json::Null, "a first segment has no command: {plan}");
-        assert_eq!(tx[0]["channels"], json!([k]), "each stream holds its own channel: {plan}");
+        assert_eq!(end_of(last), Some(end), "the stop cuts stream {k} at its sample: {plan:?}");
+        let tx = segments_of(&plan, "tx", k);
+        assert_eq!(tx[0]["sequence"], Json::Null, "a first segment has no command: {plan:?}");
+        assert_eq!(tx[0]["channels"], json!([k]), "each stream holds its own channel: {plan:?}");
         let last = tx.last().unwrap();
-        assert_eq!(last["end"], Json::Null, "a stop ends the transmit bursts, not the clock: {plan}");
-        assert_eq!(last["channels"], json!([k]), "each stream holds its own channel: {plan}");
+        assert_eq!(last["ended_at"], Json::Null, "a stop ends the transmit bursts, not the clock: {plan:?}");
+        assert_eq!(last["channels"], json!([k]), "each stream holds its own channel: {plan:?}");
     }
-    let rx0 = plan_stream(&plan, "rx", 0);
-    assert_eq!(rx0.len(), 2, "the restart's segment and the first: {plan}");
-    assert!(rx0[1]["sequence"].is_u64(), "the restart's segment names its command: {plan}");
+    let rx0 = segments_of(&plan, "rx", 0);
+    assert_eq!(rx0.len(), 2, "the restart's segment and the first: {plan:?}");
+    assert!(rx0[1]["sequence"].is_u64(), "the restart's segment names its command: {plan:?}");
     let records = clocks.sample_clock_records();
     for k in [0, 1] {
         let path = format!("usrp/tx/s{k}");
@@ -9744,6 +9753,160 @@ fn ur_30_the_plan_names_every_stream_at_the_stop() {
         assert_eq!(open.len(), 1, "stream {k}'s clocks: {records:?}");
         assert!(open.last().unwrap().ended_at.is_none(), "a stop keeps stream {k}'s transmit clock: {records:?}");
     }
+}
+
+#[test]
+fn ur_30_segments_rows_have_rm_43_s_fields() {
+    // RM-43, UR-30: a row is `{ direction, stream, sequence, origin, ended_at, channels, ticks_per_sample }`, the TimePoints in the root; the first
+    // segment has no command, a restart's names one; an open transmit clock has no `ended_at`; a stream's rows are in origin order.
+    let mut constraints = rx_two();
+    constraints.extend(tx_two());
+    let mut direct = Direct::build(
+        FakeConfig::default(),
+        &constraints,
+        vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::DropOldest), attached_on("rx1", ezsdr_kernel::stream::BackPressure::DropOldest)],
+        layout_selector(),
+    );
+    direct.settle(Wall::from_millis(50));
+    for _ in 0..2 {
+        direct.stop_at("usrp/rx/s0");
+        direct.start_rx_at("usrp/rx/s0", None);
+        direct.settle(Wall::from_millis(250));
+    }
+    let instance = direct.finish();
+    let rows = segments_section(&section_of(&instance, "segments"));
+    assert!(section_of(&instance, "timing").as_array().unwrap().iter().all(|row| row["what"] != "plan"), "the `plan` row is gone");
+    for row in &rows {
+        let keys: std::collections::BTreeSet<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, std::collections::BTreeSet::from(["channels", "direction", "ended_at", "origin", "sequence", "stream", "ticks_per_sample"]), "{row}");
+        assert!(row["origin"]["ticks"].is_i64() && !row["origin"]["domain"].is_null(), "a TimePoint in the root: {row}");
+        assert!(row["ticks_per_sample"][0].as_i64().unwrap() > 0 && row["ticks_per_sample"][1].as_i64().unwrap() > 0, "{row}");
+    }
+    let rx0 = segments_of(&rows, "rx", 0);
+    assert_eq!(rx0.len(), 3, "the first segment and two restarts: {rows:?}");
+    assert_eq!(rx0.iter().map(|row| row["sequence"].is_u64()).collect::<Vec<_>>(), [false, true, true]);
+    assert!(rx0.windows(2).all(|pair| origin_of(&pair[0]) < origin_of(&pair[1]) && end_of(&pair[0]).is_some_and(|end| end <= origin_of(&pair[1]))), "origin order, apart: {rx0:?}");
+    for k in [0, 1] {
+        let tx = segments_of(&rows, "tx", k);
+        assert_eq!(tx.len(), 1, "a transmit stream's clock: {rows:?}");
+        assert_eq!(tx[0]["ended_at"], Json::Null, "a stop keeps the transmit clock: {rows:?}");
+        assert_eq!(tx[0]["channels"], json!([k]));
+    }
+}
+
+#[test]
+fn ur_30_segments_keep_the_first_n_rows_of_each_stream_and_count_the_rest() {
+    // RM-42, RM-43: with N = 2, five restarts on each of two receive streams keep each stream's first two rows (kinds `rx:s0`, `rx:s1`), and
+    // `record_bound.omitted.segments` counts the other four of each exactly: no row twice (a hand-back and the stop's record of the same
+    // segment), none lost.
+    let mut constraints = rx_two();
+    constraints.extend(tx_two());
+    let selector = json!({ "rx": ["0:A:ubx:0", "0:B:ubx:0"], "tx": ["0:A:ubx:0", "0:B:ubx:0"], "record_rows_per_kind": 2 });
+    let ((port0, link0), (port1, link1)) = (attached_linked("rx0", ezsdr_kernel::stream::BackPressure::DropOldest, 4096), attached_linked("rx1", ezsdr_kernel::stream::BackPressure::DropOldest, 4096));
+    let mut direct = Direct::build(FakeConfig::default(), &constraints, vec![port0, port1], selector);
+    direct.settle(Wall::from_millis(50));
+    // Each restart's segment has delivered a block, on its own sample clock, before the next restarts it (a segment with no sample is in no plan): observed, not waited for.
+    let links = [link0, link1];
+    let mut clocks: [std::collections::BTreeSet<_>; 2] = Default::default();
+    for round in 0..6 {
+        if round > 0 {
+            for node in ["usrp/rx/s0", "usrp/rx/s1"] {
+                direct.stop_at(node);
+                direct.start_rx_at(node, None);
+            }
+        }
+        for (k, link) in links.iter().enumerate() {
+            let mut known = std::mem::take(&mut clocks[k]);
+            let mut fresh = false;
+            direct.until(&format!("stream {k}'s restarted segment delivers a block"), |_| {
+                for block in drain(link) {
+                    fresh |= known.insert(block.header().first_sample_time.domain());
+                }
+                fresh
+            });
+            clocks[k] = known;
+        }
+    }
+    let instance = direct.finish();
+    let rows = segments_section(&section_of(&instance, "segments"));
+    for k in [0, 1] {
+        let rx = segments_of(&rows, "rx", k);
+        assert_eq!(rx.len(), 2, "stream {k} keeps its first two: {rows:?}");
+        assert_eq!(rx[0]["sequence"], Json::Null, "the first row is the first segment: {rows:?}");
+        assert!(origin_of(&rx[0]) < origin_of(&rx[1]));
+        assert_eq!(segments_of(&rows, "tx", k).len(), 1, "the transmit clock's one segment");
+    }
+    assert_eq!(section_of(&instance, "record_bound")["omitted"]["segments"], json!({ "rx:s0": 4, "rx:s1": 4 }), "six segments each, two kept");
+}
+
+#[test]
+fn ur_30_a_loss_and_then_a_stop_cut_the_rows_at_the_loss_once() {
+    // RM-43: a device loss ends every stream's line at the loss; the stop then records what the lines hold, once. The loss fires 300 ms after the origin, the stop
+    // 900 ms after it: the row's end is the loss's.
+    let (port, _link) = attached_reading("rx0");
+    let mut direct = Direct::armed(FakeConfig { faults: vec![FakeFault::Lost(Wall::from_millis(2_400))], ..FakeConfig::default() }, &[], vec![port], json!({}));
+    let t0 = direct.start_ahead(ms(2_100));
+    direct.settle(Wall::from_millis(3_000));
+    assert_eq!(direct.of(EventKind::DEVICE_LOST).len(), 1, "the loss fired");
+    let stopping_at = direct.now();
+    let instance = direct.end(ezsdr_kernel::module_api::StopMode::Orderly);
+    let rows = segments_section(&section_of(&instance, "segments"));
+    let rx = segments_of(&rows, "rx", 0);
+    assert_eq!(rx.len(), 1, "one segment, written once: {rows:?}");
+    let end = end_of(&rx[0]).expect("cut at the loss");
+    assert!(end > t0 && end <= t0 + ms(600) && end < stopping_at - ms(200), "the end is the loss's (about t0 + 300 ms), not the stop's at {stopping_at}: {rows:?}, t0 {t0}");
+}
+
+#[test]
+fn ur_30_an_abort_before_the_first_sample_leaves_no_segments_row() {
+    // UR-30, RM-25: a receive segment cut with no sample is in no plan, so the UHD Module writes no row for it. The Run is advanced strictly past the segment's
+    // origin, by a few samples, before the first block (1 000 samples) is published, and then `Provider::stop(Abort)` cuts it there (an `Orderly` stop would take the
+    // origin).
+    let (port, link) = attached_reading("rx0");
+    let mut direct = Direct::armed(FakeConfig::default(), &[], vec![port], json!({}));
+    let t0 = direct.start_ahead(ms(2_100));
+    for step in [2_090, 5, 5] {
+        direct.settle(Wall::from_millis(step));
+    }
+    let past = direct.now() - t0;
+    assert!(past > 0 && past < 200_000, "the device time is past the origin, inside the first block (200 000 root ticks): {past}");
+    assert!(drain(&link).is_empty(), "no block is published yet");
+    let instance = direct.end(ezsdr_kernel::module_api::StopMode::Abort);
+    assert!(direct.device.calls().iter().any(|call| call.starts_with("rx_start")), "uhd-rx began the segment: {:?}", direct.device.calls());
+    let rows = segments_section(&section_of(&instance, "segments"));
+    assert!(segments_of(&rows, "rx", 0).is_empty(), "{rows:?}");
+    assert_eq!(section_of(&instance, "record_bound")["omitted"], json!({}));
+}
+
+#[test]
+fn ur_30_a_stop_before_t0_leaves_no_segments_row() {
+    // UR-30, RM-43: the Run's first receive segment cut before T0 is in no plan, so the UHD Module writes no row for it, whichever way `Provider::stop` ends the Run (MockRadio writes
+    // one ending at the origin).
+    for mode in [ezsdr_kernel::module_api::StopMode::Orderly, ezsdr_kernel::module_api::StopMode::Abort] {
+        let (port, link) = attached_reading("rx0");
+        let mut direct = Direct::armed(FakeConfig::default(), &[], vec![port], json!({}));
+        let t0 = direct.start_ahead(ms(2_100));
+        direct.settle(Wall::from_millis(10));
+        assert!(direct.now() < t0, "{mode:?}: the device time is before T0");
+        assert!(drain(&link).is_empty(), "{mode:?}: no block is published before T0");
+        let instance = direct.end(mode);
+        let rows = segments_section(&section_of(&instance, "segments"));
+        assert!(segments_of(&rows, "rx", 0).is_empty(), "{mode:?}: {rows:?}");
+    }
+}
+
+#[test]
+fn ur_30_a_run_refused_before_uhd_control_ran_has_no_segments_rows() {
+    // UR-30, RM-43: uhd-control never ran, so nothing recorded the lines; the section is there and empty.
+    let dir = TempDir::new();
+    let manifest = spec_run_ended(
+        &receive_spec(1, 20e6, 1e9, None),
+        &profile(&dir, json!({}), json!({}), false),
+        fake(FakeConfig { faults: vec![FakeFault::WrongRate { claimed: 20e6, applied: 19.9e6, nth: 0 }], ..FakeConfig::default() }),
+        BTreeMap::new(),
+    );
+    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Prepare, .. }), "{:?}", manifest.termination.reason);
+    assert_eq!(common::section_unchecked(&manifest, "segments"), &json!([]));
 }
 
 // ------------------------------------------------ stage 3c-3a: layouts, streams and conditions
@@ -11984,7 +12147,7 @@ fn panicking_book_assembly(profile: &Json, device: Arc<FakeDevice>) -> (ezsdr_ke
 }
 
 /// What a Run that lost its device to a uhd-control panic (UR-16) shows, whichever way it ended: one fatal `DEVICE_LOST` with the panic's message,
-/// the panic in `rejected`, nothing that did not join, the device marked lost before it was closed, the plan once (UR-30), and every stream's clock
+/// the panic in `rejected`, nothing that did not join, the device marked lost before it was closed, the segments once (UR-30), and every stream's clock
 /// ended (a transmit clock that no Stop cut stays open after a loss of the device itself, so the check is of the receive ones).
 fn assert_a_control_panic_ended_the_run(manifest: &Manifest, device: &FakeDevice) {
     let lost = events_of(manifest, EventKind::DEVICE_LOST);
@@ -11996,7 +12159,11 @@ fn assert_a_control_panic_ended_the_run(manifest: &Manifest, device: &FakeDevice
     assert!(rejected.iter().any(|row| row["thread"] == "uhd-control" && row["reason"] == "panicked"), "{rejected:?}");
     assert!(!rejected.iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason.contains("did not join"))), "{rejected:?}");
     assert_marked_lost_before_closed(device);
-    plan_row(section(manifest, "timing"));
+    let rows = segments_section(section(manifest, "segments"));
+    let mut keys: Vec<_> = rows.iter().map(|row| (row["direction"].as_str().unwrap().to_owned(), row["stream"].as_u64(), origin_of(row))).collect();
+    keys.sort();
+    keys.dedup();
+    assert!(!rows.is_empty() && keys.len() == rows.len(), "the stop wrote each segment's row once: {rows:?}");
     assert_the_receive_clocks_ended(&manifest.clocks.sample_clocks, false);
 }
 

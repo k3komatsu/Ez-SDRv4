@@ -4821,9 +4821,7 @@ fn i148_d2_a_stop_received_after_the_loss_cancels_nothing_in_the_list_and_record
     o.book(2, 1, LEN + 16, ahead(&o, 1, 10_000), LatePolicy::DropAndFlag);
     weak.extend(weaks(&o));
     lose(&o);
-    let items = |o: &Own| -> Vec<usize> {
-        [(Dir::Tx, 0), (Dir::Tx, 1), (Dir::Rx, 0)].into_iter().map(|(dir, k)| lock(&o.core.streams).lines.line(stream_key(dir, k)).map_or(0, |line| line.items.len())).collect()
-    };
+    let items = |o: &Own| -> Vec<usize> { [(Dir::Rx, 0)].into_iter().map(|(dir, k)| lock(&o.core.streams).lines.line(stream_key(dir, k)).map_or(0, |line| line.items.len())).collect() };
     let before = items(&o);
     o.stop(3, 0);
     o.stop(4, 1);

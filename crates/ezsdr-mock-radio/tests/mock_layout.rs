@@ -1369,11 +1369,11 @@ fn mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune() {
     let enabled = phase(&mut retune);
     harness.push(start_rx("mock/rx/s1", Some(T0 + 3_000_000)));
     harness.step(T0 + 3_000_000).unwrap();
+    // The Stop and the restart are booked in one step and the next step passes the restart's origin (after the stop's start lead), so the line still holds the stopped segment when the restart is tuned (a step's end
+    // prune, #145, would hand it back): the untimed tune takes the channels of the restart's segment, not those the earlier one held.
     harness.push(stop("mock/rx/s0"));
-    harness.step(T0 + 6_000_000).unwrap();
     harness.push(start_rx("mock/rx/s0", Some(T0 + 8_000_000)));
-    harness.step(T0 + 7_000_000).unwrap();
-    harness.step(T0 + 8_000_001).unwrap();
+    harness.step(T0 + 6_000_000).unwrap();
     harness.step(T0 + 100_000_000).unwrap();
     assert_eq!(harness.clocks_of("mock/rx/s0").len(), 2);
     let restarted = harness.clocks_of("mock/rx/s0").last().unwrap().clone();

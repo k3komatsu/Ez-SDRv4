@@ -645,24 +645,14 @@
   "filter": "rm_26_a_pruned_line_plans_as_one_that_keeps_every_item"
  },
  {
-  "id": "J49",
-  "name": "#63 (note 23): uhd-rx does not prune when a segment ends",
-  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "        streams.prune(key, by);",
-  "new": "        let _ = by;",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "ur_17_an_ended_segment_prunes_the_items_before_it"
- },
- {
   "id": "J51",
-  "name": "#63 (note 23): pruning keeps the configurations of pruned commands",
+  "name": "#63, #145: a prune keeps the configurations of commands no segment of the plan names",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
   "old": "        self.stream_mut(stream).configs.retain(|seq, _| kept.contains(seq));",
   "new": "        let _ = kept;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "ur_17_an_ended_segment_prunes_the_items_before_it"
+  "filter": "ur_17_a_refused_start_s_configuration_goes_at_the_next_idle_turn"
  },
  {
   "id": "J52",
@@ -5049,8 +5039,8 @@
    "id": "P247",
    "name": "an end is booked on the receive streams alone (RM-16, UR-29, D15)",
    "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-   "old": "        for dir in [Dir::Rx, Dir::Tx] {\n            for k in 0..self.count(dir) {",
-   "new": "        for dir in [Dir::Rx] {\n            for k in 0..self.count(dir) {",
+   "old": "        for dir in [Dir::Rx, Dir::Tx] {\n            for k in 0..self.count(dir) {\n                self.book(",
+   "new": "        for dir in [Dir::Rx] {\n            for k in 0..self.count(dir) {\n                self.book(",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "lib",
    "filter": "ur_29_a_loss_ends_every_stream_once"
@@ -5442,8 +5432,8 @@
    "id": "P357",
    "name": "uhd-control releases the line lock between start_rx's instant and its booking (UR-25, #63)",
    "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-   "old": "        streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id));",
-   "new": "        drop(streams);\n        streams = lock(&self.core.streams);\n        streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id));",
+   "old": "                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id)) {",
+   "new": "                drop(streams);\n                streams = lock(&self.core.streams);\n                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id)) {",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "lib",
    "filter": "ur_25_a_start_rx_takes_the_line_lock_once_for_its_instant_and_its_booking"
@@ -5835,7 +5825,7 @@
  },
  {
   "id": "P480",
-  "name": "a plan row names stream 0 whatever stream it is (UR-30, D3's6)",
+  "name": "a segments row names stream 0 whatever stream it is (UR-30, D3's6)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
   "old": "                    \"stream\": k,",
   "new": "                    \"stream\": 0,",
@@ -5845,7 +5835,7 @@
  },
  {
   "id": "P481",
-  "name": "a plan row carries its channel count in place of the logical channels (UR-30, D3's6)",
+  "name": "a segments row carries its channel count in place of the logical channels (UR-30, D3's6)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
   "old": "                    \"channels\": segment.config.channels.iter().collect::<Vec<u32>>(),",
   "new": "                    \"channels\": segment.config.channels.count(),",
@@ -5855,7 +5845,7 @@
  },
  {
   "id": "P482",
-  "name": "a plan row loses the command that began its segment (UR-30, D3's6)",
+  "name": "a segments row loses the command that began its segment (UR-30, D3's6)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
   "old": "                    \"sequence\": segment.by,",
   "new": "                    \"sequence\": null,",
@@ -5912,16 +5902,6 @@
    "crate": "ezsdr-radio-uhd",
    "test_bin": "lib",
    "filter": "ur_13_an_open_whose_rate_comparison_refuses_closes_the_streamer"
-  },
-  {
-   "id": "P503",
-   "name": "a transmitted Stop is not booked on its line (UR-25, RM-34)",
-   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-   "old": "let booked = streams.book(&self.core, stream, Item { e: now, seq, ready: now, delivered: None, refused: false, kind: Kind::Stop }, Some(id));",
-   "new": "let _ = (stream, seq, now);\n                    let booked = false;",
-   "crate": "ezsdr-radio-uhd",
-   "test_bin": "lib",
-   "filter": "ur_34_a_transmit_stop_books_the_wait_exit_and_queues_the_owner_stop"
   },
   {
    "id": "P509",
@@ -11566,8 +11546,8 @@
       "id": "P172",
       "name": "a layout segment end is not written to the Manifest",
       "file": "crates/ezsdr-mock-radio/src/lib.rs",
-      "old": "                row[\"ended_at\"] = serde_json::to_value(TimePoint::new(self.root.expect(\"prepared root\"), at)).expect(\"segment end time\");",
-      "new": "                let _ = at;",
+      "old": "                row[\"ended_at\"] = ended_at;",
+      "new": "                let _ = ended_at;",
       "crate": "ezsdr-mock-radio",
       "test_bin": "mock_layout",
       "filter": "mr_27_a_segment_row_holds_its_channel_order_and_its_end"
@@ -13282,8 +13262,8 @@
     "id": "N47S4-39",
     "name": "a Mock transmit segment's layout row is not ended at the clock's origin (MR-27, RM-25)",
     "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "self.end_layout_segment(Direction::Tx, k, segment.origin, segment.by, at);",
-    "new": "let _ = at;",
+    "old": "self.end_layout_segment(Direction::Tx, k, segment.origin, segment.by, at, row);",
+    "new": "let _ = (at, row);",
     "crate": "ezsdr-mock-radio",
     "test_bin": "mock_radio",
     "filter": "mr_25_a_transmit_clock_ends_at_its_origin_on_a_stop_at_arm"
@@ -13312,8 +13292,8 @@
     "id": "N47S4-42",
     "name": "the Mock's arm does not keep the transmit clock it registers (MR-9, RM-25: one clock for the Run)",
     "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "self.tx[k].registered = Some(TxClock { handle, domain, origin, by, ended: false });",
-    "new": "drop(TxClock { handle, domain, origin, by, ended: false });",
+    "old": "self.tx[k].registered = Some(TxClock { handle, domain, origin, by, ended: false, row: None });",
+    "new": "drop(TxClock { handle, domain, origin, by, ended: false, row: None });",
     "crate": "ezsdr-mock-radio",
     "test_bin": "mock_layout",
     "filter": "mr_09_a_burst_after_a_stop_targets_the_arm_clock"
@@ -17349,7 +17329,7 @@
    "name": "#92: uhd-control writes the plan row when it sees the stop, beside `stop`'s (UR-30)",
    "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
    "old": "if lock(&self.core.streams).stop.is_some() {\n                return;\n            }",
-   "new": "if lock(&self.core.streams).stop.is_some() {\n                let plan = lock(&self.core.streams).record();\n                self.core.timing(plan);\n                return;\n            }",
+   "new": "if lock(&self.core.streams).stop.is_some() {\n                lock(&self.core.streams).record(&self.core);\n                return;\n            }",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "lib",
    "filter": "ur_16_a_uhd_control_panic_after_it_returns"
@@ -26065,8 +26045,8 @@
   "id": "N106-13",
   "name": "timing's omitted counts are written under async and async's under timing (UR-30, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "[(\"applied\", &self.applied), (\"bursts\", &self.bursts), (\"async\", &self.device_async), (\"rejected\", &self.rejected), (\"switches\", &self.switches), (\"timing\", &self.timing), (\"replay\", &self.replay), ]",
-  "new": "[(\"applied\", &self.applied), (\"bursts\", &self.bursts), (\"timing\", &self.device_async), (\"rejected\", &self.rejected), (\"switches\", &self.switches), (\"async\", &self.timing), (\"replay\", &self.replay), ]",
+  "old": "[(\"applied\", &self.applied), (\"bursts\", &self.bursts), (\"async\", &self.device_async), (\"rejected\", &self.rejected), (\"switches\", &self.switches), (\"timing\", &self.timing), (\"segments\", &self.segments), (\"replay\", &self.replay), ]",
+  "new": "[(\"applied\", &self.applied), (\"bursts\", &self.bursts), (\"timing\", &self.device_async), (\"rejected\", &self.rejected), (\"switches\", &self.switches), (\"async\", &self.timing), (\"segments\", &self.segments), (\"replay\", &self.replay), ]",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "records_written_builds_every_section_and_record_bound_from_one_borrow"
@@ -29353,8 +29333,8 @@
   "id": "N113-1",
   "name": "RM-25, MR-25: a receive segment cut before its origin ends its row at the instant of the cut, not at its origin",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "self.end_layout_segment(Direction::Rx, k, origin, by, origin);",
-  "new": "self.end_layout_segment(Direction::Rx, k, origin, by, t);",
+  "old": "self.end_layout_segment(Direction::Rx, k, origin, by, origin, row);",
+  "new": "self.end_layout_segment(Direction::Rx, k, origin, by, t, row);",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_25_a_receive_segment_cut_before_its_origin_ends_its_row_at_the_origin"
@@ -31290,12 +31270,12 @@
   },
   {
    "id": "P1411",
-   "name": "the plan row is written after the transmit stage (UR-30)",
+   "name": "the segments record is written after the transmit stage (UR-30)",
    "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-   "old": "if control_ran {\n            let plan = lock(&core.streams).record();\n            core.timing(plan);\n        }",
+   "old": "if control_ran {\n            lock(&core.streams).record(&core);\n        }",
    "new": "let _ = control_ran;",
    "old2": "self.join_stage(&core, &(0..to_tx.len()).map(tx_name).collect::<Vec<_>>());",
-   "new2": "self.join_stage(&core, &(0..to_tx.len()).map(tx_name).collect::<Vec<_>>());\n        if control_ran {\n            let plan = lock(&core.streams).record();\n            core.timing(plan);\n        }",
+   "new2": "self.join_stage(&core, &(0..to_tx.len()).map(tx_name).collect::<Vec<_>>());\n        if control_ran {\n            lock(&core.streams).record(&core);\n        }",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "lib",
    "filter": "ur_26_the_stages_enqueue_and_decide_in_order"
@@ -51419,8 +51399,8 @@
   "id": "RP2B-223",
   "name": "8c-2b-4 fix 2: the replay section's omitted rows are not counted",
   "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
-  "old": "(\"timing\", &self.timing), (\"replay\", &self.replay), ] {",
-  "new": "(\"timing\", &self.timing)] {",
+  "old": "(\"timing\", &self.timing), (\"segments\", &self.segments), (\"replay\", &self.replay), ] {",
+  "new": "(\"timing\", &self.timing), (\"segments\", &self.segments)] {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_m02b_"
@@ -53126,8 +53106,8 @@
   "id": "N55A-68",
   "name": "a Stop Action's cut of a running receive segment is not counted (RM-42)",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "Some(Segment { cut: Some(cut), .. }) if !ended => { self.count_rx_stop(); self.rx_tail(k, cut)?;",
-  "new": "Some(Segment { cut: Some(cut), .. }) if !ended => { self.rx_tail(k, cut)?;",
+  "old": "Some(Segment { cut: Some(cut), .. }) => { self.count_rx_stop(); self.rx_tail(k, cut)?;",
+  "new": "Some(Segment { cut: Some(cut), .. }) => { self.rx_tail(k, cut)?;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "rm_42_rx_stops_applied_counts_every_segment"
@@ -54475,5 +54455,279 @@
   "crate": "ezsdr-radio",
   "test_bin": "ended",
   "filter": "rm_37_neon_m1_a_switch_boundary_at_the_last_sample_is_refused_wherever_it_is_taken"
+ },
+ {
+  "id": "I145-1",
+  "name": "#145 (RM-25): a prune does not drain the segments it hands back from the plan",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "        self.plan.drain(..handed.len());\n",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_26_a_pruned_line_plans_as_one_that_keeps_every_item"
+ },
+ {
+  "id": "I145-2",
+  "name": "#145 (RM-25): a prune hands back nothing",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "        let handed = std::mem::take(&mut self.start.out);",
+  "new": "        let handed = Vec::new();",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_26_a_pruned_line_plans_as_one_that_keeps_every_item"
+ },
+ {
+  "id": "I145-3",
+  "name": "#145 (RM-25): a prune drops the items that take effect at its boundary",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "        self.items.retain(|item| item.e >= before);",
+  "new": "        self.items.retain(|item| item.e > before);",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_26_a_line_pruned_at_an_item_s_instant_keeps_it"
+ },
+ {
+  "id": "I145-4",
+  "name": "#145 (UR-17, UR-30): a prune after the Run has ended",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "        if self.ended || self.lines.line(stream).is_none() {\n            return;\n        }\n        let handed",
+  "new": "        if self.lines.line(stream).is_none() {\n            return;\n        }\n        let handed",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_nothing_is_pruned_once_the_run_has_ended"
+ },
+ {
+  "id": "I145-5",
+  "name": "#145 (UR-30): a prune does not record the segments it hands back",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "        self.record_segments(core, stream, &handed);",
+  "new": "        let _ = &handed;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_an_ended_segment_prunes_the_items_before_it"
+ },
+ {
+  "id": "I145-6",
+  "name": "#145 (UR-30): the stop does not record the segments still on the lines",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "                    self.record_segments(core, key, &line.plan);",
+  "new": "                    let _ = (core, line);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_segments_rows_have_rm_43_s_fields"
+ },
+ {
+  "id": "I145-7",
+  "name": "#145 (RM-42, UR-30): the `segments` omissions are not counted in `record_bound`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+  "old": "            (\"segments\", &self.segments),\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_segments_keep_the_first_n_rows_of_each_stream_and_count_the_rest"
+ },
+ {
+  "id": "I145-8",
+  "name": "#145 (RM-43): a `segments` row has no end",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "                \"ended_at\": segment.cut.and_then(|cut| segment.instant(cut).ok()).map(|end| core.at(end)),",
+  "new": "                \"ended_at\": serde_json::Value::Null,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_segments_rows_have_rm_43_s_fields"
+ },
+ {
+  "id": "I145-9",
+  "name": "#145 (UR-30): the stop records receive segments alone",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "        for dir in [Dir::Rx, Dir::Tx] {\n            for k in 0..self.count(dir) {\n                let key = stream_key(dir, k);",
+  "new": "        for dir in [Dir::Rx] {\n            for k in 0..self.count(dir) {\n                let key = stream_key(dir, k);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_segments_rows_have_rm_43_s_fields"
+ },
+ {
+  "id": "I145-10",
+  "name": "#145 (UR-26): a transmit Stop is booked on its line again",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "                    let bound = match replay {\n                        Some(terms) => self.stop_replay(&mut streams, &terms, k, now),\n                        None => streams.stream_mut(stream).stop_at(now, self.core.tx_in_flight(), false),",
+  "new": "                    let seq = streams.next_seq();\n                    streams.book(&self.core, stream, Item { e: now, seq, ready: now, delivered: None, refused: false, kind: Kind::Stop }, Some(id));\n                    let bound = match replay {\n                        Some(terms) => self.stop_replay(&mut streams, &terms, k, now),\n                        None => streams.stream_mut(stream).stop_at(now, self.core.tx_in_flight(), false),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_34_transmit_stops_book_nothing_on_the_line_and_spend_no_arrival_order"
+ },
+ {
+  "id": "I145-11",
+  "name": "#145 (UR-17): a prune keeps a configuration while its command's item is on the line, not while a segment names it",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": ".filter(|seq| line.names(*seq))",
+  "new": ".filter(|seq| line.items.iter().any(|item| item.seq == *seq))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_refused_start_s_configuration_goes_at_the_next_idle_turn"
+ },
+ {
+  "id": "I145-17",
+  "name": "#145 (UR-17): the idle `begin` does not prune",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "            if let Some(before) = before {\n                streams.prune(&self.core, key, before);\n            }",
+  "new": "            let _ = before;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_cancelled_restarts_leave_the_line_small"
+ },
+ {
+  "id": "I145-19",
+  "name": "#145 (UR-17): the idle `begin` prunes up to `now`, past the start it may still refuse",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": ".map(|item| item.e.min(now)),",
+  "new": ".map(|_| now),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_refused_start_still_finds_its_item"
+ },
+ {
+  "id": "I145-20",
+  "name": "#145 (UR-30): `Provider::stop` records the segments before the receive stage",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "        // UR-30: the segments still on the lines, after the receive owners that may still refuse one have ended or been left detached.\n        if control_ran {\n            lock(&core.streams).record(&core);\n        }",
+  "new": "",
+  "old2": "        self.join_stage(&core, &(0..to_rx.len()).map(rx_name).collect::<Vec<_>>());",
+  "new2": "        if control_ran {\n            lock(&core.streams).record(&core);\n        }\n        self.join_stage(&core, &(0..to_rx.len()).map(rx_name).collect::<Vec<_>>());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_a_refusal_while_the_stop_joins_is_not_in_the_record"
+ },
+ {
+  "id": "I145-21",
+  "name": "#145 (UR-26): a `start_rx` keeps its configuration whether or not the line booked it",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id)) {\n                    streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));\n                }",
+  "new": "                streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));\n                streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_26_a_start_the_line_did_not_book_keeps_no_configuration"
+ },
+ {
+  "id": "I145-22",
+  "name": "#145 (UR-30): `Provider::stop` records the segments before the receive stage (the stage-order test's `Begun{rx}` assert)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "        // UR-30: the segments still on the lines, after the receive owners that may still refuse one have ended or been left detached.\n        if control_ran {\n            lock(&core.streams).record(&core);\n        }",
+  "new": "",
+  "old2": "        self.join_stage(&core, &(0..to_rx.len()).map(rx_name).collect::<Vec<_>>());",
+  "new2": "        if control_ran {\n            lock(&core.streams).record(&core);\n        }\n        self.join_stage(&core, &(0..to_rx.len()).map(rx_name).collect::<Vec<_>>());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_26_the_stages_enqueue_and_decide_in_order"
+ },
+ {
+  "id": "I145-23",
+  "name": "#145 (UR-14, UR-26): uhd-control's loop books an Action it takes after a loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "                if !self.core.is_lost() {\n                    self.book(dispatched);\n                }",
+  "new": "                self.book(dispatched);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_26_a_start_taken_after_a_loss_is_dropped_by_the_loop"
+ },
+ {
+  "id": "I145-13",
+  "name": "#145 (RM-25, MR-25): a receive segment the line handed back is settled again",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "        if ended {\n            return Ok(());\n        }",
+  "new": "        if ended && false {\n            return Ok(());\n        }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_25_each_restart_applies_one_stop_and_ends_at_its_cut"
+ },
+ {
+  "id": "I145-15",
+  "name": "#145 (RM-25, MR-34): a start's snapshot is kept only while its item is on the line",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.rx[k].snapshots.retain(|seq, _| line.names(*seq));",
+  "new": "self.rx[k].snapshots.retain(|seq, _| line.items.iter().any(|item| item.seq == *seq));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_34_a_restart_whose_lead_spans_a_step_keeps_its_snapshot"
+ },
+ {
+  "id": "I145-16",
+  "name": "#145 (RM-25): the Mock does not prune its receive lines at a step's end",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.prune_rx(u);",
+  "new": "let _ = u;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_25_a_restarted_receive_line_stays_small"
+ },
+ {
+  "id": "I145-18",
+  "name": "#145 (MR-27): a segment's end never reaches its kept row",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let Some(row) = row else { return };",
+  "new": "let Some(row) = row.filter(|_| false) else { return };",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_25_each_restart_applies_one_stop_and_ends_at_its_cut"
+ },
+ {
+  "id": "I145-24",
+  "name": "#145 (MR-27): a restart's tune does not write its snapshot into the first row of its origin",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".filter(|(origin, _)| *origin == segment.origin)",
+  "new": ".filter(|_| false)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_34_a_restart_at_t0_takes_the_snapshot_in_its_row_and_in_the_channel_model"
+ },
+ {
+  "id": "I145-25",
+  "name": "#145 (MR-25): a restart at an origin that already has a row moves the origin's row to its own",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if self.rx[k].origin_row.map(|(origin, _)| origin) != Some(segment.origin) {",
+  "new": "if true {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_29_a_restart_before_t0_leaves_the_rows_a_prune_free_line_wrote"
+ },
+ {
+  "id": "I145-26",
+  "name": "#145 (RM-16, RM-43): an abort booked past a never-started restart's origin keeps a positive cut for it",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if line.plan.iter().any(|segment| segment.cut.is_none() && Some(segment.origin) != started && cuts(segment.origin, segment.config)) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_an_abort_that_finds_an_idle_owner_leaves_no_row_for_the_restart_it_never_began"
+ },
+ {
+  "id": "I145-27",
+  "name": "#145 (UR-30): `Provider::stop`'s early-refusal Manifest has no `segments` section",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "sections.insert(section(\"segments\"), json!([]));",
+  "new": "let _ = ();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_30_n55_record_bound_and_the_rows_so_far_survive_a_run_refused_at_prepare_or_before"
+ },
+ {
+  "id": "I145-30",
+  "name": "#145 (RM-16): an abort floors the segment uhd-rx started and finished too",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "Some(segment.origin) != started &&",
+  "new": "true &&",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_26_a_finished_stream_clears_only_its_own_floor"
+ },
+ {
+  "id": "I145-31",
+  "name": "#145 (RM-16): uhd-rx's start is not remembered, so an abort floors a segment it started and finished",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "self.stream_mut(stream).last_started = Some(origin);",
+  "new": "let _ = origin;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_26_a_finished_stream_clears_only_its_own_floor"
  }
 ]

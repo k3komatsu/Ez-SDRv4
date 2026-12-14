@@ -493,18 +493,15 @@ impl Control {
                         self.core.command_rejected(Some(id), "stop", "UR-26: the Stop's bound overflows the transmit clock");
                         continue;
                     }
-                    let seq = streams.next_seq();
-                    let booked = streams.book(&self.core, stream, Item { e: now, seq, ready: now, delivered: None, refused: false, kind: Kind::Stop }, Some(id));
-                    // A Replay Stop frees its cancelled bookings from the ledger and the link schedule whether or not the line booked it, as the Mock's `stop_tx` does.
+                    // A transmit line takes only its end (#145): a Stop changes nothing a line plans, so it is not booked there and spends no arrival order.
                     let bound = match replay {
                         Some(terms) => self.stop_replay(&mut streams, &terms, k, now),
-                        None if booked => streams.stream_mut(stream).stop_at(now, self.core.tx_in_flight(), false),
-                        None => None,
+                        None => streams.stream_mut(stream).stop_at(now, self.core.tx_in_flight(), false),
                     };
                     if let Some(bound) = bound {
                         self.core.timing(json!({ "what": "tx_stop_applied", "stream": k, "at": now, "bound": bound }));
                     }
-                    // The Stop reaches uhd-tx whether or not the line booked it, in receipt order with the bookings (UR-26).
+                    // The Stop reaches uhd-tx in receipt order with the bookings (UR-26).
                     // The Stop term in force at this receipt travels with it (`stream.replay_stop` is overwritten by a later Stop): the owner settles this halt against it, never a later receipt's.
                     let receipt_bound = replay.and(streams.stream(stream).replay_stop).map(|stop| stop.bound);
                     // The bookings the owner has not read are cancelled by this Stop whatever happens: their payloads go now, and are dropped after the lock (`release_streams`).
@@ -553,8 +550,10 @@ impl Control {
                 };
                 let (seq, now) = (streams.next_seq(), self.core.now());
                 let e = timeline::command_instant(streams.line(stream), requested, now);
-                streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));
-                streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id));
+                // The configuration is kept only for a start the line booked (#145): none for an unlinked stream or an instant that overflows.
+                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id)) {
+                    streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));
+                }
                 self.core.release_streams(streams);
             }
             Action::Command { .. } => self.core.command_rejected(Some(id), "command", "UR-26: not supported by this Provider"),
@@ -1082,9 +1081,120 @@ mod tests {
         let mut control = control(&core, &[Dir::Tx]);
         control.book(Dispatched::new(ActionId(1), Action::Stop { target: Some(super::super::test_support::target_of(&core.tx_id)) }, Some(core.tx_id.clone())));
         let stream = booked_stream(Dir::Tx);
-        let stop = lock(&core.streams).line(stream).unwrap().items.iter().find(|item| item.kind == Kind::Stop).copied().unwrap();
+        assert!(lock(&core.streams).line(stream).unwrap().items.iter().all(|item| item.kind != Kind::Stop), "a transmit line takes no Stop (#145)");
         assert!(stop_halted(&core));
-        assert_eq!(stop.e, core.now());
+    }
+
+    #[test]
+    fn ur_34_transmit_stops_book_nothing_on_the_line_and_spend_no_arrival_order() {
+        // #145: a Stop changes nothing a transmit line plans, so 1 000 of them leave the line without an item and the arrival counter where it was, and each is still applied: a
+        // `tx_stop_applied` row and a count in `stats.tx_stops_applied` for each, and the booking list holds a halt.
+        let (core, mut control, _time, _events) = tx_rig();
+        *lock(&core.rec) = crate::provider::core::Records::with_limit(1_000);
+        for id in 1..=1_000u64 {
+            control.book(Dispatched::new(ActionId(id), Action::Stop { target: Some(super::super::test_support::target_of(&core.tx_id)) }, Some(core.tx_id.clone())));
+        }
+        let streams = lock(&core.streams);
+        assert!(streams.line(booked_stream(Dir::Tx)).unwrap().items.is_empty());
+        assert_eq!(streams.seq, 0, "no arrival order was spent");
+        drop(streams);
+        let rec = lock(&core.rec);
+        assert_eq!(rec.timing.iter().filter(|row| row["what"] == "tx_stop_applied").count(), 1_000);
+        assert_eq!(rec.stats["tx_stops_applied"], 1_000);
+        drop(rec);
+        assert!(stop_halted(&core));
+    }
+
+    #[test]
+    fn ur_26_a_start_taken_after_a_loss_is_dropped_by_the_loop() {
+        // #145: `Control::run` drops every Action it takes once a loss is published (MA-14b), so a `start_rx` that arrives after it leaves the line, the configurations and the events as
+        // they were: no item, no configuration, no segment, no `COMMAND_REJECTED`. The loop runs on its own thread; the receiver says when it has been asked again after the start,
+        // that is, when the loop has dealt with it.
+        let (core, _device, time, events) = crate::provider::test_support::rig_with(crate::device::FakeConfig::default(), vec![Arc::new(NoLink)]);
+        let queue = Arc::new(Scripted { queue: std::sync::Mutex::new(std::collections::VecDeque::new()), empty_polls: std::sync::atomic::AtomicUsize::new(0) });
+        let mut config = core.description.defaults();
+        config.insert(key("radio.rx.c0.stream"), Value::from(0));
+        config.insert(key("radio.tx.c0.stream"), Value::from(-1));
+        let mut start = Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
+        start.rx[0] = Some((Channels::first(1), 200));
+        let control = Control::new(core.clone(), queue.clone(), config, vec![false], start);
+        let handle = std::thread::spawn(move || control.run());
+        let wait_for = |what: &str, mut reached: Box<dyn FnMut() -> bool>| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !reached() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let rx_target = crate::provider::test_support::target_of(&core.rx_id);
+        let key = stream_key(Dir::Rx, 0);
+        queue.queue.lock().unwrap().push_back(Dispatched::new(ActionId(1), Action::Stop { target: Some(rx_target.clone()) }, Some(core.rx_id.clone())));
+        let booked = core.clone();
+        wait_for("the Stop was booked", Box::new(move || lock(&booked.streams).line(key).unwrap().items.iter().any(|item| item.kind == Kind::Stop)));
+        // The clock is past the Stop, so a start the loop took would be booked (as the test below shows): only the loop's drop leaves the line as it was.
+        time.advance_to(core.at(core.ticks(10_000_000))).unwrap();
+        core.device_lost(Some(0), "scripted");
+        let before = lock(&core.streams).line(key).unwrap().items.clone();
+        let start = Action::Command { target: rx_target, verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None };
+        // The push and the reading are one step under the queue's lock (an empty poll is counted under it too): every empty poll after the reading comes after the loop popped the start.
+        let polls = {
+            let mut waiting = queue.queue.lock().unwrap();
+            waiting.push_back(Dispatched::new(ActionId(2), start, Some(core.rx_id.clone())));
+            queue.empty_polls.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        // The queue is empty again and the loop has asked once more: the start was taken and dealt with. The clock is not held: the loop's sleep ends by itself and the Core's time is moved on directly.
+        let seen = queue.clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !(seen.queue.lock().unwrap().is_empty() && seen.empty_polls.load(std::sync::atomic::Ordering::SeqCst) > polls) {
+            assert!(std::time::Instant::now() < deadline, "the loop dealt with the start");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        lock(&core.streams).stop = Some((core.now(), ezsdr_kernel::module_api::StopMode::Orderly));
+        handle.join().unwrap();
+        let streams = lock(&core.streams);
+        let line = streams.line(key).unwrap();
+        assert_eq!(line.items, before, "no item after the loss");
+        assert!(!streams.stream(key).configs.contains_key(&2), "no configuration");
+        assert!(line.plan.iter().all(|segment| segment.by != Some(2)), "no segment");
+        drop(streams);
+        assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty(), "the Action was dropped, not refused");
+    }
+
+    #[test]
+    fn ur_26_a_start_in_control_when_the_loss_lands_leaves_one_item_and_one_configuration() {
+        // #145: a `start_rx` that passed the loop's loss check before the loss was published is booked (`Control::book` does not look again): one item at the loss's instant and its
+        // configuration, no segment (the end rule) and no event. Nothing removes them: uhd-rx never begins a segment once the loss is published, so no idle turn prunes, and every
+        // later Action is dropped by the loop (test above), so it is one item and one configuration for the Run, not growth.
+        let (core, device, time, events) = crate::provider::test_support::rig_with(crate::device::FakeConfig::default(), vec![Arc::new(NoLink)]);
+        let _guard = hold(&core, &time, &device);
+        let mut control = control(&core, &[Dir::Rx]);
+        book_stop(&mut control, &core, 1);
+        device_at(&core, &time, &device, core.ticks(10_000_000));
+        core.device_lost(Some(0), "scripted");
+        let key = stream_key(Dir::Rx, 0);
+        let before = lock(&core.streams).line(key).unwrap().items.clone();
+        book_start(&mut control, &core, 2, None);
+        let streams = lock(&core.streams);
+        let line = streams.line(key).unwrap();
+        assert_eq!(line.items.len(), before.len() + 1, "the start is one item");
+        assert!(line.items.iter().any(|item| item.seq == 2 && item.kind == Kind::Start), "{:?}", line.items);
+        assert_eq!(streams.stream(key).configs.keys().copied().collect::<Vec<_>>(), [2], "and one configuration");
+        assert!(line.plan.iter().all(|segment| segment.by != Some(2)), "the start makes no segment");
+        drop(streams);
+        assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty(), "booked, not refused");
+    }
+
+    #[test]
+    fn ur_26_a_start_the_line_did_not_book_keeps_no_configuration() {
+        // #145: the configuration of a `start_rx` is kept only once the line booked it: 1 000 starts on a receive stream with no line (a layout with no receive stream linked) leave none.
+        let (core, device, time, _events) = crate::provider::test_support::rig_with(crate::device::FakeConfig::default(), vec![Arc::new(NoLink)]);
+        let _guard = hold(&core, &time, &device);
+        let mut control = control(&core, &[Dir::Tx]);
+        lock(&core.streams).lines = timeline::Lines::new();
+        for id in 1..=1_000u64 {
+            book_start(&mut control, &core, id, None);
+        }
+        assert!(lock(&core.streams).stream(stream_key(Dir::Rx, 0)).configs.is_empty());
     }
 
     #[test]
@@ -1898,6 +2008,22 @@ mod tests {
         assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty(), "{:?}", device.calls());
     }
 
+    /// Hands out the Actions a test pushes, and counts the `recv`s that found none.
+    struct Scripted {
+        queue: std::sync::Mutex<std::collections::VecDeque<Dispatched>>,
+        empty_polls: std::sync::atomic::AtomicUsize,
+    }
+    impl ActionReceiver for Scripted {
+        fn recv(&self) -> Option<Dispatched> {
+            let mut queue = self.queue.lock().unwrap();
+            let next = queue.pop_front();
+            if next.is_none() {
+                self.empty_polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            next
+        }
+    }
+
     /// Hands out its Actions in order, and notes each `recv` that comes before the previous
     /// Action's refusal is on record.
     struct InOrder {
@@ -2118,6 +2244,7 @@ mod tests {
         assert_eq!((refused[0].payload["kind"].as_str(), &refused[0].payload["action"]), (Some("command"), &serde_json::json!(2)));
         assert!(refused[0].payload["reason"].as_str().unwrap().starts_with("RM-25:"));
         assert_eq!(lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().items.iter().filter(|item| item.kind == Kind::Start).count(), 0);
+        assert!(lock(&core.streams).stream(stream_key(Dir::Rx, 0)).configs.is_empty(), "a start the line refused keeps no configuration");
     }
 
     fn snapshots_default(core: &Core) -> f64 {

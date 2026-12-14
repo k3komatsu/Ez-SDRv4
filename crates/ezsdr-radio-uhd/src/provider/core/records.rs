@@ -78,6 +78,8 @@ pub(crate) struct Records {
     /// The id of the newest switch whose row was kept: a later one has none (RM-42), and settling it searches no row.
     pub newest_kept_switch: Option<ActionId>,
     pub timing: Bounded,
+    /// One row per segment of a stream, kinds `rx:s<k>` and `tx:s<k>` (RM-43, UR-30): written when a prune hands the segment back and for the rest at the stop.
+    pub segments: Bounded,
     pub stats: BTreeMap<&'static str, i64>,
 }
 
@@ -127,6 +129,7 @@ impl Records {
             switches: Bounded::new(rows_per_kind),
             newest_kept_switch: None,
             timing: Bounded::new(rows_per_kind),
+            segments: Bounded::new(rows_per_kind),
             stats,
         }
     }
@@ -148,6 +151,7 @@ impl Records {
             ("rejected", &self.rejected),
             ("switches", &self.switches),
             ("timing", &self.timing),
+            ("segments", &self.segments),
             ("replay", &self.replay),
         ] {
             if !rows.omitted().is_empty() {
@@ -161,6 +165,7 @@ impl Records {
             ("rejected", Json::Array(self.rejected.to_vec())),
             ("switches", Json::Array(self.switches.to_vec())),
             ("timing", Json::Array(self.timing.to_vec())),
+            ("segments", Json::Array(self.segments.to_vec())),
             ("stats", json!(self.stats)),
             ("record_bound", json!({ "omitted": omitted })),
         ];
@@ -193,20 +198,21 @@ mod tests {
         }
         for i in 0..5 {
             records.rejected.push(kind("tx_burst:UR-22"), json!({ "i": i }));
+            records.segments.push(ezsdr_radio::records::RowKey::stream(Some("rx"), 0), json!({ "i": i }));
         }
         for i in 0..10 {
             records.applied.push(applied_key(&json!({ "key": "tx0.gain_db" })), json!({ "i": i }));
             records.switches.push(switch_key(), json!({ "i": i }));
         }
         let written: BTreeMap<_, _> = records.written().into_iter().collect();
-        assert_eq!(written.keys().copied().collect::<Vec<_>>(), ["applied", "async", "bursts", "record_bound", "rejected", "stats", "switches", "timing"]);
-        for section in ["applied", "async", "bursts", "rejected", "switches", "timing"] {
+        assert_eq!(written.keys().copied().collect::<Vec<_>>(), ["applied", "async", "bursts", "record_bound", "rejected", "segments", "stats", "switches", "timing"]);
+        for section in ["applied", "async", "bursts", "rejected", "segments", "switches", "timing"] {
             assert_eq!(written[section].as_array().unwrap().len(), 3, "{section} is its first 3 rows");
         }
         assert_eq!((written["applied"].as_array().unwrap().len(), written["switches"].as_array().unwrap().len()), (3, 3), "applied and switches are bounded too");
         assert_eq!(
             written["record_bound"],
-            json!({ "omitted": { "timing": { "tx_resume": 2 }, "async": { "Underflow": 1 }, "rejected": { "tx_burst:UR-22": 2 }, "bursts": { "resumed_part:s0": 1 }, "applied": { "tx0.gain_db": 7 }, "switches": { "switch": 7 } } })
+            json!({ "omitted": { "timing": { "tx_resume": 2 }, "async": { "Underflow": 1 }, "rejected": { "tx_burst:UR-22": 2 }, "bursts": { "resumed_part:s0": 1 }, "applied": { "tx0.gain_db": 7 }, "switches": { "switch": 7 }, "segments": { "rx:s0": 2 } } })
         );
         let clean: BTreeMap<_, _> = Records::with_limit(7).written().into_iter().collect();
         assert_eq!(clean["record_bound"], json!({ "omitted": {} }), "a clean Run still writes record_bound");
@@ -243,7 +249,7 @@ mod tests {
             assert_eq!(timing_stat(&row(name)), Some(stat), "{name} is counted where it is written");
         }
         assert_eq!(timing_stat(&row("tx_resume")), None);
-        for name in ["rx_error", "ref_locked_failed", "time_read_failed", "rx_restart", "rx_block_refused", "device_lost", "clock_lost", "plan"] {
+        for name in ["rx_error", "ref_locked_failed", "time_read_failed", "rx_restart", "rx_block_refused", "device_lost", "clock_lost"] {
             assert_eq!(timing_key(&row(name)), kind(name), "every kind is bounded: {name}");
         }
         assert_eq!(timing_key(&json!({ "at": 1 })), kind("other"));

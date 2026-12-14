@@ -1,7 +1,7 @@
 //! VH-8 for the layout's keys (RM-27…RM-32, design 33 §6): the same selector and the same
 //! Spec through MockRadio and through `UhdRadio` on a `FakeDevice`, compared directly —
 //! `PrepareReport.effective`, the declared SampleClocks (node and ratio), the same refusals,
-//! and a short run's clock records and Manifest plan rows, per stream (0 and 1). PO-8: only
+//! and a short run's clock records and Manifest `segments` rows, per stream (0 and 1). PO-8: only
 //! this crate may pair two Modules, so the two rigs are copies of `ezsdr-mock-radio`'s
 //! `mock_layout.rs` and `ezsdr-radio-uhd`'s `fake.rs` harnesses, not shared code.
 //!
@@ -870,10 +870,11 @@ fn sequence_of(row: &serde_json::Value) -> Option<u64> {
     (!sequence.is_null()).then(|| sequence.as_u64().expect("an integer sequence"))
 }
 
-/// The Mock's `ezsdr.radio.mock.segments` rows (MR-27).
-fn mock_segments(instance: &ProviderInstance, t0: i64) -> Vec<SegmentRow> {
-    assert_left_nothing_out(instance, "ezsdr.radio.mock.segments");
-    let rows = instance.sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().expect("the Mock's segments");
+/// The rows of one Provider's `segments` section as the parity rows (RM-43): the Mock's `ezsdr.radio.mock.segments` and the UHD's
+/// `ezsdr.radio.uhd.segments` share these fields, so one function reads both. It accepts a section that left rows out (RM-42: the first N of
+/// a stream are there); a test that needs every row asserts `assert_left_nothing_out` itself.
+fn segment_rows(instance: &ProviderInstance, namespace: &str, t0: i64) -> Vec<SegmentRow> {
+    let rows = instance.sections[&Namespace::parse(namespace).unwrap()].as_array().unwrap_or_else(|| panic!("{namespace} is an array"));
     let mut segments: Vec<SegmentRow> = rows
         .iter()
         .map(|row| {
@@ -890,26 +891,16 @@ fn mock_segments(instance: &ProviderInstance, t0: i64) -> Vec<SegmentRow> {
     segments
 }
 
-/// The UHD's `ezsdr.radio.uhd.timing` plan row as the same rows: its `rx` and `tx` arrays
-/// name the direction the Mock's column names (UR-30).
+/// The Mock's `ezsdr.radio.mock.segments` rows (MR-27, RM-43).
+fn mock_segments(instance: &ProviderInstance, t0: i64) -> Vec<SegmentRow> {
+    assert_left_nothing_out(instance, "ezsdr.radio.mock.segments");
+    segment_rows(instance, "ezsdr.radio.mock.segments", t0)
+}
+
+/// The UHD's `ezsdr.radio.uhd.segments` rows as the same rows (UR-30, RM-43).
 fn uhd_plan(instance: &ProviderInstance, t0: i64) -> Vec<SegmentRow> {
-    assert_left_nothing_out(instance, "ezsdr.radio.uhd.timing");
-    let timing = instance.sections[&Namespace::parse("ezsdr.radio.uhd.timing").unwrap()].as_array().expect("the UHD's timing");
-    let plan = timing.iter().find(|row| row["what"] == "plan").expect("the plan row at the stop");
-    let mut segments = Vec::new();
-    for direction in ["rx", "tx"] {
-        for row in plan[direction].as_array().expect("a direction's rows") {
-            segments.push((
-                direction.to_owned(),
-                row["stream"].as_u64().expect("a stream"),
-                sequence_of(row),
-                row["origin"].as_i64().expect("an origin") - t0,
-                row["channels"].as_array().expect("the channels").iter().map(|channel| channel.as_u64().expect("a channel")).collect(),
-            ));
-        }
-    }
-    segments.sort();
-    segments
+    assert_left_nothing_out(instance, "ezsdr.radio.uhd.segments");
+    segment_rows(instance, "ezsdr.radio.uhd.segments", t0)
 }
 
 /// Two rigs of one stream comparison, armed and started at each one's own T0 — the Mock's
@@ -2301,7 +2292,7 @@ fn planned_with_anchors() -> (Vec<SegmentRow>, Vec<SegmentRow>, [(i64, i64); 2])
 
 #[test]
 fn vh_8_the_same_manifest_plan_rows() {
-    // Design 33 §6, D3's 6: after `stop`, the UHD's `timing` plan and the Mock's `segments`
+    // Design 33 §6, D3's 6: after `stop`, the UHD's `segments` and the Mock's `segments`
     // name each stream's segments alike — the stream, its origin from T0 and its logical
     // channels (MR-27, UR-30). The command that began each segment is `sequence`'s own
     // comparison below. A transmit stream's initial segment starts at its Provider's own
@@ -2320,6 +2311,49 @@ fn vh_8_the_same_manifest_plan_rows() {
         for (row, ratio) in transmit.iter().zip([100, 200]) {
             assert_eq!(row.2, ezsdr_radio::timeline::lattice(arm, Rational::new(ratio, 1).unwrap()).unwrap() - t0, "{name}: a transmit origin is its arm instant's lattice: {transmit:?}");
         }
+    }
+}
+
+#[test]
+fn vh_8_the_same_first_segments_and_omissions_at_n_2() {
+    // RM-43, RM-42, #145: with N = 2 both Providers keep the first two `segments` rows of a stream and count the rest, by the same kind, after five
+    // restarts and an orderly stop; the rows they keep name the same segments from each T0. The cases stay away from the one a Provider's row
+    // differs in (RM-43: an abort between a segment's origin and its first sample).
+    let mut constraints = rx_two();
+    constraints.extend(tx_two());
+    let mut selector = selector(&["0:A:ubx:0", "0:B:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"]);
+    selector.insert(Ident::parse("record_rows_per_kind").unwrap(), Value::from(2i64));
+    let mut pair = Started::new(selector, &constraints, &["rx0", "rx1"]);
+    let start = |root: ClockDomainId, at: i64| Action::Command {
+        target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s1".to_owned() },
+        verb: Ident::parse("start_rx").unwrap(),
+        params: BTreeMap::new(),
+        at: Some(ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(root, at))),
+    };
+    for restart in 0..5 {
+        let base = ms(300) * restart;
+        pair.mock.stop_at("rx/s1");
+        pair.mock.step(pair.t0 + base + ms(10));
+        pair.uhd.wait_until(pair.uhd_t0 + base + ms(10));
+        pair.uhd.stop_at("rx/s1");
+        pair.uhd.settle(Wall::from_millis(20));
+        pair.mock.push(start(pair.mock.root, pair.t0 + base + ms(200)));
+        pair.mock.step(pair.t0 + base + ms(100));
+        pair.uhd.wait_until(pair.uhd_t0 + base + ms(100));
+        pair.uhd.push(start(pair.uhd.root, pair.uhd_t0 + base + ms(200)));
+        pair.uhd.settle(Wall::from_millis(20));
+    }
+    let (t0, uhd_t0) = (pair.t0, pair.uhd_t0);
+    let (mock, uhd) = pair.finish(1_700);
+    let receive = |rows: Vec<SegmentRow>| -> Vec<(String, u64, i64, Vec<u64>)> {
+        rows.into_iter().filter(|row| row.0 == "rx").map(|(direction, stream, _, origin, channels)| (direction, stream, origin, channels)).collect()
+    };
+    let (mock_rows, uhd_rows) = (receive(segment_rows(&mock, "ezsdr.radio.mock.segments", t0)), receive(segment_rows(&uhd, "ezsdr.radio.uhd.segments", uhd_t0)));
+    assert_eq!(mock_rows, uhd_rows, "the same first rows of every receive stream");
+    assert_eq!(mock_rows, [("rx".to_owned(), 0, 0, vec![0]), ("rx".to_owned(), 1, 0, vec![1]), ("rx".to_owned(), 1, ms(200), vec![1])]);
+    for (name, instance, namespace) in [("mock", &mock, "ezsdr.radio.mock.record_bound"), ("uhd", &uhd, "ezsdr.radio.uhd.record_bound")] {
+        let bound = &instance.sections[&Namespace::parse(namespace).unwrap()];
+        assert_eq!(bound["omitted"]["segments"], serde_json::json!({ "rx:s1": 4 }), "{name}: the first segment and five restarts are six segments, two kept");
     }
 }
 

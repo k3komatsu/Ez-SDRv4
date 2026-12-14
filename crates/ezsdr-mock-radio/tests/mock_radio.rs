@@ -5580,3 +5580,233 @@ fn rm_42_a_rejected_row_is_keyed_by_its_kind_and_the_rule_its_reason_starts_with
     assert_eq!(rejected_rows(&harness).len(), 1);
     assert_eq!(record_bound(&harness)["omitted"], serde_json::json!({ "rejected": { "tx_burst:MR-25": 1 } }));
 }
+
+// ---------------------------------------------------------------- #145 S3: the receive line is pruned at each step's end (RM-25, MR-25)
+
+/// What the receive lines and the snapshot map hold: `(items, plan segments, snapshots)` (`retained()`).
+fn rx_held(harness: &Harness) -> (usize, usize, usize) {
+    let held = harness.mock.retained();
+    (held.rx_items, held.rx_plan, held.snapshots)
+}
+
+fn assert_rx_small(harness: &Harness, context: &str) {
+    let (items, plan, snapshots) = rx_held(harness);
+    assert!(items <= 3 && plan <= 3 && snapshots <= 3, "{context}: items {items}, plan {plan}, snapshots {snapshots}");
+}
+
+fn rx_rows(harness: &Harness) -> Vec<serde_json::Value> {
+    let rows = &harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()];
+    rows.as_array().unwrap().iter().filter(|row| row["direction"] == "rx" && row["stream"] == 0).cloned().collect()
+}
+
+#[test]
+fn mr_25_a_restarted_receive_line_stays_small() {
+    // RM-25, #145: 10 000 restarts of a linked stream (a Stop, then `start_rx`, each with an idle step after) leave the line's items, its plan and the snapshots at a constant; the
+    // `segments` rows are the first N (RM-42) and the others are counted.
+    let mut harness = staging_harness();
+    let cycles: i64 = 10_000;
+    for i in 0..cycles {
+        let t = 2_000_000 + i * 4_000_000;
+        harness.actions.push(rx_stop());
+        harness.actions.push(start_rx("mock/rx/s0", None));
+        harness.step(t).unwrap();
+        harness.step(t + 1_000_000).unwrap();
+        harness.step(t + 2_000_000).unwrap();
+        assert_rx_small(&harness, &format!("restart {i}"));
+    }
+    let omitted = record_bound(&harness)["omitted"]["segments"]["rx:s0"].as_i64().unwrap_or(0);
+    let kept = rx_rows(&harness).len() as i64;
+    assert_eq!(kept, 1000, "the rows are the first N");
+    // The last kept row is its own segment's: an omitted segment's end never reaches it (the Stop of segment 999 was pushed at its cycle's first step).
+    let last = &rx_rows(&harness)[999];
+    let (cut, ended) = (2_000_000 + 999 * 4_000_000, last["ended_at"]["ticks"].as_i64().expect("the last kept row has ended"));
+    assert!(ended >= cut && ended - cut < 1_000_000, "row 999 ends at its own cut {cut}: {last}");
+    assert_eq!(kept + omitted, cycles + 1, "every segment is a row or counted");
+}
+
+#[test]
+fn mr_25_cancelled_restarts_idle_stops_and_an_unlinked_stream_keep_the_line_small() {
+    // RM-25, #145: a booked start a Stop cancels before its origin (e(start) <= e(stop) < origin, on a 1 MHz lattice), a Stop of a stopped stream, a stream with no channel and a stream
+    // with no link all hold a constant.
+    let rate = ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap()));
+    let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0))), rate], &[], &[], Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(0).unwrap();
+    harness.step(1_000_000).unwrap();
+    harness.actions.push(rx_stop());
+    harness.step(2_000_000).unwrap();
+    assert_eq!(rx_rows(&harness).len(), 1);
+    for i in 0..500 {
+        let t = 10_000_000 + i * 10_000_000;
+        harness.actions.push(start_rx("mock/rx/s0", Some(t + 100)));
+        harness.step(t).unwrap();
+        harness.actions.push(rx_stop());
+        harness.step(t + 500).unwrap();
+        harness.actions.push(rx_stop());
+        harness.step(t + 5_000).unwrap();
+        harness.step(t + 9_000_000).unwrap();
+        assert_rx_small(&harness, &format!("cancelled restart {i}"));
+    }
+    assert_eq!(rx_rows(&harness).len(), 1, "no cancelled restart began a segment");
+    assert!(refusals(&harness).is_empty(), "every start was booked, none refused as streaming");
+    // A stream no channel is assigned to (s1: c0 and c1 are on s0) books starts and Stops too.
+    let mut channelless = staging_harness();
+    for i in 0..500 {
+        let t = 2_000_000 + i * 4_000_000;
+        channelless.actions.push(Action::Stop { target: Some(tgt("mock/rx/s1")) });
+        channelless.actions.push(start_rx("mock/rx/s1", None));
+        channelless.step(t).unwrap();
+        channelless.step(t + 1_000_000).unwrap();
+        assert_rx_small(&channelless, &format!("channel-less restart {i}"));
+    }
+    assert!(refusals(&channelless).is_empty(), "the channel-less stream accepted its starts");
+    let mut unlinked = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], None);
+    unlinked.arm_start(0).unwrap();
+    unlinked.step(1_000_000).unwrap();
+    for i in 0..500 {
+        let t = 2_000_000 + i * 4_000_000;
+        unlinked.actions.push(rx_stop());
+        unlinked.actions.push(start_rx("mock/rx/s0", None));
+        unlinked.step(t).unwrap();
+        unlinked.step(t + 1_000_000).unwrap();
+        unlinked.step(t + 2_000_000).unwrap();
+        assert_rx_small(&unlinked, &format!("unlinked restart {i}"));
+    }
+}
+
+#[test]
+fn mr_25_each_restart_applies_one_stop_and_ends_at_its_cut() {
+    // RM-25, RM-42, #145: a segment the line handed back is settled once: three restarts, each with idle steps after its Stop (the first hands the segment back, the later ones are when
+    // a second settle would count and end it again), count one stop each and end each row at its cut, not at its origin.
+    let mut harness = staging_harness();
+    let mut cuts = Vec::new();
+    for i in 0..3 {
+        let t = 2_000_000 + i * 10_000_000;
+        harness.actions.push(rx_stop());
+        harness.step(t).unwrap();
+        cuts.push(t);
+        for idle in 1..=3 {
+            harness.step(t + idle * 1_000_000).unwrap();
+        }
+        harness.actions.push(start_rx("mock/rx/s0", None));
+        harness.step(t + 5_000_000).unwrap();
+        harness.step(t + 6_000_000).unwrap();
+    }
+    harness.actions.push(rx_stop());
+    harness.step(40_000_000).unwrap();
+    for idle in 1..=3 {
+        harness.step(40_000_000 + idle * 1_000_000).unwrap();
+    }
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(4), "one stop per segment");
+    let rows = rx_rows(&harness);
+    assert_eq!(rows.len(), 4);
+    for (row, cut) in rows.iter().zip(cuts.iter().copied().chain([40_000_000])) {
+        let (origin, ended) = (row["origin"]["ticks"].as_i64().unwrap(), row["ended_at"]["ticks"].as_i64().unwrap());
+        assert!(ended > origin && ended >= cut && ended - cut < 1_000_000, "the row ends at the first sample at or after its cut {cut}: {row}");
+    }
+}
+
+#[test]
+fn mr_25_a_handed_back_segment_changes_nothing_a_later_fault_or_start_reads() {
+    // RM-25, #145: after the line hands a stopped segment back, an overflow fault in a later step and the next restart's begin and Stop read what an unpruned line gave them: the
+    // fault finds no running stream (recorded, no stop counted), and the restart is one more segment and one more stop.
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": 9_000_000, "fault": "rx_overflow", "target": "radio" }]))];
+    let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &env, Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(0).unwrap();
+    harness.step(1_000_000).unwrap();
+    harness.actions.push(rx_stop());
+    for t in [3_000_000, 4_000_000, 5_000_000, 6_000_000] {
+        harness.step(t).unwrap();
+    }
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(1));
+    harness.step(10_000_000).unwrap();
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(1), "a fault is not a stop");
+    let faults = harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.faults").unwrap()].as_array().unwrap().clone();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!((faults[0]["fault"].as_str(), faults[0]["applied"].as_bool(), faults[0]["lost"].as_u64()), (Some("rx_overflow"), Some(false), Some(0)), "no stream was running to fault: {}", faults[0]);
+    harness.actions.push(start_rx("mock/rx/s0", None));
+    harness.step(11_000_000).unwrap();
+    harness.step(12_000_000).unwrap();
+    harness.mock.stop(StopMode::Orderly).unwrap();
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(2));
+    let rows = rx_rows(&harness);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["ended_at"]["ticks"].as_i64().unwrap() > row["origin"]["ticks"].as_i64().unwrap()), "{rows:?}");
+}
+
+#[test]
+fn mr_34_a_restart_whose_lead_spans_a_step_keeps_its_snapshot() {
+    // RM-25, MR-34, #145: a restart whose start item folds in a step that ends before the segment's origin (e < u < origin) still begins with the configuration staged for it.
+    let mut harness = Harness::new(
+        "ideal",
+        &[("radio.rx.c1.stream", eq(Scalar::from(0))), ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap()))],
+        &[],
+        &[],
+        Some((BackPressure::DropOldest, 256)),
+    );
+    harness.arm_start(0).unwrap();
+    harness.step(1_000_000).unwrap();
+    harness.actions.push(rx_stop());
+    harness.actions.push(set_rx("radio.rx.c0.frequency_hz", 2.0e9));
+    harness.actions.push(start_rx("mock/rx/s0", Some(10_000_100)));
+    harness.step(3_000_000).unwrap();
+    harness.step(10_000_500).unwrap();
+    assert_eq!(rx_rows(&harness).len(), 1, "the restart has not begun: the lead spans the step");
+    assert!(rx_held(&harness).2 >= 1, "its snapshot is kept for it");
+    harness.step(10_002_000).unwrap();
+    let rows = rx_rows(&harness);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["values"]["c0"]["frequency_hz"].as_f64(), Some(2.0e9), "{}", rows[1]);
+    assert_eq!(rx_held(&harness).2, 1, "and the plan names it until a later fold");
+    // The channel model's frequency is read from the same snapshot in `tune`, in the step that begins the segment, so this retention is all there is to observe; the T0 test in
+    // `mock_channel.rs` pins the channel model.
+}
+
+#[test]
+fn mr_27_an_abort_before_the_first_sample_keeps_its_row() {
+    // RM-43, MR-27: `Provider::stop(Abort)` after the origin and before the first sample cuts the segment at 0: its row ends at the origin and `rx_stops_applied` counts it once; the UHD
+    // Module has no row for it (RM-43). No block was published, so no clock record.
+    let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(10_000_000).unwrap();
+    harness.step(10_000_001).unwrap();
+    let before = rx_rows(&harness);
+    assert_eq!(before.len(), 1, "precondition: the segment began and has a row");
+    assert!(before[0]["ended_at"].is_null(), "precondition: it has not ended: {}", before[0]);
+    assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream() != Some(&rid("mock/rx/s0"))), "precondition: no block was published");
+    harness.mock.stop(StopMode::Abort).unwrap();
+    let rows = rx_rows(&harness);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["ended_at"]["ticks"], rows[0]["origin"]["ticks"], "{}", rows[0]);
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(1));
+    assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream() != Some(&rid("mock/rx/s0"))), "no clock record");
+}
+
+#[test]
+fn mr_27_a_provider_stop_at_exactly_the_origin_keeps_its_row() {
+    // RM-43, MR-27: `Provider::stop` at exactly the origin, after the Mock began the segment in that step, cuts it at 0: the row ends at the origin, counted once.
+    let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(10_000_000).unwrap();
+    harness.step(10_000_000).unwrap();
+    let before = rx_rows(&harness);
+    assert_eq!(before.len(), 1, "precondition: the segment began and has a row");
+    assert!(before[0]["ended_at"].is_null(), "precondition: it has not ended");
+    harness.mock.stop(StopMode::Orderly).unwrap();
+    let rows = rx_rows(&harness);
+    assert_eq!(rows[0]["ended_at"]["ticks"], rows[0]["origin"]["ticks"], "{}", rows[0]);
+    assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(1));
+}
+
+#[test]
+fn mr_29_a_restart_before_t0_leaves_the_rows_a_prune_free_line_wrote() {
+    // Regression: these rows equal the pre-#145 ones (the restart's 2 GHz also lands in the first row); a later issue revisits zero-sample rows.
+    let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+    h.arm_start(10_000_000).unwrap();
+    h.actions.push(rx_stop());
+    h.step(8_000_000).unwrap();
+    h.actions.push(set_rx("radio.rx.c0.frequency_hz", 2.0e9));
+    h.actions.push(start_rx("mock/rx/s0", Some(9_000_000)));
+    h.step(8_500_000).unwrap();
+    h.step(14_000_000).unwrap();
+    let rows = rx_rows(&h);
+    let seen: Vec<_> = rows.iter().map(|row| (row["sequence"].as_u64(), row["origin"]["ticks"].as_i64(), row["ended_at"]["ticks"].as_i64(), row["values"]["c0"]["frequency_hz"].as_f64())).collect();
+    assert_eq!(seen, [(None, Some(10_000_000), Some(10_000_000), Some(2.0e9)), (Some(2), Some(10_000_000), None, Some(2.0e9))]);
+}

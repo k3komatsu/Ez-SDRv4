@@ -405,6 +405,8 @@ pub(crate) struct StreamState {
     /// uhd-rx's segment: its origin and configuration, and the first sample of it not yet
     /// delivered (UR-17, RM-16); none while it delivers nothing.
     delivered: Option<(i64, Config, i64)>,
+    /// The origin of the last segment uhd-rx started on this stream (UR-17): a running segment with another origin has been given no sample, whatever the plan says (RM-16, RM-43).
+    last_started: Option<i64>,
     /// The transmit clock registered at `arm` (RM-25): none or one.
     pub clock: Option<Clock>,
     /// The transmit stream's book (RM-21): the record a receipt is judged by (never the hand-over state), the accepted bookings and halts
@@ -424,6 +426,7 @@ impl Default for StreamState {
             configured: None,
             claims: Claims::default(),
             delivered: None,
+            last_started: None,
             clock: None,
             book: TxBook::new(Started::AtFirstIssue),
             replay_stop: None,
@@ -579,6 +582,7 @@ impl Streams {
     /// clock and configuration uhd-rx's stream has.
     pub fn started(&mut self, stream: StreamKey, origin: i64, config: Config) {
         self.stream_mut(stream).delivered = Some((origin, config, 0));
+        self.stream_mut(stream).last_started = Some(origin);
     }
 
     /// UR-17: uhd-rx delivered its segment up to `k`.
@@ -632,6 +636,14 @@ impl Streams {
         if stream.0 == Direction::Rx && matches!(item.kind, Kind::End { .. }) {
             let cuts = |origin, config| line.made(origin, config, item.e, item.seq).ok().flatten().is_some_and(|s| s.cut.is_none());
             item.delivered = item.delivered.or(delivered.filter(|(origin, config, _)| cuts(*origin, *config)).map(|(_, _, k)| k));
+            // RM-16, RM-43: an abort that cuts a segment uhd-rx never started (its restart is still being configured, or the owner never got to it) finds no sample delivered: it cuts it at sample 0,
+            // whichever path the owner then takes (a start, a loss, a shutdown). A segment started and since finished keeps the end's instant (it is not the one cut here).
+            if item.delivered.is_none() && matches!(item.kind, Kind::End { abort: true }) {
+                let started = self.stream(stream).last_started;
+                if line.plan.iter().any(|segment| segment.cut.is_none() && Some(segment.origin) != started && cuts(segment.origin, segment.config)) {
+                    item.delivered = Some(0);
+                }
+            }
         }
         if let Err(error) = self.lines.book(stream, item) {
             // The Action being booked names the refusal: a `start_rx` is a command, a Stop or an end a stop.
@@ -695,14 +707,40 @@ impl Streams {
         self.released.append(&mut released);
     }
 
-    /// #63: once its owner has ended the segment command `by` began, the items before that
-    /// command are pruned: nothing booked later takes effect before it, and no command before
-    /// it can be refused any more.
-    pub fn prune(&mut self, stream: StreamKey, by: Option<u64>) {
-        let Some(e) = by.and_then(|by| self.lines.line(stream).and_then(|held| held.items.iter().find(|item| item.seq == by).map(|item| item.e))) else { return };
-        self.lines.prune_stream(stream, e);
-        let kept: Vec<u64> = self.lines.line(stream).map(|line| line.items.iter().map(|item| item.seq).collect()).unwrap_or_default();
+    /// #63, #145: the items before `before` are pruned: nothing booked later takes effect before it, and no command before it can be refused any more (uhd-rx's idle `begin` chooses it,
+    /// UR-17). The segments they ended are recorded (RM-43, UR-30), and a configuration is kept while a segment of the plan names its command. Once the Run has ended nothing is pruned,
+    /// so the end items stay for `undeliver` and a detached owner cannot push after the record.
+    pub fn prune(&mut self, core: &Core, stream: StreamKey, before: i64) {
+        if self.ended || self.lines.line(stream).is_none() {
+            return;
+        }
+        let handed = self.lines.prune_stream(stream, before);
+        // Streams, then records, as `timing` is written under the streams lock (UR-25).
+        self.record_segments(core, stream, &handed);
+        let Some(line) = self.lines.line(stream) else { return };
+        let kept: Vec<u64> = self.stream(stream).configs.keys().copied().filter(|seq| line.names(*seq)).collect();
         self.stream_mut(stream).configs.retain(|seq, _| kept.contains(seq));
+    }
+
+    /// RM-43, UR-30: one `segments` row for each of `segments` of `stream`, in order.
+    fn record_segments(&self, core: &Core, stream: StreamKey, segments: &[timeline::Segment]) {
+        if segments.is_empty() {
+            return;
+        }
+        let (direction, k) = (if stream.0 == Direction::Rx { "rx" } else { "tx" }, stream.1);
+        let mut rec = lock(&core.rec);
+        for segment in segments {
+            let row = json!({
+                "direction": direction,
+                "stream": k,
+                "sequence": segment.by,
+                "origin": core.at(segment.origin),
+                "ended_at": segment.cut.and_then(|cut| segment.instant(cut).ok()).map(|end| core.at(end)),
+                "channels": segment.config.channels.iter().collect::<Vec<u32>>(),
+                "ticks_per_sample": [segment.config.ratio.num(), segment.config.ratio.den()],
+            });
+            rec.segments.push(ezsdr_radio::records::RowKey::stream(Some(direction), k as usize), row);
+        }
     }
 
     /// The plan of `stream`, each segment with its configuration and its transmit clock.
@@ -783,7 +821,7 @@ impl Streams {
     pub fn changed(&mut self, core: &Core, stream: StreamKey, id: Option<ActionId>) {
         // A loss or `Provider::stop` at or before the clock's origin cuts its segment there; a
         // clock the registry already ended is not ended again. Only a transmit stream holds a
-        // clock here and a transmit line is booked only with Stop and end, so the failure is
+        // clock here and a transmit line is booked only with its end (a Stop is not booked there, #145), so the failure is
         // always a `stop`'s.
         let cut = self.stream(stream).clock.zip(self.lines.line(stream).and_then(|line| line.plan.first()).and_then(|segment| segment.cut));
         if let Some((clock, cut)) = cut.filter(|(clock, _)| !core.clocks.get(clock.domain).is_ok_and(|domain| domain.ended_at.is_some())) {
@@ -793,27 +831,16 @@ impl Streams {
         }
     }
 
-    /// UR-30: the plans the streams were carried out by, each segment's stream, the command
-    /// that began it, its origin, end, logical channels and root ticks per sample.
-    pub fn record(&self) -> Json {
-        let plan = |dir: Dir| -> Vec<Json> {
-            let mut rows = Vec::new();
+    /// UR-30: the segments still on the lines, each stream's in plan order, receive then transmit, recorded as `segments` rows after the ones a prune handed back.
+    pub fn record(&self, core: &Core) {
+        for dir in [Dir::Rx, Dir::Tx] {
             for k in 0..self.count(dir) {
-                let Some(line) = self.lines.line(stream_key(dir, k)) else { continue };
-                rows.extend(line.plan.iter().map(|segment| {
-                    json!({
-                        "stream": k,
-                        "sequence": segment.by,
-                        "origin": segment.origin,
-                        "end": segment.cut.and_then(|cut| segment.instant(cut).ok()),
-                        "channels": segment.config.channels.iter().collect::<Vec<u32>>(),
-                        "ticks_per_sample": [segment.config.ratio.num(), segment.config.ratio.den()],
-                    })
-                }));
+                let key = stream_key(dir, k);
+                if let Some(line) = self.lines.line(key) {
+                    self.record_segments(core, key, &line.plan);
+                }
             }
-            rows
-        };
-        json!({ "what": "plan", "rx": plan(Dir::Rx), "tx": plan(Dir::Tx) })
+        }
     }
 }
 
@@ -2685,6 +2712,28 @@ mod tests {
         let streams = lock(&core.streams);
         assert_eq!(streams.planned(rx0)[0].segment.cut, Some(3_000), "stream 0's own delivered floor");
         assert_eq!(streams.planned(rx1)[0].segment.cut, Some(4_000), "stream 1 is cut at the end's instant, not its old floor");
+    }
+
+    #[test]
+    fn ur_26_an_abort_end_floors_only_a_segment_uhd_rx_never_started() {
+        // RM-16, RM-43: an abort that cuts a running segment uhd-rx never marked started cuts it at sample 0 (the plan drops it); an end that is not an abort keeps the end's instant, and so does
+        // an abort of a segment that was started and has delivered (its own floor).
+        for (abort, started, planned_cut) in [(true, false, None), (false, false, Some(4_000)), (true, true, Some(3_000))] {
+            let core = two_by_two();
+            let rx0 = stream_key(Dir::Rx, 0);
+            {
+                let mut streams = lock(&core.streams);
+                if started {
+                    streams.started(rx0, 0, cfg(1));
+                    streams.delivered(rx0, 0, cfg(1), 3_000);
+                }
+                streams.end(&core, 800_000, abort, false);
+                core.release_streams(streams);
+            }
+            let streams = lock(&core.streams);
+            let cuts: Vec<Option<i64>> = streams.planned(rx0).iter().map(|planned| planned.segment.cut).collect();
+            assert_eq!(cuts, planned_cut.into_iter().map(Some).collect::<Vec<_>>(), "abort {abort}, started {started}");
+        }
     }
 
     #[test]

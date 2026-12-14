@@ -35,7 +35,7 @@ pub(crate) enum RxCmd {
 
 /// What a turn of uhd-rx's run loop leaves it to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Turn {
+pub(super) enum Turn {
     /// Return: `Provider::stop` has ended the stream.
     Exit,
     /// Wait a millisecond: nothing to begin or receive.
@@ -240,7 +240,7 @@ impl Rx {
 
     /// One pass of the run loop: the commands that arrived, then a segment begun or one
     /// receive call carried out.
-    fn turn(&mut self) -> Turn {
+    pub(super) fn turn(&mut self) -> Turn {
         self.poll();
         let terminate = self.core.rx_chain[self.k].lock().terminate().is_some();
         if terminate && self.stream.is_none() {
@@ -398,8 +398,6 @@ impl Rx {
                 }
             }
             streams.finished(key);
-            let by = streams.line(key).and_then(|line| line.segment(stream.clock.origin, stream.config)).and_then(|segment| segment.by);
-            streams.prune(key, by);
         }
     }
 
@@ -438,13 +436,25 @@ impl Rx {
     pub(super) fn begin(&mut self) -> bool {
         let key = stream_key(Dir::Rx, self.k);
         let next: Option<Planned> = {
-            let streams = lock(&self.core.streams);
+            let mut streams = lock(&self.core.streams);
             if streams.holder(key) != Holder::Free {
                 // UR-25: another holder owns the streamer this turn; the plan is read again at
                 // the next, and the cursor stands.
                 return false;
             }
-            streams.planned(key).into_iter().find(|planned| planned.segment.origin >= self.from)
+            let next = streams.planned(key).into_iter().find(|planned| planned.segment.origin >= self.from);
+            // UR-17, #145: uhd-rx holds no segment, so what it has finished with leaves the line: the items before `now`, but not past the start of the segment uhd-rx may still
+            // refuse (its item takes effect at or after the boundary, so a refusal finds it). The Run's first segment has no command: nothing is pruned before it begins.
+            let now = self.core.now();
+            let before = match next.as_ref().map(|planned| planned.segment.by) {
+                Some(Some(by)) => streams.line(key).and_then(|line| line.items.iter().find(|item| item.seq == by)).map(|item| item.e.min(now)),
+                Some(None) => None,
+                None => Some(now),
+            };
+            if let Some(before) = before {
+                streams.prune(&self.core, key, before);
+            }
+            next
         };
         let Some(next) = next else { return false };
         let origin = next.segment.origin;
@@ -1042,6 +1052,24 @@ mod tests {
         let mut streams = lock(&core.streams);
         streams.stream_mut(key).configs.insert(seq, Arc::new(ColdConfig::new(BTreeMap::new())));
         assert!(streams.book(core, key, Item { e, seq, ready: 0, delivered: None, refused: false, kind }, None));
+    }
+
+    /// `book` for a `start_rx` whose configuration is the snapshot of Action `id`, as uhd-control keeps it: a refused configure names the Action.
+    fn book_start_of(core: &Core, e: i64, seq: u64, id: u64) {
+        let (key, id) = (stream_key(Dir::Rx, 0), ezsdr_kernel::event::ActionId(id));
+        let mut streams = lock(&core.streams);
+        streams.stream_mut(key).configs.insert(seq, Arc::new(ColdConfig::of(core.description.defaults(), id)));
+        assert!(streams.book(core, key, Item { e, seq, ready: 0, delivered: None, refused: false, kind: Kind::Start }, Some(id)));
+    }
+
+    /// The refusals told so far: each `COMMAND_REJECTED`'s Action and reason.
+    fn rejections(events: &ezsdr_kernel::event::EventCollector) -> Vec<(serde_json::Value, String)> {
+        events
+            .drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0))
+            .into_iter()
+            .filter(|event| event.kind.as_str() == kinds::COMMAND_REJECTED)
+            .map(|event| (event.payload["action"].clone(), event.payload["reason"].as_str().unwrap().to_owned()))
+            .collect()
     }
 
     /// An owner on stream `k` (#126's two-stream tests) with `set`'s channels, its line as `rx` makes stream 0's.
@@ -5233,15 +5261,42 @@ mod tests {
         let streams = lock(&core.streams);
         assert_eq!(streams.first_undelivered(stream_key(Dir::Rx, 0)), Some((resumed, stream.config, 0)));
         assert_eq!(streams.planned(stream_key(Dir::Rx, 0)).last().map(|planned| planned.segment.by), Some(Some(4)), "the command that began the resumed segment is the second Start's");
+        // #145: the refused segment has no row; the one that succeeded after it has its own.
+        streams.record(&core);
+        drop(streams);
+        assert_eq!(segment_rows_of(&core).into_iter().map(|(_, sequence)| sequence).collect::<Vec<_>>(), [serde_json::Value::Null, json!(4)]);
+    }
+
+    #[test]
+    fn ur_17_nothing_is_pruned_once_the_run_has_ended() {
+        // #145: after the streams' end, a prune at a boundary past the `End` item (a command booked after it, whose instant is later) leaves the
+        // line and the rows as they are: the end items stay for `undeliver`, and a detached owner cannot record a segment after the stop's record.
+        let (core, _, _, _) = super::super::test_support::rig_with_links(vec![link()]);
+        let (_rx, _) = rx(&core, 1);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        book(&core, ms(10), 1, Kind::Stop);
+        book(&core, ms(100), 2, Kind::Start);
+        book(&core, ms(200), 3, Kind::Stop);
+        let key = stream_key(Dir::Rx, 0);
+        let mut streams = lock(&core.streams);
+        streams.end(&core, ms(500), false, false);
+        // A command booked after the end: it takes no effect, but its instant is the boundary.
+        streams.book(&core, key, Item { e: ms(900), seq: 99, ready: ms(900), delivered: None, refused: false, kind: Kind::Start }, None);
+        let (items, plan) = (streams.line(key).unwrap().items.clone(), streams.line(key).unwrap().plan.clone());
+        streams.prune(&core, key, ms(900));
+        let line = streams.line(key).unwrap();
+        assert_eq!((&line.items, &line.plan), (&items, &plan), "the end items stay");
+        drop(streams);
+        assert!(lock(&core.rec).segments.is_empty(), "no row after the end: {:?}", lock(&core.rec).segments.to_vec());
     }
 
     #[test]
     fn ur_17_an_ended_segment_prunes_the_items_before_it() {
-        // #63: when uhd-rx ends a segment, the timeline's items before the command that began
-        // it are pruned, with their segments' configurations: after a restart at 100 ms, another
-        // at 300 ms and a `Stop` at 400 ms, the first pair goes once the second restart's segment
-        // ends.
-        let (core, _, _, _) = super::super::test_support::rig_with_links(vec![link()]);
+        // #63, #145: the idle `begin` prunes the items before the start it reads next (or `now`, when that is earlier), with their segments' configurations: after a restart at 100 ms,
+        // another at 300 ms and a `Stop` at 400 ms, the first pair goes when uhd-rx reads the second restart at 250 ms. Configurations are kept for the segments of the plan alone.
+        let (core, device, time, _) = super::super::test_support::rig_with_links(vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
         let (mut rx, _) = rx(&core, 1);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(10), 1, Kind::Stop);
@@ -5251,7 +5306,8 @@ mod tests {
         book(&core, ms(400), 5, Kind::Stop);
         rx.poll();
         rx.receive(samples(0, 10_000));
-        for (origin, len) in [(ms(100), 100_000), (ms(300), 100_000)] {
+        for (now, origin, len) in [(ms(50), ms(100), 100_000), (ms(250), ms(300), 100_000)] {
+            super::super::test_support::device_at(&core, &time, &device, now);
             assert!(rx.begin());
             rx.receive(samples(origin, len));
             assert!(rx.stream.is_none(), "the segment from {origin} ends at its cut");
@@ -5259,8 +5315,242 @@ mod tests {
         let streams = lock(&core.streams);
         let items: Vec<u64> = streams.line(stream_key(Dir::Rx, 0)).unwrap().items.iter().map(|item| item.seq).collect();
         assert_eq!(items, [4, 5]);
-        assert_eq!(streams.stream(stream_key(Dir::Rx, 0)).configs.keys().copied().collect::<Vec<_>>(), [4, 5]);
-        assert_eq!(streams.planned(stream_key(Dir::Rx, 0)).len(), 3, "every segment stays in the plan");
+        assert_eq!(streams.stream(stream_key(Dir::Rx, 0)).configs.keys().copied().collect::<Vec<_>>(), [4], "a configuration is kept while a segment of the plan names its command");
+        // #145: the segments the pruned items ended left the plan and are recorded, in origin order; the one that just ended stays.
+        assert_eq!(streams.planned(stream_key(Dir::Rx, 0)).iter().map(|planned| planned.segment.by).collect::<Vec<_>>(), [Some(4)]);
+        drop(streams);
+        let rows = lock(&core.rec).segments.to_vec();
+        assert_eq!(
+            rows.iter().map(|row| (row["direction"].clone(), row["stream"].clone(), row["sequence"].clone())).collect::<Vec<_>>(),
+            [(json!("rx"), json!(0), serde_json::Value::Null), (json!("rx"), json!(0), json!(2))],
+            "{rows:?}"
+        );
+        assert!(rows[0]["origin"]["ticks"].as_i64() < rows[1]["origin"]["ticks"].as_i64());
+    }
+
+    /// An owner that began the Run's first segment and ended it at the cut a `Stop` at 10 ms gave it: idle, so that `begin` runs (the manual clock is at 0).
+    fn idle_after_the_first_segment(core: &Arc<Core>) -> Rx {
+        let (mut rx, _) = rx(core, 1);
+        book(core, core.ticks(10_000_000), 1, Kind::Stop);
+        rx.poll();
+        rx.receive(samples(0, 10_000));
+        assert!(rx.stream.is_none(), "the first segment ended at its cut");
+        rx
+    }
+
+    /// `(items, plan, configurations)` of receive stream 0's line.
+    fn line_sizes(core: &Core) -> (usize, usize, usize) {
+        let streams = lock(&core.streams);
+        let key = stream_key(Dir::Rx, 0);
+        let line = streams.line(key).unwrap();
+        (line.items.len(), line.plan.len(), streams.stream(key).configs.len())
+    }
+
+    fn segment_rows_of(core: &Core) -> Vec<(serde_json::Value, serde_json::Value)> {
+        lock(&core.rec).segments.to_vec().iter().map(|row| (row["origin"]["ticks"].clone(), row["sequence"].clone())).collect()
+    }
+
+    #[test]
+    fn ur_17_cancelled_restarts_leave_the_line_small() {
+        // #145, UR-17: a restart a later Stop cancels before its origin makes no segment, so no prune ever waits for one: each idle `begin` folds what is before `now`. 1 000 restarts
+        // (`Stop`, `start_rx` 50 ms ahead, a `Stop` at the start's own instant) leave at most a few items, plan entries and configurations, and no row but the first segment's.
+        let (core, device, time, _) = super::super::test_support::rig_with_links(vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let mut rx = idle_after_the_first_segment(&core);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let mut seq = 1;
+        for round in 1..=1_000i64 {
+            let t = ms(100) * round;
+            super::super::test_support::device_at(&core, &time, &device, t);
+            for (e, kind) in [(t, Kind::Stop), (t + ms(50), Kind::Start), (t + ms(50), Kind::Stop)] {
+                seq += 1;
+                book(&core, e, seq, kind);
+            }
+            super::super::test_support::device_at(&core, &time, &device, t + ms(60));
+            assert!(!rx.begin(), "round {round}: no segment is planned");
+            let (items, plan, configs) = line_sizes(&core);
+            assert!(items <= 3 && plan <= 3 && configs <= 3, "round {round}: {items} items, {plan} planned, {configs} configurations");
+        }
+        assert_eq!(segment_rows_of(&core), [(json!(0), serde_json::Value::Null)], "only the first segment has a row");
+    }
+
+    #[test]
+    fn ur_17_refused_restarts_leave_the_line_small() {
+        // #145: a restart the device refuses is booked refused by uhd-rx and makes no segment; the next idle `begin` folds it. Each of 300 restarts is refused at its configure
+        // and finds its item (a refusal never meets a folded start).
+        let refuse: Vec<_> = (0..300).map(|nth| crate::device::FakeFault::WrongRate { claimed: 1e6, applied: 1e6 - 1_000.0, nth }).collect();
+        let (core, device, time, events) = super::super::test_support::rig_with(crate::device::FakeConfig { faults: refuse, ..Default::default() }, vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let mut rx = idle_after_the_first_segment(&core);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let mut seq = 1;
+        for round in 1..=300i64 {
+            let t = ms(100) * round;
+            super::super::test_support::device_at(&core, &time, &device, t);
+            book(&core, t, seq + 1, Kind::Stop);
+            book_start_of(&core, t + ms(50), seq + 2, seq + 2);
+            seq += 2;
+            super::super::test_support::device_at(&core, &time, &device, t + ms(60));
+            assert!(rx.begin(), "round {round}: the owner configured the segment");
+            let refused = lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().items.iter().any(|item| item.seq == seq && item.refused);
+            assert!(refused, "round {round}: the refusal found its item");
+            let told = rejections(&events);
+            assert_eq!(told.len(), 1, "round {round}: {told:?}");
+            assert_eq!(told[0].0, json!(seq), "round {round}: the refusal names the start");
+            assert!(told[0].1.starts_with("UR-12:"), "round {round}: {told:?}");
+            assert!(!rx.begin(), "round {round}: nothing is planned now");
+            let (items, plan, configs) = line_sizes(&core);
+            assert!(items <= 4 && plan <= 3 && configs <= 3, "round {round}: {items} items, {plan} planned, {configs} configurations");
+        }
+        assert_eq!(segment_rows_of(&core), [(json!(0), serde_json::Value::Null)], "no refused segment has a row");
+    }
+
+    #[test]
+    fn ur_17_stops_of_a_stopped_stream_leave_the_line_small() {
+        // #145: a Stop of a stream that is off changes nothing; 5 000 of them, each followed by an idle `begin`, leave the line as it is.
+        let (core, device, time, _) = super::super::test_support::rig_with_links(vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let mut rx = idle_after_the_first_segment(&core);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        for round in 1..=5_000i64 {
+            let t = ms(10) * round;
+            super::super::test_support::device_at(&core, &time, &device, t);
+            book(&core, t, round as u64 + 1, Kind::Stop);
+            super::super::test_support::device_at(&core, &time, &device, t + ms(1));
+            assert!(!rx.begin());
+            let (items, plan, configs) = line_sizes(&core);
+            assert!(items <= 3 && plan <= 3 && configs <= 3, "round {round}: {items} items, {plan} planned, {configs} configurations");
+        }
+    }
+
+    #[test]
+    fn ur_17_starts_of_a_channel_less_stream_leave_the_line_small() {
+        // #145: a linked stream with no channel has a line and an owner that never begins a segment (its plan stays empty), so every `start_rx` is an item and a configuration nothing
+        // names: an idle `begin` folds them all, whatever the stream's channels.
+        let (core, device, time, _) = super::super::test_support::rig_with_links(vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let (to_rx, cmds) = std::sync::mpsc::channel();
+        std::mem::forget(to_rx);
+        let config = Config { channels: Channels::first(0), ratio: Rational::new(200, 1).unwrap() };
+        let stream =
+            ezsdr_radio::timeline::Stream { direction: Direction::Rx, origin: 0, config, lead: core.ticks(10_000_000), call: core.block_len as i64, allowance: core.ticks(DELIVERY_ALLOWANCE_NS) };
+        lock(&core.streams).lines.insert(stream_key(Dir::Rx, 0), Line::new(stream));
+        let mut rx = Rx::new(core.clone(), 0, cmds, None, None);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        for round in 1..=1_000i64 {
+            let t = ms(10) * round;
+            super::super::test_support::device_at(&core, &time, &device, t);
+            book(&core, t, round as u64, Kind::Start);
+            assert_eq!(line_sizes(&core).0, 1, "round {round}: the start is an item");
+            super::super::test_support::device_at(&core, &time, &device, t + ms(1));
+            assert!(!rx.begin(), "round {round}: no segment to begin");
+            assert_eq!(line_sizes(&core), (0, 0, 0), "round {round}: the idle turn folded the start and its configuration");
+        }
+    }
+
+    #[test]
+    fn ur_17_a_refused_start_still_finds_its_item() {
+        // #145: uhd-rx may refuse the start it reads next, so a prune never passes that start's instant, even when `now` is already past it: a start booked at 30 ms, `now` at 35 ms, the
+        // configure refused: the item is still there to be marked refused (a boundary of `now` alone would have folded it first).
+        let refuse = crate::device::FakeFault::WrongRate { claimed: 1e6, applied: 1e6 - 1_000.0, nth: 0 };
+        let (core, device, time, events) = super::super::test_support::rig_with(crate::device::FakeConfig { faults: vec![refuse], ..Default::default() }, vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let mut rx = idle_after_the_first_segment(&core);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        book(&core, ms(20), 2, Kind::Stop);
+        book_start_of(&core, ms(30), 3, 41);
+        super::super::test_support::device_at(&core, &time, &device, ms(35));
+        assert!(rx.begin(), "the owner configured the segment");
+        {
+            let streams = lock(&core.streams);
+            let line = streams.line(stream_key(Dir::Rx, 0)).unwrap();
+            assert!(line.items.iter().any(|item| item.seq == 3 && item.refused), "the start is booked refused: {:?}", line.items);
+            assert!(line.plan.iter().all(|segment| segment.by != Some(3)), "a refused start makes no segment");
+        }
+        // The configuration survived the idle prune and the device refused it: one refusal, naming the start's Action, by the device's own reason.
+        let told = rejections(&events);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, json!(41));
+        assert!(told[0].1.starts_with("UR-12:"), "{told:?}");
+        assert!(segment_rows_of(&core).iter().all(|(_, sequence)| *sequence != json!(3)), "no row for the refused start");
+    }
+
+    #[test]
+    fn ur_17_a_refused_start_s_configuration_goes_at_the_next_idle_turn() {
+        // #145: a configuration is kept while a segment of the plan names its command. `Stop` at t1, a start at t1 + 50 ms refused at t1 + 20 ms, another turn at t1 + 30 ms: the start is
+        // still an item (its instant is not before the boundary), no segment names it, and its configuration is gone.
+        let refuse = crate::device::FakeFault::WrongRate { claimed: 1e6, applied: 1e6 - 1_000.0, nth: 0 };
+        let (core, device, time, _) = super::super::test_support::rig_with(crate::device::FakeConfig { faults: vec![refuse], ..Default::default() }, vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let mut rx = idle_after_the_first_segment(&core);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let t1 = ms(100);
+        super::super::test_support::device_at(&core, &time, &device, t1);
+        book(&core, t1, 2, Kind::Stop);
+        book(&core, t1 + ms(50), 3, Kind::Start);
+        super::super::test_support::device_at(&core, &time, &device, t1 + ms(20));
+        assert!(rx.begin(), "refused");
+        super::super::test_support::device_at(&core, &time, &device, t1 + ms(30));
+        assert!(!rx.begin());
+        let streams = lock(&core.streams);
+        let key = stream_key(Dir::Rx, 0);
+        let line = streams.line(key).unwrap();
+        assert!(line.items.iter().any(|item| item.seq == 3 && item.refused), "the start is still an item: {:?}", line.items);
+        assert!(!line.names(3));
+        assert!(!streams.stream(key).configs.contains_key(&3), "no segment names the start, so its configuration is not kept");
+    }
+
+    #[test]
+    fn ur_17_commands_received_while_a_segment_is_held_leave_at_the_next_idle_turn() {
+        // #145, UR-17: while uhd-rx holds a segment the line also keeps the commands received meanwhile (a time-bounded growth: they arrive at the command rate); the next idle turn folds them.
+        let (core, device, time, _) = super::super::test_support::rig_with_links(vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let (mut rx, _) = rx(&core, 1);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        book(&core, ms(10), 1, Kind::Stop);
+        for round in 0..1_000i64 {
+            book(&core, ms(11) + round, round as u64 + 2, Kind::Stop);
+        }
+        assert!(line_sizes(&core).0 > 3, "the held segment's line keeps what arrived: {:?}", line_sizes(&core));
+        rx.poll();
+        rx.receive(samples(0, 10_000));
+        assert!(rx.stream.is_none());
+        super::super::test_support::device_at(&core, &time, &device, ms(100));
+        assert!(!rx.begin());
+        let (items, plan, configs) = line_sizes(&core);
+        assert!(items <= 3 && plan <= 3 && configs <= 3, "one idle turn: {items} items, {plan} planned, {configs} configurations");
+    }
+
+    #[test]
+    fn ur_17_a_turn_with_a_segment_held_prunes_nothing_and_a_begin_under_another_holder_reads_no_plan() {
+        // #145: pruning belongs to the idle `begin`; `turn` with a stream held (`begin` is not called) and a `begin` while another holder has the streamer (it returns before the plan)
+        // leave the items as they are.
+        let (core, device, time, _) = super::super::test_support::rig_with_links(vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let (mut rx, _) = rx(&core, 1);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        for (round, e) in [ms(1), ms(2), ms(3)].into_iter().enumerate() {
+            book(&core, e, round as u64 + 1, Kind::Start);
+        }
+        super::super::test_support::device_at(&core, &time, &device, ms(2_000));
+        let before = line_sizes(&core);
+        for _ in 0..20 {
+            rx.turn();
+        }
+        assert_eq!(line_sizes(&core), before, "a held segment's turns fold nothing");
+        let claim = lock(&core.streams).claim_owner(stream_key(Dir::Rx, 0)).expect("the streamer is free");
+        rx.stream = None;
+        assert!(!rx.begin(), "another holder owns the streamer");
+        assert_eq!(line_sizes(&core), before, "begin returned before it read the plan");
+        lock(&core.streams).give_back(claim);
     }
 
     #[test]
@@ -5762,6 +6052,139 @@ mod tests {
         assert!(device.calls().iter().any(|call| *call == format!("rx_start 0 {origin}")), "{:?}", device.calls());
         assert!(events.iter().all(|event| event.kind.as_str() != kinds::LATE_COMMAND));
         assert_eq!(lock(&core.streams).first_undelivered(stream_key(Dir::Rx, 0)), Some((origin, Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, 0)));
+    }
+
+    #[test]
+    fn ur_30_an_abort_booked_while_a_restart_is_configured_leaves_no_row_for_the_segment_that_delivered_nothing() {
+        // UR-30, RM-43: a restart whose configure ran past its origin, with `Provider::stop(Abort)` booked after the configure and before the start's gate (so before the owner marked the
+        // segment started): the segment was never started, so the end's booking floors it at sample 0; the owner then stops there, the segment delivered nothing and the UHD Module writes no
+        // row for it, as for an abort after the origin before the first sample.
+        let (core, device, time, _events) = super::super::test_support::rig_with(crate::device::FakeConfig::default(), vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let mut rx = idle_after_the_first_segment(&core);
+        book(&core, core.ticks(100_000_000), 2, Kind::Start);
+        let origin = lock(&core.streams).planned(stream_key(Dir::Rx, 0)).last().expect("the restart is planned").segment.origin;
+        super::super::test_support::device_at(&core, &time, &device, origin - core.ticks(60_000_000));
+        let (hook_core, hook_device) = (core.clone(), device.clone());
+        let seen_at = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let recorded = seen_at.clone();
+        super::super::test_support::probe(&core, "rx_segment_start_before_gate", move |_| {
+            super::super::test_support::device_at(&hook_core, &time, &hook_device, origin + hook_core.ticks(5_000_000));
+            let at = hook_core.now();
+            recorded.store(at, std::sync::atomic::Ordering::SeqCst);
+            lock(&hook_core.streams).end(&hook_core, at, true, false);
+        });
+        assert!(rx.begin());
+        assert!(seen_at.load(std::sync::atomic::Ordering::SeqCst) > origin, "the end was booked after the planned origin, while the restart was configured");
+        lock(&core.streams).record(&core);
+        let rows = lock(&core.rec).segments.to_vec();
+        assert!(rows.iter().all(|row| row["sequence"] != json!(2)), "a segment that delivered nothing has no row: {rows:?}");
+    }
+
+    /// An owner idle after its first segment, `start_rx` 2 booked and planned, and the clock 5 ms past the restart's origin (the device and the Core together): what `Provider::stop(Abort)` finds when
+    /// the owner has not begun the restart. Returns the owner, the sender of its commands, the restart's origin and the device's call count.
+    fn idle_before_a_restart_past_its_origin(
+        core: &Arc<Core>,
+        device: &Arc<crate::device::FakeDevice>,
+        time: &Arc<ezsdr_kernel::time::ManualTimeAuthority>,
+        past: bool,
+    ) -> (Rx, std::sync::mpsc::Sender<RxCmd>, i64, usize) {
+        let (handle, clock) = rx_setup(core, 1);
+        let set = Channels::first(1);
+        core.device.rx_open(0, &[0]).unwrap();
+        lock(&core.streams).record_open(stream_key(Dir::Rx, 0), Some(set));
+        core.device.rx_start(0, clock.origin).unwrap();
+        let (to_rx, cmds) = std::sync::mpsc::channel();
+        let mut owner = Rx::new(core.clone(), 0, cmds, Some((handle, set, clock.origin)), None);
+        book(core, core.ticks(10_000_000), 1, Kind::Stop);
+        owner.poll();
+        owner.receive(samples(0, 10_000));
+        assert!(owner.stream.is_none(), "the first segment ended at its cut");
+        book(core, core.ticks(100_000_000), 2, Kind::Start);
+        let origin = lock(&core.streams).planned(stream_key(Dir::Rx, 0)).last().expect("the restart is planned").segment.origin;
+        if past {
+            super::super::test_support::device_at(core, time, device, origin + core.ticks(5_000_000));
+        }
+        (owner, to_rx, origin, device.calls().len())
+    }
+
+    /// `Provider::stop(Abort)` as it books the end: the stop, then the stream's end at `now`.
+    fn book_abort(core: &Core) {
+        let mut streams = lock(&core.streams);
+        let at = core.now();
+        streams.stop = Some((at, StopMode::Abort));
+        streams.end(core, at, true, false);
+    }
+
+    /// Records the segments once and checks the rows of receive stream 0: the Run's first segment (no command) keeps its row, and `start_rx` 2, never started, has none.
+    fn assert_no_row_for_the_restart(core: &Core) {
+        lock(&core.streams).record(core);
+        let rows: Vec<serde_json::Value> = lock(&core.rec).segments.iter().filter(|&row| row["direction"] == "rx").cloned().collect();
+        let sequences: Vec<&serde_json::Value> = rows.iter().map(|row| &row["sequence"]).collect();
+        assert_eq!(sequences, [&serde_json::Value::Null], "the first segment's row is kept and the restart has none: {rows:?}");
+    }
+
+    #[test]
+    fn ur_30_an_abort_that_finds_an_idle_owner_leaves_no_row_for_the_restart_it_never_began() {
+        // UR-30, RM-43: the owner is idle (it ended its first segment and has not read `start_rx` 2) when `Provider::stop(Abort)` books the end past the restart's origin; its next turn takes the
+        // shutdown and returns. The restart was never started and delivered nothing: no row, and the device is called no more.
+        let (core, device, time, _events) = super::super::test_support::rig_with(crate::device::FakeConfig::default(), vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let (mut owner, to_rx, _origin, calls) = idle_before_a_restart_past_its_origin(&core, &device, &time, true);
+        book_abort(&core);
+        to_rx.send(RxCmd::Shutdown(StopMode::Abort)).unwrap();
+        let mut turns = 0;
+        while owner.turn() != Turn::Exit {
+            turns += 1;
+            assert!(turns < 20, "the owner took the shutdown");
+        }
+        assert_eq!(device.calls().len(), calls, "the owner made no device call: {:?}", &device.calls()[calls..]);
+        assert_no_row_for_the_restart(&core);
+    }
+
+    #[test]
+    fn ur_30_an_abort_between_the_owner_s_read_of_the_plan_and_its_configure_leaves_no_row() {
+        // UR-30, RM-43: the owner read the restart from the plan before the abort was booked (the plan it holds has no cut); its configure finds the plan changed and does nothing, and the
+        // shutdown ends it. No row for the restart, and no device call.
+        let (core, device, time, _events) = super::super::test_support::rig_with(crate::device::FakeConfig::default(), vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let (mut owner, to_rx, origin, calls) = idle_before_a_restart_past_its_origin(&core, &device, &time, true);
+        let stale = lock(&core.streams).planned(stream_key(Dir::Rx, 0)).into_iter().find(|planned| planned.segment.origin == origin).expect("the owner read the restart");
+        assert_eq!(stale.segment.cut, None, "the plan the owner holds has no cut");
+        book_abort(&core);
+        assert!(matches!(core.owner_configure(Dir::Rx, 0, &stale), Ok(false)));
+        to_rx.send(RxCmd::Shutdown(StopMode::Abort)).unwrap();
+        let mut turns = 0;
+        while owner.turn() != Turn::Exit {
+            turns += 1;
+            assert!(turns < 20, "the owner took the shutdown");
+        }
+        assert_eq!(device.calls().len(), calls, "no device call: {:?}", &device.calls()[calls..]);
+        assert_no_row_for_the_restart(&core);
+    }
+
+    #[test]
+    fn ur_30_a_loss_after_an_abort_booked_before_the_start_gate_leaves_no_row_and_no_start() {
+        // UR-30, RM-43, UR-29: the abort is booked after the restart's configure returned and before its start's gate, past its origin, and a loss is published there too: no start call, `started` never runs, and the
+        // restart (cut at sample 0 by the abort) has no row.
+        let (core, device, time, _events) = super::super::test_support::rig_with(crate::device::FakeConfig::default(), vec![link()]);
+        let _guard = super::super::test_support::clock_guard(&device.host());
+        super::super::test_support::device_at(&core, &time, &device, 0);
+        let (mut owner, _to_rx, origin, calls) = idle_before_a_restart_past_its_origin(&core, &device, &time, false);
+        let (hook_core, hook_device) = (core.clone(), device.clone());
+        super::super::test_support::probe(&core, "rx_segment_start_before_gate", move |_| {
+            super::super::test_support::device_at(&hook_core, &time, &hook_device, origin + hook_core.ticks(5_000_000));
+            book_abort(&hook_core);
+            hook_core.device_lost(Some(0), "test: lost after the abort, before the start's gate");
+        });
+        assert!(owner.begin());
+        assert!(core.is_lost());
+        assert!(owner.stream.is_none());
+        assert!(!device.calls()[calls..].iter().any(|call| call.starts_with("rx_start")), "no start call: {:?}", &device.calls()[calls..]);
+        assert_no_row_for_the_restart(&core);
     }
 
     #[test]

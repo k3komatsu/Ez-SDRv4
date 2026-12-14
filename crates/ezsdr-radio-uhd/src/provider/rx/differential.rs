@@ -150,6 +150,7 @@ fn rm_26_the_timeline_against_uhd_rx() {
             ("a survivor cleared by a second stop", reach.survivor_cleared),
             ("block_len 65 536", extra.block == 65_536),
             ("items pruned", observed.pruned),
+            ("a segment handed back", !observed.handed.is_empty()),
         ] {
             *seen.entry(what).or_default() += usize::from(counted);
         }
@@ -162,6 +163,7 @@ fn rm_26_the_timeline_against_uhd_rx() {
     assert!(seen["a cut inside an overrun's gap"] >= 3, "the rig no longer produces a cut inside an overrun's gap");
     assert!(seen["a block after an overrun's gap"] > 0, "the rig no longer produces a block after an overrun's gap");
     assert!(seen["a survivor cleared by a second stop"] >= 4, "the rig no longer produces a restart that survives a stop");
+    assert!(seen["a segment handed back"] > 0, "the rig no longer hands a segment back");
     assert!(failed.is_empty(), "{} sequences differ (EZSDR_TIMELINE_SEED=<seed> shows one), the first: {:#?}", failed.len(), &failed[..failed.len().min(20)]);
 }
 
@@ -231,6 +233,11 @@ struct Observed {
     straddled: bool,
     /// uhd-rx pruned the timeline's items (#63).
     pruned: bool,
+    /// The `segments` rows the prunes handed back, as `(origin, sequence, end)` in root ticks, and whether the record left any row out (RM-42).
+    handed: Vec<(i64, Option<u64>, Option<i64>)>,
+    handed_omitted: bool,
+    /// The origins of the segments the line still holds.
+    kept: Vec<i64>,
     violations: Vec<String>,
     /// How many `Set`s the line refused (RM-21), and the values each start's configure applied, by the origin it started.
     set_refused: usize,
@@ -269,6 +276,14 @@ fn compare(sequence: &Sequence, extra: &Extra, observed: &Observed) -> (Vec<Stri
     let terms = terms(extra.block);
     let mut problems = observed.violations.clone();
     let items = sequence.items(&terms);
+    if observed.handed_omitted {
+        problems.push("the record left a `segments` row out".to_owned());
+    }
+    // Each segment is handed back once, in origin order, and none that the line still holds.
+    let origins: Vec<i64> = observed.handed.iter().map(|row| row.0).collect();
+    if origins.windows(2).any(|pair| pair[0] >= pair[1]) || origins.last().zip(observed.kept.first()).is_some_and(|(handed, kept)| handed >= kept) {
+        problems.push(format!("handed-back segments {origins:?} are not strictly ascending and before the line's {:?}", observed.kept));
+    }
     let loss = items.iter().find(|item| matches!(item.kind, Kind::End { .. })).map(|item| item.e);
     // What is booked: every command received before `Provider::stop`, and its end of the
     // stream, and booked before a loss, and the loss; a refused change marked as such (RM-25).
@@ -382,11 +397,29 @@ fn compare(sequence: &Sequence, extra: &Extra, observed: &Observed) -> (Vec<Stri
             cuts[index] = Some(cuts[index].map_or(floored, |cut| cut.min(floored)));
         }
     }
+    // #145: a row a prune handed back is a segment of the plans, with its command, and ends where the plans cut it.
+    for (origin, sequence, end) in &observed.handed {
+        match all.iter().find(|s| s.origin == *origin) {
+            Some(segment) if segment.by == *sequence && *end == planned_cut(segment).and_then(|cut| segment.instant(cut).ok()) => {}
+            found => problems.push(format!("a handed-back row at {origin} (command {sequence:?}, end {end:?}) is not the plans' segment {found:?}")),
+        }
+    }
     // A segment the last plan does not have, never begun, never ran.
     let last = &plans.last().expect("a plan").1;
     let kept: Vec<usize> = (0..all.len()).filter(|index| cuts[*index] != Some(0) && (cuts[*index].is_some() || last.iter().any(|s| key(s) == key(&all[*index])))).collect();
     let segments: Vec<Segment> = kept.iter().map(|index| Segment { cut: cuts[*index], ..all[*index] }).collect();
     let hits: Vec<Vec<(i64, Fault)>> = kept.iter().map(|index| hits[*index].clone()).collect();
+    // #145: every segment that ran is a row a prune handed back or a segment the line still holds.
+    for segment in &segments {
+        if observed.clocks.iter().any(|(origin, _)| *origin == segment.origin) && !observed.handed.iter().any(|row| row.0 == segment.origin) && !observed.kept.contains(&segment.origin) {
+            problems.push(format!(
+                "the segment at {} ran and is neither handed back nor on the line (handed {:?}, line {:?})",
+                segment.origin,
+                observed.handed.iter().map(|row| row.0).collect::<Vec<_>>(),
+                observed.kept
+            ));
+        }
+    }
     for segment in &segments {
         if segment.origin >= extra.horizon - 10 * MS || segment.cut.is_some_and(|cut| segment.instant(cut).unwrap() >= extra.horizon - 10 * MS) {
             problems.push(format!("the sequence reaches past the horizon: {segment:?}"));
@@ -1234,7 +1267,10 @@ fn run(sequence: &Sequence, extra: &Extra) -> Observed {
     let rx_clocks: Vec<_> = records.iter().filter(|r| r.stream() == Some(&core.rx_id)).collect();
     let headers = lock(&link.0);
     let rec = lock(&core.rec);
-    let final_plan = lock(&core.streams).line(booked_stream(Dir::Rx)).map(|line| line.plan.clone()).unwrap_or_default();
+    // #145: the plan is the rows a prune handed back, followed by what the line still holds (`Provider::stop` does not run here).
+    let handed: Vec<(i64, Option<u64>, Option<i64>)> = rec.segments.iter().map(|row| (row["origin"]["ticks"].as_i64().unwrap(), row["sequence"].as_u64(), row["ended_at"]["ticks"].as_i64())).collect();
+    let kept: Vec<i64> = lock(&core.streams).line(booked_stream(Dir::Rx)).map(|line| line.plan.iter().map(|s| s.origin).collect()).unwrap_or_default();
+    let final_plan: Vec<i64> = handed.iter().map(|row| row.0).chain(kept.iter().copied()).collect();
     let lost_at = rec.timing.iter().find(|row| row["what"] == "device_lost").and_then(|row| row["at"].as_i64());
     let mut violations = w.violations.clone();
     if lost_at != loss.filter(|_| core.is_lost()).map(|loss| loss.e) {
@@ -1271,9 +1307,12 @@ fn run(sequence: &Sequence, extra: &Extra) -> Observed {
         survived: w.survived.clone(),
         overflow_waits: w.overflow_waits.clone(),
         streaming: !w.lost && w.runs.iter().any(|run| run.end.is_none()),
-        dropped: w.calls.iter().filter_map(|(_, call)| call.strip_prefix("rx_start ")).filter(|at| !final_plan.iter().any(|s| s.origin.to_string() == *at)).count(),
+        dropped: w.calls.iter().filter_map(|(_, call)| call.strip_prefix("rx_start ")).filter(|at| !final_plan.iter().any(|origin| origin.to_string() == *at)).count(),
         straddled: w.straddled,
         pruned: lock(&core.streams).line(booked_stream(Dir::Rx)).is_some_and(|line| line.items.len() < w.booked),
+        handed,
+        handed_omitted: !rec.segments.omitted().is_empty(),
+        kept,
         calls: w.calls.clone(),
         violations,
         set_refused: w.set_refused,

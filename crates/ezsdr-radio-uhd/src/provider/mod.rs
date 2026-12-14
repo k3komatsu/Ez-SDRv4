@@ -401,6 +401,7 @@ impl UhdRadio {
         // RM-42: the bounds' sections are there from construction, so a Run refused at any stage carries the effective values.
         sections.insert(section("limits"), ezsdr_radio::records::limits_section(record_rows, tx_booked_bytes));
         sections.insert(section("record_bound"), json!({ "omitted": {} }));
+        sections.insert(section("segments"), json!([]));
         let instance = ProviderInstance {
             id: resource.clone(),
             module: crate::module_ref(),
@@ -931,7 +932,7 @@ impl Provider for UhdRadio {
             return Ok(());
         };
         // RM-16, VH-2: the streams end at the stop instant, booked at once, which uhd-rx and
-        // uhd-tx read at their next turn; then, after uhd-control's stage (joined or left detached), `stop` records the plans (UR-30) if it ran.
+        // uhd-tx read at their next turn; then, after uhd-control's, uhd-tx's and uhd-rx's stages (joined or left detached), `stop` records the segments the lines hold (UR-30) if uhd-control ran.
         let at = {
             let mut streams = lock(&core.streams);
             let at = core.now();
@@ -942,10 +943,6 @@ impl Provider for UhdRadio {
         };
         let control_ran = self.running.as_ref().is_some_and(|r| r.threads.iter().any(|(n, _)| n == "uhd-control"));
         self.join_stage(&core, &["uhd-control".to_owned()]);
-        if control_ran {
-            let plan = lock(&core.streams).record();
-            core.timing(plan);
-        }
         // Transmit before receive (RM-16): every transmit stream's thread first, in its
         // stream's order.
         #[cfg(test)]
@@ -964,6 +961,10 @@ impl Provider for UhdRadio {
         #[cfg(test)]
         self.join_point(JoinPoint::Enqueued { dir: Dir::Rx });
         self.join_stage(&core, &(0..to_rx.len()).map(rx_name).collect::<Vec<_>>());
+        // UR-30: the segments still on the lines, after the receive owners that may still refuse one have ended or been left detached.
+        if control_ran {
+            lock(&core.streams).record(&core);
+        }
         core.timing(json!({ "what": "stop", "mode": format!("{mode:?}"), "at": at, "done": core.now() }));
         Ok(())
     }
@@ -1047,6 +1048,21 @@ mod tests {
 
     /// `prepared_with`, and the device and event collector of its core's rig (`close_streams` goes to the radio's own device).
     fn prepared_rig(rx: usize, tx: usize) -> (UhdRadio, Arc<FakeDevice>, Arc<FakeDevice>, Arc<ezsdr_kernel::event::EventCollector>) {
+        let (radio, radio_device, rig_device, _, events) = prepared_rig_timed(rx, tx);
+        (radio, radio_device, rig_device, events)
+    }
+
+    /// `prepared_rig` with the manual clock of its core, so that a test can move the Run's time.
+    fn prepared_rig_timed(rx: usize, tx: usize) -> (UhdRadio, Arc<FakeDevice>, Arc<FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<ezsdr_kernel::event::EventCollector>) {
+        prepared_rig_on(rx, tx, FakeConfig::default())
+    }
+
+    /// `prepared_rig_timed` with the rig's core on a fake of `config` (the manual clock is its own).
+    fn prepared_rig_on(
+        rx: usize,
+        tx: usize,
+        config: FakeConfig,
+    ) -> (UhdRadio, Arc<FakeDevice>, Arc<FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<ezsdr_kernel::event::EventCollector>) {
         let binding: Binding = serde_json::from_value(json!({
             "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } },
             "profile": { "name": "x3xx", "version": { "major": 0, "minor": 1, "patch": 0 } },
@@ -1055,7 +1071,7 @@ mod tests {
         .unwrap();
         let radio_device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let mut radio = UhdRadio::from_binding(&binding, crate::Bundle::one(radio_device.clone())).unwrap();
-        let (core, rig_device, _, events) = test_support::rig();
+        let (core, rig_device, time, events) = test_support::rig_with_config(config);
         // The declared streams of the layout, for `start`'s threads alone (RM-29).
         *lock(&core.streams) = super::core::Streams::with_streams(rx, tx);
         let stream = PreparedStream { k: 0, handle: None, channels: Channels::first(0), clock: None };
@@ -1066,7 +1082,7 @@ mod tests {
             rx: (0..rx).map(|k| PreparedStream { k, ..stream.clone() }).collect(),
             tx: (0..tx).map(|k| PreparedStream { k, ..stream.clone() }).collect(),
         });
-        (radio, radio_device, rig_device, events)
+        (radio, radio_device, rig_device, time, events)
     }
 
     struct NoSubmit;
@@ -1581,13 +1597,18 @@ mod tests {
             tx: (0..2).map(|k| PreparedStream { k, handle: None, channels: Channels::first(0), clock: None }).collect(),
         });
         radio.fail_next_rx_spawn = true;
+        // A line with a segment (the clock is past its origin, so the stop's end cuts it after a sample), put there once `start` has built its lines (`Control::new` replaces them) and
+        // before the receive owner is spawned, so that a stop that recorded without uhd-control having run would write a row (UR-30).
+        let seeded = core.clone();
+        test_support::probe(&core, "start_stream_first_start_before_gate", move |_| seed_transmit_line(&seeded));
+        test_support::device_at(&core, &time, &inner, core.ticks(100_000_000));
 
         let error = radio.start(Some(core.at(origin))).unwrap_err();
 
         assert!(error.message.contains("scripted thread spawn failure"), "{error:?}");
         assert!(radio.stopped, "start failure ran Provider::stop");
-        // UR-30: uhd-control was never spawned, so the refused start has no plan row.
-        assert!(!lock(&core.rec).timing.iter().any(|row| row["what"] == "plan"), "{:?}", lock(&core.rec).timing);
+        // UR-30: uhd-control was never spawned, so the refused start has no `segments` row.
+        assert!(lock(&core.rec).segments.is_empty(), "{:?}", lock(&core.rec).segments.to_vec());
         let started = inner.calls().iter().position(|call| *call == format!("rx_start 0 {origin}")).expect("the initial RX start succeeded");
         let chain = core.rx_chain[0].lock();
         assert_eq!(chain.device(), core::RxDevice::Uncertain);
@@ -2058,9 +2079,196 @@ mod tests {
         assert_eq!(device.calls().iter().filter(|call| *call == "mark_lost").count(), 1, "{:?}", device.calls());
     }
 
-    /// UR-30: the plan row, once.
-    fn assert_one_plan_row(core: &Core) {
-        assert_eq!(rows(core, "plan").len(), 1, "{:?}", lock(&core.rec).timing);
+    /// UR-30: the stop wrote the segments still on the lines, each once: one row for each segment of a line's plan (nothing was handed back here), none twice.
+    fn assert_segments_written_once(core: &Core) {
+        let rows = lock(&core.rec).segments.to_vec();
+        let streams = lock(&core.streams);
+        let planned: usize = [Dir::Rx, Dir::Tx]
+            .into_iter()
+            .flat_map(|dir| (0..streams.count(dir)).map(move |k| (dir, k)))
+            .filter_map(|(dir, k)| streams.line(core::stream_key(dir, k)))
+            .map(|line| line.plan.len())
+            .sum();
+        drop(streams);
+        assert!(planned > 0, "the rig holds a line with a segment, or this pins nothing");
+        assert_eq!(rows.len(), planned, "{rows:?}");
+        let mut keys: Vec<_> = rows.iter().map(|row| (row["direction"].as_str().unwrap().to_owned(), row["stream"].as_u64(), row["origin"]["ticks"].as_i64())).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), rows.len(), "a segment is written once: {rows:?}");
+    }
+
+    /// A transmit stream 0 line, as `Provider::stop` finds one on a layout (the stage rig prepares none): its plan holds the transmit clock's one segment.
+    fn seed_transmit_line(core: &Core) {
+        let config = ezsdr_radio::timeline::Config { channels: ezsdr_radio::timeline::Channels::first(1), ratio: ezsdr_kernel::time::Rational::new(100, 1).unwrap() };
+        let stream = ezsdr_radio::timeline::Stream { direction: ezsdr_kernel::stream::Direction::Tx, origin: 0, config, lead: 0, call: 0, allowance: 0 };
+        lock(&core.streams).lines.insert(core::stream_key(Dir::Tx, 0), ezsdr_radio::timeline::Line::new(stream));
+    }
+
+    /// The segments of the receive stream 0 line the real-owner tests start from: the Run's first segment, cut by a `Stop` at 0 (it ends at once, no sample), then `start_rx` 2 at 5 ms,
+    /// a `Stop` at 40 ms and `start_rx` 4 at 50 ms (the start lead is 10 ms, so both segments have begun by the 100 ms the clock stands at).
+    fn seed_receive_restarts(core: &Core) {
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let config = ezsdr_radio::timeline::Config { channels: ezsdr_radio::timeline::Channels::first(1), ratio: ezsdr_kernel::time::Rational::new(200, 1).unwrap() };
+        let stream = ezsdr_radio::timeline::Stream { direction: ezsdr_kernel::stream::Direction::Rx, origin: 0, config, lead: ms(10), call: 2_000, allowance: 0 };
+        let mut line = ezsdr_radio::timeline::Line::new(stream);
+        let key = core::stream_key(Dir::Rx, 0);
+        let mut streams = lock(&core.streams);
+        for (e, seq, kind) in
+            [(0, 1, ezsdr_radio::timeline::Kind::Stop), (ms(5), 2, ezsdr_radio::timeline::Kind::Start), (ms(40), 3, ezsdr_radio::timeline::Kind::Stop), (ms(50), 4, ezsdr_radio::timeline::Kind::Start)]
+        {
+            line.book(ezsdr_radio::timeline::Item { e, seq, ready: e, delivered: None, refused: false, kind }).unwrap();
+            if kind == ezsdr_radio::timeline::Kind::Start {
+                streams.stream_mut(key).configs.insert(seq, Arc::new(control::ColdConfig::new(BTreeMap::new())));
+            }
+        }
+        streams.lines.insert(key, line);
+    }
+
+    fn command_rejections(events: &ezsdr_kernel::event::EventCollector) -> usize {
+        events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).iter().filter(|event| event.kind.as_str() == kinds::COMMAND_REJECTED).count()
+    }
+
+    /// The `sequence` of each `rx` row of `segments`, in the order written.
+    fn segment_sequences(core: &Core) -> Vec<Json> {
+        lock(&core.rec).segments.to_vec().iter().filter(|row| row["direction"] == "rx").map(|row| row["sequence"].clone()).collect()
+    }
+
+    /// A real uhd-rx for receive stream 0 on the manual-clock rig at 100 ms, whose first configure the device refuses and which waits, inside that configure (`Core::probe("apply")`), until
+    /// the test releases it: it has ended its first segment and read `start_rx` 2, which `Provider::stop` finds in the plan. `done` says its thread has returned.
+    struct RealOwner {
+        radio: UhdRadio,
+        core: Arc<Core>,
+        events: Arc<ezsdr_kernel::event::EventCollector>,
+        release: mpsc::Sender<()>,
+        done: mpsc::Receiver<()>,
+        _clock: crate::host::Driver,
+    }
+
+    fn real_owner(rows_per_kind: usize) -> RealOwner {
+        let refuse = crate::device::FakeFault::WrongRate { claimed: 1e6, applied: 1e6 - 1_000.0, nth: 0 };
+        let (mut radio, _, device, time, events) = prepared_rig_on(1, 1, FakeConfig { faults: vec![refuse], ..FakeConfig::default() });
+        let core = radio.prepared.as_ref().unwrap().core.clone();
+        let clock = test_support::clock_guard(&device.host());
+        test_support::device_at(&core, &time, &device, core.ticks(100_000_000));
+        *lock(&core.rec) = core::Records::with_limit(rows_per_kind);
+        seed_receive_restarts(&core);
+        let handle = core.clocks.declare_sample_clock(core.id.child("rx").unwrap(), core.root, ezsdr_kernel::time::Rational::new(200, 1).unwrap()).unwrap();
+        let set = Channels::first(1);
+        core.device.rx_open(0, &[0]).unwrap();
+        lock(&core.streams).record_open(core::stream_key(Dir::Rx, 0), Some(set));
+        core.device.rx_start(0, 0).unwrap();
+        let (to_rx, commands) = mpsc::channel::<RxCmd>();
+        let mut owner = Rx::new(core.clone(), 0, commands, Some((handle, set, 0)), None);
+        let (reached, reached_rx) = mpsc::channel::<()>();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let (first, reached, release_rx) = (AtomicBool::new(true), Mutex::new(reached), Mutex::new(release_rx));
+        test_support::probe(&core, "apply", move |_| {
+            if first.swap(false, Ordering::SeqCst) {
+                let _ = reached.lock().unwrap().send(());
+                // A bound for a lost test only; the verdict never depends on it.
+                let _ = release_rx.lock().unwrap().recv_timeout(Wall::from_secs(30));
+            }
+        });
+        radio.running = Some(Running { to_tx: Vec::new(), to_rx: vec![to_rx], threads: Vec::new() });
+        radio.spawn(&core, "uhd-control".to_owned(), || {}).unwrap();
+        let (done, done_rx) = mpsc::channel::<()>();
+        radio
+            .spawn(&core, "uhd-rx-s0".to_owned(), move || {
+                loop {
+                    match owner.turn() {
+                        rx::Turn::Exit => break,
+                        rx::Turn::Idle => std::thread::sleep(Wall::from_millis(1)),
+                        rx::Turn::Busy => {}
+                    }
+                }
+                let _ = done.send(());
+            })
+            .unwrap();
+        // Observed, not waited for: the owner is inside the configure of `start_rx` 2.
+        assert!(reached_rx.recv_timeout(Wall::from_secs(30)).is_ok(), "the owner reached its configure");
+        RealOwner { radio, core, events, release, done: done_rx, _clock: clock }
+    }
+
+    #[test]
+    fn ur_30_a_refusal_while_the_stop_joins_is_not_in_the_record() {
+        // UR-30, #145: the record is taken after the receive stage, so a start uhd-rx refuses while `stop` joins it is not in the plan the record writes. A real owner waits in the
+        // configure of `start_rx` 2 and is released when the receive stage begins (after any record taken before it): the row is `start_rx` 4's alone. With the bound at 1 (the
+        // record's one row) nothing is omitted; a record taken before the join would hold two rows.
+        for rows in [1, 2] {
+            test_support::bounded("a refusal while the stop joins", Wall::from_secs(60), move || {
+                let RealOwner { mut radio, core, events, release, done, _clock } = real_owner(rows);
+                let release = Mutex::new(Some(release));
+                // The stage's clock stands still, so no real-time bound decides the test: the owner is waited for.
+                let clock = JoinClock::new();
+                radio.join_seam.now = Some(Arc::new(move || clock.now()));
+                radio.join_seam.at = Some(Arc::new(move |point| {
+                    if let JoinPoint::Begun { names, .. } = point
+                        && stage_of(names) == "rx"
+                        && let Some(release) = release.lock().unwrap().take()
+                    {
+                        release.send(()).unwrap();
+                    }
+                }));
+                radio.stop(StopMode::Orderly).unwrap();
+                assert!(done.try_recv().is_ok(), "the owner ended inside the stage");
+                assert_eq!(segment_sequences(&core), [json!(4)], "N = {rows}: {:?}", lock(&core.rec).segments.to_vec());
+                assert!(lock(&core.rec).segments.omitted().is_empty(), "N = {rows}: {:?}", lock(&core.rec).segments.omitted());
+                assert_eq!(command_rejections(&events), 1, "the owner booked its refusal once");
+                assert!(lock(&core.streams).line(core::stream_key(Dir::Rx, 0)).unwrap().plan.iter().all(|segment| segment.by != Some(2)), "the plan dropped the refused segment");
+            });
+        }
+    }
+
+    #[test]
+    fn ur_30_a_refusal_after_the_record_leaves_its_row_and_a_prune_after_the_end_pushes_nothing() {
+        // UR-30, #145: the stated exception. The same owner is left detached when the receive stage's bound ends (the join clock advances only while the stage polls), so the record
+        // holds `start_rx` 2's row too; released afterwards, it refuses the segment: the plan drops it, the row stands, nothing is written or pruned later, and it ends without a panic.
+        test_support::bounded("a refusal after the record", Wall::from_secs(60), || {
+            let RealOwner { mut radio, core, events, release, done, _clock } = real_owner(1_000);
+            let clock = JoinClock::new();
+            let seam = clock.clone();
+            radio.join_seam.now = Some(Arc::new(move || seam.now()));
+            radio.join_seam.at = Some(Arc::new(move |point| advance(&clock, &["rx"], point)));
+            radio.stop(StopMode::Orderly).unwrap();
+            assert!(radio.detached.contains("uhd-rx-s0"), "the owner was left detached");
+            assert_eq!(segment_sequences(&core), [json!(2), json!(4)], "the record wrote both segments: {:?}", lock(&core.rec).segments.to_vec());
+            let items = lock(&core.streams).line(core::stream_key(Dir::Rx, 0)).unwrap().items.clone();
+            release.send(()).unwrap();
+            assert!(done.recv_timeout(Wall::from_secs(30)).is_ok(), "the detached owner ended");
+            assert_eq!(segment_sequences(&core), [json!(2), json!(4)], "the row stands, once, and nothing was added");
+            let mut streams = lock(&core.streams);
+            // A prune now, far past every item, changes nothing and writes nothing: the Run has ended.
+            let kept = streams.line(core::stream_key(Dir::Rx, 0)).unwrap().items.clone();
+            streams.prune(&core, core::stream_key(Dir::Rx, 0), i64::MAX);
+            assert_eq!(streams.line(core::stream_key(Dir::Rx, 0)).unwrap().items, kept, "no prune after the end");
+            let line = streams.line(core::stream_key(Dir::Rx, 0)).unwrap();
+            assert!(line.plan.iter().all(|segment| segment.by != Some(2)), "the plan dropped the refused segment");
+            assert!(line.items.iter().any(|item| item.seq == 2 && item.refused), "the refusal found its item");
+            assert_eq!(line.items.len(), items.len(), "no prune after the end");
+            drop(streams);
+            assert_eq!(command_rejections(&events), 1, "the refusal was told once");
+        });
+    }
+
+    #[test]
+    fn ur_30_an_abort_with_a_detached_owner_leaves_no_row_for_the_restart_it_never_began() {
+        // UR-30, RM-43: the owner is wedged in the configure of `start_rx` 2 and left detached when the receive stage's bound ends; `Provider::stop(Abort)` booked the end past `start_rx` 4's origin
+        // (the segment the owner has not begun), so the record holds `start_rx` 2's row (a segment a `Stop` cut) and none for 4, which delivered nothing and never will; released afterwards, the
+        // owner changes nothing.
+        test_support::bounded("an abort with a detached owner", Wall::from_secs(60), || {
+            let RealOwner { mut radio, core, events: _events, release, done, _clock } = real_owner(1_000);
+            let clock = JoinClock::new();
+            let seam = clock.clone();
+            radio.join_seam.now = Some(Arc::new(move || seam.now()));
+            radio.join_seam.at = Some(Arc::new(move |point| advance(&clock, &["rx"], point)));
+            radio.stop(StopMode::Abort).unwrap();
+            assert!(radio.detached.contains("uhd-rx-s0"), "the owner was left detached");
+            assert_eq!(segment_sequences(&core), [json!(2)], "{:?}", lock(&core.rec).segments.to_vec());
+            release.send(()).unwrap();
+            assert!(done.recv_timeout(Wall::from_secs(30)).is_ok(), "the detached owner ended");
+            assert_eq!(segment_sequences(&core), [json!(2)], "nothing was added after the record");
+        });
     }
 
     /// uhd-control on transmit stream 0 with a clock, reading `actions`, for a scenario that books a Stop.
@@ -2080,6 +2288,7 @@ mod tests {
     fn two_panics(first: &'static str, second: &'static str) {
         test_support::bounded("two panics", Wall::from_secs(30), move || {
             let (mut radio, core, device, events) = running_radio();
+            seed_transmit_line(&core);
             let (release_first, release_second) = (panics_when_released(&mut radio, &core, first), panics_when_released(&mut radio, &core, second));
             // The first panic's handler finishes before the second thread is released, so the second finder meets the published loss.
             release_first.send(()).unwrap();
@@ -2092,7 +2301,7 @@ mod tests {
             assert_eq!(panic_rows(&core, "uhd-control"), 1);
             assert_eq!(panic_rows(&core, "uhd-tx-s0"), 1);
             assert!(!lock(&core.rec).rejected.iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason.contains("did not join"))), "{:?}", lock(&core.rec).rejected);
-            assert_one_plan_row(&core);
+            assert_segments_written_once(&core);
         });
     }
 
@@ -2110,6 +2319,7 @@ mod tests {
     fn ur_16_a_uhd_control_panic_simultaneous_with_a_uhd_tx_panic_is_one_device_lost() {
         test_support::bounded("two simultaneous panics", Wall::from_secs(30), || {
             let (mut radio, core, device, events) = running_radio();
+            seed_transmit_line(&core);
             let meet = Arc::new(std::sync::Barrier::new(2));
             for name in ["uhd-control", "uhd-tx-s0"] {
                 let meet = meet.clone();
@@ -2125,7 +2335,7 @@ mod tests {
             radio.cleanup();
             assert_one_loss(&core, &device, &events, "a Provider thread panicked");
             assert_eq!((panic_rows(&core, "uhd-control"), panic_rows(&core, "uhd-tx-s0")), (1, 1));
-            assert_one_plan_row(&core);
+            assert_segments_written_once(&core);
         });
     }
 
@@ -2157,11 +2367,11 @@ mod tests {
             assert!(!rejected.iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason.contains("did not join")) || row.get("leaked").is_some()), "{rejected:?}");
             // A lost device is not closed (UR-29), a panic of uhd-control now included.
             assert!(!radio_device.calls().iter().any(|call| call == "close_streams"), "{:?}", radio_device.calls());
-            assert_one_plan_row(&core);
+            assert_segments_written_once(&core);
             radio.stop(StopMode::Orderly).unwrap();
             radio.cleanup();
             assert_eq!(device.calls().iter().filter(|call| *call == "mark_lost").count(), 1, "a second stop and cleanup change nothing");
-            assert_one_plan_row(&core);
+            assert_segments_written_once(&core);
         });
     }
 
@@ -2225,8 +2435,9 @@ mod tests {
     #[test]
     fn ur_16_a_uhd_control_panic_with_no_stream_running_is_a_lost_device() {
         test_support::bounded("a panic with no stream running", Wall::from_secs(30), || {
-            // No `Control::new`: no stream has a line.
+            // No `Control::new`: no stream is running, but a line is seeded so that the stop's record has a segment to write once.
             let (mut radio, core, device, events) = running_radio();
+            seed_transmit_line(&core);
             let release = panics_when_released(&mut radio, &core, "uhd-control");
             release.send(()).unwrap();
             all_finished(&radio);
@@ -2235,7 +2446,7 @@ mod tests {
             assert_one_loss(&core, &device, &events, "a Provider thread panicked");
             assert_eq!(*core.lost_device.lock().unwrap(), Some(None), "a panic names no device");
             assert_eq!(panic_rows(&core, "uhd-control"), 1);
-            assert_one_plan_row(&core);
+            assert_segments_written_once(&core);
         });
     }
 
@@ -2243,6 +2454,7 @@ mod tests {
     fn ur_16_a_uhd_control_panic_after_the_device_is_already_lost_is_recorded_once() {
         test_support::bounded("a panic after a loss", Wall::from_secs(30), || {
             let (mut radio, core, device, events) = running_radio();
+            seed_transmit_line(&core);
             let release = panics_when_released(&mut radio, &core, "uhd-control");
             core.device_lost(Some(0), "scripted");
             release.send(()).unwrap();
@@ -2251,7 +2463,7 @@ mod tests {
             radio.cleanup();
             assert_one_loss_of(&core, &device, &events, "device 0: scripted", Some(0));
             assert_eq!(panic_rows(&core, "uhd-control"), 1);
-            assert_one_plan_row(&core);
+            assert_segments_written_once(&core);
         });
     }
 
@@ -2260,6 +2472,7 @@ mod tests {
         // The panic poisons `streams`; the handler's `device_lost` takes it again, through `lock`'s recovery.
         test_support::bounded("a panic holding the line lock", Wall::from_secs(30), || {
             let (mut radio, core, device, events) = running_radio();
+            seed_transmit_line(&core);
             let held = core.clone();
             let (release, wait) = mpsc::channel::<()>();
             radio
@@ -2275,7 +2488,7 @@ mod tests {
             assert_one_loss(&core, &device, &events, "a Provider thread panicked");
             radio.stop(StopMode::Orderly).unwrap();
             radio.cleanup();
-            assert_one_plan_row(&core);
+            assert_segments_written_once(&core);
             assert_eq!(panic_rows(&core, "uhd-control"), 1);
         });
     }
@@ -2327,8 +2540,8 @@ mod tests {
 
     #[test]
     fn ur_16_a_uhd_control_panic_after_it_returns_does_not_write_a_second_plan_row() {
-        // The stop's end is booked before uhd-control runs, so `run` returns at once; the panic that follows is a loss, and the plan is
-        // the one `stop` writes.
+        // The stop's end is booked before uhd-control runs, so `run` returns at once; the panic that follows is a loss, and the segments are
+        // the ones `stop` writes.
         test_support::bounded("a panic after uhd-control returned", Wall::from_secs(30), || {
             let (mut radio, core, device, events) = running_radio();
             let control = control_on(&core, Arc::new(NoActions));
@@ -2350,7 +2563,7 @@ mod tests {
             radio.cleanup();
             assert_one_loss(&core, &device, &events, "a Provider thread panicked");
             assert_eq!(panic_rows(&core, "uhd-control"), 1);
-            assert_one_plan_row(&core);
+            assert_segments_written_once(&core);
         });
     }
 
@@ -2646,6 +2859,7 @@ mod tests {
     fn a_stage_has_its_own_bound(before: &'static str, stuck: &'static str, to: &'static str, held: &'static str) {
         test_support::bounded("a stage after a stuck one", Wall::from_secs(30), move || {
             let mut rig = stage_rig();
+            seed_transmit_line(&rig.core);
             rig.done_except(&[stuck, held]);
             let _stuck = rig.gated(stuck);
             let release = rig.gated(held);
@@ -2665,7 +2879,7 @@ mod tests {
             assert_eq!(joined_notes(&rig.core), [stuck], "{log:?}");
             assert_eq!(rig.detached(), [stuck]);
             if before == "control" {
-                assert_one_plan_row(&rig.core);
+                assert_segments_written_once(&rig.core);
             }
             assert_eq!(rows(&rig.core, "stop").len(), 1);
         });
@@ -2724,6 +2938,7 @@ mod tests {
     fn ur_16_a_stop_of_stuck_threads_takes_three_bounds_of_virtual_time() {
         test_support::bounded("a stop of five stuck threads", Wall::from_secs(30), || {
             let mut rig = stage_rig();
+            seed_transmit_line(&rig.core);
             let _stuck: Vec<Hold> = FIVE.iter().map(|name| rig.gated(name)).collect();
             rig.advance_in(&["control", "tx", "rx"]);
             rig.radio.stop(StopMode::Orderly).unwrap();
@@ -2733,7 +2948,7 @@ mod tests {
             assert_eq!(count(&log, "Polled"), 12, "{log:?}");
             assert_eq!(joined_notes(&rig.core), FIVE);
             assert_eq!(rig.detached(), ["uhd-control", "uhd-rx-s0", "uhd-rx-s1", "uhd-tx-s0", "uhd-tx-s1"]);
-            assert_one_plan_row(&rig.core);
+            assert_segments_written_once(&rig.core);
             assert_eq!(rows(&rig.core, "stop").len(), 1);
             rig.radio.stop(StopMode::Orderly).unwrap();
             assert_eq!(rig.log(), log, "a second stop passes no point");
@@ -2749,6 +2964,7 @@ mod tests {
     fn ur_26_the_stages_enqueue_and_decide_in_order() {
         test_support::bounded("the order of the stages", Wall::from_secs(30), || {
             let mut rig = stage_rig();
+            seed_transmit_line(&rig.core);
             let _stuck: Vec<Hold> = FIVE.iter().map(|name| rig.gated(name)).collect();
             let (clock, queues, core) = (rig.clock.clone(), rig.queues.clone(), rig.core.clone());
             rig.hook(move |point| {
@@ -2757,17 +2973,19 @@ mod tests {
                 match point {
                     JoinPoint::Begun { names, .. } if stage_of(names) == "control" => {
                         assert!(notes.is_empty());
-                        assert!(rows(&core, "plan").is_empty());
+                        assert!(lock(&core.rec).segments.is_empty());
                     }
-                    // The plan row and the control note come before the first transmit send; no queue holds a Shutdown yet.
+                    // The control note comes before the first transmit send, the segments record after the receive stage (UR-30); no queue holds a Shutdown yet.
                     JoinPoint::Sending { dir: Dir::Tx } => {
                         assert_eq!(notes, ["uhd-control"]);
-                        assert_eq!(rows(&core, "plan").len(), 1);
+                        assert!(lock(&core.rec).segments.is_empty());
                         assert_eq!((queues.shutdowns(Dir::Tx), queues.shutdowns(Dir::Rx)), (vec![0, 0], vec![0, 0]));
                     }
                     JoinPoint::Enqueued { dir: Dir::Tx } => assert_eq!((queues.shutdowns(Dir::Tx), queues.shutdowns(Dir::Rx)), (vec![1, 1], vec![0, 0])),
                     // At the transmit stage's decision no receive queue holds a Shutdown.
                     JoinPoint::Begun { names, .. } | JoinPoint::Noted { names, .. } if stage_of(names) == "tx" => assert_eq!(queues.shutdowns(Dir::Rx), [0, 0]),
+                    // The receive stage has begun: still no segment recorded (the record follows the stage's decision, UR-30).
+                    JoinPoint::Begun { names, .. } if stage_of(names) == "rx" => assert!(lock(&core.rec).segments.is_empty()),
                     JoinPoint::Sending { dir: Dir::Rx } => {
                         assert_eq!(notes, ["uhd-control", "uhd-tx-s0", "uhd-tx-s1"]);
                         assert_eq!(queues.shutdowns(Dir::Rx), [0, 0]);
@@ -2775,11 +2993,14 @@ mod tests {
                     JoinPoint::Enqueued { dir: Dir::Rx } => {
                         assert_eq!(queues.shutdowns(Dir::Rx), [1, 1]);
                         assert_eq!(notes.len(), 3);
+                        // The receive owners have not been joined: no segment is recorded yet (UR-30).
+                        assert!(lock(&core.rec).segments.is_empty());
                     }
                     _ => {}
                 }
             });
             rig.radio.stop(StopMode::Orderly).unwrap();
+            assert_segments_written_once(&rig.core);
             let events: Vec<String> = rig.log().into_iter().filter(|line| ["Begun", "Noted", "Enqueued"].iter().any(|kind| line.starts_with(kind))).collect();
             assert_eq!(
                 events,
@@ -3350,6 +3571,7 @@ mod tests {
         // Shutdown while the transmit stage is decided. One-line wrong change: the stages ordered per device, or a receive Shutdown enqueued with the transmit stage.
         test_support::bounded("the order of the stages at two devices", Wall::from_secs(30), || {
             let mut rig = stage_rig_two();
+            seed_transmit_line(&rig.core);
             let _stuck: Vec<Hold> = FIVE.iter().map(|name| rig.gated(name)).collect();
             let (clock, queues) = (rig.clock.clone(), rig.queues.clone());
             rig.hook(move |point| {
@@ -3361,6 +3583,7 @@ mod tests {
                 }
             });
             rig.radio.stop(StopMode::Orderly).unwrap();
+            assert_segments_written_once(&rig.core);
             let events: Vec<String> = rig.log().into_iter().filter(|line| ["Begun", "Noted", "Enqueued"].iter().any(|kind| line.starts_with(kind))).collect();
             assert_eq!(
                 events,

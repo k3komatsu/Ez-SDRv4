@@ -1,0 +1,22 @@
+# #145 — receive-segment history: step brief (orchestrator, 2026-12-13)
+
+Lane 2 (AGENTS §9 *Parallel lanes*, owner 2026-12-13). Tree: the worktree `~/local_work/Ez-SDRv4-i145`, branch `work/i145` (from `main` at its creation; its own ignored `.cargo/config.toml`, do not touch it). Lane 1 (#146) works in `~/local_work/Ez-SDRv4`: never touch that checkout. Records: `~/.cache/ezsdr-fixes/2026-12-12-d145/`. Issue: `gh issue view 145 --comments`.
+
+**Design (settled; read it whole first):** `design.md` in the record directory (Revision 1 and its disposition table), with `owner-decisions.md` (O1, O2 revised, O3 — all settled). The reviews that shaped it: `fable-design-review.md`, `astra-design-review.md`, `neon-design-review.md`. `design.md` was drafted on `main` 81505773; `main` has moved (#147 A and tooling): re-check every `path:line` you rely on and say in the plan where one moved or no longer holds. If a premise of the design no longer holds, stop and say so (do not design around it).
+
+**Risk: risky** (AGENTS §9 step 1: when items leave a timeline line and when the record is taken, across uhd-rx and `Provider::stop`; MockRadio's lifecycle of a settled receive segment). So: **this run writes the test plan only, then stops.** Sol 6.2 and Neon review it; you implement in later runs, one sub-step per run (S1, S2, S3 of design §10).
+
+## What the plan must cover
+- **Design §9's sequences, all of them:** S1 (the hand-back invariant `returned ++ plan after == plan before` on the existing 1 000-sequence timeline tests, consecutive prunes; the UHD `segments` rows: fields, N-bound and `omitted`, nothing after the end, UR-16 once, refused before uhd-control, loss then stop; the helper rewrites; the rx differential's oracle; parity at N = 2), S2's eleven lifecycle sequences, S3's five MockRadio sequences, and the mutation rows listed there.
+- **O3 (owner 2026-12-13):** a receive segment a loss or an abort cuts after its origin, before its first sample, keeps a Mock row and has no UHD row. RM-43 states it; parity cases stay away from it; one test per Provider pins its own behaviour (Mock: the row exists with `ended_at` at the origin; UHD: no row) so the stated difference cannot drift silently.
+- **State machines (workflow-ops §3, `timeline`/`rx`):** the pure part (`Line::prune`) gets a small independent reference model and randomized sequences (extend `rm_26_…` as design §9 says); FakeDevice/thread tests only for wiring, the streams lock, the record's instant and `Provider::stop` ordering.
+- **Refusals:** the step adds none. If the plan finds one (a new refusal or changed refusal text), check it against EA-16 and the specs and flag it.
+- **Hardware:** design §7 says none is needed. Re-run its search (`grep -n '"plan"' crates/ezsdr-radio-uhd/tests/hardware.rs` and any reader of the `plan` row or of `stats.rx_segments`) and give the audit table of `#[ignore]` hardware tests touched (test, expectation, still right / fixed / cannot tell).
+- **Spec text:** the design §6 table (RM-25, RM-43 new, MR-25, MR-27, UR-17, UR-25, UR-26, UR-30, KL-46); name which sub-step changes each. RM-43 is a new rule ID: check it is free (`rules.py`).
+- **Prior errors as prohibitions** (from #147 and note 55): no state read as "planned" where the code needs "actual" (`mech:planned-state-read-as-actual`); no list that grows per Run (`mech:per-run-list-unbounded`) — the new `segments` rows are bounded by RM-42; no wall-clock-dependent assertion (`mech:wall-clock-test-oracle`): bounds are item counts, never times.
+
+## The test plan (write `test-plan.md` in the record directory, then stop)
+First a few lines: the data change per sub-step and the files. Then for each sequence: the test (name, file), what it asserts, how it observes it (public API, Manifest rows, `Line` through `ezsdr-radio`'s public surface — say if a test-only accessor is needed), and the wrong behaviour that would fail it. Then the mutation rows (id prefix `I145-`, anchor, killing test). Keep it under ~20 KB. Target ~1 500 lines (prod + tests) per sub-step; if a sub-step is larger, say how to split it.
+
+## Rules (AGENTS.md — read it)
+Mutation only through `remote_mutate.py`, which the orchestrator runs. Builds/tests only through `~/.cache/ezsdr-fixes/tools/simq --host sim03 python3 plan/maintenance/tools/remote/rdev.py --host sim03 -- <cmd>` from the worktree, foreground (lane 1 uses sim02). Kill by PID only. Test temp files on /tmp. Do not commit. No `design/` edit in this run. Final reply: a short summary and the plan's path.

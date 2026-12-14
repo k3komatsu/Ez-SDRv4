@@ -25,6 +25,11 @@ pub(super) fn rig() -> (Arc<Core>, Arc<FakeDevice>, Arc<ManualTimeAuthority>, Ar
     rig_with_links(Vec::new())
 }
 
+/// `rig` on a fake of `config`.
+pub(super) fn rig_with_config(config: FakeConfig) -> (Arc<Core>, Arc<FakeDevice>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
+    rig_with(config, Vec::new())
+}
+
 /// `rig` with the receive stream's links.
 pub(super) fn rig_with_links(links: Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>) -> (Arc<Core>, Arc<FakeDevice>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
     rig_with(FakeConfig::default(), links)

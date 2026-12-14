@@ -58,6 +58,11 @@ fn planned(line: &Line) -> Vec<(i64, Option<i64>)> {
     line.plan.iter().map(|segment| (segment.origin, segment.cut.map(|k| segment.instant(k).unwrap()))).collect()
 }
 
+/// What a pruned line plans as one that keeps every item: the segments its prunes handed back, followed by its plan (#145).
+fn planned_with(history: &[Segment], line: &Line) -> Vec<(i64, Option<i64>)> {
+    history.iter().chain(&line.plan).map(|segment| (segment.origin, segment.cut.map(|k| segment.instant(k).unwrap()))).collect()
+}
+
 /// The line booked with the items that take effect by `t`: what the public plan and `streaming()`
 /// say at `t` (RM-25).
 fn prefix(stream: &Stream, items: &[Item], t: i64) -> Line {
@@ -261,6 +266,7 @@ fn rm_26_generated_sequences_keep_the_timeline_invariants() {
 #[test]
 fn rm_26_a_pruned_line_plans_as_one_that_keeps_every_item() {
     let mut pruned_any = 0;
+    let mut handed_any = 0;
     for seed in 0..1_000 {
         let sequence = generator::sequence(seed);
         for direction in [Direction::Rx, Direction::Tx] {
@@ -270,22 +276,79 @@ fn rm_26_a_pruned_line_plans_as_one_that_keeps_every_item() {
             // As a Provider books them: in the order received.
             items.sort_by_key(|item| (item.ready, item.seq));
             let (mut full, mut pruned) = (Line::new(stream), Line::new(stream));
-            for item in items {
-                // Everything booked from now on takes effect at or after its receipt.
+            let (mut history, mut boundary) = (Vec::new(), i64::MIN);
+            for (index, item) in items.iter().copied().enumerate() {
+                // RM-25: a prune is legal at an instant no item still to be booked takes effect before. Three prunes before each booking: at the
+                // last boundary (nothing new), at this one, and again at it (an empty hand-back: consecutive prunes).
+                let next = items[index..].iter().map(|item| item.e).min().expect("this item");
                 let before = pruned.items.len();
-                pruned.prune(item.ready);
+                for at in [boundary, next, next] {
+                    history.extend(pruned.prune(at));
+                }
+                boundary = next;
                 pruned_any += before - pruned.items.len();
+                // Before the next booking replans the line: the prune alone left the plan it handed back from.
+                assert_eq!(planned_with(&history, &pruned), planned(&full), "seed {seed}, {direction:?}, prune before item {}", item.seq);
                 full.book(item).unwrap();
                 pruned.book(item).unwrap();
                 // Every fifth change or start refused once booked (VH-2).
                 if item.seq % 5 == 4 && item.kind == Kind::Start {
                     assert!(full.refuse(item.seq).unwrap() && pruned.refuse(item.seq).unwrap());
                 }
-                assert_eq!(pruned.plan, full.plan, "seed {seed}, {direction:?}, after item {}", item.seq);
+                let at = format!("seed {seed}, {direction:?}, after item {}", item.seq);
+                assert_eq!(planned_with(&history, &pruned), planned(&full), "{at}");
+                // The identities, not only the instants: what was handed back is the plan's own prefix, ended, and the model's.
+                assert_eq!(history[..], full.plan[..history.len()], "{at}");
+                assert_eq!(history.iter().map(|segment| segment.by).collect::<Vec<_>>(), expected_handed(&full, boundary), "{at}");
+                assert!(history.iter().all(|segment| segment.cut.is_some()), "{at}: the running segment is never handed back");
+                assert!(pruned.plan.len() <= pruned.items.len() + 1, "{at}: the line holds outstanding work");
+                // `made` is asked only for a segment not handed back, at or after the boundary (RM-25).
+                for segment in &pruned.plan {
+                    for t in [boundary, boundary.saturating_add(7 * MS)] {
+                        assert_eq!(pruned.made(segment.origin, segment.config, t, u64::MAX).unwrap(), full.made(segment.origin, segment.config, t, u64::MAX).unwrap(), "{at}, made at {t}");
+                    }
+                }
             }
+            handed_any += history.len();
         }
     }
-    assert!(pruned_any > 0, "some item is pruned");
+    assert!(pruned_any > 0 && handed_any > 0, "some item is pruned and some segment handed back");
+}
+
+/// RM-25, #145: the segments the items before `before` ended, by the command that began each (the stream's first segment has none), from `replay`'s
+/// rules written apart from `Line`: a receive stream is on until a `Stop` ends the running segment; a `Start` while off begins one; an `End` ends the
+/// running segment, and nothing after it takes effect; a transmit line hands back nothing (`replay` only marks its end, a transmit clock is cut by the
+/// plan, not by a prune). A segment cut with no sample, or begun by a refused start, is in no plan, so it is not handed back.
+fn expected_handed(full: &Line, before: i64) -> Vec<Option<u64>> {
+    if full.stream.direction != Direction::Rx {
+        return Vec::new();
+    }
+    let mut order: Vec<Item> = full.items.iter().copied().filter(|item| item.e < before).collect();
+    order.sort_by_key(|item| (item.e, item.seq));
+    let mut running = (!full.stream.config.channels.is_empty()).then_some((None, false));
+    let (mut on, mut over, mut ended) = (true, false, Vec::new());
+    for item in order {
+        if over {
+            break;
+        }
+        match item.kind {
+            Kind::End { .. } => {
+                ended.extend(running.take());
+                over = true;
+            }
+            Kind::Stop if on => {
+                on = false;
+                ended.extend(running.take());
+            }
+            Kind::Start if !on => {
+                on = true;
+                running = (!full.stream.config.channels.is_empty()).then_some((Some(item.seq), item.refused));
+            }
+            Kind::Stop | Kind::Start => {}
+        }
+    }
+    // Segments cut with no sample are absent from the unpruned plan, whose cut ones carry the ids.
+    ended.into_iter().filter(|(by, refused)| !refused && full.plan.iter().any(|segment| segment.by == *by && segment.cut.is_some())).map(|(by, _)| by).collect()
 }
 
 /// #63: an item that takes effect at the prune instant is kept, so that one booked later at
@@ -299,7 +362,7 @@ fn rm_26_a_line_pruned_at_an_item_s_instant_keeps_it() {
     let start = item(1_000 * MS, 0, 1_000 * MS, Kind::Start);
     full.book(stop).unwrap();
     pruned.book(stop).unwrap();
-    pruned.prune(1_000 * MS);
+    assert!(pruned.prune(1_000 * MS).is_empty(), "nothing took effect before the prune instant");
     full.book(start).unwrap();
     pruned.book(start).unwrap();
     assert_eq!(pruned.plan, full.plan);
@@ -316,18 +379,24 @@ fn rm_26_a_refused_booking_leaves_the_line() {
     assert_eq!(line, before);
 }
 
-/// #63: over a long Run the items a line keeps stay few, whatever it has booked.
+/// #63, #145: over a long Run the items and the segments a line keeps stay few, whatever it has booked; what it handed back is the Run's history.
 #[test]
 fn rm_26_a_pruned_line_keeps_few_items() {
     let mut line = Line::new(stream(Direction::Rx, 1));
+    let mut history: Vec<Segment> = Vec::new();
     for n in 0..10_000_i64 {
         let now = n * 300 * MS;
-        line.prune(now);
+        history.extend(line.prune(now));
         line.book(item(now + 100 * MS, 2 * n as u64, now, Kind::Stop)).unwrap();
         line.book(item(now + 100 * MS, 2 * n as u64 + 1, now, Kind::Start)).unwrap();
         assert!(line.items.len() <= 2, "{} items after {n} bookings", line.items.len());
+        assert!(line.plan.len() <= 2, "{} segments after {n} bookings", line.plan.len());
     }
-    assert_eq!(line.plan.len(), 10_001, "every segment stays in the plan");
+    history.extend(line.prune(i64::MAX));
+    assert_eq!(history.len(), 10_000, "every segment but the running one was handed back");
+    assert!(history.windows(2).all(|pair| pair[0].origin < pair[1].origin), "in origin order");
+    assert_eq!(line.plan.len(), 1, "the running segment stays: {:?}", line.plan);
+    assert!(line.plan[0].cut.is_none());
 }
 
 /// RM-12, RM-13, RM-16: the one place a stream node's id is read: `<device>/rx/s<k>` and
@@ -716,7 +785,7 @@ fn rm_25_a_pruned_line_with_a_refused_segment_plans_as_one_that_keeps_every_item
             full.book(item(500 * MS, 0, 500 * MS, Kind::Stop)).unwrap();
             full.book(refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start))).unwrap();
             let mut pruned = full.clone();
-            pruned.prune(prune_at);
+            let mut history = pruned.prune(prune_at);
             assert!(pruned.items.is_empty(), "the refused item is folded away at {prune_at}");
             let next = match step {
                 0 => item(1_500 * MS, 2, 1_500 * MS, Kind::Stop),
@@ -730,25 +799,27 @@ fn rm_25_a_pruned_line_with_a_refused_segment_plans_as_one_that_keeps_every_item
                 }
             }
             // The pruned line, booked by `t`: the items before the prune, the prune, then the rest.
-            let pruned_by = |t: i64| {
+            let pruned_by = |t: i64| -> (Vec<Segment>, Line) {
                 let (early, late): (Vec<Item>, Vec<Item>) = full.items.iter().partition(|item| item.e < prune_at);
                 let mut line = Line::new(rx_stream(&[0, 1], 1_000_000));
                 for item in early.iter().filter(|item| item.e <= t) {
                     line.book(*item).unwrap();
                 }
-                line.prune(prune_at);
+                let handed = line.prune(prune_at);
                 for item in late.iter().filter(|item| item.e <= t) {
                     line.book(*item).unwrap();
                 }
-                line
+                (handed, line)
             };
             for t in [1_000 * MS, 1_050 * MS, 1_400 * MS, 1_500 * MS, 1_700 * MS, 2_000 * MS] {
                 let full_t = prefix(&rx_stream(&[0, 1], 1_000_000), &full.items, t);
-                let pruned_t = pruned_by(t);
-                assert_eq!(planned(&pruned_t), planned(&full_t), "prune {prune_at}, step {step}, t {t}");
+                let (handed_t, pruned_t) = pruned_by(t);
+                assert_eq!(planned_with(&handed_t, &pruned_t), planned(&full_t), "prune {prune_at}, step {step}, t {t}");
                 assert_eq!(pruned_t.streaming(), full_t.streaming(), "prune {prune_at}, step {step}, t {t}");
             }
-            assert_eq!(planned(&pruned), planned(&full), "prune {prune_at}, step {step}");
+            assert_eq!(planned_with(&history, &pruned), planned(&full), "prune {prune_at}, step {step}");
+            history.extend(pruned.prune(prune_at));
+            assert!(history.iter().all(|segment| segment.cut.is_some()), "only ended segments are handed back: {history:?}");
         }
     }
 }
