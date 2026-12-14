@@ -25,11 +25,13 @@
 
 ## 2. 次にすること
 
-0. **次に何から始めるかは owner に聞く**（動いている agent・script はない）．
+0. **8c-3 の bench を始める（owner 2026-12-14）**（動いている agent・script はない）：
+   - **配線（owner 決定 2026-12-14）**：UBX を #2 の slot B から **#1 の slot B へ移す**（電源を切ってから．#1 = slot A OBX + slot B UBX，12-08 後半の 8c-0 と同じ条件．2 port の再生・RF の揃い・issue lead に 1 台で 2 TX が要る）．#1 slot B にも TX/RX → 30 dB 以上の att → RX2 の loopback．10 GbE は SFP1 → `enp1s0f1np1`，1 GbE の日だけ SFP0 → `enp1s0f2np2`．**owner の移設完了の連絡待ち**．
+   - 二台同時の再生（U の二台，8b の束での再生）は #2 に板がなくなるので外し，8b の二台時刻差の bench でまとめて測る．
+   - **順番**：measurement brief（§10.1 の 8c-3 行と §7.2 の項目，期待と判定，`VERDICT` 行の読み方，2 channel layout，−3 ms Stop の INCONCLUSIVE，issue lead の sweep 計画）→ Astra（medium）が UHD ソースと照らして確認 → owner の att 確認（送信の前に毎回，配線ごと・日ごと）→ 測定（host 負荷も記録，ケーブル抜きは owner の手で各 rate 2 回以上）→ owner が U・W の定数・issue lead・K・零の領域を採る．
 1. **次の候補**：
    - **#153**（P2，panic）：拒否の文面を owner に確認してから．
    - **#150**（O7）．
-   - **8c-3 の bench（owner の att 確認が必要）**：[01-replay.md](plan/phase8c/01-replay.md) §10.1（INFERRED の残りと 8c-2c 前提は §7.2．brief に 2 channel layout，`VERDICT` 行の読み方，−3 ms Stop の INCONCLUSIVE を入れる）．8c-3 の後に受信側 Replay（§11，step 0 から）．
 2. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 8c 完了（Replay bench＋受信 Replay 判断）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 3. **持ち越し負債・bench 前提**：
