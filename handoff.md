@@ -28,7 +28,7 @@
 0. **8c-3**（動いている agent・script はない．配線：#1 = slot A OBX＋slot B UBX，各 slot TX/RX → 30 dB → RX2，#2 は盤なし）：
    - **段 1 済み（2026-12-14）**：Module を通して決めた値（W，issue lead 5 ms，C・U）が slot A の OBX で守られる．Python client から slot B 単独と OBX＋UBX の 2 port（混在構成の初の実機 Run）で 300 s の再生，時刻つきの始まり，#142 の RF，2 port の揃い（host と同じ ±1〜2 sample），probe で lease の B7 late と 200 MS/s の issue lead．全て PASS（[記録](bench/2026-12-14-8c3/README.md)，[brief](plan/phase8c/reviews/8c3-brief.md)）．
    - **段 2a 済み（同日）**：`work/8c3`（`66151c69`，未 push・未着地）で `hw_8c2b_*` が `EZSDR_REPLAY_SELECTOR` の layout で走る．slot B 単独と OBX＋UBX の 2 port で Stop の上限・issue lead・upload・2 port の揃いが全て PASS（同じ記録）．着地は段 2 の残りと一緒に gate で．
-   - **段 2 の残り**：Module でのケーブル抜き（次に owner が bench にいる日．提案：Python で再生中に owner が各 rate 2 回以上抜き，`DEVICE_LOST` までの時間を Manifest から読む．RF の停止は 12-08 の lease の値に拠る．owner 未回答），kill と RF の確認（外部の受信機が要る：#2 に盤がない），零の再生の間の RF，送信の値の設定時間（OBX・UBX，owner 2026-12-10），RECLAIM_WAIT と poll の負荷，KL-49．
+   - **段 2 の残り**：Module での通信断．docker の macvlan＋`tc` で模擬できる（送信なしで試した：受信 Run は断って約 1.44 s で UR-29 の `DEVICE_LOST`，終了処理の表示は実機の抜線と同じ．[記録](bench/2026-12-14-8c3/README.md)，道具は `~/.cache/ezsdr-fixes/8c3/cut/`）．次の bench で実機の抜線 1〜2 回と比べ，同じなら Replay の再生中の断ちを模擬で rate ごとに繰り返す．kill と RF の確認（外部の受信機が要る：#2 に盤がない），零の再生の間の RF，送信の値の設定時間（OBX・UBX，owner 2026-12-10），RECLAIM_WAIT と poll の負荷，KL-49．
    - 二台同時の再生（U の二台，8b の束での再生）は 8b の二台時刻差の bench でまとめて測る．
    - W・issue lead・C・U・零の領域 8192 は 12-08 に owner が決定済み（[01-replay-decisions.md](plan/phase8c/01-replay-decisions.md)）．8c-3 はその確認と残りの項目．
 1. **次の候補**：

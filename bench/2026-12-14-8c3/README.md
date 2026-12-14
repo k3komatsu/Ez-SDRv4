@@ -40,6 +40,19 @@ brief：[plan/phase8c/reviews/8c3-brief.md](../../plan/phase8c/reviews/8c3-brief
 - **VERIFIED**：決めた W・issue lead 5 ms・C・U は，UBX（slot B）単独でも OBX＋UBX の 2 port でも，Module を通した実機で守られる（12-08 の決定の「2 port・UBX は未測定」を埋める）．
 - 記録しておくこと：slot B の最初の 4 本は `19b6682b` で build した binary．その後に同じ tree の source を `7246748b` に変えたので，slot B の `stop_bound_sweep`（17:40〜17:50）はどちらの版か確かでない（INFERRED：開始の時刻から `19b6682b` か編集途中．env を渡したときの動きは両版で同じ），2 port の 5 本は `7246748b`．slot B の 4 本の間，手元の build で host の load1 が 1.87 まで上がった（`results/` の uptime．以後は 0.3 以下）．
 
+## 通信断の模擬（送信なし，同日 19:05〜19:11，owner は不在）
+
+実機のケーブル抜きの代わりになるかを見るため，server を docker の macvlan（`enp1s0f1np1` の上，`192.168.40.50`，MTU 9000）の network namespace で動かし，受信だけの Run（slot A，1 MS/s，RX2）の 8 s 後に sidecar がその namespace の通信を断った．sudo は使わない（docker group のみ）．道具は `~/.cache/ezsdr-fixes/8c3/cut/`（`server-cut.sh`，`rx_cut.py`．`tc` は host の iproute2 を library ごと mount：image の BusyBox の `tc` には netem がない）．log は `~/.cache/ezsdr-bench/2026-12-14-cut/`．network は終わりに削除した．
+
+| 断ち方 | 回数 | `DEVICE_LOST` の理由 | 断ってから `DEVICE_LOST`（Manifest の tick から換算） | Run の終わり | 終了処理 |
+|---|---|---|---|---|---|
+| `drop`：egress に netem loss 100%，ingress に全 drop の filter（黙って捨てる） | 4（成功 4．別に開き直し 1 回が arm で失敗） | 4/4 `UR-29: the receive stream yielded nothing for 1 s` | +1.43〜1.45 s（3 つの `tc` は +0.18〜0.52 s で入る） | +4.10〜4.11 s | `x300 fw communication failure #1〜#3`，`fw poke32 - reply timed out`（12-08 の実機の抜線と同じ表示），abort なし，Manifest あり |
+| `down`：`ip link set eth0 down` | 2 | 1 回は `uhd_usrp_get_time_now: … send error on socket: Network is unreachable`，1 回は UR-29 の受信停止 | +1.09〜1.10 s | +1.10 s | 2/2 `terminate called after throwing an instance of 'uhd::io_error'`（abort） |
+
+- **読み（INFERRED）**：`drop` は実機の抜線に近い（送信が黙って消え，受信が止まって UR-29 で `DEVICE_LOST`，終了処理の表示も 12-08 と同じ）．`down` は送信がすぐ失敗する別の経路で，UHD が abort する．模擬は `drop` を使う．
+- `drop` の 2 回目の後にすぐ開き直した Run が arm で失敗した（`UR-13: uhd_usrp_get_rx_stream: … socket closed`，その前に `RFNOC::GRAPH One or more blocks timed out during flush`）．次の開き直しは成功．通信を断たれた process は受信の stream を閉じられないので，X300 が古い宛先へ送り続けていた状態での open と読む（INFERRED．実機の抜線でも起こるかは未確認）．
+- 残り：送信（Replay の再生）中の断ち（owner の att 確認の後），実機の抜線 1〜2 回との比較（同じ理由・同じ時間か），RF の停止（外部の受信機）．
+
 ## 測っていないもの（段 2）
 
 Module での kill とケーブル抜き（`DEVICE_LOST` までの時間．#2 に盤がないので RF の外部監視がない），零の再生の間の RF（LO の漏れ），送信の値の設定時間（OBX・UBX，owner 2026-12-10），RECLAIM_WAIT と poll の負荷，KL-49（複数装置の喪失）．
