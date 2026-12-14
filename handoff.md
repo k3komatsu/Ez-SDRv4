@@ -8,24 +8,24 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Processor/Reactor 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（`main` = `88b0fa0d`）**：
+- **直近の着地（`main` = `1669a13b`）**：
   - note 55（[55-provider-memory-bounds.md](plan/phase8/55-provider-memory-bounds.md)）段 A（#138，RM-42，[記録](plan/phase8/reviews/n55a-dispositions.md)）と段 B（#137，RM-41，`<ns>.limits`，KL-59，[記録](plan/phase8/reviews/n55b-dispositions.md)），#144，#148（[記録](plan/phase8/reviews/i148-dispositions.md)），8c-2c（Replay parity，[記録](plan/phase8c/reviews/8c2c-dispositions.md)）が着地済み．
   - **#147 段 A**（Stop が予約の列を終わらせる．[設計 56](plan/phase8/56-halt-ends-chains.md)，owner 2026-12-13，[記録](plan/phase8/reviews/i147-dispositions.md)）が `main`（`733c75b8`）に着地済み．gate i147 PASS（test 5,410，mutation 5,853/5,854，既知の `phase7/G09` のみ）．作業メモ：`~/.cache/ezsdr-fixes/state-2026-12-13.md`．
   - **#149**（`721d48ed`），**#145**（`88b0fa0d`：受信 line は未完の仕事だけを持つ，UHD の `segments` 行は RM-42 で上限．[設計 57](plan/phase8/57-receive-segment-history.md)，[記録](plan/phase8/reviews/i145-dispositions.md)，gate i145 PASS：test 5,447，mutation 5,878/5,879，既知の `phase7/G09` のみ．1 回目の gate は `maintenance/S4B-48` が負荷下で ERROR，単独 3 回 killed，再 gate で PASS）が着地済み．
+  - **#146**（`1669a13b`：予約記録を拡張 treap の索引に載せ，重なり・つなぎ先・配置・halt が全予約を走査しない．答えは #147 段 A の記録と全段で一致（shadow・differential は着地時に削除）．[設計 58](plan/phase8/58-booking-record-index.md)，[記録](plan/phase8/reviews/i146-dispositions.md)，gate i146 PASS：test 5,518，mutation 5,950/5,951，既知の `phase7/G09` のみ）が着地済み．線形のまま残るもの（短い隙間の横断，halt，終わり際の有限放棄）は 58 §3.7．
   - 運用ルール：2-FAIL cap をテストだけの FAIL では設計に戻さない形に（`5b90e039`），計画レビューは Sol をやめ Astra medium（`07a28a82`）．
 - **実装規模**：13 crate（`crates/`），schema（`schemas/`），Python package（`python/ezsdr`）．
 - **open issue（2026-12-14）**：
   - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
   - **#133**：`raw=True`（需要が出たら）．
   - **#142**：lease STOP 後の時刻つき Replay 再生が時刻を守らない（FakeDevice は 8c-2a で模倣済み．RF 確認は 8c-3）．
-  - **#146**：予約記録の走査が予約数の 2 乗（P3．#147 の段 B）．**進行中**（作業ブランチ `work/i146b`，main checkout，push せず）：step 0 済み（方向 (b) 拡張 treap，owner 2026-12-13；Fable・Astra・Neon 設計レビュー，Revision 2，計画レビュー済み），B0（shadow と differential の強化）と B1（joined pieces を deque に）は review PASS，B2（索引単体）実装中．記録：`~/.cache/ezsdr-fixes/2026-12-13-i146/`（design.md，test-plan.md，notes.md）．
   - **#150**（O7，凍結前）：サンプルを 1 つも届けなかった受信区間の行を Mock と UHD で揃える（RM-43 の例外 3 つを消す）．
   - **#151**・**#152**：`PendingReport.joined`，Kernel の clock registry の走査（どちらも `mech:per-run-list-unbounded`）．
   - **#153**（P2）：UHD の配送時移動が表せない終端を予約して panic（拒否の文面は owner 判断）．
 
 ## 2. 次にすること
 
-0. **#146**：B2 → B3a → B3b（test-plan.md の Failing-first を先に）→ 全 mutation → Astra コードレビュー → gate → 着地（`staging/old.rs`・shadow・differential は着地時に消し，殺し手を通常テストへ付け替え）．
+0. **次に何から始めるかは owner に聞く**（動いている agent・script はない）．
 1. **次の候補**：
    - **#153**（P2，panic）：拒否の文面を owner に確認してから．
    - **#150**（O7）．
