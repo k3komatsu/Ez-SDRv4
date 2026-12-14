@@ -28,6 +28,18 @@ brief：[plan/phase8c/reviews/8c3-brief.md](../../plan/phase8c/reviews/8c3-brief
 - onset が 1 MS/s でも 10 MS/s でも約 41 sample なので，loopback の遅れは sample 数で決まる（DUC・DDC の filter の遅れ．INFERRED）．Mock の宣言（x3xx の path delay の和，Mock の実行で 45 sample）とは 3〜5 sample 違う．parity の判定は別の test の役目で，ここでは記録だけ．
 - `UU`（UHD の underflow 表示）は repeat を Stop するたびに出る．lease の STOP の確認が UNDERFLOW で来る（RC1）ためで，Manifest の `radio.TX_UNDERFLOW` は 0（INFERRED：表示と確認の対応は時刻で見ていない）．
 
+## 段 2 の最初の段：hardware test を slot B と 2 port に（同日 17:38〜18:07）
+
+`work/8c3`（push しない）の `19b6682b` と `7246748b`：`hw_8c2b_*` が `EZSDR_REPLAY_SELECTOR`（`parse_selector` の形）の layout で走る．Neon の review（M1：rehearsal を OBX＋UBX の Fake にして binding した slot を確かめる，m1：名前のないときは前の test が残した override を消す，m2：list でない `rx`/`tx` を拒否）を `7246748b` で直し，Neon の再確認で全て CLOSED（nit 1 つを `66151c69` で直した）．同じ配線，同じ日の att 確認．
+
+| layout | test | 結果 |
+|---|---|---|
+| `{"rx":["0:B:ubx:0"],"tx":["0:B:ubx:0"]}`（slot B の UBX 単独） | `arm_stop_free`，`upload_only`，`repeat_stop_repeat`，`issue_lead`，`stop_bound_sweep` | 全て PASS（`VERDICT hw_8c2b_repeat_stop_repeat PASS`）．2 port の場面は skip（3，3，50） |
+| `{"rx":["0:A:obx:0","0:B:ubx:0"],"tx":[…同じ]}`（OBX＋UBX の 2 port） | `arm_stop_free`，`two_port_aligned`，`upload_only`，`issue_lead`，`stop_bound_sweep` | 全て PASS，skip 0．Stop の上限は 1・5・10・50・200 MS/s × 1 port と 2 port × 10 回 |
+
+- **VERIFIED**：決めた W・issue lead 5 ms・C・U は，UBX（slot B）単独でも OBX＋UBX の 2 port でも，Module を通した実機で守られる（12-08 の決定の「2 port・UBX は未測定」を埋める）．
+- 記録しておくこと：slot B の最初の 4 本は `19b6682b` で build した binary．その後に同じ tree の source を `7246748b` に変えたので，slot B の `stop_bound_sweep`（17:40〜17:50）はどちらの版か確かでない（INFERRED：開始の時刻から `19b6682b` か編集途中．env を渡したときの動きは両版で同じ），2 port の 5 本は `7246748b`．slot B の 4 本の間，手元の build で host の load1 が 1.87 まで上がった（`results/` の uptime．以後は 0.3 以下）．
+
 ## 測っていないもの（段 2）
 
-hardware test で slot B 単独・2 port を回すこと（Stop の上限・issue lead・upload を 2 port で），Module での kill とケーブル抜き（`DEVICE_LOST` までの時間．#2 に盤がないので RF の外部監視がない），零の再生の間の RF（LO の漏れ），送信の値の設定時間（OBX・UBX，owner 2026-12-10），RECLAIM_WAIT と poll の負荷，KL-49（複数装置の喪失）．
+Module での kill とケーブル抜き（`DEVICE_LOST` までの時間．#2 に盤がないので RF の外部監視がない），零の再生の間の RF（LO の漏れ），送信の値の設定時間（OBX・UBX，owner 2026-12-10），RECLAIM_WAIT と poll の負荷，KL-49（複数装置の喪失）．
