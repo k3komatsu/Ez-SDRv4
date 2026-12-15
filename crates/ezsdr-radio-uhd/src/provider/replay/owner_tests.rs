@@ -17,6 +17,7 @@ use super::super::tx::TxCmd;
 use super::super::{Prepared, PreparedStream, UhdRadio};
 use super::admission_tests::{NoActions, waveform_bytes};
 use super::arm_tests::{NoLink, fake_config, replay_config, sources};
+use super::closing::{By, close};
 use super::tx::{Phase, PortState, ReplayTx};
 use crate::Bundle;
 use crate::device::fake_replay::ReplayEvent;
@@ -52,6 +53,8 @@ struct Own {
     chans: Vec<usize>,
     radio: UhdRadio,
     seen: RefCell<Vec<Event>>,
+    /// Set while the owners pass: the calls made then are the owners' (`sweep_every_call`).
+    in_pass: Arc<std::sync::atomic::AtomicBool>,
     _cmds: Vec<Sender<TxCmd>>,
     /// The test thread holds the device's manual clock: time passes only where the test or an owner's wait moves it.
     _clock: crate::host::Driver,
@@ -163,7 +166,24 @@ fn own_md(configs: Vec<FakeConfig>, device_of: &[usize], streams: &[usize], lens
         owners.push(ReplayTx::new(core.clone(), k, receiver, Some(clocks[k]), prepared.tx[k].channels));
     }
     let control = Arc::new(std::sync::Mutex::new(Control::new(core.clone(), Arc::new(NoActions), settings, vec![false], start)));
-    let own = Own { core, control, owners, spy, fake, fakes, spies, events, time, clocks, chans: streams.to_vec(), radio, seen: RefCell::new(Vec::new()), _cmds: cmds, _clock: clock };
+    let own = Own {
+        core,
+        control,
+        owners,
+        spy,
+        fake,
+        fakes,
+        spies,
+        events,
+        time,
+        clocks,
+        chans: streams.to_vec(),
+        radio,
+        seen: RefCell::new(Vec::new()),
+        in_pass: Arc::default(),
+        _cmds: cmds,
+        _clock: clock,
+    };
     // The Fake's block plays at the rate its linked channel has (the Run's configure sets it; the rig does not run one).
     for c in (0..tx_total).filter(|_| n != 200) {
         let (device, local) = own.core.tx_place(c);
@@ -209,9 +229,11 @@ impl Own {
 
     fn pass_all(&mut self) -> bool {
         let mut did = false;
+        self.in_pass.store(true, std::sync::atomic::Ordering::SeqCst);
         for owner in &mut self.owners {
             did |= owner.pass();
         }
+        self.in_pass.store(false, std::sync::atomic::Ordering::SeqCst);
         did
     }
 
@@ -5037,4 +5059,1306 @@ fn i148_m7_a_refusal_is_one_section_with_its_check_for_a_halt_or_a_loss() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- 8c-3 Q10: a detached owner's end is written by whoever takes the closing state first (3a: the owner side)
+
+/// The lease plays the spy was handed (the zero plays are EOB and left out), oldest first: (port, samples, `at`).
+fn spy_leases(o: &Own) -> Vec<(usize, u64, Option<i64>)> {
+    let field = |line: &str, name: &str| line.split(' ').find_map(|part| part.strip_prefix(name)).map(str::to_owned).unwrap();
+    o.lines("replay_play")
+        .iter()
+        .filter(|line| field(line, "eob=") == "false")
+        .map(|line| {
+            (field(line, "port=").parse().unwrap(), field(line, "num=").parse().unwrap(), field(line, "at=").strip_prefix("Some(").and_then(|t| t.strip_suffix(')')).map(|t| t.parse().unwrap()))
+        })
+        .collect()
+}
+
+/// What the live record holds of the closing: the `replay` rows, the burst records and the two counters (not the copy the Manifest takes at the seal).
+type Snap = (Vec<serde_json::Value>, Vec<serde_json::Value>, i64, i64);
+
+fn snap(o: &Own) -> Snap {
+    let rec = lock(&o.core.rec);
+    (rec.replay.to_vec(), rec.bursts.to_vec(), rec.stats.get("tx_bursts").copied().unwrap_or(0), rec.stats.get("tx_samples").copied().unwrap_or(0))
+}
+
+fn claimed(o: &Own, k: usize) -> Option<bool> {
+    lock(o.core.replay_block(o.device_of(k))).closing_claimed(k)
+}
+
+/// A one-port repeat issued at its floor: the root ticks its first command starts at, its samples and nominal span, from the spy's log of the plays the device was handed.
+fn issued_spied(o: &mut Own) -> (i64, u64, i64) {
+    issued_floor(o, LEN);
+    let leases: Vec<_> = spy_leases(o).into_iter().filter(|lease| lease.0 == 0).collect();
+    assert_eq!(leases.len(), 2, "port 0's head and first continuation: {leases:?}");
+    let (start, num) = (leases[0].2.expect("the head is timed"), leases[0].1);
+    (start, num, num as i64 * o.clocks[0].n)
+}
+
+/// Holds the owner of stream 0 inside the next play it makes on the spy (the leaf, after admission); returns its thread and the gate.
+fn hold_owner_in_play(o: &mut Own) -> (std::thread::JoinHandle<ReplayTx>, super::super::test_support::Gate) {
+    let gate = o.spy.stop_before("replay_play");
+    let mut owner = o.owners.remove(0);
+    let worker = std::thread::spawn(move || {
+        owner.pass();
+        owner
+    });
+    gate.wait();
+    (worker, gate)
+}
+
+#[test]
+fn q10d_02_no_lease_after_the_claim_and_a_waking_owner_writes_nothing() {
+    // D6 and the claim-aware writers: the stop claims (no loss) while the owner is inside an admitted refill. The held play counts (`end_tick` its end); its answer, `record_lease`, the next `observe` and the
+    // refill that falls due after the claim change nothing in the live record; no lease play reaches the leaf after the claim (a zero play and a STOP may); the cause stays what the claim wrote, a loss published later too.
+    for ports in [1usize, 2] {
+        let what = format!("{ports} port(s)");
+        let mut o = own(small(380_000_000), &[ports], &[LEN]);
+        let (start, num, span) = issued_spied(&mut o);
+        let (e0, e1, e2) = (start + span, start + 2 * span, start + 3 * span);
+        let handed = spy_leases(&o).len();
+        o.advance_to(e0);
+        let (worker, gate) = hold_owner_in_play(&mut o);
+        close(&o.core, 0, 0, By::Stop { lost: false, halted: false });
+        assert_eq!(spy_leases(&o).len(), handed + 1, "{what}: the owner is inside the refill of port 0");
+        let written = snap(&o);
+        let end = replay_rows(&o, "end");
+        assert_eq!(end.len(), ports, "{what}: one end row per port: {:?}", written.0);
+        assert!(end.iter().all(|row| row["cause"] == "stop" && row["radiated"] == true && row["end_kind"] == "expected"), "{what}: {end:?}");
+        assert_eq!(end[0]["end_tick"].as_i64(), Some(e2), "{what}: the admitted refill counts to its nominal end");
+        if ports == 2 {
+            assert_eq!(end[1]["end_tick"].as_i64(), Some(e1), "{what}: port 1 had not been handed its refill");
+        }
+        assert_eq!(written.1.len(), 1, "{what}: one burst record");
+        assert_eq!(written.1[0]["samples"].as_i64(), Some(3 * num as i64), "{what}: the record counts the admitted refill once, whatever the ports");
+        assert_eq!(written.3, 3 * num as i64, "{what}: tx_samples");
+        assert_eq!(claimed(&o, 0), Some(true), "{what}: the slot is a claimed tombstone");
+        gate.release();
+        o.owners.insert(0, worker.join().unwrap());
+        assert_eq!(snap(&o), written, "{what}: the answer of the held play, its record_lease and the pass's observe wrote nothing");
+        // The next refill falls due after the claim.
+        o.advance_to(e1);
+        o.pass_all();
+        assert_eq!(spy_leases(&o).len(), handed + 1, "{what}: no lease play reaches the leaf after the claim: {:?}", spy_leases(&o));
+        settle_all(&mut o);
+        assert_eq!(o.phase(0), Phase::Idle, "{what}");
+        assert_eq!(snap(&o), written, "{what}: the settlement wrote nothing");
+        assert_eq!(spy_leases(&o).len(), handed + 1, "{what}");
+        assert!(o.rejected_rows().iter().all(|row| row["kind"] != "tx_burst"), "{what}: a claimed refill is no COMMAND_REJECTED: {:?}", o.rejected_rows());
+        lose(&o);
+        o.pass_all();
+        assert_eq!(snap(&o), written, "{what}: a loss published later changes nothing");
+        assert_eq!(claimed(&o, 0), Some(true), "{what}");
+    }
+    // The stop claims, no loss, while the owner uploads: the owner goes on to its own end and writes no `upload` row, is refused its first play (nothing reaches the leaf, nothing is rejected) and ends idle.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let at = ahead(&o, 0, 10_000);
+    o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+    let captured = close_inside(&o, "replay_send", false, false);
+    for _ in 0..200 {
+        if captured.lock().unwrap().is_some() {
+            break;
+        }
+        o.pass_all();
+        o.advance_ns(100_000);
+    }
+    let written = captured.lock().unwrap().take().expect("the hook ran");
+    assert_eq!(written.0.iter().map(|row| (row["row"].as_str(), row["cause"].as_str())).collect::<Vec<_>>(), [(Some("end"), Some("cancelled"))], "{:?}", written.0);
+    let (_, due) = edge(&o, 0, at);
+    o.drive(due + o.core.ticks(2 * IDLE_NS));
+    settle_all(&mut o);
+    assert_eq!(o.phase(0), Phase::Idle);
+    assert_eq!((snap(&o), spy_leases(&o).len(), claimed(&o, 0)), (written, 0, Some(true)), "a claimed upload writes no upload row, and no play reaches the leaf");
+    assert!(o.events(kinds::COMMAND_REJECTED).is_empty() && o.rejected_rows().iter().all(|row| row["kind"] != "tx_burst"), "{:?}", o.rejected_rows());
+}
+
+/// The refill due at the end of the first command, in the one-port rig: the owner stands at that instant with a log of the two commands it was handed.
+fn due_refill() -> (Own, i64, u64, i64) {
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let (start, num, span) = issued_spied(&mut o);
+    o.advance_to(start + span);
+    (o, start, num, span)
+}
+
+/// Asserts the one `end` row and burst record `snap` holds: `cause`, an `expected` end at `end_tick`, and a record of `samples`.
+fn assert_closed(what: &str, snap: &Snap, cause: &str, end_tick: i64, samples: i64) {
+    let end: Vec<_> = snap.0.iter().filter(|row| row["row"] == "end").collect();
+    assert_eq!(end.len(), 1, "{what}: {:?}", snap.0);
+    assert_eq!((end[0]["cause"].as_str(), end[0]["end_kind"].as_str(), end[0]["radiated"].as_bool()), (Some(cause), Some("expected"), Some(true)), "{what}: {end:?}");
+    assert_eq!(end[0]["end_tick"].as_i64(), Some(end_tick), "{what}");
+    assert_eq!(snap.1.len(), 1, "{what}: one burst record: {:?}", snap.1);
+    assert_eq!(snap.1[0]["samples"].as_i64(), Some(samples), "{what}");
+}
+
+#[test]
+fn q10d_03_an_admitted_play_counts_and_a_refused_one_does_not() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let lost_stop = |core: &Arc<Core>, cap: &Arc<Mutex<Option<Snap>>>| {
+        core.device_lost(None, "test: the device was lost");
+        close(core, 0, 0, By::Stop { lost: true, halted: false });
+        *cap.lock().unwrap() = Some({
+            let rec = lock(&core.rec);
+            (rec.replay.to_vec(), rec.bursts.to_vec(), rec.stats.get("tx_bursts").copied().unwrap_or(0), rec.stats.get("tx_samples").copied().unwrap_or(0))
+        });
+    };
+    // (i) The play was admitted (the spy's hook runs in the leaf) and answers lost: it counts, to its nominal end.
+    {
+        let (mut o, start, num, span) = due_refill();
+        let cap: Arc<Mutex<Option<Snap>>> = Arc::new(Mutex::new(None));
+        let (core, c) = (o.core.clone(), cap.clone());
+        o.spy.lose_after("replay_play", 0);
+        o.spy.on_call("replay_play", move || lost_stop(&core, &c));
+        o.pass_all();
+        let written = cap.lock().unwrap().take().expect("the hook ran");
+        assert_closed("(i) admitted", &written, "lost", start + 3 * span, 3 * num as i64);
+        assert_eq!(snap(&o), written, "(i): the owner's own end wrote nothing more");
+    }
+    // (ii) A loss published in the `replay_call_checked` probe of the refill, and closed there: the call is refused before admission, never marked, never counted.
+    // (iii) The same in the `replay_play` probe, before even the loss check.
+    for in_play_probe in [false, true] {
+        let what = if in_play_probe { "(iii) replay_play probe" } else { "(ii) replay_call_checked probe" };
+        let (mut o, start, num, span) = due_refill();
+        let handed = spy_leases(&o).len();
+        let cap: Arc<Mutex<Option<Snap>>> = Arc::new(Mutex::new(None));
+        let armed = Arc::new(AtomicBool::new(false));
+        let (core, c) = (o.core.clone(), cap.clone());
+        let fire = move || lost_stop(&core, &c);
+        if in_play_probe {
+            super::super::test_support::probe(&o.core, "replay_play", move |_| fire());
+        } else {
+            let a = armed.clone();
+            super::super::test_support::probe(&o.core, "replay_play", move |_| a.store(true, SeqCst));
+            super::super::test_support::probe(&o.core, "replay_call_checked", move |_| {
+                if armed.swap(false, SeqCst) {
+                    fire();
+                }
+            });
+        }
+        o.pass_all();
+        let written = cap.lock().unwrap().take().expect("the probe ran");
+        assert_closed(what, &written, "lost", start + 2 * span, 2 * num as i64);
+        assert_eq!(spy_leases(&o).len(), handed, "{what}: the refused play never reached the leaf");
+        assert_eq!(snap(&o), written, "{what}: the owner's own end wrote nothing more");
+    }
+    // (iv) A refusal by the leaf after admission (not lost, nothing sent): the owner ends the repeat as starved; the mark is cleared, so the close that follows counts the previous command only.
+    {
+        let (mut o, start, num, span) = due_refill();
+        o.spy.fail_unreached_after("replay_play", 0);
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Settling);
+        close(&o.core, 0, 0, By::Stop { lost: false, halted: false });
+        let written = snap(&o);
+        assert_closed("(iv) leaf refusal", &written, "starved", start + 2 * span, 2 * num as i64);
+        settle_all(&mut o);
+        assert_eq!(snap(&o), written, "(iv): the settlement wrote nothing");
+    }
+    // (v) The leaf's own loss check after the mark (`rp2b_md09`'s `LeafCheck`): the owner is answered first, `lost` with `reached: false`; the mark is cleared, and nothing is counted for the play.
+    {
+        let mut o = two_devices();
+        let at = o.floor(0, LEN).floor.k;
+        book_at_floor(&mut o, 1, 0, at);
+        refuse_play(&o, 0, 3, Refusal::LeafCheck);
+        let (_, due) = edge(&o, 0, at);
+        o.drive(due + o.core.ticks(2 * IDLE_NS));
+        let (e0, e1) = (o.owners[0].ports()[0].accepted[0].end, o.owners[0].ports()[0].accepted[1].end);
+        o.advance_to(e0 - 1);
+        o.pass_all();
+        o.advance_ns(2_000_000);
+        o.pass_all();
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Lost);
+        let written = snap(&o);
+        let end = replay_rows(&o, "end");
+        assert_eq!((end.len(), end[0]["end_tick"].as_i64()), (1, Some(e1)), "(v): {end:?}");
+        close(&o.core, 0, 0, By::Stop { lost: true, halted: false });
+        assert_eq!(snap(&o), written, "(v): a later close writes nothing");
+    }
+}
+
+#[test]
+fn q10d_13_the_stop_s_tombstone_outlives_a_late_owner() {
+    // The claimed slot stays for the Run: a late owner's own end does not delete it (`enter_lost` or `finish_settle`), a second close writes nothing, no lease play follows, and a booking that arrives is not begun.
+    for lost_end in [false, true] {
+        let what = if lost_end { "enter_lost" } else { "finish_settle" };
+        let (mut o, _start, _num, span) = due_refill();
+        let handed = spy_leases(&o).len();
+        let (worker, gate) = hold_owner_in_play(&mut o);
+        close(&o.core, 0, 0, By::Stop { lost: false, halted: false });
+        assert_eq!(claimed(&o, 0), Some(true), "{what}: the claim leaves a tombstone");
+        let written = snap(&o);
+        gate.release();
+        o.owners.insert(0, worker.join().unwrap());
+        if lost_end {
+            lose(&o);
+            o.pass_all();
+            assert_eq!(o.phase(0), Phase::Lost, "{what}");
+        } else {
+            o.advance_ns(o.core.ns(span));
+            o.pass_all();
+            settle_all(&mut o);
+            assert_eq!(o.phase(0), Phase::Idle, "{what}");
+        }
+        assert_eq!(claimed(&o, 0), Some(true), "{what}: the late owner's own end left the tombstone");
+        assert_eq!(snap(&o), written, "{what}: the late owner's end wrote nothing");
+        close(&o.core, 0, 0, By::Stop { lost: true, halted: false });
+        assert_eq!(snap(&o), written, "{what}: a second close writes nothing");
+        assert_eq!(spy_leases(&o).len(), handed + 1, "{what}: no lease play reached the leaf after the claim");
+        if !lost_end {
+            // A booking that arrives now (after a Stop ended the first repeat's span in the ledger) is not begun: it stays in the list for the shutdown (UR-26).
+            o.stop(6, 0);
+            o.pass_all();
+            let applies = o.spy.count("apply");
+            o.advance_ns(o.core.ns(2 * span));
+            // With a cold parameter change booked beside it: the owner makes no `apply` call (the configure would reach the device after the claim) and refuses nothing.
+            {
+                use ezsdr_kernel::module_api::{Dispatched, UpdateClass};
+                let action = Action::UpdateParameter {
+                    target: target_of(&o.core.id),
+                    key: Key::parse("radio.tx.c0.frequency_hz").unwrap(),
+                    value: Value::num(2.3e9).unwrap(),
+                    class: UpdateClass::Cold,
+                    at: None,
+                };
+                o.control.lock().unwrap().book(Dispatched::new(ActionId(11), action, Some(o.core.id.clone())));
+            }
+            rebook(&mut o, 7, 0, LEN);
+            for _ in 0..3 {
+                o.pass_all();
+                o.advance_ns(1_000_000);
+            }
+            assert_eq!(o.phase(0), Phase::Idle, "{what}: the booking was not begun: {:?}", o.rejected_rows());
+            assert_eq!(lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.held.len(), 1, "{what}: it stays in the list");
+            assert_eq!(claimed(&o, 0), Some(true), "{what}: no slot over the tombstone");
+            assert_eq!(snap(&o), written, "{what}: nothing written for it");
+            assert_eq!(o.spy.count("apply"), applies, "{what}: no configure reached the device after the claim");
+            assert!(o.events(kinds::COMMAND_REJECTED).is_empty() && o.rejected_rows().iter().all(|row| row["kind"] != "tx_burst"), "{what}: nothing refused: {:?}", o.rejected_rows());
+        }
+    }
+}
+
+// ---- the equivalence sweep: a close by the stop at every device call matches the in-time loss at that call
+
+/// A rig of the sweep: `ports` ports of one stream at `n` root ticks per sample, repeats of `len` samples.
+#[derive(Clone, Copy)]
+struct Sweep {
+    ports: usize,
+    n: u64,
+    len: usize,
+}
+
+impl Sweep {
+    fn rig(self) -> Own {
+        own_n(small(380_000_000), &[self.ports], &[self.len], self.n)
+    }
+}
+
+/// Drives a rig through a booking, its issue, three refills and a Stop with its settlement, whatever a loss does to it on the way; returns the spy's call counts at the moment the Stop was booked.
+fn run_scenario(o: &mut Own, sweep: Sweep) -> BTreeMap<&'static str, usize> {
+    let f = o.floor(0, sweep.len);
+    o.book(1, 0, sweep.len, f.floor.k, LatePolicy::DropAndFlag);
+    let (start, due) = edge(o, 0, f.floor.k);
+    o.drive(due + o.core.ticks(2 * IDLE_NS));
+    for _ in 0..3 {
+        // The next refill falls due when the command before the last one handed to port 0 ends.
+        let leases: Vec<_> = spy_leases(o).into_iter().filter(|lease| lease.0 == 0).collect();
+        if leases.len() < 2 {
+            break;
+        }
+        let due = start + leases[..leases.len() - 1].iter().map(|lease| lease.1 as i64).sum::<i64>() * sweep.n as i64;
+        if due > o.dev() {
+            o.advance_to(due);
+        }
+        o.pass_all();
+    }
+    let marks = o.spy.seen_counts();
+    o.stop(9, 0);
+    let until = o.dev() + 300 * MS;
+    while o.dev() < until && o.owners.iter().any(|owner| !matches!(owner.phase(), Phase::Idle | Phase::Lost)) {
+        o.pass_all();
+        o.advance_ns(1_000_000);
+    }
+    marks
+}
+
+/// A `Snap` without what two rigs measure differently by a tick (the Fake's link wait is not bit-reproducible): the times of the rows and the records, which `assert_pinned` checks against each rig's own plays.
+fn shape(snap: &Snap) -> (Vec<serde_json::Value>, Vec<Option<i64>>, i64, i64) {
+    const TIMES: [&str; 9] = ["started_at_tick", "finished_at_tick", "issued_at_tick", "hold_ns", "confirmed_until", "at", "end_tick", "error_tick", "since_last_refill_ns"];
+    let rows = snap.0.iter().cloned().map(|mut row| {
+        TIMES.iter().for_each(|key| {
+            row.as_object_mut().unwrap().remove(*key);
+        });
+        row
+    });
+    (rows.collect(), snap.1.iter().map(|record| record["samples"].as_i64()).collect(), snap.2, snap.3)
+}
+
+/// The `end_tick` of every `end` row matches the other rig's within a tick (the shape drops it).
+fn assert_end_ticks_within_one(what: &str, x: &Snap, y: &Snap) {
+    let ticks = |snap: &Snap| snap.0.iter().filter(|row| row["row"] == "end").map(|row| row["end_tick"].as_i64()).collect::<Vec<_>>();
+    let (x, y) = (ticks(x), ticks(y));
+    assert_eq!(x.len(), y.len(), "{what}");
+    for (a, b) in x.iter().zip(&y) {
+        assert!(matches!((a, b), (None, None)) || a.zip(*b).is_some_and(|(a, b)| (a - b).abs() <= 1), "{what}: end_tick {a:?} vs {b:?}");
+    }
+}
+
+/// What a loss at one call must have written, from the plays the leaf saw (the spy's log) and the rig's clock alone: the `issue` rows of the ports that were handed a command, an `end` row per port
+/// (`radiated` where it was handed one, `expected` to the end of the last), one record of the longest port's samples when every port radiated, and none otherwise.
+fn assert_pinned(what: &str, o: &Own, written: &Snap, sweep: Sweep) {
+    let leases = spy_leases(o);
+    let per_port: Vec<(u64, i64)> = (0..sweep.ports).map(|p| leases.iter().filter(|l| l.0 == p).fold((0, 0), |(c, sum), l| (c + 1, sum + l.1 as i64))).collect();
+    let rows = |kind: &str| written.0.iter().filter(|row| row["row"] == kind).collect::<Vec<_>>();
+    let n = sweep.n as i64;
+    let Some(start) = leases.iter().find_map(|l| l.2) else {
+        assert!(rows("issue").is_empty() && written.1.is_empty(), "{what}: nothing was handed over: {:?}", written.0);
+        let end = rows("end");
+        assert!(end.is_empty() || end.len() == sweep.ports, "{what}: no end row, or one per port: {:?}", written.0);
+        assert!(end.iter().all(|row| row["cause"] == "lost" && row["radiated"] == false), "{what}: {:?}", written.0);
+        return;
+    };
+    let issued: Vec<_> = rows("issue").iter().map(|row| row["port"].as_u64().unwrap() as usize).collect();
+    assert_eq!(issued, (0..sweep.ports).filter(|&p| per_port[p].0 > 0).collect::<Vec<_>>(), "{what}: the issue rows: {:?}", written.0);
+    let end = rows("end");
+    assert_eq!(end.len(), sweep.ports, "{what}: one end row per port: {:?}", written.0);
+    for (p, row) in end.iter().enumerate() {
+        assert_eq!((row["cause"].as_str(), row["radiated"].as_bool()), (Some("lost"), Some(per_port[p].0 > 0)), "{what}: port {p}: {row}");
+        if per_port[p].0 > 0 {
+            assert_eq!((row["end_kind"].as_str(), row["end_tick"].as_i64()), (Some("expected"), Some(start + per_port[p].1 * n)), "{what}: port {p}: {row}");
+        }
+    }
+    if per_port.iter().all(|port| port.0 > 0) {
+        let samples = per_port.iter().map(|port| port.1).max().unwrap();
+        assert_eq!(written.1.len(), 1, "{what}: one record: {:?}", written.1);
+        assert_eq!((written.1[0]["samples"].as_i64(), written.2, written.3), (Some(samples), 1, samples), "{what}: the record and the counters");
+    } else {
+        assert!(written.1.is_empty(), "{what}: a partial issue makes no record: {:?}", written.1);
+    }
+}
+
+/// Every device call of `sweep`'s scenario is lost once, two ways: the call answers lost (the in-time path), and, inside the call, the loss is published and the stop's close runs first, then the call answers
+/// lost. Both leave the same rows, and the second leaves them exactly as the close wrote them whatever the owner does after.
+fn sweep_every_call(sweep: Sweep) -> usize {
+    use std::sync::Mutex;
+    let mut dry = sweep.rig();
+    let base = dry.spy.seen_counts();
+    // The owners' calls: the ones made while they pass (a booking's own time reads are the test's), each with the state of the closing slot and the line guards the owner holds at it.
+    type Seen = (&'static str, usize, usize, String);
+    let calls: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    {
+        let (calls, flag, counts, core) = (calls.clone(), dry.in_pass.clone(), Mutex::new(base.clone()), Arc::downgrade(&dry.core));
+        dry.spy.on_each_call(move |name| {
+            let mut counts = counts.lock().unwrap();
+            let seen = counts.entry(name).or_default();
+            if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let signature = core.upgrade().and_then(|core| lock(core.replay_block(0)).closing.get(&0).map(|slot| slot.signature())).unwrap_or_default();
+                calls.lock().unwrap().push((name, *seen, super::super::test_support::line_held(), signature));
+            }
+            *seen += 1;
+        });
+    }
+    let stop_booked = run_scenario(&mut dry, sweep);
+    // Calls of one name in one state of the slot are covered by the first and the last of them.
+    let all = calls.lock().unwrap().clone();
+    let key = |call: &Seen| (call.0, call.3.clone());
+    let calls: Vec<_> = all
+        .iter()
+        .enumerate()
+        .filter(|(i, call)| all.iter().position(|c| key(c) == key(call)) == Some(*i) || all.iter().rposition(|c| key(c) == key(call)) == Some(*i))
+        .map(|(_, call)| call.clone())
+        .collect();
+    let mut swept = 0;
+    for (name, abs, held, _) in calls {
+        let (skip, what) = (abs - base.get(name).copied().unwrap_or(0), format!("{name} #{abs}"));
+        let after_stop = abs >= stop_booked.get(name).copied().unwrap_or(0);
+        // (a) The call answers lost.
+        let mut a = sweep.rig();
+        a.spy.lose_after(name, skip);
+        run_scenario(&mut a, sweep);
+        assert!(a.core.is_lost(), "{what}: the loss reached the owner");
+        finish(&mut a);
+        let in_time = snap(&a);
+        // (b) The loss is published and the stop closes inside the call, which then answers lost. A drain's call holds its gate only, which the stop does not take: it runs on a thread of its own. A call made under
+        // any other lock the stop needs (the block) would deadlock the join, which fails the test by hanging; `q10d_10` pins that no call holds the block.
+        let mut b = sweep.rig();
+        let captured: Arc<Mutex<Option<Snap>>> = Arc::new(Mutex::new(None));
+        let (core, cap) = (b.core.clone(), captured.clone());
+        b.spy.lose_after(name, skip);
+        b.spy.on_call_after(name, skip, move || {
+            let stop = move || {
+                core.device_lost(None, "test: the device was lost");
+                close(&core, 0, 0, By::Stop { lost: true, halted: false });
+                let rec = lock(&core.rec);
+                *cap.lock().unwrap() = Some((rec.replay.to_vec(), rec.bursts.to_vec(), rec.stats.get("tx_bursts").copied().unwrap_or(0), rec.stats.get("tx_samples").copied().unwrap_or(0)));
+            };
+            if held == 0 {
+                stop();
+            } else {
+                std::thread::spawn(stop).join().unwrap();
+            }
+        });
+        run_scenario(&mut b, sweep);
+        finish(&mut b);
+        let written = captured.lock().unwrap().take().unwrap_or_else(|| panic!("{what}: the hook ran"));
+        assert_eq!(snap(&b), written, "{what}: the owner's later passes and shutdown wrote nothing after the close");
+        assert_eq!(shape(&written), shape(&in_time), "{what}: the close matches the in-time loss");
+        assert_end_ticks_within_one(&what, &written, &in_time);
+        if after_stop {
+            assert!(written.0.iter().filter(|row| row["row"] == "end").all(|row| row["cause"] == "lost"), "{what}: {:?}", written.0);
+        } else {
+            assert_pinned(&what, &a, &in_time, sweep);
+            assert_pinned(&what, &b, &written, sweep);
+        }
+        swept += 1;
+    }
+    swept
+}
+
+#[test]
+fn q10d_01_a_detached_close_matches_an_in_time_loss_at_every_call() {
+    let swept = sweep_every_call(Sweep { ports: 1, n: 200, len: LEN });
+    assert!(swept > 30, "the sweep covered the booking, upload, issue, refills and settlement: {swept} calls");
+}
+
+#[test]
+fn q10d_01b_the_sweep_on_two_ports_at_200_ms_s_and_with_a_sub_period_waveform() {
+    // The same equivalence where the issue is partial between the ports (two ports), where a sample is one root tick (n = 1) and where a period is over a second, so that a command is a part of it.
+    for (sweep, what) in [(Sweep { ports: 2, n: 200, len: LEN }, "two ports"), (Sweep { ports: 1, n: 1, len: LEN }, "200 MS/s"), (Sweep { ports: 1, n: 200, len: 1_343_488 }, "sub-period")] {
+        let swept = sweep_every_call(sweep);
+        assert!(swept > 30, "{what}: {swept} calls");
+    }
+}
+
+// ---- the loss and the close at the other transitions
+
+/// The loss is published and the stop closes (`halted`: a halt was queued before the loss) inside the next call of `name`, whatever follows; what the live record held right then.
+fn close_inside(o: &Own, name: &'static str, lost: bool, halted: bool) -> Arc<std::sync::Mutex<Option<Snap>>> {
+    let captured: Arc<std::sync::Mutex<Option<Snap>>> = Arc::default();
+    let (core, cap) = (o.core.clone(), captured.clone());
+    o.spy.on_call(name, move || {
+        if lost {
+            core.device_lost(None, "test: the device was lost");
+        }
+        close(&core, 0, 0, By::Stop { lost, halted });
+        let rec = lock(&core.rec);
+        *cap.lock().unwrap() = Some((rec.replay.to_vec(), rec.bursts.to_vec(), rec.stats.get("tx_bursts").copied().unwrap_or(0), rec.stats.get("tx_samples").copied().unwrap_or(0)));
+    });
+    captured
+}
+
+#[test]
+fn q10d_04_before_issue_and_halt_precedence() {
+    // A booking begun and not issued radiated nothing: whoever closes it writes `radiated: false` rows (`lost`, or `cancelled` when a halt was queued before the loss), no `issue` row and no record, and the owner's own
+    // end after it adds nothing. At an upload send, at the check of what landed and at the issue edge's time read.
+    for (name, halted, cause) in [("replay_send", false, "lost"), ("replay_fullness", false, "lost"), ("time_now", false, "lost"), ("replay_send", true, "cancelled"), ("time_now", true, "cancelled")]
+    {
+        let what = format!("{name} halted={halted}");
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        let at = ahead(&o, 0, 10_000);
+        o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+        let (_, due) = edge(&o, 0, at);
+        let captured = if name == "time_now" {
+            o.drive(due - 1);
+            let captured = close_inside(&o, name, true, halted);
+            o.advance_to(due);
+            captured
+        } else {
+            let captured = close_inside(&o, name, true, halted);
+            for _ in 0..200 {
+                if captured.lock().unwrap().is_some() {
+                    break;
+                }
+                o.pass_all();
+                o.advance_ns(100_000);
+            }
+            captured
+        };
+        o.pass_all();
+        let written = captured.lock().unwrap().take().unwrap_or_else(|| panic!("{what}: the hook ran"));
+        let end: Vec<_> = written.0.iter().filter(|row| row["row"] == "end").collect();
+        assert_eq!(end.len(), 1, "{what}: {:?}", written.0);
+        assert_eq!((end[0]["cause"].as_str(), end[0]["radiated"].as_bool()), (Some(cause), Some(false)), "{what}: {:?}", end[0]);
+        assert!(written.0.iter().all(|row| row["row"] != "issue") && written.1.is_empty(), "{what}: no issue row and no record: {:?}", written.0);
+        o.pass_all();
+        finish(&mut o);
+        assert_eq!(snap(&o), written, "{what}: the owner's own end wrote nothing after the close");
+    }
+}
+
+/// A two-port rig with its repeat booked at its floor; the owner has not passed since. Returns the rig, the head's start tick and the nominal span of one command.
+fn two_port_booked() -> (Own, i64, i64) {
+    let mut o = own(small(380_000_000), &[2], &[LEN]);
+    let f = o.floor(0, LEN);
+    o.book(1, 0, LEN, f.floor.k, LatePolicy::DropAndFlag);
+    let (start, due) = edge(&o, 0, f.floor.k);
+    o.drive(due - 1);
+    let num = replay::periods_per_command(LEN as u64, rate_of(&o, 0)) * LEN as u64;
+    o.advance_to(due);
+    let span = num as i64 * o.clocks[0].n;
+    (o, start, span)
+}
+
+#[test]
+fn q10d_05_a_detached_partial_issue_on_two_ports() {
+    use std::sync::Mutex;
+    let lease_plays = |spy: &ReplaySpy| spy.lines_of("replay_play").iter().filter(|line| line.contains("eob=false")).count();
+    let ends = |snap: &Snap| snap.0.iter().filter(|row| row["row"] == "end").cloned().collect::<Vec<_>>();
+    let issues = |snap: &Snap| snap.0.iter().filter(|row| row["row"] == "issue").map(|row| row["port"].as_u64().unwrap()).collect::<Vec<_>>();
+    // (a) At port 1's head time read: port 0 was handed its head and port 1 nothing: the issue row of port 0 (the owner had not written it yet), both end rows, no record.
+    {
+        let (mut o, start, span) = two_port_booked();
+        let spy = o.spy.clone();
+        let captured: Arc<Mutex<Option<Snap>>> = Arc::default();
+        let (core, cap) = (o.core.clone(), captured.clone());
+        o.spy.on_call_after("time_now", 3, move || {
+            assert_eq!(lease_plays(&spy), 1, "port 0's head was handed over and port 1's has not been");
+            core.device_lost(None, "test: the device was lost");
+            close(&core, 0, 0, By::Stop { lost: true, halted: false });
+            let rec = lock(&core.rec);
+            *cap.lock().unwrap() = Some((rec.replay.to_vec(), rec.bursts.to_vec(), rec.stats.get("tx_bursts").copied().unwrap_or(0), rec.stats.get("tx_samples").copied().unwrap_or(0)));
+        });
+        o.pass_all();
+        let written = captured.lock().unwrap().take().expect("the hook ran");
+        assert_eq!(issues(&written), [0], "(a) the issue row of the port that was handed a command, once: {:?}", written.0);
+        let end = ends(&written);
+        assert_eq!(
+            end.iter().map(|row| (row["port"].as_u64(), row["radiated"].as_bool(), row["cause"].as_str())).collect::<Vec<_>>(),
+            [(Some(0), Some(true), Some("lost")), (Some(1), Some(false), Some("lost"))],
+            "(a) {end:?}"
+        );
+        assert_eq!(end[0]["end_tick"].as_i64(), Some(start + span), "(a) port 0 counts to the end of its head");
+        assert!(written.1.is_empty(), "(a) a partial issue makes no record: {:?}", written.1);
+        o.pass_all();
+        assert_eq!(snap(&o), written, "(a) the owner's own end wrote nothing after the close");
+    }
+    // (b) Inside port 1's admitted head play: both ports radiated; the record counts the one command, not one per port.
+    {
+        let (mut o, start, span) = two_port_booked();
+        let spy = o.spy.clone();
+        let captured: Arc<Mutex<Option<Snap>>> = Arc::default();
+        let (core, cap) = (o.core.clone(), captured.clone());
+        o.spy.lose_after("replay_play", 1);
+        o.spy.on_call_after("replay_play", 1, move || {
+            assert_eq!(lease_plays(&spy), 2, "port 1's head is the call");
+            core.device_lost(None, "test: the device was lost");
+            close(&core, 0, 0, By::Stop { lost: true, halted: false });
+            let rec = lock(&core.rec);
+            *cap.lock().unwrap() = Some((rec.replay.to_vec(), rec.bursts.to_vec(), rec.stats.get("tx_bursts").copied().unwrap_or(0), rec.stats.get("tx_samples").copied().unwrap_or(0)));
+        });
+        o.pass_all();
+        let written = captured.lock().unwrap().take().expect("the hook ran");
+        assert_eq!(issues(&written), [0, 1], "(b) {:?}", written.0);
+        let end = ends(&written);
+        assert!(end.iter().all(|row| row["radiated"] == true && row["cause"] == "lost" && row["end_tick"].as_i64() == Some(start + span)), "(b) both ports count to the end of the head: {end:?}");
+        assert_eq!(
+            (written.1.len(), written.1.first().map(|record| record["samples"].as_i64())),
+            (1, Some(Some(span / o.clocks[0].n))),
+            "(b) the record counts one command's samples: {:?}",
+            written.1
+        );
+        o.pass_all();
+        assert_eq!(snap(&o), written, "(b) the owner's own end wrote nothing after the close");
+    }
+    // (c) The stop claims without a loss before port 1's head: the owner is refused the play, settles port 0 and refuses nothing.
+    {
+        let (mut o, start, span) = two_port_booked();
+        let captured = {
+            let spy = o.spy.clone();
+            let captured: Arc<Mutex<Option<Snap>>> = Arc::default();
+            let (core, cap) = (o.core.clone(), captured.clone());
+            o.spy.on_call_after("time_now", 3, move || {
+                assert_eq!(lease_plays(&spy), 1);
+                close(&core, 0, 0, By::Stop { lost: false, halted: false });
+                let rec = lock(&core.rec);
+                *cap.lock().unwrap() = Some((rec.replay.to_vec(), rec.bursts.to_vec(), rec.stats.get("tx_bursts").copied().unwrap_or(0), rec.stats.get("tx_samples").copied().unwrap_or(0)));
+            });
+            captured
+        };
+        o.pass_all();
+        let written = captured.lock().unwrap().take().expect("the hook ran");
+        let end = ends(&written);
+        assert_eq!(
+            end.iter().map(|row| (row["port"].as_u64(), row["radiated"].as_bool(), row["cause"].as_str())).collect::<Vec<_>>(),
+            [(Some(0), Some(true), Some("stop")), (Some(1), Some(false), Some("stop"))],
+            "(c) {end:?}"
+        );
+        assert_eq!((end[0]["end_tick"].as_i64(), issues(&written)), (Some(start + span), vec![0]), "(c)");
+        assert_eq!(o.phase(0), Phase::Settling, "(c) port 0 is settled");
+        settle_all(&mut o);
+        assert_eq!(o.phase(0), Phase::Idle, "(c)");
+        assert_eq!(snap(&o), written, "(c) the settlement wrote nothing");
+        assert_eq!((o.lease_plays().len(), stops_of(&o, 0) > 0, stops_of(&o, 1)), (1, true, 0), "(c) port 0's head was the only lease play; port 0 was STOPped, port 1 not");
+        assert!(o.events(kinds::COMMAND_REJECTED).is_empty() && o.rejected_rows().iter().all(|row| row["kind"] != "tx_burst"), "(c) the claim is no refusal: {:?}", o.rejected_rows());
+    }
+}
+
+/// The state is reached on two rigs. On one the device is lost and the owner passes; on the other it is lost, the stop closes first and the owner passes after. Both leave the same rows (the times apart, which the
+/// two rigs measure a tick apart); the second leaves them exactly as the close wrote them. Returns what the close wrote.
+fn two_ways(setup: impl Fn() -> Own) -> Snap {
+    let mut a = setup();
+    lose(&a);
+    a.pass_all();
+    finish(&mut a);
+    let mut b = setup();
+    lose(&b);
+    close(&b.core, 0, 0, By::Stop { lost: true, halted: false });
+    let written = snap(&b);
+    b.pass_all();
+    finish(&mut b);
+    assert_eq!(snap(&b), written, "the owner's passes and shutdown wrote nothing after the close");
+    assert_eq!(shape(&written), shape(&snap(&a)), "the close matches the in-time loss");
+    written
+}
+
+/// As `two_ways` for a stop without a loss: on one rig the owner settles by itself, on the other the stop closes in the state first and the owner settles after.
+fn two_ways_without_a_loss(setup: impl Fn() -> Own) -> Snap {
+    let mut a = setup();
+    settle_all_owner(&mut a, 0);
+    assert_eq!(a.phase(0), Phase::Idle);
+    finish(&mut a);
+    let mut b = setup();
+    close(&b.core, 0, 0, By::Stop { lost: false, halted: false });
+    let written = snap(&b);
+    settle_all_owner(&mut b, 0);
+    finish(&mut b);
+    assert_eq!(snap(&b), written, "the owner's settlement wrote nothing after the close");
+    assert_eq!(shape(&written), shape(&snap(&a)), "the close matches the owner's own end");
+    written
+}
+
+fn end_of(snap: &Snap, port: usize) -> serde_json::Value {
+    snap.0.iter().find(|row| row["row"] == "end" && row["port"] == port).cloned().expect("an end row")
+}
+
+#[test]
+fn q10d_06_a_detached_settlement_by_what_every_port_confirmed() {
+    // A chain that ran dry before the Stop (rp2b_m8): the UNDERFLOW read in the settlement is the port's confirmation.
+    let dry_in_settle = || {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        issued_floor(&mut o, LEN);
+        o.advance_ns(3_000_000_000);
+        o.spy.withhold_acks();
+        o.stop(2, 0);
+        o.pass_all();
+        o.pass_all();
+        assert!(matches!(o.owners[0].ports()[0].state, PortState::Closing { .. }), "{:?}", o.owners[0].ports()[0].state);
+        o
+    };
+    let written = two_ways(dry_in_settle);
+    assert_eq!(end_of(&written, 0)["end_kind"], "observed", "dry UNDERFLOW read in the settlement: {:?}", written.0);
+    // The repeat ended on the device's side (the chain ran dry in `running`, a refill was made before): `starved`, with the time from the last refill's return.
+    let starved_with = |withhold: bool| {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        issued_floor(&mut o, LEN);
+        let end0 = accepted(&o, 0)[0].end;
+        o.advance_to(end0);
+        o.pass_all();
+        let c3 = *accepted(&o, 0).last().unwrap();
+        if withhold {
+            o.spy.withhold_acks();
+        }
+        o.advance_to(c3.end + o.core.ticks(3_000_000_000));
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Settling, "{:?}", o.names());
+        o
+    };
+    let written = two_ways(|| starved_with(true));
+    assert_eq!(end_of(&written, 0)["end_kind"], "observed", "dry UNDERFLOW read in running: {:?}", written.0);
+    let written = two_ways_without_a_loss(|| starved_with(false));
+    let (end, o) = (end_of(&written, 0), starved_with(false));
+    let c3 = *accepted(&o, 0).last().unwrap();
+    let _ = o.fake.take_replay_unconfirmed();
+    assert_eq!((end["cause"].as_str(), end["end_kind"].as_str()), (Some("starved"), Some("observed")), "{end}");
+    assert_eq!(end["since_last_refill_ns"].as_i64(), Some(ns_of(&o, end["end_tick"].as_i64().unwrap() - c3.tick_after)), "from the last refill's return: {end}");
+    // The STOP's own UNDERFLOW (rp2b_k14): the port is closing.
+    let written = two_ways(|| closing_with_ack_withheld().0);
+    assert_eq!(end_of(&written, 0)["end_kind"], "observed", "{:?}", written.0);
+    // A Stop between the issue and `at`: nothing played yet, the ports are STOPped from `at`.
+    let before_at = || {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        issued_floor(&mut o, LEN);
+        o.stop(2, 0);
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Settling);
+        o
+    };
+    let written = two_ways(before_at);
+    assert_eq!((end_of(&written, 0)["cause"].as_str(), end_of(&written, 0)["end_kind"].as_str()), (Some("lost"), Some("expected")), "{:?}", written.0);
+    // Two ports, one never confirms its STOP: both are `expected` (rp2b_k19), the confirmed one included.
+    let unconfirmed = || {
+        let mut o = own(fault_config(vec![FakeFault::ReplayDramUnderflowNth(0, 1, std::time::Duration::from_millis(50))]), &[2], &[LEN]);
+        issued_floor(&mut o, LEN);
+        let c2 = accepted(&o, 0)[1];
+        o.spy.fail_always("replay_stop");
+        o.advance_to(c2.start + o.core.ticks(100_000_000));
+        o.pass_all();
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Settling, "{:?}", o.names());
+        o
+    };
+    let written = two_ways(unconfirmed);
+    assert!((0..2).all(|port| end_of(&written, port)["end_kind"] == "expected"), "{:?}", written.0);
+    // A late head the owner reads after a Stop (rp2b_k17): its error tick counts, and the record is counted from it.
+    let late = || {
+        let lead = own(small(380_000_000), &[1], &[LEN]).lead();
+        let mut o = own(late_config(lead), &[1], &[LEN]);
+        let start = issued_floor(&mut o, LEN);
+        o.advance_to(start + o.core.ticks(100_000));
+        o.spy.withhold_acks();
+        o.stop(2, 0);
+        o.pass_all();
+        o.pass_all();
+        assert_eq!(o.events(kinds::TIME_ERROR).len(), 1, "the late head was read in the settlement");
+        o
+    };
+    let written = two_ways(late);
+    assert!(end_of(&written, 0)["error_tick"].as_i64().is_some(), "{:?}", written.0);
+    let (error_tick, record) = (end_of(&written, 0)["error_tick"].as_i64().unwrap(), &written.1[0]);
+    let o = late();
+    assert_eq!(record["target"]["ticks"].as_i64(), Some(o.clocks[0].at_or_after(error_tick)), "counted from the error sample: {record}");
+    let _ = o.fake.take_replay_unconfirmed();
+}
+
+#[test]
+fn q10d_07_two_devices_each_stream_closes_once() {
+    // Stream 0 (device 0) is held in an admitted refill and closed by the stop; stream 1 (device 1) sees the loss. Each stream's rows come once, from its own device's block, and a close asked of the wrong block writes nothing.
+    let mut o = two_devices();
+    let at = o.floor(0, LEN).floor.k;
+    book_at_floor(&mut o, 1, 0, at);
+    book_at_floor(&mut o, 2, 1, at);
+    let (start, due) = edge(&o, 0, at);
+    o.drive(due + o.core.ticks(2 * IDLE_NS));
+    assert!(o.phase(0) == Phase::Issued && o.phase(1) == Phase::Issued);
+    let span = replay::periods_per_command(LEN as u64, rate_of(&o, 0)) as i64 * LEN as i64 * o.clocks[0].n;
+    // The devices' clocks differ by a few ticks: the refill is due on both a moment after the first command ends.
+    o.advance_to(start + span + o.core.ticks(100_000));
+    let gate = o.spies[0].stop_before("replay_play");
+    let mut owner0 = o.owners.remove(0);
+    let worker = std::thread::spawn(move || {
+        owner0.pass();
+        owner0
+    });
+    gate.wait();
+    // Stream 1's owner refills on its own device, then the loss reaches it.
+    o.pass_all();
+    lose(&o);
+    o.pass_all();
+    assert_eq!(o.phase(0), Phase::Lost, "stream 1's owner saw the loss");
+    let by_stream = |o: &Own, k: usize| replay_rows(o, "end").into_iter().filter(|row| row["stream"] == k).collect::<Vec<_>>();
+    assert_eq!(by_stream(&o, 1).len(), 1, "{:?}", replay_rows(&o, "end"));
+    assert!(by_stream(&o, 0).is_empty(), "stream 0's owner is in its call");
+    close(&o.core, 1, 0, By::Stop { lost: true, halted: false });
+    assert!(by_stream(&o, 0).is_empty(), "stream 0 has no slot in device 1's block");
+    close(&o.core, 1, 1, By::Stop { lost: true, halted: false });
+    assert_eq!(by_stream(&o, 1).len(), 1, "stream 1 wrote its own rows: nothing more");
+    close(&o.core, 0, 0, By::Stop { lost: true, halted: false });
+    let written = snap(&o);
+    assert_eq!((by_stream(&o, 0).len(), by_stream(&o, 1).len()), (1, 1), "{:?}", written.0);
+    for k in 0..2 {
+        let row = &by_stream(&o, k)[0];
+        assert_eq!((row["cause"].as_str(), row["end_tick"].as_i64()), (Some("lost"), Some(start + 3 * span)), "stream {k}: both streams count the refill handed to them to its nominal end: {row}");
+    }
+    assert_eq!(written.1.len(), 2, "a record per stream: {:?}", written.1);
+    gate.release();
+    o.owners.insert(0, worker.join().unwrap());
+    o.pass_all();
+    assert_eq!(snap(&o), written, "the owner that was in its call wrote nothing after");
+}
+
+#[test]
+fn q10d_08_no_slot_outside_an_active_booking() {
+    // The closing state exists from the instant the booking is begun (`self.active`), not from its removal from the list: nothing for the stop to write before.
+    // An idle owner.
+    let o = own(small(380_000_000), &[1], &[LEN]);
+    close(&o.core, 0, 0, By::Stop { lost: true, halted: false });
+    assert_eq!((claimed(&o, 0), snap(&o).0.len()), (None, 0), "an idle owner has no slot");
+    // A configure held in `apply` (the booking is out of the list, not begun): the loss and the close write nothing, and no slot is left behind.
+    {
+        use ezsdr_kernel::module_api::{Dispatched, UpdateClass};
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        let action =
+            Action::UpdateParameter { target: target_of(&o.core.id), key: Key::parse("radio.tx.c0.frequency_hz").unwrap(), value: Value::num(2.3e9).unwrap(), class: UpdateClass::Cold, at: None };
+        o.control.lock().unwrap().book(Dispatched::new(ActionId(10), action, Some(o.core.id.clone())));
+        let at = ahead(&o, 0, 10_000);
+        o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+        let gate = o.spy.stop_before("apply");
+        let mut owner = o.owners.remove(0);
+        let worker = std::thread::spawn(move || {
+            owner.pass();
+            owner
+        });
+        gate.wait();
+        lose(&o);
+        close(&o.core, 0, 0, By::Stop { lost: true, halted: false });
+        assert_eq!((claimed(&o, 0), snap(&o).0.len()), (None, 0), "no slot and no row for a booking held in apply");
+        gate.release();
+        o.owners.insert(0, worker.join().unwrap());
+    }
+    // A booking with no order (a host booking in a Replay owner's list): while an earlier repeat is live the booking waits in the list; the owner then reports it, begins nothing, and leaves no slot.
+    {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        issued_floor(&mut o, LEN);
+        o.stop(2, 0);
+        o.pass_all();
+        rebook(&mut o, 3, 0, LEN);
+        o.pass_all();
+        let held = lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.held.values_mut().map(|held| held.order = None).count();
+        assert_eq!(held, 1, "the second booking waits in the list: {:?}", o.rejected_rows());
+        settle_all(&mut o);
+        for _ in 0..3 {
+            o.pass_all();
+        }
+        assert_eq!(claimed(&o, 0), None, "no slot for a booking with no order");
+        assert_eq!(o.phase(0), Phase::Idle);
+    }
+    // A booking refused before it was begun (its radio is unusable): its rows are the owner's own, written directly, and the stop finds no slot.
+    {
+        let mut o = own(small(380_000_000), &[1, 1], &[LEN]);
+        let at = issued_floor(&mut o, LEN);
+        o.advance_to(at + 3 * o.core.ticks(1_000_000));
+        o.spy.withhold_acks();
+        o.stop(2, 0);
+        let w = super::stop_window(&o.core, &o.core.description.replay.unwrap(), o.clocks[0].n);
+        let until = o.dev() + w + o.core.ticks(2 * IDLE_NS);
+        while o.dev() < until {
+            o.pass_all();
+            o.advance_ns(200_000);
+        }
+        o.pass_all();
+        assert_eq!(o.owners[0].ports()[0].state, PortState::Unusable);
+        let start = ahead(&o, 1, 10_000);
+        o.book(3, 1, LEN, start, LatePolicy::DropAndFlag);
+        o.pass_all();
+        let before = replay_rows(&o, "end").iter().filter(|row| row["stream"] == 1).count();
+        assert_eq!(before, 1, "the refused booking's end row: {:?}", replay_rows(&o, "end"));
+        assert_eq!(claimed(&o, 1), None, "a refusal before the booking was begun leaves no slot");
+        let rows = snap(&o);
+        close(&o.core, 0, 1, By::Stop { lost: true, halted: false });
+        assert_eq!(snap(&o), rows, "the stop writes nothing for it");
+        let _ = o.fake.take_replay_unconfirmed();
+    }
+}
+
+#[test]
+fn q10d_10_no_block_lock_across_any_device_call() {
+    // UR-29a: a slot section, the mark of D2a included, makes no device call and holds nothing across one. Every call of the spy finds the block's lock free, through the whole scenario and through a close inside an admitted
+    // call.
+    let check = |o: &Own| {
+        let core = Arc::downgrade(&o.core);
+        o.spy.on_each_call(move |name| {
+            let core = core.upgrade().expect("the rig");
+            assert!(!matches!(core.replay_block(0).try_lock(), Err(std::sync::TryLockError::WouldBlock)), "the block's lock is held at the entry of {name}");
+        });
+    };
+    let sweep = Sweep { ports: 2, n: 200, len: LEN };
+    let mut o = sweep.rig();
+    check(&o);
+    run_scenario(&mut o, sweep);
+    finish(&mut o);
+    assert!(!replay_rows(&o, "end").is_empty());
+    let (mut o, _start, _num, _span) = due_refill();
+    check(&o);
+    let cap = close_inside(&o, "replay_play", true, false);
+    o.spy.lose_after("replay_play", 0);
+    o.pass_all();
+    assert!(cap.lock().unwrap().is_some());
+}
+
+#[test]
+fn q10d_11_a_close_between_bookings_writes_nothing() {
+    // Booking 1 ended by its owner: its slot is gone, so a close finds nothing to write. Booking 2, detached in its upload, is written by the close: its `radiated: false` rows only.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    issued_floor(&mut o, LEN);
+    stop_and_settle(&mut o, 0);
+    let first = snap(&o);
+    assert_eq!((claimed(&o, 0), first.0.iter().filter(|row| row["row"] == "end").count(), first.1.len()), (None, 1, 1), "{:?}", first.0);
+    close(&o.core, 0, 0, By::Stop { lost: false, halted: false });
+    assert_eq!((snap(&o), claimed(&o, 0)), (first.clone(), None), "the close between the bookings wrote nothing and left no tombstone");
+    rebook(&mut o, 2, 0, LEN);
+    o.pass_all();
+    assert_eq!(o.phase(0), Phase::Uploading);
+    lose(&o);
+    close(&o.core, 0, 0, By::Stop { lost: true, halted: false });
+    let written = snap(&o);
+    let end: Vec<_> = written.0.iter().filter(|row| row["row"] == "end").collect();
+    assert_eq!(end.len(), 2, "{:?}", written.0);
+    assert_eq!((end[1]["cause"].as_str(), end[1]["radiated"].as_bool()), (Some("lost"), Some(false)), "{end:?}");
+    assert_eq!((written.0.iter().filter(|row| row["row"] == "issue").count(), written.1.len()), (1, 1), "booking 2 has no issue row and no record");
+    o.pass_all();
+    assert_eq!(snap(&o), written, "the owner's own end wrote nothing after the close");
+}
+
+// ---------------------------------------------------------------- 8c-3 Q10 3b: `Provider::stop` closes what an owner left unwritten
+
+use super::super::{JoinPoint, Running};
+use ezsdr_kernel::module_api::{Provider as _, StopMode};
+
+/// Stream 0's owner (taken from the rig) runs `body` on a thread named `uhd-tx-s0`, as `Provider::start` runs it; the channel says the body returned. The radio's `to_tx` are the owners' own command queues.
+fn spawn_owner(o: &mut Own, body: impl FnOnce(ReplayTx) + Send + 'static) -> std::sync::mpsc::Receiver<()> {
+    spawn_owner_of(o, 0, body)
+}
+
+/// As `spawn_owner` for the owner at index `k` of the rig's owners (the thread is `uhd-tx-s<k>` while every earlier owner is still in the rig).
+fn spawn_owner_of(o: &mut Own, k: usize, body: impl FnOnce(ReplayTx) + Send + 'static) -> std::sync::mpsc::Receiver<()> {
+    let owner = o.owners.remove(k);
+    o.radio.running = Some(Running { to_tx: o._cmds.clone(), to_rx: Vec::new(), threads: Vec::new() });
+    let (done, ended) = channel();
+    let core = o.core.clone();
+    o.radio
+        .spawn(&core, format!("uhd-tx-s{k}"), move || {
+            body(owner);
+            let _ = done.send(());
+        })
+        .unwrap();
+    ended
+}
+
+/// A receive owner that does nothing but end at its `Shutdown`, so that the receive stage has a thread and `JoinPoint::Begun` fires for it. It is a participant of the manual clock while it waits, so a test starts it
+/// only where no other thread needs the clock before the stop sends the `Shutdown`.
+fn spawn_rx_dummy(o: &mut Own) {
+    let (to_rx, commands) = channel::<super::super::rx::RxCmd>();
+    o.radio.running.as_mut().unwrap().to_rx = vec![to_rx];
+    let core = o.core.clone();
+    o.radio
+        .spawn(&core, "uhd-rx-s0".to_owned(), move || {
+            let _ = commands.recv();
+        })
+        .unwrap();
+}
+
+/// The join stages' clock is the test's: it moves only while the transmit stage polls a thread that has not ended, so a held owner is left detached and a finished one never expires. `hook` sees every point.
+fn join_seam(o: &mut Own, hook: impl Fn(&JoinPoint<'_>) + Send + Sync + 'static) {
+    let (base, offset) = (std::time::Instant::now(), Arc::new(std::sync::atomic::AtomicU64::new(0)));
+    let read = offset.clone();
+    o.radio.join_seam.now = Some(Arc::new(move || base + Wall::from_nanos(read.load(std::sync::atomic::Ordering::SeqCst))));
+    o.radio.join_seam.at = Some(Arc::new(move |point| {
+        if let JoinPoint::Polled { names, .. } = point
+            && names.first().is_some_and(|name| name.starts_with("uhd-tx-"))
+        {
+            offset.fetch_add(250_000_000, std::sync::atomic::Ordering::SeqCst);
+        }
+        hook(point);
+    }));
+}
+
+/// Waits for the owner thread to end (its end signal, or the channel dropped by a body that panicked) on the manual host clock: the test thread drives it, so the owner's idle waits and its shutdown's bound pass only while this thread waits on the clock too.
+fn wait_on(host: &crate::host::HostClock, ended: &std::sync::mpsc::Receiver<()>) -> bool {
+    (0..30_000).any(|_| {
+        host.sleep(Wall::from_millis(1));
+        !matches!(ended.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
+    })
+}
+
+fn wait_ended(o: &Own, ended: &std::sync::mpsc::Receiver<()>) -> bool {
+    wait_on(&o.fake.host(), ended)
+}
+
+/// What the spy's log says port 0 was handed: the nominal end of its last lease command (the head is timed, each continuation follows the one before) and the samples of all of them (independent of the closing slot).
+fn handed_port0(o: &Own) -> (i64, i64) {
+    let leases: Vec<_> = spy_leases(o).into_iter().filter(|lease| lease.0 == 0).collect();
+    let samples = leases.iter().map(|lease| lease.1 as i64).sum::<i64>();
+    (leases[0].2.expect("the head is timed") + samples * o.clocks[0].n, samples)
+}
+
+/// The `replay` section the Manifest will carry.
+fn replay_section(o: &Own) -> Vec<serde_json::Value> {
+    let name = ezsdr_kernel::spec::Namespace::parse("ezsdr.radio.uhd.replay").unwrap();
+    o.radio.instance.sections.get(&name).and_then(|rows| rows.as_array()).cloned().unwrap_or_default()
+}
+
+#[test]
+fn q10d_09_provider_stop_closes_an_unwritten_owner() {
+    // (i) The device is lost while the owner is inside `time_now` (admitted) and the tx stage leaves it detached: `stop` writes the one `end` row and the record, and nothing changes when the owner wakes.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    issued_floor(&mut o, LEN);
+    let gate = o.spy.stop_before("time_now");
+    let ended = spawn_owner(&mut o, ReplayTx::run);
+    gate.wait();
+    let (end_tick, samples) = handed_port0(&o);
+    lose(&o);
+    join_seam(&mut o, |_| {});
+    o.radio.stop(StopMode::Orderly).unwrap();
+    assert!(o.radio.detached.contains("uhd-tx-s0"), "the owner was left detached");
+    o.radio.cleanup();
+    let written = snap(&o);
+    assert_closed("stop's sweep", &written, "lost", end_tick, samples);
+    assert_eq!(replay_section(&o).iter().filter(|row| row["row"] == "end").count(), 1, "the section carries the end row once: {:?}", replay_section(&o));
+    assert_eq!(replay_section(&o), written.0, "the section is the live rows");
+    gate.release();
+    assert!(wait_ended(&o, &ended), "the detached owner ended");
+    assert_eq!(snap(&o), written, "the woken owner wrote nothing");
+    assert_eq!(replay_section(&o), written.0, "and the sections are as they were");
+}
+
+/// Stops the rig's radio with `at_rx_stage` run when the receive stage begins (the transmit owners are joined or detached by then; the stop's sweep has not run). Needs a receive thread (`spawn_rx_dummy`) when it is to fire.
+fn stop_with(o: &mut Own, at_rx_stage: impl Fn() + Send + Sync + 'static) {
+    join_seam(o, move |point| {
+        if let JoinPoint::Begun { names, .. } = point
+            && names.first().is_some_and(|name| name.starts_with("uhd-rx-"))
+        {
+            at_rx_stage();
+        }
+    });
+    o.radio.stop(StopMode::Orderly).unwrap();
+}
+
+/// A one-port repeat issued at its floor and its owner held inside `time_now` on a thread of its own: the gate, the owner's end signal, and what the spy says was handed (nominal end, samples).
+fn held_issued_owner(o: &mut Own) -> (super::super::test_support::Gate, std::sync::mpsc::Receiver<()>, (i64, i64)) {
+    issued_floor(o, LEN);
+    let gate = o.spy.stop_before("time_now");
+    let ended = spawn_owner(o, ReplayTx::run);
+    gate.wait();
+    let handed = handed_port0(o);
+    (gate, ended, handed)
+}
+
+#[test]
+fn q10d_09_provider_stop_closes_an_unwritten_owner_ii_to_iv() {
+    use std::sync::Mutex;
+    // (ii) The owner wakes while the receive stage begins (`Begun`, before the receive join and the sweep): it writes its own end rows and record, the stop writes none, and the owner's rows are the ones the Manifest carries.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let (gate, ended, (end_tick, samples)) = held_issued_owner(&mut o);
+    spawn_rx_dummy(&mut o);
+    lose(&o);
+    let at_hook: Arc<Mutex<Option<Snap>>> = Arc::default();
+    let (core, host, hook_snap) = (o.core.clone(), o.fake.host(), at_hook.clone());
+    let held = Mutex::new(Some((gate, ended)));
+    let before: Arc<Mutex<Option<Snap>>> = Arc::default();
+    let before_hook = before.clone();
+    stop_with(&mut o, move || {
+        let rec = lock(&core.rec);
+        *before_hook.lock().unwrap() = Some((rec.replay.to_vec(), rec.bursts.to_vec(), 0, 0));
+        drop(rec);
+        let (gate, ended) = held.lock().unwrap().take().unwrap();
+        gate.release();
+        assert!(wait_on(&host, &ended), "the owner ended");
+        let rec = lock(&core.rec);
+        *hook_snap.lock().unwrap() = Some((rec.replay.to_vec(), rec.bursts.to_vec(), rec.stats.get("tx_bursts").copied().unwrap_or(0), rec.stats.get("tx_samples").copied().unwrap_or(0)));
+    });
+    let before = before.lock().unwrap().take().expect("the hook ran");
+    assert!(before.0.iter().all(|row| row["row"] != "end") && before.1.is_empty(), "no end row before the owner woke: {:?}", before.0);
+    let by_owner = at_hook.lock().unwrap().take().unwrap();
+    assert_closed("the owner's own end", &by_owner, "lost", end_tick, samples);
+    o.radio.cleanup();
+    assert_eq!(snap(&o), by_owner, "the stop wrote nothing after the owner's rows");
+    assert_eq!(replay_section(&o), by_owner.0, "the Manifest carries the owner's rows");
+
+    // (iii) No loss and the owner wedged: the shutdown's rule, cause `stop`, an expected end at the last command's end, the record; the owner's wake changes nothing.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let (gate, ended, (end_tick, samples)) = held_issued_owner(&mut o);
+    stop_with(&mut o, || {});
+    assert!(o.radio.detached.contains("uhd-tx-s0"));
+    let written = snap(&o);
+    assert_closed("a wedged owner, no loss", &written, "stop", end_tick, samples);
+    gate.release();
+    assert!(wait_ended(&o, &ended), "the detached owner ended");
+    assert_eq!(snap(&o), written, "the woken owner wrote nothing");
+    o.radio.cleanup();
+    assert_eq!(replay_section(&o), written.0);
+
+    // (iv) An owner whose body panicked and was joined: the panic published the loss, its slot is still open, the stop writes it as `lost`.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    issued_floor(&mut o, LEN);
+    let (end_tick, samples) = handed_port0(&o);
+    let ended = spawn_owner(&mut o, |mut owner| {
+        owner.pass();
+        panic!("test: the owner's body panics");
+    });
+    // The stop's transmit stage joins the thread, whose handler publishes the loss before it ends.
+    o.radio.stop(StopMode::Orderly).unwrap();
+    assert!(ended.try_recv().is_err() && o.radio.detached.is_empty(), "the panicked owner was joined");
+    assert!(o.core.is_lost(), "the panic published the loss");
+    assert_closed("a panicked owner", &snap(&o), "lost", end_tick, samples);
+    o.radio.cleanup();
+    assert_eq!(replay_section(&o), snap(&o).0);
+}
+
+#[test]
+fn q10d_04b_the_stop_s_sweep_keeps_a_halt_received_before_the_loss() {
+    // A booking begun and not issued, its owner detached inside a call of its upload (the first send, the check of what landed) or of the issue edge (the time read, Held): a user Stop queued before the loss and unread
+    // makes the stop write `cancelled`; without it the rows say `lost`. Both: `radiated: false`, no `issue` row and no record, and nothing changes when the owner wakes (UR-26, D4).
+    for (name, halted, cause) in [
+        ("replay_send", false, "lost"),
+        ("replay_send", true, "cancelled"),
+        ("replay_fullness", false, "lost"),
+        ("replay_fullness", true, "cancelled"),
+        ("time_now", false, "lost"),
+        ("time_now", true, "cancelled"),
+    ] {
+        let what = format!("{name} halted={halted}");
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        let at = ahead(&o, 0, 10_000);
+        o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+        if name == "time_now" {
+            // The upload is done and the booking is held; the owner is inside the time read at the issue edge.
+            let (_, due) = edge(&o, 0, at);
+            o.drive(due - 1);
+            assert_eq!(o.phase(0), Phase::Held, "{what}");
+            o.advance_to(due);
+        }
+        let gate = o.spy.stop_before(name);
+        let ended = spawn_owner(&mut o, ReplayTx::run);
+        gate.wait_on_clock(&o.fake.host());
+        if halted {
+            o.stop(2, 0);
+        }
+        assert_eq!(lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).book.list.halted(), halted, "{what}: the Stop is queued and unread");
+        lose(&o);
+        stop_with(&mut o, || {});
+        assert!(o.radio.detached.contains("uhd-tx-s0"), "{what}");
+        let written = snap(&o);
+        let end: Vec<_> = written.0.iter().filter(|row| row["row"] == "end").collect();
+        assert_eq!(end.len(), 1, "{what}: {:?}", written.0);
+        assert_eq!((end[0]["cause"].as_str(), end[0]["radiated"].as_bool()), (Some(cause), Some(false)), "{what}: {:?}", end[0]);
+        assert!(written.0.iter().all(|row| row["row"] != "issue") && written.1.is_empty(), "{what}: no issue row and no record: {:?}", written.0);
+        gate.release();
+        assert!(wait_ended(&o, &ended), "{what}: the detached owner ended");
+        assert_eq!(snap(&o), written, "{what}: the woken owner wrote nothing");
+        o.radio.cleanup();
+    }
+}
+
+#[test]
+fn q10d_07b_two_devices_the_stop_s_sweep_closes_only_the_stream_the_owner_left() {
+    // Stream 1's owner is detached inside an admitted refill on device 1; stream 0's owner saw the loss in time on device 0. The sweep writes stream 1's rows once, from its own block (a close on device 0 would find
+    // nothing), and adds nothing for stream 0.
+    let mut o = two_devices();
+    let at = o.floor(0, LEN).floor.k;
+    book_at_floor(&mut o, 1, 0, at);
+    book_at_floor(&mut o, 2, 1, at);
+    let (start, due) = edge(&o, 0, at);
+    o.drive(due + o.core.ticks(2 * IDLE_NS));
+    assert!(o.phase(0) == Phase::Issued && o.phase(1) == Phase::Issued);
+    let span = replay::periods_per_command(LEN as u64, rate_of(&o, 0)) as i64 * LEN as i64 * o.clocks[0].n;
+    o.advance_to(start + span + o.core.ticks(100_000));
+    let gate = o.spies[1].stop_before("replay_play");
+    let ended = spawn_owner_of(&mut o, 1, ReplayTx::run);
+    gate.wait();
+    // Stream 0's owner (the one left in the rig) refills on device 0, then sees the loss.
+    o.owners[0].pass();
+    lose(&o);
+    o.owners[0].pass();
+    assert_eq!(o.owners[0].phase(), Phase::Lost, "stream 0's owner saw the loss");
+    let by_stream = |o: &Own, k: usize| replay_rows(o, "end").into_iter().filter(|row| row["stream"] == k).collect::<Vec<_>>();
+    let own_rows = by_stream(&o, 0);
+    assert!(own_rows.len() == 1 && by_stream(&o, 1).is_empty(), "{:?}", replay_rows(&o, "end"));
+    stop_with(&mut o, || {});
+    assert!(o.radio.detached.contains("uhd-tx-s1"));
+    let written = snap(&o);
+    assert_eq!(by_stream(&o, 0), own_rows, "stream 0's row is its owner's, once");
+    let one = by_stream(&o, 1);
+    assert_eq!(one.len(), 1, "{:?}", written.0);
+    assert_eq!((one[0]["cause"].as_str(), one[0]["end_tick"].as_i64()), (Some("lost"), Some(start + 3 * span)), "the refill handed to the held owner counts to its nominal end: {}", one[0]);
+    assert_eq!(written.1.len(), 2, "a record per stream: {:?}", written.1);
+    gate.release();
+    assert!(wait_ended(&o, &ended), "the detached owner ended");
+    assert_eq!(snap(&o), written, "the owner that was in its call wrote nothing after");
+    o.radio.cleanup();
+}
+
+#[test]
+fn q10d_14_an_owner_detached_in_apply_begins_nothing_after_the_sweep() {
+    // The owner is inside the configure of its booking (out of the list, no slot yet) when the stop sweeps. The sweep marks the block, so when `apply` answers (Ok, or a refusal that is not a loss) the owner inserts no slot,
+    // writes no row, rejects nothing, hands the device no upload and leaves the booking in the list for the shutdown (UR-26).
+    use ezsdr_kernel::module_api::{Dispatched, UpdateClass};
+    for fail in [false, true] {
+        let what = if fail { "a refused configure" } else { "a configure that went through" };
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        let action =
+            Action::UpdateParameter { target: target_of(&o.core.id), key: Key::parse("radio.tx.c0.frequency_hz").unwrap(), value: Value::num(2.3e9).unwrap(), class: UpdateClass::Cold, at: None };
+        o.control.lock().unwrap().book(Dispatched::new(ActionId(10), action, Some(o.core.id.clone())));
+        let at = ahead(&o, 0, 10_000);
+        o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+        if fail {
+            o.spy.fail_after("apply", 0);
+        }
+        let gate = o.spy.stop_before("apply");
+        // One pass, no shutdown: the shutdown would read the halt and cancel the booking the list still holds (UR-26), which hides where the owner left it.
+        let ended = spawn_owner(&mut o, |mut owner| {
+            owner.pass();
+        });
+        gate.wait();
+        stop_with(&mut o, || {});
+        assert!(o.radio.detached.contains("uhd-tx-s0"));
+        assert_eq!((claimed(&o, 0), snap(&o).0.len()), (None, 0), "{what}: no slot and no row for a booking held in apply");
+        let uploads = (o.spy.count("replay_send"), o.spy.count("replay_play"), o.spy.count("replay_fullness"));
+        gate.release();
+        assert!(wait_ended(&o, &ended), "the detached owner ended");
+        assert_eq!((claimed(&o, 0), snap(&o).0.len()), (None, 0), "{what}: apply answered: still no slot, no row");
+        assert_eq!((o.spy.count("replay_send"), o.spy.count("replay_play"), o.spy.count("replay_fullness")), uploads, "{what}: no upload and no play after the sweep");
+        assert!(lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).book.list.held.len() == 1, "{what}: the booking is still in the list");
+        assert!(o.rejected_rows().iter().all(|row| row["kind"] != "tx_burst") && o.events(kinds::COMMAND_REJECTED).is_empty(), "{what}: nothing is rejected: {:?}", o.rejected_rows());
+        o.radio.cleanup();
+    }
+}
+
+#[test]
+fn q10d_15_a_detached_two_channel_configure_finishes_and_begins_nothing_after_the_sweep() {
+    // The owner is inside channel 0's `apply` of its booking's configure when the stop sweeps (a thread left detached, no loss). Work already admitted completes (UR-16): channel 1's `apply` goes on to the device after the
+    // sweep, and the owner is not told the device is lost. It then finds the block swept: no slot, no closing row, no burst record, no upload, play or fullness call, and the booking stays in the list for the shutdown (UR-26).
+    use ezsdr_kernel::module_api::{Dispatched, UpdateClass};
+    let mut o = own(small(380_000_000), &[2], &[LEN]);
+    for (id, c) in [(10, 0), (11, 1)] {
+        let action = Action::UpdateParameter {
+            target: target_of(&o.core.id),
+            key: Key::parse(&format!("radio.tx.c{c}.frequency_hz")).unwrap(),
+            value: Value::num(2.3e9).unwrap(),
+            class: UpdateClass::Cold,
+            at: None,
+        };
+        o.control.lock().unwrap().book(Dispatched::new(ActionId(id), action, Some(o.core.id.clone())));
+    }
+    let at = ahead(&o, 0, 10_000);
+    o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+    let gate = o.spy.stop_before("apply");
+    // One pass, no shutdown: the shutdown would read the stop's halt and cancel the booking the list still holds.
+    let ended = spawn_owner(&mut o, |mut owner| {
+        owner.pass();
+    });
+    gate.wait();
+    assert_eq!(o.spy.count("apply"), 1, "the owner is inside channel 0's apply");
+    stop_with(&mut o, || {});
+    assert!(o.radio.detached.contains("uhd-tx-s0"));
+    let calls = |o: &Own| ["replay_send", "replay_play", "replay_fullness"].map(|name| o.spy.count(name));
+    let before = calls(&o);
+    gate.release();
+    assert!(wait_ended(&o, &ended), "the detached owner ended");
+    assert_eq!(o.spy.count("apply"), 2, "channel 1's apply, admitted work, completed");
+    assert_eq!(calls(&o), before, "no upload, play or fullness call after the sweep");
+    assert!(!o.core.is_lost() && lost_events(&o) == 0, "the device is not reported lost");
+    assert_eq!((claimed(&o, 0), snap(&o).0.len(), snap(&o).1.len()), (None, 0, 0), "no slot and no closing row");
+    assert_eq!(lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).book.list.held.len(), 1, "the booking is still in the list");
+    // A booking cancelled before it was begun after the sweep (no slot) writes no row either.
+    super::closing::cancelled(&o.core, 0, 0, std::iter::once(0), super::tx::Cause::Cancelled);
+    assert_eq!(snap(&o).0.len(), 0, "a swept block takes no direct cancellation row");
+    o.radio.cleanup();
+}
+
+#[test]
+fn q10d_16_a_halt_the_owner_read_before_the_stop_keeps_its_precedence() {
+    // The owner pops a user Stop at the loss (`drain_lost`) and is preempted before it writes its cancellation (the `halt_read` probe): the stop's peek finds no halt, but the slot noted it, so the rows say `cancelled`.
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let at = ahead(&o, 0, 10_000);
+    o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
+    for _ in 0..200 {
+        if matches!(o.phase(0), Phase::Uploading) {
+            break;
+        }
+        o.pass_all();
+        o.advance_ns(100_000);
+    }
+    assert_eq!(o.phase(0), Phase::Uploading);
+    o.stop(2, 0);
+    lose(&o);
+    let core = o.core.clone();
+    super::super::test_support::probe(&o.core, "halt_read", move |_| {
+        assert!(!lock(&core.streams).stream(stream_key(Dir::Tx, 0)).book.list.halted(), "the halt is read");
+        super::closing::sweep(&core);
+    });
+    o.pass_all();
+    let written = snap(&o);
+    let end: Vec<_> = written.0.iter().filter(|row| row["row"] == "end").collect();
+    assert_eq!(end.len(), 1, "{:?}", written.0);
+    assert_eq!((end[0]["cause"].as_str(), end[0]["radiated"].as_bool()), (Some("cancelled"), Some(false)), "{:?}", end[0]);
 }

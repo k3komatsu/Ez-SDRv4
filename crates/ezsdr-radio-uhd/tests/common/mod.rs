@@ -158,6 +158,10 @@ pub fn parse_selector(text: &str) -> Result<Json, String> {
     if object.contains_key("rx") != object.contains_key("tx") {
         return Err("EZSDR_MEASUREMENT_SELECTOR must give both `rx` and `tx`, or neither".to_owned());
     }
+    // A layout that is not a list would be ignored by `effective_layout` (the device's own layout instead): refused here (Neon 8c-3 m2).
+    if let Some(key) = ["rx", "tx"].into_iter().find(|key| object.get(*key).is_some_and(|value| !value.is_array())) {
+        return Err(format!("EZSDR_MEASUREMENT_SELECTOR's `{key}` must be a list of layout entries"));
+    }
     Ok(value)
 }
 

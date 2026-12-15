@@ -50971,8 +50971,8 @@
   "id": "RP2B-175",
   "name": "8c-2b-3b fix: the repeat's first drain and tick are not recorded",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "active.since = (drain, before);",
-  "new": "active.since = (0, i64::MIN);",
+  "old": ".since = (drain, before);",
+  "new": ".since = (0, i64::MIN);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_r2_"
@@ -51080,7 +51080,7 @@
  {
   "id": "RP2B-188",
   "name": "8c-2b-4: a cancelled booking says it radiated",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
   "old": "\"cause\": cause.as_str(), \"radiated\": false",
   "new": "\"cause\": cause.as_str(), \"radiated\": true",
   "crate": "ezsdr-radio-uhd",
@@ -51170,7 +51170,7 @@
  {
   "id": "RP2B-197",
   "name": "8c-2b-4: a late repeat's record counts from `at`, not from its error sample",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
   "old": "let late_start = late;",
   "new": "let late_start: Option<i64> = None;",
   "crate": "ezsdr-radio-uhd",
@@ -51181,8 +51181,8 @@
   "id": "RP2B-198",
   "name": "8c-2b-4: the last refill's return is not recorded",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.ports[i].refilled_after = Some(after);",
-  "new": "self.ports[i].refilled_after = None;",
+  "old": "slot.ports[i].refilled_after = Some(after)",
+  "new": "slot.ports[i].refilled_after = None",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_s10b_"
@@ -51260,8 +51260,8 @@
  {
   "id": "RP2B-208",
   "name": "8c-2b-4 fix: a late repeat's record does not name the requested start",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "open.requested_target = open.requested_target.or(Some(active.held.target));",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "open.requested_target = open.requested_target.or(Some(self.target));",
   "new": "open.requested_target = open.requested_target;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -51270,7 +51270,7 @@
  {
   "id": "RP2B-209",
   "name": "8c-2b-4 fix: a stopped repeat leaves no record",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
   "old": "if opened {",
   "new": "if false {",
   "crate": "ezsdr-radio-uhd",
@@ -51280,8 +51280,8 @@
  {
   "id": "RP2B-210",
   "name": "8c-2b-4 fix: a cancelled partial issue leaves a burst record",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "if cause == Cause::Cancelled || partial || self.settle.as_ref().is_some_and(|settle| settle.cause == Cause::Cancelled) {",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "if cause == Cause::Cancelled || partial || self.settle.is_some_and(|(settle, ..)| settle == Cause::Cancelled) {",
   "new": "if false {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -51320,8 +51320,8 @@
  {
   "id": "RP2B-214",
   "name": "8c-2b-4 fix 2: the observed end needs no confirmation",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "let confirmed = !radiating.is_empty() && radiating.iter().all(|rec| rec.ended_at.is_some());",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "let confirmed = !radiating.is_empty() && radiating.iter().all(|&i| self.ports[i].ended_at.is_some());",
   "new": "let confirmed = true;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -51330,7 +51330,7 @@
  {
   "id": "RP2B-215",
   "name": "8c-2b-4 fix 2: a port's row says observed whatever the other ports did",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
   "old": "match rec.ended_at.filter(|_| confirmed) {",
   "new": "match rec.ended_at {",
   "crate": "ezsdr-radio-uhd",
@@ -51380,7 +51380,7 @@
  {
   "id": "RP2B-220",
   "name": "8c-2b-4 fix 2: the record's lateness has no applied start",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
   "old": "late_start.zip(clock.try_instant(at_k))",
   "new": "late_start.zip(None::<i64>)",
   "crate": "ezsdr-radio-uhd",
@@ -51390,9 +51390,9 @@
  {
   "id": "RP2B-221",
   "name": "8c-2b-4 fix 2: the record forgets what the receipt set",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "let mut open = active.held.open;",
-  "new": "let mut open = ezsdr_kernel::stream::BurstOpen { waveform_len: active.held.open.waveform_len, waveform_hash: active.held.open.waveform_hash, ..Default::default() };",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "let mut open = self.open;",
+  "new": "let mut open = ezsdr_kernel::stream::BurstOpen { waveform_len: self.open.waveform_len, waveform_hash: self.open.waveform_hash, ..Default::default() };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_k12_"
@@ -51942,8 +51942,8 @@
  {
   "id": "RP2B-276",
   "name": "8c-2b Sol 4: a loss between the heads of a partial issue opens a burst record",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "let partial = self.phase == Phase::Issuing && radiating.len() < self.ports.len();",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "let partial = self.issuing && !self.issued && self.settle.is_none() && radiating.len() < self.ports.len();",
   "new": "let partial = false;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -51953,8 +51953,8 @@
   "id": "RP2B-277",
   "name": "8c-2b Sol 5: the record's span follows the first port's commands only",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": ".filter(|active| leases > active.obs.count())",
-  "new": ".filter(|_| i == 0)",
+  "old": "if port.leases > slot.obs.count() {",
+  "new": "if i == 0 {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_k21b"
@@ -55463,5 +55463,299 @@
     "crate": "ezsdr-radio",
     "test_bin": "lib",
     "filter": "w10_point_lookups_read_log_n_nodes"
-  }
+  },
+ {
+  "id": "Q10D-02",
+  "name": "8c-3 3a: close ignores `claimed`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "if slot.claimed {\n        return None;\n    }",
+  "new": "if false {\n        return None;\n    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_13"
+ },
+ {
+  "id": "Q10D-03",
+  "name": "8c-3 3a: the owner's end bypasses the claim",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "if slot.claimed {\n        return None;\n    }",
+  "new": "if slot.claimed && matches!(by, By::Stop { .. }) {\n        return None;\n    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_04"
+ },
+ {
+  "id": "Q10D-04",
+  "name": "8c-3 3a: an admitted play in flight is not counted",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "if let Some(flight) = slot.in_flight.take() {",
+  "new": "if let Some(flight) = slot.in_flight.take().filter(|_| false) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_03"
+ },
+ {
+  "id": "Q10D-05",
+  "name": "8c-3 3a: the play is marked in flight before the `Bundle` admits it",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "let outcome = match call.play_marked(&play, || closing::mark(&core, device, k, i, end, num)) {",
+  "new": "let outcome = match {\n            closing::mark(&core, device, k, i, end, num);\n            call.play_marked(&play, || true)\n        } {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_03"
+ },
+ {
+  "id": "Q10D-06",
+  "name": "8c-3 3a: the slot's lease update of `record_lease` is dropped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "port.leases += 1;",
+  "new": "port.leases += 0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_02"
+ },
+ {
+  "id": "Q10D-07",
+  "name": "8c-3 3a: an in-flight play is counted into the stream's span without the ordinal check",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "if flight.ordinal > slot.obs.count() {",
+  "new": "if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_05"
+ },
+ {
+  "id": "Q10D-08a",
+  "name": "8c-3 3a: the slot's `ended_at` of an idle chain's UNDERFLOW read in the settlement is dropped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "closing::with_slot(&core, self.device, self.k, |slot| slot.ports[i].ended_at = tick);\n                        self.zero_close(i, &dram)?;\n                        did = true;\n                    }\n                    PortState::Stopping { t0, after }",
+  "new": "closing::with_slot(&core, self.device, self.k, |_slot| ());\n                        self.zero_close(i, &dram)?;\n                        did = true;\n                    }\n                    PortState::Stopping { t0, after }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_06"
+ },
+ {
+  "id": "Q10D-08b",
+  "name": "8c-3 3a: the slot's `ended_at` of a STOP's UNDERFLOW is dropped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "stashed.drain > after && tick.is_some_and(|tick| tick >= t0 && within(tick)) =>\n                    {\n                        self.ports[i].ended_at = tick;\n                        closing::with_slot(&core, self.device, self.k, |slot| slot.ports[i].ended_at = tick);",
+  "new": "stashed.drain > after && tick.is_some_and(|tick| tick >= t0 && within(tick)) =>\n                    {\n                        self.ports[i].ended_at = tick;\n                        closing::with_slot(&core, self.device, self.k, |_slot| ());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_06"
+ },
+ {
+  "id": "Q10D-08c",
+  "name": "8c-3 3a: the slot's `ended_at` of a dry chain's UNDERFLOW read while running is dropped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "closing::with_slot(&core, self.device, self.k, |slot| slot.ports[idx].ended_at = Some(u));",
+  "new": "closing::with_slot(&core, self.device, self.k, |_slot| ());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_06"
+ },
+ {
+  "id": "Q10D-09",
+  "name": "8c-3 3a: the slot's late tick of a late head read in the settlement is dropped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.mirror_settle();\n                        self.tell_ending(Cause::LateRadiated, tick, tick, false);",
+  "new": "self.tell_ending(Cause::LateRadiated, tick, tick, false);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_06"
+ },
+ {
+  "id": "Q10D-10",
+  "name": "8c-3 3a: the slot's `refilled_after` is dropped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "closing::with_slot(&core, self.device, self.k, |slot| slot.ports[i].refilled_after = Some(after));",
+  "new": "closing::with_slot(&core, self.device, self.k, |_slot| ());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_06"
+ },
+ {
+  "id": "Q10D-11",
+  "name": "8c-3 3a: the mark does not refuse a claimed slot",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "with_slot(core, device, k, |slot| slot.in_flight = Some(InFlight { port, ordinal: slot.ports[port].leases + 1, end, num })).is_some()",
+  "new": "{\n        with_slot(core, device, k, |slot| slot.in_flight = Some(InFlight { port, ordinal: slot.ports[port].leases + 1, end, num }));\n        true\n    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_02"
+ },
+ {
+  "id": "Q10D-12",
+  "name": "8c-3 3a: a slot section is not claim-aware",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "lock(core.replay_block(device)).closing.get_mut(&k).filter(|slot| !slot.claimed).map(f)",
+  "new": "lock(core.replay_block(device)).closing.get_mut(&k).map(f)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_02"
+ },
+ {
+  "id": "Q10D-15",
+  "name": "8c-3 3a: `issuing` is not set at the claim",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "slot.issuing = true;",
+  "new": "slot.issuing = false;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_05"
+ },
+ {
+  "id": "Q10D-16",
+  "name": "8c-3 3a: the owner's close does not write the issue rows it finds missing",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "By::Owner { cause, error_tick, late } => {\n            slot.write_issue_rows(core, k);",
+  "new": "By::Owner { cause, error_tick, late } => {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_05"
+ },
+ {
+  "id": "Q10D-17",
+  "name": "8c-3 3a: `begin` does not stop at a claimed tombstone",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "block.swept || block.closing.get(&self.k).is_some_and(|slot| slot.claimed)",
+  "new": "block.swept",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_13"
+ },
+ {
+  "id": "Q10D-19",
+  "name": "8c-3 3a: a claimed issue is refused through `issue_refused`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "Ok(Played::Claimed) => return self.stopped_in_issue(),",
+  "new": "Ok(Played::Claimed) => return self.issue_refused(id, text::issue_refused(port, \"claimed\")),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_05"
+ },
+ {
+  "id": "Q10D-22",
+  "name": "8c-3 3a: `play_lease` keeps the play in flight when the leaf's own loss check refused it",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "self.record_lease(clock, i, begin, before, before, num);\n                } else {\n                    self.clear_in_flight();\n                }",
+  "new": "self.record_lease(clock, i, begin, before, before, num);\n                }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_03"
+ },
+ {
+  "id": "Q10D-23",
+  "name": "8c-3 3a: a late owner's close deletes the claimed tombstone",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "if slot.claimed {\n        return None;\n    }",
+  "new": "if slot.claimed {\n        closing.remove(&k);\n        return None;\n    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_13"
+ },
+ {
+  "id": "Q10D-18",
+  "name": "8c-3 3a: a slot is inserted as soon as the booking is taken from the list",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "let Some(held) = held else { return Ok(false) };",
+  "new": "let Some(held) = held else { return Ok(false) };\n        lock(self.core.replay_block(self.device)).closing.insert(self.k, Closing::new(self.clock.expect(\"checked\"), &held, self.ports.iter().map(|rec| rec.port)));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_08"
+ },
+ {
+  "id": "Q10D-01",
+  "name": "8c-3 3b: `stop` does not close open slots",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "replay::closing::sweep(&core);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_09_provider_stop_closes_an_unwritten_owner"
+ },
+ {
+  "id": "Q10D-13",
+  "name": "8c-3 3b: the halt peek dropped (the stop's cause from the loss alone)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "streams.stream(stream_key(Dir::Tx, k)).book.list.halted()",
+  "new": "{ let _ = (&streams, k); false }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_04b"
+ },
+ {
+  "id": "Q10D-14",
+  "name": "8c-3 3b: the stop's cause is always `lost`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "close(core, device, k, By::Stop { lost, halted });",
+  "new": "close(core, device, k, By::Stop { lost: true, halted });",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_09_provider_stop_closes_an_unwritten_owner_ii_to_iv"
+ },
+ {
+  "id": "Q10D-20",
+  "name": "8c-3 3b: the sweep runs after `write_sections`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "replay::closing::sweep(&core);",
+  "new": "",
+  "old2": "self.write_sections(&core);\n        self.running = None;",
+  "new2": "self.write_sections(&core);\n        replay::closing::sweep(&core);\n        self.running = None;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_09_provider_stop_closes_an_unwritten_owner"
+ },
+ {
+  "id": "Q10D-21",
+  "name": "8c-3 3b: the sweep closes a detached owner's slot only",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "replay::closing::sweep(&core);",
+  "new": "if !self.detached.is_empty() {\n            replay::closing::sweep(&core);\n        }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_09_provider_stop_closes_an_unwritten_owner_ii_to_iv"
+ },
+ {
+  "id": "Q10D-24",
+  "name": "8c-3 3b: the sweep runs before the receive join",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "replay::closing::sweep(&core);",
+  "new": "",
+  "old2": "self.join_stage(&core, &(0..to_rx.len()).map(rx_name).collect::<Vec<_>>());",
+  "new2": "replay::closing::sweep(&core);\n        self.join_stage(&core, &(0..to_rx.len()).map(rx_name).collect::<Vec<_>>());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_09_provider_stop_closes_an_unwritten_owner_ii_to_iv"
+ },
+ {
+  "id": "Q10D-25",
+  "name": "8c-3 3b: an owner back from `apply_values` ignores the sweep's mark (a refusal writes its row, the booking leaves the list)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if lock(self.core.replay_block(self.device)).swept {",
+  "new": "if false && lock(self.core.replay_block(self.device)).swept {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_14"
+ },
+ {
+  "id": "Q10D-27",
+  "name": "8c-3 3b: the owner's read halt is not noted in its slot",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "|slot| slot.halted = true",
+  "new": "|slot| slot.halted = false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_16"
+ },
+ {
+  "id": "Q10D-28",
+  "name": "8c-3 3b: a direct cancellation row is written after the sweep",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/closing.rs",
+  "old": "} else if !block.swept {",
+  "new": "} else {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "q10d_15"
+ }
 ]

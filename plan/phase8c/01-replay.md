@@ -486,7 +486,7 @@ draft の S1〜S16 を決定に合わせて直し，Fable の列 1〜7 と新し
 | S14 一つの stream の 2 channel | 二つの port を同じ `at` で発行し，揃う | 8c-2b |
 | S15 Replay のない image | open で refuse（「the FPGA image has no Replay block」の意味） | 8c-2b |
 | S16 再生の命令の `op_failed` | 始まらなかったとして終える（最初の命令），または starvation と同じ扱い（足すとき） | 8c-2b |
-| F1 再生中の喪失や crash | lease が切れて電波が止まる．記録は最後の命令の終わりで閉じる（喪失のとき） | 8c-2b |
+| F1 再生中の喪失や crash | lease が切れて電波が止まる．記録は最後の命令の終わりで閉じる（喪失のとき．送信の owner が切り離されても `Provider::stop` が書く．喪失のない wedged owner は掃き出しの後に進行中の configure だけ終えてよく，行は書かず stop の行が一度きり残る：8c-3，2026-12-15） | 8c-2b，8c-3 |
 | F2 1 MS/s での Stop | rate に合わせた上限．古い B（s＋10 ms＋5）に置いた予約は両方で late か refuse | 8c-1，8c-2c |
 | F3 200 MS/s での 2 sample の repeat | tiling される．両方で同じ判定 | 8c-1，8c-2c |
 | F4 poll のときに queue が満杯 | 有効な区間は最後のきれいな poll で終わる | 8c-2a，8c-2b |

@@ -397,6 +397,28 @@ fn time_errors(manifest: &Manifest) -> Vec<Json> {
     events_of(manifest, "radio.TIME_ERROR").into_iter().map(|e| e.payload).collect()
 }
 
+// ---------------------------------------------------------------- the layout a bench names
+
+/// The environment variable a bench names the bodies' layout with (8c-3 stage 2): a selector `parse_selector` takes, e.g. `{"rx":["0:B:ubx:0"],"tx":["0:B:ubx:0"]}` for slot B alone, or both slots
+/// for two ports. Without it a body lays out the device's slot A board kind (`layout_of`), which skips every two-port cell on an OBX + UBX device.
+pub const LAYOUT_ENV: &str = "EZSDR_REPLAY_SELECTOR";
+
+/// Runs a hardware body on the layout `selector` names, or on the device's own (`None`: an override an earlier test left on this thread is cleared, Neon 8c-3 m1); the override before it is
+/// restored after it, also on a panic. A cell that needs more transmit channels than the layout has is still skipped and printed `SKIPPED` (slot B alone skips the two-port cells); the bench counts
+/// those lines.
+pub fn on_layout(selector: Option<&str>, body: impl FnOnce()) {
+    let parsed = selector.map(|text| super::parse_selector(text).unwrap_or_else(|why| panic!("{}", why.replace(super::measurement::SELECTOR_ENV, LAYOUT_ENV))));
+    struct Restore(Option<Json>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            super::set_selector_override(self.0.take());
+        }
+    }
+    let _restore = Restore(super::selector_override());
+    super::set_selector_override(parsed);
+    body();
+}
+
 // ---------------------------------------------------------------- the bodies
 
 /// `hw_8c2b_arm_stop_free` (no RF, nothing is booked): the Replay radio arms, nothing is booked, and the Run ends cleanly: no `end` row.

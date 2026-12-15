@@ -961,6 +961,8 @@ impl Provider for UhdRadio {
         #[cfg(test)]
         self.join_point(JoinPoint::Enqueued { dir: Dir::Rx });
         self.join_stage(&core, &(0..to_rx.len()).map(rx_name).collect::<Vec<_>>());
+        // UR-28d: the Replay rows and records an owner left unwritten (detached, or ended by a panic) are written here, after the receive stage and before the seal.
+        replay::closing::sweep(&core);
         // UR-30: the segments still on the lines, after the receive owners that may still refuse one have ended or been left detached.
         if control_ran {
             lock(&core.streams).record(&core);

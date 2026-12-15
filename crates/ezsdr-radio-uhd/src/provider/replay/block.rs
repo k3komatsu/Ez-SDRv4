@@ -67,6 +67,12 @@ pub(crate) struct ReplayBlock {
     unconfirmed: BTreeSet<usize>,
     /// Per stream, the port whose stop it could not confirm, or that could not be cleared of an unfinished upload, and which: one makes every Replay booking of the radio refused until the device is opened again.
     unusable: std::collections::BTreeMap<usize, (usize, Why)>,
+    /// Per Replay stream, what the end of its current booking needs (UR-28d Q10): the owner's one record of it, which `Provider::stop` may take first.
+    pub(super) closing: std::collections::BTreeMap<usize, super::closing::Closing>,
+    /// Per Replay stream, the burst tracker the headers go through (UR-28d).
+    pub(super) trackers: std::collections::BTreeMap<usize, ezsdr_kernel::stream::BurstTracker>,
+    /// `Provider::stop`'s sweep has passed this block: no booking is begun (no slot is inserted) any more, like one over a claimed tombstone.
+    pub(super) swept: bool,
 }
 
 impl ReplayBlock {
@@ -125,6 +131,12 @@ impl ReplayBlock {
             self.stash.resize_with(port + 1, VecDeque::new);
         }
         self.stash[port].push_back(Stashed { report, drain });
+    }
+
+    /// Stream `k`'s closing slot: `Some(true)` when `Provider::stop` took it (a tombstone), `Some(false)` while its owner holds it (a test).
+    #[cfg(test)]
+    pub fn closing_claimed(&self, stream: usize) -> Option<bool> {
+        self.closing.get(&stream).map(|slot| slot.claimed)
     }
 
     /// How far the drained reports are complete (F4): the device tick of the last clean poll.

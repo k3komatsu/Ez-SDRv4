@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) mod arm;
 pub(crate) mod block;
 pub(crate) mod call;
+pub(crate) mod closing;
 pub(crate) mod obs;
 pub(crate) mod tx;
 

@@ -4,7 +4,7 @@ use std::time::Duration as Wall;
 
 use super::super::core::Core;
 use crate::device::{DeviceError, Iq};
-use crate::replay::{PlayOutcome, ReplayInfo, ReplayLink, ReplayPlay, ReplayPoll};
+use crate::replay::{PlayOutcome, Played, ReplayInfo, ReplayLink, ReplayPlay, ReplayPoll};
 
 /// The calls of one device's Replay block (R3.1: a stream lives on one device). A port in these calls is the stream's port, the layout's transmit channel (`Core::tx_place`); the call makes it the device's own
 /// port, and a `ReplayPoll`'s `channel` is the device's own (the block router maps it back, `block::drain`).
@@ -80,6 +80,13 @@ impl<'a> ReplayCall<'a> {
         self.core.probe("replay_play", None);
         let local = ReplayPlay { port: self.local(play.port), ..*play };
         self.run(|bundle, device| bundle.replay_play_of(device, &local))
+    }
+
+    /// A lease play whose caller marks it once the `Bundle` admitted it (`Bundle::replay_play_marked_of`).
+    pub fn play_marked(&self, play: &ReplayPlay, mark: impl FnOnce() -> bool) -> Result<Played, DeviceError> {
+        self.core.probe("replay_play", None);
+        let local = ReplayPlay { port: self.local(play.port), ..*play };
+        self.run(|bundle, device| bundle.replay_play_marked_of(device, &local, mark))
     }
 
     pub fn stop(&self, port: usize) -> Result<(), DeviceError> {

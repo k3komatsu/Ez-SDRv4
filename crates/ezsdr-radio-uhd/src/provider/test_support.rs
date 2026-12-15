@@ -553,6 +553,11 @@ pub(super) fn left_lock(address: usize) {
     });
 }
 
+/// How many line guards this thread holds (a hook that publishes a loss or takes the record's lock may run on this thread only at none).
+pub(super) fn line_held() -> usize {
+    LINE_HELD.with(|held| held.borrow().len())
+}
+
 /// UR-25's order: the caller holds no line guard, so no `updates` may be taken.
 pub(super) fn assert_line_free(what: &str) {
     assert!(LINE_HELD.with(|held| held.borrow().is_empty()), "{what} was made under the line lock (UR-25)");
@@ -609,6 +614,19 @@ impl Gate {
     /// Waits until the gated call is reached.
     pub fn wait(&self) {
         assert!(self.reached.recv_timeout(Wall::from_secs(10)).is_ok(), "the gated call was not reached within 10 s");
+    }
+
+    /// Waits until the gated call is reached, as a clock participant: the caller drives the manual host clock, so time (the owner's waits) passes only while this thread waits.
+    pub fn wait_on_clock(&self, host: &crate::host::HostClock) {
+        for _ in 0..10_000 {
+            if self.reached.try_recv().is_ok() {
+                return;
+            }
+            // A wait bounded by real time too: a clock stopped by a busy owner does not stall it.
+            let seen = host.generation();
+            host.wait(None, Some(std::time::Instant::now() + Wall::from_millis(1)), seen);
+        }
+        panic!("the gated call was not reached within 10 s");
     }
 
     /// Lets the gated call go on.
@@ -1505,6 +1523,9 @@ pub(super) fn assert_one_device_lost(core: &Core, events: &EventCollector, named
 /// A hook run inside the next call of a name (`ReplaySpy::on_call`).
 type CallHook = Box<dyn FnOnce() + Send>;
 
+/// A check run at the entry of every call of the spy.
+type EachCallHook = Arc<dyn Fn(&'static str) + Send + Sync>;
+
 /// W1 (8c-2b): a `Device` decorator over a `FakeDevice` that forwards every call and keeps **one ordered log** for both APIs (the C API's opens and the nine Replay calls), the arguments of the Replay
 /// calls included, so that a test sees what was submitted and in which order across the two (the Fake's own log is what the device did). A scripted refusal fails the `n`th call of a name once without
 /// a loss (`fail_nth`). `on_call` runs a hook inside the next call of a name, and `stop_before` holds it at a gate.
@@ -1517,6 +1538,10 @@ pub(super) struct ReplaySpy {
     always: Mutex<Vec<&'static str>>,
     seen: Mutex<BTreeMap<&'static str, usize>>,
     hooks: Mutex<BTreeMap<&'static str, CallHook>>,
+    /// Hooks for the `n`th call of a name (`on_call_after`).
+    nth_hooks: Mutex<Vec<(&'static str, usize, CallHook)>>,
+    /// A check run at the entry of every call (`on_each_call`).
+    each_call: Mutex<Option<EachCallHook>>,
     overflow_poll: std::sync::atomic::AtomicBool,
     /// The next poll is padded with idle reports up to this many (0: not padded).
     pad_poll: std::sync::atomic::AtomicUsize,
@@ -1539,6 +1564,8 @@ impl ReplaySpy {
             always: Mutex::new(Vec::new()),
             seen: Mutex::new(BTreeMap::new()),
             hooks: Mutex::new(BTreeMap::new()),
+            nth_hooks: Mutex::new(Vec::new()),
+            each_call: Mutex::new(None),
             overflow_poll: AtomicBool::new(false),
             pad_poll: std::sync::atomic::AtomicUsize::new(0),
             fullness_short: AtomicU64::new(0),
@@ -1607,6 +1634,22 @@ impl ReplaySpy {
         self.hooks.lock().unwrap().insert(name, Box::new(hook));
     }
 
+    /// Runs `hook` inside the call of `name` that is `skip` calls after the next one (`skip` 0: the next call), as `on_call` does.
+    pub fn on_call_after(&self, name: &'static str, skip: usize, hook: impl FnOnce() + Send + 'static) {
+        let seen = self.seen.lock().unwrap().get(name).copied().unwrap_or(0);
+        self.nth_hooks.lock().unwrap().push((name, seen + skip, Box::new(hook)));
+    }
+
+    /// Runs `check` with the call's name at the entry of every call from now on (a time read included), before any hook.
+    pub fn on_each_call(&self, check: impl Fn(&'static str) + Send + Sync + 'static) {
+        *self.each_call.lock().unwrap() = Some(Arc::new(check));
+    }
+
+    /// How many calls of each name the spy has seen, `time_now` included (it is not logged).
+    pub fn seen_counts(&self) -> BTreeMap<&'static str, usize> {
+        self.seen.lock().unwrap().clone()
+    }
+
     /// Holds the next call of `name` before it reaches the device until the returned gate is released.
     pub fn stop_before(&self, name: &'static str) -> Gate {
         let (gate, hold) = gate();
@@ -1650,7 +1693,24 @@ impl ReplaySpy {
     /// Logs the call and answers the scripted refusal, if any.
     fn enter(&self, name: &'static str, detail: String) -> Result<(), DeviceError> {
         self.log.lock().unwrap().push(if detail.is_empty() { name.to_owned() } else { format!("{name} {detail}") });
+        self.checked(name)
+    }
+
+    /// `enter` without the log line: the hooks and the checks of a call (`time_now` is not logged, but it is a device call the hooks and a loss must reach).
+    fn checked(&self, name: &'static str) -> Result<(), DeviceError> {
+        let each = self.each_call.lock().unwrap().clone();
+        if let Some(check) = each {
+            check(name);
+        }
         let hook = self.hooks.lock().unwrap().remove(name);
+        if let Some(hook) = hook {
+            hook();
+        }
+        let nth = self.seen.lock().unwrap().get(name).copied().unwrap_or(0);
+        let hook = {
+            let mut hooks = self.nth_hooks.lock().unwrap();
+            hooks.iter().position(|(n, at, _)| *n == name && *at == nth).map(|i| hooks.remove(i).2)
+        };
         if let Some(hook) = hook {
             hook();
         }
@@ -1729,7 +1789,7 @@ impl Device for ReplaySpy {
         self.inner.set_time_now(ticks)
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
-        self.scripted("time_now")?;
+        self.checked("time_now")?;
         self.inner.time_now()
     }
     fn time_last_pps(&self) -> Result<i64, DeviceError> {
@@ -1861,6 +1921,44 @@ mod tests {
         std::thread::sleep(Wall::from_millis(100));
         assert_eq!(clock.now(), held, "the clock ran while the thread that holds it did not wait on it");
         drop(guard);
+    }
+
+    // q10d_12 (8c-3 3a): the seam the detached-owner tests rely on. `time_now` runs the hooks and the enter-level checks of the spy and stays out of its log.
+    #[test]
+    fn q10d_12_the_spy_hooks_time_now_without_logging_it() {
+        let spy = Arc::new(ReplaySpy::new(Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }))));
+        spy.time_now().unwrap();
+        assert!(spy.log().is_empty(), "time_now is not logged: {:?}", spy.log());
+        // `on_call` fires on time_now.
+        let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook = fired.clone();
+        spy.on_call("time_now", move || {
+            hook.fetch_add(1, Ordering::SeqCst);
+        });
+        spy.time_now().unwrap();
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "the on_call hook of time_now fired");
+        // `stop_before` holds the call at its gate.
+        let gate = spy.stop_before("time_now");
+        let done = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let (spy, done) = (spy.clone(), done.clone());
+            std::thread::spawn(move || {
+                spy.time_now().unwrap();
+                done.store(true, Ordering::SeqCst);
+            })
+        };
+        gate.wait();
+        std::thread::sleep(Wall::from_millis(50));
+        assert!(!done.load(Ordering::SeqCst), "the gate holds time_now");
+        gate.release();
+        worker.join().unwrap();
+        assert!(done.load(Ordering::SeqCst));
+        // The enter-level check: a marked spy that refuses marked calls refuses time_now.
+        spy.refuse_when_marked();
+        spy.mark_lost();
+        let error = spy.time_now().unwrap_err();
+        assert!(error.lost && !error.reached, "{error:?}");
+        assert!(spy.log().is_empty(), "the log is as it was: {:?}", spy.log());
     }
 
     #[test]

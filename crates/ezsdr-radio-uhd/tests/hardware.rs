@@ -4580,7 +4580,17 @@ fn submit_lag() -> i64 {
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_8c2b_arm_stop_free() {
-    replay_run::arm_stop_free(&usrp).expect("a Replay radio arms, idles and ends cleanly");
+    on_replay_layout(|| replay_run::arm_stop_free(&usrp).expect("a Replay radio arms, idles and ends cleanly"));
+}
+
+/// The 8c-2b bodies on the layout `EZSDR_REPLAY_SELECTOR` names, if any (8c-3 stage 2: slot B alone, or both slots of an OBX + UBX device).
+fn on_replay_layout(body: impl FnOnce()) {
+    let named = match std::env::var(replay_run::LAYOUT_ENV) {
+        Ok(text) => Some(text),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(why) => panic!("{}: {why}", replay_run::LAYOUT_ENV),
+    };
+    replay_run::on_layout(named.as_deref(), body);
 }
 
 #[test]
@@ -4588,11 +4598,13 @@ fn hw_8c2b_arm_stop_free() {
 fn hw_8c2b_upload_only() {
     // 16 Ki, 2 Mi and 64 Mi frames (64 KiB, 8 MiB and 256 MiB a port), one and two ports, after the owner's attenuator confirmation: each repeat is booked a minute past the earliest start the shared rule gives (the measured upload
     // on the profile's link, 1 GbE or 10 GbE, plus the issue lead), Stopped `upload_only_wait_ns` (up to about 6 s for the largest cell) after its declared upload, and the body fails if nothing guarantees the Stop comes first or if anything was issued.
-    for channels in [1, 2] {
-        for len in [16 << 10, 2 << 20, 64 << 20] {
-            replay_run::upload_only(&usrp, len, channels, replay_run::UPLOAD_ONLY_MARGIN_NS).unwrap_or_else(|why| panic!("{len} frames, {channels} port(s): {why}"));
+    on_replay_layout(|| {
+        for channels in [1, 2] {
+            for len in [16 << 10, 2 << 20, 64 << 20] {
+                replay_run::upload_only(&usrp, len, channels, replay_run::UPLOAD_ONLY_MARGIN_NS).unwrap_or_else(|why| panic!("{len} frames, {channels} port(s): {why}"));
+            }
         }
-    }
+    });
 }
 
 #[test]
@@ -4601,34 +4613,38 @@ fn hw_8c2b_repeat_stop_repeat() {
     // A Stop after the start and one between the issue and the start, at the three rates of the 2026-12-08 bench; repeat 2 at the shared earliest start plus the submit's latency (`submit_lag`; from `at + W` for the pre-start Stop); the
     // one-sample-early negative is the rehearsal's. Every cell is run and printed, then one `VERDICT hw_8c2b_repeat_stop_repeat PASS|INCONCLUSIVE|FAIL` line: a failed cell fails the test; none failed but a cell inconclusive (the Stop was
     // applied at or after the start: retune `stop_after` inside the issue lead), or no cell passed (a skipped cell is counted, not passed), is INCONCLUSIVE, which also fails the test: it is not a pass.
-    let mut cells = replay_run::Cells::default();
-    for rate in replay_run::REPEAT_STOP_REPEAT_RATES {
-        for stop_after in [ms(20), -ms(3)] {
-            cells.record_stopped(&format!("{rate} S/s, Stop {stop_after}"), replay_run::repeat_stop_repeat(&usrp, rate, submit_lag(), stop_after, 0));
+    on_replay_layout(|| {
+        let mut cells = replay_run::Cells::default();
+        for rate in replay_run::REPEAT_STOP_REPEAT_RATES {
+            for stop_after in [ms(20), -ms(3)] {
+                cells.record_stopped(&format!("{rate} S/s, Stop {stop_after}"), replay_run::repeat_stop_repeat(&usrp, rate, submit_lag(), stop_after, 0));
+            }
         }
-    }
-    cells.finish("hw_8c2b_repeat_stop_repeat").expect("every cell is judged and passes");
+        cells.finish("hw_8c2b_repeat_stop_repeat").expect("every cell is judged and passes");
+    });
 }
 
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_8c2b_stop_bound_sweep() {
-    replay_run::stop_bound_sweep(&usrp, &replay_run::sweep_cells(), 10).expect("every Stop is by max(s, at) + W");
+    on_replay_layout(|| replay_run::stop_bound_sweep(&usrp, &replay_run::sweep_cells(), 10).expect("every Stop is by max(s, at) + W"));
 }
 
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_8c2b_issue_lead() {
     // The earliest start the shared rule gives, plus `submit_lag` (INFERRED, 5 ms by default) for the submit's own latency, is issued on time; a one-sample-early start is the rehearsal's negative, not the bench's.
-    for rate in replay_run::ISSUE_LEAD_RATES {
-        for ports in [1, 2] {
-            replay_run::issue_lead(&usrp, rate, ports, submit_lag(), 0).unwrap_or_else(|why| panic!("{rate} S/s, {ports} port(s): {why}"));
+    on_replay_layout(|| {
+        for rate in replay_run::ISSUE_LEAD_RATES {
+            for ports in [1, 2] {
+                replay_run::issue_lead(&usrp, rate, ports, submit_lag(), 0).unwrap_or_else(|why| panic!("{rate} S/s, {ports} port(s): {why}"));
+            }
         }
-    }
+    });
 }
 
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_8c2b_two_port_aligned() {
-    replay_run::two_port_aligned(&usrp, 1e6).expect("both ports' repeats end by the Stop's bound");
+    on_replay_layout(|| replay_run::two_port_aligned(&usrp, 1e6).expect("both ports' repeats end by the Stop's bound"));
 }

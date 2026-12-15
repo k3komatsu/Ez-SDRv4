@@ -8,10 +8,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration as Wall;
 
-use ezsdr_kernel::contract::DataContractId;
 use ezsdr_kernel::event::{ActionId, Severity};
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::stream::{BlockFlags, BlockHeader, BurstStep, BurstTracker, ChannelMask, Direction, LateOutcome};
+use ezsdr_kernel::stream::{BurstTracker, LateOutcome};
 use ezsdr_kernel::time::Rational;
 use ezsdr_kernel::time::TimePoint;
 use ezsdr_radio::kinds;
@@ -21,14 +20,14 @@ use ezsdr_radio::timeline::Channels;
 use ezsdr_radio::x3xx::{REPLAY_ZERO_SAMPLES, ReplayTerms};
 use serde_json::json;
 
-use super::super::core::{Clock, Core, Locked, Streams, burst_key, lock, rejected_key, stream_key};
+use super::super::core::{Clock, Core, Locked, Streams, lock, stream_key};
 use super::super::tx::{Held, TxCmd, report_cancelled};
 use super::arm::check_record;
 use super::block::{self, Why};
 use super::call::ReplayCall;
-use super::obs::{Header, Observed};
+use super::closing::{self, By, Closing};
 use crate::device::{Device, DeviceError, Dir, Iq, TxCode};
-use crate::replay::{PlayOutcome, ReplayPlay};
+use crate::replay::{PlayOutcome, Played, ReplayPlay};
 use ezsdr_radio::replay::Dram;
 
 /// One upload chunk in samples: 256 KiB of `sc16` (Q5, INFERRED).
@@ -118,7 +117,7 @@ pub(crate) enum Cause {
 }
 
 impl Cause {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Cause::Stop => "stop",
             Cause::Device => "device",
@@ -194,8 +193,6 @@ pub(crate) struct PortRec {
     zero_due: bool,
     /// The tick of the UNDERFLOW that confirmed this port's STOP or showed its chain dry: where its radiation observably ended.
     ended_at: Option<i64>,
-    /// The device tick read after the last refill the port accepted (not its first two commands): `since_last_refill_ns` of a starved end.
-    refilled_after: Option<i64>,
 }
 
 impl PortRec {
@@ -228,17 +225,8 @@ struct Active {
     started: i64,
     /// The drain count and the device tick when the repeat's first command was handed over: a stashed report of an earlier drain or tick is not this repeat's.
     since: (u64, i64),
-    /// What the repeat is observed to have played, for the headers (UR-28d).
-    obs: Observed,
-    /// The booking was moved at the claim (send-asap): the lateness its burst record carries.
-    late: Option<ezsdr_kernel::time::Duration>,
-    /// The device tick the upload finished at (read by the pass that saw it), and the tick the first command was handed over at.
-    upload_done: i64,
     /// Every port's memory reported the whole waveform: nothing of the upload is left on a block's input.
     landed: bool,
-    /// The device tick read before the repeat's first command was handed over, and whether its `issue` rows are written.
-    issued_at: i64,
-    issue_rows: bool,
 }
 
 struct Settle {
@@ -274,8 +262,6 @@ pub(crate) struct ReplayTx {
     settle: Option<Settle>,
     terms: ReplayTerms,
     channels: Channels,
-    /// The burst tracker the headers go through (UR-28d).
-    tracker: Option<BurstTracker>,
     /// The device tick of the first of the drains that failed without a loss since the last that worked.
     drain_failed: Option<i64>,
 }
@@ -283,10 +269,13 @@ pub(crate) struct ReplayTx {
 impl ReplayTx {
     pub fn new(core: Arc<Core>, k: usize, cmds: Receiver<TxCmd>, clock: Option<Clock>, channels: Channels) -> ReplayTx {
         let terms = core.description.replay.expect("a Replay radio");
-        let ports =
-            channels.iter().map(|port| PortRec { port: port as usize, accepted: Vec::new(), state: PortState::Idle, leases: 0, zero_due: false, ended_at: None, refilled_after: None }).collect();
+        let ports = channels.iter().map(|port| PortRec { port: port as usize, accepted: Vec::new(), state: PortState::Idle, leases: 0, zero_due: false, ended_at: None }).collect();
         let device = channels.iter().next().map_or(0, |port| core.tx_place(port as usize).0);
-        ReplayTx { core, k, device, cmds, clock, ports, phase: Phase::Idle, active: None, settle: None, terms, channels, tracker: clock.map(|c| BurstTracker::new(c.domain)), drain_failed: None }
+        // The burst tracker the headers go through (UR-28d) lives in the block, with the closing state that feeds it.
+        if let Some(clock) = clock {
+            lock(core.replay_block(device)).trackers.insert(k, BurstTracker::new(clock.domain));
+        }
+        ReplayTx { core, k, device, cmds, clock, ports, phase: Phase::Idle, active: None, settle: None, terms, channels, drain_failed: None }
     }
 
     pub fn run(mut self) {
@@ -405,7 +394,7 @@ impl ReplayTx {
     pub(super) fn read_list(&mut self) -> bool {
         let mut did = false;
         loop {
-            let read = lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.read();
+            let read = self.pop_list();
             match read {
                 None => return did,
                 Some(ezsdr_radio::staging::Read::Booking(held)) => {
@@ -419,6 +408,20 @@ impl ReplayTx {
             }
             did = true;
         }
+    }
+
+    /// The next thing the stream's list holds, read under `streams`; a halt is noted in the closing slot in the same section (`Provider::stop`'s peek no longer sees it), and `halt_read` is a test's probe of the gap after it.
+    fn pop_list(&self) -> Option<ezsdr_radio::staging::Read<Held>> {
+        let read = {
+            let mut streams = lock(&self.core.streams);
+            let read = streams.stream_mut(stream_key(Dir::Tx, self.k)).book.read();
+            if matches!(read, Some(ezsdr_radio::staging::Read::Halt { .. })) {
+                closing::note_halt(&self.core, self.device, self.k);
+            }
+            read
+        };
+        self.core.probe("halt_read", None);
+        read
     }
 
     /// The bookings a read halt cancelled leave the link queue and are reported (UR-26); the halt's text.
@@ -435,7 +438,7 @@ impl ReplayTx {
     /// and leaves the link queue, the begun one too (its `end` rows `cancelled`), with no device call.
     fn drain_lost(&mut self) {
         loop {
-            let read = lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.read();
+            let read = self.pop_list();
             match read {
                 None => return,
                 Some(ezsdr_radio::staging::Read::Booking(held)) => {
@@ -487,9 +490,19 @@ impl ReplayTx {
 
     // ---------------------------------------------------------------- Idle -> Uploading
 
+    /// `Provider::stop` took this stream's closing state or swept its block: nothing is begun and the booking stays in the list for the shutdown (UR-26).
+    fn stop_took_closing(&self) -> bool {
+        let block = lock(self.core.replay_block(self.device));
+        block.swept || block.closing.get(&self.k).is_some_and(|slot| slot.claimed)
+    }
+
     /// A held booking, the earliest first, begins its upload; a port that did not confirm its stop refuses it (R5).
     pub(super) fn begin(&mut self) -> Result<bool, DeviceError> {
         if self.clock.is_none() {
+            return Ok(false);
+        }
+        // `Provider::stop` took this stream's closing state: nothing is begun and the booking stays in the list for the shutdown (UR-26); the claimed slot stays for the Run (8c-3).
+        if self.stop_took_closing() {
             return Ok(false);
         }
         let key = stream_key(Dir::Tx, self.k);
@@ -527,12 +540,20 @@ impl ReplayTx {
             return Ok(true);
         };
         // Staged values (RM-21): the radio is idle here (the last repeat is settled), so the booking's snapshot goes to the device before this repeat is uploaded, and long before its issue.
-        if let Err(error) = self.apply_values(&held) {
-            if error.lost {
+        let applied = match self.apply_values(&held) {
+            Err(error) if error.lost => {
                 // The booking stays in the list: a halt read at the loss or the shutdown reports it (UR-26).
                 lock(&self.core.streams).stream_mut(key).book.list.held.insert(held.k, held);
                 return Err(error);
             }
+            other => other,
+        };
+        // The sweep may have passed while the owner was inside `apply_values` (no slot, so no tombstone): whatever `apply_values` answered, nothing is written and the booking goes back to the list for the shutdown (UR-26).
+        if lock(self.core.replay_block(self.device)).swept {
+            lock(&self.core.streams).stream_mut(key).book.list.held.insert(held.k, held);
+            return Ok(false);
+        }
+        if let Err(error) = applied {
             self.cancelled_rows(Cause::Cancelled);
             self.give_back(order, held.k, None);
             self.leave_queue(Some(order));
@@ -542,26 +563,19 @@ impl ReplayTx {
         let share = self.ports.iter().map(|rec| dram.shares[self.core.tx_place(rec.port).1]).collect();
         let declared = self.core.ticks(super::declared_upload_ns(&self.terms, bytes));
         let n = self.ports.len();
-        let obs = Observed::new(held.k);
-        self.active = Some(Active {
-            held,
-            order,
-            tile,
-            share,
-            declared,
-            recorded: vec![false; n],
-            unknown_send: None,
-            cursor: vec![0; n],
-            deadline: None,
-            started: 0,
-            since: (0, i64::MIN),
-            obs,
-            late: None,
-            upload_done: 0,
-            landed: false,
-            issued_at: 0,
-            issue_rows: false,
-        });
+        let slot = Closing::new(self.clock.expect("checked"), &held, self.ports.iter().map(|rec| rec.port));
+        // The sweep may have passed while the owner was inside `apply_values`: it left no tombstone for a slot that did not exist, so its flag says so. The booking goes back to the list for the shutdown (UR-26).
+        {
+            let mut block = lock(self.core.replay_block(self.device));
+            if block.swept {
+                drop(block);
+                lock(&self.core.streams).stream_mut(key).book.list.held.insert(held.k, held);
+                return Ok(false);
+            }
+            block.closing.insert(self.k, slot);
+        }
+        self.active =
+            Some(Active { held, order, tile, share, declared, recorded: vec![false; n], unknown_send: None, cursor: vec![0; n], deadline: None, started: 0, since: (0, i64::MIN), landed: false });
         self.phase = Phase::Uploading;
         Ok(true)
     }
@@ -692,11 +706,14 @@ impl ReplayTx {
             return self.refuse_upload(text::UPLOAD_DEADLINE.to_owned());
         }
         let order = active.order;
-        active.upload_done = done;
         let (hash, tile, started) = (hash_text(active.held.open.waveform_hash), active.tile, active.started);
-        for rec in &self.ports {
-            self.core.replay_row(json!({ "row": "upload", "stream": self.k, "port": rec.port, "waveform_hash": hash, "bytes": tile * 4, "started_at_tick": started, "finished_at_tick": done }));
-        }
+        // The rows and the finish tick are the slot's, written only while the owner holds it (the stop wrote the booking's rows, or will).
+        closing::with_slot(&self.core, self.device, self.k, |slot| {
+            slot.upload_done = done;
+            for rec in &self.ports {
+                self.core.replay_row(json!({ "row": "upload", "stream": self.k, "port": rec.port, "waveform_hash": hash, "bytes": tile * 4, "started_at_tick": started, "finished_at_tick": done }));
+            }
+        });
         self.leave_queue(Some(order));
         self.phase = Phase::Held;
         Ok(true)
@@ -869,8 +886,6 @@ impl ReplayTx {
                     return self.drop_late(streams, LateOutcome::Drop { late_by });
                 }
                 active.held.k = floor.k;
-                active.obs = Observed::new(floor.k);
-                active.late = Some(late_by);
                 streams.replay.moved(order, floor.k);
                 Some(late_by)
             }
@@ -882,8 +897,16 @@ impl ReplayTx {
             }
         };
         streams.replay.claim(active.order);
+        let moved_to = active.held.k;
         self.phase = Phase::Issuing;
         drop(streams);
+        // The slot follows: the claim-time move (the record counts from the moved start) and the issue begun (a close from here on is the issue's).
+        closing::with_slot(&self.core, self.device, self.k, |slot| {
+            slot.issuing = true;
+            if let Some(late_by) = late_by {
+                slot.moved(moved_to, late_by);
+            }
+        });
         if let Some(late_by) = late_by {
             self.time_error(TimeErrorOutcome::SendAsap, late_by);
         }
@@ -941,19 +964,29 @@ impl ReplayTx {
     /// Hands lease command `j` to port `i`: the head carries `at`, a continuation none. The command is recorded with the device ticks read before and after the call; its expected span follows the
     /// port's last command (`begin`). A play this stream's own device answered lost is recorded too (it may hold it, Q10), and a time read after the call that fails leaves the tick after it unknown (`i64::MAX`: the
     /// command may have been accepted after any dry edge).
-    fn play_lease(&mut self, clock: Clock, i: usize, at: Option<i64>, begin: i64, before: i64) -> Result<PlayOutcome, DeviceError> {
+    fn play_lease(&mut self, clock: Clock, i: usize, at: Option<i64>, begin: i64, before: i64) -> Result<Played, DeviceError> {
         let call = ReplayCall::new(&self.core, self.device);
         let (offset_bytes, buffer_bytes, num) = self.lease_command(clock, i, self.ports[i].leases);
         let play = ReplayPlay { port: self.ports[i].port, offset_bytes, buffer_bytes, num_samps: num, at, eob: false };
-        let outcome = match call.play(&play) {
+        let end = begin.saturating_add((num as i64).saturating_mul(clock.n));
+        let (core, device, k) = (self.core.clone(), self.device, self.k);
+        // The command is marked in flight once the `Bundle` admitted the call, and not made at all when `Provider::stop` took the booking's closing state (D2a, D6).
+        let outcome = match call.play_marked(&play, || closing::mark(&core, device, k, i, end, num)) {
+            Ok(Played::Claimed) => return Ok(Played::Claimed),
             Err(error) if error.lost => {
                 // Only an error of the call itself may mean the device holds the command: a play refused before it was handed over (the Provider's loss flag, the `Bundle`'s closed admission, a leaf's own check for a lost device) did not reach it.
                 if error.reached {
                     self.record_lease(clock, i, begin, before, before, num);
+                } else {
+                    self.clear_in_flight();
                 }
                 return Err(error);
             }
-            other => other?,
+            Err(error) => {
+                self.clear_in_flight();
+                return Err(error);
+            }
+            Ok(Played::Done(outcome)) => outcome,
         };
         if outcome == PlayOutcome::Queued {
             let after = match call.now() {
@@ -965,8 +998,15 @@ impl ReplayTx {
                 Err(_) => i64::MAX,
             };
             self.record_lease(clock, i, begin, before, after, num);
+        } else {
+            self.clear_in_flight();
         }
-        Ok(outcome)
+        Ok(Played::Done(outcome))
+    }
+
+    /// The play was not taken by the device (refused, full, not reached): the command is no longer in flight.
+    fn clear_in_flight(&self) {
+        closing::with_slot(&self.core, self.device, self.k, |slot| slot.in_flight = None);
     }
 
     fn record_lease(&mut self, clock: Clock, i: usize, begin: i64, before: i64, after: i64, num: u64) {
@@ -980,10 +1020,15 @@ impl ReplayTx {
         rec.state = PortState::Running;
         rec.leases += 1;
         // The stream's span is its longest port's: the command is new to the record when this port is the first to be given it (UR-28d).
-        let leases = rec.leases;
-        if let Some(active) = self.active.as_mut().filter(|active| leases > active.obs.count()) {
-            active.obs.issued(num, end);
-        }
+        closing::with_slot(&self.core, self.device, self.k, |slot| {
+            slot.in_flight = None;
+            let port = &mut slot.ports[i];
+            port.leases += 1;
+            port.last_lease_end = Some(end);
+            if port.leases > slot.obs.count() {
+                slot.obs.issued(num, end);
+            }
+        });
     }
 
     /// The commands of the booking: every port's head (timed, the same `at`), then every port's first continuation. A refusal or an error on any call settles the ports that accepted one.
@@ -1006,21 +1051,40 @@ impl ReplayTx {
                     Err(error) => return self.issue_refused(id, text::issue_no_time(port, &error.message)),
                 };
                 if round == 0 && i == 0 {
-                    let active = self.active.as_mut().expect("claimed");
-                    active.since = (drain, before);
-                    active.issued_at = before;
+                    self.active.as_mut().expect("claimed").since = (drain, before);
+                    closing::with_slot(&self.core, self.device, self.k, |slot| slot.issued_at = before);
                 }
                 match self.play_lease(clock, i, if round == 0 { Some(at) } else { None }, begin, before) {
-                    Ok(PlayOutcome::Queued) => {}
-                    Ok(PlayOutcome::QueueFull) => return self.issue_refused(id, text::issue_queue_full(port)),
+                    Ok(Played::Done(PlayOutcome::Queued)) => {}
+                    Ok(Played::Done(PlayOutcome::QueueFull)) => return self.issue_refused(id, text::issue_queue_full(port)),
+                    // `Provider::stop` took the booking's closing state: no more commands are handed over, and no refusal is made of it (D6).
+                    Ok(Played::Claimed) => return self.stopped_in_issue(),
                     Err(error) if error.lost => return Err(error),
                     Err(error) => return self.issue_refused(id, text::issue_refused(port, &error.message)),
                 }
             }
         }
         self.write_issue_rows();
+        closing::with_slot(&self.core, self.device, self.k, |slot| {
+            slot.issued = true;
+            slot.issuing = false;
+        });
         self.phase = Phase::Issued;
         Ok(true)
+    }
+
+    /// `Provider::stop` took the closing state while the commands were being handed over: the ports that accepted one are settled (cause `stop`), or the stream goes `Idle` when none did. Nothing is refused or
+    /// reported: the stop wrote the rows (D6).
+    fn stopped_in_issue(&mut self) -> Result<bool, DeviceError> {
+        if self.ports.iter().all(|rec| rec.accepted.is_empty()) {
+            if let Some(active) = self.active.take() {
+                self.give_back(active.order, active.held.k, None);
+                self.leave_queue(Some(active.order));
+            }
+            self.phase = Phase::Idle;
+            return Ok(true);
+        }
+        self.begin_settle(Cause::Stop, None, None, None)
     }
 
     // ---------------------------------------------------------------- Issued: the lease
@@ -1069,13 +1133,15 @@ impl ReplayTx {
             // Every port that ended is looked at (a port with nothing queued behind its ended command needs no STOP); the stream's cause is the earliest report's.
             let mut first: Option<(i64, Cause, Option<i64>, bool)> = None;
             for (port, report) in endings {
-                let rec = self.ports.iter_mut().find(|rec| rec.port == port).expect("a port of the stream");
+                let idx = self.ports.iter().position(|rec| rec.port == port).expect("a port of the stream");
+                let rec = &mut self.ports[idx];
                 let (cause, error_tick) = match (report.code, report.tick) {
                     (TxCode::TimeError, tick) => (Cause::LateRadiated, tick),
                     (TxCode::Underflow | TxCode::UnderflowInPacket, Some(u)) => {
                         // Nothing was queued behind the command that ended: the report is the port's confirmation and it is not STOPped.
                         if rec.idle_at(u) {
                             rec.ended_at = Some(u);
+                            closing::with_slot(&core, self.device, self.k, |slot| slot.ports[idx].ended_at = Some(u));
                         }
                         let cause = classify(&rec.accepted, u, tol);
                         (cause, (cause == Cause::Device).then_some(u))
@@ -1114,11 +1180,11 @@ impl ReplayTx {
                 return self.begin_settle(Cause::Starved, None, None, None);
             }
             match self.play_lease(clock, i, None, begin, before) {
-                Ok(PlayOutcome::Queued) => {
+                Ok(Played::Done(PlayOutcome::Queued)) => {
                     queued = true;
                     let after = self.ports[i].accepted.last().map_or(i64::MAX, |last| last.tick_after);
                     if after != i64::MAX {
-                        self.ports[i].refilled_after = Some(after);
+                        closing::with_slot(&core, self.device, self.k, |slot| slot.ports[i].refilled_after = Some(after));
                     }
                     // The call returned at or after the chain's dry edge, or its return time is unknown: the command may have been accepted after it and be streaming untimed (R3.5): the port is stopped.
                     if after.saturating_add(margin) >= begin {
@@ -1126,7 +1192,9 @@ impl ReplayTx {
                         return self.begin_settle(Cause::Starved, None, None, None);
                     }
                 }
-                Ok(PlayOutcome::QueueFull) => {}
+                Ok(Played::Done(PlayOutcome::QueueFull)) => {}
+                // `Provider::stop` took the booking's closing state: nothing more is handed over, and the repeat is settled as a Stop ends it (D6).
+                Ok(Played::Claimed) => return self.begin_settle(Cause::Stop, None, None, None),
                 Err(error) if error.lost => return Err(error),
                 Err(error) => {
                     self.core.reject_note(json!({ "what": "replay_refill", "port": self.ports[i].port, "error": error.message }));
@@ -1173,143 +1241,27 @@ impl ReplayTx {
     fn observe(&mut self, valid_until: Option<i64>) {
         let (Some(clock), Some(valid)) = (self.clock, valid_until) else { return };
         let settle = self.core.ticks(self.terms.tx_issue_lead_ns);
-        let Some(active) = self.active.as_mut() else { return };
+        let Some(active) = self.active.as_ref() else { return };
         if self.phase == Phase::Issued && clock.try_instant(active.held.k).is_some_and(|at| valid >= at.saturating_add(settle)) {
             self.phase = Phase::Live;
         }
-        let headers = active.obs.due(Some(valid));
-        for header in headers {
-            self.feed(header, None);
-        }
-    }
-
-    /// One block header of the repeat through the burst tracker (UR-28d): the first carries `START_OF_BURST` with what the record needs. `late_start` is the lateness of a repeat counted from its
-    /// error sample: the record's target is that sample, the booking's own `at` its `requested_target` (SC-29a). A record the tracker completes goes to `bursts`.
-    fn feed(&mut self, header: Header, late_start: Option<ezsdr_kernel::time::Duration>) {
-        let (Some(clock), Some(active)) = (self.clock, self.active.as_ref()) else { return };
-        let open = header.sob.then(|| {
-            let mut open = active.held.open;
-            // The receipt-time lateness and requested target stay; a later one (the claim's, the error's) replaces the lateness and adds the target the booking asked for.
-            if let Some(late_by) = late_start.or(active.late) {
-                open.late = Some(LateOutcome::SendAsap { late_by });
-                open.requested_target = open.requested_target.or(Some(active.held.target));
-            }
-            open
-        });
-        let flags = if header.sob { BlockFlags::NONE | BlockFlags::START_OF_BURST } else { BlockFlags::NONE };
-        let channels = self.ports.len().max(1) as u16;
-        let block = BlockHeader {
-            first_sample_time: TimePoint::new(clock.domain, header.k),
-            len: header.len,
-            channels,
-            direction: Direction::Tx,
-            valid: ChannelMask::full(channels),
-            flags,
-            lost: None,
-            contract: DataContractId::parse("ezsdr.stream.cf32").expect("cf32"),
-        };
-        if header.sob {
-            self.core.stat("tx_bursts", 1);
-        }
-        self.core.stat("tx_samples", i64::from(header.len));
-        let Some(tracker) = self.tracker.as_mut() else { return };
-        match tracker.on_block(&block, open) {
-            Ok(BurstStep::Ended { record }) => lock(&self.core.rec).bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect("a record")),
-            Ok(_) => {}
-            Err(error) => {
-                let row = json!({ "burst_tracker": error.to_string() });
-                lock(&self.core.rec).rejected.push(rejected_key(&row), row);
-            }
-        }
+        closing::observe(&self.core, self.device, self.k, valid);
     }
 
     /// The `issue` rows of the booking, once: a port per row, for the ports that were handed a command.
     fn write_issue_rows(&mut self) {
-        let (Some(clock), Some(active)) = (self.clock, self.active.as_mut()) else { return };
-        if std::mem::replace(&mut active.issue_rows, true) {
-            return;
-        }
-        let at = clock.try_instant(active.held.k).unwrap_or(i64::MIN);
-        let hold_ns = self.core.ns(active.issued_at.saturating_sub(active.upload_done)).max(0);
-        for rec in self.ports.iter().filter(|rec| !rec.accepted.is_empty()) {
-            self.core.replay_row(json!({ "row": "issue", "stream": self.k, "port": rec.port, "at": at, "issued_at_tick": active.issued_at, "hold_ns": hold_ns }));
-        }
+        closing::write_issue_rows(&self.core, self.device, self.k);
     }
 
-    /// The `end` rows of the booking and the last headers of its burst record (UR-28d, Q10): a repeat is counted to the end its ports were observed to stop at (the confirming UNDERFLOWs; `observed`),
-    /// or, when a port did not confirm, to the end of the last command handed over (`expected`). A late repeat is counted from its first error tick. A booking that radiated nothing
-    /// (`cancelled`) leaves no record. Returns the tick the record ends at when it was observed.
+    /// The `end` rows of the booking and the last headers of its burst record (UR-28d, Q10), written from the booking's closing state in its device's block, once, by the first to take it (`closing::close`).
+    /// Returns the tick the record ends at when it was observed.
     fn write_end(&mut self, cause: Cause, error_tick: Option<i64>, late: Option<i64>) -> Option<i64> {
-        let (clock, stream) = (self.clock?, self.k);
-        let valid = lock(self.core.replay_block(self.device)).valid_until();
-        let (handed_k, at_k) = self.active.as_ref().map(|active| (active.obs.handed_to(), active.held.k))?;
-        let handed_tick = clock.try_instant(handed_k);
-        let radiating: Vec<&PortRec> = self.ports.iter().filter(|rec| !rec.accepted.is_empty()).collect();
-        let confirmed = !radiating.is_empty() && radiating.iter().all(|rec| rec.ended_at.is_some());
-        // One rule for the rows and the record, a loss included (Q10, decided by the owner 2026-12-10): observed when every port that radiated confirmed its stop, else the end of the last command handed over.
-        let observed = if confirmed { radiating.iter().filter_map(|rec| rec.ended_at).max() } else { None };
-        let ports: Vec<usize> = radiating.iter().map(|rec| rec.port).collect();
-        for rec in &self.ports {
-            let last_end = rec.accepted.iter().filter(|a| a.kind == Kind::Lease).map(|a| a.end).max();
-            let (end_tick, kind) = match rec.ended_at.filter(|_| confirmed) {
-                Some(u) => (Some(u), "observed"),
-                None => (last_end, "expected"),
-            };
-            let mut row = serde_json::Map::new();
-            row.insert("row".into(), json!("end"));
-            row.insert("stream".into(), json!(stream));
-            row.insert("port".into(), json!(rec.port));
-            row.insert("cause".into(), json!(cause.as_str()));
-            row.insert("radiated".into(), json!(!rec.accepted.is_empty()));
-            if let Some(tick) = end_tick {
-                row.insert("end_tick".into(), json!(tick));
-                row.insert("end_kind".into(), json!(kind));
-            }
-            if let Some(tick) = error_tick.or(late) {
-                row.insert("error_tick".into(), json!(tick));
-            }
-            if let (Cause::Starved, Some(after), Some(end)) = (cause, rec.refilled_after, end_tick) {
-                row.insert("since_last_refill_ns".into(), json!(self.core.ns(end.saturating_sub(after)).max(0)));
-            }
-            if let Some(valid) = valid {
-                row.insert("confirmed_until".into(), json!(valid));
-            }
-            if ports.len() > 1 {
-                row.insert("ports".into(), json!(ports));
-            }
-            self.core.replay_row(serde_json::Value::Object(row));
-        }
-        // A partial issue (a loss between the heads of the ports) radiated on some ports only: its rows are written and no record is made (UR-28d).
-        let partial = self.phase == Phase::Issuing && radiating.len() < self.ports.len();
-        if cause == Cause::Cancelled || partial || self.settle.as_ref().is_some_and(|settle| settle.cause == Cause::Cancelled) {
-            return observed;
-        }
-        let end_tick = observed.or(handed_tick);
-        let end_k = end_tick.and_then(|tick| clock.try_at_or_after(tick)).unwrap_or(handed_k).max(at_k);
-        let late_start = late;
-        let start_k = late_start.and_then(|tick| clock.try_at_or_after(tick));
-        // The lateness is from the applied start, as the event's (`tell_ending`), in whatever domain the booking's target was given.
-        let late_by = late_start.zip(clock.try_instant(at_k)).and_then(|(e, applied)| self.core.late_by_in(self.core.root, e.saturating_sub(applied)).ok());
-        let Some(active) = self.active.as_mut() else { return observed };
-        let headers = active.obs.close(start_k, end_k);
-        let opened = std::mem::take(&mut active.obs.opened);
-        for header in headers {
-            self.feed(header, late_by);
-        }
-        // A repeat has no end of its own: a Stop, a starvation, a device ending and a loss all close the burst as the Run's stop does (SC-25).
-        if opened {
-            if let Some(record) = self.tracker.as_mut().and_then(BurstTracker::stop) {
-                lock(&self.core.rec).bursts.push(burst_key(self.k, false), serde_json::to_value(record).expect("a record"));
-            }
-        }
-        observed
+        closing::close(&self.core, self.device, self.k, By::Owner { cause, error_tick, late })
     }
 
     /// The booking ended before anything was handed over (a Stop before the issue, a refused issue or upload, a late drop, a loss before the issue): an `end` row per port that says nothing was radiated.
     fn cancelled_rows(&self, cause: Cause) {
-        for rec in &self.ports {
-            self.core.replay_row(json!({ "row": "end", "stream": self.k, "port": rec.port, "cause": cause.as_str(), "radiated": false }));
-        }
+        closing::cancelled(&self.core, self.device, self.k, self.ports.iter().map(|rec| rec.port), cause);
     }
 
     /// The device was lost (UR-29): what the repeat had been handed counts to the end of the last command, including a play the device answered lost (`expected`, Q10), with `confirmed_until` apart from
@@ -1361,9 +1313,16 @@ impl ReplayTx {
         let order = self.active.as_ref().map_or(u64::MAX, |active| active.order);
         self.drain_failed = None;
         self.settle = Some(Settle { w, deadline: bound, refusal, cause, error_tick, late: error_tick.filter(|_| cause == Cause::LateRadiated), order });
+        self.mirror_settle();
         self.phase = Phase::Settling;
         self.stop_ports()?;
         Ok(true)
+    }
+
+    /// The settlement's cause, error tick and late tick, for the booking's closing state.
+    fn mirror_settle(&self) {
+        let settle = self.settle.as_ref().map(|settle| (settle.cause, settle.error_tick, settle.late));
+        closing::with_slot(&self.core, self.device, self.k, |slot| slot.settle = settle);
     }
 
     /// The zero play of port `i` (EOB, the DUC reset, #142), after its STOP's own UNDERFLOW: the port is `Closing` until a `BurstAck` ticked at or after the play and drained after it closes it. A play
@@ -1472,6 +1431,7 @@ impl ReplayTx {
                         if matches!(stashed.report.code, TxCode::Underflow | TxCode::UnderflowInPacket) && tick.is_some_and(|u| within(u) && self.ports[i].idle_at(u)) =>
                     {
                         self.ports[i].ended_at = tick;
+                        closing::with_slot(&core, self.device, self.k, |slot| slot.ports[i].ended_at = tick);
                         self.zero_close(i, &dram)?;
                         did = true;
                     }
@@ -1479,6 +1439,7 @@ impl ReplayTx {
                         if matches!(stashed.report.code, TxCode::Underflow | TxCode::UnderflowInPacket) && stashed.drain > after && tick.is_some_and(|tick| tick >= t0 && within(tick)) =>
                     {
                         self.ports[i].ended_at = tick;
+                        closing::with_slot(&core, self.device, self.k, |slot| slot.ports[i].ended_at = tick);
                         self.zero_close(i, &dram)?;
                         did = true;
                     }
@@ -1491,6 +1452,7 @@ impl ReplayTx {
                         if let Some(settle) = self.settle.as_mut() {
                             settle.late = tick;
                         }
+                        self.mirror_settle();
                         self.tell_ending(Cause::LateRadiated, tick, tick, false);
                     }
                     PortState::Closing { before, drain } if stashed.report.code == TxCode::BurstAck && stashed.drain > drain && tick.is_some_and(|tick| tick >= before && within(tick)) => {
@@ -1535,7 +1497,6 @@ impl ReplayTx {
             rec.leases = 0;
             rec.zero_due = false;
             rec.ended_at = None;
-            rec.refilled_after = None;
             if rec.state == PortState::Closed {
                 rec.state = PortState::Idle;
             }

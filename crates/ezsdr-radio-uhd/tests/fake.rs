@@ -16743,6 +16743,42 @@ mod replay_entry {
     }
 
     #[test]
+    fn rehearsal_8c3_a_body_runs_on_the_layout_the_bench_names() {
+        // `EZSDR_REPLAY_SELECTOR` (8c-3 stage 2) on an OBX in slot A and a UBX in slot B, as X300 #1 on 2026-12-14, whose own layout is slot A alone (`layout_of`): the named layout decides
+        // which slots the Run binds (the transmit subdev spec), and a two-port cell runs only on a named two-slot layout (Neon 8c-3 M1).
+        let last: Arc<Mutex<Option<Arc<FakeDevice>>>> = Arc::default();
+        let open = {
+            let last = last.clone();
+            move || {
+                let device = fake(FakeConfig { front_ends: vec!["OBX", "UBX"], ..config() });
+                *last.lock().unwrap() = Some(device.clone());
+                device as Arc<dyn ezsdr_radio_uhd::Device>
+            }
+        };
+        let tx_spec = || last.lock().unwrap().as_ref().unwrap().calls().into_iter().filter(|call| call.starts_with("set_subdev_spec tx")).collect::<Vec<_>>();
+        let slot_b = r#"{"rx":["0:B:ubx:0"],"tx":["0:B:ubx:0"]}"#;
+        let both = r#"{"rx":["0:A:obx:0","0:B:ubx:0"],"tx":["0:A:obx:0","0:B:ubx:0"]}"#;
+        replay_run::on_layout(None, || replay_run::two_port_aligned(&open, 1e6).unwrap());
+        assert_eq!(replay_run::take_skips(), 1, "the device's own layout is slot A alone: the two-port cell is skipped");
+        replay_run::on_layout(Some(slot_b), || must(replay_run::arm_stop_free(&open)));
+        assert_eq!(tx_spec(), ["set_subdev_spec tx B:0"], "slot B alone binds the UBX");
+        replay_run::on_layout(Some(both), || must(replay_run::two_port_aligned(&open, 1e6)));
+        assert_eq!(tx_spec(), ["set_subdev_spec tx A:0 B:0"], "both slots");
+        // An override an earlier test left on the thread is cleared when no layout is named, and restored after.
+        let leaked = parse_selector(both).unwrap();
+        set_selector_override(Some(leaked.clone()));
+        replay_run::on_layout(None, || replay_run::two_port_aligned(&open, 1e6).unwrap());
+        assert_eq!(replay_run::take_skips(), 1, "the leaked two-slot override did not apply");
+        assert_eq!(selector_override(), Some(leaked));
+        set_selector_override(None);
+        // A selector with one direction, or a layout that is not a list, is refused by name.
+        for bad in [r#"{"tx":["0:A:obx:0"]}"#, r#"{"rx":"0:A:obx:0","tx":"0:A:obx:0"}"#] {
+            let refused = std::panic::catch_unwind(|| replay_run::on_layout(Some(bad), || ())).map_err(|why| why.downcast_ref::<String>().cloned().unwrap_or_default());
+            assert!(refused.as_ref().is_err_and(|why| why.starts_with(replay_run::LAYOUT_ENV) && !why.contains("MEASUREMENT")), "{bad}: {refused:?}");
+        }
+    }
+
+    #[test]
     fn rehearsal_hw_8c2b_two_port_aligned() {
         must(replay_run::two_port_aligned(&with_replay(FakeReplayConfig::default()), 1e6));
         // A stop with one port's ACK missing or late is a failure naming it.

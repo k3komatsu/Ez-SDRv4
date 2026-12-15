@@ -564,6 +564,12 @@ impl Bundle {
         self.replay_call(i, |leaf| leaf.replay_play(play))
     }
 
+    /// A play command on device `i` whose caller marks it once admitted: `mark` runs inside the admitted call, before the leaf, under no `Bundle` or leaf lock, and answers whether the play is made; `false` answers
+    /// `Played::Claimed` without calling the leaf. A call refused at admission never runs `mark`.
+    pub(crate) fn replay_play_marked_of(&self, i: usize, play: &ReplayPlay, mark: impl FnOnce() -> bool) -> Result<crate::replay::Played, DeviceError> {
+        self.replay_call(i, |leaf| if mark() { leaf.replay_play(play).map(crate::replay::Played::Done) } else { Ok(crate::replay::Played::Claimed) })
+    }
+
     /// A STOP of device `i`'s port.
     pub fn replay_stop_of(&self, i: usize, port: usize) -> Result<(), DeviceError> {
         self.replay_call(i, |leaf| leaf.replay_stop(port))

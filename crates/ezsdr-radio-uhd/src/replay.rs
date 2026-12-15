@@ -57,6 +57,15 @@ pub enum PlayOutcome {
     QueueFull,
 }
 
+/// What a lease play made through `Bundle::replay_play_marked_of` did: the device's answer, or the caller's mark refused it before the device was called (`Provider::stop` took the booking's closing state, 8c-3). Not an error.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Played {
+    /// The mark refused the play; the device was not called.
+    Claimed,
+    /// The device's own answer.
+    Done(PlayOutcome),
+}
+
 /// What one `replay_poll` drained: the reports (`channel` is the port) and whether the queue was full, so that the oldest may have been dropped (F4).
 #[derive(Clone, PartialEq, Debug)]
 pub struct ReplayPoll {
