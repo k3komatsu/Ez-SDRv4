@@ -1,0 +1,1 @@
+12月 15 12:39:40 usrp-lnx03 kernel: ezsdr-bounded[1386418]: segfault at 7bb1c50d8000 ip 00007bb1c7644145 sp 00007bb1c4e924d0 error 4 in libuhd.so.4.10.0[592145,7bb1c71f1000+eb8000] likely on CPU 3 (core 3, socket 0)

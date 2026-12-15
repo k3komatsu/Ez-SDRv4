@@ -1,0 +1,16 @@
+{"cut": "kill", "rate": 10000000.0, "quiet_db": -81.01, "pre_cut_median_db": -34.6, "rf_stop_after_cut_s": 1.966, "windows_after_cut": 2684, "max_ts_step_ms": 32.9, "monsum": "MONSUM samples=90046464 overflows=0 gaps=0 timeouts=0", "dl_after_cut_s": null, "run_end_after_cut_s": 0.066, "device_lost": [], "ends": [], "termination": null, "record": {"start": 1797306592.3017156, "cut": 1797306592.3963816, "rc": 0}}
+{"cut": "kill", "rate": 10000000.0, "quiet_db": -80.94, "pre_cut_median_db": null, "rf_stop_after_cut_s": 0.0, "windows_after_cut": 0, "max_ts_step_ms": 78.4, "monsum": "MONSUM samples=90046464 overflows=0 gaps=0 timeouts=0", "dl_after_cut_s": null, "run_end_after_cut_s": 0.067, "device_lost": [], "ends": [], "termination": null, "record": {"start": 1797306682.7082312, "cut": 1797306682.7957954, "rc": 0}}
+Traceback (most recent call last):
+  File "/tmp/claude-1001/s/823846910233/scratchpad/rfstop.py", line 3, in <module>
+    j=json.loads(line); cut=j['record']['cut']*1e3
+  File "/usr/lib/python3.14/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 363, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+{"cut": "kill", "rate": 10000000.0, "quiet_db": -80.97, "pre_cut_median_db": -34.65, "rf_stop_after_cut_s": 1.943, "windows_after_cut": 2510, "max_ts_step_ms": 32.9, "monsum": null, "dl_after_cut_s": null, "run_end_after_cut_s": 0.066, "device_lost": [], "ends": [], "termination": null, "record": {"start": 1797306801.7310407, "cut": 1797306801.8265421, "rc": 0}}
+{"cut": "kill", "rate": 10000000.0, "quiet_db": -81.48, "pre_cut_median_db": -34.7, "rf_stop_after_cut_s": 1.965, "windows_after_cut": 2510, "max_ts_step_ms": 32.9, "monsum": null, "dl_after_cut_s": null, "run_end_after_cut_s": 0.068, "device_lost": [], "ends": [], "termination": null, "record": {"start": 1797306865.9592433, "cut": 1797306866.0454242, "rc": 0}}

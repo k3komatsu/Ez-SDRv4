@@ -1,0 +1,19 @@
+[WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+[ERROR] [0/Radio#0::CTRLEP] Control operation timed out waiting for ACK. Request sent: ctrl_payload{dst_port:4, src_port:4, seq_num:44, timestamp:<not present>, is_ack:false, src_epid:1, address:0x00008, byte_enable:0xf, op_code:2, status:0, num_data:1 data[0]:0x00000000}
+
+[ERROR] [X300] 192.168.40.36: x300 fw communication failure #1
+EnvironmentError: IOError: x300 fw poke32 - reply timed out
+[ERROR] [0/Radio#0::CTRLEP] Control operation timed out waiting for ACK. Request sent: ctrl_payload{dst_port:4, src_port:4, seq_num:45, timestamp:<not present>, is_ack:false, src_epid:1, address:0x00004, byte_enable:0xf, op_code:2, status:0, num_data:1 data[0]:0x00000000}
+
+[ERROR] [X300] 192.168.40.36: x300 fw communication failure #2
+EnvironmentError: IOError: x300 fw poke32 - reply timed out
+[ERROR] [0/Radio#0::CTRLEP] Control operation timed out waiting for ACK. Request sent: ctrl_payload{dst_port:4, src_port:4, seq_num:46, timestamp:<not present>, is_ack:false, src_epid:1, address:0x00004, byte_enable:0xf, op_code:2, status:0, num_data:1 data[0]:0x00000000}
+
+[ERROR] [X300] 192.168.40.36: x300 fw communication failure #3
+EnvironmentError: IOError: x300 fw poke32 - reply timed out
+[ERROR] [UHD] An unexpected exception was caught in a task loop.The task loop will now exit, things may not work.EnvironmentError: IOError: 192.168.40.36: x300 fw communication failure #3
+EnvironmentError: IOError: x300 fw poke32 - reply timed out
+[ERROR] [0/Radio#0::CTRLEP] Control operation timed out waiting for ACK. Request sent: ctrl_payload{dst_port:4, src_port:4, seq_num:47, timestamp:<not present>, is_ack:false, src_epid:1, address:0x00004, byte_enable:0xf, op_code:2, status:0, num_data:1 data[0]:0x00000000}
+
+[ERROR] [0/Radio#0::CTRLEP] Control operation timed out waiting for ACK. Request sent: ctrl_payload{dst_port:4, src_port:4, seq_num:48, timestamp:<not present>, is_ack:false, src_epid:1, address:0x00004, byte_enable:0xf, op_code:2, status:0, num_data:1 data[0]:0x00000000}
+

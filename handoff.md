@@ -25,10 +25,12 @@
 
 ## 2. 次にすること
 
-0. **8c-3**（動いている agent・script はない．配線：#1 = slot A OBX＋slot B UBX，各 slot TX/RX → 30 dB → RX2，#2 は盤なし）：
+0. **8c-3**（動いている agent・script はない．配線：#1 = slot A OBX＋slot B UBX，slot A は TX/RX → 30 dB → splitter → #1 A RX2 と #2 CBX A RX2，slot B は TX/RX → 30 dB → RX2．#2 = slot A CBX（監視））：
    - **段 1 済み（2026-12-14）**：Module を通して決めた値（W，issue lead 5 ms，C・U）が slot A の OBX で守られる．Python client から slot B 単独と OBX＋UBX の 2 port（混在構成の初の実機 Run）で 300 s の再生，時刻つきの始まり，#142 の RF，2 port の揃い（host と同じ ±1〜2 sample），probe で lease の B7 late と 200 MS/s の issue lead．全て PASS（[記録](bench/2026-12-14-8c3/README.md)，[brief](plan/phase8c/reviews/8c3-brief.md)）．
    - **段 2a 済み（同日）**：`work/8c3`（`66151c69`，未 push・未着地）で `hw_8c2b_*` が `EZSDR_REPLAY_SELECTOR` の layout で走る．slot B 単独と OBX＋UBX の 2 port で Stop の上限・issue lead・upload・2 port の揃いが全て PASS（同じ記録）．着地は段 2 の残りと一緒に gate で．
-   - **段 2 の残り**：Module での通信断．docker の macvlan＋`tc` で模擬できる（送信なしで試した：受信 Run は断って約 1.44 s で UR-29 の `DEVICE_LOST`，終了処理の表示は実機の抜線と同じ．[記録](bench/2026-12-14-8c3/README.md)，道具は `~/.cache/ezsdr-fixes/8c3/cut/`）．次の bench で実機の抜線 1〜2 回と比べ，同じなら Replay の再生中の断ちを模擬で rate ごとに繰り返す．kill と RF の確認（外部の受信機が要る：#2 に盤がない），零の再生の間の RF，送信の値の設定時間（OBX・UBX，owner 2026-12-10），RECLAIM_WAIT と poll の負荷，KL-49．
+   - **段 2b 済み（2026-12-15）**：通信断（実機の抜線と macvlan＋`tc` の模擬，受信のみと再生中），kill，零の再生の間の RF，送信の周波数の設定時間．RF の停止は抜線 1.50〜1.78 s，模擬 1.79〜1.88 s，kill 1.94〜1.97 s（lease の想定の内側）．零の再生の RF は idle と同じ．周波数の設定は予約の受付から upload まで約 0.2〜0.3 ms 増える（[記録](bench/2026-12-15-8c3/README.md)，[brief](plan/phase8c/reviews/8c3-brief-2.md)，道具は `plan/phase8c/tools/bench_8c3.py` `cut`/`stopwin`/`config` と `server-cut.sh`，未 commit 分あり）．
+   - **owner 待ち（2026-12-15）**：①再生中の断ちの 14/15 で `end` 行がない（送信の owner が切れた線への UHD 呼び出しの中で UR-16 の join に間に合わず切り離される．Q10 の前提が実機で成り立たない）．②断たれた process の後の最初の開き直しが不安定（arm 失敗，途中の喪失，libuhd の segfault 1 回）．どちらも記録の「見つけたこと」．
+   - **段 2 の残り**：RECLAIM_WAIT と poll の負荷，KL-49，送信の値の宣言値（owner が 12-15 の測定から採る）．
    - 二台同時の再生（U の二台，8b の束での再生）は 8b の二台時刻差の bench でまとめて測る．
    - W・issue lead・C・U・零の領域 8192 は 12-08 に owner が決定済み（[01-replay-decisions.md](plan/phase8c/01-replay-decisions.md)）．8c-3 はその確認と残りの項目．
 1. **次の候補**：

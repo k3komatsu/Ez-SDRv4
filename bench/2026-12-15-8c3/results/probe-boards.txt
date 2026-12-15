@@ -1,0 +1,12 @@
+|   |       Mboard: X300
+|   |   FPGA Version: 39.3
+|   |   |   Name: CBX TX
+|   |   |   Name: CBX RX
+|   |   |   Name: Unknown (0xffff) - 0
+|   |   |   Name: Unknown (0xffff) - 0
+|   |       Mboard: X300
+|   |   FPGA Version: 39.3
+|   |   |   Name: OBX TX
+|   |   |   Name: OBX RX
+|   |   |   Name: UBX TX
+|   |   |   Name: UBX RX

@@ -1,0 +1,1 @@
+2026-12-15T12:17:19+09:00 owner: wiring done, 30 dB att before the splitter (#1 slot A -> splitter -> #1 A RX2 + #2 CBX A RX2); slot B 30 dB loopback unchanged
