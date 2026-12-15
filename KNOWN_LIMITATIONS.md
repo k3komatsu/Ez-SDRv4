@@ -41,6 +41,13 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Evidence:** UR-29 (`design/18-uhd-radio.md`); `plan/phase7/bench-results.md:1380, 1486–1497, 1520, 1535, 1584, 1616`.
 - **Status:** Ceiling (UHD's static teardown, UR-29). Which UHD errors mean a lost device is INFERRED (UR-29), except at the stream opens (`get_*_stream`), where IO, RUNTIME and 47 were checked in the UHD 4.10 source ([n101-dispositions](plan/phase8/reviews/n101-dispositions.md)).
 
+### KL-60 The first connect after a process left the device open can fail
+- **Symptom:** after a process that held an X300 ended without closing it (killed, its link cut or pulled, crashed), the next connect may fail at `arm` with `UR-13: uhd_usrp_get_rx_stream: … IOError: socket closed`, take about 40 s to open, end soon after it opens with one `DEVICE_LOST` (`uhd_rx_streamer_recv: … socket closed`), or end the server process with a segmentation fault inside `libuhd` (the client sees `the server closed its output (exit 139)`). UHD prints `[RFNOC::GRAPH] One or more blocks timed out during flush!` while it opens.
+- **When:** the first connect or two after such an end (2026-12-15: 6 of about 25 opens after a cut or kill; 2026-12-14: 1 of 5 after an emulated cut).
+- **Workaround:** connect again; every second attempt opened normally on the bench. A connect that only checks the device (a short receive) before the real Run takes the failure away from the Run.
+- **Evidence:** `bench/2026-12-15-8c3/README.md` (finding 2, `results/segfault.txt`), `bench/2026-12-14-8c3/README.md` (通信断の模擬).
+- **Status:** Device behaviour on UHD 4.10 with an X300, observed. Why is INFERRED: the device keeps streaming receive samples to the ended process, and the new open meets that stream. Not fixed (owner, 2026-12-15): an automatic reopen would cover the `arm` failure only, and the stale stream cannot be stopped before the open that fails.
+
 ### KL-3 LO phase after a tune is random on OBX, UBX and CBX
 - **Symptom:** after a tune the loop phase is random (spread 142°–180° over six untimed retunes on the bench); a timed tune returned it to within 0.1° in Phase 7 and within 0.9° in BP5, but spread 99°–156° in three shake-out runs on 2026-10-27 (0.8° in the fourth), for a reason not known. A receive tune settles within about 60 µs.
 - **When:** OBX and UBX boards (`random_unless_timed_tune`); a CBX is `random`. Every tune is untimed: at connect, and again for each receive segment a `start_rx` begins, whether or not its values changed (UR-12; MockRadio models this, MR-34, redrawing the phase once per channel at each begun segment; on the USRP INFERRED). A timed tune has no form today.
