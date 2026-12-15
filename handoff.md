@@ -1,4 +1,4 @@
-# Ez-SDR v4 — Handoff (2026-12-14)
+# Ez-SDR v4 — Handoff (2026-12-15)
 
 次のセッション（人間・AI どちらでも）が最初に読む現状メモ．**今のことだけ**を書く：どこに何があるか，何が未解決か，owner の判断待ち，次に何をするか．終わった作業の記録はその置き場（`plan/phaseN/00-overview.md` か各計画ファイル）に書き，ここには 1 行の参照だけ残す（[AGENTS.md](AGENTS.md) §9．`rules.py` が 300 行・25,000 byte を超えると落ちる）．
 
@@ -8,7 +8,9 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Processor/Reactor 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（`main` = `1669a13b`）**：
+- **直近の着地（`main` = `144548bc`）**：
+  - **8c-3 Q10**（`144548bc`：切り離された送信 owner が残した Replay の `end` 行と記録を `Provider::stop` の sweep が一度だけ書く．固まった owner（喪失なし）は進行中の設定を終えてよい（owner 12-15）．段 2a の layout 指定も同梱．[記録](plan/phase8c/reviews/8c3-q10-dispositions.md)，gate 8c3-q10 PASS：test 5,540，mutation 5,980/5,981，既知の `phase7/G09` のみ）．
+  - **#152 の索引の半分**（`74c4c9db`：`ClockRegistry::end` が全記録を走査しない．DeepSeek V4.1 Flash の実装者としての試し，[記録](plan/phase8/reviews/i152-dispositions.md)）．記録の増加の半分は open のまま．
   - note 55（[55-provider-memory-bounds.md](plan/phase8/55-provider-memory-bounds.md)）段 A（#138，RM-42，[記録](plan/phase8/reviews/n55a-dispositions.md)）と段 B（#137，RM-41，`<ns>.limits`，KL-59，[記録](plan/phase8/reviews/n55b-dispositions.md)），#144，#148（[記録](plan/phase8/reviews/i148-dispositions.md)），8c-2c（Replay parity，[記録](plan/phase8c/reviews/8c2c-dispositions.md)）が着地済み．
   - **#147 段 A**（Stop が予約の列を終わらせる．[設計 56](plan/phase8/56-halt-ends-chains.md)，owner 2026-12-13，[記録](plan/phase8/reviews/i147-dispositions.md)）が `main`（`733c75b8`）に着地済み．gate i147 PASS（test 5,410，mutation 5,853/5,854，既知の `phase7/G09` のみ）．作業メモ：`~/.cache/ezsdr-fixes/state-2026-12-13.md`．
   - **#149**（`721d48ed`），**#145**（`88b0fa0d`：受信 line は未完の仕事だけを持つ，UHD の `segments` 行は RM-42 で上限．[設計 57](plan/phase8/57-receive-segment-history.md)，[記録](plan/phase8/reviews/i145-dispositions.md)，gate i145 PASS：test 5,447，mutation 5,878/5,879，既知の `phase7/G09` のみ．1 回目の gate は `maintenance/S4B-48` が負荷下で ERROR，単独 3 回 killed，再 gate で PASS）が着地済み．
@@ -19,23 +21,22 @@
   - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
   - **#133**：`raw=True`（需要が出たら）．
   - **#142**：lease STOP 後の時刻つき Replay 再生が時刻を守らない（FakeDevice は 8c-2a で模倣済み．RF 確認は 8c-3）．
-  - **#150**（O7，凍結前）：サンプルを 1 つも届けなかった受信区間の行を Mock と UHD で揃える（RM-43 の例外 3 つを消す）．
-  - **#151**・**#152**：`PendingReport.joined`，Kernel の clock registry の走査（どちらも `mech:per-run-list-unbounded`）．
+  - **#150**（O7，凍結前）：サンプルを 1 つも届けなかった受信区間の行を Mock と UHD で揃える（RM-43 の例外 3 つを消す）．owner が 12-14 の方向（Mock を UHD に合わせ行を書かない，Mock の行数が変わる）を 12-15 に確定．lane 2 `Ez-SDRv4-i150`（`work/i150`）で brief・test plan（`plan/phase8/reviews/i150-*.md`）→ Neon 計画 review → DeepSeek 実装 → Opus＋Neon review → gate．
+  - **#151**・**#152**：`PendingReport.joined`，Kernel の clock registry の記録の増加（走査は索引化済み．どちらも `mech:per-run-list-unbounded`）．
   - **#153**（P2）：UHD の配送時移動が表せない終端を予約して panic（拒否の文面は owner 判断）．
 
 ## 2. 次にすること
 
-0. **8c-3**（動いている agent・script はない．配線：#1 = slot A OBX＋slot B UBX，slot A は TX/RX → 30 dB → splitter → #1 A RX2 と #2 CBX A RX2，slot B は TX/RX → 30 dB → RX2．#2 = slot A CBX（監視））：
+0. **8c-3**（配線：#1 = slot A OBX＋slot B UBX，slot A は TX/RX → 30 dB → splitter → #1 A RX2 と #2 CBX A RX2，slot B は TX/RX → 30 dB → RX2．#2 = slot A CBX（監視））：
    - **段 1 済み（2026-12-14）**：Module を通して決めた値（W，issue lead 5 ms，C・U）が slot A の OBX で守られる．Python client から slot B 単独と OBX＋UBX の 2 port（混在構成の初の実機 Run）で 300 s の再生，時刻つきの始まり，#142 の RF，2 port の揃い（host と同じ ±1〜2 sample），probe で lease の B7 late と 200 MS/s の issue lead．全て PASS（[記録](bench/2026-12-14-8c3/README.md)，[brief](plan/phase8c/reviews/8c3-brief.md)）．
-   - **段 2a 済み（同日）**：`work/8c3`（`66151c69`，未 push・未着地）で `hw_8c2b_*` が `EZSDR_REPLAY_SELECTOR` の layout で走る．slot B 単独と OBX＋UBX の 2 port で Stop の上限・issue lead・upload・2 port の揃いが全て PASS（同じ記録）．着地は段 2 の残りと一緒に gate で．
+   - **段 2a 済み（同日）**：`hw_8c2b_*` が `EZSDR_REPLAY_SELECTOR` の layout で走る（`144548bc` に同梱）．slot B 単独と OBX＋UBX の 2 port で Stop の上限・issue lead・upload・2 port の揃いが全て PASS（同じ記録）．
    - **段 2b 済み（2026-12-15）**：通信断（実機の抜線と macvlan＋`tc` の模擬，受信のみと再生中），kill，零の再生の間の RF，送信の周波数の設定時間．RF の停止は抜線 1.50〜1.78 s，模擬 1.79〜1.88 s，kill 1.94〜1.97 s（lease の想定の内側）．零の再生の RF は idle と同じ．周波数の設定は予約の受付から upload まで約 0.2〜0.3 ms 増える（[記録](bench/2026-12-15-8c3/README.md)，[brief](plan/phase8c/reviews/8c3-brief-2.md)，道具は `plan/phase8c/tools/bench_8c3.py` `cut`/`stopwin`/`config` と `server-cut.sh`，未 commit 分あり）．
-   - **見つけたこと（2026-12-15）**：①再生中の断ちの 14/15 で `end` 行がない（送信の owner が切れた線への UHD 呼び出しの中で UR-16 の join に間に合わず切り離される．Q10 の前提が実機で成り立たない）．②断たれた process の後の最初の開き直しが不安定（arm 失敗，途中の喪失，libuhd の segfault 1 回）．→ ①は owner が Q10 を保つと決定（12-15，[decisions](plan/phase8c/01-replay-decisions.md)）：切り離された owner の喪失の `end` 行を stop が書く修正を brief から（risky）．②は KL-60 に記した（code は変えない，owner 12-15）．
+   - **見つけたこと（2026-12-15）**：①再生中の断ちの 14/15 で `end` 行がない（送信の owner が切れた線への UHD 呼び出しの中で UR-16 の join に間に合わず切り離される．Q10 の前提が実機で成り立たない）．②断たれた process の後の最初の開き直しが不安定（arm 失敗，途中の喪失，libuhd の segfault 1 回）．→ ①は owner が Q10 を保つと決定（12-15，[decisions](plan/phase8c/01-replay-decisions.md)），修正は `144548bc` で着地．**次の bench で修正を確かめる**：模擬の断ち（`bench_8c3.py cut --tx drop`）を再生中に 1・10・200 MS/s × 5 回，全回で `end` 行と記録があること（送信あり，その日の att 確認が要る）．②は KL-60 に記した（code は変えない，owner 12-15）．
    - **段 2 の残り**：RECLAIM_WAIT と poll の負荷，KL-49，送信の値の宣言値（owner が 12-15 の測定から採る）．
    - 二台同時の再生（U の二台，8b の束での再生）は 8b の二台時刻差の bench でまとめて測る．
    - W・issue lead・C・U・零の領域 8192 は 12-08 に owner が決定済み（[01-replay-decisions.md](plan/phase8c/01-replay-decisions.md)）．8c-3 はその確認と残りの項目．
 1. **次の候補**：
    - **#153**（P2，panic）：拒否の文面を owner に確認してから．
-   - **#150**（O7）．
 2. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 8c 完了（Replay bench＋受信 Replay 判断）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 3. **持ち越し負債・bench 前提**：
