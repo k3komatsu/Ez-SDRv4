@@ -1,4 +1,4 @@
-# Ez-SDR v4 — Handoff (2026-12-15)
+# Ez-SDR v4 — Handoff (2026-12-16)
 
 次のセッション（人間・AI どちらでも）が最初に読む現状メモ．**今のことだけ**を書く：どこに何があるか，何が未解決か，owner の判断待ち，次に何をするか．終わった作業の記録はその置き場（`plan/phaseN/00-overview.md` か各計画ファイル）に書き，ここには 1 行の参照だけ残す（[AGENTS.md](AGENTS.md) §9．`rules.py` が 300 行・25,000 byte を超えると落ちる）．
 
@@ -8,7 +8,8 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Processor/Reactor 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（`main` = `e93c2a11`）**：
+- **直近の着地（`main` = `3beba345`）**：
+  - **#153**（`3beba345`：配送時の移動で終わりが clock を超える送信 burst を予約前に拒否し panic しない．文面 `UR-21: the burst time overflows the transmit clock: the moved end is root tick <T>`（owner 12-16）．DeepSeek が薄い brief から設計メモ→実装した 4 件目．計画 review と再確認は FAIL（細部），code review は Opus・Neon とも 1 回目 PASS，[設計](plan/phase8/reviews/i153-design.md)・[記録](plan/phase8/reviews/i153-dispositions.md)，gate PASS：test 5,561，mutation 5999/6000）．残りの確かめていない箇所は #155．
   - **#154**（`e93c2a11`：fake の二つの view の rehearsal が host の時間に左右されない．DeepSeek に薄い brief で任せた 3 件目，Neon FAIL 2 回の後 PASS，[記録](plan/phase8/reviews/i154-dispositions.md)）．
   - **#150**（`3618d74d`：試料を届けなかった受信区間は MockRadio でも `segments` 行を持たない．RM-43 の例外 3 つと MR-27 の T0 前 restart の行 0 を削除．DeepSeek 実装の 2 件目，[記録](plan/phase8/reviews/i150-dispositions.md)．1 回目の gate は無関係な fake テストが負荷で FAIL → #154）．
   - **8c-3 Q10**（`144548bc`：切り離された送信 owner が残した Replay の `end` 行と記録を `Provider::stop` の sweep が一度だけ書く．固まった owner（喪失なし）は進行中の設定を終えてよい（owner 12-15）．段 2a の layout 指定も同梱．[記録](plan/phase8c/reviews/8c3-q10-dispositions.md)，gate 8c3-q10 PASS：test 5,540，mutation 5,980/5,981，既知の `phase7/G09` のみ）．
@@ -24,7 +25,7 @@
   - **#133**：`raw=True`（需要が出たら）．
   - **#142**：lease STOP 後の時刻つき Replay 再生が時刻を守らない（FakeDevice は 8c-2a で模倣済み．RF 確認は 8c-3）．
   - **#151**・**#152**：`PendingReport.joined`，Kernel の clock registry の記録の増加（走査は索引化済み．どちらも `mech:per-run-list-unbounded`）．
-  - **#153**（P2）：UHD の配送時移動が表せない終端を予約して panic（拒否の文面は owner 判断）．
+  - **#155**（P3）：UHD 送信経路に残る，clock の範囲の端での確かめていない instant 読みと足し算（#153 から分離）．
 
 ## 2. 次にすること
 
@@ -37,7 +38,7 @@
    - 二台同時の再生（U の二台，8b の束での再生）は 8b の二台時刻差の bench でまとめて測る．
    - W・issue lead・C・U・零の領域 8192 は 12-08 に owner が決定済み（[01-replay-decisions.md](plan/phase8c/01-replay-decisions.md)）．8c-3 はその確認と残りの項目．
 1. **次の候補**：
-   - **#153**（P2，panic．lane `Ez-SDRv4-i153`，DeepSeek が設計メモ `plan/phase8/reviews/i153-design.md` を書いている）：拒否は既存の Action 拒否の形（規則 ID と表せない終わりの tick，owner 12-15，issue にコメント）．DeepSeek に薄い brief（何を守るかだけ）で設計メモから書かせる試し．文言は設計メモが出たら owner に確認．
+   - **DeepSeek を実装者の候補に足す提案**（owner 12-15：試しで大きな問題がなければ考える）：#152・#150・#154・#153 の 4 件の結果をまとめ，workflow-ops の手順変更として owner に提案する．
 2. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 8c 完了（Replay bench＋受信 Replay 判断）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 3. **持ち越し負債・bench 前提**：
@@ -49,7 +50,6 @@
 
 | 項目 | 中身 | いつ・どこで |
 |---|---|---|
-| #153 の拒否文面 | 配送時移動で終端が表せない burst を拒否するときの文面（owner） | #153 着手時 |
 | 汎用性の点検の続き | 判断 1（`untimed`）取下げ済み，判断 4（UC-6）Phase 10 段 A で済み．残る判断 2（HackRF の時刻なし模型）・判断 3（bladeRF の Run 中 rate 変更）の設計メモが凍結前に必要 | 凍結前（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6） |
 | 未測定の実機値・owner 判断 | 受信 start lead の 200 MS/s（10・100 MS/s は 10 ms 確認済み，[bench/2026-11-18-mt3](bench/2026-11-18-mt3/README.md)）；`overflow_restart_gap_ns`（140 ms，読み直しから再開までの推定を値とするか：設計メモ 41 §8 末尾）；`tx_in_flight_ns` 10 ms（Stop を使う測定を足す）；UR-17 受信要求長上限の実測見直し | 次の bench 機会（owner） |
 | リモートからの利用（決定済み） | owner 決定（2026-10-30）：ネットワークの listener は作らず ssh で server の標準入出力を運ぶ（`EZSDR_SERVER` を `ssh -T <host> ezsdr-server` wrapper に向ける．Phase 6 S9・Phase 7 §11 の listener 構想を置換；送信中 ssh 切断テスト済み；#73・#74 着地済み） | 完了（参照保持） |
