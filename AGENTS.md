@@ -84,7 +84,7 @@ Use `v3/` only for behavioural requirements and historical lessons (cite as `v3/
 
 ## 8. Subagent usage policy (Claude Code only)
 
-See [plan/maintenance/claude-subagents.md](plan/maintenance/claude-subagents.md). Defaults: fact-finding -> Haiku, bounded implementation -> Sonnet, judgment/review/design -> Opus, step-0 design review -> Fable; single subagent at a time unless explicitly approved (except re-check reviewer and one agent per approved parallel lane).
+See [plan/maintenance/claude-subagents.md](plan/maintenance/claude-subagents.md). Defaults: fact-finding -> Haiku, bounded implementation -> Sonnet, or DeepSeek V4.1 Flash when the brief or reviewed test plan fixes what, where and which tests ([workflow-ops.md](plan/maintenance/workflow-ops.md) §1), judgment/review/design -> Opus, step-0 design review -> Fable; single subagent at a time unless explicitly approved (except re-check reviewer and one agent per approved parallel lane).
 
 ## 9. Multi-model workflow (summary)
 
