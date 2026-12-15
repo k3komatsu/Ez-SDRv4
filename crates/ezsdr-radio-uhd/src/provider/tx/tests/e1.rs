@@ -62,7 +62,7 @@ pub(super) fn rows(rig: &SwitchRig) -> Vec<serde_json::Value> {
 }
 
 /// A rig on a clock whose origin is `origin` ticks after the start: `booking_control_at` registers it.
-fn rig_at(origin: i64, waves: Vec<Vec<Iq>>) -> SwitchRig {
+pub(super) fn rig_at(origin: i64, waves: Vec<Vec<Iq>>) -> SwitchRig {
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
     let mut inputs = BTreeMap::new();
     let mut refs = Vec::new();

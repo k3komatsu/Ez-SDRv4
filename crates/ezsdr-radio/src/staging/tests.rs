@@ -5,6 +5,7 @@ use super::*;
 
 const ON_TIME: fn(i64) -> i64 = |_| i64::MAX;
 const UNHANDED: i64 = i64::MIN;
+const FITS: fn(i64, Option<i64>) -> Result<(), i128> = |_, _| Ok(());
 
 fn armed(gap: i64) -> Record {
     let mut record = Record::unarmed();
@@ -102,7 +103,7 @@ fn a_late_cascade_reads_few_pieces() {
                 let head = 40 * i;
                 // A move onto the chain's own next piece is refused; the drop then leaves the chain without its head, as at dispatch.
                 let before = visits::visits();
-                assert_eq!(record.move_start(head, head + 41, Some(40)), Err(Overlap::Booking), "gap {gap}, P {pieces}, head {head}");
+                assert_eq!(record.move_start(head, head + 41, Some(40), FITS), Err(MoveRefusal::Overlap), "gap {gap}, P {pieces}, head {head}");
                 let moved = delta(before, visits::visits());
                 let before = visits::visits();
                 record.drop_piece(head, Some(40));
@@ -206,7 +207,7 @@ fn w1_receipts_and_late_moves_read_log_n_nodes() {
                 for m in 0..100 {
                     let old = 1_000 * (n / 2 + m);
                     each(&mut || {
-                        assert_eq!(record.move_untimed(old, old + 1, Some(40)), Some(old + 1));
+                        assert_eq!(record.move_untimed(old, old + 1, Some(40), FITS), Ok(old + 1));
                     });
                 }
             });
@@ -443,7 +444,7 @@ fn w2_placements_from_the_end_and_a_move_cascade_read_log_n_nodes() {
         let cascade = nodes_of(|each| {
             for (i, &(old, len)) in heads.iter().take(1_000).enumerate() {
                 each(&mut || {
-                    assert_eq!(record.move_untimed(old, at + 100 * i as i64, Some(len)), Some(at + 100 * i as i64));
+                    assert_eq!(record.move_untimed(old, at + 100 * i as i64, Some(len), FITS), Ok(at + 100 * i as i64));
                 });
             }
         });
@@ -547,7 +548,7 @@ fn w6_receipts_placements_and_moves_over_ended_regions_read_log_n_nodes() {
                 record.accept(new, Some(40), now_k, ON_TIME, UNHANDED, Receipt::input()).unwrap();
             });
             round(&mut || assert!(record.place_untimed(end - 10, end - 10, Some(40), now_k, ON_TIME, MIN).is_some()));
-            round(&mut || assert_eq!(record.move_untimed(new, new + 1, Some(40)), Some(new + 1)));
+            round(&mut || assert_eq!(record.move_untimed(new, new + 1, Some(40), FITS), Ok(new + 1)));
         }
         eprintln!("W6 receipts n = {n}: total {total}, largest call {worst}");
         assert!(worst <= 40 * log2(n as usize), "n = {n}: a call read {worst} nodes");
@@ -694,12 +695,12 @@ fn a_randomized_record_keeps_its_invariants_and_answers_free_and_fitting_places(
                 11 => {
                     if let Some((s, l)) = books.pop() {
                         let to = now + rng.next(800) as i64;
-                        let _ = record.move_untimed(s, to, Some(l));
+                        let _ = record.move_untimed(s, to, Some(l), FITS);
                     }
                 }
                 12 => {
                     if let Some((s, l)) = books.pop() {
-                        let _ = record.move_start(s, now + rng.next(800) as i64, Some(l));
+                        let _ = record.move_start(s, now + rng.next(800) as i64, Some(l), FITS);
                     }
                 }
                 _ => {}
@@ -744,7 +745,7 @@ fn w2_from_the_front_a_packed_run_costs_few_visits_per_member() {
             visits::reset();
             for i in 0..1_000 {
                 let before = walked(visits::visits());
-                let landed = record.move_untimed(far + 100 * i, 1_000, Some(40)).expect("a move lands");
+                let landed = record.move_untimed(far + 100 * i, 1_000, Some(40), FITS).expect("a move lands");
                 let d = walked(visits::visits()) - before;
                 assert_eq!(landed, at, "the move lands at the run's end");
                 at = predicted_front(&PACKETS, Some(15), landed, Some(40), false).unwrap();
@@ -876,7 +877,7 @@ fn w10_point_lookups_read_log_n_nodes() {
         count("end_finite", &mut || record.end_finite(mid + 20));
         count("close", &mut || assert!(record.close(mid + 1_000 + 40).is_some()));
         count("continuation_open", &mut || assert!(record.continuation_open(mid + 2_000 + 40, 0, ON_TIME)));
-        count("move_start", &mut || assert_eq!(record.move_start(mid + 3_000, mid + 3_001, Some(40)), Ok(())));
+        count("move_start", &mut || assert_eq!(record.move_start(mid + 3_000, mid + 3_001, Some(40), FITS), Ok(())));
         count("region_move", &mut || assert!(record.region_move(mid + 4_001, Some(10), 0, ON_TIME, MIN).is_ok()));
         count("switch+advance", &mut || {
             record.switch(ActionId(1), repeat + 500, repeat + 100, true, Carried::Sent).unwrap();
@@ -892,4 +893,34 @@ fn w10_point_lookups_read_log_n_nodes() {
     for (a, b) in per_n[0].iter().zip(&per_n[1]) {
         assert!(b.1 <= 2 * a.1.max(1), "{} grows with n: {} then {}", a.0, a.1, b.1);
     }
+}
+
+/// RM-14, UR-21: a dispatch move's clock gate runs before `predicted_front` and `meets`.
+#[test]
+fn rm_14_a_dispatch_move_that_overlaps_and_leaves_the_clock_reports_the_clock_range() {
+    let mut record = armed(15);
+    input(&mut record, 100, 40).unwrap();
+    input(&mut record, 0, 40).unwrap();
+    assert_eq!(record.move_start(0, 100, Some(40), |_, _| Err(999)), Err(MoveRefusal::ClockRange(999)), "the collision would be Overlap after predicted_front/meets");
+    assert_eq!(record.move_start(0, i64::MAX - 5, Some(40), |_, _| Err(777)), Err(MoveRefusal::ClockRange(777)), "predicted_front overflows, but the gate runs first");
+}
+
+/// RM-14, UR-21: `Index::place` asks the fit gate on `from` before the walk and on each candidate before its front.
+#[test]
+fn rm_14_an_untimed_place_past_the_clock_does_not_report_overlap() {
+    let mut blocked = armed(15);
+    input(&mut blocked, 0, 100).unwrap();
+    blocked.accept(1_000, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(blocked.move_untimed(0, 1_000, Some(100), |_, _| Err(555)), Err(MoveRefusal::ClockRange(555)), "the gate on `from` runs before the walk finds no free start");
+
+    let mut record = armed(15);
+    input(&mut record, 0, 40).unwrap();
+    let calls = std::cell::Cell::new(0usize);
+    let fits = |start: i64, _: Option<i64>| {
+        let call = calls.get();
+        calls.set(call + 1);
+        if call == 0 && start == i64::MAX - 5 { Ok(()) } else { Err(888) }
+    };
+    assert_eq!(record.move_untimed(0, i64::MAX - 5, Some(40), fits), Err(MoveRefusal::ClockRange(888)), "the candidate's gate runs before predicted_front");
+    assert_eq!(calls.get(), 2, "the gate is asked on `from` and on the candidate");
 }

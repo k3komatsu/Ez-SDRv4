@@ -576,7 +576,7 @@
   "id": "U15",
   "name": "SendAsap does not move the start",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let start = bound;",
+  "old": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let Some(start) = bound else {\n                    let Ok(held) = self.drop_unless_halted(held) else { return None };\n                    self.refuse(&held, late_by, &clock_range_reason(end_tick));\n                    return None;\n                };",
   "new": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let start = held.k;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",

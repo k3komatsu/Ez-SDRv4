@@ -8,6 +8,7 @@ use ezsdr_radio::staging::{Bookings, Carried, Overlap, Receipt, SwitchRefusal};
 const M: i64 = i64::MAX;
 const ON_TIME: fn(i64) -> i64 = |_| i64::MAX;
 const EXPIRED: fn(i64) -> i64 = |_| i64::MIN;
+const FITS: fn(i64, Option<i64>) -> Result<(), i128> = |_, _| Ok(());
 
 fn armed(gap: i64) -> Bookings {
     let mut b = Bookings::unarmed();
@@ -58,7 +59,7 @@ fn rm_15_two_histories_with_the_same_arrival_order_are_equal() {
     assert_ne!(with(15, &[&|b| a(b, 0, 40), &|b| a(b, 1000, 40)]), with(15, &[&|b| a(b, 1000, 40), &|b| a(b, 0, 40)]), "the arrival order is part of the record");
     // A moved head arrives again: it is the newest chain.
     let mut moved = with(15, &[&|b| a(b, 0, 40), &|b| a(b, 100, 40)]);
-    moved.move_start(0, 200, Some(40)).unwrap();
+    moved.move_start(0, 200, Some(40), FITS).unwrap();
     assert_eq!(chain_starts(&moved), [100, 200]);
 }
 
@@ -197,7 +198,7 @@ fn rm_15_a_transition_aimed_at_an_ended_region_s_front_is_free() {
     let (start, front, _) = b.full_view().ended[0];
     assert_eq!(start, 0);
     // The head that started at the front was pruned: the sample the ended region's front names is not held.
-    assert_eq!(b.move_start(front, 500, Some(40)), Ok(()));
+    assert_eq!(b.move_start(front, 500, Some(40), FITS), Ok(()));
     assert_eq!(chain_starts(&b), [500]);
 }
 

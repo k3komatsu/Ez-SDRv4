@@ -908,23 +908,26 @@ impl Index {
         Walk::new(self, q).first_free(k0, true)
     }
 
-    /// The first sample at or after `from` where a booking of `len` fits (RM-15): `first_free`, then its front tested against the regions, jumping past what it meets.
-    pub(super) fn place(&self, from: i64, len: Option<i64>, q: &Query<'_>) -> Option<i64> {
+    /// The first sample at or after `from` where a booking of `len` fits (RM-15): `first_free`, then its front tested against the regions, jumping past what it meets. `fits` gates the transmit clock (RM-14, UR-21) on `from` before the walk and on each candidate before its front.
+    pub(super) fn place(&self, from: i64, len: Option<i64>, q: &Query<'_>, fits: &dyn Fn(i64, Option<i64>) -> Result<(), i128>) -> Result<i64, super::MoveRefusal> {
+        use super::MoveRefusal;
         debug_assert_eq!(q.joins, len.is_some(), "a booking can join only when it has a length");
         let mut walk = Walk::new(self, q);
         let (mut from, mut handed) = (from, true);
+        fits(from, len).map_err(MoveRefusal::ClockRange)?;
         loop {
-            let k = walk.first_free(from, handed)?;
+            let k = walk.first_free(from, handed).ok_or(MoveRefusal::Overlap)?;
             handed = false;
+            fits(k, len).map_err(MoveRefusal::ClockRange)?;
             let joined = walk.cstar(k);
-            let front = predicted_front(&PACKETS, q.gap, k, len, joined)?;
+            let front = predicted_front(&PACKETS, q.gap, k, len, joined).ok_or(MoveRefusal::Overlap)?;
             match walk.met(k, front) {
-                Some(i64::MAX) => return None,
+                Some(i64::MAX) => return Err(MoveRefusal::Overlap),
                 Some(next) => {
                     debug_assert!(next > k, "a placement that does not move");
                     from = next;
                 }
-                None => return Some(k),
+                None => return Ok(k),
             }
         }
     }

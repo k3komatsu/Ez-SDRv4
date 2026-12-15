@@ -16,7 +16,7 @@ use ezsdr_kernel::time::{Duration, TimePoint};
 use ezsdr_radio::kinds;
 use ezsdr_radio::payloads::{TimeErrorCause, TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload};
 use ezsdr_radio::segment::{self, CLOSE_SAMPLES, SEND_CAP_MAX, Waveform, close_front, plan_send, send_cap};
-use ezsdr_radio::staging::{CLOSE_GAP, DeviceChain, DeviceEnd, DeviceSend, OpId, Outcome, Read, Reopen, Settle, TxBook, TxSend, handover_horizon, repeat_boundary};
+use ezsdr_radio::staging::{CLOSE_GAP, DeviceChain, DeviceEnd, DeviceSend, MoveRefusal, OpId, Outcome, Read, Reopen, Settle, TxBook, TxSend, handover_horizon, repeat_boundary};
 use serde_json::json;
 
 use super::control::ColdConfig;
@@ -255,6 +255,25 @@ fn is_resume_part(first: bool, paused: bool) -> bool {
 fn resume_boundary(clock: Clock, origin: i64, period: i64, unaligned: i64, decided: i64, front: Option<i64>) -> Option<i64> {
     let bound = [Some(unaligned), Some(decided), front].into_iter().flatten().max()?;
     clock.try_at_or_after(bound).and_then(|bound| repeat_boundary(origin, period, bound)).filter(|at| clock.try_instant(*at).is_some())
+}
+
+/// RM-14, UR-21: whether a burst of `len` samples (`None` for a repeat) at `start` fits `clock`'s root ticks; `Err` is the
+/// moved end's root tick in `i128` (the start's for a repeat).
+fn clock_fits(clock: Clock, start: i64, len: Option<i64>) -> Result<(), i128> {
+    let end_tick = match len {
+        Some(len) => i128::from(clock.origin) + (i128::from(start) + i128::from(len)) * i128::from(clock.n),
+        None => i128::from(clock.origin) + i128::from(start) * i128::from(clock.n),
+    };
+    let fits = match len {
+        None => clock.try_instant(start).is_some(),
+        Some(len) => start.checked_add(len).is_some_and(|end| clock.try_instant(start).is_some() && clock.try_instant(end).is_some()),
+    };
+    if fits { Ok(()) } else { Err(end_tick) }
+}
+
+/// UR-21: the refusal text for a dispatch move whose moved end leaves the transmit clock.
+fn clock_range_reason(tick: i128) -> String {
+    format!("UR-21: the burst time overflows the transmit clock: the moved end is root tick {tick}")
 }
 
 impl Tx {
@@ -1114,8 +1133,19 @@ impl Tx {
         let lead = self.core.device_lead();
         let (lattice, front) = self.with_book(|book| {
             let lattice = book.open.as_ref().and_then(|open| open.paused).expect("a booking is paused").lattice;
-            (lattice, book.device.front().filter(|(domain, _)| *domain == clock.domain).map(|(_, front)| clock.instant(front)))
+            (lattice, book.device.front().filter(|(domain, _)| *domain == clock.domain))
         });
+        let front = match front {
+            Some((_, sample)) => match clock.try_instant(sample) {
+                Some(tick) => Some(tick),
+                None => {
+                    // A device front past the clock's range leaves no resume point that fits (UR-22).
+                    self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the resume point does not fit the clock; burst not resumed" }));
+                    return self.abandon(false, self.cursor(), false);
+                }
+            },
+            None => None,
+        };
         let decided = now.saturating_add(lead);
         if clock.instant(next) < decided.max(front.unwrap_or(i64::MIN)) {
             let Some(at) = resume_boundary(clock, lattice.0, lattice.1, clock.instant(next), decided, front) else {
@@ -1184,7 +1214,10 @@ impl Tx {
             if end == DeviceEnd::Lost {
                 return None;
             }
-            let front = book.device.front().filter(|(domain, _)| *domain == clock.domain).map(|(_, front)| clock.instant(front));
+            let front = match book.device.front().filter(|(domain, _)| *domain == clock.domain) {
+                Some((_, sample)) => Some(clock.try_instant(sample)?),
+                None => None,
+            };
             let unaligned = book.busy.saturating_add(margin);
             let at = resume_boundary(clock, origin, period, unaligned, now.saturating_add(lead), front)?;
             book.resume_at(at);
@@ -1239,7 +1272,9 @@ impl Tx {
                 .with_book(|book| book.open.as_ref().map(|open| (open.booking.repeat, open.booking.settings.action(), open.booking.record_len().map(|len| open.booking.k + len))))
                 .unwrap_or_else(|| (self.with_book(|book| book.switch_at_cursor().is_some_and(|held| held.k == cursor)), None, Some(cursor)));
             let now = clock.at_or_after(self.core.now());
-            let cancelled = self.with_book(|book| book.abandon(repeat, id, cursor, now, clock.instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)), finite_end.filter(|_| !self.core.is_lost())));
+            let cancelled = self.with_book(|book| {
+                book.abandon(repeat, id, cursor, now, clock.try_instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)).unwrap_or(i64::MAX), finite_end.filter(|_| !self.core.is_lost()))
+            });
             for _ in 0..cancelled {
                 self.report_cancelled_burst("UR-22: the repeat switch was cancelled with the repeat it replaces", ezsdr_radio::CancelReason::Stop);
             }
@@ -1325,54 +1360,96 @@ impl Tx {
     /// `front` is the device chain's front.
     fn dispatch_start(&mut self, clock: Clock, mut held: Held, front: Option<(ClockDomainId, i64)>) -> Option<Held> {
         let lead = self.core.device_lead();
-        let now = clock.at_or_after(ezsdr_radio::timeline::decided_at(self.core.now(), clock.origin, lead));
-        let current = clock.at_or_after(clock.instant(now) + lead);
+        let decided = ezsdr_radio::timeline::decided_at(self.core.now(), clock.origin, lead);
+        let ceil_sample = |tick: i128| (tick - i128::from(clock.origin) + i128::from(clock.n) - 1).div_euclid(i128::from(clock.n));
+        let now_i = ceil_sample(i128::from(decided));
+        let current_i = ceil_sample(i128::from(clock.origin) + now_i * i128::from(clock.n) + i128::from(lead));
+        let now = i64::try_from(now_i).ok().filter(|&sample| clock.try_instant(sample).is_some());
+        let current = now.and_then(|now| {
+            let tick = clock.try_instant(now)?.checked_add(lead)?;
+            let current = clock.try_at_or_after(tick)?;
+            clock.try_instant(current)?;
+            Some(current)
+        });
         let front = front.filter(|(domain, _)| *domain == clock.domain).map(|(_, sample)| sample);
-        let bound = ezsdr_radio::timeline::later_bound(current, front);
+        let bound_i = current_i.max(front.map_or(current_i, i128::from));
+        let end_tick = i128::from(clock.origin) + (bound_i + i128::from(held.record_len().unwrap_or(0))) * i128::from(clock.n);
+        let bound = current.map(|current| ezsdr_radio::timeline::later_bound(current, front));
         // RM-15: an untimed head is late or on time by SendAsap's judgement only; the late policy is not consulted.
         let policy = if held.untimed { LatePolicy::SendAsapAndFlag } else { held.policy };
-        let outcome = self.start_outcome(clock, held.k, policy);
-        let outcome =
-            outcome.and_then(|outcome| ezsdr_radio::timeline::late_policy_front_outcome(policy, held.k, current, front, |ticks| self.core.late_by(clock, ticks)).map(|front| front.unwrap_or(outcome)));
+        let fallback = Duration::new(ClockDomainId::HOST_MONOTONIC, DEVICE_LEAD_NS);
+        let outcome = match now {
+            Some(_) => self.start_outcome(clock, held.k, policy),
+            None => Ok(match policy {
+                LatePolicy::RejectAtPlan => LateOutcome::PlanViolation { late_by: fallback },
+                LatePolicy::SendAsapAndFlag => LateOutcome::SendAsap { late_by: fallback },
+                LatePolicy::DropAndFlag => LateOutcome::Drop { late_by: fallback },
+            }),
+        };
+        let outcome = outcome.and_then(|outcome| {
+            ezsdr_radio::timeline::late_policy_front_outcome(policy, held.k, current.unwrap_or(i64::MAX), front, |ticks| self.core.late_by(clock, ticks)).map(|front| front.unwrap_or(outcome))
+        });
+        let fits = |start: i64, len: Option<i64>| clock_fits(clock, start, len);
         match outcome {
             Ok(LateOutcome::OnTime {}) => Some(held),
             Ok(LateOutcome::SendAsap { .. }) if held.untimed => {
+                let Some(start) = bound else {
+                    let Ok(held) = self.drop_unless_halted(held) else { return None };
+                    self.core.command_rejected(held.settings.action(), "tx_burst", &clock_range_reason(end_tick));
+                    return None;
+                };
                 let moved = {
                     let mut streams = lock(&self.core.streams);
                     if self.halt_wins(&streams) {
                         return self.leave_for_halt(streams, held);
                     }
-                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, bound, held.record_len(), held.generated)
+                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, start, held.record_len(), held.generated, fits)
                 };
                 match moved {
-                    Some(start) => {
+                    Ok(start) => {
                         held.k = start;
                         Some(held)
                     }
-                    None => {
+                    Err(MoveRefusal::Overlap) => {
                         self.core.command_rejected(held.settings.action(), "tx_burst", "UR-21: the burst overlaps an accepted booking");
+                        None
+                    }
+                    Err(MoveRefusal::ClockRange(tick)) => {
+                        self.core.command_rejected(held.settings.action(), "tx_burst", &clock_range_reason(tick));
                         None
                     }
                 }
             }
             Ok(late @ LateOutcome::SendAsap { late_by }) => {
-                let start = bound;
+                let Some(start) = bound else {
+                    let Ok(held) = self.drop_unless_halted(held) else { return None };
+                    self.refuse(&held, late_by, &clock_range_reason(end_tick));
+                    return None;
+                };
                 let moved = {
                     let mut streams = lock(&self.core.streams);
                     if self.halt_wins(&streams) {
                         return self.leave_for_halt(streams, held);
                     }
-                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(held.settings.action(), held.k, start, held.record_len(), held.generated)
+                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(held.settings.action(), held.k, start, held.record_len(), held.generated, fits)
                 };
-                if moved.is_err() {
-                    self.refuse(&held, late_by, "UR-21: the moved start overlaps an accepted booking");
-                    return None;
+                match moved {
+                    Ok(()) => {
+                        held.k = start;
+                        self.report_send_asap(&held, late_by);
+                        held.open.late = Some(late);
+                        held.open.requested_target = held.open.requested_target.or(Some(held.target));
+                        Some(held)
+                    }
+                    Err(MoveRefusal::Overlap) => {
+                        self.refuse(&held, late_by, "UR-21: the moved start overlaps an accepted booking");
+                        None
+                    }
+                    Err(MoveRefusal::ClockRange(tick)) => {
+                        self.refuse(&held, late_by, &clock_range_reason(tick));
+                        None
+                    }
                 }
-                held.k = start;
-                self.report_send_asap(&held, late_by);
-                held.open.late = Some(late);
-                held.open.requested_target = held.open.requested_target.or(Some(held.target));
-                Some(held)
             }
             Ok(LateOutcome::Drop { late_by }) => {
                 // The region goes as a refused head's does (RM-15). No switch replaces a repeat dropped here: a switch is accepted only on a
@@ -1728,6 +1805,7 @@ mod tests {
     mod e2b;
     mod e3;
     mod e3b;
+    mod i153;
     mod mt3;
     mod mt3d;
     mod n75;

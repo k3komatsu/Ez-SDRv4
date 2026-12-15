@@ -7,9 +7,11 @@ use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::spec::{Key, Value};
 use ezsdr_radio::CancelReason;
 use ezsdr_radio::staging::{
-    Booked, Bookings, Carried, DeviceChain, DeviceEnd, DeviceSend, OpId, Outcome, Overlap, Paused, Playing, Read, Receipt, Recovery, Refusal, Reopen, STOP_FRONT, Settle, Settled, Staging, Started,
-    SwitchAccepted, SwitchOutcome, SwitchRefusal, TxBook, TxList, TxSend, Until, closed_short_gap, ordinary_k, repeat_boundary, stop_bound, stop_fits, write_settled,
+    Booked, Bookings, Carried, DeviceChain, DeviceEnd, DeviceSend, MoveRefusal, OpId, Outcome, Overlap, Paused, Playing, Read, Receipt, Recovery, Refusal, Reopen, STOP_FRONT, Settle, Settled,
+    Staging, Started, SwitchAccepted, SwitchOutcome, SwitchRefusal, TxBook, TxList, TxSend, Until, closed_short_gap, ordinary_k, repeat_boundary, stop_bound, stop_fits, write_settled,
 };
+
+const FITS: fn(i64, Option<i64>) -> Result<(), i128> = |_, _| Ok(());
 
 fn key(name: &str) -> Key {
     Key::parse(name).unwrap()
@@ -599,9 +601,9 @@ fn rm_15_a_refused_move_of_a_head_with_pieces_changes_nothing() {
     input_at(&mut bookings, 80, 40);
     input_at(&mut bookings, 200, 40);
     let before = bookings.clone();
-    assert_eq!(bookings.move_start(0, 210, None), Err(Overlap::Booking));
+    assert_eq!(bookings.move_start(0, 210, None, FITS), Err(MoveRefusal::Overlap));
     assert_eq!(bookings, before, "a refused move of a whole head");
-    assert_eq!(bookings.move_start(0, 210, Some(40)), Err(Overlap::Booking));
+    assert_eq!(bookings.move_start(0, 210, Some(40), FITS), Err(MoveRefusal::Overlap));
     assert_eq!(bookings, before, "a refused move of a head with pieces behind it");
     // (b) the removal raised the front (the 10-sample piece behind the head fronts at 40 + 10 + 3000), and the refusal puts it back.
     let mut bookings = armed_with(3000);
@@ -610,7 +612,7 @@ fn rm_15_a_refused_move_of_a_head_with_pieces_changes_nothing() {
     input_at(&mut bookings, 50, 40);
     let before = bookings.clone();
     assert_eq!(before.view().0, vec![(0, 94)]);
-    assert_eq!(bookings.move_start(0, 100, Some(40)), Err(Overlap::Booking));
+    assert_eq!(bookings.move_start(0, 100, Some(40), FITS), Err(MoveRefusal::Overlap));
     assert_eq!(bookings, before, "the raised front and the popped point are back");
     bookings.check();
 }
@@ -1241,8 +1243,8 @@ fn rm_16_a_moved_untimed_head_does_not_block_itself() {
     // At dispatch the head of 40 samples at 100 is moved to 100: its own span is removed before placing it.
     let mut bookings = armed();
     bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
-    assert_eq!(bookings.move_untimed(100, 100, Some(40)), Some(100));
-    assert_eq!(bookings.move_untimed(100, 110, Some(40)), Some(110), "the head's old span is gone, so it moves to 110");
+    assert_eq!(bookings.move_untimed(100, 100, Some(40), FITS), Ok(100));
+    assert_eq!(bookings.move_untimed(100, 110, Some(40), FITS), Ok(110), "the head's old span is gone, so it moves to 110");
 }
 
 #[test]
@@ -1252,7 +1254,7 @@ fn rm_16_a_moved_untimed_head_goes_after_its_joined_pieces() {
     let mut bookings = armed();
     bookings.accept(100, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     bookings.accept(140, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
-    assert_eq!(bookings.move_untimed(100, 120, Some(40)), Some(165));
+    assert_eq!(bookings.move_untimed(100, 120, Some(40), FITS), Ok(165));
 }
 
 #[test]
@@ -1264,8 +1266,8 @@ fn rm_15_a_front_past_the_clock_is_refused_without_a_panic_or_a_change() {
     assert_eq!(bookings.region_move(near, Some(40), 0, ON_TIME, UNHANDED), Err(Overlap::Booking));
     bookings.accept(10, Some(5), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     let before = bookings.clone();
-    assert_eq!(bookings.move_untimed(10, near, Some(40)), None);
-    assert_eq!(bookings.move_start(10, near, Some(40)), Err(Overlap::Booking));
+    assert_eq!(bookings.move_untimed(10, near, Some(40), FITS), Err(MoveRefusal::Overlap));
+    assert_eq!(bookings.move_start(10, near, Some(40), FITS), Err(MoveRefusal::Overlap));
     assert_eq!(bookings, before);
 }
 
@@ -1909,7 +1911,7 @@ fn n99_p8_successive_abandons_leave_each_footprint_and_the_last_piece_alone_move
     // A (40), B (100) and C (10) joined; A is abandoned, then B (whose chain is the one A's abandon left behind it): A and B keep their fronts (44 and 144), and
     // C, a chain head of its own, is the only booking a dispatch move or drop changes (a joined piece that is not a head is refused, D24).
     let mut record = chain_of(&[(0, 40), (40, 100), (140, 10)]);
-    assert_eq!(record.clone().move_untimed(140, 140, Some(10)), None, "joined behind B, C is not a head");
+    assert_eq!(record.clone().move_untimed(140, 140, Some(10), FITS), Err(MoveRefusal::Overlap), "joined behind B, C is not a head");
     record.end_finite(40);
     record.end_finite(140);
     assert_eq!(verdicts(&record, 0, 200), " ERR@0 ok@165", "A's and B's footprints end at 44 and 144; C's own front is 140 + 10 + 15");
@@ -1918,7 +1920,7 @@ fn n99_p8_successive_abandons_leave_each_footprint_and_the_last_piece_alone_move
     dropped.drop_piece(140, Some(10));
     assert_eq!(verdicts(&dropped, 0, 200), " ERR@0 ok@144", "C leaves; A's and B's footprints stay");
     let mut moved = record.clone();
-    assert_eq!(moved.move_untimed(140, 140, Some(10)), Some(144), "C moves to the first sample past the footprints");
+    assert_eq!(moved.move_untimed(140, 140, Some(10), FITS), Ok(144), "C moves to the first sample past the footprints");
     assert_eq!(verdicts(&moved, 0, 200), " ERR@0 ok@169");
 }
 
@@ -1954,19 +1956,19 @@ fn txbook_dispatched_verdicts_equal_the_record_calls() {
     // A move that fits, untimed and timed; and a refused move, which drops the piece.
     let mut book = TxBook { record: base.clone(), ..new_book() };
     let mut manual = base.clone();
-    assert_eq!(book.move_untimed(None, 130, 160, Some(10), None), manual.move_untimed(130, 160, Some(10)));
+    assert_eq!(book.move_untimed(None, 130, 160, Some(10), None, FITS), manual.move_untimed(130, 160, Some(10), FITS));
     assert_eq!(book.record, manual, "untimed move");
-    assert_eq!(book.move_start(None, 130, 104, Some(10), None).is_ok(), manual.move_start(130, 104, Some(10)).is_ok(), "the first move");
+    assert_eq!(book.move_start(None, 130, 104, Some(10), None, FITS).is_ok(), manual.move_start(130, 104, Some(10), FITS).is_ok(), "the first move");
     let mut book = TxBook { record: base.clone(), ..new_book() };
     let mut manual = base.clone();
-    assert_eq!(book.move_start(None, 130, 170, Some(10), None), manual.move_start(130, 170, Some(10)));
+    assert_eq!(book.move_start(None, 130, 170, Some(10), None, FITS), manual.move_start(130, 170, Some(10), FITS));
     assert_eq!(book.record, manual, "timed move");
     let mut book = TxBook { record: base.clone(), ..new_book() };
     let mut manual = base.clone();
-    let refused = manual.move_start(130, 105, Some(10));
+    let refused = manual.move_start(130, 105, Some(10), FITS);
     assert!(refused.is_err());
     manual.drop_piece(130, Some(10));
-    assert_eq!(book.move_start(None, 130, 105, Some(10), None), refused);
+    assert_eq!(book.move_start(None, 130, 105, Some(10), None, FITS), refused);
     assert_eq!(book.record, manual, "a refused move drops the piece");
     // Drop: the piece leaves the record (no switch waits on a repeat dropped at dispatch: UR-38).
     let mut book = TxBook { record: base.clone(), ..new_book() };
@@ -2424,15 +2426,15 @@ fn txbook_dispatched_move_moves_the_playing_origin_of_that_repeat_only() {
     base.accept(400, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     let r = Playing { id: ActionId(3), origin: 400, period: 10, started: false };
     let mut book = TxBook { record: base.clone(), playing: Some(r), ..new_book() };
-    assert_eq!(book.move_start(Some(ActionId(1)), 100, 130, Some(10), None), Ok(()));
+    assert_eq!(book.move_start(Some(ActionId(1)), 100, 130, Some(10), None, FITS), Ok(()));
     assert_eq!(book.playing, Some(r), "another booking moved");
-    assert!(book.move_start(Some(ActionId(3)), 400, 105, None, None).is_err());
+    assert!(book.move_start(Some(ActionId(3)), 400, 105, None, None, FITS).is_err());
     assert_eq!(book.playing, Some(r), "a refused move");
     let mut book = TxBook { record: base.clone(), playing: Some(r), ..new_book() };
-    assert_eq!(book.move_start(Some(ActionId(3)), 400, 455, None, None), Ok(()));
+    assert_eq!(book.move_start(Some(ActionId(3)), 400, 455, None, None, FITS), Ok(()));
     assert_eq!(book.playing, Some(Playing { origin: 455, ..r }), "a timed move");
     let mut book = TxBook { record: base, playing: Some(r), ..new_book() };
-    assert_eq!(book.move_untimed(Some(ActionId(3)), 400, 461, None, None), Some(461));
+    assert_eq!(book.move_untimed(Some(ActionId(3)), 400, 461, None, None, FITS), Ok(461));
     assert_eq!(book.playing, Some(Playing { origin: 461, ..r }), "an untimed move");
 }
 
@@ -3489,7 +3491,7 @@ fn astra_m2_the_restored_head_keeps_its_place_in_arrival_order() {
     reg_acc(&mut s, 100, 100).unwrap();
     reg_acc(&mut s, 300, 50).unwrap();
     assert_eq!(reg_starts(&s), [500, 100, 300]);
-    assert_eq!(s.move_start(100, 520, Some(100)), Err(Overlap::Booking));
+    assert_eq!(s.move_start(100, 520, Some(100), FITS), Err(MoveRefusal::Overlap));
     assert_eq!(reg_starts(&s), [500, 100, 300], "a refused move restores the chain at its index");
     reg_acc(&mut s, 1_000, 100).unwrap();
     reg_acc(&mut s, 1_100, 100).unwrap();

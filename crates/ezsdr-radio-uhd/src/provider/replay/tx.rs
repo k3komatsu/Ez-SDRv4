@@ -880,7 +880,7 @@ impl ReplayTx {
             Some((floor, Ok(LateOutcome::SendAsap { late_by }))) if clock.try_instant(floor.k).is_some() => {
                 // The record follows the booking (a refused move drops its piece, RM-14) and so do the ledger and the booking itself (carry-in m1).
                 let (old, order, id) = (active.held.k, active.order, active.held.settings.action());
-                if streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(id, old, floor.k, None, None).is_err() {
+                if streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(id, old, floor.k, None, None, |_, _| Ok(())).is_err() {
                     // The refused move dropped the record's piece; the ledger entry goes in the same section.
                     streams.replay.dropped(order, self.core.now(), super::chunk_hold(&self.core, &self.terms));
                     return self.drop_late(streams, LateOutcome::Drop { late_by });

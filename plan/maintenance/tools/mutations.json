@@ -14060,8 +14060,8 @@
     "id": "N47S5-31",
     "name": "5b-3: UHD's dispatch-time move takes no collision check (RM-14, UR-21, Sol 3)",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-    "old": "if moved.is_err() { self.refuse(&held, late_by, \"UR-21: the moved start overlaps an accepted booking\");",
-    "new": "if false { self.refuse(&held, late_by, \"UR-21: the moved start overlaps an accepted booking\");",
+    "old": "                    Err(MoveRefusal::Overlap) => {\n                        self.refuse(&held, late_by, \"UR-21: the moved start overlaps an accepted booking\");\n                        None\n                    }",
+    "new": "                    Err(MoveRefusal::Overlap) => {\n                        held.k = start;\n                        self.report_send_asap(&held, late_by);\n                        held.open.late = Some(late);\n                        held.open.requested_target = held.open.requested_target.or(Some(held.target));\n                        Some(held)\n                    }",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_23_s3_dispatch_move_into_a_later_booking_is_refused"
@@ -14220,8 +14220,8 @@
     "id": "N47S5-61",
     "name": "5c (D24): a late joined burst that cannot move is refused, not sent",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-    "old": "self.refuse(&held, late_by, \"UR-21: the moved start overlaps an accepted booking\"); return None;",
-    "new": "self.refuse(&held, late_by, \"UR-21: the moved start overlaps an accepted booking\"); return Some(held);",
+    "old": "                    Err(MoveRefusal::Overlap) => {\n                        self.refuse(&held, late_by, \"UR-21: the moved start overlaps an accepted booking\");\n                        None\n                    }",
+    "new": "                    Err(MoveRefusal::Overlap) => {\n                        self.refuse(&held, late_by, \"UR-21: the moved start overlaps an accepted booking\");\n                        Some(held)\n                    }",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_21_a_late_joined_burst_cannot_move_and_is_refused"
@@ -14502,8 +14502,8 @@
     "id": "N47S5-88",
     "name": "5i (F10): a dispatch move is accepted without the clash test, so a pruned head moved into a later booking is not refused (retargeted in rev 29, F49)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "(!bookings.meets(new, predicted_front(&PACKETS, bookings.gap, new, len, false)?, None)).then_some(new)",
-    "new": "Some(new)",
+    "old": "            let front = predicted_front(&PACKETS, bookings.gap, new, len, false).ok_or(MoveRefusal::Overlap)?;\n            (!bookings.meets(new, front, None)).then_some(new).ok_or(MoveRefusal::Overlap)",
+    "new": "            let _front = predicted_front(&PACKETS, bookings.gap, new, len, false).ok_or(MoveRefusal::Overlap)?;\n            Ok(new)",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_23_s3_a_pruned_head_moved_into_a_later_booking_is_refused"
@@ -14663,7 +14663,7 @@
    "crate": "ezsdr-radio",
    "test_bin": "staging",
    "filter": "rm_15_place_tests_the_full_front",
-   "old": "let front = predicted_front(&PACKETS, q.gap, k, len, joined)?;",
+   "old": "let front = predicted_front(&PACKETS, q.gap, k, len, joined).ok_or(MoveRefusal::Overlap)?;",
    "new": "let front = k + 1;"
  },
  {
@@ -14770,8 +14770,8 @@
     "id": "N47S5-123",
     "name": "5j-4 (rev 25): a late untimed head moves to the bound without placement (M3)",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-    "old": "streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, bound, held.record_len(), held.generated)",
-    "new": "Some(bound)",
+    "old": "streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, start, held.record_len(), held.generated, fits)",
+    "new": "Ok(start)",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_21_s15_c_untimed_head_moved_past_its_joined_piece_goes_after_the_piece"
@@ -14830,8 +14830,8 @@
     "id": "N47S5-130",
     "name": "5j-4 (rev 25): move_untimed places with a hand-over horizon (M3)",
     "file": "crates/ezsdr-radio/src/staging.rs",
-    "old": "bookings.place(from, len, i64::MAX, |_| i64::MIN, i64::MIN)",
-    "new": "bookings.place(from, len, i64::MAX, |_| i64::MIN, i64::MAX)",
+    "old": "self.move_head(old, len, |bookings| bookings.place_fits(from, len, i64::MAX, |_| i64::MIN, i64::MIN, &fits))",
+    "new": "self.move_head(old, len, |bookings| bookings.place_fits(from, len, i64::MAX, |_| i64::MIN, i64::MAX, &fits))",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_21_s15_d_untimed_head_moved_before_a_later_booking_keeps_the_bound"
@@ -15859,8 +15859,8 @@
     "id": "E1-U13",
     "name": "E1: an abandon queues the Run end's halt (UR-26)",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-    "old": "self.with_book(|book| book.abandon(repeat, id, cursor, now, clock.instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)), finite_end.filter(|_| !self.core.is_lost())));",
-    "new": "self.with_book(|book| { let cancelled = book.abandon(repeat, id, cursor, now, clock.instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)), finite_end.filter(|_| !self.core.is_lost())); book.list.halt(ezsdr_radio::CancelReason::ProviderStop); cancelled });",
+    "old": "            let cancelled = self.with_book(|book| {\n                book.abandon(repeat, id, cursor, now, clock.try_instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)).unwrap_or(i64::MAX), finite_end.filter(|_| !self.core.is_lost()))\n            });",
+    "new": "            let cancelled = self.with_book(|book| {\n                let cancelled = book.abandon(repeat, id, cursor, now, clock.try_instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)).unwrap_or(i64::MAX), finite_end.filter(|_| !self.core.is_lost()));\n                book.list.halt(ezsdr_radio::CancelReason::ProviderStop);\n                cancelled\n            });",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "e1_q5_a_booking_waiting_when_the_repeat_is_abandoned_still_plays"
@@ -25087,8 +25087,8 @@
   "id": "MT3D-70",
   "name": "a missed resume point that does not fit the clock does not end the repeat (UR-22)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "\"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" })); return self.abandon(false, self.cursor(), false);",
-  "new": "\"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" })); return true;",
+  "old": "            let Some(at) = resume_boundary(clock, lattice.0, lattice.1, clock.instant(next), decided, front) else {\n                self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" }));\n                return self.abandon(false, self.cursor(), false);\n            };",
+  "new": "            let Some(at) = resume_boundary(clock, lattice.0, lattice.1, clock.instant(next), decided, front) else {\n                self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" }));\n                return true;\n            };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_resume_point_or_a_switch_boundary_the_clock_cannot_hold_ends_the_repeat_with_a_note"
@@ -53398,8 +53398,8 @@
   "id": "N55B-63",
   "name": "RM-41: a refused move of a joined piece that is not a head leaves the piece charged",
   "file": "crates/ezsdr-radio/src/staging.rs",
-  "old": "// The Provider rejects the booking: it leaves the ledger.\nself.take_piece(old); return None;",
-  "new": "// The Provider rejects the booking: it leaves the ledger.\nreturn None;",
+  "old": "            // The Provider rejects the booking: it leaves the ledger.\n            self.take_piece(old);\n            return Err(MoveRefusal::Overlap);",
+  "new": "            // The Provider rejects the booking: it leaves the ledger.\n            return Err(MoveRefusal::Overlap);",
   "crate": "ezsdr-radio",
   "test_bin": "booked_bytes",
   "filter": "rm_41_a_refused_move_takes_the_piece_out_of_the_ledger"
@@ -53942,8 +53942,8 @@
   "id": "N55B-119",
   "name": "RM-41: the UHD owner's dispatch move carries no generated weight",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "held.k, bound, held.record_len(), held.generated)",
-  "new": "held.k, bound, held.record_len(), None)",
+  "old": "streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, start, held.record_len(), held.generated, fits)",
+  "new": "streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, start, held.record_len(), None, fits)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_rm_41_bookings_a_prune_retired_and_the_owner_moves_are_charged_again"
@@ -54002,8 +54002,8 @@
   "id": "N55B-125",
   "name": "RM-41: the UHD owner's timed dispatch move carries no generated weight",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "held.k, start, held.record_len(), held.generated)",
-  "new": "held.k, start, held.record_len(), None)",
+  "old": "streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(held.settings.action(), held.k, start, held.record_len(), held.generated, fits)",
+  "new": "streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(held.settings.action(), held.k, start, held.record_len(), None, fits)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_rm_41_bookings_a_prune_retired_and_the_owner_moves_are_charged_again"
@@ -55807,5 +55807,145 @@
     "crate": "ezsdr-mock-radio",
     "test_bin": "mock_radio",
     "filter": "rm_42_a_segment_with_no_sample_takes_no_row_of_the_bound"
+  },
+  {
+    "id": "I153-1",
+    "name": "#153 (RM-14, UR-21): the fit gate drops the moved end check (checks only the start)",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "Some(len) => start.checked_add(len).is_some_and(|end| clock.try_instant(start).is_some() && clock.try_instant(end).is_some()),",
+    "new": "Some(len) => start.checked_add(len).is_some_and(|_end| clock.try_instant(start).is_some() && clock.try_instant(start).is_some()),",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rm_14_burst_fits_clock_cases"
+  },
+  {
+    "id": "I153-2",
+    "name": "#153 (RM-14, UR-21): the fit gate checks end + 1 (rejects the last representable end)",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "Some(len) => start.checked_add(len).is_some_and(|end| clock.try_instant(start).is_some() && clock.try_instant(end).is_some()),",
+    "new": "Some(len) => start.checked_add(len).is_some_and(|end| clock.try_instant(start).is_some() && end.checked_add(1).is_some_and(|next| clock.try_instant(next).is_some())),",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_21_a_dispatch_move_to_the_last_representable_end_is_kept"
+  },
+  {
+    "id": "I153-3",
+    "name": "#153 (RM-14, UR-21): Record::move_start checks the clock after predicted_front and meets",
+    "file": "crates/ezsdr-radio/src/staging.rs",
+    "old": "        self.move_head(old, len, |bookings| {\n            fits(new, len).map_err(MoveRefusal::ClockRange)?;\n            let front = predicted_front(&PACKETS, bookings.gap, new, len, false).ok_or(MoveRefusal::Overlap)?;\n            (!bookings.meets(new, front, None)).then_some(new).ok_or(MoveRefusal::Overlap)\n        })",
+    "new": "        self.move_head(old, len, |bookings| {\n            let front = predicted_front(&PACKETS, bookings.gap, new, len, false).ok_or(MoveRefusal::Overlap)?;\n            (!bookings.meets(new, front, None)).then_some(new).ok_or(MoveRefusal::Overlap).and_then(|start| {\n                fits(new, len).map_err(MoveRefusal::ClockRange)?;\n                Ok(start)\n            })\n        })",
+    "crate": "ezsdr-radio",
+    "test_bin": "lib",
+    "filter": "rm_14_a_dispatch_move_that_overlaps_and_leaves_the_clock_reports_the_clock_range"
+  },
+  {
+    "id": "I153-4",
+    "name": "#153 (RM-14, UR-21): Index::place asks the fit gate on the candidate after predicted_front",
+    "file": "crates/ezsdr-radio/src/staging/index.rs",
+    "old": "            let k = walk.first_free(from, handed).ok_or(MoveRefusal::Overlap)?;\n            handed = false;\n            fits(k, len).map_err(MoveRefusal::ClockRange)?;\n            let joined = walk.cstar(k);\n            let front = predicted_front(&PACKETS, q.gap, k, len, joined).ok_or(MoveRefusal::Overlap)?;\n            match walk.met(k, front) {",
+    "new": "            let k = walk.first_free(from, handed).ok_or(MoveRefusal::Overlap)?;\n            handed = false;\n            let joined = walk.cstar(k);\n            let front = predicted_front(&PACKETS, q.gap, k, len, joined).ok_or(MoveRefusal::Overlap)?;\n            fits(k, len).map_err(MoveRefusal::ClockRange)?;\n            match walk.met(k, front) {",
+    "crate": "ezsdr-radio",
+    "test_bin": "lib",
+    "filter": "rm_14_an_untimed_place_past_the_clock_does_not_report_overlap"
+  },
+  {
+    "id": "I153-5",
+    "name": "#153 (RM-14, UR-21): TxBook::move_untimed omits drop_piece on every refusal",
+    "file": "crates/ezsdr-radio/src/staging.rs",
+    "old": "        let moved = self.record.move_untimed(old, from, len, fits);\n        match moved {\n            Ok(start) => {\n                self.record.restore_piece(start, len, generated);\n                self.moved(id, start);\n            }\n            Err(_) => self.record.drop_piece(old, len),\n        }\n        moved",
+    "new": "        let moved = self.record.move_untimed(old, from, len, fits);\n        if let Ok(start) = moved {\n            self.record.restore_piece(start, len, generated);\n            self.moved(id, start);\n        }\n        moved",
+    "crate": "ezsdr-radio",
+    "test_bin": "booked_bytes",
+    "filter": "ur_21_a_clock_refused_move_drops_its_piece_and_region_through_the_book"
+  },
+  {
+    "id": "I153-6",
+    "name": "#153 (UR-21): dispatch_start uses the unchecked instant(now) + lead and at_or_after",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "        let now = i64::try_from(now_i).ok().filter(|&sample| clock.try_instant(sample).is_some());\n        let current = now.and_then(|now| {\n            let tick = clock.try_instant(now)?.checked_add(lead)?;\n            let current = clock.try_at_or_after(tick)?;\n            clock.try_instant(current)?;\n            Some(current)\n        });",
+    "new": "        let now = Some(clock.at_or_after(decided));\n        let current = Some(clock.at_or_after(clock.instant(clock.at_or_after(decided)) + lead));",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_21_dispatch_start_refuses_a_burst_whose_dispatch_bound_leaves_the_clock"
+  },
+  {
+    "id": "I153-7",
+    "name": "#153 (UR-21, UR-22): abandon's close front uses instant instead of saturating at i64::MAX",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "            let cancelled = self.with_book(|book| {\n                book.abandon(repeat, id, cursor, now, clock.try_instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)).unwrap_or(i64::MAX), finite_end.filter(|_| !self.core.is_lost()))\n            });",
+    "new": "            let cancelled = self.with_book(|book| {\n                book.abandon(repeat, id, cursor, now, clock.instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)), finite_end.filter(|_| !self.core.is_lost()))\n            });",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rm_15_a_short_send_on_a_burst_ending_at_the_last_tick_abandons_without_panic"
+  },
+  {
+    "id": "I153-8",
+    "name": "#153 (UR-22): gap_turn reads the device front with instant instead of try_instant and abandoning",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "        let front = match front {\n            Some((_, sample)) => match clock.try_instant(sample) {\n                Some(tick) => Some(tick),\n                None => {\n                    // A device front past the clock's range leaves no resume point that fits (UR-22).\n                    self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" }));\n                    return self.abandon(false, self.cursor(), false);\n                }\n            },\n            None => None,\n        };",
+    "new": "        let front = front.map(|(_, sample)| clock.instant(sample));",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_22_a_gap_turn_with_a_device_front_past_the_clock_abandons_the_repeat"
+  },
+  {
+    "id": "I153-9",
+    "name": "#153 (UR-22): resume_repeat reads the device front with instant instead of returning None on try_instant None",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "            let front = match book.device.front().filter(|(domain, _)| *domain == clock.domain) {\n                Some((_, sample)) => Some(clock.try_instant(sample)?),\n                None => None,\n            };",
+    "new": "            let front = book.device.front().filter(|(domain, _)| *domain == clock.domain).map(|(_, sample)| clock.instant(sample));",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_22_a_repeat_resume_with_a_device_front_past_the_clock_ends_the_repeat"
+  },
+  {
+    "id": "I153-10",
+    "name": "#153 (UR-21): the clock-range reason prints the moved end tick wrapped when cast to i64",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "    format!(\"UR-21: the burst time overflows the transmit clock: the moved end is root tick {tick}\")",
+    "new": "    format!(\"UR-21: the burst time overflows the transmit clock: the moved end is root tick {}\", tick as i64)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_21_a_timed_dispatch_move_whose_end_leaves_the_clock_is_refused"
+  },
+  {
+    "id": "I153-11",
+    "name": "#153 (UR-21): a timed SendAsap clock refusal emits COMMAND_REJECTED only (no TIME_ERROR refused)",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "                    Err(MoveRefusal::ClockRange(tick)) => {\n                        self.refuse(&held, late_by, &clock_range_reason(tick));\n                        None\n                    }",
+    "new": "                    Err(MoveRefusal::ClockRange(tick)) => {\n                        self.core.command_rejected(held.settings.action(), \"tx_burst\", &clock_range_reason(tick));\n                        None\n                    }",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_21_a_timed_dispatch_move_whose_end_leaves_the_clock_is_refused"
+  },
+  {
+    "id": "I153-12",
+    "name": "#153 (RM-14, UR-21): TxBook::move_untimed drops the piece only on Overlap, not on ClockRange",
+    "file": "crates/ezsdr-radio/src/staging.rs",
+    "old": "        let moved = self.record.move_untimed(old, from, len, fits);\n        match moved {\n            Ok(start) => {\n                self.record.restore_piece(start, len, generated);\n                self.moved(id, start);\n            }\n            Err(_) => self.record.drop_piece(old, len),\n        }\n        moved",
+    "new": "        let moved = self.record.move_untimed(old, from, len, fits);\n        match moved {\n            Ok(start) => {\n                self.record.restore_piece(start, len, generated);\n                self.moved(id, start);\n            }\n            Err(MoveRefusal::Overlap) => self.record.drop_piece(old, len),\n            Err(MoveRefusal::ClockRange(_)) => {}\n        }\n        moved",
+    "crate": "ezsdr-radio",
+    "test_bin": "booked_bytes",
+    "filter": "ur_21_a_clock_refused_move_drops_its_piece_and_region_through_the_book"
+  },
+  {
+    "id": "I153-13",
+    "name": "#153 (RM-14, UR-21): Index::place asks the fit gate on `from` only, not on the candidate k",
+    "file": "crates/ezsdr-radio/src/staging/index.rs",
+    "old": "        fits(from, len).map_err(MoveRefusal::ClockRange)?;\n        loop {\n            let k = walk.first_free(from, handed).ok_or(MoveRefusal::Overlap)?;\n            handed = false;\n            fits(k, len).map_err(MoveRefusal::ClockRange)?;",
+    "new": "        fits(from, len).map_err(MoveRefusal::ClockRange)?;\n        loop {\n            let k = walk.first_free(from, handed).ok_or(MoveRefusal::Overlap)?;\n            handed = false;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_21_a_dispatch_move_past_a_joined_piece_whose_end_leaves_the_clock_is_refused"
+  },
+  {
+    "id": "I153-14",
+    "name": "#153 (RM-14, RM-41): TxBook::move_untimed keeps the piece and region on Overlap and drops only on ClockRange",
+    "file": "crates/ezsdr-radio/src/staging.rs",
+    "old": "        let moved = self.record.move_untimed(old, from, len, fits);\n        match moved {\n            Ok(start) => {\n                self.record.restore_piece(start, len, generated);\n                self.moved(id, start);\n            }\n            Err(_) => self.record.drop_piece(old, len),\n        }\n        moved",
+    "new": "        let moved = self.record.move_untimed(old, from, len, fits);\n        match moved {\n            Ok(start) => {\n                self.record.restore_piece(start, len, generated);\n                self.moved(id, start);\n            }\n            Err(MoveRefusal::Overlap) => {}\n            Err(MoveRefusal::ClockRange(_)) => self.record.drop_piece(old, len),\n        }\n        moved",
+    "crate": "ezsdr-radio",
+    "test_bin": "booked_bytes",
+    "filter": "rm_41_a_refused_untimed_move_drops_the_piece_through_the_book"
   }
 ]

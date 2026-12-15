@@ -186,6 +186,16 @@ impl Overlap {
     }
 }
 
+/// Why a dispatch-time move of a booking is refused (RM-14): its moved region meets an accepted
+/// booking's, it is not a chain head, or the transmit clock cannot hold the moved end (UR-21).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MoveRefusal {
+    /// The moved region meets an accepted booking's region or the Stop's region (RM-15).
+    Overlap,
+    /// The transmit clock cannot hold the moved start and end; the payload is the moved end's root tick (UR-21).
+    ClockRange(i128),
+}
+
 /// RM-41: the fixed charge of one generated booking, on top of its cf32 bytes, in bytes. A stream holds at most about `tx_booked_bytes / BOOKING_CHARGE` bookings.
 pub const BOOKING_CHARGE: u64 = 1024;
 
@@ -1486,19 +1496,31 @@ impl<P: Booked, T: Copy> TxBook<P, T> {
 
     /// RM-14: an untimed head, booked by `id`, moves at dispatch to the first free sample at or after `from`; the playing repeat's grid
     /// moves with it (#88). `generated` is the booking's sample weight when it is a generated one (RM-41): a piece a prune retired is charged again at the new start.
-    pub fn move_untimed(&mut self, id: Option<ActionId>, old: i64, from: i64, len: Option<i64>, generated: Option<u64>) -> Option<i64> {
-        let moved = self.record.move_untimed(old, from, len);
-        if let Some(start) = moved {
-            self.record.restore_piece(start, len, generated);
-            self.moved(id, start);
+    /// `fits(start, len)` gates the moved end against the transmit clock (UR-21); any refusal drops the piece and its region leaves the overlap rule.
+    pub fn move_untimed(
+        &mut self,
+        id: Option<ActionId>,
+        old: i64,
+        from: i64,
+        len: Option<i64>,
+        generated: Option<u64>,
+        fits: impl Fn(i64, Option<i64>) -> Result<(), i128>,
+    ) -> Result<i64, MoveRefusal> {
+        let moved = self.record.move_untimed(old, from, len, fits);
+        match moved {
+            Ok(start) => {
+                self.record.restore_piece(start, len, generated);
+                self.moved(id, start);
+            }
+            Err(_) => self.record.drop_piece(old, len),
         }
         moved
     }
 
     /// RM-14: a SendAsap head, booked by `id`, moves at dispatch to `new`, and the playing repeat's grid with it (#88); a refused move
-    /// drops the piece. `generated` as in [`TxBook::move_untimed`].
-    pub fn move_start(&mut self, id: Option<ActionId>, old: i64, new: i64, len: Option<i64>, generated: Option<u64>) -> Result<(), Overlap> {
-        let moved = self.record.move_start(old, new, len);
+    /// drops the piece and its region leaves the overlap rule. `generated` as in [`TxBook::move_untimed`]; `fits` as there.
+    pub fn move_start(&mut self, id: Option<ActionId>, old: i64, new: i64, len: Option<i64>, generated: Option<u64>, fits: impl Fn(i64, Option<i64>) -> Result<(), i128>) -> Result<(), MoveRefusal> {
+        let moved = self.record.move_start(old, new, len, fits);
         match moved {
             Ok(()) => {
                 self.record.restore_piece(new, len, generated);
@@ -1802,9 +1824,16 @@ impl Record {
     /// its full front tested against the accepted regions (a joined end excepted), jumping past each region the front meets, until none
     /// is met. The one placement rule. `None` only when an open repeat holds the rest of the stream or the front does not fit the clock.
     pub fn place(&self, from: i64, len: Option<i64>, now: i64, join_by: impl Fn(i64) -> i64, horizon: i64) -> Option<i64> {
+        self.place_fits(from, len, now, join_by, horizon, &|_, _| Ok(())).ok()
+    }
+
+    /// [`Bookings::place`] with the transmit clock's fit gate (RM-14, UR-21): `fits(start, len)` is
+    /// asked on `from` before the walk and on each candidate before its front is computed; `Err(tick)`
+    /// is the clock-range refusal naming the moved end's root tick.
+    fn place_fits(&self, from: i64, len: Option<i64>, now: i64, join_by: impl Fn(i64) -> i64, horizon: i64, fits: &dyn Fn(i64, Option<i64>) -> Result<(), i128>) -> Result<i64, MoveRefusal> {
         let monotone = Monotone::new(now, &join_by);
         let join_by = |e: i64| monotone.call(e);
-        self.idx.place(from, len, &Query { stop: self.region, joins: len.is_some(), now, join_by: &join_by, horizon, gap: self.gap })
+        self.idx.place(from, len, &Query { stop: self.region, joins: len.is_some(), now, join_by: &join_by, horizon, gap: self.gap }, fits)
     }
 
     /// RM-15 (note 47 stage 5, §2): where an untimed booking received at `now` starts: from `max(at, ordinary)`, where `at` is the
@@ -1832,9 +1861,10 @@ impl Record {
     /// RM-15, RM-16 (note 47 stage 5, §2): moves the chain head `old` for an untimed burst at dispatch, to the first sample
     /// [`Bookings::place`] finds from `from`. The head's own span is removed before placing, so it does not block itself, and no
     /// hand-over horizon or join applies (the owner hands in start order, and nothing is received at dispatch). A joined piece that
-    /// is not a head is refused (D24). Returns the new start, or `None` with the record unchanged.
-    pub fn move_untimed(&mut self, old: i64, from: i64, len: Option<i64>) -> Option<i64> {
-        self.move_head(old, len, |bookings| bookings.place(from, len, i64::MAX, |_| i64::MIN, i64::MIN))
+    /// is not a head is refused (D24), and `fits` gates the clock (RM-14, UR-21). Returns the new start, or the refusal with the record
+    /// unchanged.
+    pub fn move_untimed(&mut self, old: i64, from: i64, len: Option<i64>, fits: impl Fn(i64, Option<i64>) -> Result<(), i128>) -> Result<i64, MoveRefusal> {
+        self.move_head(old, len, |bookings| bookings.place_fits(from, len, i64::MAX, |_| i64::MIN, i64::MIN, &fits))
     }
 
     /// Advances the record to the receipt's sample `now_k` (RM-13's switch, note 47 m3), then drops the
@@ -2179,42 +2209,51 @@ impl Record {
 
     /// RM-14, UR-23: a chain head that host lateness moves at dispatch, from `old` to `new` with its length `len` (`None` for a
     /// repeat). The moved region is tested against every other chain, the Stop region and the head's joined pieces (M4), and
-    /// leaves `old`; a refused move leaves the chains as they were (the caller then calls [`Bookings::drop_piece`]) and takes the booking's piece out of RM-41's ledger. A head that
+    /// leaves `old`; `fits` checks the transmit clock before the region is judged (RM-14, UR-21). A refused move leaves the chains as
+    /// they were (the caller then calls [`Bookings::drop_piece`]) and takes the booking's piece out of RM-41's ledger. A head that
     /// [`Bookings::prune`] has already dropped is tested and inserted the same way. A joined piece that is
     /// not a chain's head is not moved here: the record does not reframe its chain (host lateness, RM-16).
-    pub fn move_start(&mut self, old: i64, new: i64, len: Option<i64>) -> Result<(), Overlap> {
+    pub fn move_start(&mut self, old: i64, new: i64, len: Option<i64>, fits: impl Fn(i64, Option<i64>) -> Result<(), i128>) -> Result<(), MoveRefusal> {
         // The hand-over horizon of `accept` does not apply: the owner hands in start order, so no chain after the moved head was handed before it.
-        self.move_head(old, len, |bookings| (!bookings.meets(new, predicted_front(&PACKETS, bookings.gap, new, len, false)?, None)).then_some(new)).map(|_| ()).ok_or(Overlap::Booking)
+        self.move_head(old, len, |bookings| {
+            fits(new, len).map_err(MoveRefusal::ClockRange)?;
+            let front = predicted_front(&PACKETS, bookings.gap, new, len, false).ok_or(MoveRefusal::Overlap)?;
+            (!bookings.meets(new, front, None)).then_some(new).ok_or(MoveRefusal::Overlap)
+        })
+        .map(|_| ())
     }
 
     /// RM-14, RM-15, D24: takes the chain head `old` out of the record and puts it back at the start that `place` returns, with its
-    /// length and join point: the one rewrite both dispatch moves share. `place` sees the record without the head, and `None` refuses
+    /// length and join point: the one rewrite both dispatch moves share. `place` sees the record without the head, and `Err` refuses
     /// the move, which leaves the chains unchanged and takes the booking's piece out of RM-41's ledger (the Provider rejects it). A joined piece that is not a head cannot move, so it is refused.
-    fn move_head(&mut self, old: i64, len: Option<i64>, place: impl FnOnce(&Record) -> Option<i64>) -> Option<i64> {
+    fn move_head(&mut self, old: i64, len: Option<i64>, place: impl FnOnce(&Record) -> Result<i64, MoveRefusal>) -> Result<i64, MoveRefusal> {
         let head = self.idx.get(old).and_then(|e| if let Region::Chain(c) = &e.region { Some(c) } else { None });
         if head.is_none() && (self.idx.pred(old).is_some_and(|e| matches!(&e.region, Region::Chain(c) if old <= c.last())) || self.idx.max_ended_front(old).is_some_and(|front| front > old)) {
             // The Provider rejects the booking: it leaves the ledger.
             self.take_piece(old);
-            return None;
+            return Err(MoveRefusal::Overlap);
         }
         // The rollback restores the head's chain only: `remove_head` rewrites it in place or removes it, and says how to undo either.
         let join = head.is_some_and(|c| c.join && c.last() == old);
         let undo = head.is_some().then(|| self.remove_head(old, len));
         let gap = self.gap;
-        let placed = place(self).and_then(|start| Some((start, predicted_front(&PACKETS, gap, start, len, false)?)));
-        let Some((start, region_front)) = placed else {
-            if let Some(undo) = undo {
-                self.undo(undo);
+        let placed = place(self).and_then(|start| predicted_front(&PACKETS, gap, start, len, false).map(|front| (start, front)).ok_or(MoveRefusal::Overlap));
+        let (start, region_front) = match placed {
+            Ok(placed) => placed,
+            Err(refusal) => {
+                if let Some(undo) = undo {
+                    self.undo(undo);
+                }
+                self.take_piece(old);
+                return Err(refusal);
             }
-            self.take_piece(old);
-            return None;
         };
         self.insert_chain(Chain { start, end: len.map_or(i64::MAX, |len| start + len), joined: Points::new(), front: region_front, join });
         // RM-41: the piece moves with its booking at the length the ledger holds (a halt-clipped piece stays clipped); a piece the ledger no longer holds (a prune took it; a halt never leaves a booking to move) is added back by [`Bookings::restore_piece`], which the Provider's [`TxBook`] move calls.
         if let Some(piece) = self.take_piece(old) {
             self.add_piece(Piece { end: start + (piece.end - piece.start), start, ..piece });
         }
-        Some(start)
+        Ok(start)
     }
 
     /// RM-15 (C6): a booking refused at dispatch leaves the overlap rule: its head's region goes, its joined pieces keep

@@ -416,7 +416,7 @@ fn probe_hops(rng: &mut Rng, m: &Model, what: &str, cover: &mut Cover) {
         visits::reset();
         REF_HITS.with(|c| c.set([0; 3]));
         let (want_ff, want_pl) = (ref_first_free(v, k0, &env), ref_place(v, k0, len, &env));
-        let (got_ff, got_pl) = (m.idx.first_free(k0, &q), m.idx.place(k0, len, &q));
+        let (got_ff, got_pl) = (m.idx.first_free(k0, &q), m.idx.place(k0, len, &q, &|_, _| Ok(())).ok());
         assert_eq!((got_ff, got_pl), (want_ff, want_pl), "{what}: first_free/place({k0}, len {len:?}) at STEPS {steps}, stop {stop:?}, horizon {horizon}, theta {theta}, gap {:?}", env.gap);
         for (i, h) in REF_HITS.with(|c| c.get()).into_iter().enumerate() {
             cover.hits[i] += h;
@@ -738,7 +738,7 @@ fn the_overlap_seek_counts_its_node_reads() {
     let q = Query { stop: None, joins: true, now: 0, join_by: &jb, horizon: i64::MIN, gap: Some(3) };
     visits::set_steps(32);
     visits::reset();
-    assert_eq!(idx.place(0, Some(len), &q), Some(10_000 + 10 * n));
+    assert_eq!(idx.place(0, Some(len), &q, &|_, _| Ok(())), Ok(10_000 + 10 * n));
     let v = visits::visits();
     eprintln!("overlap: {v:?}");
     assert_eq!(v.seeks, 1);
@@ -892,7 +892,7 @@ fn a_place_that_joins_without_a_length_trips_its_assertion() {
     let idx = tree(&[(1, chain(0, 10, 14, true))]);
     let jb = |_: i64| i64::MAX;
     let q = Query { stop: None, joins: true, now: 0, join_by: &jb, horizon: i64::MIN, gap: Some(3) };
-    idx.place(0, None, &q);
+    let _ = idx.place(0, None, &q, &|_, _| Ok(()));
 }
 
 /// The two parts of an abandon or a prune are put back with every key of the right above every key of the left: a left part that reaches into the right trips the check.

@@ -6,11 +6,12 @@ use ezsdr_kernel::event::WaveformRef;
 use ezsdr_kernel::manifest::ingest_input;
 use ezsdr_kernel::spec::{Ident, Namespace};
 use ezsdr_radio::staging::Carried;
-use ezsdr_radio::staging::{BOOKING_CHARGE, Booked, Bookings, Overlap, Receipt, STOP_FRONT, Started, TxBook, generated_weight};
+use ezsdr_radio::staging::{BOOKING_CHARGE, Booked, Bookings, MoveRefusal, Overlap, Receipt, STOP_FRONT, Started, TxBook, generated_weight};
 
 const ON_TIME: fn(i64) -> i64 = |_| i64::MAX;
 const UNHANDED: i64 = i64::MIN;
 const W: u64 = 8;
+const FITS: fn(i64, Option<i64>) -> Result<(), i128> = |_, _| Ok(());
 
 /// The charge of `samples` unplayed samples of one generated booking of weight `w`.
 fn charge(samples: u64, w: u64) -> u64 {
@@ -324,12 +325,12 @@ fn rm_41_a_booking_moved_at_dispatch_takes_its_piece_with_it() {
     // A move keeps the piece's length and its whole charge; the piece is moved, not duplicated.
     let mut kept = armed(None);
     book(&mut kept, 100, 100, 0).unwrap();
-    assert_eq!(kept.move_untimed(100, 400, Some(100)), Some(400));
+    assert_eq!(kept.move_untimed(100, 400, Some(100), FITS), Ok(400));
     assert_eq!((kept.held_bytes(0), kept.piece_count()), (charge(100, W), 1), "moved, not duplicated");
     assert_eq!(kept.held_bytes(450), charge(50, W), "the piece now starts at 400");
     let mut timed = armed(None);
     book(&mut timed, 100, 100, 0).unwrap();
-    assert_eq!(timed.move_start(100, 900, Some(100)), Ok(()));
+    assert_eq!(timed.move_start(100, 900, Some(100), FITS), Ok(()));
     assert_eq!((timed.held_bytes(0), timed.held_bytes(950)), (charge(100, W), charge(50, W)));
     for (record, name) in [(&kept, "untimed"), (&timed, "timed")] {
         let mut full = record.clone();
@@ -348,7 +349,7 @@ fn rm_41_a_move_carries_the_piece_as_the_ledger_holds_it() {
     b.abandon(98, 0, 0);
     let clipped = charge((98 + STOP_FRONT - 100) as u64, W);
     assert_eq!(b.held_bytes(0), clipped);
-    assert_eq!(b.move_untimed(100, 400, Some(100)), Some(400));
+    assert_eq!(b.move_untimed(100, 400, Some(100), FITS), Ok(400));
     assert_eq!((b.held_bytes(0), b.piece_count()), (clipped, 1));
 }
 
@@ -359,16 +360,16 @@ fn rm_41_a_move_of_a_booking_the_ledger_no_longer_holds_adds_nothing() {
     book(&mut halted, 100, 100, 0).unwrap();
     halted.halt(50, 55);
     assert_eq!(halted.piece_count(), 0);
-    assert_eq!(halted.move_untimed(100, 200, Some(100)), Some(200));
+    assert_eq!(halted.move_untimed(100, 200, Some(100), FITS), Ok(200));
     assert_eq!((halted.held_bytes(0), halted.piece_count()), (0, 0));
     let mut pruned = armed(None);
     book(&mut pruned, 100, 100, 0).unwrap();
     pruned.prune(1_000);
-    assert_eq!(pruned.move_start(100, 1_500, Some(100)), Ok(()), "the record alone adds nothing: the book's move restores the piece");
+    assert_eq!(pruned.move_start(100, 1_500, Some(100), FITS), Ok(()), "the record alone adds nothing: the book's move restores the piece");
     assert_eq!((pruned.held_bytes(0), pruned.piece_count()), (0, 0));
     let mut inputs = armed(None);
     input(&mut inputs, 100, 100).unwrap();
-    assert_eq!(inputs.move_untimed(100, 400, Some(100)), Some(400));
+    assert_eq!(inputs.move_untimed(100, 400, Some(100), FITS), Ok(400));
     assert_eq!((inputs.held_bytes(0), inputs.piece_count()), (0, 0));
 }
 
@@ -384,7 +385,7 @@ fn rm_41_a_pruned_booking_moved_at_dispatch_is_charged_again_at_its_new_start() 
         book.record.prune(1_000);
         assert_eq!((book.record.held_bytes(1_000), book.record.piece_count()), (0, 0), "both pieces were pruned");
         let moved = |book: &mut TxBook<Pl>, old, new| {
-            if timed { book.move_start(None, old, new, Some(100), Some(W)).map(|()| new) } else { book.move_untimed(None, old, new, Some(100), Some(W)).ok_or(Overlap::Booking) }
+            if timed { book.move_start(None, old, new, Some(100), Some(W), FITS).map(|()| new) } else { book.move_untimed(None, old, new, Some(100), Some(W), FITS) }
         };
         assert_eq!(moved(&mut book, 100, 1_500), Ok(1_500));
         assert_eq!(moved(&mut book, 300, 1_700), Ok(1_700));
@@ -398,17 +399,17 @@ fn rm_41_a_pruned_booking_moved_at_dispatch_is_charged_again_at_its_new_start() 
     other.record.accept(100, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     other.record.accept(5_000, None, 0, ON_TIME, UNHANDED, gen_at(W, 0)).unwrap();
     other.record.prune(1_000);
-    assert_eq!(other.move_start(None, 100, 1_500, Some(100), None), Ok(()), "the pruned input");
-    assert_eq!(other.move_untimed(None, 5_000, 9_000, None, Some(W)), Some(9_000), "the generated repeat");
+    assert_eq!(other.move_start(None, 100, 1_500, Some(100), None, FITS), Ok(()), "the pruned input");
+    assert_eq!(other.move_untimed(None, 5_000, 9_000, None, Some(W), FITS), Ok(9_000), "the generated repeat");
     assert_eq!((other.record.held_bytes(1_000), other.record.piece_count()), (0, 0), "neither is charged");
     let mut once: TxBook<Pl> = TxBook::new(Started::AtFirstIssue);
     once.record.arm(15);
     once.record.accept(100, Some(100), 0, ON_TIME, UNHANDED, gen_at(W, 0)).unwrap();
-    assert_eq!(once.move_untimed(None, 100, 400, Some(100), Some(W)), Some(400));
+    assert_eq!(once.move_untimed(None, 100, 400, Some(100), Some(W), FITS), Ok(400));
     assert_eq!((once.record.held_bytes(0), once.record.piece_count()), (charge(100, W), 1), "the piece that moved with its booking is not charged twice");
     once.record.accept(2_000, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
     once.record.prune(1_000);
-    assert_eq!(once.move_untimed(None, 2_000, 3_000, None, None), Some(3_000));
+    assert_eq!(once.move_untimed(None, 2_000, 3_000, None, None, FITS), Ok(3_000));
     assert_eq!(once.record.piece_count(), 0, "a repeat and an input are never charged");
 }
 
@@ -418,17 +419,17 @@ fn rm_41_a_refused_move_takes_the_piece_out_of_the_ledger() {
     let mut timed = armed(None);
     book(&mut timed, 100, 100, 0).unwrap();
     input(&mut timed, 400, 100).unwrap();
-    assert!(timed.move_start(100, 400, Some(100)).is_err());
+    assert!(timed.move_start(100, 400, Some(100), FITS).is_err());
     assert_eq!((timed.held_bytes(0), timed.piece_count()), (0, 0));
     let mut untimed = armed(None);
     book(&mut untimed, 100, 100, 0).unwrap();
     untimed.accept(10_000, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
-    assert_eq!(untimed.move_untimed(100, 10_000, Some(100)), None, "an open repeat holds the rest of the stream");
+    assert_eq!(untimed.move_untimed(100, 10_000, Some(100), FITS), Err(MoveRefusal::Overlap), "an open repeat holds the rest of the stream");
     assert_eq!((untimed.held_bytes(0), untimed.piece_count()), (0, 0));
     let mut joined = armed(None);
     input(&mut joined, 0, 40).unwrap();
     book(&mut joined, 40, 1000, 0).unwrap();
-    assert_eq!(joined.move_start(40, 5_000, Some(1000)), Err(Overlap::Booking), "a joined piece that is not a head cannot move");
+    assert_eq!(joined.move_start(40, 5_000, Some(1000), FITS), Err(MoveRefusal::Overlap), "a joined piece that is not a head cannot move");
     assert_eq!((joined.held_bytes(0), joined.piece_count()), (0, 0));
 }
 
@@ -591,10 +592,28 @@ fn rm_41_a_refused_untimed_move_drops_the_piece_through_the_book() {
     book.record.limit(charge(1000, W));
     book.record.accept(100, Some(1000), 0, ON_TIME, UNHANDED, gen_at(W, 0)).unwrap();
     book.record.accept(1200, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
-    assert_eq!(book.move_untimed(None, 100, 250, Some(1000), Some(W)), None, "no free start past the open repeat");
+    assert_eq!(book.move_untimed(None, 100, 250, Some(1000), Some(W), FITS), Err(MoveRefusal::Overlap), "no free start past the open repeat");
     assert_eq!((book.record.held_bytes(50), book.record.piece_count()), (0, 0), "the refused booking leaves no charge");
+    assert_eq!(book.record.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()), "the refused head's region is gone");
     book.record.halt(1200, 1205);
     assert_eq!(book.record.accept(2000, Some(10), 0, ON_TIME, UNHANDED, gen_at(W, 50)), Ok(()), "a probe is not refused for a booking that was never played");
+}
+
+#[test]
+fn ur_21_a_clock_refused_move_drops_its_piece_and_region_through_the_book() {
+    // RM-14, UR-21, RM-41: a clock-refused dispatch move through TxBook drops the head's region and its piece, timed and untimed.
+    let mut timed: TxBook<Pl> = TxBook::new(Started::AtFirstIssue);
+    timed.record.arm(15);
+    timed.record.accept(100, Some(100), 0, ON_TIME, UNHANDED, gen_at(W, 0)).unwrap();
+    assert_eq!(timed.move_start(None, 100, 400, Some(100), Some(W), |_, _| Err(4321)), Err(MoveRefusal::ClockRange(4321)));
+    assert_eq!((timed.record.held_bytes(0), timed.record.piece_count()), (0, 0), "timed: the piece leaves the ledger");
+    timed.record.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).expect("timed: the refused head's region is gone");
+    let mut book: TxBook<Pl> = TxBook::new(Started::AtFirstIssue);
+    book.record.arm(15);
+    book.record.accept(100, Some(100), 0, ON_TIME, UNHANDED, gen_at(W, 0)).unwrap();
+    assert_eq!(book.move_untimed(None, 100, 400, Some(100), Some(W), |_, _| Err(1234)), Err(MoveRefusal::ClockRange(1234)));
+    assert_eq!((book.record.held_bytes(0), book.record.piece_count()), (0, 0), "untimed: the piece leaves the ledger");
+    book.record.accept(100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).expect("untimed: the refused head's region is gone");
 }
 
 #[test]
@@ -855,7 +874,7 @@ fn rm_41_held_bytes_equals_a_naive_ledger_over_the_booking_operations() {
                     let target = start + 1 + rng.next(3000) as i64;
                     let timed = rng.next(2) == 0;
                     log.push(format!("move {start} -> {target} timed {timed}"));
-                    let moved = if timed { b.move_start(start, target, Some(len)).ok().map(|()| target) } else { b.move_untimed(start, target, Some(len)) };
+                    let moved = if timed { b.move_start(start, target, Some(len), FITS).ok().map(|()| target) } else { b.move_untimed(start, target, Some(len), FITS).ok() };
                     all.remove(&start);
                     let piece = ledger.take(start);
                     if let Some(new) = moved {

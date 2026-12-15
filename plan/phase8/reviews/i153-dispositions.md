@@ -1,0 +1,19 @@
+# #153 — dispositions (orchestrator, 2026-12-16)
+
+`mech:invariant-outside-type`, risky (a new refusal on the transmit dispatch path). A dispatch move (`move_untimed`, `move_start`) booked a transmit burst whose moved end the stream clock cannot represent; later instant reads (`dispatch_start`, the abandon's close front, a repeat's device front) panicked. Owner (2026-12-15, issue comment): refuse before booking, an Action-level refusal of the existing shape naming the rule and the unrepresentable end tick; never a Run-ending fault or a silent drop. Design: [i153-design.md](i153-design.md) (rev 3).
+
+Fix: the clock-range check (`fits`, `MoveRefusal { Overlap, ClockRange(tick) }`) runs in the shared `Record::move_head` before `predicted_front`/`meets` and in `Index::place` before and after the walk; a refused untimed move drops its piece and region; `dispatch_start` derives its bound in i128 and refuses with the clock-range reason only for untimed and `SendAsapAndFlag` (DropAndFlag and RejectAtPlan keep their own outcomes); only the abandon's close front saturates, and a device front past the clock is no resume point (UR-22). Receipt checks unchanged. Wording: `UR-21: the burst time overflows the transmit clock: the moved end is root tick <T>`.
+
+| Round | Reviewer | Finding | Disposition |
+|---|---|---|---|
+| plan | Opus (FAIL) | M: a burst ending at the last representable tick is accepted and its abandon reads past the end (tx.rs ~1242) | Adopted: saturate that read; failing-first abandon test |
+| plan | Neon (FAIL) | M1: the check after `place`/`predicted_front` misreports an out-of-range move as an overlap; M2: `dispatch_start`'s unchecked bound; M3: the abandon read, and the dispatch rig never dispatched; m: untimed refusal cleanup, i128 tick | Adopted all: check before overlap with a typed refusal; guarded bound; rig fixed; cleanup and i128 tick |
+| re-check | Opus (FAIL) | M1: the three new UHD rigs did not reach their code; M2: the guard misreported late DropAndFlag/RejectAtPlan | No further plan review (one re-check allowed); settled by failing-first tests: every new UHD test failed or panicked on the old code at its claimed point; guard yields `Option<current>` and only the SendAsap arms refuse |
+| re-check | Neon (FAIL) | M1: as Opus M2; M2: saturating ~1117/~1187 resumes a repeat before the device front; M3: the abandon rig overflowed first | Adopted: only ~1242 saturates; ~1117/~1187 give no resume point; abandon rig on n = 200 |
+| code | Opus (PASS) | m1: an overlap-refused untimed move dropping its region had no test (a mutant survived); m2: a decision tick past the clock took the time-error reason; m3: device-front sentences belong in UR-22; nits | Fixed: assertion and row I153-14; `try_instant(sample)` before `start_outcome` with a failing-first test; sentences and citations moved to UR-22; JSON indentation restored |
+| code | Neon (PASS) | minors: a redundant conversion, I153-10's name, 07's Changes row naming UHD saturation | Fixed |
+| fix | Neon (PASS) | minors open: a duplicated assertion in `i153.rs`; `start_outcome` re-reads `now()` (pre-existing) | Kept: harmless duplicate; the re-read predates #153 and is listed in the note's out-of-scope §8 |
+
+Out of scope, separate issue: the unchecked instant reads and additions the note's §8 lists, and the Opus code review's remaining risk (a burst moved to end exactly at the last representable tick can still overflow the send path's close/busy arithmetic on a real clock).
+
+Implementer: DeepSeek V4.1 Flash, from a thin brief (what and why, not where or how): the owner's fourth trial. It wrote the design note, revised it twice from the reviews, and implemented with every new UHD test shown failing first; the plan needed a full review and a re-check (both FAIL on details), the code passed both reviews on its first round.

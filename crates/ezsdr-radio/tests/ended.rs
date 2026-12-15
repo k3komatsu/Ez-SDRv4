@@ -4,11 +4,12 @@
 //! A test that passes on `main` as well is a guard and says so.
 
 use ezsdr_kernel::event::ActionId;
-use ezsdr_radio::staging::{Bookings, Carried, Overlap, Receipt, SwitchOutcome, SwitchRefusal, Until};
+use ezsdr_radio::staging::{Bookings, Carried, MoveRefusal, Overlap, Receipt, SwitchOutcome, SwitchRefusal, Until};
 
 const ON_TIME: fn(i64) -> i64 = |_| i64::MAX;
 const UNHANDED: i64 = i64::MIN;
 const W: u64 = 8;
+const FITS: fn(i64, Option<i64>) -> Result<(), i128> = |_, _| Ok(());
 
 fn armed() -> Bookings {
     let mut b = Bookings::unarmed();
@@ -267,7 +268,7 @@ fn rm_16_what_an_ended_region_holds_until_prune_passes_its_front() {
     b.halt(10, 25);
     assert_eq!(at(&b, 20, 10), Err(Overlap::Booking), "inside the region");
     acc(&mut b, 500, 10).unwrap();
-    let placed = b.move_untimed(500, 10, Some(10)).expect("placed");
+    let placed = b.move_untimed(500, 10, Some(10), FITS).expect("placed");
     assert!(placed >= 25, "an untimed placement goes past the region's front: {placed}");
     let mut ahead = armed();
     acc(&mut ahead, 100, 100).unwrap();
@@ -569,9 +570,9 @@ fn rm_15_transitions_aimed_inside_an_ended_region_change_nothing() {
     assert_eq!(b.close(100), None);
     assert_eq!(b.close(25), None);
     assert_eq!(b, before, "close");
-    assert_eq!(b.move_start(0, 600, Some(100)), Err(Overlap::Booking));
-    assert_eq!(b.move_start(10, 600, Some(10)), Err(Overlap::Booking), "an interior start");
-    assert_eq!(b.move_untimed(10, 600, Some(10)), None);
+    assert_eq!(b.move_start(0, 600, Some(100), FITS), Err(MoveRefusal::Overlap));
+    assert_eq!(b.move_start(10, 600, Some(10), FITS), Err(MoveRefusal::Overlap), "an interior start");
+    assert_eq!(b.move_untimed(10, 600, Some(10), FITS), Err(MoveRefusal::Overlap));
     assert_eq!(b, before, "moves");
     cap(&b, 25);
 }
@@ -583,7 +584,7 @@ fn rm_14_a_start_nothing_holds_is_moved_as_a_pruned_head_is() {
     acc(&mut b, 0, 100).unwrap();
     acc(&mut b, 100, 100).unwrap();
     b.halt(50, 60);
-    assert_eq!(b.move_start(100, 300, Some(100)), Ok(()));
+    assert_eq!(b.move_start(100, 300, Some(100), FITS), Ok(()));
     b.check();
     assert_eq!(at(&b, 299, 5), Err(Overlap::Booking), "the moved booking holds [300, 404)");
     assert_eq!(at(&b, 250, 10), Ok(()));
@@ -602,9 +603,9 @@ fn rm_14_a_refused_move_restores_the_head_chain_at_its_place() {
     acc(&mut b, 1_050, 50).unwrap();
     acc(&mut b, 2_000, 100).unwrap();
     let before = b.clone();
-    assert_eq!(b.move_start(1_000, 10, Some(50)), Err(Overlap::Booking));
+    assert_eq!(b.move_start(1_000, 10, Some(50), FITS), Err(MoveRefusal::Overlap));
     assert_eq!(b, before, "the middle chain, of two pieces");
-    assert_eq!(b.move_start(2_000, 10, Some(100)), Err(Overlap::Booking));
+    assert_eq!(b.move_start(2_000, 10, Some(100), FITS), Err(MoveRefusal::Overlap));
     assert_eq!(b, before, "the last chain, of one piece");
 }
 
@@ -917,7 +918,7 @@ fn rm_37_t3b_a_switch_whose_repeat_moved_past_its_boundary_settles_cancelled() {
     let mut b = armed();
     rep(&mut b, 0);
     sw(&mut b, 1, 100, 50).unwrap();
-    b.move_start(0, 150, None).unwrap();
+    b.move_start(0, 150, None, FITS).unwrap();
     b.advance(100);
     b.check();
     assert_eq!(settled(&mut b), [(ActionId(1), SwitchOutcome::Cancelled)]);
@@ -960,8 +961,8 @@ fn rm_15_neon_m3_no_caller_gives_a_repeat_the_empty_region_at_the_last_sample() 
     // Neon M3, Opus m7: `accept`, `move_start`, `move_untimed` and `place` all go through `predicted_front`, which refuses a repeat at `i64::MAX` (its region would be empty and share its start).
     let mut b = armed();
     rep(&mut b, 0);
-    assert_eq!(b.move_start(0, i64::MAX, None), Err(Overlap::Booking));
-    assert_eq!(b.move_untimed(0, i64::MAX, None), None);
+    assert_eq!(b.move_start(0, i64::MAX, None, FITS), Err(MoveRefusal::Overlap));
+    assert_eq!(b.move_untimed(0, i64::MAX, None, FITS), Err(MoveRefusal::Overlap));
     assert_eq!(b.place(i64::MAX, None, 0, ON_TIME, UNHANDED), None);
     b.check();
     assert_eq!(b.view().0, [(0, i64::MAX)], "the one repeat stays where it was");
