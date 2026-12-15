@@ -382,7 +382,7 @@ fn expect(profile: &str, sequence: &LayoutSequence, generated: &Sequence, initia
             }
         }
     }
-    // Stream 0's segments a start began, with the values that start took: the Run's own (`initial`, which layer 1 reads from the Mock's own first row)
+    // Stream 0's segments a start began, with the values that start took: the Run's own (`initial`, from the Mock's effective configuration)
     // for a leaf the oracle holds none for.
     for segment in &lines.line(line_key(Direction::Rx, 0)).unwrap().plan {
         let snapshot = segment.by.map_or((None, None), |by| snapshots.get(&sequence.source[(by as usize) - sequence.faults.len()]).copied().unwrap_or((None, None)));
@@ -572,7 +572,7 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
         content: serde_json::json!({ "selector": {}, "requested": Requested { resource: rid("mock"), constraints: constraints.into_iter().collect() } }),
         after: Vec::new(),
     };
-    mock.prepare(&fragment, ctx).unwrap();
+    let report = mock.prepare(&fragment, ctx).unwrap();
     mock.arm().unwrap();
     mock.start(Some(TimePoint::new(ROOT, T0))).unwrap();
     let mut error = None;
@@ -634,6 +634,12 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
     let rx_clocks_of_stream_0: Vec<i64> = records.iter().filter(|r| r.stream() == Some(&rid("mock/rx/s0"))).map(|r| r.origin.ticks_in(ROOT).unwrap()).collect();
     let values_of = |row: &serde_json::Value| (row["values"]["c0"]["frequency_hz"].as_f64().unwrap(), row["values"]["c0"]["gain_db"].as_f64().unwrap());
     let segment_rows: Vec<_> = rows("segments").into_iter().filter(|row| row["direction"] == "rx" && row["stream"] == 0).collect();
+    let initial = |name: &str| -> f64 {
+        match report.effective.get(&key(name)) {
+            Some(Value::Scalar(Scalar::Num(number))) => number.get(),
+            other => panic!("the Mock's effective configuration names no number for {name}: {other:?}"),
+        }
+    };
     Record {
         rx_clocks,
         tx_clocks,
@@ -641,8 +647,6 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
         rejected: rows("rejected").len(),
         faults: rows("faults").iter().map(|r| (r["fault"].as_str().unwrap().to_owned(), r["applied"].as_bool().unwrap(), r["lost"].as_u64().unwrap())).collect(),
         error,
-        // A first segment a `Stop` cut with no sample has a row and no clock: only a segment with a clock is compared.
-        // (Two rows at one origin are one clock's: the later one is the segment that ran.)
         starts: segment_rows
             .iter()
             .map(|row| (row["origin"]["ticks"].as_i64().unwrap(), values_of(row)))
@@ -650,6 +654,6 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
             .collect::<BTreeMap<_, _>>()
             .into_iter()
             .collect(),
-        initial: segment_rows.first().map_or((f64::NAN, f64::NAN), values_of),
+        initial: (initial("radio.rx.c0.frequency_hz"), initial("radio.rx.c0.gain_db")),
     }
 }

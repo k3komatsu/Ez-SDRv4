@@ -1877,9 +1877,15 @@ fn vh_8_an_abort_after_a_discarded_restart_block_counts_the_device_loss_to_its_c
     let (mock_after, uhd_after) = (pair.mock.rx_links[0].take_blocks(), pair.uhd.rx_links[0].take_blocks());
     assert!(shape(&mock_after).is_empty(), "the Mock accepted no block: {:?}", shape(&mock_after));
     assert!(shape(&uhd_after).is_empty(), "the UHD accepted no block: {:?}", shape(&uhd_after));
-    let mock_cut = mock_segment_cut(&mock, pair.t0);
-    assert_eq!(clock_end_samples(&pair.mock.records(), "the Mock"), mock_cut, "the Mock's clock ends at the applied cut");
+    let mock_cut = clock_end_samples(&pair.mock.records(), "the Mock");
+    if mock_cut > 0 {
+        assert_eq!(mock_segment_cut(&mock, pair.t0), mock_cut, "the Mock's clock ends at the applied cut");
+    }
     let uhd_cut = (uhd_cut_ticks(&uhd, &pair.uhd.records(), "the UHD") - pair.uhd_t0) / (ROOT_HZ / 1_000_000);
+    for (instance, namespace, t0, cut, what) in [(&mock, "ezsdr.radio.mock.segments", pair.t0, mock_cut, "the Mock"), (&uhd, "ezsdr.radio.uhd.segments", pair.uhd_t0, uhd_cut, "the UHD")] {
+        let rows: Vec<_> = segment_rows(instance, namespace, t0).into_iter().filter(|row| row.0 == "rx" && row.1 == 0).collect();
+        assert_eq!(rows.len(), usize::from(cut > 0), "{what}: a segment cut at sample 0 has no row, one with samples has one: cut {cut}, rows {rows:?}");
+    }
     for (events, refused, section, instance, cut, what) in
         [(&mock_events, &mock_refused, "ezsdr.radio.mock.stats", &mock, mock_cut, "the Mock"), (&uhd_events, &uhd_refused, "ezsdr.radio.uhd.stats", &uhd, uhd_cut, "the UHD")]
     {
@@ -2317,8 +2323,7 @@ fn vh_8_the_same_manifest_plan_rows() {
 #[test]
 fn vh_8_the_same_first_segments_and_omissions_at_n_2() {
     // RM-43, RM-42, #145: with N = 2 both Providers keep the first two `segments` rows of a stream and count the rest, by the same kind, after five
-    // restarts and an orderly stop; the rows they keep name the same segments from each T0. The cases stay away from the one a Provider's row
-    // differs in (RM-43: an abort between a segment's origin and its first sample).
+    // restarts and an orderly stop; the rows they keep name the same segments from each T0.
     let mut constraints = rx_two();
     constraints.extend(tx_two());
     let mut selector = selector(&["0:A:ubx:0", "0:B:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"]);
@@ -2355,6 +2360,89 @@ fn vh_8_the_same_first_segments_and_omissions_at_n_2() {
         let bound = &instance.sections[&Namespace::parse(namespace).unwrap()];
         assert_eq!(bound["omitted"]["segments"], serde_json::json!({ "rx:s1": 4 }), "{name}: the first segment and five restarts are six segments, two kept");
     }
+}
+
+#[test]
+fn vh_8_a_segment_cut_at_sample_0_has_no_row_on_either_provider() {
+    // RM-43, VH-8 (#150): a receive segment cut at its sample 0 has no `segments` row on either Provider: a Stop
+    // before T0 (orderly or abort), a restart before T0, and an abort before the first sample.
+    let selector = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
+    let constraints = [("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap()))];
+    let start_rx = || Action::Command {
+        target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+        verb: Ident::parse("start_rx").unwrap(),
+        params: BTreeMap::new(),
+        at: None,
+    };
+    let receive_rows =
+        |instance: &ProviderInstance, namespace: &str, t0: i64| -> Vec<SegmentRow> { segment_rows(instance, namespace, t0).into_iter().filter(|row| row.0 == "rx" && row.1 == 0).collect() };
+    let assert_omitted_empty = |mock: &ProviderInstance, uhd: &ProviderInstance, cell: &str| {
+        for (name, instance, source) in [("mock", mock, "mock"), ("uhd", uhd, "uhd")] {
+            let bound = &instance.sections[&Namespace::parse(&format!("ezsdr.radio.{source}.record_bound")).unwrap()];
+            assert_eq!(bound["omitted"], json!({}), "{cell}: {name} left rows out: {bound}");
+        }
+    };
+
+    // (a) A Stop before T0, ended orderly in one rig and by an abort in another.
+    for abort in [false, true] {
+        let mut pair = Started::booted(selector.clone(), &constraints, &["rx0"], FakeConfig::default(), BTreeMap::new(), &[]);
+        pair.stop_both("rx/s0");
+        pair.mock.step(pair.t0 - ms(100));
+        pair.take_uhd_actions();
+        let (t0, uhd_t0) = (pair.t0, pair.uhd_t0);
+        let (mock, uhd) = if abort {
+            pair.to(10);
+            (pair.mock.finish_abort_in_place(), pair.uhd.finish_abort_in_place())
+        } else {
+            pair.finish(10)
+        };
+        let mock_rows = receive_rows(&mock, "ezsdr.radio.mock.segments", t0);
+        let uhd_rows = receive_rows(&uhd, "ezsdr.radio.uhd.segments", uhd_t0);
+        assert!(mock_rows.is_empty(), "cell (a), abort {abort}: the Mock wrote a row: {mock_rows:?}");
+        assert!(uhd_rows.is_empty(), "cell (a), abort {abort}: the UHD wrote a row: {uhd_rows:?}");
+        assert_omitted_empty(&mock, &uhd, &format!("a (abort {abort})"));
+    }
+
+    // (b) A Stop and a start_rx before T0: the zero-sample first segment has no row; the restart has one.
+    let mut pair = Started::booted(selector.clone(), &constraints, &["rx0"], FakeConfig::default(), BTreeMap::new(), &[]);
+    pair.stop_both("rx/s0");
+    pair.mock.push(start_rx());
+    pair.uhd.push(start_rx());
+    pair.mock.step(pair.t0 - ms(100));
+    pair.take_uhd_actions();
+    let (t0, uhd_t0) = (pair.t0, pair.uhd_t0);
+    let (mock, uhd) = pair.finish(40);
+    let mock_rows = receive_rows(&mock, "ezsdr.radio.mock.segments", t0);
+    let uhd_rows = receive_rows(&uhd, "ezsdr.radio.uhd.segments", uhd_t0);
+    assert_eq!(mock_rows.len(), 1, "cell (b): the Mock wrote one restart row: {mock_rows:?}");
+    assert_eq!(uhd_rows.len(), 1, "cell (b): the UHD wrote one restart row: {uhd_rows:?}");
+    assert!(mock_rows[0].2.is_some() && uhd_rows[0].2.is_some(), "cell (b): both rows name the restart: {mock_rows:?} {uhd_rows:?}");
+    assert_eq!(mock_rows[0].3, uhd_rows[0].3, "cell (b): the restart's origin from each T0: {mock_rows:?} {uhd_rows:?}");
+    assert_omitted_empty(&mock, &uhd, "b");
+
+    // (c) An abort before either Provider's first block: no row on either.
+    let mut pair = Started::booted(
+        selector,
+        &[("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap()))],
+        &["rx0"],
+        FakeConfig { rx_packet: Some(50_000), ..FakeConfig::default() },
+        BTreeMap::new(),
+        &[],
+    );
+    pair.run_to_us(500);
+    let (mock_blocks, uhd_blocks) = (pair.mock.rx_links[0].take_blocks(), pair.uhd.rx_links[0].take_blocks());
+    let (mock_refused, uhd_refused) = (pair.mock.rx_links[0].refused(), pair.uhd.rx_links[0].refused());
+    assert!(mock_blocks.is_empty() && uhd_blocks.is_empty(), "cell (c): neither accepted a block: {:?} {:?}", mock_blocks.len(), uhd_blocks.len());
+    assert!(mock_refused.is_empty() && uhd_refused.is_empty(), "cell (c): neither refused a block: {:?} {:?}", mock_refused.len(), uhd_refused.len());
+    assert!(pair.uhd.device.calls().iter().any(|call| call.starts_with("rx_start")), "cell (c): the UHD began the receive stream: {:?}", pair.uhd.device.calls());
+    let (t0, uhd_t0) = (pair.t0, pair.uhd_t0);
+    let mock = pair.mock.finish_abort_in_place();
+    let uhd = pair.uhd.finish_abort_in_place();
+    let mock_rows = receive_rows(&mock, "ezsdr.radio.mock.segments", t0);
+    let uhd_rows = receive_rows(&uhd, "ezsdr.radio.uhd.segments", uhd_t0);
+    assert!(mock_rows.is_empty(), "cell (c): the Mock wrote a row: {mock_rows:?}");
+    assert!(uhd_rows.is_empty(), "cell (c): the UHD wrote a row: {uhd_rows:?}");
+    assert_omitted_empty(&mock, &uhd, "c");
 }
 
 #[test]

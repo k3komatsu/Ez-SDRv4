@@ -29342,16 +29342,6 @@
   "filter": "kc_24a_start_an_end_after_admission_records_the_batch_as_undelivered"
  },
  {
-  "id": "N113-1",
-  "name": "RM-25, MR-25: a receive segment cut before its origin ends its row at the instant of the cut, not at its origin",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "self.end_layout_segment(Direction::Rx, k, origin, by, origin, row);",
-  "new": "self.end_layout_segment(Direction::Rx, k, origin, by, t, row);",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_radio",
-  "filter": "mr_25_a_receive_segment_cut_before_its_origin_ends_its_row_at_the_origin"
- },
- {
   "id": "N110-9",
   "name": "KC-24: take_action_ids hands out one id fewer than asked, so the dispatch zip silently drops the last admitted Action",
   "file": "crates/ezsdr-kernel/src/coordinator/state.rs",
@@ -54685,26 +54675,6 @@
   "filter": "mr_25_each_restart_applies_one_stop_and_ends_at_its_cut"
  },
  {
-  "id": "I145-24",
-  "name": "#145 (MR-27): a restart's tune does not write its snapshot into the first row of its origin",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": ".filter(|(origin, _)| *origin == segment.origin)",
-  "new": ".filter(|_| false)",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_channel",
-  "filter": "mr_34_a_restart_at_t0_takes_the_snapshot_in_its_row_and_in_the_channel_model"
- },
- {
-  "id": "I145-25",
-  "name": "#145 (MR-25): a restart at an origin that already has a row moves the origin's row to its own",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "if self.rx[k].origin_row.map(|(origin, _)| origin) != Some(segment.origin) {",
-  "new": "if true {",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_radio",
-  "filter": "mr_29_a_restart_before_t0_leaves_the_rows_a_prune_free_line_wrote"
- },
- {
   "id": "I145-26",
   "name": "#145 (RM-16, RM-43): an abort booked past a never-started restart's origin keeps a positive cut for it",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
@@ -55757,5 +55727,85 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "q10d_15"
- }
+ },
+  {
+    "id": "I150-1",
+    "name": "#150 (RM-43, MR-27): a receive segment's row is pushed in `rx_begin` instead of held",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let pending_row = self.layout_row(Direction::Rx, k, segment.origin, segment.by, channels);",
+    "new": "let pending_row = self.layout_row(Direction::Rx, k, segment.origin, segment.by, channels);\n        let _ = self.push_segment_row(Direction::Rx, k, pending_row.clone());",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_radio",
+    "filter": "mr_27_an_abort_before_the_first_sample_has_no_row"
+  },
+  {
+    "id": "I150-2",
+    "name": "#150 (RM-43, MR-27): no push at the first accepted block",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let pushed = pending_row.map(|row| self.push_segment_row(Direction::Rx, k, row));",
+    "new": "let pushed: Option<Option<usize>> = pending_row.map(|_| None);",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_radio",
+    "filter": "mr_27_a_running_segment_has_its_row_from_its_first_accepted_block"
+  },
+  {
+    "id": "I150-3",
+    "name": "#150 (RM-43, MR-27): a held row is pushed at the origin in `rx_settle`'s no-sample branch",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "                self.rx[k].running = None;\n                self.rx[k].from = origin;",
+    "new": "                let pending_row = self.rx[k].running.as_mut().and_then(|rx| rx.pending_row.take());\n                if let Some(mut row) = pending_row {\n                    row[\"ended_at\"] = serde_json::to_value(TimePoint::new(self.root.expect(\"prepared root\"), origin)).expect(\"segment end time\");\n                    let _ = self.push_segment_row(Direction::Rx, k, row);\n                }\n                self.rx[k].running = None;\n                self.rx[k].from = origin;",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_radio",
+    "filter": "mr_27_a_provider_stop_at_exactly_the_origin_has_no_row"
+  },
+  {
+    "id": "I150-4",
+    "name": "#150 (RM-43, MR-27): no push in `rx_settle`'s cut branch",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let kept = self.push_segment_row(Direction::Rx, k, row);",
+    "new": "let kept = None;",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_radio",
+    "filter": "mr_27_a_segment_whose_blocks_were_all_refused_has_its_row_at_its_cut"
+  },
+  {
+    "id": "I150-5",
+    "name": "#150 (RM-43, RM-25): a transmit segment cut at its origin is dropped from the plan",
+    "file": "crates/ezsdr-radio/src/timeline.rs",
+    "old": "if !refused && (cut > 0 || stream.direction != Direction::Rx) {",
+    "new": "if !refused && cut > 0 {",
+    "crate": "ezsdr-radio",
+    "test_bin": "timeline",
+    "filter": "rm_43_a_receive_segment_cut_at_sample_0_is_never_handed_back"
+  },
+  {
+    "id": "I150-6",
+    "name": "#150 (RM-43, MR-27): a receive row's values come from the Run's configuration",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let values = (direction == Direction::Rx).then(|| self.rx_values(k, sequence, channels));",
+    "new": "let values = (direction == Direction::Rx).then(|| self.rx_values(k, None, channels));",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_radio",
+    "filter": "mr_29_a_restart_before_t0_has_only_the_restart_s_row"
+  },
+  {
+    "id": "I150-7",
+    "name": "#150 (RM-43, MR-27): `rx_settle` matches a plan segment by origin and configuration only, not by `by`",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": ".filter(|s| s.by == by)",
+    "new": ".filter(|_| true)",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "mr_34_a_restart_at_t0_takes_the_snapshot_in_its_row_and_in_the_channel_model"
+  },
+  {
+    "id": "I150-8",
+    "name": "#150 (RM-43, RM-42): a held row is cloned instead of taken, so it is pushed again at each accepted block",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "                let pending_row = self.rx[k].running.as_mut().and_then(|rx| rx.pending_row.take());\n                let pushed = pending_row.map(|row| self.push_segment_row(Direction::Rx, k, row));",
+    "new": "                let pending_row = self.rx[k].running.as_mut().and_then(|rx| rx.pending_row.clone());\n                let pushed = pending_row.map(|row| self.push_segment_row(Direction::Rx, k, row));",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_radio",
+    "filter": "rm_42_a_segment_with_no_sample_takes_no_row_of_the_bound"
+  }
 ]

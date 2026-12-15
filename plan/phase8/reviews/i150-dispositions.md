@@ -1,0 +1,15 @@
+# #150 — dispositions (orchestrator, 2026-12-15)
+
+`mech:radio-rule-implemented-twice`. Risky (the fake/hardware boundary: the Mock's record moves to the hardware's). Owner decision (2026-12-15, confirming the direction of 2026-12-14 in the issue): a receive segment that delivered no sample has no `segments` row on either Provider; MockRadio is aligned to the UHD Module, RM-43's three exceptions and MR-27's restart-before-T0 row 0 go, and the Mock Manifest's row count changes for those Runs. Brief and test plan: [i150-brief.md](i150-brief.md), [i150-test-plan.md](i150-test-plan.md) (their closing tables carry the plan review and the narrow re-check).
+
+Design: no new shared function — the timeline's `State::cut` already plans no receive segment cut at its sample 0, and the UHD Module writes rows only from planned segments. MockRadio holds a segment's row (`Rx.pending_row`, taken once) from `rx_begin` until its first accepted block or `rx_settle`'s cut past the origin, and writes nothing on a cut at the origin; so no row is removed, and neither row indices nor RM-42's bound need correcting. `rx_runs`, `rx_cut` and `rx_settle` match a segment by its beginning command too (`by`), so a `Stop` and a `start_rx` in one step at an origin settle the first segment and begin the restart's own.
+
+| Round | Reviewer | Finding | Disposition |
+|---|---|---|---|
+| plan | Neon (FAIL) | 4 majors (same-step restart matched without `by`; a held row retried after RM-42 omits it; unlisted Mock tests broken by the later push; parity rigs and refused-blocks rig wrong; stale MR-25/RM-25/MR-27 text) and 1 minor | All adopted in the brief and test plan |
+| plan re-check | Opus (PASS), Neon (FAIL: parity cells (a)/(b) never drained the Mock's `Stop` before T0) | Adopted with the exact calls; minors adopted; no further round, unsure values marked "verify by running" |
+| code | Opus (PASS, 3 minors, 3 nits), Neon (PASS, 4 minors) | Restored the Mock clock-end check at a positive cut; stale comments (mock-radio `tests/timeline.rs`, `mock_channel.rs`) and the MR-19 table row; MR-27's *Test:* clause split; I150-8's name; a no-op `refresh_bound` in `start`'s rollback removed. Accepted: the timeline test's transmit half asserts the segment survives `prune` (a transmit segment is never handed back), a disclosed deviation |
+
+Implementer: DeepSeek V4.1 Flash (`opencode-go/deepseek-v4.1-flash#max`; owner's second trial, after #152) from the brief and test plan: one run of 30 min for the step, one of 8 min for the review minors, no rework from review. It found an unlisted broken test (`mock_channel/replay.rs`), settled the "verify by running" ticks by running them, and checked every new and re-anchored mutation row in a scratch copy (I150-1..8 killed; N113-1, I145-24, I145-25 retired).
+
+Gate: the first run failed one test, `ezsdr-radio-uhd::fake n74_s2_two_views_rehearsal_on_the_fake` (a `LinkDrop` gap in the cf32 capture), which this change does not reach (its only UHD-side edit is one comment in `tests/fake.rs`); alone on sim03 it passed 5/5, so it was taken as a failure under the gate's load and the gate was run again.

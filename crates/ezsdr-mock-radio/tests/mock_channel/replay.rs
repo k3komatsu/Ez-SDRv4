@@ -361,6 +361,7 @@ fn mr_16_s6_a_switch_on_a_replay_radio_is_refused() {
         let mut rig = rig_at(10, true, replay, &[], &[], 1_000_000_000);
         rig.repeat(0, 1_000, 15_100, LatePolicy::DropAndFlag);
         rig.step(T0);
+        rig.step(T0 + 2_000_000);
         let wave = rig.world.waveform(&vec![(0.5, 0.0); 1_000]);
         let odd = rig.world.waveform(&vec![(0.5, 0.0); 999]);
         let before = (rig.radio.section("bursts"), rig.radio.section("segments"));

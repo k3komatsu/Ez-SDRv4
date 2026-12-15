@@ -3117,16 +3117,16 @@ fn mr_37_pending_reports_keep_the_first_sample_the_causes_and_the_gaps() {
 
 #[test]
 fn mr_19_an_abort_at_a_refused_first_block_ends_its_clock_at_the_origin() {
-    // MR-19, MR-25, RM-17: `publish_rx` registers the segment's clock before the link answers,
+    // MR-19, MR-25, RM-17, RM-43: `publish_rx` registers the segment's clock before the link answers,
     // so a segment whose first block was refused has a clock and no delivered block; an abort
-    // cutting it at its origin ends that clock and the segment's row there. Catches: the `None`
-    // arm does not end the registered clock (ended_at stays None).
+    // cutting it at its origin ends that clock there, and the segment cut at sample 0 has no row.
+    // Catches: the `None` arm does not end the registered clock (ended_at stays None).
     let check = |harness: &Harness, rx_blocks: i64| {
         let record = harness.clocks.sample_clock_records().into_iter().rfind(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the receive clock");
         assert_eq!(record.ended_at, Some(record.origin), "the clock ends at the segment's origin");
         let rows = harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().unwrap().clone();
-        let row = rows.iter().rev().find(|row| row["direction"] == "rx" && row["stream"] == 0).expect("the segment's row");
-        assert_eq!(row["ended_at"], serde_json::to_value(record.origin).unwrap(), "the segment's row ends at the origin too");
+        let origin = serde_json::to_value(record.origin).unwrap();
+        assert!(rows.iter().all(|row| !(row["direction"] == "rx" && row["stream"] == 0 && row["origin"] == origin)), "a segment cut at sample 0 has no row at its origin {origin}: {rows:?}");
         assert!(rx_tails(harness).is_empty(), "a loss of 0 before the cut produces no event");
         assert!(
             harness.clocks.sample_clock_records().iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).all(|record| record.ended_at.is_some()),
@@ -4482,9 +4482,9 @@ fn mr_25_a_transmit_clock_ends_at_its_origin_on_a_stop_at_arm() {
 }
 
 #[test]
-fn mr_25_a_receive_segment_cut_before_its_origin_ends_its_row_at_the_origin() {
-    // RM-25 (M1-M3): a segment cut at or before its origin ends at its origin, empty,
-    // with or without a registered clock; its `segments` row always does (MR-27).
+fn mr_25_a_receive_segment_cut_before_its_origin_ends_at_its_origin_with_no_row() {
+    // RM-25 (M1-M3), RM-43: a segment cut at or before its origin ends at its origin, empty,
+    // with or without a registered clock, and has no `segments` row (MR-27).
     // Cell 1: an orderly stop at the arm instant 0, before the 2 s origin (no block, so
     // no clock). Cell 2: an untimed Stop pushed at arm and stepped at 1 s, still before
     // the origin. Cell 3: an abort at the arm instant.
@@ -4494,9 +4494,7 @@ fn mr_25_a_receive_segment_cut_before_its_origin_ends_its_row_at_the_origin() {
             "a segment cut before its origin registered no clock: {:?}",
             harness.clocks.sample_clock_records()
         );
-        let rows = &harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()];
-        let row = rows.as_array().unwrap().iter().rev().find(|row| row["direction"] == "rx" && row["stream"] == 0).expect("the segment's row");
-        assert_eq!(row["ended_at"]["ticks"], row["origin"]["ticks"], "MR-25: the segment's row does not end at its origin: {row}");
+        assert!(rx_rows(harness).is_empty(), "a segment cut before its origin has no row: {:?}", rx_rows(harness));
     };
 
     let mut harness = Harness::new("x3xx", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
@@ -4689,7 +4687,7 @@ fn mr_20_x3xx_loss_cuts_transmit_at_its_instant() {
 fn staging_harness() -> Harness {
     let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
     harness.arm_start(0).unwrap();
-    harness.step(1_000_000).unwrap();
+    harness.step(2_000_000).unwrap();
     harness
 }
 
@@ -4736,7 +4734,7 @@ fn mr_18_a_value_for_a_streaming_receive_stream_is_refused_and_not_used() {
     harness.actions.push(rx_stop());
     harness.actions.push(start_rx("mock/rx/s0", None));
     harness.step(3_000_000).unwrap();
-    harness.step(4_000_000).unwrap();
+    harness.step(5_000_000).unwrap();
     assert_eq!(segment_values(&harness, 0), [first, first]);
 }
 
@@ -4751,7 +4749,7 @@ fn mr_18_a_value_set_on_a_stopped_receive_stream_is_used_by_its_next_segment_and
     harness.actions.push(update_action("radio.rx.c0.antenna", Value::from("TX/RX"), UpdateClass::Cold, None));
     harness.actions.push(start_rx("mock/rx/s0", None));
     harness.step(3_000_000).unwrap();
-    harness.step(4_000_000).unwrap();
+    harness.step(5_000_000).unwrap();
     assert!(refusals(&harness).is_empty(), "a stopped stream stages a value");
     assert_eq!(segment_values(&harness, 0), [first, (2.0e9, 7.0)]);
     assert_eq!(segment_values(&harness, 1), [first_c1, first_c1], "another channel keeps its value");
@@ -4781,7 +4779,7 @@ fn mr_18_a_second_value_replaces_the_first_and_a_second_stop_leaves_the_staged_v
     harness.actions.push(rx_stop());
     harness.actions.push(start_rx("mock/rx/s0", None));
     harness.step(7_000_000).unwrap();
-    harness.step(8_000_000).unwrap();
+    harness.step(9_000_000).unwrap();
     assert!(refusals(&harness).is_empty());
     assert_eq!(segment_values(&harness, 0).iter().map(|(frequency, _)| *frequency).collect::<Vec<_>>(), [first.0, 3.0e9, 4.0e9, 4.0e9]);
 }
@@ -4876,7 +4874,7 @@ fn mr_18_a_staged_value_with_an_instant_a_channel_in_no_stream_and_another_strea
     assert!(refused[1].payload["reason"].as_str().unwrap().contains("in no stream"), "{}", refused[1].payload["reason"]);
     harness.actions.push(start_rx("mock/rx/s0", None));
     harness.step(3_000_000).unwrap();
-    harness.step(4_000_000).unwrap();
+    harness.step(5_000_000).unwrap();
     let first = segment_values(&harness, 0)[0];
     assert_eq!(segment_values(&harness, 0), [first, first], "neither refused value was used");
 }
@@ -5752,7 +5750,7 @@ fn mr_34_a_restart_whose_lead_spans_a_step_keeps_its_snapshot() {
     harness.step(10_000_500).unwrap();
     assert_eq!(rx_rows(&harness).len(), 1, "the restart has not begun: the lead spans the step");
     assert!(rx_held(&harness).2 >= 1, "its snapshot is kept for it");
-    harness.step(10_002_000).unwrap();
+    harness.step(12_002_000).unwrap();
     let rows = rx_rows(&harness);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1]["values"]["c0"]["frequency_hz"].as_f64(), Some(2.0e9), "{}", rows[1]);
@@ -5762,42 +5760,36 @@ fn mr_34_a_restart_whose_lead_spans_a_step_keeps_its_snapshot() {
 }
 
 #[test]
-fn mr_27_an_abort_before_the_first_sample_keeps_its_row() {
-    // RM-43, MR-27: `Provider::stop(Abort)` after the origin and before the first sample cuts the segment at 0: its row ends at the origin and `rx_stops_applied` counts it once; the UHD
-    // Module has no row for it (RM-43). No block was published, so no clock record.
+fn mr_27_an_abort_before_the_first_sample_has_no_row() {
+    // RM-43, MR-27: `Provider::stop(Abort)` after the origin and before the first sample cuts the segment at 0: it has no `segments` row on any Provider; `rx_stops_applied` counts it once.
+    // No block was published, so no clock record.
     let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
     harness.arm_start(10_000_000).unwrap();
     harness.step(10_000_001).unwrap();
-    let before = rx_rows(&harness);
-    assert_eq!(before.len(), 1, "precondition: the segment began and has a row");
-    assert!(before[0]["ended_at"].is_null(), "precondition: it has not ended: {}", before[0]);
+    assert!(rx_rows(&harness).is_empty(), "precondition: no block was accepted, so no row yet: {:?}", rx_rows(&harness));
     assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream() != Some(&rid("mock/rx/s0"))), "precondition: no block was published");
     harness.mock.stop(StopMode::Abort).unwrap();
-    let rows = rx_rows(&harness);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["ended_at"]["ticks"], rows[0]["origin"]["ticks"], "{}", rows[0]);
+    assert!(rx_rows(&harness).is_empty(), "a segment cut at sample 0 has no row");
     assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(1));
     assert!(harness.clocks.sample_clock_records().iter().all(|record| record.stream() != Some(&rid("mock/rx/s0"))), "no clock record");
+    assert_eq!(record_bound(&harness)["omitted"], serde_json::json!({}));
 }
 
 #[test]
-fn mr_27_a_provider_stop_at_exactly_the_origin_keeps_its_row() {
-    // RM-43, MR-27: `Provider::stop` at exactly the origin, after the Mock began the segment in that step, cuts it at 0: the row ends at the origin, counted once.
+fn mr_27_a_provider_stop_at_exactly_the_origin_has_no_row() {
+    // RM-43, MR-27: `Provider::stop` at exactly the origin cuts the segment at 0: it has no row, counted once.
     let mut harness = Harness::new("ideal", &[("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
     harness.arm_start(10_000_000).unwrap();
     harness.step(10_000_000).unwrap();
-    let before = rx_rows(&harness);
-    assert_eq!(before.len(), 1, "precondition: the segment began and has a row");
-    assert!(before[0]["ended_at"].is_null(), "precondition: it has not ended");
+    assert!(rx_rows(&harness).is_empty(), "precondition: the segment began and has no row yet");
     harness.mock.stop(StopMode::Orderly).unwrap();
-    let rows = rx_rows(&harness);
-    assert_eq!(rows[0]["ended_at"]["ticks"], rows[0]["origin"]["ticks"], "{}", rows[0]);
+    assert!(rx_rows(&harness).is_empty(), "a segment cut at the origin has no row");
     assert_eq!(stat(&harness, "rx_stops_applied"), serde_json::json!(1));
 }
 
 #[test]
-fn mr_29_a_restart_before_t0_leaves_the_rows_a_prune_free_line_wrote() {
-    // Regression: these rows equal the pre-#145 ones (the restart's 2 GHz also lands in the first row); a later issue revisits zero-sample rows.
+fn mr_29_a_restart_before_t0_has_only_the_restart_s_row() {
+    // RM-43, MR-27: the zero-sample first segment cut before T0 has no row; the restart's row states its own snapshot (2 GHz).
     let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
     h.arm_start(10_000_000).unwrap();
     h.actions.push(rx_stop());
@@ -5808,5 +5800,68 @@ fn mr_29_a_restart_before_t0_leaves_the_rows_a_prune_free_line_wrote() {
     h.step(14_000_000).unwrap();
     let rows = rx_rows(&h);
     let seen: Vec<_> = rows.iter().map(|row| (row["sequence"].as_u64(), row["origin"]["ticks"].as_i64(), row["ended_at"]["ticks"].as_i64(), row["values"]["c0"]["frequency_hz"].as_f64())).collect();
-    assert_eq!(seen, [(None, Some(10_000_000), Some(10_000_000), Some(2.0e9)), (Some(2), Some(10_000_000), None, Some(2.0e9))]);
+    assert_eq!(seen, [(Some(2), Some(10_000_000), None, Some(2.0e9))]);
+}
+
+#[test]
+fn mr_27_a_running_segment_has_its_row_from_its_first_accepted_block() {
+    // RM-43, MR-27: a receive segment's row appears at its first accepted block; before it, there is no row.
+    let mut harness = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 256)));
+    harness.arm_start(10_000_000).unwrap();
+    harness.step(11_999_000).unwrap();
+    assert!(rx_rows(&harness).is_empty(), "the first block ends at 11 999 001: {:?}", rx_rows(&harness));
+    harness.step(11_999_001).unwrap();
+    let rows = rx_rows(&harness);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["origin"]["ticks"].as_i64(), Some(10_000_000));
+    assert!(rows[0]["ended_at"].is_null(), "{}", rows[0]);
+    harness.mock.stop(StopMode::Orderly).unwrap();
+    let rows = rx_rows(&harness);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["ended_at"]["ticks"].as_i64(), Some(12_000_000), "{}", rows[0]);
+}
+
+#[test]
+fn mr_27_a_segment_whose_blocks_were_all_refused_has_its_row_at_its_cut() {
+    // RM-43, MR-27: a segment whose blocks were all refused has no row until an orderly Stop cuts it above sample 0; an abort cuts it at 0 and writes no row.
+    let preconditions = |harness: &Harness| {
+        assert_eq!(stat(harness, "rx_blocks"), serde_json::json!(0));
+        assert!(stat(harness, "rx_link_discarded_samples").as_u64().unwrap() > 0);
+        assert!(rx_rows(harness).is_empty(), "no accepted block, so no row yet: {:?}", rx_rows(harness));
+    };
+    let mut harness = Harness::new("x3xx", &[], &[], &[], Some((BackPressure::Block, 0)));
+    harness.arm_start(2_000_000_000).unwrap();
+    harness.step(2_005_000_000).unwrap();
+    preconditions(&harness);
+    harness.actions.push(rx_stop());
+    harness.step(2_010_000_000).unwrap();
+    let rows = rx_rows(&harness);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["ended_at"]["ticks"].as_i64(), Some(2_010_000_000), "{}", rows[0]);
+
+    let mut abort = Harness::new("x3xx", &[], &[], &[], Some((BackPressure::Block, 0)));
+    abort.arm_start(2_000_000_000).unwrap();
+    abort.step(2_005_000_000).unwrap();
+    preconditions(&abort);
+    abort.mock.stop(StopMode::Abort).unwrap();
+    assert!(rx_rows(&abort).is_empty(), "an abort at sample 0 writes no row");
+    let record = abort.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).expect("the refused first block registered the receive clock");
+    assert_eq!(record.ended_at, Some(record.origin), "the clock ends at the origin");
+}
+
+#[test]
+fn rm_42_a_segment_with_no_sample_takes_no_row_of_the_bound() {
+    // RM-42, RM-43: the zero-sample first segment takes no row slot; the restart's row is kept and nothing is omitted at N = 1.
+    let mut harness = Harness::new("ideal", &[], &rows_n(1), &[], Some((BackPressure::DropOldest, 64)));
+    harness.arm_start(10_000_000).unwrap();
+    harness.actions.push(rx_stop());
+    harness.step(8_000_000).unwrap();
+    harness.actions.push(start_rx("mock/rx/s0", None));
+    harness.step(8_500_000).unwrap();
+    harness.step(15_000_000).unwrap();
+    harness.mock.stop(StopMode::Orderly).unwrap();
+    let rows = rx_rows(&harness);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0]["sequence"].as_u64().is_some(), "the kept row is the restart's: {}", rows[0]);
+    assert_eq!(record_bound(&harness)["omitted"], serde_json::json!({}));
 }

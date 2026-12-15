@@ -9880,8 +9880,7 @@ fn ur_30_an_abort_before_the_first_sample_leaves_no_segments_row() {
 
 #[test]
 fn ur_30_a_stop_before_t0_leaves_no_segments_row() {
-    // UR-30, RM-43: the Run's first receive segment cut before T0 is in no plan, so the UHD Module writes no row for it, whichever way `Provider::stop` ends the Run (MockRadio writes
-    // one ending at the origin).
+    // UR-30, RM-43: the Run's first receive segment cut before T0 is in no plan, so the UHD Module writes no row for it, whichever way `Provider::stop` ends the Run.
     for mode in [ezsdr_kernel::module_api::StopMode::Orderly, ezsdr_kernel::module_api::StopMode::Abort] {
         let (port, link) = attached_reading("rx0");
         let mut direct = Direct::armed(FakeConfig::default(), &[], vec![port], json!({}));

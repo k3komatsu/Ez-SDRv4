@@ -214,7 +214,9 @@ struct Rx {
     discards: ezsdr_radio::rx_link::Discards,
     /// Its SampleClock has ended.
     ended: bool,
-    /// The index of its row in the `segments` section, when that row was kept (RM-42): the row `tune` and the end update, so neither scans the section (#145).
+    /// The row written at the first accepted block or at its cut (RM-43, MR-27), held until one of them.
+    pending_row: Option<serde_json::Value>,
+    /// The index of its row in the `segments` section, when that row was kept (RM-42): the row `end_layout_segment` updates, so it does not scan the section (#145).
     row: Option<usize>,
 }
 
@@ -269,8 +271,6 @@ struct RxStream {
     tuned: Option<(i64, Option<u64>)>,
     /// The configuration each `start_rx` took at its booking, by arrival order: what the segment it begins starts with (RM-21, MR-33).
     snapshots: BTreeMap<u64, std::sync::Arc<BTreeMap<ezsdr_kernel::spec::Key, Value>>>,
-    /// The first kept `segments` row of the latest origin a segment began at, as `(origin, index)`: the row a restart at that origin states its snapshot in (MR-27).
-    origin_row: Option<(i64, usize)>,
 }
 
 impl RxStream {
@@ -289,7 +289,6 @@ impl RxStream {
             rng: None,
             tuned: None,
             snapshots: BTreeMap::new(),
-            origin_row: None,
         }
     }
 
@@ -778,7 +777,13 @@ impl MockRadio {
                     rx.flags = rx.flags | ezsdr_radio::rx_link::GAP_FLAGS;
                     rx.lost = Some(lost.unwrap_or(0).saturating_add(samples));
                 }
-            } else if let Some(rx) = self.rx[k].running.as_mut() {
+            } else if self.rx[k].running.is_some() {
+                let pending_row = self.rx[k].running.as_mut().and_then(|rx| rx.pending_row.take());
+                let pushed = pending_row.map(|row| self.push_segment_row(Direction::Rx, k, row));
+                let rx = self.rx[k].running.as_mut().expect("a receive stream");
+                if let Some(row) = pushed {
+                    rx.row = row;
+                }
                 rx.next = stop;
                 rx.undelivered = stop;
                 rx.planned = None;
@@ -900,7 +905,7 @@ impl MockRadio {
     fn rx_runs(&self, k: usize, f: i64, seq: u64) -> Result<bool, ModuleError> {
         Ok(match (self.rx[k].running.as_ref(), self.lines.line(Self::rx_key(k))) {
             (Some(rx), _) if rx.ended => false,
-            (Some(rx), Some(line)) => f >= rx.origin && line.made(rx.origin, rx.config(), f, seq).map_err(rm25)?.is_some_and(|segment| segment.cut.is_none()),
+            (Some(rx), Some(line)) => f >= rx.origin && line.made(rx.origin, rx.config(), f, seq).map_err(rm25)?.filter(|segment| segment.by == rx.by).is_some_and(|segment| segment.cut.is_none()),
             _ => false,
         })
     }
@@ -1311,17 +1316,6 @@ impl MockRadio {
             return;
         }
         let channels: Vec<u32> = segment.config.channels.iter().collect();
-        // A `start_rx` that restarts the stream at the origin of its first segment (a `Stop` at T0 cut that one with no sample) is the segment that
-        // runs: its snapshot, not the Run's configuration, is what the row of that origin states (RM-25, MR-27).
-        if let Some(seq) = segment.by {
-            let values = self.rx_values(k, Some(seq), segment.config.channels);
-            let row = self.rx[k].origin_row.filter(|(origin, _)| *origin == segment.origin).map(|(_, row)| row);
-            if let (Some(row), Some(serde_json::Value::Array(rows))) = (row, self.instance.sections.get_mut(&section("segments"))) {
-                if let Some(row) = rows.get_mut(row).filter(|row| row["direction"] == "rx" && row["stream"].as_u64() == Some(k as u64) && row["origin"]["ticks"].as_i64() == Some(segment.origin)) {
-                    row["values"] = values;
-                }
-            }
-        }
         // MR-33: the snapshot's frequency and gain are the channel's from this origin on.
         if let (Some(snapshot), Some(mode)) = (segment.by.and_then(|seq| self.rx[k].snapshots.get(&seq)), self.channel.as_mut()) {
             for number in &channels {
@@ -1396,7 +1390,7 @@ impl MockRadio {
         serde_json::Value::Object(values)
     }
 
-    /// MR-27: the row of a layout segment states where it ended. `row` is where the row was kept (`record_layout_segment`), none for a segment whose row RM-42 left out; the row found there
+    /// MR-27: the row of a layout segment states where it ended. `row` is where the row was kept (`push_segment_row`), none for a segment whose row RM-42 left out; the row found there
     /// is checked to be the segment's own.
     fn end_layout_segment(&mut self, direction: Direction, k: usize, origin: i64, sequence: Option<u64>, at: i64, row: Option<usize>) {
         let Some(row) = row else { return };
@@ -1413,8 +1407,8 @@ impl MockRadio {
         }
     }
 
-    /// MR-27: records the logical channel order and D13 phase basis of a layout segment.
-    fn record_layout_segment(&mut self, direction: Direction, k: usize, origin: i64, sequence: Option<u64>, channels: timeline::Channels) -> Option<usize> {
+    /// MR-27: the logical channel order and D13 phase basis of a layout segment's row.
+    fn layout_row(&self, direction: Direction, k: usize, origin: i64, sequence: Option<u64>, channels: timeline::Channels) -> serde_json::Value {
         let values = (direction == Direction::Rx).then(|| self.rx_values(k, sequence, channels));
         let channel_numbers: Vec<u32> = channels.iter().collect();
         let phase_behavior: Vec<&str> = channel_numbers.iter().map(|number| self.profile.channel_model_terms(direction, *number as usize).0).collect();
@@ -1432,6 +1426,11 @@ impl MockRadio {
         if let Some(values) = values {
             row["values"] = values;
         }
+        row
+    }
+
+    /// MR-27, RM-43: pushes a layout segment's row and returns where it was kept (RM-42).
+    fn push_segment_row(&mut self, direction: Direction, k: usize, row: serde_json::Value) -> Option<usize> {
         let index = match self.instance.sections.get(&section("segments")) {
             Some(serde_json::Value::Array(rows)) => rows.len(),
             _ => 0,
@@ -1611,7 +1610,7 @@ impl MockRadio {
         if rx.ended {
             return Some(0);
         }
-        line.segment(rx.origin, rx.config()).map_or(Some(0), |segment| segment.cut)
+        line.segment(rx.origin, rx.config()).filter(|segment| segment.by == rx.by).map_or(Some(0), |segment| segment.cut)
     }
 
     /// RM-25: receive stream `k`'s segment's SampleClock, registered at the first block
@@ -1646,9 +1645,10 @@ impl MockRadio {
             return Ok(());
         }
         let Some(line) = self.lines.line(Self::rx_key(k)) else { return Ok(()) };
-        match line.made(origin, config, t, u64::MAX).map_err(rm25)? {
+        match line.made(origin, config, t, u64::MAX).map_err(rm25)?.filter(|s| s.by == by) {
             None => {
                 self.count_rx_stop();
+                debug_assert!(row.is_none(), "a receive segment whose plan kept a row is never cut at sample 0");
                 // RM-25: a segment cut at or before its origin ends at its origin, whatever instant `t` the cut is settled at: it has no clock, except one whose refused first block registered it (MR-19), which ends there too.
                 let registered = self.rx[k].running.as_ref().and_then(|rx| rx.domain);
                 if let Some(domain) = registered {
@@ -1658,7 +1658,6 @@ impl MockRadio {
                         .end(domain, TimePoint::new(self.root.expect("prepared root"), origin))
                         .map_err(|error| ModuleError::rejected(format!("MR-12: {error}")))?;
                 }
-                self.end_layout_segment(Direction::Rx, k, origin, by, origin, row);
                 self.rx[k].running = None;
                 self.rx[k].from = origin;
             }
@@ -1673,7 +1672,16 @@ impl MockRadio {
                         .end(domain, TimePoint::new(self.root.expect("prepared root"), at))
                         .map_err(|error| ModuleError::rejected(format!("MR-12: {error}")))?;
                 }
-                self.end_layout_segment(Direction::Rx, k, origin, by, at, row);
+                let pending_row = self.rx[k].running.as_mut().and_then(|rx| rx.pending_row.take());
+                if let Some(mut row) = pending_row {
+                    row["ended_at"] = serde_json::to_value(TimePoint::new(self.root.expect("prepared root"), at)).expect("segment end time");
+                    let kept = self.push_segment_row(Direction::Rx, k, row);
+                    if let Some(rx) = self.rx[k].running.as_mut() {
+                        rx.row = kept;
+                    }
+                } else {
+                    self.end_layout_segment(Direction::Rx, k, origin, by, at, row);
+                }
                 if let Some(rx) = self.rx[k].running.as_mut() {
                     rx.ended = true;
                 }
@@ -1740,6 +1748,7 @@ impl MockRadio {
         };
         let channels = segment.config.channels;
         let head = self.rx_head(segment.config.ratio)?;
+        let pending_row = self.layout_row(Direction::Rx, k, segment.origin, segment.by, channels);
         self.rx[k].running = Some(Rx {
             handle,
             domain: None,
@@ -1757,18 +1766,12 @@ impl MockRadio {
             report: None,
             discards: ezsdr_radio::rx_link::Discards::default(),
             ended: false,
+            pending_row: Some(pending_row),
             row: None,
         });
         self.rx[k].pool = Some(HostPool::new(self.profile.block_len() as usize * 2 * channels.count() as usize * 8));
         self.rx[k].pool16 = Some(HostPool::new(self.profile.block_len() as usize * 2 * channels.count() as usize * channels::RxView::Sc16.bytes_per_sample() as usize));
         self.rx[k].from = segment.origin.saturating_add(1);
-        let row = self.record_layout_segment(Direction::Rx, k, segment.origin, segment.by, channels);
-        if let Some(rx) = self.rx[k].running.as_mut() {
-            rx.row = row;
-        }
-        if self.rx[k].origin_row.map(|(origin, _)| origin) != Some(segment.origin) {
-            self.rx[k].origin_row = row.map(|row| (segment.origin, row));
-        }
         Ok(())
     }
 
@@ -1885,7 +1888,8 @@ impl MockRadio {
             let handle = clocks.declare_sample_clock(stream, root, segment.config.ratio).map_err(|error| ModuleError::rejected(format!("MR-18: {error}")))?;
             let domain = clocks.register_sample_clock(&handle, segment.origin).map_err(|error| ModuleError::rejected(format!("MR-18: {error}")))?;
             self.tx[k].registered = Some(TxClock { handle, domain, origin: segment.origin, by: segment.by, ended: false, row: None });
-            let row = self.record_layout_segment(Direction::Tx, k, segment.origin, segment.by, segment.config.channels);
+            let row = self.layout_row(Direction::Tx, k, segment.origin, segment.by, segment.config.channels);
+            let row = self.push_segment_row(Direction::Tx, k, row);
             if let Some(clock) = self.tx[k].registered.as_mut() {
                 clock.row = row;
             }
@@ -2678,7 +2682,7 @@ impl MockRadio {
     }
 
     /// RM-25, #145: at the end of a step, after its receive streams settled, every receive line forgets what takes effect before `u`, and the snapshots of the commands no planned segment names go
-    /// with it. A segment handed back has begun and settled (its row was written at its begin, MR-27); nothing asks for it again: later bookings take effect at or after `u`, MockRadio refuses
+    /// with it. A segment handed back has begun and settled (its row, if any, was written by then, MR-27); nothing asks for it again: later bookings take effect at or after `u`, MockRadio refuses
     /// none, and a settled segment keeps its cut (`Rx.ended`).
     fn prune_rx(&mut self, u: i64) {
         for k in 0..self.rx.len() {
@@ -3002,7 +3006,8 @@ impl Provider for MockRadio {
             self.lines.insert(stream, line);
             if let Some(segment) = self.lines.line(stream).and_then(|line| line.plan.first()).copied() {
                 if current {
-                    let row = self.record_layout_segment(Direction::Tx, k, segment.origin, segment.by, segment.config.channels);
+                    let row = self.layout_row(Direction::Tx, k, segment.origin, segment.by, segment.config.channels);
+                    let row = self.push_segment_row(Direction::Tx, k, row);
                     if let Some(clock) = self.tx[k].registered.as_mut() {
                         clock.row = row;
                     }
@@ -3043,8 +3048,6 @@ impl Provider for MockRadio {
         }
         let fault_offsets: Vec<i64> = self.faults.iter().map(|fault| fault.tick).collect();
         let fault_ticks: Vec<i64> = fault_offsets.iter().map(|offset| target.checked_add(*offset).ok_or_else(|| ModuleError::rejected("MR-20: fault time overflow"))).collect::<Result<_, _>>()?;
-        let segment_rows_before = self.instance.sections.get(&section("segments")).and_then(serde_json::Value::as_array).map(Vec::len);
-        let segment_budget_before = self.records.budgets["segments"].clone();
         // RM-21, RM-25: every receive stream with a link runs from T0, its first segment's
         // clock registered at its first block.
         for k in 0..self.rx.len() {
@@ -3086,16 +3089,10 @@ impl Provider for MockRadio {
             }
             for k in 0..self.rx.len() {
                 self.rx[k].running = None;
-                self.rx[k].origin_row = None;
                 self.rx[k].from = i64::MIN;
                 self.rx[k].pool = None;
                 self.rx[k].pool16 = None;
             }
-            if let (Some(length), Some(serde_json::Value::Array(rows))) = (segment_rows_before, self.instance.sections.get_mut(&section("segments"))) {
-                rows.truncate(length);
-            }
-            self.records.budgets.insert("segments", segment_budget_before);
-            self.refresh_bound();
             for (fault, offset) in self.faults.iter_mut().zip(fault_offsets) {
                 fault.tick = offset;
             }

@@ -918,8 +918,8 @@ fn mr_33_a_receiver_hears_only_its_own_frequency() {
 
 #[test]
 fn mr_34_a_restart_at_t0_takes_the_snapshot_in_its_row_and_in_the_channel_model() {
-    // RM-25, MR-27, MR-33: a `Stop`, a value change and a `start_rx` handled in one step at T0 cut the Run's first segment with no sample and restart the stream at its origin: the segment that
-    // runs is the first one's, and both its row and the channel it hears on state the restart's snapshot (2 GHz), not the Run's (1 GHz).
+    // RM-25, MR-27, MR-33, RM-43: a `Stop`, a value change and a `start_rx` handled in one step at T0 cut the Run's first segment with no sample (no row) and restart the stream at its origin:
+    // the restart begins its own segment, and both its row and the channel it hears on state the restart's snapshot (2 GHz), not the Run's (1 GHz).
     let world = World::new(loopback(None));
     let constraints =
         [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.frequency_hz", eq(Scalar::try_from(2.0e9).unwrap())), ("radio.rx.c0.frequency_hz", eq(Scalar::try_from(1.0e9).unwrap()))];
@@ -934,7 +934,10 @@ fn mr_34_a_restart_at_t0_takes_the_snapshot_in_its_row_and_in_the_channel_model(
     step(&world, &mut [&mut radio], 6_000_001);
     let rows = radio.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().unwrap().iter().filter(|row| row["direction"] == "rx").cloned().collect::<Vec<_>>();
     assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0]["sequence"].as_u64().is_some(), "the restart's row names its command: {}", rows[0]);
     assert_eq!(rows[0]["values"]["c0"]["frequency_hz"].as_f64(), Some(2.0e9), "{}", rows[0]);
+    let stats = &radio.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.stats").unwrap()];
+    assert_eq!(stats["rx_stops_applied"], serde_json::json!(1), "{stats}");
     let received = radio.received(0);
     assert!(!received.is_empty());
     for (k, re, im) in received {

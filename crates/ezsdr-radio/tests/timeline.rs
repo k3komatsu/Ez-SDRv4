@@ -775,6 +775,27 @@ fn rm_16_a_real_segment_keeps_its_delivered_floor() {
     assert_eq!(run(delivered(100_000, item(1_500 * MS, 2, 1_500 * MS, Kind::Stop))), [(0, Some(1_000 * MS)), (1_050 * MS, Some(1_500 * MS))]);
 }
 
+/// RM-43, RM-25 (#150): a receive segment cut at its sample 0 is not in the plan, and a prune past it
+/// hands back no segment; a transmit segment cut at its origin is kept.
+#[test]
+fn rm_43_a_receive_segment_cut_at_sample_0_is_never_handed_back() {
+    let rx = stream(Direction::Rx, 1);
+    for end in [item(0, 0, 0, Kind::Stop), delivered(0, item(1_000 * MS, 0, 1_000 * MS, Kind::End { abort: true }))] {
+        let mut line = Line::new(rx);
+        line.book(end).unwrap();
+        assert!(line.plan.is_empty(), "{end:?}: a receive segment cut at sample 0 is not planned: {:?}", line.plan);
+        let handed = line.prune(2_000 * MS);
+        assert!(handed.is_empty(), "{end:?}: a prune hands back no zero-sample receive segment: {handed:?}");
+        assert!(line.plan.is_empty(), "{end:?}: {:?}", line.plan);
+    }
+    let tx = stream(Direction::Tx, 1);
+    let mut line = Line::new(tx);
+    line.book(item(0, 0, 0, Kind::End { abort: false })).unwrap();
+    assert_eq!(planned(&line), [(0, Some(0))], "a transmit segment cut at its origin is kept");
+    let _ = line.prune(1_000 * MS);
+    assert_eq!(planned(&line), [(0, Some(0))], "and survives the prune");
+}
+
 /// RM-25 (design 43): a pruned line plans and halts as one that keeps every item, with the refused
 /// segment pending (before its origin) or running (after it) at the prune.
 #[test]
