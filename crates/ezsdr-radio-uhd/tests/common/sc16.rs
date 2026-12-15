@@ -178,6 +178,27 @@ pub fn artifact_bytes(artifact: &ArtifactRef) -> Vec<u8> {
     std::fs::read(artifact.uri.strip_prefix("file://").expect("a file artifact")).expect("the artifact's file")
 }
 
+/// Whether `maps` is one continuity map that starts at receive sample 0 and has no gaps: a capture with nothing lost.
+fn capture_gapless(maps: &[ContinuityMap]) -> bool {
+    matches!(maps, [map] if map.first.ticks_in(map.domain).ok() == Some(0) && map.gaps.is_empty())
+}
+
+/// The receive indices both maps hold, counted by two pointers over their held runs.
+fn count_common(wide: &[(i64, i64)], narrow: &[(i64, i64)]) -> usize {
+    let (mut i, mut j, mut common) = (0, 0, 0usize);
+    while i < wide.len() && j < narrow.len() {
+        let ((ws, we), (ns, ne)) = (wide[i], narrow[j]);
+        common += (we.min(ne) - ws.max(ns)).max(0) as usize;
+        if we <= ne {
+            i += 1;
+        }
+        if ne <= we {
+            j += 1;
+        }
+    }
+    common
+}
+
 /// What `two_view_report` found when it compared the cf32 capture of a stream with the sc16 capture of the same stream.
 #[derive(Debug, PartialEq)]
 pub struct TwoViewReport {
@@ -189,27 +210,35 @@ pub struct TwoViewReport {
     pub first_mismatch: Option<usize>,
     /// The cf32 capture is `8 n` bytes and the sc16 capture `4 n` (one channel).
     pub size_ratio_ok: bool,
-    /// The two captures' continuity maps are equal (the same time, gaps and validity); where link drops are accepted, the maps are in the same domain with the same channels (each capture's
-    /// link drops, and so its gaps and its first sample, are its own: each output has its own link).
+    /// Both captures are gapless: each continuity map starts at receive sample 0 and has no gaps.
+    pub gapless: bool,
+    /// The two captures' continuity maps are equal (the same time, gaps and validity); where both captures are gapless equality is exact, and where a capture has a gap under `Drops::LinkDrops` the maps need only be in
+    /// the same domain with the same channels (each capture's link drops, and so its gaps and its first sample, are its own: each output has its own link).
     pub continuity_equal: bool,
     /// Samples both captures hold at the same receive index, the ones compared.
     pub compared: usize,
+    /// Receive indices both captures' continuity maps hold, from the maps alone.
+    pub common_indices: usize,
     /// Components of the sc16 capture that are not zero.
     pub nonzero: usize,
 }
 
 /// Compares the two views' captures of one channel: each cf32 component must be the bits of `code * SCALE` of the sc16 capture's code at the same receive index, the sizes must be `8 n` and `4 n` bytes, the
-/// continuity maps equal (with `Drops::LinkDrops`: in the same domain with the same channels), and the sc16 capture must hold a nonzero component among those compared (all-zero captures agree with each
-/// other and prove no conversion). The samples are aligned by each map's held runs, so a block one view's link dropped is skipped, not compared with the other view's next block. The scale and the byte order
-/// are written here, not taken from `ezsdr_hostmem`. A mismatch's index counts components of the cf32 capture, `re` before `im` per sample.
+/// continuity maps equal (with `Drops::LinkDrops`: exactly equal while both captures are gapless, otherwise in the same domain with the same channels), and the sc16 capture must hold a nonzero component among
+/// those compared (all-zero captures agree with each other and prove no conversion). The samples are aligned by each map's held runs, so a block one view's link dropped is skipped, not compared with the other
+/// view's next block. The scale and the byte order are written here, not taken from `ezsdr_hostmem`. A mismatch's index counts components of the cf32 capture, `re` before `im` per sample.
 pub fn two_view_report(n: usize, cf32: &[u8], sc16: &[u8], cf32_continuity: &[ContinuityMap], sc16_continuity: &[ContinuityMap], drops: Drops) -> TwoViewReport {
+    let gapless = capture_gapless(cf32_continuity) && capture_gapless(sc16_continuity);
     let continuity_equal = match drops {
         Drops::None => cf32_continuity == sc16_continuity,
+        Drops::LinkDrops if gapless => cf32_continuity == sc16_continuity,
         Drops::LinkDrops => cf32_continuity.len() == sc16_continuity.len() && cf32_continuity.iter().zip(sc16_continuity).all(|(a, b)| a.domain == b.domain && a.channels == b.channels),
     };
-    let mut report = TwoViewReport { n, mismatches: 0, first_mismatch: None, size_ratio_ok: cf32.len() == 8 * n && sc16.len() == 4 * n, continuity_equal, compared: 0, nonzero: 0 };
+    let mut report =
+        TwoViewReport { n, mismatches: 0, first_mismatch: None, size_ratio_ok: cf32.len() == 8 * n && sc16.len() == 4 * n, gapless, continuity_equal, compared: 0, common_indices: 0, nonzero: 0 };
     let (Some(wide_map), Some(narrow_map)) = (cf32_continuity.first(), sc16_continuity.first()) else { return report };
     let (wide_runs, narrow_runs) = (held_runs(wide_map), held_runs(narrow_map));
+    report.common_indices = count_common(&wide_runs, &narrow_runs);
     // Two pointers over the runs: `base` is each run's first position in its capture.
     let (mut i, mut j, mut wide_base, mut narrow_base) = (0, 0, 0i64, 0i64);
     while i < wide_runs.len() && j < narrow_runs.len() {
@@ -242,6 +271,20 @@ pub fn two_view_report(n: usize, cf32: &[u8], sc16: &[u8], cf32_continuity: &[Co
     report
 }
 
+/// The report of a two-view Run whose Manifest is in hand: asserts what `rehearse_sc16_receive` does of each capture (`check_gaps` against `drops`, no overflow) and returns the comparison of the two.
+fn two_view_report_of_manifest(manifest: &Manifest, n: i64, drops: Drops) -> TwoViewReport {
+    require_stream_timing(manifest, "N74 S2 two views", false);
+    assert!(matches!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} }), "{:?}", manifest.termination);
+    assert!(events_of(manifest, "radio.RX_OVERFLOW").is_empty(), "an overflow: {:?}", events_of(manifest, "radio.RX_OVERFLOW"));
+    let (wide, narrow) = (capture_of(manifest, "rec"), capture_of(manifest, "rec16"));
+    for (artifact, what) in [(&wide, "cf32"), (&narrow, "sc16")] {
+        check_gaps(&artifact.continuity, drops, link_drops(manifest)).unwrap_or_else(|why| panic!("the {what} capture: {why}"));
+        let map = &artifact.continuity[0];
+        println!("N74 S2 SPAN view={what} first={:?} end={:?} gaps={}", map.first.ticks_in(map.domain).ok(), map.end.ticks_in(map.domain).ok(), map.gaps.len());
+    }
+    two_view_report(n as usize, &artifact_bytes(&wide), &artifact_bytes(&narrow), &wide.continuity, &narrow.continuity, drops)
+}
+
 /// A Run of `n` samples at `rate` that captures both views of the one receive stream, `rec` from `rx0` and `rec16` from `rx0_sc16`, from the device's own receive path (RM-2). It asserts what
 /// `rehearse_sc16_receive` does of each capture (`check_gaps` against `drops`, no overflow) and returns the comparison of the two. The Fake (default suite) and a USRP
 /// (`hw_n74_s2_both_views`) run this one function; nothing is transmitted.
@@ -249,16 +292,7 @@ pub fn rehearse_two_views(device: Arc<dyn Device>, rate: f64, n: i64, drops: Dro
     let dir = TempDir::new();
     let (spec, profile) = with_sc16_output(receive_spec(1, rate, bench_hz(&*device), Some(n)), bench_profile(&*device, &dir, json!({}), json!({}), false));
     let manifest = captured_all(spec_run(&spec, &profile, device, BTreeMap::new()), 2);
-    require_stream_timing(&manifest, "N74 S2 two views", false);
-    assert!(matches!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} }), "{:?}", manifest.termination);
-    assert!(events_of(&manifest, "radio.RX_OVERFLOW").is_empty(), "an overflow: {:?}", events_of(&manifest, "radio.RX_OVERFLOW"));
-    let (wide, narrow) = (capture_of(&manifest, "rec"), capture_of(&manifest, "rec16"));
-    for (artifact, what) in [(&wide, "cf32"), (&narrow, "sc16")] {
-        check_gaps(&artifact.continuity, drops, link_drops(&manifest)).unwrap_or_else(|why| panic!("the {what} capture: {why}"));
-        let map = &artifact.continuity[0];
-        println!("N74 S2 SPAN view={what} first={:?} end={:?} gaps={}", map.first.ticks_in(map.domain).ok(), map.end.ticks_in(map.domain).ok(), map.gaps.len());
-    }
-    two_view_report(n as usize, &artifact_bytes(&wide), &artifact_bytes(&narrow), &wide.continuity, &narrow.continuity, drops)
+    two_view_report_of_manifest(&manifest, n, drops)
 }
 
 /// The verdict on a two-view cell: every component equal, both sizes right, the maps equal, and some component nonzero.
@@ -379,7 +413,10 @@ mod tests {
     #[test]
     fn the_two_view_check_reads_the_planar_bytes_and_finds_one_lsb() {
         let codes = [(i16::MIN, -1), (0, 1), (i16::MAX, 5)];
-        assert_eq!(report_of(&codes, |_, _, _| {}), TwoViewReport { n: 3, mismatches: 0, first_mismatch: None, size_ratio_ok: true, continuity_equal: true, compared: 3, nonzero: 5 });
+        assert_eq!(
+            report_of(&codes, |_, _, _| {}),
+            TwoViewReport { n: 3, mismatches: 0, first_mismatch: None, size_ratio_ok: true, gapless: true, continuity_equal: true, compared: 3, common_indices: 3, nonzero: 5 }
+        );
         // One LSB off in the last sample's imaginary code of the sc16 view: the cf32 component no longer matches, and it is component 5.
         let off = report_of(&codes, |_, narrow, _| narrow[4 * 2 + 2] ^= 1);
         assert_eq!((off.mismatches, off.first_mismatch), (1, Some(5)));

@@ -26,7 +26,7 @@ use ezsdr_kernel::policy::{EventKindRegistry, Policy};
 use ezsdr_kernel::run::{RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::{Constraint, Ident, Key, Namespace, Value};
-use ezsdr_kernel::stream::{BlockFlags, BurstEnd, DataLinkDecl};
+use ezsdr_kernel::stream::{BlockFlags, BlockRef, BurstEnd, ContinuityBuilder, ContinuityMap, DataLinkDecl, DropCarry};
 use ezsdr_kernel::time::{ClockRegistry, Duration, EpochRef, RelativeBudget, TimePoint};
 use ezsdr_radio::payloads::{TimeErrorOutcome, TimeErrorPayload};
 use ezsdr_radio_uhd::{ClockMode, Device, DeviceAuthority, Dir, FakeConfig, FakeDevice, FakeFault, TxCode, UhdRadio};
@@ -2441,12 +2441,11 @@ fn n74_s3_the_fake_delivers_its_idle_ramp_as_codes_and_the_view_is_their_dequant
 
 #[test]
 fn n74_s3_sc16_receive_smoke_rehearsal_on_the_fake() {
-    // D8's receive cell (`hw_n74_s3_sc16_receive_grid`) on the Fake at the bench's two rates: its grid check, completeness, start index and verdict.
-    // 200 MS/s on the manual clock outruns the Run's link (the host would drop blocks, LinkDrop): the Fake's 200 MS/s cell is short enough to fit it.
-    // A third cell at the bench's own 200 MS/s length is judged as the bench's is (D8, owner 2026-12-07): link drops accepted, the samples that arrived on the grid. Whether the Fake drops there depends
-    // on the host's timing; the rule itself is pinned by `sc16`'s unit tests.
-    for (rate, n, drops) in [(1e6, 200_000, sc16::Drops::None), (200e6, 20_000, sc16::Drops::None), (200e6, 1_000_000, sc16::drops_at(200e6))] {
-        let (report, (gaps, dropped, _)) = sc16::rehearse_sc16_receive(fake(FakeConfig::default()), rate, n, drops);
+    // D8's receive cell (`hw_n74_s3_sc16_receive_grid`) on the Fake at the bench's two rates and the bench's 200 MS/s length: its grid check, completeness, start index and verdict.
+    // Whether the Fake's link drops depends on the host's timing, so every cell accepts link drops (D8, owner 2026-12-07): each gap is a LinkDrop of the Run's link, and the grid check covers the n
+    // samples that arrived. The rule itself is pinned by `sc16`'s unit tests.
+    for (rate, n) in [(1e6, 200_000), (200e6, 20_000), (200e6, 1_000_000)] {
+        let (report, (gaps, dropped, _)) = sc16::rehearse_sc16_receive(fake(FakeConfig::default()), rate, n, sc16::Drops::LinkDrops);
         assert_eq!((report.n as i64, report.off_grid, report.first_off), (2 * n, 0, None), "{rate} S/s ({gaps} link drops of {dropped} samples)");
         assert!(report.nonzero > 0 && report.max_abs <= sc16::MAX_ABS, "{rate} S/s: {report:?}");
         assert!(matches!(sc16::receive_verdict(&report), common::tone::Verdict::Pass(_)), "{report:?}");
@@ -2456,19 +2455,96 @@ fn n74_s3_sc16_receive_smoke_rehearsal_on_the_fake() {
 #[test]
 fn n74_s2_two_views_rehearsal_on_the_fake() {
     // The cell `hw_n74_s2_both_views` repeats on the X300 (receive only): one Run captures `rx0` and `rx0_sc16` of the one stream, and the two captures are the same samples, each cf32 component the bits of
-    // `code * SCALE` of the sc16 code, `8 n` and `4 n` bytes, equal continuity, some nonzero code. At the bench's two rates; 200 MS/s on the manual clock outruns the Run's link, so its cell is short.
-    // The third cell is the bench's 200 MS/s length with link drops accepted (D8, owner 2026-12-07); each view's link drops are its own, so only the samples both hold are compared. Where the Fake drops
-    // depends on the host's timing (one view can drop its whole head, so that the two hold no sample in common): that cell checks the accepted drops and the comparison, not the verdict. The alignment
-    // itself is pinned by `sc16`'s unit tests.
-    for (rate, n, drops) in [(1e6, 200_000, sc16::Drops::None), (200e6, 20_000, sc16::Drops::None), (200e6, 1_000_000, sc16::drops_at(200e6))] {
-        let report = sc16::rehearse_two_views(fake(FakeConfig::default()), rate, n, drops);
+    // `code * SCALE` of the sc16 code, `8 n` and `4 n` bytes, equal continuity, some nonzero code. At the bench's two rates and the bench's 200 MS/s length. Whether the Fake's links drop depends on the
+    // host's timing, so every cell accepts link drops (D8, owner 2026-12-07): each view's link drops are its own, only LinkDrop gaps are accepted, and only the samples both hold are compared. Where both
+    // captures are gapless (not where the Run's cleanup says its links dropped nothing: post-capture drops do not touch the captures), the continuity is exactly equal, every sample is compared and the verdict
+    // passes. Where a capture has a gap, compared is still positive unless the maps hold no receive index in common (one view lost its whole head and the other its tail); that disjointness is asserted from the
+    // maps, and no nonzero code is asserted for no compared sample. The alignment itself is pinned by `sc16`'s unit tests.
+    for (rate, n) in [(1e6, 200_000), (200e6, 20_000), (200e6, 1_000_000)] {
+        let report = sc16::rehearse_two_views(fake(FakeConfig::default()), rate, n, sc16::Drops::LinkDrops);
         assert_eq!((report.n as i64, report.mismatches, report.first_mismatch, report.size_ratio_ok, report.continuity_equal), (n, 0, None, true, true), "{rate} S/s: {report:?}");
-        if drops == sc16::Drops::None {
-            assert_eq!(report.compared as i64, n, "{rate} S/s: {report:?}");
+        assert_eq!(report.compared, report.common_indices, "{rate} S/s: {report:?}");
+        if report.compared > 0 {
             assert!(report.nonzero > 0, "{rate} S/s: {report:?}");
+        }
+        if report.gapless {
+            // `two_view_report` required exact `cf32_continuity == sc16_continuity` for two gapless captures.
+            assert_eq!(report.compared as i64, n, "{rate} S/s: {report:?}");
             assert!(matches!(sc16::two_view_verdict(&report), common::tone::Verdict::Pass(_)), "{rate} S/s: {report:?}");
+        } else if report.common_indices == 0 {
+            assert_eq!(report.compared, 0, "{rate} S/s: the maps share no receive index: {report:?}");
+        } else {
+            assert!(report.compared > 0, "{rate} S/s: {report:?}");
         }
     }
+}
+
+#[test]
+fn n74_s2_two_views_drop_impossible_on_the_fake() {
+    // Unconditional pinning that the views agree even under host load, through the Provider's two views directly: a Coordinator Run with the test thread driving the manual clock cannot book its
+    // scheduled Stop (`dispatch_agenda`'s `wait_finished` blocks the test thread on uhd-control, which wakes only when the clock advances: KC-21a). `Direct` holds the same Driver on the test thread, but
+    // the test thread advances the clock only in bounded clock sleeps (M2, M4, M5: a host stall cannot run the clock past the sleep's deadline, and it is busy between sleeps), draining both links after
+    // each 2 ms step, so the `ceil(n / block_len)` blocks fit the capacity with headroom and no block can be dropped before it is read. With the links dropping nothing the two views' bytes and continuity
+    // maps are judged with `Drops::None`: exact continuity, every sample compared, and the verdict Pass.
+    let capacity = 64u32;
+    let block_len = i64::from(ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN);
+    let blocks = i64::from(capacity) / 2;
+    let n = blocks * block_len;
+    let run_blocks = (n + block_len - 1) / block_len;
+    assert!(run_blocks < i64::from(capacity), "the drop-impossible precondition: {run_blocks} blocks of at most {block_len} samples fit in the {capacity}-block link capacity");
+    let n = n as usize;
+    let (port32, wide_link) = attached_linked("rx0", ezsdr_kernel::stream::BackPressure::DropOldest, capacity);
+    let (port16, narrow_link) = attached_linked("rx0_sc16", ezsdr_kernel::stream::BackPressure::DropOldest, capacity);
+    let mut selector = layout_selector();
+    selector["block_len"] = json!(block_len);
+    let mut direct = Direct::armed(FakeConfig::default(), &[("radio.rx.s0.sample_rate_hz", Scalar::try_from(1e6).unwrap())], vec![port32, port16], selector);
+    direct.start_on_lattice();
+    let mut wide = Vec::new();
+    let mut narrow = Vec::new();
+    let samples = |blocks: &[(BlockRef, DropCarry)]| -> usize { blocks.iter().map(|(block, _)| block.header().len as usize).sum() };
+    while samples(&wide) < n || samples(&narrow) < n {
+        direct.settle(Wall::from_millis(2));
+        wide.extend(std::iter::from_fn(|| wide_link.receive()));
+        narrow.extend(std::iter::from_fn(|| narrow_link.receive()));
+    }
+    let overflow = direct.of("radio.RX_OVERFLOW");
+    assert!(overflow.is_empty(), "an overflow: {overflow:?}");
+    let _ = direct.finish();
+    assert_eq!((wide_link.drops(), narrow_link.drops()), (0, 0), "the Run's links dropped nothing");
+    let (wide_bytes, wide_maps) = direct_view_of_blocks(&wide, n, "ezsdr.stream.cf32", 8);
+    let (narrow_bytes, narrow_maps) = direct_view_of_blocks(&narrow, n, "ezsdr.stream.sc16", 4);
+    let report = sc16::two_view_report(n, &wide_bytes, &narrow_bytes, &wide_maps, &narrow_maps, sc16::Drops::None);
+    assert_eq!((report.n as i64, report.mismatches, report.first_mismatch, report.size_ratio_ok, report.continuity_equal), (n as i64, 0, None, true, true), "{report:?}");
+    assert!(report.gapless, "{report:?}");
+    assert_eq!(report.compared, n, "{report:?}");
+    assert!(report.nonzero > 0, "{report:?}");
+    assert!(matches!(sc16::two_view_verdict(&report), common::tone::Verdict::Pass(_)), "{report:?}");
+}
+
+/// A Direct view's first `n` samples as a capture holds them: the bytes of each one-channel block, and the exact continuity map built from the (sliced) headers and the link's carries with the Kernel's
+/// `ContinuityBuilder`, as the capture Sink builds it on a drop-class link.
+fn direct_view_of_blocks(blocks: &[(BlockRef, DropCarry)], n: usize, contract: &str, bps: usize) -> (Vec<u8>, Vec<ContinuityMap>) {
+    let mut bytes = Vec::new();
+    let mut builder: Option<ContinuityBuilder> = None;
+    let mut left = n;
+    for (block, carry) in blocks {
+        let header = block.header();
+        assert_eq!((header.contract.as_str(), header.channels), (contract, 1));
+        let take = left.min(header.len as usize);
+        if take == 0 {
+            break;
+        }
+        let host = block.host_bytes().expect("the block's host bytes");
+        assert!(host.len() >= take * bps, "the block's bytes hold its samples");
+        bytes.extend_from_slice(&host[..take * bps]);
+        let mut sliced = header.clone();
+        sliced.len = take as u32;
+        let builder = builder.get_or_insert_with(|| ContinuityBuilder::new(header.first_sample_time.domain(), header.channels, false));
+        builder.push(&sliced, *carry).expect("a block folds into the continuity map");
+        left -= take;
+    }
+    assert_eq!(left, 0, "the view holds {n} samples");
+    (bytes, vec![builder.expect("n samples").finish(DropCarry::default())])
 }
 
 #[test]
