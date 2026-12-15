@@ -296,6 +296,8 @@ impl SampleClockHandle {
 struct Inner {
     domains: BTreeMap<ClockDomainId, ClockDomain>,
     records: Vec<SampleClockRecord>,
+    /// Position of each SampleClock's record in `records` (#152: `end` finds it without a scan).
+    record_positions: BTreeMap<ClockDomainId, usize>,
     declared: Vec<SampleClockHandle>,
     next_local: u32,
 }
@@ -320,7 +322,7 @@ impl ClockRegistry {
         let mut domains = BTreeMap::new();
         domains.insert(ClockDomainId::UTC, ClockDomain::root(ClockDomainId::UTC, ghz, EpochRef::Utc1970 {}));
         domains.insert(ClockDomainId::HOST_MONOTONIC, ClockDomain::root(ClockDomainId::HOST_MONOTONIC, ghz, EpochRef::Arbitrary { set_by: "host.monotonic".to_owned() }));
-        ClockRegistry { inner: RwLock::new(Inner { domains, records: Vec::new(), declared: Vec::new(), next_local: ClockDomainId::FIRST_ALLOCATABLE }) }
+        ClockRegistry { inner: RwLock::new(Inner { domains, records: Vec::new(), record_positions: BTreeMap::new(), declared: Vec::new(), next_local: ClockDomainId::FIRST_ALLOCATABLE }) }
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
@@ -411,8 +413,8 @@ impl ClockRegistry {
             return Err(TimeError::Stopped);
         }
         domain.ended_at = Some(at);
-        for record in inner.records.iter_mut().filter(|r| r.domain == id) {
-            record.ended_at = Some(at);
+        if let Some(&position) = inner.record_positions.get(&id) {
+            inner.records[position].ended_at = Some(at);
         }
         Ok(())
     }
@@ -471,7 +473,9 @@ impl ClockRegistry {
     pub fn register_sample_clock(&self, handle: &SampleClockHandle, origin: i64) -> Result<ClockDomainId, TimeError> {
         self.register(ClockDomain::derived(handle.id, handle.root, handle.root_ticks_per_tick, origin))?;
         let nominal_rate = self.nominal_rate(handle.id)?;
-        self.write().records.push(SampleClockRecord {
+        let mut inner = self.write();
+        let position = inner.records.len();
+        inner.records.push(SampleClockRecord {
             owner: handle.owner.clone(),
             domain: handle.id,
             root: handle.root,
@@ -480,6 +484,7 @@ impl ClockRegistry {
             ended_at: None,
             nominal_rate,
         });
+        inner.record_positions.insert(handle.id, position);
         Ok(handle.id)
     }
 

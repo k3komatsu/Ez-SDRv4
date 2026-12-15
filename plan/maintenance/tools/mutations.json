@@ -1570,6 +1570,16 @@
   "filter": "tm_12_register_refuses_an_ended_domain"
  },
  {
+  "id": "I152-1",
+  "name": "#152: end marks no record (the index lookup is skipped)",
+  "file": "crates/ezsdr-kernel/src/time/domain.rs",
+  "old": "        if let Some(&position) = inner.record_positions.get(&id) {\n            inner.records[position].ended_at = Some(at);\n        }\n",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "time_model",
+  "filter": "tm_13d_end_marks_only_its_own_record_among_many"
+ },
+ {
   "id": "J154",
   "name": "item 1a (TM-6, T3): an unmarked own-domain read in a crate's src/ passes the scan",
   "file": "crates/ezsdr-kernel/src/session.rs",

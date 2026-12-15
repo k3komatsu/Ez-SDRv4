@@ -1,0 +1,7 @@
+# #152 (indexing half) — dispositions (orchestrator, 2026-12-15)
+
+`mech:per-run-list-unbounded`. Not risky (no queue, deadline, identity, lifecycle, FFI or fake/hardware boundary): `ClockRegistry::end` (`crates/ezsdr-kernel/src/time/domain.rs`) scanned every SampleClock record at each clock's end, so a Run of n receive restarts cost O(n²). The registry now keeps the position of each clock's record (`record_positions`, filled under the same write lock as the push in `register_sample_clock`; records are append-only and a domain registers once), and `end` updates that record directly. What is stored, `sample_clock_records()`'s order and content, and every check of `end` are unchanged. The other half of #152 — the records' growth with the Run (KL-7 *Also*) — is untouched and keeps the issue open.
+
+Implementer: DeepSeek V4.1 Flash (`opencode-go/deepseek-v4.1-flash#max`, one run of about 2 min 20 s, owner's trial of it as an implementer) from a fixed task text; the orchestrator read the diff and re-ran the tests. Test `tm_13d_end_marks_only_its_own_record_among_many` (50 clocks, the 25th ended, all others untouched, order kept, a second end refused and changing nothing); mutation row I152-1 (the record update removed) killed on sim02 (`remote_mutate.py maintenance sim02:2 I152-1 J153`).
+
+Review (Gemini 4 Neon high; raw in `~/.cache/ezsdr-fixes/i152/`): PASS, no findings. It noted the window between `register` and the record's push in `register_sample_clock` (a concurrent `end` there misses a record not yet pushed) as pre-existing and unchanged.

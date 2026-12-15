@@ -709,6 +709,36 @@ fn tm_13c_sample_clock_new_id_on_rate_change() {
     assert_eq!(records[1].nominal_rate, rat(25_000_000, 1));
 }
 
+#[test]
+fn tm_13d_end_marks_only_its_own_record_among_many() {
+    let (reg, root) = registry_with_device_root();
+    let handles: Vec<_> = (0..50)
+        .map(|i| {
+            let handle = reg.declare_sample_clock(stream(&format!("dev0/rx/{i}")), root, rat(10, 1)).expect("declared");
+            reg.register_sample_clock(&handle, i * 1_000).expect("registered");
+            handle
+        })
+        .collect();
+    let before: Vec<_> = reg.sample_clock_records().iter().map(|r| r.domain).collect();
+    let at = TimePoint::new(root, 12_345);
+    reg.end(handles[24].id(), at).expect("ends once");
+    let records = reg.sample_clock_records();
+    assert_eq!(records.len(), 50);
+    let after: Vec<_> = records.iter().map(|r| r.domain).collect();
+    assert_eq!(after, before, "record order is registration order");
+    assert_eq!(after, handles.iter().map(|h| h.id()).collect::<Vec<_>>());
+    for (i, record) in records.iter().enumerate() {
+        if i == 24 {
+            assert_eq!(record.ended_at, Some(at), "the ended clock's record is marked");
+        } else {
+            assert_eq!(record.ended_at, None, "record {i} is untouched");
+        }
+    }
+    let snapshot = records.clone();
+    assert_eq!(reg.end(handles[24].id(), at), Err(TimeError::Stopped));
+    assert_eq!(reg.sample_clock_records(), snapshot, "a refused end changes nothing");
+}
+
 /// The Provider record's JSON as the Manifest wrote it before the owner was typed (D2 S2: byte for byte).
 const PROVIDER_RECORD_JSON: &str = "{\"stream\":{\"node\":0,\"path\":\"radio/rx/s0\"},\"domain\":{\"node\":0,\"local\":3},\"root\":{\"node\":0,\"local\":2},\"root_ticks_per_tick\":{\"num\":10,\"den\":1},\"origin\":{\"domain\":{\"node\":0,\"local\":2},\"ticks\":1000},\"ended_at\":{\"domain\":{\"node\":0,\"local\":2},\"ticks\":5000},\"nominal_rate\":{\"num\":20000000,\"den\":1}}";
 
