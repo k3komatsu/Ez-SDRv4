@@ -2775,7 +2775,7 @@ fn end_in(record: &BurstRecord, domain: ClockDomainId) -> Option<i64> {
 /// The row lists RM-42 bounds, by section name.
 const LISTS: [&str; 5] = ["bursts", "faults", "rejected", "segments", "switches"];
 
-/// One of a MockRadio instance's eight Manifest sections, `ezsdr.radio.mock.<suffix>`; the
+/// One of a MockRadio instance's nine Manifest sections, `ezsdr.radio.mock.<suffix>`; the
 /// Kernel files it under the instance's source root (MR-27, RS-39).
 fn section(suffix: &str) -> Namespace {
     Namespace::parse(&format!("ezsdr.radio.mock.{suffix}")).expect("module section")

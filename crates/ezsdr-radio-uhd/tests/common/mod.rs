@@ -118,8 +118,8 @@ pub fn board_of(device: &dyn Device) -> ezsdr_radio::x3xx::Board {
 }
 
 /// The `x3xx` layout of the device's front ends: each receive and transmit channel, in slot
-/// order from slot A, whose front end is a board of slot A's kind (design 33 D5; UR-5: one
-/// device carries one kind, so a UBX in A and a CBX in B lays out slot A alone).
+/// order from slot A, whose front end is the board of slot A's kind (design 33 D5, UR-34:
+/// UR-5 no longer refuses a mixed device, so a UBX in A and a CBX in B lays out slot A alone).
 pub fn layout_of(device: &dyn Device) -> (Json, Json) {
     let first = board_of(device);
     let elements = |dir: ezsdr_radio_uhd::Dir| -> Json {

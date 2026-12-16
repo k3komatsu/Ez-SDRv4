@@ -1,0 +1,632 @@
+[
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-2",
+  "verdict": "contradiction",
+  "claim": "per receive channel `k`, two output ports, `rx<k>` of contract `ezsdr.stream.cf32` and `rx<k>_sc16` of contract `ezsdr.stream.sc16`",
+  "note": "UR-9 says the layout description declares one receive port per channel (`rx<k>`), the opposite of RM-2; UR-10 and the shared tree builder declare both `rx<k>` and `rx<k>_sc16`.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Leave RM-2 as written. In design/18 UR-9 (:307), replace \"one receive port per channel (`rx<k>`)\" with \"two receive ports per channel (`rx<k>` and `rx<k>_sc16`)\"."
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-6",
+  "verdict": "differs",
+  "claim": "A radio Provider sets `ProviderInstance.min_command_lead` to `Some(Duration(host.monotonic, radio.timing.min_timed_command_lead_ns))` when that value is positive and to `None` when it is 0 (MA-10).",
+  "note": "MockRadio applies the conditional, but the UHD Provider always builds a Duration and wraps it in Some(...); a UHD instance whose min_timed_command_lead_ns is 0 (reachable through with_measurement_timing) gets Some(Duration(0)) instead of None.",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #160",
+  "fix": "Change UHD description_surfaces to return Option<Duration> using (timing.min_timed_command_lead_ns > 0).then(|| Duration::new(ClockDomainId::HOST_MONOTONIC, timing.min_timed_command_lead_ns)), and assign min_command_lead directly from it at mod.rs:413 and mod.rs:485 as MockRadio does. Also change UR-10 at design/18:317 from min_command_lead: Some(...) to None when the lead is 0 and Some(Duration(host.monotonic, ...)) when positive."
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-8",
+  "verdict": "contradiction",
+  "claim": "For an `Eq(v)` constraint the applied value is the grid value nearest `v`, the lower of two equally near",
+  "note": "For the ideal profile (integer-hertz rate grid, whole_hertz_rates true) the code rejects any Eq Num that is not a whole hertz with `RM-8: this device represents a rate as whole hertz`; MR-6 states that rejection, while RM-8 says to take the nearest grid value.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Replace RM-8's sentence beginning \"For an `Eq(v)` constraint\" with: \"For an `Eq(v)` constraint the applied value is the grid value nearest `v`, the lower of two equally near, except on a whole-hertz grid (`ideal`), where a `Num` within SB-6a's tolerance of a whole hertz is that hertz and any other non-integer `Num` is `rejected` (MR-6); a `Coercion { key, requested: v, applied, reason }` is recorded exactly when `applied` is not `v` by SB-6a: a `Num` within SB-6a's tolerance of a grid value is that grid value, applied exactly and not recorded, and an `Int` request, bound or member is exact (SB-6).\""
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-11",
+  "verdict": "differs",
+  "claim": "`time` is in the stream's SampleClock or, before one exists, the Authority's primary root",
+  "note": "UHD emits TIME_ERROR on the transmit stream node through Core::emit, which stamps self.at(self.now()) = TimePoint::new(self.root, now), the Authority's primary root, even though the transmit stream's SampleClock is registered; MockRadio stamps the same event in now_tx of the transmit SampleClock. UHD's tickless TX_UNDERFLOW fallback and replay TIME_ERROR use the same primary-root stamp.",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #156",
+  "fix": "In UHD, emit stream-node TIME_ERROR and TX_UNDERFLOW in the transmit stream's SampleClock domain when one exists (convert now or the report tick into clock.domain and call emit_at), keeping the primary root only before a clock exists. Change Tx::time_error_resuming, control.rs's booking time_error, replay::tx::time_error_at, the tickless fallback at tx.rs:1591-1594 and the fallback at replay/tx.rs:1215-1218 to do this, as MockRadio does."
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-13",
+  "verdict": "differs",
+  "claim": "A burst whose waveform does not have the contract, the channel interleaving or the byte order above is not transmitted and is reported with `radio.COMMAND_REJECTED`.",
+  "note": "No Provider checks the waveform's contract, channel interleaving or byte order: waveform_bytes_refusal checks only absent, wrong-length and non-finite bytes, and both Mock and UHD decode every burst as little-endian interleaved cf32; WaveformRef carries no contract field to check. A waveform in another layout is therefore transmitted as this layout, not reported with COMMAND_REJECTED.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Replace the sentence at design/07:164 with: \"A Provider reads a burst's waveform bytes as the contract, channel interleaving and byte order above; the waveform's refusals are only RM-13's absent-bytes, wrong-length and non-finite checks, so bytes in another contract, layout or byte order are read this way and are not refused.\""
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-29",
+  "verdict": "contradiction",
+  "claim": "When `replay` is true and some device has a transmit channel (a Replay radio), `repeat_max_samples` and `repeat_align_samples` are the smallest `Dram` share over the devices that have one (RM-40: one 1 GiB block of two ports, the transmit channels of a device sharing it, receive counted 0) and the alignment of a DRAM word, and the root also declares `radio.perf.tx_upload_bytes_per_s`, `radio.perf.tx_upload_fixed_ns`, `radio.timing.tx_stop_held_samples` and `radio.timing.tx_issue_lead_ns` as `One(Int)` with `x3xx::replay_terms(link_gbps)`; no other radio declares them.",
+  "note": "Design/18 UR-9 says the Module adds no value of its own and that the repeat limits are always the host radio's 4 294 967 295 samples and alignment 1 because neither Replay's size nor its alignment applies; the code and UR-13d instead build the UHD Module's description from the layout and use the DRAM share and word alignment plus x3xx::replay_terms(link_gbps) for a Replay radio.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Replace the sentence at design/18:305 with: \"The Module adds no value of its own to the description: `min_timed_command_lead_ns` is the Vocabulary's, equal to §3's device lead plus §3's delivery allowance; the repeat limits are RM-29's: `radio.tx.repeat_max_samples` 4 294 967 295 and `radio.tx.repeat_align_samples` 1 on a host radio, and a Replay radio's smallest `Dram` share over the devices that have a transmit channel and the alignment of a DRAM word, with `radio.perf.tx_upload_bytes_per_s`, `radio.perf.tx_upload_fixed_ns`, `radio.timing.tx_stop_held_samples` and `radio.timing.tx_issue_lead_ns` declared as `One(Int)` with `x3xx::replay_terms(link_gbps)`.\""
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-29",
+  "verdict": "contradiction",
+  "claim": "and the root declares, for each receive channel `k` and in this order, the ports `rx<k>` (direction `out`, contract `ezsdr.stream.cf32`) and `rx<k>_sc16` (direction `out`, contract `ezsdr.stream.sc16`)",
+  "note": "Design/18 UR-9's note says the Module presents Description with one receive port per channel (`rx<k>`), while RM-29 and the code declare two receive ports per channel (`rx<k>` and `rx<k>_sc16`); design/18 UR-10 at line 317 itself says two receive ports.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Leave RM-29 as written. In design/18 UR-9 (:307), replace \"one receive port per channel (`rx<k>`)\" with \"two receive ports per channel (`rx<k>` and `rx<k>_sc16`)\"."
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-18",
+  "verdict": "differs",
+  "claim": "A sequence error at `f` loses `radio.rx.block_len` samples from `k_f`; the next block carries `GAP_BEFORE | SEQ_DISCONTINUITY`, not `RESTARTED`, with `lost` its time jump. A sequence report contributes `cause: sequence` under RM-17 unless an overrun report precedes the block.",
+  "note": "MockRadio loses exactly radio.rx.block_len samples (kf + block_len), but the UHD Module never advances the stream by radio.rx.block_len on a sequence report: it only records Pending::Sequence and takes lost/flags from whatever timestamp jump the next device packet reports; the FakeDevice skips the call's requested sample count n, not radio.rx.block_len.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Replace RM-18's first sentence with: \"A **sequence error** at `f` loses samples from `k_f` to the next block the device returns — `radio.rx.block_len` samples on MockRadio's injected fault (MR-22), the device's jump on the UHD Provider (UR-18); the next block carries `GAP_BEFORE | SEQ_DISCONTINUITY`, not `RESTARTED`, with `lost` its time jump.\" Keep the cause sentence unchanged."
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-38",
+  "verdict": "contradiction",
+  "claim": "The next block the link accepts carries `GAP_BEFORE` and `lost` its whole time jump, the discarded samples included (SC-13), and the flags of any device report it carries (RM-17)",
+  "note": "RM-38 and both Providers sum the whole time jump: MockRadio sets rx.lost to the previous lost plus the discarded block length, and UHD sends k - expected where expected stays at the last accepted block; MR-19 says the pending lost takes only the discarded span b - a whatever a fault left pending, which is opposite when a fault left a pending loss.",
+  "verify": "refuted",
+  "decision": "refuted by the adversarial check",
+  "fix": "RM-38 is right; fix MR-19 at design/09-mock-radio.md:162 to say the discard adds b - a to the pending lost (retaining any fault loss) and adds GAP_BEFORE while keeping the flags of a device report."
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-37",
+  "verdict": "differs",
+  "claim": "A `switches` row is one of RM-42's rows: past N only the outcome counts remain, `stats.tx_switches_applied`, `tx_switches_cancelled` and `tx_switches_uncertain`, each switch counted once, in its final outcome.",
+  "note": "The shared record can emit two Settled entries for one switch id: an Applied entry when settle_unresolved applies a Stop-held switch, then a Cancelled entry when a later loss revisits it. MockRadio subtracts the old counter using last_switch/sub_stat, but UHD Core::record_settled adds one to a stats counter for every entry with no per-switch correction, so the switch is counted twice.",
+  "verify": "confirmed",
+  "decision": "not real (Opus code check)",
+  "fix": "In crates/ezsdr-radio-uhd/src/provider/core.rs, make Core::record_settled remember each switch id's last counted outcome (per transmit stream, as MockRadio's Records::last_switch does) and decrement the old outcome counter before incrementing the new one, so a re-settled switch moves between counters instead of being counted in both."
+ },
+ {
+  "spec": "design/07-radio-model.md",
+  "rule": "RM-43",
+  "verdict": "contradiction",
+  "claim": "A Provider writes a receive segment's row only once the plan can no longer leave it out.",
+  "note": "UHD writes rows for all segments still in line.plan at Provider::stop (Streams::record), before a detached uhd-rx can refuse a later start_rx; when that owner refuses and the plan drops the segment, the row written earlier stands. UR-30 states this exception explicitly and the UHD test ur_30_a_refusal_after_the_record_leaves_its_row_and_a_prune_after_the_end_pushes_nothing pins it.",
+  "verify": "partly",
+  "decision": "rule follows the code",
+  "fix": "Replace the sentence at design/07:434 with: \"Each Provider's spec states when it writes a receive segment's row (MR-27, UR-30); a written row is not retracted when a detached receive owner's later refusal makes the plan drop that segment (UR-30).\""
+ },
+ {
+  "spec": "design/08-simulation.md",
+  "rule": "SE-3",
+  "verdict": "contradiction",
+  "claim": "fault: rx_overflow | rx_sequence_error | device_lost",
+  "note": "design/04-run-and-session.md:7 still describes fault injection as 'the four kinds of spec 08 SE-3' and lists cold_change_refused as one of them, whereas SE-3 and FaultKind have only the three kinds and SE-4 says a schedule naming cold_change_refused is refused.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/04:7 replace \"fault injection beyond the four kinds of spec 08 SE-3 (`rx_overflow`, `rx_sequence_error`, `device_lost`, `cold_change_refused`), which spec 08 carries with the acceptance tests §58 #5 and #6\" with \"fault injection beyond the three kinds of spec 08 SE-3 (`rx_overflow`, `rx_sequence_error`, `device_lost`), which spec 08 carries with the acceptance tests §58 #5 and #6\", and record in spec 04's Changes table that the Not-in-scope row follows spec 08's withdrawal of cold_change_refused. SE-3 stands as written."
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-6",
+  "verdict": "differs",
+  "claim": "For `ideal`, a `Num` within SB-6a's tolerance of a whole hertz is that hertz, and any other non-integer sample rate is `rejected` (\"RM-8: this device represents a rate as whole hertz\", TM-20).",
+  "note": "Only the `Eq` arm (device.rs:190) rejects a non-integer `ideal` rate with that message; a `Min`/`Max`/`Range` with a non-integer `Num` such as 1 000 000.5 is accepted and rounded to a whole-hertz grid value by RM-8's at-or-above/at-or-below rule (device.rs:196,199), and a `Set` rejects it with the different reason `RM-8: no grid value satisfies ...` (device.rs:216). RM-8 itself prescribes grid rounding for Min/Max/Range.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Replace the ideal sentence in MR-6 step 3 with: \"For `ideal`, an `Eq` sample-rate constraint's `Num` within SB-6a's tolerance of a whole hertz is that hertz, and any other non-integer `Num` on an `Eq` sample-rate constraint is `rejected` (\"RM-8: this device represents a rate as whole hertz\", TM-20); `Min`, `Max`, `Range` and `Set` follow RM-8's grid rule over the whole-hertz grid.\""
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-7",
+  "verdict": "differs",
+  "claim": "The primary root `V = ctx.time.primary_root()` must have an integer nominal rate `R` (`ctx.clocks.nominal_rate(V)`, denominator 1); otherwise `Unsupported`.",
+  "note": "A `ctx.clocks.nominal_rate(root)` error is mapped through `self.reject` (which returns `ModuleError::rejected`) to `Rejected` at lib.rs:2821; `Unsupported` is returned only when the rate's denominator is not 1 (lib.rs:2822-2824).",
+  "verify": "confirmed",
+  "decision": "rule follows the code (Opus wording)",
+  "fix": "In crates/ezsdr-mock-radio/src/lib.rs:2821 map a ctx.clocks.nominal_rate(root) error to ModuleError { kind: ModuleErrorKind::Unsupported, message: format!(\"MR-7: {error}\"), detail: serde_json::Value::Null } like the non-integer branch, so both a lookup error and a non-integer rate are Unsupported; add a prepare case asserting the kind for a missing primary root."
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-13",
+  "verdict": "contradiction",
+  "claim": "with `valid` full, `direction: rx`, and flags only as MR-21 and MR-22 set them",
+  "note": "MR-19 (implementing RM-38 and SC-18) sets pending `GAP_BEFORE` on the next accepted block after a `Block`-link discard, and the code does so at lib.rs:777 via `rx_link::GAP_FLAGS` (`GAP_BEFORE`, rx_link.rs:16), so receive-block flags are not only those MR-21 and MR-22 set.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/09-mock-radio.md:131 replace \"flags only as MR-21 and MR-22 set them\" with \"flags only as MR-19, MR-21 and MR-22 set them\"."
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-18",
+  "verdict": "differs",
+  "claim": "Otherwise it is refused with `radio.COMMAND_REJECTED` naming the cause (the reason begins `MR-18: RM-21:`) and the Action's id. A staged receive value is used by the segment the next `start_rx` begins (MR-33) and by none before it; a refused one is not used. Any other key, and a target that is neither the device nor one of its streams, is refused the same way.",
+  "note": "A target other than the device or one of its streams is refused by handle_update with reason `MR-18: the target is not this device or its streams` (still radio.COMMAND_REJECTED via emit_answer with the Action id), which does not begin `MR-18: RM-21:`; only Staging::set refusals carry that prefix.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/09-mock-radio.md:159 replace the last sentence with: \"Any other key is refused the same way; a target that is neither the device nor one of its streams is refused with `radio.COMMAND_REJECTED`, reason `MR-18: the target is not this device or its streams`, and the Action's id.\""
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-19",
+  "verdict": "differs",
+  "claim": "The pending flags take `GAP_BEFORE` and the pending `lost` takes `b − a`, whatever a fault left pending (MR-21, MR-22); a pending fault report is not consumed, and its event states the fault's own loss (RM-17, MR-37).",
+  "note": "On a Full publish the Mock ORs GAP_BEFORE into the pending flags and sets lost to the pending lost plus (b - a), so a block after a fault keeps the fault's flags (for example RESTARTED) and carries the whole time jump, gap plus discarded samples; RM-38 also says lost is the whole time jump, the discarded samples included.",
+  "verify": "refuted",
+  "decision": "refuted by the adversarial check",
+  "fix": "The pending flags add `GAP_BEFORE` to whatever a fault left pending and the pending `lost` adds `b − a` to it."
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-27",
+  "verdict": "contradiction",
+  "claim": "`instance().sections` holds nine entries under the Module's namespace `ezsdr.radio.mock` (RS-39, MA-10)",
+  "note": "The rule and code have nine sections (envelope, bursts, faults, rejected, stats, segments, switches, limits, record_bound), and the test at mock_radio.rs:756 asserts those nine names, but the §6 table row at design/09-mock-radio.md:325 still says `all eight MR-27 sections exist before prepare`.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/09-mock-radio.md:325 change \"all eight MR-27 sections exist before prepare\" to \"all nine MR-27 sections exist before prepare\" (and update the stale comment at crates/ezsdr-mock-radio/src/lib.rs:2778 from eight to nine)."
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-27",
+  "verdict": "differs",
+  "claim": "and `applied: false` a fault that met no running receive stream (MR-20).",
+  "note": "The DeviceLost fault branch sets applied = true and records lost 0 unconditionally, since device_lost stops the device even when no receive stream runs; MR-20 only makes rx_overflow and rx_sequence_error do nothing without a running receive stream.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/09-mock-radio.md:195 replace \"and `applied: false` a fault that met no running receive stream (MR-20).\" with \"and `applied: false` an `rx_overflow` or `rx_sequence_error` that met no running receive stream (MR-20).\""
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-37",
+  "verdict": "contradiction",
+  "claim": "Every other event stays on `emit_control`.",
+  "note": "MR-28 and emit_event_for send a radio.COMMAND_REJECTED that names its Action through emit_answer(action, event) (reject_action_at passes the Action id), not emit_control; emit_control is used for Action-less rejections and the other event kinds.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/09-mock-radio.md:202 replace \"Every other event stays on `emit_control`.\" with \"Every other event stays on the control path (`emit_control`, or `emit_answer` for a `COMMAND_REJECTED` that names its Action; MR-28).\""
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-31",
+  "verdict": "differs",
+  "claim": "when a coupling whose `tx` is this fragment names a `tx_channel` at or beyond the transmit direction's channel maximum, or one whose `rx` is this fragment names an `rx_channel` at or beyond the receive direction's (the lengths of the binding's `tx` and `rx` layouts; MR-3, design 33 D5; \"MR-31: a coupling <tx> -> <rx> names a channel beyond this profile's <max>\").",
+  "note": "The validation checks the tx and rx conditions together, then picks `max = rx_max` whenever `coupling.rx == f.id`. For a self-coupling with tx_max < rx_max (e.g. tx_max 1, rx_max 2) where only `tx_channel` is out of range (1), the error reports \"beyond this profile's 2\", although the offending maximum is the transmit direction's 1 and the channel is not beyond 2.",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #159",
+  "fix": "In crates/ezsdr-mock-radio/src/lib.rs:2888-2890 check the two direction clauses separately and use the maximum of the failing clause: if c.tx == f.id && i64::from(c.tx_channel) >= tx_max then max = tx_max, else if c.rx == f.id && i64::from(c.rx_channel) >= rx_max then max = rx_max; report the reason with that max. Add a test with unequal rx/tx channel counts and a self-coupling that violates only the tx side."
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-42",
+  "verdict": "stale_ref",
+  "claim": "It is never `uncertain`: the Mock's sends do not fail (M5).",
+  "note": "Decision M5 in this spec is \"Jitter distribution | Uniform in 1…2·block_len (MR-12)\"; design/05 M5 is \"Who owns the stepping loop\". Neither says the Mock's sends do not fail. The claim itself is true of the code (the Mock's TxBook is Started::AtAcceptance, so receive_switch records Carried::Sent and never an uncertain outcome), but the cited decision does not support it.",
+  "verify": "refuted",
+  "decision": "refuted by the adversarial check",
+  "fix": "Remove the `(M5)` citation (or cite MR-15/MR-24, the Mock's no-device-feedback/ideal-executor rules); M5 is the jitter-distribution decision."
+ },
+ {
+  "spec": "design/09-mock-radio.md",
+  "rule": "MR-43",
+  "verdict": "stale_ref",
+  "claim": "The earliest start is RM-40's `start_floor` (RM-17), its terms read from the stream's Replay Stop fact, the live bookings' uploads on its device and the bytes the repeat tiles to.",
+  "note": "RM-17 is the Radio Model's receive-overrun rule (design/07:206); the Mock's main rule that decides a TxBurst at receipt against RM-40's floor on a Replay radio is MR-17 (design/09:152). The parenthetical names the wrong rule id (RM-17 instead of MR-17).",
+  "verify": "refuted",
+  "decision": "refuted by the adversarial check",
+  "fix": "Replace `(RM-17)` with `(MR-17)`."
+ },
+ {
+  "spec": "design/10-host-data-path.md",
+  "rule": "HD-15",
+  "verdict": "differs",
+  "claim": "writes beside it `<dir>/<run id>_<artifact id>.sigmf-meta`",
+  "note": "The Sink writes the metadata with `path.with_extension(\"sigmf-meta\")`, reusing the Dataset file's stem. For a requested capture that stem is `<output id>_capture_<ActionId>` (HD-10), so the metadata is `<run id>_<output id>_capture_<ActionId>.sigmf-meta`, not `<run id>_capture_<ActionId>.sigmf-meta`; the two formulas agree only for the output's own capture.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/10-host-data-path.md:80 replace `<dir>/<run id>_<artifact id>.sigmf-meta` with `<dir>/<run id>_<stem>.sigmf-meta`, with HD-10's `<stem>` (the artifact id for the own capture and `<output id>_<artifact id>` for a request), i.e. the Dataset file's stem."
+ },
+ {
+  "spec": "design/11-simulation-channel.md",
+  "rule": "CH-9",
+  "verdict": "contradiction",
+  "claim": "a stop first transmits every burst that started before `now`, including one whose first sample lies between the previous round and `now` and which has therefore not been opened yet, and then cuts every burst at its first sample at or after `now` (MR-17, MR-25, MR-32)",
+  "note": "MR-25 defines the transmit payload cut as the later of the stop sample, the payload already handed within the in-flight window, and any retained same-clock cut. MockRadio computes the cut with later_bound(at_stop, merge_front(tx_handed_end(k, now, ...), previous)), and tx_handed_end uses window_end = at_or_after(now + tx_in_flight_ns), so on x3xx a stop with an open or booked burst in the in-flight window cuts later than the first sample at or after now (and emits held bursts starting before that later cut).",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/11-simulation-channel.md:93 replace \"and then cuts every burst at its first sample at or after `now`\" with \"and then cuts every burst at MR-25's transmit payload cut: the later of the stop sample, the payload handed within the in-flight window and any same-clock cut retained from an earlier Stop\"."
+ },
+ {
+  "spec": "design/14-native-executor.md",
+  "rule": "NX-10",
+  "verdict": "contradiction",
+  "claim": "is measured around its turn (NX-5: its due `on_timer` calls and its `step`)",
+  "note": "TM-15 says the native Executor checks a budget for each component's `step` in host time, whereas NX-10 and the code measure the whole turn including due `on_timer` calls (the clock is read before `take_due` and again after `step`).",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/01-time-model.md:188 (TM-15) replace \"each component's `step` in host time (spec 14 NX-10)\" with \"each component's turn (its due `on_timer` calls and its `step`) in host time (spec 14 NX-10, NX-12)\"."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-5",
+  "verdict": "differs",
+  "claim": "`refused` (a `connect`, `run` or `run_child` whose documents the Kernel or the server refuses before a Run exists, with the Kernel's reason; a `connect` or `run` refusal ends the server, EA-10c)",
+  "note": "When the Kernel rejects a child's documents (bad Spec, profile not matching the parent, or device-paced parent), RunHandle::run_child returns Ok((rejected entry, None)) and the server replies ran with that Rejected LogEntry and no Manifest, not a refused error. Only the server's pre-Kernel run_child refusals (missing end, unfit duration, assembly refusal) use refused.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/16-easy-api.md:39 replace the refused clause with: \"`refused` (a `connect` or `run` whose documents the Kernel or the server refuses before a Run exists, or a `run_child` the server refuses before the Kernel sees it, with the reason; a `connect` or `run` refusal ends the server, EA-10c; a `run_child` the Kernel refuses is a `Rejected` log entry returned in `ran` with no Manifest, EA-14)\"."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-5",
+  "verdict": "differs",
+  "claim": "`ended` (`RunHandleError::Ended`, with the `termination`)",
+  "note": "ended_after_dispatch returns ErrorKind::Ended with message 'the Run is ending' and termination: None when dispatched is non-empty and the Run state is neither Running nor CleanedUp (for example Stopping), whereas EA-5 states ended carries the termination. EA-11 qualifies this as with the termination when the Run is cleaned up.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In design/16-easy-api.md:39 replace \"`ended` (`RunHandleError::Ended`, with the `termination`)\" with \"`ended` (`RunHandleError::Ended`, with the `termination` when the Run is cleaned up, EA-11)\"."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-7a",
+  "verdict": "differs",
+  "claim": "The server builds the radio of the binding as spec 18 UR-5h and UR-5i say, with `Config.find_device` and `Config.open_device` (EA-7b) for the find and the opens, and gives the Provider and, when the binding is the profile's `authority`, the Authority one `Bundle` of its devices.",
+  "note": "UR-5h requires that after a loss at any step every already-opened device is marked lost so it stays held to the process end. open_devices discards the DeviceError.lost flag from leaf.serial() by mapping the error to a refused string and drops the leaves already opened; Bundle::new marks every leaf only after all leaves have opened and only for its own construction errors. Thus a loss during the serial check leaves earlier opened devices unmarked and released.",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #157",
+  "fix": "In crates/ezsdr-server/src/catalogue.rs open_devices, replace line 54's map_err with a match on leaf.serial(): when the error has lost true, call mark_lost() on every leaf already in leaves and on the current leaf before returning Err(refused(i, &e.message)); add a two-device test whose element 1 serial read answers lost: true asserting both leaves are marked lost and kept, not released."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-7b",
+  "verdict": "contradiction",
+  "claim": "`Config.find_device: Option<FindDevice>` (`Arc<dyn Fn(&str) -> Result<Vec<String>, String> + Send + Sync>`) finds one element's devices, `None` meaning `ezsdr_radio_uhd::find` unless `open_device` is given, when it means no find.",
+  "note": "EA-7b says a None find_device means ezsdr_radio_uhd::find unless open_device is given. The code unconditionally forces find to None when devices.len() < 2, and UR-5h states that with one device there is none. The rule omits this one-device exception and contradicts UR-5h.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "`Config.find_device: Option<FindDevice>` (`Arc<dyn Fn(&str) -> Result<Vec<String>, String> + Send + Sync>`) finds one element's devices, `None` meaning `ezsdr_radio_uhd::find` for a binding of more than one device unless `open_device` is given, when it means no find; with one device there is no find (UR-5h)."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-10a",
+  "verdict": "contradiction",
+  "claim": "Then, after the Assembly is built and so that no Run exists, it refuses with `refused`",
+  "note": "EA-10a places the initial-stream refusals after the Assembly is built, but EA-10 says the server expands initial first and then builds the Assembly, and the code does channel_counts and initial::expand before assemble.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Then, before the Assembly is built (with no device open) and so that no Run exists, it refuses with `refused`:"
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-12",
+  "verdict": "contradiction",
+  "claim": "a `Duration` on another domain is refused with `not_on_primary_root` (\"EA-12: the duration counts ticks of <domain>, not of the primary root <root>\"), as `to` and `until` are",
+  "note": "KC-29 requires a `to` in the primary root or in a domain exactly related to it and converts the related domain with ceil_convert instead of refusing it, which advance_to and wait_for implement; wait_for also returns an already delivered match before checking the horizon domain at all, so an unrelated `until` is accepted then.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "`advance { by }` and `wait_for { within }` take a `Duration` whose `domain` is the Session's primary root and whose `ticks` are not negative, added to `now` without rounding; a `Duration` on another domain is refused with `not_on_primary_root` (\"EA-12: the duration counts ticks of <domain>, not of the primary root <root>\"), a negative one with `protocol`, and a sum that is no instant with `not_on_primary_root` (\"EA-12: the duration does not fit the Run's clock\"); `to` and `until` must be in the primary root or in a domain exactly related to it (KC-29), converted onto the primary root with an inexact result rounded up, and an unrelated one is refused with `not_on_primary_root` when the call converts it (a `wait_for { until }` with an already delivered match returns it unchecked)."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-12",
+  "verdict": "differs",
+  "claim": "its `next` is `from` plus the number of events the reply carries, read in one read with them, so a client that follows `next` skips none (KC-29a)",
+  "note": "events_with_end(from) returns the suffix from `from` and the delivered length itself as the end, so for a `from` past the end next is the delivered length, not `from` (test ea_12_an_events_request_past_the_end_answers_with_the_end pins this).",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "`events { from }` is `RunHandle::events(from)` (KF-1), and its `next` is the number of events the Run has delivered, read in the same read as the reply's events, so a client that follows `next` skips none (KC-29a)."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-16",
+  "verdict": "differs",
+  "claim": "an event's `source` is an `EventSource` document of the same style (`node`, `output`, `island`, `kernel`, `unforeseen`; RS-31)",
+  "note": "EventSource has a sixth variant, Component { island, component }, which RS-31 describes as the source of a placed component's event and which is absent from EA-16's list.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "an event's `source` is an `EventSource` document of the same style (`node`, `output`, `island`, `component` `{ island, component }`, `kernel`, `unforeseen`; RS-31)"
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-16",
+  "verdict": "differs",
+  "claim": "a stream that is neither a `Stream` nor a list",
+  "note": "The client wraps a non-Stream value in Stream and accepts tuple and range as well as list as its channels, so a tuple or range stream is accepted rather than refused before the server starts.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In **Streams at connect**, replace 'to an `ezsdr.Stream` or a plain list of channels' with 'to an `ezsdr.Stream` or a list, tuple or range of channels', and replace 'a stream that is neither a `Stream` nor a list' with 'a stream that is neither a `Stream` nor a list, tuple or range of channels'."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-16",
+  "verdict": "differs",
+  "claim": "a value for a channel no channel of its stream can be (a number beside names only, or a name beside numbers only, is left to the server, which alone knows whether the two are one channel)",
+  "note": "For a stream that has both numeric and named channels, a key that misses its own type list is not refused because `others` is non-empty (for example Stream([0, 'loop-rx'], gain={2: 1.0}) is sent), although a number key cannot be a name and a non-decimal name key cannot be a number, so the server refuses it only after being started.",
+  "verify": "partly",
+  "decision": "rule follows the code",
+  "fix": "a value for a channel no channel of its stream can be (a number key not among the stream's numbered channels is left to the server when the stream has a named channel, and a name key not among its named channels when the stream has a numbered channel, since only the server knows whether a number and a name are one channel)"
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-16",
+  "verdict": "differs",
+  "claim": "`ServerError(kind, message)` for an error reply (EA-5)",
+  "note": "ServerError.__init__ requires a third positional argument `reply: dict` in addition to kind and message, so ServerError(kind, message) raises TypeError.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In the exceptions row replace `ServerError(kind, message)` with `ServerError(kind, message, reply)`."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-17",
+  "verdict": "contradiction",
+  "claim": "A capture starts at `at` when the recorder has not yet received the samples at `at` when the request reaches it, and otherwise at the first sample it receives after the request; the artifact's ContinuityMap says where it started.",
+  "note": "HD-10 defines the seam: a queued request starts at the first delivered sample at or after max(at, the end of the capture before it), and an untimed request takes the seam as its only lower bound. The Sink implements this (seam and lower = max(lower, seam)); in f1_12 a second request with at=5 starts at 10 because the first capture ended at 10, contrary to EA-17's unconditional start at at.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "A request with no capture before it starts at `at` when the recorder has not yet received the samples at `at` when the request reaches it, and otherwise at the first sample it receives after the request; a request queued behind another starts at the first delivered sample at or after `max(at, the end of the capture before it)`, or at that seam alone when untimed (HD-10), and the artifact's ContinuityMap says where it started."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-17b",
+  "verdict": "differs",
+  "claim": "A `capture_memory` that is not an `int` from 1 to 2⁶⁴ − 1 (a `bool` is not) raises `Error` before the server is started, with text beginning `EA-16: capture_memory must be a positive int of bytes`.",
+  "note": "connect accepts isinstance(capture_memory, (int, np.integer)) and excludes only bool and np.bool_; a numpy integer scalar such as np.int64(5) is therefore accepted, although the rule names only `int` (and singles out bool).",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "A `capture_memory` that is not an `int` or a numpy integer scalar other than `timedelta64` from 1 to 2⁶⁴ − 1 (a `bool` or `numpy.bool_` is not) raises `Error` before the server is started, with text beginning `EA-16: capture_memory must be a positive int of bytes`; also exclude `np.timedelta64` in the `connect` check at `python/ezsdr/session.py:1684` so it raises `Error` like `_seconds` does."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-17g",
+  "verdict": "differs",
+  "claim": "Its `request`, `capture`, `result` and `pieces(handle, timeout)` are `Rx`'s, except that EA-17b's client-side memory check is a receive stream's (a component port's request is bounded by the server's `capture_memory`, HD-17a), and an output that is not a radio's receive stream has no rate for a default timeout, so `timeout` is required (`Error` before anything is sent).",
+  "note": "Rx defines start, next_at, capture, request and result only; pieces(handle, timeout) exists only on Output, and Session.pieces takes an artifact. Output's request, capture and result follow Rx, but there is no Rx.pieces for pieces to be Rx's.",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #161",
+  "fix": "Add Rx.pieces(self, handle, timeout=None) -> List[Piece] in python/ezsdr/session.py delegating to self._output().pieces(handle, timeout) so aligned refusal, handle ownership, default timeout and dead-handle checks are shared with Output.pieces; add tests calling sdr.rx.pieces(handle, timeout) for a whole, gapped and timed-out capture and for refusal inside aligned with no frame sent."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-18",
+  "verdict": "contradiction",
+  "claim": "The package and its examples name no Module id, device profile, simulation section or other binding content: what they name are the Radio Model's keys and verbs (`radio.*`, `radio.start_repeat`, `radio.start_rx`) and the Sink Vocabulary's keys, verbs and event kinds (`sink.capture_samples`, `sink.capture`, `sink.capture_in_memory_samples`, `sink.capture_in_memory`, `sink.cancel`, `sink.request`, `sink.CAPTURE_WRITTEN`, `sink.REQUEST_REJECTED`) — Vocabulary names, which are the same on hardware (§58 #10).",
+  "note": "The package names names outside the closed list: contracts ezsdr.stream.sc16 and ezsdr.stream.cf32 (session.py:335), artifact kind ezsdr.input (246), Kernel event kind ezsdr.EVENTS_OMITTED and profile section/key ezsdr.events/delivered_per_source_kind (107, 1322, 1326-1327), and radio binding selector/limits keys record_rows_per_kind and tx_booked_bytes (81, 104). EA-16 lines 146 and 175 require advice naming ezsdr.EVENTS_OMITTED and a warning naming the key in the profile environment's ezsdr.events section, and EA-17g line 203 requires reading ezsdr.stream.sc16/cf32 contracts, so EA-18's closed list contradicts EA-16 and EA-17g as well as the code.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "The package's code and its examples' code name no Module id, device profile, simulation section or other binding content (the examples' environment documents in python/examples/env/ hold the simulation sections and binding content they load); the external names they use are the Radio Model's keys and verbs (`radio.*`, `radio.start_repeat`, `radio.start_rx`), the Sink Vocabulary's keys, verbs and event kinds (`sink.capture_samples`, `sink.capture`, `sink.capture_in_memory_samples`, `sink.capture_in_memory`, `sink.cancel`, `sink.request`, `sink.CAPTURE_WRITTEN`, `sink.REQUEST_REJECTED`), the Kernel event kind `ezsdr.EVENTS_OMITTED`, the profile environment's `ezsdr.events` section and its key `delivered_per_source_kind`, the Radio Model's binding selector and limits keys `record_rows_per_kind` and `tx_booked_bytes`, the artifact kind `ezsdr.input`, and the port contracts `ezsdr.stream.cf32` and `ezsdr.stream.sc16` — Vocabulary, Kernel and spec names, which are the same on hardware (§58 #10)."
+ },
+ {
+  "spec": "design/16-easy-api.md",
+  "rule": "EA-19",
+  "verdict": "differs",
+  "claim": "both run against the default profile, into whose environment `sweep.py` merges the members of `python/examples/env/sweep.json`",
+  "note": "sweep.py gets its profile from _common.profile('sweep', runs_dir, feed=False), which reads back the default profile, merges env/sweep.json into its environment, but also replaces every capture Sink binding's selector dir with <runs_dir>/captures and removes the binding feed. sweep.py therefore runs each Run with a modified profile, not the default profile with only the environment merged; minimal.py alone uses the server's default profile unchanged.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "both run from the default profile (`minimal.py` on it unchanged; `sweep.py` on a copy read back from the server, with every capture Sink binding's selector `dir` set to `<runs_dir>/captures`, its binding `feed` removed for the Spec Run, and the members of `python/examples/env/sweep.json` merged into its environment; `EZSDR_PROFILE`, whose profile is used as written, makes `sweep.py` a sweep on a USRP whose profile places `rx0_sc16`, as the default does; `sweep.py`'s output is fed from that port), `minimal.py` asking at `connect` for the streams it uses and `sweep.py`'s Spec asking for its receive stream in its `requires`."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-2",
+  "verdict": "differs",
+  "claim": "fn rx_recv(&self, stream: usize, n: usize, timeout: std::time::Duration) -> RxRecv;",
+  "note": "The trait's rx_recv takes a fourth parameter, `one_packet: bool` (documented as returning after the first packet), so the rule's signature is not the trait's signature.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Replace the declaration with `fn rx_recv(&self, stream: usize, n: usize, timeout: std::time::Duration, one_packet: bool) -> RxRecv;`, noting that it receives up to `n` samples per channel and `one_packet` returns after the first packet."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-2",
+  "verdict": "differs",
+  "claim": "whose methods are exactly the following and the nine Replay methods of UR-2b (their types and rules are UR-2c)",
+  "note": "The trait also declares two required methods, `rx_close(&self, stream: usize)` and `tx_close(&self, stream: usize)`, which the listed method block omits even though UR-2's later prose mentions them.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Add `fn rx_close(&self, stream: usize);` and `fn tx_close(&self, stream: usize);` to the method block after `tx_async`, each documented as freeing that stream's streamer if open and a no-op otherwise (UR-33)."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-2",
+  "verdict": "differs",
+  "claim": "DeviceError { lost: bool, message: String, device: Option<usize> }",
+  "note": "The `DeviceError` struct has a fourth public field, `reached: bool` (UR-29a: whether a lost call reached the device), which the rule's type declaration omits.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Replace the declaration with `DeviceError { lost: bool, message: String, device: Option<usize>, reached: bool }`, and add: `reached` on a `lost` error says whether the call was handed to the device (`true` when it failed after the call was made, `false` when refused before it: the Provider's loss flag, the `Bundle`'s closed admission or a leaf's own check for a lost device), and a failure that is not a loss says `true` (UR-29a)."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-2",
+  "verdict": "differs",
+  "claim": "A device that answers `lost: true` is marked lost by that answer: `UhdDevice` marks itself in the one function that classifies a UHD return code (`check_with`: every control call, streamer allocation and creation call and streamer runtime call goes through it, and no other code in `uhd.rs` classifies one), `FakeDevice` likewise",
+  "note": "FakeDevice::tx_async returns `DeviceError { lost: *lost, ... }` for a `FakeFault::TxAsyncFails` without setting `marked_lost`, whereas FakeDevice's `lost`/`lost_at` paths set `marked_lost` before returning a lost error. A direct FakeDevice call answering `lost: true` therefore does not mark the fake (only the Bundle's stamping marks leaves afterwards).",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #160",
+  "fix": "In FakeDevice::tx_async, when the due FakeFault::TxAsyncFails fault has *lost true, set st.gone = true and self.marked_lost.store(true, Ordering::Release) before returning the lost DeviceError, as lost_at does; when *lost is false leave the state unchanged."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-2",
+  "verdict": "differs",
+  "claim": "`Bundle::stream_device(dir, stream)` is the device a stream was opened on, while it is open, and `None` otherwise.",
+  "note": "Bundle::set_subdev_spec_of does not remove device i's entries for dir from the Bundle's streams table, although both implementations of Device::set_subdev_spec disconnect and clear that direction's open streamers (UR-33). After a successful set_subdev_spec_of, stream_device still returns Some(i) for a stream whose streamer is gone.",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #160",
+  "fix": "In Bundle::set_subdev_spec_of, after the leaf's set_subdev_spec succeeds, remove from streams[dir] every entry whose value is i, so stream_device returns None for device i's disconnected streams while other devices' streams are kept."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-3",
+  "verdict": "differs",
+  "claim": "It declares by hand exactly the functions it calls, all present in UHD 4.10.0's headers:",
+  "note": "The ffi block declares and production code calls three UHD functions that the rule's bullet list omits: `uhd_get_version_string` (called in describe), `uhd_usrp_get_tx_subdev_spec` and `uhd_subdev_spec_to_string` (called in tx_spec for replay_connect's check_link).",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "In the first bullet add `uhd_get_version_string`; replace the subdev bullet with `uhd_subdev_spec_{make,free,to_string}`, `uhd_usrp_set_{rx,tx}_subdev_spec`, `uhd_usrp_get_tx_subdev_spec`."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-5",
+  "verdict": "differs",
+  "claim": "no other key is checked ahead of the open.",
+  "note": "The server calls `ezsdr_radio_uhd::check_binding` before any device opens; it is `parse_binding`, which before the open also checks unknown selector keys (`check_selector`), `id` (string and one-segment resource), `reopen_on_unlock`'s kind and `block_len`'s kind/range, plus the module, profile and feed. The server's own comment says every pure check (including `block_len` and `id`) is made before the open.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "A runtime that opens the devices itself calls `ezsdr_radio_uhd::check_binding(&Binding)` first (UR-5h), which makes every check that needs no device — the Module, the `x3xx` 0.1.0 profile, no `feed`, every selector key's name, `id`, `reopen_on_unlock`, `block_len`, the device list and the layout from `devices` and `layout`, `record_rows_per_kind` and `tx_booked_bytes` — so that a bad binding document is refused before a device opens; only checks that read a device (`serial`, master clock, `set_subdev_spec`, `front_end`, a live serial) come after the open."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-9",
+  "verdict": "contradiction",
+  "claim": "the repeat limits are the host radio's, `radio.tx.repeat_max_samples` 4 294 967 295 and `radio.tx.repeat_align_samples` 1, because the repeat is streamed from host memory (UR-22) and neither Replay's size nor its alignment applies.",
+  "note": "UR-13d and RM-29 say a Replay radio's description declares the smallest DRAM share and the DRAM-word alignment; channels.rs replay_values returns dram.repeat_max_samples() and dram.repeat_align_samples() whenever the layout's replay flag is true, and arm.rs compares those description values with the device's DRAM plan. The host limits apply only when replay is false.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "The Module adds no value of its own to the description: `min_timed_command_lead_ns` is the Vocabulary's, equal to §3's device lead plus §3's delivery allowance, and on a host radio the repeat limits are `radio.tx.repeat_max_samples` 4 294 967 295 and `radio.tx.repeat_align_samples` 1, because the repeat is streamed from host memory (UR-22); on a Replay radio they are the smallest `Dram` share over the devices with a transmit channel and the alignment of a DRAM word (RM-29, UR-13d)."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-9",
+  "verdict": "contradiction",
+  "claim": "one receive port per channel (`rx<k>`)",
+  "note": "UR-10, RM-2 and RM-29 declare two output ports per receive channel, `rx<k>` (cf32) and `rx<k>_sc16` (sc16), and Description::tree builds both views for every receive channel.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "Replace `one receive port per channel (`rx<k>`)` with `two receive ports per channel (`rx<k>` and `rx<k>_sc16`)`."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-5h",
+  "verdict": "differs",
+  "claim": "A refusal at any step drops the devices already opened before it is reported; after a loss (UR-29) every one of them is marked, so each stays held to the process end (KL-2).",
+  "note": "open_devices runs before any Bundle exists. An open failure returns through `?` at catalogue.rs:52 and a serial() failure maps the DeviceError to its message text at catalogue.rs:54, discarding the lost flag, so the already-opened leaves are dropped without mark_lost. Only Bundle::stamp_error and Bundle::new mark every leaf on a loss, so a loss during open or during the identity serial read does not keep the earlier devices held.",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #157",
+  "fix": "In open_devices, carry the lost flag out of both the open call and serial() (for example with an internal error type that keeps the DeviceError or a lost flag alongside the text), and when either answer has lost: true, call mark_lost on every leaf already opened before returning the refusal, so those devices stay held to the process end as UR-29 and KL-2 say; keep the refusal text unchanged."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-14",
+  "verdict": "contradiction",
+  "claim": "a refusal at booking names the Action's `Dispatched.id` as RM-22's `action`, and one of something booked earlier, refused as it applies, names none, as in MockRadio",
+  "note": "UR-26 requires the burst's Action id on a refused transmit configure and the start_rx Action id on a refused start configure, and UR-21 requires the Action id on a dispatch collision or clock refusal; the code passes settings.action() and command_rejected(held.settings.action(), ...) in those paths, contradicting UR-14's blanket absence for booked-earlier refusals.",
+  "verify": "partly",
+  "decision": "rule follows the code",
+  "fix": "— a refusal at booking names the Action's `Dispatched.id` as RM-22's `action`, and so does a later refusal of something booked earlier where the Action is at hand and named by UR-21, UR-26, UR-28b or UR-39 (a configure or dispatch refusal, an upload refusal, a Replay R5–R7 refusal); every other later refusal names none —"
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-17",
+  "verdict": "differs",
+  "claim": "one before its segment's origin or the previous stream's untimed stop is dropped (`stats.rx_before_origin`)",
+  "note": "The code stores last_stop as the untimed stop instant plus DEVICE_LEAD_NS (2 ms) and drops every result whose first_tick is before that guard, so samples after the previous stream's untimed stop but within the device lead are also dropped and counted as rx_before_origin; the rule names only the stop.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "one before its segment's origin or the previous stream's untimed stop plus the device lead is dropped (`stats.rx_before_origin`)."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-19",
+  "verdict": "differs",
+  "claim": "A report consumed by a block without a jump produces no `RX_OVERFLOW` and no report flag, and is not carried to a later block.",
+  "note": "The Alignment branch runs even when own = k - read is 0: a gapless accepted block stores carry.alignment and emits ALIGNMENT_ERROR with lost 0 after its publish, and a gapless discarded block leaves carry.alignment in place so the event is emitted after the next accepted block's publish instead of the report being consumed; RM-17 also says a block without a jump consumes its pending reports without an event.",
+  "verify": "partly",
+  "decision": "rule follows the code (Opus wording; owner 2026-12-16)",
+  "fix": "In Rx::samples, do not start or merge a newly pending Alignment into carry.alignment for a block with own == 0 when that block is discarded (Full): consume the report without carrying it, so the next accepted block emits no ALIGNMENT_ERROR for it (for example clear a newly added gapless alignment in the full branch, or merge the pending alignment only when own > 0 or the block is accepted). Leave an alignment already carried from an earlier discarded jump block alone, keep its emission on a later accepted block even when that block's own is 0, and keep the gapless accepted block's ALIGNMENT_ERROR lost 0; update ur_18_a_report_spent_on_a_gapless_discarded_block_makes_no_event (rx.rs:2294), which currently pins the carried (1000, 0) alignment and its event."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-20",
+  "verdict": "contradiction",
+  "claim": "every other event is emitted with `emit_control` from the thread that decided it, with RM-11's source, time and payload (RM-11), except `ezsdr.LINK_BACKPRESSURE` (RM-38), a Kernel kind with source the stream's node and payload `{}`.",
+  "note": "RM-11 and MA-5 require a radio.COMMAND_REJECTED that names its Action to be emitted with emit_answer(action, event), and Core::emit_routed does so at core.rs:1192; UR-20 still says every event other than RX_OVERFLOW is emitted with emit_control.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "`radio.RX_OVERFLOW` is emitted on the hot path (`EventSink::emit`) from uhd-rx with RM-24's 9 bytes and the `EventHandle` resolved in `prepare` for `(<id>/rx/s<k>, radio.RX_OVERFLOW)` for each receive stream `k` (RM-29); every other event is emitted from the thread that decided it with `emit_control`, with RM-11's source, time and payload (RM-11), except that a `radio.COMMAND_REJECTED` naming its Action is emitted with `emit_answer(action, event)` (RM-11, MA-5), and `ezsdr.LINK_BACKPRESSURE` (RM-38), a Kernel kind, has source the stream's node and payload `{}`."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-26",
+  "verdict": "differs",
+  "claim": "the device time is at or after the end of the owner's last closed device burst, padding and held tail included",
+  "note": "values_turn passes device.front() as previous_end; front is the closing send's padded exclusive end plus the stream's close gap (CLOSE_GAP or g), and the test pins that the configure waits for the front (20 019), not the padded end (20 004).",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "the device time is at or after the front of the owner's last closed device burst (its padded exclusive end, padding and held tail included, plus the stream's close gap, UR-22);"
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-36",
+  "verdict": "differs",
+  "claim": "A successful open leaves its set and no configuration known.",
+  "note": "record_opened clears configured on a successful open, but reopen_streamer writes the captured transmit value generation back after a successful reopen, so configured stays Some(old mark), pinned as 'a reopen keeps the mark'; UR-26 also lists only a failed configure or a loss as clearing the mark.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "A successful open leaves its set and no configuration known, except that a successful transmit reopen on a device not lost keeps the value generation the device still holds (UR-26)."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-28b",
+  "verdict": "differs",
+  "claim": "The declared link schedule holds the link for one chunk's link time after such a cancel, also with no upload queued behind it (RM-40), and the owner passes the link to the next upload at that instant, or at once when it has passed: a drain that runs on keeps its port, not the link.",
+  "note": "restart_ports calls leave_queue unconditionally after restarting ports; when no port was recorded it skips land_input entirely, and land_input returns Ok as soon as fullness reaches sent before checking now against the freed instant, so replay.done removes the order from the link queue before now reaches freed and passes the link to the next upload early.",
+  "verify": "confirmed",
+  "decision": "code follows the rule: #158",
+  "fix": "In replay/tx.rs, keep the cancelled order in the device link queue until freed: in leave_ledger call replay.done at once only when freed is None or now is already at or past it; in restart_ports do not call leave_queue unconditionally, and call replay.done only once now >= freed; in land_input check freed before returning on fullness >= sent. When the drain or restarts finish before freed (including no recorded port), leave the order queued and complete replay.done at freed, so the next upload becomes head at that instant while a drain that runs past freed keeps its port, not the link."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-28d",
+  "verdict": "differs",
+  "claim": "On a loss, the `end` rows and the record alike end at the observed end when every port that radiated had confirmed its stop, else at the end of the last command handed over",
+  "note": "The code writes each port's `end` row from that port's own `last_lease_end` when the ending is not confirmed, while only the burst record uses the stream-wide `obs.handed_to()` end. The test asserts port 0's row keeps `last0`, port 1's row has `last1`, and the record reaches `last1`, instead of all end rows ending at the last command on any port.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "**Loss:** On a loss, when every port that radiated had confirmed its stop, each `end` row ends at that port's own confirming stop (`observed`) and the record at the latest of those ends; otherwise each port's `end` row ends at that port's own last command handed over (`expected`) and the record at the end of the last command handed over on any port (a command whose call its own device answered lost included; a play refused before it was handed over is not one); a late repeat lost while settling still counts from its error sample, a booking lost before its issue (uploading or held) has `end` rows with `radiated: false` and no record, their cause `lost` unless a halt received before the loss cancelled it (UR-26: `cancelled`), and a partial issue followed by a loss has its port rows and no record. A shutdown whose bound runs out with the repeat unsettled writes the same rows and closes the record at the latest observed end when every port that radiated had confirmed its stop, else at the end of the last command handed over on any port (`expected`), a port not confirmed left unconfirmed."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-29a",
+  "verdict": "differs",
+  "claim": "every port is STOPped through the handle, the reclaim waits (500 ms, INFERRED) and drains the reports, then frees the handle before the device; a STOP or a drain that fails keeps the device and its handle",
+  "note": "When a loss during `replay_open` keeps a handle before its registers are read, `ReplayHandle::info()` is `None`; `settle_with` returns `Ok(())` immediately instead of STOPping ports, waiting and draining, so `reclaim_with` frees that handle and device without those steps. The test explicitly expects this reclaim to just free the handle.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "A kept device's Replay handle is reclaimed by the next open of its `args`, once it answers: every port is STOPped through the handle, the reclaim waits (500 ms, INFERRED) and drains the reports, then frees the handle before the device; a STOP or a drain that fails keeps the device and its handle; a kept handle whose open left no cached `ReplayInfo` has no known port to STOP and is freed once the device answers, without the wait or drain."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-33c",
+  "verdict": "differs",
+  "claim": "the DUC has taken `samples * elapsed / (n * 2 034)` of it (a model convention)",
+  "note": "The code computes `skip * elapsed / (skip * ratio + 2 * n)`, using the actual drop duration from `end()`. That denominator equals `n * 2 034` only for whole packets; for a partial dropped command it differs from the rule's formula and follows UR-33b's duration formula instead.",
+  "verify": "confirmed",
+  "decision": "rule follows the code",
+  "fix": "A STOP during a late command's drop still finds the packet in the block: the DUC has taken `samples * elapsed / (samples * ratio + 2 * n)` of it (a model convention) and the rest is charged to the budget with the command's remainder, the cut leaving the budget after the samples the DUC has taken; no TimeError of the drop is hidden."
+ },
+ {
+  "spec": "design/18-uhd-radio.md",
+  "rule": "UR-34",
+  "verdict": "differs",
+  "claim": "the binding's layout the described boards its front ends name — a `cbx` element for `CBX…`, an `obx` element for `OBX…`, a `ubx` element for `UBX…`, a channel whose front end names no board the profile describes left out",
+  "note": "`layout_of` does not map each channel independently: `map_while` stops at the first front end without a described board, and `take_while(|board| *board == first)` drops every later channel whose known board differs from the first receive channel's board. A device with UBX in slot A and CBX in slot B therefore yields only an `ubx` element, omitting the CBX channel, and an unknown front end stops all following channels rather than only leaving that channel out.",
+  "verify": "confirmed",
+  "decision": "rule follows the code (Opus wording)",
+  "fix": "In tests/common/mod.rs::layout_of, map each channel independently: for chan in 0..device.channels(dir).unwrap(), read device.front_end(dir, chan), skip the channel when the read fails or Board::of_front_end returns None, and emit 0:<slot>:<board>:0 with the slot from the channel index (0 -> A, 1 -> B), not the output index; do not use board_of, map_while or take_while. Update tests/hardware.rs::hw_b1_probe to check each layout element's own board against the device front end at its channel rather than every element against slot A's board, and adjust the tests and comments that pin layout_of as slot A alone on a mixed device (for example tests/fake.rs:13769, 13835, 13869, 16822 and tests/common/replay_run.rs:403); add a test for a mixed UBX/CBX device and for an unknown front end followed by a known one."
+ }
+]
