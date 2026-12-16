@@ -2939,8 +2939,13 @@ fn tx_session_in(config: FakeConfig, selector: Json, environment: Json) -> (Run,
 
 /// The same transmit Session on any `Device` (a test wrapper, plan 30 §7).
 fn tx_session_on(device: Arc<dyn Device>) -> (Run, TempDir) {
+    tx_session_on_with(device, json!({}))
+}
+
+/// [`tx_session_on`] with the radio binding's selector keys `selector` added.
+fn tx_session_on_with(device: Arc<dyn Device>, selector: Json) -> (Run, TempDir) {
     let dir = TempDir::new();
-    let profile = profile(&dir, json!({}), json!({}), true);
+    let profile = profile(&dir, selector, json!({}), true);
     let mut run = session_with(&profile, device, &rx0_tx0(&profile));
     past_t0(&mut run, ms(1));
     past_tx_origin(&mut run);
@@ -4610,6 +4615,39 @@ fn ur_28_two_joined_bursts_a_late_report_reaches_are_both_told() {
     assert_eq!(late.iter().map(|p| p.target).collect::<Vec<_>>(), records.iter().map(|record| record.target).collect::<Vec<_>>(), "{late:?}");
 }
 
+#[test]
+fn i151_a_late_device_burst_past_n_joined_names_the_first_n_and_counts_the_rest() {
+    // UR-28, UR-30 (#151): `ur_28_two_joined_bursts_a_late_report_reaches_are_both_told` with a third burst C at B's end and `record_rows_per_kind` 1:
+    // one device burst carries A, B and C; the late report names A and B (the head and the first N = 1 joined) and C is counted in `stats.tx_late_unnamed`.
+    let device = Arc::new(Descheduled::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() })));
+    let (mut run, _dir) = tx_session_on_with(device.clone(), json!({ "record_rows_per_kind": 1 }));
+    device.hold_reports(true);
+    let a = tx_at(&run, ms(30));
+    let b = TimePoint::new(a.domain(), a.ticks_in(a.domain()).unwrap() + 3_000);
+    let c = TimePoint::new(a.domain(), a.ticks_in(a.domain()).unwrap() + 4_000);
+    assert!(admitted(&send_at(&mut run, "send", Some(a), &tone(3_000))));
+    assert!(admitted(&send_at(&mut run, "send", Some(b), &tone(1_000))));
+    assert!(admitted(&send_at(&mut run, "send", Some(c), &tone(1_000))));
+    wait(&mut run, ms(60));
+    let sends = device.sends();
+    let first = sends
+        .iter()
+        .find(|call| call.contains(" sob=true") && !call.contains(" at=- "))
+        .and_then(|call| call.split_whitespace().find_map(|word| word.strip_prefix("at=")))
+        .expect("a timed start")
+        .parse::<i64>()
+        .unwrap();
+    device.inject(ezsdr_radio_uhd::TxReport { code: ezsdr_radio_uhd::TxCode::TimeError, tick: Some(first + 1_000), channel: 0 });
+    let handed = device.hold_reports(false);
+    wait(&mut run, ms(20));
+    let manifest = run.finish();
+    assert_eq!(sends.iter().filter(|call| call.contains(" sob=true") && !call.contains(" at=- ")).count(), 1, "one device burst for all three: {sends:?}");
+    assert_eq!(handed, 4_999, "all three were handed over before any report was read (C's last sample is held): {sends:?}");
+    let late: Vec<_> = time_errors(&manifest).into_iter().filter(|p| p.outcome == TimeErrorOutcome::LateAtDevice).map(|p| p.target).collect();
+    assert_eq!(late, [a, b], "the head and the first N joined");
+    assert_eq!(section_unchecked(&manifest, "stats")["tx_late_unnamed"], 1, "the bound is what this test is about: bursts.s0 leaves 2 out");
+}
+
 /// UR-29: the Run's one `DEVICE_LOST` has the whole `message` (it begins `device <i>: `, or `device unknown: ` when `device` is `null`) and the one `device_lost` row
 /// has `device` and the event's message without that name.
 fn assert_loss_named(lost: &[Event], timing: &Json, message: &str, device: Json) {
@@ -4774,7 +4812,7 @@ fn ur_30_the_sections_are_written() {
     assert_eq!(section(&manifest, "limits"), &json!({ "record_rows_per_kind": 1_000, "tx_booked_bytes": 1_073_741_824_u64 }));
     let stats = section(&manifest, "stats");
     // Owner decision 10 (2026-12-12): every exact outcome counter is there from the start, at 0 when nothing was counted.
-    for key in ["tx_switches_applied", "tx_switches_cancelled", "tx_switches_uncertain", "tx_stops_applied", "rx_stops_late"] {
+    for key in ["tx_switches_applied", "tx_switches_cancelled", "tx_switches_uncertain", "tx_stops_applied", "rx_stops_late", "tx_late_unnamed"] {
         assert_eq!(stats[key], 0, "{key}: {stats}");
     }
     // The Run ends with `Provider::stop` and no Stop Action: one device stop (the Mock's parity test counts the same Run as 1).

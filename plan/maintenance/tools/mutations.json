@@ -5432,8 +5432,8 @@
    "id": "P350",
    "name": "a pending transmit report is retained by the device channels, not the streamer's positions (UR-28)",
    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-   "old": "self.unacked.push_back(PendingReport { target, joined: Vec::new(), channels: (0..self.channels.count() as usize).collect(), told: false, resumes_at: None, part });",
-   "new": "self.unacked.push_back(PendingReport { target, joined: Vec::new(), channels: self.channels.iter().map(|chan| chan as usize).collect(), told: false, resumes_at: None, part });",
+   "old": "self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: (0..self.channels.count() as usize).collect(), told: false, resumes_at: None, part });",
+   "new": "self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: self.channels.iter().map(|chan| chan as usize).collect(), told: false, resumes_at: None, part });",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "lib",
    "filter": "ur_28_a_report_is_correlated_by_its_position_in_the_streamer"
@@ -56285,5 +56285,75 @@
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "rp2b_s07z"
+  },
+  {
+    "id": "I151-1",
+    "name": "#151 (UR-28): join_burst keeps every join (no N cap)",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "            if pending.joined.len() < limit {",
+    "new": "            if true {",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "i151_an_on_time_chain_keeps_at_most_n_entries"
+  },
+  {
+    "id": "I151-2",
+    "name": "#151 (UR-28): join_burst keeps N + 1 joins (off-by-one cap)",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "pending.joined.len() < limit",
+    "new": "pending.joined.len() <= limit",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "i151_up_to_n_joins_are_named_and_one_more_is_counted"
+  },
+  {
+    "id": "I151-3",
+    "name": "#151 (UR-28): joins past N are not counted in tx_late_unnamed",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "                pending.unnamed += 1;",
+    "new": "                pending.unnamed += 0;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "i151_a_late_device_burst_names_its_head_and_the_first_n_joined_and_counts_the_rest"
+  },
+  {
+    "id": "I151-4",
+    "name": "#151 (UR-28): a late report counts no unnamed joins",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "self.core.stat(\"tx_late_unnamed\", reached.unnamed);",
+    "new": "self.core.stat(\"tx_late_unnamed\", 0);",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "i151_each_device_burst_keeps_its_own_n"
+  },
+  {
+    "id": "I151-5",
+    "name": "#151 (UR-28): join_burst uses 1 000 instead of the binding's record_rows_per_kind",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "let limit = lock(&self.core.rec).rows_per_kind;",
+    "new": "let limit = 1_000;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "i151_up_to_n_joins_are_named_and_one_more_is_counted"
+  },
+  {
+    "id": "I151-6",
+    "name": "#151 (UR-30): tx_late_unnamed is not present from the start",
+    "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+    "old": "            \"tx_late_unnamed\",\n",
+    "new": "",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "fake",
+    "filter": "ur_30_the_sections_are_written"
+  },
+  {
+    "id": "I151-7",
+    "name": "#151 (UR-28): Records::with_limit ignores the binding's record_rows_per_kind",
+    "file": "crates/ezsdr-radio-uhd/src/provider/core/records.rs",
+    "old": "            rows_per_kind,\n        }",
+    "new": "            rows_per_kind: DEFAULT_RECORD_ROWS,\n        }",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "fake",
+    "filter": "i151_a_late_device_burst_past_n_joined_names_the_first_n_and_counts_the_rest"
   }
 ]

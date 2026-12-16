@@ -144,8 +144,10 @@ pub(crate) enum TxCmd {
 struct PendingReport {
     /// The device burst's first Kernel burst: its first instant is the device burst's (UR-28).
     target: TimePoint,
-    /// The Kernel bursts that joined the device burst after the first, in send order.
+    /// The Kernel bursts that joined the device burst after the first, in send order: the first N (`record_rows_per_kind`, UR-28).
     joined: Vec<TimePoint>,
+    /// The Kernel bursts that joined past N: counted, not named (UR-28, `stats.tx_late_unnamed`).
+    unnamed: i64,
     channels: BTreeSet<usize>,
     /// The burst's `late_at_device` was emitted: one event per burst, whichever channel reports it first.
     told: bool,
@@ -169,6 +171,7 @@ enum Reach {
 /// and the resume point it carried.
 struct Reached {
     targets: Vec<TimePoint>,
+    unnamed: i64,
     start: i64,
     tell: bool,
     resumes_at: Option<i64>,
@@ -445,13 +448,18 @@ impl Tx {
         // channels the stream runs: a stream opened for `{1}` reports channel 0. The set is
         // never empty: a burst is booked only on a stream this Module opened, and a stream
         // with no channel is refused (UR-21).
-        self.unacked.push_back(PendingReport { target, joined: Vec::new(), channels: (0..self.channels.count() as usize).collect(), told: false, resumes_at: None, part });
+        self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: (0..self.channels.count() as usize).collect(), told: false, resumes_at: None, part });
     }
 
     /// A Kernel burst whose first send continues the open device burst: the last correlation is that device burst's (UR-28).
     fn join_burst(&mut self, target: TimePoint) {
+        let limit = lock(&self.core.rec).rows_per_kind;
         if let Some(pending) = self.unacked.back_mut() {
-            pending.joined.push(target);
+            if pending.joined.len() < limit {
+                pending.joined.push(target);
+            } else {
+                pending.unnamed += 1;
+            }
             // A Kernel burst that joins is booked: the device burst's end is its end too (UR-30).
             pending.part = false;
         }
@@ -484,6 +492,7 @@ impl Tx {
                 let tell = !std::mem::replace(&mut pending.told, true) && reach == Reach::Late;
                 reached.push(Reached {
                     targets: std::iter::once(pending.target).chain(pending.joined.iter().copied()).collect(),
+                    unnamed: pending.unnamed,
                     start: starts.expect("a reached burst has a start"),
                     tell,
                     resumes_at: pending.resumes_at.take(),
@@ -1665,6 +1674,7 @@ impl Tx {
                     for target in reached.targets {
                         self.time_error_resuming(TimeErrorOutcome::LateAtDevice, Duration::new(ClockDomainId::HOST_MONOTONIC, late_by_ns), target, resumes_at);
                     }
+                    self.core.stat("tx_late_unnamed", reached.unnamed);
                 }
                 if dropped == Dropped::Ended {
                     self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the device dropped the burst late; burst not resumed" }));

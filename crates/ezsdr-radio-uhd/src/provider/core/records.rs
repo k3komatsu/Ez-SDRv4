@@ -81,6 +81,8 @@ pub(crate) struct Records {
     /// One row per segment of a stream, kinds `rx:s<k>` and `tx:s<k>` (RM-43, UR-30): written when a prune hands the segment back and for the rest at the stop.
     pub segments: Bounded,
     pub stats: BTreeMap<&'static str, i64>,
+    /// N, the binding's `record_rows_per_kind` (UR-5): also the most Kernel bursts one device burst names past its first (UR-28).
+    pub rows_per_kind: usize,
 }
 
 impl Default for Records {
@@ -106,6 +108,7 @@ impl Records {
             "tx_errors",
             "tx_resumes",
             "tx_gap_samples",
+            "tx_late_unnamed",
             // The outcome counters of what a bounded row alone told start at 0 too (UR-30, owner 2026-12-12).
             "tx_switches_applied",
             "tx_switches_cancelled",
@@ -131,6 +134,7 @@ impl Records {
             timing: Bounded::new(rows_per_kind),
             segments: Bounded::new(rows_per_kind),
             stats,
+            rows_per_kind,
         }
     }
 

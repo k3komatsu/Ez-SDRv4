@@ -377,3 +377,87 @@ fn mt3_the_fake_drops_a_late_joined_device_burst_whole_and_both_bursts_are_named
     assert!(rig.device.transmitted(rig.clock.instant(20_000), 3_000).iter().all(Option::is_none), "{:?}", rig.device.calls());
     assert_eq!(async_codes(&rig.core, "BurstAck"), 0);
 }
+
+/// #151 (UR-28): a unit owner whose record bound is `n`, with a device burst at 10 000 that `joins` Kernel bursts joined (at 11 000, 12 000, ...).
+fn joined_unit(channels: u32, n: usize, joins: i64) -> (Tx, Clock, Arc<EventCollector>, Arc<Core>) {
+    let (mut tx, clock, events, _to_tx, core) = unit(channels);
+    *lock(&core.rec) = crate::provider::core::Records::with_limit(n);
+    tx.remember_burst(TimePoint::new(clock.domain, 10_000));
+    for j in 1..=joins {
+        tx.join_burst(TimePoint::new(clock.domain, 10_000 + 1_000 * j));
+    }
+    (tx, clock, events, core)
+}
+
+fn unnamed_stat(core: &Core) -> i64 {
+    lock(&core.rec).stats.get("tx_late_unnamed").copied().expect("tx_late_unnamed is in stats from the start")
+}
+
+#[test]
+fn i151_a_late_device_burst_names_its_head_and_the_first_n_joined_and_counts_the_rest() {
+    // UR-28 (#151, owner 2026-12-16): N = 2. Five Kernel bursts join the device burst: the first two are kept, and a late report names the head and
+    // those two, each from the device burst's start, and adds the other three to `stats.tx_late_unnamed`. A second channel's report adds nothing.
+    let (mut tx, clock, events, core) = joined_unit(2, 2, 5);
+    assert_eq!(unnamed_stat(&core), 0, "present from the start at 0");
+    assert_eq!(tx.unacked.iter().map(|pending| pending.joined.len()).collect::<Vec<_>>(), [2], "only the first N joins are kept");
+    report(&mut tx, TxCode::TimeError, &clock, 10_500, 0);
+    assert_eq!(told(&events), [(10_000, 500_000), (11_000, 500_000), (12_000, 500_000)]);
+    assert_eq!(unnamed_stat(&core), 3);
+    report(&mut tx, TxCode::TimeError, &clock, 10_600, 1);
+    assert!(told(&events).is_empty(), "told once per device burst");
+    assert_eq!(unnamed_stat(&core), 3, "counted once per device burst, not per channel");
+    assert!(tx.unacked.is_empty());
+}
+
+#[test]
+fn i151_up_to_n_joins_are_named_and_one_more_is_counted() {
+    // UR-28 (#151): k <= N joins are all named, as before the bound; k = N + 1 leaves exactly one unnamed.
+    for (joins, named, unnamed) in [(0, 1, 0), (1, 2, 0), (2, 3, 0), (3, 3, 1)] {
+        let (mut tx, clock, events, core) = joined_unit(1, 2, joins);
+        report(&mut tx, TxCode::TimeError, &clock, 10_500, 0);
+        assert_eq!(told(&events).len(), named, "{joins} joins");
+        assert_eq!(unnamed_stat(&core), unnamed, "{joins} joins");
+    }
+}
+
+#[test]
+fn i151_a_device_burst_that_underflowed_or_was_acknowledged_counts_nothing() {
+    // UR-28 (#151): an Underflow retires the device burst silently and an Ack retires it played: neither names nor counts its joins past N, and a later
+    // TimeError finds nothing to name.
+    for code in [TxCode::Underflow, TxCode::BurstAck] {
+        let (mut tx, clock, events, core) = joined_unit(1, 2, 5);
+        report(&mut tx, code, &clock, 20_000, 0);
+        report(&mut tx, TxCode::TimeError, &clock, 20_100, 0);
+        assert!(told(&events).is_empty(), "{code:?}");
+        assert_eq!(unnamed_stat(&core), 0, "{code:?}");
+        assert!(tx.unacked.is_empty(), "{code:?}");
+    }
+}
+
+#[test]
+fn i151_each_device_burst_keeps_its_own_n() {
+    // UR-28 (#151): the bound is per device burst: a second device burst's joins start from zero, and one report reaching both counts each one's rest.
+    let (mut tx, clock, events, core) = joined_unit(1, 1, 3);
+    tx.remember_burst(TimePoint::new(clock.domain, 50_000));
+    for j in 1..=2 {
+        tx.join_burst(TimePoint::new(clock.domain, 50_000 + 1_000 * j));
+    }
+    assert_eq!(tx.unacked.iter().map(|pending| pending.joined.len()).collect::<Vec<_>>(), [1, 1]);
+    report(&mut tx, TxCode::TimeError, &clock, 60_000, 0);
+    assert_eq!(told(&events).iter().map(|(k, _)| *k).collect::<Vec<_>>(), [10_000, 11_000, 50_000, 51_000]);
+    assert_eq!(unnamed_stat(&core), 2 + 1);
+}
+
+#[test]
+fn i151_an_on_time_chain_keeps_at_most_n_entries() {
+    // #151 (mech:per-run-list-unbounded): an on-time chain no report reads keeps at most N joined entries however long it runs; at the default N
+    // (1 000, the rig's binding) too.
+    let (tx, _clock, _events, _core) = joined_unit(1, 1, 100_000);
+    assert_eq!(tx.unacked.iter().map(|pending| pending.joined.len()).collect::<Vec<_>>(), [1]);
+    let (mut tx, clock, _events, _to_tx, _core) = unit(1);
+    tx.remember_burst(TimePoint::new(clock.domain, 10_000));
+    for j in 1..=1_001 {
+        tx.join_burst(TimePoint::new(clock.domain, 10_000 + j));
+    }
+    assert_eq!(tx.unacked.iter().map(|pending| pending.joined.len()).collect::<Vec<_>>(), [1_000]);
+}
