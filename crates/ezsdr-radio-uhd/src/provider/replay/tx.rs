@@ -636,7 +636,7 @@ impl ReplayTx {
     fn upload(&mut self) -> Result<bool, DeviceError> {
         let call = ReplayCall::new(&self.core, self.device);
         let Some(active) = self.active.as_mut() else { return Ok(false) };
-        if !lock(&self.core.streams).replay.is_head(self.device, active.order) {
+        if !lock(&self.core.streams).replay.is_head(self.device, active.order, self.core.now()) {
             return Ok(false);
         }
         let now = match call.now() {
@@ -739,35 +739,29 @@ impl ReplayTx {
     }
 
     fn cancel_in(&mut self, streams: Option<Locked<'_, Streams>>) -> Result<(), DeviceError> {
-        let Some((active, freed)) = self.leave_ledger(streams) else { return Ok(()) };
+        let Some(active) = self.leave_ledger(streams) else { return Ok(()) };
         self.cancelled_rows(Cause::Cancelled);
-        self.restart_ports(active, freed)
+        self.restart_ports(active)
     }
 
-    /// The booking leaves the owner, the ledger and (when no tombstone holds the link) the queue, in one section of the streams lock: the caller's, when it checked for a halt or a loss in it. Returns the
-    /// booking and its tombstone for `restart_ports`.
-    fn leave_ledger(&mut self, streams: Option<Locked<'_, Streams>>) -> Option<(Active, Option<(u64, i64)>)> {
+    /// The booking leaves the owner, the ledger and the queue, which holds the link until the tombstone's instant (RM-40), in one section of the streams lock: the caller's, when it checked for a halt or a
+    /// loss in it. Returns the booking for `restart_ports`.
+    fn leave_ledger(&mut self, streams: Option<Locked<'_, Streams>>) -> Option<Active> {
         let active = self.active.take()?;
         self.phase = Phase::Idle;
         let mut streams = streams.unwrap_or_else(|| lock(&self.core.streams));
         self.give_back_in(&mut streams, active.order, active.held.k, None);
-        // The link is the next upload's from the instant the shared rule frees it (RM-40); a drain that runs past it keeps its port, not the link.
-        let freed = streams.replay.freed_at(self.device, active.order).map(|at| (active.order, at));
-        // No tombstone: its instant has passed (a later booking pruned it) or the Stop counted the booking as issued, so the link is free now.
-        if freed.is_none() {
-            streams.replay.done(self.device, active.order);
-        }
-        Some((active, freed))
+        streams.replay.done(self.device, active.order);
+        Some(active)
     }
 
     /// Each begun record of a booking given up is restarted (no call after a loss).
-    fn restart_ports(&mut self, active: Active, freed: Option<(u64, i64)>) -> Result<(), DeviceError> {
+    fn restart_ports(&mut self, active: Active) -> Result<(), DeviceError> {
         // An upload whose memory reported full has all its samples in it; any other that sent something may still have samples on the block's input (UR-13d).
         let held = active.landed;
         // The port whose send is unknown is marked unusable first: the drains of the others, which can take a bound each, then run with the radio already refusing.
         let mut order: Vec<usize> = (0..self.ports.len()).collect();
         order.sort_by_key(|&i| active.unknown_send != Some(i));
-        let mut lost = None;
         for i in order {
             if !active.recorded[i] {
                 continue;
@@ -776,32 +770,26 @@ impl ReplayTx {
             let result = if !held && active.unknown_send == Some(i) {
                 self.set_unclear(port, active.cursor[i] * 4, "the send failed after it may have reached the device")
             } else if !held && active.cursor[i] > 0 {
-                self.land_input(port, active.cursor[i] * 4, freed)
+                self.land_input(port, active.cursor[i] * 4)
             } else {
                 ReplayCall::new(&self.core, self.device).restart(port)
             };
             match result {
-                // A loss ends the owner's calls: the other ports get none, and the booking still leaves the queue.
-                Err(error) if error.lost => {
-                    lost = Some(error);
-                    break;
-                }
+                // A loss ends the owner's calls: the other ports get none (the booking left the queue in `leave_ledger`).
+                Err(error) if error.lost => return Err(error),
                 Err(error) => self.core.reject_note(json!({ "what": "replay_restart", "port": port, "error": error.message })),
                 Ok(()) => {}
             }
         }
-        // Free at the latest after the restarts.
-        self.leave_queue(Some(active.order));
-        lost.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// A cancelled upload's record, restarted only once every sample it was handed has landed (UR-13d, UR-28b): a restart resets the address and counters but keeps what is still queued on the block's
     /// input, which would land in the next waveform's record. The fullness counts the words written to the memory, the block stalls rather than drops, and a sent chunk lands within one chunk's link time (VERIFIED
     /// `axis_replay.v:626,693,755`; the transport's bound is INFERRED), so a fullness of `sent` bytes proves nothing of this record is left on the input. A fullness that does not get there within `C` plus one chunk's
-    /// link time, or a device read that fails on the way, leaves the input unproven: the port is unusable (`set_unclear`). The link goes to the next upload at `freed`, the instant the shared rule frees it, drain or not.
-    fn land_input(&mut self, port: usize, sent: u64, freed: Option<(u64, i64)>) -> Result<(), DeviceError> {
-        let (core, device) = (self.core.clone(), self.device);
-        let call = ReplayCall::new(&core, device);
+    /// link time, or a device read that fails on the way, leaves the input unproven: the port is unusable (`set_unclear`). The link queue, not the drain, passes the link on at `freed`.
+    fn land_input(&mut self, port: usize, sent: u64) -> Result<(), DeviceError> {
+        let call = ReplayCall::new(&self.core, self.device);
         let host = self.core.device.host();
         let bound = self.core.ticks(super::declared_upload_ns(&self.terms, replay::UPLOAD_CHUNK_BYTES));
         let drained = (|| -> Result<bool, DeviceError> {
@@ -812,9 +800,6 @@ impl ReplayTx {
                     return Ok(true);
                 }
                 let now = call.now()?;
-                if let Some((order, _)) = freed.filter(|&(_, at)| now >= at) {
-                    lock(&core.streams).replay.done(device, order);
-                }
                 if now >= until {
                     return Ok(false);
                 }
@@ -939,9 +924,9 @@ impl ReplayTx {
             self.time_error_at(target, outcome, late_by);
         }
         self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-21: the late policy dropped the burst" }));
-        if let Some((active, freed)) = left {
+        if let Some(active) = left {
             self.cancelled_rows(Cause::Cancelled);
-            self.restart_ports(active, freed)?;
+            self.restart_ports(active)?;
         }
         Ok(true)
     }

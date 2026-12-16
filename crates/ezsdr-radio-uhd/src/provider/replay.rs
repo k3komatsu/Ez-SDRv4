@@ -45,9 +45,9 @@ impl Admission {
         self.link.entry(device).or_default().register(order);
     }
 
-    /// Whether `order` is the head of device `device`'s link queue: the one booking that may send a chunk.
-    pub fn is_head(&self, device: usize, order: u64) -> bool {
-        self.link.get(&device).is_some_and(|queue| queue.is_head(order))
+    /// Whether `order` is the head of device `device`'s link queue at root tick `now`: the one booking that may send a chunk.
+    pub fn is_head(&self, device: usize, order: u64, now: i64) -> bool {
+        self.link.get(&device).is_some_and(|queue| queue.is_head(order, now))
     }
 
     /// Whether `order` is in device `device`'s link queue, head or not (a test reads it).
@@ -56,10 +56,11 @@ impl Admission {
         self.link.get(&device).is_some_and(|queue| queue.contains(order))
     }
 
-    /// Booking `order` leaves device `device`'s link queue (uploaded, cancelled or refused).
+    /// Booking `order` leaves device `device`'s link queue (uploaded, cancelled or refused); a head that leaves with a tombstone holds the link until its instant (RM-40).
     pub fn done(&mut self, device: usize, order: u64) {
+        let freed = self.freed_at(device, order);
         if let Some(queue) = self.link.get_mut(&device) {
-            queue.done(order);
+            queue.done(order, freed);
         }
     }
 

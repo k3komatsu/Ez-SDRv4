@@ -50311,8 +50311,8 @@
   "id": "RP2B-109",
   "name": "8c-2b-3a: the link queue ignores booking order",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
-  "old": "self.pending.first() == Some(&order)",
-  "new": "self.pending.contains(&order)",
+  "old": "self.pending.first() == Some(&order) && self.held_until",
+  "new": "self.pending.contains(&order) && self.held_until",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_s13c"
@@ -50591,8 +50591,8 @@
   "id": "RP2B-138",
   "name": "8c-2b-3a: a cancelled upload keeps its place in the link queue",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.leave_queue(Some(active.order)); lost.map_or(Ok(()), Err)",
-  "new": "(); lost.map_or(Ok(()), Err)",
+  "old": "streams.replay.done(self.device, active.order);\n        Some(active)",
+  "new": "Some(active)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_s07a"
@@ -51893,7 +51893,7 @@
   "id": "RP2B-272",
   "name": "8c-2b Sol 1 (d): a cancelled upload's record is restarted at once, without waiting for the samples it was handed to land",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.land_input(port, active.cursor[i] * 4, freed)",
+  "old": "self.land_input(port, active.cursor[i] * 4)",
   "new": "ReplayCall::new(&self.core, self.device).restart(port)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -52103,16 +52103,6 @@
   "filter": "rp2b_s07p"
  },
  {
-  "id": "RP2B-294",
-  "name": "8c-2b fix 2 (Opus m2): the owner keeps the link until its drain is over, past the instant the rule frees it",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "if let Some((order, _)) = freed.filter(|&(_, at)| now >= at) {",
-  "new": "if let Some((order, _)) = freed.filter(|&(_, at)| now >= at && false) {",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "rp2b_s07l"
- },
- {
   "id": "RP2B-295",
   "name": "8c-2b fix 2 (Neon minor): an upload whose memory reported full is drained when its completion time cannot be read",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
@@ -52161,16 +52151,6 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_s07k"
- },
- {
-  "id": "RP2B-301",
-  "name": "8c-2b fix 3 (Neon M1): the owner holds the link through the drain when the cancelled booking left no instant to wait for",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "if freed.is_none() { streams.replay.done(self.device, active.order); }",
-  "new": "if false { streams.replay.done(self.device, active.order); }",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "rp2b_s07m"
  },
  {
   "id": "RP2B-302",
@@ -54127,16 +54107,6 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "i148_r4_a_pending_booking"
- },
- {
-  "id": "I148-13",
-  "name": "UR-26: a rollback whose restart answers lost returns before the booking leaves the link queue",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "lost = Some(error); break;",
-  "new": "return Err(error);",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "i148_r7_a_stop_read"
  },
  {
   "id": "I148-14",
@@ -56225,5 +56195,95 @@
     "test_bin": "lib",
     "filter": "uhd_open_carries_the_make_s_class_and_frees_nothing",
     "features": ["uhd"]
+  },
+  {
+    "id": "I158-1",
+    "name": "#158 (RM-40): a cancelled head's tombstone does not hold the link",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+    "old": "self.held_until = Some(self.held_until.map_or(at, |prev| prev.max(at)));",
+    "new": "let _ = at;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07q"
+  },
+  {
+    "id": "I158-2",
+    "name": "#158 (RM-40): the link queue ignores the held_until instant",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+    "old": "self.pending.first() == Some(&order) && self.held_until.is_none_or(|at| now >= at)",
+    "new": "self.pending.first() == Some(&order)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07r"
+  },
+  {
+    "id": "I158-3",
+    "name": "#158 (RM-40): a tombstone of a booking that already left the queue holds the link",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+    "old": "freed.filter(|_| self.pending.first() == Some(&order))",
+    "new": "freed",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07v"
+  },
+  {
+    "id": "I158-4",
+    "name": "#158 (RM-40): upload checks the head 100 us late",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+    "old": "replay.is_head(self.device, active.order, self.core.now())",
+    "new": "replay.is_head(self.device, active.order, self.core.now() + self.core.ticks(100_000))",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07q"
+  },
+  {
+    "id": "I158-5",
+    "name": "#158 (RM-40): a cancelled list booking leaves the queue without its tombstone",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay.rs",
+    "old": "let freed = self.freed_at(device, order);",
+    "new": "let freed: Option<i64> = None;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07u"
+  },
+  {
+    "id": "I158-6",
+    "name": "#158 (RM-40): leave_ledger does not remove the booking from the link queue",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+    "old": "streams.replay.done(self.device, active.order);\n        Some(active)",
+    "new": "Some(active)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07m"
+  },
+  {
+    "id": "I158-7",
+    "name": "#158 (RM-40): the hold ends one tick after the tombstone's instant",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+    "old": "is_none_or(|at| now >= at)",
+    "new": "is_none_or(|at| now > at)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07y"
+  },
+  {
+    "id": "I158-8",
+    "name": "#158 (RM-40): the hold ends one tick before the tombstone's instant",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+    "old": "is_none_or(|at| now >= at)",
+    "new": "is_none_or(|at| now >= at - 1)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07y"
+  },
+  {
+    "id": "I158-9",
+    "name": "#158 (RM-40): an earlier tombstone shortens the head's hold (Neon M1)",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+    "old": "prev.max(at)",
+    "new": "at",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s07z"
   }
 ]

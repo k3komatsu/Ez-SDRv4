@@ -23,6 +23,8 @@ pub(crate) struct Stashed {
 #[derive(Default)]
 pub(crate) struct LinkQueue {
     pending: BTreeSet<u64>,
+    /// The instant (root ticks) a cancelled head that left the queue holds the link until (RM-40); the latest hold of a head that left, never moved backwards.
+    held_until: Option<i64>,
 }
 
 impl LinkQueue {
@@ -30,11 +32,16 @@ impl LinkQueue {
         self.pending.insert(order);
     }
 
-    pub fn is_head(&self, order: u64) -> bool {
-        self.pending.first() == Some(&order)
+    /// Whether `order` is the head and may send a chunk at `now` (root ticks): a cancelled head holds the link until its tombstone's instant.
+    pub fn is_head(&self, order: u64, now: i64) -> bool {
+        self.pending.first() == Some(&order) && self.held_until.is_none_or(|at| now >= at)
     }
 
-    pub fn done(&mut self, order: u64) {
+    /// `order` leaves the queue; a head that leaves with a tombstone's instant holds the link until it, and an earlier tombstone never shortens the hold.
+    pub fn done(&mut self, order: u64, freed: Option<i64>) {
+        if let Some(at) = freed.filter(|_| self.pending.first() == Some(&order)) {
+            self.held_until = Some(self.held_until.map_or(at, |prev| prev.max(at)));
+        }
         self.pending.remove(&order);
     }
 

@@ -675,7 +675,7 @@ fn rp2b_s07j_a_failed_send_that_reached_the_device_makes_the_port_unusable_but_a
             o.pass_all();
             o.advance_ns(100_000);
         }
-        for _ in 0..8 {
+        for _ in 0..40 {
             o.pass_all();
             o.advance_ns(100_000);
         }
@@ -726,11 +726,13 @@ fn rp2b_s07k_a_cancel_with_nothing_behind_it_still_holds_the_link_for_one_chunk(
 }
 
 /// Records, at every `replay_fullness` call from now on, the first device tick at which booking `order` is the head of device 0's link queue.
+/// It compares device ticks with `held_until` (the authority's root ticks): equal here because the test authority follows the device.
 fn watch_head(spy: &Arc<ReplaySpy>, core: &Arc<Core>, order: u64, seen: &Arc<std::sync::Mutex<Option<i64>>>) {
     let (again, core, seen) = (spy.clone(), core.clone(), seen.clone());
     spy.on_call("replay_fullness", move || {
-        if lock(&core.streams).replay.is_head(0, order) {
-            lock(&seen).get_or_insert(super::call::ReplayCall::new(&core, 0).now().unwrap());
+        let now = super::call::ReplayCall::new(&core, 0).now().unwrap();
+        if lock(&core.streams).replay.is_head(0, order, now) {
+            lock(&seen).get_or_insert(now);
         }
         watch_head(&again, &core, order, &seen);
     });
@@ -753,7 +755,7 @@ fn rp2b_s07l_the_link_goes_to_the_next_upload_when_the_rule_frees_it_while_the_d
     }
     assert_eq!(o.lines("replay_send").len(), sends + 1, "A's chunk is on the device's input");
     let b = lock(&o.core.streams).replay.uploads_of(0)[1].order;
-    assert!(!lock(&o.core.streams).replay.is_head(0, b), "B waits behind A");
+    assert!(!lock(&o.core.streams).replay.is_head(0, b, o.core.now()), "B waits behind A");
     let seen = Arc::new(std::sync::Mutex::new(None));
     watch_head(&o.spy, &o.core, b, &seen);
     let cancelled = super::call::ReplayCall::new(&o.core, 0).now().unwrap();
@@ -898,6 +900,249 @@ fn rp2b_s07p_a_port_made_unusable_by_an_upload_refuses_the_radio_at_booking_and_
     }
     assert!(o.rejected_rows()[before..].iter().any(|row| row["reason"] == text), "{:?}", o.rejected_rows());
     let _ = o.fake.take_replay_unconfirmed();
+}
+
+/// #158: the device tick of stream 1's first `replay_record port=1`, passing only stream 1's owner, the clock 50 us on after each pass (`Own::lines` matches the first word only).
+fn s07_b_first_record(o: &mut Own) -> i64 {
+    let records = |o: &Own| o.spy.log().iter().filter(|line| line.starts_with("replay_record port=1")).count();
+    for _ in 0..200 {
+        let before = records(o);
+        o.owners[1].pass();
+        if records(o) > before {
+            return o.dev();
+        }
+        o.advance_ns(50_000);
+    }
+    panic!("B never began its record: {:?}", o.spy.log());
+}
+
+/// #158: A (stream 0) and B (stream 1) booked, B begun and waiting behind A on the device link; returns A's order.
+fn s07_a_then_b(config: FakeConfig) -> (Own, u64) {
+    let mut o = own(config, &[1, 1], &[1_000, LEN]);
+    o.book(1, 0, 1_000, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    o.book(2, 1, 1_000, ahead(&o, 1, 10_000), LatePolicy::DropAndFlag);
+    o.owners[1].pass();
+    assert_eq!(o.phase(1), Phase::Uploading, "B is begun");
+    let a = lock(&o.core.streams).replay.uploads_of(0)[0].order;
+    (o, a)
+}
+
+/// #158: B's first record is at the first 50 us step at or after `freed`, not before it and not a step later.
+fn assert_b_at_freed(o: &mut Own, freed: i64, what: &str) {
+    let first = s07_b_first_record(o);
+    assert!(first >= freed, "{what}: B began at {first}, before the link was freed at {freed}");
+    assert!(first < freed + o.core.ticks(50_000), "{what}: B began at {first}, later than one step after {freed}");
+}
+
+#[test]
+fn rp2b_s07q_a_drain_that_ends_early_still_holds_the_link_until_the_rule_frees_it() {
+    // UR-28b, RM-40, #158 (path 1): A's record is cancelled with one chunk on the input and its drain ends at once; A's owner returns before the hold, and B (behind A on the
+    // device link) does not begin its record before `freed`, nor later than one test step after it.
+    let (mut o, a) = s07_a_then_b(small(380_000_000));
+    let sends = o.lines("replay_send").len();
+    for _ in 0..40 {
+        if o.lines("replay_send").len() == sends {
+            o.owners[0].pass();
+            o.advance_ns(100_000);
+        }
+    }
+    assert_eq!(o.lines("replay_send").len(), sends + 1, "A's chunk is on the device's input");
+    o.stop(3, 0);
+    let freed = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Idle);
+    assert!(o.dev() < freed, "A's owner returned before the hold ended");
+    assert_b_at_freed(&mut o, freed, "early drain");
+}
+
+#[test]
+fn rp2b_s07r_a_cancel_before_any_record_holds_the_link_until_the_rule_frees_it() {
+    // UR-28b, RM-40, #158 (path 2): A's owner begins its booking but records nothing (only arm's zero region is recorded); a Stop then cancels A, and B waits for `freed`.
+    let (mut o, a) = s07_a_then_b(small(380_000_000));
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Uploading);
+    assert_eq!(o.spy.log().iter().filter(|line| line.starts_with("replay_record port=0")).count(), 1, "A has not recorded yet: {:?}", o.spy.log());
+    o.stop(3, 0);
+    let freed = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Idle);
+    assert_b_at_freed(&mut o, freed, "no record");
+}
+
+#[test]
+fn rp2b_s07s_a_send_that_may_have_reached_the_device_holds_the_link_until_the_rule_frees_it() {
+    // UR-28b, RM-40, UR-39, #158 (path 3): A's first send fails after its call may have reached the device, so the port is unusable at once with no drain; B still waits for `freed`.
+    let (mut o, a) = s07_a_then_b(small(380_000_000));
+    o.spy.fail_after("replay_send", 0);
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Uploading, "A is begun");
+    for _ in 0..8 {
+        o.owners[0].pass();
+        if o.phase(0) == Phase::Idle {
+            break;
+        }
+        o.advance_ns(100_000);
+    }
+    assert_eq!(o.phase(0), Phase::Idle);
+    assert_eq!(o.owners[0].ports()[0].state, PortState::Unusable, "the failed send leaves the port unusable");
+    let freed = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    assert!(freed > o.dev(), "the hold is still ahead: freed {freed}, device {}", o.dev());
+    assert_b_at_freed(&mut o, freed, "unknown send");
+    let _ = o.fake.take_replay_unconfirmed();
+}
+
+#[test]
+fn rp2b_s07t_an_upload_refused_after_it_landed_holds_the_link_until_the_rule_frees_it() {
+    // UR-28b, RM-40, #158 (path 4): A's memory reads full but the finish time read fails (rp2b_u06c's shape); the upload is refused with the port usable (plain restart), and B waits for `freed`.
+    let (mut o, a) = s07_a_then_b(small(380_000_000));
+    o.spy.short_fullness(4);
+    for _ in 0..4 {
+        o.owners[0].pass();
+    }
+    let spy = o.spy.clone();
+    o.spy.on_call("replay_fullness", move || {
+        spy.short_fullness(0);
+        spy.fail_after("time_now", 0);
+    });
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Idle, "refused, not held");
+    assert_eq!(o.owners[0].ports()[0].state, PortState::Idle, "landed: plain restart");
+    let freed = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    assert!(freed > o.dev(), "the hold is still ahead: freed {freed}, device {}", o.dev());
+    assert_b_at_freed(&mut o, freed, "landed then refused");
+}
+
+#[test]
+fn rp2b_s07u_a_booking_cancelled_before_its_owner_began_it_holds_the_link_until_the_rule_frees_it() {
+    // UR-28b, RM-40, #158 (path 6): A is still in its stream's list (never begun, head of the link queue since admission) when a Stop cancels it; B waits for `freed`.
+    let (mut o, a) = s07_a_then_b(small(380_000_000));
+    o.owners[1].pass();
+    assert!(o.spy.log().iter().all(|line| !line.starts_with("replay_record port=1")), "B waits behind A: {:?}", o.spy.log());
+    o.stop(3, 0);
+    let freed = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Idle);
+    assert_b_at_freed(&mut o, freed, "cancelled in the list");
+}
+
+#[test]
+fn rp2b_s07v_a_cancel_of_an_uploaded_booking_does_not_pause_the_next_upload() {
+    // UR-28b, RM-40, #158 (S7): A left the link queue at its upload's end (`Held`); a Stop of A later leaves a live tombstone but holds nothing, so B's next chunk goes at once.
+    let mut o = own(small(380_000_000), &[1, 1], &[LEN, 200_000]);
+    o.book(1, 0, LEN, ahead(&o, 0, 30_000), LatePolicy::DropAndFlag);
+    let mut guard = 0;
+    while o.phase(0) != Phase::Held && guard < 60 {
+        o.owners[0].pass();
+        o.advance_ns(100_000);
+        guard += 1;
+    }
+    assert_eq!(o.phase(0), Phase::Held, "A's upload is through");
+    let a = lock(&o.core.streams).replay.uploads_of(0)[0].order;
+    o.book(2, 1, 200_000, ahead(&o, 1, 30_000), LatePolicy::DropAndFlag);
+    let sends = |o: &Own| o.spy.log().iter().filter(|line| line.starts_with("replay_send port=1")).count();
+    for _ in 0..20 {
+        if sends(&o) == 1 {
+            break;
+        }
+        o.owners[1].pass();
+        o.advance_ns(100_000);
+    }
+    assert_eq!(sends(&o), 1, "B is uploading");
+    o.stop(3, 0);
+    assert!(lock(&o.core.streams).replay.freed_at(0, a).is_some_and(|at| at > o.core.now()), "A's tombstone is live");
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Idle);
+    o.owners[1].pass();
+    assert_eq!(sends(&o), 2, "B's next chunk at once");
+}
+
+/// Guard (no row kills it): a loss during the hold is not delayed by the hold.
+#[test]
+fn rp2b_s07w_a_loss_during_the_hold_ends_the_waiting_upload_at_once() {
+    // UR-28b, UR-29, #158 (S8): the device is lost while A's cancelled head holds the link; B's owner enters Lost in its next pass, with no device call and no record.
+    let (mut o, a) = s07_a_then_b(small(380_000_000));
+    o.owners[0].pass();
+    o.stop(3, 0);
+    let freed = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    o.owners[0].pass();
+    lose(&o);
+    let before = o.dev();
+    o.owners[1].pass();
+    assert_eq!(o.phase(1), Phase::Lost);
+    assert_eq!(o.dev(), before, "no device-time wait");
+    assert!(o.dev() < freed, "the hold had not passed");
+    assert!(o.spy.log().iter().all(|line| !line.starts_with("replay_record port=1")), "B began no record: {:?}", o.spy.log());
+}
+
+/// Guard: a Provider stop during the hold is not delayed by the hold.
+#[test]
+fn rp2b_s07x_a_provider_stop_during_the_hold_is_not_delayed() {
+    // UR-28b, UR-26, #158 (S9): a Provider::stop cancels stream 1's begun booking during A's hold and shuts its owner down within the hold, with no wait for `freed`.
+    let (mut o, a) = s07_a_then_b(small(380_000_000));
+    o.owners[0].pass();
+    o.stop(3, 0);
+    let freed = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    o.owners[0].pass();
+    let before = o.dev();
+    let hold = super::chunk_hold(&o.core, &o.core.description.replay.unwrap());
+    lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 1)).book.list.halt(ezsdr_radio::CancelReason::ProviderStop);
+    o.owners.remove(1).shutdown();
+    assert!(o.dev() - before < hold, "the shutdown did not wait for the hold");
+    assert!(before < freed, "the hold was still ahead");
+}
+
+#[test]
+fn rp2b_s07y_the_hold_ends_exactly_at_the_tombstone_instant() {
+    // UR-28b, RM-40, #158 (boundary): after the cancelled head leaves, the next upload is not the head one tick before its tombstone's instant, and is the head at it.
+    let (mut o, a) = s07_a_then_b(small(380_000_000));
+    let b = lock(&o.core.streams).replay.uploads_of(0)[1].order;
+    o.owners[0].pass();
+    o.stop(3, 0);
+    let freed = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    o.owners[0].pass();
+    let streams = lock(&o.core.streams);
+    assert!(!streams.replay.in_link(0, a), "A left the link queue");
+    assert!(!streams.replay.is_head(0, b, freed - 1), "B is not the head one tick before freed");
+    assert!(streams.replay.is_head(0, b, freed), "B is the head at freed");
+}
+
+#[test]
+fn rp2b_s07z_an_earlier_tombstone_never_shortens_the_hold() {
+    // UR-28b, RM-40, #158 (Neon M1): Stop B at t1, Stop A (the head) at t2 within B's hold, then book C. A leaves first and holds the link to freed(A); B's owner next leaves B (now head) with the
+    // earlier freed(B), which must not shorten the hold: C begins no record before freed(A), and begins one at it.
+    let mut o = own(small(380_000_000), &[1, 1], &[1_000, LEN]);
+    o.book(1, 0, 1_000, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    o.book(2, 1, 1_000, ahead(&o, 1, 10_000), LatePolicy::DropAndFlag);
+    o.owners[0].pass();
+    assert_eq!(o.phase(0), Phase::Uploading, "A is begun at the head");
+    let (a, b) = {
+        let streams = lock(&o.core.streams);
+        let up = streams.replay.uploads_of(0);
+        (up[0].order, up[1].order)
+    };
+    o.stop(3, 1);
+    let freed_b = lock(&o.core.streams).replay.freed_at(0, b).expect("B's tombstone");
+    let t1 = o.core.now();
+    o.advance_ns(100_000);
+    o.stop(4, 0);
+    let t2 = o.core.now();
+    let freed_a = lock(&o.core.streams).replay.freed_at(0, a).expect("A's tombstone");
+    assert!(t1 < t2 && t2 - t1 < freed_b - t1 && freed_b < freed_a, "the two Stops lie within one hold: t1 {t1}, t2 {t2}, freed B {freed_b}, freed A {freed_a}");
+    o.book(5, 0, 1_000, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+    let records = |o: &Own| o.spy.log().iter().filter(|line| line.starts_with("replay_record port=0")).count();
+    let before = records(&o);
+    o.owners[0].pass();
+    assert_eq!(lock(&o.core.streams).replay.freed_at(0, a), Some(freed_a), "A's tombstone survives its owner's pass");
+    o.owners[1].pass();
+    assert_eq!(lock(&o.core.streams).replay.freed_at(0, b), Some(freed_b), "B's tombstone survives its owner's pass");
+    let mid = freed_b + o.core.ticks(50_000);
+    assert!(mid < freed_a, "the probe is inside A's hold: mid {mid}, freed A {freed_a}");
+    o.advance_to(mid);
+    o.owners[0].pass();
+    assert_eq!(records(&o), before, "C began its record before A's hold ends at {freed_a}");
+    o.advance_to(freed_a);
+    o.owners[0].pass();
+    assert_eq!(records(&o), before + 1, "C begins its record at A's hold end");
 }
 
 #[test]
@@ -4470,7 +4715,7 @@ fn rp2b_b2_h6c_a_repeat_unread_at_a_stop_is_released_and_the_replay_owner_leaves
     settle_all(&mut o);
     assert_eq!(o.phase(0), Phase::Idle);
     assert!(lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.unread_bookings().is_empty());
-    assert!(!lock(&o.core.streams).replay.is_head(0, 0), "the booking left the Replay link queue");
+    assert!(!lock(&o.core.streams).replay.is_head(0, 0, i64::MAX), "the booking left the Replay link queue");
 }
 
 #[test]
@@ -4485,7 +4730,7 @@ fn rp2b_b2_h6c_a_loss_after_a_stop_still_reports_the_released_booking_and_frees_
     let cancelled = o.rejected_rows().iter().filter(|row| row["reason"].as_str().is_some_and(|r| r.contains("cancelled by Stop"))).count();
     assert_eq!(cancelled, 1, "the released booking is reported once: {:?}", o.rejected_rows());
     assert!(lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.unread_bookings().is_empty());
-    assert!(!lock(&o.core.streams).replay.is_head(0, 0), "the booking left the Replay link queue");
+    assert!(!lock(&o.core.streams).replay.is_head(0, 0, i64::MAX), "the booking left the Replay link queue");
 }
 
 // ---------------------------------------------------------------- #148: the Replay owner reports its bookings at a device loss as the host owner does (UR-26)
