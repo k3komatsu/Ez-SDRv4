@@ -8,7 +8,8 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Processor/Reactor 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（`main` = `1aee2b2a`）**：
+- **直近の着地（`main` = `d746f8c3`）**：
+  - **規則の照合で見つかった code 側 6 件をすべて着地**（12-16，計画は Opus，実装は DeepSeek）：#156（UHD の radio event を stream の SampleClock で，`dd9810bb`）・#157（複数台接続中の喪失で開いた装置すべてに印を付けて保持，`cc8eda65`）・#158（Replay 取消後の link を `freed` まで待ちの列が保持，`d746f8c3`）・#159〜#161（MR-31 の文面，字句 3 件と `timedelta64`，`Rx.pieces`，`7a6bb1bd`）．記録は `plan/phase8/reviews/i15[6-8]-*`・`i159-160-161-dispositions.md`．
   - **全規則の確認の後半**（`1aee2b2a`：spec 07〜18 の 264 規則を code と照合し，49 規則の文を code に合わせた．振る舞いは不変．code 側 9 件は #156〜#161，[計画 32](plan/maintenance/32-test-line-sweep.md) 末尾）．
   - **#155**（`40345833`：接続時に装置の時刻が [−2,000,000, 2^62] tick の外なら拒否（UR-40，owner 12-16）．送信経路の範囲の読みは全箇所に収まる理由のコメント．計画 Opus・実装 DeepSeek，[記録](plan/phase8/reviews/i155-dispositions.md)）．
   - **#153**（`3beba345`：配送時の移動で終わりが clock を超える送信 burst を予約前に拒否し panic しない．文面 `UR-21: the burst time overflows the transmit clock: the moved end is root tick <T>`（owner 12-16）．DeepSeek が薄い brief から設計メモ→実装した 4 件目．計画 review と再確認は FAIL（細部），code review は Opus・Neon とも 1 回目 PASS，[設計](plan/phase8/reviews/i153-design.md)・[記録](plan/phase8/reviews/i153-dispositions.md)，gate PASS：test 5,561，mutation 5999/6000）．残りの確かめていない箇所は #155．
@@ -27,7 +28,6 @@
   - **#133**：`raw=True`（需要が出たら）．
   - **#142**：lease STOP 後の時刻つき Replay 再生が時刻を守らない（FakeDevice は 8c-2a で模倣済み．RF 確認は 8c-3）．
   - **#151**・**#152**：`PendingReport.joined`，Kernel の clock registry の記録の増加（走査は索引化済み．どちらも `mech:per-run-list-unbounded`）．
-  - **規則の照合（spec 07〜18）から**：#156（UHD 送信 event の時刻を送信 clock で，owner 12-16）・#157（複数台接続中の喪失で開いた装置が印なく解放）・#158（Replay 取消後の link 待ち）・#159（MR-31 の文面）・#160（届かない字句の食い違い 3 件）・#161（`Rx.pieces` を足す，owner 12-16）．
 
 ## 2. 次にすること
 
