@@ -8,7 +8,8 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Processor/Reactor 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（`main` = `40345833`）**：
+- **直近の着地（`main` = `1aee2b2a`）**：
+  - **全規則の確認の後半**（`1aee2b2a`：spec 07〜18 の 264 規則を code と照合し，49 規則の文を code に合わせた．振る舞いは不変．code 側 9 件は #156〜#161，[計画 32](plan/maintenance/32-test-line-sweep.md) 末尾）．
   - **#155**（`40345833`：接続時に装置の時刻が [−2,000,000, 2^62] tick の外なら拒否（UR-40，owner 12-16）．送信経路の範囲の読みは全箇所に収まる理由のコメント．計画 Opus・実装 DeepSeek，[記録](plan/phase8/reviews/i155-dispositions.md)）．
   - **#153**（`3beba345`：配送時の移動で終わりが clock を超える送信 burst を予約前に拒否し panic しない．文面 `UR-21: the burst time overflows the transmit clock: the moved end is root tick <T>`（owner 12-16）．DeepSeek が薄い brief から設計メモ→実装した 4 件目．計画 review と再確認は FAIL（細部），code review は Opus・Neon とも 1 回目 PASS，[設計](plan/phase8/reviews/i153-design.md)・[記録](plan/phase8/reviews/i153-dispositions.md)，gate PASS：test 5,561，mutation 5999/6000）．残りの確かめていない箇所は #155．
   - **#154**（`e93c2a11`：fake の二つの view の rehearsal が host の時間に左右されない．DeepSeek に薄い brief で任せた 3 件目，Neon FAIL 2 回の後 PASS，[記録](plan/phase8/reviews/i154-dispositions.md)）．
@@ -39,7 +40,6 @@
    - 二台同時の再生（U の二台，8b の束での再生）は 8b の二台時刻差の bench でまとめて測る．
    - W・issue lead・C・U・零の領域 8192 は 12-08 に owner が決定済み（[01-replay-decisions.md](plan/phase8c/01-replay-decisions.md)）．8c-3 はその確認と残りの項目．
 1. **次の候補**：
-   - **凍結チェック「全規則の確認」の後半（spec 07〜18，264 規則）**：照合・反証・解決案・Opus の code 確認まで済み（`~/.cache/ezsdr-sweep/2026-12-16-rules/`）．仕様を code に合わせる 49 件を DeepSeek が spec ごとに直している（lane `Ez-SDRv4-rules2`）→ Astra＋Neon review → 着地，計画 32 に記録（owner 決定 3 件：#156・#161・UR-19 は仕様を code に）．
    - DeepSeek V4.1 Flash は実装者の候補（owner 12-16，[workflow-ops.md](plan/maintenance/workflow-ops.md) §1）：計画が決まった段は DeepSeek，設計判断が実装に残る段は Sonnet．
 2. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 8c 完了（Replay bench＋受信 Replay 判断）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
@@ -68,7 +68,7 @@
 
 済んだ項目（項目 1〜8，F19・F21，#128 イベント上限）は [24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)．凍結レビューは以下すべて完了後：
 
-- [ ] 全 accepted spec の規則と OV・PO 規則を DeepSeek で 1 つずつ差分再確認（spec 01〜06・OV・PO は 2026-11-15 に初回実施済み：[計画32](plan/maintenance/32-test-line-sweep.md)）：**3 つの決まった問い，JSON，根拠必須**．Claude は印の付いた行を検証し，残りを抜き取り（[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 末尾）．`tools/sweep/` で Test 行も流し直し，§3「規則ごとの確認への記録」を消化．
+- [x] 全 accepted spec の規則と OV・PO 規則を DeepSeek で 1 つずつ差分再確認：spec 01〜06・OV・PO（2026-11-15）と spec 07〜18（2026-12-16）とも済み（[計画32](plan/maintenance/32-test-line-sweep.md)）．
 - [ ] Kernel の約束を厳密さ 3 分類へ整理（owner 2026-12-08：1 実行安全・2 記録の不偽証は Kernel 保証，3 証拠生成〈capture の SHA-256 等，KL-5〉は利用者選択＋未選択記録）．3 なのに必須の項目を洗い出すメモを作成．
 - [ ] OV・PO 規則（`plan/phase1/00-overview.md`・`plan/phase2/00-overview.md`）を `design/` へ移すか決定．
 - [ ] MA-16a の公開 API 許可リスト（`kernel_surface_allow.txt`）と `Admitter::admit` 表面の見直し．
