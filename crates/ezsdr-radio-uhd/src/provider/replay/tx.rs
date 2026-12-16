@@ -922,7 +922,7 @@ impl ReplayTx {
         let payload =
             serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX), target, resumes_at: None })
                 .expect("a payload");
-        self.core.emit(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload);
+        self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload, self.core.event_time(self.clock.map(|c| c.domain), self.core.now()));
     }
 
     /// A booking too late at the claim whose policy drops it (or whose plan was violated): nothing was handed over; the burst is told late and the booking leaves the ledger.
@@ -1207,15 +1207,12 @@ impl ReplayTx {
         Ok(queued)
     }
 
-    /// The event of an ending the device caused (UR-28d), stamped with the report's tick when it has one: a late repeat that radiated from its own start (`TIME_ERROR`, the lateness from the first error
+    /// The event of an ending the device caused (UR-28d), timed on the stream's SampleClock at the report's tick when it has one, else at now (RM-11): a late repeat that radiated from its own start (`TIME_ERROR`, the lateness from the first error
     /// tick), or a chain that ran out of commands or memory (`TX_UNDERFLOW`; a sequence error is `lost`, as UR-28 has it). A Stop's own UNDERFLOW tells nothing (RC1).
     fn tell_ending(&self, cause: Cause, error_tick: Option<i64>, at: Option<i64>, seq: bool) {
         use ezsdr_radio::payloads::{TxUnderflowCause, TxUnderflowPayload};
         let node = self.core.stream_node(Dir::Tx, self.k);
-        let time = match (at, self.clock) {
-            (Some(tick), Some(clock)) => TimePoint::new(clock.domain, (tick - clock.origin).div_euclid(clock.n)),
-            _ => self.core.at(self.core.now()),
-        };
+        let time = self.core.event_time(self.clock.map(|c| c.domain), at.unwrap_or_else(|| self.core.now()));
         match (cause, self.active.as_ref(), self.clock) {
             (Cause::LateRadiated, Some(active), Some(clock)) => {
                 let late_by = error_tick.zip(clock.try_instant(active.held.k)).map_or(0, |(e, at)| self.core.ns(e.saturating_sub(at)).max(0));

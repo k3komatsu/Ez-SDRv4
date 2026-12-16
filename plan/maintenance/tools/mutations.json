@@ -3284,7 +3284,7 @@
   "id": "T06",
   "name": "SC-25: the underflow event is timed at now, not at the report's tick",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "        let time = match (self.clock, report.tick) {\n            (Some(clock), Some(tick)) => TimePoint::new(clock.domain, (tick - clock.origin).div_euclid(clock.n)),\n            _ => self.core.at(self.core.now()),\n        };",
+  "old": "        let time = self.core.event_time(self.sample_clock, report.tick.unwrap_or_else(|| self.core.now()));",
   "new": "        let time = self.core.at(self.core.now());",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -3549,8 +3549,8 @@
   "id": "T32",
   "name": "SC-25: the report's tick is converted without subtracting the sending clock's origin",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "            (Some(clock), Some(tick)) => TimePoint::new(clock.domain, (tick - clock.origin).div_euclid(clock.n)),",
-  "new": "            (Some(clock), Some(tick)) => TimePoint::new(clock.domain, tick.div_euclid(clock.n)),",
+  "old": "        let time = self.core.event_time(self.sample_clock, report.tick.unwrap_or_else(|| self.core.now()));",
+  "new": "        let time = match (self.sample_clock, report.tick) {\n            (Some(domain), Some(tick)) => {\n                let n = self.core.clocks.sample_clock_records().into_iter().find(|record| record.domain == domain).map(|record| i64::try_from(record.root_ticks_per_tick.num() / record.root_ticks_per_tick.den()).unwrap()).unwrap_or(1);\n                TimePoint::new(domain, tick.div_euclid(n))\n            }\n            _ => self.core.at(self.core.now()),\n        };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "sc_25_the_underflow_event_carries_its_own_instant"
@@ -3559,8 +3559,8 @@
   "id": "T33",
   "name": "SC-25: the report's tick is rounded up to the next sample instead of floored",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "(tick - clock.origin).div_euclid(clock.n)",
-  "new": "(tick - clock.origin + clock.n - 1).div_euclid(clock.n)",
+  "old": "        let time = self.core.event_time(self.sample_clock, report.tick.unwrap_or_else(|| self.core.now()));",
+  "new": "        let time = match (self.sample_clock, report.tick) {\n            (Some(domain), Some(tick)) => {\n                let n = self.core.clocks.sample_clock_records().into_iter().find(|record| record.domain == domain).map(|record| i64::try_from(record.root_ticks_per_tick.num() / record.root_ticks_per_tick.den()).unwrap()).unwrap_or(1);\n                self.core.event_time(Some(domain), tick + n - 1)\n            }\n            _ => self.core.at(self.core.now()),\n        };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "sc_25_the_underflow_event_carries_its_own_instant"
@@ -5655,8 +5655,8 @@
   "id": "P451",
   "name": "a burst's TIME_ERROR names stream 0 (UR-21, UR-28)",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "            self.core.emit(&self.core.stream_node(Dir::Tx, k), kinds::TIME_ERROR, Severity::Error, payload);",
-  "new": "            self.core.emit(&self.core.stream_node(Dir::Tx, 0), kinds::TIME_ERROR, Severity::Error, payload);",
+  "old": "            self.core.emit_at(&self.core.stream_node(Dir::Tx, k), kinds::TIME_ERROR, Severity::Error, payload, self.core.event_time(Some(clock.domain), self.core.now()));",
+  "new": "            self.core.emit_at(&self.core.stream_node(Dir::Tx, 0), kinds::TIME_ERROR, Severity::Error, payload, self.core.event_time(Some(clock.domain), self.core.now()));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_21_a_burst_targets_its_own_transmit_stream"
@@ -51391,8 +51391,8 @@
   "id": "RP2B-222",
   "name": "8c-2b-4 fix 2: an ending event is stamped in root ticks",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "(tick - clock.origin).div_euclid(clock.n))",
-  "new": "tick)",
+  "old": "        let time = self.core.event_time(self.clock.map(|c| c.domain), at.unwrap_or_else(|| self.core.now()));",
+  "new": "        let time = match (at, self.clock) {\n            (Some(tick), Some(clock)) => TimePoint::new(clock.domain, tick),\n            _ => self.core.at(self.core.now()),\n        };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_k10_"
@@ -56063,5 +56063,95 @@
     "old": "        return self._output().pieces(handle, timeout)",
     "new": "        return []",
     "python": "test_cancel.Pieces.test_rx_pieces_a_whole_capture_is_one_piece_with_its_time"
+  },
+  {
+    "id": "I156-1",
+    "name": "#156 (RM-11): event_time drops the clock conversion and returns the root tick",
+    "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+    "old": ".map_or(root, |converted| converted.floor())",
+    "new": ".map_or(root, |_| root)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "sc_25_the_underflow_event_carries_its_own_instant"
+  },
+  {
+    "id": "I156-2",
+    "name": "#156 (RM-11): event_time rounds an inexact conversion up instead of flooring",
+    "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+    "old": ".map_or(root, |converted| converted.floor())",
+    "new": ".map_or(root, |converted| match converted { ezsdr_kernel::time::Converted::Inexact { floor, .. } => TimePoint::new(floor.domain(), floor.ticks_in(floor.domain()).unwrap() + 1), exact => exact.floor() })",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "sc_25_the_underflow_event_carries_its_own_instant"
+  },
+  {
+    "id": "I156-3",
+    "name": "#156 (RM-11): Tx::time_error_resuming stamps on the root, ignoring the stream's SampleClock",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "payload, self.core.event_time(self.sample_clock, self.core.now()));",
+    "new": "payload, self.core.event_time(None, self.core.now()));",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rm_11_a_late_drop_at_dispatch_is_timed_on_the_transmit_clock"
+  },
+  {
+    "id": "I156-4",
+    "name": "#156 (RM-11): Tx::report forgets the SampleClock once the clock ends",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "let time = self.core.event_time(self.sample_clock, report.tick",
+    "new": "let time = self.core.event_time(self.clock.map(|c| c.domain), report.tick",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "sc_25_the_underflow_event_carries_its_own_instant"
+  },
+  {
+    "id": "I156-5",
+    "name": "#156 (RM-11): Tx::report uses tick 0 instead of now when a report has no tick",
+    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+    "old": "report.tick.unwrap_or_else(|| self.core.now())",
+    "new": "report.tick.unwrap_or(0)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "sc_25_the_underflow_event_carries_its_own_instant"
+  },
+  {
+    "id": "I156-6",
+    "name": "#156 (RM-11): Control::book_burst stamps TIME_ERROR on the root, ignoring the transmit clock",
+    "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+    "old": "payload, self.core.event_time(Some(clock.domain), self.core.now()));",
+    "new": "payload, self.core.event_time(None, self.core.now()));",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_21_a_burst_before_its_clock_s_origin_is_late"
+  },
+  {
+    "id": "I156-7",
+    "name": "#156 (RM-11): ReplayTx::time_error_at stamps on the root, ignoring the stream's SampleClock",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+    "old": "payload, self.core.event_time(self.clock.map(|c| c.domain), self.core.now()));",
+    "new": "payload, self.core.event_time(None, self.core.now()));",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_s13_slow_upload_is_late_at_the_claim_and_the_policy_decides"
+  },
+  {
+    "id": "I156-8",
+    "name": "#156 (RM-11): ReplayTx::tell_ending stamps tickless endings on the root",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+    "old": "let time = self.core.event_time(self.clock.map(|c| c.domain), at",
+    "new": "let time = self.core.event_time(None, at",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_k02_drains_that_keep_failing_tell_a_device_underflow"
+  },
+  {
+    "id": "I156-9",
+    "name": "#156 (RM-11): Rx::receive stamps LATE_COMMAND on the root after a published block",
+    "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+    "old": "self.core.event_time(stream.handle.is_none().then_some(stream.clock.domain), self.core.now())",
+    "new": "self.core.event_time(None, self.core.now())",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rm_11_a_missed_start_after_a_published_block_is_timed_on_the_segment_s_clock"
   }
 ]

@@ -690,7 +690,7 @@ impl Control {
             })
             .expect("a payload");
             // The burst's own stream (RM-29).
-            self.core.emit(&self.core.stream_node(Dir::Tx, k), kinds::TIME_ERROR, Severity::Error, payload);
+            self.core.emit_at(&self.core.stream_node(Dir::Tx, k), kinds::TIME_ERROR, Severity::Error, payload, self.core.event_time(Some(clock.domain), self.core.now()));
         };
         // An early refusal or drop is decided inside the section and emitted after the guard is released (an emit may block on the collector).
         let mut send_asap = None;
@@ -1638,6 +1638,9 @@ mod tests {
             events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).into_iter().find(|e| e.kind.as_str() == kinds::TIME_ERROR).expect("the SendAsap verdict at booking");
         assert_eq!(verdict.payload["outcome"], "send_asap", "{verdict:?}");
         assert_eq!(verdict.payload["target"], serde_json::to_value(target).unwrap(), "{verdict:?}");
+        // RM-11 (#156): timed at the Authority's now (root tick 0) on the transmit clock, floored: (0 - 10 000 000) / 100 = -100 000.
+        assert_eq!(core.now(), 0);
+        assert_eq!(verdict.time, TimePoint::new(clock.domain, -100_000), "{verdict:?}");
         let held = next_booking(&core).expect("the receipt site handed the burst to uhd-tx");
         assert_eq!(held.k, 0, "the moved start is not the clock's origin");
         assert_eq!(clock.instant(held.k), plan[0].segment.origin);

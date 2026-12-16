@@ -205,6 +205,8 @@ pub(crate) struct Tx {
     /// The device's host clock (plan 30 §4.3): the idle wait and the shutdown's ACK window.
     host: HostClock,
     clock: Option<Clock>,
+    /// The stream's SampleClock, kept after `clock` ends: its events stay on it (RM-11).
+    sample_clock: Option<ClockDomainId>,
     /// The channel set of the stream's clock, for the bursts' channel count (RM-29).
     /// The streamer's set is the stream's record (UR-13), not this.
     channels: Channels,
@@ -296,6 +298,7 @@ impl Tx {
             tracker: clock.map(|c| BurstTracker::new(c.domain)),
             open_part: false,
             clock,
+            sample_clock: clock.map(|c| c.domain),
             channels,
             streamer,
             cut: None,
@@ -1327,7 +1330,7 @@ impl Tx {
         let late_by_ns = late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX);
         let resumes_at = self.point(resumes_at);
         let payload = serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns, target, resumes_at }).expect("a payload");
-        self.core.emit(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload);
+        self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload, self.core.event_time(self.sample_clock, self.core.now()));
     }
 
     /// A burst the record cannot place (UR-21, UR-23): `TIME_ERROR { refused }`, then `COMMAND_REJECTED` naming its Action.
@@ -1607,10 +1610,7 @@ impl Tx {
             self.core.async_row(raw.clone(), false);
         }
         // fits (#155): UR-40 bounds the report's tick and the clock's origin, so their difference fits.
-        let time = match (self.clock, report.tick) {
-            (Some(clock), Some(tick)) => TimePoint::new(clock.domain, (tick - clock.origin).div_euclid(clock.n)),
-            _ => self.core.at(self.core.now()),
-        };
+        let time = self.core.event_time(self.sample_clock, report.tick.unwrap_or_else(|| self.core.now()));
         match report.code {
             TxCode::BurstAck => {
                 let (_, booked) = self.retire(report.channel, report.tick, Reach::Ack);
@@ -2447,10 +2447,14 @@ mod tests {
         };
         tx.report(crate::device::TxReport { code: crate::device::TxCode::Underflow, tick: Some(clock.instant(22_000) + 1), channel: 0 });
         assert_eq!(underflow(&events).time, TimePoint::new(clock.domain, 22_000), "the report's tick in the sending SampleClock, floored, not the Authority's now");
-        // A report with no tick is still timed: at the Authority's now.
-        let now = core.now();
+        // No tick: the Authority's now on the sending SampleClock, floored (RM-11, #156): (2 200 000 - 1 000 003) / 200 = 5 999.985.
+        assert_eq!(core.now(), 2_200_000);
         tx.report(crate::device::TxReport { code: crate::device::TxCode::Underflow, tick: None, channel: 0 });
-        assert_eq!(underflow(&events).time, core.at(now));
+        assert_eq!(underflow(&events).time, TimePoint::new(clock.domain, 5_999));
+        // After the clock ended its reports stay on it (RM-11: the root only before one exists).
+        tx.end_clock();
+        tx.report(crate::device::TxReport { code: crate::device::TxCode::Underflow, tick: None, channel: 0 });
+        assert_eq!(underflow(&events).time, TimePoint::new(clock.domain, 5_999));
     }
 
     #[test]
@@ -2535,6 +2539,23 @@ mod tests {
             }
             assert!(!held_keys(&tx).contains(&20_000));
         }
+    }
+
+    #[test]
+    fn rm_11_a_late_drop_at_dispatch_is_timed_on_the_transmit_clock() {
+        // RM-11 (#156): uhd-tx's TIME_ERROR at now on the stream's SampleClock, floored: (8 000 000 - 1 000 003) / 200 = 34 999.985.
+        let (core, device, time, events) = super::super::test_support::rig();
+        core.device.tx_open(0, &[0]).unwrap();
+        device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
+        let clock = core.register(Dir::Tx, 200, 1_000_003).unwrap();
+        let (_to_tx, cmds) = std::sync::mpsc::channel();
+        let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
+        give(&mut tx, held(&clock, 20_000, 10_000, LatePolicy::DropAndFlag));
+        time.advance_to(core.at(core.ticks(40_000_000))).unwrap();
+        assert!(tx.step());
+        let errors: Vec<_> = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).into_iter().filter(|e| e.kind.as_str() == ezsdr_radio::kinds::TIME_ERROR).collect();
+        assert_eq!((errors.len(), &errors[0].payload["outcome"]), (1, &serde_json::json!("drop")), "{errors:?}");
+        assert_eq!(errors[0].time, TimePoint::new(clock.domain, 34_999), "{errors:?}");
     }
 
     #[test]

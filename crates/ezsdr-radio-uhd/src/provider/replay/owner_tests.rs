@@ -1060,6 +1060,9 @@ fn rp2b_s13_slow_upload_is_late_at_the_claim_and_the_policy_decides() {
     let errors = o.events(kinds::TIME_ERROR);
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].payload["outcome"], json!("send_asap"));
+    // RM-11 (#156): timed at the Authority's now on the transmit clock, floored.
+    let (clock, now) = (o.clocks[0], o.core.now());
+    assert_eq!(errors[0].time, TimePoint::new(clock.domain, (now - clock.origin).div_euclid(clock.n)), "{errors:?}");
     let late = o.core.late_by_in(o.core.root, floor.floor - target).unwrap().ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap();
     assert_eq!(errors[0].payload["late_by_ns"], json!(late));
     assert_eq!(lock(&o.core.streams).replay.start_of(0), Some(floor.k), "the ledger follows the moved booking");
@@ -3558,6 +3561,9 @@ fn rp2b_k02_drains_that_keep_failing_tell_a_device_underflow() {
     let events = o.events(kinds::TX_UNDERFLOW);
     assert_eq!(events.len(), 1, "{:?}", o.names());
     assert_eq!(payload_of(&events[0])["cause"], "device");
+    // RM-11 (#156): timed at the Authority's now on the transmit clock, floored.
+    let (clock, now) = (o.clocks[0], o.core.now());
+    assert_eq!(events[0].time, TimePoint::new(clock.domain, (now - clock.origin).div_euclid(clock.n)), "{events:?}");
     let _ = o.fake.take_replay_unconfirmed();
 }
 

@@ -4643,6 +4643,16 @@ fn rp_s2_parity_an_at_before_the_earliest_start_moves_to_it_or_is_dropped_by_the
         assert_eq!((mock.dropped_rows, uhd.dropped_rows), (usize::from(policy == DROP), usize::from(policy == DROP)), "{outcome}: a drop is a rejected row on both, a move is none");
         let delta = uhd_first_stop_receipt(&ended.uhd) - (pair.uhd_t0 + ms(160));
         assert!((0..200).contains(&delta), "the UHD receipt follows its push by a few ticks, not a sample: {delta}");
+        // RM-11 (#156): each Provider's TIME_ERROR is timed on the booked stream's own SampleClock, at the sample at or before its decision's now.
+        let (mt, ut) = (events_of(&ended.mock_events, ezsdr_radio::kinds::TIME_ERROR)[0].time, events_of(&ended.uhd_events, ezsdr_radio::kinds::TIME_ERROR)[0].time);
+        assert_eq!((mt.domain(), ut.domain()), (booked.0.domain(), booked.1.domain()), "{outcome}: each TIME_ERROR is on its Provider's transmit SampleClock: {mt:?} {ut:?}");
+        let sample = |clocks: &ClockRegistry, t: TimePoint| root_of(clocks, TimePoint::new(t.domain(), t.ticks_in(t.domain()).unwrap() + 1)) - root_of(clocks, t);
+        let (md, ud) = (pair.t0 + ms(92), pair.uhd_t0 + ms(92) + delta);
+        assert!(
+            root_of(&pair.mock.clocks, mt) <= md && md - root_of(&pair.mock.clocks, mt) < sample(&pair.mock.clocks, mt),
+            "{outcome}: the Mock's is the sample at or before its decision: {mt:?} {md}"
+        );
+        assert!((root_of(&pair.uhd.clocks, ut) - ud).abs() < sample(&pair.uhd.clocks, ut), "{outcome}: the UHD Module's is within a sample of its decision: {ut:?} {ud}");
         let m_floor = replay_floor(&pair.mock.clocks, pair.t0 + ms(92), 1000, None, 1);
         let u_floor = replay_floor(&pair.uhd.clocks, pair.uhd_t0 + ms(92) + delta, 1000, None, 1);
         let late = |clocks: &ClockRegistry, floor: &ezsdr_radio::replay::BookingFloor, at: TimePoint| (floor.floor.floor - root_of(clocks, at)) * 5;

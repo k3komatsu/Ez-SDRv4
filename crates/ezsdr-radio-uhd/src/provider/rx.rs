@@ -629,7 +629,13 @@ impl Rx {
                 };
                 let payload = serde_json::to_value(LateCommandPayload { key: None, requested: self.core.at(stream.start), applied: self.core.at(restart) }).expect("a payload");
                 stream.report(Pending::MissedStart);
-                self.core.emit(&self.core.stream_node(Dir::Rx, self.k), kinds::LATE_COMMAND, Severity::Warning, payload);
+                self.core.emit_at(
+                    &self.core.stream_node(Dir::Rx, self.k),
+                    kinds::LATE_COMMAND,
+                    Severity::Warning,
+                    payload,
+                    self.core.event_time(stream.handle.is_none().then_some(stream.clock.domain), self.core.now()),
+                );
                 self.core.timing(json!({ "what": "rx_restart", "requested": stream.start, "at": restart }));
                 let result = {
                     let mut chain = self.core.rx_chain[self.k].lock();
@@ -1829,6 +1835,7 @@ mod tests {
         assert_eq!(late.len(), 1, "{late:?}");
         let payload: LateCommandPayload = serde_json::from_value(late[0].payload.clone()).unwrap();
         assert_eq!(payload.applied.ticks_in(core.root).unwrap(), expected, "{payload:?}");
+        assert_eq!(late[0].time, core.at(core.ticks(40_000_000)), "RM-11 (#156): no block yet, so the primary root: {late:?}");
     }
 
     #[test]
@@ -1864,6 +1871,21 @@ mod tests {
         assert_eq!((gap.start.ticks_in(clock.domain).unwrap(), gap.len, gap.link_dropped), (0, 5_000, 0));
         assert_eq!(map.end, TimePoint::new(clock.domain, 7_000));
         assert_eq!((map.valid[0].len(), map.valid[0][0].start, map.valid[0][0].len), (1, TimePoint::new(clock.domain, 5_000), 2_000));
+    }
+
+    #[test]
+    fn rm_11_a_missed_start_after_a_published_block_is_timed_on_the_segment_s_clock() {
+        // RM-11 (#156): once a block registered the segment's SampleClock, LATE_COMMAND is at now on it, floored (before: the root, ur_17_…_decision_s_now).
+        let link = link();
+        let (core, _, time, events) = super::super::test_support::rig_with_links(vec![link.clone()]);
+        let (mut rx, clock) = rx(&core, 1);
+        rx.receive(samples(clock.instant(0), 2));
+        link.receive().expect("the first block arrived");
+        time.advance_to(core.at(clock.instant(1_000) + 1)).unwrap();
+        rx.receive(RxRecv::LateCommand);
+        let late: Vec<_> = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).into_iter().filter(|event| event.kind.as_str() == kinds::LATE_COMMAND).collect();
+        assert_eq!(late.len(), 1, "{late:?}");
+        assert_eq!(late[0].time, TimePoint::new(clock.domain, 1_000), "{late:?}");
     }
 
     #[test]

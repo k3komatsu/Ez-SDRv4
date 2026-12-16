@@ -1198,6 +1198,14 @@ impl Core {
         }
     }
 
+    /// RM-11: root tick `t` as the time of an event of the stream whose SampleClock is `clock`: the sample at or before `t` on it (the Kernel's
+    /// conversion, floored, as MockRadio's `now_tx`), or `t` on the primary root while the stream has none.
+    pub fn event_time(&self, clock: Option<ClockDomainId>, t: i64) -> TimePoint {
+        let root = self.at(t);
+        // fits (#155): UR-40 keeps `t` and the clock's origin within 2^63 of each other, so the conversion never fails and the root is reached only with no clock.
+        clock.and_then(|domain| self.clocks.convert(root, domain).ok()).map_or(root, |converted| converted.floor())
+    }
+
     pub fn emit(&self, source: &ResourceId, kind: &str, severity: Severity, payload: Json) {
         self.emit_at(source, kind, severity, payload, self.at(self.now()));
     }
