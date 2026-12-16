@@ -32,6 +32,7 @@
 
 ## 2. 次にすること
 
+0. **明日の bench（2026-12-17）**：[8c3-brief-3](plan/phase8c/reviews/8c3-brief-3.md)．MUST は Q10 の修正の確認（再生中の模擬の断ち）と今日の `main` の回帰（`hw_8c2b_*` を slot A と 2 port）で約 100 分．server は前夜に `5f7ef711` で build 済み．配線は 12-15 のまま，送信の前に owner の att 確認．
 0. **8c-3**（配線：#1 = slot A OBX＋slot B UBX，slot A は TX/RX → 30 dB → splitter → #1 A RX2 と #2 CBX A RX2，slot B は TX/RX → 30 dB → RX2．#2 = slot A CBX（監視））：
    - **段 1 済み（2026-12-14）**：Module を通して決めた値（W，issue lead 5 ms，C・U）が slot A の OBX で守られる．Python client から slot B 単独と OBX＋UBX の 2 port（混在構成の初の実機 Run）で 300 s の再生，時刻つきの始まり，#142 の RF，2 port の揃い（host と同じ ±1〜2 sample），probe で lease の B7 late と 200 MS/s の issue lead．全て PASS（[記録](bench/2026-12-14-8c3/README.md)，[brief](plan/phase8c/reviews/8c3-brief.md)）．
    - **段 2a 済み（同日）**：`hw_8c2b_*` が `EZSDR_REPLAY_SELECTOR` の layout で走る（`144548bc` に同梱）．slot B 単独と OBX＋UBX の 2 port で Stop の上限・issue lead・upload・2 port の揃いが全て PASS（同じ記録）．
@@ -54,7 +55,7 @@
 | 項目 | 中身 | いつ・どこで |
 |---|---|---|
 | 汎用性の点検の続き | 判断 1（`untimed`）取下げ済み，判断 4（UC-6）Phase 10 段 A で済み．残る判断 2（HackRF の時刻なし模型）・判断 3（bladeRF の Run 中 rate 変更）の設計メモが凍結前に必要 | 凍結前（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6） |
-| 未測定の実機値・owner 判断 | 受信 start lead の 200 MS/s（10・100 MS/s は 10 ms 確認済み，[bench/2026-11-18-mt3](bench/2026-11-18-mt3/README.md)）；`overflow_restart_gap_ns`（140 ms，読み直しから再開までの推定を値とするか：設計メモ 41 §8 末尾）；`tx_in_flight_ns` 10 ms（Stop を使う測定を足す）；UR-17 受信要求長上限の実測見直し | 次の bench 機会（owner） |
+| 未測定の実機値・owner 判断 | `overflow_restart_gap_ns`（140 ms，読み直しから再開までの推定を値とするか：設計メモ 41 §8 末尾）；`tx_in_flight_ns` 10 ms（Stop を使う測定を足す）；UR-17 受信要求長上限の実測見直し | 次の bench 機会（owner） |
 | リモートからの利用（決定済み） | owner 決定（2026-10-30）：ネットワークの listener は作らず ssh で server の標準入出力を運ぶ（`EZSDR_SERVER` を `ssh -T <host> ezsdr-server` wrapper に向ける．Phase 6 S9・Phase 7 §11 の listener 構想を置換；送信中 ssh 切断テスト済み；#73・#74 着地済み） | 完了（参照保持） |
 | spec 22 の残り | DA-3 手順 3（spec 11 を 08 へ統合：取りやめ可否を owner に確認）と手順 5（spec 10・14・16 の DA-1 形式化） | 凍結前（owner 判断） |
 | テストのない条件（B） | [計画32](plan/maintenance/32-test-line-sweep.md) の実機必須 4 件（A1/A2 は完了，C 82 件は `none named` のまま） | 次の実機機会 |

@@ -270,6 +270,8 @@ def cmd_cut(a):
                       "run_end_after_cut_s": round(ended - record["cut"], 3) if ended and "cut" in record else None, "why": why,
                       "device_lost_after_cut_s": lost_after, "device_lost": [e.get("payload") for e in lost], "termination": term.get("reason"),
                       "ends": [r for r in replay_rows(manifest) if r.get("row") == "end"], "event_kinds": event_kinds(manifest),
+                      "bursts": section(manifest, "ezsdr.radio.uhd.bursts"),
+                      "detached": [r.get("thread") for r in section(manifest, "ezsdr.radio.uhd.rejected") if "detached" in str(r.get("reason"))],
                       "manifest": save(manifest, a.dir, f"cut-{a.cut}") if manifest else None}))
 
 
