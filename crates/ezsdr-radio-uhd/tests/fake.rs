@@ -1674,6 +1674,15 @@ fn ur_10_instance() {
     assert_eq!(instance.tree.memory_domains, [ezsdr_hostmem::HOST_MEMORY]);
 }
 
+#[test]
+fn ur_10_a_zero_lead_declares_no_min_command_lead() {
+    // RM-6: a zero timing lead is no `min_command_lead`, as MockRadio declares it.
+    let mut timing = ezsdr_radio::x3xx::timing();
+    timing.min_timed_command_lead_ns = 0;
+    let radio = provider().with_measurement_timing(timing);
+    assert_eq!(radio.instance().min_command_lead, None, "RM-6: a zero lead is none");
+}
+
 fn request(pairs: &[(&str, Scalar)]) -> ezsdr_kernel::module_api::Requested {
     ezsdr_kernel::module_api::Requested {
         resource: ResourceId::parse("usrp").unwrap(),

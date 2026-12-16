@@ -2886,7 +2886,7 @@ impl Provider for MockRadio {
                 }
                 let (rx_max, tx_max) = (self.profile.channel_count(Direction::Rx) as i64, self.profile.channel_count(Direction::Tx) as i64);
                 if let Some(coupling) = spec.couplings.iter().find(|c| (c.tx == f.id && i64::from(c.tx_channel) >= tx_max) || (c.rx == f.id && i64::from(c.rx_channel) >= rx_max)) {
-                    let max = if coupling.rx == f.id { rx_max } else { tx_max };
+                    let max = if coupling.tx == f.id && i64::from(coupling.tx_channel) >= tx_max { tx_max } else { rx_max };
                     return Err(self.reject(format!("MR-31: a coupling {} -> {} names a channel beyond this profile's {max}", coupling.tx, coupling.rx)));
                 }
                 let mut lo = SimRng::new(seed, &format!("{}/lo", self.selector_id()));

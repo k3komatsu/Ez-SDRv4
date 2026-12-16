@@ -374,6 +374,34 @@ class Pieces(unittest.TestCase):
             self.assertEqual(len(sdr._connection.sent), before, "no frame, `status` included")
         self.assertEqual(out.result(handle, 1.0).shape, (100,), "the handle is usable after the block")
 
+    def test_rx_pieces_a_whole_capture_is_one_piece_with_its_time(self) -> None:
+        sdr = session(Script(wait=[{"index": 0, "event": written(5, artifact(100, 40)), "now": at(1), "horizon": at(1)}]))
+        pieces = sdr.rx.pieces(sdr.rx.request(100), 1.0)
+        self.assertEqual([(p.start, p.samples.shape) for p in pieces], [(at(40, CLOCK), (100,))])
+
+    def test_rx_pieces_a_timeout_returns_empty_and_kills_the_handle(self) -> None:
+        sdr = session(Script([rejected(5, CANCELLED)]))
+        handle = sdr.rx.request(100)
+        self.assertEqual(sdr.rx.pieces(handle, 0.001), [])
+        self.assertEqual(sdr._connection.ops(), ["submit", "wait_for", "submit", "events"])
+        for call in (lambda: sdr.rx.pieces(handle, 0.001), lambda: sdr.rx.result(handle, 0.001)):
+            with self.assertRaises(ezsdr.Error):
+                call()
+        self.assertEqual(sdr._connection.ops().count("submit"), 2, "one cancel")
+
+    def test_rx_pieces_inside_aligned_is_refused_before_any_frame(self) -> None:
+        script = Script(wait=[{"index": 0, "event": written(5, artifact(100)), "now": at(1), "horizon": at(1)}])
+        sdr = session(script)
+        rx = sdr.rx  # (`sdr.rx` reads the Session's state)
+        with sdr.aligned(at(5)):
+            handle = rx.request(100)
+            before = len(sdr._connection.sent)
+            with self.assertRaises(ezsdr.Error) as raised:
+                rx.pieces(handle, 1.0)
+            self.assertIn("refused inside aligned", str(raised.exception))
+            self.assertEqual(len(sdr._connection.sent), before, "no frame, `status` included")
+        self.assertEqual(rx.result(handle, 1.0).shape, (100,), "the handle is usable after the block")
+
 
 class OutputWidth(unittest.TestCase):
     PCM = np.array([1, -2, -32768, 32767], dtype="<i2").tobytes()  # two sc16 samples: (+1, -2) and (-32768, 32767)

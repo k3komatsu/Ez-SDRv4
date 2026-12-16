@@ -721,6 +721,13 @@ class Rx(_Stream):
         ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
         return self._output().result(handle, timeout)
 
+    def pieces(self, handle: CaptureRequest, timeout: Optional[float] = None) -> List[Piece]:
+        """Waits as ``result`` does and returns what the capture holds as ``Piece`` s with their times (EA-17, EA-17g):
+        one piece when it is whole, split at each gap, and ``[]`` when a request that had not started timed out.
+        A request that had started and timed out returns the pieces of what it recorded, with no exception:
+        the pieces' samples add up to fewer than ``n`` then. A request the recorder refused is ``Rejected``."""
+        return self._output().pieces(handle, timeout)
+
 
 class Output:
     """The captures of one output, a recorder (EA-17): ``request``, ``result``, ``capture`` and ``pieces``; ``Rx``'s are this, for its stream's recorder. An output
@@ -1681,7 +1688,7 @@ def connect(
     request: Dict[str, Any] = {"op": "connect"}
     session_spec = copy.deepcopy(session_spec)  # one value for the request and the Session: the caller's dict may change while the server answers (EA-17)
     if capture_memory is not None:
-        if isinstance(capture_memory, (bool, np.bool_)) or not isinstance(capture_memory, (int, np.integer)) or not 0 < capture_memory < 2**64:
+        if isinstance(capture_memory, (bool, np.bool_, np.timedelta64)) or not isinstance(capture_memory, (int, np.integer)) or not 0 < capture_memory < 2**64:
             raise Error(f"EA-16: capture_memory must be a positive int of bytes, not {capture_memory!r}")
         request["capture_memory_bytes"] = int(capture_memory)
     if radio is not None and (not isinstance(radio, str) or not radio):

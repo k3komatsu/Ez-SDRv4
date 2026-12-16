@@ -71,9 +71,13 @@ fn section(suffix: &str) -> Namespace {
     Namespace::parse(&format!("ezsdr.radio.uhd.{suffix}")).expect("a section name")
 }
 
-fn description_surfaces(description: &channels::Description, id: &ResourceId) -> (ezsdr_kernel::module_api::Resource, Duration, Json) {
+fn description_surfaces(description: &channels::Description, id: &ResourceId) -> (ezsdr_kernel::module_api::Resource, Option<Duration>, Json) {
     let timing = description.timing;
-    (description.tree(id, HOST_MEMORY), Duration::new(ClockDomainId::HOST_MONOTONIC, timing.min_timed_command_lead_ns), serde_json::to_value(description.envelope()).expect("an envelope"))
+    (
+        description.tree(id, HOST_MEMORY),
+        (timing.min_timed_command_lead_ns > 0).then(|| Duration::new(ClockDomainId::HOST_MONOTONIC, timing.min_timed_command_lead_ns)),
+        serde_json::to_value(description.envelope()).expect("an envelope"),
+    )
 }
 
 const JOIN_BOUND: Wall = Wall::from_secs(1);
@@ -410,7 +414,7 @@ impl UhdRadio {
             fidelity: device.fidelity(),
             driving: Driving { stepped: false },
             arm_after: Vec::new(),
-            min_command_lead: Some(min_command_lead),
+            min_command_lead,
             sections,
         };
         let mut radio = UhdRadio {
@@ -482,7 +486,7 @@ impl UhdRadio {
         self.description.timing = timing;
         let (tree, min_command_lead, envelope) = description_surfaces(&self.description, &self.instance.id);
         self.instance.tree = tree;
-        self.instance.min_command_lead = Some(min_command_lead);
+        self.instance.min_command_lead = min_command_lead;
         self.instance.sections.insert(section("envelope"), envelope);
         self
     }

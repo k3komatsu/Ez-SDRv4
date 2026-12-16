@@ -230,6 +230,7 @@ impl Bundle {
     /// Sets device `i`'s subdev spec of `dir` and re-reads its channel count (UR-2). A failed read is the error, and the old count stays: a failure is never cached as "no channel".
     pub fn set_subdev_spec_of(&self, i: usize, dir: Dir, markup: &str) -> Result<(), DeviceError> {
         self.call(i, |leaf| leaf.set_subdev_spec(dir, markup))?;
+        lock(&self.streams[dir as usize]).retain(|_, leaf| *leaf != i);
         let count = self.call(i, |leaf| leaf.channels(dir))?;
         lock(&self.counts)[i][dir as usize] = count;
         Ok(())
@@ -1733,6 +1734,26 @@ mod tests {
         a.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
         assert_eq!(bundle.set_subdev_spec_of(0, Dir::Rx, "A:0").unwrap_err().device, Some(0));
         assert!(bundle.set_subdev_spec(Dir::Rx, "A:0").unwrap_err().message.contains("needs a device to ask"));
+    }
+
+    #[test]
+    fn bundle_set_subdev_spec_of_drops_that_devices_streams_in_that_direction() {
+        // UR-2, UR-33: a new subdev spec disconnects device i's streamers of that direction, so the Bundle forgets those streams and leaves the other device's and direction's.
+        let (a, b, bundle) = two();
+        bundle.rx_open(5, &[1]).unwrap();
+        bundle.rx_open(7, &[0]).unwrap();
+        bundle.tx_open(3, &[1]).unwrap();
+        a.clear();
+        b.clear();
+        b.fail_next("set_subdev_spec", DeviceError { lost: false, message: "refused".to_owned(), device: None, reached: true });
+        assert!(bundle.set_subdev_spec_of(1, Dir::Rx, "A:0").is_err());
+        assert_eq!(bundle.stream_device(Dir::Rx, 5), Some(1), "a refused spec changes no stream map");
+        bundle.set_subdev_spec_of(1, Dir::Rx, "A:0 B:0").unwrap();
+        assert_eq!(bundle.stream_device(Dir::Rx, 5), None, "device 1's receive stream went with its spec");
+        assert_eq!(bundle.stream_device(Dir::Rx, 7), Some(0), "device 0's receive stream stays");
+        assert_eq!(bundle.stream_device(Dir::Tx, 3), Some(1), "device 1's transmit stream stays");
+        assert_eq!(b.log(), vec!["set_subdev_spec Rx \"A:0\"".to_owned(), "set_subdev_spec Rx \"A:0 B:0\"".to_owned()]);
+        quiet(&a);
     }
 
     #[test]

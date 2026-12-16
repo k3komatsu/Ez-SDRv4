@@ -2694,6 +2694,10 @@ impl Device for FakeDevice {
                 for fault in &self.config.faults {
                     if let FakeFault::TxAsyncFails(at, lost) = fault {
                         if now >= self.ticks_of(*at) {
+                            if *lost {
+                                st.gone = true;
+                                self.marked_lost.store(true, Ordering::Release);
+                            }
                             return Err(DeviceError { lost: *lost, message: "fake: uhd_tx_streamer_recv_async_msg failed".to_owned(), device: None, reached: true });
                         }
                     }
@@ -3114,6 +3118,21 @@ mod tests {
             assert_eq!(device.tx_async(0, Duration::ZERO).unwrap().map(|r| r.code), Some(TxCode::Underflow));
             device.host().sleep(Duration::from_millis(200));
             assert!(device.time_now().unwrap_err().lost);
+        });
+    }
+
+    #[test]
+    fn ur_02_a_lost_tx_async_fault_marks_the_device_gone_and_lost() {
+        // UR-2, UR-33: a lost `TxAsyncFails` marks the device gone and lost before it answers, as the other lost paths do.
+        let device = manual(FakeConfig { faults: vec![FakeFault::TxAsyncFails(Duration::ZERO, true)], ..FakeConfig::default() });
+        participant(&device, |device| {
+            device.set_time_now(0).unwrap();
+            device.tx_open(0, &[0]).unwrap();
+            let error = device.tx_async(0, Duration::ZERO).expect_err("the report read fails");
+            assert!(error.lost && error.message.contains("recv_async_msg"), "{error:?}");
+            assert!(device.marked_lost(), "the device marked itself lost before answering");
+            let later = device.time_now().expect_err("the device is gone");
+            assert!(later.lost && later.message.contains("device is gone"), "{later:?}");
         });
     }
 

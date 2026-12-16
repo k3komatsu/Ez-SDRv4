@@ -437,6 +437,14 @@ class CaptureInMemory(unittest.TestCase):
                         ezsdr.connect(capture_memory=bad)
                     self.assertIn(f"EA-16: capture_memory must be a positive int of bytes, not {bad!r}", str(raised.exception))
 
+    def test_ea_16_capture_memory_refuses_a_numpy_timedelta(self) -> None:
+        # EA-17b: numpy.timedelta64 is not accepted, as bool is not; Error before the server starts (#160).
+        bad = np.timedelta64(1, "s")
+        with unittest.mock.patch.object(ezsdr.session, "Connection", Mock(side_effect=AssertionError("the server was started"))):
+            with self.assertRaises(ezsdr.Error) as raised:
+                ezsdr.connect(capture_memory=bad)
+            self.assertIn(f"EA-16: capture_memory must be a positive int of bytes, not {bad!r}", str(raised.exception))
+
     def test_ea_16_aligned_gives_a_capture_in_memory_and_a_file_the_block_instant(self) -> None:
         with self.connect() as sdr:
             at = sdr.after(0.2)

@@ -453,6 +453,21 @@ fn mr_31_channel_mode_needs_a_medium_a_zero_pattern_and_valid_channels() {
 }
 
 #[test]
+fn mr_31_a_self_coupled_refusal_names_the_failing_clauses_maximum() {
+    // MR-31: unequal counts on a self-coupling; a tx-only violation names tx's maximum, an rx-only one rx's.
+    let refusal = |selector: &[(&str, Value)], coupling: serde_json::Value| {
+        let world = World::new(json!({ "sim.channel": { "couplings": [coupling] } }));
+        prepare(&world, Options { profile: "ideal", selector, ..Options::default() }).err().expect("prepare must be refused").message
+    };
+    let tx_only = [("rx", Value::from(2_i64)), ("tx", Value::from(1_i64))];
+    let message = refusal(&tx_only, json!({ "tx": "radio", "tx_channel": 1, "rx": "radio", "rx_channel": 0, "gain_db": 0 }));
+    assert!(message.contains("names a channel beyond this profile's 1"), "{message}");
+    let rx_only = [("rx", Value::from(1_i64)), ("tx", Value::from(2_i64))];
+    let message = refusal(&rx_only, json!({ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 1, "gain_db": 0 }));
+    assert!(message.contains("names a channel beyond this profile's 1"), "{message}");
+}
+
+#[test]
 fn mr_32_a_loopback_receives_what_it_transmits() {
     let world = World::new(json!({ "sim.channel": { "couplings": [
         { "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 },

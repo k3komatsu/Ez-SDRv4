@@ -23897,8 +23897,8 @@
   "id": "N101-11",
   "name": "FakeFault::LostOnCall leaves the device healthy after the named call (UR-33, #101)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "st.gone = true;",
-  "new": "",
+  "old": "            st.gone = true;\n            self.marked_lost.store(true, Ordering::Release);\n            return Err(DeviceError { lost: true, message: format!(\"fake: the device is gone (lost on {call})\"), device: None, reached: true });",
+  "new": "            self.marked_lost.store(true, Ordering::Release);\n            return Err(DeviceError { lost: true, message: format!(\"fake: the device is gone (lost on {call})\"), device: None, reached: true });",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_33_a_lost_on_call_fault_fails_that_call_and_every_call_after_it"
@@ -38504,7 +38504,7 @@
   "id": "N73S4-24",
   "name": "S4 connect takes a bool as capture_memory",
   "file": "python/ezsdr/session.py",
-  "old": "isinstance(capture_memory, (bool, np.bool_)) or ",
+  "old": "isinstance(capture_memory, (bool, np.bool_, np.timedelta64)) or ",
   "new": "",
   "python": "test_capture_memory.CaptureInMemory.test_ea_16_capture_memory_is_a_positive_int_checked_before_the_server_starts"
  },
@@ -56007,5 +56007,61 @@
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_40_a_device_time_above_the_range_at_connect_is_refused"
+  },
+  {
+    "id": "SM-1",
+    "name": "#159 (MR-31): a self-coupling names rx's maximum whenever the coupling's rx is this fragment",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "                    let max = if coupling.tx == f.id && i64::from(coupling.tx_channel) >= tx_max { tx_max } else { rx_max };",
+    "new": "                    let max = if coupling.rx == f.id { rx_max } else { tx_max };",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "mr_31_a_self_coupled_refusal_names_the_failing_clauses_maximum"
+  },
+  {
+    "id": "SM-2",
+    "name": "#160 (RM-6): a zero timing lead declares Some(Duration(0)) again",
+    "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+    "old": "        (timing.min_timed_command_lead_ns > 0).then(|| Duration::new(ClockDomainId::HOST_MONOTONIC, timing.min_timed_command_lead_ns)),",
+    "new": "        Some(Duration::new(ClockDomainId::HOST_MONOTONIC, timing.min_timed_command_lead_ns)),",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "fake",
+    "filter": "ur_10_a_zero_lead_declares_no_min_command_lead"
+  },
+  {
+    "id": "SM-3",
+    "name": "#160 (UR-2): a lost TxAsyncFails fault does not mark the fake gone and lost",
+    "file": "crates/ezsdr-radio-uhd/src/device.rs",
+    "old": "                            if *lost {\n                                st.gone = true;\n                                self.marked_lost.store(true, Ordering::Release);\n                            }",
+    "new": "                            if *lost {}",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_02_a_lost_tx_async_fault_marks_the_device_gone_and_lost"
+  },
+  {
+    "id": "SM-4",
+    "name": "#160 (UR-2, UR-33): set_subdev_spec_of keeps device i's streams of the direction",
+    "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+    "old": "        self.call(i, |leaf| leaf.set_subdev_spec(dir, markup))?;\n        lock(&self.streams[dir as usize]).retain(|_, leaf| *leaf != i);",
+    "new": "        self.call(i, |leaf| leaf.set_subdev_spec(dir, markup))?;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "bundle_set_subdev_spec_of_drops_that_devices_streams_in_that_direction"
+  },
+  {
+    "id": "SM-5",
+    "name": "#160 (EA-17b): capture_memory accepts numpy.timedelta64 again",
+    "file": "python/ezsdr/session.py",
+    "old": "        if isinstance(capture_memory, (bool, np.bool_, np.timedelta64)) or not isinstance(capture_memory, (int, np.integer)) or not 0 < capture_memory < 2**64:",
+    "new": "        if isinstance(capture_memory, (bool, np.bool_)) or not isinstance(capture_memory, (int, np.integer)) or not 0 < capture_memory < 2**64:",
+    "python": "test_capture_memory.CaptureInMemory.test_ea_16_capture_memory_refuses_a_numpy_timedelta"
+  },
+  {
+    "id": "SM-6",
+    "name": "#161 (EA-17g): Rx.pieces returns no pieces",
+    "file": "python/ezsdr/session.py",
+    "old": "        return self._output().pieces(handle, timeout)",
+    "new": "        return []",
+    "python": "test_cancel.Pieces.test_rx_pieces_a_whole_capture_is_one_piece_with_its_time"
   }
 ]
