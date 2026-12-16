@@ -1079,6 +1079,7 @@ impl Core {
     /// RM-15 (note 47 stage 5, §0): `J(e)`, the root tick by which a booking at sample `e` of `clock` must be received to
     /// continue the chain that ends there. The one value `accept` and the owner's close both read.
     pub fn join_by(&self, clock: Clock, e: i64) -> i64 {
+        // fits (#155): e is a joinable chain's booked end, checked at receipt or move (UR-21); its tick is at least the start-up instant, so subtracting the lead and allowance cannot underflow.
         clock.instant(e) - (self.device_lead() + self.ticks(DELIVERY_ALLOWANCE_NS))
     }
 

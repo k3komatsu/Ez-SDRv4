@@ -420,6 +420,7 @@ impl Tx {
     /// UR-25: the cut of the stream's one segment, read in the caller's section of the instance's
     /// line state. A cut exists only at the origin (a loss or `Provider::stop` at or before it).
     pub(super) fn read_cut(&mut self, streams: &Streams, key: StreamKey) {
+        // fits (#155): a transmit segment is cut only at sample 0, whose tick is the clock's origin.
         self.cut = self.clock.and_then(|clock| streams.line(key).and_then(|line| line.plan.first()).and_then(|segment| segment.cut).map(|cut| clock.instant(cut)));
     }
 
@@ -509,6 +510,7 @@ impl Tx {
                 .then(|| {
                     let now = self.core.now();
                     // RM-37: the record applies a pending switch once device time reaches its boundary, whether or not a booking comes.
+                    // fits (#155): UR-40 keeps device ticks and the clock's origin within 2^63 of each other, so the sample index fits.
                     stream.book.advance(clock.at_or_after(now));
                     now
                 })
@@ -526,6 +528,7 @@ impl Tx {
             self.read_list();
             return true;
         };
+        // fits (#155): UR-40 bounds the device tick; adding a timing window (under 2^61 ticks) neither saturates nor leaves 2^63 of the origin.
         let window_cut = handover_horizon(now, self.core.tx_in_flight(), |t| clock.at_or_after(t));
         // The device chain is read with the open booking, in one section: this owner is its one writer and writes it only in the sections of an
         // operation that returns this turn, so the copy holds for the rest of it.
@@ -547,6 +550,7 @@ impl Tx {
                     self.with_book(TxBook::untake);
                     return true;
                 }
+                // fits (#155): at most a finite booking's checked end, or a repeat's cursor within one sample of a hand-over horizon UR-40 keeps below i64::MAX.
                 if clock.instant(next) < now {
                     return self.timeline_expired(clock);
                 }
@@ -568,6 +572,7 @@ impl Tx {
             return self.send(clock, held_cut, window_cut);
         }
         if let Some(c) = device.next() {
+            // fits (#155): at most a finite booking's checked end, or a repeat's cursor within one sample of a hand-over horizon UR-40 keeps below i64::MAX.
             if clock.instant(c) < now {
                 return self.timeline_expired(clock);
             }
@@ -635,6 +640,7 @@ impl Tx {
             return Values::Start;
         }
         let previous_end = device.front().filter(|(domain, _)| *domain == clock.domain).map(|(_, sample)| sample);
+        // fits (#155): UR-40 keeps device ticks and the clock's origin within 2^63 of each other, so the sample index fits.
         let device_now = clock.at_or_after(self.core.now());
         if apply_due(mark, wanted, device.burst_is_open(), device_now, previous_end, device.needs_reopen()) { Values::Configure(wanted) } else { Values::Wait }
     }
@@ -726,6 +732,7 @@ impl Tx {
         // otherwise its last sample is held back, and `step` sends it with end-of-burst at that deadline, or without it ahead of a burst
         // that continues the device burst there (Review N, B3; Review O, O-B1). A short first buffer is not held: its start goes with it.
         let now = self.core.now();
+        // fits (#155): at most a finite booking's end, whose tick receipt and the dispatch move checked (UR-21).
         let Some(plan) = plan_send(&PACKETS, &extent, device_sob, window_cut, now, self.core.device_lead(), |k| clock.instant(k)) else {
             return false;
         };
@@ -733,6 +740,7 @@ impl Tx {
         let (sending, pad, device_count) = (plan.sending as usize, plan.pad as usize, plan.device_count as usize);
         let (samples, burst_open, target) = (open.booking.waveform().clone(), open.booking.open, open.booking.target);
         let planned = if first { open.booking.moved_from } else { None }.or(paused.map(|paused| paused.planned));
+        // fits (#155): a send's samples lie below the hand-over horizon, the first sample whose tick reaches now plus the in-flight window, so their ticks are below that sum.
         let mut busy = (clock.instant(next), device_count as i64);
         let op = book.issue(TxSend { count, device_count: device_count as i64, ends: eob });
         drop(streams);
@@ -758,6 +766,7 @@ impl Tx {
                 // without it this one would play a sample early, so its failure abandons this
                 // burst, the device burst ended (Review Q, NB-Q2).
                 let buffers = tail.buffers();
+                // fits (#155): at most a finite booking's end, whose tick receipt and the dispatch move checked (UR-21).
                 let at = Some(clock.instant(next.saturating_sub(1)));
                 let tail_sent = match self.core.device.tx_send(self.k, &buffers[..tail.channels], at, false, false, SEND_TIMEOUT) {
                     Ok(1) => {
@@ -794,6 +803,7 @@ impl Tx {
             }
         }
         // T1: every payload-bearing packet names its first sample, even inside a device burst.
+        // fits (#155): a send's samples lie below the hand-over horizon, the first sample whose tick reaches now plus the in-flight window, so their ticks are below that sum.
         let at = Some(clock.instant(next));
         let result = if device_count > 0 { self.core.device.tx_send(self.k, &sent[..channels], at, device_sob, device_eob, SEND_TIMEOUT) } else { Ok(0) };
         let tail = hold.then(|| {
@@ -807,8 +817,10 @@ impl Tx {
         // it went out, and after a send that failed or came up short it would play straight after what the device took (Review P, NB-1). A
         // UR-22 closing send that is also the device burst's first, of at most 32 padded samples, fronts at its padded end plus the gap of the
         // stream's rate; any other closing send at its end plus three. (A Kernel end the device burst outlives leaves it open at the next sample.)
+        // fits (#155): a send's samples lie below the hand-over horizon, the first sample whose tick reaches now plus the in-flight window, so their ticks are below that sum.
         let end = next + count;
         let effect = DeviceSend { sob: device_sob, eob: device_eob, first: clock.instant(next), next: end, tail, front: plan.front(next, self.short_gap(clock)).map(|front| (clock.domain, front)) };
+        // fits (#155): n is an X3xx decimation (at most 2040) and busy counts at most 20 001 samples.
         let settle = self.complete_send(op, result.as_ref().map_or(Outcome::Failed, |accepted| Outcome::Accepted(*accepted as i64)), Some(effect), (busy.0, busy.1 * clock.n));
         // The device burst is open when it was before this send, or this one's start went.
         let was_open = device_open;
@@ -985,6 +997,7 @@ impl Tx {
         }
         let buffers: Vec<&[Iq]> = close[..count].iter().map(|samples| &samples[..]).collect();
         let first = cursor.saturating_sub(if has_tail { 1 } else { 0 });
+        // fits (#155): the close starts at or before the cursor (a finite booking's checked end, or within one sample of a hand-over horizon); 2 * n is at most 4080.
         let at = Some(clock.instant(first));
         match self.core.device.tx_send(self.k, &buffers, at, false, true, SEND_TIMEOUT) {
             Ok(2) => {
@@ -1032,6 +1045,7 @@ impl Tx {
         core.probe("tx_reopen_done", None);
         // The flush is a closed short burst (UR-22, UR-33): its exclusive end is the ack's tick less one master tick.
         let flush_front = match (&result, self.clock) {
+            // fits (#155): UR-40 keeps device ticks and the clock's origin within 2^63 of each other, so the sample index fits.
             (Ok(confirmed), Some(clock)) => Some((clock.domain, close_front(clock.at_or_after(confirmed.ack_tick.saturating_sub(1)), 0, self.short_gap(clock)))),
             _ => None,
         };
@@ -1147,6 +1161,7 @@ impl Tx {
             None => None,
         };
         let decided = now.saturating_add(lead);
+        // fits (#155): a paused booking's next is a resume point checked against the clock, or its handed cursor, within one sample of a hand-over horizon.
         if clock.instant(next) < decided.max(front.unwrap_or(i64::MIN)) {
             let Some(at) = resume_boundary(clock, lattice.0, lattice.1, clock.instant(next), decided, front) else {
                 self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the resume point does not fit the clock; burst not resumed" }));
@@ -1268,9 +1283,11 @@ impl Tx {
             // #80). A switch joined at the cursor but not yet opened continues the repeat it replaces.
             // A finite booking ends its chain's join at its end in the same section (#99): the waiting device burst, with no open booking, ends at the
             // cursor; a lost device ends nothing: its loss already ended every chain, and a loss queues no halt for the record's own guard, so the abandon would clip RM-41's ledger (n99_u7c).
+            // fits (#155): at most a finite booking's end, whose tick receipt and the dispatch move checked (UR-21).
             let (repeat, id, finite_end) = self
                 .with_book(|book| book.open.as_ref().map(|open| (open.booking.repeat, open.booking.settings.action(), open.booking.record_len().map(|len| open.booking.k + len))))
                 .unwrap_or_else(|| (self.with_book(|book| book.switch_at_cursor().is_some_and(|held| held.k == cursor)), None, Some(cursor)));
+            // fits (#155): UR-40 keeps device ticks and the clock's origin within 2^63 of each other, so the sample index fits.
             let now = clock.at_or_after(self.core.now());
             let cancelled = self.with_book(|book| {
                 book.abandon(repeat, id, cursor, now, clock.try_instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)).unwrap_or(i64::MAX), finite_end.filter(|_| !self.core.is_lost()))
@@ -1329,6 +1346,7 @@ impl Tx {
     /// UR-21: the late policy's verdict on a device burst's start at `k`, judged at the decision instant and its device lead.
     fn start_outcome(&self, clock: Clock, k: i64, policy: LatePolicy) -> Result<LateOutcome, ezsdr_kernel::time::TimeError> {
         let lead = self.core.device_lead();
+        // fits (#155): the decision tick is at least the origin less the lead and at most a device tick UR-40 bounds, so the sample index fits.
         let now = clock.at_or_after(ezsdr_radio::timeline::decided_at(self.core.now(), clock.origin, lead));
         policy.decide(&self.core.clocks, TimePoint::new(clock.domain, k), TimePoint::new(clock.domain, now), Duration::new(ClockDomainId::HOST_MONOTONIC, DEVICE_LEAD_NS))
     }
@@ -1588,6 +1606,7 @@ impl Tx {
         if report.code != TxCode::BurstAck {
             self.core.async_row(raw.clone(), false);
         }
+        // fits (#155): UR-40 bounds the report's tick and the clock's origin, so their difference fits.
         let time = match (self.clock, report.tick) {
             (Some(clock), Some(tick)) => TimePoint::new(clock.domain, (tick - clock.origin).div_euclid(clock.n)),
             _ => self.core.at(self.core.now()),

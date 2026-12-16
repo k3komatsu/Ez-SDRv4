@@ -73,7 +73,7 @@ pub(crate) fn refusal(reason: &str) -> String {
 }
 
 /// A device call that failed ends the procedure (UR-7d).
-fn call_failed(i: usize, e: &DeviceError) -> String {
+pub(crate) fn call_failed(i: usize, e: &DeviceError) -> String {
     format!("UR-7: device {i}: {e}")
 }
 
@@ -662,6 +662,66 @@ mod tests {
         assert_eq!(rig.calls(1), ["set_sources external external", F_CALL, "set_time_next_pps 0"]);
         assert_eq!(rig.bundle.time_now_of(0).unwrap(), rig.bundle.time_now_of(1).unwrap());
         assert_eq!(epoch_of(&clocks, &authority), EpochRef::Pps { set_by: "ezsdr.radio.uhd.set_time_next_pps:a;b".to_owned() });
+    }
+
+    /// UR-40: one device set at once whose time reads `0 - step` (the clock held): the Authority's outcome and the device's time.
+    fn ur_40_connect_one(step: i64) -> (Result<(), String>, i64) {
+        let rig = rig(vec![faults(vec![FakeFault::StepBack(Duration::ZERO, step)])]);
+        let (authority, _clocks) = rig.run(&[OneDevice::internal("a")]);
+        // The Authority is dropped here, while the rig's clock is still held.
+        (authority.map(drop), rig.bundle.time_now_of(0).unwrap())
+    }
+
+    #[test]
+    fn ur_40_a_device_time_above_the_range_at_connect_is_refused() {
+        // 0 - (-(2^62 + 1)) = 2^62 + 1 = 4611686018427387905, one past the range's top.
+        let (authority, time) = ur_40_connect_one(-(1 << 62) - 1);
+        assert_eq!(time, (1 << 62) + 1);
+        assert_eq!(authority.err().as_deref(), Some("UR-40: the device time at connect is outside the supported range: 4611686018427387905"));
+    }
+
+    #[test]
+    fn ur_40_a_device_time_below_the_range_at_connect_is_refused() {
+        // 0 - 2_000_001 = -2_000_001, one below the range's bottom.
+        let (authority, time) = ur_40_connect_one(2_000_001);
+        assert_eq!(time, -2_000_001);
+        assert_eq!(authority.err().as_deref(), Some("UR-40: the device time at connect is outside the supported range: -2000001"));
+    }
+
+    #[test]
+    fn ur_40_device_times_at_the_bounds_of_the_range_are_accepted() {
+        for (step, time) in [(-(1_i64 << 62), 1_i64 << 62), (2_000_000, -2_000_000)] {
+            let (authority, read) = ur_40_connect_one(step);
+            assert_eq!(read, time);
+            assert!(authority.is_ok(), "{time} is inside the range: {:?}", authority.err());
+        }
+    }
+
+    #[test]
+    fn ur_40_a_follower_s_time_is_checked_at_connect() {
+        // Two devices set at one edge on the held clock: the reads come SETTLE = 10 ms = 2_000_000 ticks after the set edge, so both devices read 2_000_000.
+        // The follower's time_now #0 is the judge's one round (UR-7c passes on the first round); #1 is UR-40's read. Stepped back on #1 by
+        // 4_000_000 it reads -2_000_000 (accepted), by 4_000_001 it reads -2_000_001 (refused). Without UR-40's read the step never fires.
+        for (ticks, refused) in [(4_000_000_i64, None), (4_000_001, Some("UR-40: the device time at connect is outside the supported range: -2000001"))] {
+            let rig = two(vec![], vec![]);
+            rig.budget(3_000);
+            rig.fakes[1].step_back_on_read(1, ticks);
+            let (authority, _clocks) = rig.run(&chain(2));
+            assert_eq!(rig.bundle.time_now_of(0).unwrap(), 2_000_000, "device 0 is inside the range");
+            assert_eq!(rig.bundle.time_now_of(1).unwrap(), 2_000_000 - ticks, "UR-40 read the follower once (the step fired)");
+            assert_eq!(authority.as_ref().err().map(String::as_str), refused, "{ticks}");
+        }
+    }
+
+    #[test]
+    fn ur_40_a_follower_read_that_fails_at_connect_is_refused() {
+        let rig = two(vec![], vec![FakeFault::LostOnCall("time_now", 1)]);
+        rig.budget(3_000);
+        let (authority, clocks) = rig.run(&chain(2));
+        let error = authority.err().expect("the follower's failing read refuses the Authority");
+        assert!(error.starts_with("UR-7: device 1: ") && error.contains("lost on time_now"), "{error}");
+        assert_ne!(clocks.allocate_id().unwrap(), ClockRegistry::new().allocate_id().unwrap(), "the procedure passed and the root was allocated, so the failure is UR-40's read");
+        assert!(rig.fakes[0].marked_lost() && rig.fakes[1].marked_lost(), "every leaf is marked");
     }
 
     #[test]

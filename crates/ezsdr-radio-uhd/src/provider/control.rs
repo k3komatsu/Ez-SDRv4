@@ -733,6 +733,7 @@ impl Control {
                     Err(error) => Err(error),
                 }
             } else {
+                // fits (#155): the decision tick is at least the origin less the lead and at most a device tick UR-40 bounds, so the sample index fits.
                 late_policy.decide(&self.core.clocks, at.time_point, TimePoint::new(clock.domain, clock.at_or_after(host_decided())), Duration::new(ClockDomainId::HOST_MONOTONIC, DEVICE_LEAD_NS))
             };
             let mut outcome = match decided {
@@ -758,13 +759,16 @@ impl Control {
                 }
             }
             let join_by = |e: i64| self.core.join_by(clock, e);
+            // fits (#155): the decision sample's tick is within one sample of a decision tick UR-40 keeps far below i64::MAX.
             let ordinary = floor.map_or_else(|| ordinary_k(host_decided(), lead, |t| clock.at_or_after(t), |k| clock.instant(k)), |floor| floor.floor.k);
             let window = self.core.ticks(self.core.description.timing.tx_in_flight_ns);
+            // fits (#155): UR-40 bounds the device tick; adding a timing window (under 2^61 ticks) neither saturates nor leaves 2^63 of the origin.
             let horizon = handover_horizon(receipt, window, |t| clock.at_or_after(t));
             let refusal = {
                 let stream = streams.stream_mut(stream_key(Dir::Tx, k));
                 let playing = stream.book.playing;
                 let at_k = start;
+                // fits (#155): UR-40 keeps device ticks and the clock's origin within 2^63 of each other, so the sample index fits.
                 stream.book.record.prune(clock.at_or_after(receipt));
                 let rec_len = (!repeat).then_some(len as i64);
                 let mut unplaced = false;
@@ -795,6 +799,7 @@ impl Control {
                         Err(_) => unplaced = true,
                     }
                 }
+                // fits (#155): UR-40 bounds the device tick; adding a timing window (under 2^61 ticks) neither saturates nor leaves 2^63 of the origin.
                 let switch_bound = clock.at_or_after(receipt.saturating_add(window).saturating_add(lead));
                 // A switch's boundary previewed for the overflow and start-up checks, which refuse before the book changes; the booking takes
                 // the one `receive_switch` returns.
@@ -809,6 +814,7 @@ impl Control {
                 } else if clock.instant(start) < self.core.start_up.load(Ordering::Acquire) {
                     Some("UR-21: the burst begins before the device's start-up".into())
                 } else if switch {
+                    // fits (#155): UR-40 keeps device ticks and the clock's origin within 2^63 of each other, so the sample index fits.
                     match stream.book.receive_switch(id, len as i64, at_k, switch_bound, untimed, clock.at_or_after(receipt)) {
                         Ok(accepted) => {
                             debug_assert_eq!(start, accepted.boundary, "the previewed switch boundary is the book's");
@@ -826,6 +832,7 @@ impl Control {
                     stream
                         .book
                         .record
+                        // fits (#155): UR-40 keeps device ticks and the clock's origin within 2^63 of each other, so the sample index fits.
                         .accept(start, (!repeat).then_some(len as i64), receipt, join_by, horizon, ezsdr_radio::staging::Receipt { generated, now_k: clock.at_or_after(receipt) })
                         .err()
                         .map(|overlap| match overlap {

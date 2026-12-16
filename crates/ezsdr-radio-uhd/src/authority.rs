@@ -47,6 +47,14 @@ const CLOCK_JOIN: Duration = Duration::from_secs(1);
 /// (UR-7); a device that has not answered by then refuses the Authority.
 const FIRST_ANCHOR: Duration = Duration::from_secs(5);
 
+/// UR-40: the device times `DeviceAuthority::new` accepts at connect, in root ticks.
+const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -2_000_000..=1 << 62;
+
+/// UR-40: a device time at connect outside [`DEVICE_TIME_RANGE`] refuses the Authority.
+fn device_time_in_range(tick: i64) -> Result<(), String> {
+    if DEVICE_TIME_RANGE.contains(&tick) { Ok(()) } else { Err(format!("UR-40: the device time at connect is outside the supported range: {tick}")) }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -504,6 +512,11 @@ impl DeviceAuthority {
                 Ok(false) => return Err("UR-7: the device's first time read was not exact on the manual host clock: it failed, or the clock moved while it ran".to_owned()),
                 Err(e) => return Err(format!("UR-7: the device's first time read did not come within {FIRST_ANCHOR:?} ({e})")),
             }
+        }
+        // UR-40: device 0's time at the first anchor and each follower's, read once now, lie in the supported range.
+        device_time_in_range(lock(&authority.time.anchor).device)?;
+        for i in 1..bundle.len() {
+            device_time_in_range(bundle.time_now_of(i).map_err(|e| crate::set_time::call_failed(i, &e))?)?;
         }
         bundle.set_time_setting(check.map_or(TimeSetting::AtOnce, TimeSetting::Passed));
         Ok(authority)

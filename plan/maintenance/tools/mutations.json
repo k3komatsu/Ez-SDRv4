@@ -55947,5 +55947,65 @@
     "crate": "ezsdr-radio",
     "test_bin": "booked_bytes",
     "filter": "rm_41_a_refused_untimed_move_drops_the_piece_through_the_book"
+  },
+  {
+    "id": "I155-1",
+    "name": "#155 (UR-40): the range's top is one past 2^62",
+    "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+    "old": "const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -2_000_000..=1 << 62;",
+    "new": "const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -2_000_000..=(1 << 62) + 1;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_40_a_device_time_above_the_range_at_connect_is_refused"
+  },
+  {
+    "id": "I155-2",
+    "name": "#155 (UR-40): the range's bottom is one below -2 000 000",
+    "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+    "old": "const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -2_000_000..=1 << 62;",
+    "new": "const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -2_000_001..=1 << 62;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_40_a_device_time_below_the_range_at_connect_is_refused"
+  },
+  {
+    "id": "I155-3",
+    "name": "#155 (UR-40): the range's top excludes 2^62",
+    "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+    "old": "const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -2_000_000..=1 << 62;",
+    "new": "const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -2_000_000..=(1 << 62) - 1;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_40_device_times_at_the_bounds_of_the_range_are_accepted"
+  },
+  {
+    "id": "I155-4",
+    "name": "#155 (UR-40): the range's bottom excludes -2 000 000",
+    "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+    "old": "const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -2_000_000..=1 << 62;",
+    "new": "const DEVICE_TIME_RANGE: std::ops::RangeInclusive<i64> = -1_999_999..=1 << 62;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_40_device_times_at_the_bounds_of_the_range_are_accepted"
+  },
+  {
+    "id": "I155-5",
+    "name": "#155 (UR-40): the followers' times are not checked",
+    "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+    "old": "for i in 1..bundle.len() {",
+    "new": "for i in 1..1 {",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_40_a_follower_s_time_is_checked_at_connect"
+  },
+  {
+    "id": "I155-6",
+    "name": "#155 (UR-40): device 0's anchor is not checked",
+    "file": "crates/ezsdr-radio-uhd/src/authority.rs",
+    "old": "device_time_in_range(lock(&authority.time.anchor).device)?;",
+    "new": "let _ = lock(&authority.time.anchor).device;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "ur_40_a_device_time_above_the_range_at_connect_is_refused"
   }
 ]
