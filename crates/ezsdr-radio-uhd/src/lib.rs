@@ -24,7 +24,7 @@ use ezsdr_kernel::module_api::{Factories, KERNEL_API, ModuleDescriptor, ModuleRe
 use ezsdr_kernel::spec::Namespace;
 
 pub use authority::{DeviceAuthority, REFERENCE_DID_NOT_LOCK};
-pub use bundle::{Bundle, TimeSetting};
+pub use bundle::{Bundle, TimeSetting, mark_if_lost};
 pub use device::{
     Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, FakeReplayConfig, Iq, LeftPlaying, RxRecv, SendRecord, Settings, TxCode, TxReport, cf32_from_iq, decimation, from_time_spec,
     iq_from_cf32, to_time_spec,
@@ -69,7 +69,7 @@ pub fn factories() -> Factories {
 
 /// Opens the device UHD's device string `args` names (UR-4). It never returns a
 /// [`FakeDevice`], whatever `args` says (GZ-9).
-pub fn open(args: &str) -> Result<Arc<dyn Device>, String> {
+pub fn open(args: &str) -> Result<Arc<dyn Device>, DeviceError> {
     #[cfg(feature = "uhd")]
     {
         uhd::UhdDevice::open(args).map(|device| Arc::new(device) as Arc<dyn Device>)
@@ -77,7 +77,7 @@ pub fn open(args: &str) -> Result<Arc<dyn Device>, String> {
     #[cfg(not(feature = "uhd"))]
     {
         let _ = args;
-        Err("ezsdr.radio.uhd: built without UHD (feature `uhd`)".to_owned())
+        Err(DeviceError::failed("ezsdr.radio.uhd: built without UHD (feature `uhd`)"))
     }
 }
 

@@ -58,6 +58,15 @@ pub enum TimeSetting {
     },
 }
 
+/// A refusal on the way to a `Bundle` (UR-5h, UR-29): a `lost` error marks every device opened so far, before the caller drops them, as a `Bundle` marks its leaves, so none is
+/// freed on a dead link. `Bundle::new` and a runtime's open loop both refuse through it.
+pub fn mark_if_lost(leaves: &[Arc<dyn Device>], error: DeviceError) -> DeviceError {
+    if error.lost {
+        leaves.iter().for_each(|leaf| leaf.mark_lost());
+    }
+    error
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -143,11 +152,7 @@ impl Bundle {
             .enumerate()
             .map(|(i, leaf)| Ok([leaf.channels(Dir::Rx).map_err(|e| stamped(i, e))?, leaf.channels(Dir::Tx).map_err(|e| stamped(i, e))?]))
             .collect::<Result<Vec<_>, DeviceError>>();
-        let counts = counts.inspect_err(|error| {
-            if error.lost {
-                leaves.iter().for_each(|leaf| leaf.mark_lost());
-            }
-        })?;
+        let counts = counts.map_err(|error| mark_if_lost(&leaves, error))?;
         Ok(Bundle {
             leaves,
             counts: Mutex::new(counts),

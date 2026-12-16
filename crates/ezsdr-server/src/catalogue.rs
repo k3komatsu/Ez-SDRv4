@@ -25,8 +25,8 @@ const UHD: &str = "ezsdr.radio.uhd";
 /// embedding passes one returning a `FakeDevice`; no document can (GZ-9).
 pub type OpenDevice = Arc<dyn Fn(&str) -> Opened + Send + Sync>;
 
-/// What opening a device gives: the device, or the refusal's text.
-type Opened = Result<Arc<dyn ezsdr_radio_uhd::Device>, String>;
+/// What opening a device gives: the device, or the refusal, whose `lost` says the device answered lost (UR-5h).
+type Opened = Result<Arc<dyn ezsdr_radio_uhd::Device>, ezsdr_radio_uhd::DeviceError>;
 
 /// How the server finds the devices an element of a binding's `args` names, before it opens them with more than one device (EA-7, UR-5): UHD's `find`, each result a
 /// `key=value,…` string. A test embedding passes one returning scripted strings; no document can.
@@ -39,19 +39,23 @@ type Found = Result<Vec<String>, String>;
 const NO_UHD: &str = "EA-7: ezsdr.radio.uhd: this server was built without UHD; rebuild ezsdr-server with --features uhd";
 
 /// The binary's device: UHD's, when the server is built with the feature `uhd` (VE-5).
-fn open_uhd(args: &str) -> Result<Arc<dyn ezsdr_radio_uhd::Device>, String> {
-    if cfg!(feature = "uhd") { ezsdr_radio_uhd::open(args) } else { Err(NO_UHD.to_owned()) }
+fn open_uhd(args: &str) -> Opened {
+    if cfg!(feature = "uhd") { ezsdr_radio_uhd::open(args) } else { Err(ezsdr_radio_uhd::DeviceError::failed(NO_UHD)) }
 }
 
 /// Opens every device of `devices` in list order, each with its element's explicit `internal` sources (UR-4); with `found` (the serials `identify` returned) each opened
-/// device must be the one found. A failure on one drops the leaves already opened, which is their release (UR-5). Refusals name the device when there are several.
+/// device must be the one found. A failure on one drops the leaves already opened, which is their release (UR-5); a lost answer marks them first (after a lost `serial()` that device too; a lost open keeps its own handle),
+/// so each is kept (UR-5h). Refusals name the device when there are several.
 fn open_devices(name: &Ident, devices: &[ezsdr_radio_uhd::OneDevice], found: Option<&[String]>, open: &dyn Fn(&str) -> Opened) -> Result<Vec<Arc<dyn ezsdr_radio_uhd::Device>>, String> {
     let refused = |i: usize, text: &str| format!("EA-7: {name}: {}", ezsdr_radio_uhd::at_device(devices.len(), i, text));
     let mut leaves = Vec::with_capacity(devices.len());
     for (i, device) in devices.iter().enumerate() {
-        let leaf = open(&ezsdr_radio_uhd::open_args(&device.args)).map_err(|e| if e.starts_with("EA-7") { e } else { refused(i, &e) })?;
+        let leaf = open(&ezsdr_radio_uhd::open_args(&device.args))
+            .map_err(|e| ezsdr_radio_uhd::mark_if_lost(&leaves, e))
+            .map_err(|e| if e.message.starts_with("EA-7") { e.message } else { refused(i, &e.message) })?;
+        leaves.push(leaf);
         if let Some(found) = found {
-            let actual = leaf.serial().map_err(|e| refused(i, &e.message))?;
+            let actual = leaves[i].serial().map_err(|e| refused(i, &ezsdr_radio_uhd::mark_if_lost(&leaves, e).message))?;
             if actual != found[i] {
                 return Err(format!(
                     "EA-7: {name}: Rejected: UR-5: {}",
@@ -59,7 +63,6 @@ fn open_devices(name: &Ident, devices: &[ezsdr_radio_uhd::OneDevice], found: Opt
                 ));
             }
         }
-        leaves.push(leaf);
     }
     Ok(leaves)
 }

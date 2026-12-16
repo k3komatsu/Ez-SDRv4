@@ -14,7 +14,7 @@ use ezsdr_kernel::run::{StopCause, Termination};
 use ezsdr_kernel::stream::ContinuityMap;
 use ezsdr_kernel::time::SampleClockRecord;
 use ezsdr_radio::x3xx::Board;
-use ezsdr_radio_uhd::{Bundle, Device, Dir, OneDevice, identify, open_args};
+use ezsdr_radio_uhd::{Bundle, Device, DeviceError, Dir, OneDevice, identify, open_args};
 use serde_json::{Value as Json, json};
 
 use super::probe_device::ProbeDevice;
@@ -24,7 +24,7 @@ use super::{TempDir, profile, section_unchecked, try_assembly_on, two, usrp};
 
 /// The caller's device search and opener: UHD's on hardware, scripted on fakes.
 pub type Find<'a> = &'a dyn Fn(&str) -> Result<Vec<String>, String>;
-pub type Open<'a> = &'a dyn Fn(&str) -> Result<Arc<dyn Device>, String>;
+pub type Open<'a> = &'a dyn Fn(&str) -> Result<Arc<dyn Device>, DeviceError>;
 
 /// Device `i`'s stream runs at `RATE * (i + 1)` (1 and 2 MS/s: two lattices, so a stream read against the other's clock is told apart) and captures `CAPTURE` samples.
 const RATE: f64 = 1e6;

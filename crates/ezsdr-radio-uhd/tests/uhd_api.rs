@@ -15,7 +15,7 @@ fn uhd_api_find_returns() {
 fn uhd_api_open_of_an_absent_device_is_an_error_with_uhd_s_text() {
     let _test = UHD_API_TEST_LOCK.lock().unwrap();
     // 192.0.2.1 is TEST-NET-1 (RFC 5737): nothing answers there.
-    let error = ezsdr_radio_uhd::open("addr=192.0.2.1").err().expect("no device answers");
+    let error = ezsdr_radio_uhd::open("addr=192.0.2.1").err().expect("no device answers").message;
     assert!(error.starts_with("uhd_usrp_make: UHD error "), "{error}");
     let text = error.split_once(": ").and_then(|(_, rest)| rest.split_once(": ")).map_or("", |(_, text)| text);
     assert!(!text.trim().is_empty(), "UHD's own text: {error}");

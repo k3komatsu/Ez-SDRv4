@@ -45,7 +45,7 @@ fn refusing(dir: &Path) -> (Config, Opens) {
     let count = opens.count.clone();
     let open: ezsdr_server::OpenDevice = Arc::new(move |_args: &str| {
         count.fetch_add(1, Ordering::SeqCst);
-        Err("Failed to claim device (refused by the test's opener)".to_owned())
+        Err(ezsdr_radio_uhd::DeviceError::failed("Failed to claim device (refused by the test's opener)"))
     });
     (Config { open_device: Some(open), ..config(dir) }, opens)
 }

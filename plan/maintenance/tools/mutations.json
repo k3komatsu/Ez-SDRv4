@@ -56153,5 +56153,77 @@
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "rm_11_a_missed_start_after_a_published_block_is_timed_on_the_segment_s_clock"
+  },
+  {
+    "id": "I157-1",
+    "name": "a lost open leaves the devices opened before it unmarked, so they are freed (UR-5h)",
+    "file": "crates/ezsdr-server/src/catalogue.rs",
+    "old": ".map_err(|e| ezsdr_radio_uhd::mark_if_lost(&leaves, e))",
+    "new": ".map_err(|e| e)",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ur_05h_a_lost_open_marks_every_device_opened_before_it"
+  },
+  {
+    "id": "I157-2",
+    "name": "a lost serial read leaves the devices opened unmarked (UR-5h)",
+    "file": "crates/ezsdr-server/src/catalogue.rs",
+    "old": "&ezsdr_radio_uhd::mark_if_lost(&leaves, e).message",
+    "new": "&e.message",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ur_05h_a_lost_serial_marks_every_device_opened"
+  },
+  {
+    "id": "I157-3",
+    "name": "a refusal that is not a loss marks the opened devices, so they are never released (UR-5h)",
+    "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+    "old": "if error.lost {\n        leaves.iter().for_each(|leaf| leaf.mark_lost());",
+    "new": "if true {\n        leaves.iter().for_each(|leaf| leaf.mark_lost());",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ur_05h_a_refusal_that_is_not_a_loss_marks_no_device"
+  },
+  {
+    "id": "I157-4",
+    "name": "a lost answer while opening marks only the first device opened (UR-5h)",
+    "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+    "old": "leaves.iter().for_each(|leaf| leaf.mark_lost());",
+    "new": "leaves.iter().take(1).for_each(|leaf| leaf.mark_lost());",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ur_05h_a_lost_serial_marks_every_device_opened"
+  },
+  {
+    "id": "I157-5",
+    "name": "the server's open loop does not refuse through the decision `Bundle::new` uses: the shared helper marks nothing (UR-5h)",
+    "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+    "old": "leaves.iter().for_each(|leaf| leaf.mark_lost());",
+    "new": "let _ = &leaves;",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ur_05h_a_lost_open_marks_every_device_opened_before_it"
+  },
+  {
+    "id": "I157-6",
+    "name": "feature `uhd`: a lost master-clock read at open refuses without `lost` (UR-4, UR-5h)",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "DeviceError { lost, ..DeviceError::failed(format!(",
+    "new": "DeviceError { lost: false, ..DeviceError::failed(format!(",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "uhd_open_keeps_the_handle_when_the_clock_read_answers_lost_and_frees_it_when_it_does_not",
+    "features": ["uhd"]
+  },
+  {
+    "id": "I157-7",
+    "name": "feature `uhd`: a lost `uhd_usrp_make` refuses without `lost` (UR-4, UR-5h)",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "uhd_usrp_make(&mut usrp, c_args.as_ptr()), false) }?;",
+    "new": "uhd_usrp_make(&mut usrp, c_args.as_ptr()), false) }.map_err(|e| DeviceError::failed(e.message))?;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "uhd_open_carries_the_make_s_class_and_frees_nothing",
+    "features": ["uhd"]
   }
 ]

@@ -2239,6 +2239,8 @@ type Finder = fn(&str) -> Result<Vec<String>, String>;
 struct PairScript {
     faults: Vec<(usize, ezsdr_radio_uhd::FakeFault)>,
     fail_open: Option<usize>,
+    /// Whether that failing open answers `lost: true` (UR-5h).
+    open_lost: bool,
     serials: Vec<(usize, &'static str)>,
     /// What the find answers a hint; `None` gives the server no finder.
     finder: Option<Finder>,
@@ -2251,7 +2253,7 @@ fn found_pair(hint: &str) -> Result<Vec<String>, String> {
 }
 
 fn script() -> PairScript {
-    PairScript { faults: Vec::new(), fail_open: None, serials: Vec::new(), finder: Some(found_pair), keep: false }
+    PairScript { faults: Vec::new(), fail_open: None, open_lost: false, serials: Vec::new(), finder: Some(found_pair), keep: false }
 }
 
 /// The live-serial registry is the process's (UR-5): the tests that open the pair's serials `S0` and `S1` take this one at a time.
@@ -2265,15 +2267,15 @@ fn pair_server(dir: &Path, script: PairScript) -> (Server, Pair) {
     let (trace, leaves, kept) = (pair.trace.clone(), pair.leaves.clone(), pair.kept.clone());
     let host = Mutex::new(ezsdr_radio_uhd::HostClock::manual());
     let opened = AtomicU64::new(0);
-    let PairScript { faults, fail_open, serials, finder, keep } = script;
+    let PairScript { faults, fail_open, open_lost, serials, finder, keep } = script;
     let open: ezsdr_server::OpenDevice = Arc::new(move |args: &str| {
         let n = opened.fetch_add(1, Ordering::SeqCst) as usize;
         let alive = leaves.lock().unwrap().iter().filter(|leaf| leaf.upgrade().is_some()).count();
         trace.lock().unwrap().push(format!("open {args} (alive {alive})"));
         if fail_open == Some(n) {
-            return Err("boom".to_owned());
+            return Err(ezsdr_radio_uhd::DeviceError { lost: open_lost, ..ezsdr_radio_uhd::DeviceError::failed("boom") });
         }
-        let device = usize::from(args.starts_with("addr=a1"));
+        let device = args.strip_prefix("addr=a").and_then(|rest| rest.chars().next()).and_then(|c| c.to_digit(10)).map_or(0, |d| d as usize);
         let mut host = host.lock().unwrap();
         if device == 0 {
             *host = ezsdr_radio_uhd::HostClock::manual();
@@ -2497,6 +2499,68 @@ fn ea_07_an_opened_device_must_be_the_found_one() {
     assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: device 1: the opened device's serial is S9 but the find named S1");
     assert_eq!(pair.opens(), 2);
     assert_eq!(pair.alive(), 0, "both leaves were released");
+}
+
+/// `pair_profile` over three devices: device 2 follows device 0 and no layout element names it (a reference-only source, UR-5h).
+fn trio_profile(dir: &Path) -> serde_json::Value {
+    let mut profile = pair_profile(dir);
+    let selector = &mut profile["bindings"]["radio"]["selector"];
+    selector["args"] = json!(["addr=a0", "addr=a1", "addr=a2"]);
+    selector["clock_source"] = json!(["internal", "external", "external"]);
+    selector["time_source"] = json!(["internal", "external", "external"]);
+    profile
+}
+
+/// The `n`th open's device answers every call lost, its `serial()` first.
+fn gone_at(n: usize) -> Vec<(usize, ezsdr_radio_uhd::FakeFault)> {
+    vec![(n, ezsdr_radio_uhd::FakeFault::Lost(std::time::Duration::ZERO))]
+}
+
+/// A profile, the element whose step answers lost, and whether each opened device is marked.
+type MarkCase = (fn(&Path) -> serde_json::Value, usize, &'static [bool]);
+
+/// Connects `profile` on a pair server scripted by `script` (with `keep`), expecting a refusal: the refusal's text, the number of opens and whether each opened device is marked lost, in open order.
+fn refused_marks(name: &str, profile: fn(&Path) -> serde_json::Value, script: PairScript) -> (String, usize, Vec<bool>) {
+    let temp = TempDir::new(name);
+    let (mut server, pair) = pair_server(&temp.0, PairScript { keep: true, ..script });
+    let error = connect_refused(&mut server, profile(&temp.0), rx0());
+    assert_eq!(error.kind, ErrorKind::Refused);
+    let marked = pair.kept.lock().unwrap().iter().map(|device| device.marked_lost()).collect();
+    (error.message, pair.opens(), marked)
+}
+
+#[test]
+fn ur_05h_a_lost_serial_marks_every_device_opened() {
+    let _alone = alone();
+    // UR-5h, UR-29: element `at`'s `serial()` answers lost: every device opened, the failing one included, is marked, so a UhdDevice is kept; no later element opens; the text is unchanged.
+    let cases: [MarkCase; 4] = [(pair_profile, 0, &[true]), (pair_profile, 1, &[true, true]), (trio_profile, 1, &[true, true]), (trio_profile, 2, &[true, true, true])];
+    for (profile, at, want) in cases {
+        let (message, opens, marked) = refused_marks("serial-lost", profile, PairScript { faults: gone_at(at), ..script() });
+        assert_eq!(message, format!("EA-7: radio: device {at}: fake: the device is gone"), "lost serial at {at}");
+        assert_eq!((opens, marked.as_slice()), (at + 1, want), "lost serial at {at}: opens, and each opened device marked");
+    }
+}
+
+#[test]
+fn ur_05h_a_lost_open_marks_every_device_opened_before_it() {
+    let _alone = alone();
+    // UR-5h, UR-29: element `at`'s open answers lost (no device exists for it): every device opened before it is marked; the text is unchanged.
+    let cases: [MarkCase; 4] = [(pair_profile, 0, &[]), (pair_profile, 1, &[true]), (trio_profile, 1, &[true]), (trio_profile, 2, &[true, true])];
+    for (profile, at, want) in cases {
+        let (message, opens, marked) = refused_marks("open-lost", profile, PairScript { fail_open: Some(at), open_lost: true, ..script() });
+        assert_eq!(message, format!("EA-7: radio: device {at}: boom"), "lost open at {at}");
+        assert_eq!((opens, marked.as_slice()), (at + 1, want), "lost open at {at}: opens, and each opened device marked");
+    }
+}
+
+#[test]
+fn ur_05h_a_refusal_that_is_not_a_loss_marks_no_device() {
+    let _alone = alone();
+    // UR-5h: a failed open that is not a loss, and an opened device that is not the found one, mark nothing: the devices are released as before (the `ea_07_*` tests see them dropped).
+    let (message, opens, marked) = refused_marks("open-fails", pair_profile, PairScript { fail_open: Some(1), ..script() });
+    assert_eq!((message.as_str(), opens, marked.as_slice()), ("EA-7: radio: device 1: boom", 2, &[false][..]));
+    let (message, opens, marked) = refused_marks("serial-other", trio_profile, PairScript { serials: vec![(1, "S9")], ..script() });
+    assert_eq!((message.as_str(), opens, marked.as_slice()), ("EA-7: radio: Rejected: UR-5: device 1: the opened device's serial is S9 but the find named S1", 2, &[false, false][..]));
 }
 
 #[test]

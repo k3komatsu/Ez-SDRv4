@@ -679,14 +679,14 @@ impl UhdDevice {
 
     /// Opens the device `args` names; refuses one whose master clock is not a positive
     /// whole number of hertz (UR-3).
-    pub fn open(args: &str) -> Result<UhdDevice, String> {
+    pub fn open(args: &str) -> Result<UhdDevice, DeviceError> {
         // One open at a time: a reclaim waits for a kept Replay's reports, and an open of the same `args` in that time would find neither the kept entry nor a live handle (NB-T4).
         let _claim = lock(&OPEN_CLAIM);
         reclaim(args);
-        let c_args = cstring(args).map_err(|e| e.message)?;
+        let c_args = cstring(args)?;
         let mut usrp: uhd_usrp_handle = std::ptr::null_mut();
         // SAFETY: `usrp` is written by the call; `c_args` outlives it.
-        unsafe { check(None, "uhd_usrp_make", uhd_usrp_make(&mut usrp, c_args.as_ptr()), false) }.map_err(|e| e.message)?;
+        unsafe { check(None, "uhd_usrp_make", uhd_usrp_make(&mut usrp, c_args.as_ptr()), false) }?;
         let mut mcr = 0.0;
         // The handle exists from here, so its read answers through the classifier with a flag of its own: a loss keeps the handle (UR-29), as a dropped `UhdDevice` would.
         let gone = AtomicBool::new(false);
@@ -699,7 +699,9 @@ impl UhdDevice {
                 // SAFETY: freed once, here.
                 unsafe { uhd_usrp_free(&mut usrp) };
             }
-            return Err(format!("UR-3: the master clock rate {mcr} is not a positive whole number of hertz"));
+            // The refusal carries the read's loss, so the caller marks the devices it opened before this one (UR-5h).
+            let lost = gone.load(Ordering::Acquire);
+            return Err(DeviceError { lost, ..DeviceError::failed(format!("UR-3: the master clock rate {mcr} is not a positive whole number of hertz")) });
         }
         Ok(UhdDevice::new(usrp, args, mcr as u64, Arc::new(AtomicBool::new(false)))).inspect(|_| lock(&LIVE).push(args.to_owned()))
     }
@@ -2738,15 +2740,20 @@ mod ffi_tests {
 
     /// What the replaced open-path calls answer, and how many handles `uhd_usrp_free` was given: `open`'s ffi tests set them, and no other test calls these.
     static OPEN_CLOCK_CODE: AtomicI32Code = AtomicI32Code::new(UHD_ERROR_NONE);
+    static OPEN_MAKE_CODE: AtomicI32Code = AtomicI32Code::new(UHD_ERROR_NONE);
     static OPEN_CLOCK_VALUE: Mutex<f64> = Mutex::new(200_000_000.0);
     static USRP_FREES: AtomicUsize = AtomicUsize::new(0);
     static PP_CODE: AtomicI32Code = AtomicI32Code::new(UHD_ERROR_NONE);
 
     #[unsafe(no_mangle)]
     extern "C" fn uhd_usrp_make(h: *mut uhd_usrp_handle, _args: *const c_char) -> uhd_error {
-        // SAFETY: the caller supplies the output slot; the handle is never dereferenced by the stubs or by the code under test before it is kept or freed.
-        unsafe { *h = 0x10 as uhd_usrp_handle };
-        UHD_ERROR_NONE
+        // A failed make writes no handle (`OPEN_MAKE_CODE`, UR-5h's make case).
+        let code = OPEN_MAKE_CODE.load(Ordering::SeqCst);
+        if code == UHD_ERROR_NONE {
+            // SAFETY: the caller supplies the output slot; the handle is never dereferenced by the stubs or by the code under test before it is kept or freed.
+            unsafe { *h = 0x10 as uhd_usrp_handle };
+        }
+        code
     }
 
     #[unsafe(no_mangle)]
@@ -2813,8 +2820,28 @@ mod ffi_tests {
         OPEN_CLOCK_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
         *lock(&OPEN_CLOCK_VALUE) = 200_000_000.0;
         for ((args, refused, frees, kept), (_, _, _, want_frees, want_kept)) in seen.into_iter().zip(cases) {
-            assert!(refused.is_some_and(|e| e.contains("UR-3: the master clock rate")), "{args}: refused");
+            assert!(refused.as_ref().is_some_and(|e| e.message.contains("UR-3: the master clock rate")), "{args}: refused");
+            assert_eq!(refused.is_some_and(|e| e.lost), want_kept, "{args}: the refusal is a loss exactly when the handle is kept");
             assert_eq!((frees, kept), (want_frees, want_kept), "{args}: handles freed, and kept marked lost");
+        }
+    }
+
+    #[test]
+    fn uhd_open_carries_the_make_s_class_and_frees_nothing() {
+        // UR-4, UR-5h: a failed `uhd_usrp_make` leaves no handle to free or keep; its refusal is `lost` exactly when the classifier says so, so the runtime marks the devices it opened before.
+        let _test = lock(&TEST_LOCK);
+        let mut seen = Vec::new();
+        for code in [UHD_ERROR_IO, UHD_ERROR_RUNTIME] {
+            USRP_FREES.store(0, Ordering::SeqCst);
+            OPEN_MAKE_CODE.store(code, Ordering::SeqCst);
+            let refused = UhdDevice::open("ffi-test-make").err();
+            seen.push((code, refused, USRP_FREES.load(Ordering::SeqCst), lock(&KEPT).iter().any(|k| k.args == "ffi-test-make")));
+        }
+        OPEN_MAKE_CODE.store(UHD_ERROR_NONE, Ordering::SeqCst);
+        for (code, refused, frees, kept) in seen {
+            let refused = refused.expect("the make failed");
+            assert!(refused.message.starts_with("uhd_usrp_make: UHD error "), "{code}: {}", refused.message);
+            assert_eq!((refused.lost, frees, kept), (code == UHD_ERROR_IO, 0, false), "{code}: lost, handles freed, kept");
         }
     }
 

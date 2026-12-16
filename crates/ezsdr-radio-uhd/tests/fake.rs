@@ -94,7 +94,8 @@ fn ur_03_time_specs_round_trip() {
 #[test]
 fn ur_04_open_without_the_feature_refuses() {
     let error = ezsdr_radio_uhd::open("addr=192.168.40.2").err().unwrap();
-    assert!(error.contains("feature `uhd`"), "{error}");
+    assert!(error.message.contains("feature `uhd`"), "{}", error.message);
+    assert!(!error.lost);
 }
 
 #[cfg(not(feature = "uhd"))]
