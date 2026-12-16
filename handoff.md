@@ -8,7 +8,7 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Processor/Reactor 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（`main` = `3e878d6d`）**：
+- **直近の着地（`main` = `84db8ce3`）**：
   - **#151**（12-16，owner 決定：1 本の装置 burst が名指しするつながった burst は `record_rows_per_kind` 本まで，残りは `stats.tx_late_unnamed`）と **OV-12a**（凍結後に Kernel minor で外してよい拒否，owner 12-16）．
   - **規則の照合で見つかった code 側 6 件をすべて着地**（12-16，計画は Opus，実装は DeepSeek）：#156（UHD の radio event を stream の SampleClock で，`dd9810bb`）・#157（複数台接続中の喪失で開いた装置すべてに印を付けて保持，`cc8eda65`）・#158（Replay 取消後の link を `freed` まで待ちの列が保持，`d746f8c3`）・#159〜#161（MR-31 の文面，字句 3 件と `timedelta64`，`Rx.pieces`，`7a6bb1bd`）．記録は `plan/phase8/reviews/i15[6-8]-*`・`i159-160-161-dispositions.md`．
   - **全規則の確認の後半**（`1aee2b2a`：spec 07〜18 の 264 規則を code と照合し，49 規則の文を code に合わせた．振る舞いは不変．code 側 9 件は #156〜#161，[計画 32](plan/maintenance/32-test-line-sweep.md) 末尾）．
