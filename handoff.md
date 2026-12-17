@@ -16,10 +16,9 @@
   - **8c-3 Q10**（`144548bc`：切り離された送信 owner が残した Replay の `end` 行と記録を `Provider::stop` の sweep が一度だけ書く．owner 12-15．実機で確認済み 12-17）．
   - それより前（#153，#154，#150，#152 の索引の半分，note 55 段 A・B，#144〜#149，8c-2c，運用ルールの変更）は各記録と [plan/phase8/00-overview.md](plan/phase8/00-overview.md)・`git log` を見る．
 - **実装規模**：13 crate（`crates/`），schema（`schemas/`），Python package（`python/ezsdr`）．
-- **open issue（2026-12-17）**：
+- **open issue（2026-12-18）**：
   - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
   - **#133**：`raw=True`（需要が出たら）．
-  - **#152** の残り半分：Kernel の clock registry の記録の増加（走査は索引化済み，`mech:per-run-list-unbounded`）．
 
 ## 2. 次にすること
 
