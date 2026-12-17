@@ -19,7 +19,6 @@
 - **open issue（2026-12-17）**：
   - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
   - **#133**：`raw=True`（需要が出たら）．
-  - **#163**：`index_depth_is_logarithmic` が約 3.5% の確率で落ちる（種を固定しない乱数の木を決まった上限と比べる．テストだけの小さな段．`mech:unseeded-random-test-oracle` 1 回目）．
   - **#152** の残り半分：Kernel の clock registry の記録の増加（走査は索引化済み，`mech:per-run-list-unbounded`）．
 
 ## 2. 次にすること
