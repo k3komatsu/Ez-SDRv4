@@ -1,0 +1,23 @@
+[WARNING] [RFNOC::GRAPH] One or more blocks timed out during flush!
+[WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+Traceback (most recent call last):
+  File "/home/komatsu/local_work/Ez-SDRv4/plan/phase8c/tools/bench_8c3.py", line 386, in <module>
+    main()
+    ~~~~^^
+  File "/home/komatsu/local_work/Ez-SDRv4/plan/phase8c/tools/bench_8c3.py", line 382, in main
+    {"long": cmd_long, "onset": cmd_onset, "cut": cmd_cut, "stopwin": cmd_stopwin, "config": cmd_config}[a.cmd](a)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/home/komatsu/local_work/Ez-SDRv4/plan/phase8c/tools/bench_8c3.py", line 241, in cmd_cut
+    sdr = connect(a, 1e6, tx=a.tx)
+  File "/home/komatsu/local_work/Ez-SDRv4/plan/phase8c/tools/bench_8c3.py", line 113, in connect
+    return ezsdr.connect(profile(a.slots, not a.host, a.dir, a.freq, tx), runs_dir=os.path.join(a.dir, "runs"), rx={0: rx}, tx=txs)
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/komatsu/local_work/Ez-SDRv4-bench/python/ezsdr/session.py", line 1714, in connect
+    result, _ = connection.call(request, body)
+                ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/home/komatsu/local_work/Ez-SDRv4-bench/python/ezsdr/_client.py", line 119, in call
+    _raise(reply["error"])
+    ~~~~~~^^^^^^^^^^^^^^^^
+  File "/home/komatsu/local_work/Ez-SDRv4-bench/python/ezsdr/_client.py", line 43, in _raise
+    raise RunEnded(kind, message, error)
+ezsdr._client.RunEnded: ended: EA-10: the Session ended while it was being connected

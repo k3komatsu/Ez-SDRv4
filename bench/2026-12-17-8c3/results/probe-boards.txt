@@ -1,0 +1,18 @@
+== 192.168.40.36
+|   |       Mboard: X300
+|   |   FPGA Version: 39.3
+|   |   Serial: 3654040
+|   |   |   Name: OBX TX
+|   |   Serial: 3654040
+|   |   |   Name: OBX RX
+|   |   Serial: 32BC76F
+|   |   |   Name: UBX TX
+|   |   Serial: 32BC76F
+|   |   |   Name: UBX RX
+== 192.168.47.37
+|   |       Mboard: X300
+|   |   FPGA Version: 39.3
+|   |   Serial: 329AACB
+|   |   |   Name: CBX TX
+|   |   Serial: 329AACB
+|   |   |   Name: CBX RX

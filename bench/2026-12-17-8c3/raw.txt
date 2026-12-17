@@ -1,0 +1,5 @@
+release: https://github.com/k3komatsu/Ez-SDRv4-bench-raw/releases/tag/2026-12-17-8c3 (private)
+asset:   2026-12-17-8c3.tar.xz  1504740 bytes
+sha256:  81905b8322d432c2b17520d0d54951588bcd7eb0075e76bc02c0d3471dc6d7d1
+source:  ~/.cache/ezsdr-bench/2026-12-17 on usrp-lnx03 (raw logs, Manifests, monitor logs, captures, owner confirmations, run scripts)
+fetch:   gh release download 2026-12-17-8c3 -R k3komatsu/Ez-SDRv4-bench-raw

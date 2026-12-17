@@ -1,0 +1,4 @@
+2026-12-17T12:40:09+09:00 owner: wiring as 12-15, all three checks OK, 30 dB att on both slots, slot A before the splitter (transmit confirmation for today)
+2026-12-17T15:53:20+09:00 owner: 10 MS/s stops at 4 valid runs; go to step 2
+2026-12-17T16:54:04+09:00 owner: continue with IF TIME (time available)
+2026-12-17T17:09:23+09:00 owner: confirms slot A att still in place and the C7 PN send (peak 0.495, 1 GHz, 0 dB)

@@ -578,3 +578,21 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 - P10-B10：turnaround 20・10・14・50 ms × 10 の 40 回すべて on time，timing error 0．Phase 10 の出口の実機の試験はこれで済み．
 - 盤の移動：UBX-160 v2 を #1 slot B → #2 slot A（probe で確認）．
 - TX2：共通の att が 20 dB でなく 30 dB（部品の都合）なので，100 MS/s は RX gain 0 で code A を捉えられず（山 16〜19 dB），owner の判断で RX gain 20 dB．判定は分配（OctoClock-G）・直結（#2 → #1）とも 1 MS/s・100 MS/s × 10 の 40 回すべて PASS．100 MS/s の port での差は分配で 0.00〜0.06 tick（0.3 ns 以内），直結で 2.09〜2.16 tick（約 10.5 ns，#1 が遅れる．INFERRED：直結の REF・PPS の経路）．枝の差は 0（50 cm の cable で揃えた）．漏れの対照は流していない（U_leak は INFERRED の 0.3 tick のまま）．
+
+## 2026-12-14：8c-3 段 1 と段 2 の最初（#1＝X300 347D545＋OBX〈slot A〉＋UBX〈slot B〉）
+
+条件と機械で読める結果は [bench/2026-12-14-8c3](../../bench/2026-12-14-8c3/README.md)（生の log は release `2026-12-14-8c3`）．code は main の `398755a3` と `work/8c3`．att は各 slot に 30 dB（owner の確認）．
+
+- Module を通す `hw_8c2b_*` を slot A，slot B，OBX＋UBX の 2 port で全 PASS．200 MS/s × 300 s の再生で underflow 0．時刻つきの始まりは Replay と host radio で同じ 40〜42 sample（#142 の直しを RF で確認）．
+
+## 2026-12-15：8c-3 段 2b（#2＝CBX〈slot A〉を監視に，splitter）
+
+条件と機械で読める結果は [bench/2026-12-15-8c3](../../bench/2026-12-15-8c3/README.md)（生の log は release `2026-12-15-8c3`）．code は main の `398755a3`．att は splitter の手前（owner の確認）．
+
+- 模擬の通信断（macvlan＋netem）は抜線と同じ経路で `DEVICE_LOST`．再生中の断ちで RF の停止 1.50〜1.97 s．Q10 の `end` 行が実機で欠けることを見つけた（直しは `144548bc`）．KL-60 を足した．
+
+## 2026-12-17：8c-3 段 2c（Q10 の実機確認，main の回帰）
+
+条件と機械で読める結果は [bench/2026-12-17-8c3](../../bench/2026-12-17-8c3/README.md)（生の log は release `2026-12-17-8c3`）．code は main の `5f7ef711`．att は配線ごと・日ごと（owner の確認，C7 の前にも）．
+
+- Q10：切り離しの起きた有効 19 回（1 port 14，2 port 5．抜線 2 を含む）すべてで `end` 行と記録あり．回帰：`hw_8c2b_*` slot A・2 port，C7，UR-17 すべて PASS．2 port の `stop_bound_sweep` が約 4 割長い原因は調べ中．

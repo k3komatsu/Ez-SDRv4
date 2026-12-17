@@ -1,0 +1,45 @@
+warning: fields `now` and `seen` are never read
+   --> crates/ezsdr-radio/src/staging.rs:489:5
+    |
+488 | struct Monotone<'a> {
+    |        -------- fields in this struct
+489 |     now: i64,
+    |     ^^^
+...
+492 |     seen: std::cell::Cell<(Option<i64>, Option<i64>)>,
+    |     ^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+
+running 1 test
+[INFO] [UHD] linux; GNU C++ version 15.2.0; Boost_109000; UHD_4.10.0.0-0-unknown
+[INFO] [X300] X300 initialization sequence...
+[INFO] [X300] Maximum frame size: 8000 bytes.
+[INFO] [X300] Radio 1x clock: 200 MHz
+[WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+UU[INFO] [X300] X300 initialization sequence...
+[INFO] [X300] Maximum frame size: 8000 bytes.
+[INFO] [X300] Radio 1x clock: 200 MHz
+[WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+UU[INFO] [X300] X300 initialization sequence...
+[INFO] [X300] Maximum frame size: 8000 bytes.
+[INFO] [X300] Radio 1x clock: 200 MHz
+[WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+UU[INFO] [X300] X300 initialization sequence...
+[INFO] [X300] Maximum frame size: 8000 bytes.
+[INFO] [X300] Radio 1x clock: 200 MHz
+[WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+UU[INFO] [X300] X300 initialization sequence...
+[INFO] [X300] Maximum frame size: 8000 bytes.
+[INFO] [X300] Radio 1x clock: 200 MHz
+[WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+UU[INFO] [X300] X300 initialization sequence...
+[INFO] [X300] Maximum frame size: 8000 bytes.
+[INFO] [X300] Radio 1x clock: 200 MHz
+[WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+UU6 cell(s) passed, 0 skipped, 0 inconclusive, 0 failed
+VERDICT hw_8c2b_repeat_stop_repeat PASS
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 659 filtered out; finished in 48.21s
+

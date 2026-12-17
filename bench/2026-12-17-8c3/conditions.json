@@ -1,0 +1,16 @@
+{
+  "date": "2026-12-17",
+  "build": {"tree": "~/local_work/Ez-SDRv4-bench (detached)", "commit": "5f7ef711", "image": "ezsdr-v4-dev:uhd4.10", "cargo_volume": "ezsdr-v4-cargo-target",
+            "server_sha256_prefix": "e3a51c2546925f83", "built": "2026-12-16 20:52 JST, checked again before the first run"},
+  "script": "plan/phase8c/tools/bench_8c3.py, rfstop.py, server-cut.sh (commit d987fc47)",
+  "probe": {"binary": "replay_probe2 (monitor)", "source": "work/8c 0aba2bc1", "sha256": "5a6ba2e2c7fd980b2dfd3013722b3d6007cad6210a98d28b5eae4af9de1e48e1"},
+  "device": {"name": "X300 #1", "serial": "347D545", "args": "addr=192.168.40.36", "fpga": "39.3 HG", "uhd": "4.10", "link": "10 GbE SFP1 -> enp1s0f1np1",
+             "slot_a": "OBX 3654040", "slot_b": "UBX-160 v2 32BC76F"},
+  "device_2": {"name": "X300 #2", "args": "addr=192.168.47.37", "link": "enp1s0f0np0", "slot_a": "CBX 329AACB (receive only: the monitor)", "slot_b": "empty"},
+  "rf": {"loopback": "#1 slot A TX/RX -> 30 dB -> splitter -> #1 A RX2 and #2 CBX A RX2; #1 slot B TX/RX -> 30 dB -> RX2",
+         "freq_hz": {"monitored": 1.25e9, "other": 1e9}, "tx_gain_db": 0, "amplitude_max": 0.5, "c7_pn_peak": 0.495,
+         "owner_confirmation": "chat 2026-12-17 12:40 (wiring, both slots, slot A before the splitter); again before hw_c7_late_start (results/owner-confirm.txt)"},
+  "cut": "server in macvlan ezsdr-cut-net (192.168.40.50) namespace; drop = tc netem loss 100% egress + ingress drop; pull = owner pulls SFP1, timed by the NIC carrier",
+  "monitor": "replay_probe2 monitor on #2, 2 MS/s, 10 ms windows",
+  "host": "usrp-lnx03; bench-host.sh check both NICs OK; load1 <= 0.13 throughout (results/load.txt)"
+}

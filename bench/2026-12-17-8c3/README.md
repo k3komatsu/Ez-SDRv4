@@ -28,4 +28,4 @@ RF の停止はすべて lease の想定（≤ 約 2.7 s）の内側．
 
 ## 生の記録
 
-`~/.cache/ezsdr-bench/2026-12-17/`（`cut.*.json`，`rfstop.*.jsonl`，`mon.*.log`，`hw_*.log`，`step*.txt`，`owner.txt`）．
+非公開の release `2026-12-17-8c3`（[raw.txt](raw.txt)），元は `~/.cache/ezsdr-bench/2026-12-17/`（`cut.*.json`，`rfstop.*.jsonl`，`mon.*.log`，`hw_*.log`，`step*.txt`，`owner.txt`）．
