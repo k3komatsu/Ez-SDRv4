@@ -283,6 +283,13 @@ impl Index {
         self.rng = seed;
     }
 
+    /// Test-only: the priority stream's seed, read before any draw (for replaying an unseeded run with `reseed`).
+    #[cfg(test)]
+    pub(super) fn seed(&self) -> u64 {
+        assert!(self.root.is_none(), "the seed is read before any draw");
+        self.rng
+    }
+
     /// splitmix64.
     fn draw(&mut self) -> u64 {
         #[cfg(test)]

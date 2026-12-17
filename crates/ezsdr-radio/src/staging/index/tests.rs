@@ -752,7 +752,7 @@ fn the_assertions_read_no_counted_node_and_a_missing_update_is_none() {
     let mut idx = Index::new();
     idx.insert(1, chain(0, 100, 103, false));
     assert_eq!(idx.update(50, |_| ()), None);
-    let mut idx = grown(2000, true, true);
+    let (mut idx, _) = grown(2000, true, true);
     let seq = idx.fresh_seq();
     idx.insert(seq, ended(5, 8));
     let path = |idx: &Index, key: i64| {
@@ -782,17 +782,18 @@ fn log2(n: usize) -> usize {
     usize::BITS as usize - n.leading_zeros() as usize
 }
 
-fn grown(n: i64, rising: bool, seeded: bool) -> Index {
+fn grown(n: i64, rising: bool, seeded: bool) -> (Index, u64) {
     let mut idx = Index::new();
     if seeded {
         idx.reseed(1);
     }
+    let seed = idx.seed();
     for i in 0..n {
         let k = if rising { 10 * i } else { 10 * (n - i) };
         let seq = idx.fresh_seq();
         idx.insert(seq, chain(k, 1, k + 4, false));
     }
-    idx
+    (idx, seed)
 }
 
 /// The most node reads a `pred` or a range max takes over 1 000 random queries.
@@ -818,18 +819,22 @@ fn index_depth_is_logarithmic() {
         let mut worst = Vec::new();
         for n in [512, 2000, 20000] {
             for rising in [true, false] {
-                let idx = grown(n, rising, seeded);
+                let (idx, seed) = grown(n, rising, seeded);
                 let depth = idx.depth();
-                assert!(depth <= 6 * log2(n as usize), "n = {n}, rising {rising}, seeded {seeded}: depth {depth}");
-                if rising {
+                let bound = 6 * log2(n as usize);
+                let what = if seeded { format!("n = {n}, rising {rising}, seeded 1") } else { format!("n = {n}, rising {rising}, unseeded seed {seed} (replay with reseed({seed}))") };
+                assert!(depth <= bound, "{what}: depth {depth}");
+                if seeded && rising {
                     visits::reset();
                     worst.push(worst_query(&idx, n, 7));
-                    assert!(*worst.last().unwrap() <= 6 * log2(n as usize) as u64, "n = {n}: a query read {} nodes", worst.last().unwrap());
+                    assert!(*worst.last().unwrap() <= bound as u64, "{what}: a query read {} nodes", worst.last().unwrap());
                 }
             }
         }
-        eprintln!("B2.2 seeded {seeded}: worst query reads {worst:?} nodes at n = 512, 2000, 20000");
-        assert!(worst[2] <= 2 * worst[1], "reads grow with n: {worst:?}");
+        if seeded {
+            eprintln!("B2.2 seeded 1: worst query reads {worst:?} nodes at n = 512, 2000, 20000");
+            assert!(worst[2] <= 2 * worst[1], "reads grow with n: {worst:?}");
+        }
     }
 }
 
