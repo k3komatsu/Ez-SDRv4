@@ -404,22 +404,22 @@ lease の鎖（B1＝A）は変えない．
 | 項目 | 今の印 | 決める bench |
 |---|---|---|
 | #142 の仕組み（`ST_POLICY_WAIT`．どこで packet の途中になるか） | INFERRED | 直し方は K/K1 で VERIFIED．仕組みは決めなくてよい |
-| 零の領域での閉じ（K は波形の buffer で試した） | INFERRED | 8c-3：STOP → 零の EOB 再生 → 時刻つきの再生が時刻どおりか（RF で） |
-| 零の再生の間の RF（TX の状態．LO の漏れ） | 測っていない | 8c-3 |
-| 零の再生と host の読みを含めた Stop の上限 | 測っていない（問い 11） | 8c-3：B6 に零の再生を足して，rate ごとに 10 回以上 |
-| lease の mode での B7（late，`at` の前の STOP） | INFERRED（B7 は continuous） | 8c-3 |
-| issue lead（10 MS/s 以外） | 測っていない | 8c-3：rate の sweep（計画を先に review） |
-| kill と cable 抜き（200 MS/s，他の rate，#2，Module を通して，各 1 回より多く） | 1 回ずつ，10 MS/s | 8c-3．host の負荷も記録する |
-| link を失った Replay radio で Module が `DEVICE_LOST` を出すまでの時間 | 測っていない | 8c-3（KL-2） |
+| 零の領域での閉じ（K は波形の buffer で試した） | **VERIFIED**（8c-3，12-14：Stop の後の時刻つき repeat が Replay・host とも時刻どおり．slot A，B，A+B．#142 を閉じた） | — |
+| 零の再生の間の RF（TX の状態．LO の漏れ） | **測った**（12-15：40/40 で idle と同じ，差 ≤ 0.6 dB） | — |
+| 零の再生と host の読みを含めた Stop の上限 | **測った**（`hw_8c2b_stop_bound_sweep`：5 rate × 10 回，slot A・B・2 port とも `max(s, at) + W` の内側．12-14，12-17） | — |
+| lease の mode での B7（late，`at` の前の STOP） | **測った**（12-14 probe：30/30．発行から電波まで 1 MS/s 2.2 ms，10 MS/s 0.4〜0.55 ms，200 MS/s 0.2〜0.35 ms） | — |
+| issue lead（10 MS/s 以外） | **測った**（`hw_8c2b_issue_lead` を全 rate・1 と 2 port で PASS．200 MS/s は probe で lead 0.5 ms まで遅れ 0．12-14） | — |
+| kill と cable 抜き（200 MS/s，他の rate，#2，Module を通して，各 1 回より多く） | **測った**（Module を通して．RF の停止：抜線 1.04〜1.78 s，模擬の断ち 1.79〜1.89 s〈1・10・200 MS/s〉，kill 1.94〜1.97 s．12-15，12-17．#2 はしていない） | — |
+| link を失った Replay radio で Module が `DEVICE_LOST` を出すまでの時間 | **測った**（抜線 +0.96〜0.97 s，模擬 +1.26〜1.28 s．UR-29 の受信停止．12-15，12-17） | KL-2 の文は owner が決める |
 | 開き直しで再生が止まること | INFERRED（時間の並びから） | 必要なら 8c-3 |
-| U：Module の道，1 GbE，二台に同時 | 測っていない | 8c-3 |
-| 二つの port の RF の揃い | INFERRED | 8c-3（受信の loopback で） |
+| U：Module の道，1 GbE，二台に同時 | Module の道の 10 GbE は**測った**（200 MS/s × 300 s，slot A・B・2 port で underflow 0．12-14）．1 GbE と二台に同時は測っていない | 二台は 8b の二台時刻差の bench |
+| 二つの port の RF の揃い | **測った**（±1〜2 sample，host と同じ．12-14） | — |
 | 8b の束（二台の Replay）での再生と揃い | connect だけ（B9） | 8c-3 か束の bench |
 | B10 の marker の位置：盤の移動の後に +10 と −26 sample ずれた（200 331〜200 332 → 200 342，200 306） | 理由不明，調べていない | 受信側の Replay の段：同じ session で両 slot を `--via host` と `--via replay` で比べる |
-| 送信の値（周波数，gain）の設定にかかる時間（OBX，UBX）．Replay の予約が値を変えると upload の前に設定し，最も早い開始時刻はこれを数えない | 測っていない（INFERRED：数 ms〜数十 ms） | 8c-3：rate と板ごとに 10 回以上．測った値を `radio.perf` の宣言値にし，値を変える予約の最も早い開始時刻に足す（owner，2026-12-10） |
-| 8c-2b の残り：RECLAIM_WAIT 500 ms，毎回の poll による制御 link の負荷と 100 µs の refill の余裕，`tx_in_flight_ns` の下限（T = 0 の Fake では 1 MS/s で W を超えた），submit の遅れ（`EZSDR_REPLAY_SUBMIT_LAG_MS`，既定 5 ms は INFERRED） | 測っていない | 8c-3 |
-| 8c-2c から：T は装置の遅れに owner の poll（200 µs）を足したものを覆う要（Fake で装置の遅れ＝T にすると零の再生の ACK が `s + W` を約 0.18 ms 越え，port が使えなくなる．[8c2c-dispositions](reviews/8c2c-dispositions.md)） | 測っていない | 8c-3：Module を通して rate ごとの余裕 `s + W − ACK`，1 MS/s で 10 回以上 |
-| 8c-2c から：bench の道具の前提．`hw_8c2b_upload_only` の待ちは量子化 200 MB/s を仮定（INFERRED）．`hw_8c2b_repeat_stop_repeat` の −3 ms の Stop は submit の遅れが 3 ms 以上なら INCONCLUSIVE（`VERDICT` 行．−3 ms は code に固定）．2 port の場面は送信 2 channel の layout でしか判定されない（1 channel なら skip）．`VERDICT` 行が無い実行（途中の panic）は FAIL と読む | INFERRED／手順 | 8c-3 の brief に入れる |
+| 送信の値（周波数，gain）の設定にかかる時間（OBX，UBX）．Replay の予約が値を変えると upload の前に設定し，最も早い開始時刻はこれを数えない | 周波数は**測った**（12-15：予約の受付 → upload が約 0.2〜0.3 ms 増える．OBX・UBX 同じ．LO の lock までの時間ではない）．gain は bench の envelope の上限 0 dB のため測っていない | 8c-3：rate と板ごとに 10 回以上．測った値を `radio.perf` の宣言値にし，値を変える予約の最も早い開始時刻に足す（owner，2026-12-10） |
+| 8c-2b の残り：RECLAIM_WAIT 500 ms，毎回の poll による制御 link の負荷と 100 µs の refill の余裕，`tx_in_flight_ns` の下限（T = 0 の Fake では 1 MS/s で W を超えた），submit の遅れ（`EZSDR_REPLAY_SUBMIT_LAG_MS`，既定 5 ms は INFERRED） | 測っていない（測る道具がない．submit の遅れは `repeat_stop_repeat` −3 ms が全 PASS なので 3 ms より短い：INFERRED．starvation は 200 MS/s × 300 s × 3 で 0） | 道具を足すときに（[8c3-brief-3](reviews/8c3-brief-3.md) §1） |
+| 8c-2c から：T は装置の遅れに owner の poll（200 µs）を足したものを覆う要（Fake で装置の遅れ＝T にすると零の再生の ACK が `s + W` を約 0.18 ms 越え，port が使えなくなる．[8c2c-dispositions](reviews/8c2c-dispositions.md)） | 測っていない（`stop_bound_sweep` は全 PASS で余裕は正） | 机で：12-15 の `stopwin` の Manifest（`end_tick`，ACK，Stop の受付）から読める |
+| 8c-2c から：bench の道具の前提．`hw_8c2b_upload_only` の待ちは量子化 200 MB/s を仮定（INFERRED）．`hw_8c2b_repeat_stop_repeat` の −3 ms の Stop は submit の遅れが 3 ms 以上なら INCONCLUSIVE（`VERDICT` 行．−3 ms は code に固定）．2 port の場面は送信 2 channel の layout でしか判定されない（1 channel なら skip）．`VERDICT` 行が無い実行（途中の panic）は FAIL と読む | INFERRED／手順 | 8c-3 の brief に入れた（2 port は `EZSDR_REPLAY_SELECTOR`） |
 | `ep0` の `buff_size` の単位（word） | INFERRED（B6 と合う） | 決めなくてよい（B6 が値を与える） |
 | 命令の FIFO の段数 32 | INFERRED | 深さ 2 なので要らない |
 | N3xx，X4xx の Replay | image に入っていることだけ VERIFIED | その機種の bench |
