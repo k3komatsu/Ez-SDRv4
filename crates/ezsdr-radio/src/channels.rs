@@ -581,11 +581,12 @@ impl Description {
         ] {
             capabilities.insert(Key::parse(name).expect("a declared radio key"), one(value));
         }
-        // RM-29: the four Replay keys are declared on a Replay radio only.
+        // RM-29: the five Replay keys are declared on a Replay radio only.
         if let Some(terms) = &self.replay {
             for (name, value) in [
                 (keys::TX_UPLOAD_BYTES_PER_S, i64::try_from(terms.tx_upload_bytes_per_s).expect("a profile value fits i64")),
                 (keys::TX_UPLOAD_FIXED_NS, terms.tx_upload_fixed_ns),
+                (keys::TX_PREPARE_NS, terms.tx_prepare_ns),
                 (keys::TX_STOP_HELD_SAMPLES, i64::try_from(terms.tx_stop_held_samples).expect("a profile value fits i64")),
                 (keys::TX_ISSUE_LEAD_NS, terms.tx_issue_lead_ns),
             ] {

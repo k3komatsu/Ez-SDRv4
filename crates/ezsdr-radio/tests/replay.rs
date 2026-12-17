@@ -283,7 +283,7 @@ fn rp_14b_a_cancelled_upload_holds_the_link_for_the_chunk_it_may_have_on_the_wir
     // The hold is one chunk's link time, without `C`: 256 KiB at 380 MB/s and at 95 MB/s, rounded up.
     assert_eq!(UPLOAD_CHUNK_BYTES, 262_144);
     assert_eq!((chunk_hold_ns(&x3xx::replay_terms(10)), chunk_hold_ns(&x3xx::replay_terms(1))), (689_853, 2_759_411));
-    let up = |order, ready, dur| Upload { order, ready, dur };
+    let up = |order, ready, dur| Upload { order, ready, dur, prepare: 0 };
     // Started (now 40 is past its start 0) and not through: the one behind it is ready at now + hold = 47, not at 40.
     let mut uploads = vec![up(1, 0, 100), up(2, 5, 15)];
     assert!(cancel_upload(&mut uploads, 1, 40, 7));
@@ -314,7 +314,7 @@ fn rp_14b_a_cancelled_upload_holds_the_link_for_the_chunk_it_may_have_on_the_wir
 #[test]
 fn rp_14c_a_cancel_holds_the_link_with_nothing_behind_it_and_two_cancels_in_a_row_keep_both_holds() {
     use ezsdr_radio::replay::{Upload, cancel_upload, link_free_at, link_schedule, prune_uploads};
-    let up = |order, ready, dur| Upload { order, ready, dur };
+    let up = |order, ready, dur| Upload { order, ready, dur, prepare: 0 };
     // The only upload, started and not through, cancelled at 40 with a hold of 7: the link is free at 47, not at once (a booking made after the cancel reads the schedule).
     let mut uploads = vec![up(1, 0, 100)];
     assert!(cancel_upload(&mut uploads, 1, 40, 7));
@@ -352,7 +352,7 @@ fn rp_14c_a_cancel_holds_the_link_with_nothing_behind_it_and_two_cancels_in_a_ro
 #[test]
 fn rp_14_the_link_schedule_cancel_and_prune() {
     use ezsdr_radio::replay::{Upload, cancel_upload, link_free_at, link_schedule, prune_uploads};
-    let up = |order, ready, dur| Upload { order, ready, dur };
+    let up = |order, ready, dur| Upload { order, ready, dur, prepare: 0 };
     // serialized in order: 0..10, 10..25 (ready 5, waits for the first), 40..45 (ready 40)
     let mut uploads = vec![up(3, 40, 5), up(1, 0, 10), up(2, 5, 15)];
     assert_eq!(link_schedule(&uploads), vec![(1, 10), (2, 25), (3, 45)]);
@@ -418,29 +418,29 @@ fn rp2b_u01_booking_floor_is_the_one_composition_of_the_earliest_start() {
         let f = booking_floor::<()>(&terms, 2_000_000, len, max, channels, decided, stop, link, Ok, &at_or_after, &instant).unwrap();
         (f.floor.floor, f.floor.k, f.ready, f.upload_ticks)
     };
-    // len 1000 on one port: 36_000 B, 10_094_737 ns (rp_07), lead 5_000_000: floor 15_094_737, sample 15_095, ready the receipt's sample 0 (the device lead alone gives 12_094_737)
-    assert_eq!(floor(1000, 1, 0, None, None), (15_094_737, 15_095, 0, 10_094_737));
-    // two ports: 72_000 B, 10_000_000 + ceil(72_000e9 / 380e6 = 189_473.68) = 10_189_474 (one port's bytes would give 15_094_737); floor 15_189_474
-    assert_eq!(floor(1000, 2, 0, None, None), (15_189_474, 15_190, 0, 10_189_474));
+    // len 1000 on one port: 36_000 B, 10_094_737 ns (rp_07), preparation 2_000_000, lead 5_000_000: floor 17_094_737, sample 17_095, ready the receipt's sample 0 plus the preparation (the device lead alone gives 12_094_737)
+    assert_eq!(floor(1000, 1, 0, None, None), (17_094_737, 17_095, 2_000_000, 10_094_737));
+    // two ports: 72_000 B, 10_000_000 + ceil(72_000e9 / 380e6 = 189_473.68) = 10_189_474 (one port's bytes would give 17_094_737); floor 17_189_474
+    assert_eq!(floor(1000, 2, 0, None, None), (17_189_474, 17_190, 2_000_000, 10_189_474));
     // a 2-sample waveform is tiled to 8192 samples: 32_768 B, 10_086_232 ns
-    assert_eq!(floor(2, 1, 0, None, None), (15_086_232, 15_087, 0, 10_086_232));
+    assert_eq!(floor(2, 1, 0, None, None), (17_086_232, 17_087, 2_000_000, 10_086_232));
     // the Stop term enters the floor and the ready; the link's free instant enters the floor only
-    assert_eq!(floor(1000, 1, 0, Some(3_000_000), None), (18_094_737, 18_095, 3_000_000, 10_094_737));
-    assert_eq!(floor(1000, 1, 0, None, Some(20_000_000)), (35_094_737, 35_095, 0, 10_094_737));
-    assert_eq!(floor(1000, 1, 0, Some(84_752_000), Some(20_000_000)), (99_846_737, 99_847, 84_752_000, 10_094_737));
+    assert_eq!(floor(1000, 1, 0, Some(3_000_000), None), (20_094_737, 20_095, 5_000_000, 10_094_737));
+    assert_eq!(floor(1000, 1, 0, None, Some(20_000_000)), (35_094_737, 35_095, 2_000_000, 10_094_737));
+    assert_eq!(floor(1000, 1, 0, Some(84_752_000), Some(20_000_000)), (101_846_737, 101_847, 86_752_000, 10_094_737));
     // the receipt is snapped to its sample (100 -> 1000)
-    assert_eq!(floor(1000, 1, 100, None, None), (15_095_737, 15_096, 1000, 10_094_737));
+    assert_eq!(floor(1000, 1, 100, None, None), (17_095_737, 17_096, 2_001_000, 10_094_737));
     // a device lead above the issue lead is the lead
     let seven = booking_floor::<()>(&terms, 7_000_000, 1000, max, 1, 0, None, None, Ok, &at_or_after, &instant).unwrap();
-    assert_eq!(seven.floor.floor, 17_094_737);
-    // len = the share: the waveform is its own tiling (no longer cut), 4 bytes a sample on each port; the terms' own arithmetic, not typed values, on both links
+    assert_eq!(seven.floor.floor, 19_094_737);
+    // len = the share: the waveform is its own tiling (no longer cut), 4 bytes a sample on each port; the terms' own arithmetic, not typed values, on both links (upload + preparation + lead)
     for (gbps, rate, fixed) in [(10u8, 380_000_000u128, 10_000_000i64), (1, 95_000_000, 15_000_000)] {
         let terms = x3xx::replay_terms(gbps);
         for (len, channels) in [(max, 1u64), (max, 2), (max / 2, 2)] {
             let bytes = u128::from(len) * 4 * u128::from(channels);
             let upload = i64::try_from((bytes * 1_000_000_000).div_ceil(rate)).unwrap() + fixed;
             let f = booking_floor::<()>(&terms, 2_000_000, len, max, channels, 0, None, None, Ok, &at_or_after, &instant).unwrap();
-            assert_eq!((f.upload_ticks, f.floor.floor), (upload, upload + 5_000_000), "{gbps} GbE len {len} x {channels}");
+            assert_eq!((f.upload_ticks, f.floor.floor), (upload, upload + 7_000_000), "{gbps} GbE len {len} x {channels}");
         }
     }
     // refusals: no upload (odd), a conversion that fails, a start that does not fit the clock
@@ -544,4 +544,65 @@ fn rp_16_the_r4_refusal_texts_are_the_specs() {
     // UR-39 (R4), MR-43: the two texts a Provider gives for a repeat over RM-13's limit and off its alignment, each Provider's rule id in front.
     assert_eq!(ezsdr_radio::replay::refusal_over_limit("UR-21", 300, 200), "UR-21: a repeated waveform of 300 samples is over RM-13's limit of 200 samples");
     assert_eq!(ezsdr_radio::replay::refusal_not_aligned("MR-16", 101, 2), "MR-16: a repeated waveform of 101 samples is not a multiple of RM-13's alignment of 2 samples");
+}
+
+#[test]
+fn rp_17a_every_booking_is_ready_the_preparation_term_after_its_receipt() {
+    use ezsdr_radio::replay::{FloorRefusal, booking_floor};
+    let (at_or_after, instant) = grid();
+    let terms = x3xx::replay_terms(10);
+    assert_eq!((terms.tx_prepare_ns, x3xx::replay_terms(1).tx_prepare_ns), (2_000_000, 2_000_000));
+    let floor = |decided, stop, link| {
+        let f = booking_floor::<()>(&terms, 2_000_000, 1000, 268_427_264, 1, decided, stop, link, Ok, &at_or_after, &instant).unwrap();
+        (f.floor.floor, f.floor.k, f.ready, f.upload_ticks, f.prepare_ticks)
+    };
+    assert_eq!(floor(0, None, None), (17_094_737, 17_095, 2_000_000, 10_094_737, 2_000_000));
+    assert_eq!(floor(0, Some(3_000_000), None), (20_094_737, 20_095, 5_000_000, 10_094_737, 2_000_000));
+    assert_eq!(floor(0, None, Some(1_000_000)), (17_094_737, 17_095, 2_000_000, 10_094_737, 2_000_000), "a link free before `ready` adds nothing");
+    assert_eq!(floor(0, None, Some(20_000_000)), (35_094_737, 35_095, 2_000_000, 10_094_737, 2_000_000), "the link wait hides the term");
+    let fails_at_term = |ns: i64| if ns == 2_000_000 { Err("convert") } else { Ok(ns) };
+    assert_eq!(booking_floor(&terms, 2_000_000, 1000, 268_427_264, 1, 0, None, None, fails_at_term, &at_or_after, &instant), Err(FloorRefusal::Ticks("convert")));
+}
+
+#[test]
+fn rp_17c_the_earliest_start_matches_a_reference_model() {
+    use ezsdr_radio::replay::booking_floor;
+    let (at_or_after, instant) = grid();
+    let terms = x3xx::replay_terms(10);
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = |bound: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % bound) as i64
+    };
+    for _ in 0..5_000 {
+        let decided = next(50_000_000);
+        let stop = if next(2) == 0 { None } else { Some(next(60_000_000)) };
+        let link = if next(2) == 0 { None } else { Some(next(80_000_000)) };
+        let f = booking_floor::<()>(&terms, 2_000_000, 1000, 268_427_264, 1, decided, stop, link, Ok, &at_or_after, &instant).unwrap();
+        let snap = instant(at_or_after(decided).unwrap()).unwrap();
+        let ready = snap.max(stop.unwrap_or(i64::MIN)) + 2_000_000;
+        let floor = ready.max(link.unwrap_or(i64::MIN)) + 10_094_737 + 5_000_000;
+        assert_eq!((f.floor.floor, f.floor.k, f.ready, f.upload_ticks), (floor, at_or_after(floor).unwrap(), ready, 10_094_737), "{decided} {stop:?} {link:?}");
+        assert_eq!(Some(f.floor), start_floor(decided, Some(ready), link, 5_000_000, 10_094_737, &at_or_after, &instant));
+    }
+}
+
+#[test]
+fn rp_17d_a_cancel_inside_the_preparation_holds_the_link_to_its_end() {
+    use ezsdr_radio::replay::{Upload, cancel_upload, link_schedule};
+    // ready 5_000 with a preparation of 2_000 inside it (from 3_000), 1_000 of upload; one behind it of 100; hold 300.
+    let uploads = || vec![Upload { order: 1, ready: 5_000, dur: 1_000, prepare: 2_000 }, Upload { order: 2, ready: 0, dur: 100, prepare: 0 }];
+    for (now, freed) in [(4_000, 5_000), (3_000, 5_000), (1_000, 3_000), (4_900, 5_200), (5_500, 5_800)] {
+        let mut list = uploads();
+        assert!(cancel_upload(&mut list, 1, now, 300));
+        assert_eq!(link_schedule(&list), vec![(1, freed), (2, freed + 100)], "cancelled at {now}");
+    }
+    let mut list = vec![Upload { order: 1, ready: 5_000, dur: 1_000, prepare: 2_000 }];
+    assert!(cancel_upload(&mut list, 1, 5_900, 300));
+    assert_eq!(link_schedule(&list), vec![(1, 6_000)], "never past its end");
+    let mut list = vec![Upload { order: 1, ready: 5_000, dur: 1_000, prepare: 0 }];
+    assert!(cancel_upload(&mut list, 1, 4_000, 300));
+    assert_eq!(link_schedule(&list), vec![(1, 4_300)], "no preparation: today's rule");
 }

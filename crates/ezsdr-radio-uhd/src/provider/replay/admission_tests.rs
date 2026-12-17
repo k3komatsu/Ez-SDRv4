@@ -301,7 +301,7 @@ fn rp2b_s01b_two_uploads_one_link_declared_schedule() {
     let mut r = rig(2, 1, 0, &[1000]);
     r.repeat(1, 0, 1000, 5_000_000, one_second_early());
     let a = r.floor(0, 1000, 0, None, None);
-    let link = replay::link_free_at(&[Upload { order: 0, ready: a.ready, dur: a.upload_ticks }]);
+    let link = replay::link_free_at(&[Upload { order: 0, ready: a.ready, dur: a.upload_ticks, prepare: 0 }]);
     let b = r.floor(1, 1000, 0, None, link);
     assert!(b.floor.k > r.floor(1, 1000, 0, None, None).floor.k, "the link delays B");
     r.repeat(2, 1, 1000, 0, one_second_early());
@@ -316,7 +316,7 @@ fn rp2b_s01c_cancel_with_b_pending() {
     r.repeat(1, 0, 1000, 5_000_000, one_second_early());
     r.repeat(2, 1, 1000, 5_000_000, one_second_early());
     let a = r.floor(0, 1000, 0, None, None);
-    let mut uploads = vec![Upload { order: 0, ready: a.ready, dur: a.upload_ticks }, Upload { order: 1, ready: a.ready, dur: a.upload_ticks }];
+    let mut uploads = vec![Upload { order: 0, ready: a.ready, dur: a.upload_ticks, prepare: 0 }, Upload { order: 1, ready: a.ready, dur: a.upload_ticks, prepare: 0 }];
     let now = a.upload_ticks / 2;
     r.advance(now);
     r.stop(3, 0);
@@ -449,7 +449,7 @@ fn rp2b_s01d_a_booking_in_the_sample_before_the_clock_s_origin_is_decided_at_its
         let mut r = rig(1, 1, 1000, &[1000]);
         r.advance(900);
         let f = r.floor(0, 1000, 900, None, None);
-        assert_eq!(f.floor.floor, 1000 + f.upload_ticks + r.issue_lead(), "from the origin's sample");
+        assert_eq!(f.floor.floor, 1000 + f.prepare_ticks + f.upload_ticks + r.issue_lead(), "from the origin's sample");
         r.repeat(1, 0, 1000, f.floor.k + at_offset, one_second_early());
         assert_eq!(r.events(kinds::TIME_ERROR).len(), usize::from(late), "offset {at_offset}");
         assert!(r.rejected_reasons().is_empty());
@@ -528,4 +528,14 @@ fn rp2b_c01b_a_stop_whose_bound_from_the_start_does_not_fit_is_refused() {
     assert_eq!(r.rejected_reasons(), ["UR-26: the Stop's bound overflows the transmit clock"]);
     assert!(lock(&r.core.streams).stream(stream_key(Dir::Tx, 0)).replay_stop.is_none());
     assert_eq!(r.held(0).len(), 1, "the booking stays");
+}
+
+#[test]
+fn rp2b_c14_a_cancel_inside_the_preparation_frees_the_link_at_its_end() {
+    // #162 (Neon scenario 1): the admission carries the term into the declared schedule, so a Stop inside the preparation frees the link no earlier than `ready`.
+    let floor = replay::BookingFloor { floor: replay::StartFloor { floor: 20_000, k: 20 }, ready: 2_000, upload_ticks: 10_000, prepare_ticks: 2_000 };
+    let mut admission = super::Admission::default();
+    admission.admit(0, 0, 0, 100_000, &floor, 0);
+    assert!(!admission.stop(0, 1_000, 5_000, 300, |k| k));
+    assert_eq!(admission.freed_at(0, 0), Some(2_000), "the preparation's end, not 1_000 + 300");
 }

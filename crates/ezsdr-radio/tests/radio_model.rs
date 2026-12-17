@@ -97,7 +97,7 @@ fn rm_01_register_twice_is_refused() {
     ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).unwrap();
     assert!(ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).is_err());
 
-    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 35);
+    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 36);
     assert_eq!(kinds.kinds().len(), 9);
     assert_eq!(checks.run(&envelope_section(json!({"allowed_bands": "not a list"})), &BTreeMap::new(), &BTreeMap::new(), CheckStage::Validate,).len(), 1,);
 }
@@ -129,6 +129,7 @@ fn rm_04_the_key_table_is_exactly_the_declared_one() {
         ("radio.perf.wire_bytes_per_sample", int, false, reject, none),
         ("radio.perf.tx_upload_bytes_per_s", int, false, reject, none),
         ("radio.perf.tx_upload_fixed_ns", int, false, reject, none),
+        ("radio.perf.tx_prepare_ns", int, false, reject, none),
         ("radio.timing.tx_stop_held_samples", int, false, reject, none),
         ("radio.timing.tx_issue_lead_ns", int, false, reject, none),
         ("radio.rx.c.frequency_hz", num, true, reject, cold),

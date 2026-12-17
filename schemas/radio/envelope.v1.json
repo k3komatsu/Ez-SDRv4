@@ -48,10 +48,15 @@
     },
     "ReplayTerms": {
       "additionalProperties": false,
-      "description": "The Replay radio's declared terms (RM-40): the upload link, the Stop's held samples and the issue lead. `tx_upload_bytes_per_s` is an upper bound on the link and the other three are\nlower bounds (RM-35).",
+      "description": "The Replay radio's declared terms (RM-40): the upload link, the Stop's held samples, the issue lead and the preparation. `tx_upload_bytes_per_s` is an upper bound on the link and the other four\nare lower bounds (RM-35).",
       "properties": {
         "tx_issue_lead_ns": {
           "description": "`radio.timing.tx_issue_lead_ns`: how long before its start a held repeat is issued to the device.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "tx_prepare_ns": {
+          "description": "`radio.perf.tx_prepare_ns`: how long a booking takes from its receipt, or the Stop bound, until its upload can start (its values configured included).",
           "format": "int64",
           "type": "integer"
         },
@@ -77,7 +82,8 @@
         "tx_upload_bytes_per_s",
         "tx_upload_fixed_ns",
         "tx_stop_held_samples",
-        "tx_issue_lead_ns"
+        "tx_issue_lead_ns",
+        "tx_prepare_ns"
       ],
       "type": "object"
     },

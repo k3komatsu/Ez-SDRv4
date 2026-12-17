@@ -2099,10 +2099,10 @@ impl MockRadio {
         }
     }
 
-    /// RM-40: the earliest start of a Replay repeat of `len` samples on `channels` ports of stream `k`, decided at `decided`, its upload's `ready` instant and duration; a refusal's
+    /// RM-40: the earliest start of a Replay repeat of `len` samples on `channels` ports of stream `k`, decided at `decided`, its upload's `ready` instant and duration, and its preparation in ticks; a refusal's
     /// reason when the waveform has no upload.
     #[allow(clippy::too_many_arguments)]
-    fn replay_floor(&self, k: usize, terms: &x3xx::ReplayTerms, len: u64, channels: u64, decided: i64) -> Result<(ezsdr_radio::replay::StartFloor, i64, i64), String> {
+    fn replay_floor(&self, k: usize, terms: &x3xx::ReplayTerms, len: u64, channels: u64, decided: i64) -> Result<(ezsdr_radio::replay::StartFloor, i64, i64, i64), String> {
         use ezsdr_radio::replay::FloorRefusal;
         let clock = self.tx_now(k).expect("a transmit clock");
         let (origin, ratio) = (clock.origin, clock.handle.root_ticks_per_tick());
@@ -2129,7 +2129,7 @@ impl MockRadio {
             FloorRefusal::Ticks(reason) => reason,
             FloorRefusal::DoesNotFit => "MR-16: the repeat's earliest start does not fit the transmit clock".to_owned(),
         })?;
-        Ok((floor.floor, floor.ready, floor.upload_ticks))
+        Ok((floor.floor, floor.ready, floor.upload_ticks, floor.prepare_ticks))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2402,13 +2402,13 @@ impl MockRadio {
             order: self.next_order,
             values,
         };
-        if let Some((_, ready, dur)) = replay_floor {
+        if let Some((_, ready, dur, prepare)) = replay_floor {
             // Uploads that ended by `now` cannot delay a later one, so they are dropped and the schedule stays the same (`replay::prune_uploads`).
             let device = self.tx_device(k);
             let mut uploads = self.device_uploads(device);
             ezsdr_radio::replay::prune_uploads(&mut uploads, now);
             self.set_device_uploads(device, &uploads);
-            self.tx[k].uploads.push(Upload { order: held.order, ready, dur });
+            self.tx[k].uploads.push(Upload { order: held.order, ready, dur, prepare });
         }
         self.tx[k].book.book(held, end.flatten());
         self.read_tx(k, now, "")?;

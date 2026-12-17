@@ -16270,7 +16270,7 @@ mod replay_entry {
     #[test]
     fn rp2b_e04_a_stop_between_issue_and_at_radiates_from_at_and_is_bound_from_it() {
         // UR-21, RM-40 (2b-4c): the repeat is issued 5 ms before `at`; a Stop between that and `at` cannot recall it. The device radiates from `at`, and the Stop's bound, the record's end and the next booking
-        // count from `at`: `max(s, at) + W`. The next booking is timed at the earliest start the shared rule gives from the bound `at + W` (plus the upload and the lead): on time at it, late one sample before
+        // count from `at`: `max(s, at) + W`. The next booking is timed at the earliest start the shared rule gives from the bound `at + W` (plus the preparation, the upload and the lead): on time at it, late one sample before
         // it; a bound from `s + W` (the Stop is 3 ms or more before `at`) puts the floor earlier, so the one-sample-early booking is then on time and the test fails. The Stop is sent at an absolute instant 4 ms before `at`, so
         // its poll (at most 1 ms) leaves 3 ms to `at` and 1 ms past the issue edge; the bound dominates the receipt, and the Stop's own instant is read from the Manifest (`tx_stop_applied`) to check that
         // premise and the bound the Module recorded.
@@ -16285,7 +16285,7 @@ mod replay_entry {
             let t = ezsdr_radio::x3xx::replay_terms(2);
             let upload = replay_run::ticks(ezsdr_radio::replay::upload_ns(&t, ezsdr_radio::replay::upload_bytes(100, 1 << 27, 1).unwrap()));
             let lead = replay_run::ticks(ezsdr_radio::replay::lead_ns(ezsdr_radio_uhd::profile::DEVICE_LEAD_NS, &t));
-            let floor_k = (bound + upload + lead - origin + 199).div_euclid(200);
+            let floor_k = (bound + replay_run::ticks(t.tx_prepare_ns) + upload + lead - origin + 199).div_euclid(200);
             assert!(admitted(&send_at(&mut run, "start_repeat", Some(at), &tone(100))));
             // To an absolute instant, 4 ms before `at` (the issue edge is 5 ms before it): the booking's own latency does not move the Stop.
             let now = run.now().ticks_in(clock.root).unwrap();

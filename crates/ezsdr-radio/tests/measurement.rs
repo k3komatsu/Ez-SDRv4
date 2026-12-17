@@ -488,14 +488,15 @@ fn rm_35_a_channel_cannot_belong_to_two_streams_in_one_direction() {
 }
 
 // The fixture's board is an HG image: one 1 GbE link, so the 1 GbE terms.
-const REPLAY_ROWS: [(&str, f64); 4] = [
+const REPLAY_ROWS: [(&str, f64); 5] = [
     ("radio.perf.tx_upload_bytes_per_s", 95_000_000.0),
     ("radio.perf.tx_upload_fixed_ns", 15_000_000.0),
+    ("radio.perf.tx_prepare_ns", 2_000_000.0),
     ("radio.timing.tx_stop_held_samples", 74_752.0),
     ("radio.timing.tx_issue_lead_ns", 5_000_000.0),
 ];
 
-/// The fixture record of a Replay radio: its selector turns `replay` on and its values carry the four Replay rows.
+/// The fixture record of a Replay radio: its selector turns `replay` on and its values carry the five Replay rows.
 fn replay_record() -> Record {
     let mut record = fixture_record();
     record.selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
@@ -511,24 +512,25 @@ fn rm_35_a_replay_record_covers_the_replay_keys_exactly() {
     let replay = description(&record);
     assert!(replay.replay.is_some());
     assert_clear(&record, &replay);
-    // A host description has no such keys: the four rows are extra.
+    // A host description has no such keys: the five rows are extra.
     let mut host_record = record.clone();
     host_record.selector.remove(&Ident::parse("replay").unwrap());
     let host = description(&host_record);
     for (key, _) in REPLAY_ROWS {
         assert_rejected(&record, &host, key, "not a capability");
     }
-    // A Replay description needs the four rows: without them each is missing.
+    // A Replay description needs the five rows: without them each is missing.
     let mut bare = replay_record();
     bare.values.retain(|value| !REPLAY_ROWS.iter().any(|(key, _)| key_of(value) == *key));
     for (key, _) in REPLAY_ROWS {
         assert_rejected(&bare, &replay, key, "missing");
     }
-    // U is an upper bound; C, N and the issue lead are lower bounds (declared value against the measured worst).
+    // U is an upper bound; C, the preparation, N and the issue lead are lower bounds (declared value against the measured worst).
     let mut record = replay_record();
     for (key, worst, reason) in [
         ("radio.perf.tx_upload_bytes_per_s", 94_999_999.0, "exceeds measured"),
         ("radio.perf.tx_upload_fixed_ns", 15_000_001.0, "below measured"),
+        ("radio.perf.tx_prepare_ns", 2_000_001.0, "below measured"),
         ("radio.timing.tx_stop_held_samples", 74_753.0, "below measured"),
         ("radio.timing.tx_issue_lead_ns", 5_000_001.0, "below measured"),
     ] {
@@ -609,6 +611,7 @@ fn rm_35_rule_labels_match_the_declared_comparison_classes() {
         ("radio.tx.repeat_max_samples", measurement::Rule::UpperBound),
         ("radio.perf.tx_upload_bytes_per_s", measurement::Rule::UpperBound),
         ("radio.perf.tx_upload_fixed_ns", measurement::Rule::LowerBound),
+        ("radio.perf.tx_prepare_ns", measurement::Rule::LowerBound),
         ("radio.timing.tx_stop_held_samples", measurement::Rule::LowerBound),
         ("radio.timing.tx_issue_lead_ns", measurement::Rule::LowerBound),
         ("radio.rx.c0.phase_behavior_on_retune", measurement::Rule::Guarantee),

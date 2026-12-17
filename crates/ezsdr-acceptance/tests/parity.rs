@@ -41,7 +41,7 @@ use ezsdr_kernel::module_api::{
 };
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::{EventKindRegistry, Policy};
-use ezsdr_kernel::spec::{Constraint, Ident, Key, Namespace, Scalar, Value};
+use ezsdr_kernel::spec::{CapabilityValue, Constraint, Ident, Key, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockFlags, BlockRef, DataLink, DropCarry, PublishOutcome};
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, Duration, EpochRef, ManualTimeAuthority, Rational, TimePoint};
 use ezsdr_mock_radio::MockRadio;
@@ -4584,6 +4584,10 @@ fn rp_s1_parity_a_repeat_at_an_at_the_upload_allows_starts_there_and_a_stop_ends
     let envelope = |instance: &ProviderInstance, name: &str| instance.sections[&Namespace::parse(&format!("ezsdr.radio.{name}.envelope")).unwrap()]["replay"].clone();
     assert!(envelope(&ended.mock, "mock").is_object() && envelope(&ended.uhd, "uhd").is_object(), "both seal an envelope `replay` object");
     assert_eq!(envelope(&ended.mock, "mock"), envelope(&ended.uhd, "uhd"), "the sealed envelope's `replay` object (the Replay terms and the share limits) is the same on both");
+    assert_eq!(envelope(&ended.uhd, "uhd")["tx_prepare_ns"], json!(2_000_000), "UHD: the envelope carries the preparation term");
+    for (case, instance) in [("mock", &ended.mock), ("uhd", &ended.uhd)] {
+        assert_eq!(instance.tree.capabilities[&Key::parse("radio.perf.tx_prepare_ns").unwrap()], CapabilityValue::One { value: Scalar::Int(2_000_000) }, "{case}: the preparation key");
+    }
     assert_eq!((m.requested_target.is_none(), u.requested_target.is_none(), m.late_by.is_none(), u.late_by.is_none()), (true, true, true, true), "nothing moved or late: {m:?} {u:?}");
     assert_eq!((m.waveform_len, m.waveform_hash.clone()), (u.waveform_len, u.waveform_hash.clone()), "the same waveform");
     let rows: Vec<_> = manifest_rows(&ended.uhd, "ezsdr.radio.uhd.replay").into_iter().map(|row| row["row"].as_str().unwrap().to_owned()).collect();
@@ -5246,5 +5250,48 @@ fn d4_parity_rm_41_an_input_probe_on_a_full_stream_is_accepted() {
     let uhd = pair.uhd.finish_in_place();
     for (instance, source) in [(&mock, "mock"), (&uhd, "uhd")] {
         assert_eq!(manifest_rows(instance, &format!("ezsdr.radio.{source}.bursts")).len(), 2, "{source}: both bursts were sent");
+    }
+}
+
+/// #162 (RM-40; MR-43, UR-21): every booking adds the preparation term on both Providers. Decided at 92 ms, a booking for 113 ms lies between the floor without the term (about 112.4 ms) and with it (about 114.4 ms): it is late on both by the
+/// shared floor's shortfall from each Provider's own decision tick; one for 115 ms is on time on both and starts at its `at`.
+#[test]
+fn rp_c1_parity_every_booking_adds_the_preparation_term_alike() {
+    for (at_ms, policy) in [(113, SEND_ASAP), (113, DROP), (115, DROP)] {
+        let mut pair = replay_pair(&[(1, 1000)]);
+        let wave = pair.ramp(1, 1000).clone();
+        let mut booked = None;
+        rsubmit(&mut pair, 331, 91, |pair| {
+            let booking = repeat_booking(pair, &wave, at_ms, policy);
+            booked = Some((booked_at(&booking.0), booked_at(&booking.1)));
+            vec![booking]
+        });
+        let booked = booked.unwrap();
+        rsubmit(&mut pair, 332, 159, |_| vec![stop_both("tx/s0")]);
+        let (ended, pair) = end_replay(pair, 400);
+        let (mock, uhd) = (early(&ended.mock_events, &ended.mock, "mock"), early(&ended.uhd_events, &ended.uhd, "uhd"));
+        if at_ms == 115 {
+            assert!(mock.errors.is_empty() && uhd.errors.is_empty(), "on time on both: {:?} {:?}", ended.mock_events, ended.uhd_events);
+            assert_eq!((mock.records.len(), uhd.records.len()), (1, 1));
+            assert_eq!(mock.records[0].target, booked.0);
+            assert_eq!(uhd.records[0].target, booked.1);
+            continue;
+        }
+        let outcome = if policy == SEND_ASAP { "send_asap" } else { "drop" };
+        assert_eq!((mock.errors.len(), uhd.errors.len()), (1, 1), "{outcome}: {:?} {:?}", ended.mock_events, ended.uhd_events);
+        assert_eq!((mock.errors[0].0.as_str(), uhd.errors[0].0.as_str()), (outcome, outcome));
+        let delta = uhd_first_stop_receipt(&ended.uhd) - (pair.uhd_t0 + ms(160));
+        assert!((0..200).contains(&delta), "{delta}");
+        let m_floor = replay_floor(&pair.mock.clocks, pair.t0 + ms(92), 1000, None, 1);
+        let u_floor = replay_floor(&pair.uhd.clocks, pair.uhd_t0 + ms(92) + delta, 1000, None, 1);
+        assert_eq!((m_floor.prepare_ticks, u_floor.prepare_ticks), (2_000_000 / 5, 2_000_000 / 5), "the term, in root ticks");
+        let late = |clocks: &ClockRegistry, floor: &ezsdr_radio::replay::BookingFloor, at: TimePoint| (floor.floor.floor - root_of(clocks, at)) * 5;
+        let (ml, ul) = (late(&pair.mock.clocks, &m_floor, booked.0), late(&pair.uhd.clocks, &u_floor, booked.1));
+        assert_eq!((mock.errors[0].1, uhd.errors[0].1), (ml, ul), "{outcome}: the shared floor's shortfall on each Provider");
+        assert!((ml - ul).abs() <= 1_000, "{ml} {ul}");
+        if policy == SEND_ASAP {
+            assert_eq!(mock.records[0].target.ticks_in(mock.records[0].target.domain()).unwrap(), m_floor.floor.k);
+            assert_eq!(uhd.records[0].target.ticks_in(uhd.records[0].target.domain()).unwrap(), u_floor.floor.k);
+        }
     }
 }

@@ -871,7 +871,7 @@ impl FakeDevice {
             }
             // The link takes ceil(bytes / rate) nanoseconds; past `timeout` (the whole call's deadline, from when the link is free to this send) the send is short, by whole words (a short send is the caller's
             // to handle, not an error).
-            let terms = ezsdr_radio::x3xx::ReplayTerms { tx_upload_bytes_per_s: config.link_bytes_per_s, tx_upload_fixed_ns: 0, tx_stop_held_samples: 0, tx_issue_lead_ns: 0 };
+            let terms = ezsdr_radio::x3xx::ReplayTerms { tx_upload_bytes_per_s: config.link_bytes_per_s, tx_upload_fixed_ns: 0, tx_stop_held_samples: 0, tx_issue_lead_ns: 0, tx_prepare_ns: 0 };
             let (done, total) = (st.replay.link_sent, st.replay.link_sent + bytes);
             let need = (ezsdr_radio::replay::upload_ns(&terms, total) - ezsdr_radio::replay::upload_ns(&terms, done)) as u128;
             let (sent, transfer) = if need > timeout.as_nanos() {

@@ -304,6 +304,7 @@ pub fn rule(key: &str) -> Option<Rule> {
         | keys::RX_START_LEAD_NS
         | keys::TX_IN_FLIGHT_NS
         | keys::TX_UPLOAD_FIXED_NS
+        | keys::TX_PREPARE_NS
         | keys::TX_STOP_HELD_SAMPLES
         | keys::TX_ISSUE_LEAD_NS => {
             return Some(LowerBound);
@@ -377,6 +378,7 @@ fn profile_value(description: &channels::Description, key: &Key) -> Option<Worst
         keys::WIRE_BYTES_PER_SAMPLE => Worst::Number(description.performance.wire_bytes_per_sample as f64),
         keys::TX_UPLOAD_BYTES_PER_S => Worst::Number(description.replay?.tx_upload_bytes_per_s as f64),
         keys::TX_UPLOAD_FIXED_NS => Worst::Number(description.replay?.tx_upload_fixed_ns as f64),
+        keys::TX_PREPARE_NS => Worst::Number(description.replay?.tx_prepare_ns as f64),
         keys::TX_STOP_HELD_SAMPLES => Worst::Number(description.replay?.tx_stop_held_samples as f64),
         keys::TX_ISSUE_LEAD_NS => Worst::Number(description.replay?.tx_issue_lead_ns as f64),
         _ => return None,
@@ -702,7 +704,7 @@ mod tests {
                 assert!(rule(key.as_str()).is_some(), "{}", key.as_str());
                 assert!(values.contains_key(key), "{}", key.as_str());
             }
-            for name in ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"] {
+            for name in ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.perf.tx_prepare_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"] {
                 assert_eq!(capabilities.contains_key(&Key::parse(name).unwrap()), replay, "{name}");
             }
         }

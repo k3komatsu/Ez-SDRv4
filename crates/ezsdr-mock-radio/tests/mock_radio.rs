@@ -730,10 +730,10 @@ fn mr_03_profile_values_reach_the_capabilities_and_the_envelope_section() {
             assert_eq!(capabilities[&key(name)], one(Scalar::from(true)));
         }
         assert_eq!(capabilities[&key("radio.rx.c0.phase_behavior_on_retune")], one(Scalar::from(expected.to_owned())));
-        // A host radio on both profiles (RM-29): 2^32 - 1 and 1, and none of the four Replay keys.
+        // A host radio on both profiles (RM-29): 2^32 - 1 and 1, and none of the five Replay keys.
         assert_eq!(capabilities[&key("radio.tx.repeat_max_samples")], one(Scalar::from(i64::from(u32::MAX))));
         assert_eq!(capabilities[&key("radio.tx.repeat_align_samples")], one(Scalar::from(1)));
-        for name in ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"] {
+        for name in ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.perf.tx_prepare_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"] {
             assert!(!capabilities.contains_key(&key(name)), "{name}");
         }
         assert_eq!(capabilities[&key("radio.rx.block_len")], one(Scalar::from(2_000)));
@@ -5124,8 +5124,9 @@ fn mr_16_a_replay_repeat_whose_earliest_start_does_not_fit_the_clock_is_refused_
 }
 
 /// RM-40 (Sol S2, Neon round 2): a refused booking leaves the device link free. On the 1.4 GHz / 200 MS/s lattice of the test above, two transmit streams of device 0 share the link:
-/// at `i64::MAX - 21.7 M` ticks a 100 000-sample repeat on s0 for `k_max` needs 22 473 685 ticks (upload and lead) and is refused; a two-sample repeat on s1 needs 21 120 725 and
-/// its floor sample is `k_max - 82 753`, which it is on time for only if s0 reserved no link time (a saturating floor books s0 and holds the link until its upload ends).
+/// at `i64::MAX - 24.5 M` ticks a 100 000-sample repeat on s0 for `k_max` needs 25 273 685 ticks (preparation, upload and lead) and is refused; a two-sample repeat on s1 needs
+/// 23 920 725 ticks (21 120 725 + 2 800 000 preparation) and its floor sample is `k_max - 82 753`, which it is on time for only if s0 reserved no link time (a saturating floor books s0
+/// and holds the link until its upload ends).
 #[test]
 fn mr_16_a_refused_replay_repeat_leaves_the_device_link_free_for_the_next_stream() {
     let mut harness = Harness::new_with_options(
@@ -5156,7 +5157,7 @@ fn mr_16_a_refused_replay_repeat_leaves_the_device_link_free_for_the_next_stream
         *target = tgt("mock/tx/s1");
     }
     harness.actions.push(second);
-    harness.step(i64::MAX - 21_700_000).unwrap();
+    harness.step(i64::MAX - 24_500_000).unwrap();
     let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
     let rejected: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.payload["action"].as_u64()).collect();
     assert_eq!(rejected, [Some(1)], "only the first booking is refused: {events:?}");

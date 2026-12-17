@@ -56355,5 +56355,165 @@
     "crate": "ezsdr-radio-uhd",
     "test_bin": "fake",
     "filter": "i151_a_late_device_burst_past_n_joined_names_the_first_n_and_counts_the_rest"
+  },
+  {
+    "id": "I162-1",
+    "name": "#162 (RM-40): the preparation term is 1 999 999 ns instead of 2 000 000",
+    "file": "crates/ezsdr-radio/src/x3xx.rs",
+    "old": "tx_prepare_ns: 2_000_000",
+    "new": "tx_prepare_ns: 1_999_999",
+    "crate": "ezsdr-radio",
+    "test_bin": "replay",
+    "filter": "rp_17a"
+  },
+  {
+    "id": "I162-2",
+    "name": "#162 (RM-40): booking_floor converts 0 instead of the preparation term",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "let prepare = ticks(terms.tx_prepare_ns).map_err(FloorRefusal::Ticks)?;",
+    "new": "let prepare = ticks(0).map_err(FloorRefusal::Ticks)?;",
+    "crate": "ezsdr-radio",
+    "test_bin": "replay",
+    "filter": "rp_17a"
+  },
+  {
+    "id": "I162-3",
+    "name": "#162 (RM-40): booking_floor passes the raw Stop bound instead of ready to the floor",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "start_floor(decided, Some(ready), link_free_at, lead, upload, at_or_after, instant)",
+    "new": "start_floor(decided, stop_bound, link_free_at, lead, upload, at_or_after, instant)",
+    "crate": "ezsdr-radio",
+    "test_bin": "replay",
+    "filter": "rp_17a"
+  },
+  {
+    "id": "I162-4",
+    "name": "#162 (RM-40): ready omits the preparation term",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "start_floor(decided, stop_bound, None, 0, prepare, &at_or_after, &instant)",
+    "new": "start_floor(decided, stop_bound, None, 0, 0, &at_or_after, &instant)",
+    "crate": "ezsdr-radio",
+    "test_bin": "replay",
+    "filter": "rp_17a"
+  },
+  {
+    "id": "I162-5",
+    "name": "#162 (RM-40): BookingFloor.prepare_ticks is always 0",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "upload_ticks: upload, prepare_ticks: prepare })",
+    "new": "upload_ticks: upload, prepare_ticks: 0 })",
+    "crate": "ezsdr-radio",
+    "test_bin": "replay",
+    "filter": "rp_17a"
+  },
+  {
+    "id": "I162-6",
+    "name": "#162 (RM-40): cancel_upload ignores the preparation term in prepared",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "|upload| upload.ready.min(now.saturating_add(upload.prepare))",
+    "new": "|upload| upload.ready.min(now)",
+    "crate": "ezsdr-radio",
+    "test_bin": "replay",
+    "filter": "rp_17d"
+  },
+  {
+    "id": "I162-7",
+    "name": "#162 (RM-40): cancel_upload drops ready from the preparation end",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "|upload| upload.ready.min(now.saturating_add(upload.prepare))",
+    "new": "|upload| now.saturating_add(upload.prepare)",
+    "crate": "ezsdr-radio",
+    "test_bin": "replay",
+    "filter": "rp_17d"
+  },
+  {
+    "id": "I162-8",
+    "name": "#162 (RM-40): cancel_upload ignores the preparation term on the Mock",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "|upload| upload.ready.min(now.saturating_add(upload.prepare))",
+    "new": "|upload| upload.ready.min(now)",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "replay::mr_17_c6"
+  },
+  {
+    "id": "I162-9",
+    "name": "#162 (RM-40): booking_floor converts 0 instead of the preparation term on the Mock",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "let prepare = ticks(terms.tx_prepare_ns).map_err(FloorRefusal::Ticks)?;",
+    "new": "let prepare = ticks(0).map_err(FloorRefusal::Ticks)?;",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "replay::mr_17_s1_a_replay_repeat_at_its_earliest_start_is_on_time"
+  },
+  {
+    "id": "I162-10",
+    "name": "#162 (RM-40): the Mock records an upload with prepare 0",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "Upload { order: held.order, ready, dur, prepare }",
+    "new": "Upload { order: held.order, ready, dur, prepare: 0 }",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "replay::mr_17_c6"
+  },
+  {
+    "id": "I162-11",
+    "name": "#162 (RM-40): the UHD admission records an upload with prepare 0",
+    "file": "crates/ezsdr-radio-uhd/src/provider/replay.rs",
+    "old": "prepare: floor.prepare_ticks });",
+    "new": "prepare: 0 });",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_c14"
+  },
+  {
+    "id": "I162-12",
+    "name": "#162 (RM-40): booking_floor converts 0 instead of the preparation term in parity",
+    "file": "crates/ezsdr-radio/src/replay.rs",
+    "old": "let prepare = ticks(terms.tx_prepare_ns).map_err(FloorRefusal::Ticks)?;",
+    "new": "let prepare = ticks(0).map_err(FloorRefusal::Ticks)?;",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "parity",
+    "filter": "rp_c1_parity"
+  },
+  {
+    "id": "I162-13",
+    "name": "#162 (RM-29, RM-40): the Replay capabilities omit tx_prepare_ns",
+    "file": "crates/ezsdr-radio/src/channels.rs",
+    "old": "(keys::TX_PREPARE_NS, terms.tx_prepare_ns),",
+    "new": "",
+    "crate": "ezsdr-radio",
+    "test_bin": "channels",
+    "filter": "rm_29_a_replay_description_declares_its_share_and_values"
+  },
+  {
+    "id": "I162-14",
+    "name": "#162 (RM-35): tx_prepare_ns is not a LowerBound key",
+    "file": "crates/ezsdr-radio/src/measurement.rs",
+    "old": "| keys::TX_PREPARE_NS",
+    "new": "",
+    "crate": "ezsdr-radio",
+    "test_bin": "measurement",
+    "filter": "rm_35_rule_labels_match_the_declared_comparison_classes"
+  },
+  {
+    "id": "I162-15",
+    "name": "#162 (RM-35): tx_prepare_ns's worst measured value is 0",
+    "file": "crates/ezsdr-radio/src/measurement.rs",
+    "old": "keys::TX_PREPARE_NS => Worst::Number(description.replay?.tx_prepare_ns as f64),",
+    "new": "keys::TX_PREPARE_NS => Worst::Number(0.0),",
+    "crate": "ezsdr-radio",
+    "test_bin": "measurement",
+    "filter": "rm_35_a_replay_record_covers_the_replay_keys_exactly"
+  },
+  {
+    "id": "I162-16",
+    "name": "#162 (RM-4): tx_prepare_ns is not declared",
+    "file": "crates/ezsdr-radio/src/lib.rs",
+    "old": "key_decl(keys::TX_PREPARE_NS, Int, false, Reject, None),",
+    "new": "",
+    "crate": "ezsdr-radio",
+    "test_bin": "radio_model",
+    "filter": "rm_04_the_key_table_is_exactly_the_declared_one"
   }
 ]

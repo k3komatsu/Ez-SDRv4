@@ -1,0 +1,17 @@
+# #162 — dispositions (orchestrator, 2026-12-17)
+
+`mech: none` — an owner decision that turns KL-58's "known defect with a named fix stage" into a declared term after the 8c-3 bench, not a repeat of a failure mechanism. Risky (the fake/hardware boundary and the late decision on both Providers).
+
+Owner decisions (issue #162, 2026-12-17): every Replay booking adds the declared preparation term `radio.perf.tx_prepare_ns` = 2 000 000 ns to its earliest start, on MockRadio and the UHD Module through the shared `booking_floor`, with no condition and no state (this replaced two narrower rules decided earlier the same day: a term only for bookings that set values, and the Stop rule around it); the name; KL-58's wording; no bench check (2 ms over the 1.45 ms measured, bench/2026-12-15-8c3 row 5; a shortfall is still reported as `TIME_ERROR` at issue). The owner kept the term separate from `tx_upload_fixed_ns` (C), which stays the measured upload constant and the upload-landing timeout's base.
+
+| Round | Reviewer | Finding | Disposition |
+|---|---|---|---|
+| plan | Neon (FAIL) | major: a `configures` wrapper name would trip `rp2b_x01`; scenario 1: a cancel inside the configure frees the link at `now + chunk_hold` before the configure ends (Mock looser); scenario 2: a Stop inside the issue window before a stalled owner configures (Mock looser); spec nits; gain/antenna/refused-update tests missing | Scenario 2 brought to the owner (rule widened, then replaced by the unconditional term); scenario 1 fixed in the shared `cancel_upload` (freed no earlier than `min(ready, now + prepare)`, tests `rp_17d`, `mr_17_c6`, `rp2b_c14`); the major and the missing tests became moot with the unconditional rule; spec nits done |
+| plan re-check | Neon (PASS) | minors: MR-43 and UR-28b mention only the chunk hold | Done by the implementer |
+| code | Neon (PASS) | minors: stale numbers in three test comments (`mock_channel/replay.rs` 193, 590, 641) and the Mock's `replay_floor` doc | Fixed by the orchestrator (numbers recomputed) |
+| code | Opus (PASS) | minors: the stale comment at 590; `mr_25_s7a`'s name no longer fits (the Stop now falls inside the preparation; the doc comment says so); RM-40 clause order; the key's doc leaves out the Stop bound; `mr_16_n6c`'s second case no longer pins the chunk hold | Comment, RM-40 order and the key doc (x3xx.rs, schema) fixed by the orchestrator; the test name kept (what it checks is still true, its doc says why); the chunk hold stays pinned by `mr_16_o1_*` and `rp_14c` |
+| fix re-check | Neon (PASS) | the text-only fixes above: numbers recomputed, the schema change is only the description, RM-40 reads correctly | Closed |
+
+Implementer: DeepSeek V4.1 Flash from the Opus plan amended by two plan reviews and three owner decisions; code passed both reviews on the first round. Full mutation lists before the gate: 6056/6057 (only the known `phase7/G09`). One fake rehearsal (`n47s5_front_rehearsal_on_the_fake`) skipped a trial under host load during Opus's run and passed alone (not Replay code).
+
+Gate, first run (FAIL): only `ezsdr-radio staging::index::tests::index_depth_is_logarithmic` (`n = 2000: a query read 67 nodes`, bound 66); every other stage passed, mutation 6056/6057. The staging index is untouched by this change; the test's unseeded case bounds worst query reads on random priorities and fails in about 3.5% of runs (7 of 200 measured). Filed as #163 (`mech:unseeded-random-test-oracle`, first strike); the gate was run again on this record.

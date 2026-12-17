@@ -49,6 +49,8 @@ pub mod keys {
     pub const TX_UPLOAD_BYTES_PER_S: &str = "radio.perf.tx_upload_bytes_per_s";
     /// The fixed part of one upload on a Replay radio, in nanoseconds (RM-4, RM-40).
     pub const TX_UPLOAD_FIXED_NS: &str = "radio.perf.tx_upload_fixed_ns";
+    /// The preparation of one Replay booking before its upload, in nanoseconds (RM-4, RM-40).
+    pub const TX_PREPARE_NS: &str = "radio.perf.tx_prepare_ns";
     /// The samples a Replay radio still radiates after a Stop beyond `tx_in_flight_ns` (RM-4, RM-40): the one timing key counted in samples.
     pub const TX_STOP_HELD_SAMPLES: &str = "radio.timing.tx_stop_held_samples";
     /// How long before a repeat's start a Replay radio issues the play command, in nanoseconds (RM-4, RM-40).
@@ -184,6 +186,7 @@ pub(crate) fn radio_keys() -> Vec<KeyDecl> {
         key_decl(keys::WIRE_BYTES_PER_SAMPLE, Int, false, Reject, None),
         key_decl(keys::TX_UPLOAD_BYTES_PER_S, Int, false, Reject, None),
         key_decl(keys::TX_UPLOAD_FIXED_NS, Int, false, Reject, None),
+        key_decl(keys::TX_PREPARE_NS, Int, false, Reject, None),
         key_decl(keys::TX_STOP_HELD_SAMPLES, Int, false, Reject, None),
         key_decl(keys::TX_ISSUE_LEAD_NS, Int, false, Reject, None),
     ];

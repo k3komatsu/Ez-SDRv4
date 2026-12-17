@@ -81,7 +81,7 @@ impl Admission {
     pub fn admit(&mut self, order: u64, device: usize, stream: usize, start: i64, floor: &BookingFloor, now: i64) {
         let uploads = self.uploads.entry(device).or_default();
         replay::prune_uploads(uploads, now);
-        uploads.push(Upload { order, ready: floor.ready, dur: floor.upload_ticks });
+        uploads.push(Upload { order, ready: floor.ready, dur: floor.upload_ticks, prepare: floor.prepare_ticks });
         self.admitted.push(Admitted { order, stream, device, start });
     }
 

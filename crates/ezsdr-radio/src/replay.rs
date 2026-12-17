@@ -143,6 +143,8 @@ pub struct Upload {
     pub ready: i64,
     /// Its duration in root ticks.
     pub dur: i64,
+    /// The preparation term inside `ready` (RM-40): a cancel inside it holds the link to `ready`.
+    pub prepare: i64,
 }
 
 /// RM-40: the schedule of a device link: the uploads sorted by `order`, each with its end in root ticks, saturating.
@@ -177,14 +179,17 @@ pub fn chunk_hold_ns(terms: &ReplayTerms) -> i64 {
 }
 
 /// RM-40: the booking `order` is cancelled at `now`: it frees its own share and no more. Whether or not its declared start has passed (a Provider's owner may start an upload before it), it may have a chunk on
-/// the wire, so the link is held until that chunk has landed, at the earlier of the upload's end and `now + hold` (`hold` = [`chunk_hold_ns`] in root ticks). The booking stays in `uploads` as a tombstone, of
-/// no duration, ready at that instant: every upload behind it, and a booking made later when none is behind it, starts no earlier than that, and the time already spent on the wire is not given back. `false`
-/// when `order` is not in `uploads`.
+/// the wire, so the link is held until that chunk has landed, at the earlier of the upload's end and `now + hold` (`hold` = [`chunk_hold_ns`] in root ticks), and no earlier than the earlier of its `ready` and
+/// `now` plus its preparation term (RM-40). The booking stays in `uploads` as a tombstone, of no duration, ready at that instant: every upload behind it, and a booking made later when none is behind it, starts
+/// no earlier than that, and the time already spent on the wire is not given back. `false` when `order` is not in `uploads`.
 pub fn cancel_upload(uploads: &mut [Upload], order: u64, now: i64, hold: i64) -> bool {
     let Some(end) = link_schedule(uploads).into_iter().find(|(o, _)| *o == order).map(|(_, end)| end) else {
         return false;
     };
     let freed = end.min(now.saturating_add(hold));
+    // A preparation that may have begun by `now` holds the owner's place on the link until it ends: the earlier of `ready` and `now` plus the term (RM-40).
+    let prepared = uploads.iter().find(|upload| upload.order == order).map_or(now, |upload| upload.ready.min(now.saturating_add(upload.prepare)));
+    let freed = freed.max(prepared);
     uploads.iter_mut().filter(|upload| upload.order == order).for_each(|upload| (upload.ready, upload.dur) = (freed, 0));
     true
 }
@@ -272,20 +277,23 @@ pub enum FloorRefusal<E> {
     DoesNotFit,
 }
 
-/// A Replay booking's earliest start and its upload (RM-40): the floor of [`start_floor`], the upload's own `ready` instant and its duration in root ticks.
+/// A Replay booking's earliest start and its upload (RM-40): the floor of [`start_floor`], the upload's own `ready` instant, its duration and its preparation term in root ticks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BookingFloor {
     /// The earliest start: the Stop term, the device link's earlier uploads, this upload and the lead.
     pub floor: StartFloor,
-    /// The upload's `ready`: the floor without the link's term, the upload and the lead (an [`Upload`]'s `ready`).
+    /// The upload's `ready`: the snapped receipt and Stop bound plus the preparation term, without the link's term, the upload and the lead (an [`Upload`]'s `ready`).
     pub ready: i64,
     /// The upload's duration (an [`Upload`]'s `dur`).
     pub upload_ticks: i64,
+    /// The preparation term inside `ready` (an [`Upload`]'s `prepare`).
+    pub prepare_ticks: i64,
 }
 
 /// RM-40: the one composition of a Replay booking's earliest start, which the Mock and the UHD Module's admission both call: the tiled bytes of `len` samples on `channels` ports
-/// ([`upload_bytes`]), their upload and the lead ([`upload_ns`], [`lead_ns`]) each converted to root ticks by `ticks` (rounded up), then [`start_floor`] with the Stop term `stop_bound`
-/// and the link's free instant `link_free_at`. `decided` is the receipt (owner, 2026-12-09), never raised to the clock's origin less the lead.
+/// ([`upload_bytes`]), their upload, the lead and the preparation ([`upload_ns`], [`lead_ns`], `terms.tx_prepare_ns`) each converted to root ticks by `ticks` (rounded up). `ready` is
+/// [`start_floor`] with the Stop term `stop_bound` and the preparation as its upload; the floor is [`start_floor`] with `ready` as its Stop term and the link's free instant
+/// `link_free_at`. `decided` is the receipt (owner, 2026-12-09), never raised to the clock's origin less the lead.
 #[allow(clippy::too_many_arguments)]
 pub fn booking_floor<E>(
     terms: &ReplayTerms,
@@ -303,9 +311,12 @@ pub fn booking_floor<E>(
     let bytes = upload_bytes(len, repeat_max_samples, channels).ok_or(FloorRefusal::NoUpload)?;
     let upload = ticks(upload_ns(terms, bytes)).map_err(FloorRefusal::Ticks)?;
     let lead = ticks(lead_ns(device_lead_ns, terms)).map_err(FloorRefusal::Ticks)?;
-    let floor = start_floor(decided, stop_bound, link_free_at, lead, upload, &at_or_after, &instant).ok_or(FloorRefusal::DoesNotFit)?;
-    let ready = start_floor(decided, stop_bound, None, 0, 0, at_or_after, instant).ok_or(FloorRefusal::DoesNotFit)?.floor;
-    Ok(BookingFloor { floor, ready, upload_ticks: upload })
+    let prepare = ticks(terms.tx_prepare_ns).map_err(FloorRefusal::Ticks)?;
+    // The preparation runs before the upload and holds no link ahead of it: it delays the upload's own start only (RM-40).
+    let ready = start_floor(decided, stop_bound, None, 0, prepare, &at_or_after, &instant).ok_or(FloorRefusal::DoesNotFit)?.floor;
+    // `ready` is at or after the snapped receipt, so as the Stop term it makes the base `max(ready, link_free_at)`.
+    let floor = start_floor(decided, Some(ready), link_free_at, lead, upload, at_or_after, instant).ok_or(FloorRefusal::DoesNotFit)?;
+    Ok(BookingFloor { floor, ready, upload_ticks: upload, prepare_ticks: prepare })
 }
 
 /// A Replay Stop that radiated: the unrounded bound `max(s, at) + W` (the next booking's Stop term), the exclusive payload cut at the sample at or after it, and the busy end

@@ -1279,7 +1279,7 @@ fn capability_int(description: &Description, name: &str) -> Option<i64> {
     }
 }
 
-const REPLAY_KEYS: [&str; 4] = ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"];
+const REPLAY_KEYS: [&str; 5] = ["radio.perf.tx_upload_bytes_per_s", "radio.perf.tx_upload_fixed_ns", "radio.perf.tx_prepare_ns", "radio.timing.tx_stop_held_samples", "radio.timing.tx_issue_lead_ns"];
 
 #[test]
 fn rm_28_the_replay_selector_key() {
@@ -1306,14 +1306,17 @@ fn rm_29_a_replay_description_declares_its_share_and_values() {
     let one = replay_description(&["0:A:ubx:0"], &["0:A:ubx:0"], &[]);
     assert_eq!((one.repeat_max_samples, one.repeat_align_samples), (268_427_264, 2));
     assert_eq!(one.replay, Some(x3xx::replay_terms(10)));
-    for (name, value) in REPLAY_KEYS.iter().zip([380_000_000, 10_000_000, 74_752, 5_000_000]) {
+    for (name, value) in REPLAY_KEYS.iter().zip([380_000_000, 10_000_000, 2_000_000, 74_752, 5_000_000]) {
         assert_eq!(capability_int(&one, name), Some(value), "{name}");
     }
     assert_eq!(capability_int(&one, "radio.tx.repeat_max_samples"), Some(268_427_264));
     assert_eq!(capability_int(&one, "radio.tx.repeat_align_samples"), Some(2));
-    // The envelope carries the same four values, written by the key's field name (O2).
+    // The envelope carries the same five values, written by the key's field name (O2).
     let envelope = serde_json::to_value(one.envelope()).unwrap();
-    assert_eq!(envelope["replay"], json!({"tx_upload_bytes_per_s": 380_000_000, "tx_upload_fixed_ns": 10_000_000, "tx_stop_held_samples": 74_752, "tx_issue_lead_ns": 5_000_000}));
+    assert_eq!(
+        envelope["replay"],
+        json!({"tx_upload_bytes_per_s": 380_000_000, "tx_upload_fixed_ns": 10_000_000, "tx_stop_held_samples": 74_752, "tx_issue_lead_ns": 5_000_000, "tx_prepare_ns": 2_000_000})
+    );
     assert_eq!(one.timing, x3xx::timing(), "the five timing values and the performance are the host's");
     assert_eq!(one.performance, x3xx::performance(10));
     // Two transmit channels split the memory: 134_213_632 each.
@@ -1327,8 +1330,9 @@ fn rm_29_a_replay_description_declares_its_share_and_values() {
     assert_eq!(slow.replay, Some(x3xx::replay_terms(1)));
     assert_eq!(capability_int(&slow, "radio.perf.tx_upload_bytes_per_s"), Some(95_000_000));
     assert_eq!(capability_int(&slow, "radio.perf.tx_upload_fixed_ns"), Some(15_000_000));
+    assert_eq!(capability_int(&slow, "radio.perf.tx_prepare_ns"), Some(2_000_000));
 
-    // A host radio (replay off): 4_294_967_295 / 1 and none of the four keys, and its envelope has no `replay` member.
+    // A host radio (replay off): 4_294_967_295 / 1 and none of the five keys, and its envelope has no `replay` member.
     let host = description_of(&["0:A:ubx:0"], &["0:A:ubx:0"]);
     assert_eq!((host.repeat_max_samples, host.repeat_align_samples), (4_294_967_295, 1));
     assert_eq!(host.replay, None);
