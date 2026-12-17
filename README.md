@@ -2,7 +2,7 @@
 
 Ez-SDR v4 is a clean-sheet Rust rewrite of Ez-SDR — an SDR experiment runtime built around a small experiment microkernel (the Core tier) and replaceable Modules, with software simulation (`MockRadio` + `SimulationChannel`) treated as a first-class execution target equal to physical SDR hardware (USRP X300/X310 via UHD 4.10).
 
-Phases 1–8 (Kernel, Radio Model, Simulation Engine, MockRadio, SimulationChannel, Native Executor, Server & Python Easy API, Native UHD Provider, Mock <-> X310 parity) and Phase 10 (in-experiment native Processor/Reactor components) are accepted; multi-device (8b) and RFNoC Replay (8c) are in active development toward the v4.0 Kernel freeze. The v3 line lives in a separate repository.
+Phases 1–8 (Kernel, Radio Model, Simulation Engine, MockRadio, SimulationChannel, Native Executor, Server & Python Easy API, Native UHD Provider, Mock <-> X310 parity), RFNoC Replay transmit (8c) and Phase 10 (in-experiment native Processor/Reactor components) are accepted; multi-device (8b) is in active development toward the v4.0 Kernel freeze. The v3 line lives in a separate repository.
 
 ## Quick Start (Software Mock — no hardware required)
 

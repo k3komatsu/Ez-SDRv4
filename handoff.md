@@ -24,15 +24,12 @@
 
 ## 2. 次にすること
 
-0. **8c-3 の bench は済み**（12-14 段 1・2a，12-15 段 2b，12-17 段 2c．記録 [12-14](bench/2026-12-14-8c3/README.md)・[12-15](bench/2026-12-15-8c3/README.md)・[12-17](bench/2026-12-17-8c3/README.md)，生の log は `Ez-SDRv4-bench-raw` の release，結果の一覧は [01-replay.md](plan/phase8c/01-replay.md) §7.2）：
-   - Module を通して W，issue lead 5 ms，C・U，零の領域が slot A・B・OBX＋UBX の 2 port で守られる．再生中の断ち・抜線・kill で電波は 1.04〜1.97 s で止まり，Q10 の修正で `end` 行と記録が残る（12-17 の有効 19 回すべて）．昨日の `main` の変更（#151，#153，#155〜#158）の回帰なし．
-   - 断ちの後の開き直しの不安定（KL-60）と，#1 の参照 PLL の lock 待ちによる UR-7 の再接続（KL-1）は続く（12-17：2 port の sweep の時間の揺れはこれ）．
-   - **測っていないもの**（道具がない）：RECLAIM_WAIT，poll の負荷と refill の余裕，Stop を使う `tx_in_flight_ns`，submit の遅れ（3 ms より短い：INFERRED），gain の設定時間（envelope の上限 0 dB）．余裕 `s + W − ACK` は 12-15 の Manifest から机で読める．二台同時の再生は 8b の二台時刻差の bench で．
-   - **8c を閉じる前の残り**：なし．#162（Replay の予約すべてに宣言値 `radio.perf.tx_prepare_ns` 2 ms，owner 12-17）は 12-17 に着地（`11277318`）．8c の閉じの記録（`plan/phase8c/01-replay.md` と phase の overview）は未着手．
+0. **8c は受理**（Gate X，owner 2026-12-17．状態と段の記録は [01-replay.md](plan/phase8c/01-replay.md)，8c-3 の bench は [12-14](bench/2026-12-14-8c3/README.md)・[12-15](bench/2026-12-15-8c3/README.md)・[12-17](bench/2026-12-17-8c3/README.md)，生の log は `Ez-SDRv4-bench-raw` の release．最後の段 #162 は `11277318`）．
+   - 8c で測らず他の段に回したもの（01-replay.md §7.2）：二台の束の Replay の再生と揃い，1 GbE の U と二台への同時 upload は 8b の二台時刻差の bench；B10 の marker のずれは受信側の Replay の step 0 の前；RECLAIM_WAIT，poll の負荷，submit の遅れ，gain の設定時間は道具を足すとき．KL-60 と KL-1 は続く．
 1. **次の候補**：
    - DeepSeek V4.1 Flash は実装者の候補（owner 12-16，[workflow-ops.md](plan/maintenance/workflow-ops.md) §1）：計画が決まった段は DeepSeek，設計判断が実装に残る段は Sonnet．
 2. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
-   - 8c 完了（bench 済み，#162 着地．閉じの記録が残り）→ 受信側の Replay（8c の次の段，自分の step 0 を持つ．[01-replay.md](plan/phase8c/01-replay.md) §11．step 0 の前に B10 の marker のずれを `--via host`/`--via replay` で測り直す）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
+   - 8c 受理（12-17）→ 受信側の Replay（8c の次の段，自分の step 0 を持つ．[01-replay.md](plan/phase8c/01-replay.md) §11．step 0 の前に B10 の marker のずれを `--via host`/`--via replay` で測り直す）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 3. **持ち越し負債・bench 前提**：
    - Phase 10 Neon 指摘：FakeDevice の idle ramp 式が 9 か所に重複（`device.rs` の `sample_at` を公開して 1 か所にまとめる）．
    - 過去の持ち越し参照：[1b4a-fix-reports](plan/phase8/reviews/1b4a-fix-reports.md) §9，[1b4e2-opus](plan/phase8/reviews/1b4e2-opus.md) §1（4d-3 の `plan` e2e Manifest 残りは 52 §2d #6 で捨てる判断済み）．
@@ -43,7 +40,6 @@
 | 項目 | 中身 | いつ・どこで |
 |---|---|---|
 | 汎用性の点検の続き | 判断 1（`untimed`）取下げ済み，判断 4（UC-6）Phase 10 段 A で済み．残る判断 2（HackRF の時刻なし模型）・判断 3（bladeRF の Run 中 rate 変更）の設計メモが凍結前に必要 | 凍結前（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6） |
-| 8c-3 の後の owner の判断（12-17 済み） | KL-2 に Replay radio の喪失を書いた；値を変える予約に宣言値 2 ms の設定の時間を足す → **#162**（12-17 着地．owner は条件なしで全予約に足す形に単純化，名前は `radio.perf.tx_prepare_ns`）；KL-5 は変更不要（[decisions](plan/phase8c/01-replay-decisions.md)） | 済み |
 | 未測定の実機値・owner 判断 | `overflow_restart_gap_ns`（140 ms．11-16・12-07 に測り済み〈中央値 約 67 ms〉，推定を値とするかだけ：設計メモ 41 §8 末尾）；`tx_in_flight_ns` 10 ms（Stop を使う測定を足す）；UR-17 受信要求長上限の実測見直し（12-17 に値を記録） | owner |
 | リモートからの利用（決定済み） | owner 決定（2026-10-30）：ネットワークの listener は作らず ssh で server の標準入出力を運ぶ（`EZSDR_SERVER` を `ssh -T <host> ezsdr-server` wrapper に向ける．Phase 6 S9・Phase 7 §11 の listener 構想を置換；送信中 ssh 切断テスト済み；#73・#74 着地済み） | 完了（参照保持） |
 | spec 22 の残り | DA-3 手順 3（spec 11 を 08 へ統合：取りやめ可否を owner に確認）と手順 5（spec 10・14・16 の DA-1 形式化） | 凍結前（owner 判断） |
