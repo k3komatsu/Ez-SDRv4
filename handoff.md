@@ -32,7 +32,7 @@
 
 ## 2. 次にすること
 
-0. **明日の bench（2026-12-17）**：[8c3-brief-3](plan/phase8c/reviews/8c3-brief-3.md)．MUST は Q10 の修正の確認（再生中の模擬の断ち）と今日の `main` の回帰（`hw_8c2b_*` を slot A と 2 port）で約 100 分．server は前夜に `5f7ef711` で build 済み．配線は 12-15 のまま，送信の前に owner の att 確認．
+0. **8c-3 段 2c bench（2026-12-17）済み**：[記録](bench/2026-12-17-8c3/README.md)．Q10 の修正は実機で効く（有効 19 回すべて `end` 行と記録あり），`main` `5f7ef711` の回帰なし（`hw_8c2b_*` slot A・2 port，C7，UR-17 PASS）．KL-60 は続く．
 0. **8c-3**（配線：#1 = slot A OBX＋slot B UBX，slot A は TX/RX → 30 dB → splitter → #1 A RX2 と #2 CBX A RX2，slot B は TX/RX → 30 dB → RX2．#2 = slot A CBX（監視））：
    - **段 1 済み（2026-12-14）**：Module を通して決めた値（W，issue lead 5 ms，C・U）が slot A の OBX で守られる．Python client から slot B 単独と OBX＋UBX の 2 port（混在構成の初の実機 Run）で 300 s の再生，時刻つきの始まり，#142 の RF，2 port の揃い（host と同じ ±1〜2 sample），probe で lease の B7 late と 200 MS/s の issue lead．全て PASS（[記録](bench/2026-12-14-8c3/README.md)，[brief](plan/phase8c/reviews/8c3-brief.md)）．
    - **段 2a 済み（同日）**：`hw_8c2b_*` が `EZSDR_REPLAY_SELECTOR` の layout で走る（`144548bc` に同梱）．slot B 単独と OBX＋UBX の 2 port で Stop の上限・issue lead・upload・2 port の揃いが全て PASS（同じ記録）．
