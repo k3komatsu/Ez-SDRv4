@@ -1,0 +1,425 @@
+1797495899.185 warning: fields `now` and `seen` are never read
+1797495899.185    --> crates/ezsdr-radio/src/staging.rs:489:5
+1797495899.185     |
+1797495899.185 488 | struct Monotone<'a> {
+1797495899.185     |        -------- fields in this struct
+1797495899.185 489 |     now: i64,
+1797495899.185     |     ^^^
+1797495899.185 ...
+1797495899.185 492 |     seen: std::cell::Cell<(Option<i64>, Option<i64>)>,
+1797495899.185     |     ^^^^
+1797495899.185     |
+1797495899.185     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+1797495899.185 
+1797495899.190 
+1797495899.190 running 1 test
+1797495899.191 [INFO] [UHD] linux; GNU C++ version 15.2.0; Boost_109000; UHD_4.10.0.0-0-unknown
+1797495899.692 [INFO] [X300] X300 initialization sequence...
+1797495899.768 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495900.629 [INFO] [GPS] No GPSDO found
+1797495900.630 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495907.176 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495910.230 U[INFO] [X300] X300 initialization sequence...
+1797495910.307 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495910.408 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495929.899 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495933.783 U[INFO] [X300] X300 initialization sequence...
+1797495933.860 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495933.926 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495936.139 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495939.316 U[INFO] [X300] X300 initialization sequence...
+1797495939.393 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495939.442 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495941.656 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495944.849 U[INFO] [X300] X300 initialization sequence...
+1797495944.925 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495944.974 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495947.175 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495950.384 U[INFO] [X300] X300 initialization sequence...
+1797495950.462 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495950.522 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495952.743 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495955.917 U[INFO] [X300] X300 initialization sequence...
+1797495955.995 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495956.073 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495958.543 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495962.451 U[INFO] [X300] X300 initialization sequence...
+1797495962.527 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495962.599 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495964.804 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495967.984 U[INFO] [X300] X300 initialization sequence...
+1797495968.061 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495968.152 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495970.363 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797495973.517 U[INFO] [X300] X300 initialization sequence...
+1797495973.593 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797495973.632 [INFO] [X300] Radio 1x clock: 200 MHz
+1797495998.749 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496002.077 U[INFO] [X300] X300 initialization sequence...
+1797496002.152 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496002.219 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496004.439 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496007.613 UU[INFO] [X300] X300 initialization sequence...
+1797496007.690 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496007.780 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496009.990 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496013.146 UU[INFO] [X300] X300 initialization sequence...
+1797496013.222 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496013.295 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496015.520 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496018.683 UU[INFO] [X300] X300 initialization sequence...
+1797496018.760 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496018.845 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496021.054 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496024.215 UU[INFO] [X300] X300 initialization sequence...
+1797496024.292 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496024.336 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496029.018 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496032.751 UU[INFO] [X300] X300 initialization sequence...
+1797496032.829 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496032.878 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496035.100 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496038.282 UU[INFO] [X300] X300 initialization sequence...
+1797496038.360 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496038.438 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496041.971 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496045.817 UU[INFO] [X300] X300 initialization sequence...
+1797496045.893 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496045.972 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496055.113 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496058.357 UU[INFO] [X300] X300 initialization sequence...
+1797496058.432 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496058.527 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496060.746 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496063.888 UU[INFO] [X300] X300 initialization sequence...
+1797496063.965 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496064.009 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496066.229 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496069.420 UU[INFO] [X300] X300 initialization sequence...
+1797496069.496 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496069.545 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496074.966 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496077.959 U[INFO] [X300] X300 initialization sequence...
+1797496078.038 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496078.093 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496081.587 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496084.492 U[INFO] [X300] X300 initialization sequence...
+1797496084.569 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496084.653 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496092.615 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496096.032 U[INFO] [X300] X300 initialization sequence...
+1797496096.108 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496096.187 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496127.812 UR-7 retry 1: UR-7: the reference clock did not lock to its internal source within UHD's 30 s; connecting again usually succeeds (device 0: uhd_usrp_set_clock_source: UHD error 44: RuntimeError: Reference Clock PLL failed to lock to internal source.)
+1797496133.392 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496136.604 U[INFO] [X300] X300 initialization sequence...
+1797496136.681 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496136.749 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496138.909 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496142.137 U[INFO] [X300] X300 initialization sequence...
+1797496142.214 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496142.263 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496144.422 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496147.669 U[INFO] [X300] X300 initialization sequence...
+1797496147.746 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496147.829 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496149.998 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496153.201 U[INFO] [X300] X300 initialization sequence...
+1797496153.278 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496153.333 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496184.970 UR-7 retry 1: UR-7: the reference clock did not lock to its internal source within UHD's 30 s; connecting again usually succeeds (device 0: uhd_usrp_set_clock_source: UHD error 44: RuntimeError: Reference Clock PLL failed to lock to internal source.)
+1797496193.054 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496196.774 U[INFO] [X300] X300 initialization sequence...
+1797496196.851 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496196.948 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496206.008 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496209.313 U[INFO] [X300] X300 initialization sequence...
+1797496209.391 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496209.434 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496211.601 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496214.846 U[INFO] [X300] X300 initialization sequence...
+1797496214.922 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496215.007 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496219.199 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496222.379 UU[INFO] [X300] X300 initialization sequence...
+1797496222.457 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496222.517 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496234.766 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496237.922 UU[INFO] [X300] X300 initialization sequence...
+1797496238.000 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496238.044 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496240.186 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496243.454 UU[INFO] [X300] X300 initialization sequence...
+1797496243.532 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496243.582 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496246.593 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496249.988 UU[INFO] [X300] X300 initialization sequence...
+1797496250.064 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496250.142 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496254.832 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496258.523 UU[INFO] [X300] X300 initialization sequence...
+1797496258.600 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496258.684 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496260.839 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496264.056 UU[INFO] [X300] X300 initialization sequence...
+1797496264.132 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496264.218 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496267.323 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496270.589 UU[INFO] [X300] X300 initialization sequence...
+1797496270.667 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496270.739 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496275.428 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496279.126 UU[INFO] [X300] X300 initialization sequence...
+1797496279.204 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496279.271 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496281.431 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496284.659 UU[INFO] [X300] X300 initialization sequence...
+1797496284.737 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496284.804 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496289.624 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496293.195 UU[INFO] [X300] X300 initialization sequence...
+1797496293.272 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496293.321 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496298.546 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496301.731 U[INFO] [X300] X300 initialization sequence...
+1797496301.807 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496301.867 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496304.017 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496307.262 U[INFO] [X300] X300 initialization sequence...
+1797496307.340 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496307.437 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496312.577 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496315.798 U[INFO] [X300] X300 initialization sequence...
+1797496315.874 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496315.929 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496318.084 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496321.330 U[INFO] [X300] X300 initialization sequence...
+1797496321.408 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496321.475 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496345.556 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496348.888 U[INFO] [X300] X300 initialization sequence...
+1797496348.965 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496349.049 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496354.952 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496358.425 U[INFO] [X300] X300 initialization sequence...
+1797496358.501 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496358.580 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496360.739 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496363.957 U[INFO] [X300] X300 initialization sequence...
+1797496364.033 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496364.077 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496366.672 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496370.490 U[INFO] [X300] X300 initialization sequence...
+1797496370.567 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496370.633 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496373.202 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496377.023 U[INFO] [X300] X300 initialization sequence...
+1797496377.102 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496377.168 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496379.322 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496382.556 U[INFO] [X300] X300 initialization sequence...
+1797496382.632 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496382.726 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496390.636 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496394.098 UU[INFO] [X300] X300 initialization sequence...
+1797496394.174 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496394.271 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496396.433 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496399.630 UU[INFO] [X300] X300 initialization sequence...
+1797496399.707 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496399.767 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496409.522 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496413.171 UU[INFO] [X300] X300 initialization sequence...
+1797496413.248 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496413.287 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496415.435 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496418.703 UU[INFO] [X300] X300 initialization sequence...
+1797496418.778 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496418.868 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496421.010 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496424.240 UU[INFO] [X300] X300 initialization sequence...
+1797496424.318 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496424.462 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496426.598 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496429.773 UU[INFO] [X300] X300 initialization sequence...
+1797496429.850 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496429.893 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496434.181 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496437.307 UU[INFO] [X300] X300 initialization sequence...
+1797496437.383 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496437.427 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496469.063 UR-7 retry 1: UR-7: the reference clock did not lock to its internal source within UHD's 30 s; connecting again usually succeeds (device 0: uhd_usrp_set_clock_source: UHD error 44: RuntimeError: Reference Clock PLL failed to lock to internal source.)
+1797496478.324 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496481.883 UU[INFO] [X300] X300 initialization sequence...
+1797496481.960 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496482.026 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496491.554 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496495.429 UU[INFO] [X300] X300 initialization sequence...
+1797496495.507 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496495.573 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496497.734 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496500.962 UU[INFO] [X300] X300 initialization sequence...
+1797496501.039 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496501.110 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496515.058 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496518.508 U[INFO] [X300] X300 initialization sequence...
+1797496518.584 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496518.668 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496520.794 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496524.040 U[INFO] [X300] X300 initialization sequence...
+1797496524.117 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496524.184 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496555.824 UR-7 retry 1: UR-7: the reference clock did not lock to its internal source within UHD's 30 s; connecting again usually succeeds (device 0: uhd_usrp_set_clock_source: UHD error 44: RuntimeError: Reference Clock PLL failed to lock to internal source.)
+1797496559.435 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496562.609 U[INFO] [X300] X300 initialization sequence...
+1797496562.688 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496562.771 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496566.237 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496569.143 U[INFO] [X300] X300 initialization sequence...
+1797496569.220 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496569.264 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496576.210 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496579.681 U[INFO] [X300] X300 initialization sequence...
+1797496579.758 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496579.849 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496581.994 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496585.214 U[INFO] [X300] X300 initialization sequence...
+1797496585.291 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496585.460 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496587.591 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496590.746 U[INFO] [X300] X300 initialization sequence...
+1797496590.822 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496590.882 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496593.506 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496597.279 U[INFO] [X300] X300 initialization sequence...
+1797496597.358 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496597.401 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496599.546 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496602.812 U[INFO] [X300] X300 initialization sequence...
+1797496602.889 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496602.938 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496605.085 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496608.349 U[INFO] [X300] X300 initialization sequence...
+1797496608.425 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496608.463 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496610.616 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496613.881 UU[INFO] [X300] X300 initialization sequence...
+1797496613.957 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496614.042 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496616.186 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496619.413 UU[INFO] [X300] X300 initialization sequence...
+1797496619.490 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496619.544 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496622.634 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496625.947 UU[INFO] [X300] X300 initialization sequence...
+1797496626.024 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496626.074 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496628.226 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496631.480 UU[INFO] [X300] X300 initialization sequence...
+1797496631.557 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496631.612 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496635.234 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496639.014 UU[INFO] [X300] X300 initialization sequence...
+1797496639.091 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496639.140 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496642.528 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496645.552 UU[INFO] [X300] X300 initialization sequence...
+1797496645.628 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496645.677 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496647.817 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496651.087 UU[INFO] [X300] X300 initialization sequence...
+1797496651.164 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496651.225 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496657.078 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496660.624 UU[INFO] [X300] X300 initialization sequence...
+1797496660.701 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496660.786 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496662.937 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496666.156 UU[INFO] [X300] X300 initialization sequence...
+1797496666.234 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496666.277 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496671.798 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496674.693 UU[INFO] [X300] X300 initialization sequence...
+1797496674.769 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496674.819 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496680.779 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496684.229 U[INFO] [X300] X300 initialization sequence...
+1797496684.307 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496684.379 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496690.323 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496693.770 U[INFO] [X300] X300 initialization sequence...
+1797496693.847 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496693.914 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496700.126 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496703.307 U[INFO] [X300] X300 initialization sequence...
+1797496703.383 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496703.432 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496705.584 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496708.839 U[INFO] [X300] X300 initialization sequence...
+1797496708.915 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496708.959 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496715.275 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496718.375 U[INFO] [X300] X300 initialization sequence...
+1797496718.452 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496718.537 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496720.688 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496723.908 U[INFO] [X300] X300 initialization sequence...
+1797496723.984 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496724.069 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496726.845 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496730.441 U[INFO] [X300] X300 initialization sequence...
+1797496730.519 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496730.586 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496733.521 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496736.975 U[INFO] [X300] X300 initialization sequence...
+1797496737.051 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496737.118 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496740.645 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496744.510 U[INFO] [X300] X300 initialization sequence...
+1797496744.587 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496744.676 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496746.811 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496750.043 U[INFO] [X300] X300 initialization sequence...
+1797496750.120 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496750.158 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496752.307 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496755.575 UU[INFO] [X300] X300 initialization sequence...
+1797496755.650 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496755.694 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496759.298 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496763.113 UU[INFO] [X300] X300 initialization sequence...
+1797496763.189 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496763.233 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496765.385 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496768.645 UU[INFO] [X300] X300 initialization sequence...
+1797496768.724 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496768.767 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496772.726 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496776.180 UU[INFO] [X300] X300 initialization sequence...
+1797496776.258 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496776.313 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496782.117 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496785.717 UU[INFO] [X300] X300 initialization sequence...
+1797496785.795 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496785.890 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496791.963 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496795.254 UU[INFO] [X300] X300 initialization sequence...
+1797496795.330 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496795.391 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496797.547 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496800.786 UU[INFO] [X300] X300 initialization sequence...
+1797496800.863 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496800.918 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496803.043 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496806.319 UU[INFO] [X300] X300 initialization sequence...
+1797496806.396 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496806.445 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496809.947 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496812.852 UU[INFO] [X300] X300 initialization sequence...
+1797496812.930 [INFO] [X300] Maximum frame size: 8000 bytes.
+1797496813.020 [INFO] [X300] Radio 1x clock: 200 MHz
+1797496817.720 [WARNING] [0/Radio#0] Attempting to set tick rate to 0. Skipping.
+1797496820.886 UU.
+1797496820.886 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 659 filtered out; finished in 921.70s
+1797496820.886 
+17:40:20 done

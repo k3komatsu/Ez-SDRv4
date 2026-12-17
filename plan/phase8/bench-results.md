@@ -595,4 +595,4 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 
 条件と機械で読める結果は [bench/2026-12-17-8c3](../../bench/2026-12-17-8c3/README.md)（生の log は release `2026-12-17-8c3`）．code は main の `5f7ef711`．att は配線ごと・日ごと（owner の確認，C7 の前にも）．
 
-- Q10：切り離しの起きた有効 19 回（1 port 14，2 port 5．抜線 2 を含む）すべてで `end` 行と記録あり．回帰：`hw_8c2b_*` slot A・2 port，C7，UR-17 すべて PASS．2 port の `stop_bound_sweep` が約 4 割長い原因は調べ中．
+- Q10：切り離しの起きた有効 19 回（1 port 14，2 port 5．抜線 2 を含む）すべてで `end` 行と記録あり．回帰：`hw_8c2b_*` slot A・2 port，C7，UR-17 すべて PASS．2 port の `stop_bound_sweep` が長かったのは KL-1 の UR-7 の再試行の数（code の退行ではない）．
