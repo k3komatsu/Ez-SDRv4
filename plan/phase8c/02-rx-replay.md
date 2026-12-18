@@ -196,7 +196,7 @@ with ezsdr.connect(profile, rx={0: ezsdr.Stream([0, 1], sample_rate=200e6)}) as 
 
 - **上限は segment に属する**（共有の `timeline`，両 Provider）：`Start` の item は `bound`（省くと上限なし）を持ち，効くと segment は `origin + bound·比` で終わる予定になる．それより早く Stop，End，loss が切ればそこで終わり，上限は segment と一緒に消える．**他の segment を切らない**．
 - `streaming()`＝予約済みの item を再生した最後が**上限のない** segment で on．有限の segment の間は streaming でないので，`start_rx` を受け，cold の値は staged になって後に予約した start に移る（前に予約した segment は予約のときの値のまま．RM-21）．
-- 有限の segment の後ろの start は，予約のときに効く時刻 `e = max(at, now, その時点で予定された上限の時刻)` を決め，origin は RM-25 の `max(e, 前の cut＋lead, ready＋lead)`．後の Stop で前が早く切れても前へは動かない．例（Astra B3）：A＝`[100, 1100)`，200 で Stop，300 から B → A は 200 で切れ，B は 300＋lead（と ready）から，1100 は何も切らない．A の終わりの前を `at` にした B は 1100 の後に並ぶ．
+- 有限の segment の後ろの start は，予約のときに効く時刻 `e = max(at, now, その時点で予定された上限の時刻)` を決め，origin は RM-25 の `max(e, 前の cut＋lead, ready＋lead)`．床 `e` は後の Stop で動かない．origin は RM-25 の式で計算し直すので，前が早く切れると `e` の方へ最大 R＋L（X3xx で約 15 ms）寄りうる（v2-2′）．例（Astra B3）：A＝`[100, 1100)`，200 で Stop，300 から B → A は 200 で切れ，B は 300＋lead（と ready）から，1100 は何も切らない．A の終わりの前を `at` にした B は 1100 の後に並ぶ．
 - refuse された有限の start（RM-25 の halt）は自分の上限まで止める．
 - **host radio**：T0 の segment は上限なしのまま（Stop までは start を refuse）．有限の segment の cut は論理の cut で，uhd-rx は今の保留の cut の道で cut まで届けて時刻なしで止める（奇数と 1 sample も可）．UR-17 の「cut が保留なら missed start ではない」から **segment 自身の上限を除く**．
 - **受信 Replay radio**：初めは off（Q6）．どの segment も有限．
@@ -501,3 +501,4 @@ Q1〜Q6，v2 の N1〜N8（表の v2-1〜v2-8），再確認-A・B は決まっ�
 | v2-6〜8 文面と項目 | **§4.3 の refuse の文の形，KL-61 の (a)〜(f)，`stats` の 3 項目と envelope の 4 項目**でよい（最終の文は段の着地のとき） | 2026-12-18 |
 | 再確認-A 1 台に rx_replay の stream 1 本まで | **制限しない**（owner の問いを取り下げ．制約は Replay block の報告の queue に port がないことだけで，UHD・FPGA は port ごとに独立に録れる．判定は port ごとの fullness だけで行い，record の報告は数えて async 行に残すだけ．orchestrator 12-18） | 2026-12-18 |
 | 再確認-B envelope の形 | **`replay: { tx: {...}, rx: {...} }`**，`tx`・`rx` はその向きの Replay を使うときだけ（`schemas/radio/envelope.v1.json` の `ReplayTerms` を改める．凍結前なので版上げなし） | 2026-12-18 |
+| v2-2′ 予約した B の始まり（RX-1 の plan review，Astra M1・Neon B2） | **床 `e = max(at, now, A の上限)` だけを予約のときに固定**し，origin は RM-25 の `max(e, 前の cut＋L, ready＋L)` で計算し直す．A を早く Stop すると B は `e` の方へ最大 R＋L 前へ寄るが，`e` より前には来ない（v2-2 の説明「繰り上がらない」の言い直し．退けた案：予約のときの origin を固定する〈共有 timeline に例外の状態が要り，装置が空いている間を録らない〉） | 2026-12-18 |
