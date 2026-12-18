@@ -25,7 +25,7 @@
 0. **8c は受理**（Gate X，owner 2026-12-17．状態と段の記録は [01-replay.md](plan/phase8c/01-replay.md)，8c-3 の bench は [12-14](bench/2026-12-14-8c3/README.md)・[12-15](bench/2026-12-15-8c3/README.md)・[12-17](bench/2026-12-17-8c3/README.md)，生の log は `Ez-SDRv4-bench-raw` の release．最後の段 #162 は `11277318`）．
    - 8c で測らず他の段に回したもの（01-replay.md §7.2）：二台の束の Replay の再生と揃い，1 GbE の U と二台への同時 upload は 8b の二台時刻差の bench；B10 の marker のずれは 12-18 に測り直し済み；RECLAIM_WAIT，poll の負荷，submit の遅れ，gain の設定時間は道具を足すとき．KL-60 と KL-1 は続く．
 1. **受信側の Replay（進行中）**：step 0 は 2026-12-18 に済み（[02-rx-replay.md](plan/phase8c/02-rx-replay.md)，決定は末尾の表，review と処分は `plan/phase8c/reviews/rx0-*`）．形：binding の `rx_replay`（8c の `replay` は `tx_replay` に改名），`start_rx` の `radio.rx.samples` で区切った segment を DRAM に録り，録り終えてから読み出して普通の block で届ける．T0 からは録らない，Run の終わりには読み出さない（`radio.RX_UNREAD`），判定は port ごとの fullness だけ．Kernel は変えない．
-   - **次：RX-0 の bench**（§11.2 の R1〜R6，R9，R10．probe に時刻の印，読み直し，multi_usrp の rate，中身の比較を足す，約 200 行．`work/8c` の `replay_probe`，`--host-port` は `5aef2024`）．その後 RX-1 の頭（改名と envelope の `replay: { tx, rx }`）→ RX-1〜RX-5（§14.1）．
+   - **次：RX-0 の bench（2026-12-21 予定）**（§11.2 の R1〜R6，R9，R10．probe に時刻の印，読み直し，multi_usrp の rate，中身の比較を足す，約 200 行．`work/8c` の `replay_probe`，`--host-port` は `5aef2024`）．その後 RX-1 の頭（改名と envelope の `replay: { tx, rx }`）→ RX-1〜RX-5（§14.1）．
 2. **次の候補**：
    - DeepSeek V4.1 Flash は実装者の候補（owner 12-16，[workflow-ops.md](plan/maintenance/workflow-ops.md) §1）：計画が決まった段は DeepSeek，設計判断が実装に残る段は Sonnet．
 3. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
