@@ -546,6 +546,8 @@ draft の S1〜S16 を決定に合わせて直し，Fable の列 1〜7 と新し
 
 ## 11. 受信側の Replay（D9＝A′，owner 2026-12-05）
 
+**step 0 は 2026-12-18 に済み：設計は [02-rx-replay.md](02-rx-replay.md)．** 以下は 8c のときの種．
+
 - **段**：8c の次の段とし，8c が着いてから自分の step 0 を持つ．8c には入れない．分け前の関数は受信を最初から数え，Replay の port は送受で 2 つまで（M5）．
 - **できること**（UHD 4.10，VERIFIED）：`record(offset, size, port)`，`record_restart`，`get_record_fullness`，`get_record_async_metadata`（`replay_block_control.hpp:66-79,186,333`，`replay_block_control.cpp:329-333,778-787`）．読み出しは 4.10 の DRAM の helper でできる（`dram_helper.cpp:29,286-288`），例は `UHD/host/examples/python/rfnoc_rx_replay_samples_to_file.py:217,277,281-291,307,323-331,376-385`．record には時刻がない．始まりは radio の時刻つきの命令で決まり（`radio_rx_core.v:524-550`），Replay の入口の timestamp はつながっていない（`rfnoc_block_replay.v:246-247`）．満杯は back-pressure と `ERR_RX_OVERRUN`（`replay_block_control.hpp:74-77`，`radio_rx_core.v:584-596`）．UHD の自動の再開は host の rx streamer の中だけにある（`UHD/host/lib/rfnoc/rfnoc_rx_streamer.cpp:313-327`）．
 - **B10 の結果**：200 MS/s の record は 1 と 2 port で PASS．marker の onset は Replay 経由と host で同じ 200 331〜200 332 で，host の capture の最初の sample は頼んだ tick ちょうど（12-07，slot A）．盤の移動の後は 2 port で 200 342 と 200 306（12-08）．**12-18 に同じ session で両 slot を測り直した**：slot ごとに Replay 経由と host が重なる（slot A 200 367〜200 370，slot B 200 327〜200 329）．Replay の record は host の capture と同じ sample から始まる（VERIFIED，200 MS/s）．slot の差（約 40 sample）と日による共通のずれは Replay の外（[bench 12-18](../../bench/2026-12-18-b10/README.md)）．
