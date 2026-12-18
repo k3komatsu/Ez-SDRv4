@@ -1,0 +1,37 @@
+run	via	trial	port	slot	marker_onset_index	got_samples	record_errors	host_first_minus_T_ticks	host_rx_overflows	noise_dbfs	peak_dbfs	err
+c1-host-A	host	0	0	A	200369	4194304	0	0	0	-62.1	-24.2	
+c1-host-A	host	1	0	A	200369	4194304	0	0	0	-62.1	-24.3	
+c1-host-A	host	2	0	A	200368	4194304	0	0	0	-62.2	-24.2	
+c1-host-A2	host	0	0	A	200369	4194304	0	0	0	-62.0	-24.2	
+c1-host-A2	host	1	0	A	200368	4194304	0	0	0	-62.1	-24.2	
+c1-host-A2	host	2	0	A	200368	4194304	0	0	0	-62.1	-24.2	
+c1-host-B	host	0	1	B	200329	4194304	0	0	0	-60.7	-18.7	
+c1-host-B	host	1	1	B	200329	4194304	0	0	0	-60.8	-18.7	
+c1-host-B	host	2	1	B	200329	4194304	0	0	0	-60.7	-18.7	
+c1-replay-p1	replay	0	0	A	200369	4194304	0			-62.0	-24.2	
+c1-replay-p1	replay	1	0	A	200369	4194304	0			-61.9	-24.2	
+c1-replay-p1	replay	2	0	A	200368	4194304	0			-62.2	-24.2	
+c1-replay-p2	replay	0	0	A	200370	4194304	0			-62.1	-24.3	
+c1-replay-p2	replay	0	1	B	200328	4194304	0			-60.6	-18.7	
+c1-replay-p2	replay	1	0	A	200369	4194304	0			-62.1	-24.2	
+c1-replay-p2	replay	1	1	B	200329	4194304	0			-60.8	-18.7	
+c1-replay-p2	replay	2	0	A	200368	4194304	0			-62.0	-24.2	
+c1-replay-p2	replay	2	1	B	200329	4194304	0			-60.7	-18.7	
+c2-host-A	host	0	0	A	200368	4194304	0	0	0	-62.2	-24.3	
+c2-host-A	host	1	0	A	200368	4194304	0	0	0	-62.1	-24.3	
+c2-host-A	host	2	0	A	200368	4194304	0	0	0	-62.0	-24.2	
+c2-host-A2	host	0	0	A	200368	4194304	0	0	0	-62.0	-24.3	
+c2-host-A2	host	1	0	A	200368	4194304	0	0	0	-61.9	-24.3	
+c2-host-A2	host	2	0	A	200367	4194304	0	0	0	-62.1	-24.3	
+c2-host-B	host	0	1	B	200329	4194304	0	0	0	-60.7	-18.7	
+c2-host-B	host	1	1	B	200328	4194304	0	0	0	-60.7	-18.7	
+c2-host-B	host	2	1	B	200327	4194304	0	0	0	-60.6	-18.7	
+c2-replay-p1	replay	0	0	A	200368	4194304	0			-62.2	-24.2	
+c2-replay-p1	replay	1	0	A	200368	4194304	0			-62.1	-24.2	
+c2-replay-p1	replay	2	0	A	200368	4194304	0			-62.0	-24.3	
+c2-replay-p2	replay	0	0	A	200368	4194304	0			-62.1	-24.3	
+c2-replay-p2	replay	0	1	B	200327	4194304	0			-60.6	-18.7	
+c2-replay-p2	replay	1	0	A	200368	4194304	0			-62.1	-24.2	
+c2-replay-p2	replay	1	1	B	200328	4194304	0			-60.7	-18.7	
+c2-replay-p2	replay	2	0	A	200367	4194304	0			-62.1	-24.3	
+c2-replay-p2	replay	2	1	B	200327	4194304	0			-60.7	-18.7	

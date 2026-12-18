@@ -596,3 +596,9 @@ owner が電源を入れ直した後，att は三つの board とも 30 dB（own
 条件と機械で読める結果は [bench/2026-12-17-8c3](../../bench/2026-12-17-8c3/README.md)（生の log は release `2026-12-17-8c3`）．code は main の `5f7ef711`．att は配線ごと・日ごと（owner の確認，C7 の前にも）．
 
 - Q10：切り離しの起きた有効 19 回（1 port 14，2 port 5．抜線 2 を含む）すべてで `end` 行と記録あり．回帰：`hw_8c2b_*` slot A・2 port，C7，UR-17 すべて PASS．2 port の `stop_bound_sweep` が長かったのは KL-1 の UR-7 の再試行の数（code の退行ではない）．
+
+## 2026-12-18：B10 の測り直し（受信側の Replay の step 0 の前）
+
+条件と機械で読める結果は [bench/2026-12-18-b10](../../bench/2026-12-18-b10/README.md)（生の log は release `2026-12-18-b10`）．probe は `work/8c` の `5aef2024`（`--host-port`）．att は両 slot（owner の確認 15:25）．
+
+- 同じ session で marker の位置は slot ごとに Replay 経由と host で重なる（slot A 200 367〜200 370，slot B 200 327〜200 329，200 MS/s）．12-08 のずれは Replay ではなく，slot（OBX と UBX）の差と日による loopback 共通のずれ（理由は調べていない）．

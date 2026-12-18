@@ -1,0 +1,1 @@
+2026-12-18 15:25:40 owner: #1 slot A TX/RX -> 30 dB -> splitter -> #1 A RX2 and #2 (powered off); slot B TX/RX -> 30 dB -> RX2 (self loopback). Confirmed before the first transmit.

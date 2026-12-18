@@ -415,7 +415,7 @@ lease の鎖（B1＝A）は変えない．
 | U：Module の道，1 GbE，二台に同時 | Module の道の 10 GbE は**測った**（200 MS/s × 300 s，slot A・B・2 port で underflow 0．12-14）．1 GbE と二台に同時は測っていない | 二台は 8b の二台時刻差の bench |
 | 二つの port の RF の揃い | **測った**（±1〜2 sample，host と同じ．12-14） | — |
 | 8b の束（二台の Replay）での再生と揃い | connect だけ（B9） | 8b の二台時刻差の bench（Gate X で回した） |
-| B10 の marker の位置：盤の移動の後に +10 と −26 sample ずれた（200 331〜200 332 → 200 342，200 306） | 理由不明，調べていない | 受信側の Replay の段：同じ session で両 slot を `--via host` と `--via replay` で比べる |
+| B10 の marker の位置：盤の移動の後に +10 と −26 sample ずれた（200 331〜200 332 → 200 342，200 306） | 12-18 に測り直し：slot ごとに Replay と host は重なる．ずれは slot（OBX と UBX）の差と日による loopback 共通のずれで，後者の理由は調べていない | 済み（[bench 12-18](../../bench/2026-12-18-b10/README.md)）．共通のずれは Replay に関わらない |
 | 送信の値（周波数，gain）の設定にかかる時間（OBX，UBX）．Replay の予約が値を変えると upload の前に設定し，最も早い開始時刻はこれを数えない | 周波数は**測った**（12-15：予約の受付 → upload が約 0.2〜0.3 ms 増える．OBX・UBX 同じ．LO の lock までの時間ではない）．gain は bench の envelope の上限 0 dB のため測っていない | **片付いた**：#162（owner 2026-12-17）で Replay の予約すべてに宣言値 `radio.perf.tx_prepare_ns` 2 ms を足す（測った最大 1.45 ms）．LO の落ち着きと 2 channel は INFERRED |
 | 8c-2b の残り：RECLAIM_WAIT 500 ms，毎回の poll による制御 link の負荷と 100 µs の refill の余裕，`tx_in_flight_ns` の下限（T = 0 の Fake では 1 MS/s で W を超えた），submit の遅れ（`EZSDR_REPLAY_SUBMIT_LAG_MS`，既定 5 ms は INFERRED） | 測っていない（測る道具がない．submit の遅れは `repeat_stop_repeat` −3 ms が全 PASS なので 3 ms より短い：INFERRED．starvation は 200 MS/s × 300 s × 3 で 0） | 道具を足すときに（[8c3-brief-3](reviews/8c3-brief-3.md) §1） |
 | 8c-2c から：T は装置の遅れに owner の poll（200 µs）を足したものを覆う要（Fake で装置の遅れ＝T にすると零の再生の ACK が `s + W` を約 0.18 ms 越え，port が使えなくなる．[8c2c-dispositions](reviews/8c2c-dispositions.md)） | 測っていない（`stop_bound_sweep` は全 PASS で余裕は正） | 机で：12-15 の `stopwin` の Manifest（`end_tick`，ACK，Stop の受付）から読める |
@@ -548,7 +548,7 @@ draft の S1〜S16 を決定に合わせて直し，Fable の列 1〜7 と新し
 
 - **段**：8c の次の段とし，8c が着いてから自分の step 0 を持つ．8c には入れない．分け前の関数は受信を最初から数え，Replay の port は送受で 2 つまで（M5）．
 - **できること**（UHD 4.10，VERIFIED）：`record(offset, size, port)`，`record_restart`，`get_record_fullness`，`get_record_async_metadata`（`replay_block_control.hpp:66-79,186,333`，`replay_block_control.cpp:329-333,778-787`）．読み出しは 4.10 の DRAM の helper でできる（`dram_helper.cpp:29,286-288`），例は `UHD/host/examples/python/rfnoc_rx_replay_samples_to_file.py:217,277,281-291,307,323-331,376-385`．record には時刻がない．始まりは radio の時刻つきの命令で決まり（`radio_rx_core.v:524-550`），Replay の入口の timestamp はつながっていない（`rfnoc_block_replay.v:246-247`）．満杯は back-pressure と `ERR_RX_OVERRUN`（`replay_block_control.hpp:74-77`，`radio_rx_core.v:584-596`）．UHD の自動の再開は host の rx streamer の中だけにある（`UHD/host/lib/rfnoc/rfnoc_rx_streamer.cpp:313-327`）．
-- **B10 の結果**：200 MS/s の record は 1 と 2 port で PASS．marker の onset は Replay 経由と host で同じ 200 331〜200 332 で，host の capture の最初の sample は頼んだ tick ちょうど（12-07，slot A）．盤の移動の後は 2 port で 200 342 と 200 306（12-08，理由不明）．受信の段の step 0 の前に，同じ session で両 slot を `--via host` と `--via replay` で測り直す．
+- **B10 の結果**：200 MS/s の record は 1 と 2 port で PASS．marker の onset は Replay 経由と host で同じ 200 331〜200 332 で，host の capture の最初の sample は頼んだ tick ちょうど（12-07，slot A）．盤の移動の後は 2 port で 200 342 と 200 306（12-08）．**12-18 に同じ session で両 slot を測り直した**：slot ごとに Replay 経由と host が重なる（slot A 200 367〜200 370，slot B 200 327〜200 329）．Replay の record は host の capture と同じ sample から始まる（VERIFIED，200 MS/s）．slot の差（約 40 sample）と日による共通のずれは Replay の外（[bench 12-18](../../bench/2026-12-18-b10/README.md)）．
 - **draft の案の表**：
   - 「なし」は退けた．
   - 「後で」が D9＝A′ になった．owner は受信側も望むので，必要を待たずに次の段とする．

@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-18",
+  "purpose": "B10 re-measure before the receive-side Replay step 0 (plan/phase8c/01-replay.md §11): marker onset by --via replay and --via host on both slots in one session",
+  "probe": {"binary": "replay_probe", "source": "work/8c 5aef2024 (local; adds rx-record --host-port)", "sha256": "7016eb771411f8b96bc2681c55323f954104cb63759c9d7a053420a07d552aaf", "image": "ezsdr-v4-dev:uhd4.10 (UHD 4.10)"},
+  "device": {"name": "X300 #1", "serial": "347D545", "args": "addr=192.168.40.36", "link": "10 GbE SFP1 -> enp1s0f1np1",
+             "slot_a": "OBX (as 2026-12-17, not re-read)", "slot_b": "UBX-160 v2 (as 2026-12-17, not re-read)", "b1": "PASS: Replay#0 2 ports, 1 GiB, 8 B word, no FFT; Radio#0/1, DDC#0/1, DUC#0/1"},
+  "device_2": {"name": "X300 #2", "state": "powered off (only the splitter's second branch reaches it)"},
+  "rf": {"loopback": "#1 slot A TX/RX -> 30 dB -> splitter -> #1 A RX2 and #2 (off); #1 slot B TX/RX -> 30 dB -> RX2",
+         "freq_hz": 1e9, "tx_gain_db": 0, "rx_gain_db": 20, "marker": "1024-sample tone, amplitude 0.5, timed host burst at T + 1000 us", "antennas": "probe defaults",
+         "owner_confirmation": "chat 2026-12-18 15:25, before the first transmit (results/owner-confirm.txt)"},
+  "receive": {"rate": 2e8, "nsamps": 4194304, "trials_per_run": 3, "lead_s": 0.5},
+  "runs": "two cycles (c1, c2) of: replay --ports 1; host --ports 1; replay --ports 2; host --ports 2 --host-port 0; host --ports 2 --host-port 1. Each run opens the device anew",
+  "host": "usrp-lnx03, load1 0.24-0.49 (logged at each run start in tx.out)"
+}
