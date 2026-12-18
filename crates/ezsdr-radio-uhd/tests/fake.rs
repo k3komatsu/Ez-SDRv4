@@ -29,6 +29,7 @@ use ezsdr_kernel::spec::{Constraint, Ident, Key, Namespace, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockRef, BurstEnd, ContinuityBuilder, ContinuityMap, DataLinkDecl, DropCarry};
 use ezsdr_kernel::time::{ClockRegistry, Duration, EpochRef, RelativeBudget, TimePoint};
 use ezsdr_radio::payloads::{TimeErrorOutcome, TimeErrorPayload};
+use ezsdr_radio_uhd::device::idle_ramp;
 use ezsdr_radio_uhd::{ClockMode, Device, DeviceAuthority, Dir, FakeConfig, FakeDevice, FakeFault, TxCode, UhdRadio};
 use serde_json::{Value as Json, json};
 
@@ -2416,7 +2417,7 @@ fn ur_17_blocks_carry_the_device_timestamps() {
     for (k, (re, im)) in samples.iter().enumerate() {
         let tick = origin + k as i64 * 200;
         // The wire model (UR-33): the real part is the lattice index modulo 65 536 as a wrapping int16, delivered as its cf32 view.
-        let want = if k < head { 0.0 } else { sc16::g(((tick / 200).rem_euclid(65_536)) as u16 as i16) };
+        let want = if k < head { 0.0 } else { sc16::g(idle_ramp(tick / 200)[0]) };
         assert_eq!((*re, *im), (want, 0.0), "sample {k}");
     }
 }
@@ -2437,7 +2438,7 @@ fn n74_s3_the_fake_delivers_its_idle_ramp_as_codes_and_the_view_is_their_dequant
     let head = ezsdr_radio::x3xx::rx_fill_samples(200) as usize;
     assert!(capture.continuity[0].gaps.is_empty(), "{:?}", capture.continuity[0].gaps);
     for (k, sample) in samples.iter().enumerate().skip(head) {
-        let code = lattice(k).rem_euclid(65_536) as u16 as i16;
+        let code = idle_ramp(lattice(k))[0];
         assert_eq!((sample.0.to_bits(), sample.1.to_bits()), ((f32::from(code) * SCALE).to_bits(), 0), "sample {k} (lattice {})", lattice(k));
     }
     // The signed wrap: 32 767 is followed by -32 768 (the cf32 view reaches -1.0000305).
@@ -2674,7 +2675,7 @@ fn assert_cf32_ramp(blocks: &[ezsdr_kernel::stream::BlockRef], lattice: i64, wha
     for block in blocks {
         let first = first_of(block);
         for (i, code) in cf32_plane(std::slice::from_ref(block), 0).into_iter().enumerate() {
-            let expected = if first == 0 && i < head { (0.0f32.to_bits(), 0) } else { (sc16::g(((lattice + first + i as i64).rem_euclid(65_536)) as u16 as i16).to_bits(), 0) };
+            let expected = if first == 0 && i < head { (0.0f32.to_bits(), 0) } else { (sc16::g(idle_ramp(lattice + first + i as i64)[0]).to_bits(), 0) };
             assert_eq!(code, expected, "{what}: sample {i} of the block at {first} (len {})", block.header().len);
         }
     }
@@ -2819,7 +2820,7 @@ fn n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_after_a_stop_on_the_uh
     assert_eq!(first_of(&blocks[0]), 0);
     assert!(codes[..head].iter().all(|code| *code == (0, 0)), "the segment's head is zeros");
     for (k, code) in codes.iter().enumerate().skip(head) {
-        assert_eq!(*code, (((origin / 200 + k as i64).rem_euclid(65_536)) as u16 as i16, 0), "sample {k}");
+        assert_eq!(*code, (idle_ramp(origin / 200 + k as i64)[0], 0), "sample {k}");
     }
     let _ = direct.finish();
 }

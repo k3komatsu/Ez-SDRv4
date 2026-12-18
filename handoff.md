@@ -32,7 +32,6 @@
 3. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 8c 受理（12-17）→ 受信側の Replay（**step 0 は 12-18 に済み**：[02-rx-replay.md](plan/phase8c/02-rx-replay.md)．次は RX-0 の bench）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 4. **持ち越し負債・bench 前提**：
-   - Phase 10 Neon 指摘：FakeDevice の idle ramp 式が 9 か所に重複（`device.rs` の `sample_at` を公開して 1 か所にまとめる）．
    - 過去の持ち越し参照：[1b4a-fix-reports](plan/phase8/reviews/1b4a-fix-reports.md) §9，[1b4e2-opus](plan/phase8/reviews/1b4e2-opus.md) §1（4d-3 の `plan` e2e Manifest 残りは 52 §2d #6 で捨てる判断済み）．
    - 残る bench 前提：8b の 2 台時刻差 RF 配線（1 信号を分配して両 RX へ，減衰器付き），8c の FPGA image ブロック確認（`uhd_usrp_probe`），BP4b（混在構成）と BP4c（XG）は汎用性の点検へ移管済み（owner 2026-12-05）．
 

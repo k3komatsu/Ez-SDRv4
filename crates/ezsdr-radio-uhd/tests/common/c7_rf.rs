@@ -46,14 +46,14 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// `fake_ramp`: the FakeDevice's idle sample at tick `t` is the cf32 view of the code `(t / per) mod 65 536` as a wrapping int16, `[g(code), 0.0]` (`device.rs`'s `ramp_at`): a sample
+    /// `fake_ramp`: the FakeDevice's idle sample at tick `t` is the cf32 view of the code `(t / per) mod 65 536` as a wrapping int16, `[g(code), 0.0]` (`device::idle_ramp`): a sample
     /// equal to it is replaced by `[0, 0]`; a transmitted sample (which replaces the ramp) is kept. Hardware passes `false`.
     pub fn new(samples: Vec<(i64, Cf32)>, per: i64, n: usize, fake_ramp: bool) -> Capture {
         let samples = if fake_ramp {
             samples
                 .into_iter()
                 .map(|(tick, sample)| {
-                    let ramp = super::sc16::g(((tick / per).rem_euclid(65_536)) as u16 as i16);
+                    let ramp = super::sc16::g(ezsdr_radio_uhd::device::idle_ramp(tick / per)[0]);
                     (tick, if sample == [ramp, 0.0] { [0.0, 0.0] } else { sample })
                 })
                 .collect()
@@ -508,7 +508,7 @@ pub mod synth {
             for (index, sample) in self.samples[range].iter_mut().enumerate() {
                 let tick = from + index as i64 * self.per;
                 if let Some(sample) = sample {
-                    sample[0] += super::super::sc16::g(((tick / self.per).rem_euclid(65_536)) as u16 as i16);
+                    sample[0] += super::super::sc16::g(ezsdr_radio_uhd::device::idle_ramp(tick / self.per)[0]);
                 }
             }
             self

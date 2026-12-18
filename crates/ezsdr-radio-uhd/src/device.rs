@@ -21,6 +21,11 @@ pub use fake_replay::{FakeReplayConfig, LeftPlaying};
 /// One complex `sc16` sample, UHD's `std::complex<int16_t>` (UR-2, UR-3): the host format of every stream is `sc16`, so no conversion runs between the host buffer and the wire.
 pub type Iq = [i16; 2];
 
+/// The FakeDevice's receive sample where nothing is transmitted (UR-33): the sample index modulo 65 536 as a wrapping `i16` on the real part, `0` on the imaginary.
+pub fn idle_ramp(index: i64) -> Iq {
+    [index.rem_euclid(65_536) as u16 as i16, 0]
+}
+
 /// UHD's `cpu_format` string of the host buffers, the pair of [`Iq`] (UR-3).
 pub const HOST_CPU_FORMAT: &str = "sc16";
 /// UHD's `otw_format` string, the wire (UR-3).
@@ -1763,7 +1768,7 @@ impl FakeDevice {
             }
         }
         // The wire model: the sample index modulo 65 536 as a wrapping int16 on the real part, so the ramp crosses 32 767 -> -32 768 (UR-33).
-        [((t / rx_ratio).rem_euclid(65_536)) as u16 as i16, 0]
+        idle_ramp(t / rx_ratio)
     }
 
     fn start_rx(&self, stream: usize, at: i64) -> Result<(), DeviceError> {
@@ -2832,6 +2837,14 @@ mod tests {
     use std::sync::mpsc::channel;
 
     #[test]
+    fn ur_33_the_idle_ramp_is_the_index_as_a_wrapping_int16() {
+        // Literals, so the oracle is not the production expression.
+        for (index, code) in [(0, 0), (1, 1), (32_767, 32_767), (32_768, -32_768), (65_535, -1), (65_536, 0), (-1, -1)] {
+            assert_eq!(idle_ramp(index), [code, 0], "index {index}");
+        }
+    }
+
+    #[test]
     fn ur_33_a_close_of_an_unopened_stream_does_nothing() {
         let device = FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() });
         device.rx_close(3);
@@ -3259,7 +3272,7 @@ mod tests {
     }
 
     fn ramp_at(t: i64, ratio: i64) -> Iq {
-        [((t / ratio).rem_euclid(65_536)) as u16 as i16, 0]
+        idle_ramp(t / ratio)
     }
 
     /// Reads in pieces of 7, 7, 11 samples until a sample at or after `last` is in, as `(tick, sample)`; `ratio_at` gives the ticks a sample of a block starting at a tick.

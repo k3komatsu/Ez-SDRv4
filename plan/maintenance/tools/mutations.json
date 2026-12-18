@@ -39354,11 +39354,21 @@
   "id": "N74S3-RAMP",
   "name": "#74 S3: the Fake's idle ramp is half the lattice index",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "((t / rx_ratio).rem_euclid(65_536)) as u16 as i16",
-  "new": "((t / rx_ratio).rem_euclid(65_536) / 2) as u16 as i16",
+  "old": "[index.rem_euclid(65_536) as u16 as i16, 0]",
+  "new": "[index.rem_euclid(65_536) as u16 as i16 / 2, 0]",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "n74_s3_the_fake_delivers_its_idle_ramp_as_codes_and_the_view_is_their_dequantization"
+ },
+ {
+  "id": "UR33-RAMP-WRAP",
+  "name": "UR-33: the idle ramp wraps at 65 535 instead of 65 536",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "[index.rem_euclid(65_536) as u16 as i16, 0]",
+  "new": "[index.rem_euclid(65_535) as u16 as i16, 0]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_33_the_idle_ramp_is_the_index_as_a_wrapping_int16"
  },
  {
   "id": "N74S3-REC",

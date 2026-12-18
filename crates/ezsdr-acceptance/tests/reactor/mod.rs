@@ -348,9 +348,9 @@ pub fn analyse(capture: &[(f32, f32)], onset: usize, pong_target: i64, delay: i6
 }
 
 /// The FakeDevice's receive sample where nothing is transmitted (`FakeDevice::sample_at`, UR-33): the sample count modulo 65 536 as a wrapping `i16` code on `re`, from a phase the device's clock sets, read
-/// back through `D` (the cf32 view). The same expression as `FakeDevice::sample_at`'s (private there) and `c7_rf.rs`'s ramp; `cf32_from_iq` is the Module's own `D`.
+/// back through `D` (the cf32 view). The value is `ezsdr_radio_uhd::device::idle_ramp`; `cf32_from_iq` is the Module's own `D`.
 pub fn fake_ramp_at(count: i64) -> (f32, f32) {
-    let [re, im] = ezsdr_radio_uhd::device::cf32_from_iq([count.rem_euclid(65_536) as u16 as i16, 0]);
+    let [re, im] = ezsdr_radio_uhd::device::cf32_from_iq(ezsdr_radio_uhd::device::idle_ramp(count));
     (re, im)
 }
 
