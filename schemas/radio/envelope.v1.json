@@ -48,6 +48,24 @@
     },
     "ReplayTerms": {
       "additionalProperties": false,
+      "description": "The envelope's `replay` object (RM-20, RM-40): the terms of each direction a Replay radio declares. Only `tx` exists; the receive terms come with receive-side Replay.",
+      "properties": {
+        "tx": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplayTxTerms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The transmit-side Replay terms."
+        }
+      },
+      "type": "object"
+    },
+    "ReplayTxTerms": {
+      "additionalProperties": false,
       "description": "The Replay radio's declared terms (RM-40): the upload link, the Stop's held samples, the issue lead and the preparation. `tx_upload_bytes_per_s` is an upper bound on the link and the other four\nare lower bounds (RM-35).",
       "properties": {
         "tx_issue_lead_ns": {
@@ -178,7 +196,7 @@
           "type": "null"
         }
       ],
-      "description": "The Replay terms (RM-40), written only for a Replay radio: its field names are the key names without the `radio.perf.` / `radio.timing.` prefix."
+      "description": "The Replay terms (RM-40), written only for a Replay radio; `tx`'s field names are the key names without the `radio.perf.` / `radio.timing.` prefix."
     },
     "timing": {
       "$ref": "#/$defs/TimingEnvelope",

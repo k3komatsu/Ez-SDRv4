@@ -499,7 +499,7 @@ const REPLAY_ROWS: [(&str, f64); 5] = [
 /// The fixture record of a Replay radio: its selector turns `replay` on and its values carry the five Replay rows.
 fn replay_record() -> Record {
     let mut record = fixture_record();
-    record.selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    record.selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
     for (key, worst) in REPLAY_ROWS {
         record.values.push(ValueRecord::Measured { key: Key::parse(key).unwrap(), worst: Worst::Number(worst), trials: 1, condition: "baseline".to_owned(), test: "fixture".to_owned() });
     }
@@ -514,7 +514,7 @@ fn rm_35_a_replay_record_covers_the_replay_keys_exactly() {
     assert_clear(&record, &replay);
     // A host description has no such keys: the five rows are extra.
     let mut host_record = record.clone();
-    host_record.selector.remove(&Ident::parse("replay").unwrap());
+    host_record.selector.remove(&Ident::parse("tx_replay").unwrap());
     let host = description(&host_record);
     for (key, _) in REPLAY_ROWS {
         assert_rejected(&record, &host, key, "not a capability");
@@ -551,7 +551,7 @@ fn rm_35_a_replay_description_is_compared_with_its_own_share() {
     set_worst(&mut record, "radio.tx.repeat_max_samples", Worst::Number(300_000_000.0));
     assert_clear(&record, &description(&record));
     let mut host_record = record.clone();
-    host_record.selector.remove(&Ident::parse("replay").unwrap());
+    host_record.selector.remove(&Ident::parse("tx_replay").unwrap());
     host_record.values.retain(|value| !REPLAY_ROWS.iter().any(|(key, _)| key_of(value) == *key));
     assert_rejected(&host_record, &description(&host_record), "radio.tx.repeat_max_samples", "exceeds measured");
     set_worst(&mut record, "radio.tx.repeat_max_samples", Worst::Number(268_427_263.0));

@@ -692,7 +692,7 @@ mod tests {
         let selector = BTreeMap::from([(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])), (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")]))]);
         let replay_selector = {
             let mut selector = selector.clone();
-            selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+            selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
             selector
         };
         // A host radio and a Replay radio: every capability has one rule and one value, and the Replay keys are the Replay radio's alone.

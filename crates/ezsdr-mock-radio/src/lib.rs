@@ -2102,7 +2102,7 @@ impl MockRadio {
     /// RM-40: the earliest start of a Replay repeat of `len` samples on `channels` ports of stream `k`, decided at `decided`, its upload's `ready` instant and duration, and its preparation in ticks; a refusal's
     /// reason when the waveform has no upload.
     #[allow(clippy::too_many_arguments)]
-    fn replay_floor(&self, k: usize, terms: &x3xx::ReplayTerms, len: u64, channels: u64, decided: i64) -> Result<(ezsdr_radio::replay::StartFloor, i64, i64, i64), String> {
+    fn replay_floor(&self, k: usize, terms: &x3xx::ReplayTxTerms, len: u64, channels: u64, decided: i64) -> Result<(ezsdr_radio::replay::StartFloor, i64, i64, i64), String> {
         use ezsdr_radio::replay::FloorRefusal;
         let clock = self.tx_now(k).expect("a transmit clock");
         let (origin, ratio) = (clock.origin, clock.handle.root_ticks_per_tick());

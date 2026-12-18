@@ -108,7 +108,7 @@ fn own_md(configs: Vec<FakeConfig>, device_of: &[usize], streams: &[usize], lens
     let selector = BTreeMap::from([
         (Ident::parse("rx").unwrap(), list(&["0:A:ubx:0"])),
         (Ident::parse("tx").unwrap(), list(&names.iter().map(String::as_str).collect::<Vec<_>>())),
-        (Ident::parse("replay").unwrap(), Value::Scalar(Scalar::from(true))),
+        (Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::from(true))),
     ]);
     let layout = ezsdr_radio::channels::from_selector_with(&selector, configs.len()).unwrap();
     let mut description = ezsdr_radio::channels::Description::new(&layout, 2_000);

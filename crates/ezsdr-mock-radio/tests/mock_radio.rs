@@ -2111,7 +2111,7 @@ fn mr_16_a_switch_at_the_end_of_the_range_is_refused_with_its_id_and_the_next_on
 /// `at - 4 ms`, where `s + W` fits the clock and `at + W` does not: the Stop is refused with its id.
 #[test]
 fn mr_25_a_replay_stop_whose_bound_from_the_issued_start_does_not_fit_is_refused() {
-    let overrides: Vec<(&str, Value)> = vec![("replay", Value::Scalar(Scalar::Bool(true)))];
+    let overrides: Vec<(&str, Value)> = vec![("tx_replay", Value::Scalar(Scalar::Bool(true)))];
     let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &overrides, &[], None);
     harness.arm_start(2_000_000_000).unwrap();
     let domain = tx_domain(&harness);
@@ -2134,7 +2134,7 @@ fn mr_25_a_replay_stop_whose_bound_from_the_issued_start_does_not_fit_is_refused
 #[test]
 fn mr_25_a_replay_stop_whose_bound_does_not_fit_the_clock_is_refused() {
     for (replay, refused) in [(true, 1usize), (false, 0)] {
-        let overrides: Vec<(&str, Value)> = if replay { vec![("replay", Value::Scalar(Scalar::Bool(true)))] } else { Vec::new() };
+        let overrides: Vec<(&str, Value)> = if replay { vec![("tx_replay", Value::Scalar(Scalar::Bool(true)))] } else { Vec::new() };
         let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &overrides, &[], None);
         harness.arm_start(2_000_000_000).unwrap();
         harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
@@ -5096,7 +5096,7 @@ fn mr_16_a_replay_repeat_whose_earliest_start_does_not_fit_the_clock_is_refused_
     let mut harness = Harness::new_with_options(
         "x3xx",
         &[("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap()))],
-        &[("image", Value::List(vec![Scalar::from("xg")])), ("replay", Value::Scalar(Scalar::Bool(true)))],
+        &[("image", Value::List(vec![Scalar::from("xg")])), ("tx_replay", Value::Scalar(Scalar::Bool(true)))],
         &[],
         None,
         ExecutionClass::Simulation,
@@ -5137,7 +5137,7 @@ fn mr_16_a_refused_replay_repeat_leaves_the_device_link_free_for_the_next_stream
             ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap())),
             ("radio.tx.s1.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap())),
         ],
-        &[("image", Value::List(vec![Scalar::from("xg")])), ("replay", Value::Scalar(Scalar::Bool(true)))],
+        &[("image", Value::List(vec![Scalar::from("xg")])), ("tx_replay", Value::Scalar(Scalar::Bool(true)))],
         &[],
         None,
         ExecutionClass::Simulation,
@@ -5171,7 +5171,7 @@ fn mr_16_a_refused_replay_repeat_leaves_the_device_link_free_for_the_next_stream
 fn mr_25_a_replay_stop_whose_cut_is_the_last_sample_that_fits_is_taken() {
     let b = (i64::MAX / 1_000) * 1_000;
     for (now, refused) in [(b - 84_752_000, 0usize), (b - 84_752_000 + 1, 1)] {
-        let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &[("replay", Value::Scalar(Scalar::Bool(true)))], &[], None);
+        let mut harness = Harness::new("x3xx", &[("radio.tx.c0.stream", eq(Scalar::from(0)))], &[("tx_replay", Value::Scalar(Scalar::Bool(true)))], &[], None);
         harness.arm_start(2_000_000_000).unwrap();
         harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
         harness.step(now).unwrap();

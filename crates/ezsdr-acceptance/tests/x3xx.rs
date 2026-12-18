@@ -261,7 +261,7 @@ fn d3_the_two_providers_share_every_comparable_value() {
         with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("link_gbps", Value::List(vec![Scalar::Int(10)]))]),
         with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("image", Value::List(vec![Scalar::from("xg")]))]),
         ezsdr_acceptance::layout::x3xx_selector(&elements("cbx")[..1], &elements("cbx")[..1]),
-        with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("replay", Value::Scalar(Scalar::Bool(true)))]),
+        with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("tx_replay", Value::Scalar(Scalar::Bool(true)))]),
     ];
     for selector in selectors {
         let layout = channels::from_selector(&selector).unwrap();
@@ -280,7 +280,7 @@ fn d3_the_two_providers_share_every_comparable_value() {
 fn d3_both_providers_take_the_replay_key() {
     let elements = vec!["0:A:ubx:0".to_owned()];
     let mut selector = ezsdr_acceptance::layout::x3xx_selector(&elements, &elements);
-    selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["UBX"], replay: Some(ezsdr_radio_uhd::FakeReplayConfig::default()), ..FakeConfig::default() }))
         as Arc<dyn ezsdr_radio_uhd::Device>;
     let mock = MockRadio::from_binding(&mock_binding(selector.clone())).expect("MockRadio takes `replay`");

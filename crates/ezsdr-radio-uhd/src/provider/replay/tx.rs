@@ -17,7 +17,7 @@ use ezsdr_radio::kinds;
 use ezsdr_radio::payloads::{TimeErrorCause, TimeErrorOutcome, TimeErrorPayload};
 use ezsdr_radio::replay::{self, Span};
 use ezsdr_radio::timeline::Channels;
-use ezsdr_radio::x3xx::{REPLAY_ZERO_SAMPLES, ReplayTerms};
+use ezsdr_radio::x3xx::{REPLAY_ZERO_SAMPLES, ReplayTxTerms};
 use serde_json::json;
 
 use super::super::core::{Clock, Core, Locked, Streams, lock, stream_key};
@@ -260,7 +260,7 @@ pub(crate) struct ReplayTx {
     phase: Phase,
     active: Option<Active>,
     settle: Option<Settle>,
-    terms: ReplayTerms,
+    terms: ReplayTxTerms,
     channels: Channels,
     /// The device tick of the first of the drains that failed without a loss since the last that worked.
     drain_failed: Option<i64>,
@@ -291,7 +291,7 @@ impl ReplayTx {
     }
 
     #[cfg(test)]
-    pub(crate) fn terms(&self) -> ReplayTerms {
+    pub(crate) fn terms(&self) -> ReplayTxTerms {
         self.terms
     }
 

@@ -16091,7 +16091,7 @@ mod replay_rehearsal {
 
 // ---------------------------------------------------------------- 8c-2b-5: a Replay radio through the public entry point (UR-5, UR-13, UR-21, UR-28, UR-30)
 // Each test runs a Session through the real coordinator (`from_binding`, `prepare`, `arm`, `start`, Actions) on a manual-clock FakeDevice with a Replay block, as `tx_session_with` does, with the
-// selector `replay: true`. The owner's endings are pinned at the owner (`provider/replay/owner_tests.rs`); these pin that the entry point reaches them and what the user reads.
+// selector `tx_replay: true`. The owner's endings are pinned at the owner (`provider/replay/owner_tests.rs`); these pin that the entry point reaches them and what the user reads.
 
 mod replay_entry {
     use super::*;
@@ -16103,7 +16103,7 @@ mod replay_entry {
     }
 
     fn run_with(config: FakeConfig) -> (Run, Arc<FakeDevice>, TempDir) {
-        tx_session_with(config, json!({ "replay": true }))
+        tx_session_with(config, json!({ "tx_replay": true }))
     }
 
     fn rows(manifest: &Manifest, kind: &str) -> Vec<Json> {
@@ -16128,16 +16128,19 @@ mod replay_entry {
             UhdRadio::from_binding(&binding(selector, Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).unwrap()
         };
         let envelope = |radio: &UhdRadio| section_of(radio.instance(), "envelope");
-        let on = envelope(&build(json!({ "replay": true })));
-        assert!(on.get("replay").is_some_and(|terms| terms["tx_issue_lead_ns"] == 5_000_000), "{on}");
-        for selector in [json!({ "replay": false }), json!({})] {
+        let on = envelope(&build(json!({ "tx_replay": true })));
+        assert!(on.get("replay").is_some_and(|terms| terms["tx"]["tx_issue_lead_ns"] == 5_000_000), "{on}");
+        for selector in [json!({ "tx_replay": false }), json!({})] {
             assert!(envelope(&build(selector.clone())).get("replay").is_none(), "{selector}");
         }
         // The text of a key that is not this Module's names that key, not `replay`.
         let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "replays": true }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
         assert_eq!(refused, "UR-5: unsupported selector key `replays`");
-        let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "replay": 1 }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
-        assert!(refused.starts_with("UR-5:") && refused.contains("replay"), "{refused}");
+        let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "tx_replay": 1 }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
+        assert!(refused.starts_with("UR-5:") && refused.contains("tx_replay"), "{refused}");
+        // The old key `replay` is no longer a key: it is refused as any unknown key.
+        let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "replay": true }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
+        assert_eq!(refused, "UR-5: unsupported selector key `replay`");
     }
 
     #[test]
@@ -16168,7 +16171,7 @@ mod replay_entry {
         let (fakes, bundle) = bundle_of(configs);
         let dir = TempDir::new();
         let selector =
-            json!({ "args": ["a", "b"], "clock_source": ["internal", "external"], "time_source": ["internal", "external"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0", "1:A:ubx:0"], "replay": true });
+            json!({ "args": ["a", "b"], "clock_source": ["internal", "external"], "time_source": ["internal", "external"], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0", "1:A:ubx:0"], "tx_replay": true });
         let profile = profile(&dir, selector, json!({}), true);
         let mut initial = rx0_tx0(&profile);
         initial.get_mut(&Ident::parse("radio").unwrap()).unwrap().insert(Key::parse("radio.tx.c1.stream").unwrap(), Scalar::from(1));
@@ -16230,7 +16233,7 @@ mod replay_entry {
         for (k, row) in devices.as_array().unwrap().iter().enumerate() {
             assert_eq!(row["rates_checked"]["tx"], json!(true), "device {k}: {row}");
         }
-        assert!(section(&manifest, "envelope").get("replay").is_some_and(|terms| terms["tx_issue_lead_ns"] == 5_000_000), "{}", section(&manifest, "envelope"));
+        assert!(section(&manifest, "envelope").get("replay").is_some_and(|terms| terms["tx"]["tx_issue_lead_ns"] == 5_000_000), "{}", section(&manifest, "envelope"));
         for row in &end {
             assert_eq!((row["cause"].as_str(), row["end_kind"].as_str()), (Some("stop"), Some("observed")), "{row}");
         }
@@ -16380,7 +16383,7 @@ mod replay_entry {
         lossy.faults = vec![FakeFault::LostOnCall("replay_play", 3)];
         let dir = TempDir::new();
         let device = fake(lossy);
-        let profile = profile(&dir, json!({ "replay": true }), json!({}), true);
+        let profile = profile(&dir, json!({ "tx_replay": true }), json!({}), true);
         let mut run = session_with(&profile, device.clone(), &rx0_tx0(&profile)).expecting(Expect::Policy("ezsdr.DEVICE_LOST"));
         past_t0(&mut run, ms(1));
         past_tx_origin(&mut run);
@@ -16440,13 +16443,13 @@ mod replay_entry {
         // Q3 (owner, 2026-12-10), UR-13, UR-21: each refusal a user reads has its dedicated text. R2: a device with no Replay block; R3: a DRAM plan that is not the profile's.
         let (_none, device) = (0, fake(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let dir = TempDir::new();
-        let profile = profile(&dir, json!({ "replay": true }), json!({}), true);
+        let profile = profile(&dir, json!({ "tx_replay": true }), json!({}), true);
         let run =
             Run::connect(&profile, &rx0_tx0(&profile), assembly(&profile, device.clone(), BTreeMap::new(), |r| r), Lease::attached(), Declared { end: Some(Expect::Refused), ..Default::default() })
                 .unwrap();
         let manifest = run.finish();
         let text = failure(&manifest);
-        assert!(text.contains("UR-13: the device's FPGA image has no Replay block (selector replay)"), "R2: {text}");
+        assert!(text.contains("UR-13: the device's FPGA image has no Replay block (selector tx_replay)"), "R2: {text}");
         let small = FakeConfig { replay: Some(FakeReplayConfig { mem_bytes: 16 << 20, ..FakeReplayConfig::default() }), ..config() };
         let device = fake(small);
         let run =
@@ -16591,7 +16594,7 @@ mod replay_entry {
         move || fake(FakeConfig { replay: Some(replay.clone()), ..config() }) as Arc<dyn ezsdr_radio_uhd::Device>
     }
 
-    fn terms() -> ezsdr_radio::x3xx::ReplayTerms {
+    fn terms() -> ezsdr_radio::x3xx::ReplayTxTerms {
         ezsdr_radio::x3xx::replay_terms(10)
     }
 

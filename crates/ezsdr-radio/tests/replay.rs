@@ -3,7 +3,7 @@
 use ezsdr_kernel::time::Rational;
 use ezsdr_radio::replay::{DramRefusal, Span, lead_ns, plan_dram, start_floor, stop_window_ticks, sub_period_parts, tile_samples, upload_bytes, upload_ns};
 use ezsdr_radio::staging::ordinary_k;
-use ezsdr_radio::x3xx::{self, ReplayTerms};
+use ezsdr_radio::x3xx::{self, ReplayTxTerms};
 
 const GIB: u64 = 1 << 30;
 const ZERO: u64 = 32_768; // 8192 samples * 4 B
@@ -126,7 +126,7 @@ fn rp_07_the_upload_time_per_link_speed() {
         assert_eq!(upload_ns(&one, bytes), ns, "1 GbE {bytes} B");
     }
     // saturation
-    let slow = ReplayTerms { tx_upload_bytes_per_s: 1, ..ten };
+    let slow = ReplayTxTerms { tx_upload_bytes_per_s: 1, ..ten };
     assert_eq!(upload_ns(&slow, u64::MAX), i64::MAX);
 }
 

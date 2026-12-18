@@ -569,7 +569,7 @@ impl Control {
 
     /// RM-16, RM-21, RM-40: a Stop of Replay stream `k` at `now`, booked: the bookings not yet issued are cancelled and free their share of the link, a Stop that radiates (a booking was issued)
     /// bounds the stream until `max(s, at) + W` and cuts there, one that cancelled only unissued bookings keeps an earlier Stop's bound. Writes the stream's record and Stop term; returns the busy bound.
-    fn stop_replay(&self, streams: &mut super::core::Streams, terms: &ezsdr_radio::x3xx::ReplayTerms, k: usize, now: i64) -> Option<i64> {
+    fn stop_replay(&self, streams: &mut super::core::Streams, terms: &ezsdr_radio::x3xx::ReplayTxTerms, k: usize, now: i64) -> Option<i64> {
         let clock = streams.stream(stream_key(Dir::Tx, k)).clock?;
         let lead = self.core.ticks(terms.tx_issue_lead_ns);
         let reach = super::replay::reach(&self.core, terms, clock, now, streams.replay.issued_at(k, now, lead, super::replay::instant_of(clock)))?;

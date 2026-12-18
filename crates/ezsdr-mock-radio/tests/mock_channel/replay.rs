@@ -35,7 +35,7 @@ fn rig_in(environment: serde_json::Value, link: i64, one_tx: bool, replay: bool,
     let world = World::with_root(environment, root_hz);
     let mut selector = vec![("link_gbps", Value::List(vec![Scalar::from(link)]))];
     if replay {
-        selector.push(("replay", Value::Scalar(Scalar::Bool(true))));
+        selector.push(("tx_replay", Value::Scalar(Scalar::Bool(true))));
     }
     if one_tx {
         selector.push(("tx", Value::List(vec![Scalar::from("0:A:ubx:0")])));
@@ -702,7 +702,7 @@ fn mr_06_a_replay_radio_admits_two_200_msps_transmit_streams() {
         let mut selector = layout_support::mock_x3xx_selector("mock", &["0:A:ubx:0", "0:B:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"]);
         selector.insert(Ident::parse("link_gbps").unwrap(), Value::List(vec![Scalar::from(10)]));
         if replay {
-            selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+            selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
         }
         Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }), feed: None }
     };
@@ -721,13 +721,13 @@ fn mr_06_a_replay_radio_admits_two_200_msps_transmit_streams() {
     }
 }
 
-/// MR-2: `replay` is a Bool on `x3xx`; a string is refused naming the key, and `ideal` refuses the key as unsupported. A Replay radio with no transmit channel is
+/// MR-2: `tx_replay` is a Bool on `x3xx`; a string is refused naming the key, and `ideal` refuses the key as unsupported. A Replay radio with no transmit channel is
 /// accepted and has no Replay keys (RM-29).
 #[test]
 fn mr_02_the_replay_key_is_read_and_refused_where_it_does_not_apply() {
     let with = |profile: &str, replay: Value, tx: Option<&[&str]>| {
         let mut selector = if profile == "x3xx" { layout_support::mock_x3xx_selector("mock", &["0:A:ubx:0"], tx.unwrap_or(&["0:A:ubx:0"])) } else { layout_support::ideal_selector("mock", 2, 2) };
-        selector.insert(Ident::parse("replay").unwrap(), replay);
+        selector.insert(Ident::parse("tx_replay").unwrap(), replay);
         let version = if profile == "x3xx" { Version::new(0, 1, 0) } else { Version::new(2, 0, 0) };
         Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }), feed: None }
     };
@@ -735,8 +735,14 @@ fn mr_02_the_replay_key_is_read_and_refused_where_it_does_not_apply() {
     assert!(capabilities(&MockRadio::from_binding(&with("x3xx", Value::Scalar(Scalar::Bool(true)), None)).unwrap()));
     assert!(!capabilities(&MockRadio::from_binding(&with("x3xx", Value::Scalar(Scalar::Bool(false)), None)).unwrap()));
     let message = MockRadio::from_binding(&with("x3xx", Value::from("yes"), None)).err().expect("a string is refused").message;
-    assert!(message.starts_with("MR-2:") && message.contains("replay"), "{message}");
+    assert!(message.starts_with("MR-2:") && message.contains("tx_replay"), "{message}");
     let message = MockRadio::from_binding(&with("ideal", Value::Scalar(Scalar::Bool(true)), None)).err().expect("ideal refuses the key").message;
+    assert!(message.contains("unsupported selector key `tx_replay`"), "{message}");
+    // The old key `replay` is no longer a key: refused as any unknown key.
+    let mut old = layout_support::mock_x3xx_selector("mock", &["0:A:ubx:0"], &["0:A:ubx:0"]);
+    old.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    let binding = Binding { module: module_ref(), selector: old, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }), feed: None };
+    let message = MockRadio::from_binding(&binding).err().expect("the old key is refused").message;
     assert!(message.contains("unsupported selector key `replay`"), "{message}");
     let none = MockRadio::from_binding(&with("x3xx", Value::Scalar(Scalar::Bool(true)), Some(&[]))).unwrap();
     assert!(!capabilities(&none), "no transmit channel, no Replay terms");
@@ -744,7 +750,7 @@ fn mr_02_the_replay_key_is_read_and_refused_where_it_does_not_apply() {
     let two = |tx: &[&str]| {
         let mut selector = layout_support::mock_x3xx_selector("mock", &["0:A:ubx:0", "1:A:ubx:0"], tx);
         selector.insert(Ident::parse("devices").unwrap(), Value::from(2));
-        selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+        selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
         let binding = Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }), feed: None };
         MockRadio::from_binding(&binding).unwrap().instance().tree.capabilities[&key("radio.tx.repeat_max_samples")].clone()
     };
@@ -785,7 +791,7 @@ fn mr_03_a_replay_radio_declares_its_terms_in_the_capabilities_and_the_envelope(
     }
     assert_eq!(
         radio.section("envelope")["replay"],
-        json!({ "tx_upload_bytes_per_s": 380_000_000, "tx_upload_fixed_ns": 10_000_000, "tx_stop_held_samples": 74_752, "tx_issue_lead_ns": 5_000_000, "tx_prepare_ns": 2_000_000 })
+        json!({ "tx": { "tx_upload_bytes_per_s": 380_000_000, "tx_upload_fixed_ns": 10_000_000, "tx_stop_held_samples": 74_752, "tx_issue_lead_ns": 5_000_000, "tx_prepare_ns": 2_000_000 } })
     );
     assert!(started(10, true, false).radio.section("envelope").get("replay").is_none());
 }
@@ -1367,7 +1373,7 @@ fn mr_17_a_repeat_received_in_the_sample_before_the_clock_s_origin_is_decided_at
     for (at, late) in [(17_094i64, true), (17_095, false)] {
         let environment = json!({ "sim.seed": 1, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
         let world = World::with_root(environment, 1_000_000_000);
-        let selector = vec![("link_gbps", Value::List(vec![Scalar::from(10)])), ("replay", Value::Scalar(Scalar::Bool(true))), ("tx", Value::List(vec![Scalar::from("0:A:ubx:0")]))];
+        let selector = vec![("link_gbps", Value::List(vec![Scalar::from(10)])), ("tx_replay", Value::Scalar(Scalar::Bool(true))), ("tx", Value::List(vec![Scalar::from("0:A:ubx:0")]))];
         let constraints = vec![("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.gain_db", eq(Scalar::try_from(0.0).unwrap())), ("radio.rx.c0.gain_db", eq(Scalar::try_from(0.0).unwrap()))];
         let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, selector: &selector, ..Options::default() }).unwrap();
         step(&world, &mut [&mut radio], 500);

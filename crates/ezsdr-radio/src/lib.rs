@@ -600,7 +600,7 @@ pub struct RadioEnvelope {
     pub timing: TimingEnvelope,
     /// The throughput limits declared by the Provider (RM-20).
     pub performance: PerformanceEnvelope,
-    /// The Replay terms (RM-40), written only for a Replay radio: its field names are the key names without the `radio.perf.` / `radio.timing.` prefix.
+    /// The Replay terms (RM-40), written only for a Replay radio; `tx`'s field names are the key names without the `radio.perf.` / `radio.timing.` prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<x3xx::ReplayTerms>,
 }

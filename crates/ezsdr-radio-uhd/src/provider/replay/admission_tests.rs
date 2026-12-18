@@ -53,7 +53,7 @@ fn description(streams: usize, channels: usize, replay_on: bool) -> ezsdr_radio:
     let tx: Vec<Scalar> = (0..streams * channels).map(|i| Scalar::from(["0:A:ubx:0", "0:B:ubx:0"][i % 2])).collect();
     let mut selector = BTreeMap::from([(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])), (Ident::parse("tx").unwrap(), Value::List(tx))]);
     if replay_on {
-        selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::from(true)));
+        selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::from(true)));
     }
     let layout = ezsdr_radio::channels::from_selector(&selector).unwrap();
     let mut description = ezsdr_radio::channels::Description::new(&layout, 2_000);
@@ -143,7 +143,7 @@ impl Rig {
         self.events(kinds::COMMAND_REJECTED).iter().map(|event| event.payload["reason"].as_str().unwrap().to_owned()).collect()
     }
 
-    fn terms(&self) -> ezsdr_radio::x3xx::ReplayTerms {
+    fn terms(&self) -> ezsdr_radio::x3xx::ReplayTxTerms {
         self.core.description.replay.unwrap()
     }
 

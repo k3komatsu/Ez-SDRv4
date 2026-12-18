@@ -20,7 +20,7 @@ pub const PROFILE_VERSION: Version = Version::new(0, 1, 0);
 pub const MASTER_CLOCK_HZ: u64 = 200_000_000;
 /// The selector keys both Providers read (design 33 D5). A Provider adds its own keys to
 /// these, and refuses every other key of its binding.
-pub const SELECTOR_KEYS: [&str; 7] = ["master_clock_hz", "image", "links", "link_gbps", "rx", "tx", "replay"];
+pub const SELECTOR_KEYS: [&str; 7] = ["master_clock_hz", "image", "links", "link_gbps", "rx", "tx", "tx_replay"];
 
 /// The profile this Module's binding must name (design 33 D5).
 pub fn profile_ref() -> ProfileRef {
@@ -451,7 +451,7 @@ pub fn performance(link_gbps: u8) -> PerformanceEnvelope {
 /// are lower bounds (RM-35).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReplayTerms {
+pub struct ReplayTxTerms {
     /// `radio.perf.tx_upload_bytes_per_s`: what one link carries into DRAM.
     pub tx_upload_bytes_per_s: u64,
     /// `radio.perf.tx_upload_fixed_ns`: the fixed cost of one upload.
@@ -464,10 +464,19 @@ pub struct ReplayTerms {
     pub tx_prepare_ns: i64,
 }
 
+/// The envelope's `replay` object (RM-20, RM-40): the terms of each direction a Replay radio declares. Only `tx` exists; the receive terms come with receive-side Replay.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayTerms {
+    /// The transmit-side Replay terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx: Option<ReplayTxTerms>,
+}
+
 /// The Replay terms of an `x3xx` with one `link_gbps` GbE link (RM-40).
-pub fn replay_terms(link_gbps: u8) -> ReplayTerms {
+pub fn replay_terms(link_gbps: u8) -> ReplayTxTerms {
     let (tx_upload_bytes_per_s, tx_upload_fixed_ns) = if link_gbps >= 10 { (380_000_000, 10_000_000) } else { (95_000_000, 15_000_000) };
-    ReplayTerms { tx_upload_bytes_per_s, tx_upload_fixed_ns, tx_stop_held_samples: 74_752, tx_issue_lead_ns: 5_000_000, tx_prepare_ns: 2_000_000 }
+    ReplayTxTerms { tx_upload_bytes_per_s, tx_upload_fixed_ns, tx_stop_held_samples: 74_752, tx_issue_lead_ns: 5_000_000, tx_prepare_ns: 2_000_000 }
 }
 
 /// The Replay block's raw DRAM in bytes (RM-40).

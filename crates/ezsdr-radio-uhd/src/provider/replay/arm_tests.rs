@@ -100,7 +100,7 @@ fn arm_rig_md(configs: Vec<FakeConfig>, rx: &[&str], tx: &[&str], fit: bool, per
     }))
     .unwrap();
     let mut radio = UhdRadio::from_binding(&binding, bundle.clone()).unwrap();
-    let selector = BTreeMap::from([(Ident::parse("rx").unwrap(), list(rx)), (Ident::parse("tx").unwrap(), list(tx)), (Ident::parse("replay").unwrap(), Value::Scalar(Scalar::from(true)))]);
+    let selector = BTreeMap::from([(Ident::parse("rx").unwrap(), list(rx)), (Ident::parse("tx").unwrap(), list(tx)), (Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::from(true)))]);
     let layout = ezsdr_radio::channels::from_selector_with(&selector, configs.len()).unwrap();
     let mut description = ezsdr_radio::channels::Description::new(&layout, 2_000);
     assert!(description.replay.is_some(), "the layout is a Replay radio");
@@ -226,7 +226,7 @@ fn rp2b_s15_image_without_replay_refuses() {
     // S15: a device whose image has no Replay block refuses at arm with the image's text, not as a loss, before any other call.
     let mut rig = arm_rig(fake_config(None, vec![]), &["0:A:ubx:0"], &["0:A:ubx:0"], false);
     let error = rig.radio.arm().unwrap_err();
-    assert_eq!(error.message, "UR-13: the device's FPGA image has no Replay block (selector replay)");
+    assert_eq!(error.message, "UR-13: the device's FPGA image has no Replay block (selector tx_replay)");
     assert!(!rig.core.is_lost());
     assert_eq!(rig.spy.names().iter().filter(|n| n.starts_with("replay_")).collect::<Vec<_>>(), ["replay_open"], "only the open was tried");
     assert_eq!((rig.spy.count("tx_open"), rig.spy.count("rx_open")), (0, 0));

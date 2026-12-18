@@ -1261,7 +1261,7 @@ fn n74_s2_each_view_has_its_contract_and_bytes_per_sample() {
 // ---- 8c-1b: the Replay radio's description (RM-28, RM-29, RM-32, RM-40) ----
 
 fn replay_on() -> (&'static str, Value) {
-    ("replay", Value::Scalar(Scalar::Bool(true)))
+    ("tx_replay", Value::Scalar(Scalar::Bool(true)))
 }
 
 /// One timekeeper's description with `replay` on (10 GbE) or as given.
@@ -1289,12 +1289,12 @@ fn rm_28_the_replay_selector_key() {
         other => panic!("{other:?}"),
     };
     assert!(!replay(layout(&[]).unwrap()), "absent is off");
-    assert!(!replay(layout(&[("replay", Value::Scalar(Scalar::Bool(false)))]).unwrap()));
+    assert!(!replay(layout(&[("tx_replay", Value::Scalar(Scalar::Bool(false)))]).unwrap()));
     assert!(replay(layout(&[replay_on()]).unwrap()));
     // A non-Bool is refused naming the key; a list is not per timekeeper (the key is radio-wide).
     for bad in [Value::from("yes"), Value::from(1_i64), Value::List(vec![Scalar::Bool(true)])] {
-        let refusal = layout(&[("replay", bad.clone())]).unwrap_err();
-        assert!(refusal.contains("`replay`") && refusal.contains("Bool"), "{bad:?}: {refusal}");
+        let refusal = layout(&[("tx_replay", bad.clone())]).unwrap_err();
+        assert!(refusal.contains("`tx_replay`") && refusal.contains("Bool"), "{bad:?}: {refusal}");
     }
     let two = many(&["0:A:ubx:0", "1:A:ubx:0"], &["0:A:ubx:0", "1:A:ubx:0"], &[replay_on()]);
     assert!(replay(channels::from_selector_with(&two, 2).unwrap()));
@@ -1315,7 +1315,7 @@ fn rm_29_a_replay_description_declares_its_share_and_values() {
     let envelope = serde_json::to_value(one.envelope()).unwrap();
     assert_eq!(
         envelope["replay"],
-        json!({"tx_upload_bytes_per_s": 380_000_000, "tx_upload_fixed_ns": 10_000_000, "tx_stop_held_samples": 74_752, "tx_issue_lead_ns": 5_000_000, "tx_prepare_ns": 2_000_000})
+        json!({"tx": {"tx_upload_bytes_per_s": 380_000_000, "tx_upload_fixed_ns": 10_000_000, "tx_stop_held_samples": 74_752, "tx_issue_lead_ns": 5_000_000, "tx_prepare_ns": 2_000_000}})
     );
     assert_eq!(one.timing, x3xx::timing(), "the five timing values and the performance are the host's");
     assert_eq!(one.performance, x3xx::performance(10));

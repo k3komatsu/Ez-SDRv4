@@ -11,7 +11,7 @@ use ezsdr_kernel::session::SessionAction;
 use ezsdr_kernel::spec::Scalar;
 use ezsdr_kernel::time::{Rational, TimePoint};
 use ezsdr_radio::replay::{booking_floor, stop_reach, stop_window_ticks, upload_bytes, upload_ns};
-use ezsdr_radio::x3xx::{self, ReplayTerms};
+use ezsdr_radio::x3xx::{self, ReplayTxTerms};
 use ezsdr_radio_uhd::Device;
 use serde_json::{Value as Json, json};
 
@@ -190,7 +190,7 @@ pub struct Replay {
     pub run: Run,
     pub rate: f64,
     pub channels: usize,
-    pub terms: ReplayTerms,
+    pub terms: ReplayTxTerms,
     /// Root ticks per sample.
     pub n: i64,
     /// Root ticks the Provider's receipt of an Action is after the instant the body read before submitting it (the submit's own latency): added to every estimate of a receipt.
@@ -209,7 +209,7 @@ impl Replay {
             return None;
         }
         let dir = TempDir::new();
-        let profile = bench_profile(&*device, &dir, json!({ "replay": true }), bench_envelope(&*device), true);
+        let profile = bench_profile(&*device, &dir, json!({ "tx_replay": true }), bench_envelope(&*device), true);
         let gbps = profile["bindings"]["radio"]["selector"]["link_gbps"][0].as_u64().unwrap_or(10) as u8;
         let mut extra = vec![("radio.tx.c0.gain_db", Scalar::try_from(0.0).unwrap()), ("radio.tx.s0.sample_rate_hz", Scalar::try_from(rate).unwrap())];
         if tx_channels == 2 {
@@ -320,7 +320,7 @@ const DEVICE_LEAD_NS: i64 = ezsdr_radio_uhd::profile::DEVICE_LEAD_NS;
 const LEN: usize = 1_000;
 
 /// The Stop window `W` of a stream at `rate` in root ticks (RM-16, RM-40).
-pub fn window_of(terms: &ReplayTerms, rate: f64) -> i64 {
+pub fn window_of(terms: &ReplayTxTerms, rate: f64) -> i64 {
     stop_window_ticks(ticks(x3xx::timing().tx_in_flight_ns), terms.tx_stop_held_samples, Rational::new((MCR as f64 / rate).round() as u64, 1).unwrap())
 }
 

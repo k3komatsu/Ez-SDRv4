@@ -7,7 +7,7 @@ use std::time::Duration as Wall;
 
 use ezsdr_kernel::module_api::ModuleError;
 use ezsdr_radio::replay::{Dram, DramRefusal, plan_dram};
-use ezsdr_radio::x3xx::{REPLAY_ZERO_SAMPLES, ReplayTerms, Slot};
+use ezsdr_radio::x3xx::{REPLAY_ZERO_SAMPLES, ReplayTxTerms, Slot};
 
 use super::super::core::{Core, lock};
 use super::super::{PreparedStream, open_refusal, refuse, rejected};
@@ -45,7 +45,7 @@ struct Done {
 }
 
 /// The Stop window of the slowest transmit stream, in root ticks (RM-16, RM-40): the wait after a STOP that every stream's reports are in.
-fn window(core: &Core, terms: &ReplayTerms, streams: &[PreparedStream]) -> i64 {
+fn window(core: &Core, terms: &ReplayTxTerms, streams: &[PreparedStream]) -> i64 {
     streams
         .iter()
         .filter(|stream| !stream.channels.is_empty())

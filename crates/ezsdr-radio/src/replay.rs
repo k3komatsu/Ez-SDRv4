@@ -1,7 +1,7 @@
 //! The Replay radio's pure rules (RM-40): the DRAM plan, tiling, upload time, the earliest start, the Stop window and the sub-period parts.
 //! No state and no clock: the Mock and, in 8c-2b, the UHD Module call these functions, so that a rule is written once.
 
-use crate::x3xx::{self, ReplayTerms};
+use crate::x3xx::{self, ReplayTxTerms};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::stream::{LateOutcome, LatePolicy};
 use ezsdr_kernel::time::{Duration, Rational};
@@ -93,13 +93,13 @@ pub fn upload_bytes(len: u64, share_samples: u64, channels: u64) -> Option<u64> 
 }
 
 /// RM-40: the upload time of `bytes`, `C + ceil(bytes * 10^9 / U)` in nanoseconds, saturating.
-pub fn upload_ns(terms: &ReplayTerms, bytes: u64) -> i64 {
+pub fn upload_ns(terms: &ReplayTxTerms, bytes: u64) -> i64 {
     let ns = (u128::from(bytes) * 1_000_000_000).div_ceil(u128::from(terms.tx_upload_bytes_per_s.max(1)));
     i64::try_from(ns).unwrap_or(i64::MAX).saturating_add(terms.tx_upload_fixed_ns)
 }
 
 /// RM-40: the lead of a Replay start, the larger of the device lead and the issue lead.
-pub fn lead_ns(device_lead_ns: i64, terms: &ReplayTerms) -> i64 {
+pub fn lead_ns(device_lead_ns: i64, terms: &ReplayTxTerms) -> i64 {
     device_lead_ns.max(terms.tx_issue_lead_ns)
 }
 
@@ -174,7 +174,7 @@ pub const UPLOAD_CHUNK_BYTES: u64 = 256 * 1024;
 
 /// RM-40: the link time of one upload chunk, `ceil(UPLOAD_CHUNK_BYTES * 10^9 / U)` in nanoseconds, without the fixed term `C` (a booking pays `C` once, before its first byte, so a chunk already
 /// on the wire has paid it): what a cancelled upload still holds the link for.
-pub fn chunk_hold_ns(terms: &ReplayTerms) -> i64 {
+pub fn chunk_hold_ns(terms: &ReplayTxTerms) -> i64 {
     upload_ns(terms, UPLOAD_CHUNK_BYTES).saturating_sub(terms.tx_upload_fixed_ns)
 }
 
@@ -296,7 +296,7 @@ pub struct BookingFloor {
 /// `link_free_at`. `decided` is the receipt (owner, 2026-12-09), never raised to the clock's origin less the lead.
 #[allow(clippy::too_many_arguments)]
 pub fn booking_floor<E>(
-    terms: &ReplayTerms,
+    terms: &ReplayTxTerms,
     device_lead_ns: i64,
     len: u64,
     repeat_max_samples: u64,

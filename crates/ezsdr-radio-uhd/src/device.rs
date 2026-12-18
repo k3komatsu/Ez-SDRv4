@@ -137,7 +137,7 @@ impl fmt::Display for DeviceError {
 
 /// The answer of a Replay method on a device without the block (UR-2b): a refusal, not a loss.
 pub(crate) fn no_replay() -> DeviceError {
-    DeviceError::failed("the device's FPGA image has no Replay block (selector replay)")
+    DeviceError::failed("the device's FPGA image has no Replay block (selector tx_replay)")
 }
 
 /// One `rx_recv` outcome (UR-2; UHD's receive metadata codes, spec 18 §2).

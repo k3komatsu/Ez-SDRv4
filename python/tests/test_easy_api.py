@@ -263,10 +263,10 @@ class EasyApi(unittest.TestCase):
         self.assertEqual([entry["action"].get("verb") for entry in sdr.manifest["action_log"]].count("start_repeat"), 1, "no second burst is logged")
 
     def test_ea_16_a_replay_radio_refuses_an_odd_repeat_and_a_switch_with_rejected(self) -> None:
-        # 8c-1 (EA-16, RM-13): on a Replay radio (the Mock's `replay` selector key) an odd-length repeat and a switch are refused by the Provider with the Action's id, so the
+        # 8c-1 (EA-16, RM-13): on a Replay radio (the Mock's `tx_replay` selector key) an odd-length repeat and a switch are refused by the Provider with the Action's id, so the
         # call raises `Rejected` carrying the reason; the Session goes on and the next, even repeat is taken.
         profile = self.default_profile()
-        profile["bindings"]["radio"]["selector"]["replay"] = True
+        profile["bindings"]["radio"]["selector"]["tx_replay"] = True
         with self.connect(profile, tx={0: [0]}) as sdr:
             with self.assertRaises(ezsdr.Rejected) as raised:
                 sdr.tx.repeat(ramp(1001))

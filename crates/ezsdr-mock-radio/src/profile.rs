@@ -111,7 +111,7 @@ impl Profile {
     }
 
     /// RM-29, RM-40: the Replay terms of a Replay radio, none for a host radio.
-    pub(crate) fn replay_terms(&self) -> Option<x3xx::ReplayTerms> {
+    pub(crate) fn replay_terms(&self) -> Option<x3xx::ReplayTxTerms> {
         self.description.replay
     }
 

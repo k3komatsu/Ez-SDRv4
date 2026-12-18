@@ -11,7 +11,7 @@ pub(crate) mod tx;
 
 use super::core::{Clock, Core};
 use ezsdr_radio::replay::{self, BookingFloor, ReplayStop, StopReach, Upload};
-use ezsdr_radio::x3xx::ReplayTerms;
+use ezsdr_radio::x3xx::ReplayTxTerms;
 
 /// One Replay booking `Control` admitted and no Stop has ended yet (RM-40): which stream and device hold it and its first sample. The issue edge is derived from `start` (`replay::unissued`).
 struct Admitted {
@@ -165,12 +165,12 @@ pub(super) fn instant_of(clock: Clock) -> impl Fn(i64) -> i64 {
 }
 
 /// The Stop window `W = T + N / rate` of a Replay stream whose clock has `ticks_per_sample` root ticks per sample, in root ticks (RM-16, RM-40): the one composition in the Provider.
-pub(super) fn stop_window(core: &Core, terms: &ReplayTerms, ticks_per_sample: i64) -> i64 {
+pub(super) fn stop_window(core: &Core, terms: &ReplayTxTerms, ticks_per_sample: i64) -> i64 {
     replay::stop_window_ticks(core.tx_in_flight(), terms.tx_stop_held_samples, ezsdr_kernel::time::Rational::new(ticks_per_sample as u64, 1).expect("a positive ticks-per-sample"))
 }
 
 /// The reach of a Replay Stop at `now` on `clock`, none when it does not fit the clock (the Stop is refused); a Replay Stop has no host close margin.
-pub(super) fn reach(core: &Core, terms: &ReplayTerms, clock: Clock, now: i64, at: Option<i64>) -> Option<StopReach> {
+pub(super) fn reach(core: &Core, terms: &ReplayTxTerms, clock: Clock, now: i64, at: Option<i64>) -> Option<StopReach> {
     // No clamp at sample 0 (the floor's snap has one): the reach is `max(s, at) + W` and its cut the sample at or after it, which a window past the origin keeps at or above 0 whatever the snap does below it.
     replay::stop_reach(now, at, stop_window(core, terms, clock.n), |t| clock.try_at_or_after(t), |k| clock.try_instant(k))
 }
@@ -180,7 +180,7 @@ pub(super) fn reach(core: &Core, terms: &ReplayTerms, clock: Clock, now: i64, at
 #[allow(clippy::too_many_arguments)]
 pub(super) fn floor(
     core: &Core,
-    terms: &ReplayTerms,
+    terms: &ReplayTxTerms,
     clock: Clock,
     len: u64,
     channels: u64,
@@ -205,12 +205,12 @@ pub(super) fn floor(
 }
 
 /// The root ticks a cancelled upload still holds the link for: one chunk's link time (RM-40, `replay::chunk_hold_ns`).
-pub(super) fn chunk_hold(core: &Core, terms: &ReplayTerms) -> i64 {
+pub(super) fn chunk_hold(core: &Core, terms: &ReplayTxTerms) -> i64 {
     core.ticks(replay::chunk_hold_ns(terms))
 }
 
 /// The declared upload time of `bytes` over the link (UR-28b's deadline is a multiple of it); the one place the owner reads `ezsdr_radio::replay::upload_ns`.
-pub(super) fn declared_upload_ns(terms: &ReplayTerms, bytes: u64) -> i64 {
+pub(super) fn declared_upload_ns(terms: &ReplayTxTerms, bytes: u64) -> i64 {
     replay::upload_ns(terms, bytes)
 }
 

@@ -15,7 +15,7 @@ use ezsdr_kernel::spec::{CapabilityValue, Coercion, Constraint, Ident, Key, Name
 use crate::device::{Grid, coerce_antenna, coerce_numeric, num, rejected};
 use crate::replay;
 use crate::timeline::{CHANNEL_LIMIT, Channels};
-use crate::x3xx::{self, FrontEnd, Image, ReplayTerms, Slot};
+use crate::x3xx::{self, FrontEnd, Image, ReplayTxTerms, Slot};
 use crate::{Concrete, PerformanceEnvelope, RX_STREAM_KIND, RadioEnvelope, TX_STREAM_KIND, TimingEnvelope, keys};
 
 /// The profile name of a description that has no motherboard (RM-29).
@@ -52,7 +52,7 @@ pub enum Layout {
         links: u8,
         /// The speed of one link, 10 or 1 GbE: the slowest timekeeper's (RM-32).
         link_gbps: u8,
-        /// The `replay` selector key (RM-28): radio-wide, Replay's transmit on every device that has a transmit channel (RM-29, RM-40).
+        /// The `tx_replay` selector key (RM-28): radio-wide, Replay's transmit on every device that has a transmit channel (RM-29, RM-40).
         replay: bool,
         /// The receive channels, in order; the position is the logical channel number.
         rx: Vec<Element>,
@@ -123,8 +123,8 @@ pub struct Description {
     pub repeat_max_samples: u64,
     /// `radio.tx.repeat_align_samples`.
     pub repeat_align_samples: u64,
-    /// The Replay terms (RM-29, RM-40): `Some` exactly when the layout's `replay` is on and some device has a transmit channel.
-    pub replay: Option<ReplayTerms>,
+    /// The Replay terms (RM-29, RM-40): `Some` exactly when the layout's `tx_replay` is on and some device has a transmit channel.
+    pub replay: Option<ReplayTxTerms>,
     /// `radio.rx.block_len`.
     pub block_len: u32,
     /// The TimingEnvelope (RM-6).
@@ -209,10 +209,10 @@ pub fn from_selector_with(selector: &BTreeMap<Ident, Value>, timekeepers: usize)
     };
     let rx = list("rx")?;
     let tx = list("tx")?;
-    let replay = match selector.get(&ident("replay")) {
+    let replay = match selector.get(&ident("tx_replay")) {
         None => false,
         Some(Value::Scalar(Scalar::Bool(on))) => *on,
-        Some(_) => return Err("the layout's `replay` must be a Bool".to_owned()),
+        Some(_) => return Err("the layout's `tx_replay` must be a Bool".to_owned()),
     };
     let layout = Layout::X3xx { master_clock_hz: x3xx::MASTER_CLOCK_HZ, image, links, link_gbps, replay, rx, tx };
     check_layout(&layout, timekeepers)?;
@@ -442,7 +442,7 @@ fn check_layout(layout: &Layout, timekeepers: usize) -> Result<(), String> {
 
 /// RM-29, RM-40: `radio.tx.repeat_max_samples`, `radio.tx.repeat_align_samples` and the Replay terms of an `x3xx` layout. A host radio declares the stream's
 /// 2^32 - 1 and 1; a Replay radio the smallest share over the devices that have a transmit channel, and `None` terms when no device has one.
-fn replay_values(replay: bool, link_gbps: u8, tx: &[Element]) -> (u64, u64, Option<ReplayTerms>) {
+fn replay_values(replay: bool, link_gbps: u8, tx: &[Element]) -> (u64, u64, Option<ReplayTxTerms>) {
     let host = (u64::from(u32::MAX), 1, None);
     if !replay {
         return host;
@@ -513,7 +513,7 @@ impl Description {
 
     /// The envelope a radio Provider records (RM-20).
     pub fn envelope(&self) -> RadioEnvelope {
-        RadioEnvelope { profile: self.profile.clone(), timing: self.timing, performance: self.performance, replay: self.replay }
+        RadioEnvelope { profile: self.profile.clone(), timing: self.timing, performance: self.performance, replay: self.replay.map(|tx| x3xx::ReplayTerms { tx: Some(tx) }) }
     }
 
     /// RM-29's tree: one stream node per channel and direction, and two receive ports per

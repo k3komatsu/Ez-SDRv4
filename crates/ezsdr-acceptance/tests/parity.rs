@@ -4401,7 +4401,7 @@ fn uhd_rig_fixture_wait_for_events_horizon() {
 
 fn replay_selector() -> BTreeMap<Ident, Value> {
     let mut selector = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
-    selector.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
     selector
 }
 
@@ -4584,7 +4584,7 @@ fn rp_s1_parity_a_repeat_at_an_at_the_upload_allows_starts_there_and_a_stop_ends
     let envelope = |instance: &ProviderInstance, name: &str| instance.sections[&Namespace::parse(&format!("ezsdr.radio.{name}.envelope")).unwrap()]["replay"].clone();
     assert!(envelope(&ended.mock, "mock").is_object() && envelope(&ended.uhd, "uhd").is_object(), "both seal an envelope `replay` object");
     assert_eq!(envelope(&ended.mock, "mock"), envelope(&ended.uhd, "uhd"), "the sealed envelope's `replay` object (the Replay terms and the share limits) is the same on both");
-    assert_eq!(envelope(&ended.uhd, "uhd")["tx_prepare_ns"], json!(2_000_000), "UHD: the envelope carries the preparation term");
+    assert_eq!(envelope(&ended.uhd, "uhd")["tx"]["tx_prepare_ns"], json!(2_000_000), "UHD: the envelope carries the preparation term");
     for (case, instance) in [("mock", &ended.mock), ("uhd", &ended.uhd)] {
         assert_eq!(instance.tree.capabilities[&Key::parse("radio.perf.tx_prepare_ns").unwrap()], CapabilityValue::One { value: Scalar::Int(2_000_000) }, "{case}: the preparation key");
     }
