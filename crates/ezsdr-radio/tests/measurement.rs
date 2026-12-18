@@ -496,7 +496,7 @@ const REPLAY_ROWS: [(&str, f64); 5] = [
     ("radio.timing.tx_issue_lead_ns", 5_000_000.0),
 ];
 
-/// The fixture record of a Replay radio: its selector turns `replay` on and its values carry the five Replay rows.
+/// The fixture record of a Replay radio: its selector turns `tx_replay` on and its values carry the five Replay rows.
 fn replay_record() -> Record {
     let mut record = fixture_record();
     record.selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));

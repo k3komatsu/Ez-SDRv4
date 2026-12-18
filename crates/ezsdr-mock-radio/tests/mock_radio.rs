@@ -3927,6 +3927,7 @@ fn mr_29_start_rx_is_the_one_command() {
     h.step(2_000_000).unwrap();
     let rejected = rejected_rows(&h);
     assert_eq!(rejected.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["command"; 3]);
+    assert_eq!(rejected[2].1, "MR-29: RM-12: start_rx takes no param radio.now", "{rejected:?}");
     assert_eq!(
         h.events
             .drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0))
@@ -3941,7 +3942,7 @@ fn mr_29_start_rx_is_the_one_command() {
     h.step(4_000_000).unwrap();
     let rejected = rejected_rows(&h);
     assert_eq!(rejected.len(), 4, "the second start is refused: {rejected:?}");
-    assert!(rejected[3].0 == "command" && rejected[3].1.starts_with("MR-29: RM-21:") && rejected[3].1.contains("streaming"), "{rejected:?}");
+    assert!(rejected[3].0 == "command" && rejected[3].1.starts_with("MR-29: RM-21:") && rejected[3].1.contains("without radio.rx.samples"), "{rejected:?}");
     h.step(10_000_000).unwrap();
     let clocks: Vec<_> = h.clocks.sample_clock_records().into_iter().map(|record| (record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap()))).collect();
     assert_eq!(clocks, [(0, Some(1_000_000)), (3_000_000, None)]);
@@ -4834,7 +4835,7 @@ fn mr_21_a_start_of_a_streaming_stream_is_refused_with_its_id_and_changes_nothin
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!((refused[0].payload["kind"].as_str(), &refused[0].payload["action"]), (Some("command"), &serde_json::json!(1)));
     let reason = refused[0].payload["reason"].as_str().unwrap();
-    assert!(reason.starts_with("MR-29: RM-21:") && reason.contains("streaming") && reason.contains("Stop"), "{reason}");
+    assert!(reason.starts_with("MR-29: RM-21:") && reason.contains("without radio.rx.samples") && reason.contains("Stop"), "{reason}");
     assert_eq!(harness.clocks.sample_clock_records().iter().filter(|record| record.stream() == Some(&rid("mock/rx/s0"))).count(), 1, "no second clock");
     assert_eq!(segment_values(&harness, 0).len(), 1);
 }
@@ -5865,4 +5866,663 @@ fn rm_42_a_segment_with_no_sample_takes_no_row_of_the_bound() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0]["sequence"].as_u64().is_some(), "the kept row is the restart's: {}", rows[0]);
     assert_eq!(record_bound(&harness)["omitted"], serde_json::json!({}));
+}
+
+// ---------------------------------------------------------------- RX-1 1c: bounded receive segments on MockRadio (RM-16, RM-25, MR-29)
+
+/// Steps the harness only at the due wakeups of its ManualTimeAuthority up to `until` (MA-30's loop), so a missing wakeup stops the run instead of being skipped over.
+fn run_to_due(harness: &mut Harness, until: i64) {
+    while let Some(due) = harness.auth.next_due() {
+        let tick = due.ticks_in(ROOT).unwrap();
+        if tick > until {
+            break;
+        }
+        harness.step(tick).unwrap();
+    }
+}
+
+/// A `start_rx` with optional `radio.rx.samples` and `at`.
+fn start_rx_samples(target: &str, at: Option<i64>, samples: Option<i64>) -> Action {
+    let mut params = BTreeMap::new();
+    if let Some(samples) = samples {
+        params.insert(key(ezsdr_radio::RX_SAMPLES), Value::from(samples));
+    }
+    Action::Command { target: tgt(target), verb: Ident::parse("start_rx").unwrap(), params, at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))) }
+}
+
+/// The `(origin, ended_at)` root ticks of each clock registered for `stream`, in registration order.
+fn rclocks(harness: &Harness, stream: &str) -> Vec<(i64, Option<i64>)> {
+    harness
+        .clocks
+        .sample_clock_records()
+        .into_iter()
+        .filter(|record| record.stream() == Some(&rid(stream)))
+        .map(|record| (record.origin.ticks_in(ROOT).unwrap(), record.ended_at.map(|end| end.ticks_in(ROOT).unwrap())))
+        .collect()
+}
+
+fn segment_values_at(harness: &Harness, origin: i64) -> serde_json::Value {
+    rx_rows(harness)
+        .into_iter()
+        .find(|row| row["origin"]["ticks"].as_i64() == Some(origin))
+        .map(|row| row["values"].clone())
+        .unwrap_or_else(|| panic!("no receive row at origin {origin}: {:?}", rx_rows(harness)))
+}
+
+#[test]
+fn rx1_mr_a_bounded_start_ends_at_its_bound() {
+    // MR-29, RM-16, S17: a bounded start after a Stop (n = 1, 2, 4 999) delivers exactly n samples and ends its clock and `segments` row at instant(n), at the bound's wakeup; the
+    // clock is still open one tick before it, `rx_stops_applied` counts the bound once, and a later start needs no Stop.
+    for (profile, t0, stop_at, origin) in [("ideal", 0i64, 10_000_000i64, 10_000_000i64), ("x3xx", 2_000_000_000i64, 2_010_000_000i64, 2_025_000_000i64)] {
+        for n in [1i64, 2, 4_999] {
+            let mut h = Harness::new(profile, &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+            h.arm_start(t0).unwrap();
+            run_to_due(&mut h, stop_at);
+            h.actions.push(rx_stop());
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(n)));
+            h.step(stop_at).unwrap();
+            let refused = refusals(&h);
+            assert!(refused.is_empty(), "{profile} n={n}: {refused:?}");
+            assert_eq!(stat(&h, "rx_stops_applied"), serde_json::json!(1), "{profile} n={n}: the Stop's cut");
+            let _ = received(&h);
+            let bound = origin + n * 1_000;
+            run_to_due(&mut h, bound - 1);
+            let record = h
+                .clocks
+                .sample_clock_records()
+                .into_iter()
+                .find(|record| record.stream() == Some(&rid("mock/rx/s0")) && record.origin.ticks_in(ROOT).unwrap() == origin)
+                .unwrap_or_else(|| panic!("{profile} n={n}: no clock at {origin}: {:?}", rclocks(&h, "mock/rx/s0")));
+            assert_eq!(record.ended_at, None, "{profile} n={n}: the clock is open at instant(n)-1");
+            run_to_due(&mut h, bound);
+            assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(stop_at)), (origin, Some(bound))], "{profile} n={n}");
+            let rows = rx_rows(&h);
+            assert_eq!(rows.len(), 2, "{profile} n={n}: {rows:?}");
+            assert_eq!((rows[1]["origin"]["ticks"].as_i64(), rows[1]["ended_at"]["ticks"].as_i64()), (Some(origin), Some(bound)), "{profile} n={n}: {rows:?}");
+            let blocks = received(&h);
+            assert_eq!(blocks.iter().map(|header| i64::from(header.len)).sum::<i64>(), n, "{profile} n={n}: the bound's samples");
+            assert_eq!(
+                blocks.last().map(|header| header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap() + i64::from(header.len)),
+                Some(n),
+                "{profile} n={n}: the last block ends at n"
+            );
+            assert_eq!(stat(&h, "rx_stops_applied"), serde_json::json!(2), "{profile} n={n}: one stop for the bound");
+            let receipt = bound + 6_000_000;
+            let next_origin = if profile == "ideal" { receipt } else { receipt + 10_000_000 };
+            h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+            h.step(receipt).unwrap();
+            run_to_due(&mut h, next_origin + 2_000_000);
+            assert!(refusals(&h).is_empty(), "{profile} n={n}: a start after the bound is accepted without a Stop");
+            assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(stop_at)), (origin, Some(bound)), (next_origin, None)], "{profile} n={n}: the successor");
+        }
+    }
+}
+
+#[test]
+fn rx1_mr_a_start_during_a_bounded_segment_queues_behind_it() {
+    // MR-29, RM-21, RM-25, S5, S5b, S5b', S5c, M1, M3: a bounded segment does not make the stream streaming: a start during it is queued at its bound as floor, its origin follows RM-25, and
+    // a Stop before the bound moves the origin toward the fixed floor; the successor's snapshot is the cold value set during the bounded segment.
+    for (profile, t0) in [("ideal", 0i64), ("x3xx", 2_000_000_000i64)] {
+        let x3xx = profile == "x3xx";
+        let stop = t0 + 10_000_000;
+        let a_origin = if x3xx { t0 + 25_000_000 } else { t0 + 10_000_000 };
+        let a_end = a_origin + 100_000_000;
+        // S5: Stop 10 ms, A (n = 100 000), B at 30 ms with at 40 ms -> B's e is A's bound, B's origin 140 ms (x3xx) / 110 ms (ideal).
+        {
+            let mut h = Harness::new(profile, &[], &[], &[], Some((BackPressure::DropOldest, 4096)));
+            h.arm_start(t0).unwrap();
+            run_to_due(&mut h, stop);
+            h.actions.push(rx_stop());
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+            h.step(stop).unwrap();
+            run_to_due(&mut h, t0 + 20_000_000);
+            h.actions.push(start_rx_samples("mock/rx/s0", Some(t0 + 40_000_000), None));
+            h.step(t0 + 30_000_000).unwrap();
+            let b_origin = if x3xx { t0 + 140_000_000 } else { a_end };
+            run_to_due(&mut h, b_origin + 2_000_000);
+            assert!(refusals(&h).is_empty(), "{profile} S5");
+            assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(stop)), (a_origin, Some(a_end)), (b_origin, None)], "{profile} S5");
+        }
+        // S5b' with a Stop at 50 ms: A is cut at 50 ms and loses its bound; B's fixed e is A's old bound, its origin recomputed (125 ms x3xx, 110 ms ideal).
+        {
+            let mut h = Harness::new(profile, &[], &[], &[], Some((BackPressure::DropOldest, 4096)));
+            h.arm_start(t0).unwrap();
+            run_to_due(&mut h, stop);
+            h.actions.push(rx_stop());
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+            h.step(stop).unwrap();
+            run_to_due(&mut h, t0 + 20_000_000);
+            h.actions.push(start_rx_samples("mock/rx/s0", Some(t0 + 40_000_000), None));
+            h.step(t0 + 30_000_000).unwrap();
+            run_to_due(&mut h, t0 + 50_000_000);
+            h.actions.push(rx_stop());
+            h.step(t0 + 50_000_000).unwrap();
+            let (b_origin, clocks) = if x3xx {
+                (t0 + 125_000_000, vec![(t0, Some(stop)), (a_origin, Some(t0 + 50_000_000)), (t0 + 125_000_000, None)])
+            } else {
+                (a_end, vec![(t0, Some(stop)), (a_origin, Some(t0 + 50_000_000)), (a_end, None)])
+            };
+            run_to_due(&mut h, b_origin + 2_000_000);
+            assert!(refusals(&h).is_empty(), "{profile} S5b' 50 ms");
+            assert_eq!(rclocks(&h, "mock/rx/s0"), clocks, "{profile} S5b' 50 ms");
+        }
+        // S5b' with a Stop at 115 ms: x3xx cuts A at 115 ms and B starts at 130 ms; ideal has A ended at 110 ms and cuts B at 115 ms, its origin still 110 ms.
+        {
+            let mut h = Harness::new(profile, &[], &[], &[], Some((BackPressure::DropOldest, 4096)));
+            h.arm_start(t0).unwrap();
+            run_to_due(&mut h, stop);
+            h.actions.push(rx_stop());
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+            h.step(stop).unwrap();
+            run_to_due(&mut h, t0 + 20_000_000);
+            h.actions.push(start_rx_samples("mock/rx/s0", Some(t0 + 40_000_000), None));
+            h.step(t0 + 30_000_000).unwrap();
+            run_to_due(&mut h, t0 + 115_000_000);
+            h.actions.push(rx_stop());
+            h.step(t0 + 115_000_000).unwrap();
+            let (b_origin, clocks) = if x3xx {
+                (t0 + 130_000_000, vec![(t0, Some(stop)), (a_origin, Some(t0 + 115_000_000)), (t0 + 130_000_000, None)])
+            } else {
+                (a_end, vec![(t0, Some(stop)), (a_origin, Some(a_end)), (a_end, Some(t0 + 115_000_000))])
+            };
+            run_to_due(&mut h, b_origin + 2_000_000);
+            assert!(refusals(&h).is_empty(), "{profile} S5b' 115 ms");
+            assert_eq!(rclocks(&h, "mock/rx/s0"), clocks, "{profile} S5b' 115 ms");
+        }
+        // S5b (Astra F2): A (n = 1 000 000), Stop at 200 ms clears the bound and cuts A; B booked at 300 ms starts at 310 ms (x3xx) / 300 ms (ideal); A's old bound cuts nothing; a
+        // Stop at 1 200 ms cuts B.
+        {
+            let mut h = Harness::new(profile, &[], &[], &[], Some((BackPressure::DropOldest, 4096)));
+            h.arm_start(t0).unwrap();
+            run_to_due(&mut h, stop);
+            h.actions.push(rx_stop());
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(1_000_000)));
+            h.step(stop).unwrap();
+            run_to_due(&mut h, t0 + 200_000_000);
+            h.actions.push(rx_stop());
+            h.step(t0 + 200_000_000).unwrap();
+            run_to_due(&mut h, t0 + 300_000_000);
+            h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+            h.step(t0 + 300_000_000).unwrap();
+            let b_origin = if x3xx { t0 + 310_000_000 } else { t0 + 300_000_000 };
+            run_to_due(&mut h, t0 + 1_050_000_000);
+            assert!(refusals(&h).is_empty(), "{profile} S5b");
+            assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(stop)), (a_origin, Some(t0 + 200_000_000)), (b_origin, None)], "{profile} S5b: A's old bound cut nothing");
+            run_to_due(&mut h, t0 + 1_200_000_000);
+            h.actions.push(rx_stop());
+            h.step(t0 + 1_200_000_000).unwrap();
+            assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(stop)), (a_origin, Some(t0 + 200_000_000)), (b_origin, Some(t0 + 1_200_000_000))], "{profile} S5b: the 1 200 ms Stop cuts B");
+        }
+        // S5c: a cold value during A is staged; A's row and blocks keep the old value, and B's snapshot takes the new value.
+        {
+            let mut h = Harness::new(profile, &[], &[], &[], Some((BackPressure::DropOldest, 4096)));
+            h.arm_start(t0).unwrap();
+            run_to_due(&mut h, stop);
+            h.actions.push(rx_stop());
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+            h.step(stop).unwrap();
+            run_to_due(&mut h, t0 + 40_000_000);
+            let a_values = segment_values_at(&h, a_origin);
+            let initial = a_values["c0"]["frequency_hz"].as_f64().unwrap();
+            h.actions.push(set_rx("radio.rx.c0.frequency_hz", 2.0e9));
+            h.step(t0 + 40_000_000).unwrap();
+            assert!(refusals(&h).is_empty(), "{profile} S5c: a cold value during a bounded segment is staged");
+            assert_eq!(segment_values_at(&h, a_origin), a_values, "{profile} S5c: A's row keeps its values");
+            h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+            h.step(t0 + 45_000_000).unwrap();
+            assert!(refusals(&h).is_empty(), "{profile} S5c: B is accepted behind A");
+            let b_origin = if x3xx { t0 + 140_000_000 } else { a_end };
+            run_to_due(&mut h, b_origin + 2_000_000);
+            let a_values_after = segment_values_at(&h, a_origin);
+            assert_eq!(a_values_after, a_values, "{profile} S5c: A's row is unchanged after B begins");
+            assert_ne!(initial, 2.0e9);
+            assert_eq!(segment_values_at(&h, b_origin)["c0"]["frequency_hz"].as_f64(), Some(2.0e9), "{profile} S5c: B's snapshot holds the new value");
+            let records = h.clocks.sample_clock_records();
+            let a_domain = records.iter().find(|record| record.stream() == Some(&rid("mock/rx/s0")) && record.origin.ticks_in(ROOT).unwrap() == a_origin).unwrap().domain;
+            let b_domain = records.iter().find(|record| record.stream() == Some(&rid("mock/rx/s0")) && record.origin.ticks_in(ROOT).unwrap() == b_origin).unwrap().domain;
+            let blocks = received(&h);
+            let a_blocks: Vec<_> = blocks.iter().filter(|header| header.first_sample_time.domain() == a_domain).collect();
+            assert_eq!(a_blocks.iter().map(|header| i64::from(header.len)).sum::<i64>(), 100_000, "{profile} S5c: A delivered its whole bounded segment");
+            assert!(a_blocks.iter().all(|header| header.flags == BlockFlags::NONE && header.lost.is_none()), "{profile} S5c");
+            let b_first = blocks.iter().find(|header| header.first_sample_time.domain() == b_domain).expect("B published its first block");
+            assert_eq!((b_first.first_sample_time.ticks_in(b_domain).unwrap(), b_first.flags), (0, BlockFlags::NONE), "{profile} S5c");
+        }
+        // M1: an unbounded start after a bounded segment is accepted, its e floored at A's bound; the line then streams, so the next start is refused until a Stop.
+        {
+            let mut h = Harness::new(profile, &[], &[], &[], Some((BackPressure::DropOldest, 4096)));
+            h.arm_start(t0).unwrap();
+            run_to_due(&mut h, stop);
+            h.actions.push(rx_stop());
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+            h.step(stop).unwrap();
+            run_to_due(&mut h, t0 + 30_000_000);
+            h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+            h.step(t0 + 30_000_000).unwrap();
+            assert!(refusals(&h).is_empty(), "{profile} M1: C is accepted");
+            let c_origin = if x3xx { t0 + 140_000_000 } else { a_end };
+            run_to_due(&mut h, t0 + 35_000_000);
+            h.step(t0 + 35_000_000).unwrap();
+            let before = (rclocks(&h, "mock/rx/s0"), rx_held(&h));
+            h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+            h.step(t0 + 35_000_000).unwrap();
+            let refused = refusals(&h);
+            assert_eq!(refused.len(), 1, "{profile} M1: a start behind the unbounded C is refused: {refused:?}");
+            assert_eq!(refused[0].payload["action"], 4);
+            assert_eq!(refused[0].payload["kind"], "command");
+            let reason = refused[0].payload["reason"].as_str().unwrap();
+            assert!(reason.starts_with("MR-29: RM-21:") && reason.contains("without radio.rx.samples"), "{profile} M1: {reason}");
+            assert_eq!((rclocks(&h, "mock/rx/s0"), rx_held(&h)), before, "{profile} M1: the refusal leaves the line and clocks unchanged");
+            run_to_due(&mut h, t0 + 150_000_000);
+            assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(stop)), (a_origin, Some(a_end)), (c_origin, None)], "{profile} M1: C begins at its floored e");
+            h.actions.push(rx_stop());
+            h.step(t0 + 150_000_000).unwrap();
+            assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(stop)), (a_origin, Some(a_end)), (c_origin, Some(t0 + 150_000_000))], "{profile} M1: the Stop cuts C");
+            h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+            h.step(t0 + 160_000_000).unwrap();
+            let d_origin = if x3xx { t0 + 170_000_000 } else { t0 + 160_000_000 };
+            run_to_due(&mut h, d_origin + 2_000_000);
+            assert_eq!(rejected_rows(&h).len(), 1, "{profile} M1: only the streaming start was refused");
+            assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(stop)), (a_origin, Some(a_end)), (c_origin, Some(t0 + 150_000_000)), (d_origin, None)], "{profile} M1: D is accepted after the Stop");
+        }
+        // M3: while A runs, bounded B and bounded C are queued in turn; C's e is B's bound's instant and C begins after B.
+        {
+            let mut h = Harness::new(profile, &[], &[], &[], Some((BackPressure::DropOldest, 4096)));
+            h.arm_start(t0).unwrap();
+            run_to_due(&mut h, stop);
+            h.actions.push(rx_stop());
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+            h.step(stop).unwrap();
+            run_to_due(&mut h, t0 + 20_000_000);
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(2_000)));
+            h.step(t0 + 20_000_000).unwrap();
+            run_to_due(&mut h, t0 + 21_000_000);
+            h.actions.push(start_rx_samples("mock/rx/s0", None, Some(3_000)));
+            h.step(t0 + 21_000_000).unwrap();
+            assert!(refusals(&h).is_empty(), "{profile} M3");
+            let (b_origin, b_bound, c_origin, c_bound) =
+                if x3xx { (t0 + 140_000_000, t0 + 142_000_000, t0 + 157_000_000, t0 + 160_000_000) } else { (a_end, a_end + 2_000_000, a_end + 2_000_000, a_end + 5_000_000) };
+            run_to_due(&mut h, c_bound);
+            assert_eq!(
+                rclocks(&h, "mock/rx/s0"),
+                [(t0, Some(stop)), (a_origin, Some(a_end)), (b_origin, Some(b_bound)), (c_origin, Some(c_bound))],
+                "{profile} M3: B and C queue behind A and each other"
+            );
+        }
+    }
+}
+
+#[test]
+fn rx1_mr_start_rx_params_are_refused_by_rm_12() {
+    // MR-29, RM-12, RM-21, RM-25: `start_rx` parses its params before `at` and the stream's state; a bad value, an unknown key (before the value), a bad `at` with a bad value and a
+    // bound the line cannot represent are refused naming the Action, leaving the line, its clocks, its rows and its snapshots unchanged.
+    let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 256)));
+    h.arm_start(0).unwrap();
+    run_to_due(&mut h, 2_000_000);
+    h.step(2_000_000).unwrap();
+    let before = (rclocks(&h, "mock/rx/s0"), rx_held(&h), rx_rows(&h));
+    let samples = |value: Value| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), value)]);
+    let command = |params: BTreeMap<Key, Value>, at: Option<AbsoluteDeadline>| Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params, at };
+    let radio_now = key("radio.now");
+    let bad_at = Some(AbsoluteDeadline::new(TimePoint::new(ClockDomainId::local(12_345), 0)));
+    h.actions.push(command(samples(Value::from(0)), None));
+    h.actions.push(command(samples(Value::from(true)), None));
+    h.actions.push(command(BTreeMap::from([(radio_now.clone(), Value::from(1))]), None));
+    h.actions.push(command(BTreeMap::from([(radio_now.clone(), Value::from(1)), (key(ezsdr_radio::RX_SAMPLES), Value::from(0))]), None));
+    h.actions.push(command(samples(Value::from(0)), bad_at));
+    h.actions.push(command(samples(Value::from(100_000)), None));
+    h.step(2_000_000).unwrap();
+    let refused = refusals(&h);
+    assert_eq!(refused.len(), 6, "{refused:?}");
+    let told: Vec<_> =
+        refused.iter().map(|event| (event.payload["action"].as_u64().unwrap(), event.payload["kind"].as_str().unwrap().to_owned(), event.payload["reason"].as_str().unwrap().to_owned())).collect();
+    let val = "MR-29: RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned();
+    let keyed = "MR-29: RM-12: start_rx takes no param radio.now".to_owned();
+    assert_eq!(
+        &told[..5],
+        &[
+            (1, "command".to_owned(), val.clone()),
+            (2, "command".to_owned(), val.clone()),
+            (3, "command".to_owned(), keyed.clone()),
+            (4, "command".to_owned(), keyed.clone()),
+            (5, "command".to_owned(), val.clone())
+        ],
+        "{told:?}"
+    );
+    assert_eq!((told[5].0, told[5].1.as_str()), (6, "command"), "{told:?}");
+    assert!(told[5].2.starts_with("MR-29: RM-21:") && told[5].2.contains("without radio.rx.samples"), "{told:?}");
+    assert_eq!(rejected_rows(&h).len(), 6, "{:?}", rejected_rows(&h));
+    assert_eq!((rclocks(&h, "mock/rx/s0"), rx_held(&h), rx_rows(&h)), before, "the refusals leave the line, clocks, rows and snapshots unchanged");
+    // X1: on a stopped stream, a bound the line cannot represent is RM-25's refusal, with no snapshot and the line unchanged.
+    h.actions.push(rx_stop());
+    h.step(3_000_000).unwrap();
+    let stopped = (rclocks(&h, "mock/rx/s0"), rx_held(&h), rx_rows(&h));
+    h.actions.push(command(samples(Value::from(i64::MAX)), None));
+    h.step(3_000_000).unwrap();
+    let refused = refusals(&h);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!((refused[0].payload["action"].as_u64(), refused[0].payload["kind"].as_str()), (Some(8), Some("command")), "{refused:?}");
+    assert!(refused[0].payload["reason"].as_str().unwrap().starts_with("RM-25: "), "{:?}", refused[0].payload);
+    assert_eq!(rejected_rows(&h).len(), 7);
+    assert_eq!(rejected_rows(&h)[6].0, "command");
+    assert!(rejected_rows(&h)[6].1.starts_with("RM-25: "), "{:?}", rejected_rows(&h));
+    assert_eq!((rclocks(&h, "mock/rx/s0"), rx_held(&h), rx_rows(&h)), stopped, "X1 leaves the line, clocks, rows and snapshots unchanged");
+    assert_eq!(h.mock.retained().snapshots, 0, "a refused start keeps no snapshot");
+}
+
+#[test]
+fn rx1_mr_a_fault_inside_a_bounded_segment() {
+    let gap = gap_samples();
+    // G1 (RM-17, MR-21): an overrun at 1 ms of A (n = 50 000) skips past the bound (next > cut); the segment still ends at the bound, its clock there, and the tail reports n - k_f.
+    {
+        let env = [("sim.faults", serde_json::json!([{ "at_ns": 26_000_000, "fault": "rx_overflow", "target": "radio" }]))];
+        let mut h = Harness::new("x3xx", &[], &[], &env, Some((BackPressure::DropOldest, 64)));
+        let t0 = 2_000_000_000i64;
+        h.arm_start(t0).unwrap();
+        run_to_due(&mut h, t0 + 10_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(50_000)));
+        h.step(t0 + 10_000_000).unwrap();
+        let _ = received(&h);
+        let origin = t0 + 25_000_000;
+        let bound = origin + 50_000_000;
+        run_to_due(&mut h, t0 + 200_000_000);
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(t0 + 10_000_000)), (origin, Some(bound))], "G1: the clock ends at the bound");
+        let rows = rx_rows(&h);
+        assert_eq!(rows.last().map(|row| row["ended_at"]["ticks"].as_i64()), Some(Some(bound)), "{rows:?}");
+        assert_eq!(fault_rows(&h, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap))], "G1: the fault injected its gap");
+        let record = h.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0")) && record.origin.ticks_in(ROOT).unwrap() == origin).unwrap();
+        assert_eq!(rx_tails(&h), [(TimePoint::new(record.domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 49_000 })], "G1: tail lost = n - k_f");
+        let blocks = received(&h);
+        assert_eq!(blocks.iter().map(|header| i64::from(header.len)).sum::<i64>(), 1_000, "G1: no block after the bound");
+        assert!(blocks.iter().all(|header| header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap() + i64::from(header.len) <= 50_000), "{blocks:?}");
+    }
+    // G2 (RM-20, MR-20; single stream): a fault at exactly the bound's instant finds no running segment: one row, applied false, lost 0, no RX_OVERFLOW, and the bound still ends the clock.
+    {
+        let env = [("sim.faults", serde_json::json!([{ "at_ns": 25_002_000, "fault": "rx_overflow", "target": "radio" }]))];
+        let mut h = Harness::new("x3xx", &[], &[], &env, Some((BackPressure::DropOldest, 64)));
+        let t0 = 2_000_000_000i64;
+        h.arm_start(t0).unwrap();
+        run_to_due(&mut h, t0 + 10_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(2)));
+        h.step(t0 + 10_000_000).unwrap();
+        let _ = received(&h);
+        let origin = t0 + 25_000_000;
+        let bound = origin + 2_000;
+        run_to_due(&mut h, bound + 1_000_000);
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(t0 + 10_000_000)), (origin, Some(bound))], "G2: the bound comes first");
+        let faults = &h.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.faults").unwrap()];
+        assert_eq!(faults.as_array().unwrap().len(), 1, "{faults}");
+        assert_eq!(fault_rows(&h, "rx_overflow"), [(serde_json::json!(false), serde_json::json!(0))], "G2: the fault row is one, applied false, lost 0");
+        assert!(!drain_ring(&h).iter().any(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW), "G2: no RX_OVERFLOW");
+    }
+    // G2 (s1 running): a layout where stream 0's bounded segment ends at the bound and stream 1 runs: the fault at that instant cuts s1.
+    {
+        let env = [("sim.faults", serde_json::json!([{ "at_ns": 25_002_000, "fault": "rx_overflow", "target": "radio" }]))];
+        let mut h = Harness::new_with_options(
+            "x3xx",
+            &[("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(1)))],
+            &[],
+            &env,
+            Some((BackPressure::DropOldest, 64)),
+            ExecutionClass::Simulation,
+            Rational::new(1_000_000_000, 1).unwrap(),
+            1,
+            "rx1",
+        )
+        .unwrap();
+        let t0 = 2_000_000_000i64;
+        h.arm_start(t0).unwrap();
+        run_to_due(&mut h, t0 + 10_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(2)));
+        h.step(t0 + 10_000_000).unwrap();
+        let origin = t0 + 25_000_000;
+        let bound = origin + 2_000;
+        run_to_due(&mut h, bound + 200_000_000);
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(t0 + 10_000_000)), (origin, Some(bound))], "G2 s1: stream 0 ends at its bound");
+        let overflows: Vec<Event> = drain_ring(&h).into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
+        assert_eq!(overflows.len(), 1, "G2 s1: one RX_OVERFLOW: {overflows:?}");
+        assert_eq!(overflows[0].source, ezsdr_kernel::event::EventSource::Node { node: rid("mock/rx/s1") }, "G2 s1: from stream 1");
+        let payload = RxOverflowPayload::from_payload(&overflows[0].payload).unwrap();
+        assert_eq!((payload.cause, payload.lost), (RxOverflowCause::Overrun, u64::try_from(gap).unwrap()), "{payload:?}");
+        assert_eq!(fault_rows(&h, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap))], "G2 s1: the fault cuts stream 1");
+        assert_eq!(rclocks(&h, "mock/rx/s1").len(), 1, "G2 s1: stream 1 is still running");
+        assert_eq!(rclocks(&h, "mock/rx/s1")[0].1, None, "G2 s1: its clock is open");
+    }
+    // G3 (RM-38, MR-19): the last block before the bound is discarded by a Full link; there is one LINK_BACKPRESSURE, no RX_OVERFLOW, no block after the bound, the clock ends at the
+    // bound, and the next segment's first block carries no gap.
+    {
+        let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::Block, 1)));
+        h.arm_start(0).unwrap();
+        run_to_due(&mut h, 1_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(4_000)));
+        h.step(1_000_000).unwrap();
+        let _ = received(&h);
+        let origin = 1_000_000i64;
+        let bound = origin + 4_000_000;
+        run_to_due(&mut h, 3_000_000);
+        h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+        h.step(3_500_000).unwrap();
+        run_to_due(&mut h, 5_500_000);
+        assert_eq!(stat(&h, "rx_link_discarded_samples"), serde_json::json!(2_000), "G3: the discarded last block");
+        let events = drain_ring(&h);
+        assert!(overflows(&events).is_empty(), "G3: no RX_OVERFLOW for a discard");
+        let record = h.clocks.sample_clock_records().into_iter().find(|record| record.stream() == Some(&rid("mock/rx/s0")) && record.origin.ticks_in(ROOT).unwrap() == origin).unwrap();
+        assert_one_backpressure(&events, "mock/rx/s0", TimePoint::new(record.domain, 2_000));
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(0, Some(1_000_000)), (origin, Some(bound))], "G3: the bound ends A's clock");
+        let a_blocks = received(&h);
+        assert_eq!(
+            a_blocks.iter().map(|header| (header.first_sample_time.ticks_in(header.first_sample_time.domain()).unwrap(), header.len)).collect::<Vec<_>>(),
+            [(0, 2_000)],
+            "G3: no block after the discarded one"
+        );
+        run_to_due(&mut h, 7_500_000);
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(0, Some(1_000_000)), (origin, Some(bound)), (bound, None)], "G3: B begins at A's bound");
+        let b_blocks = received(&h);
+        assert_eq!(b_blocks.len(), 1, "{b_blocks:?}");
+        assert_eq!(
+            (b_blocks[0].first_sample_time.ticks_in(b_blocks[0].first_sample_time.domain()).unwrap(), b_blocks[0].flags, b_blocks[0].lost),
+            (0, BlockFlags::NONE, None),
+            "G3: B's first block carries no gap from A's discard"
+        );
+    }
+}
+
+#[test]
+fn rx1_mr_the_run_ends_inside_a_bounded_segment() {
+    // RM-16, RM-25, RM-43, E1-E4: an orderly end cuts at its instant and an abort at the first undelivered sample (both before the bound); an abort after the bound leaves the clock
+    // at instant(n) and adds no stop; a reserved-only B aborted before its origin has no clock and no row.
+    // E1: an orderly end inside A cuts at the first sample at or after the end's instant (2 500), not at the bound (5 000).
+    {
+        let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+        h.arm_start(0).unwrap();
+        run_to_due(&mut h, 1_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(5_000)));
+        h.step(1_000_000).unwrap();
+        let _ = received(&h);
+        run_to_due(&mut h, 3_500_000);
+        h.auth.advance_to(TimePoint::new(ROOT, 3_500_000)).unwrap();
+        h.mock.stop(StopMode::Orderly).unwrap();
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(0, Some(1_000_000)), (1_000_000, Some(3_500_000))], "E1: the end's cut");
+        let rows = rx_rows(&h);
+        assert_eq!(rows.last().map(|row| row["ended_at"]["ticks"].as_i64()), Some(Some(3_500_000)), "E1: {rows:?}");
+        assert_eq!(received(&h).iter().map(|header| i64::from(header.len)).sum::<i64>(), 2_500, "E1: 2 500 samples before the end");
+    }
+    // E2: an abort inside A cuts at the first sample not yet delivered (2 000; clock at 3 ms), not at the bound.
+    {
+        let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+        h.arm_start(0).unwrap();
+        run_to_due(&mut h, 1_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(5_000)));
+        h.step(1_000_000).unwrap();
+        let _ = received(&h);
+        run_to_due(&mut h, 3_500_000);
+        h.auth.advance_to(TimePoint::new(ROOT, 3_500_000)).unwrap();
+        h.mock.stop(StopMode::Abort).unwrap();
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(0, Some(1_000_000)), (1_000_000, Some(3_000_000))], "E2: the abort's cut");
+        assert_eq!(received(&h).iter().map(|header| i64::from(header.len)).sum::<i64>(), 2_000, "E2: the delivered prefix only");
+    }
+    // E3: an abort after the bound's instant finds the segment already settled at the bound: the clock stays instant(n), and the abort adds no rx_stops_applied.
+    {
+        let mut h = Harness::new("x3xx", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+        let t0 = 2_000_000_000i64;
+        h.arm_start(t0).unwrap();
+        run_to_due(&mut h, t0 + 10_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+        h.step(t0 + 10_000_000).unwrap();
+        let origin = t0 + 25_000_000;
+        let bound = origin + 100_000_000;
+        run_to_due(&mut h, bound);
+        assert_eq!(stat(&h, "rx_stops_applied"), serde_json::json!(2), "E3: the Stop's and the bound's");
+        h.auth.advance_to(TimePoint::new(ROOT, bound + 5_000_000)).unwrap();
+        h.mock.stop(StopMode::Abort).unwrap();
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(t0 + 10_000_000)), (origin, Some(bound))], "E3: the bound's clock");
+        assert_eq!(stat(&h, "rx_stops_applied"), serde_json::json!(2), "E3: the abort adds no stop");
+        let rows = rx_rows(&h);
+        assert_eq!(rows.last().map(|row| row["ended_at"]["ticks"].as_i64()), Some(Some(bound)), "E3: {rows:?}");
+    }
+    // E4: B is booked behind A's bound and aborted after the bound, before B's origin (140 ms): B has no clock and no row.
+    {
+        let mut h = Harness::new("x3xx", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+        let t0 = 2_000_000_000i64;
+        h.arm_start(t0).unwrap();
+        run_to_due(&mut h, t0 + 10_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+        h.step(t0 + 10_000_000).unwrap();
+        run_to_due(&mut h, t0 + 30_000_000);
+        h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+        h.step(t0 + 30_000_000).unwrap();
+        let origin = t0 + 25_000_000;
+        let bound = origin + 100_000_000;
+        run_to_due(&mut h, bound);
+        h.auth.advance_to(TimePoint::new(ROOT, bound + 5_000_000)).unwrap();
+        h.mock.stop(StopMode::Abort).unwrap();
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(t0 + 10_000_000)), (origin, Some(bound))], "E4: B has no clock");
+        let rows = rx_rows(&h);
+        assert_eq!(rows.iter().map(|row| row["origin"]["ticks"].as_i64().unwrap()).collect::<Vec<_>>(), [t0, origin], "E4: B has no row: {rows:?}");
+        assert_eq!(rx_held(&h).1, 0, "E4: B is not in the plan");
+    }
+    // E4 (bounded B): the same with B's bound (2 000) below A's undelivered index (100 000): A's index must not become B's cut.
+    {
+        let mut h = Harness::new("x3xx", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+        let t0 = 2_000_000_000i64;
+        h.arm_start(t0).unwrap();
+        run_to_due(&mut h, t0 + 10_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(100_000)));
+        h.step(t0 + 10_000_000).unwrap();
+        run_to_due(&mut h, t0 + 30_000_000);
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(2_000)));
+        h.step(t0 + 30_000_000).unwrap();
+        let bound = t0 + 25_000_000 + 100_000_000;
+        run_to_due(&mut h, bound);
+        h.auth.advance_to(TimePoint::new(ROOT, bound + 5_000_000)).unwrap();
+        h.mock.stop(StopMode::Abort).unwrap();
+        assert_eq!(rx_held(&h).1, 0, "E4 bounded: B is not in the plan");
+        assert_eq!(rx_rows(&h).len(), 2, "E4 bounded: B has no row");
+    }
+    // E4 (unbounded x3xx): a Stop, a start whose origin is past the Stop's cut, and an abort before that origin: the start never began, so the plan keeps nothing of it.
+    {
+        let mut h = Harness::new("x3xx", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+        let t0 = 2_000_000_000i64;
+        h.arm_start(t0).unwrap();
+        run_to_due(&mut h, t0 + 10_000_000);
+        h.actions.push(rx_stop());
+        h.step(t0 + 10_000_000).unwrap();
+        h.actions.push(start_rx_samples("mock/rx/s0", None, None));
+        h.step(t0 + 12_000_000).unwrap();
+        h.auth.advance_to(TimePoint::new(ROOT, t0 + 15_000_000)).unwrap();
+        h.mock.stop(StopMode::Abort).unwrap();
+        assert_eq!(rx_held(&h).1, 0, "E4 unbounded: the unstarted start is not in the plan");
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(t0, Some(t0 + 10_000_000))], "E4 unbounded: no clock for the unstarted start");
+    }
+    // E5 (RM-16, MR-25): at one root tick per sample the last block is due at the bound's own instant, and `stop` delivers what is due by its instant before it stops (`advance(now)`): an abort there
+    // finds the segment settled at the bound with every sample delivered, so the clock and the row end at the bound as after E3, never before samples the Mock published.
+    {
+        let mut h = Harness::new_with_options("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)), ExecutionClass::Simulation, Rational::new(1_000_000, 1).unwrap(), 0, "rx0").unwrap();
+        h.arm_start(0).unwrap();
+        run_to_due(&mut h, 1_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(5_000)));
+        h.step(1_000).unwrap();
+        let _ = received(&h);
+        run_to_due(&mut h, 5_999);
+        assert_eq!(received(&h).iter().map(|header| i64::from(header.len)).sum::<i64>(), 4_000, "E5: the last block is due at the bound's instant");
+        h.auth.advance_to(TimePoint::new(ROOT, 6_000)).unwrap();
+        h.mock.stop(StopMode::Abort).unwrap();
+        assert_eq!(received(&h).iter().map(|header| i64::from(header.len)).sum::<i64>(), 1_000, "E5: what is due at the abort's instant is delivered first");
+        assert_eq!(rclocks(&h, "mock/rx/s0")[1], (1_000, Some(6_000)), "E5: the clock ends at the bound with every sample delivered");
+        let rows = rx_rows(&h);
+        assert_eq!(rows.last().map(|row| row["ended_at"]["ticks"].as_i64()), Some(Some(6_000)), "E5: {rows:?}");
+    }
+}
+
+#[test]
+fn rx1_mr_two_streams_and_two_channels() {
+    // RM-16, RM-29, C2: a bounded two-channel stream ends both channels at sample n. C3: stream 0's bound does not cut stream 1's clock; a device Stop cuts both streams.
+    // C2: channels c0 and c1 in stream 0, bounded at 4 999.
+    {
+        let mut h = Harness::new("ideal", &[("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(0)))], &[], &[], Some((BackPressure::DropOldest, 256)));
+        h.arm_start(0).unwrap();
+        run_to_due(&mut h, 1_000_000);
+        h.actions.push(rx_stop());
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(4_999)));
+        h.step(1_000_000).unwrap();
+        let _ = received(&h);
+        let origin = 1_000_000i64;
+        let bound = origin + 4_999_000;
+        run_to_due(&mut h, bound + 1_000_000);
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(0, Some(1_000_000)), (origin, Some(bound))], "C2");
+        let blocks = received(&h);
+        assert!(blocks.iter().all(|header| header.channels == 2), "C2: both channels in every block");
+        assert_eq!(blocks.iter().map(|header| i64::from(header.len)).sum::<i64>(), 4_999, "C2: the bound's samples");
+        let last = blocks.last().expect("a block");
+        assert_eq!(last.first_sample_time.ticks_in(last.first_sample_time.domain()).unwrap() + i64::from(last.len), 4_999, "C2: both channels end at n");
+    }
+    // C3: stream 0 bounded at 2 000 (bound 3 ms), stream 1 unbounded: stream 0's bound ends only its clock; stream 1 runs on.
+    let two_streams = || {
+        let mut h = Harness::new_with_options(
+            "ideal",
+            &[("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(1)))],
+            &[],
+            &[],
+            Some((BackPressure::DropOldest, 256)),
+            ExecutionClass::Simulation,
+            Rational::new(1_000_000_000, 1).unwrap(),
+            1,
+            "rx1",
+        )
+        .unwrap();
+        h.arm_start(0).unwrap();
+        h
+    };
+    {
+        let mut h = two_streams();
+        run_to_due(&mut h, 1_000_000);
+        h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(2_000)));
+        h.step(1_000_000).unwrap();
+        run_to_due(&mut h, 4_000_000);
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(0, Some(1_000_000)), (1_000_000, Some(3_000_000))], "C3: s0's bound ends s0");
+        assert_eq!(rclocks(&h, "mock/rx/s1"), [(0, None)], "C3: s0's bound does not cut s1's clock");
+    }
+    // C3: a device Stop while s0's bounded segment and s1 both run cuts both.
+    {
+        let mut h = two_streams();
+        run_to_due(&mut h, 1_000_000);
+        h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+        h.actions.push(start_rx_samples("mock/rx/s0", None, Some(5_000)));
+        h.step(1_000_000).unwrap();
+        run_to_due(&mut h, 2_000_000);
+        h.actions.push(Action::Stop { target: Some(tgt("mock")) });
+        h.step(2_000_000).unwrap();
+        assert_eq!(rclocks(&h, "mock/rx/s0"), [(0, Some(1_000_000)), (1_000_000, Some(2_000_000))], "C3: the device Stop cuts s0");
+        assert_eq!(rclocks(&h, "mock/rx/s1"), [(0, Some(2_000_000))], "C3: the device Stop cuts s1");
+    }
 }

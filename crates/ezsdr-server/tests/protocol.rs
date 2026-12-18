@@ -3050,7 +3050,7 @@ fn ea_11_a_start_of_a_streaming_stream_is_refused_in_the_submit_reply_on_both_ki
         assert_eq!(refused.len(), 1, "{name}: {refused:?}");
         let payload = serde_json::from_value::<ezsdr_radio::payloads::CommandRejectedPayload>(refused[0].payload.clone()).unwrap();
         assert_eq!((payload.action, payload.kind.as_str()), (Some(dispatched_of(&entry)[0]), "command"), "{name}");
-        assert!(payload.reason.contains("streaming") && payload.reason.contains("Stop"), "{name}: {}", payload.reason);
+        assert!(payload.reason.contains("without radio.rx.samples") && payload.reason.contains("Stop"), "{name}: {}", payload.reason);
         let (_, none) = submitted(&mut server, rx_stop());
         assert!(none.is_empty(), "{name}: {none:?}");
         let (_, none) = submitted(&mut server, start_rx(None));

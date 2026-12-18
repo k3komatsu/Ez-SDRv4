@@ -128,43 +128,97 @@ fn rm_26_the_timeline_against_uhd_rx() {
     let shown: Option<u64> = std::env::var("EZSDR_TIMELINE_SEED").ok().and_then(|seed| seed.parse().ok());
     let mut failed = Vec::new();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-    for seed in 0..1_000 {
-        let sequence = generator::sequence(seed);
+    // Seed 250 (bounded) is the sequence that found a stale start never begun (RX-1 1d, UR-25): a finite start refused, a start armed in its halt, a `Stop` that moves it earlier.
+    let mut seed_250_refused = false;
+    // The second 300 seeds are the bounded sequences (RX-1): `bounded(seed)` is `sequence(seed)` with some `start_rx`s given `radio.rx.samples`.
+    for run_index in 0..1_300u64 {
+        let (seed, is_bounded) = if run_index < 1_000 { (run_index, false) } else { (run_index - 1_000, true) };
+        let sequence = if is_bounded { generator::bounded(seed) } else { generator::sequence(seed) };
         let extra = extra(seed, &sequence);
         let observed = run(&sequence, &extra);
         let (problems, reach) = compare(&sequence, &extra, &observed);
+        if is_bounded {
+            let (cut, queued, abort, overrun) = bounded_shapes(&sequence, &extra, &observed);
+            for (what, counted) in [
+                ("bounded: a segment ended at its bound", cut),
+                ("bounded: a segment ran after one that ended at its bound", queued),
+                ("bounded: a run with an abort and a segment ended at its bound", abort),
+                ("bounded: an overrun seen on a finite segment's clock", overrun),
+            ] {
+                *seen.entry(what).or_default() += usize::from(counted);
+            }
+        }
+        if is_bounded && seed == 250 {
+            // A refusal, and a start the device was given at a later origin and then again at an earlier one: the cancelled stale start and its begin at the moved origin.
+            let origins: Vec<i64> = observed.calls.iter().filter_map(|(_, call)| call.strip_prefix("rx_start ")?.parse().ok()).collect();
+            seed_250_refused = extra.refuse.is_some() && !observed.refused.is_empty() && origins.iter().enumerate().any(|(i, origin)| origins[..i].iter().any(|earlier| earlier > origin));
+        }
         if shown == Some(seed) {
             eprintln!("seed {seed}: {sequence:?}\n{extra:?}\nobserved {observed:#?}\nproblems {problems:#?}");
         }
-        for (what, counted) in [
-            ("stop before a queued start", observed.dropped > 0),
-            ("refusal", !observed.refused.is_empty()),
-            ("abort", observed.abort),
-            ("orderly stop", extra.stop.is_some_and(|(_, mode)| mode == StopMode::Orderly) && !observed.lost),
-            ("loss", observed.lost),
-            ("fault", observed.blocks.iter().any(|(_, (_, _, flags, _))| *flags != BlockFlags::NONE)),
-            ("booking during a wait", observed.straddled),
-            ("a cut floored at what was delivered", reach.floored),
-            ("a cut inside an overrun's gap", reach.cut_in_gap),
-            ("a block after an overrun's gap", reach.block_after_gap),
-            ("a survivor cleared by a second stop", reach.survivor_cleared),
-            ("block_len 65 536", extra.block == 65_536),
-            ("items pruned", observed.pruned),
-            ("a segment handed back", !observed.handed.is_empty()),
-        ] {
-            *seen.entry(what).or_default() += usize::from(counted);
+        // S20 counts the unbounded sequences only, as the Mock's layer does: the bounded ones have their own counters above.
+        if !is_bounded {
+            for (what, counted) in [
+                ("stop before a queued start", observed.dropped > 0),
+                ("refusal", !observed.refused.is_empty()),
+                ("abort", observed.abort),
+                ("orderly stop", extra.stop.is_some_and(|(_, mode)| mode == StopMode::Orderly) && !observed.lost),
+                ("loss", observed.lost),
+                ("fault", observed.blocks.iter().any(|(_, (_, _, flags, _))| *flags != BlockFlags::NONE)),
+                ("booking during a wait", observed.straddled),
+                ("a cut floored at what was delivered", reach.floored),
+                ("a cut inside an overrun's gap", reach.cut_in_gap),
+                ("a block after an overrun's gap", reach.block_after_gap),
+                ("a survivor cleared by a second stop", reach.survivor_cleared),
+                ("block_len 65 536", extra.block == 65_536),
+                ("items pruned", observed.pruned),
+                ("a segment handed back", !observed.handed.is_empty()),
+            ] {
+                *seen.entry(what).or_default() += usize::from(counted);
+            }
         }
         if !problems.is_empty() {
-            failed.push(format!("seed {seed}, {:?}: {problems:?}", sequence.class));
+            failed.push(format!("seed {seed}{}, {:?}: {problems:?}", if is_bounded { " (bounded)" } else { "" }, sequence.class));
         }
     }
-    eprintln!("layer 3: 1000 sequences; cases {seen:?}");
+    eprintln!("layer 3: 1000 sequences and 300 bounded; cases {seen:?}");
     // S20: the shapes #108 needed are still exercised, so a change that stops producing them cannot pass quietly.
     assert!(seen["a cut inside an overrun's gap"] >= 3, "the rig no longer produces a cut inside an overrun's gap");
     assert!(seen["a block after an overrun's gap"] > 0, "the rig no longer produces a block after an overrun's gap");
     assert!(seen["a survivor cleared by a second stop"] >= 4, "the rig no longer produces a restart that survives a stop");
     assert!(seen["a segment handed back"] > 0, "the rig no longer hands a segment back");
+    for (what, least) in [
+        ("bounded: a segment ended at its bound", 30),
+        ("bounded: a segment ran after one that ended at its bound", 10),
+        ("bounded: a run with an abort and a segment ended at its bound", 3),
+        ("bounded: an overrun seen on a finite segment's clock", 10),
+    ] {
+        assert!(seen[what] >= least, "the bounded sequences no longer show `{what}` in {least} runs: {}", seen[what]);
+    }
+    assert!(seed_250_refused, "bounded seed 250 no longer refuses a configuration and moves a start armed in its halt: the stale-start sequence is not run");
     assert!(failed.is_empty(), "{} sequences differ (EZSDR_TIMELINE_SEED=<seed> shows one), the first: {:#?}", failed.len(), &failed[..failed.len().min(20)]);
+}
+
+/// What a bounded sequence's run shows of the bound (RX-1): a clock that ended at its segment's bound, a clock that began behind one that did, an abort in a run with such a clock, and an
+/// overrun on a finite segment's clock. From the observed clocks and the plan the sequence's items make, not from the oracle.
+fn bounded_shapes(sequence: &Sequence, extra: &Extra, observed: &Observed) -> (bool, bool, bool, bool) {
+    let terms = terms(extra.block);
+    let segments = plan(&terms.stream, &sequence.items(&terms)).unwrap();
+    let ended_at_bound =
+        |segment: &Segment| segment.ends_at_bound() && observed.clocks.iter().any(|(origin, ended)| *origin == segment.origin && *ended == segment.bound.map(|bound| segment.instant(bound).unwrap()));
+    let cut = segments.iter().any(ended_at_bound);
+    let queued = segments.windows(2).any(|pair| ended_at_bound(&pair[0]) && observed.clocks.iter().any(|(origin, _)| *origin == pair[1].origin));
+    // An overrun the sequence schedules inside a finite segment that ran (its origin on a clock), counted when that clock's run showed it: an overrun event or a `RESTARTED` block on that clock.
+    let overrun =
+        sequence.faults.iter().filter(|(_, fault)| *fault == Fault::Overrun).any(|(at, _)| {
+            let f = terms.t0 + terms.ticks(*at);
+            segments.iter().filter(|segment| segment.bound.is_some_and(|bound| segment.origin <= f && f < segment.instant(bound).unwrap())).any(|segment| {
+                observed.clocks.iter().position(|(origin, _)| *origin == segment.origin).is_some_and(|clock| {
+                    observed.overruns.iter().any(|(on, _)| *on == clock) || observed.blocks.iter().any(|(on, (_, _, flags, _))| *on == clock && flags.contains(BlockFlags::RESTARTED))
+                })
+            })
+        });
+    (cut, queued, cut && observed.abort, overrun)
 }
 
 #[test]
@@ -197,7 +251,7 @@ fn n5_the_receive_successor_origin_is_old_rate_call_plus_allowance_plus_lead() {
     let stream = terms(block).stream;
     let cut = T0 + 10 * MS;
     let item = |seq, kind| Item { e: cut, seq, ready: cut, delivered: None, refused: false, kind };
-    let segments = plan(&stream, &[item(1, Kind::Stop), item(2, Kind::Start)]).unwrap();
+    let segments = plan(&stream, &[item(1, Kind::Stop), item(2, Kind::Start { bound: None })]).unwrap();
     assert_eq!(segments[1].origin, cut + block * 200 + stream.allowance + stream.lead);
 }
 
@@ -833,7 +887,7 @@ impl World {
             Ev::Book(item) if self.stopped.is_none_or(|at| item.ready <= at) => {
                 let mut streams = lock(&core.streams);
                 let stream = booked_stream(Dir::Rx);
-                if item.kind == Kind::Start {
+                if matches!(item.kind, Kind::Start { .. }) {
                     // RM-21: the generator's items hold no start the stream refuses as streaming, so the shared decision accepts each one booked. After a
                     // loss the line is over and the oracle takes no command: nothing is decided.
                     let streaming = streams.line(stream).is_some_and(Line::streaming);

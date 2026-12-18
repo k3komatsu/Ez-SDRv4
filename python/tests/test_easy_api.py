@@ -1118,7 +1118,7 @@ class EasyApi(unittest.TestCase):
             # RM-21: the stream is streaming, so a start is refused with the Provider's reason and changes nothing.
             with self.assertRaises(ezsdr.Rejected) as raised:
                 sdr.rx.start()
-            self.assertIn("streaming", str(raised.exception))
+            self.assertIn("without radio.rx.samples", str(raised.exception))
             sdr.rx.stop()
             sdr.sleep(0.1)
             with self.assertRaises(ezsdr.CaptureTimeout):

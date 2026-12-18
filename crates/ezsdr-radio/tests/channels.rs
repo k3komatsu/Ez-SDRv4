@@ -1264,7 +1264,7 @@ fn replay_on() -> (&'static str, Value) {
     ("tx_replay", Value::Scalar(Scalar::Bool(true)))
 }
 
-/// One timekeeper's description with `replay` on (10 GbE) or as given.
+/// One timekeeper's description with `tx_replay` on (10 GbE) or as given.
 fn replay_description(rx: &[&str], tx: &[&str], shared: &[(&str, Value)]) -> Description {
     let mut all = vec![replay_on(), ("link_gbps", ints(&[10]))];
     all.extend(shared.iter().cloned());
@@ -1348,7 +1348,7 @@ fn rm_29_a_replay_description_declares_its_share_and_values() {
 #[test]
 fn rm_29_zero_tx_layouts() {
     let host = description_of(&["0:A:ubx:0"], &[]);
-    // `replay: true` with no transmit channel: no share, no keys, no refusal, a host radio's values.
+    // `tx_replay: true` with no transmit channel: no share, no keys, no refusal, a host radio's values.
     let rx_only = replay_description(&["0:A:ubx:0"], &[], &[]);
     assert_eq!(rx_only.replay, None);
     assert_eq!((rx_only.repeat_max_samples, rx_only.repeat_align_samples), (4_294_967_295, 1));

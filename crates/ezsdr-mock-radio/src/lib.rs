@@ -1035,6 +1035,14 @@ impl MockRadio {
                     }
                 }
             }
+            // RM-16: a running segment whose samples are all at or past its cut (the last block ended there, or an overrun skipped beyond it) still wakes at the cut's instant to settle.
+            if let Some(cut) = cut {
+                if let Some(rx) = self.rx[k].running.as_ref().filter(|rx| !rx.ended && rx.next >= cut) {
+                    if let Some(tick) = time::v_of(rx.origin, rx.ratio, cut) {
+                        wake(tick);
+                    }
+                }
+            }
         }
         for k in 0..self.tx.len() {
             if let (Some(block), Some(clock)) = (self.tx_block(k, None), self.tx_now(k)) {
@@ -1565,7 +1573,17 @@ impl MockRadio {
         // RM-16: under `abort` the receive cut is the first sample not yet delivered; a loss
         // cuts at its instant, having delivered the block in progress (MR-20).
         let abort = mode == StopMode::Abort && cancel_reason != ezsdr_radio::CancelReason::Loss;
-        let delivered: Vec<Option<i64>> = self.rx.iter().map(|stream| stream.running.as_ref().filter(|_| abort).map(|rx| rx.undelivered)).collect();
+        // A segment the Mock never began (queued behind a settled one) is cut at sample 0, as uhd-control's `Streams::book` does (RM-43): `rx_runs` is that predicate.
+        let mut delivered: Vec<Option<i64>> = Vec::with_capacity(self.rx.len());
+        for k in 0..self.rx.len() {
+            delivered.push(if !abort {
+                None
+            } else if self.rx_runs(k, now, seq)? {
+                self.rx[k].running.as_ref().map(|rx| rx.undelivered)
+            } else {
+                Some(0)
+            });
+        }
         for (k, delivered) in delivered.into_iter().enumerate() {
             self.book_rx(k, Item { e: now, seq, ready: now, delivered, refused: false, kind: Kind::End { abort } })?;
         }
@@ -2005,12 +2023,17 @@ impl MockRadio {
                 }
                 Ok(())
             }
-            // RM-12, RM-21: `start_rx` turns the receive stream on at its `at`, or at its
-            // receipt if that is later, never before T0; it is never late. Only a receive
-            // stream's own node, with no params, is that command (MR-29).
+            // RM-12, RM-21, RM-29: `start_rx` turns the receive stream on at its `at`, or at its
+            // receipt if that is later, never before T0 nor before the bound of the segment the
+            // line ends on; it is never late. Only a receive stream's own node is that command;
+            // its params are RM-12's, parsed before its instant is converted.
             Action::Command { verb, params, at, .. } if verb.as_str() == ezsdr_radio::START_RX => {
-                let (Addressed::Stream { direction: Direction::Rx, k }, true) = (self.addressed(node), params.is_empty()) else {
+                let Addressed::Stream { direction: Direction::Rx, k } = self.addressed(node) else {
                     return self.reject_action_at(Some(id), "command", "MR-29: Action `command` is not supported by MockRadio", now);
+                };
+                let bound = match ezsdr_radio::start_rx_samples(&params) {
+                    Ok(bound) => bound,
+                    Err(reason) => return self.reject_action_at(Some(id), "command", &format!("MR-29: {reason}"), now),
                 };
                 let requested = match at.map(|at| time::to_v(self.clocks.as_ref().expect("prepared clocks"), self.root.expect("prepared root"), at.time_point)).transpose() {
                     Ok(requested) => requested,
@@ -2025,7 +2048,7 @@ impl MockRadio {
                 let e = timeline::command_instant(line, requested, now);
                 let seq = self.arrival();
                 // RM-25: a booking the line cannot represent (an instant that overflows) is a refusal with the Action's id, never a failed Run.
-                if let Err(error) = self.book_rx(k, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }) {
+                if let Err(error) = self.book_rx(k, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } }) {
                     return self.reject_action_at(Some(id), "command", &error.message, now);
                 }
                 self.rx[k].snapshots.insert(seq, snapshot);

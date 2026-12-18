@@ -8502,7 +8502,7 @@ fn ur_13_a_rate_read_that_fails_refuses() {
 
 #[test]
 fn ur_26_an_unserved_command_is_refused_under_its_own_action_name() {
-    // UR-26: a Command this Provider does not serve — `start_rx` with a parameter is none —
+    // UR-26: a Command this Provider does not serve — `start_rx` on the device node —
     // is refused, and its `rejected` row and event carry the action's kind `command`.
     let mut direct = Direct::build(FakeConfig::default(), &[], vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::DropOldest)], layout_selector());
     direct.settle(Wall::from_millis(30));
@@ -11605,7 +11605,7 @@ fn ur_26_a_start_booked_ahead_is_not_revised_by_an_earlier_one_and_still_deliver
     let rejected = direct.of("radio.COMMAND_REJECTED");
     assert_eq!(rejected.len(), 1, "{rejected:?}");
     assert_eq!((rejected[0].payload["kind"].as_str(), &rejected[0].payload["action"]), (Some("command"), &serde_json::json!(3)), "the second start, the third Action");
-    assert!(rejection_reason(&rejected).contains("streaming"), "{rejected:?}");
+    assert!(rejection_reason(&rejected).contains("without radio.rx.samples"), "{rejected:?}");
     direct.settle(Wall::from_millis(400));
     assert_eq!(calls(&direct.device, "rx_start 0").len(), 2, "one restart: {:?}", direct.device.calls());
     let rx: Vec<_> = direct.clocks.sample_clock_records().into_iter().filter(|record| record.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).collect();
@@ -16121,7 +16121,7 @@ mod replay_entry {
 
     #[test]
     fn rp2b_e02_a09_the_selector_replay_true_false_and_absent() {
-        // UR-5, UR-13: `replay: true` arms a Replay radio and writes the envelope's `replay` object; `false` and an absent key are the host path with no such object.
+        // UR-5, UR-13: `tx_replay: true` arms a Replay radio and writes the envelope's `replay` object; `false` and an absent key are the host path with no such object.
         let build = |selector: Json| {
             let mut selector = selector;
             selector["args"] = json!([ARGS]);
@@ -16133,7 +16133,7 @@ mod replay_entry {
         for selector in [json!({ "tx_replay": false }), json!({})] {
             assert!(envelope(&build(selector.clone())).get("replay").is_none(), "{selector}");
         }
-        // The text of a key that is not this Module's names that key, not `replay`.
+        // The text of a key that is not this Module's names that key, not `tx_replay`.
         let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "replays": true }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
         assert_eq!(refused, "UR-5: unsupported selector key `replays`");
         let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "tx_replay": 1 }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;

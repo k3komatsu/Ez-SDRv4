@@ -123,7 +123,7 @@ pub enum Refusal {
         /// Its stream.
         stream: u32,
     },
-    /// A `start_rx` for a stream that is streaming: a booked start not yet begun counts, and it is never revised to an earlier origin.
+    /// A `start_rx` for a stream that is streaming: a booked start not yet begun counts, and its effective instant is never revised (its origin follows RM-25 from the line as it is).
     StartWhileStreaming(u32),
     /// A transmit stream that its bookings or a repeat keep busy (see [`Bookings`]).
     TxBusy {
@@ -140,7 +140,7 @@ impl Refusal {
             Refusal::NotStaged => "RM-21: only a channel's frequency, gain or antenna is staged".to_owned(),
             Refusal::NoStream(channel) => format!("RM-21: receive channel {channel} is in no stream, so no start would use the value"),
             Refusal::Streaming { channel, stream } => format!("RM-21: receive channel {channel}'s stream {stream} is streaming; send Stop first, then the value, then start_rx"),
-            Refusal::StartWhileStreaming(stream) => format!("RM-21: stream {stream} is streaming (a booked start counts); send Stop first, then start_rx"),
+            Refusal::StartWhileStreaming(stream) => format!("RM-21: stream {stream} has a start without radio.rx.samples running or booked; send Stop at or after that start's origin, then start_rx"),
             Refusal::TxBusy { until: Until::At(end) } => format!("RM-21: the transmit stream is busy until tick {end}; a value is taken once its last booked burst has ended"),
             Refusal::TxBusy { until: Until::Open } => "RM-21: the transmit stream is repeating; send Stop, then the value once the in-flight window has passed".to_owned(),
         }
@@ -2530,7 +2530,7 @@ impl Staging {
     }
 
     /// RM-21: a `start_rx` of `stream` booked now. Refused when the stream is streaming (its
-    /// line, replayed, ends on: a booked start not yet begun counts), else the configuration its
+    /// line, replayed, ends on a segment with no bound: a booked start not yet begun counts), else the configuration its
     /// segment begins with.
     pub fn start(&self, stream: u32, streaming: bool) -> Result<Arc<BTreeMap<Key, Value>>, Refusal> {
         if streaming { Err(Refusal::StartWhileStreaming(stream)) } else { Ok(self.snapshot()) }

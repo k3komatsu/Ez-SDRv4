@@ -103,8 +103,11 @@ pub enum Kind {
     /// A `Stop` of the stream or its device: receive turns off; transmit ends bursts, not
     /// its clock (RM-16).
     Stop,
-    /// `start_rx`: receive turns on (RM-21).
-    Start,
+    /// `start_rx`: receive turns on (RM-21); a bounded segment ends at sample `bound`.
+    Start {
+        /// The sample the segment it begins is to end at (RM-16, RM-25): `None` for no bound.
+        bound: Option<i64>,
+    },
     /// A device loss or `Provider::stop`: nothing after it takes effect, and the receive
     /// segment ends, under `abort` at the first sample not yet delivered (RM-16).
     End {
@@ -147,9 +150,19 @@ pub struct Segment {
     pub config: Config,
     /// The arrival order of the command that began it; none for the stream's first segment.
     pub by: Option<u64>,
+    /// The sample the `start_rx` that began it bounded it to end at (RM-16, RM-25): kept while
+    /// that bound is in effect, cleared when a `Stop`, `End` or loss cuts the segment before it.
+    pub bound: Option<i64>,
 }
 
 impl Segment {
+    /// Whether this segment ends at its own bound (RM-16, RM-25), not at a `Stop`, `End` or loss.
+    /// On a plan this is the intent: a segment still running is true when it is scheduled to end at
+    /// its bound (UR-17 reads it so); in `made(t)` it has ended by `t`.
+    pub fn ends_at_bound(&self) -> bool {
+        self.bound.is_some() && self.cut == self.bound
+    }
+
     /// The first sample at or after root tick `t`, never before sample 0 (RM-16).
     pub fn sample_at_or_after(&self, t: i64) -> Result<i64, TimeError> {
         let (num, den) = parts(self.config.ratio);
@@ -184,7 +197,7 @@ impl Line {
     pub fn new(stream: Stream) -> Line {
         let start = State::new(&stream);
         let mut line = Line { stream, items: Vec::new(), plan: Vec::new(), start };
-        line.plan = line.replan(&line.items).expect("a plan with no item");
+        line.plan = line.replan(&line.items, None).expect("a plan with no item");
         line
     }
 
@@ -192,7 +205,7 @@ impl Line {
     /// plan that cannot be represented leaves the line as it was.
     pub fn book(&mut self, item: Item) -> Result<i64, TimeError> {
         self.items.push(item);
-        match self.replan(&self.items) {
+        match self.replan(&self.items, None) {
             Ok(plan) => self.plan = plan,
             Err(error) => {
                 self.items.pop();
@@ -208,7 +221,7 @@ impl Line {
         let Some(index) = self.items.iter().position(|item| item.seq == seq) else { return Ok(false) };
         let mut items = self.items.clone();
         items[index].refused = true;
-        self.plan = self.replan(&items)?;
+        self.plan = self.replan(&items, None)?;
         self.items = items;
         Ok(true)
     }
@@ -245,34 +258,52 @@ impl Line {
 
     /// That segment as the items in effect before `(t, seq)` have made it (RM-25): what has
     /// happened by `t`, a fault received with `seq` coming before an item at `t` received later.
+    /// A running bounded segment is shown cut at its bound only when its bound's instant is at
+    /// or before `t` (RM-16).
     pub fn made(&self, origin: i64, config: Config, t: i64, seq: u64) -> Result<Option<Segment>, TimeError> {
         let made: Vec<Item> = self.items.iter().filter(|item| (item.e, item.seq) < (t, seq)).copied().collect();
-        Ok(self.replan(&made)?.into_iter().find(|segment| segment.origin == origin && segment.config == config))
+        Ok(self.replan(&made, Some(t))?.into_iter().find(|segment| segment.origin == origin && segment.config == config))
     }
 
     /// RM-21: the stream is streaming: the line, replayed over every item booked so far in the
-    /// order they take effect, ends on. A booked `start_rx` turns it on at its effective instant,
-    /// and a later-booked `Stop` that takes effect before that instant does not cancel it; a start
-    /// the device refuses leaves it on (RM-25's halt). A stream that holds no channel streams
-    /// nothing, so it is never streaming and takes a start as accepted and carried out by no one.
+    /// order they take effect, ends on a segment with no bound. A booked `start_rx` turns it on
+    /// at its effective instant, and a later-booked `Stop` that takes effect before that instant
+    /// does not cancel it; a start the device refuses leaves it on (RM-25's halt), unless that
+    /// start's segment has a bound. A stream that holds no channel streams nothing, so it is
+    /// never streaming and takes a start as accepted and carried out by no one.
     pub fn streaming(&self) -> bool {
         let mut state = self.start.clone();
         state.replay(&self.stream, &sorted(&self.items)).expect("the plan made these cuts already");
-        state.on && !self.stream.config.channels.is_empty()
+        state.on && !self.stream.config.channels.is_empty() && state.running.as_ref().is_none_or(|segment| segment.bound.is_none())
     }
 
-    fn replan(&self, items: &[Item]) -> Result<Vec<Segment>, TimeError> {
+    /// RM-25, v2-2: the instant the running segment's bound ends the stream, when the line
+    /// ends on with a running segment (a refused one included) that has a bound. A floor on
+    /// a later start fixes only its `e` at booking; `begin` recomputes the origin from RM-25
+    /// on every replan (v2-2').
+    pub fn bound_end(&self) -> Option<i64> {
+        let mut state = self.start.clone();
+        state.replay(&self.stream, &sorted(&self.items)).expect("the plan made these cuts already");
+        let segment = state.running?;
+        let bound = segment.bound?;
+        Some(segment.instant(bound).expect("a booked bound is representable"))
+    }
+
+    fn replan(&self, items: &[Item], horizon: Option<i64>) -> Result<Vec<Segment>, TimeError> {
         let mut state = self.start.clone();
         state.replay(&self.stream, &sorted(items))?;
-        state.finish(&self.stream)
+        state.finish(&self.stream, horizon)
     }
 }
 
 /// When a command received at `now` with the requested instant `at` takes effect on its
 /// stream (RM-25, VH-2): `at`, or `now` when it is absent or past; on receive never before
-/// the stream's start. `line` is the stream's, if it has one.
+/// the stream's start or the end of the bound of the segment the line ends on. `line` is the
+/// stream's, if it has one. The floor is fixed into the item's `e` at booking only; `begin`
+/// recomputes the origin from RM-25 on every replan, so an earlier cut moves it toward `e`,
+/// never before it (v2-2').
 pub fn command_instant(line: Option<&Line>, at: Option<i64>, now: i64) -> i64 {
-    let floor = line.filter(|line| line.stream.direction == Direction::Rx).map_or(i64::MIN, |line| line.stream.origin);
+    let floor = line.filter(|line| line.stream.direction == Direction::Rx).map_or(i64::MIN, |line| line.stream.origin.max(line.bound_end().unwrap_or(i64::MIN)));
     at.unwrap_or(now).max(now).max(floor)
 }
 
@@ -396,7 +427,7 @@ pub fn lattice(t: i64, ratio: Rational) -> Result<i64, TimeError> {
 pub fn plan(stream: &Stream, items: &[Item]) -> Result<Vec<Segment>, TimeError> {
     let mut state = State::new(stream);
     state.replay(stream, &sorted(items))?;
-    state.finish(stream)
+    state.finish(stream, None)
 }
 
 /// The items in the order they take effect.
@@ -431,7 +462,7 @@ struct State {
 impl State {
     fn new(stream: &Stream) -> State {
         let config = stream.config;
-        let running = (!config.channels.is_empty()).then_some(Segment { origin: stream.origin, cut: None, config, by: None });
+        let running = (!config.channels.is_empty()).then_some(Segment { origin: stream.origin, cut: None, config, by: None, bound: None });
         State { out: Vec::new(), running, previous: None, config, on: true, ended: None, over: false, refused_running: false }
     }
 
@@ -445,11 +476,34 @@ impl State {
             if self.ended.is_some_and(|end| item.ready >= end) {
                 continue;
             }
+            if receive {
+                if let Some(mut segment) = self.running.take() {
+                    if let Some(bound) = segment.bound {
+                        let instant = segment.instant(bound)?;
+                        if instant <= item.e {
+                            let refused = std::mem::take(&mut self.refused_running);
+                            segment.cut = Some(bound);
+                            self.previous = Some((instant, segment.config));
+                            self.on = false;
+                            if !refused {
+                                self.out.push(segment);
+                            }
+                        } else {
+                            self.running = Some(segment);
+                        }
+                    } else {
+                        self.running = Some(segment);
+                    }
+                }
+            }
             match item.kind {
                 // RM-16, RM-21: receive ends at its cut, and nothing after it takes effect; on
                 // transmit it ends the bursts, not the clock.
                 Kind::End { abort } if receive => {
+                    // RM-21: a finite segment the end cuts before its bound is off, as its bound would have left it: the Run's end does not make the stream streaming.
+                    let finite = self.running.as_ref().is_some_and(|segment| segment.bound.is_some());
                     self.cut(stream, item, abort)?;
+                    self.on &= !finite;
                     self.over = true;
                 }
                 Kind::End { .. } => self.ended = self.ended.or(Some(item.e)),
@@ -457,27 +511,40 @@ impl State {
                     self.on = false;
                     self.cut(stream, item, false)?;
                 }
-                Kind::Start if receive && !self.on => {
+                Kind::Start { .. } if receive && !self.on => {
                     self.on = true;
                     if !self.config.channels.is_empty() {
                         self.running = Some(self.begin(stream, item, self.config)?);
                         self.refused_running = item.refused;
                     }
                 }
-                Kind::Stop | Kind::Start => {}
+                Kind::Stop | Kind::Start { .. } => {}
             }
         }
         Ok(())
     }
 
-    /// The plan the state stands for, once the items after it are in.
-    fn finish(mut self, stream: &Stream) -> Result<Vec<Segment>, TimeError> {
+    /// The plan the state stands for, once the items after it are in. A running bounded
+    /// segment is shown cut at its bound when `horizon` is absent or its bound's instant is at
+    /// or before `horizon`; otherwise it is still running at that horizon.
+    fn finish(mut self, stream: &Stream, horizon: Option<i64>) -> Result<Vec<Segment>, TimeError> {
         if self.running.zip(self.ended).is_some_and(|(segment, end)| segment.origin >= end) {
             // VH-2: a transmit clock orphaned by a loss or `Provider::stop`.
             self.end_at_origin(stream)?;
         }
-        if !self.refused_running {
-            self.out.extend(self.running);
+        if let Some(mut segment) = self.running.take() {
+            if let Some(bound) = segment.bound {
+                let shown = match horizon {
+                    None => true,
+                    Some(t) => segment.instant(bound)? <= t,
+                };
+                if shown {
+                    segment.cut = Some(bound);
+                }
+            }
+            if !self.refused_running {
+                self.out.push(segment);
+            }
         }
         Ok(self.out)
     }
@@ -494,6 +561,8 @@ impl State {
             (true, Some(delivered)) => delivered.max(0),
             (_, delivered) => segment.sample_at_or_after(item.e)?.max(delivered.unwrap_or(i64::MIN)),
         };
+        debug_assert!(segment.bound.is_none_or(|bound| cut <= bound));
+        segment.bound = None;
         segment.cut = Some(cut);
         let instant = segment.instant(cut)?;
         self.previous = Some((instant, segment.config));
@@ -530,7 +599,15 @@ impl State {
         }
         earliest = earliest.max(ready + lead);
         let (num, _) = parts(config.ratio);
-        Ok(Segment { origin: narrow(ceil_div(earliest, num) * num)?, cut: None, config, by: Some(item.seq) })
+        let bound = match item.kind {
+            Kind::Start { bound } => bound,
+            _ => None,
+        };
+        let segment = Segment { origin: narrow(ceil_div(earliest, num) * num)?, cut: None, config, by: Some(item.seq), bound };
+        if let Some(bound) = bound {
+            segment.instant(bound)?;
+        }
+        Ok(segment)
     }
 }
 

@@ -606,8 +606,8 @@
   "id": "U23",
   "name": "e2 not on the new lattice",
   "file": "crates/ezsdr-radio/src/timeline.rs",
-  "old": "Ok(Segment { origin: narrow(ceil_div(earliest, num) * num)?,",
-  "new": "Ok(Segment { origin: narrow(ceil_div(earliest, num) * num + 1)?,",
+  "old": "let segment = Segment { origin: narrow(ceil_div(earliest, num) * num)?,",
+  "new": "let segment = Segment { origin: narrow(ceil_div(earliest, num) * num + 1)?,",
   "crate": "ezsdr-radio",
   "test_bin": "timeline",
   "filter": "rm_26_the_timeline_cases"
@@ -1435,8 +1435,8 @@
   "id": "V06",
   "name": "the cold origin at e again",
   "file": "crates/ezsdr-radio/src/timeline.rs",
-  "old": "Ok(Segment { origin: narrow(ceil_div(earliest, num) * num)?,",
-  "new": "Ok(Segment { origin: narrow(earliest)?,",
+  "old": "let segment = Segment { origin: narrow(ceil_div(earliest, num) * num)?,",
+  "new": "let segment = Segment { origin: narrow(earliest)?,",
   "crate": "ezsdr-radio",
   "test_bin": "timeline",
   "filter": "rm_26_the_timeline_cases"

@@ -47,6 +47,8 @@ enum LayoutOp {
     StartRx {
         stream: u32,
         at: Option<i64>,
+        /// `radio.rx.samples`: the finite segment's bound (RX-1).
+        samples: Option<i64>,
     },
     /// A receive value of stream 0's channel 0 (RM-21).
     Set {
@@ -90,9 +92,9 @@ fn layout_sequence(sequence: &Sequence) -> LayoutSequence {
                         layout_ops.push(LayoutOp::Stop { device: false, stream: Some(stream) });
                     }
                 }
-                Op::StartRx { at } => {
+                Op::StartRx { at, samples } => {
                     for stream in 0..2 {
-                        layout_ops.push(LayoutOp::StartRx { stream, at });
+                        layout_ops.push(LayoutOp::StartRx { stream, at, samples });
                     }
                 }
                 Op::Set { leaf, v } => layout_ops.push(LayoutOp::Set { leaf, v }),
@@ -105,8 +107,10 @@ fn layout_sequence(sequence: &Sequence) -> LayoutSequence {
     LayoutSequence { class: sequence.class, rounds, faults: sequence.faults.clone(), source }
 }
 
-fn layout_schedule(profile: &str, sequence: &LayoutSequence) -> Vec<Entry> {
+/// Stream 0's `start_rx` takes its effective instant from the generator's reference model, which floors it at the end of a bound (RM-25, v2-2); stream 1 holds no channel, so nothing floors it.
+fn layout_schedule(profile: &str, sequence: &LayoutSequence, generated: &Sequence) -> Vec<Entry> {
     let terms = terms(profile, Direction::Rx, Channels::first(0));
+    let modelled = generated.schedule(&terms_of_stream_0(profile));
     let mut entries: Vec<_> = sequence
         .faults
         .iter()
@@ -120,6 +124,7 @@ fn layout_schedule(profile: &str, sequence: &LayoutSequence) -> Vec<Entry> {
     for (index, (round, op)) in sequence.ops().enumerate() {
         let receipt = terms.t0 + terms.ticks(round);
         let e = match op {
+            LayoutOp::StartRx { stream: 0, .. } => modelled.iter().find(|entry| entry.event == Event::Op(sequence.source[index])).expect("every generated op is scheduled").e,
             LayoutOp::StartRx { at: Some(ns), .. } => receipt + terms.ticks(*ns),
             _ => receipt,
         };
@@ -203,6 +208,11 @@ fn restart_gap(profile: &str) -> i64 {
     if profile == "ideal" { 0 } else { 144_996_000 }
 }
 
+/// Stream 0 holds receive channel 0 (the layout's first member), so the reference model books and floors its receive segments.
+fn terms_of_stream_0(profile: &str) -> Terms {
+    terms(profile, Direction::Rx, Channels::first(1))
+}
+
 fn line_key(direction: Direction, stream: u32) -> StreamKey {
     (direction, stream)
 }
@@ -229,12 +239,25 @@ fn rm_26_the_timeline_against_mockradio() {
     let shown: Option<u64> = std::env::var("EZSDR_TIMELINE_SEED").ok().and_then(|seed| seed.parse().ok());
     let mut summary: BTreeMap<(&str, Class), (usize, Divergences)> = BTreeMap::new();
     let mut failed = Vec::new();
-    for seed in 0..1_000 {
+    // The second 300 seeds are the bounded sequences (RX-1): `start_rx` with `radio.rx.samples` on the Mock itself.
+    let mut bounded_seen = [0usize; 3];
+    for run_index in 0..1_300u64 {
+        let (seed, is_bounded) = if run_index < 1_000 { (run_index, false) } else { (run_index - 1_000, true) };
         let profile = if seed % 2 == 0 { "ideal" } else { "x3xx" };
-        let generated = generator::sequence(seed);
+        let generated = if is_bounded { generator::bounded(seed) } else { generator::sequence(seed) };
         let sequence = layout_sequence(&generated);
         let observed = run(profile, &sequence);
-        let expected = expect(profile, &sequence, &generated, observed.initial);
+        let (expected, shapes) = expect(profile, &sequence, &generated, observed.initial);
+        if is_bounded {
+            // Test plan §6.1: every origin and cut of the bounded sequence's plan falls before the rig's horizon, so a bound is never cut short by it.
+            let rx_terms = terms_of_stream_0(profile);
+            for segment in ezsdr_radio::timeline::plan(&rx_terms.stream, &generated.items(&rx_terms)).unwrap() {
+                assert!(segment.origin < HORIZON && segment.cut.is_none_or(|cut| segment.instant(cut).unwrap() < HORIZON), "seed {seed}: {segment:?} reaches the horizon");
+            }
+            bounded_seen[0] += usize::from(shapes.ended_at_bound);
+            bounded_seen[1] += usize::from(shapes.queued);
+            bounded_seen[2] += usize::from(shapes.fault_inside);
+        }
         let diverged = observed.diverged(&expected);
         if shown == Some(seed) {
             eprintln!("seed {seed}, {profile}: {sequence:?}");
@@ -243,7 +266,10 @@ fn rm_26_the_timeline_against_mockradio() {
         let printed = |field: &&str| divergent(profile, sequence.class).contains(field);
         let gated: Vec<_> = diverged.iter().filter(|field| !printed(field)).collect();
         if !gated.is_empty() {
-            failed.push(format!("seed {seed}, {profile}, {:?}: {gated:?}", sequence.class));
+            failed.push(format!("seed {seed}{}, {profile}, {:?}: {gated:?}", if is_bounded { " (bounded)" } else { "" }, sequence.class));
+        }
+        if is_bounded {
+            continue;
         }
         let (count, fields) = summary.entry((profile, sequence.class)).or_default();
         *count += 1;
@@ -256,6 +282,12 @@ fn rm_26_the_timeline_against_mockradio() {
     for ((profile, class), (count, fields)) in &summary {
         let equal: Vec<_> = divergent(profile, *class).iter().filter(|field| !fields.contains_key(*field)).collect();
         eprintln!("layer 1, {profile}, {class:?}: {count} sequences; printed {fields:?}; listed but equal {equal:?}");
+    }
+    eprintln!("layer 1, bounded: ended at its bound, a segment after one that ended at its bound, a fault inside a finite segment: {bounded_seen:?}");
+    for (count, least, what) in
+        [(bounded_seen[0], 30, "a segment ended at its bound"), (bounded_seen[1], 10, "a segment after one that ended at its bound"), (bounded_seen[2], 10, "a fault inside a finite segment")]
+    {
+        assert!(count >= least, "the bounded sequences no longer show {what} in {least} runs: {count}");
     }
     assert!(failed.is_empty(), "{} sequences differ (EZSDR_TIMELINE_SEED=<seed> shows one), the first: {:#?}", failed.len(), &failed[..failed.len().min(20)]);
 }
@@ -291,22 +323,22 @@ fn book_operation(lines: &mut Lines, entry: &Entry, op: LayoutOp) {
         }
         LayoutOp::Stop { device: false, stream: Some(stream) } => book(lines, line_key(Direction::Rx, stream), entry, Kind::Stop),
         LayoutOp::Stop { device: false, stream: None } => unreachable!(),
-        LayoutOp::StartRx { stream, .. } => book(lines, line_key(Direction::Rx, stream), entry, Kind::Start),
+        LayoutOp::StartRx { stream, samples, .. } => book(lines, line_key(Direction::Rx, stream), entry, Kind::Start { bound: samples }),
         // A value changes no line: staging is not the timeline (RM-21).
         LayoutOp::Set { .. } => {}
     }
 }
 
 /// The timeline's account of each layout stream, with applied rows, refusals, blocks and faults.
-fn expect(profile: &str, sequence: &LayoutSequence, generated: &Sequence, initial: (f64, f64)) -> Record {
-    let schedule = layout_schedule(profile, sequence);
+fn expect(profile: &str, sequence: &LayoutSequence, generated: &Sequence, initial: (f64, f64)) -> (Record, Shapes) {
+    let schedule = layout_schedule(profile, sequence, generated);
     let mut lines = initial_lines(profile);
     let mut record = Record::default();
     let mut fault_rows = Vec::new();
     let loss_at = schedule.iter().find(|entry| matches!(entry.event, Event::Fault(index) if sequence.faults[index].1 == Fault::Loss)).map(|entry| entry.e);
 
     // RM-21 as the generator's oracle reads it: a `Set` or a `start_rx` while streaming is refused, a start takes the values staged before it.
-    let rx_terms = terms(profile, Direction::Rx, Channels::first(0));
+    let rx_terms = terms_of_stream_0(profile);
     let receipts = generated.schedule(&rx_terms);
     let staged: Staged = generated.staged(&rx_terms, |index| receipts.iter().find(|e| e.event == Event::Op(index)).is_some_and(|e| loss_at.is_none_or(|loss| e.receipt < loss)));
 
@@ -392,6 +424,15 @@ fn expect(profile: &str, sequence: &LayoutSequence, generated: &Sequence, initia
         let segments: Vec<_> = lines.line(line_key(Direction::Tx, stream)).unwrap().plan.iter().filter(|segment| !segment.config.channels.is_empty()).copied().collect();
         record.tx_clocks.extend(clocks(stream, &segments));
     }
+    // What the sequence shows of the bound (RX-1), for the coverage asserts: stream 0's segments only, as it holds the channel.
+    let plan0 = &lines.line(line_key(Direction::Rx, 0)).unwrap().plan;
+    let shapes = Shapes {
+        ended_at_bound: plan0.iter().any(|s| s.ends_at_bound() && record.rx_clocks.iter().any(|(stream, origin, _)| *stream == 0 && *origin == s.origin)),
+        queued: plan0.windows(2).any(|pair| pair[0].ends_at_bound() && record.rx_clocks.iter().any(|(stream, origin, _)| *stream == 0 && *origin == pair[1].origin)),
+        fault_inside: fault_rows.iter().any(|(_, _, kind, applied, selected, active)| {
+            *kind != Fault::Loss && *applied && *selected == Some(0) && active.iter().any(|(stream, by)| *stream == 0 && plan0.iter().any(|s| s.by == *by && s.bound.is_some()))
+        }),
+    };
     record.faults = fault_rows
         .into_iter()
         .map(|(_, seq, kind, applied, _, _)| {
@@ -399,7 +440,18 @@ fn expect(profile: &str, sequence: &LayoutSequence, generated: &Sequence, initia
             (name(kind).to_owned(), applied, lost)
         })
         .collect();
-    record
+    (record, shapes)
+}
+
+/// What a bounded sequence shows of the bound, in the timeline's account.
+#[derive(Default)]
+struct Shapes {
+    /// A segment ended at its bound and ran.
+    ended_at_bound: bool,
+    /// A segment follows one that ended at its bound and ran.
+    queued: bool,
+    /// A fault hit a finite segment before its bound.
+    fault_inside: bool,
 }
 
 /// MR-12's blocks of one receive segment up to the horizon, cut by its faults as MR-20,
@@ -590,10 +642,10 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
                 LayoutOp::Stop { device: true, .. } => Action::Stop { target: Some(tgt("mock")) },
                 LayoutOp::Stop { device: false, stream: Some(stream) } => Action::Stop { target: Some(tgt(&format!("mock/rx/s{stream}"))) },
                 LayoutOp::Stop { device: false, stream: None } => unreachable!(),
-                LayoutOp::StartRx { stream, at } => Action::Command {
+                LayoutOp::StartRx { stream, at, samples } => Action::Command {
                     target: tgt(&format!("mock/rx/s{stream}")),
                     verb: Ident::parse("start_rx").unwrap(),
-                    params: BTreeMap::new(),
+                    params: samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default(),
                     at: at.map(|ns| ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(ROOT, T0 + round + ns))),
                 },
                 LayoutOp::Set { leaf, v } => Action::UpdateParameter {

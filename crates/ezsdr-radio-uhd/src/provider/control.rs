@@ -528,9 +528,13 @@ impl Control {
             // RM-12, RM-21: `start_rx` turns the receive stream on at its `at`, or at its booking
             // if that is later; it is never late. A stream the layout holds no channel for is
             // accepted and carries out nothing, as MockRadio's does (D14).
-            Action::Command { verb, params, at, .. } if verb.as_str() == ezsdr_radio::START_RX && params.is_empty() => {
-                let Addressed::Stream { direction: Direction::Rx, k } = addressed else {
-                    return self.core.command_rejected(Some(id), "command", "UR-26: not supported by this Provider");
+            // Another target, with or without params, is an unserved command (below).
+            Action::Command { verb, params, at, .. } if verb.as_str() == ezsdr_radio::START_RX && matches!(addressed, Addressed::Stream { direction: Direction::Rx, .. }) => {
+                let Addressed::Stream { k, .. } = addressed else { unreachable!("the guard names a receive stream") };
+                // RM-12: the params are parsed before the instant is converted, so a bad `at` with a bad `samples` names RM-12.
+                let bound = match ezsdr_radio::start_rx_samples(&params) {
+                    Ok(bound) => bound,
+                    Err(reason) => return self.core.command_rejected(Some(id), "command", &format!("UR-26: {reason}")),
                 };
                 let requested = match self.ceil_root(at) {
                     Ok(requested) => requested,
@@ -551,7 +555,7 @@ impl Control {
                 let (seq, now) = (streams.next_seq(), self.core.now());
                 let e = timeline::command_instant(streams.line(stream), requested, now);
                 // The configuration is kept only for a start the line booked (#145): none for an unlinked stream or an instant that overflows.
-                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start }, Some(id)) {
+                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {
                     streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));
                 }
                 self.core.release_streams(streams);
@@ -1184,7 +1188,7 @@ mod tests {
         let streams = lock(&core.streams);
         let line = streams.line(key).unwrap();
         assert_eq!(line.items.len(), before.len() + 1, "the start is one item");
-        assert!(line.items.iter().any(|item| item.seq == 2 && item.kind == Kind::Start), "{:?}", line.items);
+        assert!(line.items.iter().any(|item| item.seq == 2 && matches!(item.kind, Kind::Start { .. })), "{:?}", line.items);
         assert_eq!(streams.stream(key).configs.keys().copied().collect::<Vec<_>>(), [2], "and one configuration");
         assert!(line.plan.iter().all(|segment| segment.by != Some(2)), "the start makes no segment");
         drop(streams);
@@ -1899,7 +1903,7 @@ mod tests {
         ));
         let taken = crate::provider::test_support::taken_locks();
         assert_eq!(taken.iter().filter(|address| **address == streams).count(), 1, "an accepted start_rx took the line lock {taken:?}");
-        let start = lock(&core.streams).line(booked_stream(Dir::Rx)).unwrap().items.iter().find(|item| matches!(item.kind, Kind::Start)).map(|item| item.e);
+        let start = lock(&core.streams).line(booked_stream(Dir::Rx)).unwrap().items.iter().find(|item| matches!(item.kind, Kind::Start { .. })).map(|item| item.e);
         assert_eq!(start, Some(instant), "start_rx ignored its requested instant");
     }
 
@@ -2106,10 +2110,14 @@ mod tests {
     }
 
     fn book_start(control: &mut Control, core: &Core, id: u64, at: Option<i64>) {
+        book_start_with(control, core, id, at, BTreeMap::new());
+    }
+
+    fn book_start_with(control: &mut Control, core: &Core, id: u64, at: Option<i64>, params: BTreeMap<ezsdr_kernel::spec::Key, Value>) {
         let action = Action::Command {
             target: crate::provider::test_support::target_of(&core.rx_id),
             verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(),
-            params: BTreeMap::new(),
+            params,
             at: at.map(|ticks| AbsoluteDeadline::new(core.at(ticks))),
         };
         control.book(Dispatched::new(ActionId(id), action, Some(core.rx_id.clone())));
@@ -2123,7 +2131,7 @@ mod tests {
     fn snapshots(core: &Core) -> Vec<f64> {
         let streams = lock(&core.streams);
         let stream = stream_key(Dir::Rx, 0);
-        let seqs: Vec<u64> = streams.line(stream).unwrap().items.iter().filter(|item| item.kind == Kind::Start).map(|item| item.seq).collect();
+        let seqs: Vec<u64> = streams.line(stream).unwrap().items.iter().filter(|item| matches!(item.kind, Kind::Start { .. })).map(|item| item.seq).collect();
         let name = key("radio.rx.c0.frequency_hz");
         seqs.iter()
             .map(|seq| match streams.stream(stream).configs[seq].base.get(&name) {
@@ -2181,6 +2189,84 @@ mod tests {
     }
 
     #[test]
+    fn rx1_ur_26_start_rx_takes_radio_rx_samples() {
+        // RM-12, RM-21, RM-25: `start_rx` takes `radio.rx.samples` (an Int of at least 1) as the bound of the segment it begins; another param, a bad value, or a start of a streaming stream is
+        // refused naming the Action, with the line unchanged; a bound the line cannot represent is RM-25's refusal; a start while a bounded segment runs is accepted behind its bound.
+        let (core, mut control, _device, events, _guard) = staging_rig();
+        let samples = |value: Value| BTreeMap::from([(ezsdr_kernel::spec::Key::parse(ezsdr_radio::RX_SAMPLES).unwrap(), value)]);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let items = |core: &Core| lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().items.clone();
+        let reasons = |events: &Arc<ezsdr_kernel::event::EventCollector>| {
+            events_of(events, kinds::COMMAND_REJECTED)
+                .into_iter()
+                .map(|event| (event.payload["action"].clone(), event.payload["kind"].clone(), event.payload["reason"].as_str().unwrap().to_owned()))
+                .collect::<Vec<_>>()
+        };
+        // S5d: the Run's own segment has no bound, so it is streaming: refused with RM-21, the line unchanged.
+        book_start_with(&mut control, &core, 1, None, samples(Value::from(100_000)));
+        let told = reasons(&events);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].2.starts_with("UR-26: RM-21:"), "{told:?}");
+        assert!(items(&core).is_empty() && snapshots(&core).is_empty());
+        book_stop(&mut control, &core, 2);
+        let line = items(&core).len();
+        // The refusals: each names its Action, kind `command`, RM-12's words; none changes the line.
+        let radio_now = ezsdr_kernel::spec::Key::parse("radio.now").unwrap();
+        let unknown = BTreeMap::from([(radio_now.clone(), Value::from(1))]);
+        let mixed = BTreeMap::from([(radio_now, Value::from(1)), (ezsdr_kernel::spec::Key::parse(ezsdr_radio::RX_SAMPLES).unwrap(), Value::from(0))]);
+        let nowhere = Some(AbsoluteDeadline::new(TimePoint::new(ClockDomainId::local(12_345), 0)));
+        book_start_with(&mut control, &core, 3, None, samples(Value::from(0)));
+        book_start_with(&mut control, &core, 4, None, unknown);
+        book_start_with(&mut control, &core, 5, None, mixed.clone());
+        // X2: a bad instant with a bad bound names the params first.
+        let mut bad = Vec::new();
+        control.book(Dispatched::new(
+            ActionId(6),
+            Action::Command {
+                target: crate::provider::test_support::target_of(&core.rx_id),
+                verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(),
+                params: samples(Value::from(0)),
+                at: nowhere,
+            },
+            Some(core.rx_id.clone()),
+        ));
+        bad.extend(reasons(&events));
+        let want = [
+            (3, "UR-26: RM-12: start_rx radio.rx.samples must be an Int of at least 1"),
+            (4, "UR-26: RM-12: start_rx takes no param radio.now"),
+            (5, "UR-26: RM-12: start_rx takes no param radio.now"),
+            (6, "UR-26: RM-12: start_rx radio.rx.samples must be an Int of at least 1"),
+        ];
+        assert_eq!(
+            bad.iter().map(|(action, kind, reason)| (action.as_u64().unwrap(), kind.as_str().unwrap(), reason.as_str())).collect::<Vec<_>>(),
+            want.map(|(id, reason)| (id, "command", reason)),
+            "{bad:?}"
+        );
+        assert_eq!(items(&core).len(), line, "a refused start leaves the line unchanged");
+        assert!(snapshots(&core).is_empty());
+        // X1: a bound the line cannot represent is RM-25's refusal, with no snapshot.
+        book_start_with(&mut control, &core, 7, None, samples(Value::from(i64::MAX)));
+        let told = reasons(&events);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!((told[0].0.clone(), told[0].1.as_str().unwrap(), told[0].2.starts_with("RM-25:")), (serde_json::json!(7), "command", true), "{told:?}");
+        assert_eq!(items(&core).len(), line);
+        assert!(snapshots(&core).is_empty());
+        assert!(lock(&core.streams).stream(stream_key(Dir::Rx, 0)).configs.is_empty(), "a start the line did not book keeps no configuration");
+        // S17: the bound is the item's; the snapshot is kept.
+        book_start_with(&mut control, &core, 8, None, samples(Value::from(4_999)));
+        assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty());
+        let a = items(&core).into_iter().find(|item| matches!(item.kind, Kind::Start { .. })).expect("the start");
+        assert_eq!(a.kind, Kind::Start { bound: Some(4_999) });
+        assert_eq!(snapshots(&core).len(), 1);
+        // S5: a start while the bounded segment runs is accepted and floored at its bound.
+        let bound_end = lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().bound_end().expect("a bounded segment is last");
+        book_start(&mut control, &core, 9, Some(core.now()));
+        assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty(), "a start behind a bounded segment is accepted");
+        let b = items(&core).into_iter().filter(|item| matches!(item.kind, Kind::Start { .. })).nth(1).expect("the second start");
+        assert_eq!((b.kind, b.e), (Kind::Start { bound: None }, bound_end.max(ms(0))));
+    }
+
+    #[test]
     fn ur_26_a_value_after_a_booked_start_is_refused_even_before_its_instant() {
         let (core, mut control, _device, events, _guard) = staging_rig();
         let ms = |n: i64| core.ticks(n * 1_000_000);
@@ -2218,7 +2304,7 @@ mod tests {
     #[test]
     fn ur_26_a_start_of_a_streaming_stream_is_refused_with_the_start_s_id_and_leaves_the_line_unchanged() {
         // RM-21: the Run begins streaming, so a first `start_rx` is refused, naming the Action with kind `command`; after a `Stop` a start booked ahead
-        // (+1 s) counts as streaming too, so a second one at +200 ms is refused and the line keeps the first (never revised to an earlier origin).
+        // (+1 s) counts as streaming too, so a second one at +200 ms is refused and the line keeps the first (its instant is never revised).
         let (core, mut control, _device, events, _guard) = staging_rig();
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book_start(&mut control, &core, 5, None);
@@ -2226,7 +2312,7 @@ mod tests {
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert_eq!((refused[0].payload["kind"].as_str(), &refused[0].payload["action"]), (Some("command"), &serde_json::json!(5)));
         let reason = refused[0].payload["reason"].as_str().unwrap();
-        assert!(reason.starts_with("UR-26: RM-21:") && reason.contains("streaming") && reason.contains("Stop"), "{reason}");
+        assert!(reason.starts_with("UR-26: RM-21:") && reason.contains("without radio.rx.samples") && reason.contains("Stop"), "{reason}");
         assert!(snapshots(&core).is_empty() && lock(&core.streams).stream(stream_key(Dir::Rx, 0)).configs.is_empty(), "a refused start leaves no snapshot");
         book_stop(&mut control, &core, 6);
         book_start(&mut control, &core, 7, Some(ms(1_000)));
@@ -2234,7 +2320,7 @@ mod tests {
         let refused = events_of(&events, kinds::COMMAND_REJECTED);
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert_eq!(refused[0].payload["action"], 8);
-        let starts: Vec<u64> = lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().items.iter().filter(|item| item.kind == Kind::Start).map(|item| item.seq).collect();
+        let starts: Vec<u64> = lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().items.iter().filter(|item| matches!(item.kind, Kind::Start { .. })).map(|item| item.seq).collect();
         assert_eq!(starts.len(), 1, "the line holds the first start alone");
         let plan = plan_of(&core, Dir::Rx);
         assert_eq!(plan.iter().filter_map(|planned| planned.segment.by).collect::<Vec<_>>(), starts, "only the first start is in the plan");
@@ -2253,7 +2339,7 @@ mod tests {
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert_eq!((refused[0].payload["kind"].as_str(), &refused[0].payload["action"]), (Some("command"), &serde_json::json!(2)));
         assert!(refused[0].payload["reason"].as_str().unwrap().starts_with("RM-25:"));
-        assert_eq!(lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().items.iter().filter(|item| item.kind == Kind::Start).count(), 0);
+        assert_eq!(lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().items.iter().filter(|item| matches!(item.kind, Kind::Start { .. })).count(), 0);
         assert!(lock(&core.streams).stream(stream_key(Dir::Rx, 0)).configs.is_empty(), "a start the line refused keeps no configuration");
     }
 

@@ -129,6 +129,8 @@ pub(crate) struct Rx {
     stream: Option<Stream>,
     /// The earliest origin of a planned segment not yet begun.
     from: i64,
+    /// `from` before the running stream's `begin` moved it: restored when the plan no longer holds that stream's start (UR-25).
+    from_before: i64,
     pool: HostPool,
     /// The sc16 view's blocks come from this pool (RM-2); it is filled only when that view has a link.
     pool16: HostPool,
@@ -177,23 +179,8 @@ impl Rx {
         }
         let host = core.device.host();
         let now = host.now();
-        Rx {
-            from: stream.as_ref().map_or(i64::MIN, |stream| stream.clock.origin + 1),
-            stream,
-            core,
-            k,
-            cmds,
-            pool,
-            pool16,
-            host,
-            started: Instant::now(),
-            last_samples: now,
-            stall,
-            first: true,
-            stall_at: None,
-            last_stop: None,
-            successor: false,
-        }
+        let from = stream.as_ref().map_or(i64::MIN, |stream| stream.clock.origin + 1);
+        Rx { from, from_before: from, stream, core, k, cmds, pool, pool16, host, started: Instant::now(), last_samples: now, stall, first: true, stall_at: None, last_stop: None, successor: false }
     }
 
     /// Carries out every command that has arrived, and follows the plan.
@@ -392,6 +379,10 @@ impl Rx {
             // RM-17, UR-18: the reports no block carried are one tail event, up to the end cut.
             self.emit_tail(&stream, end);
             let mut streams = lock(&self.core.streams);
+            // UR-25: a start the plan no longer holds at its origin (a Stop moved it earlier, RM-25) ended here, not begun for good: the cursor goes back so the plan's start begins.
+            if streams.line(key).and_then(|line| line.segment(stream.clock.origin, stream.config)).is_none() {
+                self.from = self.from_before;
+            }
             if let (None, Some(end)) = (&stream.handle, end) {
                 if let Err(error) = self.core.clocks.end(stream.clock.domain, self.core.at(end)) {
                     self.core.reject_note(json!({ "clock_not_ended": error.to_string() }));
@@ -442,6 +433,11 @@ impl Rx {
                 // the next, and the cursor stands.
                 return false;
             }
+            // UR-26: once the Run's end is booked (`Provider::stop`, a loss) no segment begins, whatever the plan still holds: a bounded segment never started whose bound the end found past stays in the plan for its row, and a
+            // `Shutdown` still on its way does not make it startable. Decided under the lock that picks the segment.
+            if streams.ended {
+                return false;
+            }
             let next = streams.planned(key).into_iter().find(|planned| planned.segment.origin >= self.from);
             // UR-17, #145: uhd-rx holds no segment, so what it has finished with leaves the line: the items before `now`, but not past the start of the segment uhd-rx may still
             // refuse (its item takes effect at or after the boundary, so a refusal finds it). The Run's first segment has no command: nothing is pruned before it begins.
@@ -468,7 +464,6 @@ impl Rx {
                 return true;
             }
         }
-        self.from = origin.saturating_add(1);
         let channels = next.set();
         let segment = SegmentKey { by: next.segment.by, origin };
         let mut chain = self.core.rx_chain[self.k].lock();
@@ -506,6 +501,9 @@ impl Rx {
         let declared = self.core.clocks.declare_sample_clock(stream, self.core.root, next.segment.config.ratio).map_err(|e| e.to_string());
         match declared {
             Ok(handle) => {
+                // The cursor moves only for a segment that begins: a refused begin (a start or a clock the device or the id space refuses) leaves it as the configure's refusal does (`refuse_segment`).
+                self.from_before = self.from;
+                self.from = origin.saturating_add(1);
                 let clock = Clock { domain: handle.id(), origin, n: next.n() };
                 self.pool = HostPool::new(self.core.block_len * channels.count().max(1) as usize * 8);
                 self.pool16 = HostPool::new(self.core.block_len * channels.count().max(1) as usize * RxView::Sc16.bytes_per_sample() as usize);
@@ -560,7 +558,12 @@ impl Rx {
         let Some(stream) = self.stream.as_ref() else { return block };
         let chain = self.core.rx_chain[self.k].lock();
         let Some(cut) = chain.cut() else { return block };
-        let left = stream.clock.at_or_after(cut) - stream.read;
+        // After a missed start the device streams from the restart's sample, not from the first one still unread (UR-17): what is left to the cut counts from there.
+        let from = match chain.device() {
+            RxDevice::Armed { at } => stream.read.max(stream.clock.at_or_after(at)),
+            _ => stream.read,
+        };
+        let left = stream.clock.at_or_after(cut) - from;
         left.clamp(1, block as i64) as usize
     }
 
@@ -586,12 +589,34 @@ impl Rx {
             self.timeout(now);
             return;
         }
-        if matches!(&result, RxRecv::LateCommand) && self.core.rx_chain[self.k].lock().cut().is_some() {
-            let cut = self.core.rx_chain[self.k].lock().cut().expect("the cut was checked");
-            self.core.timing(json!({ "what": "rx_stop_late", "cut": cut, "at": now }));
-            self.core.rx_chain[self.k].lock().request_end_now();
-            self.try_end();
-            return;
+        // UR-17: a late command with a cut pending is a stop that came late, unless the cut is the segment's own bound and no Run end is booked: then the start is missed, and the instant of the bound is `own_bound`.
+        let mut own_bound = None;
+        if matches!(&result, RxRecv::LateCommand) {
+            let (cut, bound_at) = {
+                // The chain lock first, then streams, as `follow` takes them.
+                let chain = &mut *self.core.rx_chain[self.k].lock();
+                match self.stream.as_ref() {
+                    Some(stream) => {
+                        let streams = lock(&self.core.streams);
+                        refresh_intent(chain, &streams, stream_key(Dir::Rx, self.k), stream);
+                        let segment = streams.line(stream_key(Dir::Rx, self.k)).and_then(|line| line.segment(stream.clock.origin, stream.config));
+                        let bound_at = segment
+                            .filter(|segment| segment.ends_at_bound() && streams.stop.is_none() && !streams.ended)
+                            .and_then(|segment| segment.bound.map(|bound| segment.instant(bound).expect("a booked bound is representable")));
+                        (chain.cut(), bound_at)
+                    }
+                    None => (chain.cut(), None),
+                }
+            };
+            match (cut, bound_at) {
+                (Some(cut), None) => {
+                    self.core.timing(json!({ "what": "rx_stop_late", "cut": cut, "at": now }));
+                    self.core.rx_chain[self.k].lock().request_end_now();
+                    self.try_end();
+                    return;
+                }
+                _ => own_bound = bound_at,
+            }
         }
         let Some(stream) = self.stream.as_mut() else { return };
         // UR-18: a device report that reaches a successor before its origin is the previous stream's: counted, noted, not attached.
@@ -628,7 +653,11 @@ impl Rx {
                     Err(error) => return self.core.command_rejected(None, "start", &format!("UR-17: {error}")),
                 };
                 let payload = serde_json::to_value(LateCommandPayload { key: None, requested: self.core.at(stream.start), applied: self.core.at(restart) }).expect("a payload");
-                stream.report(Pending::MissedStart);
+                // UR-17: a restart at or past the segment's own bound would deliver nothing: no command, the segment ends at its bound.
+                let past_bound = own_bound.filter(|bound| restart >= *bound);
+                if past_bound.is_none() {
+                    stream.report(Pending::MissedStart);
+                }
                 self.core.emit_at(
                     &self.core.stream_node(Dir::Rx, self.k),
                     kinds::LATE_COMMAND,
@@ -636,6 +665,12 @@ impl Rx {
                     payload,
                     self.core.event_time(stream.handle.is_none().then_some(stream.clock.domain), self.core.now()),
                 );
+                if let Some(bound) = past_bound {
+                    self.core.timing(json!({ "what": "rx_stop_late", "cut": bound, "at": now }));
+                    self.core.rx_chain[self.k].lock().request_end_now();
+                    self.try_end();
+                    return;
+                }
                 self.core.timing(json!({ "what": "rx_restart", "requested": stream.start, "at": restart }));
                 let result = {
                     let mut chain = self.core.rx_chain[self.k].lock();
@@ -1021,7 +1056,7 @@ mod tests {
             streams.stream_mut(key).configs.insert(by, Arc::new(ColdConfig::new(BTreeMap::new())));
         }
         let mut line = streams.line(key).expect("the receive line").clone();
-        line.plan = segments.iter().map(|&(origin, cut, by)| Segment { origin, cut, config, by }).collect();
+        line.plan = segments.iter().map(|&(origin, cut, by)| Segment { origin, cut, config, by, bound: None }).collect();
         streams.lines.insert(key, line);
     }
 
@@ -1065,7 +1100,7 @@ mod tests {
         let (key, id) = (stream_key(Dir::Rx, 0), ezsdr_kernel::event::ActionId(id));
         let mut streams = lock(&core.streams);
         streams.stream_mut(key).configs.insert(seq, Arc::new(ColdConfig::of(core.description.defaults(), id)));
-        assert!(streams.book(core, key, Item { e, seq, ready: 0, delivered: None, refused: false, kind: Kind::Start }, Some(id)));
+        assert!(streams.book(core, key, Item { e, seq, ready: 0, delivered: None, refused: false, kind: Kind::Start { bound: None } }, Some(id)));
     }
 
     /// The refusals told so far: each `COMMAND_REJECTED`'s Action and reason.
@@ -1427,7 +1462,7 @@ mod tests {
             vec![false],
             super::super::control::Start { t0: 0, rx: vec![Some((Channels::first(1), 200)); core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] },
         );
-        let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None };
+        let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None, bound: None };
         let (mut rx, _) = rx_with_plan(&core, &[segment]);
 
         let (entered, at_probe) = std::sync::mpsc::channel();
@@ -2819,7 +2854,7 @@ mod tests {
                 }),
             );
             book(&core, 0, 1, Kind::Stop);
-            book(&core, origin, 2, Kind::Start);
+            book(&core, origin, 2, Kind::Start { bound: None });
             let (to_rx, cmds) = std::sync::mpsc::channel();
             let mut rx = Rx::new(core.clone(), 0, cmds, None, None);
             let (reached, release) = holder.arm();
@@ -3054,7 +3089,7 @@ mod tests {
         {
             let mut streams = lock(&core.streams);
             let mut line = Line::new(ezsdr_radio::timeline::Stream { direction: Direction::Rx, origin: 0, config, lead: 0, call: 0, allowance: 0 });
-            line.plan = vec![Segment { origin: 0, cut: Some(5_000), config, by: None }, Segment { origin: clock.instant(5_000), cut: None, config, by: Some(1) }];
+            line.plan = vec![Segment { origin: 0, cut: Some(5_000), config, by: None, bound: None }, Segment { origin: clock.instant(5_000), cut: None, config, by: Some(1), bound: None }];
             streams.lines.insert(stream_key(Dir::Rx, 1), line);
             streams.stream_mut(stream_key(Dir::Rx, 1)).configs.insert(1, Arc::new(ColdConfig::new(BTreeMap::new())));
         }
@@ -4090,7 +4125,7 @@ mod tests {
         let (mut rx, clock) = rx(&core, 1);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(10), 1, Kind::Stop);
-        book(&core, ms(11), 2, Kind::Start);
+        book(&core, ms(11), 2, Kind::Start { bound: None });
         rx.poll();
         rx.receive(samples(clock.instant(0), 9_000));
         time.advance_to(core.at(ms(12))).unwrap();
@@ -4249,7 +4284,7 @@ mod tests {
         assert!(!device.calls().iter().any(|call| call.starts_with("rx_stop")), "{:?}", device.calls());
 
         book(&core, ms(10), 1, Kind::Stop);
-        book(&core, ms(10), 2, Kind::Start);
+        book(&core, ms(10), 2, Kind::Start { bound: None });
         rx.poll();
         let origin = lock(&core.streams).planned(stream_key(Dir::Rx, 0))[1].segment.origin;
         assert_eq!(origin, ms(10) + 400_000 + core.ticks(3_000_000) + core.ticks(10_000_000), "the successor's origin: the cut, one 2 000-sample call, the allowance and the lead");
@@ -4462,7 +4497,7 @@ mod tests {
                 rx(&core, 1).0
             } else {
                 let _ = rx_setup(&core, 1);
-                rx_with_plan(&core, &[Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(512, 1).unwrap() }, by: None }]).0
+                rx_with_plan(&core, &[Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(512, 1).unwrap() }, by: None, bound: None }]).0
             };
             assert_eq!(rx.recv_timeout(), expected, "block {block_len}, ratio {ratio}, packet {packet:?}");
             // The value reaches `rx_recv`: a silent fake returns at once and records the wait.
@@ -4659,7 +4694,7 @@ mod tests {
         }));
         let (core, _time, _events) = super::super::test_support::rig_on(device.clone(), vec![link()], 2_000);
         let _ = rx_setup(&core, 1);
-        let (mut rx, _) = rx_with_plan(&core, &[Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(96, 1).unwrap() }, by: None }]);
+        let (mut rx, _) = rx_with_plan(&core, &[Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(96, 1).unwrap() }, by: None, bound: None }]);
         assert_eq!(rx.recv_timeout(), Wall::from_nanos(4_039_584));
         rx.host = crate::host::HostClock::manual();
         rx.turn();
@@ -4721,7 +4756,7 @@ mod tests {
                 hook_time.advance_to(hook_core.at(e)).unwrap();
                 hook_host.advance_for_test(Wall::from_millis(1));
                 book(&hook_core, e, 1, Kind::Stop);
-                book(&hook_core, e, 2, Kind::Start);
+                book(&hook_core, e, 2, Kind::Start { bound: None });
                 hook_time.advance_to(hook_core.at(t_call + hook_core.ticks(timeout.as_nanos() as i64))).unwrap();
                 hook_host.advance_for_test(timeout - Wall::from_millis(1));
                 RxRecv::Timeout
@@ -4845,7 +4880,7 @@ mod tests {
             spy.script_rx_recv(move |timeout| {
                 advance_both(&hook_core, &hook_time, &hook_host, e);
                 book(&hook_core, e, 1, Kind::Stop);
-                book(&hook_core, e, 2, Kind::Start);
+                book(&hook_core, e, 2, Kind::Start { bound: None });
                 if packet_at - t0 > hook_core.ticks(timeout.as_nanos() as i64) {
                     advance_both(&hook_core, &hook_time, &hook_host, t0 + hook_core.ticks(timeout.as_nanos() as i64));
                     return RxRecv::Timeout;
@@ -5009,7 +5044,7 @@ mod tests {
                 if i == 3 {
                     let e = hook_core.now() + hook_core.ticks(1_000_000);
                     book(&hook_core, e, 1, Kind::Stop);
-                    book(&hook_core, e, 2, Kind::Start);
+                    book(&hook_core, e, 2, Kind::Start { bound: None });
                 }
                 samples(first, 2_000)
             });
@@ -5184,8 +5219,8 @@ mod tests {
         let ms = |n: i64| core.ticks(n * 1_000_000);
         let opens = || device.calls().iter().filter(|c| c.starts_with("rx_open ")).count();
         book(&core, ms(20), 2, Kind::Stop);
-        book(&core, ms(40), 3, Kind::Start);
-        book(&core, ms(60), 4, Kind::Start);
+        book(&core, ms(40), 3, Kind::Start { bound: None });
+        book(&core, ms(60), 4, Kind::Start { bound: None });
         assert!(rx.begin());
         assert!(rx.stream.is_none(), "the failed open begins no stream");
         assert_eq!(opens(), 1, "{:?}", device.calls());
@@ -5208,12 +5243,12 @@ mod tests {
         assert!(rx.stream.is_none(), "the first segment is stopped before its successor is configured");
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(20), 2, Kind::Stop);
-        book(&core, ms(40), 3, Kind::Start);
+        book(&core, ms(40), 3, Kind::Start { bound: None });
         assert!(rx.begin(), "the partly applied configure is reported");
         assert!(lock(&core.streams).stream(stream_key(Dir::Rx, 0)).configured.is_none());
         // The halted stream is stopped and started again.
         book(&core, ms(100), 4, Kind::Stop);
-        book(&core, ms(110), 5, Kind::Start);
+        book(&core, ms(110), 5, Kind::Start { bound: None });
         assert!(rx.begin());
         let calls = inner.calls();
         assert_eq!(calls.iter().filter(|call| call.starts_with("rx_open")).count(), 1, "{calls:?}");
@@ -5234,11 +5269,11 @@ mod tests {
         assert!(rx.stream.is_none(), "the first segment is stopped before its successor is configured");
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(20), 2, Kind::Stop);
-        book(&core, ms(40), 3, Kind::Start);
+        book(&core, ms(40), 3, Kind::Start { bound: None });
         assert!(rx.begin(), "the failed configure is reported");
         // The halted stream is stopped and started again.
         book(&core, ms(100), 4, Kind::Stop);
-        book(&core, ms(110), 5, Kind::Start);
+        book(&core, ms(110), 5, Kind::Start { bound: None });
         assert!(rx.begin());
         let calls = device.calls();
         assert_eq!(calls.iter().filter(|call| call.starts_with("rx_open")).count(), 1, "the initial open is reused: {calls:?}");
@@ -5256,7 +5291,7 @@ mod tests {
         let (mut rx, _) = rx(&core, 1);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(10), 1, Kind::Stop);
-        book(&core, ms(15), 2, Kind::Start);
+        book(&core, ms(15), 2, Kind::Start { bound: None });
         assert_eq!(
             lock(&core.streams).planned(stream_key(Dir::Rx, 0)).iter().map(|p| (p.segment.origin, p.segment.by)).collect::<Vec<_>>(),
             [(0, None), (ms(15) + core.ticks(ezsdr_radio::x3xx::timing().rx_start_lead_ns), Some(2))]
@@ -5272,7 +5307,7 @@ mod tests {
         assert!(lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().items.iter().any(|item| item.seq == 2 && item.refused));
         // The owner learns of the refusal, stops the halted stream and starts it again.
         book(&core, ms(90), 3, Kind::Stop);
-        book(&core, ms(95), 4, Kind::Start);
+        book(&core, ms(95), 4, Kind::Start { bound: None });
         let resumed = ms(95) + core.ticks(ezsdr_radio::x3xx::timing().rx_start_lead_ns);
         assert!(rx.begin());
         let starts: Vec<_> = device.calls().into_iter().filter(|c| c.starts_with("rx_start ")).collect();
@@ -5290,6 +5325,402 @@ mod tests {
     }
 
     #[test]
+    fn rx1_ur_25_a_start_armed_during_a_halt_begins_at_its_moved_origin() {
+        // UR-25, RM-25 (v2-2'): a refused finite A halts the stream to its bound (125 ms); B, booked at 40 ms, is armed at once for 140 ms. A Stop at 50 ms ends the halt at 50 ms: B's origin moves
+        // to its floor, 125 ms (the lead is not counted again). uhd-rx cancels the stale start and begins B again there: one rx_start at each origin, the clock and the segment row at 125 ms.
+        let refuse = crate::device::FakeFault::WrongRate { claimed: 1e6, applied: 1e6 - 1_000.0, nth: 0 };
+        let (core, device, _, _) = super::super::test_support::rig_with(crate::device::FakeConfig { faults: vec![refuse], ..Default::default() }, vec![link()]);
+        let (mut rx, _) = rx(&core, 1);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let key = stream_key(Dir::Rx, 0);
+        let book_with_id = |e: i64, seq: u64, id: u64, bound: Option<i64>| {
+            let id = ezsdr_kernel::event::ActionId(id);
+            let mut streams = lock(&core.streams);
+            streams.stream_mut(key).configs.insert(seq, Arc::new(ColdConfig::of(core.description.defaults(), id)));
+            assert!(streams.book(&core, key, Item { e, seq, ready: 0, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)));
+        };
+        book(&core, ms(10), 1, Kind::Stop);
+        book_with_id(ms(15), 2, 2, Some(100_000));
+        rx.poll();
+        rx.receive(samples(0, 10_000));
+        assert!(rx.begin(), "A's configuration is refused");
+        assert!(lock(&core.streams).line(key).unwrap().items.iter().any(|item| item.seq == 2 && item.refused));
+        book_with_id(ms(125), 3, 3, None); // e: the end of A's halt (its bound), where `command_instant` puts a start booked at 40 ms
+        let armed = lock(&core.streams).planned(key).last().map(|planned| planned.segment.origin).unwrap();
+        assert_eq!(armed, ms(140));
+        assert!(rx.begin());
+        assert_eq!(rx.stream.as_ref().map(|stream| stream.clock.origin), Some(armed));
+        book(&core, ms(50), 4, Kind::Stop);
+        let moved = lock(&core.streams).planned(key).last().map(|planned| planned.segment.origin).unwrap();
+        assert_eq!(moved, ms(125), "the halt ends earlier, B's floor stands");
+        rx.poll();
+        assert!(rx.stream.is_none(), "the stale start is cancelled");
+        assert!(rx.begin());
+        assert_eq!(rx.stream.as_ref().map(|stream| stream.clock.origin), Some(moved), "B begins at its moved origin");
+        assert_eq!(rx_starts(&device), ["rx_start 0 0".to_owned(), format!("rx_start 0 {armed}"), format!("rx_start 0 {moved}")]);
+        rx.receive(samples(moved, 2_000)); // the SampleClock registers with its first block
+        assert_eq!(clocks(&core).last().map(|clock| clock.0), Some(moved));
+        lock(&core.streams).record(&core);
+        assert_eq!(segment_rows_of(&core).into_iter().map(|(_, sequence)| sequence).filter(|sequence| *sequence == json!(3)).count(), 1);
+    }
+
+    // ------------------------------------------------- RX-1 1b: a segment's own bound (UR-17, UR-25, UR-26)
+
+    type BoundedRig = (Rx, Arc<Core>, Arc<crate::device::FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<ezsdr_kernel::event::EventCollector>, Arc<dyn ezsdr_kernel::stream::DataLink>);
+
+    /// The 25 ms rig of `ur_25_a_refused_segment_is_booked_by_uhd_rx`: a Stop at 10 ms, a `start_rx` at 15 ms (bound `bound`; origin 25 ms), T0's 10 000 samples delivered, `begin` made.
+    fn bounded_rig(bound: Option<i64>, begin: bool) -> BoundedRig {
+        bounded_rig_on(link(), bound, begin)
+    }
+
+    fn bounded_rig_on(link: Arc<dyn ezsdr_kernel::stream::DataLink>, bound: Option<i64>, begin: bool) -> BoundedRig {
+        let (core, device, time, events) = super::super::test_support::rig_with_links(vec![link.clone()]);
+        let (mut rx, _) = rx(&core, 1);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        book(&core, ms(10), 1, Kind::Stop);
+        book(&core, ms(15), 2, Kind::Start { bound });
+        rx.poll();
+        rx.receive(samples(0, 10_000));
+        assert!(rx.stream.is_none());
+        if begin {
+            assert!(rx.begin());
+            assert_eq!(rx.stream.as_ref().map(|stream| stream.clock.origin), Some(ms(25)), "the start's origin: 15 ms + 10 ms lead");
+            rx.poll();
+        }
+        while link.receive().is_some() {}
+        (rx, core, device, time, events, link)
+    }
+
+    fn late_of(events: &[ezsdr_kernel::event::Event]) -> Vec<LateCommandPayload> {
+        of_kind(events, kinds::LATE_COMMAND).iter().map(|event| serde_json::from_value(event.payload.clone()).unwrap()).collect()
+    }
+
+    fn timing_rows(core: &Core, what: &str) -> Vec<serde_json::Value> {
+        lock(&core.rec).timing.iter().filter(|row| row["what"] == what).cloned().collect()
+    }
+
+    fn rx_starts(device: &crate::device::FakeDevice) -> Vec<String> {
+        device.calls().into_iter().filter(|call| call.starts_with("rx_start ")).collect()
+    }
+
+    #[test]
+    fn rx1_ur_17_a_bounded_segment_delivers_to_an_odd_cut() {
+        // UR-17, RM-16: a segment bounded at sample 4 999 delivers 4 999 samples and no more, over two reads, and its clock ends at the bound's instant.
+        let (mut rx, core, device, _time, _events, link) = bounded_rig(Some(4_999), true);
+        let clock = rx.stream.as_ref().unwrap().clock;
+        assert_eq!(core.rx_chain[0].lock().cut(), Some(clock.instant(4_999)), "the bound is the chain's cut");
+        rx.receive(samples(clock.instant(0), 4_000));
+        assert_eq!(rx.recv_len(), 999, "the next read asks for no more than the bound");
+        rx.receive(samples(clock.instant(4_000), 1_000));
+        let blocks = received(&link);
+        assert_eq!(blocks.iter().map(|(_, _, len)| i64::from(*len)).sum::<i64>(), 4_999, "{blocks:?}");
+        assert!(blocks.iter().all(|(_, first, len)| *first + i64::from(*len) <= 4_999), "{blocks:?}");
+        assert_eq!(clocks(&core)[1], (clock.origin, Some(clock.instant(4_999))));
+        assert_eq!(device.calls().iter().filter(|call| call.starts_with("rx_stop")).count(), 2, "T0's stop and this segment's, neither with a time: {:?}", device.calls());
+        assert_eq!(lock(&core.rec).stats["rx_stops_applied"], 2);
+    }
+
+    #[test]
+    fn rx1_ur_17_a_late_bounded_start_restarts_and_keeps_its_bound() {
+        // UR-17, S17b: a bound of 20 001 samples is at 45.001 ms; a start missed at 26 ms restarts at 36 ms (lead 10 ms) and keeps its bound. A restart at the sample before the bound
+        // is still made (now 35.000 ms, restart 45.000 ms, one sample); a restart at the bound's instant or later makes none (now 35.001 ms and 35.002 ms).
+        for (now, restarts) in [(26_000_000i64, true), (35_000_000, true), (35_001_000, false), (35_002_000, false)] {
+            let (mut rx, core, device, time, events, link) = bounded_rig(Some(20_001), true);
+            let clock = rx.stream.as_ref().unwrap().clock;
+            let (origin, bound_at) = (clock.origin, clock.instant(20_001));
+            assert_eq!(core.rx_chain[0].lock().cut(), Some(bound_at), "{now}: the bound is the chain's cut before the late command");
+            let now = core.ticks(now);
+            time.advance_to(core.at(now)).unwrap();
+            let lead = core.ticks(ezsdr_radio::timeline::start_lead_ns(&core.description.timing));
+            let restart = ezsdr_radio::timeline::lattice(now + lead, Rational::new(200, 1).unwrap()).unwrap();
+            assert!(origin < restart, "{now}");
+            assert_eq!(restart < bound_at, restarts, "{now}: the case is on its side of the bound");
+            rx.receive(RxRecv::LateCommand);
+            let late = late_of(&drained(&events));
+            assert_eq!(late.len(), 1, "{now}: {late:?}");
+            if restarts {
+                // The next request asks for what is left to the bound from the restart's sample (20 001 - 20 000 = 1 at the last), never for a block from sample 0.
+                let first = (restart - origin) / 200;
+                assert_eq!(rx.recv_len() as i64, (20_001 - first).min(core.block_len as i64), "{now}: the request after the restart");
+            }
+            assert_eq!((late[0].requested.ticks_in(core.root).unwrap(), late[0].applied.ticks_in(core.root).unwrap()), (origin, restart), "{now}");
+            if !restarts {
+                assert_eq!(rx_starts(&device), ["rx_start 0 0".to_owned(), format!("rx_start 0 {origin}")], "{now}: no restart");
+                assert_eq!(timing_rows(&core, "rx_stop_late").len(), 1, "{now}");
+                continue;
+            }
+            assert_eq!(rx_starts(&device), ["rx_start 0 0".to_owned(), format!("rx_start 0 {origin}"), format!("rx_start 0 {restart}")], "{now}");
+            assert_eq!((timing_rows(&core, "rx_restart").len(), timing_rows(&core, "rx_stop_late").len()), (1, 0), "{now}");
+            let first = (restart - origin) / 200;
+            rx.receive(samples(restart, 1));
+            assert_eq!(delivered(&*link), [(clock.domain, first, 1, BlockFlags::GAP_BEFORE, Some(first as u64))], "{now}: the first block after the restart");
+            if first == 20_000 {
+                assert!(rx.stream.is_none(), "{now}: the one sample before the bound is the segment's last: it ends");
+            }
+            let planned = lock(&core.streams).planned(stream_key(Dir::Rx, 0));
+            assert_eq!(planned.last().map(|planned| (planned.segment.origin, planned.segment.cut)), Some((origin, Some(20_001))), "{now}: the bound is kept");
+        }
+    }
+
+    #[test]
+    fn rx1_ur_17_a_late_bounded_start_past_its_bound_makes_no_restart() {
+        // UR-17, S17c: a bound of 2 samples (25.002 ms) a start is missed at 26 ms: no restart, no block, no overflow; the stop is late at the bound, its row is the segment's.
+        let (mut rx, core, device, time, events, link) = bounded_rig(Some(2), true);
+        let clock = rx.stream.as_ref().unwrap().clock;
+        time.advance_to(core.at(core.ticks(26_000_000))).unwrap();
+        rx.receive(RxRecv::LateCommand);
+        let restart = ezsdr_radio::timeline::lattice(core.ticks(26_000_000) + core.ticks(10_000_000), Rational::new(200, 1).unwrap()).unwrap();
+        let told = drained(&events);
+        let late = late_of(&told);
+        assert_eq!(late.len(), 1);
+        assert_eq!((late[0].requested.ticks_in(core.root).unwrap(), late[0].applied.ticks_in(core.root).unwrap()), (clock.origin, restart));
+        assert_eq!(rx_starts(&device), ["rx_start 0 0".to_owned(), format!("rx_start 0 {}", clock.origin)], "no restart");
+        assert!(link.receive().is_none() && of_kind(&told, kinds::RX_OVERFLOW).is_empty(), "no block, no overflow");
+        let stops = timing_rows(&core, "rx_stop_late");
+        assert_eq!(stops.len(), 1, "{stops:?}");
+        assert_eq!(stops[0]["cut"].as_i64(), Some(clock.instant(2)));
+        assert_eq!(lock(&core.rec).stats["rx_stops_late"], 1);
+        assert_eq!(clocks(&core).len(), 1, "the segment's clock was never registered: {:?}", clocks(&core));
+        assert!(rx.stream.is_none(), "the stream ended");
+        lock(&core.streams).record(&core);
+        let rows = lock(&core.rec).segments.to_vec();
+        assert_eq!(rows.last().map(|row| (row["origin"]["ticks"].as_i64(), row["ended_at"]["ticks"].as_i64())), Some((Some(clock.origin), Some(clock.instant(2)))), "{rows:?}");
+    }
+
+    #[test]
+    fn rx1_ur_17_a_pending_end_makes_a_late_bounded_start_stop_late() {
+        // UR-17, S17d: a late command with a cut pending is a stop that came late unless the cut is the segment's own bound and no end of the Run is booked.
+        // (a) a Stop booked while the owner read (its cut is read at the late command), (b) a Stop that rounds to the bound's sample is not the bound, (c) a Stop at the bound's instant is
+        // not earlier (the bound is, S17c), (d) the Run's end booked at or past the bound, (e) at 25.5 ms, before it; (a') an unbounded segment with a Stop booked while the owner read.
+        for case in ["a", "b", "c", "d", "e", "a'"] {
+            let bound = match case {
+                "a" | "e" => Some(20_001),
+                "a'" => None,
+                _ => Some(2),
+            };
+            let (mut rx, core, device, time, events, _link) = bounded_rig(bound, true);
+            let clock = rx.stream.as_ref().unwrap().clock;
+            let ms = |n: i64| core.ticks(n * 1_000_000);
+            let stop_at = |e: i64| book(&core, e, 3, Kind::Stop);
+            let end_at = |at: i64| {
+                let mut streams = lock(&core.streams);
+                streams.stop = Some((at, StopMode::Orderly));
+                streams.end(&core, at, false, false);
+                core.release_streams(streams);
+            };
+            let late_cut = match case {
+                "a" => {
+                    stop_at(ms(25) + ms(1) / 2);
+                    clock.instant(500)
+                }
+                "a'" => {
+                    stop_at(ms(30));
+                    clock.instant(5_000)
+                }
+                "b" => {
+                    stop_at(clock.origin + 300);
+                    clock.instant(2)
+                }
+                "c" => {
+                    stop_at(clock.instant(2));
+                    clock.instant(2)
+                }
+                "d" => {
+                    end_at(clock.origin + ms(1));
+                    clock.instant(2)
+                }
+                _ => {
+                    end_at(ms(25) + ms(1) / 2);
+                    clock.instant(500)
+                }
+            };
+            time.advance_to(core.at(ms(26))).unwrap();
+            let segment = lock(&core.streams).line(stream_key(Dir::Rx, 0)).unwrap().segment(clock.origin, rx.stream.as_ref().unwrap().config).expect("the segment");
+            assert_eq!(segment.ends_at_bound(), matches!(case, "c" | "d"), "{case}: {segment:?}");
+            rx.receive(RxRecv::LateCommand);
+            if case == "c" {
+                assert_eq!(late_of(&drained(&events)).len(), 1, "c: the bound came first: a missed start");
+                assert_eq!(rx_starts(&device).len(), 2, "c: no restart");
+                continue;
+            }
+            assert!(late_of(&drained(&events)).is_empty(), "{case}: a stop that came late is no missed start");
+            assert_eq!(rx_starts(&device).len(), 2, "{case}: no restart");
+            let stops = timing_rows(&core, "rx_stop_late");
+            assert_eq!(stops.len(), 1, "{case}: {stops:?}");
+            assert_eq!(stops[0]["cut"].as_i64(), Some(late_cut), "{case}: the cut read after the refresh");
+            assert_eq!(lock(&core.rec).stats["rx_stops_late"], 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn rx1_ur_26_an_abort_cuts_an_unstarted_bounded_segment_at_sample_0() {
+        // RM-16, RM-43, UR-26 (E4): a bounded segment uhd-rx never started whose origin an abort finds past, before its bound, is cut at sample 0: no plan entry, no row. (b) An abort past
+        // the bound's instant leaves it: its row stays, its bound is its end, and no clock is registered.
+        // The abort's instant is in ticks from the origin (25 ms): 5 ms is before `instant(20 001)`; `instant(2)` is 400 ticks, so an abort at 399 ticks is before the bound (cut 0, no row), one at 400 is
+        // exactly the bound's instant: the bound comes first (RM-16), the cut is the bound, the row stays, no clock; and 5 ms is past it.
+        for (bound, abort_from_origin, kept) in [(20_001, 1_000_000, false), (2, 399, false), (2, 400, true), (2, 1_000_000, true)] {
+            let (_rx, core, _device, time, _events, _link) = bounded_rig(Some(bound), false);
+            let key = stream_key(Dir::Rx, 0);
+            let ms = |n: i64| core.ticks(n * 1_000_000);
+            let origin = ms(25);
+            let cut_of = || lock(&core.streams).planned(key).last().map(|planned| (planned.segment.origin, planned.segment.cut));
+            assert_eq!(cut_of(), Some((origin, Some(bound))), "the plan shows the bound as the cut before the abort");
+            let abort_at = origin + abort_from_origin;
+            time.advance_to(core.at(abort_at)).unwrap();
+            crate::provider::test_support::end_streams(&core, abort_at, true, false);
+            lock(&core.streams).record(&core);
+            let rows: Vec<_> = lock(&core.rec).segments.to_vec().iter().map(|row| (row["origin"]["ticks"].as_i64().unwrap(), row["ended_at"]["ticks"].as_i64())).collect();
+            if kept {
+                assert_eq!(cut_of(), Some((origin, Some(bound))), "an abort after the bound cuts nothing");
+                assert_eq!(rows.last(), Some(&(origin, Some(origin + bound * 200))), "{rows:?}");
+            } else {
+                assert_eq!(cut_of().map(|(origin, _)| origin), Some(0), "the unstarted segment is not in the plan: {:?}", lock(&core.streams).planned(key).len());
+                assert_eq!(rows.len(), 1, "T0's row only: {rows:?}");
+            }
+            assert_eq!(clocks(&core).len(), 1, "no clock for the segment");
+        }
+    }
+
+    #[test]
+    fn rx1_ur_26_no_segment_begins_after_the_end_of_the_run_is_booked() {
+        // UR-26 (Astra F6): a bounded segment never started whose bound the end of the Run found past stays in the plan (its row is kept), and the owner that turns before its `Shutdown` arrives
+        // configures and starts nothing for it, after an abort and after an orderly end alike: no device call, no clock, the row kept. One-line wrong change: `begin` does not read `ended`.
+        for abort in [true, false] {
+            let (mut rx, core, device, time, _events, _link) = bounded_rig(Some(2), false);
+            let key = stream_key(Dir::Rx, 0);
+            let origin = core.ticks(25_000_000);
+            let at = origin + 1_000_000;
+            time.advance_to(core.at(at)).unwrap();
+            crate::provider::test_support::end_streams(&core, at, abort, false);
+            let calls = device.calls();
+            assert!(lock(&core.streams).planned(key).last().is_some_and(|planned| planned.segment.origin == origin), "{abort}: the segment is still in the plan");
+            assert!(!rx.begin(), "{abort}: nothing begins");
+            assert_eq!(device.calls(), calls, "{abort}: no configure and no start");
+            assert!(rx.stream.is_none() && clocks(&core).len() == 1, "{abort}: no stream, no clock");
+            lock(&core.streams).record(&core);
+            let rows: Vec<_> = lock(&core.rec).segments.to_vec().iter().map(|row| row["origin"]["ticks"].as_i64().unwrap()).collect();
+            assert_eq!(rows.last(), Some(&origin), "{abort}: the row is kept: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn rx1_ur_26_an_abort_after_the_bound_ends_as_after_a_stop() {
+        // UR-26, RM-16, RM-17 (E3): an abort past the bound's instant leaves the plan's cut the bound (the bound came first), and uhd-rx ends as after a Stop. (i) a loss report pending: the
+        // end is the plan's cut, the tail the gap to it. (ii) no report: the end is the first sample not delivered, no tail. (iii) a segment booked behind it that never started leaves no trace.
+        for case in ["i", "ii", "iii"] {
+            let bound = if case == "i" { 6_000 } else { 1_000 };
+            let (mut rx, core, _device, time, events, link) = bounded_rig(Some(bound), true);
+            let (clock, key) = (rx.stream.as_ref().unwrap().clock, stream_key(Dir::Rx, 0));
+            let ms = |n: i64| core.ticks(n * 1_000_000);
+            // Past the origin: a device report before it would be the previous stream's (UR-18).
+            time.advance_to(core.at(ms(26))).unwrap();
+            rx.receive(samples(clock.instant(0), if case == "i" { 1_000 } else { 300 }));
+            if case == "i" {
+                rx.receive(RxRecv::Overflow { out_of_sequence: true });
+            }
+            if case == "iii" {
+                let e = ezsdr_radio::timeline::command_instant(lock(&core.streams).line(key), None, core.now());
+                assert_eq!(e, clock.instant(bound), "{case}: the start behind the bound is floored at it");
+                book(&core, e, 4, Kind::Start { bound: None });
+                assert_eq!(lock(&core.streams).planned(key).last().map(|planned| planned.segment.origin), Some(ms(41)), "{case}: 26 ms + R (5 ms) + L (10 ms)");
+            }
+            let at = ms(if case == "i" { 32 } else { 42 });
+            time.advance_to(core.at(at)).unwrap();
+            {
+                let mut streams = lock(&core.streams);
+                streams.stop = Some((at, StopMode::Abort));
+                streams.end(&core, at, true, false);
+                core.release_streams(streams);
+            }
+            rx.command(RxCmd::Shutdown(StopMode::Abort));
+            assert!(rx.stream.is_none(), "{case}");
+            let planned = lock(&core.streams).planned(key);
+            assert_eq!(planned.last().map(|planned| planned.segment.cut), Some(Some(bound)), "{case}: the abort cuts nothing the bound did not");
+            let got = overflow_events(&events);
+            if case == "i" {
+                assert_eq!(received(&link), [(clock.domain, 0, 1_000)], "{case}");
+                assert_eq!(got.len(), 1, "{case}: {got:?}");
+                assert_tail(&got[0], &core, TimePoint::new(clock.domain, 1_000), RxOverflowCause::Sequence, 5_000);
+                assert_eq!(clocks(&core)[1], (clock.origin, Some(clock.instant(bound))), "{case}: the end is the plan's cut");
+                let applied = lock(&core.rec).applied.clone();
+                let stops: Vec<_> = applied.iter().filter(|row| row["key"] == "rx_stop").collect();
+                assert_eq!(stops.last().map(|row| row["at"]["ticks"].as_i64()), Some(Some(clock.instant(bound))), "{case}: {stops:?}");
+            } else {
+                assert_eq!(received(&link), [(clock.domain, 0, 300)], "{case}");
+                assert!(got.is_empty(), "{case}: no report, no tail: {got:?}");
+                assert_eq!(clocks(&core)[1], (clock.origin, Some(clock.instant(300))), "{case}: the end is the first sample not delivered");
+            }
+            if case == "iii" {
+                assert_eq!(planned.len(), 2, "{case}: C is in no plan");
+                lock(&core.streams).record(&core);
+                assert_eq!(lock(&core.rec).segments.to_vec().len(), 2, "{case}: C has no row");
+            }
+        }
+    }
+
+    #[test]
+    fn rx1_ur_17_a_full_link_at_the_bound_discards_and_the_next_segment_starts_clean() {
+        // UR-17, RM-38 (G3): the last block before the bound is refused by a `Block` link: it is a discard, not a loss: counted, one LINK_BACKPRESSURE, no RX_OVERFLOW, no block past the
+        // bound, the clock ends at the bound's instant, and the segment behind carries nothing of it.
+        let link = Arc::new(ScriptedLink::new(BackPressure::Block, &[(4_000, 6_000)]));
+        let (mut rx, core, _device, _time, events, _) = bounded_rig_on(link.clone(), Some(6_000), true);
+        let clock = rx.stream.as_ref().unwrap().clock;
+        rx.receive(samples(clock.instant(0), 4_000));
+        rx.receive(samples(clock.instant(4_000), 2_000));
+        rx.receive(samples(clock.instant(6_000), 1_000));
+        assert_eq!(delivered(&*link).iter().map(|block| (block.1, block.2)).collect::<Vec<_>>(), [(0, 4_000)], "no block at or past the bound");
+        assert_eq!(link.refused(), [(4_000, 2_000)]);
+        assert_eq!(lock(&core.rec).stats["rx_link_discarded_samples"], 2_000, "the discarded samples are counted");
+        let got = drained(&events);
+        assert!(of_kind(&got, kinds::RX_OVERFLOW).is_empty(), "a discard is no loss: {got:?}");
+        assert_eq!(of_kind(&got, ezsdr_kernel::event::EventKind::LINK_BACKPRESSURE).len(), 1, "{got:?}");
+        assert_eq!(clocks(&core)[1], (clock.origin, Some(clock.instant(6_000))));
+        // The segment behind starts with no gap carried over.
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let e = ezsdr_radio::timeline::command_instant(lock(&core.streams).line(stream_key(Dir::Rx, 0)), None, ms(30));
+        assert_eq!(e, clock.instant(6_000));
+        book(&core, e, 4, Kind::Start { bound: None });
+        assert!(rx.stream.is_none() && rx.begin());
+        let next = rx.stream.as_ref().unwrap().clock;
+        rx.receive(samples(next.instant(0), 1_000));
+        assert_eq!(delivered(&*link), [(next.domain, 0, 1_000, BlockFlags::NONE, None)]);
+    }
+
+    #[test]
+    fn rx1_ur_25_a_refused_bounded_start_halts_to_its_bound() {
+        // RM-25, UR-25, UR-37 (M4): a bounded start the device refuses halts the stream to its own bound: no plan entry, no row, no `rx_start`; a start booked while it halts is floored
+        // at the bound (45 ms), its origin is the bound plus R and L (60 ms).
+        let refuse = crate::device::FakeFault::WrongRate { claimed: 1e6, applied: 1e6 - 1_000.0, nth: 0 };
+        let (core, device, _, events) = super::super::test_support::rig_with(crate::device::FakeConfig { faults: vec![refuse], ..Default::default() }, vec![link()]);
+        let (mut rx, _) = rx(&core, 1);
+        let (ms, key) = (|n: i64| core.ticks(n * 1_000_000), stream_key(Dir::Rx, 0));
+        book(&core, ms(10), 1, Kind::Stop);
+        {
+            let id = ezsdr_kernel::event::ActionId(2);
+            let mut streams = lock(&core.streams);
+            streams.stream_mut(key).configs.insert(2, Arc::new(ColdConfig::of(core.description.defaults(), id)));
+            assert!(streams.book(&core, key, Item { e: ms(15), seq: 2, ready: 0, delivered: None, refused: false, kind: Kind::Start { bound: Some(20_000) } }, Some(id)));
+        }
+        rx.poll();
+        rx.receive(samples(0, 10_000));
+        assert!(rx.begin());
+        let planned = lock(&core.streams).planned(key);
+        assert_eq!(planned.iter().map(|planned| planned.segment.by).collect::<Vec<_>>(), [None], "the refused segment is not in the plan");
+        let told = rejections(&events);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, json!(2), "the refusal names A's Action");
+        let e = ezsdr_radio::timeline::command_instant(lock(&core.streams).line(key), None, ms(30));
+        assert_eq!(e, ms(45), "the bound's instant: A's origin 25 ms + 20 000 samples");
+        book(&core, e, 3, Kind::Start { bound: None });
+        let origin = lock(&core.streams).planned(key).last().map(|planned| planned.segment.origin);
+        assert_eq!(origin, Some(ms(60)), "45 ms + R (5 ms) + L (10 ms)");
+        assert!(rx.begin());
+        assert_eq!(device.calls().into_iter().filter(|call| call.starts_with("rx_start ")).collect::<Vec<_>>(), ["rx_start 0 0".to_owned(), format!("rx_start 0 {}", ms(60))]);
+        lock(&core.streams).record(&core);
+        assert_eq!(segment_rows_of(&core).into_iter().map(|(_, sequence)| sequence).collect::<Vec<_>>(), [serde_json::Value::Null, json!(3)]);
+    }
+
+    #[test]
     fn ur_17_nothing_is_pruned_once_the_run_has_ended() {
         // #145: after the streams' end, a prune at a boundary past the `End` item (a command booked after it, whose instant is later) leaves the
         // line and the rows as they are: the end items stay for `undeliver`, and a detached owner cannot record a segment after the stop's record.
@@ -5297,13 +5728,13 @@ mod tests {
         let (_rx, _) = rx(&core, 1);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(10), 1, Kind::Stop);
-        book(&core, ms(100), 2, Kind::Start);
+        book(&core, ms(100), 2, Kind::Start { bound: None });
         book(&core, ms(200), 3, Kind::Stop);
         let key = stream_key(Dir::Rx, 0);
         let mut streams = lock(&core.streams);
         streams.end(&core, ms(500), false, false);
         // A command booked after the end: it takes no effect, but its instant is the boundary.
-        streams.book(&core, key, Item { e: ms(900), seq: 99, ready: ms(900), delivered: None, refused: false, kind: Kind::Start }, None);
+        streams.book(&core, key, Item { e: ms(900), seq: 99, ready: ms(900), delivered: None, refused: false, kind: Kind::Start { bound: None } }, None);
         let (items, plan) = (streams.line(key).unwrap().items.clone(), streams.line(key).unwrap().plan.clone());
         streams.prune(&core, key, ms(900));
         let line = streams.line(key).unwrap();
@@ -5322,9 +5753,9 @@ mod tests {
         let (mut rx, _) = rx(&core, 1);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(10), 1, Kind::Stop);
-        book(&core, ms(100), 2, Kind::Start);
+        book(&core, ms(100), 2, Kind::Start { bound: None });
         book(&core, ms(200), 3, Kind::Stop);
-        book(&core, ms(300), 4, Kind::Start);
+        book(&core, ms(300), 4, Kind::Start { bound: None });
         book(&core, ms(400), 5, Kind::Stop);
         rx.poll();
         rx.receive(samples(0, 10_000));
@@ -5385,7 +5816,7 @@ mod tests {
         for round in 1..=1_000i64 {
             let t = ms(100) * round;
             super::super::test_support::device_at(&core, &time, &device, t);
-            for (e, kind) in [(t, Kind::Stop), (t + ms(50), Kind::Start), (t + ms(50), Kind::Stop)] {
+            for (e, kind) in [(t, Kind::Stop), (t + ms(50), Kind::Start { bound: None }), (t + ms(50), Kind::Stop)] {
                 seq += 1;
                 book(&core, e, seq, kind);
             }
@@ -5466,7 +5897,7 @@ mod tests {
         for round in 1..=1_000i64 {
             let t = ms(10) * round;
             super::super::test_support::device_at(&core, &time, &device, t);
-            book(&core, t, round as u64, Kind::Start);
+            book(&core, t, round as u64, Kind::Start { bound: None });
             assert_eq!(line_sizes(&core).0, 1, "round {round}: the start is an item");
             super::super::test_support::device_at(&core, &time, &device, t + ms(1));
             assert!(!rx.begin(), "round {round}: no segment to begin");
@@ -5515,7 +5946,7 @@ mod tests {
         let t1 = ms(100);
         super::super::test_support::device_at(&core, &time, &device, t1);
         book(&core, t1, 2, Kind::Stop);
-        book(&core, t1 + ms(50), 3, Kind::Start);
+        book(&core, t1 + ms(50), 3, Kind::Start { bound: None });
         super::super::test_support::device_at(&core, &time, &device, t1 + ms(20));
         assert!(rx.begin(), "refused");
         super::super::test_support::device_at(&core, &time, &device, t1 + ms(30));
@@ -5560,7 +5991,7 @@ mod tests {
         let (mut rx, _) = rx(&core, 1);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         for (round, e) in [ms(1), ms(2), ms(3)].into_iter().enumerate() {
-            book(&core, e, round as u64 + 1, Kind::Start);
+            book(&core, e, round as u64 + 1, Kind::Start { bound: None });
         }
         super::super::test_support::device_at(&core, &time, &device, ms(2_000));
         let before = line_sizes(&core);
@@ -5583,7 +6014,7 @@ mod tests {
         let (mut rx, _) = rx(&core, 1);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(10), 1, Kind::Stop);
-        book(&core, ms(11), 2, Kind::Start);
+        book(&core, ms(11), 2, Kind::Start { bound: None });
         crate::provider::test_support::end_streams(&core, ms(5), false, false);
         rx.poll();
         rx.receive(samples(0, 10_000));
@@ -5763,7 +6194,7 @@ mod tests {
         let key = stream_key(Dir::Rx, 0);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(10), 1, Kind::Stop);
-        book(&core, ms(10), 2, Kind::Start);
+        book(&core, ms(10), 2, Kind::Start { bound: None });
         rx.poll();
         rx.receive(samples(0, 10_000));
         assert!(rx.begin());
@@ -5772,7 +6203,7 @@ mod tests {
         super::super::test_support::device_at(&core, &time, &device, ms(20));
         assert!(ms(20) < origin_b);
         book(&core, ms(20), 3, Kind::Stop);
-        book(&core, ms(20), 4, Kind::Start);
+        book(&core, ms(20), 4, Kind::Start { bound: None });
         rx.poll();
         assert!(rx.stream.is_none(), "B is stopped before its origin");
         let origin_c = lock(&core.streams).planned(key).iter().find(|planned| planned.segment.by == Some(4)).expect("C is planned").segment.origin;
@@ -5904,9 +6335,9 @@ mod tests {
             let mut streams = lock(&core.streams);
             let mut line = streams.line(key).expect("the receive line").clone();
             line.plan = vec![
-                Segment { origin: 0, cut: Some(1_000), config: line.stream.config, by: None },
-                Segment { origin: ms(65), cut: None, config: configs[0], by: Some(1) },
-                Segment { origin: ms(200), cut: None, config: configs[1], by: Some(2) },
+                Segment { origin: 0, cut: Some(1_000), config: line.stream.config, by: None, bound: None },
+                Segment { origin: ms(65), cut: None, config: configs[0], by: Some(1), bound: None },
+                Segment { origin: ms(200), cut: None, config: configs[1], by: Some(2), bound: None },
             ];
             streams.lines.insert(key, line);
             streams.stream_mut(key).configs.insert(1, Arc::new(ColdConfig::new(BTreeMap::new())));
@@ -5937,7 +6368,7 @@ mod tests {
         let (mut rx, _) = rx(&core, 1);
         let ms = |n: i64| core.ticks(n * 1_000_000);
         book(&core, ms(10), 1, Kind::Stop);
-        book(&core, ms(20), 2, Kind::Start);
+        book(&core, ms(20), 2, Kind::Start { bound: None });
         rx.poll();
         rx.receive(samples(0, 10_000));
         assert!(rx.stream.is_none());
@@ -5979,11 +6410,51 @@ mod tests {
         spy.watch(&core);
         let _guard = super::super::test_support::clock_guard(&spy.host());
         let (mut rx, _) = rx(&core, 1);
-        core.device_lost(Some(0), "test: lost before the missed start is handled");
+        // The flag alone: a loss the plan has no end for yet, so the late command is a missed start that the gate stops (a published loss books an end, which makes it a late stop: below).
+        core.set_lost_flag_only();
         let starts = spy.seen("rx_start");
         rx.receive(RxRecv::LateCommand);
         assert_eq!(spy.seen("rx_start"), starts, "a restart call after the loss: {:?}", spy.order());
         assert_eq!(core.device.refusals(), 0, "the Provider's own gate stopped the call: the Bundle refused nothing (UR-29, #129)");
+    }
+
+    #[test]
+    fn rx1_ur_17_a_loss_or_a_stop_of_the_run_during_a_receive_makes_a_late_command_a_stop_late() {
+        // UR-17, UR-24: a loss or `Provider::stop` booked while the owner was in `rx_recv` is a cut pending when its `LateCommand` returns (the owner reads the plan first): no
+        // missed start, no `LATE_COMMAND`, no restart call, one `rx_stop_late`, the stream ended.
+        for how in ["loss", "stop"] {
+            let (core, device, _time, events) = super::super::test_support::rig_with_links(vec![link()]);
+            let (mut rx, _) = rx(&core, 1);
+            if how == "loss" {
+                core.device_lost(Some(0), "test: lost while the owner was receiving");
+            } else {
+                let mut streams = lock(&core.streams);
+                streams.stop = Some((0, StopMode::Orderly));
+                streams.end(&core, 0, false, false);
+                core.release_streams(streams);
+            }
+            let starts = rx_starts(&device);
+            rx.receive(RxRecv::LateCommand);
+            assert_eq!(rx_starts(&device), starts, "{how}: no restart");
+            assert!(late_of(&drained(&events)).is_empty(), "{how}: no missed start is told");
+            assert_eq!(timing_rows(&core, "rx_stop_late").len(), 1, "{how}");
+            assert!(rx.stream.is_none(), "{how}: the stream ended");
+        }
+    }
+
+    #[test]
+    fn rx1_ur_17_a_loss_after_the_bound_makes_a_late_command_a_stop_late() {
+        // UR-17, UR-29: a device loss booked at 26 ms, after a 2-sample segment's bound (25.002 ms), while the owner was in `rx_recv`: the loss is a booked end of the Run, so the late command is a stop
+        // that came late, not a missed start: no `LATE_COMMAND`, no restart, one `rx_stop_late`. One-line wrong change: the predicate reads `streams.stop` only (`Provider::stop`'s), not `ended`.
+        let (mut rx, core, device, time, events, _link) = bounded_rig(Some(2), true);
+        time.advance_to(core.at(core.ticks(26_000_000))).unwrap();
+        core.device_lost(Some(0), "test: lost after the bound, while the owner was receiving");
+        let starts = rx_starts(&device);
+        rx.receive(RxRecv::LateCommand);
+        assert_eq!(rx_starts(&device), starts, "no restart");
+        assert!(late_of(&drained(&events)).is_empty(), "no missed start is told");
+        assert_eq!(timing_rows(&core, "rx_stop_late").len(), 1);
+        assert!(rx.stream.is_none(), "the stream ended");
     }
 
     #[test]
@@ -6000,7 +6471,7 @@ mod tests {
             let key = stream_key(Dir::Rx, 0);
             streams.stream_mut(key).configs.insert(1, Arc::new(ColdConfig::new(core.description.defaults())));
             let mut line = streams.line(key).unwrap().clone();
-            line.plan = vec![Segment { origin: core.ticks(50_000_000), cut: None, config, by: Some(1) }];
+            line.plan = vec![Segment { origin: core.ticks(50_000_000), cut: None, config, by: Some(1), bound: None }];
             streams.lines.insert(key, line);
         }
         let applies = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -6085,7 +6556,7 @@ mod tests {
         let _guard = super::super::test_support::clock_guard(&device.host());
         super::super::test_support::device_at(&core, &time, &device, 0);
         let mut rx = idle_after_the_first_segment(&core);
-        book(&core, core.ticks(100_000_000), 2, Kind::Start);
+        book(&core, core.ticks(100_000_000), 2, Kind::Start { bound: None });
         let origin = lock(&core.streams).planned(stream_key(Dir::Rx, 0)).last().expect("the restart is planned").segment.origin;
         super::super::test_support::device_at(&core, &time, &device, origin - core.ticks(60_000_000));
         let (hook_core, hook_device) = (core.clone(), device.clone());
@@ -6123,7 +6594,7 @@ mod tests {
         owner.poll();
         owner.receive(samples(0, 10_000));
         assert!(owner.stream.is_none(), "the first segment ended at its cut");
-        book(core, core.ticks(100_000_000), 2, Kind::Start);
+        book(core, core.ticks(100_000_000), 2, Kind::Start { bound: None });
         let origin = lock(&core.streams).planned(stream_key(Dir::Rx, 0)).last().expect("the restart is planned").segment.origin;
         if past {
             super::super::test_support::device_at(core, time, device, origin + core.ticks(5_000_000));
@@ -6261,6 +6732,32 @@ mod tests {
     }
 
     #[test]
+    fn rx1_ur_25_a_refused_begin_leaves_the_cursor_where_it_was() {
+        // UR-25: a booked start whose SampleClock cannot be declared (the id space is exhausted) is refused after its device start; the cursor stays where it was, as after a refused configure
+        // (`refuse_segment`), so that a start the plan places before that origin afterwards still begins. One-line wrong change: `from` advanced before the declaration.
+        let (core, _device, _, _) = super::super::test_support::rig_with(crate::device::FakeConfig::default(), vec![link()]);
+        let (mut rx, _) = rx(&core, 1);
+        let ms = |n: i64| core.ticks(n * 1_000_000);
+        let key = stream_key(Dir::Rx, 0);
+        book(&core, ms(10), 1, Kind::Stop);
+        let id = ezsdr_kernel::event::ActionId(2);
+        {
+            let mut streams = lock(&core.streams);
+            streams.stream_mut(key).configs.insert(2, Arc::new(ColdConfig::of(core.description.defaults(), id)));
+            assert!(streams.book(&core, key, Item { e: ms(15), seq: 2, ready: 0, delivered: None, refused: false, kind: Kind::Start { bound: None } }, Some(id)));
+        }
+        rx.poll();
+        rx.receive(samples(0, 10_000));
+        let before = rx.from;
+        let top = ezsdr_kernel::id::ClockDomainId::local(u32::MAX - 1);
+        core.clocks.register(ezsdr_kernel::time::ClockDomain::root(top, Rational::new(3, 1).unwrap(), ezsdr_kernel::time::EpochRef::Arbitrary { set_by: "test".to_owned() })).unwrap();
+        assert!(rx.begin());
+        assert!(rx.stream.is_none());
+        assert!(lock(&core.streams).line(key).unwrap().items.iter().any(|item| item.seq == 2 && item.refused), "the start is booked as refused");
+        assert_eq!(rx.from, before, "a refused begin leaves the cursor");
+    }
+
+    #[test]
     fn ur_25_a_configure_that_leaves_the_declared_lead_whole_reports_nothing() {
         // Exactly the declared 5 ms before the origin, 25 ms before it (inside the 50 ms start lead), and the lattice-rounded origin itself.
         for completion in [95_000_000, 75_000_000, 0] {
@@ -6351,7 +6848,7 @@ mod tests {
         let key = stream_key(Dir::Rx, 0);
         let mut streams = lock(&core.streams);
         assert!(streams.book(&core, key, Item { e: 0, seq: 1, ready: 0, delivered: None, refused: false, kind: Kind::Stop }, None));
-        assert!(!streams.book(&core, key, Item { e: i64::MAX, seq: 2, ready: 0, delivered: None, refused: false, kind: Kind::Start }, Some(ezsdr_kernel::event::ActionId(2))));
+        assert!(!streams.book(&core, key, Item { e: i64::MAX, seq: 2, ready: 0, delivered: None, refused: false, kind: Kind::Start { bound: None } }, Some(ezsdr_kernel::event::ActionId(2))));
         core.release_streams(streams);
         let refused: Vec<_> = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).into_iter().filter(|event| event.kind.as_str() == kinds::COMMAND_REJECTED).collect();
         assert_eq!(refused.len(), 1, "{refused:?}");
@@ -6546,7 +7043,7 @@ mod tests {
         }
         let (mut rx, clock_a) = rx(&core, 1);
         book(&core, core.ticks(10_000_000), 1, Kind::Stop);
-        book(&core, core.ticks(15_000_000), 2, Kind::Start);
+        book(&core, core.ticks(15_000_000), 2, Kind::Start { bound: None });
         rx.poll();
         rx.receive(samples(0, 10_000));
         assert!(rx.stream.is_none(), "A ends at its Stop's cut");
@@ -6765,7 +7262,7 @@ mod tests {
         let leaves: Vec<Arc<dyn Device>> = vec![RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 0, 1), RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 2, 1)];
         let (core, time, _events) = super::super::test_support::rig_on_bundle(Arc::new(crate::Bundle::new(leaves).unwrap()));
         rx_line_on(&core, 0, 1);
-        let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None };
+        let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None, bound: None };
         let (mut rx, _) = rx_with_plan_on(&core, 0, &[segment]);
         assert_eq!(core.device.stream_device(Dir::Rx, 0), Some(1), "the stream was opened on leaf 1");
         let _drive = core.device.host().drive();
@@ -6790,7 +7287,7 @@ mod tests {
             let leaves: Vec<Arc<dyn Device>> = vec![RecSpy::new("a", clock.clone(), 200_000_000, Fidelity::NONE, 0, 1), RecSpy::new("b", clock.clone(), 200_000_000, Fidelity::NONE, 2, 1)];
             let (core, time, _events) = super::super::test_support::rig_on_bundle(Arc::new(crate::Bundle::new(leaves).unwrap()));
             rx_line_on(&core, 0, 1);
-            let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None };
+            let segment = Segment { origin: 0, cut: None, config: Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() }, by: None, bound: None };
             let (mut rx, _) = rx_with_plan_on(&core, 0, &[segment]);
             assert_eq!(core.device.stream_device(Dir::Rx, 0), Some(1), "stream 0's channel is on leaf 1");
             time.advance_to(core.at(core.mcr as i64 + time_past)).unwrap();

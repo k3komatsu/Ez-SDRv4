@@ -175,7 +175,7 @@ fn rm_21_a_start_of_a_streaming_stream_is_refused_and_a_stopped_one_takes_the_sn
     let refusal = staging.start(1, true).unwrap_err();
     assert_eq!(refusal, Refusal::StartWhileStreaming(1));
     let reason = refusal.reason();
-    assert!(reason.starts_with("RM-21:") && reason.contains("stream 1") && reason.contains("streaming") && reason.contains("Stop"), "{reason}");
+    assert!(reason.starts_with("RM-21:") && reason.contains("stream 1") && reason.contains("without radio.rx.samples") && reason.contains("Stop"), "{reason}");
     assert_eq!(staging.start(0, false).unwrap()[&frequency], num(2.0e9), "a refused start left the staged value alone");
 }
 

@@ -640,14 +640,14 @@ impl Streams {
             // whichever path the owner then takes (a start, a loss, a shutdown). A segment started and since finished keeps the end's instant (it is not the one cut here).
             if item.delivered.is_none() && matches!(item.kind, Kind::End { abort: true }) {
                 let started = self.stream(stream).last_started;
-                if line.plan.iter().any(|segment| segment.cut.is_none() && Some(segment.origin) != started && cuts(segment.origin, segment.config)) {
+                if line.plan.iter().any(|segment| Some(segment.origin) != started && cuts(segment.origin, segment.config)) {
                     item.delivered = Some(0);
                 }
             }
         }
         if let Err(error) = self.lines.book(stream, item) {
             // The Action being booked names the refusal: a `start_rx` is a command, a Stop or an end a stop.
-            self.refused.push((id, if item.kind == Kind::Start { "command" } else { "stop" }, format!("RM-25: {error}")));
+            self.refused.push((id, if matches!(item.kind, Kind::Start { .. }) { "command" } else { "stop" }, format!("RM-25: {error}")));
             return false;
         }
         self.changed(core, stream, id);

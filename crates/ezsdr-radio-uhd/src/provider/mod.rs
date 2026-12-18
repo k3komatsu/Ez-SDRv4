@@ -2120,11 +2120,14 @@ mod tests {
         let mut line = ezsdr_radio::timeline::Line::new(stream);
         let key = core::stream_key(Dir::Rx, 0);
         let mut streams = lock(&core.streams);
-        for (e, seq, kind) in
-            [(0, 1, ezsdr_radio::timeline::Kind::Stop), (ms(5), 2, ezsdr_radio::timeline::Kind::Start), (ms(40), 3, ezsdr_radio::timeline::Kind::Stop), (ms(50), 4, ezsdr_radio::timeline::Kind::Start)]
-        {
+        for (e, seq, kind) in [
+            (0, 1, ezsdr_radio::timeline::Kind::Stop),
+            (ms(5), 2, ezsdr_radio::timeline::Kind::Start { bound: None }),
+            (ms(40), 3, ezsdr_radio::timeline::Kind::Stop),
+            (ms(50), 4, ezsdr_radio::timeline::Kind::Start { bound: None }),
+        ] {
             line.book(ezsdr_radio::timeline::Item { e, seq, ready: e, delivered: None, refused: false, kind }).unwrap();
-            if kind == ezsdr_radio::timeline::Kind::Start {
+            if matches!(kind, ezsdr_radio::timeline::Kind::Start { .. }) {
                 streams.stream_mut(key).configs.insert(seq, Arc::new(control::ColdConfig::new(BTreeMap::new())));
             }
         }

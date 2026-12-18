@@ -35,9 +35,26 @@ pub const RX_STREAM_KIND: &str = "radio.rx_stream";
 pub const TX_STREAM_KIND: &str = "radio.tx_stream";
 /// The RF safety envelope section (RM-19).
 pub const RF_ENVELOPE_SECTION: &str = "radio.rf_envelope";
-/// The verb that starts a receive stream again after a `Stop`: a `Command` on
-/// `<device>/rx` with no params (RM-12, RM-21).
+/// The verb that starts a receive stream again after a `Stop` or after a finite segment: a `Command` on
+/// `<device>/rx/s<k>` with no params or only `radio.rx.samples` (RM-12, RM-21).
 pub const START_RX: &str = "start_rx";
+/// The one parameter a `start_rx` may carry: the sample a finite receive segment it
+/// begins ends at (RM-12, RM-16).
+pub const RX_SAMPLES: &str = "radio.rx.samples";
+
+/// RM-12: the parameters of a `start_rx`, parsed before the Provider converts its instant:
+/// none, or only `radio.rx.samples`, an Int of at least 1 (the bound of the receive segment
+/// it begins). Another key is refused first, then the type and range.
+pub fn start_rx_samples(params: &BTreeMap<Key, Value>) -> Result<Option<i64>, String> {
+    if let Some(key) = params.keys().find(|key| key.as_str() != RX_SAMPLES) {
+        return Err(format!("RM-12: start_rx takes no param {}", key.as_str()));
+    }
+    match params.get(&Key::parse(RX_SAMPLES).expect("a valid Radio Model command parameter")) {
+        None => Ok(None),
+        Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => Ok(Some(*n)),
+        Some(_) => Err("RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned()),
+    }
+}
 
 /// Radio Model keys declared by RM-4.
 pub mod keys {
@@ -863,12 +880,32 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CancelReason, cancellation_reports};
+    use super::{CancelReason, RX_SAMPLES, cancellation_reports, start_rx_samples};
+    use ezsdr_kernel::spec::{Key, Value};
+    use std::collections::BTreeMap;
 
     #[test]
     fn cancellation_reports_only_clock_ended() {
         for (reason, reports) in [(CancelReason::Stop, false), (CancelReason::ProviderStop, false), (CancelReason::Loss, false), (CancelReason::ClockEnded, true)] {
             assert_eq!(cancellation_reports(reason), reports, "{reason:?}");
         }
+    }
+
+    #[test]
+    fn rx1_start_rx_samples_parses_one_int_of_at_least_1() {
+        let key = |name: &str| Key::parse(name).unwrap();
+        let sampling = |value: Value| BTreeMap::from([(key(RX_SAMPLES), value)]);
+        assert_eq!(start_rx_samples(&BTreeMap::new()), Ok(None));
+        assert_eq!(start_rx_samples(&sampling(Value::from(1))), Ok(Some(1)));
+        assert_eq!(start_rx_samples(&sampling(Value::from(i64::MAX))), Ok(Some(i64::MAX)));
+        for bad in [Value::from(0), Value::from(-1), Value::from(true), Value::num(5.0).unwrap(), Value::from("5".to_owned())] {
+            assert_eq!(start_rx_samples(&sampling(bad.clone())), Err("RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned()), "{bad:?}");
+        }
+        assert_eq!(start_rx_samples(&BTreeMap::from([(key("radio.now"), Value::from(0))])), Err("RM-12: start_rx takes no param radio.now".to_owned()));
+        assert_eq!(
+            start_rx_samples(&BTreeMap::from([(key("radio.now"), Value::from(0)), (key(RX_SAMPLES), Value::from(0))])),
+            Err("RM-12: start_rx takes no param radio.now".to_owned()),
+            "an unknown key is refused before the value"
+        );
     }
 }

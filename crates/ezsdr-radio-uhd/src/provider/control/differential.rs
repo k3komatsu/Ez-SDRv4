@@ -71,8 +71,11 @@ fn rm_26_the_timeline_against_uhd_control() {
     let shown: Option<u64> = std::env::var("EZSDR_TIMELINE_SEED").ok().and_then(|seed| seed.parse().ok());
     let mut summary: BTreeMap<Class, (usize, Divergences)> = BTreeMap::new();
     let mut failed = Vec::new();
-    for seed in 0..1_000 {
-        let sequence = generator::sequence(seed);
+    // The second 300 seeds are the bounded sequences (RX-1): `start_rx` with `radio.rx.samples`, through the real parse and booking.
+    let mut bounded_seen = [0usize; 3];
+    for run_index in 0..1_300u64 {
+        let (seed, is_bounded) = if run_index < 1_000 { (run_index, false) } else { (run_index - 1_000, true) };
+        let sequence = if is_bounded { generator::bounded(seed) } else { generator::sequence(seed) };
         let expected = expect(&sequence);
         let observed = run(&sequence);
         let diverged = observed.diverged(&expected);
@@ -80,7 +83,18 @@ fn rm_26_the_timeline_against_uhd_control() {
             eprintln!("seed {seed}: {sequence:?}\nexpected {expected:?}\nobserved {observed:?}");
         }
         if !diverged.is_empty() {
-            failed.push(format!("seed {seed}, {:?}: {diverged:?}", sequence.class));
+            failed.push(format!("seed {seed}{}, {:?}: {diverged:?}", if is_bounded { " (bounded)" } else { "" }, sequence.class));
+        }
+        if is_bounded {
+            let rx = terms(Direction::Rx);
+            let segments = plan(&rx.stream, &sequence.items(&rx)).unwrap();
+            // Test plan §6.2: every origin and cut falls before the rig's horizon, so a bound is never cut short by it.
+            for segment in &segments {
+                assert!(segment.origin < HORIZON && segment.cut.is_none_or(|cut| segment.instant(cut).unwrap() < HORIZON), "seed {seed}: {segment:?} reaches the horizon");
+            }
+            bounded_seen[0] += usize::from(segments.iter().any(|s| s.ends_at_bound() && observed.rx_clocks.contains(&(s.origin, s.bound.map(|bound| s.instant(bound).unwrap())))));
+            bounded_seen[1] += usize::from(segments.windows(2).any(|pair| pair[0].ends_at_bound() && observed.rx_clocks.iter().any(|(origin, _)| *origin == pair[1].origin)));
+            bounded_seen[2] += usize::from(staged_booked(&sequence).refused_starts.iter().any(|index| matches!(sequence.ops().nth(*index), Some((_, Op::StartRx { samples: Some(_), .. })))));
         }
         let (count, fields) = summary.entry(sequence.class).or_default();
         *count += 1;
@@ -91,6 +105,13 @@ fn rm_26_the_timeline_against_uhd_control() {
     for (class, (count, fields)) in &summary {
         eprintln!("layer 2, {class:?}: {count} sequences; diverged {fields:?}");
     }
+    // Coverage of the 300 bounded sequences: a segment that ended at its bound, a segment that ran after one, a finite start refused for streaming (RM-21).
+    eprintln!("layer 2, bounded: ended at its bound, segment after a bound, finite start refused as streaming: {bounded_seen:?}");
+    for (count, least, what) in
+        [(bounded_seen[0], 30, "a segment ended at its bound"), (bounded_seen[1], 10, "a segment that ran after one ended at its bound"), (bounded_seen[2], 10, "a finite start refused as streaming")]
+    {
+        assert!(count >= least, "the bounded sequences no longer show {what} in {least} runs: {count}");
+    }
     assert!(failed.is_empty(), "{} sequences differ (EZSDR_TIMELINE_SEED=<seed> shows one), the first: {:#?}", failed.len(), &failed[..failed.len().min(20)]);
 }
 
@@ -99,15 +120,20 @@ fn loss_of(sequence: &Sequence) -> Option<i64> {
     sequence.faults.iter().filter(|(_, fault)| *fault == Fault::Loss).map(|(ns, _)| T0 + ns / 5).min()
 }
 
+/// What the line stages of the ops the Provider took (none after a loss).
+fn staged_booked(sequence: &Sequence) -> generator::Staged {
+    let rx = terms(Direction::Rx);
+    let loss = loss_of(sequence);
+    let receipts = sequence.schedule(&rx);
+    sequence.staged(&rx, |index: usize| receipts.iter().find(|entry| entry.event == generator::Event::Op(index)).is_some_and(|entry| loss.is_none_or(|loss| entry.receipt < loss)))
+}
+
 /// The timeline's account of a sequence; after a loss nothing more is booked, and a `Set` or a `start_rx` while streaming is refused (the generator's
 /// oracle, RM-21).
 fn expect(sequence: &Sequence) -> Record {
     let rx = terms(Direction::Rx);
     let clocks = |terms: &Terms| plan(&terms.stream, &sequence.items(terms)).unwrap().iter().map(|s| (s.origin, s.cut.map(|k| s.instant(k).unwrap()))).collect();
-    let loss = loss_of(sequence);
-    let receipts = sequence.schedule(&rx);
-    let booked = |index: usize| receipts.iter().find(|entry| entry.event == generator::Event::Op(index)).is_some_and(|entry| loss.is_none_or(|loss| entry.receipt < loss));
-    let staged = sequence.staged(&rx, booked);
+    let staged = staged_booked(sequence);
     let snapshots: BTreeMap<u64, generator::Snapshot> = staged.starts.iter().map(|(index, snapshot)| ((sequence.faults.len() + index) as u64, *snapshot)).collect();
     let initial = initial_values();
     let starts = plan(&rx.stream, &sequence.items(&rx))
@@ -193,9 +219,10 @@ fn run(sequence: &Sequence) -> Record {
                             let node = if device { core.id.clone() } else { core.rx_id.clone() };
                             (Action::Stop { target: Some(target_of(&node)) }, node)
                         }
-                        Op::StartRx { at } => {
+                        Op::StartRx { at, samples } => {
                             let at = at.map(|ns| ezsdr_kernel::time::AbsoluteDeadline::new(core.at(T0 + ticks(*round) + ticks(ns))));
-                            (Action::Command { target: target_of(&core.rx_id), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at }, core.rx_id.clone())
+                            let params = samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default();
+                            (Action::Command { target: target_of(&core.rx_id), verb: Ident::parse("start_rx").unwrap(), params, at }, core.rx_id.clone())
                         }
                         Op::Set { leaf, v } => {
                             let name = match leaf {

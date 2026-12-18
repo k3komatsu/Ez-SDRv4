@@ -83,7 +83,7 @@ fn rm_26_a_receive_stream_takes_the_receive_start_lead_and_a_transmit_line_has_n
     // A `start_rx` after a `Stop` starts its lead after that cut, at 1 MS/s.
     let direction = Direction::Rx;
     let stream = Stream { direction, origin: 0, config: config(1, 1_000_000), lead: ezsdr_radio::timeline::start_lead_ns(&timing), call: 0, allowance: 0 };
-    assert_eq!(segments(&stream, &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), item(1_000 * MS, 1, 1_000 * MS, Kind::Start)]), [(0, Some(1_000 * MS)), (1_050 * MS, None)]);
+    assert_eq!(segments(&stream, &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })]), [(0, Some(1_000 * MS)), (1_050 * MS, None)]);
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn rm_25_a_receive_successor_adds_one_call_and_allowance_before_lead() {
     let cut = 10 * MS;
     for (lead, expected) in [(3 * MS, cut + 26 * MS), (50 * MS, cut + 73 * MS)] {
         let stream = Stream { lead, call: 20_000, allowance: 3 * MS, ..rx_stream(&[0], 1_000_000) };
-        assert_eq!(segments(&stream, &[item(cut, 1, cut, Kind::Stop), item(cut, 2, cut, Kind::Start)]), [(0, Some(cut)), (expected, None)], "lead {lead}");
+        assert_eq!(segments(&stream, &[item(cut, 1, cut, Kind::Stop), item(cut, 2, cut, Kind::Start { bound: None })]), [(0, Some(cut)), (expected, None)], "lead {lead}");
     }
 }
 
@@ -112,7 +112,7 @@ fn rm_25_a_receive_origin_with_a_fractional_call_rounds_once_to_the_grid() {
     // dropped call term, a dropped allowance, a dropped lead and a floor each give another value.
     let cut = 10 * MS;
     let stream = Stream { lead: 3 * MS, call: 1, allowance: 3 * MS, ..rx_stream(&[0], 3_000_000) };
-    assert_eq!(segments(&stream, &[item(cut, 1, cut, Kind::Stop), item(cut, 2, cut, Kind::Start)]), [(0, Some(cut)), (16_001_000, None)]);
+    assert_eq!(segments(&stream, &[item(cut, 1, cut, Kind::Stop), item(cut, 2, cut, Kind::Start { bound: None })]), [(0, Some(cut)), (16_001_000, None)]);
 }
 
 #[test]
@@ -148,16 +148,16 @@ fn rm_26_the_timeline_cases() {
     case(
         "a start that arrived first, at 2 s, restarts after a Stop at 1 s",
         &rx,
-        &[item(2_000 * MS, 0, 500 * MS, Kind::Start), item(1_000 * MS, 1, 1_000 * MS, Kind::Stop)],
+        &[item(2_000 * MS, 0, 500 * MS, Kind::Start { bound: None }), item(1_000 * MS, 1, 1_000 * MS, Kind::Stop)],
         &[(0, Some(1_000 * MS)), (2_000 * MS, None)],
     );
     case(
         "stop(); start() restarts a lead after the cut",
         &rx,
-        &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), item(1_000 * MS, 1, 1_000 * MS, Kind::Start)],
+        &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })],
         &[(0, Some(1_000 * MS)), (1_050 * MS, None)],
     );
-    case("start(); stop() does not restart", &rx, &[item(1_000 * MS, 0, 1_000 * MS, Kind::Start), item(1_000 * MS, 1, 1_000 * MS, Kind::Stop)], &[(0, Some(1_000 * MS))]);
+    case("start(); stop() does not restart", &rx, &[item(1_000 * MS, 0, 1_000 * MS, Kind::Start { bound: None }), item(1_000 * MS, 1, 1_000 * MS, Kind::Stop)], &[(0, Some(1_000 * MS))]);
     case("an off-lattice Stop rounds up (#33)", &rx, &[item(1_000 * MS + 1, 0, 1_000 * MS + 1, Kind::Stop)], &[(0, Some(1_000 * MS + 1_000))]);
 
     // RM-16, RM-25: a cut is never before sample 0. A Stop that reaches a restart before it begins
@@ -167,7 +167,12 @@ fn rm_26_the_timeline_cases() {
     case(
         "a Stop before a restart begins leaves it out, and the next start follows its origin",
         &rx,
-        &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), item(1_000 * MS, 1, 1_000 * MS, Kind::Start), item(1_020 * MS, 2, 1_020 * MS, Kind::Stop), item(1_030 * MS, 3, 1_030 * MS, Kind::Start)],
+        &[
+            item(1_000 * MS, 0, 1_000 * MS, Kind::Stop),
+            item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None }),
+            item(1_020 * MS, 2, 1_020 * MS, Kind::Stop),
+            item(1_030 * MS, 3, 1_030 * MS, Kind::Start { bound: None }),
+        ],
         &[(0, Some(1_000 * MS)), (1_100 * MS, None)],
     );
 
@@ -179,7 +184,7 @@ fn rm_26_the_timeline_cases() {
     // whose instant rounds up to 334; read back from 667, it would be sample 3.
     let cut = plan(&third, &[item(334, 0, 334, Kind::Stop)]).unwrap()[0].cut;
     assert_eq!(cut, Some(2), "a fractional cut is its sample's index");
-    case("a restart on a fractional rate starts on its lattice", &third, &[item(500, 0, 500, Kind::Stop), item(500, 1, 500, Kind::Start)], &[(0, Some(667)), (1_000, None)]);
+    case("a restart on a fractional rate starts on its lattice", &third, &[item(500, 0, 500, Kind::Stop), item(500, 1, 500, Kind::Start { bound: None })], &[(0, Some(667)), (1_000, None)]);
 
     // VH-4's ready term: one receive call at the old rate (2 000 samples at 400 kS/s, 5 ms)
     // and 3 ms after the cut, then the lead.
@@ -187,7 +192,7 @@ fn rm_26_the_timeline_cases() {
     case(
         "a receive restart waits the call in progress at its cut",
         &x310,
-        &[item(1_000 * MS, 0, 500 * MS, Kind::Stop), item(1_000 * MS, 1, 500 * MS, Kind::Start)],
+        &[item(1_000 * MS, 0, 500 * MS, Kind::Stop), item(1_000 * MS, 1, 500 * MS, Kind::Start { bound: None })],
         &[(0, Some(1_000 * MS)), (1_058 * MS, None)],
     );
 
@@ -202,14 +207,19 @@ fn rm_26_the_timeline_cases() {
         &rx,
         &[
             item(1_000 * MS, 0, 1_000 * MS, Kind::Stop),
-            refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start)),
+            refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start { bound: None })),
             item(3_000 * MS, 2, 3_000 * MS, Kind::Stop),
-            item(3_000 * MS, 3, 3_000 * MS, Kind::Start),
+            item(3_000 * MS, 3, 3_000 * MS, Kind::Start { bound: None }),
         ],
         &[(0, Some(1_000 * MS)), (3_050 * MS, None)],
     );
-    case("a start_rx on a running stream does nothing", &rx, &[item(1_500 * MS, 0, 1_500 * MS, Kind::Start)], &[(0, None)]);
-    case("a refused start_rx leaves the stream halted", &rx, &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start))], &[(0, Some(1_000 * MS))]);
+    case("a start_rx on a running stream does nothing", &rx, &[item(1_500 * MS, 0, 1_500 * MS, Kind::Start { bound: None })], &[(0, None)]);
+    case(
+        "a refused start_rx leaves the stream halted",
+        &rx,
+        &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start { bound: None }))],
+        &[(0, Some(1_000 * MS))],
+    );
 
     // RM-16: every cut is at or after the first sample not yet delivered; an abort's is it.
     case("a Stop's cut is floored at what was delivered", &rx, &[delivered(1_002_000, item(1_000 * MS, 0, 1_000 * MS, Kind::Stop))], &[(0, Some(1_002 * MS))]);
@@ -217,19 +227,19 @@ fn rm_26_the_timeline_cases() {
     case(
         "an abort that knows nothing delivered cuts at its instant",
         &rx,
-        &[item(1_000 * MS, 0, 1_000 * MS, Kind::End { abort: true }), item(1_500 * MS, 1, 1_500 * MS, Kind::Start)],
+        &[item(1_000 * MS, 0, 1_000 * MS, Kind::End { abort: true }), item(1_500 * MS, 1, 1_500 * MS, Kind::Start { bound: None })],
         &[(0, Some(1_000 * MS))],
     );
 
     // VH-2: a loss ends the receive stream at the loss and a running transmit stream's bursts,
     // not its clock; a transmit clock that begins after the loss ends at its origin.
-    case("a loss ends the receive stream at the loss", &rx, &[item(800 * MS, 0, 0, Kind::End { abort: false }), item(1_500 * MS, 1, 1_500 * MS, Kind::Start)], &[(0, Some(800 * MS))]);
+    case("a loss ends the receive stream at the loss", &rx, &[item(800 * MS, 0, 0, Kind::End { abort: false }), item(1_500 * MS, 1, 1_500 * MS, Kind::Start { bound: None })], &[(0, Some(800 * MS))]);
     case("a loss ends a running transmit stream's bursts, not its clock", &tx, &[item(1_000 * MS, 0, 0, Kind::End { abort: false })], &[(0, None)]);
     let late_clock = Stream { origin: 2_000 * MS, ..tx };
     case("a loss before a transmit clock's origin ends it at its origin", &late_clock, &[item(1_000 * MS, 0, 0, Kind::End { abort: false })], &[(2_000 * MS, Some(2_000 * MS))]);
 
     // Each segment names the command that began it; the first, none.
-    let restarted = plan(&rx, &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), item(1_000 * MS, 1, 1_000 * MS, Kind::Start)]).unwrap();
+    let restarted = plan(&rx, &[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })]).unwrap();
     assert_eq!(restarted.iter().map(|segment| segment.by).collect::<Vec<_>>(), [None, Some(1)]);
 }
 
@@ -292,7 +302,7 @@ fn rm_26_a_pruned_line_plans_as_one_that_keeps_every_item() {
                 full.book(item).unwrap();
                 pruned.book(item).unwrap();
                 // Every fifth change or start refused once booked (VH-2).
-                if item.seq % 5 == 4 && item.kind == Kind::Start {
+                if item.seq % 5 == 4 && matches!(item.kind, Kind::Start { .. }) {
                     assert!(full.refuse(item.seq).unwrap() && pruned.refuse(item.seq).unwrap());
                 }
                 let at = format!("seed {seed}, {direction:?}, after item {}", item.seq);
@@ -340,11 +350,11 @@ fn expected_handed(full: &Line, before: i64) -> Vec<Option<u64>> {
                 on = false;
                 ended.extend(running.take());
             }
-            Kind::Start if !on => {
+            Kind::Start { .. } if !on => {
                 on = true;
                 running = (!full.stream.config.channels.is_empty()).then_some((Some(item.seq), item.refused));
             }
-            Kind::Stop | Kind::Start => {}
+            Kind::Stop | Kind::Start { .. } => {}
         }
     }
     // Segments cut with no sample are absent from the unpruned plan, whose cut ones carry the ids.
@@ -359,7 +369,7 @@ fn rm_26_a_line_pruned_at_an_item_s_instant_keeps_it() {
     let rx = stream(Direction::Rx, 1);
     let (mut full, mut pruned) = (Line::new(rx), Line::new(rx));
     let stop = item(1_000 * MS, 1, 500 * MS, Kind::Stop);
-    let start = item(1_000 * MS, 0, 1_000 * MS, Kind::Start);
+    let start = item(1_000 * MS, 0, 1_000 * MS, Kind::Start { bound: None });
     full.book(stop).unwrap();
     pruned.book(stop).unwrap();
     assert!(pruned.prune(1_000 * MS).is_empty(), "nothing took effect before the prune instant");
@@ -375,7 +385,7 @@ fn rm_26_a_refused_booking_leaves_the_line() {
     let mut line = Line::new(stream(Direction::Rx, 1));
     line.book(item(1_000 * MS, 1, 1_000 * MS, Kind::Stop)).unwrap();
     let before = line.clone();
-    assert!(line.book(item(i64::MAX - 1, 2, 1_000 * MS, Kind::Start)).is_err());
+    assert!(line.book(item(i64::MAX - 1, 2, 1_000 * MS, Kind::Start { bound: None })).is_err());
     assert_eq!(line, before);
 }
 
@@ -388,7 +398,7 @@ fn rm_26_a_pruned_line_keeps_few_items() {
         let now = n * 300 * MS;
         history.extend(line.prune(now));
         line.book(item(now + 100 * MS, 2 * n as u64, now, Kind::Stop)).unwrap();
-        line.book(item(now + 100 * MS, 2 * n as u64 + 1, now, Kind::Start)).unwrap();
+        line.book(item(now + 100 * MS, 2 * n as u64 + 1, now, Kind::Start { bound: None })).unwrap();
         assert!(line.items.len() <= 2, "{} items after {n} bookings", line.items.len());
         assert!(line.plan.len() <= 2, "{} segments after {n} bookings", line.plan.len());
     }
@@ -448,12 +458,15 @@ fn check(stream: &Stream, planned: &[Segment], seed: u64) {
                 assert!(cut >= 0 && (!receive || cut > 0), "{at}");
             }
         }
+        if let Some(bound) = segment.bound {
+            assert_eq!(segment.cut, Some(bound), "{at}: a planned bounded segment is shown cut at its bound");
+        }
         if let Some(previous) = index.checked_sub(1).map(|i| planned[i]) {
             // RM-25's start rule, against the last cut kept.
             let cut = previous.cut.expect("a cut before the next segment");
             let mut earliest = previous.instant(cut).unwrap() + stream.lead;
             if receive {
-                let call = Segment { origin: 0, cut: None, config: previous.config, by: None }.instant(stream.call).unwrap();
+                let call = Segment { origin: 0, cut: None, config: previous.config, by: None, bound: None }.instant(stream.call).unwrap();
                 earliest += call + stream.allowance;
             }
             assert!(segment.origin >= earliest, "{at}");
@@ -480,7 +493,7 @@ fn mr_29_a_receive_link_floors_a_command_at_its_t0() {
 fn rm_25_a_virtual_segment_ignores_a_stale_delivered_index() {
     let rx = rx_stream(&[0, 1], 1_000_000);
     let stopped = item(500 * MS, 0, 500 * MS, Kind::Stop);
-    let refused_start = refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start));
+    let refused_start = refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None }));
     for stale in [None, Some(700_000), Some(2_000_000)] {
         // An aborting End: it stops the stream for good, so no Start after it begins a segment.
         let end = Item { delivered: stale, ..item(1_500 * MS, 3, 1_500 * MS, Kind::End { abort: true }) };
@@ -490,13 +503,13 @@ fn rm_25_a_virtual_segment_ignores_a_stale_delivered_index() {
         }
         let before = planned(&line);
         assert_eq!(before, [(0, Some(500 * MS))], "{stale:?}: the refused segment is no segment of the plan");
-        line.book(item(1_600 * MS, 4, 1_600 * MS, Kind::Start)).unwrap();
+        line.book(item(1_600 * MS, 4, 1_600 * MS, Kind::Start { bound: None })).unwrap();
         assert_eq!(planned(&line), before, "{stale:?}: an End stops the stream for good");
 
         // A Stop: the stream begins again a lead after the Stop's cut.
         let stop = Item { delivered: stale, ..item(1_500 * MS, 3, 1_500 * MS, Kind::Stop) };
         let mut line = Line::new(rx);
-        for booked in [stopped, refused_start, stop, item(1_600 * MS, 4, 1_600 * MS, Kind::Start)] {
+        for booked in [stopped, refused_start, stop, item(1_600 * MS, 4, 1_600 * MS, Kind::Start { bound: None })] {
             line.book(booked).unwrap();
         }
         assert_eq!(planned(&line), [(0, Some(500 * MS)), (1_650 * MS, None)], "{stale:?}");
@@ -516,7 +529,7 @@ fn in_order(items: &[Item]) -> Vec<Item> {
 fn start_follows(items: &[Item], seq: u64) -> bool {
     let order = in_order(items);
     let at = order.iter().position(|item| item.seq == seq).expect("the item is booked");
-    order.get(at + 1).is_some_and(|item| item.kind == Kind::Start)
+    order.get(at + 1).is_some_and(|item| matches!(item.kind, Kind::Start { .. }))
 }
 
 /// The streams the generated refusal tests run: the 50 ms lead of the others, and a 5 ms one,
@@ -534,12 +547,12 @@ fn halt_rule_is_streaming_and_refusal_exclusion() {
     let rx = stream(Direction::Rx, 1);
     let mut line = Line::new(rx);
     line.book(item(1_000 * MS, 0, 1_000 * MS, Kind::Stop)).unwrap();
-    line.book(refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start))).unwrap();
+    line.book(refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start { bound: None }))).unwrap();
     assert!(line.streaming(), "a refused start leaves the stream on");
     assert_eq!(planned(&line), [(0, Some(1_000 * MS))], "the refused segment is in no plan");
     line.book(item(3_000 * MS, 2, 3_000 * MS, Kind::Stop)).unwrap();
     assert!(!line.streaming(), "a Stop after the refusal stops the stream");
-    line.book(item(3_000 * MS, 3, 3_000 * MS, Kind::Start)).unwrap();
+    line.book(item(3_000 * MS, 3, 3_000 * MS, Kind::Start { bound: None })).unwrap();
     assert!(line.streaming(), "the next start_rx starts it");
     assert_eq!(planned(&line), [(0, Some(1_000 * MS)), (3_050 * MS, None)]);
 }
@@ -558,7 +571,7 @@ fn rm_25_a_refusal_does_not_move_a_later_origin() {
             let terms = Terms { t0: 2_000 * MS, root_hz: 1_000_000_000, stream };
             let mut items = sequence.items(&terms);
             items.sort_by_key(|item| (item.ready, item.seq));
-            let candidates: Vec<u64> = items.iter().filter(|item| item.kind == Kind::Start).map(|item| item.seq).collect();
+            let candidates: Vec<u64> = items.iter().filter(|item| matches!(item.kind, Kind::Start { .. })).map(|item| item.seq).collect();
             if candidates.is_empty() {
                 continue;
             }
@@ -603,10 +616,15 @@ fn rm_25_a_refusal_does_not_move_a_later_origin() {
 fn rm_25_a_refused_receive_segment_is_not_in_the_plan() {
     let rx = stream(Direction::Rx, 1);
     for items in [
-        vec![item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start))],
-        vec![item(500 * MS, 0, 500 * MS, Kind::Stop), refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start)), item(2_000 * MS, 2, 2_000 * MS, Kind::Start)],
+        vec![item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start { bound: None }))],
+        vec![item(500 * MS, 0, 500 * MS, Kind::Stop), refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })), item(2_000 * MS, 2, 2_000 * MS, Kind::Start { bound: None })],
         // The refused segment is cut by a later Stop (its cut falls after its origin) and the next start follows.
-        vec![item(500 * MS, 0, 500 * MS, Kind::Stop), refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start)), item(3_000 * MS, 2, 3_000 * MS, Kind::Stop), item(4_000 * MS, 3, 4_000 * MS, Kind::Start)],
+        vec![
+            item(500 * MS, 0, 500 * MS, Kind::Stop),
+            refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })),
+            item(3_000 * MS, 2, 3_000 * MS, Kind::Stop),
+            item(4_000 * MS, 3, 4_000 * MS, Kind::Start { bound: None }),
+        ],
     ] {
         let booked = {
             let mut line = Line::new(rx);
@@ -657,7 +675,8 @@ fn rm_25_a_refused_segment_runs_for_planning_until_the_next_start_cuts_it() {
     };
     // A Stop cuts the refused virtual segment at its own instant (cut 2 000 ms), and the start after
     // it begins a lead later.
-    let items = [stop, refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start)), item(2_000 * MS, 2, 2_000 * MS, Kind::Stop), item(2_000 * MS, 3, 2_000 * MS, Kind::Start)];
+    let items =
+        [stop, refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })), item(2_000 * MS, 2, 2_000 * MS, Kind::Stop), item(2_000 * MS, 3, 2_000 * MS, Kind::Start { bound: None })];
     case("Stop, S1 refused, Stop, S2", &items, &[(0, Some(500 * MS)), (2_050 * MS, None)]);
     // The refusal holds until S2 takes effect: by 1 999 ms the plan has the stop's segment alone.
     assert_eq!(planned(&prefix(&rx, &items, 1_999 * MS)), [(0, Some(500 * MS))], "halted until S2 takes effect");
@@ -665,24 +684,24 @@ fn rm_25_a_refused_segment_runs_for_planning_until_the_next_start_cuts_it() {
     assert_eq!(planned(&prefix(&rx, &items, 2_000 * MS)), [(0, Some(500 * MS)), (2_050 * MS, None)], "S2 begins the segment a lead later");
     case(
         "S2 inside S1's lead",
-        &[stop, refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start)), item(1_010 * MS, 2, 1_010 * MS, Kind::Stop), item(1_010 * MS, 3, 1_010 * MS, Kind::Start)],
+        &[stop, refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })), item(1_010 * MS, 2, 1_010 * MS, Kind::Stop), item(1_010 * MS, 3, 1_010 * MS, Kind::Start { bound: None })],
         &[(0, Some(500 * MS)), (1_100 * MS, None)],
     );
     case(
         "two refusals",
         &[
             stop,
-            refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start)),
+            refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })),
             item(2_000 * MS, 2, 2_000 * MS, Kind::Stop),
-            refused(item(2_000 * MS, 3, 2_000 * MS, Kind::Start)),
+            refused(item(2_000 * MS, 3, 2_000 * MS, Kind::Start { bound: None })),
             item(3_000 * MS, 4, 3_000 * MS, Kind::Stop),
-            item(3_000 * MS, 5, 3_000 * MS, Kind::Start),
+            item(3_000 * MS, 5, 3_000 * MS, Kind::Start { bound: None }),
         ],
         &[(0, Some(500 * MS)), (3_050 * MS, None)],
     );
     case(
         "S2 at S1's instant",
-        &[stop, refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start)), item(1_000 * MS, 2, 1_000 * MS, Kind::Stop), item(1_000 * MS, 3, 1_000 * MS, Kind::Start)],
+        &[stop, refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None })), item(1_000 * MS, 2, 1_000 * MS, Kind::Stop), item(1_000 * MS, 3, 1_000 * MS, Kind::Start { bound: None })],
         &[(0, Some(500 * MS)), (1_100 * MS, None)],
     );
 }
@@ -701,13 +720,13 @@ fn rm_25_a_start_after_a_refusal_begins_from_the_refused_segment_s_cut() {
         }
         assert_eq!(planned(&line), expected);
     };
-    let refused_start = refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start));
-    let after = |first: &[Item], e: i64| [first, &[item(e, 2, e, Kind::Stop), item(e, 3, e, Kind::Start)]].concat();
+    let refused_start = refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None }));
+    let after = |first: &[Item], e: i64| [first, &[item(e, 2, e, Kind::Stop), item(e, 3, e, Kind::Start { bound: None })]].concat();
     case(&rx, &after(&[stop, refused_start], 1_500 * MS), &[(0, Some(500 * MS)), (1_550 * MS, None)]);
     // A Stop before the refused segment's origin cuts it with no sample, at that origin.
     case(&rx, &after(&[stop, refused_start], 1_010 * MS), &[(0, Some(500 * MS)), (1_100 * MS, None)]);
     // A refused start_rx is cut by the next Stop.
-    case(&rx, &after(&[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start))], 2_500 * MS), &[(0, Some(1_000 * MS)), (2_550 * MS, None)]);
+    case(&rx, &after(&[item(1_000 * MS, 0, 1_000 * MS, Kind::Stop), refused(item(2_000 * MS, 1, 2_000 * MS, Kind::Start { bound: None }))], 2_500 * MS), &[(0, Some(1_000 * MS)), (2_550 * MS, None)]);
     // With a receive call of 2 000 samples (2 ms) and 3 ms: the refused segment is cut at 1 500, and
     // the call it had in progress is 2 ms and the allowance 3: the new segment begins at 1 555 ms.
     let call = Stream { call: 2_000, allowance: 3 * MS, ..rx };
@@ -769,7 +788,7 @@ fn rm_16_a_real_segment_keeps_its_delivered_floor() {
     let rx = stream(Direction::Rx, 1);
     // A restart runs from 1 050 ms; an abort at 1 500 ms that knows 600 000 samples delivered
     // cuts there, not at 450 000; a Stop's cut is floored at what was delivered.
-    let run = |end: Item| segments(&rx, &[item(1_000 * MS, 0, 500 * MS, Kind::Stop), item(1_000 * MS, 1, 500 * MS, Kind::Start), end]);
+    let run = |end: Item| segments(&rx, &[item(1_000 * MS, 0, 500 * MS, Kind::Stop), item(1_000 * MS, 1, 500 * MS, Kind::Start { bound: None }), end]);
     assert_eq!(run(delivered(600_000, item(1_500 * MS, 2, 1_500 * MS, Kind::End { abort: true }))), [(0, Some(1_000 * MS)), (1_050 * MS, Some(1_650 * MS))]);
     assert_eq!(run(delivered(600_000, item(1_500 * MS, 2, 1_500 * MS, Kind::Stop))), [(0, Some(1_000 * MS)), (1_050 * MS, Some(1_650 * MS))]);
     assert_eq!(run(delivered(100_000, item(1_500 * MS, 2, 1_500 * MS, Kind::Stop))), [(0, Some(1_000 * MS)), (1_050 * MS, Some(1_500 * MS))]);
@@ -804,19 +823,19 @@ fn rm_25_a_pruned_line_with_a_refused_segment_plans_as_one_that_keeps_every_item
         for step in 0..3 {
             let mut full = Line::new(rx_stream(&[0, 1], 1_000_000));
             full.book(item(500 * MS, 0, 500 * MS, Kind::Stop)).unwrap();
-            full.book(refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start))).unwrap();
+            full.book(refused(item(1_000 * MS, 1, 1_000 * MS, Kind::Start { bound: None }))).unwrap();
             let mut pruned = full.clone();
             let mut history = pruned.prune(prune_at);
             assert!(pruned.items.is_empty(), "the refused item is folded away at {prune_at}");
             let next = match step {
                 0 => item(1_500 * MS, 2, 1_500 * MS, Kind::Stop),
-                1 => item(1_500 * MS, 2, 1_500 * MS, Kind::Start),
+                1 => item(1_500 * MS, 2, 1_500 * MS, Kind::Start { bound: None }),
                 _ => item(1_500 * MS, 2, 1_500 * MS, Kind::Stop),
             };
             for line in [&mut full, &mut pruned] {
                 line.book(next).unwrap();
                 if step == 2 {
-                    line.book(item(1_600 * MS, 3, 1_600 * MS, Kind::Start)).unwrap();
+                    line.book(item(1_600 * MS, 3, 1_600 * MS, Kind::Start { bound: None })).unwrap();
                 }
             }
             // The pruned line, booked by `t`: the items before the prune, the prune, then the rest.
@@ -860,7 +879,7 @@ fn rm_21_streaming_is_the_final_state_of_the_replayed_line() {
         line
     };
     let stop = |e, seq| item(e, seq, e, Kind::Stop);
-    let start = |e, seq, ready| item(e, seq, ready, Kind::Start);
+    let start = |e, seq, ready| item(e, seq, ready, Kind::Start { bound: None });
     assert!(Line::new(stream).streaming(), "the Run starts streaming");
     assert!(!line_of(&[stop(100 * MS, 1)]).streaming());
     assert!(line_of(&[stop(100 * MS, 1), start(100 * MS, 2, 100 * MS)]).streaming());
@@ -978,7 +997,7 @@ fn rm_26_the_staging_oracle_agrees_with_staging() {
                         refused_starts.push(index);
                         continue;
                     };
-                    line.book(item(entry.e, entry.seq, entry.receipt, Kind::Start)).unwrap();
+                    line.book(item(entry.e, entry.seq, entry.receipt, Kind::Start { bound: None })).unwrap();
                     let value = |name: &str, initial: f64, leaf: Leaf| -> Option<u8> {
                         let held = match snapshot[&key(name)] {
                             Value::Scalar(ezsdr_kernel::spec::Scalar::Num(value)) => value.get(),
@@ -1009,4 +1028,721 @@ fn rm_26_the_staging_oracle_agrees_with_staging() {
         }
     }
     assert!(disagreements.is_empty(), "{} sequences differ, the first: {:#?}", disagreements.len(), &disagreements[..disagreements.len().min(5)]);
+}
+
+// ---------------------------------------------------------------- RX-1 sub-step 1a
+
+/// The x3xx receive stream's terms at `rate`, T0 = 0 on the 1 GHz root: 10 ms start lead,
+/// one 2 000-sample receive call and the 3 ms delivery allowance.
+fn x3xx_stream(rate: u64) -> Stream {
+    let timing = ezsdr_radio::x3xx::timing();
+    Stream { direction: Direction::Rx, origin: 0, config: config(1, rate), lead: timing.rx_start_lead_ns, call: 2_000, allowance: ezsdr_radio::x3xx::DELIVERY_ALLOWANCE_NS }
+}
+
+/// The x3xx terms on the 1 GHz root at T0 = 2 s for `rate`.
+fn x3xx_terms(rate: u64) -> Terms {
+    let t0 = 2_000 * MS;
+    let mut stream = x3xx_stream(rate);
+    stream.origin = t0;
+    Terms { t0, root_hz: 1_000_000_000, stream }
+}
+
+type PlanRow = (i64, Option<i64>, Option<i64>, Option<u64>, bool);
+
+#[test]
+fn rx1_the_timeline_cases() {
+    use ezsdr_kernel::time::TimeError;
+    use ezsdr_radio::timeline::command_instant;
+
+    let stream = x3xx_stream(1_000_000);
+    let start = |e, seq, ready, bound| item(e, seq, ready, Kind::Start { bound });
+    let plan_of = |line: &Line| -> Vec<PlanRow> { line.plan.iter().map(|s| (s.origin, s.cut, s.bound, s.by, s.ends_at_bound())).collect() };
+    let book = |line: &mut Line, item: Item| {
+        line.book(item).unwrap();
+    };
+
+    // S5: Stop at 10 ms, A = start(n = 100 000) at 10 ms, B at 30 ms with at = 40 ms.
+    let mut s5 = Line::new(stream);
+    book(&mut s5, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut s5, start(10 * MS, 1, 10 * MS, Some(100_000)));
+    assert_eq!(plan_of(&s5), [(0, Some(10_000), None, None, false), (25 * MS, Some(100_000), Some(100_000), Some(1), true)]);
+    assert!(!s5.streaming(), "a bounded segment is not streaming");
+    assert_eq!(s5.bound_end(), Some(125 * MS));
+    assert_eq!(command_instant(Some(&s5), Some(40 * MS), 30 * MS), 125 * MS);
+    let e_b = command_instant(Some(&s5), Some(40 * MS), 30 * MS);
+    book(&mut s5, start(e_b, 2, 30 * MS, None));
+    assert_eq!(plan_of(&s5), [(0, Some(10_000), None, None, false), (25 * MS, Some(100_000), Some(100_000), Some(1), true), (140 * MS, None, None, Some(2), false)]);
+    assert!(s5.streaming());
+    assert_eq!(s5.bound_end(), None);
+
+    // S5b': the Stop at 50 ms (booked after B) cuts A at 25 000, clears its bound, and
+    // leaves B's fixed e at 125 ms; its origin follows RM-25 and lands on 125 ms.
+    let mut s5b_prime = s5.clone();
+    book(&mut s5b_prime, item(50 * MS, 3, 50 * MS, Kind::Stop));
+    assert_eq!(s5b_prime.items.iter().find(|item| item.seq == 2).unwrap().e, 125 * MS);
+    assert_eq!(plan_of(&s5b_prime)[1], (25 * MS, Some(25_000), None, Some(1), false));
+    assert_eq!(s5b_prime.plan[2].origin, 125 * MS);
+    assert_eq!(s5b_prime.plan.len(), 3);
+    let mut s5b_late = s5.clone();
+    book(&mut s5b_late, item(115 * MS, 3, 115 * MS, Kind::Stop));
+    assert_eq!(s5b_late.plan[2].origin, 130 * MS);
+    // Ideal terms: L = call = allowance = 0 gives A = [10 ms, 110 ms), B's e = origin = 110 ms before and after the Stop.
+    let ideal = Stream { direction: Direction::Rx, origin: 0, config: config(1, 1_000_000), lead: 0, call: 0, allowance: 0 };
+    let mut ideal_line = Line::new(ideal);
+    book(&mut ideal_line, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut ideal_line, start(10 * MS, 1, 10 * MS, Some(100_000)));
+    assert_eq!(ideal_line.plan[1].origin, 10 * MS);
+    assert_eq!(ideal_line.plan[1].cut, Some(100_000));
+    let e_ideal = command_instant(Some(&ideal_line), Some(40 * MS), 30 * MS);
+    assert_eq!(e_ideal, 110 * MS);
+    book(&mut ideal_line, start(e_ideal, 2, 30 * MS, None));
+    assert_eq!(ideal_line.plan[2].origin, 110 * MS);
+    let mut ideal_stop = ideal_line.clone();
+    book(&mut ideal_stop, item(50 * MS, 3, 50 * MS, Kind::Stop));
+    assert_eq!(ideal_stop.plan[2].origin, 110 * MS, "S5b' with an ideal stream");
+
+    // S5b: A = start(n = 1 000 000) at 10 ms, Stop at 200 ms, B at 300 ms, Stop at 1 200 ms.
+    let mut s5b = Line::new(stream);
+    book(&mut s5b, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut s5b, start(10 * MS, 1, 10 * MS, Some(1_000_000)));
+    book(&mut s5b, item(200 * MS, 2, 200 * MS, Kind::Stop));
+    assert_eq!(s5b.bound_end(), None);
+    let e_s5b = command_instant(Some(&s5b), None, 300 * MS);
+    assert_eq!(e_s5b, 300 * MS);
+    book(&mut s5b, start(e_s5b, 3, 300 * MS, None));
+    assert_eq!(plan_of(&s5b), [(0, Some(10_000), None, None, false), (25 * MS, Some(175_000), None, Some(1), false), (310 * MS, None, None, Some(3), false)]);
+    book(&mut s5b, item(1_200 * MS, 4, 1_200 * MS, Kind::Stop));
+    assert_eq!(s5b.plan[2].cut, Some(890_000));
+    assert_eq!(s5b.plan[2].origin, 310 * MS);
+
+    // Neon B1: a Stop in (instant(n - 1), instant(n)) rounding to sample 2 ends A by Stop,
+    // while a Stop at instant(2) comes after the bound and does nothing.
+    let mut rounding = Line::new(stream);
+    book(&mut rounding, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut rounding, start(10 * MS, 1, 10 * MS, Some(2)));
+    let origin = rounding.plan[1].origin;
+    assert_eq!(origin, 25 * MS);
+    let bound_instant = rounding.plan[1].instant(2).unwrap();
+    assert_eq!(bound_instant, origin + 2_000);
+    let mut rounded = rounding.clone();
+    book(&mut rounded, item(origin + 1_500, 2, origin + 1_500, Kind::Stop));
+    assert_eq!(rounded.plan[1].cut, Some(2));
+    assert_eq!(rounded.plan[1].bound, None);
+    assert!(!rounded.plan[1].ends_at_bound());
+    let mut exact_stop = rounding.clone();
+    book(&mut exact_stop, item(bound_instant, 2, bound_instant, Kind::Stop));
+    assert_eq!(exact_stop.plan[1].cut, Some(2));
+    assert_eq!(exact_stop.plan[1].bound, Some(2));
+    assert!(exact_stop.plan[1].ends_at_bound());
+    let mut at_bound_start = rounding.clone();
+    let e_bound_start = command_instant(Some(&rounding), Some(bound_instant), bound_instant);
+    assert_eq!(e_bound_start, bound_instant);
+    book(&mut at_bound_start, start(e_bound_start, 2, bound_instant, None));
+    assert_eq!(at_bound_start.plan[2].origin, bound_instant + 15 * MS);
+    assert_eq!(at_bound_start.plan[1].bound, Some(2));
+    assert!(at_bound_start.plan[1].ends_at_bound());
+
+    // S5d and M2: the initial segment is streaming; an unbounded segment after a Stop is streaming.
+    assert!(Line::new(stream).streaming(), "S5d: T0's segment streams");
+    let mut m2 = Line::new(stream);
+    book(&mut m2, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut m2, start(10 * MS, 1, 10 * MS, None));
+    assert!(m2.streaming(), "M2: an unbounded segment after a Stop streams");
+
+    // S17: n = 1, 2, 4 999 end at sample n.
+    for n in [1, 2, 4_999] {
+        let mut line = Line::new(stream);
+        book(&mut line, item(10 * MS, 0, 10 * MS, Kind::Stop));
+        book(&mut line, start(10 * MS, 1, 10 * MS, Some(n)));
+        let segment = line.plan[1];
+        assert_eq!(segment.cut, Some(n), "n {n}");
+        assert_eq!(segment.bound, Some(n), "n {n}");
+        assert!(segment.ends_at_bound(), "n {n}");
+        assert_eq!(segment.cut.map(|cut| segment.instant(cut).unwrap()), Some(segment.instant(n).unwrap()));
+    }
+
+    // M3: a finite C behind finite B has e = the instant of B's bound.
+    let mut m3 = Line::new(stream);
+    book(&mut m3, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut m3, start(10 * MS, 1, 10 * MS, Some(100)));
+    let a_bound = m3.plan[1].instant(100).unwrap();
+    let e_b = command_instant(Some(&m3), None, 20 * MS);
+    assert_eq!(e_b, a_bound);
+    book(&mut m3, start(e_b, 2, 20 * MS, Some(200)));
+    let b_bound = m3.plan[2].instant(200).unwrap();
+    let e_c = command_instant(Some(&m3), None, 30 * MS);
+    assert_eq!(e_c, b_bound);
+    book(&mut m3, start(e_c, 3, 30 * MS, Some(300)));
+    assert_eq!(m3.plan.iter().map(|s| s.by).collect::<Vec<_>>(), [None, Some(1), Some(2), Some(3)]);
+    assert_eq!(m3.plan.iter().map(|s| s.bound).collect::<Vec<_>>(), [None, Some(100), Some(200), Some(300)]);
+    assert!(m3.plan[1].origin < m3.plan[2].origin && m3.plan[2].origin < m3.plan[3].origin);
+
+    // M4: a refused finite A halts as a virtual segment to its own bound: not streaming, plan excludes it.
+    let mut m4 = Line::new(stream);
+    book(&mut m4, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut m4, start(15 * MS, 1, 15 * MS, Some(20_000)));
+    assert_eq!(m4.plan[1].origin, 25 * MS);
+    assert_eq!(m4.plan[1].instant(20_000).unwrap(), 45 * MS);
+    assert!(m4.refuse(1).unwrap());
+    assert!(!m4.streaming());
+    assert_eq!(m4.bound_end(), Some(45 * MS));
+    assert_eq!(m4.plan.iter().map(|s| s.by).collect::<Vec<_>>(), [None]);
+    let e_m4_b = command_instant(Some(&m4), None, 30 * MS);
+    assert_eq!(e_m4_b, 45 * MS);
+    book(&mut m4, start(e_m4_b, 2, 30 * MS, None));
+    assert_eq!(plan_of(&m4), [(0, Some(10_000), None, None, false), (60 * MS, None, None, Some(2), false)]);
+
+    // End: at bound + 1 ms it changes nothing; before the bound it cuts the segment and clears the bound.
+    let mut end_base = Line::new(stream);
+    book(&mut end_base, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut end_base, start(10 * MS, 1, 10 * MS, Some(100_000)));
+    let mut end_after = end_base.clone();
+    book(&mut end_after, item(126 * MS, 2, 126 * MS, Kind::End { abort: false }));
+    assert_eq!(end_after.plan[1].cut, Some(100_000));
+    assert_eq!(end_after.plan[1].bound, Some(100_000));
+    assert!(end_after.plan[1].ends_at_bound());
+    assert_eq!(end_after.plan.len(), 2);
+    let mut end_before = end_base.clone();
+    book(&mut end_before, item(100 * MS, 2, 100 * MS, Kind::End { abort: true }));
+    assert_eq!(end_before.plan[1].cut, Some(75_000));
+    assert_eq!(end_before.plan[1].bound, None);
+    assert!(!end_before.plan[1].ends_at_bound());
+    // RM-21: the end that cut the finite segment does not make the stream streaming (it was not before the end, nor after the bound).
+    assert!(!end_base.streaming() && !end_before.streaming() && !end_after.streaming());
+    let mut end_unbounded = Line::new(stream);
+    book(&mut end_unbounded, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut end_unbounded, start(10 * MS, 1, 10 * MS, None));
+    assert!(end_unbounded.streaming(), "an unbounded segment streams");
+    book(&mut end_unbounded, item(100 * MS, 2, 100 * MS, Kind::End { abort: true }));
+    assert!(end_unbounded.streaming(), "and the end does not change that");
+
+    // X1: a bound that cannot fit (i64::MAX) refuses the booking and leaves the line as it was.
+    let mut x1 = Line::new(stream);
+    book(&mut x1, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    let before = x1.clone();
+    assert_eq!(x1.book(start(20 * MS, 1, 20 * MS, Some(i64::MAX))), Err(TimeError::Overflow));
+    assert_eq!(x1, before);
+    assert_eq!(x1.streaming(), before.streaming());
+
+    // R1: at 3 MS/s, instant(1) and instant(2) round up to +334 and +667 ticks from the origin.
+    let third = x3xx_stream(3_000_000);
+    let mut fractional = Line::new(third);
+    book(&mut fractional, item(10 * MS, 0, 10 * MS, Kind::Stop));
+    book(&mut fractional, start(10 * MS, 1, 10 * MS, Some(2)));
+    let segment = fractional.plan.iter().find(|s| s.by == Some(1)).unwrap();
+    assert_eq!(segment.instant(1).unwrap(), segment.origin + 334);
+    assert_eq!(segment.instant(2).unwrap(), segment.origin + 667);
+    assert_eq!(segment.cut, Some(2));
+    assert!(segment.ends_at_bound());
+}
+
+#[test]
+fn rx1_bounded_sequences_end_before_the_horizon() {
+    let terms = x3xx_terms(1_000_000);
+    let horizon = terms.t0 + 900 * MS;
+    let mut bounds = 0;
+    for seed in 0..2_000 {
+        let sequence = generator::bounded(seed);
+        let mut line = generator::model::RefLine::new(terms.stream);
+        for (index, (round, op)) in sequence.ops().enumerate() {
+            let receipt = terms.t0 + terms.ticks(round);
+            let seq = (sequence.faults.len() + index) as u64;
+            match *op {
+                generator::Op::Stop { .. } => line.stop(seq, receipt, receipt, None),
+                generator::Op::StartRx { at, samples } => {
+                    let at = at.map(|ns| receipt + terms.ticks(ns));
+                    line.start(seq, receipt, receipt, at, samples);
+                }
+                generator::Op::Set { .. } => {}
+            }
+        }
+        for segment in line.plan() {
+            assert!(segment.origin < horizon, "seed {seed}: origin {} not before {horizon}", segment.origin);
+            if let Some(bound) = segment.bound {
+                let instant = generator::model::instant(segment.origin, segment.config.ratio, bound);
+                assert!(instant < horizon, "seed {seed}: bound instant {instant} not before {horizon}");
+                bounds += 1;
+            }
+        }
+    }
+    assert!(bounds > 0, "bounded sequences carry bounds");
+}
+
+#[test]
+fn rx1_sequence_is_unchanged_by_bounds() {
+    fn mix(state: &mut u64, value: i64) {
+        for byte in value.to_le_bytes() {
+            *state ^= u64::from(byte);
+            *state = state.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    let terms = oracle_terms();
+    for (direction, expected, expected_count) in [(Direction::Rx, 0xdc04_6095_8c0b_5a93_u64, 13_079_i64), (Direction::Tx, 0x674e_a355_8c59_8518_u64, 8_535_i64)] {
+        let mut stream = terms.stream;
+        stream.direction = direction;
+        let terms = generator::Terms { stream, ..terms };
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut count = 0i64;
+        for seed in 0..1_000u64 {
+            let sequence = generator::sequence(seed);
+            for entry in sequence.schedule(&terms) {
+                mix(&mut hash, entry.e);
+                mix(&mut hash, entry.seq as i64);
+                mix(&mut hash, entry.receipt);
+                match entry.event {
+                    generator::Event::Op(index) => {
+                        mix(&mut hash, 0);
+                        mix(&mut hash, index as i64);
+                    }
+                    generator::Event::Fault(index) => {
+                        mix(&mut hash, 1);
+                        mix(&mut hash, index as i64);
+                    }
+                }
+                count += 1;
+            }
+            for item in sequence.items(&terms) {
+                mix(&mut hash, item.e);
+                mix(&mut hash, item.seq as i64);
+                mix(&mut hash, item.ready);
+                let (kind, abort) = match item.kind {
+                    Kind::Stop => (0, 0),
+                    Kind::Start { bound } => {
+                        assert_eq!(bound, None, "sequence(seed) never bounds a start");
+                        (1, 0)
+                    }
+                    Kind::End { abort: false } => (2, 0),
+                    Kind::End { abort: true } => (3, 1),
+                };
+                mix(&mut hash, kind);
+                mix(&mut hash, abort);
+                count += 1;
+            }
+        }
+        assert_eq!(hash, expected, "{direction:?}: sequence(seed) 0..1000's schedule and items changed");
+        assert_eq!(count, expected_count, "{direction:?}");
+    }
+}
+
+#[test]
+fn rx1_a_pruned_bounded_line_plans_as_one_that_keeps_every_item() {
+    let mut pruned_any = 0;
+    let mut handed_any = 0;
+    let mut bound_ended = 0;
+    for seed in 0..1_000 {
+        let sequence = generator::bounded(seed);
+        for direction in [Direction::Rx, Direction::Tx] {
+            let stream = Stream { origin: 2_000 * MS, call: 2_000, allowance: 3 * MS, ..stream(direction, 1) };
+            let terms = Terms { t0: 2_000 * MS, root_hz: 1_000_000_000, stream };
+            let items = sequence.items(&terms);
+            let model = bounded_test_model(&sequence, &terms);
+            let (mut full, mut pruned) = (Line::new(stream), Line::new(stream));
+            let (mut history, mut boundary) = (Vec::new(), i64::MIN);
+            let mut ordered = items.clone();
+            ordered.sort_by_key(|item| (item.ready, item.seq));
+            for (index, item) in ordered.iter().copied().enumerate() {
+                let next = ordered[index..].iter().map(|item| item.e).min().expect("this item");
+                let before = pruned.items.len();
+                for at in [boundary, next, next] {
+                    history.extend(pruned.prune(at));
+                }
+                boundary = next;
+                pruned_any += before - pruned.items.len();
+                assert_eq!(planned_with(&history, &pruned), planned(&full), "seed {seed}, {direction:?}, prune before item {}", item.seq);
+                full.book(item).unwrap();
+                pruned.book(item).unwrap();
+                if item.seq % 5 == 4 && matches!(item.kind, Kind::Start { .. }) {
+                    assert!(full.refuse(item.seq).unwrap() && pruned.refuse(item.seq).unwrap());
+                }
+                let at = format!("seed {seed}, {direction:?}, after item {}", item.seq);
+                assert_eq!(planned_with(&history, &pruned), planned(&full), "{at}");
+                assert_eq!(history[..], full.plan[..history.len()], "{at}");
+                let expected: Vec<Option<u64>> = model.handed(boundary).iter().map(|segment| segment.by).collect();
+                assert_eq!(history.iter().map(|segment| segment.by).collect::<Vec<_>>(), expected, "{at}");
+                assert!(history.iter().all(|segment| segment.cut.is_some()), "{at}: the running segment is never handed back");
+                assert!(pruned.plan.len() <= pruned.items.len() + 1, "{at}: the line holds outstanding work");
+                for segment in &pruned.plan {
+                    for t in [boundary, boundary.saturating_add(7 * MS)] {
+                        assert_eq!(pruned.made(segment.origin, segment.config, t, u64::MAX).unwrap(), full.made(segment.origin, segment.config, t, u64::MAX).unwrap(), "{at}, made at {t}");
+                    }
+                }
+            }
+            handed_any += history.len();
+            bound_ended += history.iter().filter(|segment| segment.ends_at_bound()).count();
+        }
+    }
+    assert!(pruned_any > 0 && handed_any > 0 && bound_ended > 0, "some item is pruned, and some segment that ended at its bound is handed back");
+}
+
+/// The reference model over the bounded sequence's operations as `sequence.items` books them,
+/// with the test's fixed `seq % 5 == 4` refusals; for a transmit stream there are no segments.
+fn bounded_test_model(sequence: &generator::Sequence, terms: &Terms) -> generator::model::RefLine {
+    let mut line = generator::model::RefLine::new(terms.stream);
+    if terms.stream.direction != Direction::Rx {
+        return line;
+    }
+    let loss = sequence.faults.iter().enumerate().filter(|(_, (_, fault))| *fault == generator::Fault::Loss).map(|(index, (at, _))| (index, terms.t0 + terms.ticks(*at))).min_by_key(|(_, at)| *at);
+    for (index, (round, op)) in sequence.ops().enumerate() {
+        let receipt = terms.t0 + terms.ticks(round);
+        if loss.is_some_and(|(_, at)| receipt >= at) {
+            continue;
+        }
+        let seq = (sequence.faults.len() + index) as u64;
+        match *op {
+            generator::Op::Stop { .. } => line.stop(seq, receipt, receipt, None),
+            generator::Op::StartRx { at, samples } => {
+                let at = at.map(|ns| receipt + terms.ticks(ns));
+                let outcome = line.start(seq, receipt, receipt, at, samples);
+                if outcome.booked && seq % 5 == 4 {
+                    assert!(line.refuse(seq));
+                }
+            }
+            generator::Op::Set { .. } => {}
+        }
+    }
+    if let Some((index, at)) = loss {
+        line.end(index as u64, at, at, false, None);
+    }
+    line
+}
+
+#[test]
+fn rx1_the_staging_oracle_agrees_with_staging_when_bounded() {
+    use ezsdr_kernel::spec::{Key, Value};
+    use ezsdr_radio::staging::Staging;
+    use generator::{Leaf, Op};
+    let terms = oracle_terms();
+    let key = |name: &str| Key::parse(name).unwrap();
+    let config: std::collections::BTreeMap<Key, Value> =
+        [(key("radio.rx.c0.stream"), Value::from(0)), (key("radio.rx.c0.frequency_hz"), Value::num(1.0e9).unwrap()), (key("radio.rx.c0.gain_db"), Value::num(0.0).unwrap())].into_iter().collect();
+    let mut disagreements = Vec::new();
+    for seed in 0..1_000 {
+        let sequence = generator::bounded(seed);
+        let oracle = sequence.staged(&terms, |_| true);
+        let schedule = sequence.schedule(&terms);
+        let ops: Vec<&Op> = sequence.ops().map(|(_, op)| op).collect();
+        let mut staging = Staging::new(config.clone());
+        let mut line = Line::new(terms.stream);
+        let (mut refused, mut starts, mut refused_starts) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, op) in ops.iter().enumerate() {
+            let entry = schedule.iter().find(|entry| entry.event == generator::Event::Op(index)).unwrap();
+            match op {
+                Op::Stop { .. } => {
+                    line.book(item(entry.e, entry.seq, entry.receipt, Kind::Stop)).unwrap();
+                }
+                Op::StartRx { samples, .. } => {
+                    let Ok(snapshot) = staging.start(0, line.streaming()) else {
+                        refused_starts.push(index);
+                        continue;
+                    };
+                    line.book(item(entry.e, entry.seq, entry.receipt, Kind::Start { bound: *samples })).unwrap();
+                    let value = |name: &str, initial: f64, leaf: Leaf| -> Option<u8> {
+                        let held = match snapshot[&key(name)] {
+                            Value::Scalar(ezsdr_kernel::spec::Scalar::Num(value)) => value.get(),
+                            ref other => panic!("{other:?}"),
+                        };
+                        (held != initial).then(|| (0..8u8).find(|v| leaf.value(*v) == held).expect("a generated value"))
+                    };
+                    starts.push((index, (value("radio.rx.c0.frequency_hz", 1.0e9, Leaf::Frequency), value("radio.rx.c0.gain_db", 0.0, Leaf::Gain))));
+                }
+                Op::Set { leaf, v } => {
+                    let name = match leaf {
+                        Leaf::Frequency => "radio.rx.c0.frequency_hz",
+                        Leaf::Gain => "radio.rx.c0.gain_db",
+                    };
+                    if staging.set(&key(name), Value::num(leaf.value(*v)).unwrap(), false, 0, |_| line.streaming(), |_| None).is_err() {
+                        refused.push(index);
+                    }
+                }
+            }
+        }
+        let normal = |snapshot: generator::Snapshot| (snapshot.0.filter(|v| *v != 0), snapshot.1.filter(|v| *v != 0));
+        let oracle_starts: Vec<_> = oracle.starts.iter().map(|(index, snapshot)| (*index, normal(*snapshot))).collect();
+        if oracle.refused != refused || oracle.refused_starts != refused_starts || oracle_starts != starts {
+            disagreements.push(format!("seed {seed}: oracle {oracle:?}, staging refused {refused:?} refused starts {refused_starts:?} starts {starts:?}"));
+        }
+    }
+    assert!(disagreements.is_empty(), "{} bounded sequences differ, the first: {:#?}", disagreements.len(), &disagreements[..disagreements.len().min(5)]);
+
+    // S5c: a cold value set during a finite segment is accepted; it belongs to the queued B,
+    // not to A's already-booked configuration.
+    let mut line = Line::new(terms.stream);
+    line.book(item(10 * MS, 0, 10 * MS, Kind::Stop)).unwrap();
+    line.book(item(10 * MS, 1, 10 * MS, Kind::Start { bound: Some(100_000) })).unwrap();
+    assert!(!line.streaming(), "S5c: a finite segment is not streaming");
+    let mut staging = Staging::new(config);
+    let frequency = key("radio.rx.c0.frequency_hz");
+    staging.set(&frequency, Value::num(1.5e9).unwrap(), false, 0, |_| line.streaming(), |_| None).expect("S5c: a cold value during a finite segment is accepted");
+    let snapshot = staging.start(0, line.streaming()).expect("S5c: B is accepted behind A");
+    assert_eq!(snapshot[&frequency], Value::num(1.5e9).unwrap(), "S5c: B takes the value set during A");
+}
+
+#[derive(Default, Debug)]
+struct Rx1Coverage {
+    bound_ended: usize,
+    start_at_bound: usize,
+    stop_before_bound: usize,
+    refused_finite: usize,
+    queued_behind_virtual: usize,
+    end_after_bound: usize,
+    abort_delivered: usize,
+    stop_delivered_over: usize,
+    equal_e: usize,
+    fractional_bound: usize,
+}
+
+#[derive(Clone, Copy)]
+enum BookingEvent {
+    Stop { now: i64 },
+    End { now: i64, abort: bool },
+    Start { now: i64, at: Option<i64>, bound: Option<i64> },
+}
+
+impl BookingEvent {
+    fn now(self) -> i64 {
+        match self {
+            BookingEvent::Stop { now } | BookingEvent::End { now, .. } | BookingEvent::Start { now, .. } => now,
+        }
+    }
+}
+
+fn rx1_draw_delivered(rng: &mut generator::Rng, model: &generator::model::RefLine, e: i64, seq: u64) -> Option<(i64, i64)> {
+    if rng.below(3) != 0 {
+        return None;
+    }
+    let active = model.active_at(e, seq)?;
+    let sample_at = generator::model::sample_at_or_after(active.origin, active.config.ratio, e);
+    let high = active.bound.map_or(sample_at + 3_000, |bound| (sample_at + 3_000).min(bound)).max(0);
+    Some((rng.below(high as u64 + 1) as i64, sample_at))
+}
+
+fn rx1_check_agreement(line: &Line, model: &generator::model::RefLine, at: &str, seed: u64, rng: &mut generator::Rng) {
+    assert_eq!(line.streaming(), model.streaming(), "{at}: streaming");
+    assert_eq!(line.bound_end(), model.bound_end(), "{at}: bound_end");
+    let model_plan = model.plan();
+    let expected: Vec<Segment> = model_plan.iter().map(|segment| segment.segment()).collect();
+    assert_eq!(line.plan, expected, "{at}: plan");
+    let ended: Vec<bool> = line.plan.iter().map(|segment| segment.ends_at_bound()).collect();
+    assert_eq!(ended, model_plan.iter().map(|segment| segment.ended_by_bound).collect::<Vec<_>>(), "{at}: ends_at_bound");
+    // RM-16: a cut is never past its item's bound (the plan clears `bound` after a Stop, so
+    // compare each item's own bound with the cut it made).
+    for item in &line.items {
+        if let Kind::Start { bound: Some(bound) } = item.kind {
+            for segment in line.plan.iter().filter(|segment| segment.by == Some(item.seq)) {
+                if let Some(cut) = segment.cut {
+                    assert!(cut <= bound, "{at}: item {} bound {bound}, cut {cut}", item.seq);
+                }
+            }
+        }
+    }
+    check(&line.stream, &line.plan, seed);
+    for segment in &model_plan {
+        let mut times = Vec::new();
+        if let Some(bound) = segment.bound {
+            let instant = generator::model::instant(segment.origin, segment.config.ratio, bound);
+            times.extend([instant - 1, instant, instant + 1]);
+        }
+        let span = segment.bound.map_or(100 * MS, |bound| (generator::model::instant(segment.origin, segment.config.ratio, bound) - segment.origin).abs().max(MS));
+        for _ in 0..3 {
+            let offset = rng.below(span as u64 * 2 + 1) as i64 - span;
+            times.push(segment.origin + offset);
+        }
+        for t in times {
+            let got = line.made(segment.origin, segment.config, t, u64::MAX).unwrap();
+            let want = model.made(segment.origin, segment.config, t, u64::MAX);
+            match (got, want) {
+                (None, None) => {}
+                (Some(got), Some(want)) => {
+                    assert_eq!(got, want.segment(), "{at}: made at {t}");
+                    assert_eq!(got.ends_at_bound(), want.ended_by_bound, "{at}: made ends_at_bound at {t}");
+                }
+                (got, want) => panic!("{at}: made at {t} differs: {got:?} vs {want:?}"),
+            }
+        }
+    }
+}
+
+fn rx1_case(terms: &Terms, sequence: &generator::Sequence, rng: &mut generator::Rng, bounded: bool, cov: &mut Rx1Coverage, seed: u64) {
+    let stream = terms.stream;
+    let mut model = generator::model::RefLine::new(stream);
+    let mut line = Line::new(stream);
+    let mut next_seq = 0u64;
+    let abort_case = rng.below(4) == 0;
+    let loss = sequence.faults.iter().enumerate().filter(|(_, (_, fault))| *fault == generator::Fault::Loss).map(|(index, (at, _))| (index, terms.t0 + terms.ticks(*at))).min_by_key(|(_, at)| *at);
+    let mut events = Vec::new();
+    let mut last_receipt = terms.t0;
+    for (round, op) in sequence.ops() {
+        let receipt = terms.t0 + terms.ticks(round);
+        last_receipt = last_receipt.max(receipt);
+        if loss.is_some_and(|(_, at)| receipt >= at) {
+            continue;
+        }
+        match op {
+            generator::Op::Stop { .. } => events.push(BookingEvent::Stop { now: receipt }),
+            generator::Op::StartRx { at, samples } => {
+                events.push(BookingEvent::Start { now: receipt, at: at.map(|ns| receipt + terms.ticks(ns)), bound: *samples });
+            }
+            generator::Op::Set { .. } => {}
+        }
+    }
+    if let Some((_, at)) = loss {
+        events.push(BookingEvent::End { now: at, abort: false });
+    }
+    if abort_case {
+        let now = last_receipt.max(events.iter().map(|event| event.now()).max().unwrap_or(terms.t0)) + 100 * rng.below(100_000) as i64;
+        events.push(BookingEvent::End { now, abort: true });
+    }
+    let mut pending: Vec<(usize, u64)> = Vec::new();
+    let mut done = 0usize;
+    rx1_check_agreement(&line, &model, &format!("seed {seed} initial"), seed, rng);
+    for event in events {
+        let event_now = event.now();
+        match event {
+            BookingEvent::Stop { now } => {
+                let seq = next_seq;
+                let equal_e = model.items().iter().any(|item| item.e == now);
+                let active_before = if bounded { model.active_at(now, seq) } else { None };
+                let delivered = rx1_draw_delivered(rng, &model, now, seq);
+                if bounded {
+                    if equal_e {
+                        cov.equal_e += 1;
+                    }
+                    if active_before.is_some_and(|segment| segment.bound.is_some()) {
+                        cov.stop_before_bound += 1;
+                    }
+                    if let Some((delivered, sample_at)) = delivered {
+                        if delivered > sample_at {
+                            cov.stop_delivered_over += 1;
+                        }
+                    }
+                }
+                let delivered = delivered.map(|(delivered, _)| delivered);
+                model.stop(seq, now, now, delivered);
+                line.book(Item { e: now, seq, ready: now, delivered, refused: false, kind: Kind::Stop }).unwrap();
+                next_seq += 1;
+            }
+            BookingEvent::End { now, abort } => {
+                let seq = next_seq;
+                let equal_e = model.items().iter().any(|item| item.e == now);
+                let delivered = rx1_draw_delivered(rng, &model, now, seq);
+                if bounded {
+                    if equal_e {
+                        cov.equal_e += 1;
+                    }
+                    if model.bound_end().is_some_and(|bound| now >= bound) {
+                        cov.end_after_bound += 1;
+                    }
+                    if abort && delivered.is_some() {
+                        cov.abort_delivered += 1;
+                    }
+                }
+                let delivered = delivered.map(|(delivered, _)| delivered);
+                model.end(seq, now, now, abort, delivered);
+                line.book(Item { e: now, seq, ready: now, delivered, refused: false, kind: Kind::End { abort } }).unwrap();
+                next_seq += 1;
+            }
+            BookingEvent::Start { now, at, bound } => {
+                let pre_plan = if bounded { Some(model.plan()) } else { None };
+                let pre_bound = if bounded { model.bound_end() } else { None };
+                let timeline_e = ezsdr_radio::timeline::command_instant(Some(&line), at, now);
+                let expected_e = model.command_instant(at, now);
+                assert_eq!(timeline_e, expected_e, "seed {seed}: command_instant");
+                let outcome = model.start(next_seq, now, now, at, bound);
+                assert_eq!(outcome.e, expected_e, "seed {seed}: model start e");
+                if outcome.booked {
+                    let seq = next_seq;
+                    let equal_e = line.items.iter().any(|item| item.e == outcome.e);
+                    let item = Item { e: outcome.e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } };
+                    line.book(item).unwrap();
+                    if bounded {
+                        if equal_e {
+                            cov.equal_e += 1;
+                        }
+                        if pre_bound == Some(outcome.e) {
+                            cov.start_at_bound += 1;
+                            let real = pre_plan.unwrap().last().is_some_and(|segment| {
+                                segment.bound.is_some() && segment.cut == segment.bound && generator::model::instant(segment.origin, segment.config.ratio, segment.bound.expect("bound")) == outcome.e
+                            });
+                            if !real {
+                                cov.queued_behind_virtual += 1;
+                            }
+                        }
+                        if let Some(bound) = bound {
+                            let ratio = line.stream.config.ratio;
+                            if (i128::from(bound) * i128::from(ratio.num())).rem_euclid(i128::from(ratio.den())) != 0 && terms.root_hz == 1_000_000_000 && stream.config.ratio.den() > 1 {
+                                cov.fractional_bound += 1;
+                            }
+                        }
+                    }
+                    if rng.below(5) == 0 {
+                        let delay = 1 + rng.below(3) as usize;
+                        pending.push((done + delay, seq));
+                    }
+                    next_seq += 1;
+                }
+            }
+        }
+        done += 1;
+        rx1_check_agreement(&line, &model, &format!("seed {seed} after booking at {event_now}"), seed, rng);
+        let mut index = 0;
+        while index < pending.len() {
+            if pending[index].0 <= done {
+                let (_, seq) = pending.remove(index);
+                let finite = line.items.iter().find(|item| item.seq == seq).is_some_and(|item| matches!(item.kind, Kind::Start { bound: Some(_) }));
+                assert!(model.refuse(seq), "seed {seed}: model has refused item {seq}");
+                assert!(line.refuse(seq).unwrap(), "seed {seed}: line has refused item {seq}");
+                if bounded && finite {
+                    cov.refused_finite += 1;
+                }
+                rx1_check_agreement(&line, &model, &format!("seed {seed} after refuse {seq}"), seed, rng);
+            } else {
+                index += 1;
+            }
+        }
+    }
+    pending.sort_by_key(|(target, _)| *target);
+    for (_, seq) in pending {
+        let finite = line.items.iter().find(|item| item.seq == seq).is_some_and(|item| matches!(item.kind, Kind::Start { bound: Some(_) }));
+        assert!(model.refuse(seq), "seed {seed}: model has refused item {seq}");
+        assert!(line.refuse(seq).unwrap(), "seed {seed}: line has refused item {seq}");
+        if bounded && finite {
+            cov.refused_finite += 1;
+        }
+        rx1_check_agreement(&line, &model, &format!("seed {seed} after final refuse {seq}"), seed, rng);
+    }
+    if bounded {
+        cov.bound_ended += model.plan().iter().filter(|segment| segment.ended_by_bound).count();
+    }
+}
+
+#[test]
+fn rx1_the_timeline_against_the_reference_model() {
+    let mut cov = Rx1Coverage::default();
+    for base in [oracle_terms(), x3xx_terms(1_000_000)] {
+        for rate in [1_000_000u64, 3_000_000] {
+            let terms = Terms {
+                t0: base.t0,
+                root_hz: base.root_hz,
+                stream: Stream { config: Config { channels: base.stream.config.channels, ratio: Rational::new(1_000_000_000, rate).unwrap() }, ..base.stream },
+            };
+            for seed in 0..2_000u64 {
+                for bounded in [false, true] {
+                    let sequence = if bounded { generator::bounded(seed) } else { generator::sequence(seed) };
+                    let mut rng = generator::Rng(seed ^ 0xB0_0E);
+                    rx1_case(&terms, &sequence, &mut rng, bounded, &mut cov, seed);
+                }
+            }
+        }
+    }
+    eprintln!("RX1 coverage: {cov:?}");
+    assert!(cov.bound_ended >= 50, "segments ended at bound: {cov:?}");
+    assert!(cov.start_at_bound >= 20, "starts at a bound instant: {cov:?}");
+    assert!(cov.stop_before_bound >= 20, "Stops before a bound: {cov:?}");
+    assert!(cov.refused_finite >= 10, "refused finite starts: {cov:?}");
+    assert!(cov.queued_behind_virtual >= 10, "starts queued behind a virtual bound: {cov:?}");
+    assert!(cov.end_after_bound >= 5, "Ends after a bound: {cov:?}");
+    assert!(cov.abort_delivered >= 20, "aborts with delivered: {cov:?}");
+    assert!(cov.stop_delivered_over >= 20, "Stops with delivered past sample_at(e): {cov:?}");
+    assert!(cov.equal_e >= 50, "equal-e item pairs: {cov:?}");
+    assert!(cov.fractional_bound >= 10, "fractional bounds rounding up: {cov:?}");
 }

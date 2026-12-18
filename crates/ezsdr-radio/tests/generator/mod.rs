@@ -5,7 +5,10 @@
 #![allow(dead_code)]
 
 use ezsdr_kernel::stream::Direction;
-use ezsdr_radio::timeline::{Item, Kind, Stream};
+use ezsdr_kernel::time::Rational;
+use ezsdr_radio::timeline::{Channels, Config, Item, Kind, Stream};
+
+pub mod model;
 
 /// The most a sequence exercises: a sequence holds its own class's operation or fault and
 /// may hold any earlier class's. The order is how far today's Providers stray from the
@@ -40,6 +43,8 @@ pub enum Op {
     StartRx {
         /// The `at` offset after the round's instant, a multiple of 100 ns.
         at: Option<i64>,
+        /// `radio.rx.samples`: the finite segment's bound; `None` for no bound. Only `bounded` sets it.
+        samples: Option<i64>,
     },
     /// An `UpdateParameter` of receive channel 0's `leaf`, with value `v` (RM-21).
     Set {
@@ -151,9 +156,18 @@ impl Sequence {
         self.rounds.iter().flat_map(|(at, ops)| ops.iter().map(move |op| (*at, op)))
     }
 
-    /// Every operation and fault, sorted by effective instant and arrival. A `Stop` and a
-    /// `start_rx` take effect at their receipt.
+    /// Every operation and fault, sorted by effective instant and arrival. A `Stop` takes
+    /// effect at its receipt; a `start_rx` at its `at`, or its receipt, never before a bound
+    /// end the line's model has fixed (RM-12, RM-25). A bounded receive sequence is read from
+    /// the reference model; an unbounded one keeps the direct calculation.
     pub fn schedule(&self, terms: &Terms) -> Vec<Entry> {
+        if self.has_bounds() && terms.stream.direction == Direction::Rx {
+            return self.bounded_model(terms).0;
+        }
+        self.direct_schedule(terms)
+    }
+
+    fn direct_schedule(&self, terms: &Terms) -> Vec<Entry> {
         let mut entries: Vec<Entry> = self
             .faults
             .iter()
@@ -167,7 +181,7 @@ impl Sequence {
             let receipt = terms.t0 + terms.ticks(round);
             // A `Stop` takes effect at its receipt and a `start_rx` at its `at`, or its receipt (RM-12, RM-25).
             let e = match op {
-                Op::StartRx { at: Some(ns) } => receipt + terms.ticks(*ns),
+                Op::StartRx { at: Some(ns), .. } => receipt + terms.ticks(*ns),
                 _ => receipt,
             };
             entries.push(Entry { e, seq: (self.faults.len() + index) as u64, receipt, event: Event::Op(index) });
@@ -176,9 +190,64 @@ impl Sequence {
         entries
     }
 
+    fn has_bounds(&self) -> bool {
+        self.ops().any(|(_, op)| matches!(op, Op::StartRx { samples: Some(_), .. }))
+    }
+
+    /// The model's schedule of the bounded receive sequence's operations, and its line after
+    /// booking every operation in arrival order (a streaming `start_rx` refused, not booked).
+    fn bounded_model(&self, terms: &Terms) -> (Vec<Entry>, model::RefLine) {
+        let mut line = model::RefLine::new(terms.stream);
+        let ops: Vec<(i64, &Op)> = self.ops().collect();
+        let mut effective = Vec::with_capacity(ops.len());
+        for (index, (round, op)) in ops.iter().enumerate() {
+            let receipt = terms.t0 + terms.ticks(*round);
+            let seq = (self.faults.len() + index) as u64;
+            let e = match op {
+                Op::Stop { .. } => {
+                    line.stop(seq, receipt, receipt, None);
+                    receipt
+                }
+                Op::StartRx { at, samples } => {
+                    let at = at.map(|ns| receipt + terms.ticks(ns));
+                    line.start(seq, receipt, receipt, at, *samples).e
+                }
+                Op::Set { .. } => receipt,
+            };
+            effective.push(e);
+        }
+        let mut entries: Vec<Entry> = self
+            .faults
+            .iter()
+            .enumerate()
+            .map(|(index, (at, _))| {
+                let e = terms.t0 + terms.ticks(*at);
+                Entry { e, seq: index as u64, receipt: e, event: Event::Fault(index) }
+            })
+            .collect();
+        for (index, ((round, _), e)) in ops.into_iter().zip(effective).enumerate() {
+            let receipt = terms.t0 + terms.ticks(round);
+            entries.push(Entry { e, seq: (self.faults.len() + index) as u64, receipt, event: Event::Op(index) });
+        }
+        entries.sort_by_key(|entry| (entry.e, entry.seq));
+        (entries, line)
+    }
+
     /// The timeline's items for `terms.stream`: each ready at its receipt. A `start_rx` the stream refused as streaming (the oracle's
-    /// `Staged::refused_starts`) is no item: the line is unchanged by it.
+    /// `Staged::refused_starts`) is no item: the line is unchanged by it. A bounded receive sequence adds each start's `bound` from the model.
     pub fn items(&self, terms: &Terms) -> Vec<Item> {
+        if self.has_bounds() && terms.stream.direction == Direction::Rx {
+            let (_, line) = self.bounded_model(terms);
+            let mut items = line.items().to_vec();
+            for (index, (at, fault)) in self.faults.iter().enumerate() {
+                if *fault == Fault::Loss {
+                    let e = terms.t0 + terms.ticks(*at);
+                    items.push(Item { e, seq: index as u64, ready: e, delivered: None, refused: false, kind: Kind::End { abort: false } });
+                }
+            }
+            items.sort_by_key(|item| (item.e, item.seq));
+            return items;
+        }
         let receive = terms.stream.direction == Direction::Rx;
         let refused = if receive { self.staged(terms, |_| true).refused_starts } else { Vec::new() };
         let ops: Vec<&Op> = self.ops().map(|(_, op)| op).collect();
@@ -189,7 +258,7 @@ impl Sequence {
                 Event::Fault(_) => continue,
                 Event::Op(index) => match *ops[index] {
                     Op::Stop { .. } if receive => Kind::Stop,
-                    Op::StartRx { .. } if receive && !refused.contains(&index) => Kind::Start,
+                    Op::StartRx { .. } if receive && !refused.contains(&index) => Kind::Start { bound: None },
                     _ => continue,
                 },
             };
@@ -204,7 +273,42 @@ impl Sequence {
     /// commands booked before it replayed in the order they take effect (a `Stop` turns it off, a `start_rx` on, each at its effective
     /// instant, ties by arrival); an accepted one replaces the leaf's value; a `start_rx` is refused on the same condition and otherwise takes
     /// the values at its booking, and a refused one is no command. `booked(index)` says whether the Provider took op `index` (none after a loss).
+    /// A bounded receive sequence asks the reference model instead; unbounded ones keep the direct replay.
     pub fn staged(&self, terms: &Terms, booked: impl Fn(usize) -> bool) -> Staged {
+        if self.has_bounds() && terms.stream.direction == Direction::Rx {
+            let mut line = model::RefLine::new(terms.stream);
+            let mut out = Staged::default();
+            let mut current: Snapshot = (None, None);
+            for (index, (round, op)) in self.ops().enumerate() {
+                if !booked(index) {
+                    continue;
+                }
+                let receipt = terms.t0 + terms.ticks(round);
+                let seq = (self.faults.len() + index) as u64;
+                match *op {
+                    Op::Stop { .. } => line.stop(seq, receipt, receipt, None),
+                    Op::Set { leaf, v } => {
+                        if line.streaming() {
+                            out.refused.push(index);
+                        } else {
+                            match leaf {
+                                Leaf::Frequency => current.0 = Some(v),
+                                Leaf::Gain => current.1 = Some(v),
+                            }
+                        }
+                    }
+                    Op::StartRx { at, samples } => {
+                        let at = at.map(|ns| receipt + terms.ticks(ns));
+                        if line.start(seq, receipt, receipt, at, samples).booked {
+                            out.starts.push((index, current));
+                        } else {
+                            out.refused_starts.push(index);
+                        }
+                    }
+                }
+            }
+            return out;
+        }
         let schedule = self.schedule(terms);
         let effective = |index: usize| schedule.iter().find(|entry| entry.event == Event::Op(index)).map(|entry| (entry.e, entry.seq)).expect("every op is scheduled");
         let ops: Vec<&Op> = self.ops().map(|(_, op)| op).collect();
@@ -271,6 +375,7 @@ pub fn sequence(seed: u64) -> Sequence {
                 1 => Some(100 * rng.below(100_000) as i64),
                 _ => Some(1_000_000 * (1 + rng.below(120)) as i64),
             },
+            samples: None,
         },
     };
     // The Action kinds the class may hold; faults are drawn apart.
@@ -310,4 +415,62 @@ pub fn sequence(seed: u64) -> Sequence {
         faults.push((at, Fault::Loss));
     }
     Sequence { class, rounds, faults }
+}
+
+/// The bounded sequence for `seed`: `sequence(seed)`'s sequence with `samples` attached to
+/// about half its `start_rx`s by a separate draw (`seed ^ 0xB0_0D`), from 1, 2, odd values
+/// 3..9 999, 10 000 and 50 000. The sum of a sequence's samples stays at most 100 000 (100 ms
+/// at 1 MS/s), so every bound instant is before T0 + 0.9 s on x3xx's terms (T6). Then, from the same draw
+/// (after every `samples`), every overrun and sequence error moves inside a finite segment the model plans on x3xx's terms
+/// (a fault anywhere in 200 ms seldom meets one), and half of the sequences without a fault gain an overrun (rarely a sequence error) there.
+pub fn bounded(seed: u64) -> Sequence {
+    let mut sequence = sequence(seed);
+    let mut rng = Rng(seed ^ 0xB0_0D);
+    let mut sum = 0i64;
+    for (_, ops) in &mut sequence.rounds {
+        for op in ops {
+            let Op::StartRx { samples, .. } = op else { continue };
+            if rng.below(2) != 0 {
+                continue;
+            }
+            let value = match rng.below(8) {
+                0 => 1,
+                1 => 2,
+                2..=5 => 3 + 2 * rng.below(4_999) as i64,
+                6 => 10_000,
+                _ => 50_000,
+            };
+            if sum + value <= 100_000 {
+                *samples = Some(value);
+                sum += value;
+            }
+        }
+    }
+    // The finite segments x3xx's terms give the sequence (1 MS/s, L 10 ms, call 2 000, allowance 3 ms): a Provider with other terms or a larger call starts them later.
+    let terms = Terms {
+        t0: 0,
+        root_hz: 1_000_000_000,
+        stream: Stream {
+            direction: Direction::Rx,
+            origin: 0,
+            config: Config { channels: Channels::first(1), ratio: Rational::new(1_000_000_000, 1_000_000).unwrap() },
+            lead: 10_000_000,
+            call: 2_000,
+            allowance: 3_000_000,
+        },
+    };
+    let windows: Vec<(i64, i64)> = sequence.bounded_model(&terms).1.plan().iter().filter_map(|s| s.bound.map(|bound| (s.origin, model::instant(s.origin, s.config.ratio, bound)))).collect();
+    if !windows.is_empty() {
+        if sequence.class < Class::Fault && rng.below(2) == 0 {
+            sequence.faults.push((0, if rng.below(4) == 0 { Fault::Sequence } else { Fault::Overrun }));
+            sequence.class = Class::Fault;
+        }
+        for (at, fault) in &mut sequence.faults {
+            if *fault != Fault::Loss {
+                let (origin, end) = windows[rng.below(windows.len() as u64) as usize];
+                *at = origin + 100 * rng.below(((end - origin) / 100).max(1) as u64) as i64;
+            }
+        }
+    }
+    sequence
 }

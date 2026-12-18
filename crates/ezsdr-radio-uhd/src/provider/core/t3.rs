@@ -809,7 +809,7 @@ fn ur_75_the_owner_s_mid_run_open_confirms_its_flush_or_refuses() {
             streams.stream_mut(key).configs.insert(1, Arc::new(ColdConfig::new(BTreeMap::new())));
             let config = Config { channels: Channels::first(1), ratio: Rational::new(200, 1).unwrap() };
             let mut line = Line::new(timeline::Stream { direction: Direction::Tx, origin: 0, config, lead: 0, call: 2_000, allowance: 0 });
-            line.plan = vec![Segment { origin: 0, cut: None, config, by: Some(1) }];
+            line.plan = vec![Segment { origin: 0, cut: None, config, by: Some(1), bound: None }];
             streams.lines.insert((Direction::Tx, 0), line);
             streams.planned(key)
         };

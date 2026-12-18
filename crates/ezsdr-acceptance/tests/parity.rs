@@ -16,7 +16,7 @@
 //! is invisible here: this file is a net for divergences, and the specs' own tests are the
 //! ground truth.
 //!
-//! The Replay radio (8c-2c, the `rp_*` tests at the end): the same selector with `replay: true` and the same Actions on MockRadio and on `UhdRadio` over a `FakeDevice` with a Replay block whose
+//! The Replay radio (8c-2c, the `rp_*` tests at the end): the same selector with `tx_replay: true` and the same Actions on MockRadio and on `UhdRadio` over a `FakeDevice` with a Replay block whose
 //! link carries what the Vocabulary declares. Both Providers decide a Replay booking at one root tick (`rsubmit` pushes at `rel` and steps the Mock to `rel + 1 ms`, the first poll of the UHD control thread
 //! after the push), and their refusals and earliest starts are compared against each other and against `ezsdr_radio::replay`, and each Stop end against the shared bound. The Stop bound is pinned from above twice: S8 by the end the record
 //! shows, F2 by the earliest start of the booking placed right after the Stop. What is not compared there, by design: the poll delay of a real Session (the UHD control thread takes an Action up to 1 ms after its push, which moves its floor and `late_by_ns`
@@ -5294,4 +5294,347 @@ fn rp_c1_parity_every_booking_adds_the_preparation_term_alike() {
             assert_eq!(uhd.records[0].target.ticks_in(uhd.records[0].target.domain()).unwrap(), u_floor.floor.k);
         }
     }
+}
+
+// ---------------------------------------------------------------- RX-1: a receive segment's bound (`radio.rx.samples`)
+
+/// `start_rx` of `rx/s0` with `radio.rx.samples = samples` and no `at` (RM-12).
+fn start_rx_samples(samples: Option<i64>) -> Action {
+    Action::Command {
+        target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+        verb: Ident::parse("start_rx").unwrap(),
+        params: samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default(),
+        at: None,
+    }
+}
+
+/// The SampleClock of `node` that began at root tick `origin`: its ratio, origin and end in root ticks.
+fn rx_clock(records: &[ClockRow], node: &str, origin: i64) -> ((u64, u64), i64, Option<i64>) {
+    let (_, ratio, origin, end) = records.iter().find(|record| record.0 == node && record.2 == origin).unwrap_or_else(|| panic!("no clock of {node} at {origin}: {records:?}"));
+    (*ratio, *origin, *end)
+}
+
+/// The `ended_at` of the `segments` row of `stream` (a receive stream) that began `origin` ticks after T0, in ticks after T0 (RM-43). `None` when the row has no end.
+fn segment_end(instance: &ProviderInstance, namespace: &str, t0: i64, stream: u64, origin: i64) -> Option<i64> {
+    let rows = instance.sections[&Namespace::parse(namespace).unwrap()].as_array().unwrap_or_else(|| panic!("{namespace} is an array"));
+    let row = rows
+        .iter()
+        .find(|row| row["direction"] == "rx" && row["stream"].as_u64() == Some(stream) && row["origin"]["ticks"].as_i64() == Some(t0 + origin))
+        .unwrap_or_else(|| panic!("no rx row of stream {stream} at {origin}: {rows:?}"));
+    row["ended_at"]["ticks"].as_i64().map(|end| end - t0)
+}
+
+/// The samples a clock covers, from its record: `(end - origin)` at the ratio.
+fn clock_samples((ratio, origin, end): ((u64, u64), i64, Option<i64>)) -> i64 {
+    (end.expect("the clock ended") - origin) * ratio.1 as i64 / ratio.0 as i64
+}
+
+/// Pushes `actions` to both Providers `rel_ms` after T0 and carries both to `rel_ms + 1`, the first poll of the UHD control thread after the push (as `rsubmit`): both decide them at one root tick.
+fn rx_submit(pair: &mut Started, rel_ms: i64, actions: Vec<Action>) {
+    pair.to(rel_ms);
+    for action in actions {
+        pair.mock.push(action.clone());
+        pair.uhd.push(action);
+    }
+    pair.mock.step(pair.t0 + ms(rel_ms + 1));
+    pair.take_uhd_actions();
+}
+
+/// One Provider's run, read after its `stop`: its sections, events, the blocks of its first receive link and its clocks.
+struct RxRun {
+    t0: i64,
+    instance: ProviderInstance,
+    namespace: &'static str,
+    events: Vec<Event>,
+    blocks: Vec<BlockRef>,
+    records: Vec<ClockRow>,
+    /// The device calls of the UHD's FakeDevice; the Mock has none.
+    calls: Vec<String>,
+}
+
+impl RxRun {
+    /// The `segments` rows of receive stream `stream`, in origin order, each its origin and end from T0.
+    fn segments(&self, stream: u64) -> Vec<(i64, Option<i64>)> {
+        let rows: Vec<_> = segment_rows(&self.instance, self.namespace, self.t0).into_iter().filter(|row| row.0 == "rx" && row.1 == stream).collect();
+        rows.iter().map(|row| (row.3, segment_end(&self.instance, self.namespace, self.t0, stream, row.3))).collect()
+    }
+
+    fn stat(&self, key: &str) -> u64 {
+        stat(&self.instance, &self.namespace.replace("segments", "stats"), key)
+    }
+}
+
+/// Both Providers run to `until_ms` after T0 and stopped: the Mock's and the UHD's runs.
+fn rx_run_out(mut pair: Started, until_ms: i64) -> (RxRun, RxRun) {
+    pair.to(until_ms);
+    pair.uhd.settle(Wall::from_millis(20));
+    let (mock_blocks, uhd_blocks) = (pair.mock.rx_links[0].take_blocks(), pair.uhd.rx_links[0].take_blocks());
+    let (mock_events, uhd_events) = (pair.mock.events(), pair.uhd.events());
+    let (t0, uhd_t0) = (pair.t0, pair.uhd_t0);
+    let mock_instance = pair.mock.finish_in_place();
+    let uhd_instance = pair.uhd.finish_in_place();
+    let (mock_records, uhd_records) = (pair.mock.records(), pair.uhd.records());
+    let calls = pair.uhd.device.calls();
+    (
+        RxRun { t0, instance: mock_instance, namespace: "ezsdr.radio.mock.segments", events: mock_events, blocks: mock_blocks, records: mock_records, calls: Vec::new() },
+        RxRun { t0: uhd_t0, instance: uhd_instance, namespace: "ezsdr.radio.uhd.segments", events: uhd_events, blocks: uhd_blocks, records: uhd_records, calls },
+    )
+}
+
+/// A rx/s0 pair at 1 MS/s with nothing scripted, past its first Stop: the Stop is received at 11 ms, so the T0 segment ends at sample 11 000 and a successor's origin is 26 ms (c + R + L, R = call 2 000 + allowance 3 ms, L = 10 ms).
+fn rx_stopped_pair() -> Started {
+    rx_stopped_pair_with(&[], vec![], BTreeMap::new())
+}
+
+/// `rx_stopped_pair` with the faults the Mock and the Fake are given and the UHD binding's selector `uhd`.
+fn rx_stopped_pair_with(faults: &[(&str, i64)], fake_faults: Vec<FakeFault>, uhd: BTreeMap<Ident, Value>) -> Started {
+    let mut pair = rx_fault_pair_at(faults, fake_faults, uhd, 1e6);
+    pair.to(10);
+    pair.stop_both("rx/s0");
+    pair.mock.step(pair.t0 + ms(11));
+    pair.take_uhd_actions();
+    pair
+}
+
+// No parity sequence for a start armed in a refused finite start's halt and moved earlier by a Stop (UR-25): the Mock has no device-refused configuration, so only uhd-rx's unit and layer-3 tests run it.
+#[test]
+fn vh_8_a_bounded_start_ends_alike_on_both_providers() {
+    // RX-1, S17 (RM-12, RM-16): a Stop, then `start_rx(samples = n)`: both Providers start the segment at the same sample of the same grid and end it n samples later (4 999 and an even and an odd
+    // small n alike); the last block ends there and each counts the bound as one applied stop.
+    for n in [1, 2, 4_999] {
+        let mut pair = rx_stopped_pair();
+        rx_submit(&mut pair, 12, vec![start_rx_samples(Some(n))]);
+        let (mock, uhd) = rx_run_out(pair, 60);
+        let (mock_rows, uhd_rows) = (mock.segments(0), uhd.segments(0));
+        assert_eq!(mock_rows.len(), 2, "n {n}: the T0 segment and the bounded one: {mock_rows:?}");
+        assert_eq!(mock_rows, uhd_rows, "n {n}: the same origins and ends from each T0");
+        let (origin, end) = mock_rows[1];
+        assert_eq!(origin, ms(26), "n {n}: Stop 11 ms, so the origin is 11 + 5 + 10 ms");
+        assert_eq!(end, Some(origin + n * 200), "n {n}: the end is the bound: {n} samples of 200 ticks");
+        for run in [&mock, &uhd] {
+            let clock = rx_clock(&run.records, "radio/rx/s0", run.t0 + origin);
+            assert_eq!(clock_samples(clock), n, "n {n}: the clock ends at the bound");
+            assert_eq!(clock.2.map(|end| end - run.t0), end, "n {n}: the clock and the `segments` row end together");
+            let last = shape(&run.blocks).into_iter().next_back().expect("blocks");
+            assert_eq!(last.0 + i64::from(last.1), n, "n {n}: the last block ends at the bound: {last:?}");
+            assert_eq!(overflows(&run.events), 0, "n {n}: a bound is no loss");
+            assert!(rejected_reasons(&run.events).is_empty(), "n {n}: nothing refused");
+            assert_eq!(run.stat("rx_stops_applied"), 2, "n {n}: the Stop and the bound");
+        }
+    }
+}
+
+#[test]
+fn vh_8_a_start_queued_behind_a_bound_is_alike() {
+    // RX-1, S5, S5b', S5c (RM-21, RM-25, v2-2, v2-2'): a segment A with a bound takes the next start B while it runs. B's `e` is A's end (the floor) and B's origin is the RM-25 formula over A's cut, so
+    // a Stop that ends A earlier moves B's origin toward `e`, never before it. A cold value set during A reaches B and not A.
+    // Rig terms: L 10 ms, R 5 ms. Stop received at 11 ms; A received at 13 ms: origin 26 ms, bound at 26 + 100 = 126 ms.
+    for stop_a_at in [None, Some(50), Some(115)] {
+        let mut pair = rx_stopped_pair();
+        rx_submit(&mut pair, 12, vec![start_rx_samples(Some(100_000))]);
+        let frequency = Action::UpdateParameter {
+            target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: String::new() },
+            key: key("radio.rx.c0.frequency_hz"),
+            value: Value::num(1.25e9).unwrap(),
+            class: ezsdr_kernel::module_api::UpdateClass::Cold,
+            at: None,
+        };
+        rx_submit(&mut pair, 30, vec![frequency]);
+        rx_submit(&mut pair, 31, vec![start_rx_samples(None)]);
+        if let Some(stop) = stop_a_at {
+            rx_submit(&mut pair, stop, vec![]);
+            pair.stop_both("rx/s0");
+            pair.mock.step(pair.t0 + ms(stop + 1));
+            pair.take_uhd_actions();
+        }
+        let (mock, uhd) = rx_run_out(pair, 300);
+        let (mock_rows, uhd_rows) = (mock.segments(0), uhd.segments(0));
+        assert_eq!(mock_rows.len(), 3, "stop of A {stop_a_at:?}: T0, A and B: {mock_rows:?}");
+        // B runs until the Run's own end, which each rig reaches at its own instant: its origin is compared, not its end.
+        assert_eq!(mock_rows[..2], uhd_rows[..2], "stop of A {stop_a_at:?}: the same origins and ends from each T0");
+        assert_eq!(mock_rows[2].0, uhd_rows[2].0, "stop of A {stop_a_at:?}: B's origin");
+        let (a, b) = (mock_rows[1], mock_rows[2]);
+        assert_eq!(a.0, ms(26), "A's origin");
+        let a_end = match stop_a_at {
+            None => ms(126),
+            Some(stop) => a.0 + (ms(stop + 1) - a.0).div_euclid(200) * 200,
+        };
+        assert_eq!(a.1, Some(a_end), "stop of A {stop_a_at:?}: A ends at its bound or at the Stop");
+        // B's `e` is A's bound end (126 ms) however A ends; its origin is the RM-25 formula over A's cut c: max(e, c + L, c + R + L) = max(126, c + 15 ms), so 141 ms when A runs to its bound, `e` when a
+        // Stop moved c before 111 ms, and later than `e` when the Stop came after (a Stop at 115 ms is received at 116: 131 ms).
+        let expected_b = ms(126).max(a_end + ms(15));
+        assert_eq!(b.0, expected_b, "stop of A {stop_a_at:?}: B's origin, never before A's bound end (126 ms)");
+        // S5c: the value set during A is staged, not applied to A: A's start took the Run's value, and B's took the new one.
+        let mock_values: Vec<f64> =
+            mock.instance.sections[&Namespace::parse(mock.namespace).unwrap()].as_array().unwrap().iter().map(|row| row["values"]["c0"]["frequency_hz"].as_f64().unwrap()).collect();
+        assert_eq!(mock_values, [1.0e9, 1.0e9, 1.25e9], "stop of A {stop_a_at:?}: the Mock's segments' frequencies");
+        let applied: Vec<&String> = uhd.calls.iter().filter(|call| call.starts_with("apply rx 0 ")).collect();
+        assert_eq!(applied.len(), 3, "stop of A {stop_a_at:?}: the prepare, A's start and B's start configure the device: {applied:?}");
+        assert!(applied[1].contains("freq=1000000000 ") && applied[2].contains("freq=1250000000 "), "stop of A {stop_a_at:?}: A's configure has the old value, B's the new: {applied:?}");
+        for run in [&mock, &uhd] {
+            assert!(rejected_reasons(&run.events).is_empty(), "stop of A {stop_a_at:?}: B and the value are accepted: {:?}", rejected_reasons(&run.events));
+            // B's SampleClock began at the origin the RM-25 formula gives, and T0, A and B are the stream's three clocks.
+            rx_clock(&run.records, "radio/rx/s0", run.t0 + expected_b);
+            assert_eq!(run.records.iter().filter(|record| record.0 == "radio/rx/s0").count(), 3, "stop of A {stop_a_at:?}: {}: T0, A and B", run.namespace);
+        }
+    }
+}
+
+#[test]
+fn vh_8_a_bounded_start_is_refused_alike() {
+    // RX-1, S5d, X1, X2 (RM-12, RM-21, RM-25): every refused `start_rx` has the same reason on both Providers, up to the Provider's own prefix (`MR-29: `, `UR-26: `); a start the line cannot place has
+    // none (RM-25 is the shared rule's). Each is a Command refusal and leaves the line as it was.
+    let bad_at = Some(ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(ClockDomainId::local(9_999), 0)));
+    let command = |params: &[(&str, Value)], at: Option<ezsdr_kernel::time::AbsoluteDeadline>| Action::Command {
+        target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+        verb: Ident::parse("start_rx").unwrap(),
+        params: params.iter().map(|(name, value)| (key(name), value.clone())).collect(),
+        at,
+    };
+    let mut pair = rx_fault_pair_at(&[], vec![], BTreeMap::new(), 1e6);
+    // While the T0 segment streams, a bounded start is refused as any start (S5d).
+    rx_submit(&mut pair, 6, vec![command(&[("radio.rx.samples", Value::from(5i64))], None)]);
+    pair.stop_both("rx/s0");
+    pair.mock.step(pair.t0 + ms(11));
+    pair.take_uhd_actions();
+    let cases: Vec<(&str, Action)> = vec![
+        ("zero", command(&[("radio.rx.samples", Value::from(0i64))], None)),
+        ("negative", command(&[("radio.rx.samples", Value::from(-3i64))], None)),
+        ("a Bool", command(&[("radio.rx.samples", Value::from(true))], None)),
+        ("a Num", command(&[("radio.rx.samples", Value::num(5.0).unwrap())], None)),
+        ("an unknown param", command(&[("radio.now", Value::from(1i64))], None)),
+        ("an unknown param first", command(&[("radio.rx.samples", Value::from(0i64)), ("radio.now", Value::from(1i64))], None)),
+        ("a bad `at` and zero samples", command(&[("radio.rx.samples", Value::from(0i64))], bad_at)),
+        ("a bound the line cannot place", command(&[("radio.rx.samples", Value::from(i64::MAX))], None)),
+    ];
+    for (index, (_, action)) in cases.iter().enumerate() {
+        rx_submit(&mut pair, 12 + index as i64, vec![action.clone()]);
+    }
+    let (mock, uhd) = rx_run_out(pair, 60);
+    let strip = |reason: &str, prefix: &str| reason.strip_prefix(prefix).unwrap_or(reason).to_owned();
+    let (mock_reasons, uhd_reasons): (Vec<String>, Vec<String>) =
+        (rejected_reasons(&mock.events).iter().map(|reason| strip(reason, "MR-29: ")).collect(), rejected_reasons(&uhd.events).iter().map(|reason| strip(reason, "UR-26: ")).collect());
+    let at_least_1 = "RM-12: start_rx radio.rx.samples must be an Int of at least 1";
+    let expected = [
+        "RM-21: stream 0 has a start without radio.rx.samples running or booked; send Stop at or after that start's origin, then start_rx",
+        at_least_1,
+        at_least_1,
+        at_least_1,
+        at_least_1,
+        "RM-12: start_rx takes no param radio.now",
+        "RM-12: start_rx takes no param radio.now",
+        at_least_1,
+        "RM-25: tick arithmetic overflowed",
+    ];
+    assert_eq!(mock_reasons, expected, "the Mock's reasons, past its prefix: S5d, then {:?}", cases.iter().map(|case| case.0).collect::<Vec<_>>());
+    assert_eq!(uhd_reasons, expected, "the UHD's reasons, past its prefix");
+    for run in [&mock, &uhd] {
+        let kinds: Vec<_> = run.events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.payload["kind"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(kinds, vec!["command"; expected.len()], "{}: every refusal is a command's", run.namespace);
+        assert_eq!(run.segments(0).len(), 1, "{}: no refused start left a segment: {:?}", run.namespace, run.segments(0));
+    }
+    // The prefix names the Provider, and only the Provider's own rules carry one: RM-25's text is the shared rule's.
+    assert!(rejected_reasons(&mock.events)[..8].iter().all(|reason| reason.starts_with("MR-29: ")) && rejected_reasons(&mock.events)[8] == expected[8]);
+    assert!(rejected_reasons(&uhd.events)[..8].iter().all(|reason| reason.starts_with("UR-26: ")) && rejected_reasons(&uhd.events)[8] == expected[8]);
+}
+
+#[test]
+fn vh_8_an_overrun_across_a_bound_tails_alike() {
+    // RX-1, G1 (RM-17, RM-16): an overrun reported 10 000 samples into a 25 000-sample segment leaves a gap (G + w is 145 ms) that the bound cuts: each Provider ends the segment at its bound and reports
+    // one `RX_OVERFLOW` of `n - kf` = 15 000 samples at sample 10 000 (as a Stop at the bound would), the block that would carry the restart never coming.
+    // As `vh_8_an_abort_in_a_gap_...`: the UHD is asked for 10 000 samples a call, so its call reports the overrun at sample 10 000, where the Mock's fault is; the Fake's fault is device time, placed
+    // in the middle of the first call from a probe's T0 with that test's margin. The call size moves the UHD's origin (R = 10 000 samples + 3 ms: 34 ms against the Mock's 26 ms): each Provider's own.
+    let device_ns = |ticks: i64| Wall::from_nanos((i128::from(ticks) * 1_000_000_000 / i128::from(ROOT_HZ)) as u64);
+    let uhd_selector = BTreeMap::from([(Ident::parse("block_len").unwrap(), Value::from(10_000i64))]);
+    let mut probe = rx_fault_pair_uhd(&[], vec![], uhd_selector.clone());
+    let probe_t0 = probe.uhd_t0;
+    let _ = probe.mock.finish_in_place();
+    let _ = probe.uhd.finish_in_place();
+    let half_a_call = ms(5);
+    // The Mock's fault: 10 000 samples (10 ms) after its segment's origin, 26 ms. The Fake's: 5 ms into the UHD segment's first call, which starts at its origin, 34 ms.
+    let mut pair = rx_stopped_pair_with(&[("rx_overflow", 36_000_000)], vec![FakeFault::Overflow(device_ns(probe_t0 + ms(34) + half_a_call))], uhd_selector);
+    if (pair.uhd_t0 - probe_t0).abs() >= half_a_call {
+        infra::timing(&format!("the UHD's T0 drifted {} ticks from the probe's: more than half a call", pair.uhd_t0 - probe_t0));
+    }
+    assert!((pair.uhd_t0 - probe_t0).abs() < half_a_call, "the UHD's T0 drifted {} ticks from the probe's: more than half a call", pair.uhd_t0 - probe_t0);
+    rx_submit(&mut pair, 12, vec![start_rx_samples(Some(25_000))]);
+    let (mock, uhd) = rx_run_out(pair, 120);
+    for (run, origin) in [(&mock, ms(26)), (&uhd, ms(34))] {
+        let rows = run.segments(0);
+        assert_eq!(rows.len(), 2, "{}: {rows:?}", run.namespace);
+        assert_eq!(rows[1], (origin, Some(origin + 25_000 * 200)), "{}: the bound ends the segment", run.namespace);
+        let clock = rx_clock(&run.records, "radio/rx/s0", run.t0 + origin);
+        assert_eq!(clock_samples(clock), 25_000, "{}: the clock ends at the bound", run.namespace);
+        let tail = run.events.iter().find(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).expect("the tail event");
+        assert_eq!(RxOverflowPayload::from_payload(&tail.payload).unwrap().cause, RxOverflowCause::Overrun, "{}: the tail's cause", run.namespace);
+        let (at, lost) = overflow_output(&run.events, run.namespace);
+        assert_eq!((at, lost), (10_000, 15_000), "{}: one tail at the first lost sample, in the segment's clock, of n - kf samples", run.namespace);
+        let last = shape(&run.blocks).into_iter().next_back().expect("blocks");
+        assert_eq!(last.0 + i64::from(last.1), 10_000, "{}: no block after the report: the prefix ends where the overrun began: {last:?}", run.namespace);
+        assert_eq!(run.stat("rx_stops_applied"), 2, "{}: the Stop and the bound", run.namespace);
+    }
+    // The Mock's fault row states the gap the device would have lost, whole: the bound cuts what the event reports, not what the fault did (MR-20).
+    let faults = mock.instance.sections[&Namespace::parse("ezsdr.radio.mock.faults").unwrap()].as_array().unwrap().clone();
+    assert_eq!(faults.iter().map(|row| (row["applied"].as_bool().unwrap(), row["lost"].as_u64().unwrap())).collect::<Vec<_>>(), [(true, overflow_gap().1)]);
+}
+
+#[test]
+fn vh_8_bounded_streams_and_channels_are_alike() {
+    // RX-1, C2, C3 (RM-16, RM-27): a bound is a segment's, so a stream's two channels end at one sample, and one stream's bound does not cut another stream: a device Stop cuts what still runs.
+    // C2: one stream of two channels, `start_rx(samples = 4 999)` after a Stop.
+    let selector2 = selector(&["0:A:ubx:0", "0:B:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"]);
+    let constraints = [("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(0))), ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap()))];
+    let mut pair = Started::with_fake_config(selector2.clone(), &constraints, &["rx0"], FakeConfig { rx_packet: Some(1_996), ..FakeConfig::default() });
+    pair.to(10);
+    pair.stop_both("rx/s0");
+    pair.mock.step(pair.t0 + ms(11));
+    pair.take_uhd_actions();
+    rx_submit(&mut pair, 12, vec![start_rx_samples(Some(4_999))]);
+    let (mock, uhd) = rx_run_out(pair, 60);
+    for run in [&mock, &uhd] {
+        let rows = run.segments(0);
+        assert_eq!(rows.len(), 2, "C2, {}: {rows:?}", run.namespace);
+        assert_eq!(rows[1], (ms(26), Some(ms(26) + 4_999 * 200)), "C2, {}: one end for both channels", run.namespace);
+        assert_eq!(clock_samples(rx_clock(&run.records, "radio/rx/s0", run.t0 + ms(26))), 4_999, "C2, {}", run.namespace);
+        let last = run.blocks.last().expect("blocks").header();
+        assert_eq!(
+            (last.channels, last.first_sample_time.ticks_in(last.first_sample_time.domain()).unwrap() + i64::from(last.len)),
+            (2, 4_999),
+            "C2, {}: both channels, ending at the bound",
+            run.namespace
+        );
+    }
+
+    // C3: stream 0 takes a bound after a Stop; stream 1 runs on to the device Stop, which comes after the bound. Both at 1 MS/s: a Stop is received by the UHD within half a microsecond of the Mock's
+    // instant, which moves a cut by a sample at 2 MS/s (100 ticks) and not at 1 MS/s (200).
+    let two_at_1_msps = [
+        ("radio.rx.c0.stream", eq(Scalar::from(0))),
+        ("radio.rx.c1.stream", eq(Scalar::from(1))),
+        ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap())),
+        ("radio.rx.s1.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap())),
+    ];
+    let mut pair = Started::new(selector2, &two_at_1_msps, &["rx0", "rx1"]);
+    pair.to(10);
+    pair.stop_both("rx/s0");
+    pair.mock.step(pair.t0 + ms(11));
+    pair.take_uhd_actions();
+    rx_submit(&mut pair, 12, vec![start_rx_samples(Some(10_000))]);
+    pair.to(60);
+    pair.stop_both("");
+    pair.mock.step(pair.t0 + ms(61));
+    pair.take_uhd_actions();
+    let (mock, uhd) = rx_run_out(pair, 100);
+    for run in [&mock, &uhd] {
+        let (s0, s1) = (run.segments(0), run.segments(1));
+        assert_eq!(s0.len(), 2, "C3, {}: {s0:?}", run.namespace);
+        assert_eq!(s1.len(), 1, "C3, {}: {s1:?}", run.namespace);
+        let (origin, end) = s0[1];
+        assert_eq!(end, Some(origin + 10_000 * 200), "C3, {}: stream 0 ends at its bound", run.namespace);
+        assert_eq!(clock_samples(rx_clock(&run.records, "radio/rx/s0", run.t0 + origin)), 10_000, "C3, {}", run.namespace);
+        assert_eq!(s1[0].1, Some(ms(61)), "C3, {}: stream 1 is cut by the device Stop at 61 ms, not by stream 0's bound", run.namespace);
+        // The registered SampleClock of stream 1 ends there too, not at stream 0's bound.
+        let s1_clock = rx_clock(&run.records, "radio/rx/s1", run.t0 + s1[0].0);
+        assert_eq!(s1_clock.2.map(|end| end - run.t0), Some(ms(61)), "C3, {}: stream 1's clock ends at the device Stop", run.namespace);
+    }
+    assert_eq!(mock.segments(0), uhd.segments(0), "C3: the same origins and ends for stream 0");
 }
