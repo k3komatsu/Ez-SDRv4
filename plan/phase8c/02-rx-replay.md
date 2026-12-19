@@ -219,7 +219,7 @@ Stop は終わった segment の読み出しを止めない（その sample は 
 - **port の保証の終わり** `g_p`：上限どおり（`2·W_p = samples − s_p`）なら `s_p + 2·W_p`．それ以外は半分の word を見分けられない（`tkeep` を使わない）ので最後の word を外して `s_p + 2·(W_p − 1)`（`W_p`＝0 なら `s_p`）．2 は X300 の align．
 - **論理の cut** c：§6.2（上限なら samples）．
 - **共通の保証区間** `[A, B)`：`A = max s_p`，`B = min(c, min g_p)`．A ≥ B なら空．1 ch も同じ式．
-- **publish 済みの位置** P：link が受けたか落とした最後の block の終わり（`Full` で待つ block は入れない．SC-20a）．読み出しの前は A．chunk の途中にもある．
+- **publish 済みの位置** P：link が受けたか落とした最後の block の終わり（`Full` で捨てた block も含む．Q-B）．読み出しの前は A．chunk の途中にもある．
 
 `[0, c)` を重ならない区間に分ける（長さの和は c）：
 
@@ -247,7 +247,7 @@ Stop は終わった segment の読み出しを止めない（その sample は 
 - 論理の区間 `[A, B)` を転送では word の境へ外に広げ（`config_play` は word の倍数でないと refuse），publish の前に切る．A は align の倍数で，奇数の B もそのまま届く（`B ≤ g_p` なので最後の word は完全）．
 - port ごとの chunk k：`config_play(base_p + off_k, len_k)` と，chunk の最初の sample の時刻を載せた `NUM_SAMPS_AND_DONE`（時刻は印だけ）．FFI は一つの port の**一 packet**（`one_packet=true`）で，chunk は Rust がつなぐ．呼び出しの timeout は `min(w_r, 期限 − now)`，chunk の**絶対の期限**は命令＋`readout_ns(len_k)`＋`w_r`．packet の間で Run の終わり，abort，loss を見る（Session の Stop は終わった segment の読み出しを止めない）．受けるのは，最初の packet の時刻が合い，数が `len_k`，最後に EOB，誤りなしの chunk だけ．全 port の chunk k を受けてから，両 channel の block を順に publish する（P は block ごとに進む）．
 - 失敗（期限切れ，短い，sequence，時刻違い，EOB なし）：その port を STOP し，packet の来ない `w_r` か EOB まで吸い（絶対の期限つき．超えれば止まらない port，§4.3），chunk k を丸ごと読み直す．古い命令の packet は先頭の時刻が違うかないので捨てる．chunk ごとの上限 R（値は R3a の後に owner）を超えたら残りは届けず，segment の終わりに tail 一つ：`[P, c)`，cause は B < c なら overrun，でなければ sequence（RM-17 の優先）．続く失敗はたいてい link の loss で，その後は loss の道（UR-29）．
-- **link**：`Block`（Executor，Processor）は `Full` の間待って次の turn で出し直す（SC-20a．DRAM にあるので捨てない．RM-38 に一文）．drop-class（Sink）は空きが見えないので `U_r` で流し，落ちた分は link が数える（出し直さない．HD-5）．
+- **link**：`Block`（Executor，Processor）も host の受信と同じ RM-38：`Full` の間の block は捨て，次に受けた block に `GAP_BEFORE` と lost，`LINK_BACKPRESSURE` を segment に一つ（owner 決定 Q-B．待つと遅い受け手一つが radio 全体の列と次の segment を遅らせ，予約のときに決めた ready が守れない）．drop-class（Sink）は空きが見えないので `U_r` で流し，落ちた分は link が数える（出し直さない．HD-5）．
 - 速さ：chunk k の命令は「始まり＋`C_r`＋k の前の byte／`U_r`」より前に出さない（host で刻む．`throttle` に頼らない）．
 
 ### 6.6 読み出し中の受信，restart，続けての record
@@ -280,7 +280,7 @@ Stop は終わった segment の読み出しを止めない（その sample は 
 ### 7.3 link と RM-32
 
 - RM-32：受信 Replay の RF の速さは和に入れない（一文）．その radio の受信の向きに乗るのは読み出しだけ．
-- 読み出しは **radio 全体で一度に一つ**，segment の終わった順（radio ごとの `readout_free_at`．8c の link の予定と同じ形）．よって装置と link がいくつでも和は一本の予算の下（#130 は触らない）．link ごとの並びは後で．
+- 読み出しは **radio 全体で一度に一つ**，segment を**予約した順**（radio ごとの `readout_free_at`．8c の link の予定と同じ形．owner 決定 Q-A）．よって装置と link がいくつでも和は一本の予算の下（#130 は触らない）．link ごとの並びは後で．
 - upload は逆の向き．送信の lease の鎖と読み出しの同時は R4．
 
 ### 7.4 次の segment の ready
@@ -345,7 +345,7 @@ Mock と FakeDevice に同じ Session の列（§14.2）を流し，届く block
 | RM-16，RM-17 | 上限は segment の cut．Stop は port の保証の終わりが cut に届いてから止める（報告は見ない）．受信 Replay は segment の中で再開しない．受信 Replay の窓は `w_r`（packet で，block_len を見ない．RM-17 に一文） | — |
 | RM-21，RM-25 | `streaming` は「最後が上限のない segment」．有限の間も start と cold を受け，後ろの start の効く時刻を予約で決める．受信 Replay は初め off．ready に読み出しと掃除（§7.4） | Stop なしで次の `start` |
 | RM-20，RM-28，RM-29，RM-35 | 改名，`rx_replay`，四つの capability と規則名．envelope は `replay: { tx?, rx? }`（`envelope.v1.json` の `ReplayTerms` と schema の test．版は上げない） | binding の鍵，Manifest と `connected` の envelope |
-| RM-32，RM-38，RM-40 | RF の速さは和に入れない．読み出しは radio 全体で一つずつ，`Full` で待つ．`readout_ns`，分け前の範囲，掃除の範囲と手順 | 2 ch × 200 MS/s |
+| RM-32，RM-38，RM-40 | RF の速さは和に入れない．読み出しは radio 全体で一つずつ予約の順，`Full` は捨てて gap（Q-A，Q-B）．`readout_ns`，分け前の範囲，掃除の範囲と手順 | 2 ch × 200 MS/s |
 | **変えない** | RM-43，SC-6・12・13・14・18・20・20a・20b・21，HD-5・10・11，RS-8a・13a・19・34a・48，KC-46・46b，KL-7・8・21・22・47 | gap は生の受信と同じ形 |
 | MR-2/3/20/21/27，新しい MR | record の時の計算，遅れた届け方，Run の終わり | Simulation でも遅れて届く |
 | UR-2b/2c/3b，UR-13d | 役の表の open，一度の commit，spp，関数（`recv` は一 packet），`recv` の lock．掃除の範囲．零の再生は接続した送信 port だけ（文を code に）．受信の `check_rates` | — |
@@ -451,7 +451,7 @@ RX-1 を先に置くのは，Mock だけが `samples` を受ける間（Mock が
 | S17 | host radio で `start(samples=n)`（n は奇数も） | `O + n` で止まり，Stop なしで次の start |
 | S17b | host radio の有限の start が遅れる | missed start（`LATE_COMMAND`），上限は `O + n` のまま |
 | S18 | 1 GbE，200 MS/s，`rx_replay` | 受け入れる（RM-32 の外） |
-| S19 | `Block` link が読み出しの間 `Full` | 待って出し直す．捨てない |
+| S19 | `Block` link が読み出しの間 `Full` | RM-38 のとおり捨てて gap（Q-B） |
 | S20 | 2 ch で片方だけ短い（overrun） | 両 channel を B で切り，tail の `overrun`（lost＝c − B） |
 | S21 | 前の process が record を残した後の arm（古い word を入れる） | 掃除の後の record に古い word がない |
 | S22 | 受信だけの後に送信＋受信で開く | 零は掃除の後に書かれ，掃除は使う port の分け前だけ，零の再生は送信 port だけ |
@@ -502,3 +502,5 @@ Q1〜Q6，v2 の N1〜N8（表の v2-1〜v2-8），再確認-A・B は決まっ�
 | 再確認-A 1 台に rx_replay の stream 1 本まで | **制限しない**（owner の問いを取り下げ．制約は Replay block の報告の queue に port がないことだけで，UHD・FPGA は port ごとに独立に録れる．判定は port ごとの fullness だけで行い，record の報告は数えて async 行に残すだけ．orchestrator 12-18） | 2026-12-18 |
 | 再確認-B envelope の形 | **`replay: { tx: {...}, rx: {...} }`**，`tx`・`rx` はその向きの Replay を使うときだけ（`schemas/radio/envelope.v1.json` の `ReplayTerms` を改める．凍結前なので版上げなし） | 2026-12-18 |
 | v2-2′ 予約した B の始まり（RX-1 の plan review，Astra M1・Neon B2） | **床 `e = max(at, now, A の上限)` だけを予約のときに固定**し，origin は RM-25 の `max(e, 前の cut＋L, ready＋L)` で計算し直す．A を早く Stop すると B は `e` の方へ最大 R＋L 前へ寄るが，`e` より前には来ない（v2-2 の説明「繰り上がらない」の言い直し．退けた案：予約のときの origin を固定する〈共有 timeline に例外の状態が要り，装置が空いている間を録らない〉） | 2026-12-18 |
+| Q-A 読み出しの列の順（RX-2 の brief） | **予約した順に一本ずつ**（後の予約が前の読み出しを遅らせないので，各 start の ready は予約のときに決まり動かない．予約済みの start を遅らせる道を作らない．代わりに，同じ装置の二本の `rx_replay` の stream では先に予約した長い segment の後ろで後から予約した短い segment も待つ：KL-61 に一項．stream 一本ならどちらの順も同じ．退けた案：§7.3 の字面「終わった順」，遅れた start の道が両 Provider に要る〈約 300 行〉） | 2026-12-19 |
+| Q-B 読み出しの間の `Block` link の `Full`（RX-2 の brief） | **host と同じ RM-38：捨てて gap**（`GAP_BEFORE` と lost，`LINK_BACKPRESSURE` を segment に一つ．遅い受け手一つが列と次の segment を遅らせない．KL-61 (e) を `Block` の link にも広げる：DRAM にあった sample も遅い受け手には落ちうる．退けた案：§6.5 の「待って出し直す」，予約済みの start を遅らせる道が要り Q-A と食い違う） | 2026-12-19 |
