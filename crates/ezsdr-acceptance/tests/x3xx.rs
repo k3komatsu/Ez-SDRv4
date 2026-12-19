@@ -66,6 +66,30 @@ fn default_of(provider: &dyn Provider, key: &str) -> Value {
 }
 
 #[test]
+fn s1a_d4_the_uhd_provider_answers_the_path_delay_alike() {
+    let elements = vec!["0:A:ubx:0".to_owned()];
+    let selector = ezsdr_acceptance::layout::x3xx_selector(&elements, &elements);
+    let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
+    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["UBX"], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
+    let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
+    let key = Key::parse("radio.tx.c0.path_delay_samples").unwrap();
+    let ask = |provider: &dyn Provider, value: i64| {
+        let request = Requested { resource: provider.instance().id.clone(), constraints: BTreeMap::from([(key.clone(), Constraint::Eq { value: Scalar::Int(value) })]) };
+        provider.coerce(&request).unwrap()
+    };
+    for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
+        let rejected = ask(provider, 44);
+        assert_eq!(rejected.rejected.len(), 1, "44 is judged against the declared 45: {rejected:?}");
+        assert!(!rejected.applied.contains_key(&key));
+        let admitted = ask(provider, 45);
+        assert!(admitted.rejected.is_empty(), "45 is the declared delay: {admitted:?}");
+        assert_eq!(admitted.applied[&key], Value::from(45));
+    }
+    let reasons = |provider: &dyn Provider| ask(provider, 44).rejected.iter().map(|refusal| (refusal.key.clone(), refusal.reason.clone())).collect::<Vec<_>>();
+    assert_eq!(reasons(&mock), reasons(&uhd), "the two Providers answer the path delay constraint alike");
+}
+
+#[test]
 fn d3_the_two_providers_describe_one_layout_alike() {
     // The front end name UHD reports for each board (UR-5's comparison).
     for (board, front) in [("ubx", "UBX"), ("obx", "OBX"), ("cbx", "CBX-120")] {

@@ -11,14 +11,14 @@ use super::*;
 use ezsdr_kernel::stream::BlockFlags;
 use ezsdr_radio::x3xx::rx_fill_samples;
 
-const T0: i64 = 2_000_000_000;
+pub(super) const T0: i64 = 2_000_000_000;
 const SEED: u64 = 3;
 /// The ramp's start on the transmit clock, in root ticks (200 MS/s: 5 ticks a sample).
 const TX_AT: i64 = T0 + 2_500_000;
 const WAVE: usize = 2_000;
 
 /// The default `x3xx` layout is one 1 GbE link, 100 MB/s; the 100 and 200 MS/s streams of these cases need a 10 GbE link.
-fn ten_gbe() -> [(&'static str, Value); 1] {
+pub(super) fn ten_gbe() -> [(&'static str, Value); 1] {
     [("link_gbps", Value::List(vec![Scalar::from(10)]))]
 }
 
@@ -26,32 +26,32 @@ fn rate(d: u64) -> f64 {
     200e6 / d as f64
 }
 
-fn rx_rate(d: u64) -> (&'static str, Constraint) {
+pub(super) fn rx_rate(d: u64) -> (&'static str, Constraint) {
     ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(rate(d)).unwrap()))
 }
 
 /// MR-17's overflow restart gap from the x3xx profile, in root ticks (the tests' root is 1 GHz).
-fn gap_ns() -> i64 {
+pub(super) fn gap_ns() -> i64 {
     ezsdr_radio::x3xx::timing().overflow_restart_gap_ns
 }
 
-fn start_rx(at: Option<i64>) -> Action {
+pub(super) fn start_rx(at: Option<i64>) -> Action {
     Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))) }
 }
 
-fn update(name: &str, value: f64) -> Action {
+pub(super) fn update(name: &str, value: f64) -> Action {
     Action::UpdateParameter { target: tgt("mock"), key: key(name), value: Value::num(value).unwrap(), class: UpdateClass::Cold, at: None }
 }
 
 /// One published block with the root tick of its SampleClock's sample zero.
-struct Got {
-    origin: i64,
-    first: i64,
-    flags: BlockFlags,
-    samples: Vec<(f32, f32)>,
+pub(super) struct Got {
+    pub(super) origin: i64,
+    pub(super) first: i64,
+    pub(super) flags: BlockFlags,
+    pub(super) samples: Vec<(f32, f32)>,
 }
 
-fn blocks(radio: &Radio, world: &World) -> Vec<Got> {
+pub(super) fn blocks(radio: &Radio, world: &World) -> Vec<Got> {
     let records = world.clocks.sample_clock_records();
     let mut out = Vec::new();
     while let Some((block, _)) = radio.link.receive() {

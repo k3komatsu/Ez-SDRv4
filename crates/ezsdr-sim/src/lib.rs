@@ -3,6 +3,8 @@
 #![warn(missing_docs)]
 
 pub mod channel;
+pub mod radios;
+pub mod stage;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -77,16 +79,22 @@ pub fn vocabulary() -> VocabularyDescriptor {
         keys: vec![],
         event_kinds: vec![],
         verbs: vec![],
-        checks: vec![seed_namespace().clone(), faults_namespace().clone(), Namespace::parse(channel::CHANNEL_SECTION).expect("a valid section name")],
+        checks: vec![
+            seed_namespace().clone(),
+            faults_namespace().clone(),
+            Namespace::parse(channel::CHANNEL_SECTION).expect("a valid section name"),
+            Namespace::parse(radios::RADIOS_SECTION).expect("a valid section name"),
+        ],
     }
 }
 
-/// Registers the descriptor, then the seed, fault and channel checks, in that order (SE-1, CH-2).
+/// Registers the descriptor, then the seed, fault, channel and radios checks, in that order (SE-1, CH-2, CH-13).
 pub fn register(registry: &mut ModuleRegistry, checks: &mut AdmissionCheckRegistry, _kinds: &mut EventKindRegistry) -> Result<(), ModuleError> {
     registry.register_vocabulary(vocabulary())?;
     checks.register(Arc::new(SeedCheck));
     checks.register(Arc::new(FaultsCheck));
     checks.register(Arc::new(channel::ChannelCheck));
+    checks.register(Arc::new(radios::RadiosCheck::builtin()));
     Ok(())
 }
 
@@ -188,10 +196,10 @@ impl SimRng {
     }
 }
 
-/// Generates the committed `channel`, `fault_entry` and `seed` schemas (SE-12, CH-10).
+/// Generates the committed `channel`, `fault_entry`, `seed` and `radios` schemas (SE-12, CH-10, CH-13).
 pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     fn of<T: JsonSchema>() -> serde_json::Value {
         serde_json::to_value(ezsdr_kernel::schema::generator().into_root_schema_for::<T>()).expect("a generated schema is JSON")
     }
-    BTreeMap::from([("channel", of::<channel::ChannelSpec>()), ("fault_entry", of::<FaultEntry>()), ("seed", of::<u64>())])
+    BTreeMap::from([("channel", of::<channel::ChannelSpec>()), ("fault_entry", of::<FaultEntry>()), ("seed", of::<u64>()), ("radios", of::<radios::RadiosSpec>())])
 }

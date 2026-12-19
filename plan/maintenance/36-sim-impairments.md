@@ -264,7 +264,7 @@ pub struct StageImpl { pub id: String, pub hash: String, pub make: Make }
 
 ### 7.3 決定性と失敗
 
-- 段の乱数は `StageContext.rng` だけ：`SimRng::new(seed, "sim.stage/<radio>/<tx|rx>/<c>/<i>")`（SE-6）．`i` は列の位置（段を挿すと後ろの名が変わる．Ceiling）．RF 前段は `key` と `draw`（§8.5）．
+- 段の乱数は `StageContext.rng` だけ：`SimRng::new(seed, "sim.stage/<radio>/tx/<c>/<i>/<origin>")`（送信．`origin` は burst の最初の sample の label）と `"sim.stage/<radio>/rx/<c>/<i>"`（受信）（SE-6．S1a で決めた）．`i` は列の位置（段を挿すと後ろの名が変わる．Ceiling）．RF 前段は `key` と `draw`（§8.5）．
 - 段の出力が有限でなければ，ModuleError で Run を止める．quantizer は NaN を黙って 0 にし，飽和にも数えないため（`crates/ezsdr-hostmem/src/lib.rs:87-101`）．panic は KC-30（`06:394`）で Run の失敗になる．無限 loop は守れない（Ceiling）．
 - 段は lock の外で呼ぶ．利用者の crate は `po_11` の外にある（`A/tests/governance.rs:191-205` は workspace の crate を名で並べる．例の `lab.*` は `ezsdr-acceptance` の中なので入る）．守るのは作者で，`ezsdr_sim::stage::check(impl, params)` が二つの instance，乱な分け方，同じ入力の再実行を比べる（RF 前段には §8.5 の乱な順の比べ）．hash は作者の label（NX-3 と同じ Ceiling）．
 

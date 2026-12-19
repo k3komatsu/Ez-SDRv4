@@ -276,9 +276,9 @@ instance-wide capabilities
 
 ### Path delay
 
-- **RM-23** `radio.d.c<n>.path_delay_samples` is a channel's fixed path delay, in samples of its stream's current rate, declared as `One(Int(n))` with `n ≥ 0`: a transmit sample stamped `T` is at the antenna `n_tx` transmit samples after `T`, and a receive sample stamped `T` is what was at the antenna `n_rx` receive samples before `T`. A per-Run override by a CalibrationArtifact is later work.
+- **RM-23** `radio.d.c<n>.path_delay_samples` is a channel's fixed path delay, in samples of its stream's current rate, declared as `One(Int(n))` with `n ≥ 0`: a transmit sample stamped `T` is at the antenna `n_tx` transmit samples after `T`, and a receive sample stamped `T` is what was at the antenna `n_rx` receive samples before `T`. A simulated radio may apply a measured delay in place of the declared one (spec 09 MR-44); the declared value, and every admission against it, stays the capability. A per-Run override by a CalibrationArtifact is later work.
   *Producer obligation.*
-  *Test:* `mr_32_the_transmit_path_delay_shifts_a_loopback`; none named for the receive delay.
+  *Test:* `mr_32_the_transmit_path_delay_shifts_a_loopback`, `s1a_d1_a_measured_loop_delay_moves_the_loopback`, `s1a_d3_the_key_is_the_transmit_rate`, `s1a_d4_a_spec_constraint_reads_the_declared_delay` and `s1a_d4_the_uhd_provider_answers_the_path_delay_alike`; for the receive delay `s1a_d5b_each_reader_keeps_what_the_applied_delay_still_needs`, `s1a_w1_the_delays_reach_their_own_radio_and_channel` and `s1a_d6_the_loopback_against_the_reference`.
 
 ### Hot-path forms
 
@@ -640,3 +640,4 @@ A transmit port and link-fed transmission (after the v4.0 freeze). DDC/DUC and d
 | 2026-12-18 | RM-20, RM-28, RM-29, RM-40 | selector の `replay` を `tx_replay` に改名，envelope の `replay` を `{ tx }` に〈02-rx-replay.md Q2，再確認-B〉 | [02-rx-replay.md](../plan/phase8c/02-rx-replay.md) |
 | 2026-12-19 | RM-12, RM-16, RM-21, RM-25 | `start_rx` takes `radio.rx.samples`: a receive segment's bound in `ezsdr_radio::timeline` (RX-1 1a); the Providers' parity and the bounded sequences of VH-8's layers (1d) | [02-rx-replay.md](../plan/phase8c/02-rx-replay.md) §6.2, §6.4, v2-2, v2-2', RX-1 |
 | 2026-12-19 | RM-21 | RX-1 step-end review: a booked start's effective instant is never revised (its origin follows RM-25); the end of the Run that cuts a finite segment leaves the stream not streaming | [02-rx-replay.md](../plan/phase8c/02-rx-replay.md) RX-1 |
+| 2026-12-19 | RM-23 | S1a-2: a simulated radio may apply a measured delay in place of the declared one (spec 09 MR-44); the declared value and every admission against it stay the capability | [plan 36](../plan/maintenance/36-sim-impairments.md) |

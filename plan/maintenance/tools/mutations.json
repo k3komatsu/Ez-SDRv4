@@ -17190,8 +17190,8 @@
   "id": "N95-13",
   "name": "#94: MockRadio: a switch whose boundary does not fit a one-tick clock is refused as having no playing repeat",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "Err(SwitchRefusal::TimeOverflow) => Some(overflow.into()),",
-  "new": "",
+  "old": "Err(SwitchRefusal::TimeOverflow) => boundary_overflows = true,",
+  "new": "Err(SwitchRefusal::TimeOverflow) => boundary_overflows = false,",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_16_a_switch_whose_boundary_does_not_fit_a_clock_of_one_tick_a_sample_is_refused_by_the_book"
@@ -56895,5 +56895,415 @@
     "crate": "ezsdr-radio",
     "test_bin": "timeline",
     "filter": "rx1_the_timeline_cases"
+  },
+  {
+    "id": "S1A-1",
+    "name": "CH-13: the delay upper bound is 65536 instead of 65535",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "const MAX_DELAY_SAMPLES: i64 = 65_535;",
+    "new": "const MAX_DELAY_SAMPLES: i64 = 65_536;",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_refuses"
+  },
+  {
+    "id": "S1A-2",
+    "name": "CH-13: the delay lower bound check is removed",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "Some(n) if (0..=MAX_DELAY_SAMPLES).contains(&n) => {",
+    "new": "Some(n) if n <= MAX_DELAY_SAMPLES => {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_refuses"
+  },
+  {
+    "id": "S1A-3",
+    "name": "CH-13: the dB range is 401 instead of 400",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "if !(-400.0..=400.0).contains(&x) {",
+    "new": "if !(-400.0..=401.0).contains(&x) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_refuses"
+  },
+  {
+    "id": "S1A-4",
+    "name": "CH-13: a missing lookup defaults to nearest",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "let lookup = lookup.ok_or_else(|| format!(\"CH-13: {path}: lookup is required (\\\"nearest\\\" or \\\"linear\\\")\"))?;",
+    "new": "let lookup = lookup.unwrap_or(Lookup::Nearest);",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_refuses"
+  },
+  {
+    "id": "S1A-5",
+    "name": "CH-13: the rectangular grid check is removed",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "        if points.len() != frequencies.len() * gains.len() {",
+    "new": "        if false {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_refuses"
+  },
+  {
+    "id": "S1A-6",
+    "name": "CH-13: the duplicate check compares the frequency only",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1",
+    "new": "pair[0].0 == pair[1].0",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_refuses"
+  },
+  {
+    "id": "S1A-7",
+    "name": "CH-13: the is_object check on points[j] is removed",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "fn parse_gain_point(path: &str, value: &JsonValue) -> Result<GainPoint, String> {\n    let Some(object) = value.as_object() else {\n        return Err(format!(\"CH-13: {path}: must be an object\"));\n    };",
+    "new": "fn parse_gain_point(path: &str, value: &JsonValue) -> Result<GainPoint, String> {\n    let object = value.as_object().expect(\"a point object\");",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_refuses"
+  },
+  {
+    "id": "S1A-8",
+    "name": "CH-13: loop_delay_samples and tx_delay_samples are no longer exclusive",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "    if channel.loop_delay_samples.is_some() && channel.tx_delay_samples.is_some() {\n        return Err(format!(\"CH-13: {path}: loop_delay_samples and tx_delay_samples are exclusive\"));\n    }",
+    "new": "",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_refuses"
+  },
+  {
+    "id": "S1A-9",
+    "name": "CH-13: a document of exactly 1 MiB is refused (> became >=)",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "if bytes > MAX_DOCUMENT_BYTES {",
+    "new": "if bytes >= MAX_DOCUMENT_BYTES {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_accepts_the_documented_shape"
+  },
+  {
+    "id": "S1A-10",
+    "name": "CH-13: the query frequency is not rounded to the 1 Hz grid",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "let query_frequency = frequency_hz.round();",
+    "new": "let query_frequency = frequency_hz;",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_lookup_by_hand"
+  },
+  {
+    "id": "S1A-11",
+    "name": "CH-13: nearest resolves a tie to the larger side",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "if above < below { upper } else { lower }",
+    "new": "if above <= below { upper } else { lower }",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_lookup_"
+  },
+  {
+    "id": "S1A-12",
+    "name": "CH-13: the short arc is removed (d = v1 - v0)",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "let d = fold_deg(v1 - v0);",
+    "new": "let d = v1 - v0;",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_lookup_"
+  },
+  {
+    "id": "S1A-13",
+    "name": "CH-13: one outside axis still counts as interpolated",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "if first == Class::Outside || second == Class::Outside {",
+    "new": "if first == Class::Outside && second == Class::Outside {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_lookup_"
+  },
+  {
+    "id": "S1A-14",
+    "name": "CH-13: rate_key truncates instead of rounding half up",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "((num + den / 2) / den) as u64",
+    "new": "(num / den) as u64",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_rate_key_and_delay_resolution"
+  },
+  {
+    "id": "S1A-15",
+    "name": "CH-13: a missing delay key does not report outside",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "None => (declared, Source::Declared, true),",
+    "new": "None => (declared, Source::Declared, false),",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_rate_key_and_delay_resolution"
+  },
+  {
+    "id": "S1A-16",
+    "name": "CH-13: the check stops matching radio names against the Run's fragments",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": ".filter(|name| !effective.contains_key(*name))",
+    "new": ".filter(|_name| false)",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_check"
+  },
+  {
+    "id": "S1A-17",
+    "name": "MR-44: retire ignores the applied transmit path delay",
+    "file": "crates/ezsdr-mock-radio/src/channel.rs",
+    "old": "let read = sample.saturating_sub(model.path_delay_samples);",
+    "new": "let read = sample.saturating_sub(0);",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_d5b_"
+  },
+  {
+    "id": "S1A-18",
+    "name": "MR-44: fold ignores the applied transmit path delay",
+    "file": "crates/ezsdr-mock-radio/src/channel.rs",
+    "old": "model.fold_to(RootInstant::of_sample(origin, ratio, sample.saturating_sub(model.path_delay_samples)));",
+    "new": "model.fold_to(RootInstant::of_sample(origin, ratio, sample));",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_d5b_"
+  },
+  {
+    "id": "S1A-19",
+    "name": "MR-44: the receive floor ignores the applied receive path delay",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let delay = mode.rx_channels.iter().map(|model| model.path_delay_samples).max().unwrap_or(0);",
+    "new": "let delay = 0;",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_d5b_"
+  },
+  {
+    "id": "S1A-20",
+    "name": "MR-44: the transmit channel model keeps the declared delay",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "                            path_delay_samples: applied,\n                            clock: None,",
+    "new": "                            path_delay_samples: delay,\n                            clock: None,",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_d1_"
+  },
+  {
+    "id": "S1A-21",
+    "name": "MR-44: the transmit delay is looked up at the receive stream rate",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let applied = apply_delay(table, tx_rate_keys[number], delay, \"tx\", number, &mut delay_rows, &mut outside);",
+    "new": "let applied = apply_delay(table, rx_rate_keys[number], delay, \"tx\", number, &mut delay_rows, &mut outside);",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_d3_"
+  },
+  {
+    "id": "S1A-22",
+    "name": "MR-44: every delays row says measured",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "        \"source\": match source {\n            Source::Measured => \"measured\",\n            Source::Declared => \"declared\",\n        },",
+    "new": "        \"source\": match source {\n            Source::Measured | Source::Declared => \"measured\",\n        },",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_d2_"
+  },
+  {
+    "id": "S1A-23",
+    "name": "MR-44: a channel at the layout count is accepted",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "if let Some(number) = radio.tx.keys().copied().find(|number| i64::from(*number) >= tx_max) {",
+    "new": "if let Some(number) = radio.tx.keys().copied().find(|number| i64::from(*number) > tx_max) {",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_d8_d9_"
+  },
+  {
+    "id": "S1A-24",
+    "name": "MR-44: arm does not refuse an unjoined sim.radios name",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "            let missing: Vec<&str> = mode.sim_radios.iter().filter(|name| !mode.medium.has_joined(name)).map(Ident::as_str).collect();\n            if !missing.is_empty() {\n                return Err(self.reject(format!(\"MR-44: sim.radios names {}, which did not join its medium\", missing.join(\", \"))));\n            }",
+    "new": "            let _ = &mode.sim_radios;",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_d10_"
+  },
+  {
+    "id": "S1A-25",
+    "name": "MR-44: the receive begin keeps the weaker reason (a Gap over a Start)",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "self.begin.is_none_or(|held| strength(why) > strength(held))",
+    "new": "self.begin.is_none_or(|held| strength(why) < strength(held))",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b4_"
+  },
+  {
+    "id": "S1A-26",
+    "name": "MR-32: a repeat runs one period, not enough for the stages' memory",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let periods = if burst.repeat && memory > 0 { memory.div_ceil(burst.length).saturating_add(1) } else { 1 };",
+    "new": "let periods = 1;",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b2_"
+  },
+  {
+    "id": "S1A-27",
+    "name": "MR-44: the finite check comes after the last stage only",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "                stage.process(&mut chunk);\n                if !finite(&chunk) {",
+    "new": "                stage.process(&mut chunk);\n                if index == last && !finite(&chunk) {",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5_"
+  },
+  {
+    "id": "S1A-28",
+    "name": "MR-44: the finite check after the cast to f32 is gone",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "if cast.iter().any(|(re, im)| !re.is_finite() || !im.is_finite()) {",
+    "new": "if false {",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5_"
+  },
+  {
+    "id": "S1A-29",
+    "name": "MR-44: emit_rx_until publishes after a stage failed",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "        if self.user_code_failed {\n            return Ok(false);\n        }",
+    "new": "",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5b_"
+  },
+  {
+    "id": "S1A-30",
+    "name": "MR-44: an orderly Stop returns a stage's failure at once and leaves the rest of the Stop undone",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "Ok(Err(error)) => {\n                        failed.get_or_insert(error);\n                    }",
+    "new": "Ok(Err(error)) => return Err(error),",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5b_"
+  },
+  {
+    "id": "S1A-31",
+    "name": "MR-44: advance queues receive work after a stage failed",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "if self.started && !self.user_code_failed {\n                candidates.extend(",
+    "new": "if self.started {\n                candidates.extend(",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5b_"
+  },
+  {
+    "id": "S1A-32",
+    "name": "MR-44: Stop returns a stage's failure before carrying the Stop out",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "                Err(error) if self.user_code_failed => failed = Some(error),\n",
+    "new": "",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5b_"
+  },
+  {
+    "id": "S1A-33",
+    "name": "MR-44: the transmit stages run on a burst MR-16 refused before them",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "if refusal.is_none() { self.apply_tx_stages(",
+    "new": "if true { self.apply_tx_stages(",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5_"
+  },
+  {
+    "id": "S1A-34",
+    "name": "MR-44: a failed transmit stage does not set the flag, so receive stages go on",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "        self.user_code_failed = true;\n        let mode = self.channel.as_ref().expect(\"checked above\");",
+    "new": "        let mode = self.channel.as_ref().expect(\"checked above\");",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5_"
+  },
+  {
+    "id": "S1A-35",
+    "name": "MR-44: a latched Mock still carries out new Actions",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "        } else if self.user_code_failed {",
+    "new": "        } else if false {",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5"
+  },
+  {
+    "id": "S1A-38",
+    "name": "MR-44: stop swallows a stage's panic from the due work",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "        if let Some(payload) = panicked {\n            std::panic::resume_unwind(payload);\n        }\n        stopped.and_then",
+    "new": "        stopped.and_then",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5b_a_panic"
+  },
+  {
+    "id": "S1A-39",
+    "name": "CH-13: an upper-outside query takes the first grid value",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "return (Class::Outside, last, last);",
+    "new": "return (Class::Outside, 0, last);",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_nearest_outside"
+  },
+  {
+    "id": "S1A-41",
+    "name": "CH-13: linear interpolation halves a subnormal axis",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "    if difference.is_finite() { (x - x0) / difference } else {",
+    "new": "    if false { (x - x0) / difference } else {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_linear_has_no_nan"
+  },
+  {
+    "id": "S1A-42",
+    "name": "CH-13: -0.0 and 0.0 are two gains in the duplicate check",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "    x + 0.0\n",
+    "new": "    x\n",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_a_duplicate"
+  },
+  {
+    "id": "S1A-43",
+    "name": "MR-44: a failed receive block loses its lookup counts",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "        self.add_stat(\"impairment_interpolated\", interpolated);\n        self.add_stat(\"impairment_outside\", outside);\n        if let Some(error) = failure {",
+    "new": "        if let Some(error) = failure {",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5_a_failed_first"
+  },
+  {
+    "id": "S1A-44",
+    "name": "MR-44: stop swallows a stage's panic instead of raising it again",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "        raise_held(panicked);\n        failed.map_or(Ok(()), Err)",
+    "new": "        failed.map_or(Ok(()), Err)",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1a_b5b_a_panic"
   }
 ]

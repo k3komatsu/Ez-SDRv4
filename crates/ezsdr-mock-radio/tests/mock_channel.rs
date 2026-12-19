@@ -42,6 +42,9 @@ mod replay;
 #[path = "mock_channel/segments.rs"]
 mod segments;
 
+#[path = "mock_channel/radios.rs"]
+mod radios;
+
 const ROOT: ClockDomainId = ClockDomainId::local(7);
 
 fn rid(name: &str) -> ResourceId {
@@ -187,6 +190,8 @@ struct Options<'a> {
     rx1: bool,
     /// Attach no receive link at all (#144's tests).
     unlinked: bool,
+    /// Stage implementations `sim.radios` may name besides the built-in ones (MR-44).
+    stages: Vec<ezsdr_sim::stage::StageImpl>,
 }
 
 impl Default for Options<'_> {
@@ -201,6 +206,7 @@ impl Default for Options<'_> {
             sc16: false,
             rx1: false,
             unlinked: false,
+            stages: Vec::new(),
         }
     }
 }
@@ -215,7 +221,7 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
         selector.insert(Ident::parse(name).unwrap(), value.clone());
     }
     let binding = Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: options.profile.to_owned(), version }), feed: None };
-    let mut mock = MockRadio::from_binding(&binding).unwrap();
+    let mut mock = MockRadio::from_binding(&binding).unwrap().with_stages(options.stages);
     if options.medium {
         mock = mock.with_medium(world.medium.clone());
     }
@@ -351,6 +357,12 @@ fn step(world: &World, radios: &mut [&mut Radio], tick: i64) {
     for radio in radios.iter_mut() {
         radio.mock.step(TimePoint::new(ROOT, tick)).unwrap();
     }
+}
+
+/// One round that may fail: the Mock's own answer to `step`.
+fn try_step(world: &World, radio: &mut Radio, tick: i64) -> Result<ezsdr_kernel::module_api::StepOutcome, ModuleError> {
+    world.auth.advance_to(TimePoint::new(ROOT, tick)).unwrap();
+    radio.mock.step(TimePoint::new(ROOT, tick))
 }
 
 fn loopback(noise: Option<f64>) -> serde_json::Value {

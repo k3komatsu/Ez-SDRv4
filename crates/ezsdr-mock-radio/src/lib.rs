@@ -35,6 +35,8 @@ use ezsdr_radio::staging::{
 use ezsdr_radio::timeline::{self, Item, Kind, Line, Segment, StreamKey};
 use ezsdr_radio::{Addressed, channels, x3xx};
 use ezsdr_sim::channel::{Medium, RootInstant};
+use ezsdr_sim::radios::{self, Source};
+use ezsdr_sim::stage::{StageImpl, Why};
 use ezsdr_sim::{FaultEntry, FaultKind, SimRng};
 
 pub use device::{DeviceModel, DeviceTimeError};
@@ -42,6 +44,7 @@ pub use profile::{BLOCK_LEN, Profile, ProfileKind};
 
 /// The reason a lost device gives for everything it cancels or refuses (MR-20).
 const DEVICE_LOST: &str = "MR-20: device lost";
+const STAGE_FAILED: &str = "MR-44: a stage failed earlier in this Run; the radio takes no more Actions";
 
 fn module_ref() -> ModuleRef {
     ModuleRef { id: ModuleId::parse("ezsdr.radio.mock").expect("valid module id"), version: Version::new(2, 0, 0) }
@@ -140,6 +143,10 @@ pub struct MockRadio {
     records: Records,
     /// RM-41's `tx_booked_bytes`: the bound each transmit stream's record is armed with (MR-2).
     tx_booked_bytes: u64,
+    /// The stage implementations `sim.radios` may name (MR-44): the built-in ones, and what a server adds with [`MockRadio::with_stages`].
+    stages: Vec<StageImpl>,
+    /// MR-44: set before a stage's code runs and cleared when every stage of the call passed; a stage that fails (or panics) leaves it set, and then no stage code runs again and no receive block is published.
+    user_code_failed: bool,
 }
 
 /// RM-42: the Mock's row lists live in `instance.sections`; a [`Budget`] per list decides which rows go in and counts the rest, and `record_bound` states the counts.
@@ -167,12 +174,113 @@ struct AtRisk {
 struct ChannelMode {
     medium: std::sync::Arc<Medium>,
     fragment: Ident,
+    /// The radio names written in `sim.radios`, checked against the medium at `arm` (MR-44).
+    sim_radios: Vec<Ident>,
     /// MR-34's fresh phases for a `random` board (design 33 D13), drawn in the order the
     /// applied frequency updates reach the Mock, so its output stays a function of its seed
     /// (MR-30).
     lo_retune: SimRng,
     /// Receive channels keep their own gain, frequency and phase timelines.
     rx_channels: Vec<channel::RxChannelModel>,
+    /// The Run's `sim.seed`: a burst's stage instance draws from a stream named by its origin (SE-6).
+    seed: u64,
+    /// MR-44: the transmit stage chains by logical channel; a burst makes its own instances from them.
+    tx_chains: Vec<Vec<StageDef>>,
+    /// MR-44: the receive stage instances by logical channel, made at `prepare` and kept for the Run.
+    rx_stages: Vec<Vec<RxStage>>,
+}
+
+type MakeFn = fn(&serde_json::Value, ezsdr_sim::stage::StageContext) -> Result<Box<dyn ezsdr_sim::stage::Stage>, String>;
+
+/// The transmit chains and the receive instances `prepare` makes (MR-44).
+type MadeStages = (Vec<Vec<StageDef>>, Vec<Vec<RxStage>>);
+
+/// One stage of a transmit chain as `sim.radios` wrote it (MR-44).
+#[derive(Clone)]
+struct StageDef {
+    model: String,
+    value: serde_json::Value,
+    make: MakeFn,
+    /// The built-in `gain_table`'s table, already read and checked: its stages are made from it, and its lookups are counted (MR-44).
+    table: Option<std::sync::Arc<ezsdr_sim::radios::GainTable>>,
+}
+
+impl StageDef {
+    /// A new instance; the built-in `gain_table` is made from the table `sim.radios` was read with, not from its JSON again.
+    fn make_stage(&self, context: ezsdr_sim::stage::StageContext) -> Result<Box<dyn ezsdr_sim::stage::Stage>, String> {
+        match &self.table {
+            Some(table) => Ok(ezsdr_sim::stage::from_gain_table(table.clone())),
+            None => (self.make)(&self.value, context),
+        }
+    }
+}
+
+/// One receive stage instance (MR-44).
+struct RxStage {
+    model: String,
+    stage: Box<dyn ezsdr_sim::stage::Stage>,
+    table: Option<std::sync::Arc<ezsdr_sim::radios::GainTable>>,
+}
+
+/// The stage definitions of one channel's chain; `Err` is the refusal text of a model that has no `make` (the reader already refused the unregistered ones).
+fn stage_defs(stages: &[StageImpl], chain: &[radios::StageSpec]) -> Result<Vec<StageDef>, String> {
+    chain
+        .iter()
+        .map(|spec| {
+            let (model, value, table) = match spec {
+                radios::StageSpec::GainTable { table, value } => ("gain_table".to_owned(), value.clone(), Some(std::sync::Arc::new(table.clone()))),
+                radios::StageSpec::Other { model, value } => (model.clone(), value.clone(), None),
+            };
+            let make = stages
+                .iter()
+                .find(|stage| stage.id == model)
+                .and_then(|stage| match stage.make {
+                    ezsdr_sim::stage::Make::Stage(make) => Some(make),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("{model} is not a stage this Mock can make"))?;
+            Ok(StageDef { model, value, make, table })
+        })
+        .collect()
+}
+
+fn finite(chunk: &[ezsdr_sim::stage::Iq]) -> bool {
+    chunk.iter().all(|sample| sample.re.is_finite() && sample.im.is_finite())
+}
+
+/// MR-44: the chain `stages` of `place` run over `samples` (interleaved re, im of f32, `channels` wide, this channel at `position`), `periods` times over the `length` samples of one period; the last period's output replaces the input.
+/// A non-finite sample after a stage (or after the cast back to f32) is returned as the index of the stage to name.
+fn run_chain(stages: &mut [Box<dyn ezsdr_sim::stage::Stage>], samples: &mut [f32], channels: usize, position: usize, length: usize, periods: usize) -> Result<(), usize> {
+    use ezsdr_sim::stage::Iq;
+    const CHUNK: usize = 65_536;
+    let original: Vec<f32> = (0..length).flat_map(|n| [samples[(n * channels + position) * 2], samples[(n * channels + position) * 2 + 1]]).collect();
+    let last = stages.len() - 1;
+    for period in 0..periods {
+        let mut done = 0;
+        while done < length {
+            let end = (done + CHUNK).min(length);
+            let mut chunk: Vec<Iq> = (done..end).map(|n| Iq { re: f64::from(original[2 * n]), im: f64::from(original[2 * n + 1]) }).collect();
+            for (index, stage) in stages.iter_mut().enumerate() {
+                stage.process(&mut chunk);
+                if !finite(&chunk) {
+                    return Err(index);
+                }
+            }
+            let cast: Vec<(f32, f32)> = chunk.iter().map(|sample| (sample.re as f32, sample.im as f32)).collect();
+            if cast.iter().any(|(re, im)| !re.is_finite() || !im.is_finite()) {
+                return Err(last);
+            }
+            if period + 1 == periods {
+                for (offset, (re, im)) in cast.into_iter().enumerate() {
+                    let n = done + offset;
+                    samples[(n * channels + position) * 2] = re;
+                    samples[(n * channels + position) * 2 + 1] = im;
+                }
+            }
+            done = end;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -214,6 +322,8 @@ struct Rx {
     discards: ezsdr_radio::rx_link::Discards,
     /// Its SampleClock has ended.
     ended: bool,
+    /// MR-44: why the receive stages begin with the next block: the strongest of a start, an overrun and a gap since the last block (the order is the strength).
+    begin: Option<ezsdr_sim::stage::Why>,
     /// The row written at the first accepted block or at its cut (RM-43, MR-27), held until one of them.
     pending_row: Option<serde_json::Value>,
     /// The index of its row in the `segments` section, when that row was kept (RM-42): the row `end_layout_segment` updates, so it does not scan the section (#145).
@@ -221,6 +331,19 @@ struct Rx {
 }
 
 impl Rx {
+    /// MR-44: the strongest reason wins (Start over Overrun over Gap).
+    fn begin_with(&mut self, why: ezsdr_sim::stage::Why) {
+        use ezsdr_sim::stage::Why;
+        let strength = |why: Why| match why {
+            Why::Start => 3,
+            Why::Overrun => 2,
+            _ => 1,
+        };
+        if self.begin.is_none_or(|held| strength(why) > strength(held)) {
+            self.begin = Some(why);
+        }
+    }
+
     fn config(&self) -> timeline::Config {
         timeline::Config { channels: self.channels, ratio: self.ratio }
     }
@@ -407,6 +530,16 @@ struct ChannelValues {
     gain_db: f64,
 }
 
+/// What a burst's stages need of its place on the transmit clock (MR-44).
+struct StageBurst {
+    channels: usize,
+    length: usize,
+    repeat: bool,
+    start: i64,
+    origin: i64,
+    ratio: Rational,
+}
+
 #[derive(Clone, Copy)]
 struct TxFront {
     domain: ClockDomainId,
@@ -535,9 +668,10 @@ impl MockRadio {
         sections.insert(section("bursts"), serde_json::json!([]));
         sections.insert(section("faults"), serde_json::json!([]));
         sections.insert(section("rejected"), serde_json::json!([]));
-        sections.insert(section("stats"), serde_json::json!({"rx_blocks": 0, "rx_samples": 0, "rx_link_discarded_samples": 0, "tx_blocks": 0, "rx_clipped": 0, "tx_clipped": 0, "tx_bursts": 0, "tx_switches_applied": 0, "tx_switches_cancelled": 0, "tx_switches_uncertain": 0, "tx_stops_applied": 0, "rx_stops_applied": 0}));
+        sections.insert(section("stats"), serde_json::json!({"rx_blocks": 0, "rx_samples": 0, "rx_link_discarded_samples": 0, "tx_blocks": 0, "rx_clipped": 0, "tx_clipped": 0, "tx_bursts": 0, "tx_switches_applied": 0, "tx_switches_cancelled": 0, "tx_switches_uncertain": 0, "impairment_interpolated": 0, "impairment_outside": 0, "tx_stops_applied": 0, "rx_stops_applied": 0}));
         sections.insert(section("segments"), serde_json::json!([]));
         sections.insert(section("switches"), serde_json::json!([]));
+        sections.insert(section("delays"), serde_json::json!([]));
         sections.insert(section("limits"), limits_section(record_rows, tx_booked_bytes));
         sections.insert(section("record_bound"), serde_json::json!({ "omitted": {} }));
         let instance = ProviderInstance {
@@ -590,6 +724,8 @@ impl MockRadio {
                 newest_kept_switch: None,
             },
             tx_booked_bytes,
+            stages: ezsdr_sim::stage::builtin(),
+            user_code_failed: false,
         })
     }
 
@@ -597,6 +733,12 @@ impl MockRadio {
     /// environment declares `sim.channel` refuses `prepare` without one (MR-31, CH-6).
     pub fn with_medium(mut self, medium: std::sync::Arc<Medium>) -> MockRadio {
         self.medium = Some(medium);
+        self
+    }
+
+    /// Adds stage implementations to the table `sim.radios` reads (MR-44); a server hands the same table to the `sim.radios` check.
+    pub fn with_stages(mut self, stages: Vec<StageImpl>) -> MockRadio {
+        self.stages.extend(stages);
         self
     }
 
@@ -732,6 +874,10 @@ impl MockRadio {
     }
 
     fn emit_rx_until(&mut self, k: usize, until: i64) -> Result<bool, ModuleError> {
+        // MR-44: after a stage failed nothing more is published, and no stage runs again.
+        if self.user_code_failed {
+            return Ok(false);
+        }
         let mut progressed = false;
         while let Some(rx) = self.rx[k].running.as_ref() {
             let (next, origin, ratio) = (rx.next, rx.origin, rx.ratio);
@@ -808,24 +954,68 @@ impl MockRadio {
         }
         let (origin, ratio, head_until) = self.rx[k].running.as_ref().map(|rx| (rx.origin, rx.ratio, rx.head_until)).expect("a receive stream publishes");
         let mut clipped = 0u64;
+        let (mut interpolated, mut outside) = (0u64, 0u64);
+        let begin = self.rx[k].running.as_mut().and_then(|rx| rx.begin.take());
+        let root_rate = if begin.is_some() {
+            Some(self.clocks.as_ref().expect("prepared clocks").nominal_rate(self.root.expect("prepared root")).map_err(|error| self.reject(format!("MR-35: {error}")))?)
+        } else {
+            None
+        };
+        // A stage's failure ends the loops; the lookups its begins already made are counted before the error is returned (MR-44).
+        let mut failure: Option<ModuleError> = None;
         // The wire codes of the channel model's samples, kept as codes until a view is built (MR-35, RM-2).
         let received: Option<Vec<(i16, i16)>> = if self.channel.is_some() {
-            let Some((mode, models, channel_set)) = self.channel.as_ref().and_then(|mode| Some((mode, &mode.rx_channels, self.rx[k].running.as_ref()?.channels))) else {
+            let Some((mode, channel_set)) = self.channel.as_mut().and_then(|mode| Some((mode, self.rx[k].running.as_ref()?.channels))) else {
                 return Err(self.reject("MR-35: layout receive channel model is absent"));
             };
             let length = len as usize;
             let mut out = vec![(0, 0); samples];
-            for (position, logical) in channel_set.iter().enumerate() {
-                let model = &models[logical as usize];
+            'channels: for (position, logical) in channel_set.iter().enumerate() {
+                let model = &mode.rx_channels[logical as usize];
+                // Loop 1: the field, the receive gain and the LO phase, then the stages (MR-35, MR-44); the head's samples go through the stages too.
+                let mut signal = Vec::with_capacity(length);
                 for sample in first..stop {
                     let stamp = RootInstant::of_sample(origin, ratio, sample);
                     let antenna = RootInstant::of_sample(origin, ratio, sample.saturating_sub(model.path_delay_samples));
                     let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, model.frequency_hz.at(stamp), antenna);
                     let amplitude = 10f64.powf(model.gain_db.at(stamp) / 20.0);
                     let (sin, cos) = model.phase.at(stamp).sin_cos();
-                    // MR-35: the start's head is exact zero; the field was still drawn, so the noise after it is the same as without a head.
-                    let (re, im) = if sample < head_until { (0.0, 0.0) } else { (amplitude * (fr * cos + fi * sin), amplitude * (fi * cos - fr * sin)) };
-                    // MR-35: the f32 cast comes first, because `Q` is defined on an f32.
+                    let (re, im) = (amplitude * (fr * cos + fi * sin), amplitude * (fi * cos - fr * sin));
+                    signal.push(ezsdr_sim::stage::Iq { re, im });
+                }
+                let chain = &mut mode.rx_stages[logical as usize];
+                if !chain.is_empty() {
+                    self.user_code_failed = true;
+                    if let Some(why) = begin {
+                        let at = RootInstant::of_sample(origin, ratio, first);
+                        let (frequency_hz, gain_db) = (model.frequency_hz.at(at), model.gain_db.at(at));
+                        let rate = root_rate.expect("a begin has the root rate").checked_div(ratio).map_err(|error| ModuleError::rejected(format!("MR-35: {error}")))?;
+                        for entry in chain.iter_mut() {
+                            entry.stage.begin(&ezsdr_sim::stage::Begin::new(why, at, rate, frequency_hz, gain_db));
+                            if let (Some(table), Why::Start) = (&entry.table, why) {
+                                match radios::lookup(table, frequency_hz, gain_db).1 {
+                                    radios::Class::Interpolated => interpolated += 1,
+                                    radios::Class::Outside => outside += 1,
+                                    radios::Class::Exact => {}
+                                }
+                            }
+                        }
+                    }
+                    for (index, entry) in chain.iter_mut().enumerate() {
+                        for piece in signal.chunks_mut(65_536) {
+                            entry.stage.process(piece);
+                            if !finite(piece) {
+                                failure = Some(ModuleError::rejected(format!("MR-44: sim.radios.{}.rx.{logical}.stages[{index}] ({}) gave a non-finite sample", mode.fragment, entry.model)));
+                                break 'channels;
+                            }
+                        }
+                    }
+                    self.user_code_failed = false;
+                }
+                // Loop 2: the head is exact zero, then the f32 cast comes first, because `Q` is defined on an f32 (MR-35).
+                for (sample, value) in (first..stop).zip(signal) {
+                    let (re, im) = (value.re, value.im);
+                    let (re, im) = if sample < head_until { (0.0, 0.0) } else { (re, im) };
                     let (re, im) = (re as f32, im as f32);
                     if saturates(re) || saturates(im) {
                         clipped += 1;
@@ -837,6 +1027,11 @@ impl MockRadio {
         } else {
             None
         };
+        self.add_stat("impairment_interpolated", interpolated);
+        self.add_stat("impairment_outside", outside);
+        if let Some(error) = failure {
+            return Err(error);
+        }
         let code = |channel: usize, index: usize| -> (i16, i16) {
             match &received {
                 Some(received) => received[channel * len as usize + index],
@@ -969,6 +1164,10 @@ impl MockRadio {
                     };
                 rx.lost = Some(rx.lost.unwrap_or(0).saturating_add(lost as u64));
                 rx.note(kf, kg, cause);
+                rx.begin_with(match cause {
+                    ezsdr_radio::payloads::RxOverflowCause::Overrun => ezsdr_sim::stage::Why::Overrun,
+                    ezsdr_radio::payloads::RxOverflowCause::Sequence => ezsdr_sim::stage::Why::Gap,
+                });
             }
         }
         self.faults[index].applied = true;
@@ -1595,14 +1794,38 @@ impl MockRadio {
             self.end_tx_clock(k)?;
         }
         // An orderly stop delivers the block in progress up to its cut; a loss has (MR-20).
+        // MR-44: a stage that fails here is remembered and returned at the end, after the Stop is carried out (the other streams, the release and the drain round).
+        // A stage that panics here is held too: the Stop is finished and the panic is raised again at the end (the Kernel classifies it).
+        let mut failed = None;
+        let mut panicked: Option<Box<dyn std::any::Any + Send>> = None;
         if mode == StopMode::Orderly {
             for k in 0..self.rx.len() {
-                self.emit_rx_until(k, now)?;
+                let was_failed = self.user_code_failed;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.emit_rx_until(k, now))) {
+                    Ok(Err(error)) => {
+                        failed.get_or_insert(error);
+                    }
+                    Ok(Ok(_)) => {}
+                    // Only a panic of a stage this call ran is held (it set the latch); the Mock's own goes up at once.
+                    Err(payload) if was_failed || !self.user_code_failed => std::panic::resume_unwind(payload),
+                    Err(payload) => {
+                        panicked.get_or_insert(payload);
+                    }
+                }
             }
         }
+        // A held panic is raised before any error of the rest of the Stop is returned.
+        let raise_held = |panicked: Option<Box<dyn std::any::Any + Send>>| {
+            if let Some(payload) = panicked {
+                std::panic::resume_unwind(payload);
+            }
+        };
         self.losing = cancel_reason == ezsdr_radio::CancelReason::Loss;
         for k in 0..self.rx.len() {
-            self.rx_finish(k, now)?;
+            if let Err(error) = self.rx_finish(k, now) {
+                raise_held(panicked);
+                return Err(error);
+            }
         }
         self.losing = false;
         // CH-12: a stopped or lost device reads nothing more, whatever the other devices still hold of its signal.
@@ -1614,9 +1837,16 @@ impl MockRadio {
         } else if let (Some(time), Some(root)) = (self.time.clone(), self.root) {
             // MA-7: one drain round at the stop instant hands the last block to the Executors
             // and Sinks that read it.
-            self.wakeup = Some(time.schedule(TimePoint::new(root, now), Box::new(|_| {})).map_err(|error| self.reject(format!("MR-25: {error}")))?);
+            match time.schedule(TimePoint::new(root, now), Box::new(|_| {})) {
+                Ok(wakeup) => self.wakeup = Some(wakeup),
+                Err(error) => {
+                    raise_held(panicked);
+                    return Err(self.reject(format!("MR-25: {error}")));
+                }
+            }
         }
-        Ok(())
+        raise_held(panicked);
+        failed.map_or(Ok(()), Err)
     }
 
     /// The cut of the receive segment stream `k` is delivering, as a sample index of it:
@@ -1784,6 +2014,7 @@ impl MockRadio {
             report: None,
             discards: ezsdr_radio::rx_link::Discards::default(),
             ended: false,
+            begin: Some(ezsdr_sim::stage::Why::Start),
             pending_row: Some(pending_row),
             row: None,
         });
@@ -1933,6 +2164,36 @@ impl MockRadio {
     /// RM-25, M3: root ticks per sample at `rate` on this profile, from the decimation
     /// integer on `x3xx` and the integer rate on `ideal`, never from the `f64` rate
     /// (TM-20). `rule` is the rule a refusal is reported under.
+    /// MR-44: every stage of this radio's chains is made once at `prepare`, so a stage's refusal is a refusal here; the receive instances are kept, the transmit ones were trials (a burst makes its own).
+    fn make_stages(&self, fragment: &Ident, radio: Option<&radios::Radio>, seed: u64, tx_max: usize, rx_max: usize) -> Result<MadeStages, ModuleError> {
+        use ezsdr_sim::stage::{Place, StageContext};
+        let name = fragment.clone();
+        let refused = |side: &str, number: usize, index: usize, model: &str, text: &str| self.reject(format!("MR-44: sim.radios.{fragment}.{side}.{number}.stages[{index}] ({model}): {text}"));
+        let mut tx_chains = Vec::new();
+        for number in 0..tx_max {
+            let specs = radio.and_then(|radio| radio.tx.get(&(number as u16))).map_or(&[][..], |channel| &channel.stages[..]);
+            let defs = stage_defs(&self.stages, specs).map_err(|text| self.reject(format!("MR-44: sim.radios.{fragment}.tx.{number}.stages: {text}")))?;
+            for (index, def) in defs.iter().enumerate() {
+                let context = StageContext::new(Place::new(name.clone(), Direction::Tx, number as u16), SimRng::new(seed, &format!("sim.stage/{fragment}/tx/{number}/{index}/prepare")));
+                def.make_stage(context).map_err(|text| refused("tx", number, index, &def.model, &text))?;
+            }
+            tx_chains.push(defs);
+        }
+        let mut rx_stages = Vec::new();
+        for number in 0..rx_max {
+            let specs = radio.and_then(|radio| radio.rx.get(&(number as u16))).map_or(&[][..], |channel| &channel.stages[..]);
+            let defs = stage_defs(&self.stages, specs).map_err(|text| self.reject(format!("MR-44: sim.radios.{fragment}.rx.{number}.stages: {text}")))?;
+            let mut chain = Vec::new();
+            for (index, def) in defs.into_iter().enumerate() {
+                let context = StageContext::new(Place::new(name.clone(), Direction::Rx, number as u16), SimRng::new(seed, &format!("sim.stage/{fragment}/rx/{number}/{index}")));
+                let stage = def.make_stage(context).map_err(|text| refused("rx", number, index, &def.model, &text))?;
+                chain.push(RxStage { model: def.model, stage, table: def.table });
+            }
+            rx_stages.push(chain);
+        }
+        Ok((tx_chains, rx_stages))
+    }
+
     fn rate_ratio(&self, root_rate: Rational, rate: f64, rule: &str) -> Result<Rational, ModuleError> {
         match self.profile.kind {
             ProfileKind::X3xx => {
@@ -2280,6 +2541,7 @@ impl MockRadio {
         let mut send_asap_late_by = None;
         let mut unplaced = false;
         let mut switched_from = None;
+        let mut boundary_overflows = false;
         let sync_k = self.sync_end.and_then(|sync| time::k_at_or_after(origin, ratio, sync)).unwrap_or(i64::MIN);
         let overlap_text = |overlap: Overlap| -> Cow<'static, str> {
             match overlap {
@@ -2340,16 +2602,44 @@ impl MockRadio {
         // takes the one `receive_switch` returns.
         if switch {
             switched_from = self.tx[k].book.playing;
-            start = self.tx[k].book.switch_boundary(target, switch_bound).unwrap_or(start);
+            match self.tx[k].book.switch_boundary(target, switch_bound) {
+                Ok(boundary) => start = boundary,
+                Err(SwitchRefusal::TimeOverflow) => boundary_overflows = true,
+                // No playing repeat and the like are the booking's to refuse, after the stages.
+                Err(_) => {}
+            }
         }
         // RM-22: the instants are computed before anything is booked: one that does not fit the clock is a refusal, not a booked chain.
-        let start_v = time::v_of(origin, ratio, start);
+        let start_v = if boundary_overflows { None } else { time::v_of(origin, ratio, start) };
         let end = (!repeat).then(|| time::v_of(origin, ratio, start.saturating_add(length)));
+        let (_, values) = self.staging.tx_snapshot(k as u32);
+        let values: Vec<ChannelValues> = self
+            .stream_set(Direction::Tx, k, &values)
+            .0
+            .iter()
+            .map(|number| {
+                let channel = number as usize;
+                ChannelValues {
+                    channel,
+                    frequency_hz: num_config(&values, &ezsdr_radio::keys::channel("tx", number, "frequency_hz")),
+                    gain_db: num_config(&values, &ezsdr_radio::keys::channel("tx", number, "gain_db")),
+                }
+            })
+            .collect();
         let overflow = "MR-16: the burst time overflows the transmit clock";
         let refusal = if start_v.is_none() || end.is_some_and(|end| end.is_none()) {
             Some(overflow.into())
         } else if start_v.is_some_and(|start_v| start_v < self.sync_end.unwrap_or(i64::MIN)) {
             Some("MR-16: burst begins before synchronization".into())
+        } else {
+            None
+        };
+        // MR-32, MR-44: the stages run once the burst's time is sound (its begin takes the instant of its first sample), before the book decides: a burst the book then refuses still ran its stage once, and a stage that fails leaves nothing booked.
+        let staged =
+            if refusal.is_none() { self.apply_tx_stages(decoded.0.clone(), &values, StageBurst { channels: channels as usize, length: length as usize, repeat, start, origin, ratio })? } else { None };
+        let decoded = (staged.or(decoded.0), decoded.1);
+        let refusal = if refusal.is_some() {
+            refusal
         } else if switch {
             match self.tx[k].book.receive_switch(id, length, target, switch_bound, untimed, now_k) {
                 Ok(accepted) => {
@@ -2358,7 +2648,8 @@ impl MockRadio {
                     requested = requested.or(accepted.requested_target.map(|_| at.time_point));
                     None
                 }
-                Err(SwitchRefusal::TimeOverflow) => Some(overflow.into()),
+                // The preview above refused an overflowing boundary before the stages, with the same inputs.
+                Err(SwitchRefusal::TimeOverflow) => unreachable!("a boundary that overflows is refused by the preview"),
                 Err(_) => Some("MR-16: a repeat switch needs a playing repeat and no pending switch".into()),
             }
         } else if unplaced {
@@ -2389,6 +2680,8 @@ impl MockRadio {
         if let Some(late_by) = send_asap_late_by {
             self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::SendAsap)?;
         }
+        // MR-44: the burst is accepted; each of its channels' `gain_table` lookups is counted once, a Stop that cancels it later leaves the count.
+        self.count_tx_lookups(&values);
         let (samples, clipped) = decoded;
         self.add_stat("tx_clipped", clipped);
         if let (Some(shared), Some(samples)) = (self.tx[k].plan.clone(), samples) {
@@ -2396,20 +2689,6 @@ impl MockRadio {
                 self.lines.line(Self::tx_key(k)).and_then(|line| line.plan.first()).map(|segment| segment.config.channels.iter().map(|number| number as u16).collect()).unwrap_or_default();
             shared.plan().admit((origin, clock_order, k, start), channel::Segment { origin, ratio, start, len: length, repeat, channels: channels as u16, channel_numbers, samples, end: None });
         }
-        let (_, values) = self.staging.tx_snapshot(k as u32);
-        let values: Vec<ChannelValues> = self
-            .stream_set(Direction::Tx, k, &values)
-            .0
-            .iter()
-            .map(|number| {
-                let channel = number as usize;
-                ChannelValues {
-                    channel,
-                    frequency_hz: num_config(&values, &ezsdr_radio::keys::channel("tx", number, "frequency_hz")),
-                    gain_db: num_config(&values, &ezsdr_radio::keys::channel("tx", number, "gain_db")),
-                }
-            })
-            .collect();
         let held = HeldBurst {
             start,
             len: length,
@@ -2441,6 +2720,64 @@ impl MockRadio {
         }
         self.tx[k].book.play(repeat, id, start, length);
         Ok(())
+    }
+
+    /// MR-44: the transmit stages of one burst over its decoded samples; `None` when no channel of it has a stage (its samples stay as they were, bit for bit).
+    /// A non-finite sample is a failed step, naming the stage (the last one, when only the cast back to f32 overflows).
+    fn apply_tx_stages(&mut self, samples: Option<std::sync::Arc<[f32]>>, values: &[ChannelValues], burst: StageBurst) -> Result<Option<std::sync::Arc<[f32]>>, ModuleError> {
+        use ezsdr_sim::stage::{Begin, Place, StageContext};
+        // MR-44: after a stage failed no stage is called again, and only `cleanup` clears the latch.
+        debug_assert!(!self.user_code_failed, "step refuses Actions while a stage has failed");
+        let (Some(samples), Some(mode)) = (samples, self.channel.as_ref()) else { return Ok(None) };
+        if values.iter().all(|value| mode.tx_chains.get(value.channel).is_none_or(Vec::is_empty)) {
+            return Ok(None);
+        }
+        let root_rate = self.clocks.as_ref().expect("prepared clocks").nominal_rate(self.root.expect("prepared root")).map_err(|error| ModuleError::rejected(format!("MR-44: {error}")))?;
+        let rate = root_rate.checked_div(burst.ratio).map_err(|error| ModuleError::rejected(format!("MR-44: {error}")))?;
+        let at = RootInstant::of_sample(burst.origin, burst.ratio, burst.start);
+        let mut out = samples.to_vec();
+        self.user_code_failed = true;
+        let mode = self.channel.as_ref().expect("checked above");
+        for (position, value) in values.iter().enumerate() {
+            let chain = &mode.tx_chains[value.channel];
+            if chain.is_empty() {
+                continue;
+            }
+            let place = Place::new(mode.fragment.clone(), Direction::Tx, value.channel as u16);
+            let mut stages = Vec::with_capacity(chain.len());
+            for (index, def) in chain.iter().enumerate() {
+                let rng = SimRng::new(mode.seed, &format!("sim.stage/{}/tx/{}/{index}/{}", mode.fragment, value.channel, burst.start));
+                let mut stage = def
+                    .make_stage(StageContext::new(place.clone(), rng))
+                    .map_err(|text| ModuleError::rejected(format!("MR-44: sim.radios.{}.tx.{}.stages[{index}] ({}): {text}", mode.fragment, value.channel, def.model)))?;
+                stage.begin(&Begin::new(Why::Burst, at, rate, value.frequency_hz, value.gain_db));
+                stages.push(stage);
+            }
+            // A repeat runs enough periods for the stages' memory to settle, and the last one is kept (the steady period).
+            let memory = stages.iter().fold(0usize, |sum, stage| sum.saturating_add(stage.memory()));
+            let periods = if burst.repeat && memory > 0 { memory.div_ceil(burst.length).saturating_add(1) } else { 1 };
+            run_chain(&mut stages, &mut out, burst.channels, position, burst.length, periods)
+                .map_err(|index| ModuleError::rejected(format!("MR-44: sim.radios.{}.tx.{}.stages[{index}] ({}) gave a non-finite sample", mode.fragment, value.channel, chain[index].model)))?;
+        }
+        self.user_code_failed = false;
+        Ok(Some(out.into()))
+    }
+
+    /// MR-44: the `gain_table` lookups of an accepted burst, per channel, that fell between grid points or outside them.
+    fn count_tx_lookups(&mut self, values: &[ChannelValues]) {
+        let Some(mode) = self.channel.as_ref() else { return };
+        let (mut interpolated, mut outside) = (0u64, 0u64);
+        for value in values {
+            for table in mode.tx_chains.get(value.channel).into_iter().flatten().filter_map(|def| def.table.as_ref()) {
+                match radios::lookup(table, value.frequency_hz, value.gain_db).1 {
+                    radios::Class::Interpolated => interpolated += 1,
+                    radios::Class::Outside => outside += 1,
+                    radios::Class::Exact => {}
+                }
+            }
+        }
+        self.add_stat("impairment_interpolated", interpolated);
+        self.add_stat("impairment_outside", outside);
     }
 
     /// RM-13: a switch accepted at `now` is a row of the `switches` section, `pending` until it is settled.
@@ -2604,7 +2941,8 @@ impl MockRadio {
         let mut progressed = false;
         loop {
             let mut candidates: Vec<(i64, u8, u64, WorkKind)> = Vec::new();
-            if self.started {
+            // MR-44: after a stage failed, no receive work is queued: a fault, a segment beginning or a tune would publish or change what the failed stage left unfinished.
+            if self.started && !self.user_code_failed {
                 candidates.extend(self.faults.iter().enumerate().filter(|(_, fault)| fault.fires()).map(|(index, fault)| (fault.tick, 1, fault.order, WorkKind::Fault { index })));
                 for k in 0..self.rx.len() {
                     if let Some(segment) = self.rx_next_segment(k) {
@@ -2617,7 +2955,7 @@ impl MockRadio {
             // `channel::Timeline::at` relies on. On a deterministic channel an untimed tune leaves its
             // stream's phases as they are; otherwise it redraws them (MR-34). MA-30 does not order an instant's Actions before the loop passes that
             // instant (design 09 MR-34's ceiling).
-            if self.started {
+            if self.started && !self.user_code_failed {
                 for k in 0..self.rx.len() {
                     if let Some(key) = self.tune_next(k) {
                         candidates.push((key.0, 2, tune_order(k), WorkKind::Tune { stream: k, key }));
@@ -2790,6 +3128,28 @@ fn num_config(config: &BTreeMap<ezsdr_kernel::spec::Key, Value>, name: &str) -> 
     }
 }
 
+/// MR-44: resolves one stream-holding channel's delay, appends its `delays` row and counts a
+/// missing measured rate once; a channel in no stream keeps its declared delay without a row.
+fn apply_delay(table: Option<&radios::Delays>, key: Option<u64>, declared: i64, direction: &str, channel: usize, rows: &mut Vec<serde_json::Value>, outside: &mut u64) -> i64 {
+    let Some(key) = key else { return declared };
+    let (applied, source, is_outside) = radios::delay(table, key, declared);
+    if is_outside {
+        *outside += 1;
+    }
+    rows.push(serde_json::json!({
+        "direction": direction,
+        "channel": channel,
+        "rate_hz": key,
+        "declared": declared,
+        "applied": applied,
+        "source": match source {
+            Source::Measured => "measured",
+            Source::Declared => "declared",
+        },
+    }));
+    applied
+}
+
 /// The sample a burst record ends at in the sample clock `domain`, if it is a record of that clock.
 fn end_in(record: &BurstRecord, domain: ClockDomainId) -> Option<i64> {
     (record.target.domain() == domain).then(|| record.target.ticks_in(domain).ok()).flatten().map(|target| target.saturating_add(i64::try_from(record.samples).unwrap_or(i64::MAX)))
@@ -2798,7 +3158,7 @@ fn end_in(record: &BurstRecord, domain: ClockDomainId) -> Option<i64> {
 /// The row lists RM-42 bounds, by section name.
 const LISTS: [&str; 5] = ["bursts", "faults", "rejected", "segments", "switches"];
 
-/// One of a MockRadio instance's nine Manifest sections, `ezsdr.radio.mock.<suffix>`; the
+/// One of a MockRadio instance's ten Manifest sections, `ezsdr.radio.mock.<suffix>`; the
 /// Kernel files it under the instance's source root (MR-27, RS-39).
 fn section(suffix: &str) -> Namespace {
     Namespace::parse(&format!("ezsdr.radio.mock.{suffix}")).expect("module section")
@@ -2846,13 +3206,19 @@ impl Provider for MockRadio {
             return Err(ModuleError { kind: ezsdr_kernel::module_api::ModuleErrorKind::Unsupported, message: "MR-7: primary root rate is not an integer".to_owned(), detail: serde_json::Value::Null });
         }
         // MR-7, RM-29: one SampleClock per stream that holds a channel, declared on that
-        // stream's own node.
+        // stream's own node; the stream's rate key serves MR-44's delay lookup.
+        let mut rx_rate_keys: Vec<Option<u64>> = vec![None; self.profile.channel_count(Direction::Rx)];
+        let mut tx_rate_keys: Vec<Option<u64>> = vec![None; self.profile.channel_count(Direction::Tx)];
         for k in 0..self.rx.len() {
             let (channels, rate) = self.stream_set(Direction::Rx, k, &config);
             if channels.is_empty() {
                 continue;
             }
             let ratio = self.rate_ratio(root_rate, rate, "MR-7")?;
+            let key = radios::rate_key(root_rate.checked_div(ratio).map_err(|error| self.reject(format!("MR-7: {error}")))?);
+            for number in channels.iter() {
+                rx_rate_keys[number as usize] = Some(key);
+            }
             let node = self.rx[k].node.clone();
             self.rx[k].clock = Some(ctx.clocks.declare_sample_clock(node, root, ratio).map_err(|error| self.reject(format!("MR-7: {error}")))?);
         }
@@ -2862,6 +3228,10 @@ impl Provider for MockRadio {
                 continue;
             }
             let ratio = self.rate_ratio(root_rate, rate, "MR-7")?;
+            let key = radios::rate_key(root_rate.checked_div(ratio).map_err(|error| self.reject(format!("MR-7: {error}")))?);
+            for number in channels.iter() {
+                tx_rate_keys[number as usize] = Some(key);
+            }
             let node = self.tx[k].node.clone();
             // RM-15: the stream's record learns its closed short burst gap with its clock (the rate is fixed for the Run, RM-27).
             self.tx[k].book.record.arm(ezsdr_radio::staging::closed_short_gap(root_rate.num(), ratio.num(), ratio.den()));
@@ -2900,14 +3270,31 @@ impl Provider for MockRadio {
             let tick = time::ns_to_v(&ctx.clocks, root, offset).map_err(|error| self.reject(format!("MR-20: {error}")))?;
             faults.push(ScheduledFault { tick, entry, applied: false, resolved: false, order: order as u64 });
         }
+        let radios_spec = radios::read(&ctx.environment, &self.stages).map_err(|error| self.reject(format!("MR-7: {error}")))?;
+        let radio_spec = radios_spec.as_ref().and_then(|spec| spec.radios.get(&f.id));
+        let sim_radios: Vec<Ident> = radios_spec.as_ref().map(|spec| spec.radios.keys().cloned().collect()).unwrap_or_default();
         let channel_mode = match ezsdr_sim::channel::read(&ctx.environment).map_err(|error| self.reject(format!("MR-7: {error}")))? {
-            None => None,
+            None => {
+                if radio_spec.is_some() {
+                    return Err(self.reject(format!("MR-44: sim.radios.{} needs sim.channel, which this Run does not have", f.id)));
+                }
+                None
+            }
             Some(spec) => {
+                let (rx_max, tx_max) = (self.profile.channel_count(Direction::Rx) as i64, self.profile.channel_count(Direction::Tx) as i64);
+                if let Some(radio) = radio_spec {
+                    if let Some(number) = radio.tx.keys().copied().find(|number| i64::from(*number) >= tx_max) {
+                        return Err(self.reject(format!("MR-44: sim.radios.{}.tx.{number}: the layout has {tx_max} transmit channels", f.id)));
+                    }
+                    if let Some(number) = radio.rx.keys().copied().find(|number| i64::from(*number) >= rx_max) {
+                        return Err(self.reject(format!("MR-44: sim.radios.{}.rx.{number}: the layout has {rx_max} receive channels", f.id)));
+                    }
+                }
+                let (tx_chains, rx_stages) = self.make_stages(&f.id, radio_spec, seed, tx_max as usize, rx_max as usize)?;
                 let medium = self.medium.clone().ok_or_else(|| self.reject("MR-31: the environment declares sim.channel, but this instance has no medium"))?;
                 if self.selector.rx_test_pattern != "zero" {
                     return Err(self.reject("MR-31: a channel-coupled Mock takes no receive test pattern"));
                 }
-                let (rx_max, tx_max) = (self.profile.channel_count(Direction::Rx) as i64, self.profile.channel_count(Direction::Tx) as i64);
                 if let Some(coupling) = spec.couplings.iter().find(|c| (c.tx == f.id && i64::from(c.tx_channel) >= tx_max) || (c.rx == f.id && i64::from(c.rx_channel) >= rx_max)) {
                     let max = if coupling.tx == f.id && i64::from(coupling.tx_channel) >= tx_max { tx_max } else { rx_max };
                     return Err(self.reject(format!("MR-31: a coupling {} -> {} names a channel beyond this profile's {max}", coupling.tx, coupling.rx)));
@@ -2923,33 +3310,39 @@ impl Provider for MockRadio {
                 };
                 let rx_phase = phases(Direction::Rx, rx_max as usize);
                 let tx_phase = phases(Direction::Tx, tx_max as usize);
+                let mut delay_rows = Vec::new();
+                let mut outside = 0u64;
                 let rx_channels = (0..rx_max as usize)
                     .map(|number| {
                         let side = "rx";
                         let (behavior, delay) = self.profile.channel_model_terms(Direction::Rx, number);
+                        let table = radio_spec.and_then(|radio| radio.rx.get(&(number as u16))).and_then(|channel| channel.rx_delay_samples.as_ref());
+                        let applied = apply_delay(table, rx_rate_keys[number], delay, "rx", number, &mut delay_rows, &mut outside);
                         channel::RxChannelModel {
                             gain_db: channel::Timeline::new(num_config(&config, &ezsdr_radio::keys::channel(side, number as u32, "gain_db"))),
                             frequency_hz: channel::Timeline::new(num_config(&config, &ezsdr_radio::keys::channel(side, number as u32, "frequency_hz"))),
                             phase: channel::Timeline::new(rx_phase[number]),
                             phase_behavior: behavior.to_owned(),
-                            path_delay_samples: delay,
+                            path_delay_samples: applied,
                         }
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
                 let tx_channels = (0..tx_max as usize)
                     .map(|number| {
                         let side = "tx";
                         let (behavior, delay) = self.profile.channel_model_terms(Direction::Tx, number);
+                        let table = radio_spec.and_then(|radio| radio.tx.get(&(number as u16))).and_then(|channel| channel.loop_delay_samples.as_ref().or(channel.tx_delay_samples.as_ref()));
+                        let applied = apply_delay(table, tx_rate_keys[number], delay, "tx", number, &mut delay_rows, &mut outside);
                         channel::ChannelModel {
                             gain_db: channel::Timeline::new(num_config(&config, &ezsdr_radio::keys::channel(side, number as u32, "gain_db"))),
                             frequency_hz: channel::Timeline::new(num_config(&config, &ezsdr_radio::keys::channel(side, number as u32, "frequency_hz"))),
                             phase: channel::Timeline::new(tx_phase[number]),
                             phase_behavior: behavior.to_owned(),
-                            path_delay_samples: delay,
+                            path_delay_samples: applied,
                             clock: None,
                         }
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
                 let tx = channel::TxShared::new(channel::TxPlan { segments: BTreeMap::new(), channel_models: tx_channels });
                 let lo_retune = SimRng::new(seed, &format!("{}/lo/retune", self.selector_id()));
                 // One transmitter covers the instance's logical channels; segment membership
@@ -2958,7 +3351,9 @@ impl Provider for MockRadio {
                 for stream in &mut self.tx {
                     stream.plan = Some(tx.clone());
                 }
-                Some(ChannelMode { medium, fragment: f.id.clone(), lo_retune, rx_channels })
+                self.instance.sections.insert(section("delays"), serde_json::json!(delay_rows));
+                self.add_stat("impairment_outside", outside);
+                Some(ChannelMode { medium, fragment: f.id.clone(), sim_radios, lo_retune, rx_channels, seed, tx_chains, rx_stages })
             }
         };
         if channel_mode.is_some() {
@@ -3003,6 +3398,10 @@ impl Provider for MockRadio {
             if !missing.is_empty() {
                 let names: Vec<&str> = missing.iter().map(Ident::as_str).collect();
                 return Err(self.reject(format!("MR-31: the channel names {}, which did not join its medium", names.join(", "))));
+            }
+            let missing: Vec<&str> = mode.sim_radios.iter().filter(|name| !mode.medium.has_joined(name)).map(Ident::as_str).collect();
+            if !missing.is_empty() {
+                return Err(self.reject(format!("MR-44: sim.radios names {}, which did not join its medium", missing.join(", "))));
             }
         }
         let root = self.root.expect("prepared root");
@@ -3128,9 +3527,22 @@ impl Provider for MockRadio {
         let root = self.root.ok_or_else(|| self.reject("MR-25: not prepared"))?;
         let now = self.time.as_ref().expect("prepared time").now(root).and_then(|t| t.ticks_in(root)).map_err(|error| self.reject(format!("MR-25: {error}")))?;
         // What is due by now first, the stop then at now (RM-16, RM-25).
+        // MR-44: a stage that fails while the due work is done does not leave the Stop undone; its error is returned after the Stop.
+        let mut failed = None;
+        let mut panicked: Option<Box<dyn std::any::Any + Send>> = None;
         if self.started && !self.device_lost_reported {
-            match self.advance(now) {
+            let was_failed = self.user_code_failed;
+            let advanced = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.advance(now))) {
+                Ok(advanced) => advanced,
+                Err(payload) if was_failed || !self.user_code_failed => std::panic::resume_unwind(payload),
+                Err(payload) => {
+                    panicked = Some(payload);
+                    Ok(false)
+                }
+            };
+            match advanced {
                 Err(error) if error.kind == ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost => {}
+                Err(error) if self.user_code_failed => failed = Some(error),
                 other => {
                     other?;
                 }
@@ -3144,7 +3556,11 @@ impl Provider for MockRadio {
             return Ok(());
         }
         let seq = self.arrival();
-        self.stop_at(mode, now, "MR-25: cancelled by stop", seq, ezsdr_radio::CancelReason::ProviderStop)
+        let stopped = self.stop_at(mode, now, "MR-25: cancelled by stop", seq, ezsdr_radio::CancelReason::ProviderStop);
+        if let Some(payload) = panicked {
+            std::panic::resume_unwind(payload);
+        }
+        stopped.and_then(|()| failed.map_or(Ok(()), Err))
     }
 
     fn cleanup(&mut self) {
@@ -3172,6 +3588,7 @@ impl Provider for MockRadio {
         self.source_root = None;
         self.root = None;
         self.channel = None;
+        self.user_code_failed = false;
         self.medium = None;
         self.inputs = None;
     }
@@ -3194,6 +3611,13 @@ impl Provider for MockRadio {
         let loss_due = self.started && self.faults.iter().any(|fault| !fault.resolved && fault.entry.fault == FaultKind::DeviceLost && fault.tick <= u);
         if loss_due {
             self.refuse_actions(u);
+        } else if self.user_code_failed {
+            // MR-44: after a stage failed no new Action is carried out (nor is a stage called for it); what is booked and the Stop's cleanup go on.
+            if let Some(actions) = self.actions.clone() {
+                while let Some(dispatched) = actions.recv() {
+                    self.record_rejected_action(Self::action_name(&dispatched.action), STAGE_FAILED, u);
+                }
+            }
         } else if let Some(actions) = self.actions.clone() {
             while let Some(dispatched) = actions.recv() {
                 self.handle_action(dispatched, u)?;

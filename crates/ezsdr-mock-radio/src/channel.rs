@@ -86,6 +86,7 @@ pub(crate) struct ChannelModel {
     pub frequency_hz: Timeline,
     pub phase: Timeline,
     pub phase_behavior: String,
+    /// The applied transmit path delay in samples (MR-44, RM-23).
     pub path_delay_samples: i64,
     /// The clock `(origin, ratio)` of the one stream that transmits this channel, known from its first admitted segment (MR-32); the timelines are read at instants of it.
     pub clock: Option<(i64, Rational)>,
@@ -249,6 +250,7 @@ pub(crate) struct RxChannelModel {
     pub frequency_hz: Timeline,
     pub phase: Timeline,
     pub phase_behavior: String,
+    /// The applied receive path delay in samples (MR-44, RM-23).
     pub path_delay_samples: i64,
 }
 

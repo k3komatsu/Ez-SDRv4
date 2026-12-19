@@ -62,9 +62,23 @@ fn loopback_with_pin(pin: bool, noise: Option<f64>) -> serde_json::Value {
     json!({ "sim.seed": 5, "sim.channel": channel })
 }
 
+/// Overlays extra environment sections (S1a-2's drivers pass `sim.radios`) on a base document.
+fn with_extra(mut environment: serde_json::Value, extra: &serde_json::Value) -> serde_json::Value {
+    if let Some(extra) = extra.as_object() {
+        for (name, value) in extra {
+            environment[name] = value.clone();
+        }
+    }
+    environment
+}
+
 /// A loopback radio `mock`, and the pin `z` when asked; both armed and started at tick 0.
 fn loopback_rig(pin: bool, noise: Option<f64>) -> (World, Radio, Option<Radio>) {
-    let world = World::new(loopback_with_pin(pin, noise));
+    loopback_rig_in(loopback_with_pin(pin, noise), pin)
+}
+
+fn loopback_rig_in(environment: serde_json::Value, pin: bool) -> (World, Radio, Option<Radio>) {
+    let world = World::new(environment);
     let mut radio = prepare(&world, Options::default()).unwrap();
     let z = pin.then(|| prepare(&world, Options { fragment: "z", id: "dev_z", ..Options::default() }).unwrap());
     let mut z = z;
@@ -76,6 +90,13 @@ fn loopback_rig(pin: bool, noise: Option<f64>) -> (World, Radio, Option<Radio>) 
     }
     step(&world, &mut [&mut radio], 0);
     (world, radio, z)
+}
+
+fn ideal_delays(fragment: &str, key: &str) -> serde_json::Value {
+    json!({ "sim.radios": { fragment: {
+        "tx": { "0": { "tx_delay_samples": { key: 37 } } },
+        "rx": { "0": { "rx_delay_samples": { key: 5 } } }
+    } } })
 }
 
 /// Rounds at every due wakeup up to `until`, and at each tick of `extra` (ascending) that comes first; `each` runs before each round with the round's tick and may push Actions.
@@ -116,13 +137,13 @@ fn finish(radio: &Radio, log: Log) -> Outcome {
 }
 
 /// S1: `n` bursts of 16 samples every 100 samples on a loopback, admitted six milliseconds ahead of their start, then two more blocks with no Action.
-fn s1(pin: bool, noise: Option<f64>, n: usize) -> Outcome {
-    s1_with(pin, noise, n, None)
+fn s1(environment: &serde_json::Value, pin: bool, noise: Option<f64>, n: usize) -> Outcome {
+    s1_with(environment, pin, noise, n, None)
 }
 
 /// [`s1`] with the receive link a `Block` link that holds `limit` blocks and is never drained (RM-38): the receiver discards, `next` runs ahead of `undelivered`.
-fn s1_with(pin: bool, noise: Option<f64>, n: usize, limit: Option<usize>) -> Outcome {
-    let (world, mut radio, _z) = loopback_rig(pin, noise);
+fn s1_with(environment: &serde_json::Value, pin: bool, noise: Option<f64>, n: usize, limit: Option<usize>) -> Outcome {
+    let (world, mut radio, _z) = loopback_rig_in(with_extra(loopback_with_pin(pin, noise), environment), pin);
     *radio.link.limit.lock().unwrap() = limit;
     let start_tick = |k: usize| (2_000 + 100 * k as i64) * 1_000;
     let mut next = 0;
@@ -146,8 +167,8 @@ fn s1_with(pin: bool, noise: Option<f64>, n: usize, limit: Option<usize>) -> Out
 }
 
 /// S3: a 1 000-sample repeat, fifty blocks, a Stop, then ten more blocks with no Action.
-fn s3(pin: bool) -> (Outcome, i64) {
-    let (world, mut radio, _z) = loopback_rig(pin, None);
+fn s3(environment: &serde_json::Value, pin: bool) -> (Outcome, i64) {
+    let (world, mut radio, _z) = loopback_rig_in(with_extra(loopback_with_pin(pin, None), environment), pin);
     let mut kept = Log::default();
     let stop_at = 100_000_000;
     let mut pushed = (false, false);
@@ -173,8 +194,8 @@ fn s3(pin: bool) -> (Outcome, i64) {
 
 /// S4a: 300 short bursts, then three admitted finite bookings `B1` (2 000 samples), `B2` (500, just after `B1`) and `B3` (500, later), and a Stop `stop_off` samples after `B1` starts:
 /// 1 500 cuts `B1` and withdraws `B2` and `B3`; 2 300 cuts `B2` and withdraws `B3`.
-fn s4a(pin: bool, stop_off: i64) -> Outcome {
-    let (world, mut radio, _z) = loopback_rig(pin, None);
+fn s4a(environment: &serde_json::Value, pin: bool, stop_off: i64) -> Outcome {
+    let (world, mut radio, _z) = loopback_rig_in(with_extra(loopback_with_pin(pin, None), environment), pin);
     let mut kept = Log::default();
     let mut next = 0;
     let base = 2_000 + 100 * 300 + 4_000;
@@ -230,7 +251,7 @@ fn assert_same_signal(unpinned: &Outcome, pinned: &Outcome) {
 /// the set drains to nothing.
 #[test]
 fn i144_s1_many_short_bursts_loopback_keep_a_bounded_set() {
-    let (unpinned, pinned) = (s1(false, None, 600), s1(true, None, 600));
+    let (unpinned, pinned) = (s1(&json!({}), false, None, 600), s1(&json!({}), true, None, 600));
     assert_eq!(hash_of(&unpinned.capture[0]), GOLDEN_S1, "the capture the tree before the change produced");
     assert_same_signal(&unpinned, &pinned);
     assert_eq!(nonzero(&unpinned.capture[0]), 600 * 16, "every burst is heard");
@@ -240,7 +261,7 @@ fn i144_s1_many_short_bursts_loopback_keep_a_bounded_set() {
     assert!(unpinned.kept.iter().all(|kept| *kept <= bound), "kept never exceeds {bound}: {:?}", unpinned.kept.iter().max());
     assert_eq!(*unpinned.kept.last().unwrap(), 0, "two blocks after the last burst, with no Action, nothing is kept");
     assert_eq!(*pinned.kept.last().unwrap(), 600, "the pin keeps every admitted segment");
-    let noisy = (s1(false, Some(-60.0), 600), s1(true, Some(-60.0), 600));
+    let noisy = (s1(&json!({}), false, Some(-60.0), 600), s1(&json!({}), true, Some(-60.0), 600));
     assert_same_signal(&noisy.0, &noisy.1);
     assert_eq!(*noisy.0.kept.last().unwrap(), 0);
 }
@@ -383,7 +404,7 @@ fn i144_s2b_two_couplings_on_one_pair_keep_the_burst_for_the_longer_path() {
 /// S3 (seq 3): a repeat is kept while it radiates (fifty blocks), and goes once a Stop has cut it and the receiver has read past the cut, with no later Action.
 #[test]
 fn i144_s3_a_repeat_is_kept_while_it_radiates_and_goes_after_a_stop() {
-    let ((unpinned, stop_at), (pinned, _)) = (s3(false), s3(true));
+    let ((unpinned, stop_at), (pinned, _)) = (s3(&json!({}), false), s3(&json!({}), true));
     assert_eq!(hash_of(&unpinned.capture[0]), GOLDEN_S3);
     assert_same_signal(&unpinned, &pinned);
     let during: Vec<usize> = unpinned.ticks.iter().zip(&unpinned.kept).filter(|(t, _)| **t >= 3_000_000 && **t < stop_at).map(|(_, k)| *k).collect();
@@ -400,7 +421,7 @@ fn i144_s3_a_repeat_is_kept_while_it_radiates_and_goes_after_a_stop() {
 #[test]
 fn i144_s4a_a_stop_over_admitted_finite_bookings_on_both_sides_of_the_cut() {
     for (stop_off, golden, left) in [(1_500, GOLDEN_S4A1, 301), (2_300, GOLDEN_S4A2, 302)] {
-        let (unpinned, pinned) = (s4a(false, stop_off), s4a(true, stop_off));
+        let (unpinned, pinned) = (s4a(&json!({}), false, stop_off), s4a(&json!({}), true, stop_off));
         assert_eq!(hash_of(&unpinned.capture[0]), golden, "stop at +{stop_off}");
         assert_same_signal(&unpinned, &pinned);
         assert_eq!(*unpinned.kept.last().unwrap(), 0, "stop at +{stop_off}");
@@ -466,12 +487,22 @@ struct Pair {
 }
 
 /// `a` (device `dev_a`) and `b` (`dev_b`) coupled `a.0 → b.0`, plus the pin `z` coupled from `a.0` when `pin`; all armed and started at `t0`.
-fn pair(pin: bool, root_hz: u64, profile: &str, a_constraints: &[(&str, Constraint)], b_constraints: &[(&str, Constraint)], b_selector: &[(&str, Value)], t0: i64) -> Pair {
+#[allow(clippy::too_many_arguments)]
+fn pair(
+    environment: &serde_json::Value,
+    pin: bool,
+    root_hz: u64,
+    profile: &str,
+    a_constraints: &[(&str, Constraint)],
+    b_constraints: &[(&str, Constraint)],
+    b_selector: &[(&str, Value)],
+    t0: i64,
+) -> Pair {
     let mut couplings = vec![json!({ "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0.0 })];
     if pin {
         couplings.push(json!({ "tx": "a", "tx_channel": 0, "rx": "z", "rx_channel": 0, "gain_db": 0.0 }));
     }
-    let environment = json!({ "sim.seed": 5, "sim.channel": { "couplings": couplings } });
+    let environment = with_extra(json!({ "sim.seed": 5, "sim.channel": { "couplings": couplings } }), environment);
     let world = World::with_root(environment, root_hz);
     let mut a = prepare(&world, Options { profile, fragment: "a", id: "dev_a", constraints: a_constraints, ..Options::default() }).unwrap();
     let rx1 = b_constraints.iter().any(|(name, _)| *name == "radio.rx.c1.stream");
@@ -549,7 +580,7 @@ fn start_rx(target: &str, at: i64) -> Action {
 #[test]
 fn i144_s4c_an_orderly_stop_with_the_transmitter_first_leaves_the_receivers_tail_intact() {
     let run = |pin: bool| {
-        let mut p = pair(pin, 1_000_000_000, "ideal", &default_constraints(), &default_constraints(), &[], 0);
+        let mut p = pair(&json!({}), pin, 1_000_000_000, "ideal", &default_constraints(), &default_constraints(), &[], 0);
         step(&p.world, &mut [&mut p.a, &mut p.b], 0);
         let waveform = p.world.waveform(&ramp(1_000));
         let action = burst(&p.a, &p.world, waveform, 2_000, true);
@@ -626,7 +657,7 @@ fn i144_s6_two_radios_in_either_order_and_a_receiver_that_falls_behind() {
         vec![("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(rate).unwrap())), ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(rate).unwrap()))]
     };
     let run = |pin: bool, a_first: bool, only_a_until: i64| {
-        let mut p = pair(pin, 1_000_000_000, "ideal", &rates(1_000_000.0), &rates(2_000_000.0), &[("block_len_jitter", Value::from(true))], 0);
+        let mut p = pair(&json!({}), pin, 1_000_000_000, "ideal", &rates(1_000_000.0), &rates(2_000_000.0), &[("block_len_jitter", Value::from(true))], 0);
         step(&p.world, &mut [&mut p.a, &mut p.b], 0);
         let mut next = 0;
         p.run(90_000_000, &[], a_first, only_a_until, |p, t| p.feed(t, &mut next, 500, 2_000));
@@ -665,7 +696,7 @@ fn i144_s7_fractional_ratios_round_safely() {
                 ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(rx_rate).unwrap())),
                 ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(rx_rate).unwrap())),
             ];
-            let mut p = pair(pin, 201_000_000, "x3xx", &a_constraints, &b_constraints, &[], T0);
+            let mut p = pair(&json!({}), pin, 201_000_000, "x3xx", &a_constraints, &b_constraints, &[], T0);
             let ratios: Vec<_> = p.world.clocks.sample_clock_records().iter().map(|r| r.root_ticks_per_tick).collect();
             step(&p.world, &mut [&mut p.a, &mut p.b], T0);
             (p, ratios)
@@ -712,7 +743,7 @@ fn i144_s7_fractional_ratios_round_safely() {
 /// S11 (item 10): on a `Block` link nobody drains, the receiver discards: `next` runs on while `undelivered` stays; the set still follows `next`, and the records are the control's.
 #[test]
 fn i144_s11_a_block_link_discard_does_not_stall_the_floor() {
-    let (unpinned, pinned) = (s1_with(false, None, 300, Some(2)), s1_with(true, None, 300, Some(2)));
+    let (unpinned, pinned) = (s1_with(&json!({}), false, None, 300, Some(2)), s1_with(&json!({}), true, None, 300, Some(2)));
     assert_same_signal(&unpinned, &pinned);
     let stats = section_of(&unpinned, 0, "stats");
     assert!(stats["rx_link_discarded_samples"].as_u64().unwrap() > 10_000, "{stats}");
@@ -724,7 +755,7 @@ fn i144_s11_a_block_link_discard_does_not_stall_the_floor() {
 /// S9 (seq 9): the same Run twice gives the same bytes, records and counts.
 #[test]
 fn i144_s9_a_run_twice_is_identical() {
-    let (first, second) = (s1(false, Some(-60.0), 200), s1(false, Some(-60.0), 200));
+    let (first, second) = (s1(&json!({}), false, Some(-60.0), 200), s1(&json!({}), false, Some(-60.0), 200));
     assert_eq!(first.capture, second.capture);
     assert_eq!(first.sections, second.sections);
     assert_eq!(first.kept, second.kept);
@@ -780,7 +811,7 @@ fn two_streams(pin: bool, stop_s1: bool, a_first: bool) -> Pair {
         ("radio.rx.s0.sample_rate_hz", eq(rate(1_000_000.0))),
         ("radio.rx.s1.sample_rate_hz", eq(rate(2_000_000.0))),
     ];
-    let mut p = pair(pin, 1_000_000_000, "ideal", &a_constraints, &b_constraints, &[("block_len_jitter", Value::from(true))], 0);
+    let mut p = pair(&json!({}), pin, 1_000_000_000, "ideal", &a_constraints, &b_constraints, &[("block_len_jitter", Value::from(true))], 0);
     step(&p.world, &mut [&mut p.a, &mut p.b], 0);
     let (mut next, mut stopped) = (0, false);
     p.run(80_000_000, &[20_000_000], a_first, i64::MIN, |p, t| {
@@ -1028,29 +1059,179 @@ fn i144_s12_a_receive_only_radio_publishes_its_floor() {
     assert_eq!(pinned.log.last().unwrap().1, 300);
 }
 
+/// The S13 scenario over the extra environment `environment`.
+fn s13(pin: bool, environment: &serde_json::Value) -> Pair {
+    const T0: i64 = 200_000_000_000;
+    let rate = |hz: f64| Scalar::try_from(hz).unwrap();
+    let a_constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(rate(999_999_997.0))), ("radio.rx.s0.sample_rate_hz", eq(rate(999_999_997.0)))];
+    let b_constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(rate(999_999_999.0))), ("radio.rx.s0.sample_rate_hz", eq(rate(999_999_999.0)))];
+    let mut p = pair(environment, pin, 1_000_000_000, "ideal", &a_constraints, &b_constraints, &[], T0);
+    step(&p.world, &mut [&mut p.a, &mut p.b], T0);
+    let waveform = p.world.waveform(&marker(1));
+    let action = burst(&p.a, &p.world, waveform, 100, false);
+    p.a.push(action);
+    p.run(T0 + 30_000, &[], true, i64::MIN, |_, _| {});
+    p
+}
+
 /// S13 (review item 2): a 1 GHz root, `a` at 999 999 997 Hz and `b` at 999 999 999 Hz, started at 200 s: the floor and the sample lookups stay in range (no overflow in a debug build), the burst is
 /// heard as in the control and goes once read.
 #[test]
 fn i144_s13_awkward_rates_late_in_the_run_do_not_overflow() {
-    const T0: i64 = 200_000_000_000;
-    let run = |pin: bool| {
-        let rate = |hz: f64| Scalar::try_from(hz).unwrap();
-        let a_constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(rate(999_999_997.0))), ("radio.rx.s0.sample_rate_hz", eq(rate(999_999_997.0)))];
-        let b_constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(rate(999_999_999.0))), ("radio.rx.s0.sample_rate_hz", eq(rate(999_999_999.0)))];
-        let mut p = pair(pin, 1_000_000_000, "ideal", &a_constraints, &b_constraints, &[], T0);
-        step(&p.world, &mut [&mut p.a, &mut p.b], T0);
-        let waveform = p.world.waveform(&marker(1));
-        let action = burst(&p.a, &p.world, waveform, 100, false);
-        p.a.push(action);
-        p.run(T0 + 30_000, &[], true, i64::MIN, |_, _| {});
-        p
-    };
-    let (unpinned, pinned) = (run(false), run(true));
+    let (unpinned, pinned) = (s13(false, &json!({})), s13(true, &json!({})));
     let (o, v) = (unpinned.outcome(), pinned.outcome());
     assert_eq!(o.capture[1], v.capture[1]);
     assert!(nonzero(&o.capture[1]) > 0, "b hears the burst");
     assert_eq!(unpinned.log.last().unwrap().1, 0, "kept until read, then gone");
     assert_eq!(pinned.log.last().unwrap().1, 1);
+}
+
+/// S1a-2: the i144 scenes run with an applied delay of 37 + 5 samples; the control hears
+/// the same signal and the kept set stays within the same bounds.
+#[test]
+fn s1a_d5_i144_scenes_with_an_applied_delay() {
+    let environment = ideal_delays("radio", "1000000");
+    let first_at = |outcome: &Outcome| outcome.capture[0][0].iter().find(|(_, re, im)| *re != 0 || *im != 0).map(|(k, _, _)| *k).expect("a heard sample");
+
+    // s1
+    let (unpinned, pinned) = (s1(&environment, false, None, 600), s1(&environment, true, None, 600));
+    assert_same_signal(&unpinned, &pinned);
+    let base = s1(&json!({}), false, None, 600);
+    assert_eq!(first_at(&unpinned), first_at(&base) + 42, "the first heard sample moves by 37 + 5 samples");
+    assert!(unpinned.kept.iter().all(|kept| *kept <= 110), "{:?}", unpinned.kept.iter().max());
+    assert_eq!(*unpinned.kept.last().unwrap(), 0);
+    assert_eq!(*pinned.kept.last().unwrap(), 600);
+
+    // s3
+    let ((unpinned, stop_at), (pinned, _)) = (s3(&environment, false), s3(&environment, true));
+    assert_same_signal(&unpinned, &pinned);
+    let during: Vec<usize> = unpinned.ticks.iter().zip(&unpinned.kept).filter(|(t, _)| **t >= 3_000_000 && **t < stop_at).map(|(_, k)| *k).collect();
+    assert!(!during.is_empty() && during.iter().all(|k| *k == 1), "the repeat is kept while it radiates: {during:?}");
+    assert_eq!(*unpinned.kept.last().unwrap(), 0);
+    assert_eq!(*pinned.kept.last().unwrap(), 1);
+    assert_eq!(section_of(&unpinned, 0, "bursts")[0]["end"], "stop");
+
+    // s4a
+    for (stop_off, left) in [(1_500, 301), (2_300, 302)] {
+        let (unpinned, pinned) = (s4a(&environment, false, stop_off), s4a(&environment, true, stop_off));
+        assert_same_signal(&unpinned, &pinned);
+        assert_eq!(*unpinned.kept.last().unwrap(), 0, "stop at +{stop_off}");
+        assert_eq!(*pinned.kept.last().unwrap(), left, "stop at +{stop_off}");
+        assert_eq!(section_of(&unpinned, 0, "rejected").as_array().unwrap().len(), if stop_off == 1_500 { 2 } else { 1 });
+        assert_eq!(section_of(&unpinned, 0, "bursts").as_array().unwrap().iter().filter(|b| b["end"] == "stop").count(), 1);
+    }
+
+    // t1
+    let (unpinned, pinned) = (t1(&environment, false), t1(&environment, true));
+    assert_same_signal(&unpinned, &pinned);
+    assert_eq!(nonzero(&unpinned.capture[0]), 300 * 16, "{}", section_of(&unpinned, 0, "rejected"));
+    assert_eq!(unpinned.changes.last().unwrap().0, 0, "after the last burst has been read, no change is held");
+    let most = unpinned.changes.iter().map(|(tx, _)| *tx).max().unwrap();
+    assert!(most <= 4, "at most what is in reach is held: {most}");
+    assert_eq!(section_of(&unpinned, 0, "rejected").as_array().unwrap().len(), 0);
+    assert_eq!(pinned.changes.last().unwrap().0, 2 * 600, "an Unknown horizon folds nothing");
+
+    // s13 with each radio's own rate as the key
+    let environment13 = json!({ "sim.radios": {
+        "a": {
+            "tx": { "0": { "tx_delay_samples": { "999999997": 37 } } },
+            "rx": { "0": { "rx_delay_samples": { "999999997": 5 } } },
+        },
+        "b": {
+            "tx": { "0": { "tx_delay_samples": { "999999999": 37 } } },
+            "rx": { "0": { "rx_delay_samples": { "999999999": 5 } } },
+        },
+    } });
+    let (unpinned, pinned) = (s13(false, &environment13), s13(true, &environment13));
+    let (o, v) = (unpinned.outcome(), pinned.outcome());
+    assert_eq!(o.capture, v.capture);
+    assert_eq!(o.sections, v.sections);
+    assert!(nonzero(&o.capture[1]) > 0, "b hears the burst");
+    assert_eq!(unpinned.log.last().unwrap().1, 0, "kept until read, then gone");
+    assert_eq!(
+        section_of(&o, 0, "delays"),
+        json!([
+            { "direction": "rx", "channel": 0, "rate_hz": 999_999_997, "declared": 0, "applied": 5, "source": "measured" },
+            { "direction": "tx", "channel": 0, "rate_hz": 999_999_997, "declared": 0, "applied": 37, "source": "measured" },
+        ])
+    );
+    assert_eq!(
+        section_of(&o, 1, "delays"),
+        json!([
+            { "direction": "rx", "channel": 0, "rate_hz": 999_999_999, "declared": 0, "applied": 5, "source": "measured" },
+            { "direction": "tx", "channel": 0, "rate_hz": 999_999_999, "declared": 0, "applied": 37, "source": "measured" },
+        ])
+    );
+}
+
+/// S1a-2: each reader of a channel's path delay keeps what the applied delay still needs: retiring a
+/// segment, folding a transmit timeline, and the receive floor's five samples.
+#[test]
+fn s1a_d5b_each_reader_keeps_what_the_applied_delay_still_needs() {
+    let environment = ideal_delays("radio", "1000000");
+    let rig = |environment: &serde_json::Value| {
+        let (world, radio, _z) = loopback_rig_in(with_extra(loopback_with_pin(false, None), environment), false);
+        (world, radio)
+    };
+
+    // (1) retirement: the burst ends at 1 980; at the round after block 0 the applied horizon
+    // still reads sample 1 957, so the segment stays; with declared delays it is retired.
+    let run_retire = |environment: &serde_json::Value| {
+        let (world, mut radio) = rig(environment);
+        let samples: Vec<(f32, f32)> = (0..30).map(|n| (d(100 + n as i16), d(-50))).collect();
+        radio.push(burst(&radio, &world, world.waveform(&samples), 1_950, false));
+        step(&world, &mut [&mut radio], 0);
+        step(&world, &mut [&mut radio], 1_999_001);
+        let kept_after_first = radio.mock.retained().segments;
+        step(&world, &mut [&mut radio], 3_999_001);
+        let kept_after_second = radio.mock.retained().segments;
+        (kept_after_first, kept_after_second, radio.received(0))
+    };
+    let (kept_after_first, kept_after_second, received) = run_retire(&environment);
+    assert_eq!(kept_after_first, 1, "the applied transmit delay keeps the segment for the tail the next block reads");
+    assert_eq!(kept_after_second, 0, "once read, the segment goes");
+    let heard: Vec<i64> = received.iter().filter(|(_, re, im)| *re != 0.0 || *im != 0.0).map(|(k, _, _)| *k).collect();
+    assert_eq!(heard, (1_992..=2_021).collect::<Vec<_>>(), "the 30-sample marker is heard 42 samples late");
+    assert_eq!(received.iter().find(|(k, _, _)| *k == 2_022).map(|(_, re, im)| (*re, *im)), Some((0.0, 0.0)));
+    assert_eq!(run_retire(&json!({})).0, 0, "with the declared delay the segment is already retired");
+
+    // (2) fold: a gain change at sample 1 970 between two bursts; at the same round the applied
+    // fold horizon is sample 1 957 and keeps the second burst's gain and frequency changes.
+    let run_fold = |environment: &serde_json::Value| {
+        let (world, mut radio) = rig(environment);
+        radio.push(burst(&radio, &world, world.waveform(&[(HALF, 0.0); 10]), 100, false));
+        step(&world, &mut [&mut radio], 0);
+        radio.push(Action::UpdateParameter { target: tgt("mock"), key: key("radio.tx.c0.gain_db"), value: Value::num(6.0).unwrap(), class: UpdateClass::Cold, at: None });
+        radio.push(burst(&radio, &world, world.waveform(&[(QUARTER, 0.0); 10]), 1_970, false));
+        step(&world, &mut [&mut radio], 120_000);
+        step(&world, &mut [&mut radio], 1_999_001);
+        let rejected = radio.section("rejected");
+        assert!(rejected.as_array().unwrap().is_empty(), "{rejected}");
+        radio.mock.retained().tx_changes
+    };
+    assert_eq!(run_fold(&environment), 2, "the applied transmit delay keeps the changes at sample 1 970");
+    assert_eq!(run_fold(&json!({})), 0, "with the declared delay the fold has already passed them");
+
+    // (3) receive floor: a stopped receiver's floor is five samples lower with the applied
+    // receive delay; the segment stays for exactly five sample rounds past the declared retire.
+    let run_floor = |environment: &serde_json::Value| {
+        let (world, mut radio) = rig(environment);
+        radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+        step(&world, &mut [&mut radio], 0);
+        radio.push(burst(&radio, &world, world.waveform(&[(HALF, 0.0); 10]), 990, false));
+        step(&world, &mut [&mut radio], 0);
+        [1_037_000, 1_038_000, 1_039_000, 1_040_000, 1_041_000, 1_042_000]
+            .into_iter()
+            .map(|tick| {
+                step(&world, &mut [&mut radio], tick);
+                radio.mock.retained().segments
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run_floor(&environment), vec![1, 1, 1, 1, 1, 0], "the receive delay of five samples keeps the segment five sample rounds longer");
+    let mut tx_only = environment.clone();
+    tx_only["sim.radios"]["radio"]["rx"] = json!({});
+    assert_eq!(run_floor(&tx_only), vec![0, 0, 0, 0, 0, 0], "without the receive delay the floor retires it at the first round");
 }
 
 const GOLDEN_T2B: &str = "sha256:8be0c2e7e55dfe6d60e8219463064486b3f8cbf5142230ac3b486907f7454307";
@@ -1116,8 +1297,8 @@ fn f_constraints() -> [(&'static str, Constraint); 3] {
     [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.frequency_hz", eq(Scalar::try_from(F).unwrap())), ("radio.rx.c0.frequency_hz", eq(Scalar::try_from(F).unwrap()))]
 }
 
-fn t1(pin: bool) -> Outcome {
-    let (world, mut radio, _z) = rig_in(coupling_json(0, pin), pin, "ideal", &f_constraints());
+fn t1(environment: &serde_json::Value, pin: bool) -> Outcome {
+    let (world, mut radio, _z) = rig_in(with_extra(coupling_json(0, pin), environment), pin, "ideal", &f_constraints());
     let (mut next, mut log) = (0, Log::default());
     let forced: Vec<i64> = (0..600).map(series_forced).collect();
     rounds_at(
@@ -1139,7 +1320,7 @@ fn t1(pin: bool) -> Outcome {
 /// what the receiver hears (the even bursts, each at its gain; the odd ones are silent) is the control's, which keeps every change (the pin's horizon is `Unknown`, so nothing folds).
 #[test]
 fn i144_t1_a_burst_heavy_run_keeps_the_tx_timelines_bounded() {
-    let (unpinned, pinned) = (t1(false), t1(true));
+    let (unpinned, pinned) = (t1(&json!({}), false), t1(&json!({}), true));
     assert_same_signal(&unpinned, &pinned);
     assert_eq!(
         nonzero(&unpinned.capture[0]),

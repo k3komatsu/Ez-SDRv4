@@ -361,6 +361,12 @@ impl Medium {
         named(spec).into_iter().filter(|name| !state.transmitters.contains_key(name)).collect()
     }
 
+    /// Whether fragment `name` has joined this medium (CH-7).
+    pub fn has_joined(&self, name: &Ident) -> bool {
+        let state = lock(&self.state);
+        state.transmitters.contains_key(name)
+    }
+
     /// The field at receive channel `channel` of `rx` at antenna instant `at`, for a
     /// receiver tuned to `frequency_hz`: the sum over the paths into it of amplitude ×
     /// the transmitter's radiated sample at `at − delay`, counting a path only when the

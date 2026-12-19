@@ -1,0 +1,200 @@
+{
+  "$defs": {
+    "Delays": {
+      "additionalProperties": false,
+      "description": "Delays in samples by canonical positive rate in Hz (CH-13).",
+      "patternProperties": {
+        "^[1-9][0-9]*$": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "GainPoint": {
+      "additionalProperties": false,
+      "description": "One measured point of a `gain_table` (CH-13).",
+      "properties": {
+        "db": {
+          "description": "Applied gain in dB, in `-400..=400` (CH-13).",
+          "format": "double",
+          "maximum": 400.0,
+          "minimum": -400.0,
+          "type": "number"
+        },
+        "deg": {
+          "description": "Applied phase in degrees (CH-13).",
+          "format": "double",
+          "type": "number"
+        },
+        "frequency_hz": {
+          "description": "Measurement frequency in hertz, on the 1 Hz grid (CH-13).",
+          "format": "double",
+          "type": "number"
+        },
+        "gain_db": {
+          "description": "Measurement gain in dB, in `-400..=400` (CH-13).",
+          "format": "double",
+          "maximum": 400.0,
+          "minimum": -400.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "frequency_hz",
+        "gain_db",
+        "db",
+        "deg"
+      ],
+      "type": "object"
+    },
+    "Lookup": {
+      "description": "The lookup rule of a measured table along each axis (CH-13).",
+      "oneOf": [
+        {
+          "const": "nearest",
+          "description": "Nearest grid value per axis; a tie chooses the smaller value (CH-13).",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Linear interpolation per axis, held at the end value outside (CH-13).",
+          "type": "string"
+        }
+      ]
+    },
+    "Radio": {
+      "additionalProperties": false,
+      "description": "One radio's recorded chain and channel impairments (CH-13).",
+      "properties": {
+        "chain": {
+          "default": [],
+          "description": "Free-text description of the measured RF chain (CH-13).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rx": {
+          "additionalProperties": false,
+          "description": "Receive channel impairments by logical channel (CH-13).",
+          "patternProperties": {
+            "^(0|[1-9][0-9]*)$": {
+              "$ref": "#/$defs/RxChannel"
+            }
+          },
+          "type": "object"
+        },
+        "tx": {
+          "additionalProperties": false,
+          "description": "Transmit channel impairments by logical channel (CH-13).",
+          "patternProperties": {
+            "^(0|[1-9][0-9]*)$": {
+              "$ref": "#/$defs/TxChannel"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "RxChannel": {
+      "additionalProperties": false,
+      "description": "One receive channel's delay and stage chain (CH-13).",
+      "properties": {
+        "rx_delay_samples": {
+          "$ref": "#/$defs/Delays",
+          "description": "Measured receive delay in samples per canonical rate in Hz (CH-13)."
+        },
+        "stages": {
+          "description": "Stages applied in order (CH-13).",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Stage": {
+      "description": "One stage of a channel's chain (CH-13).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The built-in gain_table stage (CH-13).",
+          "properties": {
+            "lookup": {
+              "$ref": "#/$defs/Lookup"
+            },
+            "model": {
+              "const": "gain_table",
+              "type": "string"
+            },
+            "points": {
+              "items": {
+                "$ref": "#/$defs/GainPoint"
+              },
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "model",
+            "lookup",
+            "points"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": true,
+          "description": "A server-registered stage and its parameters (CH-13).",
+          "properties": {
+            "model": {
+              "not": {
+                "const": "gain_table"
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "model"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TxChannel": {
+      "additionalProperties": false,
+      "description": "One transmit channel's delays and stage chain (CH-13).",
+      "properties": {
+        "loop_delay_samples": {
+          "$ref": "#/$defs/Delays",
+          "description": "Measured loop-back delay in samples per canonical rate in Hz (CH-13)."
+        },
+        "stages": {
+          "description": "Stages applied to each burst in order (CH-13).",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "type": "array"
+        },
+        "tx_delay_samples": {
+          "$ref": "#/$defs/Delays",
+          "description": "Measured transmit delay in samples per canonical rate in Hz (CH-13)."
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/Radio"
+  },
+  "description": "The `sim.radios` document: per-radio stages and measured delays (CH-13).",
+  "title": "RadiosSpec",
+  "type": "object"
+}

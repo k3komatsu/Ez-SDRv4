@@ -31,17 +31,23 @@ fn se_01_register_adds_the_descriptor_and_the_three_checks() {
     assert!(descriptor.keys.is_empty());
     assert!(descriptor.event_kinds.is_empty());
     assert!(descriptor.verbs.is_empty());
-    assert_eq!(descriptor.checks, ["sim.seed", "sim.faults", "sim.channel"].map(|s| Namespace::parse(s).unwrap()));
+    assert_eq!(descriptor.checks, ["sim.seed", "sim.faults", "sim.channel", "sim.radios"].map(|s| Namespace::parse(s).unwrap()));
 
-    let environment =
-        BTreeMap::from([(Namespace::parse("sim.seed").unwrap(), json!("bad")), (Namespace::parse("sim.faults").unwrap(), json!({})), (Namespace::parse("sim.channel").unwrap(), json!([]))]);
+    let environment = BTreeMap::from([
+        (Namespace::parse("sim.seed").unwrap(), json!("bad")),
+        (Namespace::parse("sim.faults").unwrap(), json!({})),
+        (Namespace::parse("sim.channel").unwrap(), json!([])),
+        (Namespace::parse("sim.radios").unwrap(), json!([])),
+    ]);
     let violations = checks.run(&environment, &BTreeMap::new(), &BTreeMap::new(), CheckStage::Validate);
-    assert_eq!(violations.len(), 3);
+    assert_eq!(violations.len(), 4);
     assert_eq!(violations[0].check, Namespace::parse("sim.seed").unwrap());
     assert_eq!(violations[1].check, Namespace::parse("sim.faults").unwrap());
     assert_eq!(violations[2].check, Namespace::parse("sim.channel").unwrap());
+    assert_eq!(violations[3].check, Namespace::parse("sim.radios").unwrap());
     assert!(violations[..2].iter().all(|item| item.reason.starts_with("SE-5: ")));
     assert!(violations[2].reason.starts_with("CH-2: "));
+    assert_eq!(violations[3].reason, "CH-13: sim.radios: must be an object");
 }
 
 #[test]
