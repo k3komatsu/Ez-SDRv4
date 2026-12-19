@@ -31,7 +31,7 @@
 3. **次の候補**：
    - DeepSeek V4.1 Flash は実装者の候補（owner 12-16，[workflow-ops.md](plan/maintenance/workflow-ops.md) §1）：計画が決まった段は DeepSeek，設計判断が実装に残る段は Sonnet．
 4. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
-   - 8c 受理（12-17）→ 受信側の Replay と，シミュレーションの不完全性の S1a〜S2（交互．[36](plan/maintenance/36-sim-impairments.md)）（**step 0 は 12-18 に済み**：[02-rx-replay.md](plan/phase8c/02-rx-replay.md)．次は RX-0 の bench）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型・bladeRF Run 中 rate 変更の設計メモ，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
+   - 8c 受理（12-17）→ 受信側の Replay と，シミュレーションの不完全性の S1a〜S2（交互．[36](plan/maintenance/36-sim-impairments.md)）（**step 0 は 12-18 に済み**：[02-rx-replay.md](plan/phase8c/02-rx-replay.md)．次は RX-0 の bench）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型の設計メモ〈済み：[37](plan/maintenance/37-untimed-devices.md)．次は凍結前の段 K〉，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 5. **持ち越し負債・bench 前提**：
    - 過去の持ち越し参照：[1b4a-fix-reports](plan/phase8/reviews/1b4a-fix-reports.md) §9，[1b4e2-opus](plan/phase8/reviews/1b4e2-opus.md) §1（4d-3 の `plan` e2e Manifest 残りは 52 §2d #6 で捨てる判断済み）．
    - 残る bench 前提：8b の 2 台時刻差 RF 配線（1 信号を分配して両 RX へ，減衰器付き），8c の FPGA image ブロック確認（`uhd_usrp_probe`），BP4b（混在構成）と BP4c（XG）は汎用性の点検へ移管済み（owner 2026-12-05）．
@@ -40,7 +40,7 @@
 
 | 項目 | 中身 | いつ・どこで |
 |---|---|---|
-| 汎用性の点検の続き | 判断 1（`untimed`）取下げ済み，判断 4（UC-6）Phase 10 段 A で済み．残る判断 2（HackRF の時刻なし模型）・判断 3（bladeRF の Run 中 rate 変更）の設計メモが凍結前に必要 | 凍結前（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6） |
+| 汎用性の点検の続き | 判断 1（`untimed`）取下げ済み，判断 4（UC-6）Phase 10 段 A で済み．判断 2（HackRF の時刻なし模型）は step 0 済み（[37-untimed-devices.md](plan/maintenance/37-untimed-devices.md)，2026-12-20．区間ごとの推定の SampleClock〈P+〉，凍結前は段 K〈Kernel の文と記録の欄 `estimate`，code 約百行，risky〉，凍結後に H1・B1）．判断 3（bladeRF の Run 中 rate 変更）は取り消し（owner 2026-12-20） | 凍結前（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6） |
 | 未測定の実機値・owner 判断 | `overflow_restart_gap_ns`（140 ms．11-16・12-07 に測り済み〈中央値 約 67 ms〉，推定を値とするかだけ：設計メモ 41 §8 末尾）；`tx_in_flight_ns` 10 ms（Stop を使う測定を足す）；UR-17 受信要求長上限の実測見直し（12-17 に値を記録） | owner |
 | リモートからの利用（決定済み） | owner 決定（2026-10-30）：ネットワークの listener は作らず ssh で server の標準入出力を運ぶ（`EZSDR_SERVER` を `ssh -T <host> ezsdr-server` wrapper に向ける．Phase 6 S9・Phase 7 §11 の listener 構想を置換；送信中 ssh 切断テスト済み；#73・#74 着地済み） | 完了（参照保持） |
 | spec 22 の残り | DA-3 手順 3（spec 11 を 08 へ統合：取りやめ可否を owner に確認）と手順 5（spec 10・14・16 の DA-1 形式化） | 凍結前（owner 判断） |
