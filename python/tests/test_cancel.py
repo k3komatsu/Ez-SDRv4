@@ -609,6 +609,28 @@ class Connect(unittest.TestCase):
             ezsdr.connect(session_spec={"version": 1})
         self.assertNotIn("EZSDR_SERVER", str(raised.exception))
 
+    def test_stage_hint(self) -> None:
+        # EA-10d: a reason that points to `--list-stages` gets the stage note, one that does not gets none, and a reason with the NX-3 token as well gets both.
+        def message(reason: str) -> str:
+            ended = ezsdr.RunEnded("ended", "EA-10: the Session ended while it was being connected", {"termination": {"kind": "failed", "stage": "validate", "reason": reason}})
+            patch, _ = self.patched(ended)
+            with patch, self.assertRaises(ezsdr.RunEnded) as raised:
+                ezsdr.connect(session_spec={"version": 1})
+            return str(raised.exception)
+
+        listed = "CH-13: sim.radios.radio.tx.0.stages[0]: model lab.memory_polynomial is not in this server (see the server's --list-stages)"
+        text = message(listed)
+        self.assertIn(ezsdr.session.STAGE_HINT, text)
+        self.assertNotIn("NX-3", text)
+        text = message("MR-44: sim.radios.radio.tx.0.stages[0] (lab.phase_noise): unknown field `--list-stages`")
+        self.assertNotIn(ezsdr.session.STAGE_HINT, text, "a refusal that merely contains the word is not a missing stage")
+        text = message("CH-13: sim.radios.radio.tx.0.stages[0]: hash is required for model lab.memory_polynomial (this server's is \"lab.memory_polynomial 1\")")
+        self.assertNotIn(ezsdr.session.STAGE_HINT, text)
+        self.assertNotIn("EZSDR_SERVER", text)
+        text = message(f"KC-12: fragment island_0: NX-3: component sq names implementation ezsdr.acceptance.squelch, which this Executor does not have; {listed}")
+        self.assertIn(ezsdr.session.NX3_HINT, text)
+        self.assertIn(ezsdr.session.STAGE_HINT, text)
+
 
 def connected_reply() -> dict:
     reply = connected()

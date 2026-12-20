@@ -37916,8 +37916,8 @@
   "name": "EA-14: a child's assembly gets the Session's store",
   "file": "crates/ezsdr-server/src/lib.rs",
   "scope": "fn run_child",
-  "old": "self.config.find_device.as_ref(), None)",
-  "new": "self.config.find_device.as_ref(), Some(&live.store))",
+  "old": "self.assemble(&profile, inputs, None)",
+  "new": "self.assemble(&profile, inputs, Some(self.live.as_ref().map(|live| &live.store).expect(\"a Session\")))",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_14_a_child_in_memory_capture_is_refused_and_parent_bytes_survive"
@@ -37946,8 +37946,8 @@
   "id": "N73S3-15",
   "name": "EA-7: the acceptance rig gives its Sinks a store",
   "file": "crates/ezsdr-acceptance/src/rig.rs",
-  "old": "implementations, None, None, None)",
-  "new": "implementations, None, None, Some(&ezsdr_sink_capture::CaptureStore::new(1 << 30)))",
+  "old": "implementations, None, None, None, stages)",
+  "new": "implementations, None, None, Some(&ezsdr_sink_capture::CaptureStore::new(1 << 30)), stages)",
   "crate": "ezsdr-acceptance",
   "test_bin": "capture_memory",
   "filter": "ea_13_the_acceptance_rig_holds_no_store"
@@ -46260,8 +46260,8 @@
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "connect_inputs_two_unequal_payloads_and_a_wrong_payload",
-  "old": "inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)",
-  "new": "BTreeMap::new(), self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)"
+  "old": "self.assemble(&profile, inputs, Some(&store))",
+  "new": "self.assemble(&profile, BTreeMap::new(), Some(&store))"
  },
  {
   "id": "P10F2-7",
@@ -46271,7 +46271,7 @@
   "test_bin": "component_actions",
   "filter": "a_child_run_uses_for_child_run_and_a_top_level_run_keeps_the_graph_placements",
   "old": "serde_json::to_value(parsed.for_child_run()).expect(\"a profile serializes\")",
-  "new": "without_feeds(&live.profile)"
+  "new": "without_feeds(&session_profile)"
  },
  {
   "id": "P10F2-8",
@@ -46545,8 +46545,8 @@
   "id": "P10F4-18",
   "name": "NX-3: the note is added to every RunEnded",
   "file": "python/ezsdr/session.py",
-  "old": "if isinstance(error, RunEnded) and \"NX-3\" in str(",
-  "new": "if isinstance(error, RunEnded) and \"\" in str(",
+  "old": "((\"NX-3\", NX3_HINT),",
+  "new": "((\"\", NX3_HINT),",
   "python": "test_cancel.Connect.test_run_ended_guidance_for_a_component_on_the_shipped_server"
  },
  {
@@ -58170,5 +58170,341 @@
     "crate": "ezsdr-sim",
     "test_bin": "sim_channel",
     "filter": "ch_04_q"
+  },
+  {
+    "id": "U-1",
+    "name": "CH-13 the complex product adds the imaginary cross term",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "im: self.re * other.im + self.im * other.re",
+    "new": "im: self.re * other.im - self.im * other.re",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_iq_arithmetic_by_hand"
+  },
+  {
+    "id": "U-2",
+    "name": "CH-13 unit divides a zero sample by zero",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "if n == 0.0 {\n            return Iq::ZERO;",
+    "new": "if false {\n            return Iq::ZERO;",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_iq_arithmetic_by_hand"
+  },
+  {
+    "id": "U-3",
+    "name": "CH-13 unit uses the naive sum of squares instead of hypot",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "let n = self.re.hypot(self.im);",
+    "new": "let n = (self.re * self.re + self.im * self.im).sqrt();",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_iq_arithmetic_by_hand"
+  },
+  {
+    "id": "U-4",
+    "name": "CH-13 Sum starts from a non-zero sample",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "iter.fold(Iq::ZERO, |sum, sample| sum + sample)",
+    "new": "iter.fold(Iq { re: 1.0, im: 0.0 }, |sum, sample| sum + sample)",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_iq_arithmetic_by_hand"
+  },
+  {
+    "id": "U-5",
+    "name": "CH-13 the stage hash comparison is inverted",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "if hash != implementation.hash {",
+    "new": "if hash == implementation.hash {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_checks_the_stage_hash"
+  },
+  {
+    "id": "U-6",
+    "name": "CH-13 a missing stage hash is accepted as an Other stage",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "    let Some(hash_value) = object.get(\"hash\") else {\n        return Err(format!(\"CH-13: {path}: hash is required for model {model} (this server's is \\\"{}\\\")\", implementation.hash));\n    };",
+    "new": "    let Some(hash_value) = object.get(\"hash\") else {\n        return Ok(StageSpec::Other { model: model.to_owned(), value: value.clone() });\n    };",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_checks_the_stage_hash"
+  },
+  {
+    "id": "U-7",
+    "name": "CH-13 the stage table does not refuse a repeated id",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "if !seen.insert(implementation.id.as_str()) {",
+    "new": "if false && !seen.insert(implementation.id.as_str()) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_the_stage_table_refuses_a_second_id"
+  },
+  {
+    "id": "U-8",
+    "name": "CH-13 RadiosCheck::new keeps the built-in table instead of the given one",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "RadiosCheck { table }",
+    "new": "RadiosCheck { table: crate::stage::builtin() }",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_radios_check_takes_the_server_table"
+  },
+  {
+    "id": "U-9",
+    "name": "CH-13 check skips comparing the chunked outputs with the whole-array reference",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "got.iter().zip(want).position(|(got, want)| got.re.to_bits() != want.re.to_bits() || got.im.to_bits() != want.im.to_bits())",
+    "new": "got.iter().zip(want).position(|(_, _)| false)",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_check_refuses_what_breaks_determinism"
+  },
+  {
+    "id": "U-10",
+    "name": "CH-13 check skips comparing the interleaved instance C with the reference",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "if let Some(n) = first_difference(&c_out, &reference) {",
+    "new": "if let Some(n) = first_difference(&c_out, &c_out) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_check_refuses_what_breaks_determinism"
+  },
+  {
+    "id": "U-11",
+    "name": "CH-13 check skips the finite-sample check",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "if !sample.re.is_finite() || !sample.im.is_finite() {",
+    "new": "if false && (!sample.re.is_finite() || !sample.im.is_finite()) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_check_refuses_what_breaks_determinism"
+  },
+  {
+    "id": "U-12",
+    "name": "EA-7 the Mock receives no configured stage implementations",
+    "file": "crates/ezsdr-server/src/catalogue.rs",
+    "old": "radio.with_stages(stages.clone()).with_medium(medium.clone())",
+    "new": "radio.with_stages(Vec::new()).with_medium(medium.clone())",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ea_07_the_stage_table_reaches_the_check_and_the_mock"
+  },
+  {
+    "id": "U-13",
+    "name": "EA-7 the sim check is registered over the built-in stage table instead of the configured one",
+    "file": "crates/ezsdr-server/src/catalogue.rs",
+    "old": "ezsdr_sim::register_with_stages(&mut registry, &mut checks, &mut kinds, table)",
+    "new": "ezsdr_sim::register_with_stages(&mut registry, &mut checks, &mut kinds, ezsdr_sim::stage::builtin())",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ea_07_the_stage_table_reaches_the_check_and_the_mock"
+  },
+  {
+    "id": "U-14",
+    "name": "EA-7 the server drops Config.stages when it assembles a Run",
+    "file": "crates/ezsdr-server/src/lib.rs",
+    "old": "self.config.stages.clone()",
+    "new": "Vec::new()",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ea_07_the_stage_table_reaches_the_check_and_the_mock"
+  },
+  {
+    "id": "U-15",
+    "name": "EA-7 --list-stages prints nothing",
+    "file": "crates/ezsdr-server/src/process.rs",
+    "old": "let _ = writeln!(out, \"{}\\t{}\\tstage\", implementation.id, hash);",
+    "new": "let _ = (&implementation.id, hash);",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ea_07_list_stages_prints_the_table"
+  },
+  {
+    "id": "U-22",
+    "name": "CH-13 unit of a finite sample whose magnitude overflows is not halved first",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "if n.is_infinite() && self.re.is_finite()",
+    "new": "if false && n.is_infinite() && self.re.is_finite()",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_iq_arithmetic_by_hand"
+  },
+  {
+    "id": "U-23",
+    "name": "EA-7 --list-stages exits 0 on a table with a repeated id",
+    "file": "crates/ezsdr-server/src/process.rs",
+    "old": "let _ = writeln!(err, \"{program}: EA-7: {error}\");\n            return ExitCode::from(2);",
+    "new": "let _ = writeln!(err, \"{program}: EA-7: {error}\");\n            return ExitCode::SUCCESS;",
+    "crate": "ezsdr-server",
+    "test_bin": "protocol",
+    "filter": "ea_07_list_stages_refuses_a_repeated_id"
+  },
+  {
+    "id": "U-16",
+    "name": "CH-13 lab.memory_polynomial declares no memory",
+    "file": "crates/ezsdr-acceptance/src/lab.rs",
+    "old": "self.window.len() - 1",
+    "new": "0",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "lab",
+    "filter": "lab_memory_polynomial_declares_its_memory"
+  },
+  {
+    "id": "U-17",
+    "name": "CH-13 lab.memory_polynomial raises |x| to one order too high",
+    "file": "crates/ezsdr-acceptance/src/lab.rs",
+    "old": "magnitude.powi(k as i32)",
+    "new": "magnitude.powi(k as i32 + 1)",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "lab",
+    "filter": "lab_memory_polynomial_by_hand"
+  },
+  {
+    "id": "U-18",
+    "name": "CH-13 lab.phase_noise resets its phase at every begin",
+    "file": "crates/ezsdr-acceptance/src/lab.rs",
+    "old": "let rate = begin.rate.num() as f64 / begin.rate.den() as f64;",
+    "new": "let rate = begin.rate.num() as f64 / begin.rate.den() as f64;\n        self.phase = 0.0;",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "lab",
+    "filter": "lab_phase_noise_keeps_its_phase_across_begins"
+  },
+  {
+    "id": "U-19",
+    "name": "CH-13 lab.phase_noise step variance leaves out the factor 2 of 2π",
+    "file": "crates/ezsdr-acceptance/src/lab.rs",
+    "old": "(2.0 * std::f64::consts::PI * self.linewidth_hz / rate)",
+    "new": "(std::f64::consts::PI * self.linewidth_hz / rate)",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "lab",
+    "filter": "lab_phase_noise_steps_by_its_linewidth"
+  },
+  {
+    "id": "U-20",
+    "name": "EA-7 the example server compiles in no stages",
+    "file": "crates/ezsdr-acceptance/src/example_server.rs",
+    "old": "crate::lab::stages()",
+    "new": "Vec::new()",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "example_server",
+    "filter": "ea_07_list_stages_prints_the_table"
+  },
+  {
+    "id": "U-21",
+    "name": "EA-10d connect adds the stage note to every Run that does not point to --list-stages",
+    "file": "python/ezsdr/session.py",
+    "old": "if token in reason]",
+    "new": "if token not in reason]",
+    "python": "test_cancel.Connect.test_stage_hint"
+  },
+  {
+    "id": "U-24",
+    "name": "CH-13 lab.memory_polynomial keeps the previous burst's history at begin",
+    "file": "crates/ezsdr-acceptance/src/lab.rs",
+    "old": "self.window.fill(Iq::ZERO);",
+    "new": "let _ = &self.window;",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "lab",
+    "filter": "lab_memory_polynomial_by_hand"
+  },
+  {
+    "id": "U-25",
+    "name": "CH-13 lab.phase_noise draws from a fixed stream instead of the Run's seed",
+    "file": "crates/ezsdr-acceptance/src/lab.rs",
+    "old": "rng: context.rng })",
+    "new": "rng: SimRng::new(0, \"fixed\") })",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "sim_stages",
+    "filter": "ch_13_a_stage_run_is_reproduced_by_its_seed"
+  },
+  {
+    "id": "U-26",
+    "name": "CH-13 unit of a subnormal magnitude is not scaled first",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "if n.is_subnormal() {",
+    "new": "if false && n.is_subnormal() {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_iq_arithmetic_by_hand"
+  },
+  {
+    "id": "U-27",
+    "name": "CH-13 the stage table ignores a control character in a hash",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "implementation.id.chars().chain(implementation.hash.chars()).any(char::is_control)",
+    "new": "implementation.id.chars().any(char::is_control)",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_the_stage_table_refuses_a_second_id"
+  },
+  {
+    "id": "U-28",
+    "name": "CH-13 the stage table accepts the hash -",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "|| implementation.hash == \"-\" {",
+    "new": "{",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_the_stage_table_refuses_a_second_id"
+  },
+  {
+    "id": "U-29",
+    "name": "CH-13 check runs instance B to the end before instance C starts",
+    "file": "crates/ezsdr-sim/src/stage.rs",
+    "old": "if next_b < input.len() {\n            let len",
+    "new": "while next_b < input.len() {\n            let len",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_check_refuses_what_breaks_determinism"
+  },
+  {
+    "id": "U-30",
+    "name": "EA-7 --list-stages marks the user stages instead of the built-ins with a dash",
+    "file": "crates/ezsdr-server/src/process.rs",
+    "old": "if index < builtin {",
+    "new": "if index >= builtin {",
+    "crate": "ezsdr-server",
+    "test_bin": "lib",
+    "filter": "ea_07_list_stages_prints_a_built_in_with_a_dash_and_a_user_stage_with_its_hash"
+  },
+  {
+    "id": "U-31",
+    "name": "EA-7 --list-stages counts no built-ins",
+    "file": "crates/ezsdr-server/src/process.rs",
+    "old": "let builtin = table.len() - stages.len();",
+    "new": "let builtin = 0;",
+    "crate": "ezsdr-server",
+    "test_bin": "lib",
+    "filter": "ea_07_list_stages_prints_a_built_in_with_a_dash_and_a_user_stage_with_its_hash"
+  },
+  {
+    "id": "U-32",
+    "name": "EA-7 --list-stages writes the refusal to standard output",
+    "file": "crates/ezsdr-server/src/process.rs",
+    "old": "let _ = writeln!(err, \"{program}: EA-7: {error}\");\n            return ExitCode::from(2);",
+    "new": "let _ = writeln!(out, \"{program}: EA-7: {error}\");\n            return ExitCode::from(2);",
+    "crate": "ezsdr-server",
+    "test_bin": "lib",
+    "filter": "ea_07_list_stages_refuses_a_repeated_id_in_words_and_lists_nothing"
+  },
+  {
+    "id": "U-33",
+    "name": "CH-13 lab.memory_polynomial takes the magnitude of the current sample for every tap",
+    "file": "crates/ezsdr-acceptance/src/lab.rs",
+    "old": "let magnitude = x.re.hypot(x.im);",
+    "new": "let magnitude = self.window[0].re.hypot(self.window[0].im);",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "lab",
+    "filter": "lab_memory_polynomial_by_hand"
+  },
+  {
+    "id": "U-34",
+    "name": "EA-10d connect adds the stage note to a reason that only contains the word --list-stages",
+    "file": "python/ezsdr/session.py",
+    "old": "(\"(see the server's --list-stages)\", STAGE_HINT)",
+    "new": "(\"--list-stages\", STAGE_HINT)",
+    "python": "test_cancel.Connect.test_stage_hint"
   }
 ]

@@ -88,13 +88,18 @@ pub fn vocabulary() -> VocabularyDescriptor {
     }
 }
 
-/// Registers the descriptor, then the seed, fault, channel and radios checks, in that order (SE-1, CH-2, CH-13).
-pub fn register(registry: &mut ModuleRegistry, checks: &mut AdmissionCheckRegistry, _kinds: &mut EventKindRegistry) -> Result<(), ModuleError> {
+/// Registers the descriptor, then the seed, fault, channel and radios checks, in that order, with the built-in stage table (SE-1, CH-2, CH-13).
+pub fn register(registry: &mut ModuleRegistry, checks: &mut AdmissionCheckRegistry, kinds: &mut EventKindRegistry) -> Result<(), ModuleError> {
+    register_with_stages(registry, checks, kinds, stage::builtin())
+}
+
+/// Registers the descriptor, then the seed, fault, channel and radios checks, in that order, with `table` for the `sim.radios` check (SE-1, CH-2, CH-13).
+pub fn register_with_stages(registry: &mut ModuleRegistry, checks: &mut AdmissionCheckRegistry, _kinds: &mut EventKindRegistry, table: Vec<stage::StageImpl>) -> Result<(), ModuleError> {
     registry.register_vocabulary(vocabulary())?;
     checks.register(Arc::new(SeedCheck));
     checks.register(Arc::new(FaultsCheck));
     checks.register(Arc::new(channel::ChannelCheck));
-    checks.register(Arc::new(radios::RadiosCheck::builtin()));
+    checks.register(Arc::new(radios::RadiosCheck::new(table)));
     Ok(())
 }
 

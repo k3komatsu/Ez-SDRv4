@@ -54,7 +54,7 @@ fn uhd_b10_the_responder_answers_a_ping_on_the_loopback() {
         requires.insert("radio.tx.c0.gain_db".to_owned(), json!({ "kind": "eq", "value": 0.0 }));
         let open_device = device.clone();
         let open: ezsdr_server::OpenDevice = Arc::new(move |_: &str| Ok(open_device.clone()));
-        let assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), vec![responder::implementation()], Some(&open), None, None).expect("a valid profile");
+        let assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), vec![responder::implementation()], Some(&open), None, None, Vec::new()).expect("a valid profile");
         let (manifest, _) = finish(start(&c, assembly));
         let counters: Vec<String> = manifest.events.counters.iter().filter(|row| row.count > 0).map(|row| format!("{}={}", row.kind.as_str(), row.count)).collect();
         println!("B10 trial={trial} turnaround_us={} termination={:?} counters=[{}]", turnaround_ns / 1000, manifest.termination.reason, counters.join(","));

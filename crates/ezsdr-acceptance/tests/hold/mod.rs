@@ -46,7 +46,7 @@ pub fn run_holding(c: &Carrier, executor: Box<dyn ezsdr_kernel::module_api::Exec
         let device = device.clone();
         move |_: &str| Ok(device.clone())
     });
-    let mut assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), vec![], Some(&open), None, None).expect("a valid profile");
+    let mut assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), vec![], Some(&open), None, None, Vec::new()).expect("a valid profile");
     assembly.executors.insert(Ident::parse("exec").unwrap(), executor);
     // The helper joins the manual clock before the Run starts and steps it in 1 ms slices, so the clock moves only as fast as the helper runs (host.rs M4). When the Run has started the test asks it to stop: the helper then
     // stands busy, the clock stands still, and the test reads the hold's distance from the clock's now with nothing moving between the reading and the helper's sleep.

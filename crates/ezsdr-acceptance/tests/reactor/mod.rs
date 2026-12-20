@@ -152,7 +152,7 @@ pub fn with_stub(mut carrier: Carrier, id: &str, implementation: &Implementation
 pub fn assemble(carrier: &Carrier, implementations: Vec<Implementation>) -> Assembly {
     let device = fake();
     let open: ezsdr_server::OpenDevice = Arc::new(move |_: &str| Ok(device.clone()));
-    ezsdr_server::assemble(&carrier.profile, carrier.inputs.clone(), implementations, Some(&open), None, None).expect("a valid profile")
+    ezsdr_server::assemble(&carrier.profile, carrier.inputs.clone(), implementations, Some(&open), None, None, Vec::new()).expect("a valid profile")
 }
 
 pub fn start(carrier: &Carrier, assembly: Assembly) -> Run {

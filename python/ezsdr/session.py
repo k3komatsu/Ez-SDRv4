@@ -42,6 +42,11 @@ NX3_HINT = (
     "NX-3: the shipped ezsdr-server compiles in no component implementation; use a server that embeds the component's implementation "
     "(a program built on ezsdr_server::run_process, as ezsdr-example-server) by naming it in EZSDR_SERVER or server="
 )
+# What `connect` adds to a Run that ended because the server lacks a stage model the profile names, or has it under another hash (EA-10d).
+STAGE_HINT = (
+    "a stage model the profile names is not compiled into this server, or has another hash; use a server that compiles it in "
+    "(a program built on ezsdr_server::run_process, as ezsdr-example-server) by naming it in EZSDR_SERVER or server=; its --list-stages lists what it has"
+)
 
 
 class RecordBoundWarning(UserWarning):
@@ -1680,7 +1685,7 @@ def connect(
 
     ``session_spec`` is the Session's own graph, inputs, policies and extensions, a Spec's document shape as ``run`` takes it (EA-10): ``version`` is required and
     is the caller's to write, and a component it names needs a server that embeds its implementation (the shipped one ends the Session at prepare, NX-3, which this
-    raises as ``RunEnded`` with a note saying so). ``inputs`` are the ``(reference, bytes)`` pairs the ``session_spec`` names, as ``run``'s. A document that cannot be
+    raises as ``RunEnded`` with a note saying so; a stage model the profile names that the server lacks, or has under another hash, ends it at validate, and the ``RunEnded`` says so the same way, EA-10d). ``inputs`` are the ``(reference, bytes)`` pairs the ``session_spec`` names, as ``run``'s. A document that cannot be
     sent raises before the server starts. ``Session.output(name)`` reaches the recorder a component's port feeds.
 
     ``capture_memory`` is the bytes the Session holds of the captures ``capture`` and ``request`` take in memory
@@ -1714,7 +1719,10 @@ def connect(
         result, _ = connection.call(request, body)
     except BaseException as error:
         connection.close()
-        if isinstance(error, RunEnded) and "NX-3" in str((error.termination or {}).get("reason", "")):
-            raise RunEnded(error.kind, f"{error.message}\n{NX3_HINT}", error.reply) from None
+        if isinstance(error, RunEnded):
+            reason = str((error.termination or {}).get("reason", ""))
+            hints = [hint for token, hint in (("NX-3", NX3_HINT), ("(see the server's --list-stages)", STAGE_HINT)) if token in reason]
+            if hints:
+                raise RunEnded(error.kind, "\n".join([error.message, *hints]), error.reply) from None
         raise
     return Session(connection, result, session_spec)

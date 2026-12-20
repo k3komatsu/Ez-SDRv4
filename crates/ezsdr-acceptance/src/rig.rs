@@ -197,10 +197,15 @@ pub fn ping_pong_profile(profile: &str, pinger: &str, responder_radio: &str, jit
 /// Builds the real Modules named by a BindingProfile, with the server's catalogue (EA-7)
 /// and the Phase 5 responder, the Beacon, the PDU chain's detector and Reactor and stage D2's reference producers handed to the native Executor.
 pub fn assemble(profile_doc: &JsonValue, inputs: BTreeMap<ContentHash, Vec<u8>>) -> Assembly {
+    assemble_with_stages(profile_doc, inputs, crate::lab::stages())
+}
+
+/// As [`assemble`], with `stages` for `sim.radios` in place of the example `lab` stages (EA-7, CH-13).
+pub fn assemble_with_stages(profile_doc: &JsonValue, inputs: BTreeMap<ContentHash, Vec<u8>>, stages: Vec<ezsdr_sim::stage::StageImpl>) -> Assembly {
     let mut implementations = vec![crate::responder::implementation(), crate::beacon::implementation(), crate::generator::implementation()];
     implementations.extend(crate::pdu_chain::implementations());
     implementations.extend(crate::stream_clock::implementations());
-    ezsdr_server::assemble(profile_doc, inputs, implementations, None, None, None).expect("valid acceptance BindingProfile")
+    ezsdr_server::assemble(profile_doc, inputs, implementations, None, None, None, stages).expect("valid acceptance BindingProfile")
 }
 
 /// Builds the BindingProfile of one USRP (`ezsdr.radio.uhd`, profile `x3xx`, device
@@ -243,7 +248,7 @@ pub fn uhd_profile(dir: &Path, session: bool, environment: JsonValue) -> JsonVal
 /// `device` (a `FakeDevice` in these tests; GZ-9).
 pub fn assemble_on(profile_doc: &JsonValue, inputs: BTreeMap<ContentHash, Vec<u8>>, device: Arc<dyn ezsdr_radio_uhd::Device>) -> Assembly {
     let open: ezsdr_server::OpenDevice = Arc::new(move |_: &str| Ok(device.clone()));
-    ezsdr_server::assemble(profile_doc, inputs, Vec::new(), Some(&open), None, None).expect("valid acceptance BindingProfile")
+    ezsdr_server::assemble(profile_doc, inputs, Vec::new(), Some(&open), None, None, Vec::new()).expect("valid acceptance BindingProfile")
 }
 
 /// Removes run-unique fields from a Manifest for deterministic comparisons.

@@ -1,12 +1,13 @@
 //! The process around `serve_watched` (EA-2, EA-8, EA-15): the arguments, the environment and the fail-stop backstop of a server binary. The shipped `ezsdr-server` and an
 //! embedding server (one that compiles its own implementations in, EA-7) both call [`run_process`], so the fail-stop is one piece of code.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ezsdr_exec_native::Implementation;
+use ezsdr_sim::stage::StageImpl;
 
 use crate::{Config, Exit, serve_watched};
 
@@ -38,16 +39,37 @@ impl<R: Read> Read for Backstop<R> {
     }
 }
 
-/// Serves one Session over standard input and output as `program` (`--runs-dir <path>`, `--help`), with `implementations` compiled into its native Executor (EA-7).
+/// Writes the stage table to `out`, one `<id>\t<hash>\tstage` line per entry (a built-in's hash is `-`), and exits 0; a refused table writes the refusal to `err`, nothing to `out`, and exits 2 (EA-7).
+fn list_stage_table(program: &str, stages: &[StageImpl], out: &mut impl Write, err: &mut impl Write) -> ExitCode {
+    let table = match ezsdr_sim::stage::table(stages) {
+        Ok(table) => table,
+        Err(error) => {
+            let _ = writeln!(err, "{program}: EA-7: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    // `table` puts the built-ins first (CH-13).
+    let builtin = table.len() - stages.len();
+    for (index, implementation) in table.iter().enumerate() {
+        let hash = if index < builtin { "-" } else { implementation.hash.as_str() };
+        let _ = writeln!(out, "{}\t{}\tstage", implementation.id, hash);
+    }
+    ExitCode::SUCCESS
+}
+
+/// Serves one Session over standard input and output as `program` (`--runs-dir <path>`, `--list-stages`, `--help`), with `implementations` compiled into its native Executor (EA-7) and `stages`
+/// registered for `sim.radios` (CH-13, MR-44). `--list-stages` prints the stage table, one line per entry (`<id>\t<hash>\t<kind>`, a built-in's hash `-`), and exits 0 without reading its input;
+/// a table `ezsdr_sim::stage::table` refuses (a control character, a hash of `-`, a repeated id) writes `<program>: EA-7: <its refusal>` to standard error and exits 2.
 /// `EZSDR_PROFILE`, when set, names the BindingProfile `connect` without a profile uses (EA-9); `EZSDR_SERVER_FAILSTOP_SECS` (default 60) is how long the process may outlive
 /// the end of its input before it calls `fail_stop`, which must end the process with status 3 and no cleanup (EA-15). That is a cutoff, not a bound on cleanup: RS-8a bounds
 /// each cleanup step, not the whole cleanup, so a cleanup still running when the delay ends is cut and writes no Manifest. Diagnostics go to standard error.
-pub fn run_process(program: &str, args: impl Iterator<Item = String>, implementations: Vec<Implementation>, fail_stop: fn() -> !) -> ExitCode {
+pub fn run_process(program: &str, args: impl Iterator<Item = String>, implementations: Vec<Implementation>, stages: Vec<StageImpl>, fail_stop: fn() -> !) -> ExitCode {
     let usage = |message: &str| {
-        eprintln!("{program}: {message}\nusage: {program} [--runs-dir <path>]");
+        eprintln!("{program}: {message}\nusage: {program} [--runs-dir <path>] [--list-stages]");
         ExitCode::from(2)
     };
     let mut runs_dir = PathBuf::from("ezsdr-runs");
+    let mut list_stages = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -55,15 +77,20 @@ pub fn run_process(program: &str, args: impl Iterator<Item = String>, implementa
                 Some(path) => runs_dir = PathBuf::from(path),
                 None => return usage("--runs-dir needs a path"),
             },
+            "--list-stages" => list_stages = true,
             "--help" | "-h" => {
-                println!("{program} [--runs-dir <path>]: serves one Session over stdin/stdout (ezsdr.protocol 2)");
+                println!("{program} [--runs-dir <path>] [--list-stages]: serves one Session over stdin/stdout (ezsdr.protocol 2)");
                 return ExitCode::SUCCESS;
             }
             other => return usage(&format!("unknown argument {other}")),
         }
     }
+    if list_stages {
+        return list_stage_table(program, &stages, &mut io::stdout().lock(), &mut io::stderr().lock());
+    }
     let mut config = Config::new(runs_dir);
     config.implementations = implementations;
+    config.stages = stages;
     // The lab server's own default profile (EA-9, VE-5); the library's `Config` reads no environment.
     config.default_profile = std::env::var_os("EZSDR_PROFILE").filter(|path| !path.is_empty()).map(PathBuf::from);
     let after = match std::env::var("EZSDR_SERVER_FAILSTOP_SECS") {
@@ -82,5 +109,50 @@ pub fn run_process(program: &str, args: impl Iterator<Item = String>, implementa
             eprintln!("{program}: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ezsdr_sim::stage::Make;
+
+    fn no_stage(_: &serde_json::Value, _: ezsdr_sim::stage::StageContext) -> Result<Box<dyn ezsdr_sim::stage::Stage>, String> {
+        Err("not made".to_owned())
+    }
+
+    fn entry(id: &str, hash: &str) -> StageImpl {
+        StageImpl { id: id.to_owned(), hash: hash.to_owned(), make: Make::Stage(no_stage) }
+    }
+
+    fn list(stages: &[StageImpl]) -> (ExitCode, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = list_stage_table("ezsdr-test", stages, &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn ea_07_list_stages_refuses_a_repeated_id_in_words_and_lists_nothing() {
+        let (code, out, err) = list(&[entry("test.twice", "a"), entry("test.twice", "b")]);
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(2)));
+        assert_eq!(out, "");
+        assert_eq!(err, "ezsdr-test: EA-7: two stage implementations are registered as test.twice\n");
+        let (code, out, err) = list(&[entry("gain_table", "x")]);
+        assert_eq!((format!("{code:?}"), out.as_str()), (format!("{:?}", ExitCode::from(2)), ""));
+        assert_eq!(err, "ezsdr-test: EA-7: two stage implementations are registered as gain_table\n");
+    }
+
+    #[test]
+    fn ea_07_list_stages_refuses_a_line_it_cannot_keep_to_three_columns() {
+        let (code, out, err) = list(&[entry("lab.x", "1\tnext\nline")]);
+        assert_eq!((format!("{code:?}"), out.as_str()), (format!("{:?}", ExitCode::from(2)), ""));
+        assert_eq!(err, "ezsdr-test: EA-7: stage lab.x: an id or hash must not contain a control character, and a hash must not be \"-\"\n");
+    }
+
+    #[test]
+    fn ea_07_list_stages_prints_a_built_in_with_a_dash_and_a_user_stage_with_its_hash() {
+        let (code, out, err) = list(&[entry("lab.x", "lab.x 1"), entry("lab.y", "builtin")]);
+        assert_eq!((format!("{code:?}"), err.as_str()), (format!("{:?}", ExitCode::SUCCESS), ""));
+        assert_eq!(out, "gain_table\t-\tstage\nlab.x\tlab.x 1\tstage\nlab.y\tbuiltin\tstage\n");
     }
 }

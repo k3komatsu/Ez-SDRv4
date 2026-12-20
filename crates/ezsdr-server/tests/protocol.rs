@@ -361,6 +361,107 @@ fn ea_07_a_profile_naming_an_unknown_module_is_refused() {
     assert_eq!(error.message, "EA-7: radio: no Module ezsdr.radio.nonexistent in this server");
 }
 
+struct Scale;
+
+impl ezsdr_sim::stage::Stage for Scale {
+    fn begin(&mut self, _: &ezsdr_sim::stage::Begin) {}
+
+    fn process(&mut self, samples: &mut [ezsdr_sim::stage::Iq]) {
+        for sample in samples {
+            sample.re *= 0.5;
+            sample.im *= 0.5;
+        }
+    }
+}
+
+fn make_scale(_: &serde_json::Value, _: ezsdr_sim::stage::StageContext) -> Result<Box<dyn ezsdr_sim::stage::Stage>, String> {
+    Ok(Box::new(Scale))
+}
+
+fn stage_impl(id: &str) -> ezsdr_sim::stage::StageImpl {
+    ezsdr_sim::stage::StageImpl { id: id.to_owned(), hash: format!("{id} 1"), make: ezsdr_sim::stage::Make::Stage(make_scale) }
+}
+
+/// An `ideal` Mock loopback whose recorder reads the cf32 view `rx0`; with `stage`, channel 0's transmit chain is `test.scale`.
+fn ideal_loopback_profile(dir: &Path, stage: bool) -> serde_json::Value {
+    let mut profile = ezsdr_server::default_profile(&dir.to_string_lossy());
+    let radio = &mut profile["bindings"]["radio"];
+    radio["selector"] = json!({ "id": "radio", "rx": 1, "tx": 1 });
+    radio["profile"] = json!({ "name": "ideal", "version": { "major": 2, "minor": 0, "patch": 0 } });
+    profile["bindings"]["rec"]["feed"]["port"]["port"] = json!("rx0");
+    profile["placements"]["links"][0]["from"]["port"] = json!("rx0");
+    if stage {
+        profile["environment"]["sim.radios"] = json!({ "radio": { "tx": { "0": { "stages": [{ "model": "test.scale", "hash": "test.scale 1" }] } } } });
+    }
+    profile
+}
+
+/// A repeat on the ideal loopback through `stages`, captured from `rec`: 1 000 cf32 samples.
+fn ideal_loopback_capture(dir: &Path, profile: &serde_json::Value, stages: Vec<ezsdr_sim::stage::StageImpl>) -> Vec<(f32, f32)> {
+    let mut server = Server::new(Config { stages, ..config(dir) });
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    let connected =
+        handle(&mut server, Request::Connect { profile: Some(profile.clone()), lease: None, initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let Response::Connected { .. } = ok(connected) else { panic!() };
+    assert!(matches!(submit(&mut server, repeat(), ramp(1_000)).outcome, Outcome::Admitted { .. }));
+    let (now, _, _) = status(&mut server);
+    handle(&mut server, Request::Advance { to: None, by: Some(Duration::new(now.domain(), 60_000_000)) }, Vec::new());
+    let (uri, _) = capture_uri(&mut server, 1_000);
+    let bytes = read(&mut server, &uri);
+    finish(&mut server);
+    assert_eq!(bytes.len(), 1_000 * 8, "cf32 samples from rx0");
+    bytes.chunks_exact(8).map(|b| (f32::from_le_bytes(b[..4].try_into().unwrap()), f32::from_le_bytes(b[4..8].try_into().unwrap()))).collect()
+}
+
+#[test]
+fn ea_07_the_stage_table_reaches_the_check_and_the_mock() {
+    let plain_temp = TempDir::new("stage-table-plain");
+    let plain = ideal_loopback_capture(&plain_temp.0, &ideal_loopback_profile(&plain_temp.0, false), Vec::new());
+    let scaled_temp = TempDir::new("stage-table-scaled");
+    let scaled = ideal_loopback_capture(&scaled_temp.0, &ideal_loopback_profile(&scaled_temp.0, true), vec![stage_impl("test.scale")]);
+    assert_eq!(scaled.len(), plain.len());
+    assert!(plain.iter().any(|&(re, im)| re != 0.0 || im != 0.0), "the unscaled Session hears the loopback");
+    for (index, (got, base)) in scaled.iter().zip(&plain).enumerate() {
+        let want = (base.0 * 0.5, base.1 * 0.5);
+        assert_eq!(*got, want, "sample {index} is the stage's half of the unscaled Session");
+    }
+
+    // The same environment on a server with no `Config.stages`: validate refuses the model.
+    let temp = TempDir::new("stage-table-absent");
+    let mut server = Server::new(config(&temp.0));
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    let handled = handle(
+        &mut server,
+        Request::Connect { profile: Some(ideal_loopback_profile(&temp.0, true)), lease: None, initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
+        Vec::new(),
+    );
+    assert!(handled.exit, "a refused connect ends the server");
+    let error = err(handled);
+    assert_eq!(error.kind, ErrorKind::Ended, "{}", error.message);
+    let Some(Termination::Failed { stage, reason }) = error.termination else { panic!("{:?}", error.termination) };
+    assert_eq!(stage, Stage::Validate, "{reason}");
+    assert!(reason.contains("not in this server"), "{reason}");
+}
+
+#[test]
+fn ea_07_two_stage_implementations_with_one_id_are_refused() {
+    let temp = TempDir::new("stage-dups");
+    let profile = ezsdr_server::default_profile(&temp.0.to_string_lossy());
+    let assemble = |stages: Vec<ezsdr_sim::stage::StageImpl>| ezsdr_server::assemble(&profile, BTreeMap::new(), Vec::new(), None, None, None, stages);
+    let duplicate = assemble(vec![stage_impl("test.scale"), stage_impl("test.scale")]).err().expect("a repeated id");
+    assert_eq!(duplicate, "EA-7: two stage implementations are registered as test.scale");
+    let builtin = assemble(vec![stage_impl("gain_table")]).err().expect("a built-in id repeated");
+    assert_eq!(builtin, "EA-7: two stage implementations are registered as gain_table");
+    let mut tabbed = stage_impl("test.tab");
+    tabbed.hash = "a\tb".to_owned();
+    let refused = assemble(vec![tabbed]).err().expect("a control character in a hash");
+    assert_eq!(refused, "EA-7: stage test.tab: an id or hash must not contain a control character, and a hash must not be \"-\"");
+    let mut dash = stage_impl("test.dash");
+    dash.hash = "-".to_owned();
+    assert!(assemble(vec![dash]).is_err(), "the hash - is the listing's mark of a built-in");
+    assert!(assemble(vec![stage_impl("test.scale"), stage_impl("test.other")]).is_ok(), "two distinct ids are accepted");
+}
+
 /// A Spec Run on the default profile's radio recording `n` samples from its receive port.
 fn receive_spec(n: i64) -> serde_json::Value {
     json!({
@@ -1462,6 +1563,54 @@ fn ea_15_finish_and_disconnect() {
     let Reply::Result(Response::Connected { dir, .. }) = &frames[1].0.reply else { panic!() };
     let written: Manifest = serde_json::from_str(&std::fs::read_to_string(Path::new(dir).join("manifest.json")).unwrap()).unwrap();
     assert_eq!(written.termination.reason, Termination::Stopped { cause: StopCause::ClientDisconnect {} });
+}
+
+#[test]
+fn ea_07_list_stages_prints_the_table() {
+    // EA-7, CH-13: `--list-stages` prints the stage table, one line per entry, and exits without reading its input.
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ezsdr-server"))
+        .arg("--list-stages")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().expect("stdin is piped");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("--list-stages did not exit while its stdin stayed open");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let mut stdout = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
+    let mut stderr = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert_eq!(stdout, "gain_table\t-\tstage\n", "stdout lists the built-in stage");
+    assert_eq!(stderr, "", "stdout alone carries the table");
+    assert!(status.success(), "--list-stages status: {status}");
+    drop(stdin);
+}
+
+fn no_fail_stop() -> ! {
+    panic!("--list-stages never reaches the fail-stop")
+}
+
+#[test]
+fn ea_07_list_stages_refuses_a_repeated_id() {
+    // EA-7: a table with a repeated id is refused before anything is listed, with status 2.
+    let args = vec!["--list-stages".to_owned()].into_iter();
+    let code = ezsdr_server::run_process("ezsdr-test", args, Vec::new(), vec![stage_impl("test.twice"), stage_impl("test.twice")], no_fail_stop);
+    assert_eq!(format!("{code:?}"), format!("{:?}", std::process::ExitCode::from(2)), "a repeated id exits 2");
+    let args = vec!["--list-stages".to_owned()].into_iter();
+    let code = ezsdr_server::run_process("ezsdr-test", args, Vec::new(), vec![stage_impl("test.once")], no_fail_stop);
+    assert_eq!(format!("{code:?}"), format!("{:?}", std::process::ExitCode::SUCCESS), "one id lists and exits 0");
 }
 
 #[test]

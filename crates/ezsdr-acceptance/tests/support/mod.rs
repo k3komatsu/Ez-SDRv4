@@ -19,6 +19,11 @@ pub fn spec_run(_temp: &TempDir, spec: &Value, profile: &Value, inputs: BTreeMap
     coordinator::start_spec_run(spec, profile, rig::assemble(profile, inputs)).expect("Spec Run starts")
 }
 
+/// As [`spec_run`], with `stages` as the server's `sim.radios` stage table in place of the example `lab` stages (EA-7, CH-13).
+pub fn spec_run_with_stages(spec: &Value, profile: &Value, inputs: BTreeMap<ContentHash, Vec<u8>>, stages: Vec<ezsdr_sim::stage::StageImpl>) -> RunHandle {
+    coordinator::start_spec_run(spec, profile, rig::assemble_with_stages(profile, inputs, stages)).expect("Spec Run starts")
+}
+
 /// RM-30: no channel is in a stream unless a Session asks. The request that puts receive channel
 /// c0 of every radio of `assembly` in stream 0, which most runs receive on.
 pub fn rx0(assembly: &Assembly) -> InitialRequests {

@@ -414,3 +414,35 @@ fn f3_6_the_example_binary_has_the_failstop_of_the_shipped_one() {
     let lived = alive_until.duration_since(ended);
     assert!(lived >= std::time::Duration::from_secs(1), "the backstop fired long before its 2 s delay: last seen alive {lived:?} after the input ended");
 }
+
+#[test]
+fn ea_07_list_stages_prints_the_table() {
+    // EA-7: the example binary lists the built-in stage and the two `lab` stages, line for line, and exits at once although its input stays open (U-S3, U-3).
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ezsdr-example-server"))
+        .arg("--list-stages")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().expect("stdin is piped");
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("--list-stages did not exit while its stdin stayed open");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let (mut stdout, mut stderr) = (String::new(), String::new());
+    child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert_eq!(stdout, "gain_table\t-\tstage\nlab.memory_polynomial\tlab.memory_polynomial 1\tstage\nlab.phase_noise\tlab.phase_noise 1\tstage\n");
+    assert_eq!(stderr, "");
+    assert!(status.success(), "{status:?}");
+    drop(stdin);
+}

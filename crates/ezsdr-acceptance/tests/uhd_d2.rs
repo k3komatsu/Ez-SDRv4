@@ -64,7 +64,7 @@ fn run(block_len: i64) -> (Manifest, u32) {
     let open: ezsdr_server::OpenDevice = Arc::new(move |_: &str| Ok(device.clone()));
     let implementations = stream_clock::implementations();
     stream_clock::TAPPED.lock().unwrap().clear();
-    let assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), implementations, Some(&open), None, None).expect("a valid profile");
+    let assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), implementations, Some(&open), None, None, Vec::new()).expect("a valid profile");
     let (manifest, _) = finish(start(&c, assembly));
     completed(&manifest);
     let first = stream_clock::TAPPED.lock().unwrap().iter().find(|t| t.who == "tap").expect("the tap saw a receive block").header.len;

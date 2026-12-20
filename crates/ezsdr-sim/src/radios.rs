@@ -271,9 +271,10 @@ impl JsonSchema for StageSpec {
                     "additionalProperties": true,
                     "description": "A server-registered stage and its parameters (CH-13).",
                     "properties": {
+                        "hash": {"type": "string"},
                         "model": {"not": {"const": "gain_table"}, "type": "string"}
                     },
-                    "required": ["model"],
+                    "required": ["model", "hash"],
                     "type": "object"
                 }
             ]
@@ -471,8 +472,17 @@ fn parse_stage(path: &str, value: &JsonValue, table: &[StageImpl]) -> Result<Sta
         let table = parse_gain_table(path, value)?;
         return Ok(StageSpec::GainTable { table, value: value.clone() });
     }
-    if !table.iter().any(|implementation| implementation.id == model) {
-        return Err(format!("CH-13: {path}: model {model} is not in this server"));
+    let Some(implementation) = table.iter().find(|implementation| implementation.id == model) else {
+        return Err(format!("CH-13: {path}: model {model} is not in this server (see the server's --list-stages)"));
+    };
+    let Some(hash_value) = object.get("hash") else {
+        return Err(format!("CH-13: {path}: hash is required for model {model} (this server's is \"{}\")", implementation.hash));
+    };
+    let Some(hash) = hash_value.as_str() else {
+        return Err(format!("CH-13: {path}: hash must be a string"));
+    };
+    if hash != implementation.hash {
+        return Err(format!("CH-13: {path}: model {model} has hash \"{}\" in this server, not \"{hash}\" (see the server's --list-stages)", implementation.hash));
     }
     Ok(StageSpec::Other { model: model.to_owned(), value: value.clone() })
 }
@@ -596,9 +606,14 @@ pub struct RadiosCheck {
 }
 
 impl RadiosCheck {
+    /// A check that holds `table` (CH-13).
+    pub fn new(table: Vec<StageImpl>) -> RadiosCheck {
+        RadiosCheck { table }
+    }
+
     /// A check that knows the built-in stages only (CH-13).
     pub fn builtin() -> RadiosCheck {
-        RadiosCheck { table: crate::stage::builtin() }
+        RadiosCheck::new(crate::stage::builtin())
     }
 }
 

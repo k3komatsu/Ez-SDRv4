@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use ezsdr_kernel::binding::{AdmissionCheck, CheckStage};
+use ezsdr_kernel::binding::{AdmissionCheck, AdmissionCheckRegistry, CheckStage};
+use ezsdr_kernel::module_api::ModuleRegistry;
+use ezsdr_kernel::policy::EventKindRegistry;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
 use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
@@ -84,6 +87,136 @@ fn make_gain_stage(params: &JsonValue) -> Box<dyn Stage> {
     make(params, StageContext::new(Place::new(id("radio"), Direction::Tx, 0), SimRng::new(7, "gain_table-test"))).unwrap()
 }
 
+fn gain_table_impl() -> StageImpl {
+    stage::builtin().into_iter().find(|entry| entry.id == "gain_table").expect("gain_table is built in")
+}
+
+struct Memory3 {
+    history: [Iq; 3],
+}
+
+fn make_memory3(_: &JsonValue, _: StageContext) -> Result<Box<dyn Stage>, String> {
+    Ok(Box::new(Memory3 { history: [Iq::ZERO; 3] }))
+}
+
+impl Stage for Memory3 {
+    fn begin(&mut self, _: &Begin) {
+        self.history = [Iq::ZERO; 3];
+    }
+
+    fn process(&mut self, samples: &mut [Iq]) {
+        for sample in samples {
+            let current = *sample;
+            *sample = current + self.history[0] * 0.5 + self.history[1] * 0.25 + self.history[2] * 0.125;
+            self.history = [current, self.history[0], self.history[1]];
+        }
+    }
+
+    fn memory(&self) -> usize {
+        3
+    }
+}
+
+struct PerCallRandom {
+    rng: SimRng,
+}
+
+fn make_per_call(_: &JsonValue, context: StageContext) -> Result<Box<dyn Stage>, String> {
+    Ok(Box::new(PerCallRandom { rng: context.rng }))
+}
+
+impl Stage for PerCallRandom {
+    fn begin(&mut self, _: &Begin) {}
+
+    fn process(&mut self, samples: &mut [Iq]) {
+        let scale = 1.0 + ((self.rng.next_u64() >> 11) as f64) / (1_u64 << 53) as f64;
+        for sample in samples {
+            sample.re *= scale;
+            sample.im *= scale;
+        }
+    }
+}
+
+static SHARED_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct SharedCounter {
+    first: bool,
+}
+
+fn make_shared_counter(_: &JsonValue, _: StageContext) -> Result<Box<dyn Stage>, String> {
+    Ok(Box::new(SharedCounter { first: true }))
+}
+
+impl Stage for SharedCounter {
+    fn begin(&mut self, _: &Begin) {
+        SHARED_COUNTER.store(0, Ordering::Relaxed);
+        self.first = true;
+    }
+
+    fn process(&mut self, samples: &mut [Iq]) {
+        if self.first {
+            self.first = false;
+            let n = SHARED_COUNTER.fetch_add(1, Ordering::Relaxed);
+            if let Some(sample) = samples.first_mut() {
+                sample.re += n as f64;
+            }
+        }
+    }
+}
+
+static INTERLEAVE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// A stage that changes its output only when another instance ran between two of its own calls.
+struct SeesInterleaving {
+    calls: u64,
+    seen: u64,
+}
+
+fn make_sees_interleaving(_: &JsonValue, _: StageContext) -> Result<Box<dyn Stage>, String> {
+    Ok(Box::new(SeesInterleaving { calls: 0, seen: 0 }))
+}
+
+impl Stage for SeesInterleaving {
+    fn begin(&mut self, _: &Begin) {}
+
+    fn process(&mut self, samples: &mut [Iq]) {
+        if self.calls > 0 && INTERLEAVE_CALLS.load(Ordering::Relaxed) != self.seen {
+            if let Some(sample) = samples.first_mut() {
+                sample.re += 1.0;
+            }
+        }
+        self.calls += 1;
+        self.seen = INTERLEAVE_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+    }
+}
+
+struct ThirdNan {
+    processed: usize,
+}
+
+fn make_third_nan(_: &JsonValue, _: StageContext) -> Result<Box<dyn Stage>, String> {
+    Ok(Box::new(ThirdNan { processed: 0 }))
+}
+
+impl Stage for ThirdNan {
+    fn begin(&mut self, _: &Begin) {
+        self.processed = 0;
+    }
+
+    fn process(&mut self, samples: &mut [Iq]) {
+        for (offset, sample) in samples.iter_mut().enumerate() {
+            if self.processed + offset == 2 {
+                sample.re = f64::NAN;
+            }
+        }
+        self.processed += samples.len();
+    }
+}
+
+fn make_refusing(_: &JsonValue, _: StageContext) -> Result<Box<dyn Stage>, String> {
+    Err("a3 must be a number".to_owned())
+}
+
 #[test]
 fn ch_13_reader_accepts_the_documented_shape() {
     assert_eq!(radios::read(&BTreeMap::new(), &table_with_test_add()).unwrap(), None);
@@ -136,7 +269,7 @@ fn ch_13_reader_accepts_the_documented_shape() {
             "tx": {
                 "0": {
                     "tx_delay_samples": {"1000000": 0, "2000000": 65535},
-                    "stages": [{"model": "test.add", "c": [1, 2]}]
+                    "stages": [{"model": "test.add", "hash": "test.add 1", "c": [1, 2]}]
                 }
             },
             "rx": {
@@ -184,7 +317,7 @@ fn ch_13_reader_accepts_the_documented_shape() {
     assert_eq!(delays.samples[&2_000_000], 65_535);
     let StageSpec::Other { model, value } = &b.tx[&0].stages[0] else { panic!("test.add is another stage") };
     assert_eq!(model, "test.add");
-    assert_eq!(value, &json!({"model": "test.add", "c": [1, 2]}));
+    assert_eq!(value, &json!({"model": "test.add", "hash": "test.add 1", "c": [1, 2]}));
     let StageSpec::GainTable { table: edges_table, .. } = &b.rx[&0].stages[0] else { panic!("rx stage is gain_table") };
     let edges = edges_table.points();
     assert_eq!(edges[0], point(1.0e9, -400.0, -400.0, -540.5));
@@ -194,23 +327,136 @@ fn ch_13_reader_accepts_the_documented_shape() {
     assert_eq!(exactly_one_mib.radios[&id("radio")].chain[0].len(), radios::MAX_DOCUMENT_BYTES - serde_json::to_string(&json!({"radio": {"chain": [""]}})).unwrap().len());
 }
 
+/// A test-local JSON Schema evaluator for the keywords the committed radios schema uses; a keyword it does not know is a failure, never a pass (no validator crate is in the workspace).
+fn schema_accepts(schema: &JsonValue, root: &JsonValue, doc: &JsonValue) -> bool {
+    let object = schema.as_object().expect("a schema is an object");
+    for key in object.keys() {
+        assert!(
+            ["$defs", "$schema", "title", "description", "type", "properties", "required", "additionalProperties", "oneOf", "const", "not", "$ref", "items", "format", "default", "minimum", "maximum"]
+                .contains(&key.as_str()),
+            "the test evaluator does not know the keyword {key}"
+        );
+    }
+    if let Some(target) = object.get("$ref") {
+        let name = target.as_str().and_then(|target| target.strip_prefix("#/$defs/")).expect("a local $ref");
+        return schema_accepts(&root["$defs"][name], root, doc);
+    }
+    if let Some(expected) = object.get("const") {
+        if doc != expected {
+            return false;
+        }
+    }
+    if let Some(negated) = object.get("not") {
+        if schema_accepts(negated, root, doc) {
+            return false;
+        }
+    }
+    if let Some(branches) = object.get("oneOf") {
+        let accepted = branches.as_array().expect("oneOf is an array").iter().filter(|branch| schema_accepts(branch, root, doc)).count();
+        if accepted != 1 {
+            return false;
+        }
+    }
+    if let Some(types) = object.get("type") {
+        let types: Vec<&str> = match types {
+            JsonValue::String(t) => vec![t.as_str()],
+            JsonValue::Array(all) => all.iter().map(|t| t.as_str().expect("a type name")).collect(),
+            other => panic!("type {other}"),
+        };
+        let matches = |t: &str| match t {
+            "object" => doc.is_object(),
+            "array" => doc.is_array(),
+            "string" => doc.is_string(),
+            "boolean" => doc.is_boolean(),
+            "null" => doc.is_null(),
+            "integer" => doc.as_i64().is_some() || doc.as_u64().is_some(),
+            "number" => doc.is_number(),
+            other => panic!("the test evaluator does not know the type {other}"),
+        };
+        if !types.iter().any(|t| matches(t)) {
+            return false;
+        }
+    }
+    if let Some(bound) = object.get("minimum") {
+        if let (Some(value), Some(bound)) = (doc.as_f64(), bound.as_f64()) {
+            if value < bound {
+                return false;
+            }
+        }
+    }
+    if let Some(bound) = object.get("maximum") {
+        if let (Some(value), Some(bound)) = (doc.as_f64(), bound.as_f64()) {
+            if value > bound {
+                return false;
+            }
+        }
+    }
+    if let Some(map) = doc.as_object() {
+        let required = object.get("required").and_then(|required| required.as_array()).into_iter().flatten();
+        if required.into_iter().any(|key| !map.contains_key(key.as_str().expect("a required key"))) {
+            return false;
+        }
+        let properties = object.get("properties").and_then(|properties| properties.as_object());
+        for (key, value) in map {
+            match properties.and_then(|properties| properties.get(key)) {
+                Some(property) => {
+                    if !schema_accepts(property, root, value) {
+                        return false;
+                    }
+                }
+                None => match object.get("additionalProperties") {
+                    Some(JsonValue::Bool(false)) => return false,
+                    Some(JsonValue::Bool(true)) | None => {}
+                    Some(other) => {
+                        if !schema_accepts(other, root, value) {
+                            return false;
+                        }
+                    }
+                },
+            }
+        }
+    }
+    if let Some(items) = object.get("items") {
+        if let Some(array) = doc.as_array() {
+            if array.iter().any(|item| !schema_accepts(items, root, item)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[test]
 fn ch_13_stage_schema_discriminates_by_model() {
-    // The workspace has no JSON-Schema validator crate in Cargo.lock, so pin the committed
-    // schema's structure directly.
     let schema = committed_radios_schema();
-    let branches = schema["$defs"]["Stage"]["oneOf"].as_array().expect("Stage is a oneOf");
+    let stage = &schema["$defs"]["Stage"];
+    let branches = stage["oneOf"].as_array().expect("Stage is a oneOf");
     assert_eq!(branches.len(), 2);
     let gain_table = branches.iter().find(|branch| branch["properties"]["model"]["const"] == "gain_table").expect("a gain_table branch");
     assert_eq!(gain_table["additionalProperties"], false);
     assert_eq!(gain_table["required"], json!(["model", "lookup", "points"]));
     let other = branches.iter().find(|branch| branch["properties"]["model"]["not"]["const"] == "gain_table").expect("a branch for models other than gain_table");
     assert_eq!(other["properties"]["model"]["type"], "string");
+    assert_eq!(other["properties"]["hash"], json!({"type": "string"}));
     assert_eq!(other["additionalProperties"], true);
-    assert_eq!(other["required"], json!(["model"]));
+    assert_eq!(other["required"], json!(["model", "hash"]));
     assert_eq!(gain_table["properties"]["lookup"], json!({"$ref": "#/$defs/Lookup"}));
     let lookup = schema["$defs"]["Lookup"]["oneOf"].as_array().expect("Lookup is a oneOf");
     assert_eq!(lookup.iter().map(|branch| branch["const"].clone()).collect::<Vec<_>>(), vec![json!("nearest"), json!("linear")]);
+
+    let accepts = |doc: &JsonValue| schema_accepts(stage, &schema, doc);
+    let gain = json!({
+        "model": "gain_table",
+        "lookup": "nearest",
+        "points": [{"frequency_hz": 1.0e9, "gain_db": 0.0, "db": 0.0, "deg": 0.0}]
+    });
+    assert!(accepts(&gain), "gain_table without hash is accepted");
+    let mut gain_with_hash = gain.clone();
+    gain_with_hash["hash"] = json!("x");
+    assert!(!accepts(&gain_with_hash), "gain_table takes no hash");
+    assert!(accepts(&json!({"model": "test.add", "hash": "test.add 1"})), "an Other stage with its hash is accepted");
+    assert!(!accepts(&json!({"model": "test.add"})), "an Other stage without hash is refused");
+    assert!(!accepts(&json!({"model": "test.add", "hash": 1})), "an Other stage with a numeric hash is refused");
 }
 
 #[test]
@@ -402,7 +648,7 @@ fn ch_13_reader_refuses() {
             stage(gain_table("linear", json!([{"frequency_hz": 0.0, "gain_db": 401, "db": 0.0, "deg": 0.0}]))),
             "CH-13: sim.radios.radio.tx.0.stages[0].points[0].gain_db: 401 is not in -400 ..= 400".to_owned(),
         ),
-        (stage(json!({"model": "lab.cubic"})), "CH-13: sim.radios.radio.tx.0.stages[0]: model lab.cubic is not in this server".to_owned()),
+        (stage(json!({"model": "lab.cubic"})), "CH-13: sim.radios.radio.tx.0.stages[0]: model lab.cubic is not in this server (see the server's --list-stages)".to_owned()),
         (
             stage(json!({
                 "model": "gain_table",
@@ -418,6 +664,35 @@ fn ch_13_reader_refuses() {
         let got = read_doc(doc.clone()).expect_err(&format!("document must be refused: {doc}"));
         assert_eq!(got, expected, "for {doc}");
     }
+}
+
+#[test]
+fn ch_13_reader_checks_the_stage_hash() {
+    let stage = |body: JsonValue| json!({"radio": {"tx": {"0": {"stages": [body]}}}});
+    let path = "sim.radios.radio.tx.0.stages[0]";
+    let value = json!({"model": "test.add", "hash": "test.add 1", "c": [1, 2]});
+    let spec = read_doc(stage(value.clone())).unwrap().unwrap();
+    let StageSpec::Other { model, value: kept } = &spec.radios[&id("radio")].tx[&0].stages[0] else { panic!("test.add is another stage") };
+    assert_eq!(model, "test.add");
+    assert_eq!(kept, &value);
+    let cases: Vec<(JsonValue, String)> = vec![
+        (json!({"model": "test.add"}), format!("CH-13: {path}: hash is required for model test.add (this server's is \"test.add 1\")")),
+        (json!({"model": "test.add", "hash": 1}), format!("CH-13: {path}: hash must be a string")),
+        (json!({"model": "test.add", "hash": "test.add 0"}), format!("CH-13: {path}: model test.add has hash \"test.add 1\" in this server, not \"test.add 0\" (see the server's --list-stages)")),
+        (json!({"model": "lab.cubic"}), format!("CH-13: {path}: model lab.cubic is not in this server (see the server's --list-stages)")),
+    ];
+    for (body, expected) in cases {
+        let got = read_doc(stage(body.clone())).expect_err(&format!("stage must be refused: {body}"));
+        assert_eq!(got, expected, "for {body}");
+    }
+    let gain = json!({
+        "model": "gain_table",
+        "lookup": "nearest",
+        "points": [{"frequency_hz": 1.0e9, "gain_db": 0.0, "db": 0.0, "deg": 0.0}],
+        "hash": "x"
+    });
+    let got = read_doc(stage(gain)).expect_err("gain_table takes no hash");
+    assert_eq!(got, format!("CH-13: {path}: unknown field `hash`, expected one of `model`, `lookup`, `source`, `points`"));
 }
 
 #[test]
@@ -905,4 +1180,112 @@ fn ch_13_nearest_compares_both_sides_alike_when_one_difference_overflows() {
     let table = gain_table(Lookup::Nearest, vec![point(-1.79e308, 0.0, 1.0, 0.0), point(1.79e308, 0.0, 2.0, 0.0)]);
     assert_eq!(radios::lookup(&table, 1e307, 0.0), ((2.0, 0.0), Class::Interpolated));
     assert_eq!(radios::lookup(&table, -1e307, 0.0), ((1.0, 0.0), Class::Interpolated));
+}
+
+#[test]
+fn ch_13_iq_arithmetic_by_hand() {
+    assert_eq!(Iq { re: 1.0, im: 2.0 } * Iq { re: 3.0, im: 4.0 }, Iq { re: -5.0, im: 10.0 });
+    assert_eq!(Iq { re: 1.0, im: 2.0 } * 2.0, Iq { re: 2.0, im: 4.0 });
+    assert_eq!(Iq { re: 1.0, im: 2.0 } + Iq { re: 3.0, im: 4.0 }, Iq { re: 4.0, im: 6.0 });
+    let empty: Iq = std::iter::empty::<Iq>().sum();
+    assert_eq!(empty, Iq::ZERO);
+    let samples = [Iq { re: 1.0, im: 2.0 }, Iq { re: 3.0, im: -4.0 }, Iq { re: -0.5, im: 0.25 }];
+    let summed: Iq = samples.iter().copied().sum();
+    assert_eq!(summed, samples[0] + samples[1] + samples[2]);
+    assert_eq!(Iq { re: 1.0, im: 2.0 }.conj(), Iq { re: 1.0, im: -2.0 });
+    assert_eq!(Iq { re: 3.0, im: 4.0 }.unit(), Iq { re: 0.6, im: 0.8 });
+    assert_eq!(Iq::ZERO.unit(), Iq::ZERO);
+    let signed = Iq { re: -0.0, im: 0.0 }.unit();
+    assert_eq!((signed.re.to_bits(), signed.im.to_bits()), (0.0f64.to_bits(), 0.0f64.to_bits()), "unit(-0, 0) is ZERO, not the input");
+    let edge = Iq { re: 1.5e308, im: -1.5e308 }.unit();
+    assert!(edge.re.to_bits().abs_diff(diagonal_bits()) <= 1 && (-edge.im).to_bits().abs_diff(diagonal_bits()) <= 1, "unit(1.5e308, -1.5e308) keeps its direction: {edge:?}");
+    assert_eq!(Iq { re: 5e-324, im: 0.0 }.unit(), Iq { re: 1.0, im: 0.0 });
+    for (re, im) in [(5e-324, 5e-324), (-5e-324, 5e-324), (5e-324, -5e-324), (-5e-324, -5e-324), (2e-323, 1e-323)] {
+        let unit = Iq { re, im }.unit();
+        let length = unit.re.hypot(unit.im);
+        assert!((length - 1.0).abs() < 1e-15, "unit({re:e}, {im:e}) has length {length}: {unit:?}");
+    }
+    assert!(Iq { re: 5e-324, im: -5e-324 }.unit().re.to_bits().abs_diff(diagonal_bits()) <= 1, "the smallest subnormal diagonal is 1/sqrt(2) to 1 ULP");
+    let huge = Iq { re: 1e308, im: 1e308 }.unit();
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    assert!(huge.re.is_finite() && huge.im.is_finite(), "unit(1e308, 1e308) must be finite: {huge:?}");
+    assert!(huge.re.to_bits().abs_diff(diagonal.to_bits()) <= 1, "real {} is more than 1 ULP from {diagonal}", huge.re);
+    assert!(huge.im.to_bits().abs_diff(diagonal.to_bits()) <= 1, "imag {} is more than 1 ULP from {diagonal}", huge.im);
+}
+
+#[test]
+fn ch_13_the_stage_table_refuses_a_second_id() {
+    let entry = |id: &str, hash: &str| StageImpl { id: id.to_owned(), hash: hash.to_owned(), make: Make::Stage(no_stage) };
+    let a = entry("test.a", "test.a 1");
+    let a_other = entry("test.a", "test.a 2");
+    let b = entry("test.b", "test.b 1");
+    assert_eq!(stage::table(&[a.clone(), a_other]).err().expect("a repeated id is refused"), "two stage implementations are registered as test.a");
+    assert_eq!(stage::table(&[entry("gain_table", "shadow")]).err().expect("a repeated built-in id is refused"), "two stage implementations are registered as gain_table");
+    for (id, hash) in [("test.\ta", "h"), ("test.a\n", "h"), ("test.a", "h\r"), ("test.a", "h\tx"), ("test.a", "-")] {
+        let error = stage::table(&[entry(id, hash)]).err().expect("a control character or the hash \"-\" is refused");
+        assert_eq!(error, format!("stage {}: an id or hash must not contain a control character, and a hash must not be \"-\"", id.escape_debug()));
+    }
+    assert!(stage::table(&[entry("test.a", "--"), entry("test.b", "a-b")]).is_ok(), "a dash inside a hash is fine");
+    let table = stage::table(&[a, b]).unwrap();
+    let ids: Vec<&str> = table.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["gain_table", "test.a", "test.b"]);
+    assert_eq!(table[0].hash, "builtin");
+    assert_eq!(table[1].hash, "test.a 1");
+    assert_eq!(table[2].hash, "test.b 1");
+}
+
+fn diagonal_bits() -> u64 {
+    std::f64::consts::FRAC_1_SQRT_2.to_bits()
+}
+
+#[test]
+fn ch_13_radios_check_takes_the_server_table() {
+    let doc = json!({"radio": {"tx": {"0": {"stages": [{"model": "test.add", "hash": "test.add 1", "c": 1}]}}}});
+    let environment = env(doc.clone());
+    let effective = BTreeMap::from([(id("radio"), BTreeMap::<Key, Value>::new())]);
+    let empty = BTreeMap::new();
+    let table = stage::table(&[StageImpl { id: "test.add".to_owned(), hash: "test.add 1".to_owned(), make: Make::Stage(no_stage) }]).unwrap();
+    let check = RadiosCheck::new(table.clone());
+    assert!(check.check(&doc, &effective, &empty, CheckStage::Validate).is_empty());
+    let builtin = RadiosCheck::builtin().check(&doc, &effective, &empty, CheckStage::Validate);
+    assert_eq!(builtin.len(), 1, "{builtin:?}");
+    assert_eq!(builtin[0].reason, "CH-13: sim.radios.radio.tx.0.stages[0]: model test.add is not in this server (see the server's --list-stages)");
+
+    let mut registry = ModuleRegistry::new();
+    let mut checks = AdmissionCheckRegistry::new();
+    let mut kinds = EventKindRegistry::new();
+    ezsdr_sim::register_with_stages(&mut registry, &mut checks, &mut kinds, table).unwrap();
+    let violations = checks.run(&environment, &effective, &empty, CheckStage::Validate);
+    assert!(violations.is_empty(), "{violations:?}");
+    let wrong = json!({"radio": {"tx": {"0": {"stages": [{"model": "test.add", "hash": "test.add 0", "c": 1}]}}}});
+    let violations = checks.run(&env(wrong), &effective, &empty, CheckStage::Validate);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].reason.contains(r#"has hash "test.add 1" in this server, not "test.add 0""#), "{violations:?}");
+}
+
+#[test]
+fn ch_13_check_accepts_a_sound_stage() {
+    assert_eq!(stage::check(&gain_table_impl(), &gain_stage_params(-6.0, 30.0)), Ok(()));
+    let memory3 = StageImpl { id: "test.memory3".to_owned(), hash: "test.memory3 1".to_owned(), make: Make::Stage(make_memory3) };
+    let params = json!({"model": "test.memory3", "hash": "test.memory3 1"});
+    assert_eq!(stage::check(&memory3, &params), Ok(()));
+}
+
+#[test]
+fn ch_13_check_refuses_what_breaks_determinism() {
+    let per_call = StageImpl { id: "test.per_call".to_owned(), hash: "test.per_call 1".to_owned(), make: Make::Stage(make_per_call) };
+    let error = stage::check(&per_call, &json!({"model": "test.per_call", "hash": "test.per_call 1"})).expect_err("per-call randomness must be refused");
+    assert!(error.starts_with("test.per_call: instance B sample ") && error.contains("differs from the whole-array output"), "{error}");
+    let shared = StageImpl { id: "test.shared".to_owned(), hash: "test.shared 1".to_owned(), make: Make::Stage(make_shared_counter) };
+    let error = stage::check(&shared, &json!({"model": "test.shared", "hash": "test.shared 1"})).expect_err("shared state between instances must be refused");
+    assert!(error.contains("instance C sample 0"), "{error}");
+    let sees = StageImpl { id: "test.sees".to_owned(), hash: "test.sees 1".to_owned(), make: Make::Stage(make_sees_interleaving) };
+    let error = stage::check(&sees, &json!({"model": "test.sees", "hash": "test.sees 1"})).expect_err("the check must run the two instances in alternating chunks");
+    assert!(error.starts_with("test.sees: instance B sample "), "{error}");
+    let nan = StageImpl { id: "test.nan".to_owned(), hash: "test.nan 1".to_owned(), make: Make::Stage(make_third_nan) };
+    let error = stage::check(&nan, &json!({"model": "test.nan", "hash": "test.nan 1"})).expect_err("a non-finite sample must be refused");
+    assert_eq!(error, "test.nan: sample 2 is not finite");
+    let refuse = StageImpl { id: "test.refuse".to_owned(), hash: "test.refuse 1".to_owned(), make: Make::Stage(make_refusing) };
+    let error = stage::check(&refuse, &json!({"model": "test.refuse", "hash": "test.refuse 1", "a3": "x"})).expect_err("a make refusal must be returned");
+    assert_eq!(error, "a3 must be a number");
 }

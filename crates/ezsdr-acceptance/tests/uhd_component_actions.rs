@@ -359,7 +359,7 @@ fn uhd_generated_a_device_paced_run_books_the_burst_while_the_keeper_is_blocked(
         let device: Arc<dyn Device> = device.clone();
         move |_: &str| Ok(device.clone())
     });
-    let mut assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), vec![], Some(&open), None, None).expect("a valid profile");
+    let mut assembly = ezsdr_server::assemble(&c.profile, c.inputs.clone(), vec![], Some(&open), None, None, Vec::new()).expect("a valid profile");
     assembly.executors.insert(ezsdr_kernel::spec::Ident::parse("exec").unwrap(), executor);
     let keeper = Arc::new(HoldKeeper::default());
     assembly.keeper = Some(keeper.clone());

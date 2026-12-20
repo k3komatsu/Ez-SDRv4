@@ -409,7 +409,7 @@
   "id": "V09",
   "name": "the child Assembly built from the child profile in a device-paced Session",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "let assembled = if live.device_paced {",
+  "old": "let assembled = if device_paced {",
   "new": "let assembled = if false {",
   "crate": "ezsdr-server",
   "test_bin": "protocol",

@@ -283,10 +283,10 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Status:** Ceiling (a band-limited path is planned, plan 36 S2; the user-stage and RF front-end steps come first, so this stays for a while).
 
 ### KL-18 Reproducibility caveats
-- **Symptom:** (a) adding or moving a fault that loses samples changes the noise of every later sample on that channel; (b) the same Spec, BindingProfile and seed can differ in the last bits of noisy or scaled samples on another platform.
-- **When:** (a) `noise_dbfs` together with an `rx_overflow` fault; (b) comparing Runs across machines or builds (the platform's `ln`, `cos`, `sin` and `powf`).
-- **Workaround:** compare Runs with the same faults on one build and platform; compare across platforms with a tolerance.
-- **Evidence:** CH-5, CH-11 (`design/11-simulation-channel.md`).
+- **Symptom:** (a) adding or moving a fault that loses samples changes the noise of every later sample on that channel; (b) the same Spec, BindingProfile and seed can differ in the last bits of noisy or scaled samples on another platform; (c) a user stage (`sim.radios` with a model a server compiles in) is reproduced only by the same server binary: its `hash` is the author's label, not a hash of its code, and the simulation's checks against hash maps and wall clocks do not reach the author's crate (`ezsdr_sim::stage::check` is the author's own test); inserting a stage renames the random streams of the stages after it.
+- **When:** (a) `noise_dbfs` together with an `rx_overflow` fault; (b) comparing Runs across machines or builds (the platform's `ln`, `cos`, `sin` and `powf`); (c) comparing Runs of a stage chain on two server builds, or before and after a stage is inserted.
+- **Workaround:** compare Runs with the same faults on one build and platform; compare across platforms with a tolerance; for (c) compare with the same server binary and seed, and change the stage's `hash` when its output changes.
+- **Evidence:** CH-5, CH-11, CH-13 (`design/11-simulation-channel.md`); MR-44 (`design/09-mock-radio.md`).
 - **Status:** Ceiling.
 
 ### KL-19 A channel-coupled simulation runs at about real time

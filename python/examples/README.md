@@ -53,7 +53,7 @@ between them (gaps of cause `Omitted`). The receiver keeps three requests waitin
 12 ms is cancelled and `out.pieces` returns what it had), joins each piece to the one before it when its SampleClock time is the other's end, and finds the frames by correlation: on the Mock every frame
 is at the same place of its 20 000-sample period, and each crosses the boundary of two captures. It is the one example that does not run on the shipped server: **the shipped `ezsdr-server` has no
 squelch** (it ships no component implementation, NX-3), so a `connect` with this example's `session_spec` ends `Failed` at prepare and `RunEnded` says so. Build and name the example server:
-`cargo build -p ezsdr-acceptance --bin ezsdr-example-server`, `EZSDR_EXAMPLE_SERVER=<target>/debug/ezsdr-example-server`. The squelch is a demonstration of a
+`cargo build -p ezsdr-acceptance --bin ezsdr-example-server`, `EZSDR_EXAMPLE_SERVER=<target>/debug/ezsdr-example-server`. The example server also compiles in two example stages for the simulated radio, `lab.memory_polynomial` and `lab.phase_noise` (`ezsdr-example-server --list-stages` lists them with their hashes). The squelch is a demonstration of a
 component a Session feeds a Sink from, not a product API: its one parameter (`ext.ezsdr.exec.native.squelch.threshold`) and its blocks are the example's, and the profile and the `session_spec`
 name the component and its ports alike (`_squelch.py`). It runs in simulation only: it transmits, so with `EZSDR_PROFILE` set it refuses. Saves `gated_frames.png`.
 

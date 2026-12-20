@@ -161,6 +161,9 @@
           "additionalProperties": true,
           "description": "A server-registered stage and its parameters (CH-13).",
           "properties": {
+            "hash": {
+              "type": "string"
+            },
             "model": {
               "not": {
                 "const": "gain_table"
@@ -169,7 +172,8 @@
             }
           },
           "required": [
-            "model"
+            "model",
+            "hash"
           ],
           "type": "object"
         }

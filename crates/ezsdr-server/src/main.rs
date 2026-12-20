@@ -16,5 +16,5 @@ fn fail_stop() -> ! {
 }
 
 fn main() -> ExitCode {
-    ezsdr_server::run_process("ezsdr-server", std::env::args().skip(1), Vec::new(), fail_stop)
+    ezsdr_server::run_process("ezsdr-server", std::env::args().skip(1), Vec::new(), Vec::new(), fail_stop)
 }

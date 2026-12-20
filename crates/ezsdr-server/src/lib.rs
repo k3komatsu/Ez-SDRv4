@@ -58,6 +58,7 @@ use ezsdr_kernel::module_api::Pacing;
 use ezsdr_kernel::run::{Lease, LeaseMode, RunState};
 use ezsdr_kernel::spec::ExperimentSpec;
 use ezsdr_kernel::time::{ClockDomainKind, ClockRegistry, Duration, TimePoint};
+use ezsdr_sim::stage::StageImpl;
 use ezsdr_sink_capture::{CaptureStore, MemKey, NotHeld, Take, Taken};
 use keeper::FileKeeper;
 
@@ -74,6 +75,8 @@ pub struct Config {
     pub runs_dir: PathBuf,
     /// The component implementations handed to the native Executor (EA-7).
     pub implementations: Vec<Implementation>,
+    /// The stage implementations `sim.radios` may name, beyond the built-in ones (CH-13, MR-44).
+    pub stages: Vec<StageImpl>,
     /// Opens a binding's USRP; `None` is UHD's, in a server built with `uhd` (EA-7).
     pub open_device: Option<OpenDevice>,
     /// Finds a binding's devices before the open when it lists more than one; `None` is UHD's `find` when `open_device` is `None`, and no find when a test gives an opener (EA-7).
@@ -86,7 +89,7 @@ pub struct Config {
 impl Config {
     /// A Config with `runs_dir` and nothing else configured.
     pub fn new(runs_dir: PathBuf) -> Config {
-        Config { runs_dir, implementations: Vec::new(), open_device: None, find_device: None, default_profile: None }
+        Config { runs_dir, implementations: Vec::new(), stages: Vec::new(), open_device: None, find_device: None, default_profile: None }
     }
 }
 
@@ -308,6 +311,11 @@ impl Server {
         }
     }
 
+    /// Builds a Run's Assembly with the server's catalogue and `Config.stages` (EA-7).
+    fn assemble(&self, profile: &serde_json::Value, inputs: BTreeMap<ContentHash, Vec<u8>>, store: Option<&CaptureStore>) -> Result<Assembly, String> {
+        catalogue::assemble(profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), store, self.config.stages.clone())
+    }
+
     fn connect(
         &mut self,
         profile: Option<serde_json::Value>,
@@ -353,7 +361,7 @@ impl Server {
         // EA-10: the Session's capture memory; it allocates nothing until a Sink accepts an in-memory request (HD-17c).
         let capture_memory_bytes = capture_memory_bytes.unwrap_or(DEFAULT_CAPTURE_MEMORY_BYTES);
         let store = CaptureStore::new(capture_memory_bytes);
-        let mut assembly = match assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), Some(&store)) {
+        let mut assembly = match self.assemble(&profile, inputs, Some(&store)) {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
@@ -429,7 +437,7 @@ impl Server {
     }
 
     fn run_child(&mut self, spec: serde_json::Value, profile: Option<serde_json::Value>, sizes: Vec<u64>, duration_ns: Option<u64>, body: Vec<u8>) -> Handled {
-        let Some(live) = self.live.as_mut() else {
+        let Some(session_profile) = self.live.as_ref().map(|live| live.profile.clone()) else {
             return fail(ErrorKind::Protocol, "EA-4: no Session is connected");
         };
         let inputs = match split_inputs(sizes, &body) {
@@ -441,21 +449,18 @@ impl Server {
         }
         let profile = profile.unwrap_or_else(|| {
             // RS-25a: the Kernel's rule for a child's default profile: the Session's, minus the feeds, the Islands, their executors and the component links they place.
-            let parsed = BindingProfile::from_json(&live.profile).expect("the Session's profile parsed at connect");
+            let parsed = BindingProfile::from_json(&session_profile).expect("the Session's profile parsed at connect");
             serde_json::to_value(parsed.for_child_run()).expect("a profile serializes")
         });
+        let device_paced = self.live.as_ref().is_some_and(|live| live.device_paced);
         // A device-paced Session's child would open the device again (EA-14, KG-12).
-        let assembled = if live.device_paced {
-            Ok(catalogue::empty_assembly())
-        } else {
-            assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), None)
-        };
+        let assembled = if device_paced { Ok(catalogue::empty_assembly()) } else { self.assemble(&profile, inputs, None) };
         let mut assembly = match assembled {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
         // A device-paced Session's child is refused before it plans (KC-37a), so it needs no keeper.
-        if let (false, Some(dir)) = (live.device_paced, &self.dir) {
+        if let (false, Some(dir)) = (device_paced, &self.dir) {
             assembly.keeper = Some(shared_keeper(&mut self.keeper, &self.seam, dir));
         }
         if let Err(refused) = require_a_fit(&assembly, duration_ns, "the child's clock") {
@@ -467,6 +472,7 @@ impl Server {
         let mut driven = |child: &mut RunHandle| {
             let _ = drive(watch.as_ref(), &clocks, duration_ns, child);
         };
+        let Some(live) = self.live.as_mut() else { unreachable!("the Session was connected above") };
         let (entry, manifest) = match live.run.run_child(&spec, &profile, assembly, &mut driven) {
             Ok(result) => result,
             Err(error) => return run_error(error),
@@ -525,7 +531,7 @@ impl Server {
             Some(named) if explicit => named,
             named => without_feeds(&named.unwrap_or_else(|| default_profile(&dir.to_string_lossy()))),
         };
-        let mut assembly = match assemble(&profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), None) {
+        let mut assembly = match self.assemble(&profile, inputs, None) {
             Ok(assembly) => assembly,
             Err(message) => return fail(ErrorKind::Refused, message),
         };

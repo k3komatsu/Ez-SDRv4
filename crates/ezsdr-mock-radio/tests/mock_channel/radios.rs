@@ -599,19 +599,19 @@ fn gain_stage(db: f64, deg: f64) -> serde_json::Value {
 }
 
 fn recorder(tag: &str) -> serde_json::Value {
-    json!({ "model": "test.recorder", "log": tag })
+    json!({ "model": "test.recorder", "hash": "test", "log": tag })
 }
 
 fn add_stage(c: f64) -> serde_json::Value {
-    json!({ "model": "test.add", "c": c })
+    json!({ "model": "test.add", "hash": "test", "c": c })
 }
 
 fn bad_stage(tag: &str, at: usize, what: &str, call: usize, memory: usize) -> serde_json::Value {
-    json!({ "model": "test.bad", "log": tag, "at": at, "what": what, "call": call, "memory": memory })
+    json!({ "model": "test.bad", "hash": "test", "log": tag, "at": at, "what": what, "call": call, "memory": memory })
 }
 
 fn model_stage(model: &str) -> serde_json::Value {
-    json!({ "model": model })
+    json!({ "model": model, "hash": "test" })
 }
 
 /// An `ideal` loopback of the radio `radio` with these transmit and receive chains on its channel 0.

@@ -168,5 +168,88 @@ class ExampleServer(unittest.TestCase):
         self.assertIn("NX-3", reason["reason"])
 
 
+POLYNOMIAL = {"model": "lab.memory_polynomial", "hash": "lab.memory_polynomial 1", "coefficients": [[[1, 0]], [[0, 0]], [[-0.4, 0]]]}
+
+
+class StageModels(unittest.TestCase):
+    """A stage model the profile names (EA-7, EA-10d): the example server compiles in ``lab.*`` stages, the shipped one none. The profile's ``sim.radios`` is the tests' to write."""
+
+    def setUp(self) -> None:
+        ezsdr._client.find_server()
+        self.server = example_server()
+        self.runs = tempfile.mkdtemp(prefix="ezsdr-python-")
+        with ezsdr.connect(runs_dir=self.runs, rx={0: [0]}) as sdr:
+            self.base = copy.deepcopy(sdr.profile)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.runs, ignore_errors=True)
+
+    def stage_profile(self, stage: dict) -> dict:
+        profile = copy.deepcopy(self.base)
+        profile["environment"]["sim.radios"] = {"radio": {"tx": {"0": {"stages": [stage]}}}}
+        return profile
+
+    def amplitude(self, profile: dict, server: Any) -> float:
+        with ezsdr.connect(profile, server=server, runs_dir=self.runs, rx={0: [0]}, tx={0: [0]}) as sdr:
+            sdr.tx.repeat(TONE)
+            sdr.sleep(0.006)  # the repeat is out (EA-17)
+            y = sdr.rx.capture(4000)
+        return float(np.median(np.abs(y[1000:])))  # the first samples are the radio's head (KL-47)
+
+    def ended(self, profile: dict, server: Any = None) -> ezsdr.RunEnded:
+        with self.assertRaises(ezsdr.RunEnded) as raised:
+            ezsdr.connect(profile, server=server, runs_dir=self.runs, rx={0: [0]}, tx={0: [0]})
+        return raised.exception
+
+    def test_a_stage_model_runs_on_the_example_server(self) -> None:
+        # 0.5 - 0.4 * 0.5 * 0.5^2 = 0.45: the amplitude of the burst is 0.9 of what a Session without the stage hears.
+        plain = self.amplitude(self.base, self.server)
+        self.assertGreater(plain, 0.1)
+        self.assertAlmostEqual(self.amplitude(self.stage_profile(POLYNOMIAL), self.server) / plain, 0.9, delta=1e-3)
+
+    def test_run_ended_guidance_for_a_stage_on_the_shipped_server(self) -> None:
+        name = "sim.radios.radio.tx.0.stages[0]"
+        ended = self.ended(self.stage_profile(POLYNOMIAL))
+        self.assertEqual(ended.termination["stage"], "validate")
+        self.assertIn(f"CH-13: {name}: model lab.memory_polynomial is not in this server (see the server's --list-stages)", ended.termination["reason"])
+        self.assertIn("EZSDR_SERVER", str(ended))
+        self.assertIn(ezsdr.session.STAGE_HINT, str(ended))
+        # The example server compiles the model in, under another hash: the same note.
+        ended = self.ended(self.stage_profile({**POLYNOMIAL, "hash": "lab.memory_polynomial 0"}), self.server)
+        self.assertEqual(ended.termination["stage"], "validate")
+        # (the server's reason carries the violation in Debug form: its quotes are escaped)
+        self.assertIn(f"CH-13: {name}: model lab.memory_polynomial has hash", ended.termination["reason"])
+        self.assertIn("lab.memory_polynomial 0", ended.termination["reason"])
+        self.assertIn("(see the server's --list-stages)", ended.termination["reason"])
+        self.assertIn(ezsdr.session.STAGE_HINT, str(ended))
+        # No hash: the stage is refused with its own sentence and no note (there is no `--list-stages` in it).
+        ended = self.ended(self.stage_profile({k: v for k, v in POLYNOMIAL.items() if k != "hash"}), self.server)
+        self.assertEqual(ended.termination["stage"], "validate")
+        self.assertIn(f"CH-13: {name}: hash is required for model lab.memory_polynomial", ended.termination["reason"])
+        self.assertNotIn(ezsdr.session.STAGE_HINT, str(ended))
+        # A parameter the stage refuses ends the Session at prepare, with the stage's own sentence and no note.
+        ended = self.ended(self.stage_profile({**POLYNOMIAL, "coefficients": []}), self.server)
+        self.assertEqual(ended.termination["stage"], "prepare")
+        self.assertIn("MR-44: sim.radios.radio.tx.0.stages[0] (lab.memory_polynomial): coefficients must be", ended.termination["reason"])
+        self.assertNotIn(ezsdr.session.STAGE_HINT, str(ended))
+
+    def test_a_top_level_run_of_an_unknown_stage_returns_a_failed_manifest(self) -> None:
+        # KL-24: `run` does not raise and adds no note to a Run's reason; the Manifest says what happened.
+        profile = self.stage_profile(POLYNOMIAL)
+        feed = profile["bindings"]["rec"].pop("feed")  # a Spec Run declares the feed in `outputs[]` (SB-22g)
+        spec = {
+            "version": 1,
+            "requirements": {"vocabularies": [{"id": "radio", "major": 2}, {"id": "sink", "major": 1}]},
+            "resources": {"radio": {"kind": "radio.device", "requires": {"radio.rx.c0.stream": {"kind": "eq", "value": 0}}}},
+            "outputs": [{"id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 1000}, "feed": feed}],
+        }
+        result = ezsdr.run(spec, profile, runs_dir=self.runs, duration=0.01)
+        reason = result.termination
+        self.assertEqual(reason["kind"], "failed", result.manifest["termination"])
+        self.assertIn("--list-stages", reason["reason"])
+        self.assertNotIn(ezsdr.session.STAGE_HINT, reason["reason"])
+        self.assertEqual(reason["stage"], "validate")
+
+
 if __name__ == "__main__":
     unittest.main()

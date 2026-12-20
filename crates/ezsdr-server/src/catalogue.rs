@@ -11,6 +11,7 @@ use ezsdr_kernel::module_api::{Authority, Executor, Factories, Link, ModuleRef, 
 use ezsdr_kernel::policy::EventKindRegistry;
 use ezsdr_kernel::spec::{Ident, Scalar, Value};
 use ezsdr_kernel::time::ClockRegistry;
+use ezsdr_sim::stage::StageImpl;
 
 use crate::protocol::DirectionNames;
 
@@ -73,13 +74,13 @@ fn bundle_refusal(count: usize, error: &ezsdr_radio_uhd::DeviceError) -> String 
 }
 
 /// The registries with every Vocabulary and Module of the catalogue (EA-7).
-fn registries() -> Result<(ModuleRegistry, AdmissionCheckRegistry, EventKindRegistry), String> {
+fn registries(table: Vec<StageImpl>) -> Result<(ModuleRegistry, AdmissionCheckRegistry, EventKindRegistry), String> {
     let mut registry = ModuleRegistry::new();
     let mut checks = AdmissionCheckRegistry::new();
     let mut kinds = EventKindRegistry::with_kernel_kinds();
     let fail = |what: &str, error: &dyn std::fmt::Display| format!("EA-7: cannot register {what}: {error}");
     ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).map_err(|e| fail("radio", &e))?;
-    ezsdr_sim::register(&mut registry, &mut checks, &mut kinds).map_err(|e| fail("sim", &e))?;
+    ezsdr_sim::register_with_stages(&mut registry, &mut checks, &mut kinds, table).map_err(|e| fail("sim", &e))?;
     ezsdr_sink::register(&mut registry, &mut checks, &mut kinds).map_err(|e| fail("sink", &e))?;
     let roles = [
         (ezsdr_sim_engine::descriptor(), Factories { authority: true, ..Factories::default() }),
@@ -151,7 +152,10 @@ pub fn channel_counts(profile: &BindingProfile) -> Result<BTreeMap<String, (u32,
 /// a binding of `ezsdr.radio.uhd` its devices from `open_device` (UHD's when `None`), found
 /// first with `find_device` (UHD's when `open_device` is `None`; none when a test embedding
 /// gives an opener only) when the binding lists more than one device (EA-7). The refusal is a
-/// message naming the binding. Every capture Sink of the Run gets a clone of `store`, the Session's capture memory (HD-8, HD-17); a Run built with none refuses
+/// message naming the binding. `stages` are the stage implementations `sim.radios` may name
+/// besides the built-ins: one table of built-ins plus `stages` goes to the `sim.radios` check
+/// and to every MockRadio; a table `ezsdr_sim::stage::table` refuses (a control character in an id or hash, a hash of `-`,
+/// or a repeated id, a built-in's included) is refused as `EA-7: <its refusal>` (CH-13, MR-44). Every capture Sink of the Run gets a clone of `store`, the Session's capture memory (HD-8, HD-17); a Run built with none refuses
 /// in-memory requests (HD-14a).
 pub fn assemble(
     profile_doc: &serde_json::Value,
@@ -160,10 +164,12 @@ pub fn assemble(
     open_device: Option<&OpenDevice>,
     find_device: Option<&FindDevice>,
     store: Option<&ezsdr_sink_capture::CaptureStore>,
+    stages: Vec<StageImpl>,
 ) -> Result<Assembly, String> {
     let profile = BindingProfile::from_json(profile_doc).map_err(|error| error.to_string())?;
     channel_tables(&profile)?;
-    let (registry, checks, kinds) = registries()?;
+    let table = ezsdr_sim::stage::table(&stages).map_err(|error| format!("EA-7: {error}"))?;
+    let (registry, checks, kinds) = registries(table)?;
     let clocks = Arc::new(ClockRegistry::new());
     let authority_binding = profile.bindings.get(&profile.authority).ok_or_else(|| format!("EA-7: the authority {} is not bound", profile.authority))?;
     if ![AUTHORITY, UHD].contains(&authority_binding.module.id.as_str()) {
@@ -191,7 +197,7 @@ pub fn assemble(
         match binding.module.id.as_str() {
             RADIO => {
                 let radio = ezsdr_mock_radio::MockRadio::from_binding(binding).map_err(|e| built(&e))?;
-                providers.insert(name.clone(), Box::new(radio.with_medium(medium.clone())));
+                providers.insert(name.clone(), Box::new(radio.with_stages(stages.clone()).with_medium(medium.clone())));
             }
             SINK => {
                 let mut sink = ezsdr_sink_capture::CaptureSink::from_binding(binding).map_err(|e| built(&e))?;
