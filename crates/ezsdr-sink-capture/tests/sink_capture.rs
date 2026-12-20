@@ -646,6 +646,91 @@ fn hd_10_capture_of_n_samples_across_jittered_blocks() {
     assert_eq!(artifacts[0].continuity[0].valid[0][0].len, 5_000);
 }
 
+/// Two clocks of one stream placed by estimate (TM-13d), as a Provider leaves them after a restart it did not count: X' (1 000 root ticks per sample, origin 5 970 000) ended at root
+/// 6 000 000, so 30 samples long, and Y' (the same ratio) from 7 000 000. The root's own clocks are the Rig's.
+fn estimated_pair(env: &Environment) -> (ClockDomainId, ClockDomainId) {
+    let estimate = ezsdr_kernel::time::ClockEstimate { uncertainty_ticks: Some(1), drift_uncertainty_ppb: None };
+    let stream = ResourceId::parse("dev/est").expect("stream id");
+    let first = env.clocks.declare_sample_clock(stream.clone(), env.root, Rational::new(1_000, 1).expect("ratio")).expect("X' declaration");
+    let x = env.clocks.register_estimated_sample_clock(&first, 5_970_000, estimate).expect("X' registration");
+    env.clocks.end(x, TimePoint::new(env.root, 6_000_000)).expect("X' end");
+    let second = env.clocks.declare_sample_clock(stream, env.root, Rational::new(1_000, 1).expect("ratio")).expect("Y' declaration");
+    let y = env.clocks.register_estimated_sample_clock(&second, 7_000_000, estimate).expect("Y' registration");
+    (x, y)
+}
+
+/// A gap as (start sample, length, lost, cause), its start read on `clock`.
+fn gap_row(gap: &ezsdr_kernel::stream::Gap, clock: ClockDomainId) -> (i64, u64, Option<u64>, ezsdr_kernel::stream::GapCause) {
+    (gap.start.ticks_in(clock).expect("the map's clock"), gap.len, gap.lost, gap.cause)
+}
+
+#[test]
+fn hd_10_a_capture_across_an_uncounted_restart_has_two_maps() {
+    let restart = BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED;
+    let cause = ezsdr_kernel::stream::GapCause::OverflowRestart {};
+    // (a) X' [0, 30), then Y' [0, 30) after a restart that counted nothing (`lost` absent).
+    let mut rig = Rig::new("uncounted-restart", sample_count(60));
+    let (x, y) = estimated_pair(&rig.env);
+    let first = ramp_block(&mut rig.pool, x, 0, 0.0, 30, BlockFlags::NONE, None);
+    rig.link.publish(first);
+    rig.step().expect("X' block");
+    let second = ramp_block(&mut rig.pool, y, 0, 30.0, 30, restart, None);
+    rig.link.publish(second);
+    rig.step().expect("Y' block");
+    let artifacts = rig.stop(StopMode::Orderly);
+    assert_eq!(artifacts.len(), 1, "(a) one capture");
+    let maps = &artifacts[0].continuity;
+    assert_eq!(maps.len(), 2, "(a) two maps");
+    assert_eq!((maps[0].domain, maps[0].first.ticks_in(x).unwrap(), maps[0].end.ticks_in(x).unwrap(), maps[0].gaps.len()), (x, 0, 30, 0), "(a) map 0 is X' [0, 30), no gap");
+    assert_eq!((maps[1].domain, maps[1].first.ticks_in(y).unwrap(), maps[1].end.ticks_in(y).unwrap()), (y, 0, 30), "(a) map 1 is Y' [0, 30)");
+    let rows: Vec<_> = maps[1].gaps.iter().map(|gap| gap_row(gap, y)).collect();
+    assert_eq!(rows, vec![(0, 0, None, cause)], "(a) the restart is a gap of length 0, lost unknown");
+    // (b) The link evicts the restart block while Y' [30, 60) arrives: both maps count the one drop (SC-30c) and nothing claims a `lost`.
+    let mut rig = Rig::with_link("uncounted-restart-evicted", sample_count(60), BackPressure::DropOldest, 1);
+    let (x, y) = estimated_pair(&rig.env);
+    let first = ramp_block(&mut rig.pool, x, 0, 0.0, 30, BlockFlags::NONE, None);
+    rig.link.publish(first);
+    rig.step().expect("X' block");
+    let restarted = ramp_block(&mut rig.pool, y, 0, 30.0, 30, restart, None);
+    assert_eq!(rig.link.publish(restarted), PublishOutcome::Accepted, "(b) premise: the restart block is queued");
+    let later = ramp_block(&mut rig.pool, y, 30, 60.0, 30, BlockFlags::NONE, None);
+    assert_eq!(rig.link.publish(later), PublishOutcome::DroppedOldest, "(b) premise: it is evicted");
+    rig.step().expect("Y' block");
+    let artifacts = rig.stop(StopMode::Orderly);
+    let maps = &artifacts[0].continuity;
+    assert_eq!(maps.len(), 2, "(b) two maps");
+    for (index, map) in maps.iter().enumerate() {
+        assert!(map.gaps.iter().all(|gap| gap.lost.is_none()), "(b) map {index}: no gap states a count: {:?}", map.gaps);
+        assert_eq!(map.gaps.iter().map(|gap| gap.link_dropped).sum::<u32>(), 1, "(b) map {index} counts the drop: {:?}", map.gaps);
+    }
+}
+
+#[test]
+fn hd_10_a_capture_at_between_spans_starts_at_the_new_origin() {
+    let restart = BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED;
+    let cause = ezsdr_kernel::stream::GapCause::OverflowRestart {};
+    // `at` is root 6 500 000: after X' ended (6 000 000) and before Y' begins (7 000 000).
+    for (case, first, lost, expect) in [("(a) the restart's first block", 0_i64, None, (0, 0, None)), ("(b) after a discarded block", 10, Some(10), (0, 10, Some(10)))] {
+        let mut rig = Rig::new("capture-between-spans", BTreeMap::new());
+        let (x, y) = estimated_pair(&rig.env);
+        rig.env.actions.push(request(Value::from(30), Some(AbsoluteDeadline::new(TimePoint::new(rig.env.root, 6_500_000)))));
+        let before = ramp_block(&mut rig.pool, x, 0, 0.0, 30, BlockFlags::NONE, None);
+        rig.link.publish(before);
+        rig.step().expect("X' block");
+        let after = ramp_block(&mut rig.pool, y, first, 30.0, 30, restart, lost);
+        rig.link.publish(after);
+        rig.step().expect("Y' block");
+        let artifacts = rig.stop(StopMode::Orderly);
+        assert_eq!(artifacts.len(), 1, "{case}: one capture");
+        let maps = &artifacts[0].continuity;
+        assert_eq!(maps.len(), 1, "{case}: one map, none of X': {maps:?}");
+        assert_eq!(maps[0].domain, y, "{case}: on Y'");
+        assert_eq!((maps[0].first.ticks_in(y).unwrap(), maps[0].end.ticks_in(y).unwrap()), (0, first + 30), "{case}: from Y' sample 0");
+        let rows: Vec<_> = maps[0].gaps.iter().map(|gap| gap_row(gap, y)).collect();
+        assert_eq!(rows, vec![(expect.0, expect.1, expect.2, cause)], "{case}");
+    }
+}
+
 #[test]
 fn hd_10_a_capture_spans_a_gap_and_a_clock_change() {
     let mut rig = Rig::new("gap-clock", sample_count(12));

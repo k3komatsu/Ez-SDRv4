@@ -884,6 +884,92 @@ fn tm_13f_a_drop_after_the_last_block_is_counted_but_not_in_the_continuity() {
     assert_eq!(records[0].ended_at, Some(TimePoint::new(records[0].root, ORIGIN + 60)), "ended at the stop, at the end of the last consumed block");
 }
 
+// ---- T11: a port clock copies its input's estimate ----
+
+fn clock_with_estimate(origin: i64, num: u64, estimate: Option<Json>) -> Json {
+    let mut op = clock(origin, num);
+    if let Some(estimate) = estimate {
+        op["estimate"] = estimate;
+    }
+    op
+}
+
+#[test]
+fn tm_13f_a_port_clock_copies_its_input_estimate() {
+    let _guard = guard();
+    let c_origin = ORIGIN + 2_000;
+    let steps = || {
+        vec![
+            vec![
+                clock_with_estimate(ORIGIN, 3, Some(json!({ "uncertainty_ticks": 7 }))),
+                block(0, 10),
+                json!({ "op": "end", "at": ORIGIN + 30 }),
+                clock_with_estimate(ORIGIN + 1_000, 3, Some(json!({}))),
+                block(0, 10),
+            ],
+            vec![json!({ "op": "end", "at": ORIGIN + 1_030 }), clock_with_estimate(c_origin, 3, None), block(0, 10)],
+        ]
+    };
+    let want_estimates = vec![Some(ezsdr_kernel::time::ClockEstimate { uncertainty_ticks: Some(7), drift_uncertainty_ppb: None }), Some(ezsdr_kernel::time::ClockEstimate::default()), None];
+    for producer in ["gate", "decimator"] {
+        let (manifest, _) = go(steps(), producer, vec![], ("block", 64));
+        let records = port_records(&manifest, "prod");
+        assert_eq!(records.len(), 3, "{producer}: three input clocks, three port clocks: {records:?}");
+        let estimates: Vec<_> = records.iter().map(|r| r.estimate).collect();
+        assert_eq!(estimates, want_estimates, "{producer}: a port record copies its input's estimate");
+        let origins: Vec<i64> = records.iter().map(|r| ticks(r.origin)).collect();
+        assert_eq!(origins, vec![ORIGIN, ORIGIN + 1_000, c_origin], "{producer}: the origin is still the input's");
+        // Premise: B's record is already written when prod reads A's block, so taking the last record would copy B's `{}` instead.
+        let src = port_records(&manifest, "src");
+        assert_eq!(src.len(), 3, "{producer}: source clocks: {src:?}");
+        assert_eq!(src[1].estimate, Some(ezsdr_kernel::time::ClockEstimate::default()), "{producer}: B's record carries `{{}}`");
+        let position = |domain| manifest.clocks.sample_clocks.iter().position(|r| r.domain == domain).expect("record in the Manifest");
+        assert!(position(src[1].domain) < position(records[0].domain), "{producer}: B's record precedes prod's record for A: {:?}", manifest.clocks.sample_clocks);
+    }
+}
+
+// ---- T12(b): a port clock downstream of a restart tells the same loss as the restart's own first block ----
+
+#[test]
+fn sc_13_a_port_clock_downstream_of_a_restart_tells_the_same_loss() {
+    let _guard = guard();
+    let u = || Some(json!({ "uncertainty_ticks": 7 }));
+    let restart = ["gap", "restarted"];
+    // A two-step script: A (8-sample blocks, 3 root ticks per sample) publishes [0, 8) and [8, 16); the next step ends A at its end and registers B, which publishes `after`.
+    let script = |estimate: Option<Json>, after: Json| {
+        vec![vec![clock_with_estimate(ORIGIN, 3, estimate.clone()), block(0, 8), block(8, 8)], vec![json!({ "op": "end", "at": ORIGIN + 48 }), clock_with_estimate(ORIGIN + 1_000, 3, estimate), after]]
+    };
+    // What the tap saw of B's first block, as (flags, lost): the last header.
+    let last = |tap: &[Tapped]| tap.last().map(|t| (t.header.flags, t.header.lost));
+    for (case, after, producer, params, want) in [
+        ("(i) B starts at its origin: gate", block_with(0, 8, &restart, None), "gate", vec![], (G | R, None)),
+        ("(i) B starts at its origin: decimator", block_with(0, 8, &restart, None), "decimator", vec![(stream_clock::params::FACTOR, json!(4))], (G | R, None)),
+        ("(ii) B starts 12 samples after its origin: gate", block_with(12, 8, &restart, Some(12)), "gate", vec![], (G | R, Some(12))),
+        ("(ii) B starts 12 samples after its origin: decimator", block_with(12, 8, &restart, Some(12)), "decimator", vec![(stream_clock::params::FACTOR, json!(4))], (G | R, Some(3))),
+    ] {
+        let mut seen = Vec::new();
+        for estimate in [u(), None] {
+            let (_, tap) = go(script(estimate.clone(), after.clone()), producer, params.clone(), ("block", 64));
+            assert_eq!(tap.len(), 3, "{case} {estimate:?}: A's two blocks and B's first: {:?}", heads(&tap));
+            assert_eq!(last(&tap), Some(want), "{case} {estimate:?}: B's first block");
+            seen.push(heads(&tap));
+        }
+        assert_eq!(seen[0], seen[1], "{case}: the estimate and its plain twin publish the same headers");
+    }
+    // (iii) A gate closed over A's samples with a `RESTARTED` input pending, then B's first five samples closed: the loss persists across the change.
+    let mut seen = Vec::new();
+    for estimate in [u(), None] {
+        let steps = vec![
+            vec![clock_with_estimate(ORIGIN, 3, estimate.clone()), block_with(0, 3, &restart, None)],
+            vec![json!({ "op": "end", "at": ORIGIN + 9 }), clock_with_estimate(ORIGIN + 1_000, 3, estimate.clone()), block(0, 10)],
+        ];
+        let (_, tap) = go(steps, "gate", closed(0, 5), ("block", 64));
+        assert_eq!(heads(&tap), vec![(5, 5, G | R, Some(5))], "(iii) {estimate:?}");
+        seen.push(heads(&tap));
+    }
+    assert_eq!(seen[0], seen[1], "(iii): the same headers as the plain twin");
+}
+
 // ---- T7b: a MockRadio receive stream stopped and restarted under a decimator ----
 
 /// The Provider's receive clock records of `radio`, in order.

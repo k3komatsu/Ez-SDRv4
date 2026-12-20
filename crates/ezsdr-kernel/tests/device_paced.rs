@@ -1213,6 +1213,46 @@ fn kc_15_a_component_clock_does_not_move_t0() {
     assert_eq!(t0, 8);
 }
 
+/// T0 of a Simulation Run armed at 7 with a lead of 1: `radio/rx` 50/1 and `radio/timed` 1000/3 are declared only; `radio/tx` 64/1, when named, is registered at arm, by estimate or plainly.
+/// Also the tx record, for the premise that a registered clock is what moves T0.
+fn t0_with_tx(tx: Option<Option<ezsdr_kernel::time::ClockEstimate>>) -> (i64, Option<ezsdr_kernel::time::SampleClockRecord>, ClockDomainId) {
+    let clocks = Arc::new(ClockRegistry::new());
+    let (authority, root) = SimAuthority::new(&clocks, mref("ezsdr.test.provider"), Pacing::FreeRunning);
+    authority.manual().advance_to(TimePoint::new(root, 7)).unwrap();
+    let mut double = SteppedProvider::new("p", TestProvider::new("radio", 2), &Probe::new()).declaring("radio/rx", 50, 1).declaring("radio/timed", 1000, 3);
+    match tx {
+        Some(Some(estimate)) => double = double.declaring("radio/tx", 64, 1).registering_estimated_at_arm("radio/tx", estimate),
+        Some(None) => double = double.declaring("radio/tx", 64, 1).registering_at_arm("radio/tx"),
+        None => {}
+    }
+    let assembly = provider(assembly_with(Box::new(authority), clocks.clone()), "radio", double);
+    let mut profile = profile_one();
+    profile["environment"] = serde_json::json!({ "ezsdr.time": { "class": "simulation", "start_lead_ns": 1 } });
+    let run = start_spec_run(&spec_one(), &profile, assembly).unwrap();
+    running(&run);
+    let t0 = run.start_instant().unwrap().ticks_in(run.now().domain()).unwrap();
+    let _ = manifest_of(run);
+    let record = clocks.sample_clock_records().into_iter().find(|record| record.stream().is_some_and(|stream| stream == &ezsdr_kernel::id::ResourceId::parse("radio/tx").unwrap()));
+    (t0, record, root)
+}
+
+#[test]
+fn kc_15_an_estimated_stream_clock_counts_in_t0_s_lattice() {
+    // lcm(50, 64, 1 000) = 8 000, and the first multiple of it at or after 7 + 1 is 8 000; without the transmit clock lcm(50, 1 000) = 1 000.
+    let estimate = ezsdr_kernel::time::ClockEstimate::default();
+    let (estimated, record, root) = t0_with_tx(Some(Some(estimate)));
+    let record = record.expect("the estimated transmit clock is registered");
+    assert_eq!(record.estimate, Some(estimate), "premise: the record carries the estimate");
+    assert_eq!(record.root, root, "premise: the transmit clock hangs on the primary root");
+    let (plain, plain_record, _) = t0_with_tx(Some(None));
+    assert_eq!(plain_record.expect("the plain transmit clock is registered").estimate, None, "premise: the twin is not an estimate");
+    let (without, none, _) = t0_with_tx(None);
+    assert!(none.is_none(), "premise: no transmit clock");
+    assert_eq!(without, 1_000, "premise: the transmit clock is what moves T0");
+    assert_eq!(plain, 8_000, "the plain twin");
+    assert_eq!(estimated, 8_000, "T0 lies on the lattice of an estimated clock too (KC-15)");
+}
+
 #[test]
 fn kc_15_an_overflow_of_l_or_of_t0_fails_arm() {
     // The exit review's KC-15 clause: an overflow of L or of T0 is `Failed { arm }`

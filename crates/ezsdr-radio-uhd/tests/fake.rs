@@ -14958,6 +14958,7 @@ fn rehearsal_hw_bundle_a_map_on_another_clock_is_not_the_streams_first_block() {
         origin: TimePoint::new(root, 1_000),
         ended_at: None,
         nominal_rate: Rational::new(1_000_000, 1).unwrap(),
+        estimate: None,
     };
     let map = |domain| ContinuityMap { domain, channels: 1, valid: vec![Vec::new()], gaps: Vec::new(), channel_gaps: Vec::new(), first: TimePoint::new(domain, 3), end: TimePoint::new(domain, 10) };
     assert_eq!(common::bundle::first_block_root_ticks(&clock, &map(own)), Some(1_000 + 3 * 200), "a map on the stream's clock gives its first sample's root tick");

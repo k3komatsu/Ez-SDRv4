@@ -19,7 +19,7 @@ use ezsdr_kernel::policy::EventKindRegistry;
 use ezsdr_kernel::run::StopCause;
 use ezsdr_kernel::spec::{Coercion, Ident, Key, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockRef, ContinuityMap, DataLink, DataLinkDecl, DropCarry, PublishOutcome};
-use ezsdr_kernel::time::{ClockDomain, EpochRef, ManualTimeAuthority, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimeError, TimePoint};
+use ezsdr_kernel::time::{ClockDomain, ClockEstimate, EpochRef, ManualTimeAuthority, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimeError, TimePoint};
 
 use super::doubles::{
     FailAt, TestExecutor, TestLimitsCheck, TestProvider, id, mref, ns, test_executor_descriptor, test_link_descriptor, test_link_module_descriptor, test_provider_descriptor, test_sink_descriptor,
@@ -321,6 +321,10 @@ pub struct SteppedProvider {
     pub wakeups: Vec<i64>,
     pub declare: Vec<(String, u64, u64)>,
     pub register_at_arm: Vec<String>,
+    /// The streams registered at `arm` by estimate (TM-13d), with their estimate.
+    pub register_estimated_at_arm: Vec<(String, ClockEstimate)>,
+    /// The streams registered at `start(T0)`, at origin `T0 + delta`, by estimate or plainly.
+    pub register_at_start: Vec<(String, i64, Option<ClockEstimate>)>,
     pub emit: Option<(EventKind, Severity, i64)>,
     /// The node below the instance's root the `emit` event comes from; `None` is the root
     /// itself (RS-32's "any node below the root", RM-38's stream node).
@@ -434,6 +438,8 @@ impl SteppedProvider {
             wakeups: Vec::new(),
             declare: Vec::new(),
             register_at_arm: Vec::new(),
+            register_estimated_at_arm: Vec::new(),
+            register_at_start: Vec::new(),
             emit: None,
             emit_node: None,
             emit_domain: None,
@@ -570,6 +576,24 @@ impl SteppedProvider {
         self
     }
 
+    /// Registers the named declared clock at `arm` as an estimate (TM-13d), as `registering_at_arm` registers a plain one.
+    pub fn registering_estimated_at_arm(mut self, stream: &str, estimate: ClockEstimate) -> SteppedProvider {
+        self.register_estimated_at_arm.push((stream.to_owned(), estimate));
+        self
+    }
+
+    /// Registers the named declared clock at `start(T0)`, by estimate, with its origin `delta` primary-root ticks after T0.
+    pub fn registering_estimated_at_start(mut self, stream: &str, delta: i64, estimate: ClockEstimate) -> SteppedProvider {
+        self.register_at_start.push((stream.to_owned(), delta, Some(estimate)));
+        self
+    }
+
+    /// `registering_estimated_at_start`, plainly: the twin of an estimated clock.
+    pub fn registering_at_start(mut self, stream: &str, delta: i64) -> SteppedProvider {
+        self.register_at_start.push((stream.to_owned(), delta, None));
+        self
+    }
+
     /// Makes the clocks registered at `arm` begin `ticks` primary-root ticks later.
     pub fn with_arm_origin_after(mut self, ticks: i64) -> SteppedProvider {
         self.arm_origin_after = ticks;
@@ -679,6 +703,16 @@ impl SteppedProvider {
         self.probe.record(format!("{}:{}", self.name, event.as_ref()));
     }
 
+    /// The declared clocks of `stream`; an error when it declared none.
+    fn handles_of(&self, stream: &str) -> Result<Vec<&SampleClockHandle>, ModuleError> {
+        let stream_id = ResourceId::parse(stream).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
+        let handles: Vec<_> = self.handles.iter().filter(|h| h.stream() == Some(&stream_id)).collect();
+        if handles.is_empty() {
+            return Err(ModuleError::rejected(format!("test: no declared clock for {stream}")));
+        }
+        Ok(handles)
+    }
+
     fn schedule_noop(&self, ticks: i64) -> Result<(), ModuleError> {
         let time = self.time.as_ref().ok_or_else(|| ModuleError::rejected("test: no time handle"))?;
         time.schedule(TimePoint::new(time.primary_root(), ticks), Box::new(|_| {})).map(|_| ()).map_err(|e| ModuleError::rejected(format!("test: {e}")))
@@ -744,6 +778,8 @@ impl SteppedProvider {
                     let t = at.time_point;
                     self.record(format!("burst_at:{}", t.ticks_in(t.domain()).unwrap()));
                     self.record(format!("burst_untimed:{untimed}"));
+                    // `burst_domain:<name>:<domain>`, outside the `<name>:` lines exact sequences read (as `id:` and `waveform:` are).
+                    self.probe.record(format!("burst_domain:{}:{}", self.name, t.domain()));
                     self.record(format!("burst_requested:{}", requested_at.is_some()));
                     let found = self.inputs.as_ref().and_then(|inputs| waveform.bytes(carried.as_ref(), &**inputs)).map_or_else(|| "missing".to_owned(), |bytes| bytes.len().to_string());
                     self.record(format!("burst_input:{found}"));
@@ -830,14 +866,16 @@ impl Provider for SteppedProvider {
             return Err(ModuleError::rejected("test: no clock registry"));
         };
         let origin = time.now(time.primary_root()).and_then(|t| t.ticks_in(time.primary_root())).map_err(|e| ModuleError::rejected(format!("test: {e}")))? + self.arm_origin_after;
-        for stream in &self.register_at_arm {
-            let stream_id = ResourceId::parse(stream).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
-            let handles: Vec<_> = self.handles.iter().filter(|h| h.stream() == Some(&stream_id)).collect();
-            if handles.is_empty() {
-                return Err(ModuleError::rejected(format!("test: no declared clock for {stream}")));
-            }
+        let plain = self.register_at_arm.iter().map(|stream| (stream, None));
+        let estimated = self.register_estimated_at_arm.iter().map(|(stream, estimate)| (stream, Some(*estimate)));
+        for (stream, estimate) in plain.chain(estimated) {
+            let handles = self.handles_of(stream)?;
             for handle in handles {
-                clocks.register_sample_clock(handle, origin).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
+                match estimate {
+                    None => clocks.register_sample_clock(handle, origin),
+                    Some(estimate) => clocks.register_estimated_sample_clock(handle, origin, estimate),
+                }
+                .map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
             }
         }
         Ok(())
@@ -846,6 +884,18 @@ impl Provider for SteppedProvider {
     fn start(&mut self, at: Option<TimePoint>) -> Result<(), ModuleError> {
         self.record(format!("start:{}", at.map(|t| t.ticks_in(t.domain()).unwrap().to_string()).unwrap_or_else(|| "none".to_owned())));
         self.inner.fail_if(FailAt::Start)?;
+        if let (Some(t0), Some(clocks), Some(time)) = (at, &self.clocks, &self.time) {
+            let t0 = t0.ticks_in(time.primary_root()).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
+            for (stream, delta, estimate) in &self.register_at_start {
+                for handle in self.handles_of(stream)? {
+                    match estimate {
+                        None => clocks.register_sample_clock(handle, t0 + delta),
+                        Some(estimate) => clocks.register_estimated_sample_clock(handle, t0 + delta, *estimate),
+                    }
+                    .map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
+                }
+            }
+        }
         for ticks in self.wakeups.clone() {
             self.schedule_noop(ticks)?;
         }
@@ -1046,6 +1096,8 @@ pub struct RecordingSink {
     /// registered makes the span's conversion fail, as an artifact with no span
     /// does.
     pub clock_spans: Option<ClockSpans>,
+    /// The artifacts `stop` returns when set (and `clock_spans` is not): one per entry, each with one `ContinuityMap` per `(declared index, first, end)`, in that clock's domain.
+    pub clock_maps: Option<Vec<Vec<(usize, i64, i64)>>>,
     /// The registry `prepare` saw, for `clock_spans`' SampleClock lookup.
     pub clocks: Option<Arc<ezsdr_kernel::time::ClockRegistry>>,
     actions: Option<Arc<dyn ActionReceiver>>,
@@ -1081,6 +1133,7 @@ impl RecordingSink {
             view_checks: false,
             step_gate: None,
             clock_spans: None,
+            clock_maps: None,
             clocks: None,
             actions: None,
             booker: None,
@@ -1148,6 +1201,12 @@ impl RecordingSink {
     /// the span's conversion fail, as an artifact with no span does.
     pub fn returning_clock_spans(mut self, artifacts: &[(usize, &[(i64, i64)])]) -> RecordingSink {
         self.clock_spans = Some(artifacts.iter().map(|(clock, spans)| (*clock, spans.to_vec())).collect());
+        self
+    }
+
+    /// Sets the artifacts `stop` returns: per artifact, its maps as `(index of the declared SampleClock, first, end)`; one artifact may span several clocks (KC-42, TM-13b).
+    pub fn returning_clock_maps(mut self, artifacts: &[&[(usize, i64, i64)]]) -> RecordingSink {
+        self.clock_maps = Some(artifacts.iter().map(|maps| maps.to_vec()).collect());
         self
     }
 
@@ -1251,21 +1310,17 @@ impl Sink for RecordingSink {
         // KC-42: one artifact per group, each with one `ContinuityMap` per span in
         // its own domain; a group with no span is an artifact with no map.
         let declared = self.clocks.as_ref().map(|clocks| clocks.declared_sample_clocks()).unwrap_or_default();
-        let groups: Vec<(ClockDomainId, Vec<(i64, i64)>)> = match &self.clock_spans {
-            Some(groups) => groups
-                .iter()
-                .map(|(clock, spans)| {
-                    let domain = declared.get(*clock).map_or(primary, |handle| handle.id());
-                    (domain, spans.clone())
-                })
-                .collect(),
-            None if self.spans.is_empty() => vec![(primary, Vec::new())],
-            None => self.spans.iter().map(|span| (primary, vec![*span])).collect(),
+        let domain_of = |clock: usize| declared.get(clock).map_or(primary, |handle| handle.id());
+        let groups: Vec<Vec<(ClockDomainId, i64, i64)>> = match (&self.clock_spans, &self.clock_maps) {
+            (Some(groups), _) => groups.iter().map(|(clock, spans)| spans.iter().map(|(first, end)| (domain_of(*clock), *first, *end)).collect()).collect(),
+            (None, Some(artifacts)) => artifacts.iter().map(|maps| maps.iter().map(|(clock, first, end)| (domain_of(*clock), *first, *end)).collect()).collect(),
+            (None, None) if self.spans.is_empty() => vec![Vec::new()],
+            (None, None) => self.spans.iter().map(|(first, end)| vec![(primary, *first, *end)]).collect(),
         };
         Ok(groups
             .into_iter()
             .enumerate()
-            .map(|(index, (domain, spans))| {
+            .map(|(index, maps)| {
                 let artifact_id = format!("{}_{}", self.name, index);
                 ArtifactRef {
                     id: id(&artifact_id),
@@ -1275,9 +1330,9 @@ impl Sink for RecordingSink {
                     size_bytes: 0,
                     partial: mode == StopMode::Abort,
                     marks: Vec::new(),
-                    continuity: spans
+                    continuity: maps
                         .into_iter()
-                        .map(|(first, end)| ContinuityMap {
+                        .map(|(domain, first, end)| ContinuityMap {
                             domain,
                             channels: 1,
                             valid: vec![vec![]],

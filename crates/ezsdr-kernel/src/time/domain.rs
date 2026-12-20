@@ -3,8 +3,10 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::RwLock;
 
+use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 
 use super::{Duration, ExactConversion, Rational, Rescaled, TimeError, TimePoint};
@@ -131,6 +133,48 @@ impl SampleClockOwner {
     }
 }
 
+/// How far a SampleClock's instants may lie from its device's: a record carries it exactly when the clock's instants are an estimate rather than its device's own count; a Provider writes a bound only when it holds at every start on the clock, and an absent bound is unknown (TM-13d).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClockEstimate {
+    /// In root ticks, how far the true instant of a start's sample lies from its instant on the clock (TM-13d).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertainty_ticks: Option<u64>,
+    /// How much that distance grows for a later sample, in parts per 10^9 of `d`, the distance on the clock from the start's sample, rounded up (TM-13d).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift_uncertainty_ppb: Option<u64>,
+}
+
+// A derived Deserialize also reads a JSON array as the struct (serde_derive's visit_seq): accept only an object, and refuse unknown and duplicate fields.
+impl<'de> Deserialize<'de> for ClockEstimate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        const FIELDS: &[&str] = &["uncertainty_ticks", "drift_uncertainty_ppb"];
+        struct Fields;
+        impl<'de> de::Visitor<'de> for Fields {
+            type Value = ClockEstimate;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an object of uncertainty_ticks and drift_uncertainty_ppb (TM-13d)")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<ClockEstimate, A::Error> {
+                let (mut ticks, mut drift) = (None, None);
+                while let Some(key) = map.next_key::<String>()? {
+                    let (name, slot) = match key.as_str() {
+                        "uncertainty_ticks" => (FIELDS[0], &mut ticks),
+                        "drift_uncertainty_ppb" => (FIELDS[1], &mut drift),
+                        _ => return Err(de::Error::unknown_field(&key, FIELDS)),
+                    };
+                    if slot.is_some() {
+                        return Err(de::Error::duplicate_field(name));
+                    }
+                    *slot = Some(map.next_value::<Option<u64>>()?);
+                }
+                Ok(ClockEstimate { uncertainty_ticks: ticks.flatten(), drift_uncertainty_ppb: drift.flatten() })
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
+
 /// One SampleClock as the Manifest records it, one per clock, in order, per owner (TM-13d).
 ///
 /// The JSON names exactly one owner: `stream` (a [`ResourceId`]) or `port` (a `{ component, port }`
@@ -147,12 +191,14 @@ pub struct SampleClockRecord {
     pub root: ClockDomainId,
     /// Root ticks per sample (TM-13a).
     pub root_ticks_per_tick: Rational,
-    /// The root tick of sample zero (TM-13b, TM-13e).
+    /// The root tick of sample zero (TM-13b, TM-13e); an estimate when `estimate` is present (TM-13d).
     pub origin: TimePoint,
-    /// The root tick at which the clock stopped: on a rate change (TM-13c) or, for a port clock, when its input's clock changed or ended or its component stopped (TM-13f).
+    /// The root tick at which the clock stopped: on a rate change (TM-13c), or where its Provider ended it to restart the stream (RM-25) or after a loss (SC-13), or, for a port clock, when its input's clock changed or ended or its component stopped (TM-13f).
     pub ended_at: Option<TimePoint>,
     /// Samples per second, derived by TM-10.
     pub nominal_rate: Rational,
+    /// Present exactly when the clock's instants are an estimate (TM-13b, TM-13d, TM-13f).
+    pub estimate: Option<ClockEstimate>,
 }
 
 impl SampleClockRecord {
@@ -176,8 +222,23 @@ mod wire {
     #[derive(Serialize, Deserialize, schemars::JsonSchema)]
     #[serde(untagged)]
     pub(super) enum SampleClockRecord {
-        Stream(StreamWire),
-        Port(PortWire),
+        Stream(#[serde(deserialize_with = "object_only")] StreamWire),
+        Port(#[serde(deserialize_with = "object_only")] PortWire),
+    }
+
+    // A derived Deserialize also reads a JSON array as the struct (serde_derive's visit_seq), which the schema refuses: accept only an object, delegating to the derive so unknown and duplicate keys stay refused.
+    fn object_only<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
+        struct Object<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Object<T> {
+            type Value = T;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an object (TM-13d)")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_map(Object(std::marker::PhantomData))
     }
 
     /// A record owned by a stream (TM-13a).
@@ -193,12 +254,15 @@ mod wire {
         root: ClockDomainId,
         /// Root ticks per sample (TM-13a).
         root_ticks_per_tick: Rational,
-        /// The root tick of sample zero (TM-13b, TM-13e).
+        /// The root tick of sample zero (TM-13b, TM-13e); an estimate when `estimate` is present (TM-13d).
         origin: TimePoint,
-        /// The root tick at which the clock stopped, on a rate change (TM-13c).
+        /// The root tick at which the clock stopped: on a rate change (TM-13c), or where its Provider ended it to restart the stream (RM-25) or after a loss (SC-13).
         ended_at: Option<TimePoint>,
         /// Samples per second, derived by TM-10.
         nominal_rate: Rational,
+        /// Present exactly when the clock's instants are an estimate (TM-13b, TM-13d, TM-13f).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        estimate: Option<ClockEstimate>,
     }
 
     /// A record owned by a component's out port (TM-13a).
@@ -214,20 +278,23 @@ mod wire {
         root: ClockDomainId,
         /// Root ticks per sample (TM-13a).
         root_ticks_per_tick: Rational,
-        /// The root tick of sample zero (TM-13b, TM-13e).
+        /// The root tick of sample zero, its input clock's origin (TM-13f); an estimate when `estimate` is present (TM-13d).
         origin: TimePoint,
         /// The root tick at which the clock stopped: when its input's clock changed or ended or its component stopped (TM-13f).
         ended_at: Option<TimePoint>,
         /// Samples per second, derived by TM-10.
         nominal_rate: Rational,
+        /// Present exactly when the clock's instants are an estimate (TM-13b, TM-13d, TM-13f).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        estimate: Option<ClockEstimate>,
     }
 
     impl From<super::SampleClockRecord> for SampleClockRecord {
         fn from(r: super::SampleClockRecord) -> Self {
-            let super::SampleClockRecord { owner, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate } = r;
+            let super::SampleClockRecord { owner, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate } = r;
             match owner {
-                super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }),
-                super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }),
+                super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),
+                super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),
             }
         }
     }
@@ -235,11 +302,11 @@ mod wire {
     impl From<SampleClockRecord> for super::SampleClockRecord {
         fn from(w: SampleClockRecord) -> Self {
             match w {
-                SampleClockRecord::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }) => {
-                    Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }
+                SampleClockRecord::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }) => {
+                    Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }
                 }
-                SampleClockRecord::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }) => {
-                    Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }
+                SampleClockRecord::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }) => {
+                    Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }
                 }
             }
         }
@@ -471,6 +538,15 @@ impl ClockRegistry {
     /// Registers a declared SampleClock once its origin is known, and records it for
     /// the Manifest. `origin` is a root tick (TM-13b, TM-13d, TM-13e).
     pub fn register_sample_clock(&self, handle: &SampleClockHandle, origin: i64) -> Result<ClockDomainId, TimeError> {
+        self.register_record(handle, origin, None)
+    }
+
+    /// Registers a declared SampleClock whose instants are an estimate, recording `estimate` with its origin (TM-13a, TM-13d).
+    pub fn register_estimated_sample_clock(&self, handle: &SampleClockHandle, origin: i64, estimate: ClockEstimate) -> Result<ClockDomainId, TimeError> {
+        self.register_record(handle, origin, Some(estimate))
+    }
+
+    fn register_record(&self, handle: &SampleClockHandle, origin: i64, estimate: Option<ClockEstimate>) -> Result<ClockDomainId, TimeError> {
         self.register(ClockDomain::derived(handle.id, handle.root, handle.root_ticks_per_tick, origin))?;
         let nominal_rate = self.nominal_rate(handle.id)?;
         let mut inner = self.write();
@@ -483,9 +559,17 @@ impl ClockRegistry {
             origin: TimePoint::new(handle.root, origin),
             ended_at: None,
             nominal_rate,
+            estimate,
         });
         inner.record_positions.insert(handle.id, position);
         Ok(handle.id)
+    }
+
+    /// The record of one registered SampleClock, by its domain's id (TM-13d).
+    pub fn sample_clock_record(&self, id: ClockDomainId) -> Option<SampleClockRecord> {
+        let inner = self.read();
+        let position = *inner.record_positions.get(&id)?;
+        inner.records.get(position).cloned()
     }
 
     /// Every SampleClock the registry has seen, in registration order (TM-13d).

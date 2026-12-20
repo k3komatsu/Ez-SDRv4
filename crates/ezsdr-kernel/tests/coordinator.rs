@@ -632,6 +632,317 @@ fn kc_16_a_spec_time_resolves_on_the_target_stream() {
     assert!(!matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Arm, .. }));
 }
 
+/// The estimate the twin tests register by (TM-13d).
+fn estimate() -> ezsdr_kernel::time::ClockEstimate {
+    ezsdr_kernel::time::ClockEstimate { uncertainty_ticks: Some(7), drift_uncertainty_ppb: None }
+}
+
+/// The estimate a transmit twin registers by: no bound known, `{}` (TM-13d); admission must not depend on a bound.
+fn tx_estimate() -> ezsdr_kernel::time::ClockEstimate {
+    ezsdr_kernel::time::ClockEstimate::default()
+}
+
+/// The latest record of `stream`, found by its path.
+fn record_of(clocks: &ClockRegistry, stream: &str) -> ezsdr_kernel::time::SampleClockRecord {
+    let stream = ezsdr_kernel::id::ResourceId::parse(stream).unwrap();
+    clocks.sample_clock_records().into_iter().rev().find(|record| record.stream() == Some(&stream)).expect("the stream has a record")
+}
+
+/// A Spec Run whose `dev/tx` clock (50 root ticks per sample, registered at arm 5 000 after now, by estimate or plainly) a schedule entry at offset 1 000 targets: the lines the Provider
+/// recorded about what it was handed, the registry, the root and T0.
+fn estimated_schedule_run(estimate: Option<ezsdr_kernel::time::ClockEstimate>) -> (Vec<String>, Arc<ClockRegistry>, ClockDomainId, Option<i64>) {
+    let mut spec = spec_one();
+    let (bytes, reference) = input_ref();
+    add_schedule(&mut spec, "radio", 1_000, tx_template("radio/tx", &reference, "send_asap_and_flag"));
+    let probe = Probe::new();
+    let rig = rig(Pacing::FreeRunning);
+    let mut provider = SteppedProvider::new("p", TestProvider::new("dev", 2), &probe).declaring("dev/tx", 50, 1).with_arm_origin_after(5_000);
+    provider = match estimate {
+        Some(estimate) => provider.registering_estimated_at_arm("dev/tx", estimate),
+        None => provider.registering_at_arm("dev/tx"),
+    };
+    let (clocks, root) = (rig.clocks.clone(), rig.root);
+    let mut assembly = rig.assembly;
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
+    assembly.inputs.insert(reference.hash.clone(), bytes);
+    let mut run = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run");
+    let t0 = run.start_instant().map(|t| t.ticks_in(root).unwrap());
+    let _ = run.run_until_end(TimePoint::new(root, 100_000));
+    let _ = run.finish_checked();
+    let lines = probe.lines().into_iter().filter(|line| line.starts_with("p:action:TxBurst") || line.starts_with("p:burst_") || line.starts_with("burst_domain:")).collect();
+    (lines, clocks, root, t0)
+}
+
+#[test]
+fn kc_16_a_schedule_entry_on_an_estimated_clock_resolves_on_the_primary_root() {
+    // (a) The entry is 1 000 samples after T0 = 0, on a clock whose origin is 5 000: sample 900 of that clock, 50 000 root ticks after T0 (KC-16).
+    let (lines, clocks, root, t0) = estimated_schedule_run(Some(tx_estimate()));
+    let tx = record_of(&clocks, "dev/tx");
+    assert_eq!(t0, Some(0), "(a) premise: T0 is 0");
+    assert_eq!(tx.estimate, Some(tx_estimate()), "(a) premise: the clock is an estimate with no bound");
+    assert_eq!(tx.origin, TimePoint::new(root, 5_000), "(a) premise: the clock begins after T0");
+    let arrived: Vec<_> = lines.iter().filter(|line| line.starts_with("p:action:TxBurst:dev/tx@")).collect();
+    assert_eq!(arrived.len(), 1, "(a) one burst reaches the Provider: {lines:?}");
+    let until: i64 = arrived[0].rsplit('@').next().unwrap().parse().unwrap();
+    assert!(until < 50_000, "(a) a timed entry is dispatched at start, before its instant: {until}");
+    assert!(lines.contains(&format!("burst_domain:p:{}", tx.domain)), "(a) the burst's time is on the transmit clock: {lines:?}");
+    assert!(lines.contains(&"p:burst_at:900".to_owned()), "(a) sample 900 of the clock: {lines:?}");
+    assert!(lines.contains(&"p:burst_untimed:false".to_owned()) && lines.contains(&"p:burst_requested:false".to_owned()), "(a) {lines:?}");
+    let back = clocks.conversion(tx.domain, root).unwrap().try_exact(TimePoint::new(tx.domain, 900));
+    assert_eq!(back.map(|t| t.ticks_in(root).unwrap()).ok(), Some(50_000), "(a) the instant on the root is T0 + 1 000 * 50");
+    let (twin, ..) = estimated_schedule_run(None);
+    assert_eq!(lines, twin, "(a) the plain twin is handed the same");
+    // (b) A stop 1 000 samples after T0, with the clock registered at start 5 000 after T0: the Run ends at the root's 50 000, which is sample 900 of the clock.
+    for estimate in [Some(estimate()), None] {
+        let mut spec = spec_one();
+        add_schedule(&mut spec, "radio", 1_000, serde_json::json!({ "kind": "stop", "target": null }));
+        let rig = rig(Pacing::FreeRunning);
+        let (clocks, root) = (rig.clocks.clone(), rig.root);
+        let mut provider = SteppedProvider::new("p", TestProvider::new("dev", 2), &Probe::new()).declaring("dev/rx", 50, 1);
+        provider = match estimate {
+            Some(estimate) => provider.registering_estimated_at_start("dev/rx", 5_000, estimate),
+            None => provider.registering_at_start("dev/rx", 5_000),
+        };
+        let mut assembly = rig.assembly;
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
+        let mut run = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run");
+        let _ = run.run_until_end(TimePoint::new(root, 100_000));
+        let manifest = run.finish_checked();
+        let rx = record_of(&clocks, "dev/rx");
+        assert_eq!(rx.estimate, estimate, "(b) premise: {estimate:?}");
+        assert_eq!(rx.origin, TimePoint::new(root, 5_000), "(b) premise: the origin is T0 + 5 000");
+        let at = manifest.termination.at;
+        assert_eq!(at.map(|at| at.ticks_in(root).unwrap()), Some(50_000), "(b) {estimate:?}");
+        let sample = at.and_then(|at| clocks.conversion(root, rx.domain).ok()?.try_exact(at).ok()).map(|t| t.ticks_in(rx.domain).unwrap());
+        assert_eq!(sample, Some(900), "(b) {estimate:?}");
+    }
+}
+
+/// A Session on `radio`, whose Provider (lead 2 000 000) registers `radio/<stream>` (`ratio` root ticks per sample) at arm, 5 000 000 after now, by estimate or plainly.
+struct SessionRun {
+    run: ezsdr_kernel::coordinator::RunHandle,
+    clocks: Arc<ClockRegistry>,
+    root: ClockDomainId,
+    manual: Arc<ManualTimeAuthority>,
+    probe: Probe,
+}
+
+fn session_on_clock(stream: &str, ratio: u64, estimate: Option<ezsdr_kernel::time::ClockEstimate>, docs: Option<serde_json::Value>) -> SessionRun {
+    let probe = Probe::new();
+    let Rig { clocks, root, manual, mut assembly, .. } = rig(Pacing::FreeRunning);
+    let path = format!("radio/{stream}");
+    let mut provider = SteppedProvider::new("p", TestProvider::new("radio", 2).with_min_command_lead(Duration::new(ClockDomainId::HOST_MONOTONIC, 2_000_000)), &probe)
+        .declaring(&path, ratio, 1)
+        .with_arm_origin_after(5_000_000);
+    provider = match estimate {
+        Some(estimate) => provider.registering_estimated_at_arm(&path, estimate),
+        None => provider.registering_at_arm(&path),
+    };
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
+    assembly.registry = run_registry_classed();
+    let profile = match docs {
+        Some(profile) => {
+            assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe)));
+            assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+            profile
+        }
+        None => profile_one(),
+    };
+    let run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
+    SessionRun { run, clocks, root, manual, probe }
+}
+
+/// What an admitted verb was coerced to at `ezsdr.action.at`: `Ok(None)` for an `at` that was kept, `Err` for a refusal.
+fn admitted_at(outcome: &Outcome) -> Result<Option<i64>, String> {
+    match outcome {
+        Outcome::Admitted { coercions, .. } => Ok(coercions.iter().find(|c| c.key == Key::parse("ezsdr.action.at").unwrap()).map(|c| match &c.applied {
+            Value::Scalar(Scalar::Int(n)) => *n,
+            other => panic!("the coerced `at` is not an integer: {other:?}"),
+        })),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+fn verb(run: &mut ezsdr_kernel::coordinator::RunHandle, verb: &str, target: Target, at: Option<TimePoint>, bytes: Option<&[u8]>) -> Outcome {
+    let params = if verb == "capture" { BTreeMap::from([(Key::parse("test.capture").unwrap(), Value::from(true))]) } else { BTreeMap::new() };
+    run.submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse(verb).unwrap(), target, at, params }, bytes).unwrap().outcome
+}
+
+/// One `start_repeat` to a 64-root-tick transmit clock (origin 5 000 000) at `at`: what it was admitted as, and the lines the Provider recorded about the burst.
+fn burst_case(estimate: Option<ezsdr_kernel::time::ClockEstimate>, at: Option<i64>) -> (Result<Option<i64>, String>, Vec<String>, ClockDomainId) {
+    let mut s = session_on_clock("tx", 64, estimate, None);
+    let at = at.map(|ticks| TimePoint::new(s.root, ticks));
+    let outcome = verb(&mut s.run, "start_repeat", support::target("radio/tx"), at, Some(&[0u8; 80]));
+    let _ = s.run.finish_checked();
+    let lines = s
+        .probe
+        .lines()
+        .into_iter()
+        .filter(|line| line.starts_with("p:burst_at:") || line.starts_with("p:burst_untimed:") || line.starts_with("p:burst_requested:") || line.starts_with("burst_domain:"))
+        .collect();
+    let tx = record_of(&s.clocks, "radio/tx");
+    assert_eq!(tx.estimate, estimate, "premise: the transmit clock is recorded as registered");
+    (admitted_at(&outcome), lines, tx.domain)
+}
+
+#[test]
+fn kc_24_a_burst_with_and_without_at_lands_on_an_estimated_transmit_clock() {
+    // The clock begins at 5 000 000 and ticks every 64 root ticks; the lead is 2 000 000. A timed burst is never refused for being before now + lead (admission asks only the Module's
+    // RejectAtPlan, KC-24 step 7), nor for a negative index.
+    // (at, coerced `at`, index, untimed, requested)
+    type Case = (&'static str, Option<i64>, Option<i64>, i64, bool, bool);
+    let cases: [Case; 7] = [
+        ("(a) no at", None, Some(5_000_000), 0, true, false),
+        ("(b) on a tick", Some(5_000_640), None, 10, false, false),
+        ("(c) between ticks", Some(5_000_643), None, 11, false, true),
+        ("(d) before the origin", Some(4_999_936), None, -1, false, false),
+        ("(e) before now + lead, inexact", Some(1_999_999), None, -46_875, false, true),
+        ("(f) exactly now + lead", Some(2_000_000), None, -46_875, false, false),
+        ("(g) after now + lead, inexact", Some(2_000_001), None, -46_874, false, true),
+    ];
+    for (name, at, coerced, index, untimed, requested) in cases {
+        let mut seen = Vec::new();
+        for estimate in [Some(tx_estimate()), None] {
+            let (outcome, lines, tx) = burst_case(estimate, at);
+            let expect = vec![format!("p:burst_at:{index}"), format!("p:burst_untimed:{untimed}"), format!("p:burst_requested:{requested}")];
+            let mut got: Vec<String> = lines.iter().filter(|line| !line.starts_with("burst_domain:")).cloned().collect();
+            got.sort();
+            let mut want = expect.clone();
+            want.sort();
+            assert_eq!(outcome, Ok(coerced), "{name} {estimate:?}: admitted as");
+            assert_eq!(got, want, "{name} {estimate:?}: what the Provider was handed");
+            assert!(lines.contains(&format!("burst_domain:p:{tx}")), "{name} {estimate:?}: the burst is on the transmit clock {lines:?}");
+            seen.push(lines);
+        }
+        assert_eq!(seen[0], seen[1], "{name}: the estimate and its plain twin see the same lines");
+    }
+}
+
+/// A Session `radio/rx` clock (50 per sample, origin 5 000 000), ended at root 6 000 000 and replaced by a declared one registered at 7 000 000 (by estimate when `estimate` is `Some`).
+fn replace_rx(s: &SessionRun, estimate: Option<ezsdr_kernel::time::ClockEstimate>, origin: i64) -> ClockDomainId {
+    let rx = record_of(&s.clocks, "radio/rx");
+    s.clocks.end(rx.domain, TimePoint::new(s.root, 6_000_000)).expect("the clock ends");
+    let handle = s.clocks.declare_sample_clock(ezsdr_kernel::id::ResourceId::parse("radio/rx").unwrap(), s.root, Rational::new(50, 1).unwrap()).expect("a second clock of the stream");
+    match estimate {
+        Some(estimate) => s.clocks.register_estimated_sample_clock(&handle, origin, estimate),
+        None => s.clocks.register_sample_clock(&handle, origin),
+    }
+    .expect("registered")
+}
+
+#[test]
+fn rs_19_an_action_without_at_waits_for_the_latest_span_origin() {
+    for estimate in [Some(estimate()), None] {
+        let mut s = session_on_clock("rx", 50, estimate, None);
+        let before = verb(&mut s.run, "sweep", support::target("radio/rx"), None, None);
+        assert_eq!(admitted_at(&before), Ok(Some(5_000_000)), "{estimate:?}: while the first clock runs");
+        replace_rx(&s, estimate, 7_000_000);
+        assert_eq!(record_of(&s.clocks, "radio/rx").origin, TimePoint::new(s.root, 7_000_000), "{estimate:?}: premise: the latest record is the second");
+        let after = verb(&mut s.run, "sweep", support::target("radio/rx"), None, None);
+        assert_eq!(admitted_at(&after), Ok(Some(7_000_000)), "{estimate:?}: after the second clock is registered: max(now + lead, origin)");
+        let _ = s.run.finish_checked();
+    }
+}
+
+#[test]
+fn rs_19_a_restart_window_without_a_running_clock() {
+    for estimate in [Some(estimate()), None] {
+        let (_, mut profile) = output_docs();
+        profile["bindings"]["rec"]["feed"] = serde_json::json!({ "port": { "component": "radio", "port": "rx" }, "policy": "drop_oldest", "capacity": 4 });
+        let mut s = session_on_clock("rx", 50, estimate, Some(profile));
+        let first = verb(&mut s.run, "sweep", support::target("radio/rx"), None, None);
+        assert_eq!(admitted_at(&first), Ok(Some(5_000_000)), "{estimate:?} (1): the origin term is in force");
+        // The Provider ended the first clock and declared the next, which is not registered yet.
+        let rx = record_of(&s.clocks, "radio/rx");
+        s.clocks.end(rx.domain, TimePoint::new(s.root, 6_000_000)).expect("the clock ends");
+        s.clocks.declare_sample_clock(rx.stream().unwrap().clone(), s.root, Rational::new(50, 1).unwrap()).expect("a second clock of the stream");
+        s.manual.advance_to(TimePoint::new(s.root, 6_500_000)).unwrap();
+        let running = s.clocks.sample_clock_records().iter().filter(|r| r.stream() == rx.stream() && r.ended_at.is_none()).count();
+        assert_eq!(running, 0, "{estimate:?} premise: the registry holds no running clock of the stream");
+        let sweep = verb(&mut s.run, "sweep", support::target("radio/rx"), None, None);
+        assert_eq!(admitted_at(&sweep), Ok(Some(8_500_000)), "{estimate:?} (3): now + lead, with no origin term");
+        let capture = verb(&mut s.run, "capture", Target::Output { output: Ident::parse("rec").unwrap() }, None, None);
+        assert_eq!(admitted_at(&capture), Ok(Some(6_500_000)), "{estimate:?} (4): an Output's target is now");
+        let _ = s.run.finish_checked();
+        let lines = s.probe.lines();
+        assert!(lines.iter().any(|line| line == "rec:action:output rec"), "{estimate:?} (4): the capture reaches the Output: {lines:?}");
+        assert!(!lines.iter().any(|line| line.starts_with("p:action:UpdateParameter")), "{estimate:?} (4): and not the Provider: {lines:?}");
+    }
+}
+
+/// X: a `radio/rx` clock (50 per sample, origin 0, registered at arm, by estimate or plainly) the test ends at root 1 000; Y: the same stream's next clock, registered at 1 500. Their ids.
+fn end_x_register_y(clocks: &ClockRegistry, root: ClockDomainId, estimate: Option<ezsdr_kernel::time::ClockEstimate>) -> (ClockDomainId, ClockDomainId) {
+    let x = record_of(clocks, "radio/rx");
+    clocks.end(x.domain, TimePoint::new(root, 1_000)).expect("X ends");
+    let handle = clocks.declare_sample_clock(x.stream().unwrap().clone(), root, Rational::new(50, 1).unwrap()).expect("a second clock of the stream");
+    let y = match estimate {
+        Some(estimate) => clocks.register_estimated_sample_clock(&handle, 1_500, estimate),
+        None => clocks.register_sample_clock(&handle, 1_500),
+    }
+    .expect("Y registers");
+    (x.domain, y)
+}
+
+fn two_span_provider(probe: &Probe, estimate: Option<ezsdr_kernel::time::ClockEstimate>) -> SteppedProvider {
+    let provider = SteppedProvider::new("p", TestProvider::new("radio", 2), probe).declaring("radio/rx", 50, 1);
+    match estimate {
+        Some(estimate) => provider.registering_estimated_at_arm("radio/rx", estimate),
+        None => provider.registering_at_arm("radio/rx"),
+    }
+}
+
+#[test]
+fn rs_30_a_mark_in_a_later_span_marks_only_the_capture_that_holds_it() {
+    for estimate in [Some(estimate()), None] {
+        let (mut spec, profile) = output_docs();
+        spec["policies"] = serde_json::json!({ "failure": { "test.custom": "mark_artifact" } });
+        let probe = Probe::new();
+        let rig = rig(Pacing::FreeRunning);
+        let (clocks, root) = (rig.clocks.clone(), rig.root);
+        let mut assembly = rig.assembly;
+        let marks = vec![Emission::new("test.custom", ezsdr_kernel::event::Severity::Warning).at_time(1_000), Emission::new("test.custom", ezsdr_kernel::event::Severity::Warning).at_time(1_600)];
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(two_span_provider(&probe, estimate).with_wakeups(&[1_600]).emitting_sequence(1_600, marks)));
+        // Clock 0 is X, clock 1 is Y, in the order the registry declared them.
+        assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).returning_clock_maps(&[&[(0, 0, 20)], &[(0, 10, 20), (1, 0, 10)], &[(1, 0, 10)]])));
+        assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+        let mut run = start_spec_run(&spec, &profile, assembly).unwrap();
+        let (x, y) = end_x_register_y(&clocks, root, estimate);
+        assert_eq!((record_of(&clocks, "radio/rx").domain, clocks.sample_clock_record(x).map(|r| r.ended_at.is_some())), (y, Some(true)), "{estimate:?} premise: X ended, Y is the latest");
+        let _ = run.advance_to(TimePoint::new(root, 1_600));
+        let manifest = run.finish_checked();
+        let artifacts = &manifest.artifacts[&Ident::parse("rec").unwrap()];
+        assert_eq!(artifacts.len(), 3, "{estimate:?}: {artifacts:?}");
+        let marks_of = |index: usize| -> Vec<i64> {
+            let mut ticks: Vec<i64> = artifacts[index].marks.iter().map(|mark| mark.time.ticks_in(root).unwrap()).collect();
+            ticks.sort();
+            ticks
+        };
+        assert_eq!(marks_of(0), Vec::<i64>::new(), "{estimate:?} A: X's end is exclusive");
+        assert_eq!(marks_of(1), vec![1_000, 1_600], "{estimate:?} B: it holds both");
+        assert_eq!(marks_of(2), vec![1_600], "{estimate:?} C: Y only");
+    }
+}
+
+#[test]
+fn kc_29_advance_to_an_instant_of_a_span_clock() {
+    for estimate in [Some(estimate()), None] {
+        let probe = Probe::new();
+        let rig = rig(Pacing::FreeRunning);
+        let (clocks, root) = (rig.clocks.clone(), rig.root);
+        let mut assembly = rig.assembly;
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(two_span_provider(&probe, estimate)));
+        let mut run = start_spec_run(&spec_one(), &profile_one(), assembly).unwrap();
+        let (x, y) = end_x_register_y(&clocks, root, estimate);
+        let into_y = run.advance_to(TimePoint::new(y, 10));
+        assert!(matches!(into_y, Ok(())), "{estimate:?}: an instant of the second clock: {into_y:?}");
+        assert_eq!(run.now(), TimePoint::new(root, 2_000), "{estimate:?}: Y:10 is root 2 000");
+        let past_x = run.advance_to(TimePoint::new(x, 50));
+        assert!(matches!(past_x, Ok(())), "{estimate:?}: an instant of X beyond its end: {past_x:?}");
+        assert_eq!(run.now(), TimePoint::new(root, 2_500), "{estimate:?}: X:50 is root 2 500");
+        let _ = run.finish_checked();
+    }
+}
+
 /// A port owner naming `radio`'s out port `name` (TM-13a): the clock a component declares.
 fn radio_port(name: &str) -> ezsdr_kernel::contract::PortRef {
     ezsdr_kernel::contract::PortRef { component: Ident::parse("radio").unwrap(), port: Ident::parse(name).unwrap() }

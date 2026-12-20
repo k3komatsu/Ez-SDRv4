@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use ezsdr_kernel::id::{ClockDomainId, NodeId, ResourceId};
 use ezsdr_kernel::module_api::Pacing;
 use ezsdr_kernel::time::{
-    AbsoluteDeadline, ClockDomain, ClockRegistry, ClockRelation, Converted, Duration, EpochRef, ManualTimeAuthority, Rational, RelativeBudget, Rescaled, TimeAuthority, TimeError, TimePoint, Validity,
+    AbsoluteDeadline, ClockDomain, ClockEstimate, ClockRegistry, ClockRelation, Converted, Duration, EpochRef, ManualTimeAuthority, Rational, RelativeBudget, Rescaled, TimeAuthority, TimeError,
+    TimePoint, Validity,
 };
 
 const GHZ: u64 = 1_000_000_000;
@@ -758,6 +759,207 @@ fn tm_13d_a_provider_clock_record_serializes_as_before() {
     assert_eq!(section.sample_clocks, vec![record]);
 }
 
+#[test]
+fn tm_13d_an_estimated_clock_is_recorded_with_its_bounds() {
+    let reg = ClockRegistry::new();
+    let root = reg.allocate_id().unwrap();
+    reg.register(ClockDomain::root(root, rat(GHZ, 1), arbitrary("test.ghz"))).expect("root registers");
+    let u = ClockEstimate { uncertainty_ticks: Some(2_000_000), drift_uncertainty_ppb: None };
+    let p = ClockEstimate { uncertainty_ticks: Some(2_000_000), drift_uncertainty_ppb: Some(20_000) };
+    let rx = reg.declare_sample_clock(stream("radio/rx"), root, rat(50, 1)).expect("declared");
+    let tx = reg.declare_sample_clock(stream("radio/tx"), root, rat(50, 1)).expect("declared");
+    let plain = reg.declare_sample_clock(stream("radio/aux"), root, rat(50, 1)).expect("declared");
+    let gp = reg.declare_port_clock(port("g", "out"), root, rat(100, 1)).expect("declared");
+    let dp = reg.declare_port_clock(port("d", "out"), root, rat(200, 1)).expect("declared");
+    let rx_id = reg.register_estimated_sample_clock(&rx, 1_000, u).expect("rx registered");
+    let tx_id = reg.register_estimated_sample_clock(&tx, 0, ClockEstimate::default()).expect("tx registered");
+    let plain_id = reg.register_sample_clock(&plain, 0).expect("plain registered");
+    let gp_id = reg.register_estimated_sample_clock(&gp, 1_000, p).expect("port registered");
+    let dp_id = reg.register_sample_clock(&dp, 1_000).expect("port2 registered");
+
+    // (1) The estimate column, in registration order.
+    let records = reg.sample_clock_records();
+    let estimates: Vec<_> = records.iter().map(|r| r.estimate).collect();
+    assert_eq!(estimates, vec![Some(u), Some(ClockEstimate::default()), None, Some(p), None], "(1) estimate column");
+
+    // (2) JSON writes the bounds that are present, keeps `{}`, and leaves plain records without the key.
+    let json_of = |id| serde_json::to_string(&reg.sample_clock_record(id).expect("a record")).expect("serializes");
+    let (rx_json, tx_json, plain_json, gp_json, dp_json) = (json_of(rx_id), json_of(tx_id), json_of(plain_id), json_of(gp_id), json_of(dp_id));
+    assert!(rx_json.contains("\"estimate\":{\"uncertainty_ticks\":2000000}"), "(2) rx JSON: {rx_json}");
+    assert!(tx_json.contains("\"estimate\":{}"), "(2) tx JSON: {tx_json}");
+    assert!(gp_json.contains("\"estimate\":{\"uncertainty_ticks\":2000000,\"drift_uncertainty_ppb\":20000}"), "(2) port JSON: {gp_json}");
+    assert!(!plain_json.contains("\"estimate\""), "(2) plain JSON: {plain_json}");
+    assert!(!dp_json.contains("\"estimate\""), "(2) port2 JSON: {dp_json}");
+    for (name, id, text) in [("rx", rx_id, &rx_json), ("tx", tx_id, &tx_json), ("plain", plain_id, &plain_json), ("port", gp_id, &gp_json), ("port2", dp_id, &dp_json)] {
+        let back: ezsdr_kernel::time::SampleClockRecord = serde_json::from_str(text).unwrap_or_else(|e| panic!("(2) {name} decode: {e}"));
+        assert_eq!(Some(back), reg.sample_clock_record(id), "(2) {name} round trip");
+    }
+
+    // (3) Looking up a record by id finds each one, including a record that is not the last.
+    assert_eq!(records.len(), 5, "(3) record count");
+    assert_eq!(records.last().map(|r| r.domain), Some(dp_id), "(3) port2 is the last record, not rx");
+    for (body, id) in [("rx", rx_id), ("tx", tx_id), ("plain", plain_id), ("port", gp_id), ("port2", dp_id)] {
+        assert_eq!(reg.sample_clock_record(id), Some(reg.sample_clock_records().into_iter().find(|r| r.domain == id).expect("record")), "(3) {body} by id");
+    }
+    assert_eq!(reg.sample_clock_record(rx_id), records.first().cloned(), "(3) rx is the first record, not the last");
+    let declared_only = reg.declare_sample_clock(stream("radio/aux2"), root, rat(50, 1)).expect("declared");
+    assert_eq!(reg.sample_clock_record(declared_only.id()), None, "(3) a declaration without a registration has no record");
+    assert_eq!(reg.sample_clock_record(root), None, "(3) the root has no record");
+
+    // (4) Ending a clock keeps its estimate.
+    reg.end(rx_id, TimePoint::new(root, 9_000)).expect("ends once");
+    let ended = reg.sample_clock_record(rx_id).expect("a record");
+    assert_eq!(ended.estimate, Some(u), "(4) the estimate survives end");
+    assert_eq!(ended.ended_at, Some(TimePoint::new(root, 9_000)), "(4) ended_at");
+
+    // (5) A second registration of the same handle is refused and records nothing.
+    assert!(matches!(reg.register_estimated_sample_clock(&rx, 1_000, u), Err(TimeError::DuplicateDomain { id }) if id == rx_id), "(5) a duplicate registration is refused");
+    assert_eq!(reg.sample_clock_records().len(), 5, "(5) a refused registration adds no record");
+}
+
+#[test]
+fn tm_13d_an_estimate_s_shape_is_closed() {
+    use serde_json::{Value, json};
+    let (reg, root) = registry_with_device_root();
+    let stream_handle = reg.declare_sample_clock(stream("radio/rx/s0"), root, rat(10, 1)).expect("declared");
+    reg.register_sample_clock(&stream_handle, 1_000).expect("registered");
+    let stream_record = reg.sample_clock_record(stream_handle.id()).expect("a record");
+    let port_handle = reg.declare_port_clock(port("decim", "out"), root, rat(10, 1)).expect("declared");
+    reg.register_sample_clock(&port_handle, 1_000).expect("registered");
+    let port_record = reg.sample_clock_record(port_handle.id()).expect("a record");
+    let stream_json = serde_json::to_value(&stream_record).unwrap();
+    let port_json = serde_json::to_value(&port_record).unwrap();
+    let with_estimate = |base: &Value, estimate: Value| {
+        let mut doc = base.clone();
+        doc["estimate"] = estimate;
+        doc
+    };
+    let schema_text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/sample_clock_record.v1.json")).expect("a committed schema");
+    let schema: Value = serde_json::from_str(&schema_text).expect("a JSON schema");
+
+    let accepted: [(&str, Value, Option<ClockEstimate>, Option<Value>); 6] = [
+        ("empty object", json!({}), Some(ClockEstimate::default()), Some(json!({}))),
+        ("uncertainty only", json!({ "uncertainty_ticks": 5 }), Some(ClockEstimate { uncertainty_ticks: Some(5), drift_uncertainty_ppb: None }), Some(json!({ "uncertainty_ticks": 5 }))),
+        ("drift zero", json!({ "drift_uncertainty_ppb": 0 }), Some(ClockEstimate { uncertainty_ticks: None, drift_uncertainty_ppb: Some(0) }), Some(json!({ "drift_uncertainty_ppb": 0 }))),
+        (
+            "max uncertainty",
+            json!({ "uncertainty_ticks": u64::MAX }),
+            Some(ClockEstimate { uncertainty_ticks: Some(u64::MAX), drift_uncertainty_ppb: None }),
+            Some(json!({ "uncertainty_ticks": u64::MAX })),
+        ),
+        ("null estimate", Value::Null, None, None),
+        ("null field", json!({ "uncertainty_ticks": null }), Some(ClockEstimate::default()), Some(json!({}))),
+    ];
+    for (name, estimate, expected, written) in &accepted {
+        for (owner, base) in [("stream", &stream_json), ("port", &port_json)] {
+            let doc = with_estimate(base, estimate.clone());
+            let decoded = serde_json::from_value::<ezsdr_kernel::time::SampleClockRecord>(doc.clone());
+            let record = match decoded {
+                Ok(record) => record,
+                Err(error) => panic!("(accepted {name}, {owner}) decoder refused: {error}"),
+            };
+            assert_eq!(record.estimate, *expected, "(accepted {name}, {owner}) estimate");
+            assert!(schema_accepts(&schema, &schema, &doc), "(accepted {name}, {owner}) schema refused");
+            let back = serde_json::to_value(&record).unwrap();
+            match written {
+                Some(value) => assert_eq!(&back["estimate"], value, "(accepted {name}, {owner}) write-back"),
+                None => assert!(back.get("estimate").is_none(), "(accepted {name}, {owner}) write-back still has estimate: {back}"),
+            }
+        }
+    }
+
+    let refused: [(&str, Value); 10] = [
+        ("array empty", json!([])),
+        ("array one", json!([5])),
+        ("array two", json!([5, 20])),
+        ("array nulls", json!([null, null])),
+        ("unknown field", json!({ "uncertainty": 5 })),
+        ("negative", json!({ "uncertainty_ticks": -1 })),
+        ("fraction", json!({ "uncertainty_ticks": 1.5 })),
+        ("string", json!({ "uncertainty_ticks": "5" })),
+        ("too large", json!({ "uncertainty_ticks": 18_446_744_073_709_551_616.0f64 })),
+        ("non-object", json!(5)),
+    ];
+    for (name, estimate) in &refused {
+        for (owner, base) in [("stream", &stream_json), ("port", &port_json)] {
+            let doc = with_estimate(base, estimate.clone());
+            let decoded = serde_json::from_value::<ezsdr_kernel::time::SampleClockRecord>(doc.clone());
+            let schema_says = schema_accepts(&schema, &schema, &doc);
+            assert_eq!(decoded.is_ok(), schema_says, "(refused {name}, {owner}) decoder and schema disagree");
+            assert!(!decoded.is_ok(), "(refused {name}, {owner}) decoder accepted");
+            assert!(!schema_says, "(refused {name}, {owner}) schema accepted");
+        }
+    }
+
+    // The string path can carry duplicate keys and a literal 2^64; the decoder refuses both in a record and directly.
+    let with_raw = |base: &Value, raw: &str| {
+        let text = serde_json::to_string(base).unwrap();
+        format!("{},\"estimate\":{raw}}}", &text[..text.len() - 1])
+    };
+    for raw in [
+        r#"{"uncertainty_ticks":1,"uncertainty_ticks":2}"#,
+        r#"{"uncertainty_ticks":null,"uncertainty_ticks":1}"#,
+        r#"{"drift_uncertainty_ppb":1,"drift_uncertainty_ppb":2}"#,
+        r#"{"uncertainty_ticks":18446744073709551616}"#,
+    ] {
+        for (owner, base) in [("stream", &stream_json), ("port", &port_json)] {
+            let text = with_raw(base, raw);
+            assert!(serde_json::from_str::<ezsdr_kernel::time::SampleClockRecord>(&text).is_err(), "({owner}) record string accepted: {raw}");
+        }
+        assert!(serde_json::from_str::<ClockEstimate>(raw).is_err(), "direct ClockEstimate accepted: {raw}");
+    }
+    assert!(serde_json::from_str::<ClockEstimate>("[]").is_err(), "direct ClockEstimate accepted an array");
+    assert!(serde_json::from_str::<ClockEstimate>("[5,20]").is_err(), "direct ClockEstimate accepted an array");
+    assert_eq!(serde_json::from_str::<ClockEstimate>("{}").expect("direct empty object"), ClockEstimate::default());
+
+    // The committed schema's shape: a closed object with two optional nullable uint64 bounds (no maximum, no default).
+    let estimate_schema = &schema["$defs"]["ClockEstimate"];
+    assert_eq!(estimate_schema["type"], json!("object"), "ClockEstimate type");
+    assert_eq!(estimate_schema["additionalProperties"], json!(false), "ClockEstimate additionalProperties");
+    for field in ["uncertainty_ticks", "drift_uncertainty_ppb"] {
+        let prop = estimate_schema["properties"].get(field).unwrap_or_else(|| panic!("ClockEstimate.properties.{field} is missing"));
+        let types: Vec<&str> = prop["type"].as_array().expect("a type array").iter().map(|t| t.as_str().expect("a type name")).collect();
+        assert!(types.len() == 2 && types.contains(&"integer") && types.contains(&"null"), "ClockEstimate.{field} type: {types:?}");
+        assert_eq!(prop["format"], json!("uint64"), "ClockEstimate.{field} format");
+        assert_eq!(prop["minimum"], json!(0), "ClockEstimate.{field} minimum");
+        assert!(prop.get("maximum").is_none(), "ClockEstimate.{field} carries maximum");
+        assert!(prop.get("default").is_none(), "ClockEstimate.{field} carries default");
+        let required = estimate_schema.get("required").and_then(|r| r.as_array());
+        assert!(!required.is_some_and(|r| r.iter().any(|n| n.as_str() == Some(field))), "ClockEstimate.{field} is required");
+    }
+    for def in ["StreamClockRecord", "PortClockRecord"] {
+        let record = &schema["$defs"][def];
+        assert!(record["properties"].get("estimate").is_some(), "{def}.properties.estimate is missing");
+        let required = record.get("required").and_then(|r| r.as_array());
+        assert!(!required.is_some_and(|r| r.iter().any(|n| n.as_str() == Some("estimate"))), "{def}.estimate is required");
+    }
+}
+
+#[test]
+fn tm_13d_a_record_is_read_only_from_an_object() {
+    use serde_json::{Value, json};
+    let (reg, root) = registry_with_device_root();
+    let stream_handle = reg.declare_sample_clock(stream("radio/rx/s0"), root, rat(10, 1)).expect("declared");
+    reg.register_sample_clock(&stream_handle, 1_000).expect("registered");
+    let port_handle = reg.declare_port_clock(port("decim", "out"), root, rat(10, 1)).expect("declared");
+    reg.register_sample_clock(&port_handle, 1_000).expect("registered");
+    for (owner, handle, key) in [("stream", &stream_handle, "stream"), ("port", &port_handle, "port")] {
+        let record = reg.sample_clock_record(handle.id()).expect("a record");
+        let object = serde_json::to_value(&record).unwrap();
+        assert!(serde_json::from_value::<ezsdr_kernel::time::SampleClockRecord>(object.clone()).is_ok(), "({owner}) the object form is read");
+        // The fields in declaration order: a derived reader would take them as a sequence.
+        let order = [key, "domain", "root", "root_ticks_per_tick", "origin", "ended_at", "nominal_rate"];
+        let mut seven: Vec<Value> = order.iter().map(|k| object[*k].clone()).collect();
+        assert_eq!(seven.len(), 7);
+        let seven_text = serde_json::to_string(&seven).unwrap();
+        seven.push(json!({}));
+        let eight_text = serde_json::to_string(&seven).unwrap();
+        for (count, text) in [(7, seven_text), (8, eight_text)] {
+            assert!(serde_json::from_str::<ezsdr_kernel::time::SampleClockRecord>(&text).is_err(), "({owner}) a {count}-element array was read as a record");
+        }
+    }
+}
+
 fn port(component: &str, port: &str) -> ezsdr_kernel::contract::PortRef {
     ezsdr_kernel::contract::PortRef { component: ezsdr_kernel::spec::Ident::parse(component).unwrap(), port: ezsdr_kernel::spec::Ident::parse(port).unwrap() }
 }
@@ -798,6 +1000,19 @@ fn schema_accepts(schema: &serde_json::Value, root: &serde_json::Value, doc: &se
         };
         if !types.iter().any(|t| matches(t)) {
             return false;
+        }
+    }
+    if let Some(minimum) = object.get("minimum") {
+        let bound = minimum.as_number().expect("minimum is a number");
+        if let Some(value) = doc.as_number() {
+            let integer = |n: &serde_json::Number| n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from));
+            let too_small = match (integer(value), integer(bound)) {
+                (Some(value), Some(bound)) => value < bound,
+                _ => value.as_f64().expect("a JSON number is representable") < bound.as_f64().expect("a JSON number is representable"),
+            };
+            if too_small {
+                return false;
+            }
         }
     }
     if let Some(map) = doc.as_object() {

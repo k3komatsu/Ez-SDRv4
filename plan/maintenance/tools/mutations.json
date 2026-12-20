@@ -43322,8 +43322,8 @@
   "id": "PD2-10",
   "name": "TM-13c: a port record's wire form drops ended_at",
   "file": "crates/ezsdr-kernel/src/time/domain.rs",
-  "old": "SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate }),",
-  "new": "SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at: None, nominal_rate }),",
+  "old": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),",
+  "new": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at: None, nominal_rate, estimate }),",
   "crate": "ezsdr-kernel",
   "test_bin": "time_model",
   "filter": "tm_13c_a_port_clock_is_ended_like_a_stream_clock"
@@ -57305,5 +57305,417 @@
     "crate": "ezsdr-mock-radio",
     "test_bin": "mock_channel",
     "filter": "s1a_b5b_a_panic"
+  },
+  {
+    "id": "K1-1",
+    "name": "TM-13d: an estimated clock's registration drops its estimate",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "self.register_record(handle, origin, Some(estimate))",
+    "new": "self.register_record(handle, origin, None)",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimated_clock_is_recorded_with_its_bounds"
+  },
+  {
+    "id": "K1-2",
+    "name": "TM-13d: a stream record's wire form drops estimate",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),",
+    "new": "super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None }),",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimated_clock_is_recorded_with_its_bounds"
+  },
+  {
+    "id": "K1-3",
+    "name": "TM-13d: a port record's wire form drops estimate",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),",
+    "new": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None }),",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimated_clock_is_recorded_with_its_bounds"
+  },
+  {
+    "id": "K1-4",
+    "name": "TM-13d: an absent uncertainty_ticks is written as null",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    pub uncertainty_ticks: Option<u64>,",
+    "new": "    #[serde(default)]\n    pub uncertainty_ticks: Option<u64>,",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimate_s_shape_is_closed"
+  },
+  {
+    "id": "K1-5",
+    "name": "TM-13d: a stream record's absent estimate is written as null",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "        #[serde(default, skip_serializing_if = \"Option::is_none\")]\n        estimate: Option<ClockEstimate>,\n    }\n\n    /// A record owned by a component's out port (TM-13a).",
+    "new": "        #[serde(default)]\n        estimate: Option<ClockEstimate>,\n    }\n\n    /// A record owned by a component's out port (TM-13a).",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_a_provider_clock_record_serializes_as_before"
+  },
+  {
+    "id": "K1-5b",
+    "name": "TM-13d: a port record's absent estimate is written as null",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "        #[serde(default, skip_serializing_if = \"Option::is_none\")]\n        estimate: Option<ClockEstimate>,\n    }\n\n    impl From<super::SampleClockRecord> for SampleClockRecord {",
+    "new": "        #[serde(default)]\n        estimate: Option<ClockEstimate>,\n    }\n\n    impl From<super::SampleClockRecord> for SampleClockRecord {",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimated_clock_is_recorded_with_its_bounds"
+  },
+  {
+    "id": "K1-6",
+    "name": "TM-13d: ClockEstimate ignores an unknown field",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "_ => return Err(de::Error::unknown_field(&key, FIELDS)),",
+    "new": "_ => { map.next_value::<de::IgnoredAny>()?; continue; }",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimate_s_shape_is_closed"
+  },
+  {
+    "id": "K1-6b",
+    "name": "TM-13d: ClockEstimate accepts a duplicate field",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "if slot.is_some() {",
+    "new": "if false && slot.is_some() {",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimate_s_shape_is_closed"
+  },
+  {
+    "id": "K1-6c",
+    "name": "TM-13d: ClockEstimate accepts an array as an empty object",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "deserializer.deserialize_map(Fields)",
+    "new": "deserializer.deserialize_any(Fields)",
+    "old2": "fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<ClockEstimate, A::Error> {",
+    "new2": "fn visit_seq<S: de::SeqAccess<'de>>(self, _: S) -> Result<ClockEstimate, S::Error> { Ok(ClockEstimate::default()) }\n            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<ClockEstimate, A::Error> {",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimate_s_shape_is_closed"
+  },
+  {
+    "id": "K1-7",
+    "name": "TM-13d: sample_clock_record returns the last record",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "let inner = self.read();\n        let position = *inner.record_positions.get(&id)?;\n        inner.records.get(position).cloned()",
+    "new": "self.read().records.last().cloned()",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimated_clock_is_recorded_with_its_bounds"
+  },
+  {
+    "id": "K1-7b",
+    "name": "TM-13d: a port clock follows the last record rather than its input's",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "let inner = self.read();\n        let position = *inner.record_positions.get(&id)?;\n        inner.records.get(position).cloned()",
+    "new": "self.read().records.last().cloned()",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "stream_clock",
+    "filter": "tm_13f_a_port_clock_copies_its_input_estimate"
+  },
+  {
+    "id": "K1-8",
+    "name": "TM-13f: a port clock does not copy its input's estimate",
+    "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+    "old": "Some(estimate) => self.clocks.register_estimated_sample_clock(&handle, origin, estimate),",
+    "new": "Some(_) => self.clocks.register_sample_clock(&handle, origin),",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "stream_clock",
+    "filter": "tm_13f_a_port_clock_copies_its_input_estimate"
+  },
+  {
+    "id": "K1-9",
+    "name": "TM-13d: a stream record loses estimate on decode",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }",
+    "new": "Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None }",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimate_s_shape_is_closed"
+  },
+  {
+    "id": "K1-9b",
+    "name": "TM-13d: a port record loses estimate on decode",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }",
+    "new": "Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None }",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_an_estimate_s_shape_is_closed"
+  },
+  {
+    "id": "K2-1",
+    "name": "KC-15: T0's lattice leaves out a clock registered by estimate",
+    "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+    "old": "if clock.root() != self.shared.primary || clock.stream().is_none() {",
+    "new": "if clock.root() != self.shared.primary || clock.stream().is_none() || self.shared.ctx.clocks.sample_clock_record(clock.id()).is_some_and(|r| r.estimate.is_some()) {",
+    "crate": "ezsdr-kernel",
+    "test_bin": "device_paced",
+    "filter": "kc_15_an_estimated_stream_clock_counts_in_t0_s_lattice"
+  },
+  {
+    "id": "K2-2",
+    "name": "KC-24 step 7: running_clock skips a clock registered by estimate",
+    "file": "crates/ezsdr-kernel/src/coordinator/state.rs",
+    "old": "record.stream() == Some(stream) && record.ended_at.is_none()",
+    "new": "record.stream() == Some(stream) && record.ended_at.is_none() && record.estimate.is_none()",
+    "crate": "ezsdr-kernel",
+    "test_bin": "coordinator",
+    "filter": "kc_24_a_burst_with_and_without_at_lands_on_an_estimated_transmit_clock"
+  },
+  {
+    "id": "K2-2b",
+    "name": "RS-19: running_clock skips a clock registered by estimate (no `at` waits for its origin)",
+    "file": "crates/ezsdr-kernel/src/coordinator/state.rs",
+    "old": "record.stream() == Some(stream) && record.ended_at.is_none()",
+    "new": "record.stream() == Some(stream) && record.ended_at.is_none() && record.estimate.is_none()",
+    "crate": "ezsdr-kernel",
+    "test_bin": "coordinator",
+    "filter": "rs_19_an_action_without_at_waits_for_the_latest_span_origin"
+  },
+  {
+    "id": "K2-3",
+    "name": "KC-16: an offset on a stream clock counts from its own origin, not T0",
+    "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+    "old": "let Some(instant) = (t0 as i128).checked_add(rounded)",
+    "new": "let Some(instant) = (self.shared.ctx.clocks.sample_clock_record(clock.id()).map_or(t0, |r| r.origin.ticks_in(r.root).unwrap_or(t0)) as i128).checked_add(rounded)",
+    "crate": "ezsdr-kernel",
+    "test_bin": "coordinator",
+    "filter": "kc_16_a_schedule_entry_on_an_estimated_clock_resolves_on_the_primary_root"
+  },
+  {
+    "id": "K2-4",
+    "name": "RS-19: a Provider target with no running clock is refused",
+    "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+    "old": "        ticks = ticks.max(origin);\n    }\n    Ok(TimePoint::new(shared.primary, ticks))",
+    "new": "        ticks = ticks.max(origin);\n    } else {\n        return Err(violation(\"ezsdr.time\", \"no running clock\"));\n    }\n    Ok(TimePoint::new(shared.primary, ticks))",
+    "crate": "ezsdr-kernel",
+    "test_bin": "coordinator",
+    "filter": "rs_19_a_restart_window_without_a_running_clock"
+  },
+  {
+    "id": "K2-5",
+    "name": "RS-19: an action on a target that is no Provider's stream is refused",
+    "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+    "old": "    let Ok((Some(stream), Inst::Provider(index), _)) = resolve_target(shared, target) else {\n        return Ok(now);",
+    "new": "    let Ok((Some(stream), Inst::Provider(index), _)) = resolve_target(shared, target) else {\n        return Err(violation(\"ezsdr.time\", \"no target clock\"));",
+    "crate": "ezsdr-kernel",
+    "test_bin": "coordinator",
+    "filter": "rs_19_a_restart_window_without_a_running_clock"
+  },
+  {
+    "id": "K2-6",
+    "name": "KC-42: a mark at the instant a span ends lands in it",
+    "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+    "old": "at.try_cmp(*end).is_ok_and(|o| o.is_lt())",
+    "new": "at.try_cmp(*end).is_ok_and(|o| o.is_le())",
+    "crate": "ezsdr-kernel",
+    "test_bin": "coordinator",
+    "filter": "rs_30_a_mark_in_a_later_span_marks_only_the_capture_that_holds_it"
+  },
+  {
+    "id": "K2-7",
+    "name": "KC-29: a conversion from an ended clock is refused",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "if a.root_id() != b.root_id() {",
+    "new": "if a.root_id() != b.root_id() || a.ended_at.is_some() {",
+    "crate": "ezsdr-kernel",
+    "test_bin": "coordinator",
+    "filter": "kc_29_advance_to_an_instant_of_a_span_clock"
+  },
+  {
+    "id": "K2-8",
+    "name": "SC-31: a restart gap loses its OverflowRestart cause",
+    "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+    "old": "        GapCause::OverflowRestart {}",
+    "new": "        GapCause::Unknown {}",
+    "crate": "ezsdr-sink-capture",
+    "test_bin": "sink_capture",
+    "filter": "hd_10_a_capture_across_an_uncounted_restart_has_two_maps"
+  },
+  {
+    "id": "K2-9",
+    "name": "SC-13: a first-block gap with no lost states 0",
+    "file": "crates/ezsdr-kernel/src/stream/continuity.rs",
+    "old": "(None, None) => None,",
+    "new": "(None, None) => Some(0),",
+    "crate": "ezsdr-sink-capture",
+    "test_bin": "sink_capture",
+    "filter": "hd_10_a_capture_across_an_uncounted_restart_has_two_maps"
+  },
+  {
+    "id": "K2-10",
+    "name": "HD-10: a capture's lower bound is clamped to 0",
+    "file": "crates/ezsdr-sink-capture/src/lib.rs",
+    "old": "first.saturating_sub(lower)",
+    "new": "first.saturating_sub(lower.max(0))",
+    "crate": "ezsdr-sink-capture",
+    "test_bin": "sink_capture",
+    "filter": "hd_10_a_capture_at_between_spans_starts_at_the_new_origin"
+  },
+  {
+    "id": "K2-11",
+    "name": "NX-11: an instant's origin term is dropped from the order",
+    "file": "crates/ezsdr-exec-native/src/instant.rs",
+    "old": ".and_then(|v| v.checked_add(o.checked_mul(d)?))",
+    "new": ".and_then(|v| v.checked_add(o.checked_mul(d)?).map(|_| v))",
+    "crate": "ezsdr-exec-native",
+    "test_bin": "timers",
+    "filter": "nx_12_a_timer_and_an_update_on_a_span_clock_are_due_by_their_root_instants"
+  },
+  {
+    "id": "K2-12",
+    "name": "SC-13: the first block of a new clock reports loss only with a positive jump (PD2-32)",
+    "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+    "old": "} else if first && self.loss {",
+    "new": "} else if first && self.loss && jump > 0 {",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "stream_clock",
+    "filter": "sc_13_a_port_clock_downstream_of_a_restart_tells_the_same_loss"
+  },
+  {
+    "id": "K2-13",
+    "name": "SC-13: a decimator counts lost in input ticks (PD2-16)",
+    "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+    "old": "self.acc.header_fields(j0 - live.expected_out, live.fresh)",
+    "new": "self.acc.header_fields((j0 - live.expected_out) * self.factor, live.fresh)",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "stream_clock",
+    "filter": "sc_13_a_port_clock_downstream_of_a_restart_tells_the_same_loss"
+  },
+  {
+    "id": "K2-14",
+    "name": "TM-13f: a domain change clears the loss the input showed (PD2-28)",
+    "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
+    "old": "self.acc.domain_changed();",
+    "new": "self.acc.emitted();",
+    "crate": "ezsdr-acceptance",
+    "test_bin": "stream_clock",
+    "filter": "sc_13_a_port_clock_downstream_of_a_restart_tells_the_same_loss"
+  },
+  {
+    "id": "K2-15",
+    "name": "fake: a Full answer clears the restart mark",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "            self.accepted_until = self.next;\n            self.restart = false;\n        }",
+    "new": "            self.accepted_until = self.next;\n        }\n        self.restart = false;",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "sc_13_a_clock_placed_by_estimate_after_a_loss_starts_with_a_restart_gap"
+  },
+  {
+    "id": "K2-16",
+    "name": "fake: a Full answer counts the block as accepted",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "        if outcome != PublishOutcome::Full {\n            self.accepted_until = self.next;",
+    "new": "        self.accepted_until = self.next;\n        if outcome != PublishOutcome::Full {",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "sc_13_a_clock_placed_by_estimate_after_a_loss_starts_with_a_restart_gap"
+  },
+  {
+    "id": "K2-17",
+    "name": "fake: next advances only when the link did not answer Full",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "        self.next += i64::from(len);\n        if outcome != PublishOutcome::Full {",
+    "new": "        if outcome != PublishOutcome::Full {\n            self.next += i64::from(len);",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "sc_13_a_clock_placed_by_estimate_after_a_loss_starts_with_a_restart_gap"
+  },
+  {
+    "id": "K2-18",
+    "name": "fake: a restart's first block states lost as its index",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "(self.next > 0).then_some(self.next as u64)",
+    "new": "Some(self.next.max(1) as u64)",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "sc_13_a_clock_placed_by_estimate_after_a_loss_starts_with_a_restart_gap"
+  },
+  {
+    "id": "K2-19",
+    "name": "fake: samples_by rounds up",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "scaled / divisor",
+    "new": "(scaled + divisor - 1) / divisor",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "untimed_fake_counts_due_samples_by_floor"
+  },
+  {
+    "id": "K2-20",
+    "name": "fake: a block is published whenever the device has it, not once the root has reached its end",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "while span.next + len <= n.min(k) {",
+    "new": "while span.next + len <= n {",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "tm_13b_an_estimated_block_is_published_only_once_its_end_has_come"
+  },
+  {
+    "id": "K2-21",
+    "name": "fake: held counts every handed-over sample, not only those the root has not reached",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "    (n - k).max(0)\n}",
+    "new": "    (n - k.min(0)).max(0)\n}",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "untimed_fake_holds_only_what_the_root_has_not_reached"
+  },
+  {
+    "id": "K2-22",
+    "name": "fake: a restart's origin is the ended clock's end less one",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "let origin = self.now();",
+    "new": "let origin = ended_at - 1;",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "tm_13b_an_estimated_block_is_published_only_once_its_end_has_come"
+  },
+  {
+    "id": "K2-23",
+    "name": "fake: a restart registers a clock even when a Stop began",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "                if st.stopping {\n                    self.record(\"restart_skipped\");",
+    "new": "                if false {\n                    self.record(\"restart_skipped\");",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "untimed_fake_stop_before_a_restart_registers_no_clock"
+  },
+  {
+    "id": "K2-24",
+    "name": "fake: a Stop does not end the running clock",
+    "file": "crates/ezsdr-kernel/tests/support/untimed.rs",
+    "old": "                self.end_on_stop(&mut st);",
+    "new": "                let _ = &mut st;",
+    "crate": "ezsdr-kernel",
+    "test_bin": "untimed",
+    "filter": "untimed_fake_stop_after_a_restart_ends_the_new_clock_at_its_origin"
+  },
+  {
+    "id": "K3-1",
+    "name": "TM-13d: a stream record is read from a JSON array again",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "Stream(#[serde(deserialize_with = \"object_only\")] StreamWire),",
+    "new": "Stream(StreamWire),",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_a_record_is_read_only_from_an_object"
+  },
+  {
+    "id": "K3-2",
+    "name": "TM-13d: a port record is read from a JSON array again",
+    "file": "crates/ezsdr-kernel/src/time/domain.rs",
+    "old": "Port(#[serde(deserialize_with = \"object_only\")] PortWire),",
+    "new": "Port(PortWire),",
+    "crate": "ezsdr-kernel",
+    "test_bin": "time_model",
+    "filter": "tm_13d_a_record_is_read_only_from_an_object"
   }
 ]

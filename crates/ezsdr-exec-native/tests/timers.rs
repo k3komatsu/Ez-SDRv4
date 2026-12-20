@@ -162,3 +162,40 @@ fn nx_12_the_actions_a_timer_pushes_are_submitted_after_the_components_whole_tur
 fn stop_resource_action(name: &str) -> ezsdr_kernel::event::Action {
     ezsdr_kernel::event::Action::Stop { target: Some(ezsdr_kernel::event::Target::Resource { resource: id(name), path: String::new() }) }
 }
+
+#[test]
+fn nx_12_a_timer_and_an_update_on_a_span_clock_are_due_by_their_root_instants() {
+    // X ends at root 20 000; Y begins at 50 000; both place their start by estimate (TM-13d). A timer at Y:10 and an update at Y:10 are due at root 50 500, and a timer at X:1 000, an
+    // instant beyond X's end, at root 51 000: an instant is due by its origin and ratio, not by whether its clock is still running.
+    let estimate = ezsdr_kernel::time::ClockEstimate { uncertainty_ticks: Some(5), drift_uncertainty_ppb: None };
+    for class in [ExecutionClass::Simulation, ExecutionClass::HardwareInLoop, ExecutionClass::Hardware] {
+        let h = Harness::new();
+        let stream = ezsdr_kernel::id::ResourceId::parse("radio/rx").unwrap();
+        let ratio = || ezsdr_kernel::time::Rational::new(50, 1).unwrap();
+        let x_handle = h.clocks.declare_sample_clock(stream.clone(), ROOT, ratio()).unwrap();
+        let x = h.clocks.register_estimated_sample_clock(&x_handle, 1_000, estimate).unwrap();
+        h.clocks.end(x, at(20_000)).unwrap();
+        let y_handle = h.clocks.declare_sample_clock(stream, ROOT, ratio()).unwrap();
+        let y = h.clocks.register_estimated_sample_clock(&y_handle, 50_000, estimate).unwrap();
+        assert_eq!(h.clocks.sample_clock_record(x).and_then(|r| r.ended_at), Some(at(20_000)), "{class:?} premise: X ended");
+        let mut executor = prepared(&h, class, &["c"], &[("a", Some(ezsdr_kernel::module_api::UpdateClass::AtomicRealtime))]);
+        h.actions.push(set_timer("c", TimePoint::new(y, 10), 1));
+        h.actions.push(set_timer("c", TimePoint::new(x, 1_000), 2));
+        h.actions.push(update("c", "a", 1, ezsdr_kernel::module_api::UpdateClass::AtomicRealtime, Some(TimePoint::new(y, 10))));
+        let mut fired = Vec::new();
+        for until in [100, 50_499, 50_500, 51_000] {
+            reads("c", &[("a", at(until))]);
+            if class == ExecutionClass::Simulation {
+                h.time.advance_to(at(until)).unwrap();
+            }
+            executor.step(at(until)).unwrap();
+            if until == 100 && class == ExecutionClass::Simulation {
+                assert_eq!(h.time.next_due(), Some(at(50_500)), "Simulation: the earliest wake is the root instant of Y:10");
+            }
+            fired.push(timers().len());
+        }
+        assert_eq!(fired, vec![0, 0, 1, 2], "{class:?}: the timers fire at the passes reaching 50 500 and 51 000");
+        assert_eq!(timer_calls(), vec![(1, 10, 50_500), (2, 1_000, 51_000)], "{class:?}");
+        assert_eq!(take_values(), vec![0, 0, 1, 1], "{class:?}: the update is in effect from 50 500");
+    }
+}

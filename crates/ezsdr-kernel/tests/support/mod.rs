@@ -19,6 +19,7 @@ pub use paced::*;
 pub mod generated;
 pub mod keeper;
 pub mod start_window;
+pub mod untimed;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;

@@ -40,7 +40,7 @@
 
 | 項目 | 中身 | いつ・どこで |
 |---|---|---|
-| 汎用性の点検の続き | 判断 1（`untimed`）取下げ済み，判断 4（UC-6）Phase 10 段 A で済み．判断 2（HackRF の時刻なし模型）は step 0 済み（[37-untimed-devices.md](plan/maintenance/37-untimed-devices.md)，2026-12-20．区間ごとの推定の SampleClock〈P+〉，凍結前は段 K〈Kernel の文と記録の欄 `estimate`，code 約百行，risky〉，凍結後に H1・B1）．判断 3（bladeRF の Run 中 rate 変更）は取り消し（owner 2026-12-20） | 凍結前（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6） |
+| 汎用性の点検の続き | 判断 1（`untimed`）取下げ済み，判断 4（UC-6）Phase 10 段 A で済み．判断 2（HackRF の時刻なし模型）は step 0 済み（[37-untimed-devices.md](plan/maintenance/37-untimed-devices.md)，2026-12-20．区間ごとの推定の SampleClock〈P+〉，凍結前の段 K〈Kernel の文と記録の欄 `estimate`〉は 2026-12-20 に着地（[reviews/untimed-k-dispositions.md](plan/maintenance/reviews/untimed-k-dispositions.md)），凍結後に H1・B1）．record の内側の型（`TimePoint` など）の derive が JSON の配列も受けるのは K の前からで，`invariant-outside-type` の凍結前の対策（validating `Deserialize`）として凍結前の点検に回す．判断 3（bladeRF の Run 中 rate 変更）は取り消し（owner 2026-12-20） | 凍結前（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6） |
 | 未測定の実機値・owner 判断 | `overflow_restart_gap_ns`（140 ms．11-16・12-07 に測り済み〈中央値 約 67 ms〉，推定を値とするかだけ：設計メモ 41 §8 末尾）；`tx_in_flight_ns` 10 ms（Stop を使う測定を足す）；UR-17 受信要求長上限の実測見直し（12-17 に値を記録） | owner |
 | リモートからの利用（決定済み） | owner 決定（2026-10-30）：ネットワークの listener は作らず ssh で server の標準入出力を運ぶ（`EZSDR_SERVER` を `ssh -T <host> ezsdr-server` wrapper に向ける．Phase 6 S9・Phase 7 §11 の listener 構想を置換；送信中 ssh 切断テスト済み；#73・#74 着地済み） | 完了（参照保持） |
 | spec 22 の残り | DA-3 手順 3（spec 11 を 08 へ統合：取りやめ可否を owner に確認）と手順 5（spec 10・14・16 の DA-1 形式化） | 凍結前（owner 判断） |

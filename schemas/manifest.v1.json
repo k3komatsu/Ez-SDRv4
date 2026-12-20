@@ -439,6 +439,31 @@
         }
       ]
     },
+    "ClockEstimate": {
+      "additionalProperties": false,
+      "description": "How far a SampleClock's instants may lie from its device's: a record carries it exactly when the clock's instants are an estimate rather than its device's own count; a Provider writes a bound only when it holds at every start on the clock, and an absent bound is unknown (TM-13d).",
+      "properties": {
+        "drift_uncertainty_ppb": {
+          "description": "How much that distance grows for a later sample, in parts per 10^9 of `d`, the distance on the clock from the start's sample, rounded up (TM-13d).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uncertainty_ticks": {
+          "description": "In root ticks, how far the true instant of a start's sample lies from its instant on the clock (TM-13d).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ClockRelation": {
       "additionalProperties": false,
       "description": "A measured relation between two roots: the only path between domains that are\nnot exactly related, and the record of a Run's root to `utc`, which every Run's\nManifest carries except in the Simulation class, whose virtual root has none (TM-18).\n\n`drift` and `drift_uncertainty` are the only floating-point quantities in the\ntime model, and neither reaches a stored `TimePoint` unrounded (TM-14, X9).\n\nRule: TM-5, TM-14, TM-18. Vision §24, §50.",
@@ -1860,13 +1885,24 @@
           ],
           "description": "The root tick at which the clock stopped: when its input's clock changed or ended or its component stopped (TM-13f)."
         },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClockEstimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present exactly when the clock's instants are an estimate (TM-13b, TM-13d, TM-13f)."
+        },
         "nominal_rate": {
           "$ref": "#/$defs/Rational",
           "description": "Samples per second, derived by TM-10."
         },
         "origin": {
           "$ref": "#/$defs/TimePoint",
-          "description": "The root tick of sample zero (TM-13b, TM-13e)."
+          "description": "The root tick of sample zero, its input clock's origin (TM-13f); an estimate when `estimate` is present (TM-13d)."
         },
         "port": {
           "$ref": "#/$defs/PortRef",
@@ -2774,7 +2810,18 @@
               "type": "null"
             }
           ],
-          "description": "The root tick at which the clock stopped, on a rate change (TM-13c)."
+          "description": "The root tick at which the clock stopped: on a rate change (TM-13c), or where its Provider ended it to restart the stream (RM-25) or after a loss (SC-13)."
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClockEstimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present exactly when the clock's instants are an estimate (TM-13b, TM-13d, TM-13f)."
         },
         "nominal_rate": {
           "$ref": "#/$defs/Rational",
@@ -2782,7 +2829,7 @@
         },
         "origin": {
           "$ref": "#/$defs/TimePoint",
-          "description": "The root tick of sample zero (TM-13b, TM-13e)."
+          "description": "The root tick of sample zero (TM-13b, TM-13e); an estimate when `estimate` is present (TM-13d)."
         },
         "root": {
           "$ref": "#/$defs/ClockDomainId",

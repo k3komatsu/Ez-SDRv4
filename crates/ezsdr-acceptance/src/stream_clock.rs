@@ -19,7 +19,7 @@ use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome, UpdateClass};
 use ezsdr_kernel::spec::{Ident, Key, Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, DataLink, Direction, DropCarry, PublishOutcome, SampleBlock};
-use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomainKind, ClockRegistry, Converted, Rational, TimePoint};
+use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomainKind, ClockEstimate, ClockRegistry, Converted, Rational, TimePoint};
 use serde_json::Value as Json;
 
 /// The scripted source's implementation id.
@@ -230,7 +230,11 @@ impl Producer {
         };
         let ratio = root_ticks_per_tick.checked_mul(Rational::integer(self.factor as u64).map_err(|e| rejected("producer", e))?).map_err(|e| rejected("producer", e))?;
         let handle = self.clocks.declare_port_clock(self.port.clone(), root, ratio).map_err(|e| rejected("producer", e))?;
-        let output = self.clocks.register_sample_clock(&handle, origin).map_err(|e| rejected("producer", e))?;
+        let output = match self.clocks.sample_clock_record(input).and_then(|r| r.estimate) {
+            Some(estimate) => self.clocks.register_estimated_sample_clock(&handle, origin, estimate),
+            None => self.clocks.register_sample_clock(&handle, origin),
+        }
+        .map_err(|e| rejected("producer", e))?;
         self.live = Some(Live { input, output, expected_in: 0, expected_out: 0, last_end: None, fresh: true, ended: false });
         self.acc.domain_changed();
         Ok(())
@@ -430,7 +434,7 @@ pub struct Submitted {
 pub static SUBMITTED: Mutex<Vec<Submitted>> = Mutex::new(Vec::new());
 
 /// In the place of a Provider (port `rx` is only a trigger, port `out` the stream): at each block of `rx` and at each of its own timers it runs the next step of its script. A step is a JSON array of operations:
-/// `{"op":"clock","origin":O,"ratio":[n,d]}` declares and registers a port clock at root tick `O`; `{"op":"end","at":E}` ends it at root tick `E`;
+/// `{"op":"clock","origin":O,"ratio":[n,d],"estimate":E}` declares and registers a port clock at root tick `O`, with optional `estimate` (`null` or absent for none, an object for an estimated clock); `{"op":"end","at":E}` ends it at root tick `E`;
 /// `{"op":"block","first":s,"len":n,"flags":["gap","restarted","seq","align","omitted"],"lost":N}` publishes `n` samples from sample `s`, sample `i` being the value `i`;
 /// `{"op":"timer","after":N}` sets a timer `N` root ticks ahead; `{"op":"stop","target":"radio/rx/s0"}` and `{"op":"start_rx","target":...}` submit those Actions at once;
 /// `{"op":"capture","output":"name","samples":N,"at":O}` submits `sink.capture_samples` to that output, effective at root tick `O`.
@@ -472,7 +476,17 @@ impl Source {
             Some("clock") => {
                 let ratio = Rational::new(op["ratio"][0].as_u64().unwrap_or(1), op["ratio"][1].as_u64().unwrap_or(1)).map_err(|e| rejected("clock source", e))?;
                 let handle = clocks.declare_port_clock(self.port.clone().expect("prepared"), root, ratio).map_err(|e| rejected("clock source", e))?;
-                self.domain = Some(clocks.register_sample_clock(&handle, num(op, "origin")?).map_err(|e| rejected("clock source", e))?);
+                let estimate = match op.get("estimate") {
+                    None | Some(Json::Null) => None,
+                    Some(value) => Some(serde_json::from_value::<ClockEstimate>(value.clone()).map_err(|e| rejected("clock source", format!("the clock's estimate is not valid: {e}")))?),
+                };
+                let origin = num(op, "origin")?;
+                let domain = match estimate {
+                    Some(estimate) => clocks.register_estimated_sample_clock(&handle, origin, estimate),
+                    None => clocks.register_sample_clock(&handle, origin),
+                }
+                .map_err(|e| rejected("clock source", e))?;
+                self.domain = Some(domain);
                 self.last_end = None;
             }
             Some("end") => {
