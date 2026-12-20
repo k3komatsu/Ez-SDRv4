@@ -1,6 +1,6 @@
 //! The example embedding server (spec 16 EA-7, Phase 10 stage F3): the shipped catalogue plus the implementations a Session's `session_spec` may name, compiled into the native Executor.
 //! The binary `ezsdr-example-server` serves it over standard input and output through `ezsdr_server::run_process`; the tests build the same server in process with [`server`].
-//! It also carries the stages `lab.memory_polynomial` and `lab.phase_noise` for `sim.radios` (`--list-stages`).
+//! It also carries the stages `lab.memory_polynomial` and `lab.phase_noise` and the RF front end `lab.iq_mixer` for `sim.radios` (`--list-stages`).
 //! It is the one example that does not run on the shipped server; it exists so a client can run a component of its own in a Session (README).
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ pub fn implementations() -> Vec<Implementation> {
     vec![crate::squelch::implementation(), crate::responder::implementation()]
 }
 
-/// The stage implementations the example server compiles in for `sim.radios` (EA-7).
+/// The stage and front-end implementations the example server compiles in for `sim.radios` (EA-7).
 pub fn stages() -> Vec<StageImpl> {
     crate::lab::stages()
 }

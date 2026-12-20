@@ -13,6 +13,26 @@
       },
       "type": "object"
     },
+    "FrontEnd": {
+      "additionalProperties": true,
+      "description": "A server-registered RF front end and its parameters (CH-13, CH-14).",
+      "properties": {
+        "hash": {
+          "type": "string"
+        },
+        "model": {
+          "not": {
+            "const": "gain_table"
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "hash"
+      ],
+      "type": "object"
+    },
     "GainPoint": {
       "additionalProperties": false,
       "description": "One measured point of a `gain_table` (CH-13).",
@@ -76,6 +96,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "frontend": {
+          "$ref": "#/$defs/FrontEnd",
+          "description": "The radio's RF front end, a server-registered model (CH-13, CH-14)."
         },
         "rx": {
           "additionalProperties": false,

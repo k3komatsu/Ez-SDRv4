@@ -39815,8 +39815,8 @@
   "id": "N74S5-RXQ-PRE",
   "name": "#74 S5: the field is quantized before the gain and not after it (MR-35)",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna);",
-  "new": "let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna); let (fr, fi) = (f64::from(channel::on_wire(fr as f32).0), f64::from(channel::on_wire(fi as f32).0));",
+  "old": "Ok((fr, fi)) => (fr, fi),",
+  "new": "Ok((fr, fi)) => (f64::from(channel::on_wire(fr as f32).0), f64::from(channel::on_wire(fi as f32).0)),",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "n74_s5_a_sub_lsb_field_is_quantized_only_after_the_receive_gain"
@@ -58226,7 +58226,7 @@
     "name": "CH-13 a missing stage hash is accepted as an Other stage",
     "file": "crates/ezsdr-sim/src/radios.rs",
     "old": "    let Some(hash_value) = object.get(\"hash\") else {\n        return Err(format!(\"CH-13: {path}: hash is required for model {model} (this server's is \\\"{}\\\")\", implementation.hash));\n    };",
-    "new": "    let Some(hash_value) = object.get(\"hash\") else {\n        return Ok(StageSpec::Other { model: model.to_owned(), value: value.clone() });\n    };",
+    "new": "    let Some(hash_value) = object.get(\"hash\") else {\n        return Ok(implementation);\n    };",
     "crate": "ezsdr-sim",
     "test_bin": "sim_radios",
     "filter": "ch_13_reader_checks_the_stage_hash"
@@ -58315,8 +58315,8 @@
     "id": "U-15",
     "name": "EA-7 --list-stages prints nothing",
     "file": "crates/ezsdr-server/src/process.rs",
-    "old": "let _ = writeln!(out, \"{}\\t{}\\tstage\", implementation.id, hash);",
-    "new": "let _ = (&implementation.id, hash);",
+    "old": "let _ = writeln!(out, \"{}\\t{}\\t{}\", implementation.id, hash, kind);",
+    "new": "let _ = (&implementation.id, hash, kind);",
     "crate": "ezsdr-server",
     "test_bin": "protocol",
     "filter": "ea_07_list_stages_prints_the_table"
@@ -58506,5 +58506,983 @@
     "old": "(\"(see the server's --list-stages)\", STAGE_HINT)",
     "new": "(\"--list-stages\", STAGE_HINT)",
     "python": "test_cancel.Connect.test_stage_hint"
-  }
+  },
+ {
+  "id": "C-01",
+  "name": "CH-8 radiated ignores back and reads the current label",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let j = j.checked_sub(i64::from(back))?;",
+  "new": "let j = j.checked_sub(0)?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "ch_08_back_reads_an_older_label"
+ },
+ {
+  "id": "C-02",
+  "name": "CH-8 radiated subtracts back after the segment start check",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let j = j.checked_sub(i64::from(back))?;\n            if j < segment.start {\n                continue;\n            }",
+  "new": "if j < segment.start {\n                continue;\n            }\n            let j = j.checked_sub(i64::from(back))?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "ch_08_back_reads_an_older_label"
+ },
+ {
+  "id": "C-03",
+  "name": "CH-8 radiated reads the timelines at the label before back",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let stamp = RootInstant::of_sample(segment.origin, segment.ratio, j);",
+  "new": "let stamp = RootInstant::of_sample(segment.origin, segment.ratio, j.saturating_add(i64::from(back)));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "ch_08_back_reads_an_older_label"
+ },
+ {
+  "id": "C-21",
+  "name": "SE-6 draw reads the value one step before n (n + 1 becomes n)",
+  "file": "crates/ezsdr-sim/src/frontend.rs",
+  "old": "n.wrapping_add(1).wrapping_mul(SPLITMIX_GAMMA)",
+  "new": "n.wrapping_mul(SPLITMIX_GAMMA)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_06_draw_is_the_n_th_value_of_its_stream"
+ },
+ {
+  "id": "C-22",
+  "name": "SE-6 draw adds one with + instead of wrapping, overflowing at n = u64::MAX",
+  "file": "crates/ezsdr-sim/src/frontend.rs",
+  "old": "crate::mix(key.wrapping_add(n.wrapping_add(1).wrapping_mul(SPLITMIX_GAMMA)))",
+  "new": "crate::mix(key.wrapping_add((n + 1).wrapping_mul(SPLITMIX_GAMMA)))",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_06_draw_is_the_n_th_value_of_its_stream"
+ },
+ {
+  "id": "C-62",
+  "name": "CH-4 the field rotates with the conjugate formula (same change as S1B-4)",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let y = (sample.re * cos - sample.im * sin, sample.re * sin + sample.im * cos);",
+  "new": "let y = (sample.re * cos + sample.im * sin, -sample.re * sin + sample.im * cos);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_field_without_front_end_is_pinned"
+ },
+ {
+  "id": "C-04",
+  "name": "CH-14 the default radiate reads one sample back (rf.tx(port, 1))",
+  "file": "crates/ezsdr-sim/src/frontend.rs",
+  "old": "out.extend(rf.tx(port, 0));",
+  "new": "out.extend(rf.tx(port, 1));",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_the_default_front_end_is_no_front_end"
+ },
+ {
+  "id": "C-05",
+  "name": "CH-5 a receiver with a front end draws its noise before receive as well",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let value = own.front_end.receive(channel, frequency_hz, &rf, &air);",
+  "new": "{ let mut state = lock(&self.state); let seed = state.seed; let rng = state.noise.entry((rx.clone(), channel)).or_insert_with(|| SimRng::new(seed, &format!(\"sim.channel/{rx}/{channel}\"))); let _ = gaussian_pair(rng); } let value = own.front_end.receive(channel, frequency_hz, &rf, &air);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_noise_is_drawn_once_per_sample"
+ },
+ {
+  "id": "C-06",
+  "name": "CH-14 radiate is called at x, not at the grid point s_m",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "at: s_m }, &mut out);",
+  "new": "at: x }, &mut out);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_radiate_is_called_at_the_port_point"
+ },
+ {
+  "id": "C-07",
+  "name": "CH-14 radiate is also called before the grid origin (m < 0)",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if m < 0 {\n                continue;\n            }",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_radiate_is_called_at_the_port_point"
+ },
+ {
+  "id": "C-08",
+  "name": "CH-14 rf.tx reads channel 0 whatever c is",
+  "file": "crates/ezsdr-sim/src/frontend.rs",
+  "old": "entry.transmitter.radiated(c, self.at, k)",
+  "new": "entry.transmitter.radiated(0, self.at, k)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_rf_tx_reads_the_label_k_back"
+ },
+ {
+  "id": "C-09",
+  "name": "CH-4 hear reads at a when a - k periods does not fit",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let Some(a) = minus_periods(self.at, k, self.grid.period) else {",
+  "new": "let Some(a) = Some(minus_periods(self.at, k, self.grid.period).unwrap_or(self.at)) else {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_hear_reads_k_receive_samples_back"
+ },
+ {
+  "id": "C-10",
+  "name": "CH-14 out is not cleared before radiate",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "out.clear();",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_out_is_empty_before_radiate"
+ },
+ {
+  "id": "C-11",
+  "name": "CH-14 rf.tx accepts a channel equal to the radio's transmit channel count",
+  "file": "crates/ezsdr-sim/src/frontend.rs",
+  "old": "if c >= entry.tx_channels {",
+  "new": "if c > entry.tx_channels {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_failure_is_latched_for_the_evaluation"
+ },
+ {
+  "id": "C-12",
+  "name": "CH-14 rf.tx refuses k equal to the window",
+  "file": "crates/ezsdr-sim/src/frontend.rs",
+  "old": "if k > entry.window {",
+  "new": "if k >= entry.window {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_failure_is_latched_for_the_evaluation"
+ },
+ {
+  "id": "C-13",
+  "name": "CH-14 hear refuses k equal to the window",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if k > own.window {",
+  "new": "if k >= own.window {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_failure_is_latched_for_the_evaluation"
+ },
+ {
+  "id": "C-14",
+  "name": "CH-14 hear checks the window after the CH-12 floor assert",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if k > own.window {\n            self.fail(own, &format!(\"asked hear({f}, {k}), beyond its window {}\", own.window));\n            return Iq::ZERO;\n        }",
+  "new": "",
+  "old2": "let Gathered { sources, root_hz, .. } = self.medium.gather(self.rx, self.channel, a);",
+  "new2": "let Gathered { sources, root_hz, .. } = self.medium.gather(self.rx, self.channel, a);\n        if k > own.window {\n            self.fail(own, &format!(\"asked hear({f}, {k}), beyond its window {}\", own.window));\n            return Iq::ZERO;\n        }",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_failure_is_latched_for_the_evaluation"
+ },
+ {
+  "id": "C-15",
+  "name": "CH-14 hear accepts a frequency that is not finite",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if !f.is_finite() {",
+  "new": "if false && !f.is_finite() {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_failure_is_latched_for_the_evaluation"
+ },
+ {
+  "id": "C-16",
+  "name": "CH-14 the finite check of a tone applies only to a tone inside the band",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if !(tone.value.re.is_finite() && tone.value.im.is_finite() && tone.frequency_hz.is_finite()) {",
+  "new": "if (tone.frequency_hz - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) && !(tone.value.re.is_finite() && tone.value.im.is_finite() && tone.frequency_hz.is_finite()) {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_failure_is_latched_for_the_evaluation"
+ },
+ {
+  "id": "C-17",
+  "name": "CH-14 a receive value that is not finite is accepted",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if !(value.re.is_finite() && value.im.is_finite()) {",
+  "new": "if false && !(value.re.is_finite() && value.im.is_finite()) {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_failure_is_latched_for_the_evaluation"
+ },
+ {
+  "id": "C-18",
+  "name": "CH-14 the latch keeps the last mistake",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if latch.is_none() {",
+  "new": "if true {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_failure_is_latched_for_the_evaluation"
+ },
+ {
+  "id": "C-19",
+  "name": "CH-14 a nested hear has a latch of its own",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let (re, im) = self.sum(sources, f, a, root_hz);",
+  "new": "let nested = Evaluation { medium: self.medium, latch: RefCell::new(None), rx: self.rx, channel: self.channel, grid: self.grid, at: self.at, own: self.own.clone() }; let (re, im) = nested.sum(sources, f, a, root_hz);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_the_latch_is_shared_by_the_nested_calls"
+ },
+ {
+  "id": "C-20",
+  "name": "CH-12 the horizon of a front end radio leaves out its own receive floor",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let own = state.floors.get(tx).copied().unwrap_or(Floor::Unknown);",
+  "new": "let own = Floor::Never;",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_12_the_horizon_of_a_front_end_radio"
+ },
+ {
+  "id": "C-23",
+  "name": "CH-12 the horizon of a front end radio counts only the asked channel's paths",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "(front_end || path.tx_channel == channel)",
+  "new": "path.tx_channel == channel",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_12_the_horizon_of_a_front_end_radio"
+ },
+ {
+  "id": "C-24",
+  "name": "CH-12 the horizon leaves out a front end radio's own floor when it is Unknown",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "Floor::Unknown => return own,",
+  "new": "Floor::Unknown => {}",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_12_the_horizon_of_a_front_end_radio"
+ },
+ {
+  "id": "C-25",
+  "name": "CH-14 check evaluates the second instance in the first one's order",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "if n == 0 { \"sim.stage.check/order-a\" } else { \"sim.stage.check/order-b\" }",
+  "new": "\"sim.stage.check/order-a\"",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "stage_check_a_front_end"
+ },
+ {
+  "id": "C-26",
+  "name": "CH-14 check asks one frequency at each instant",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "const CHECK_RX_FREQUENCIES: [f64; 2] = [1.0e9, 1.0e9 + 12_345.0];",
+  "new": "const CHECK_RX_FREQUENCIES: [f64; 2] = [1.0e9, 1.0e9];",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "stage_check_a_front_end"
+ },
+ {
+  "id": "C-27",
+  "name": "CH-14 check does not refuse a window above 65536",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "if window > MAX_FRONT_END_WINDOW {",
+  "new": "if false && window > MAX_FRONT_END_WINDOW {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "stage_check_a_front_end"
+ },
+ {
+  "id": "C-28",
+  "name": "CH-14 check couples its transmit channels to no receiver (no loopback)",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "rx: check_ident(), rx_channel: rx,",
+  "new": "rx: Ident::parse(\"other\").expect(\"other is an Ident\"), rx_channel: rx,",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "stage_check_a_front_end"
+ },
+ {
+  "id": "C-29",
+  "name": "CH-14 a receiver with a front end is not asked when no path reaches it",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let (mut re, mut im) = match &evaluation.own {",
+  "new": "let (mut re, mut im) = match evaluation.own.as_ref().filter(|_| !sources.is_empty()) {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_receive_is_called_without_paths"
+ },
+ {
+  "id": "C-30",
+  "name": "CH-13 a front end in a stage place is accepted",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "match (kind, implementation.make.kind()) {",
+  "new": "match (kind, kind) {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_reader_refuses_a_front_end_in_stages"
+ },
+ {
+  "id": "C-31",
+  "name": "CH-13 the hash is compared before the kind",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "match (kind, implementation.make.kind()) {\n        (Kind::Stage, Kind::FrontEnd) => {\n            let radio = path.strip_prefix(\"sim.radios.\").and_then(|rest| rest.split('.').next()).unwrap_or_default();\n            return Err(format!(\"CH-13: {path}: model {model} is a front end, not a stage; put it in sim.radios.{radio}.frontend\"));\n        }\n        (Kind::FrontEnd, Kind::Stage) => return Err(format!(\"CH-13: {path}: model {model} is a stage, not a front end; put it in a channel's stages\")),\n        _ => {}\n    }",
+  "new": "",
+  "old2": "Ok(implementation)",
+  "new2": "match (kind, implementation.make.kind()) {\n        (Kind::Stage, Kind::FrontEnd) => {\n            let radio = path.strip_prefix(\"sim.radios.\").and_then(|rest| rest.split('.').next()).unwrap_or_default();\n            return Err(format!(\"CH-13: {path}: model {model} is a front end, not a stage; put it in sim.radios.{radio}.frontend\"));\n        }\n        (Kind::FrontEnd, Kind::Stage) => return Err(format!(\"CH-13: {path}: model {model} is a stage, not a front end; put it in a channel's stages\")),\n        _ => {}\n    }\n    Ok(implementation)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_reader_refuses_a_front_end_in_stages"
+ },
+ {
+  "id": "C-32",
+  "name": "EA-7 --list-stages writes the kind stage for every entry",
+  "file": "crates/ezsdr-server/src/process.rs",
+  "old": "let kind = implementation.make.kind().name();",
+  "new": "let kind = \"stage\";",
+  "crate": "ezsdr-server",
+  "test_bin": "lib",
+  "filter": "ea_07_list_stages_prints_a_built_in_with_a_dash_and_a_user_stage_with_its_hash"
+ },
+ {
+  "id": "C-59",
+  "name": "CH-12 hear skips the floor assert",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let Gathered { sources, root_hz, .. } = self.medium.gather(self.rx, self.channel, a);",
+  "new": "let Gathered { sources, root_hz, .. } = self.medium.gather(self.rx, self.channel, RootInstant::tick(i64::MAX));",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_hear_below_the_floor_is_a_contract_violation"
+ },
+ {
+  "id": "C-60",
+  "name": "CH-14 radiate is called at x, not at the grid point (same change as C-06)",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "at: s_m }, &mut out);",
+  "new": "at: x }, &mut out);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_the_lock_is_not_held_in_user_code"
+ },
+ {
+  "id": "C-66",
+  "name": "CH-4 minus_periods multiplies the unreduced instant by the period before it subtracts",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "arrival_instant(-i128::from(k), at, period, 0)",
+  "new": "(|| { let at = reduced(at); let den = at.den.checked_mul(i128::from(period.den()))?; let shift = (i128::from(k) * i128::from(period.num())).checked_mul(at.den)?; let num = at.num.checked_mul(i128::from(period.den()))?.checked_sub(shift)?; Some(reduced(RootInstant { num, den })) })()",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_hear_reads_k_receive_samples_back"
+ },
+ {
+  "id": "C-67",
+  "name": "CH-14 check couples every path with the same phase, so receive channels cannot differ",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "phase_deg: f64::from(4 * tx + rx) * 7.0",
+  "new": "phase_deg: 0.0",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "stage_check_a_front_end"
+ },
+ {
+  "id": "C-68",
+  "name": "CH-14 check places its instants by the first instance's window only",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "windows.iter().max().copied().unwrap_or(0)",
+  "new": "windows[0]",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "stage_check_a_front_end"
+ },
+ {
+  "id": "C-69",
+  "name": "CH-14 the default window of a front end is one sample",
+  "file": "crates/ezsdr-sim/src/frontend.rs",
+  "old": "fn window(&self) -> u32 {\n        0\n    }",
+  "new": "fn window(&self) -> u32 {\n        1\n    }",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_the_default_window_is_zero"
+ },
+ {
+  "id": "C-33",
+  "name": "CH-12 the retention keeps no label for the port period e_c",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "i64::from(window).saturating_add(i64::try_from(periods).unwrap_or(i64::MAX))",
+  "new": "i64::from(window)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_retention_keeps_one_port_period_more"
+ },
+ {
+  "id": "C-34",
+  "name": "CH-12 the retention keeps no window W (retire and fold together)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "i64::from(window).saturating_add(i64::try_from(periods).unwrap_or(i64::MAX))",
+  "new": "0i64.saturating_add(i64::try_from(periods).unwrap_or(i64::MAX))",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_retention_of_a_fast_transmitter_and_a_slow_receiver"
+ },
+ {
+  "id": "C-35",
+  "name": "CH-12 retire takes a repeat's natural end as finite",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let natural_end = if segment.repeat { i64::MAX } else { segment.start.saturating_add(segment.len) };",
+  "new": "let natural_end = if false { i64::MAX } else { segment.start.saturating_add(segment.len) };",
+  "scope": "fn retire",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_a_repeat_lo_stays_readable"
+ },
+ {
+  "id": "C-36",
+  "name": "CH-12 a radio without a front end keeps one label more",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "lookback.map_or(0, |window|",
+  "new": "lookback.map_or(1, |window|",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_no_front_end_retains_as_before"
+ },
+ {
+  "id": "C-37",
+  "name": "CH-12 retire keeps no window W (only e_c)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let read = read.saturating_sub(extra(segment.ratio));",
+  "new": "let read = read.saturating_sub(extra(segment.ratio) - i64::from(self.lookback.unwrap_or(0)));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_retire_keeps_a_burst_end_inside_the_window"
+ },
+ {
+  "id": "C-38",
+  "name": "CH-12 fold keeps no window W (only e_c)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let sample = sample.saturating_sub(extra(ratio));",
+  "new": "let sample = sample.saturating_sub(extra(ratio) - i64::from(self.lookback.unwrap_or(0)));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_fold_keeps_a_tune_change_inside_the_window"
+ },
+ {
+  "id": "C-39",
+  "name": "MR-44 the receive floor is not lowered by the window",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let delay = i64::from(mode.window).saturating_add(delay);",
+  "new": "let delay = delay;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_the_floor_is_lowered_by_the_window"
+ },
+ {
+  "id": "C-40",
+  "name": "CH-12 e_c wraps into i64 instead of saturating",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "i64::try_from(periods).unwrap_or(i64::MAX)",
+  "new": "periods as i64",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "c_extra_saturates"
+ },
+ {
+  "id": "C-41",
+  "name": "CH-12 e_c rounds down",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "numerator / denominator + u128::from(numerator % denominator != 0)",
+  "new": "numerator / denominator",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "c_extra_saturates"
+ },
+ {
+  "id": "C-42",
+  "name": "MR-44 prepare (a) does not refuse a coupled transmit channel that is in no stream",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "c.tx == *fragment && tx_rate_keys.get(usize::from(c.tx_channel)).is_none_or(Option::is_none)",
+  "new": "false",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_44_front_end_prepare_refusals"
+ },
+ {
+  "id": "C-43",
+  "name": "MR-44 prepare (b) gives a make's text without its radio and model",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.reject(format!(\"MR-44: sim.radios.{fragment}.frontend ({model}): {text}\"))",
+  "new": "self.reject(format!(\"{text}\"))",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_44_front_end_prepare_refusals"
+ },
+ {
+  "id": "C-44",
+  "name": "MR-44 prepare (c) does not refuse a window above the limit",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "window > ezsdr_sim::stage::MAX_FRONT_END_WINDOW",
+  "new": "false",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_44_front_end_prepare_refusals"
+ },
+ {
+  "id": "C-45",
+  "name": "MR-44 prepare (a) also refuses a radio without a front end",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "Some(front_end) => Some(self.make_front_end(&f.id, front_end, &spec, seed, &tx_rate_keys, tx_max, rx_max)?), None => None,",
+  "new": "Some(front_end) => Some(self.make_front_end(&f.id, front_end, &spec, seed, &tx_rate_keys, tx_max, rx_max)?), None => { if spec.couplings.iter().any(|c| c.tx == f.id && tx_rate_keys.get(usize::from(c.tx_channel)).is_none_or(Option::is_none)) { return Err(self.reject(\"MR-44: a coupled transmit channel is in no stream\")); } None }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_44_a_radio_without_a_front_end_keeps_its_silent_port"
+ },
+ {
+  "id": "C-46",
+  "name": "MR-45 a failed field evaluation does not leave the channel loop",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "failure = Some(ModuleError::rejected(format!(\"MR-45: {reason}\"))); break 'channels;",
+  "new": "failure = Some(ModuleError::rejected(format!(\"MR-45: {reason}\"))); (0.0, 0.0)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_45_a_front_end_failure_names_its_radio_and_model"
+ },
+ {
+  "id": "C-47",
+  "name": "MR-45 a publish with a front end does not set the failure mark",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if front_end { self.user_code_failed = true; }",
+  "new": "if false { self.user_code_failed = true; }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_45_a_failed_reader_never_calls_user_code_again"
+ },
+ {
+  "id": "C-48",
+  "name": "MR-44 the failure mark is dropped after the stages of a channel",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.user_code_failed = front_end;",
+  "new": "self.user_code_failed = false;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_45_a_failed_reader_with_a_stage_on_channel_zero_calls_nothing_again"
+ },
+ {
+  "id": "C-49",
+  "name": "MR-44 the failure mark is not dropped after the channels pass",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if failure.is_none() { self.user_code_failed = false; }",
+  "new": "if failure.is_none() {}",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_45_a_front_end_run_without_failure_takes_actions"
+ },
+ {
+  "id": "C-50",
+  "name": "MR-44 the failure mark follows the reader's own front end, not the medium's",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let front_end = mode.medium.has_front_end();",
+  "new": "let front_end = mode.window > 0;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_45_a_reader_without_a_front_end_latches_too"
+ },
+ {
+  "id": "C-51",
+  "name": "MR-44 the refusal after a failure names only a stage",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "\"MR-44: a stage or front end failed earlier in this Run; the radio takes no more Actions\"",
+  "new": "\"MR-44: a stage failed earlier in this Run; the radio takes no more Actions\"",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_45_actions_after_a_front_end_failure"
+ },
+ {
+  "id": "C-52",
+  "name": "CH-14 a front end's `tx(c, k)` reads k labels ahead",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let j = j.checked_sub(i64::from(back))?;",
+  "new": "let j = j.checked_add(i64::from(back))?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "ch_09_a_front_end_does_not_depend_on_the_stepping_order"
+ },
+ {
+  "id": "C-53",
+  "name": "CH-14 `hear(f, k)` listens k receive periods ahead",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "arrival_instant(-i128::from(k), at, period, 0)",
+  "new": "arrival_instant(i128::from(k), at, period, 0)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "ch_09_a_front_end_does_not_depend_on_the_stepping_order"
+ },
+ {
+  "id": "C-54",
+  "name": "SE-6 the context's key is not the radio's stream",
+  "file": "crates/ezsdr-sim/src/frontend.rs",
+  "old": "FrontEndContext { key: rng.state, tx_channels, rx_channels }",
+  "new": "FrontEndContext { key: 0, tx_channels, rx_channels }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_the_key_changes_the_front_end"
+ },
+ {
+  "id": "C-55",
+  "name": "CH-14 a receiver with a front end takes the sum of its paths instead of `receive`",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let value = own.front_end.receive(channel, frequency_hz, &rf, &air);",
+  "new": "let value = air.hear(frequency_hz, 0);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_a_receive_only_front_end"
+ },
+ {
+  "id": "C-56",
+  "name": "MR-45 the failure text lacks its rule prefix",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ModuleError::rejected(format!(\"MR-45: {reason}\"))",
+  "new": "ModuleError::rejected(reason)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "sim_stages",
+  "filter": "mr_45_a_front_end_failure_fails_the_run"
+ },
+ {
+  "id": "C-57",
+  "name": "CH-13 the reader does not take `frontend`",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "\"frontend\" => radio.frontend = Some(parse_frontend(&format!(\"{path}.frontend\"), field, table)?),",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_reader_reads_a_front_end"
+ },
+ {
+  "id": "C-58",
+  "name": "CH-12 the retention keeps no window W (retire and fold together; the twin test)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "i64::from(window).saturating_add(i64::try_from(periods).unwrap_or(i64::MAX))",
+  "new": "0i64.saturating_add(i64::try_from(periods).unwrap_or(i64::MAX))",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_retention_matches_a_twin_that_keeps_everything"
+ },
+ {
+  "id": "C-61",
+  "name": "CH-13 the hash is compared before the kind (the frontend side)",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "match (kind, implementation.make.kind()) {\n        (Kind::Stage, Kind::FrontEnd) => {\n            let radio = path.strip_prefix(\"sim.radios.\").and_then(|rest| rest.split('.').next()).unwrap_or_default();\n            return Err(format!(\"CH-13: {path}: model {model} is a front end, not a stage; put it in sim.radios.{radio}.frontend\"));\n        }\n        (Kind::FrontEnd, Kind::Stage) => return Err(format!(\"CH-13: {path}: model {model} is a stage, not a front end; put it in a channel's stages\")),\n        _ => {}\n    }",
+  "new": "",
+  "old2": "Ok(implementation)",
+  "new2": "match (kind, implementation.make.kind()) {\n        (Kind::Stage, Kind::FrontEnd) => {\n            let radio = path.strip_prefix(\"sim.radios.\").and_then(|rest| rest.split('.').next()).unwrap_or_default();\n            return Err(format!(\"CH-13: {path}: model {model} is a front end, not a stage; put it in sim.radios.{radio}.frontend\"));\n        }\n        (Kind::FrontEnd, Kind::Stage) => return Err(format!(\"CH-13: {path}: model {model} is a stage, not a front end; put it in a channel's stages\")),\n        _ => {}\n    }\n    Ok(implementation)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_reader_refuses_a_stage_in_frontend"
+ },
+ {
+  "id": "C-64",
+  "name": "MR-45 the failure text lacks its rule prefix (cleanup failure)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ModuleError::rejected(format!(\"MR-45: {reason}\"))",
+  "new": "ModuleError::rejected(reason)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "sim_stages",
+  "filter": "mr_45_the_orderly_stop_reports_a_cleanup_failure"
+ },
+ {
+  "id": "C-65",
+  "name": "CH-12 fold keeps no e_c (only the window W)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let sample = sample.saturating_sub(extra(ratio));",
+  "new": "let sample = sample.saturating_sub(i64::from(self.lookback.unwrap_or(0)));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_fold_keeps_one_port_period_more"
+ },
+ {
+  "id": "C-70",
+  "name": "MR-44 an Abort that fails in its own due work does not return the error",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "Err(error) if self.user_code_failed => failed = Some(error),",
+  "new": "Err(error) if self.user_code_failed => {}",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_45_a_failed_reader_never_calls_user_code_again"
+ },
+ {
+  "id": "C-71",
+  "name": "CH-12 retire takes a repeat's natural end as finite (the slow reader's switched repeat)",
+  "file": "crates/ezsdr-mock-radio/src/channel.rs",
+  "old": "let natural_end = if segment.repeat { i64::MAX } else { segment.start.saturating_add(segment.len) };",
+  "new": "let natural_end = if false { i64::MAX } else { segment.start.saturating_add(segment.len) };",
+  "scope": "fn retire",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "c_a_switched_repeat_is_retained_by_the_slow_readers_floor"
+ },
+ {
+  "id": "C-72",
+  "name": "CH-14 lab.iq_mixer radiates from the oscillator's port and not the IQ port",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "if port != self.iq {",
+  "new": "if port == self.iq {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-73",
+  "name": "CH-14 lab.iq_mixer leaks the oscillator's amplitude without its phase",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "out.push(Tone::new(self.leak * l, lo.frequency_hz));",
+  "new": "out.push(Tone::new(self.leak, lo.frequency_hz));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_leaks_before_the_first_iq_burst"
+ },
+ {
+  "id": "C-74",
+  "name": "CH-14 lab.iq_mixer image without the conjugate",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "out.push(Tone::new(self.nu * x.conj() * l, lo.frequency_hz - carrier));",
+  "new": "out.push(Tone::new(self.nu * x * l, lo.frequency_hz - carrier));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_image_ratio_before_quantization"
+ },
+ {
+  "id": "C-75",
+  "name": "CH-14 lab.iq_mixer image above the oscillator instead of below it",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "out.push(Tone::new(self.nu * x.conj() * l, lo.frequency_hz - carrier));",
+  "new": "out.push(Tone::new(self.nu * x.conj() * l, lo.frequency_hz + carrier));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_image_ratio_before_quantization"
+ },
+ {
+  "id": "C-76",
+  "name": "CH-14 lab.iq_mixer takes the image from the wrong tap's sample",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "if k == 0 {",
+  "new": "if k == 1 {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_image_ratio_before_quantization"
+ },
+ {
+  "id": "C-77",
+  "name": "CH-14 lab.iq_mixer sums the FIR over the older carrier instead of the newest",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "if *carrier.get_or_insert(t.frequency_hz) == t.frequency_hz {",
+  "new": "if *carrier.get_or_insert(t.frequency_hz) != t.frequency_hz {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_tail_after_eob"
+ },
+ {
+  "id": "C-78",
+  "name": "CH-14 lab.iq_mixer declares one sample of window too many",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "self.taps.len() as u32 - 1",
+  "new": "self.taps.len() as u32",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_refuses"
+ },
+ {
+  "id": "C-79",
+  "name": "CH-14 lab.iq_mixer demodulates the image without the conjugate",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "self.nu * l * air.hear(lo.frequency_hz - own_frequency_hz, 0).conj()",
+  "new": "self.nu * l * air.hear(lo.frequency_hz - own_frequency_hz, 0)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_with_imbalance"
+ },
+ {
+  "id": "C-80",
+  "name": "CH-14 lab.iq_mixer nu has the sign of mu's quadrature",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "let nu = Iq { re: (1.0 - skew.re) / 2.0, im: -skew.im / 2.0 };",
+  "new": "let nu = Iq { re: (1.0 - skew.re) / 2.0, im: skew.im / 2.0 };",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_image_ratio_before_quantization"
+ },
+ {
+  "id": "C-81",
+  "name": "CH-14 lab.iq_mixer mu has the wrong sign of the quadrature",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "let mu = Iq { re: (1.0 + skew.re) / 2.0, im: skew.im / 2.0 };",
+  "new": "let mu = Iq { re: (1.0 + skew.re) / 2.0, im: -skew.im / 2.0 };",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_with_imbalance"
+ },
+ {
+  "id": "C-82",
+  "name": "MR-44 lab.iq_mixer accepts a channel equal to the transmit channels",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "if channel >= tx_channels {",
+  "new": "if channel > tx_channels {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_refuses"
+ },
+ {
+  "id": "C-83",
+  "name": "MR-44 lab.iq_mixer refuses a dB of exactly 400",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "value.as_f64().filter(|db| db.abs() <= MAX_DB)",
+  "new": "value.as_f64().filter(|db| db.abs() < MAX_DB)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_refuses"
+ },
+ {
+  "id": "C-84",
+  "name": "MR-44 lab.iq_mixer refuses 65 537 taps",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "(1..=MAX_MIXER_TAPS).contains(&taps.len())",
+  "new": "(1..MAX_MIXER_TAPS).contains(&taps.len())",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_refuses"
+ },
+ {
+  "id": "C-85",
+  "name": "CH-14 lab.iq_mixer's conversion gain is taken from 10 dB per decade of amplitude",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "10f64.powf(read_db(params, \"gain_db\")?.unwrap_or(0.0) / 20.0)",
+  "new": "10f64.powf(read_db(params, \"gain_db\")?.unwrap_or(0.0) / 10.0)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-86",
+  "name": "CH-14 lab.iq_mixer's leak is taken from 10 dB per decade of amplitude",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "Iq { re: 10f64.powf(dbc / 20.0), im: 0.0 }",
+  "new": "Iq { re: 10f64.powf(dbc / 10.0), im: 0.0 }",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_leaks_before_the_first_iq_burst"
+ },
+ {
+  "id": "C-87",
+  "name": "MR-44 lab.iq_mixer takes equal channels",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "if lo == iq {",
+  "new": "if lo != iq {",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_refuses"
+ },
+ {
+  "id": "C-88",
+  "name": "CH-14 lab.iq_mixer demodulates without the oscillator's conjugate",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "self.mu * l.conj() * air.hear(lo.frequency_hz + own_frequency_hz, 0)",
+  "new": "self.mu * l * air.hear(lo.frequency_hz + own_frequency_hz, 0)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-89",
+  "name": "CH-14 lab.iq_mixer carries the sideband below the oscillator",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "out.push(Tone::new(self.mu * y * l, lo.frequency_hz + carrier));",
+  "new": "out.push(Tone::new(self.mu * y * l, lo.frequency_hz - carrier));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-90",
+  "name": "CH-14 lab.iq_mixer's default taps are zero",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "None => vec![Iq { re: 1.0, im: 0.0 }],",
+  "new": "None => vec![Iq { re: 0.0, im: 0.0 }],",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-91",
+  "name": "CH-14 lab.iq_mixer's default phase mismatch is not zero",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "None => 0.0,",
+  "new": "None => 90.0,",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-92",
+  "name": "CH-14 lab.iq_mixer reads the IQ channel as the oscillator",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "let Some(lo) = rf.tx(self.lo, 0) else { return };",
+  "new": "let Some(lo) = rf.tx(self.iq, 0) else { return };",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-93",
+  "name": "CH-14 lab.iq_mixer's radiate keeps the oscillator's amplitude (no unit())",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "let Some(lo) = rf.tx(self.lo, 0) else { return };\n        let l = lo.value.unit() * self.g;",
+  "new": "let Some(lo) = rf.tx(self.lo, 0) else { return };\n        let l = lo.value * self.g;",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-94",
+  "name": "CH-14 lab.iq_mixer's receive keeps the oscillator's amplitude (no unit())",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "let Some(lo) = rf.tx(self.lo, 0) else { return Iq::ZERO };\n        let l = lo.value.unit() * self.g;",
+  "new": "let Some(lo) = rf.tx(self.lo, 0) else { return Iq::ZERO };\n        let l = lo.value * self.g;",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_lo_off_and_on"
+ },
+ {
+  "id": "C-95",
+  "name": "CH-14 lab.iq_mixer builds its image from the FIR output instead of the newest sample",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "out.push(Tone::new(self.nu * x.conj() * l, lo.frequency_hz - carrier));",
+  "new": "out.push(Tone::new(self.nu * y.conj() * l, lo.frequency_hz - carrier));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_tail_after_eob"
+ },
+ {
+  "id": "C-96",
+  "name": "CH-14 lab.iq_mixer radiates from a silent oscillator as if it ran",
+  "file": "crates/ezsdr-acceptance/src/lab.rs",
+  "old": "let Some(lo) = rf.tx(self.lo, 0) else { return };",
+  "new": "let lo = rf.tx(self.lo, 0).unwrap_or(Tone::new(Iq { re: 1.0, im: 0.0 }, 1.0e9));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "lab",
+  "filter": "lab_iq_mixer_image_ratio_before_quantization"
+ },
+ {
+  "id": "C-97",
+  "name": "CH-14 a tone that overflows the received sum is not latched on its front end",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if was_finite && !finite(&total) {",
+  "new": "if false {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_14_a_tone_that_overflows_the_sum_fails_the_evaluation"
+ },
+ {
+  "id": "C-98",
+  "name": "CH-14 check's plain receiver hears no transmit port",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": ".chain((0..4u16).map(|channel| (true, channel)))",
+  "new": ".chain((0..0u16).map(|channel| (true, channel)))",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "stage_check_a_front_end"
+ }
 ]

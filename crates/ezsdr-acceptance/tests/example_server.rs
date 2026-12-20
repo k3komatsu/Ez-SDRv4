@@ -417,7 +417,7 @@ fn f3_6_the_example_binary_has_the_failstop_of_the_shipped_one() {
 
 #[test]
 fn ea_07_list_stages_prints_the_table() {
-    // EA-7: the example binary lists the built-in stage and the two `lab` stages, line for line, and exits at once although its input stays open (U-S3, U-3).
+    // EA-7: the example binary lists the built-in stage, the two `lab` stages and the `lab` front end, line for line, and exits at once although its input stays open (U-S3, U-3).
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ezsdr-example-server"))
         .arg("--list-stages")
         .stdin(std::process::Stdio::piped())
@@ -441,7 +441,7 @@ fn ea_07_list_stages_prints_the_table() {
     let (mut stdout, mut stderr) = (String::new(), String::new());
     child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
     child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-    assert_eq!(stdout, "gain_table\t-\tstage\nlab.memory_polynomial\tlab.memory_polynomial 1\tstage\nlab.phase_noise\tlab.phase_noise 1\tstage\n");
+    assert_eq!(stdout, "gain_table\t-\tstage\nlab.memory_polynomial\tlab.memory_polynomial 1\tstage\nlab.phase_noise\tlab.phase_noise 1\tstage\nlab.iq_mixer\tlab.iq_mixer 1\tfrontend\n");
     assert_eq!(stderr, "");
     assert!(status.success(), "{status:?}");
     drop(stdin);

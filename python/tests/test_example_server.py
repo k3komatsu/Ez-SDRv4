@@ -16,7 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 
@@ -231,6 +231,45 @@ class StageModels(unittest.TestCase):
         ended = self.ended(self.stage_profile({**POLYNOMIAL, "coefficients": []}), self.server)
         self.assertEqual(ended.termination["stage"], "prepare")
         self.assertIn("MR-44: sim.radios.radio.tx.0.stages[0] (lab.memory_polynomial): coefficients must be", ended.termination["reason"])
+        self.assertNotIn(ezsdr.session.STAGE_HINT, str(ended))
+
+    def front_end_profile(self, front_end: Optional[dict]) -> dict:
+        profile = copy.deepcopy(self.base)
+        if front_end is not None:
+            profile["environment"]["sim.radios"] = {"radio": {"frontend": front_end}}
+        profile["environment"]["sim.channel"] = {"couplings": [{"tx": "radio", "tx_channel": 1, "rx": "radio", "rx_channel": 0, "gain_db": 0.0}]}
+        return profile
+
+    def leak(self, profile: dict, server: Any) -> float:
+        # Channel 0 repeats a constant (the local oscillator); channel 1 (the IQ channel, in a stream of its own because a coupled port needs one) sends nothing. The receiver's tune is at its least, 10 MHz,
+        # away from the oscillator's carrier, so the leak is in its band only when the band gate (the mean of the two rates, 20 MHz here) is wider.
+        rx, tx = {0: ezsdr.Stream([0], sample_rate=20e6, frequency={0: 10e6})}, {0: [0], 1: ezsdr.Stream([1], sample_rate=20e6)}
+        with ezsdr.connect(profile, server=server, runs_dir=self.runs, rx=rx, tx=tx) as sdr:
+            sdr.tx.repeat(TONE)
+            sdr.sleep(0.006)  # the repeat is out (EA-17)
+            y = sdr.rx.capture(4000)
+        return float(np.median(np.abs(y[1000:])))  # the first samples are the radio's head (KL-47)
+
+    def test_a_front_end_runs_on_the_example_server(self) -> None:
+        # The mixer's local oscillator leaks into the receiver (-20 dBc of a constant of modulus 0.5 turned to unit size is 0.1) although the IQ channel sends nothing; without the front end nothing is heard.
+        mixer = {"model": "lab.iq_mixer", "hash": "lab.iq_mixer 1", "lo_channel": 0, "iq_channel": 1, "lo_leak_dbc": -20.0}
+        self.assertAlmostEqual(self.leak(self.front_end_profile(mixer), self.server), 0.1, delta=1e-3)
+        self.assertLess(self.leak(self.front_end_profile(None), self.server), 1e-3)
+        # The shipped server has no front end: the same note as for a stage the server lacks (EA-10d).
+        with self.assertRaises(ezsdr.RunEnded) as raised:
+            ezsdr.connect(self.front_end_profile(mixer), runs_dir=self.runs, rx={0: [0]}, tx={0: [0], 1: [1]})
+        ended = raised.exception
+        self.assertEqual(ended.termination["stage"], "validate")
+        self.assertIn("CH-13: sim.radios.radio.frontend: model lab.iq_mixer is not in this server (see the server's --list-stages)", ended.termination["reason"])
+        self.assertIn(ezsdr.session.STAGE_HINT, str(ended))
+        # A model of the other kind: its own sentence, naming where it goes, and no note (the server has it).
+        ended = self.ended(self.front_end_profile({**POLYNOMIAL}), self.server)
+        self.assertEqual(ended.termination["stage"], "validate")
+        self.assertIn("CH-13: sim.radios.radio.frontend: model lab.memory_polynomial is a stage, not a front end; put it in a channel's stages", ended.termination["reason"])
+        self.assertNotIn(ezsdr.session.STAGE_HINT, str(ended))
+        ended = self.ended(self.stage_profile(mixer), self.server)
+        self.assertEqual(ended.termination["stage"], "validate")
+        self.assertIn("CH-13: sim.radios.radio.tx.0.stages[0]: model lab.iq_mixer is a front end, not a stage; put it in sim.radios.radio.frontend", ended.termination["reason"])
         self.assertNotIn(ezsdr.session.STAGE_HINT, str(ended))
 
     def test_a_top_level_run_of_an_unknown_stage_returns_a_failed_manifest(self) -> None:

@@ -44,7 +44,7 @@ pub use profile::{BLOCK_LEN, Profile, ProfileKind};
 
 /// The reason a lost device gives for everything it cancels or refuses (MR-20).
 const DEVICE_LOST: &str = "MR-20: device lost";
-const STAGE_FAILED: &str = "MR-44: a stage failed earlier in this Run; the radio takes no more Actions";
+const STAGE_FAILED: &str = "MR-44: a stage or front end failed earlier in this Run; the radio takes no more Actions";
 
 fn module_ref() -> ModuleRef {
     ModuleRef { id: ModuleId::parse("ezsdr.radio.mock").expect("valid module id"), version: Version::new(2, 0, 0) }
@@ -188,6 +188,8 @@ struct ChannelMode {
     tx_chains: Vec<Vec<StageDef>>,
     /// MR-44: the receive stage instances by logical channel, made at `prepare` and kept for the Run.
     rx_stages: Vec<Vec<RxStage>>,
+    /// CH-14: the window of this radio's RF front end, `0` for a radio without one; the receive floor is that many receive samples lower.
+    window: u32,
 }
 
 type MakeFn = fn(&serde_json::Value, ezsdr_sim::stage::StageContext) -> Result<Box<dyn ezsdr_sim::stage::Stage>, String>;
@@ -977,6 +979,11 @@ impl MockRadio {
             };
             let length = len as usize;
             let mut out = vec![(0, 0); samples];
+            // CH-14: a front end's `radiate` of any radio runs inside this publish, so the mark stands from here until every channel has passed, not only while a stage runs (MR-44, MR-45).
+            let front_end = mode.medium.has_front_end();
+            if front_end {
+                self.user_code_failed = true;
+            }
             'channels: for (position, logical) in channel_set.iter().enumerate() {
                 let model = &mode.rx_channels[logical as usize];
                 let receive = RxGrid { period: ratio, delay_samples: u64::try_from(model.path_delay_samples).expect("MR-44: an applied path delay is not negative") };
@@ -986,7 +993,13 @@ impl MockRadio {
                     let stamp = RootInstant::of_sample(origin, ratio, sample);
                     let antenna = RootInstant::of_sample(origin, ratio, sample.saturating_sub(model.path_delay_samples));
                     let f_r = model.frequency_hz.at(stamp) + model.frequency_shift_hz;
-                    let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna);
+                    let (fr, fi) = match mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna) {
+                        Ok((fr, fi)) => (fr, fi),
+                        Err(reason) => {
+                            failure = Some(ModuleError::rejected(format!("MR-45: {reason}")));
+                            break 'channels;
+                        }
+                    };
                     let amplitude = 10f64.powf(model.gain_db.at(stamp) / 20.0);
                     let (sin, cos) = model.phase.at(stamp).sin_cos();
                     let (re, im) = (amplitude * (fr * cos + fi * sin), amplitude * (fi * cos - fr * sin));
@@ -1019,7 +1032,7 @@ impl MockRadio {
                             }
                         }
                     }
-                    self.user_code_failed = false;
+                    self.user_code_failed = front_end;
                 }
                 // Loop 2: the head is exact zero, then the f32 cast comes first, because `Q` is defined on an f32 (MR-35).
                 for (sample, value) in (first..stop).zip(signal) {
@@ -1031,6 +1044,10 @@ impl MockRadio {
                     }
                     out[position * length + (sample - first) as usize] = (quantize(re), quantize(im));
                 }
+            }
+            // A failure leaves the mark set (MR-44): `break 'channels` comes here too.
+            if failure.is_none() {
+                self.user_code_failed = false;
             }
             Some(out)
         } else {
@@ -2203,6 +2220,44 @@ impl MockRadio {
         Ok((tx_chains, rx_stages))
     }
 
+    /// MR-44: the radio's RF front end, made once at `prepare` for the Medium to join with. In order, a coupling from a transmit channel that is in no transmit stream, a `make` that refuses, and
+    /// a window above the limit are refused, all before anything joins (CH-14).
+    #[allow(clippy::too_many_arguments)]
+    fn make_front_end(
+        &self,
+        fragment: &Ident,
+        front_end: &radios::FrontEndSpec,
+        spec: &ezsdr_sim::channel::ChannelSpec,
+        seed: u64,
+        tx_rate_keys: &[Option<u64>],
+        tx_max: i64,
+        rx_max: i64,
+    ) -> Result<ezsdr_sim::channel::Joined, ModuleError> {
+        let model = &front_end.model;
+        if let Some(coupling) = spec.couplings.iter().find(|c| c.tx == *fragment && tx_rate_keys.get(usize::from(c.tx_channel)).is_none_or(Option::is_none)) {
+            return Err(self.reject(format!(
+                "MR-44: sim.radios.{fragment}.frontend: transmit channel {} is coupled to the medium (sim.channel.couplings) but is in no transmit stream; put it in a stream or write couplings without it",
+                coupling.tx_channel
+            )));
+        }
+        // The reader checked the model's kind against this same table, so the `ok_or_else` below is an `expect` and has no test.
+        let make = self
+            .stages
+            .iter()
+            .find_map(|stage| match stage.make {
+                ezsdr_sim::stage::Make::FrontEnd(make) if stage.id == *model => Some(make),
+                _ => None,
+            })
+            .ok_or_else(|| self.reject(format!("MR-44: sim.radios.{fragment}.frontend ({model}): not a front end this Mock can make")))?;
+        let context = ezsdr_sim::frontend::FrontEndContext::new(seed, fragment.as_str(), tx_max as u16, rx_max as u16);
+        let made = make(&front_end.value, &context).map_err(|text| self.reject(format!("MR-44: sim.radios.{fragment}.frontend ({model}): {text}")))?;
+        let window = made.window();
+        if window > ezsdr_sim::stage::MAX_FRONT_END_WINDOW {
+            return Err(self.reject(format!("MR-44: sim.radios.{fragment}.frontend: {model} asks for window {window}, above {}", ezsdr_sim::stage::MAX_FRONT_END_WINDOW)));
+        }
+        Ok(ezsdr_sim::channel::Joined { model: model.clone(), front_end: made.into(), window, tx_channels: tx_max as u16 })
+    }
+
     fn rate_ratio(&self, root_rate: Rational, rate: f64, rule: &str) -> Result<Rational, ModuleError> {
         match self.profile.kind {
             ProfileKind::X3xx => {
@@ -3082,6 +3137,7 @@ impl MockRadio {
     fn release_and_retire(&mut self, u: i64) {
         let (Some(mode), true) = (self.channel.as_ref(), self.started) else { return };
         let delay = mode.rx_channels.iter().map(|model| model.path_delay_samples).max().unwrap_or(0);
+        let delay = i64::from(mode.window).saturating_add(delay);
         let streams: Vec<(usize, channel::RxCursor)> = self
             .rx
             .iter()
@@ -3308,6 +3364,11 @@ impl Provider for MockRadio {
                     let max = if coupling.tx == f.id && i64::from(coupling.tx_channel) >= tx_max { tx_max } else { rx_max };
                     return Err(self.reject(format!("MR-31: a coupling {} -> {} names a channel beyond this profile's {max}", coupling.tx, coupling.rx)));
                 }
+                let front_end = match radio_spec.and_then(|radio| radio.frontend.as_ref()) {
+                    Some(front_end) => Some(self.make_front_end(&f.id, front_end, &spec, seed, &tx_rate_keys, tx_max, rx_max)?),
+                    None => None,
+                };
+                let lookback = front_end.as_ref().map(|joined| joined.window);
                 let mut lo = SimRng::new(seed, &format!("{}/lo", self.selector_id()));
                 let mut phases = |direction, count: usize| {
                     (0..count)
@@ -3354,17 +3415,21 @@ impl Provider for MockRadio {
                         }
                     })
                     .collect::<Vec<_>>();
-                let tx = channel::TxShared::new(channel::TxPlan { segments: BTreeMap::new(), channel_models: tx_channels });
+                let tx = channel::TxShared::new(channel::TxPlan { segments: BTreeMap::new(), channel_models: tx_channels, lookback });
                 let lo_retune = SimRng::new(seed, &format!("{}/lo/retune", self.selector_id()));
                 // One transmitter covers the instance's logical channels; segment membership
                 // selects the owning stream at each instant (MR-32).
-                medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone()).map_err(|error| self.reject(format!("MR-31: {error}")))?;
+                if let Some(joined) = front_end {
+                    medium.join_with_front_end(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), joined).map_err(|error| self.reject(format!("MR-31: {error}")))?;
+                } else {
+                    medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone()).map_err(|error| self.reject(format!("MR-31: {error}")))?;
+                }
                 for stream in &mut self.tx {
                     stream.plan = Some(tx.clone());
                 }
                 self.instance.sections.insert(section("delays"), serde_json::json!(delay_rows));
                 self.add_stat("impairment_outside", outside);
-                Some(ChannelMode { medium, fragment: f.id.clone(), sim_radios, lo_retune, rx_channels, seed, tx_chains, rx_stages })
+                Some(ChannelMode { medium, fragment: f.id.clone(), sim_radios, lo_retune, rx_channels, seed, tx_chains, rx_stages, window: lookback.unwrap_or(0) })
             }
         };
         if channel_mode.is_some() {
@@ -3682,7 +3747,7 @@ mod cancellation_tests {
             (origin, by, 0, start),
             channel::Segment { origin, ratio: Rational::new(200, 1).unwrap(), start, len: 1, repeat: false, channels: 1, channel_numbers: vec![0], samples: vec![0.0f32, 0.0].into(), end: None },
         );
-        let shared = channel::TxShared::new(channel::TxPlan { segments, channel_models: Vec::new() });
+        let shared = channel::TxShared::new(channel::TxPlan { segments, channel_models: Vec::new(), lookback: None });
         let (mut registry, mut admission, mut kinds) =
             (ezsdr_kernel::module_api::ModuleRegistry::new(), ezsdr_kernel::binding::AdmissionCheckRegistry::new(), ezsdr_kernel::policy::EventKindRegistry::with_kernel_kinds());
         ezsdr_radio::register(&mut registry, &mut admission, &mut kinds).unwrap();

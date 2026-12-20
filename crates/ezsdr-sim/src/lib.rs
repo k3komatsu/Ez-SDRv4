@@ -3,8 +3,11 @@
 #![warn(missing_docs)]
 
 pub mod channel;
+pub mod frontend;
 pub mod radios;
 pub mod stage;
+
+pub use frontend::draw;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -169,6 +172,17 @@ impl AdmissionCheck for FaultsCheck {
     }
 }
 
+/// The SplitMix64 state increment (SE-6).
+const SPLITMIX_GAMMA: u64 = 0x9E3779B97F4A7C15;
+
+/// The SplitMix64 output mixing of `z` (SE-6).
+fn mix(z: u64) -> u64 {
+    let mut value = z;
+    value = (value ^ (value >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94D049BB133111EB);
+    value ^ (value >> 31)
+}
+
 /// SplitMix64 state seeded by the Run seed and a model-specific stream name (SE-6).
 #[derive(Clone, Debug)]
 pub struct SimRng {
@@ -188,11 +202,8 @@ impl SimRng {
 
     /// Returns the next SplitMix64 value (SE-6).
     pub fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
-        let mut value = self.state;
-        value = (value ^ (value >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94D049BB133111EB);
-        value ^ (value >> 31)
+        self.state = self.state.wrapping_add(SPLITMIX_GAMMA);
+        mix(self.state)
     }
 
     /// Returns a value in `0..n`, or zero when `n` is zero (SE-6).

@@ -6,6 +6,7 @@ use ezsdr_kernel::binding::{AdmissionCheckRegistry, CheckStage};
 use ezsdr_kernel::module_api::{ModuleRegistry, Version};
 use ezsdr_kernel::policy::EventKindRegistry;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
+use ezsdr_sim::frontend::FrontEndContext;
 use ezsdr_sim::{FaultKind, SimRng};
 use serde_json::{Value as JsonValue, json};
 
@@ -127,6 +128,26 @@ fn se_06_splitmix_vectors() {
         assert!(bounded.below(10) < 10);
     }
     assert_eq!(bounded.below(0), 0);
+}
+
+#[test]
+fn se_06_draw_is_the_n_th_value_of_its_stream() {
+    for seed in [0u64, 0xDEADBEEF] {
+        let mut keys = Vec::new();
+        for radio in ["radio", "b"] {
+            let context = FrontEndContext::new(seed, radio, 2, 2);
+            assert_eq!((context.tx_channels, context.rx_channels), (2, 2));
+            let mut rng = SimRng::new(seed, &format!("sim.frontend/{radio}"));
+            let values: Vec<u64> = (0..1000).map(|_| rng.next_u64()).collect();
+            for n in [0u64, 1, 2, 999] {
+                assert_eq!(ezsdr_sim::draw(context.key, n), values[n as usize], "seed {seed}, radio {radio}, n {n}");
+            }
+            // n = u64::MAX is the 2^64-th value of the stream: n + 1 wraps to 0, leaving mix(key).
+            assert_eq!(ezsdr_sim::draw(context.key, u64::MAX), ezsdr_sim::draw(context.key.wrapping_sub(0x9E3779B97F4A7C15), 0), "seed {seed}, radio {radio}, n = u64::MAX");
+            keys.push(context.key);
+        }
+        assert_ne!(ezsdr_sim::draw(keys[0], 0), ezsdr_sim::draw(keys[1], 0), "seed {seed}: two radios have different streams");
+    }
 }
 
 #[test]

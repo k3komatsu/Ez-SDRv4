@@ -9,6 +9,7 @@ use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
 use ezsdr_sim::SimRng;
 use ezsdr_sim::channel::RootInstant;
+use ezsdr_sim::frontend::{FrontEnd, FrontEndContext};
 use ezsdr_sim::radios::{self, Class, Delays, GainPoint, GainTable, Lookup, RadiosCheck, Source, StageSpec};
 use ezsdr_sim::stage::{self, Begin, Iq, Make, Place, Stage, StageContext, StageImpl, Why};
 use serde_json::{Value as JsonValue, json};
@@ -459,6 +460,18 @@ fn ch_13_stage_schema_discriminates_by_model() {
     assert!(!accepts(&json!({"model": "test.add", "hash": 1})), "an Other stage with a numeric hash is refused");
 }
 
+/// CH-13: the schema takes what the reader takes: `frontend` is a `FrontEnd` object, not `null` (the reader refuses `null`).
+#[test]
+fn ch_13_schema_frontend_is_an_object_not_null() {
+    let schema = committed_radios_schema();
+    let property = &schema["$defs"]["Radio"]["properties"]["frontend"];
+    assert_eq!(property["$ref"], "#/$defs/FrontEnd");
+    assert!(property.get("anyOf").is_none(), "{property}");
+    assert!(!schema.to_string().contains("\"null\""), "no field of this schema is nullable");
+    assert_eq!(schema["$defs"]["FrontEnd"]["properties"]["model"]["not"]["const"], "gain_table", "a front end is never the built-in stage");
+    assert_eq!(read_doc(json!({"radio": {"frontend": null}})).unwrap_err(), "CH-13: sim.radios.radio.frontend: must be an object");
+}
+
 #[test]
 fn ch_13_schema_pins_key_patterns_and_db_ranges() {
     let schema = committed_radios_schema();
@@ -554,9 +567,11 @@ fn ch_13_reader_refuses() {
         (json!({"radio": {"tx": {"0": {"loop_delay_samples": []}}}}), "CH-13: sim.radios.radio.tx.0.loop_delay_samples: must be an object".to_owned()),
         (json!({"radio": {"tx": {"0": {"stages": {}}}}}), "CH-13: sim.radios.radio.tx.0.stages: must be an array".to_owned()),
         (json!({"A b": {}}), "CH-13: sim.radios.A b: radio name \"A b\" is not an Ident".to_owned()),
-        (json!({"radio": {"frontend": {}}}), unknown("sim.radios.radio", "frontend", "one of `chain`, `tx`, `rx`")),
-        (json!({"radio": {"reference_ppm": 1.0}}), unknown("sim.radios.radio", "reference_ppm", "one of `chain`, `tx`, `rx`")),
-        (json!({"radio": {"time_offset_ns": 1}}), unknown("sim.radios.radio", "time_offset_ns", "one of `chain`, `tx`, `rx`")),
+        (json!({"radio": {"frontend": {}}}), "CH-13: sim.radios.radio.frontend: model is required".to_owned()),
+        (json!({"radio": {"frontend": []}}), "CH-13: sim.radios.radio.frontend: must be an object".to_owned()),
+        (json!({"radio": {"frontend": {"model": 5}}}), "CH-13: sim.radios.radio.frontend: model must be a string".to_owned()),
+        (json!({"radio": {"reference_ppm": 1.0}}), unknown("sim.radios.radio", "reference_ppm", "one of `chain`, `tx`, `rx`, `frontend`")),
+        (json!({"radio": {"time_offset_ns": 1}}), unknown("sim.radios.radio", "time_offset_ns", "one of `chain`, `tx`, `rx`, `frontend`")),
         (
             json!({"radio": {"tx": {"0": {"frequency_offset_hz": 0.0}}}}),
             unknown("sim.radios.radio.tx.0", "frequency_offset_hz", "one of `loop_delay_samples`, `tx_delay_samples`, `frequency_shift_hz`, `stages`"),
@@ -695,6 +710,69 @@ fn ch_13_reader_checks_the_stage_hash() {
     assert_eq!(got, format!("CH-13: {path}: unknown field `hash`, expected one of `model`, `lookup`, `source`, `points`"));
 }
 
+fn no_front_end(_params: &JsonValue, _context: &FrontEndContext) -> Result<Box<dyn FrontEnd>, String> {
+    Err("unused".to_owned())
+}
+
+/// A front end in a channel's stages is refused in the words of its kind, in the order id, kind, hash: with or without a hash, with a wrong hash alike, and without the `--list-stages` hint
+/// (a front end is on this server; the fix is where it is written).
+#[test]
+fn ch_13_reader_refuses_a_front_end_in_stages() {
+    let mut table = table_with_test_add();
+    table.push(StageImpl { id: "test.fe".to_owned(), hash: "test.fe 1".to_owned(), make: Make::FrontEnd(no_front_end) });
+    for (side, path) in [("tx", "sim.radios.radio.tx.0.stages[0]"), ("rx", "sim.radios.radio.rx.0.stages[0]")] {
+        for body in [json!({"model": "test.fe", "hash": "test.fe 1"}), json!({"model": "test.fe"}), json!({"model": "test.fe", "hash": "test.fe 0"}), json!({"model": "test.fe", "hash": 5})] {
+            let doc = json!({"radio": {side: {"0": {"stages": [body.clone()]}}}});
+            let got = radios::read(&env(doc), &table).expect_err(&format!("{body} must be refused"));
+            assert_eq!(got, format!("CH-13: {path}: model test.fe is a front end, not a stage; put it in sim.radios.radio.frontend"), "for {side} {body}");
+            assert!(!got.contains("--list-stages"));
+        }
+    }
+    // a model the table lacks keeps the old words, with the hint
+    let doc = json!({"radio": {"tx": {"0": {"stages": [{"model": "test.nope"}]}}}});
+    assert_eq!(radios::read(&env(doc), &table).unwrap_err(), "CH-13: sim.radios.radio.tx.0.stages[0]: model test.nope is not in this server (see the server's --list-stages)");
+}
+
+/// CH-14: `frontend` is a radio's one front end; the model's id, kind and hash are read in the words of a stage, with the path `sim.radios.<radio>.frontend`, and the parameters are kept as written.
+#[test]
+fn ch_13_reader_reads_a_front_end() {
+    let mut table = table_with_test_add();
+    table.push(StageImpl { id: "test.fe".to_owned(), hash: "test.fe 1".to_owned(), make: Make::FrontEnd(no_front_end) });
+    let value = json!({"model": "test.fe", "hash": "test.fe 1", "c": [1, 2]});
+    let spec = radios::read(&env(json!({"radio": {"frontend": value.clone()}})), &table).unwrap().unwrap();
+    let front_end = spec.radios.values().next().unwrap().frontend.as_ref().expect("the front end is read");
+    assert_eq!(front_end.model, "test.fe");
+    assert_eq!(front_end.value, value);
+    let path = "sim.radios.radio.frontend";
+    for (body, want) in [
+        (json!({"model": "test.fe"}), format!("CH-13: {path}: hash is required for model test.fe (this server's is \"test.fe 1\")")),
+        (json!({"model": "test.fe", "hash": 1}), format!("CH-13: {path}: hash must be a string")),
+        (json!({"model": "test.fe", "hash": "test.fe 0"}), format!("CH-13: {path}: model test.fe has hash \"test.fe 1\" in this server, not \"test.fe 0\" (see the server's --list-stages)")),
+        (json!({"model": "test.nope"}), format!("CH-13: {path}: model test.nope is not in this server (see the server's --list-stages)")),
+    ] {
+        assert_eq!(radios::read(&env(json!({"radio": {"frontend": body.clone()}})), &table).unwrap_err(), want, "for {body}");
+    }
+}
+
+/// CH-14: a stage in `frontend` is refused in the words of its kind, in the order id, kind, hash, and without the `--list-stages` hint.
+#[test]
+fn ch_13_reader_refuses_a_stage_in_frontend() {
+    let table = table_with_test_add();
+    let path = "sim.radios.radio.frontend";
+    for body in [
+        json!({"model": "test.add", "hash": "test.add 1"}),
+        json!({"model": "test.add"}),
+        json!({"model": "test.add", "hash": "test.add 0"}),
+        json!({"model": "gain_table"}),
+        json!({"model": "gain_table", "points": []}),
+    ] {
+        let model = body["model"].as_str().unwrap();
+        let got = radios::read(&env(json!({"radio": {"frontend": body.clone()}})), &table).expect_err(&format!("{body} must be refused"));
+        assert_eq!(got, format!("CH-13: {path}: model {model} is a stage, not a front end; put it in a channel's stages"), "for {body}");
+        assert!(!got.contains("--list-stages"));
+    }
+}
+
 #[test]
 fn ch_13_check() {
     let effective = BTreeMap::from([(id("a"), BTreeMap::<Key, Value>::new()), (id("b"), BTreeMap::<Key, Value>::new())]);
@@ -724,12 +802,16 @@ fn ch_13_check() {
     assert_eq!(violations[0].reason, "CH-13: sim.radios.a.tx.0.frequency_shift_hz: 200000000000 is not in -1e11 ..= 1e11");
     assert_eq!(violations[0].check, namespace("sim.radios"));
 
-    let malformed = json!({"a": {"frontend": {}}});
+    let malformed = json!({"a": {"bogus": {}}});
     let expected_reason = radios::read(&env(malformed.clone()), &stage::builtin()).unwrap_err();
     let violations = check.check(&malformed, &effective, &empty, CheckStage::Validate);
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].reason, expected_reason);
     assert!(violations[0].reason.starts_with("CH-13: sim.radios.a: unknown field"));
+    let no_model = json!({"a": {"frontend": {}}});
+    let violations = check.check(&no_model, &effective, &empty, CheckStage::Validate);
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].reason, "CH-13: sim.radios.a.frontend: model is required");
 }
 
 #[test]

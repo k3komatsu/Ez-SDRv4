@@ -39,7 +39,7 @@ impl<R: Read> Read for Backstop<R> {
     }
 }
 
-/// Writes the stage table to `out`, one `<id>\t<hash>\tstage` line per entry (a built-in's hash is `-`), and exits 0; a refused table writes the refusal to `err`, nothing to `out`, and exits 2 (EA-7).
+/// Writes the stage table to `out`, one `<id>\t<hash>\t<kind>` line per entry (a built-in's hash is `-`, the kind `stage` or `frontend`), and exits 0; a refused table writes the refusal to `err`, nothing to `out`, and exits 2 (EA-7).
 fn list_stage_table(program: &str, stages: &[StageImpl], out: &mut impl Write, err: &mut impl Write) -> ExitCode {
     let table = match ezsdr_sim::stage::table(stages) {
         Ok(table) => table,
@@ -52,7 +52,8 @@ fn list_stage_table(program: &str, stages: &[StageImpl], out: &mut impl Write, e
     let builtin = table.len() - stages.len();
     for (index, implementation) in table.iter().enumerate() {
         let hash = if index < builtin { "-" } else { implementation.hash.as_str() };
-        let _ = writeln!(out, "{}\t{}\tstage", implementation.id, hash);
+        let kind = implementation.make.kind().name();
+        let _ = writeln!(out, "{}\t{}\t{}", implementation.id, hash, kind);
     }
     ExitCode::SUCCESS
 }
@@ -121,8 +122,16 @@ mod tests {
         Err("not made".to_owned())
     }
 
+    fn no_front_end(_: &serde_json::Value, _: &ezsdr_sim::frontend::FrontEndContext) -> Result<Box<dyn ezsdr_sim::frontend::FrontEnd>, String> {
+        Err("not made".to_owned())
+    }
+
     fn entry(id: &str, hash: &str) -> StageImpl {
         StageImpl { id: id.to_owned(), hash: hash.to_owned(), make: Make::Stage(no_stage) }
+    }
+
+    fn front_end_entry(id: &str, hash: &str) -> StageImpl {
+        StageImpl { id: id.to_owned(), hash: hash.to_owned(), make: Make::FrontEnd(no_front_end) }
     }
 
     fn list(stages: &[StageImpl]) -> (ExitCode, String, String) {
@@ -151,8 +160,8 @@ mod tests {
 
     #[test]
     fn ea_07_list_stages_prints_a_built_in_with_a_dash_and_a_user_stage_with_its_hash() {
-        let (code, out, err) = list(&[entry("lab.x", "lab.x 1"), entry("lab.y", "builtin")]);
+        let (code, out, err) = list(&[entry("lab.x", "lab.x 1"), entry("lab.y", "builtin"), front_end_entry("lab.z", "lab.z 1")]);
         assert_eq!((format!("{code:?}"), err.as_str()), (format!("{:?}", ExitCode::SUCCESS), ""));
-        assert_eq!(out, "gain_table\t-\tstage\nlab.x\tlab.x 1\tstage\nlab.y\tbuiltin\tstage\n");
+        assert_eq!(out, "gain_table\t-\tstage\nlab.x\tlab.x 1\tstage\nlab.y\tbuiltin\tstage\nlab.z\tlab.z 1\tfrontend\n");
     }
 }

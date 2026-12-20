@@ -78,6 +78,8 @@ pub(crate) struct Segment {
 pub(crate) struct TxPlan {
     pub segments: BTreeMap<(i64, Option<u64>, usize, i64), Segment>,
     pub channel_models: Vec<ChannelModel>,
+    /// The window `W` of the radio's RF front end, `None` for a radio without one: a front end reads `W` labels further back than the horizon says, so `retire` and `fold` keep them (CH-12, CH-14).
+    pub lookback: Option<u32>,
 }
 
 /// One layout channel's parameters and phase history (RM-29, MR-33, MR-34).
@@ -97,7 +99,23 @@ pub(crate) struct ChannelModel {
 /// The key of a segment: `(clock origin, clock sequence, stream, start)` (MR-32).
 pub(crate) type SegmentKey = (i64, Option<u64>, usize, i64);
 
+/// How many labels below the horizon's a front end of window `window` may still read on a channel whose clock is `ratio`, when the slowest transmit clock is `t_max` (CH-12, CH-14): `window`
+/// of its own clock, and one port period of the slowest clock, `ceil(t_max / ratio)`, because `radiate` runs at a port point up to one such period before the horizon. A sum that does not fit
+/// saturates, which keeps everything.
+pub(crate) fn extra_labels(window: u32, t_max: Rational, ratio: Rational) -> i64 {
+    let (numerator, denominator) = (u128::from(t_max.num()) * u128::from(ratio.den()), u128::from(t_max.den()) * u128::from(ratio.num()));
+    let periods = numerator / denominator + u128::from(numerator % denominator != 0);
+    i64::from(window).saturating_add(i64::try_from(periods).unwrap_or(i64::MAX))
+}
+
 impl TxPlan {
+    /// The labels `retire` and `fold` keep below the horizon's on a channel whose clock is the closure's argument: none for a radio without a front end (CH-12, CH-14).
+    fn extra(&self) -> impl Fn(Rational) -> i64 + use<> {
+        let lookback = self.lookback;
+        let slowest = self.channel_models.iter().filter_map(|model| model.clock).map(|(_, ratio)| ratio).max();
+        move |ratio| lookback.map_or(0, |window| extra_labels(window, slowest.map_or(ratio, |slowest| slowest.max(ratio)), ratio))
+    }
+
     /// Inserts a burst's segment and ends every earlier segment of its stream at the new start, which the new segment shadows from there on: a reader never looks below it, so no
     /// read changes, and a repeat that a switch replaced is dead once the readers pass that start (MR-32).
     pub(crate) fn admit(&mut self, key: SegmentKey, segment: Segment) {
@@ -118,6 +136,7 @@ impl TxPlan {
     /// sample the horizon reads, less the channel's transmit path delay; `Never` folds the channel completely, one no stream has used yet included; `Unknown`, or a clock the instant does not
     /// fit, folds nothing.
     pub(crate) fn fold(&mut self, horizons: &[Floor]) {
+        let extra = self.extra();
         for (model, horizon) in self.channel_models.iter_mut().zip(horizons) {
             match horizon {
                 Floor::Unknown => {}
@@ -125,6 +144,7 @@ impl TxPlan {
                 Floor::From(at) => {
                     let Some((origin, ratio)) = model.clock else { continue };
                     let Some(sample) = at.checked_sample_at_or_before(origin, ratio) else { continue };
+                    let sample = sample.saturating_sub(extra(ratio));
                     model.fold_to(RootInstant::of_sample(origin, ratio, sample.saturating_sub(model.path_delay_samples)));
                 }
             }
@@ -135,6 +155,7 @@ impl TxPlan {
     /// A segment is dead on a channel when the sample `radiated` would look up at the horizon is at or past its effective end; it is dropped when dead on all its channels and no kept
     /// segment of a smaller key holds one of them, because dropping it would uncover that segment, which it shadows.
     pub(crate) fn retire(&mut self, horizons: &[Floor]) {
+        let extra = self.extra();
         let mut kept_channels: Vec<u16> = Vec::new();
         let mut dead_keys = Vec::new();
         for (key, segment) in &self.segments {
@@ -148,6 +169,7 @@ impl TxPlan {
                         // An instant whose lookup does not fit is one that retires nothing.
                         let Some(sample) = at.checked_sample_at_or_before(segment.origin, segment.ratio) else { return false };
                         let read = sample.saturating_sub(model.path_delay_samples);
+                        let read = read.saturating_sub(extra(segment.ratio));
                         read >= segment.end.unwrap_or(i64::MAX).min(natural_end)
                     }
                 }
@@ -214,7 +236,7 @@ impl TxShared {
 }
 
 impl Transmitter for TxShared {
-    fn radiated(&self, channel: u16, at: RootInstant) -> Option<Radiated> {
+    fn radiated(&self, channel: u16, at: RootInstant, back: u32) -> Option<Radiated> {
         let plan = self.plan();
         for segment in plan.segments.values().rev() {
             let Some(position) = segment.channel_numbers.iter().position(|number| *number == channel) else {
@@ -224,6 +246,7 @@ impl Transmitter for TxShared {
                 continue;
             };
             let j = at.sample_at_or_before(segment.origin, segment.ratio).saturating_sub(model.path_delay_samples);
+            let j = j.checked_sub(i64::from(back))?;
             if j < segment.start {
                 continue;
             }
@@ -403,12 +426,12 @@ mod tests {
         let ratio = Rational::new(1_000, 1).unwrap();
         let segment = Segment { origin: 0, ratio, start: 0, len: 4, repeat: false, channels: 1, channel_numbers: vec![0], samples: [1.0f32, 0.0].repeat(4).into(), end: None };
         let model = ChannelModel { gain_db, frequency_hz, phase, phase_behavior: "deterministic".to_owned(), path_delay_samples: 2, frequency_shift_hz: 0.0, clock: None };
-        let shared = TxShared::new(TxPlan { segments: BTreeMap::from([((0, None, 0, 0), segment)]), channel_models: vec![model] });
+        let shared = TxShared::new(TxPlan { segments: BTreeMap::from([((0, None, 0, 0), segment)]), channel_models: vec![model], lookback: None });
         // Antenna instant 4 900 (sample 4): the radiated sample is 2, at tick 2 000, before the change at 3 000.
-        let before = shared.radiated(0, RootInstant::tick(4_900)).unwrap();
+        let before = shared.radiated(0, RootInstant::tick(4_900), 0).unwrap();
         assert_eq!((before.re, before.im, before.frequency_hz), (1.0, 0.0, 100.0), "the sample's own instant precedes the change");
         // Antenna instant 5 100 (sample 5): the radiated sample is 3, at tick 3 000, which the change takes at or after.
-        let after = shared.radiated(0, RootInstant::tick(5_100)).unwrap();
+        let after = shared.radiated(0, RootInstant::tick(5_100), 0).unwrap();
         assert!(after.re.abs() < 1e-9 && (after.im - 10.0).abs() < 1e-9 && after.frequency_hz == 200.0, "{after:?}");
     }
 
@@ -436,7 +459,7 @@ mod tests {
     }
 
     fn plan_of(segments: Vec<(SegmentKey, Segment)>, delays: &[i64]) -> TxPlan {
-        TxPlan { segments: segments.into_iter().collect(), channel_models: delays.iter().map(|delay| model(*delay)).collect() }
+        TxPlan { segments: segments.into_iter().collect(), channel_models: delays.iter().map(|delay| model(*delay)).collect(), lookback: None }
     }
 
     fn kept(plan: &TxPlan) -> Vec<i64> {
@@ -489,12 +512,13 @@ mod tests {
                     clock: m.clock,
                 })
                 .collect(),
+            lookback: plan.lookback,
         }
     }
 
     /// `TxShared::radiated` on a copy of the plan's data.
     fn radiated_of(plan: &TxPlan, channel: u16, at: RootInstant) -> Option<Radiated> {
-        TxShared::new(clone_plan(plan)).radiated(channel, at)
+        TxShared::new(clone_plan(plan)).radiated(channel, at, 0)
     }
 
     fn from_tick(tick: i64) -> Floor {
@@ -569,6 +593,47 @@ mod tests {
         let mut plan = two();
         plan.retire(&[Floor::Unknown, from_tick(18_000)]);
         assert_eq!(kept(&plan), vec![10], "channel 0 promises nothing");
+    }
+
+    #[test]
+    fn ch_08_back_reads_an_older_label() {
+        let one = ratio(1_000, 1);
+        let at = |label: i64| RootInstant::of_sample(0, one, label);
+        let bits = |r: Option<Radiated>| r.map(|r| (r.re.to_bits(), r.im.to_bits()));
+        let exact = |v: (f64, f64)| (v.0.to_bits(), v.1.to_bits());
+
+        // One burst: back = 0, 1 and len read the sample at j, j - 1, and nothing.
+        let shared = TxShared::new(plan_of(vec![((0, None, 0, 10), segment(0, one, 10, 4, false, &[0], None))], &[0]));
+        assert_eq!(bits(shared.radiated(0, at(12), 0)), Some(exact((3.0, -3.0))), "back 0 reads sample j");
+        assert_eq!(bits(shared.radiated(0, at(12), 1)), Some(exact((2.0, -2.0))), "back 1 reads sample j - 1");
+        assert_eq!(bits(shared.radiated(0, at(12), 2)), Some(exact((1.0, -1.0))), "back 2 reads sample j - 2");
+        assert_eq!(bits(shared.radiated(0, at(12), 4)), None, "back len reaches before the burst");
+
+        // A switch: back past the newer segment's start reads the older segment's sample.
+        let shared = TxShared::new(plan_of(vec![((0, None, 0, 10), segment(0, one, 10, 4, false, &[0], None)), ((0, None, 0, 14), segment(0, one, 14, 5, false, &[0], None))], &[0]));
+        assert_eq!(bits(shared.radiated(0, at(18), 0)), Some(exact((5.0, -5.0))), "the newer segment's sample 4");
+        assert_eq!(bits(shared.radiated(0, at(18), 5)), Some(exact((4.0, -4.0))), "back across the switch reads the older segment");
+
+        // A repeat wraps around its own period after stepping back.
+        let shared = TxShared::new(plan_of(vec![((0, None, 0, 20), segment(0, one, 20, 3, true, &[0], None))], &[0]));
+        assert_eq!(bits(shared.radiated(0, at(24), 0)), Some(exact((2.0, -2.0))), "repeat at j");
+        assert_eq!(bits(shared.radiated(0, at(24), 2)), Some(exact((3.0, -3.0))), "repeat at j - 2 wraps to sample 2");
+        assert_eq!(bits(shared.radiated(0, at(24), 4)), Some(exact((1.0, -1.0))), "repeat at j - 4 is sample 0");
+        assert_eq!(bits(shared.radiated(0, at(24), 5)), None, "before the repeat's start is nothing");
+
+        // The timelines are read at j - back: a gain change at label 6 does not touch label 5.
+        let mut model = model(0);
+        model.gain_db.set_at(at(6), 20.0);
+        let shared = TxShared::new(TxPlan { segments: BTreeMap::from([((0, None, 0, 0), segment(0, one, 0, 10, false, &[0], None))]), channel_models: vec![model], lookback: None });
+        let amplitude = 10f64.powf(20.0 / 20.0);
+        assert_eq!(bits(shared.radiated(0, at(6), 0)), Some(exact((amplitude * 7.0, -amplitude * 7.0))), "back 0 reads the gain at label 6");
+        assert_eq!(bits(shared.radiated(0, at(6), 1)), Some(exact((6.0, -6.0))), "back 1 reads the gain at label 5");
+
+        // Near the bottom of i64 the label subtraction returns None instead of wrapping.
+        let shared = TxShared::new(plan_of(vec![((0, None, 0, i64::MIN), segment(0, one, i64::MIN, 2, false, &[0], None))], &[0]));
+        assert_eq!(bits(shared.radiated(0, RootInstant::of_sample(0, one, i64::MIN), 0)), Some(exact((1.0, -1.0))), "the lowest label itself is readable");
+        assert_eq!(bits(shared.radiated(0, RootInstant::of_sample(0, one, i64::MIN), 1)), None, "one below i64::MIN is None");
+        assert_eq!(bits(shared.radiated(0, RootInstant::of_sample(0, one, i64::MIN + 1), 2)), None, "two below i64::MIN + 1 is None");
     }
 
     /// MR-32: a retired segment never un-shadows an earlier one: the later dead segment stays while an earlier segment holding the channel stays.
@@ -721,7 +786,7 @@ mod tests {
         let mut counts = Vec::new();
         for block in 0..3i64 {
             for s in block * 2_000..(block + 1) * 2_000 {
-                let (re, im) = medium.field(&r, 0, 100.0, RxGrid { period: one, delay_samples: 5 }, RootInstant::of_sample(0, one, s - delay));
+                let (re, im) = medium.field(&r, 0, 100.0, RxGrid { period: one, delay_samples: 5 }, RootInstant::of_sample(0, one, s - delay)).unwrap();
                 if re != 0.0 || im != 0.0 {
                     heard.push((s, re));
                 }
@@ -841,5 +906,35 @@ mod tests {
         let mut before = build();
         before.fold_to(at(7));
         assert_eq!((before.len(), before.at(at(7)).to_bits()), (2, 0.0f64.to_bits()));
+    }
+    /// CH-12, CH-14: what a front end's window keeps below the horizon is `W + ceil(T_max / T_c)` labels, with the ratio's terms crossed in 128 bits and a sum that does not fit saturating (keeping everything).
+    #[test]
+    fn c_extra_saturates() {
+        assert_eq!(extra_labels(0, ratio(1_000, 1), ratio(5, 1)), 200, "an exact multiple takes no extra label");
+        assert_eq!(extra_labels(0, ratio(1_000, 3), ratio(7, 2)), 96, "ceil(2000 / 21) = ceil(95.2)");
+        assert_eq!(extra_labels(0, ratio(1_001, 1), ratio(5, 1)), 201, "ceil(200.2)");
+        assert_eq!(extra_labels(7, ratio(1, 1), ratio(1, 1)), 8, "one port period of the same clock");
+        assert_eq!(extra_labels(65_536, ratio(u64::MAX, 1), ratio(1, u64::MAX)), i64::MAX, "u64::MAX squared is a u128 and saturates in i64");
+        assert_eq!(extra_labels(65_536, ratio(u64::MAX, u64::MAX - 1), ratio(u64::MAX - 1, u64::MAX)), 65_536 + 2, "terms near u64::MAX cross without overflow");
+    }
+
+    /// CH-12, CH-14: a lookback of 2^62 labels (a 2^31 ticks-a-sample port over a 2^-31 one) puts the read label far below the end, where the plan without a lookback retires the segment.
+    #[test]
+    fn c_a_huge_lookback_keeps_everything() {
+        let (fast, slow) = (ratio(1, 1 << 31), ratio(1 << 31, 1));
+        let build = |lookback: Option<u32>| {
+            let mut plan = plan_of(vec![((0, None, 0, 0), segment(0, fast, 0, 10, false, &[0], None))], &[0, 0]);
+            plan.channel_models[0].clock = Some((0, fast));
+            plan.channel_models[1].clock = Some((0, slow));
+            plan.lookback = lookback;
+            plan
+        };
+        let horizon = [from_tick(1_000), from_tick(1_000)];
+        let mut without = build(None);
+        without.retire(&horizon);
+        assert!(without.segments.is_empty(), "the horizon is far past the segment's end");
+        let mut with = build(Some(65_536));
+        with.retire(&horizon);
+        assert_eq!(kept(&with), vec![0], "e_c = 2^62 puts the read label far below the end");
     }
 }

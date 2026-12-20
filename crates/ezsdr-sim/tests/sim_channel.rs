@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ezsdr_kernel::binding::{AdmissionCheck, CheckStage};
@@ -6,7 +7,9 @@ use ezsdr_kernel::id::RunId;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
 use ezsdr_kernel::time::Rational;
 use ezsdr_sim::SimRng;
-use ezsdr_sim::channel::{self, ChannelCheck, ChannelSpec, Coupling, Floor, Medium, Radiated, RootInstant, RxGrid, Transmitter, TxGrid};
+use ezsdr_sim::channel::{self, ChannelCheck, ChannelSpec, Coupling, Floor, Joined, Medium, Radiated, RootInstant, RxGrid, Transmitter, TxGrid};
+use ezsdr_sim::frontend::{Air, FrontEnd, FrontEndContext, Rf, Tone};
+use ezsdr_sim::stage::{self, Iq, Make, StageImpl};
 use serde_json::{Value as JsonValue, json};
 
 fn env(value: JsonValue) -> BTreeMap<Namespace, JsonValue> {
@@ -43,9 +46,9 @@ impl Ramp {
 }
 
 impl Transmitter for Ramp {
-    fn radiated(&self, channel: u16, at: RootInstant) -> Option<Radiated> {
+    fn radiated(&self, channel: u16, at: RootInstant, back: u32) -> Option<Radiated> {
         self.asked.lock().unwrap().push((channel, at.num, at.den));
-        let tick = at.sample_at_or_before(0, Rational::new(1, 1).unwrap());
+        let tick = at.sample_at_or_before(0, Rational::new(1, 1).unwrap()).checked_sub(i64::from(back))?;
         (tick >= 0).then(|| Radiated { re: tick as f64 + f64::from(channel), im: -(tick as f64), frequency_hz: self.frequency_hz })
     }
 
@@ -57,7 +60,7 @@ impl Transmitter for Ramp {
 struct Silent;
 
 impl Transmitter for Silent {
-    fn radiated(&self, _channel: u16, _at: RootInstant) -> Option<Radiated> {
+    fn radiated(&self, _channel: u16, _at: RootInstant, _back: u32) -> Option<Radiated> {
         None
     }
 
@@ -71,7 +74,7 @@ impl Transmitter for Silent {
 struct Fixed(Vec<(f64, f64)>);
 
 impl Transmitter for Fixed {
-    fn radiated(&self, channel: u16, _at: RootInstant) -> Option<Radiated> {
+    fn radiated(&self, channel: u16, _at: RootInstant, _back: u32) -> Option<Radiated> {
         let (re, im) = self.0.get(usize::from(channel)).copied()?;
         Some(Radiated { re, im, frequency_hz: 1.0e9 })
     }
@@ -100,7 +103,7 @@ impl Lattice {
 }
 
 impl Transmitter for Lattice {
-    fn radiated(&self, channel: u16, at: RootInstant) -> Option<Radiated> {
+    fn radiated(&self, channel: u16, at: RootInstant, back: u32) -> Option<Radiated> {
         let (grid, frequency) = self.channels.get(usize::from(channel)).copied().expect("a channel");
         let Some(grid) = grid else {
             self.asked.lock().unwrap().push((channel, i128::MIN));
@@ -108,7 +111,7 @@ impl Transmitter for Lattice {
         };
         let numerator = (at.num * grid.origin.den - grid.origin.num * at.den) * i128::from(grid.period.den());
         let denominator = at.den * grid.origin.den * i128::from(grid.period.num());
-        let m = numerator.div_euclid(denominator);
+        let m = numerator.div_euclid(denominator) - i128::from(back);
         if m < 0 {
             return None;
         }
@@ -356,7 +359,7 @@ fn ch_04_the_field_sums_paths_with_gain_delay_and_the_frequency_gate() {
     medium.join(&run(), &id("d"), &spec, 0, 1_000_000_000, d.clone()).unwrap();
 
     let receive = RxGrid { period: Rational::new(1_000, 1).unwrap(), delay_samples: 0 };
-    let (re, im) = medium.field(&id("b"), 0, 1.0e9, receive, RootInstant::tick(1_000));
+    let (re, im) = medium.field(&id("b"), 0, 1.0e9, receive, RootInstant::tick(1_000)).unwrap();
     let expected_re = 90.0 + 1_001.0 + 1_000.0;
     let expected_im = -90.0 - 1_000.0 - 1_000.0;
     assert!((re - expected_re).abs() < 1e-6, "{re} vs {expected_re}");
@@ -364,17 +367,17 @@ fn ch_04_the_field_sums_paths_with_gain_delay_and_the_frequency_gate() {
     assert!(c.asked.lock().unwrap().iter().any(|(ch, num, den)| *ch == 0 && *num == 1_000 && *den == 1));
     assert!(d.asked.lock().unwrap().iter().any(|(ch, num, den)| *ch == 0 && *num == 1_000 && *den == 1), "one f64 step off the receiver's frequency is asked, and heard");
 
-    let (re1, im1) = medium.field(&id("b"), 1, 1.0e9, receive, RootInstant::tick(50));
+    let (re1, im1) = medium.field(&id("b"), 1, 1.0e9, receive, RootInstant::tick(50)).unwrap();
     let six = 10f64.powf(6.0 / 20.0);
     assert_eq!((re1, im1), (six * 50.0, -six * 50.0), "f == f_r and no delay: bit for bit");
 
-    let (re_tuned, im_tuned) = medium.field(&id("b"), 0, 2.0e9, receive, RootInstant::tick(1_000));
+    let (re_tuned, im_tuned) = medium.field(&id("b"), 0, 2.0e9, receive, RootInstant::tick(1_000)).unwrap();
     assert_eq!((re_tuned, im_tuned), (1_000.0, -1_000.0), "tuned to 2 GHz only c is heard");
 
-    let (before, before_im) = medium.field(&id("b"), 0, 1.0e9, receive, RootInstant::tick(50));
+    let (before, before_im) = medium.field(&id("b"), 0, 1.0e9, receive, RootInstant::tick(50)).unwrap();
     assert!((before - (51.0 + 50.0)).abs() < 1e-6, "before: {before} vs {}", 51.0 + 50.0);
     assert!((before_im + 100.0).abs() < 1e-6, "before imaginary: {before_im}");
-    assert_eq!(medium.field(&id("a"), 0, 1.0e9, receive, RootInstant::tick(5)), (0.0, 0.0));
+    assert_eq!(medium.field(&id("a"), 0, 1.0e9, receive, RootInstant::tick(5)).unwrap(), (0.0, 0.0));
 }
 
 #[test]
@@ -383,7 +386,7 @@ fn ch_04_a_delay_rounds_up_to_a_root_tick() {
     let medium = Medium::new();
     let a = Ramp::new(1.0e9);
     medium.join(&run(), &id("a"), &spec, 0, 250_000_000, a.clone()).unwrap();
-    let _ = medium.field(&id("a"), 0, 1.0e9, rx_grid(), RootInstant::tick(10));
+    let _ = medium.field(&id("a"), 0, 1.0e9, rx_grid(), RootInstant::tick(10)).unwrap();
     assert_eq!(a.asked.lock().unwrap().as_slice(), &[(0, 9, 1)]);
 }
 
@@ -397,7 +400,7 @@ fn ch_04_b_two_couplings_with_the_same_ends_are_two_paths() {
     medium.join(&run(), &id("a"), &spec, 0, 1_000_000_000, a.clone()).unwrap();
     medium.join(&run(), &id("b"), &spec, 0, 1_000_000_000, Arc::new(Silent)).unwrap();
 
-    let (re, im) = medium.field(&id("b"), 0, 1.0e9, rx_grid(), RootInstant::tick(1_000));
+    let (re, im) = medium.field(&id("b"), 0, 1.0e9, rx_grid(), RootInstant::tick(1_000)).unwrap();
     let (expected_re, expected_im) = (0.1 * 900.0 + 1_000.0, 0.1 * -900.0 + -1_000.0);
     assert!((re - expected_re).abs() < 1e-9, "{re} vs {expected_re}");
     assert!((im - expected_im).abs() < 1e-9, "{im} vs {expected_im}");
@@ -420,7 +423,7 @@ fn ch_04_c_the_field_sums_the_paths_in_document_order() {
     medium.join(&run(), &id("a"), &spec, 0, 1_000_000_000, Arc::new(a)).unwrap();
     medium.join(&run(), &id("b"), &spec, 0, 1_000_000_000, Arc::new(Silent)).unwrap();
 
-    let (re, im) = medium.field(&id("b"), 0, 1.0e9, rx_grid(), RootInstant::tick(0));
+    let (re, im) = medium.field(&id("b"), 0, 1.0e9, rx_grid(), RootInstant::tick(0)).unwrap();
     assert_eq!((re, im), (1.0, 0.0), "document order: -1e16 + 1e16 + 1");
     // the two orders it must differ from, spelled out so a reader sees why 1.0 discriminates
     assert_eq!((1.0e16 + 1.0) + -1.0e16, 0.0, "ends order absorbs the small term");
@@ -439,7 +442,7 @@ fn ch_04_d_the_gate_is_the_overlap_of_the_two_bands() {
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, 1_000_000_000, lattice.clone()).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, 1_000_000_000, Arc::new(Silent)).unwrap();
-        let out = medium.field(&id("rx"), 0, f_r, receive, RootInstant::tick(1_000_000));
+        let out = medium.field(&id("rx"), 0, f_r, receive, RootInstant::tick(1_000_000)).unwrap();
         (out, lattice.asked())
     };
     let v = lattice_value(1_000);
@@ -494,7 +497,7 @@ fn ch_04_e_an_offset_rotates_at_the_point_instant() {
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, 1_000_000_000, lattice.clone()).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, 1_000_000_000, Arc::new(Silent)).unwrap();
-        let out = medium.field(&id("rx"), 0, f_r, RxGrid { period, delay_samples: 0 }, a);
+        let out = medium.field(&id("rx"), 0, f_r, RxGrid { period, delay_samples: 0 }, a).unwrap();
         (out, lattice.asked())
     };
     let near = |got: (f64, f64), want: (f64, f64), what: &str| {
@@ -533,7 +536,7 @@ fn ch_04_f_a_delay_turns_the_carrier() {
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
-    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(100));
+    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(100)).unwrap();
     let v = lattice_value(98);
     let want = rotate(v, 0.75);
     let tol = 1e-12 * magnitude(v);
@@ -553,7 +556,7 @@ fn ch_04_g_long_times_and_long_delays_keep_their_phase() {
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
     let a = RootInstant::tick(10i64.pow(15) + 51);
-    let out = medium.field(&id("rx"), 0, 1.0e9, RxGrid { period, delay_samples: 0 }, a);
+    let out = medium.field(&id("rx"), 0, 1.0e9, RxGrid { period, delay_samples: 0 }, a).unwrap();
     let psi_ref = {
         let num = 4_000_001i128 * 1_000_000_000_000_001i128;
         let den = 4 * i128::from(r);
@@ -575,7 +578,7 @@ fn ch_04_g_long_times_and_long_delays_keep_their_phase() {
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
     let a = RootInstant::tick((1i64 << 40) + 5_000);
-    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, a);
+    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, a).unwrap();
     let psi_ref = {
         let num = -9_800_000_001i128 * (1i128 << 40);
         let den = 4 * i128::from(r);
@@ -598,7 +601,7 @@ fn ch_04_g_long_times_and_long_delays_keep_their_phase() {
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
     let a = RootInstant::tick((1i64 << 52) + 5_000);
-    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, a);
+    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, a).unwrap();
     let psi_ref = {
         let num = -4_000_000_001i128 * (1i128 << 52);
         let den = 4 * i128::from(r);
@@ -624,7 +627,7 @@ fn ch_04_h_phase_deg_turns_the_path() {
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, 1_000_000_000, lattice.clone()).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, 1_000_000_000, Arc::new(Silent)).unwrap();
-        medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(0))
+        medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(0)).unwrap()
     };
     let v = lattice_value(0);
     assert_eq!(v, (1.0, -0.5));
@@ -658,7 +661,7 @@ fn ch_04_i_a_channel_without_a_grid_is_not_heard() {
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, 1_000_000_000, lattice.clone()).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, 1_000_000_000, Arc::new(Silent)).unwrap();
-    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(10));
+    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(10)).unwrap();
     let asked = lattice.asked();
     assert!(asked.iter().all(|(channel, _)| *channel == 0), "channel 1, which has no grid, is not heard: {asked:?}");
     assert_eq!(asked, vec![(0, 10)]);
@@ -853,7 +856,7 @@ fn ch_04_j_the_field_against_the_reference() {
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
-        let out = medium.field(&id("rx"), 0, f_r, RxGrid { period: tr, delay_samples: 0 }, a);
+        let out = medium.field(&id("rx"), 0, f_r, RxGrid { period: tr, delay_samples: 0 }, a).unwrap();
         assert_eq!(lattice.asked(), vec![(0, m_ref)], "seed {seed}: radiated once at x = a − D_p (a {a:?}, origin {origin:?}, T_c {tc:?}, D_p {delay_ticks})");
         let v = lattice_value(m_ref);
         if !gate {
@@ -949,7 +952,7 @@ fn ch_04_k_extreme_frequencies_stay_exact_and_finite() {
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
-        let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(100));
+        let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(100)).unwrap();
         let v = lattice_value(99);
         let want = rotate(v, psi_ref);
         let tol = 1e-12 * magnitude(v);
@@ -966,7 +969,7 @@ fn ch_04_k_extreme_frequencies_stay_exact_and_finite() {
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
-    let out = medium.field(&id("rx"), 0, f_r, RxGrid { period, delay_samples: 0 }, RootInstant::tick(1_000_500));
+    let out = medium.field(&id("rx"), 0, f_r, RxGrid { period, delay_samples: 0 }, RootInstant::tick(1_000_500)).unwrap();
     let t_n = 1_000_003i128;
     let n = 4_005i128 * t_n + (400_000_000_000i128 - 3) * 3;
     let d = 4 * i128::from(r);
@@ -984,7 +987,7 @@ fn ch_04_k_extreme_frequencies_stay_exact_and_finite() {
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
-    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(8_000_000_904));
+    let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(8_000_000_904)).unwrap();
     let v = lattice_value(5);
     let tol = 1e-12 * magnitude(v);
     assert!((out.0 - v.0).abs() <= tol && (out.1 - v.1).abs() <= tol, "(iii) fractional Hz with an integer-cycle delay: got {out:?}, want {v:?}");
@@ -997,7 +1000,7 @@ struct Constant {
 }
 
 impl Transmitter for Constant {
-    fn radiated(&self, _channel: u16, _at: RootInstant) -> Option<Radiated> {
+    fn radiated(&self, _channel: u16, _at: RootInstant, _back: u32) -> Option<Radiated> {
         Some(Radiated { re: 1.0, im: 0.0, frequency_hz: self.frequency_hz })
     }
 
@@ -1011,7 +1014,7 @@ fn constant_field(grid: TxGrid, f: f64, f_r: f64, r: u64, rx_period: Rational, d
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, Arc::new(Constant { grid, frequency_hz: f })).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
-    medium.field(&id("rx"), 0, f_r, RxGrid { period: rx_period, delay_samples: 0 }, at)
+    medium.field(&id("rx"), 0, f_r, RxGrid { period: rx_period, delay_samples: 0 }, at).unwrap()
 }
 
 #[test]
@@ -1101,6 +1104,100 @@ fn ch_04_m_known_points_of_a_rational_grid() {
 }
 
 #[test]
+fn ch_14_field_without_front_end_is_pinned() {
+    // C-1 pin: an existing Run's field (no front end) is bit for bit what it was before the
+    // RF front end landed (CH-4, CH-5, CH-8, CH-9). The constants were taken by running this
+    // same body on the tree before C-1, where `field` returned the pair directly. The
+    // instants include x < origin (the grid's point 0 is at tick 30 000, Constant radiates
+    // before it too).
+    let r = 1_000_000_000u64;
+    let grid = TxGrid { origin: RootInstant::tick(30_000), period: Rational::new(1_000, 1).unwrap(), delay_samples: 0 };
+    let mut first = coupling("a", 0, "b", 0, -6.0, 0);
+    first.phase_deg = 30.0;
+    let mut second = coupling("a", 1, "b", 0, 3.0, 7);
+    second.phase_deg = -45.0;
+    let mut third = coupling("c", 0, "b", 0, -20.0, 60_000);
+    third.phase_deg = 90.0;
+    let spec = ChannelSpec { couplings: vec![first, second, third], noise_dbfs: BTreeMap::from([(id("b"), -60.0)]) };
+    let medium = Medium::new();
+    medium.join(&run(), &id("a"), &spec, 0, r, Arc::new(Constant { grid, frequency_hz: 1.0e9 + 250_000.0 })).unwrap();
+    medium.join(&run(), &id("c"), &spec, 0, r, Arc::new(Constant { grid, frequency_hz: 1.0e9 - 125_000.0 })).unwrap();
+    medium.join(&run(), &id("b"), &spec, 0, r, Arc::new(Silent)).unwrap();
+    let mut got = Vec::new();
+    for k in 0..64i64 {
+        let (re, im) = medium.field(&id("b"), 0, 1.0e9, RxGrid { period: Rational::new(1_000, 1).unwrap(), delay_samples: 0 }, RootInstant::tick(k * 1_000)).unwrap();
+        got.push((re.to_bits(), im.to_bits()));
+    }
+    let expected: Vec<(u64, u64)> = vec![
+        (13826635232773710216, 13829190426502540933),
+        (4604275980824296045, 13827258640444364933),
+        (4602053477205605584, 4604919028795018137),
+        (13828923434224060362, 4603888251124603435),
+        (13826625605751149721, 13827383473272489051),
+        (4605542777041775200, 13825946147192165453),
+        (4604154826853430737, 4604915978910433593),
+        (13827645712817531633, 4602574984208502464),
+        (13826634700166886302, 13829182036818604490),
+        (4604280317818654375, 13827273424301685511),
+        (4602060783517912780, 4604910667367786759),
+        (13828924744881039236, 4603895033659198231),
+        (13826626070690845234, 13827380116331187155),
+        (4605546202508234977, 13825955011876564017),
+        (4604158657472377382, 4604915422249081610),
+        (13827646878367561627, 4602552662092649253),
+        (13826623063978784720, 13829193976463070258),
+        (4604277200404384895, 13827272218992059679),
+        (4602042301726772124, 4604911558041554188),
+        (13828926309338855023, 4603900786872671896),
+        (13826640283864729201, 13827371936651000959),
+        (4605565976215198198, 13825943221863405277),
+        (4604158900287974865, 4604908299049733661),
+        (13827648362306404340, 4602555749332819229),
+        (13826638101248268196, 13829181706501299332),
+        (4604277629013206821, 13827270819517703097),
+        (4602052168658810182, 4604920317344145603),
+        (13828924215952802941, 4603889988693013849),
+        (13826635707295792245, 13827390547147536888),
+        (4605541726055646095, 13825926303512096802),
+        (4604169841602338148, 4604918811623203474),
+        (13827635532927737256, 4602561409330270351),
+        (13826628520635221999, 13829173845172049229),
+        (4604279030058020310, 13827274285585040087),
+        (4602050814290523301, 4604905448392784553),
+        (13828917166166591096, 4603901674878462030),
+        (13826626101221876684, 13827385718987172491),
+        (4605554416954193089, 13825925702394949598),
+        (4604172898620963145, 4604927146565260826),
+        (13827638963249612215, 4602569051561732211),
+        (13826628361177141542, 13829186823251442750),
+        (4604275922053840848, 13827266493122864978),
+        (4602032665687213510, 4604913685497637140),
+        (13828922545700842884, 4603897508155766344),
+        (13826639140808750766, 13827388348688327518),
+        (4605551639577964125, 13825920953636974936),
+        (4604163325065804156, 4604915436151658254),
+        (13827649051870138138, 4602604150576287061),
+        (13826629829562550429, 13829186335702075720),
+        (4604281787152482896, 13827274030239897790),
+        (4602049293336050564, 4604920801239652257),
+        (13828930800443745143, 4603888574194289528),
+        (13826637173121813691, 13827391841462462796),
+        (4605551817817871865, 13825951144573943622),
+        (4604162644465260844, 4604918439326612980),
+        (13827651783927039838, 4602570772543744092),
+        (13826635266711941369, 13829185358642823074),
+        (4604274584034289627, 13827257942110966865),
+        (4602046678397880071, 4604912795688062362),
+        (13828932555878078252, 4603900617674821294),
+        (13826628311590992330, 13827384336239123479),
+        (4605551516495773671, 13825941836745842917),
+        (4604173769749839056, 4604902753267265249),
+        (13827647348606021200, 4602573059135066324),
+    ];
+    assert_eq!(got, expected);
+}
+
+#[test]
 fn ch_04_n_the_integer_hertz_remainder_is_exact_for_every_root_rate() {
     // f = f_r, so ψ = −f · D_p / R: an integer-hertz remainder taken against an f64 R is wrong once R > 2^53.
     for (r, f, delay_ns) in [
@@ -1125,7 +1222,7 @@ fn ch_04_n_the_integer_hertz_remainder_is_exact_for_every_root_rate() {
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone()).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent)).unwrap();
-        let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(i64::try_from(d).unwrap() + 10));
+        let out = medium.field(&id("rx"), 0, f, RxGrid { period, delay_samples: 0 }, RootInstant::tick(i64::try_from(d).unwrap() + 10)).unwrap();
         let want = rotate(lattice_value(10), psi);
         assert!((out.0 - want.0).abs() < 1e-9 && (out.1 - want.1).abs() < 1e-9, "R = {r}, f = {f:e}: got {out:?}, want {want:?} (ψ_ref {psi})");
         assert_eq!(lattice.asked(), vec![(0, 10)]);
@@ -1141,7 +1238,7 @@ fn ch_05_noise_has_its_power_its_seed_and_one_stream_per_receive_channel() {
         let mut out: BTreeMap<u16, Vec<(f64, f64)>> = BTreeMap::new();
         for _ in 0..count {
             for channel in channels {
-                out.entry(*channel).or_default().push(medium.field(&id("b"), *channel, 1.0e9, rx_grid(), RootInstant::tick(0)));
+                out.entry(*channel).or_default().push(medium.field(&id("b"), *channel, 1.0e9, rx_grid(), RootInstant::tick(0)).unwrap());
             }
         }
         out
@@ -1317,7 +1414,7 @@ fn ch_12_a_horizon_that_does_not_fit_is_unknown_and_a_fraction_is_exact() {
 fn ch_12_a_read_below_a_published_floor_is_a_contract_violation() {
     let (medium, _, b, _) = path_medium();
     medium.release(&b, Floor::From(RootInstant::tick(100)));
-    let _ = medium.field(&b, 0, 1.0e9, rx_grid(), RootInstant::tick(99));
+    let _ = medium.field(&b, 0, 1.0e9, rx_grid(), RootInstant::tick(99)).unwrap();
 }
 
 #[cfg(debug_assertions)]
@@ -1326,14 +1423,743 @@ fn ch_12_a_read_below_a_published_floor_is_a_contract_violation() {
 fn ch_12_a_read_after_never_is_a_contract_violation() {
     let (medium, _, b, _) = path_medium();
     medium.release(&b, Floor::Never);
-    let _ = medium.field(&b, 0, 1.0e9, rx_grid(), RootInstant::tick(1_000_000));
+    let _ = medium.field(&b, 0, 1.0e9, rx_grid(), RootInstant::tick(1_000_000)).unwrap();
 }
 
 #[test]
 fn ch_12_a_read_at_the_floor_and_a_read_with_no_floor_are_allowed() {
     let (medium, _, b, c) = path_medium();
-    let _ = medium.field(&c, 0, 1.0e9, rx_grid(), RootInstant::tick(0));
+    let _ = medium.field(&c, 0, 1.0e9, rx_grid(), RootInstant::tick(0)).unwrap();
     medium.release(&b, Floor::From(RootInstant::tick(100)));
-    let _ = medium.field(&b, 0, 1.0e9, rx_grid(), RootInstant::tick(100));
-    let _ = medium.field(&b, 0, 1.0e9, rx_grid(), at(201, 2));
+    let _ = medium.field(&b, 0, 1.0e9, rx_grid(), RootInstant::tick(100)).unwrap();
+    let _ = medium.field(&b, 0, 1.0e9, rx_grid(), at(201, 2)).unwrap();
+}
+
+// ---- C-2: the RF front end's road through the Medium (CH-14) ----
+
+const R: u64 = 1_000_000_000;
+
+fn tick(t: i64) -> RootInstant {
+    RootInstant::tick(t)
+}
+
+fn grid_of(origin: i64, num: u64, den: u64) -> TxGrid {
+    TxGrid { origin: tick(origin), period: Rational::new(num, den).unwrap(), delay_samples: 0 }
+}
+
+fn rx3() -> RxGrid {
+    RxGrid { period: Rational::new(1_000, 3).unwrap(), delay_samples: 0 }
+}
+
+fn joined(model: &str, front_end: Arc<dyn FrontEnd>, window: u32, tx_channels: u16) -> Joined {
+    Joined { model: model.to_owned(), front_end, window, tx_channels }
+}
+
+type RadiateFn = fn(u16, &Rf, &mut Vec<Tone>);
+type ReceiveFn = fn(u16, f64, &Rf, &Air) -> Iq;
+
+/// A front end made of two function pointers; the defaults pass everything through.
+struct Fake {
+    window: u32,
+    radiate: RadiateFn,
+    receive: ReceiveFn,
+}
+
+impl Fake {
+    fn new(window: u32) -> Fake {
+        Fake { window, radiate: |port, rf, out| out.extend(rf.tx(port, 0)), receive: |_, f, _, air| air.hear(f, 0) }
+    }
+
+    fn radiating(window: u32, radiate: RadiateFn) -> Arc<Fake> {
+        Arc::new(Fake { radiate, ..Fake::new(window) })
+    }
+
+    fn receiving(window: u32, receive: ReceiveFn) -> Arc<Fake> {
+        Arc::new(Fake { receive, ..Fake::new(window) })
+    }
+}
+
+impl FrontEnd for Fake {
+    fn window(&self) -> u32 {
+        self.window
+    }
+
+    fn radiate(&self, port: u16, rf: &Rf, out: &mut Vec<Tone>) {
+        (self.radiate)(port, rf, out);
+    }
+
+    fn receive(&self, channel: u16, own_frequency_hz: f64, rf: &Rf, air: &Air) -> Iq {
+        (self.receive)(channel, own_frequency_hz, rf, air)
+    }
+}
+
+/// A front end that changes nothing and has the default window.
+struct Plain;
+
+impl FrontEnd for Plain {}
+
+/// A front end that changes nothing, with a window of one sample (so that a default that reads one sample back would not fail the window).
+struct PlainWindow1;
+
+impl FrontEnd for PlainWindow1 {
+    fn window(&self) -> u32 {
+        1
+    }
+}
+
+fn tone(re: f64, im: f64, f: f64) -> Tone {
+    Tone::new(Iq { re, im }, f)
+}
+
+/// A transmitter of channels on the grids `(origin 0, 3 ticks)` and `(origin 0, 7 ticks)` (and a third of 5), all on 1 GHz, whose value at label `m` is `lattice_value(m)`.
+fn two_ports() -> Arc<Lattice> {
+    // A third channel exists in the transmitter but not in the radio's two transmit channels: a read of it is the front end's mistake, not the transmitter's.
+    Lattice::new(vec![(Some(grid_of(0, 3, 1)), 1.0e9), (Some(grid_of(0, 7, 1)), 1.0e9), (Some(grid_of(0, 5, 1)), 1.0e9)])
+}
+
+/// One radio `x` with the front end `fe` that hears its own two transmit channels on receive channel 0 (a loopback): couplings x:0 -> x:0 and x:1 -> x:0.
+fn loopback(fe: Arc<dyn FrontEnd>, window: u32, tx: Arc<dyn Transmitter>) -> Arc<Medium> {
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 0), coupling("x", 1, "x", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let medium = Medium::new();
+    medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.fe", fe, window, 2)).unwrap();
+    medium
+}
+
+/// H1b: a front end that is all defaults is no front end: the same 2 000 samples, noise on, bit for bit.
+#[test]
+fn ch_14_the_default_front_end_is_no_front_end() {
+    let mut first = coupling("a", 0, "b", 0, -6.0, 0);
+    first.phase_deg = 30.0;
+    let mut second = coupling("a", 1, "b", 0, 3.0, 7);
+    second.phase_deg = -45.0;
+    let mut third = coupling("c", 0, "b", 0, -20.0, 60_000);
+    third.phase_deg = 90.0;
+    let spec = ChannelSpec { couplings: vec![first, second, third], noise_dbfs: BTreeMap::from([(id("b"), -60.0)]) };
+    let scene = |front_end: bool, paths: bool| {
+        let spec = if paths { spec.clone() } else { ChannelSpec { couplings: vec![], noise_dbfs: spec.noise_dbfs.clone() } };
+        let medium = Medium::new();
+        let a = Lattice::new(vec![(Some(grid_of(30_000, 1_000, 1)), 1.0e9 + 250_000.0), (Some(grid_of(30_000, 1_000, 1)), 1.0e9 + 250_000.0)]);
+        let c = Lattice::new(vec![(Some(grid_of(30_000, 1_000, 1)), 1.0e9 - 125_000.0)]);
+        for (name, transmitter, channels) in [("a", a as Arc<dyn Transmitter>, 2), ("c", c, 1), ("b", Arc::new(Silent), 1)] {
+            if front_end {
+                medium.join_with_front_end(&run(), &id(name), &spec, 0, R, transmitter, joined("test.plain", Arc::new(PlainWindow1), 1, channels)).unwrap();
+            } else {
+                medium.join(&run(), &id(name), &spec, 0, R, transmitter).unwrap();
+            }
+        }
+        (0..2_000i64).map(|k| medium.field(&id("b"), 0, 1.0e9, rx3(), tick(k * 1_000)).unwrap()).map(|(re, im)| (re.to_bits(), im.to_bits())).collect::<Vec<_>>()
+    };
+    let (plain, defaults, noise_only) = (scene(false, true), scene(true, true), scene(false, false));
+    assert!(plain.iter().zip(&noise_only).filter(|(with, without)| with != without).count() > 1_000, "the scene must carry signal, not only noise (the noise alone is non-zero everywhere)");
+    assert_eq!(plain, defaults);
+}
+
+/// H1c: the noise is drawn once per sample, whatever a front end does with `hear`.
+#[test]
+fn ch_14_noise_is_drawn_once_per_sample() {
+    let spec = ChannelSpec { couplings: vec![], noise_dbfs: BTreeMap::from([(id("y"), -50.0)]) };
+    let run_with = |fe: Option<Arc<dyn FrontEnd>>| {
+        let medium = Medium::new();
+        match fe {
+            Some(fe) => medium.join_with_front_end(&run(), &id("y"), &spec, 3, R, Arc::new(Silent), joined("test.fe", fe, 0, 1)).unwrap(),
+            None => medium.join(&run(), &id("y"), &spec, 3, R, Arc::new(Silent)).unwrap(),
+        }
+        (0..2_000i64).map(|k| medium.field(&id("y"), 0, 1.0e9, rx3(), tick(k * 1_000)).unwrap()).map(|(re, im)| (re.to_bits(), im.to_bits())).collect::<Vec<_>>()
+    };
+    let reference = run_with(None);
+    assert!(reference.iter().any(|(re, _)| f64::from_bits(*re) != 0.0), "the noise is on");
+    let never = run_with(Some(Fake::receiving(0, |_, _, _, _| Iq::ZERO)));
+    let twice = run_with(Some(Fake::receiving(0, |_, f, _, air| {
+        let _ = air.hear(f, 0);
+        let _ = air.hear(f, 0);
+        Iq::ZERO
+    })));
+    assert_eq!(never, reference, "a front end that never hears");
+    assert_eq!(twice, reference, "a front end that hears twice");
+}
+
+/// A front end that records where it is asked to radiate.
+struct Probe {
+    asked: Mutex<Vec<(u16, RootInstant)>>,
+}
+
+impl FrontEnd for Probe {
+    fn radiate(&self, port: u16, rf: &Rf, out: &mut Vec<Tone>) {
+        self.asked.lock().unwrap().push((port, rf.at()));
+        out.extend(rf.tx(port, 0));
+    }
+}
+
+/// H2 (model 2): `radiate` is called at the port's grid point `s_m = o + m·T` at or before `x = a − δ`, in lowest terms, and not at all before the grid's first point.
+#[test]
+fn ch_14_radiate_is_called_at_the_port_point() {
+    let scene = |delay_ns: u64| {
+        let probe = Arc::new(Probe { asked: Mutex::new(Vec::new()) });
+        let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, delay_ns)], noise_dbfs: BTreeMap::new() };
+        let medium = Medium::new();
+        let tx = Lattice::new(vec![(Some(grid_of(5, 1_000, 3)), 1.0e9), (Some(grid_of(5, 1_000, 3)), 1.0e9)]);
+        medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.probe", probe.clone(), 0, 2)).unwrap();
+        medium.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent)).unwrap();
+        (medium, probe)
+    };
+    let (medium, probe) = scene(0);
+    for a in [tick(1_234), tick(1_004), tick(1_005), at(3_016, 3), tick(4)] {
+        medium.field(&id("y"), 0, 1.0e9, rx3(), a).unwrap();
+    }
+    // x = 1234: m = floor(1229 * 3 / 1000) = 3, s_m = 5 + 3 * 1000/3 = 1005. x = 1004: m = 2, s_m = 5 + 2000/3. x = 1005: m = 3 exactly. x = 3016/3: m = 3. x = 4 is before the origin: not called.
+    assert_eq!(*probe.asked.lock().unwrap(), vec![(1, tick(1_005)), (1, at(2_015, 3)), (1, tick(1_005)), (1, tick(1_005))]);
+    // A delay of 7 ticks: a = 1012 gives x = 1005 and a = 1011 gives x = 1004.
+    let (medium, probe) = scene(7);
+    for a in [tick(1_012), tick(1_011)] {
+        medium.field(&id("y"), 0, 1.0e9, rx3(), a).unwrap();
+    }
+    assert_eq!(*probe.asked.lock().unwrap(), vec![(1, tick(1_005)), (1, at(2_015, 3))]);
+}
+
+/// A front end that reads every channel at the depths 0, 1 and 4 when port 0 radiates, and records what it reads.
+struct Reads {
+    seen: Mutex<Vec<(u16, u32, Option<Tone>)>>,
+}
+
+impl FrontEnd for Reads {
+    fn window(&self) -> u32 {
+        4
+    }
+
+    fn radiate(&self, port: u16, rf: &Rf, _out: &mut Vec<Tone>) {
+        if port == 0 {
+            for c in 0..2 {
+                for k in [0, 1, 4] {
+                    self.seen.lock().unwrap().push((c, k, rf.tx(c, k)));
+                }
+            }
+        }
+    }
+}
+
+/// H3 (model 2): `rf.tx(c, k)` is channel c's own label `floor((s_m - o_c) / T_c) - k`, which for two channels of different periods is not port 0's label.
+#[test]
+fn ch_14_rf_tx_reads_the_label_k_back() {
+    let reads = Arc::new(Reads { seen: Mutex::new(Vec::new()) });
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let medium = Medium::new();
+    let tx = Lattice::new(vec![(Some(grid_of(0, 3, 1)), 1.0e9), (Some(grid_of(11, 7, 1)), 1.5e9)]);
+    medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.reads", reads.clone(), 4, 2)).unwrap();
+    medium.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent)).unwrap();
+    let expect = |c: u16, s: i64, k: u32| {
+        let (origin, period, f) = if c == 0 { (0, 3, 1.0e9) } else { (11, 7, 1.5e9) };
+        let label = (s - origin).div_euclid(period) - i64::from(k);
+        (label >= 0).then(|| {
+            let (re, im) = lattice_value(i128::from(label));
+            tone(re, im, f)
+        })
+    };
+    // a = 100: m = 33, s_m = 99; the channel 1 labels are floor(88 / 7) - k = 12 - k.
+    medium.field(&id("y"), 0, 1.0e9, rx3(), tick(100)).unwrap();
+    // a = 2: m = 0, s_m = 0; channel 1 is before its origin and channel 0 has a label 0 at k = 0 only.
+    medium.field(&id("y"), 0, 1.0e9, rx3(), tick(2)).unwrap();
+    let mut want = Vec::new();
+    for s in [99, 0] {
+        for c in 0..2u16 {
+            for k in [0u32, 1, 4] {
+                want.push((c, k, expect(c, s, k)));
+            }
+        }
+    }
+    assert_eq!(*reads.seen.lock().unwrap(), want);
+    assert!(want.iter().filter(|(_, _, tone)| tone.is_some()).count() > 6 && want.iter().any(|(_, _, tone)| tone.is_none()));
+    assert_eq!(want[3], (1, 0, Some(tone(lattice_value(12).0, lattice_value(12).1, 1.5e9))), "channel 1 at k = 0 is label 12 (hand computed)");
+}
+
+/// H4 (compile): `hear(f, k)` is the field of a plain receiver `k` receive periods earlier, bit for bit, at instants with denominators 3 and 7; an instant that does not fit is the CH-4 failure, not a zero.
+#[test]
+fn ch_14_hear_reads_k_receive_samples_back() {
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, -3.0, 0), coupling("x", 1, "y", 0, 2.0, 40)], noise_dbfs: BTreeMap::new() };
+    let plain = Medium::new();
+    plain.join(&run(), &id("x"), &spec, 0, R, two_ports()).unwrap();
+    plain.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent)).unwrap();
+    for (f, k) in [(1.0e9, 0u32), (1.0e9, 1), (1.0e9 + 500.0, 5), (1.0e9 - 30_000.0, 5)] {
+        let with_hear = Medium::new();
+        with_hear.join(&run(), &id("x"), &spec, 0, R, two_ports()).unwrap();
+        let front_end: Arc<dyn FrontEnd> = match k {
+            0 => Fake::receiving(5, |_, _, _, air| air.hear(1.0e9, 0)),
+            1 => Fake::receiving(5, |_, _, _, air| air.hear(1.0e9, 1)),
+            _ if f > 1.0e9 => Fake::receiving(5, |_, _, _, air| air.hear(1.0e9 + 500.0, 5)),
+            _ => Fake::receiving(5, |_, _, _, air| air.hear(1.0e9 - 30_000.0, 5)),
+        };
+        with_hear.join_with_front_end(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), joined("test.hear", front_end, 5, 1)).unwrap();
+        for a in [at(100_003, 3), at(70_001, 7), tick(99_999)] {
+            // a - k * 1000/3 over the common denominator 3 * a.den.
+            let earlier = at(a.num * 3 - i128::from(k) * 1_000 * a.den, a.den * 3);
+            let want = plain.field(&id("y"), 0, f, rx3(), earlier).unwrap();
+            let got = with_hear.field(&id("y"), 0, 1.0e9, rx3(), a).unwrap();
+            assert_eq!((got.0.to_bits(), got.1.to_bits()), (want.0.to_bits(), want.1.to_bits()), "f {f}, k {k}, a {a:?}");
+            assert!(want.0 != 0.0 || want.1 != 0.0, "the scene must carry signal");
+        }
+    }
+    let overflow = Medium::new();
+    overflow.join(&run(), &id("x"), &spec, 0, R, two_ports()).unwrap();
+    overflow.join_with_front_end(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), joined("test.hear", Fake::receiving(5, |_, _, _, air| air.hear(1.0e9, 3)), 5, 1)).unwrap();
+    // a - 3 periods of 1000/3 ticks is below i128::MIN here: the failure is true
+    let error = overflow.field(&id("y"), 0, 1.0e9, rx3(), at(i128::MIN + 500, 1)).unwrap_err();
+    assert_eq!(error, "sim.radios.y.frontend (test.hear) asked hear(1000000000, 3) at an instant that does not fit i128 root ticks (CH-4)");
+    // and an instant whose result fits is not a failure because a product on the way is large: i128::MAX / 2 less nothing (k = 0), and less 3 periods of 1000/3
+    for k in [0u32, 3] {
+        let lone = Medium::new();
+        let front_end: Arc<dyn FrontEnd> = if k == 0 { Fake::receiving(5, |_, _, _, air| air.hear(1.0e9, 0)) } else { Fake::receiving(5, |_, _, _, air| air.hear(1.0e9, 3)) };
+        lone.join_with_front_end(&run(), &id("y"), &ChannelSpec::default(), 0, R, Arc::new(Silent), joined("test.hear", front_end, 5, 1)).unwrap();
+        assert_eq!(lone.field(&id("y"), 0, 1.0e9, rx3(), at(i128::MAX / 2, 1)), Ok((0.0, 0.0)), "k {k}");
+    }
+}
+
+/// The default window of a front end is zero: one that does not say reads nothing back.
+#[test]
+fn ch_14_the_default_window_is_zero() {
+    assert_eq!(Plain.window(), 0);
+}
+
+/// H4b (compile): `hear` below the receiver's released floor, inside the window, is a CH-12 contract violation (a debug assert), not a MR-45.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "CH-12")]
+fn ch_14_hear_below_the_floor_is_a_contract_violation() {
+    let medium = loopback(Fake::receiving(4, |_, f, _, air| air.hear(f, 3)), 4, two_ports());
+    let a = at(100_003, 3);
+    // a - 2 periods: above a - 3 periods, so hear(f, 3) reads below the floor while hear(f, 2) would not.
+    medium.release(&id("x"), Floor::From(at(a.num * 3 - 2 * 1_000 * a.den, a.den * 3)));
+    let _ = medium.field(&id("x"), 0, 1.0e9, rx3(), a);
+}
+
+/// A front end that counts the entries of `radiate` whose `out` was not empty and the calls of `radiate`, and receives by hearing twice.
+#[derive(Default)]
+struct Fills {
+    dirty: AtomicU64,
+    calls: AtomicU64,
+}
+
+impl FrontEnd for Fills {
+    fn radiate(&self, _port: u16, _rf: &Rf, out: &mut Vec<Tone>) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if !out.is_empty() {
+            self.dirty.fetch_add(1, Ordering::SeqCst);
+        }
+        out.push(tone(1.0, 0.0, 1.0e9));
+        out.push(tone(0.0, 1.0, 1.0e9));
+    }
+
+    fn receive(&self, _channel: u16, f: f64, _rf: &Rf, air: &Air) -> Iq {
+        air.hear(f, 0) + air.hear(f, 0)
+    }
+}
+
+/// H5: `out` is empty at every `radiate`: one evaluation with two paths and two `hear`s is four calls and none sees what the one before left.
+#[test]
+fn ch_14_out_is_empty_before_radiate() {
+    let fills = Arc::new(Fills::default());
+    let medium = loopback(fills.clone(), 0, two_ports());
+    for k in 0..500i64 {
+        medium.field(&id("x"), 0, 1.0e9, rx3(), tick(10_000 + k * 1_000)).unwrap();
+    }
+    assert_eq!(fills.dirty.load(Ordering::SeqCst), 0);
+    assert_eq!(fills.calls.load(Ordering::SeqCst), 500 * 4);
+}
+
+/// H6: the failures of a front end, the order of its checks and the words of each (MR-45 gets them from `field`), however the front end treats the return value.
+#[test]
+fn ch_14_a_failure_is_latched_for_the_evaluation() {
+    const P: &str = "sim.radios.x.frontend (test.fe) ";
+    let a = at(100_003, 3);
+    let run_with = |fe: Arc<Fake>| loopback(fe, 4, two_ports()).field(&id("x"), 0, 1.0e9, rx3(), a);
+    let radiating = |radiate: RadiateFn| run_with(Fake::radiating(4, radiate));
+    let receiving = |receive: ReceiveFn| run_with(Fake::receiving(4, receive));
+    // the channels and the window
+    assert_eq!(
+        radiating(|_, rf, _| {
+            let _ = rf.tx(2, 0);
+        }),
+        Err(format!("{P}read tx(2, 0), beyond its 2 transmit channels"))
+    );
+    assert!(
+        radiating(|_, rf, _| {
+            let _ = rf.tx(1, 4);
+        })
+        .is_ok(),
+        "k = window is inside"
+    );
+    assert!(
+        radiating(|_, rf, _| {
+            let _ = rf.tx(1, 0);
+        })
+        .is_ok()
+    );
+    assert_eq!(
+        radiating(|_, rf, _| {
+            let _ = rf.tx(0, 5);
+        }),
+        Err(format!("{P}read tx(0, 5), beyond its window 4"))
+    );
+    assert!(receiving(|_, f, _, air| air.hear(f, 4)).is_ok(), "hear(f, window) is inside");
+    assert_eq!(receiving(|_, f, _, air| air.hear(f, 5)), Err(format!("{P}asked hear(1000000000, 5), beyond its window 4")));
+    // values that are not finite, in the band and far outside it, and a frequency that is not
+    assert_eq!(radiating(|_, _, out| out.push(tone(f64::NAN, 0.0, 1.0e9))), Err(format!("{P}gave a non-finite tone at port 0")));
+    assert_eq!(radiating(|_, _, out| out.push(tone(0.0, f64::INFINITY, 5.0e12))), Err(format!("{P}gave a non-finite tone at port 0")));
+    assert_eq!(radiating(|_, _, out| out.push(tone(1.0, 0.0, f64::NAN))), Err(format!("{P}gave a non-finite tone at port 0")));
+    assert_eq!(receiving(|_, _, _, air| air.hear(f64::NAN, 0)), Err(format!("{P}asked hear(NaN, 0)")));
+    assert_eq!(receiving(|_, _, _, _| Iq { re: f64::NAN, im: 0.0 }), Err(format!("{P}gave a non-finite value on receive channel 0")));
+    assert_eq!(receiving(|_, _, _, _| Iq { re: 0.0, im: f64::INFINITY }), Err(format!("{P}gave a non-finite value on receive channel 0")));
+    // a value thrown away does not clear the mistake
+    assert_eq!(
+        radiating(|_, rf, _| {
+            let _ = rf.tx(9, 0);
+        }),
+        Err(format!("{P}read tx(9, 0), beyond its 2 transmit channels"))
+    );
+    assert_eq!(
+        receiving(|_, f, _, air| {
+            let _ = air.hear(f, 5);
+            Iq::ZERO
+        }),
+        Err(format!("{P}asked hear(1000000000, 5), beyond its window 4"))
+    );
+    // the first mistake wins
+    assert_eq!(
+        radiating(|_, rf, _| {
+            let _ = rf.tx(2, 0);
+            let _ = rf.tx(0, 5);
+        }),
+        Err(format!("{P}read tx(2, 0), beyond its 2 transmit channels"))
+    );
+    assert_eq!(
+        receiving(|_, f, _, air| {
+            let _ = air.hear(f, 5);
+            Iq { re: f64::NAN, im: 0.0 }
+        }),
+        Err(format!("{P}asked hear(1000000000, 5), beyond its window 4"))
+    );
+    // hear(f, window + 1) is a MR-45 even at the floor of window samples back, where a CH-12 assert would otherwise fire
+    let medium = loopback(Fake::receiving(4, |_, f, _, air| air.hear(f, 5)), 4, two_ports());
+    medium.release(&id("x"), Floor::From(at(a.num * 3 - 4 * 1_000 * a.den, a.den * 3)));
+    assert_eq!(medium.field(&id("x"), 0, 1.0e9, rx3(), a), Err(format!("{P}asked hear(1000000000, 5), beyond its window 4")));
+}
+
+/// H7: one latch serves the nested calls: a mistake of the sender's `radiate` inside the receiver's `hear` is the evaluation's mistake, though the receiver drops the value.
+#[test]
+fn ch_14_the_latch_is_shared_by_the_nested_calls() {
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let medium = Medium::new();
+    let sender = Fake::radiating(0, |_, rf, _| {
+        let _ = rf.tx(9, 0);
+    });
+    let receiver = Fake::receiving(0, |_, f, _, air| {
+        let _ = air.hear(f, 0);
+        Iq::ZERO
+    });
+    medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, two_ports(), joined("test.sender", sender, 0, 2)).unwrap();
+    medium.join_with_front_end(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), joined("test.receiver", receiver, 0, 1)).unwrap();
+    assert_eq!(medium.field(&id("y"), 0, 1.0e9, rx3(), tick(1_000)), Err("sim.radios.x.frontend (test.sender) read tx(9, 0), beyond its 2 transmit channels".to_owned()));
+}
+
+/// H7b: a tone that is finite can still make the received sum overflow: the evaluation fails on the front end whose tone did it, at that port, whether the receiver has a front end or not, and a sum that stays finite is untouched.
+#[test]
+fn ch_14_a_tone_that_overflows_the_sum_fails_the_evaluation() {
+    const P: &str = "sim.radios.x.frontend (test.fe) gave a tone at port ";
+    const SUFFIX: &str = " that makes the received sum not finite";
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0), coupling("x", 1, "y", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let field = |radiate: RadiateFn, front_end_receiver: bool| {
+        let medium = Medium::new();
+        medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, two_ports(), joined("test.fe", Fake::radiating(0, radiate), 0, 2)).unwrap();
+        if front_end_receiver {
+            medium.join_with_front_end(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), joined("test.rx", Arc::new(PlainWindow1), 1, 1)).unwrap();
+        } else {
+            medium.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent)).unwrap();
+        }
+        medium.field(&id("y"), 0, 1.0e9, rx3(), tick(10_000))
+    };
+    let huge: RadiateFn = |_, _, out| {
+        out.push(tone(1.7e308, 0.0, 1.0e9));
+        out.push(tone(1.7e308, 0.0, 1.0e9));
+    };
+    // a receiver without a front end: the second tone of port 0 overflows the sum (before, a NaN that the Mock quantized to 0)
+    assert_eq!(field(huge, false), Err(format!("{P}0{SUFFIX}")));
+    // the port is the one whose tone did it: each port's tone fits alone, the second port's makes the sum overflow
+    assert_eq!(field(|_, _, out| out.push(tone(1.7e308, 0.0, 1.0e9)), false), Err(format!("{P}1{SUFFIX}")));
+    // a receiver with a front end gets the same failure (the value `receive` returns is checked as before)
+    assert_eq!(field(huge, true), Err(format!("{P}0{SUFFIX}")));
+    // a large sum that fits is a value, not a failure
+    let (re, im) = field(|_, _, out| out.push(tone(0.5e308, 0.0, 1.0e9)), false).unwrap();
+    assert!(re.is_finite() && im.is_finite() && re.abs() > 0.9e308, "{re} {im}");
+    // a tone outside the band does not count, so it cannot overflow the sum
+    assert_eq!(field(|_, _, out| out.push(tone(1.7e308, 0.0, 5.0e12)), false), Ok((0.0, 0.0)));
+}
+
+/// A self-loopback front end that calls back into the medium from inside `receive` and `radiate`, counts them and records what it reads.
+struct Nest {
+    medium: Arc<Medium>,
+    receives: AtomicU64,
+    radiates: AtomicU64,
+    seen: Mutex<Vec<(u16, u16, Option<Tone>)>>,
+}
+
+impl FrontEnd for Nest {
+    fn radiate(&self, port: u16, rf: &Rf, _out: &mut Vec<Tone>) {
+        self.radiates.fetch_add(1, Ordering::SeqCst);
+        assert!(self.medium.has_joined(&id("x")), "the medium answers inside radiate");
+        for c in 0..2 {
+            self.seen.lock().unwrap().push((port, c, rf.tx(c, 0)));
+        }
+    }
+
+    fn receive(&self, _channel: u16, f: f64, _rf: &Rf, air: &Air) -> Iq {
+        self.receives.fetch_add(1, Ordering::SeqCst);
+        assert!(self.medium.has_joined(&id("x")), "the medium answers inside receive");
+        air.hear(f, 0)
+    }
+}
+
+/// H8: a loopback `receive -> hear -> radiate` in one instance returns (no lock of the medium is held while user code runs), `receive` runs once and `radiate` once per path, and what `radiate` reads is
+/// the model-2 value at the port's grid point (not at `x`).
+#[test]
+fn ch_14_the_lock_is_not_held_in_user_code() {
+    let (done, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let medium = Medium::new();
+        let nest = Arc::new(Nest { medium: medium.clone(), receives: AtomicU64::new(0), radiates: AtomicU64::new(0), seen: Mutex::new(Vec::new()) });
+        let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 0), coupling("x", 1, "x", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+        medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, two_ports(), joined("test.nest", nest.clone(), 0, 2)).unwrap();
+        let field = medium.field(&id("x"), 0, 1.0e9, rx3(), tick(110));
+        let _ = done.send((field, nest.receives.load(Ordering::SeqCst), nest.radiates.load(Ordering::SeqCst), nest.seen.lock().unwrap().clone()));
+    });
+    let (field, receives, radiates, seen) = receiver.recv_timeout(std::time::Duration::from_secs(5)).expect("the loopback returned: no lock was held across user code");
+    assert!(field.is_ok());
+    assert_eq!((receives, radiates), (1, 2));
+    // a = 110: port 0 (T = 3) radiates at s = 108 and reads channel 0 at label 36 and channel 1 at floor(108 / 7) = 15; port 1 (T = 7) radiates at s = 105: labels 35 and 15.
+    let value = |label: i128, f: f64| {
+        let (re, im) = lattice_value(label);
+        Some(tone(re, im, f))
+    };
+    assert_eq!(seen, vec![(0, 0, value(36, 1.0e9)), (0, 1, value(15, 1.0e9)), (1, 0, value(35, 1.0e9)), (1, 1, value(15, 1.0e9))]);
+}
+
+/// H9: the horizon of a radio with a front end is the least of every port's paths and its own receive floor, whichever channel is asked.
+#[test]
+fn ch_12_the_horizon_of_a_front_end_radio() {
+    let scene = || {
+        let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, 7)], noise_dbfs: BTreeMap::new() };
+        let medium = Medium::new();
+        medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, two_ports(), joined("test.plain", Arc::new(Plain), 0, 2)).unwrap();
+        medium.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent)).unwrap();
+        medium
+    };
+    let (x, y) = (id("x"), id("y"));
+    // (iii) first, on a medium of its own (a floor only rises): the front end's radio has promised nothing.
+    let medium = scene();
+    medium.release(&y, Floor::From(tick(2_000)));
+    assert_eq!(medium.horizon(&x, 0), Floor::Unknown);
+    assert_eq!(medium.horizon(&x, 1), Floor::Unknown);
+    // (i) its own floor is the least: both channels, though channel 0 has no coupling.
+    let medium = scene();
+    medium.release(&y, Floor::From(tick(2_000)));
+    medium.release(&x, Floor::From(tick(500)));
+    assert_eq!(medium.horizon(&x, 0), Floor::From(tick(500)));
+    assert_eq!(medium.horizon(&x, 1), Floor::From(tick(500)));
+    // (ii) its own floor above the receiver's less the path: the path binds.
+    medium.release(&x, Floor::From(tick(5_000)));
+    assert_eq!(medium.horizon(&x, 0), Floor::From(tick(1_993)));
+    assert_eq!(medium.horizon(&x, 1), Floor::From(tick(1_993)));
+    // (iv) the receiver and the radio itself will never read: nothing is kept for them; one of them still reading keeps the least.
+    medium.release(&x, Floor::Never);
+    assert_eq!(medium.horizon(&x, 0), Floor::From(tick(1_993)));
+    medium.release(&y, Floor::Never);
+    assert_eq!(medium.horizon(&x, 0), Floor::Never);
+    assert_eq!(medium.horizon(&x, 1), Floor::Never);
+    // a radio without a front end still counts its channel's paths only
+    let plain = Medium::new();
+    let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, 7)], noise_dbfs: BTreeMap::new() };
+    plain.join(&run(), &x, &spec, 0, R, two_ports()).unwrap();
+    plain.join(&run(), &y, &spec, 0, R, Arc::new(Silent)).unwrap();
+    plain.release(&y, Floor::From(tick(2_000)));
+    assert_eq!(plain.horizon(&x, 0), Floor::Never);
+    assert_eq!(plain.horizon(&x, 1), Floor::From(tick(1_993)));
+}
+
+/// H12: a receiver with a front end is asked for its value even when no path reaches it.
+#[test]
+fn ch_14_receive_is_called_without_paths() {
+    let calls = Arc::new(AtomicU64::new(0));
+    struct Constant025(Arc<AtomicU64>);
+    impl FrontEnd for Constant025 {
+        fn receive(&self, _channel: u16, _f: f64, _rf: &Rf, _air: &Air) -> Iq {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Iq { re: 0.25, im: 0.0 }
+        }
+    }
+    let spec = ChannelSpec::default();
+    let medium = Medium::new();
+    medium.join_with_front_end(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), joined("test.const", Arc::new(Constant025(calls.clone())), 0, 1)).unwrap();
+    assert_eq!(medium.field(&id("y"), 0, 1.0e9, rx3(), tick(1_000)), Ok((0.25, 0.0)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(medium.has_front_end());
+    let none = Medium::new();
+    none.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent)).unwrap();
+    assert!(!none.has_front_end());
+}
+
+fn model_make(params: &JsonValue, _context: &FrontEndContext) -> Result<Box<dyn FrontEnd>, String> {
+    let mode = params["mode"].as_str().unwrap_or("honest").to_owned();
+    if mode == "make_error" {
+        return Err("boom".to_owned());
+    }
+    let mut window = params["window"].as_u64().unwrap_or(4) as u32;
+    if mode == "windows_differ" {
+        // an impure `make`: the first instance has no window, the second the largest
+        window = if WINDOWS_MADE.fetch_add(1, Ordering::SeqCst) % 2 == 0 { 0 } else { 65_536 };
+    }
+    Ok(Box::new(Model {
+        mode,
+        window,
+        counter: AtomicU64::new(0),
+        memo: Mutex::new(BTreeMap::new()),
+        channel_memo: Mutex::new(BTreeMap::new()),
+        instance: RECORD_INSTANCES.fetch_add(1, Ordering::SeqCst),
+    }))
+}
+
+fn model_impl() -> StageImpl {
+    StageImpl { id: "test.model".to_owned(), hash: "test.model 1".to_owned(), make: Make::FrontEnd(model_make) }
+}
+
+static RECORD_INSTANCES: AtomicU64 = AtomicU64::new(0);
+static WINDOWS_MADE: AtomicU64 = AtomicU64::new(0);
+type Event = (u64, &'static str, u16, i128, i128, u64);
+static RECORDED: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+
+/// A front end whose faults are picked by `params.mode`; "honest" reads at every depth up to its window.
+struct Model {
+    mode: String,
+    window: u32,
+    counter: AtomicU64,
+    memo: Mutex<BTreeMap<(i128, i128, u16), Iq>>,
+    channel_memo: Mutex<BTreeMap<(i128, i128, u64), Iq>>,
+    instance: u64,
+}
+
+impl FrontEnd for Model {
+    fn window(&self) -> u32 {
+        self.window
+    }
+
+    fn radiate(&self, port: u16, rf: &Rf, out: &mut Vec<Tone>) {
+        if self.mode == "record" {
+            RECORDED.lock().unwrap().push((self.instance, "radiate", port, 0, 0, 0));
+        }
+        out.extend(rf.tx(port, 0));
+        match self.mode.as_str() {
+            "honest" => out.extend(rf.tx((port + 1) % 4, self.window)),
+            "windows_differ" if self.window > 0 => out.extend(rf.tx(3, self.window)),
+            "tx_beyond_window" => out.extend(rf.tx(0, self.window + 1)),
+            "tx_beyond_channels" => out.extend(rf.tx(4, 0)),
+            "nan_tone" | "silent_nan_tone" => out.push(tone(f64::NAN, 0.0, 1.0e9)),
+            "silent_tx_beyond_channels" => out.extend(rf.tx(4, 0)),
+            "silent_counting" => out.extend(rf.tx(port, 0).map(|t| Tone::new(t.value * (1.0 + self.counter.fetch_add(1, Ordering::SeqCst) as f64 * 1.0e-3), t.frequency_hz))),
+            _ => {}
+        }
+    }
+
+    fn receive(&self, channel: u16, f: f64, rf: &Rf, air: &Air) -> Iq {
+        match self.mode.as_str() {
+            "honest" => air.hear(f, 0) + air.hear(f, self.window) * 0.5 + rf.tx(0, self.window).map_or(Iq::ZERO, |t| t.value),
+            "counting" => air.hear(f, 0) * (1.0 + self.counter.fetch_add(1, Ordering::SeqCst) as f64 * 1.0e-3),
+            "memo_without_frequency" => {
+                let key = (rf.at().num, rf.at().den, channel);
+                if let Some(value) = self.memo.lock().unwrap().get(&key).copied() {
+                    return value;
+                }
+                let value = air.hear(f, 0);
+                self.memo.lock().unwrap().insert(key, value);
+                value
+            }
+            "memo_without_channel" => {
+                let key = (rf.at().num, rf.at().den, f.to_bits());
+                if let Some(value) = self.channel_memo.lock().unwrap().get(&key).copied() {
+                    return value;
+                }
+                let value = air.hear(f, 0);
+                self.channel_memo.lock().unwrap().insert(key, value);
+                value
+            }
+            // a model whose `receive` never hears: only a reader without a front end calls its `radiate`
+            mode if mode.starts_with("silent_") => Iq::ZERO,
+            "hear_beyond_window" => air.hear(f, self.window + 1),
+            "receive_nan" => Iq { re: f64::NAN, im: 0.0 },
+            "record" => {
+                let event = |what| (self.instance, what, channel, rf.at().num, rf.at().den, f.to_bits());
+                RECORDED.lock().unwrap().push(event("enter"));
+                let value = air.hear(f, 0);
+                RECORDED.lock().unwrap().push(event("exit"));
+                value
+            }
+            _ => air.hear(f, 0),
+        }
+    }
+}
+
+/// H10: `check` of a front end: an honest one passes, hidden state, a memo that forgets the frequency, a read outside the window or the channels, a non-finite output and a window above 65 536 do not; the
+/// check's own run is two instances in two different orders, two frequencies at one instant, and a loopback in which `receive` calls `hear` which calls `radiate`.
+#[test]
+fn stage_check_a_front_end() {
+    const P: &str = "test.model: sim.radios.check.frontend (test.model) ";
+    let check = |params: JsonValue| stage::check(&model_impl(), &params);
+    assert_eq!(check(json!({"mode": "honest"})), Ok(()));
+    assert_eq!(check(json!({"mode": "honest", "window": 0})), Ok(()));
+    assert_eq!(check(json!({"mode": "honest", "window": 65_536})), Ok(()), "65536 is the largest window");
+    assert_eq!(check(json!({"mode": "honest", "window": 65_537})), Err("test.model: asks for window 65537, above 65536".to_owned()));
+    WINDOWS_MADE.store(0, Ordering::SeqCst);
+    for mode in ["counting", "memo_without_frequency", "memo_without_channel", "windows_differ"] {
+        let error = check(json!({"mode": mode})).expect_err(&format!("{mode} must be refused"));
+        assert!(error.starts_with("test.model: the value at ") && error.ends_with(" Hz depends on the order of evaluation"), "{mode}: {error}");
+        assert!(error.contains(" on receive channel "), "{error}");
+    }
+    assert_eq!(check(json!({"mode": "tx_beyond_window"})), Err(format!("{P}read tx(0, 5), beyond its window 4")));
+    assert_eq!(check(json!({"mode": "tx_beyond_channels"})), Err(format!("{P}read tx(4, 0), beyond its 4 transmit channels")));
+    let error = check(json!({"mode": "hear_beyond_window"})).unwrap_err();
+    assert!(error.starts_with(&format!("{P}asked hear(")) && error.ends_with(", 5), beyond its window 4"), "{error}");
+    assert_eq!(check(json!({"mode": "nan_tone"})), Err(format!("{P}gave a non-finite tone at port 0")));
+    // C-1: the check's plain receiver hears all four ports, so a model whose `receive` never calls `hear` is still checked
+    assert_eq!(check(json!({"mode": "silent_tx_beyond_channels"})), Err(format!("{P}read tx(4, 0), beyond its 4 transmit channels")));
+    assert_eq!(check(json!({"mode": "silent_nan_tone"})), Err(format!("{P}gave a non-finite tone at port 0")));
+    let error = check(json!({"mode": "silent_counting"})).unwrap_err();
+    assert!(error.starts_with("test.model: the value at ") && error.contains(" on the plain radio's receive channel ") && error.ends_with(" Hz depends on the order of evaluation"), "{error}");
+    let error = check(json!({"mode": "receive_nan"})).unwrap_err();
+    assert!(error.starts_with(&format!("{P}gave a non-finite value on receive channel ")), "{error}");
+    assert_eq!(check(json!({"mode": "make_error"})), Err("boom".to_owned()), "a refusal of `make` is returned as it is");
+
+    // What the check itself did, from the events of a recording model.
+    RECORDED.lock().unwrap().clear();
+    assert_eq!(check(json!({"mode": "record"})), Ok(()));
+    let events = RECORDED.lock().unwrap().clone();
+    let mut instances: Vec<u64> = events.iter().map(|event| event.0).collect();
+    instances.dedup();
+    instances.sort_unstable();
+    instances.dedup();
+    assert_eq!(instances.len(), 2, "two instances were evaluated");
+    let enters = |instance: u64| events.iter().filter(|event| event.0 == instance && event.1 == "enter").map(|event| (event.2, event.3, event.4, event.5)).collect::<Vec<_>>();
+    let (first, second) = (enters(instances[0]), enters(instances[1]));
+    assert_eq!((first.len(), second.len()), (1024, 1024), "256 instants, two receive channels, two frequencies");
+    assert_ne!(first, second, "the two instances were asked in different orders");
+    let mut sorted = (first.clone(), second.clone());
+    sorted.0.sort_unstable_by_key(|e| (e.0, e.1, e.2, e.3));
+    sorted.1.sort_unstable_by_key(|e| (e.0, e.1, e.2, e.3));
+    assert_eq!(sorted.0, sorted.1, "the same inputs in both orders");
+    let two_frequencies = first.iter().any(|a| first.iter().any(|b| (a.0, a.1, a.2) == (b.0, b.1, b.2) && a.3 != b.3));
+    assert!(two_frequencies, "one instant was asked at two frequencies");
+    let (mut depth, mut loopback) = (0, 0);
+    for event in &events {
+        match event.1 {
+            "enter" => depth += 1,
+            "exit" => depth -= 1,
+            _ if depth > 0 => loopback += 1,
+            _ => {}
+        }
+    }
+    assert!(loopback > 0, "a `radiate` ran inside a `receive` (the loopback)");
 }

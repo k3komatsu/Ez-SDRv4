@@ -45,6 +45,9 @@ mod segments;
 #[path = "mock_channel/radios.rs"]
 mod radios;
 
+#[path = "mock_channel/front_end.rs"]
+mod front_end;
+
 const ROOT: ClockDomainId = ClockDomainId::local(7);
 
 fn rid(name: &str) -> ResourceId {

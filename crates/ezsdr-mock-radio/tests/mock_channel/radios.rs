@@ -397,12 +397,12 @@ use std::sync::OnceLock;
 
 /// What the test stages write down, by the `log` tag of their parameters: one tag for each test (or one place in a test), so that tests running in parallel never share a log.
 #[derive(Clone, Default)]
-struct Trace {
+pub(super) struct Trace {
     makes: usize,
     places: Vec<(usize, Place)>,
     first_draws: Vec<(usize, u64)>,
     begins: Vec<BeginRec>,
-    processed: Vec<(usize, usize)>,
+    pub(super) processed: Vec<(usize, usize)>,
     calls: usize,
 }
 
@@ -421,7 +421,7 @@ fn traces() -> &'static Mutex<BTreeMap<String, Trace>> {
     TRACES.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn trace(tag: &str) -> Trace {
+pub(super) fn trace(tag: &str) -> Trace {
     traces().lock().unwrap_or_else(|error| error.into_inner()).get(tag).cloned().unwrap_or_default()
 }
 
@@ -581,7 +581,7 @@ fn make_refuse(_: &serde_json::Value, _: StageContext) -> Result<Box<dyn Stage>,
     Err("a3 must be a number".to_owned())
 }
 
-fn test_stages() -> Vec<StageImpl> {
+pub(super) fn test_stages() -> Vec<StageImpl> {
     let entry = |id: &str, make| StageImpl { id: id.to_owned(), hash: "test".to_owned(), make: Make::Stage(make) };
     vec![
         entry("test.recorder", make_recorder),
@@ -598,7 +598,7 @@ fn gain_stage(db: f64, deg: f64) -> serde_json::Value {
     json!({ "model": "gain_table", "lookup": "nearest", "points": [{ "frequency_hz": 1e9, "gain_db": 0.0, "db": db, "deg": deg }] })
 }
 
-fn recorder(tag: &str) -> serde_json::Value {
+pub(super) fn recorder(tag: &str) -> serde_json::Value {
     json!({ "model": "test.recorder", "hash": "test", "log": tag })
 }
 
@@ -639,7 +639,7 @@ fn clock_of(world: &World, id: &str, direction: &str) -> (i64, Rational) {
     (record.origin.ticks_in(ROOT).unwrap(), record.root_ticks_per_tick)
 }
 
-fn switch_burst(radio: &Radio, world: &World, waveform: ArtifactRef, at: i64) -> Action {
+pub(super) fn switch_burst(radio: &Radio, world: &World, waveform: ArtifactRef, at: i64) -> Action {
     let mut action = burst(radio, world, waveform, at, true);
     if let Action::TxBurst { metadata, .. } = &mut action {
         metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
@@ -1246,7 +1246,7 @@ fn s1a_b5_a_non_finite_output_fails_the_step() {
     radio.push(burst(&radio, &world, world.waveform(&samples), 5_000, false));
     try_step(&world, &mut radio, 2_600_000).expect("a later round does not fail again");
     assert_eq!(trace("b5-nan").calls, 1, "no stage is called after the failure");
-    assert_eq!(radio.section("rejected")[0]["reason"], "MR-44: a stage failed earlier in this Run; the radio takes no more Actions");
+    assert_eq!(radio.section("rejected")[0]["reason"], "MR-44: a stage or front end failed earlier in this Run; the radio takes no more Actions");
     assert_eq!(radio.mock.retained().segments, 0);
     try_step(&world, &mut radio, 4_500_000).unwrap();
     assert_eq!(trace("b5-nan-rx").processed.len(), published, "the latch is still set: nothing is published");
@@ -1589,7 +1589,7 @@ fn s1a_b5b_a_transmit_action_after_a_receive_failure_calls_no_stage() {
     radio.push(burst(&radio, &world, world.waveform(&ramp(16)), 2_050_000, false));
     try_step(&world, &mut radio, t0 + 5_000_000).expect("refused, not failed");
     assert_eq!(trace("b5b-tx").makes, 1, "only the prepare trial made a stage; none for the burst");
-    assert_eq!(radio.section("rejected")[0]["reason"], "MR-44: a stage failed earlier in this Run; the radio takes no more Actions");
+    assert_eq!(radio.section("rejected")[0]["reason"], "MR-44: a stage or front end failed earlier in this Run; the radio takes no more Actions");
     assert_eq!(radio.mock.retained().segments, 0);
 }
 

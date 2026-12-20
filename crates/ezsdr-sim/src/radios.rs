@@ -11,7 +11,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::stage::StageImpl;
+use crate::stage::{Kind, StageImpl};
 
 /// The environment section carrying the simulation impairments (CH-13).
 pub const RADIOS_SECTION: &str = "sim.radios";
@@ -21,7 +21,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 1 << 20;
 
 const MAX_DELAY_SAMPLES: i64 = 65_535;
 
-const RADIO_FIELDS: &[&str] = &["chain", "tx", "rx"];
+const RADIO_FIELDS: &[&str] = &["chain", "tx", "rx", "frontend"];
 const TX_CHANNEL_FIELDS: &[&str] = &["loop_delay_samples", "tx_delay_samples", "frequency_shift_hz", "stages"];
 const RX_CHANNEL_FIELDS: &[&str] = &["rx_delay_samples", "frequency_shift_hz", "stages"];
 const GAIN_TABLE_FIELDS: &[&str] = &["model", "lookup", "source", "points"];
@@ -90,6 +90,39 @@ pub struct Radio {
     #[serde(default)]
     #[schemars(with = "BTreeMap<ChannelKey, RxChannel>")]
     pub rx: BTreeMap<u16, RxChannel>,
+    /// The radio's RF front end, a server-registered model (CH-13, CH-14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "FrontEndSpec")]
+    pub frontend: Option<FrontEndSpec>,
+}
+
+/// A radio's RF front end as the document wrote it: the model id and the original parameters, passed unchanged to `make` (CH-13, CH-14).
+#[derive(Clone, PartialEq, Debug)]
+pub struct FrontEndSpec {
+    /// The model id written in the document (CH-13).
+    pub model: String,
+    /// The original JSON object, passed unchanged to `make` (CH-13).
+    pub value: JsonValue,
+}
+
+impl JsonSchema for FrontEndSpec {
+    fn schema_name() -> Cow<'static, str> {
+        "FrontEnd".into()
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        let schema = serde_json::json!({
+            "additionalProperties": true,
+            "description": "A server-registered RF front end and its parameters (CH-13, CH-14).",
+            "properties": {
+                "hash": {"type": "string"},
+                "model": {"not": {"const": "gain_table"}, "type": "string"}
+            },
+            "required": ["model", "hash"],
+            "type": "object"
+        });
+        Schema::try_from(schema).expect("a front end schema is a JSON object")
+    }
 }
 
 /// One transmit channel's delays and stage chain (CH-13).
@@ -345,6 +378,7 @@ fn parse_radio(name: &str, value: &JsonValue, table: &[StageImpl]) -> Result<Rad
             "chain" => radio.chain = parse_chain(&format!("{path}.chain"), field)?,
             "tx" => radio.tx = parse_tx(&format!("{path}.tx"), field, table)?,
             "rx" => radio.rx = parse_rx(&format!("{path}.rx"), field, table)?,
+            "frontend" => radio.frontend = Some(parse_frontend(&format!("{path}.frontend"), field, table)?),
             _ => return Err(unknown_field(&path, key, RADIO_FIELDS)),
         }
     }
@@ -472,9 +506,37 @@ fn parse_stage(path: &str, value: &JsonValue, table: &[StageImpl]) -> Result<Sta
         let table = parse_gain_table(path, value)?;
         return Ok(StageSpec::GainTable { table, value: value.clone() });
     }
+    implementation_of(path, object, model, table, Kind::Stage)?;
+    Ok(StageSpec::Other { model: model.to_owned(), value: value.clone() })
+}
+
+fn parse_frontend(path: &str, value: &JsonValue, table: &[StageImpl]) -> Result<FrontEndSpec, String> {
+    let Some(object) = value.as_object() else {
+        return Err(format!("CH-13: {path}: must be an object"));
+    };
+    let Some(model_value) = object.get("model") else {
+        return Err(format!("CH-13: {path}: model is required"));
+    };
+    let Some(model) = model_value.as_str() else {
+        return Err(format!("CH-13: {path}: model must be a string"));
+    };
+    implementation_of(path, object, model, table, Kind::FrontEnd)?;
+    Ok(FrontEndSpec { model: model.to_owned(), value: value.clone() })
+}
+
+/// The registered implementation a `model` names, checked in the order id, kind, hash: an id the table lacks, a kind that is not the one this place takes, a missing or different hash (CH-13).
+fn implementation_of<'t>(path: &str, object: &serde_json::Map<String, JsonValue>, model: &str, table: &'t [StageImpl], kind: Kind) -> Result<&'t StageImpl, String> {
     let Some(implementation) = table.iter().find(|implementation| implementation.id == model) else {
         return Err(format!("CH-13: {path}: model {model} is not in this server (see the server's --list-stages)"));
     };
+    match (kind, implementation.make.kind()) {
+        (Kind::Stage, Kind::FrontEnd) => {
+            let radio = path.strip_prefix("sim.radios.").and_then(|rest| rest.split('.').next()).unwrap_or_default();
+            return Err(format!("CH-13: {path}: model {model} is a front end, not a stage; put it in sim.radios.{radio}.frontend"));
+        }
+        (Kind::FrontEnd, Kind::Stage) => return Err(format!("CH-13: {path}: model {model} is a stage, not a front end; put it in a channel's stages")),
+        _ => {}
+    }
     let Some(hash_value) = object.get("hash") else {
         return Err(format!("CH-13: {path}: hash is required for model {model} (this server's is \"{}\")", implementation.hash));
     };
@@ -484,7 +546,7 @@ fn parse_stage(path: &str, value: &JsonValue, table: &[StageImpl]) -> Result<Sta
     if hash != implementation.hash {
         return Err(format!("CH-13: {path}: model {model} has hash \"{}\" in this server, not \"{hash}\" (see the server's --list-stages)", implementation.hash));
     }
-    Ok(StageSpec::Other { model: model.to_owned(), value: value.clone() })
+    Ok(implementation)
 }
 
 pub(crate) fn gain_table_from_value(value: &JsonValue) -> Result<GainTable, String> {

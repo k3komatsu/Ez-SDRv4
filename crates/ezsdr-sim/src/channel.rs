@@ -2,6 +2,7 @@
 //! exact instants the channel works in, and the shared medium the simulated radios of
 //! one Run transmit into and receive from.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -14,7 +15,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::SimRng;
+use crate::frontend::{Air, FrontEnd, Rf, Tone};
 use crate::radios;
+use crate::stage::Iq;
 
 /// The environment section carrying the SimulationChannel (CH-1).
 pub const CHANNEL_SECTION: &str = "sim.channel";
@@ -266,9 +269,11 @@ pub struct RxGrid {
 
 /// What a simulated radio exposes to the medium for its transmit side (CH-8).
 pub trait Transmitter: Send + Sync {
-    /// The sample `channel` radiates at `at`, held from its own instant until the next
-    /// one (a zero-order hold), or `None` when nothing is radiated then (CH-8).
-    fn radiated(&self, channel: u16, at: RootInstant) -> Option<Radiated>;
+    /// The sample `channel` radiates at `at` when `back` is 0, or the sample `back` labels before
+    /// that one (label `j − back` on the channel's own clock, not a time), held from its own
+    /// instant until the next one (a zero-order hold), or `None` when nothing is radiated
+    /// then (CH-8).
+    fn radiated(&self, channel: u16, at: RootInstant, back: u32) -> Option<Radiated>;
 
     /// Channel `channel`'s grid: `Some` from `arm` for the rest of the Run for a channel of a transmit stream, `None` for a channel in no stream (CH-8).
     fn grid(&self, channel: u16) -> Option<TxGrid>;
@@ -283,7 +288,29 @@ struct Path {
     delay_ticks: i64,
 }
 
-type Source = (Arc<dyn Transmitter>, u16, (f64, f64), i64);
+type Source = (Arc<dyn Transmitter>, u16, (f64, f64), i64, Option<Arc<Entry>>);
+
+/// What a radio brings to [`Medium::join_with_front_end`]: its front end, the model's name for messages, the window it asked for and the radio's transmit channel count (CH-6, CH-14).
+pub struct Joined {
+    /// The registered model id, named in a front end's failures (CH-14).
+    pub model: String,
+    /// The front end of the radio, shared by every call of the Run (CH-14).
+    pub front_end: Arc<dyn FrontEnd>,
+    /// `front_end.window()`, read once by the caller (CH-14).
+    pub window: u32,
+    /// The number of the radio's transmit channels (CH-14).
+    pub tx_channels: u16,
+}
+
+/// A joined radio's front end as the medium keeps it, with the radio's own transmitter, which `Rf::tx` reads (CH-14).
+pub(crate) struct Entry {
+    pub(crate) radio: Ident,
+    pub(crate) model: String,
+    pub(crate) front_end: Arc<dyn FrontEnd>,
+    pub(crate) window: u32,
+    pub(crate) tx_channels: u16,
+    pub(crate) transmitter: Arc<dyn Transmitter>,
+}
 
 #[derive(Default)]
 struct State {
@@ -293,6 +320,8 @@ struct State {
     root_rate_hz: u64,
     paths: Vec<Path>,
     transmitters: BTreeMap<Ident, Arc<dyn Transmitter>>,
+    /// The radios that joined with a front end (CH-14).
+    front_ends: BTreeMap<Ident, Arc<Entry>>,
     noise: BTreeMap<(Ident, u16), SimRng>,
     /// What each receiver has promised not to read below (CH-12); no entry is `Unknown`.
     floors: BTreeMap<Ident, Floor>,
@@ -320,6 +349,18 @@ impl Medium {
     /// document, the seed and the root rate; a later join that differs in any of them,
     /// or a second join of one fragment, is refused (CH-6).
     pub fn join(&self, run: &RunId, fragment: &Ident, spec: &ChannelSpec, seed: u64, root_rate_hz: u64, transmitter: Arc<dyn Transmitter>) -> Result<(), String> {
+        self.join_radio(run, fragment, spec, seed, root_rate_hz, transmitter, None)
+    }
+
+    /// [`join`](Self::join) for a radio with an RF front end: the radio's own transmit channels are read by the front end through `Rf`, and every field of a receiver it feeds, or that it is, passes
+    /// through its `radiate` and `receive` (CH-6, CH-14).
+    #[allow(clippy::too_many_arguments)]
+    pub fn join_with_front_end(&self, run: &RunId, fragment: &Ident, spec: &ChannelSpec, seed: u64, root_rate_hz: u64, transmitter: Arc<dyn Transmitter>, front_end: Joined) -> Result<(), String> {
+        self.join_radio(run, fragment, spec, seed, root_rate_hz, transmitter, Some(front_end))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn join_radio(&self, run: &RunId, fragment: &Ident, spec: &ChannelSpec, seed: u64, root_rate_hz: u64, transmitter: Arc<dyn Transmitter>, front_end: Option<Joined>) -> Result<(), String> {
         let mut state = lock(&self.state);
         match &state.run {
             None => {
@@ -356,6 +397,10 @@ impl Medium {
         if state.transmitters.contains_key(fragment) {
             return Err(format!("CH-6: {fragment} has already joined"));
         }
+        if let Some(joined) = front_end {
+            let Joined { model, front_end, window, tx_channels } = joined;
+            state.front_ends.insert(fragment.clone(), Arc::new(Entry { radio: fragment.clone(), model, front_end, window, tx_channels, transmitter: transmitter.clone() }));
+        }
         state.transmitters.insert(fragment.clone(), transmitter);
         Ok(())
     }
@@ -372,11 +417,14 @@ impl Medium {
     }
 
     /// The instant before which no receiver will read transmit channel `channel` of `tx`: the least, over the paths from it, of the receiver's floor less the path's delay (CH-12).
-    /// `Unknown` while any receiver of it has promised nothing (or the subtraction overflows), `Never` when none can read it.
+    /// `Unknown` while any receiver of it has promised nothing (or the subtraction overflows), `Never` when none can read it. For a radio with a front end every port counts, whichever
+    /// `channel` is asked, and so does the radio's own receive floor (CH-12, CH-14).
     pub fn horizon(&self, tx: &Ident, channel: u16) -> Floor {
         let state = lock(&self.state);
+        // A radio with a front end is read through every one of its ports, whichever channel is asked for (CH-12, CH-14).
+        let front_end = state.front_ends.contains_key(tx);
         let mut least: Option<RootInstant> = None;
-        for path in state.paths.iter().filter(|path| path.tx == *tx && path.tx_channel == channel) {
+        for path in state.paths.iter().filter(|path| path.tx == *tx && (front_end || path.tx_channel == channel)) {
             match state.floors.get(&path.rx).copied().unwrap_or(Floor::Unknown) {
                 Floor::Never => {}
                 Floor::Unknown => return Floor::Unknown,
@@ -385,6 +433,15 @@ impl Medium {
                     let at = RootInstant { num, den: floor.den };
                     least = Some(least.map_or(at, |held| held.min(at)));
                 }
+            }
+        }
+        if front_end {
+            // The front end's own receive reads its transmit channels at the antenna instant, with no path delay.
+            let own = state.floors.get(tx).copied().unwrap_or(Floor::Unknown);
+            match own {
+                Floor::Unknown => return own,
+                Floor::Never => {}
+                Floor::From(floor) => least = Some(least.map_or(floor, |held| held.min(floor))),
             }
         }
         least.map_or(Floor::Never, Floor::From)
@@ -403,62 +460,38 @@ impl Medium {
         state.transmitters.contains_key(name)
     }
 
+    /// Whether any radio of this Run joined with a front end (CH-14).
+    pub fn has_front_end(&self) -> bool {
+        !lock(&self.state).front_ends.is_empty()
+    }
+
     /// The field at receive channel `channel` of `rx` at antenna instant `at`, for a
     /// receiver tuned to `frequency_hz`: the sum over the paths into it of the path's
     /// complex gain times the transmitter's radiated sample at `at − delay`, rotated by
     /// the carrier offset at the sample's arrival instant and by the carrier phase of the
     /// path's delay, counting a path only when the two bands overlap, plus one draw of
     /// the receiver's noise. A receiver calls it once per sample, in sample order
-    /// (CH-4, CH-5, CH-9).
-    pub fn field(&self, rx: &Ident, channel: u16, frequency_hz: f64, grid: RxGrid, at: RootInstant) -> (f64, f64) {
-        let (sources, sigma, root_hz) = {
-            let state = lock(&self.state);
-            // CH-12: a read below the receiver's promise, or after `Never`, would find samples a transmitter has been told it may drop.
-            match state.floors.get(rx) {
-                Some(Floor::Never) => debug_assert!(false, "CH-12: {rx} read channel {channel} after promising never to"),
-                Some(Floor::From(floor)) => debug_assert!(at >= *floor, "CH-12: {rx} read channel {channel} below its released floor ({at:?} < {floor:?})"),
-                _ => {}
+    /// (CH-4, CH-5, CH-9). A path from a radio with a front end carries what its `radiate`
+    /// gives at the grid point, and a receiver with a front end sees what its `receive`
+    /// returns in place of the sum. It returns the reason when the evaluation fails (CH-14).
+    pub fn field(&self, rx: &Ident, channel: u16, frequency_hz: f64, grid: RxGrid, at: RootInstant) -> Result<(f64, f64), String> {
+        let Gathered { sources, sigma, root_hz, own } = self.gather(rx, channel, at);
+        let evaluation = Evaluation { medium: self, latch: RefCell::new(None), rx, channel, grid, at, own };
+        let (mut re, mut im) = match &evaluation.own {
+            Some(own) => {
+                // CH-14: a receiver with a front end is asked even when no path reaches it.
+                let rf = Rf { entry: own, evaluation: &evaluation, at };
+                let air = Air { evaluation: &evaluation };
+                let value = own.front_end.receive(channel, frequency_hz, &rf, &air);
+                if !(value.re.is_finite() && value.im.is_finite()) {
+                    evaluation.fail(own, &format!("gave a non-finite value on receive channel {channel}"));
+                }
+                (value.re, value.im)
             }
-            let sources: Vec<Source> = state
-                .paths
-                .iter()
-                .filter(|path| path.rx == *rx && path.rx_channel == channel)
-                .filter_map(|path| state.transmitters.get(&path.tx).map(|tx| (tx.clone(), path.tx_channel, path.gain, path.delay_ticks)))
-                .collect();
-            let sigma = state.spec.as_ref().and_then(|spec| spec.noise_dbfs.get(rx)).map(|dbfs| (10f64.powf(dbfs / 10.0) / 2.0).sqrt());
-            let root_hz = state.root_rate_hz;
-            (sources, sigma, root_hz)
+            None => evaluation.sum(sources, frequency_hz, at, root_hz),
         };
-        let (mut re, mut im) = (0.0, 0.0);
-        let rx_rate = rate(root_hz, grid.period);
-        for (tx, tx_channel, gain, delay) in sources {
-            let Some(tx_grid) = tx.grid(tx_channel) else {
-                continue;
-            };
-            let Some(x) = checked_minus_ticks(at, delay) else {
-                debug_assert!(false, "CH-4: {at:?} less a delay of {delay} ticks does not fit i128");
-                continue;
-            };
-            let Some(sample) = tx.radiated(tx_channel, x) else {
-                continue;
-            };
-            let f = sample.frequency_hz;
-            if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {
-                // CH-4: a point or an arrival instant that does not fit `i128` after reduction is a contract violation (CH-8 bounds a grid), not a quiet path.
-                let Some(m) = point_at_or_before(x, tx_grid.origin, tx_grid.period) else {
-                    debug_assert!(false, "CH-4: the point at or before {x:?} on grid {tx_grid:?} does not fit i128");
-                    continue;
-                };
-                let Some(t_n) = arrival_instant(m, tx_grid.origin, tx_grid.period, delay) else {
-                    debug_assert!(false, "CH-4: the arrival of point {m} on grid {tx_grid:?} does not fit i128");
-                    continue;
-                };
-                let psi = cycles(f, frequency_hz, t_n, delay, root_hz);
-                let (sin, cos) = (std::f64::consts::TAU * psi).sin_cos();
-                let y = (sample.re * cos - sample.im * sin, sample.re * sin + sample.im * cos);
-                re += gain.0 * y.0 - gain.1 * y.1;
-                im += gain.0 * y.1 + gain.1 * y.0;
-            }
+        if let Some(reason) = evaluation.latch.take() {
+            return Err(reason);
         }
         if let Some(sigma) = sigma {
             let mut state = lock(&self.state);
@@ -468,8 +501,173 @@ impl Medium {
             re += sigma * g1;
             im += sigma * g2;
         }
-        (re, im)
+        Ok((re, im))
     }
+
+    /// What one evaluation at `at` needs from the shared state, collected under the medium's lock, which is released before any transmitter or front end is called (CH-12, CH-14).
+    fn gather(&self, rx: &Ident, channel: u16, at: RootInstant) -> Gathered {
+        let state = lock(&self.state);
+        // CH-12: a read below the receiver's promise, or after `Never`, would find samples a transmitter has been told it may drop.
+        match state.floors.get(rx) {
+            Some(Floor::Never) => debug_assert!(false, "CH-12: {rx} read channel {channel} after promising never to"),
+            Some(Floor::From(floor)) => debug_assert!(at >= *floor, "CH-12: {rx} read channel {channel} below its released floor ({at:?} < {floor:?})"),
+            _ => {}
+        }
+        let sources: Vec<Source> = state
+            .paths
+            .iter()
+            .filter(|path| path.rx == *rx && path.rx_channel == channel)
+            .filter_map(|path| state.transmitters.get(&path.tx).map(|tx| (tx.clone(), path.tx_channel, path.gain, path.delay_ticks, state.front_ends.get(&path.tx).cloned())))
+            .collect();
+        let sigma = state.spec.as_ref().and_then(|spec| spec.noise_dbfs.get(rx)).map(|dbfs| (10f64.powf(dbfs / 10.0) / 2.0).sqrt());
+        let root_hz = state.root_rate_hz;
+        Gathered { sources, sigma, root_hz, own: state.front_ends.get(rx).cloned() }
+    }
+}
+
+/// What [`Medium::gather`] returns.
+struct Gathered {
+    sources: Vec<Source>,
+    sigma: Option<f64>,
+    root_hz: u64,
+    /// The receiver's own front end, if it joined with one.
+    own: Option<Arc<Entry>>,
+}
+
+/// One call of [`Medium::field`]: what its front ends share, above all the latch of the first mistake any of them made (CH-14).
+pub(crate) struct Evaluation<'a> {
+    medium: &'a Medium,
+    latch: RefCell<Option<String>>,
+    rx: &'a Ident,
+    channel: u16,
+    grid: RxGrid,
+    /// The antenna instant `field` was asked for.
+    at: RootInstant,
+    own: Option<Arc<Entry>>,
+}
+
+impl Evaluation<'_> {
+    /// Records the first mistake of the evaluation, naming the radio and model of the front end that made it (MR-45, CH-14).
+    pub(crate) fn fail(&self, entry: &Entry, what: &str) {
+        let mut latch = self.latch.borrow_mut();
+        if latch.is_none() {
+            *latch = Some(format!("sim.radios.{}.frontend ({}) {what}", entry.radio, entry.model));
+        }
+    }
+
+    /// `Air::hear`: the same sum as `field` at `k` receive periods before the antenna instant, checked in the order window, frequency, instant, floor (CH-12, CH-14).
+    pub(crate) fn hear(&self, f: f64, k: u32) -> Iq {
+        let Some(own) = &self.own else { return Iq::ZERO };
+        if k > own.window {
+            self.fail(own, &format!("asked hear({f}, {k}), beyond its window {}", own.window));
+            return Iq::ZERO;
+        }
+        if !f.is_finite() {
+            self.fail(own, &format!("asked hear({f}, {k})"));
+            return Iq::ZERO;
+        }
+        let Some(a) = minus_periods(self.at, k, self.grid.period) else {
+            self.fail(own, &format!("asked hear({f}, {k}) at an instant that does not fit i128 root ticks (CH-4)"));
+            return Iq::ZERO;
+        };
+        let Gathered { sources, root_hz, .. } = self.medium.gather(self.rx, self.channel, a);
+        let (re, im) = self.sum(sources, f, a, root_hz);
+        Iq { re, im }
+    }
+
+    /// The sum over `sources` at antenna instant `at` for a receiver tuned to `frequency_hz` (CH-4): one component from a path without a front end, what `radiate` gives at the point for a path with one.
+    fn sum(&self, sources: Vec<Source>, frequency_hz: f64, at: RootInstant, root_hz: u64) -> (f64, f64) {
+        let grid = self.grid;
+        let mut total = (0.0, 0.0);
+        let rx_rate = rate(root_hz, grid.period);
+        let mut out: Vec<Tone> = Vec::new();
+        for (tx, tx_channel, gain, delay, front_end) in sources {
+            let Some(tx_grid) = tx.grid(tx_channel) else {
+                continue;
+            };
+            let Some(x) = checked_minus_ticks(at, delay) else {
+                debug_assert!(false, "CH-4: {at:?} less a delay of {delay} ticks does not fit i128");
+                continue;
+            };
+            let reach = Reach { tx_grid, gain, delay, frequency_hz, root_hz, rx_rate, at };
+            let Some(entry) = front_end else {
+                let Some(sample) = tx.radiated(tx_channel, x, 0) else {
+                    continue;
+                };
+                add_component(&mut total, sample, &reach, || point_of(x, &tx_grid));
+                continue;
+            };
+            // CH-14: the front end is called at the grid point `s_m` at or before `x`; before the grid's first point it radiates nothing.
+            let Some(m) = point_of(x, &tx_grid) else {
+                continue;
+            };
+            if m < 0 {
+                continue;
+            }
+            let Some(s_m) = arrival_instant(m, tx_grid.origin, tx_grid.period, 0) else {
+                debug_assert!(false, "CH-4: the instant of point {m} on grid {tx_grid:?} does not fit i128");
+                continue;
+            };
+            out.clear();
+            entry.front_end.radiate(tx_channel, &Rf { entry: &entry, evaluation: self, at: s_m }, &mut out);
+            for tone in &out {
+                if !(tone.value.re.is_finite() && tone.value.im.is_finite() && tone.frequency_hz.is_finite()) {
+                    self.fail(&entry, &format!("gave a non-finite tone at port {tx_channel}"));
+                    continue;
+                }
+                let finite = |t: &(f64, f64)| t.0.is_finite() && t.1.is_finite();
+                let was_finite = finite(&total);
+                add_component(&mut total, Radiated { re: tone.value.re, im: tone.value.im, frequency_hz: tone.frequency_hz }, &reach, || Some(m));
+                // A finite tone can still overflow the sum (a huge value times the path gain); latched on the front end whose tone did it, right after it is added.
+                if was_finite && !finite(&total) {
+                    self.fail(&entry, &format!("gave a tone at port {tx_channel} that makes the received sum not finite"));
+                }
+            }
+        }
+        total
+    }
+}
+
+/// What one path knows when a component of it is added to a sum (CH-4).
+#[derive(Clone, Copy)]
+struct Reach {
+    tx_grid: TxGrid,
+    gain: (f64, f64),
+    delay: i64,
+    frequency_hz: f64,
+    root_hz: u64,
+    rx_rate: f64,
+    /// The antenna instant of the sum, for the failure message.
+    at: RootInstant,
+}
+
+/// Adds one component of a path to `total`: it counts only when the two bands overlap, and is then rotated by the carrier offset at its arrival instant and by the path's delay, and scaled by the path's gain (CH-4). `point` finds the grid point the component left from, and is called only for a component that counts.
+fn add_component(total: &mut (f64, f64), sample: Radiated, reach: &Reach, point: impl FnOnce() -> Option<i128>) {
+    let Reach { tx_grid, gain, delay, frequency_hz, root_hz, rx_rate, at } = *reach;
+    let f = sample.frequency_hz;
+    if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {
+        let Some(m) = point() else {
+            return;
+        };
+        let Some(t_n) = arrival_instant(m, tx_grid.origin, tx_grid.period, delay) else {
+            debug_assert!(false, "CH-4: the arrival of point {m} on grid {tx_grid:?} (read at {at:?}) does not fit i128");
+            return;
+        };
+        let psi = cycles(f, frequency_hz, t_n, delay, root_hz);
+        let (sin, cos) = (std::f64::consts::TAU * psi).sin_cos();
+        let y = (sample.re * cos - sample.im * sin, sample.re * sin + sample.im * cos);
+        total.0 += gain.0 * y.0 - gain.1 * y.1;
+        total.1 += gain.0 * y.1 + gain.1 * y.0;
+    }
+}
+
+/// The grid point at or before `x`. CH-4: a point that does not fit `i128` after reduction is a contract violation (CH-8 bounds a grid), not a quiet path.
+fn point_of(x: RootInstant, tx_grid: &TxGrid) -> Option<i128> {
+    let Some(m) = point_at_or_before(x, tx_grid.origin, tx_grid.period) else {
+        debug_assert!(false, "CH-4: the point at or before {x:?} on grid {tx_grid:?} does not fit i128");
+        return None;
+    };
+    Some(m)
 }
 
 /// The sample rate in hertz of a grid with `period` root ticks per sample at `root_hz`.
@@ -494,6 +692,11 @@ fn reduced(t: RootInstant) -> RootInstant {
 fn checked_minus_ticks(at: RootInstant, ticks: i64) -> Option<RootInstant> {
     let at = reduced(at);
     Some(RootInstant { num: at.num.checked_sub(i128::from(ticks).checked_mul(at.den)?)?, den: at.den })
+}
+
+/// `at` less `k` periods of `period` root ticks each, in lowest terms; `None` when a product does not fit `i128` (CH-4, CH-14).
+fn minus_periods(at: RootInstant, k: u32, period: Rational) -> Option<RootInstant> {
+    arrival_instant(-i128::from(k), at, period, 0)
 }
 
 /// `⌊(x − origin) / period⌋`, exact: the instants are reduced, and the difference over the common denominator and the period are cross-reduced before they are multiplied. `None` when a product still does not fit `i128` (CH-4).

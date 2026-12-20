@@ -4,13 +4,15 @@
 use std::iter::Sum;
 use std::ops::{Add, Mul};
 
+use ezsdr_kernel::id::RunId;
 use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
 use serde_json::Value;
 
 use crate::SimRng;
-use crate::channel::RootInstant;
+use crate::channel::{ChannelSpec, Coupling, Joined, Medium, Radiated, RootInstant, RxGrid, Transmitter, TxGrid};
+use crate::frontend::{FrontEnd, FrontEndContext};
 use crate::radios::{self, GainTable};
 
 /// One complex sample a stage reads and writes (CH-13).
@@ -173,6 +175,39 @@ pub enum Make {
     /// A stage built from its parameter object and context.
     #[allow(clippy::type_complexity)]
     Stage(fn(&Value, StageContext) -> Result<Box<dyn Stage>, String>),
+    /// An RF front end built from its parameter object and context (CH-14).
+    #[allow(clippy::type_complexity)]
+    FrontEnd(fn(&Value, &FrontEndContext) -> Result<Box<dyn FrontEnd>, String>),
+}
+
+/// What a registered implementation is: a channel's stage or a radio's RF front end (CH-13, CH-14).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum Kind {
+    /// A stage, which sits in a channel's `stages`.
+    Stage,
+    /// An RF front end, which sits in a radio's `frontend`.
+    FrontEnd,
+}
+
+impl Kind {
+    /// The word the `--list-stages` listing writes (EA-7).
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Stage => "stage",
+            Kind::FrontEnd => "frontend",
+        }
+    }
+}
+
+impl Make {
+    /// Which kind of implementation this makes (CH-13).
+    pub fn kind(&self) -> Kind {
+        match self {
+            Make::Stage(_) => Kind::Stage,
+            Make::FrontEnd(_) => Kind::FrontEnd,
+        }
+    }
 }
 
 /// One stage implementation a server or the Vocabulary offers (plan/maintenance/36-sim-impairments.md §7.1).
@@ -224,6 +259,7 @@ fn check_input() -> Vec<Iq> {
 fn make_stage(implementation: &StageImpl, params: &Value, context: &StageContext) -> Result<Box<dyn Stage>, String> {
     match implementation.make {
         Make::Stage(make) => make(params, context.clone()),
+        Make::FrontEnd(_) => Err(format!("{}: a front end is not a stage", implementation.id)),
     }
 }
 
@@ -236,7 +272,11 @@ fn check_mismatch(implementation: &StageImpl, instance: &str, sample: usize) -> 
 }
 
 /// Checks a stage implementation: it makes instances, processes 4096 samples whole and in alternating chunks of two instances, and refuses non-finite output, chunk-dependent output and state shared between instances (CH-13).
+/// An RF front end is checked by `check_front_end` instead: two instances, evaluated in two orders in a loopback Medium of four transmit and four receive channels (CH-14).
 pub fn check(implementation: &StageImpl, params: &Value) -> Result<(), String> {
+    if let Make::FrontEnd(make) = implementation.make {
+        return check_front_end(implementation, make, params);
+    }
     let input = check_input();
     let begin =
         Begin::new(Why::Burst, RootInstant::of_sample(0, Rational::new(1000, 1).expect("1000/1 is a rational"), 0), Rational::new(1_000_000, 1).expect("1_000_000/1 is a rational"), 1.0e9, 0.0);
@@ -280,6 +320,109 @@ pub fn check(implementation: &StageImpl, params: &Value) -> Result<(), String> {
         return Err(check_mismatch(implementation, "C", n));
     }
     Ok(())
+}
+
+type MakeFrontEnd = fn(&Value, &FrontEndContext) -> Result<Box<dyn FrontEnd>, String>;
+
+/// The largest window a front end may ask for (CH-14, MR-44).
+pub const MAX_FRONT_END_WINDOW: u32 = 65_536;
+
+const CHECK_PORTS: [(u64, u64); 4] = [(1, 1), (3, 1), (7, 1), (1000, 3)];
+const CHECK_RX_FREQUENCIES: [f64; 2] = [1.0e9, 1.0e9 + 12_345.0];
+
+/// The fake transmitter of the check: four channels on different periods and frequencies, each radiating from tick 0 a non-zero value that depends on its label alone (CH-14).
+struct CheckTransmitter;
+
+impl Transmitter for CheckTransmitter {
+    fn radiated(&self, channel: u16, at: RootInstant, back: u32) -> Option<Radiated> {
+        let (num, den) = *CHECK_PORTS.get(usize::from(channel))?;
+        let label = at.checked_sample_at_or_before(0, Rational::new(num, den).ok()?)?.checked_sub(i64::from(back))?;
+        let value = crate::draw(0xC4EC_0000 + u64::from(channel), u64::try_from(label).ok()?);
+        let unit = |bits: u64| 0.5 + (bits & 0xFF_FFFF) as f64 / (1u64 << 25) as f64;
+        Some(Radiated { re: unit(value), im: -unit(value >> 24), frequency_hz: 1.0e9 + 1000.0 * f64::from(channel) })
+    }
+
+    fn grid(&self, channel: u16) -> Option<TxGrid> {
+        let (num, den) = *CHECK_PORTS.get(usize::from(channel))?;
+        Some(TxGrid { origin: RootInstant::tick(0), period: Rational::new(num, den).ok()?, delay_samples: 0 })
+    }
+}
+
+fn check_order(len: usize, stream: &str) -> Vec<usize> {
+    let mut rng = SimRng::new(0, stream);
+    let mut order: Vec<usize> = (0..len).collect();
+    for i in (1..len).rev() {
+        order.swap(i, rng.below(i as u64 + 1) as usize);
+    }
+    order
+}
+
+/// Checks a front end (CH-14): two instances, each in its own loopback Medium (the radio `check`, four transmit and four receive channels, every transmit channel coupled to every receive channel at 0 dB and no delay, each path with its own phase so that receive channels differ), are asked
+/// for the field at 256 instants on receive channels 0 and 1 at two frequencies each, in two different orders; a second radio without a front end hears each of the four transmit channels on its own receive channel and is asked at the same instants (so `radiate` is called for every port even by a model whose `receive` never calls `hear`); a value that differs by a bit between the orders, a failed evaluation (a read outside the window or channels, a value
+/// that is not finite) and a window above 65 536 are refused. The four channels are a condition of this test, not a promise that the model suits a radio with other channel counts.
+fn check_front_end(implementation: &StageImpl, make: MakeFrontEnd, params: &Value) -> Result<(), String> {
+    let id = &implementation.id;
+    let context = FrontEndContext::new(0, "check", 4, 4);
+    let instances = [make(params, &context)?, make(params, &context)?];
+    let spec = ChannelSpec {
+        couplings: (0..4u16)
+            .flat_map(|tx| {
+                (0..4u16).map(move |rx| Coupling { tx: check_ident(), tx_channel: tx, rx: check_ident(), rx_channel: rx, gain_db: 0.0, delay_ns: 0, phase_deg: f64::from(4 * tx + rx) * 7.0 })
+            })
+            .collect(),
+        noise_dbfs: Default::default(),
+    };
+    let mut spec = spec;
+    spec.couplings.extend((0..4u16).map(|port| Coupling { tx: check_ident(), tx_channel: port, rx: plain_ident(), rx_channel: port, gain_db: 0.0, delay_ns: 0, phase_deg: f64::from(port) * 11.0 }));
+    let root_hz = crate::VIRTUAL_TICK_RATE_HZ;
+    let mut windows = Vec::new();
+    for instance in &instances {
+        let window = instance.window();
+        if window > MAX_FRONT_END_WINDOW {
+            return Err(format!("{id}: asks for window {window}, above {MAX_FRONT_END_WINDOW}"));
+        }
+        windows.push(window);
+    }
+    let base = i128::from(windows.iter().max().copied().unwrap_or(0) + 4) * 1000;
+    let mut instants = SimRng::new(0, "sim.stage.check/instants");
+    // (instant, whether it is the plain radio that reads, receive channel, frequency)
+    let inputs: Vec<(RootInstant, bool, u16, f64)> = (0..256)
+        .flat_map(|_| {
+            let at = RootInstant { num: 3 * base + i128::from(instants.below(3_000_000)), den: 3 };
+            (0..2u16).map(|channel| (false, channel)).chain((0..4u16).map(|channel| (true, channel))).flat_map(move |(plain, channel)| CHECK_RX_FREQUENCIES.map(move |f| (at, plain, channel, f)))
+        })
+        .collect();
+    let grid = RxGrid { period: Rational::new(1000, 3).expect("1000/3 is a rational"), delay_samples: 0 };
+    let mut outputs: Vec<Vec<(u64, u64)>> = Vec::new();
+    for (n, instance) in instances.into_iter().enumerate() {
+        let medium = Medium::new();
+        let joined = Joined { model: id.clone(), front_end: instance.into(), window: windows[n], tx_channels: 4 };
+        medium
+            .join_with_front_end(&RunId::from_string("check".to_owned()), &check_ident(), &spec, 0, root_hz, std::sync::Arc::new(CheckTransmitter), joined)
+            .map_err(|error| format!("{id}: {error}"))?;
+        medium.join(&RunId::from_string("check".to_owned()), &plain_ident(), &spec, 0, root_hz, std::sync::Arc::new(CheckTransmitter)).map_err(|error| format!("{id}: {error}"))?;
+        let mut bits = vec![(0, 0); inputs.len()];
+        for i in check_order(inputs.len(), if n == 0 { "sim.stage.check/order-a" } else { "sim.stage.check/order-b" }) {
+            let (at, plain, channel, f) = inputs[i];
+            let (re, im) = medium.field(&if plain { plain_ident() } else { check_ident() }, channel, f, grid, at).map_err(|reason| format!("{id}: {reason}"))?;
+            bits[i] = (re.to_bits(), im.to_bits());
+        }
+        outputs.push(bits);
+    }
+    if let Some(i) = (0..inputs.len()).find(|&i| outputs[0][i] != outputs[1][i]) {
+        let (at, plain, channel, f) = inputs[i];
+        let who = if plain { "the plain radio's " } else { "" };
+        return Err(format!("{id}: the value at {}/{} on {who}receive channel {channel} at {f} Hz depends on the order of evaluation", at.num, at.den));
+    }
+    Ok(())
+}
+
+fn plain_ident() -> Ident {
+    Ident::parse("plain").expect("plain is an Ident")
+}
+
+fn check_ident() -> Ident {
+    Ident::parse("check").expect("check is an Ident")
 }
 
 fn make_gain_table(params: &Value, _context: StageContext) -> Result<Box<dyn Stage>, String> {
