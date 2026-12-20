@@ -4478,8 +4478,8 @@
    "id": "P156",
    "name": "the receive field is queried by block position instead of logical channel",
    "file": "crates/ezsdr-mock-radio/src/lib.rs",
-   "old": "mode.medium.field(&mode.fragment, logical as u16, model.frequency_hz.at(stamp), antenna)",
-   "new": "mode.medium.field(&mode.fragment, position as u16, model.frequency_hz.at(stamp), antenna)",
+   "old": "mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna)",
+   "new": "mode.medium.field(&mode.fragment, position as u16, f_r, receive, antenna)",
    "crate": "ezsdr-mock-radio",
    "test_bin": "mock_layout",
    "filter": "mr_33_layout_gain_and_frequency_timelines_are_per_logical_channel"
@@ -39815,8 +39815,8 @@
   "id": "N74S5-RXQ-PRE",
   "name": "#74 S5: the field is quantized before the gain and not after it (MR-35)",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, model.frequency_hz.at(stamp), antenna);",
-  "new": "let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, model.frequency_hz.at(stamp), antenna); let (fr, fi) = (f64::from(channel::on_wire(fr as f32).0), f64::from(channel::on_wire(fi as f32).0));",
+  "old": "let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna);",
+  "new": "let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna); let (fr, fi) = (f64::from(channel::on_wire(fr as f32).0), f64::from(channel::on_wire(fi as f32).0));",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "n74_s5_a_sub_lsb_field_is_quantized_only_after_the_receive_gain"
@@ -57717,5 +57717,458 @@
     "crate": "ezsdr-kernel",
     "test_bin": "time_model",
     "filter": "tm_13d_a_record_is_read_only_from_an_object"
+  },
+  {
+    "id": "S1B-1",
+    "name": "CH-4 the gate uses the receive rate twice",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {",
+    "new": "if (f - frequency_hz).abs() < 0.5 * (rx_rate + rx_rate) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_d"
+  },
+  {
+    "id": "S1B-2",
+    "name": "CH-4 the gate includes the edge (<=)",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {",
+    "new": "if (f - frequency_hz).abs() <= 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_d"
+  },
+  {
+    "id": "S1B-3",
+    "name": "CH-4 the gate has no factor of one half",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {",
+    "new": "if (f - frequency_hz).abs() < rate(root_hz, tx_grid.period) + rx_rate {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_d"
+  },
+  {
+    "id": "S1B-4",
+    "name": "CH-4 the rotation has the opposite sign",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let y = (sample.re * cos - sample.im * sin, sample.re * sin + sample.im * cos);",
+    "new": "let y = (sample.re * cos + sample.im * sin, -sample.re * sin + sample.im * cos);",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_e"
+  },
+  {
+    "id": "S1B-5",
+    "name": "CH-4 the rotation is evaluated at the antenna instant a",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let psi = cycles(f, frequency_hz, t_n, delay, root_hz);",
+    "new": "let psi = cycles(f, frequency_hz, at, delay, root_hz);",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_e"
+  },
+  {
+    "id": "S1B-6",
+    "name": "CH-4 t_n omits D_p",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let Some(t_n) = arrival_instant(m, tx_grid.origin, tx_grid.period, delay) else {",
+    "new": "let Some(t_n) = arrival_instant(m, tx_grid.origin, tx_grid.period, 0) else {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_j"
+  },
+  {
+    "id": "S1B-7",
+    "name": "CH-4 the delay's carrier phase is missing",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let psi = cycles(f, frequency_hz, t_n, delay, root_hz);",
+    "new": "let psi = cycles(f, frequency_hz, t_n, 0, root_hz);",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_f"
+  },
+  {
+    "id": "S1B-8",
+    "name": "CH-4 the delay's integer phase term has the wrong sign",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let whole = (mul_mod(fm - frm, q, r) - mul_mod(fm, i128::from(d), r)).rem_euclid(r);",
+    "new": "let whole = (mul_mod(fm - frm, q, r) + mul_mod(fm, i128::from(d), r)).rem_euclid(r);",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_f"
+  },
+  {
+    "id": "S1B-9",
+    "name": "CH-4 the delay's phase rotates with f_r instead of f",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let whole = (mul_mod(fm - frm, q, r) - mul_mod(fm, i128::from(d), r)).rem_euclid(r);",
+    "new": "let whole = (mul_mod(fm - frm, q, r) - mul_mod(frm, i128::from(d), r)).rem_euclid(r);",
+    "old2": "let x = whole as f64 / rh + (fi - fri) * (rem as f64 / t.den as f64) / rh + (ff - frf) * (t.num as f64 / t.den as f64) / rh - ff * d as f64 / rh;",
+    "new2": "let x = whole as f64 / rh + (fi - fri) * (rem as f64 / t.den as f64) / rh + (ff - frf) * (t.num as f64 / t.den as f64) / rh - frf * d as f64 / rh;",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_j"
+  },
+  {
+    "id": "S1B-10",
+    "name": "CH-4 \u03c8 is computed as one f64 product",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let psi = cycles(f, frequency_hz, t_n, delay, root_hz);",
+    "new": "let psi = ((f - frequency_hz) * t_n.num as f64 / t_n.den as f64 / root_hz as f64 - f * delay as f64 / root_hz as f64).rem_euclid(1.0);",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_g"
+  },
+  {
+    "id": "S1B-11",
+    "name": "CH-4 phase_deg is ignored",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "gain: radios::complex_gain(coupling.gain_db, radios::fold_deg(coupling.phase_deg)),",
+    "new": "gain: radios::complex_gain(coupling.gain_db, 0.0),",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_h"
+  },
+  {
+    "id": "S1B-12",
+    "name": "CH-4 phase_deg is read as radians",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "gain: radios::complex_gain(coupling.gain_db, radios::fold_deg(coupling.phase_deg)),",
+    "new": "gain: radios::complex_gain(coupling.gain_db, radios::fold_deg(coupling.phase_deg) * 180.0 / std::f64::consts::PI),",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_h"
+  },
+  {
+    "id": "S1B-13",
+    "name": "CH-4 another channel's grid is used (grid(0))",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let Some(tx_grid) = tx.grid(tx_channel) else { continue; };",
+    "new": "let Some(tx_grid) = tx.grid(0) else { continue; };",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_i"
+  },
+  {
+    "id": "S1B-14",
+    "name": "CH-4 a channel without a grid gets a default grid",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let Some(tx_grid) = tx.grid(tx_channel) else { continue; };",
+    "new": "let tx_grid = tx.grid(tx_channel).unwrap_or(TxGrid { origin: RootInstant::tick(0), period: Rational::ONE, delay_samples: 0 });",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_i"
+  },
+  {
+    "id": "S1B-15",
+    "name": "CH-4 the point index omits the grid origin",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let Some(m) = point_at_or_before(x, tx_grid.origin, tx_grid.period) else {",
+    "new": "let Some(m) = point_at_or_before(x, RootInstant::tick(0), tx_grid.period) else {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_"
+  },
+  {
+    "id": "S1B-16",
+    "name": "CH-13: the frequency_shift_hz range is 1e12",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "if (-1e11..=1e11).contains(&x) {",
+    "new": "if (-1e12..=1e12).contains(&x) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_reads_and_bounds_frequency_shift_hz"
+  },
+  {
+    "id": "S1B-17",
+    "name": "CH-13: the frequency_shift_hz range check is removed",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "if (-1e11..=1e11).contains(&x) {",
+    "new": "if true {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_reads_and_bounds_frequency_shift_hz"
+  },
+  {
+    "id": "S1B-18",
+    "name": "CH-13: the receive reader discards frequency_shift_hz",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "\"frequency_shift_hz\" => channel.frequency_shift_hz = parse_frequency_shift(path, \"frequency_shift_hz\", field)?,",
+    "new": "\"frequency_shift_hz\" => channel.frequency_shift_hz = 0.0,",
+    "scope": "fn parse_rx_channel",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_radios",
+    "filter": "ch_13_reader_reads_and_bounds_frequency_shift_hz"
+  },
+  {
+    "id": "S1B-19",
+    "name": "MR-35: RxGrid.period is fixed at 1000/1",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let receive = RxGrid { period: ratio, delay_samples: u64::try_from(model.path_delay_samples).expect(\"MR-44: an applied path delay is not negative\") };",
+    "new": "let receive = RxGrid { period: Rational::new(1_000, 1).unwrap(), delay_samples: u64::try_from(model.path_delay_samples).expect(\"MR-44: an applied path delay is not negative\") };",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w6"
+  },
+  {
+    "id": "S1B-20",
+    "name": "MR-32: the transmit frequency_shift_hz is not radiated",
+    "file": "crates/ezsdr-mock-radio/src/channel.rs",
+    "old": "frequency_hz: frequency + model.frequency_shift_hz",
+    "new": "frequency_hz: frequency",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w3"
+  },
+  {
+    "id": "S1B-21",
+    "name": "MR-35: the receive frequency_shift_hz is not added",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let f_r = model.frequency_hz.at(stamp) + model.frequency_shift_hz;",
+    "new": "let f_r = model.frequency_hz.at(stamp);",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w3"
+  },
+  {
+    "id": "S1B-22",
+    "name": "MR-35: the receive frequency_shift_hz is subtracted",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let f_r = model.frequency_hz.at(stamp) + model.frequency_shift_hz;",
+    "new": "let f_r = model.frequency_hz.at(stamp) - model.frequency_shift_hz;",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w3"
+  },
+  {
+    "id": "S1B-23",
+    "name": "MR-44: the receive stage Begin adds frequency_shift_hz",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "let (frequency_hz, gain_db) = (model.frequency_hz.at(at), model.gain_db.at(at));",
+    "new": "let (frequency_hz, gain_db) = (model.frequency_hz.at(at) + model.frequency_shift_hz, model.gain_db.at(at));",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w4"
+  },
+  {
+    "id": "S1B-24",
+    "name": "MR-44: prepare applies channel 0's shift to every transmit channel",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "frequency_shift_hz: radio_spec.and_then(|radio| radio.tx.get(&(number as u16))).map_or(0.0, |channel| channel.frequency_shift_hz),",
+    "new": "frequency_shift_hz: radio_spec.and_then(|radio| radio.tx.get(&0u16)).map_or(0.0, |channel| channel.frequency_shift_hz),",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w3"
+  },
+  {
+    "id": "S1B-25",
+    "name": "MR-9: arm does not fix the transmit grids in channel mode",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "plan.channel_models[channel as usize].clock = Some((origin, ratio));",
+    "new": "",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w5"
+  },
+  {
+    "id": "S1B-26",
+    "name": "MR-9: arm fixes the transmit grids at now rather than the lattice origin",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "plan.channel_models[channel as usize].clock = Some((origin, ratio));",
+    "new": "plan.channel_models[channel as usize].clock = Some((now, ratio));",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w5"
+  },
+  {
+    "id": "S1B-27",
+    "name": "CH-8: TxShared::grid reports a delay of 0",
+    "file": "crates/ezsdr-mock-radio/src/channel.rs",
+    "old": "Some(TxGrid { origin: RootInstant::tick(origin), period: ratio, delay_samples: u64::try_from(model.path_delay_samples).expect(\"MR-44: an applied path delay is not negative\") })",
+    "new": "Some(TxGrid { origin: RootInstant::tick(origin), period: ratio, delay_samples: 0 })",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w5"
+  },
+  {
+    "id": "S1B-31",
+    "name": "CH-8: TxShared::grid reports origin 0",
+    "file": "crates/ezsdr-mock-radio/src/channel.rs",
+    "old": "Some(TxGrid { origin: RootInstant::tick(origin), period: ratio,",
+    "new": "Some(TxGrid { origin: RootInstant::tick(0), period: ratio,",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w5"
+  },
+  {
+    "id": "S1B-28",
+    "name": "CH-1: the phase_deg range check is removed",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "if let Some((i, c)) = spec.couplings.iter().enumerate().find(|(_, c)| !(-360.0..=360.0).contains(&c.phase_deg)) {",
+    "new": "if let Some((i, c)) = spec.couplings.iter().enumerate().find(|(_, _)| false) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_01_reader"
+  },
+  {
+    "id": "S1B-29",
+    "name": "CH-1: the phase_deg range excludes 360",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "if let Some((i, c)) = spec.couplings.iter().enumerate().find(|(_, c)| !(-360.0..=360.0).contains(&c.phase_deg)) {",
+    "new": "if let Some((i, c)) = spec.couplings.iter().enumerate().find(|(_, c)| !(-360.0..360.0).contains(&c.phase_deg)) {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_01_reader"
+  },
+  {
+    "id": "S1B-30",
+    "name": "CH-4 phase_deg is not folded before radians",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "gain: radios::complex_gain(coupling.gain_db, radios::fold_deg(coupling.phase_deg)),",
+    "new": "gain: radios::complex_gain(coupling.gain_db, coupling.phase_deg),",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_h"
+  },
+  {
+    "id": "S1B-32",
+    "name": "CH-4 the integer Hz part is cast before reducing modulo R",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let (fm, frm) = (integer_hz_mod(fi, root_hz), integer_hz_mod(fri, root_hz));",
+    "new": "let (fm, frm) = (fi as i128, integer_hz_mod(fri, root_hz));",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_k"
+  },
+  {
+    "id": "S1B-33",
+    "name": "MR-44: prepare applies channel 0's shift to every receive channel",
+    "file": "crates/ezsdr-mock-radio/src/lib.rs",
+    "old": "frequency_shift_hz: radio_spec.and_then(|radio| radio.rx.get(&(number as u16))).map_or(0.0, |channel| channel.frequency_shift_hz),",
+    "new": "frequency_shift_hz: radio_spec.and_then(|radio| radio.rx.get(&0u16)).map_or(0.0, |channel| channel.frequency_shift_hz),",
+    "crate": "ezsdr-mock-radio",
+    "test_bin": "mock_channel",
+    "filter": "s1b_w3"
+  },
+  {
+    "id": "S1B-34",
+    "name": "CH-4 the point's numerator is not reduced against the period's denominator",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let g = gcd(b as u128, c as u128) as i128;",
+    "new": "let g = 1;",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_l"
+  },
+  {
+    "id": "S1B-35",
+    "name": "CH-4 the arrival instant adds the point's step over the unreduced origin denominator",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": ".checked_add(step.checked_mul(origin.den / g)?)?",
+    "new": ".checked_add(step.checked_mul(origin.den)?)?",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_l"
+  },
+  {
+    "id": "S1B-36",
+    "name": "CH-4 the arrival instant adds the delay in root ticks as if the denominator were 1",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": ".checked_add(i128::from(delay).checked_mul(den)?)?",
+    "new": ".checked_add(i128::from(delay))?",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_j"
+  },
+  {
+    "id": "S1B-37",
+    "name": "CH-4 the integer-hertz remainder uses f64 `%` above 2^53",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "if root_hz <= 1 << 53 {",
+    "new": "if root_hz <= 1 << 63 {",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_n"
+  },
+  {
+    "id": "S1B-38",
+    "name": "CH-4 the integer-hertz remainder loses the sign of a negative frequency",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "if bits >> 63 != 0 { -magnitude } else { magnitude }",
+    "new": "magnitude",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_n"
+  },
+  {
+    "id": "S1B-39",
+    "name": "CH-4 the integer-hertz remainder scales the mantissa by the wrong exponent",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "exponent - 1075)",
+    "new": "exponent - 1074)",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_n"
+  },
+  {
+    "id": "S1B-40",
+    "name": "CH-4 a point that does not fit i128 is skipped without the contract-violation assertion",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "debug_assert!(false, \"CH-4: the point at or before {x:?} on grid {tx_grid:?} does not fit i128\");",
+    "new": "debug_assert!(true, \"CH-4: the point at or before {x:?} on grid {tx_grid:?} does not fit i128\");",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_o"
+  },
+  {
+    "id": "S1B-41",
+    "name": "CH-4/CH-13 the shared complex gain takes dB as a power ratio",
+    "file": "crates/ezsdr-sim/src/radios.rs",
+    "old": "let amplitude = 10f64.powf(db / 20.0);",
+    "new": "let amplitude = 10f64.powf(db / 10.0);",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_b"
+  },
+  {
+    "id": "S1B-42",
+    "name": "CH-4 the integer-hertz remainder keeps the unshifted mantissa of a small frequency",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "i128::from(mantissa.checked_shr((-shift) as u32).unwrap_or(0)) % r",
+    "new": "i128::from(mantissa) % r",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_n"
+  },
+  {
+    "id": "S1B-43",
+    "name": "CH-4 the point's difference is not reduced against the common denominator",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "let g = gcd(a.unsigned_abs(), c as u128) as i128;",
+    "new": "let g = 1;",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_l"
+  },
+  {
+    "id": "S1B-44",
+    "name": "CH-4 an instant less a delay that does not fit is skipped without the contract-violation assertion",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "debug_assert!(false, \"CH-4: {at:?} less a delay of {delay} ticks does not fit i128\");",
+    "new": "debug_assert!(true, \"CH-4: {at:?} less a delay of {delay} ticks does not fit i128\");",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_p"
+  },
+  {
+    "id": "S1B-45",
+    "name": "CH-4 an instant is not reduced before a delay is taken from it",
+    "file": "crates/ezsdr-sim/src/channel.rs",
+    "old": "    let at = reduced(at);\n    Some(RootInstant { num: at.num.checked_sub(",
+    "new": "    Some(RootInstant { num: at.num.checked_sub(",
+    "crate": "ezsdr-sim",
+    "test_bin": "sim_channel",
+    "filter": "ch_04_q"
   }
 ]

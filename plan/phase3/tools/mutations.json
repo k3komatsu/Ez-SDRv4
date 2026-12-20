@@ -83,8 +83,8 @@
   "id": "M09",
   "name": "CH-4 gain ignored",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "amplitude: 10f64.powf(coupling.gain_db / 20.0),",
-  "new": "amplitude: 1.0,",
+  "old": "gain: radios::complex_gain(coupling.gain_db, radios::fold_deg(coupling.phase_deg)),",
+  "new": "gain: radios::complex_gain(0.0, radios::fold_deg(coupling.phase_deg)),",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "ch_04"
@@ -93,8 +93,8 @@
   "id": "M10",
   "name": "CH-4 delay ignored",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "if let Some(sample) = tx.radiated(tx_channel, at.minus_ticks(delay)) {",
-  "new": "if let Some(sample) = tx.radiated(tx_channel, at.minus_ticks(0 * delay)) {",
+  "old": "let Some(x) = checked_minus_ticks(at, delay) else {",
+  "new": "let Some(x) = checked_minus_ticks(at, 0 * delay) else {",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "ch_04"
@@ -283,8 +283,8 @@
   "id": "M29",
   "name": "CH-4 frequency gate removed",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "if sample.frequency_hz == frequency_hz {",
-  "new": "if true || sample.frequency_hz == frequency_hz {",
+  "old": "if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {",
+  "new": "if true || (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "mr_33_a_receiver"
@@ -564,11 +564,11 @@
   "id": "M73",
   "name": "CH-4 the frequency gate tolerates 1 kHz",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "if sample.frequency_hz == frequency_hz {",
-  "new": "if (sample.frequency_hz - frequency_hz).abs() <= 1.0e3 {",
+  "old": "if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {",
+  "new": "if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) + 1.0e3 {",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
-  "filter": "ch_04_the_field"
+  "filter": "ch_04_d"
  },
  {
   "id": "M74",
@@ -604,11 +604,11 @@
   "id": "M77",
   "name": "CH-4 the frequency gate tolerates half a hertz",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "if sample.frequency_hz == frequency_hz {",
-  "new": "if (sample.frequency_hz - frequency_hz).abs() <= 0.5 {",
+  "old": "if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {",
+  "new": "if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) + 0.5 {",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
-  "filter": "ch_04_the_field"
+  "filter": "ch_04_d"
  },
  {
   "id": "M79",

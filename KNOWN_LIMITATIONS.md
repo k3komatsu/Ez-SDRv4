@@ -21,7 +21,7 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 | **Receive (UHD)** | KL-7, KL-8, KL-32, KL-47 | Every RX restart pauses (duration varies with rate, block size, and lead; ~15 ms derived at 1 MS/s, 2 000-sample blocks) and starts a new `SampleClock` (KL-7) with a settling head (exact zeros on MockRadio; on USRP, exact-zero count drops with signal level, KL-47); after overflow, timestamps round to nearest sample (KL-8). |
 | **Transmit (UHD)** | KL-13, KL-36, KL-37, KL-38, KL-39, KL-40, KL-41, KL-44, KL-45, KL-46 | TX rates on `x3xx` start at 1 MS/s (KL-40); book bursts in start order (KL-37) and leave `g` samples after short <= 32-sample bursts (KL-36) or >= 5 ms lead for continuations (KL-13); repeats auto-resume on underflow (KL-13). |
 | **`x3xx` & Replay** | KL-14, KL-15, KL-58 | Declare 10 GbE link above 25 MS/s on HG image (KL-14); timing profile assumes a quiet host (KL-15); check Replay upload/Stop bounds (KL-58). |
-| **Mock & Simulator** | KL-16, KL-17, KL-18, KL-19, KL-20 | MockRadio matches envelopes and major paths and supports device-loss injection, but omits transmit-fault and hardware-specific distortion models (KL-16); channel-coupled sim runs near real time (KL-19). |
+| **Mock & Simulator** | KL-16, KL-17, KL-18, KL-19, KL-20, KL-62 | MockRadio matches envelopes and major paths and supports device-loss injection, but omits transmit-fault and hardware-specific distortion models (KL-16); a receiver hears a transmitter whose band overlaps its own, rotated by the offset, but nothing filters outside its band (KL-17); channel-coupled sim runs near real time (KL-19). |
 | **Python Easy API** | KL-21, KL-22, KL-23, KL-24, KL-35, KL-43, KL-52 | `capture()` raises `CaptureGap` on gaps — read pieces with `sdr.pieces(e.artifact)` (KL-21); radio params change only on stopped streams (KL-35); in-memory captures are read once unless `keep=True` (KL-52). |
 | **Specs & Records** | KL-25–KL-31, KL-48, KL-57, KL-59 | Events and Manifest rows keep the first `N` entries per kind with exact total counts (KL-46, KL-48); generated bursts are capped by `tx_booked_bytes` (KL-59) and recorded per `policies.generated_waveforms` (KL-57). |
 
@@ -277,10 +277,10 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 
 ### KL-17 SimulationChannel is a simple propagation model
 - **Symptom:** the simulated medium differs from RF in ways some experiments notice.
-- **When:** a transmitter and a receiver tuned even 1 Hz apart hear nothing (frequency offsets are not modelled); between different sample rates, or for a delay that is not a whole number of transmit samples, the signal is held from one transmit sample to the next (zero-order hold), not interpolated; a delayed path is a delayed copy with a real gain, with no carrier phase from the delay; noise is one power per receiving radio, the same on each of its channels.
-- **Workaround:** tune both ends to identical frequencies; for exact results use one shared rate and whole-sample delays; model offsets and phase in your own processing.
-- **Evidence:** CH-4, CH-5, CH-8 and decisions C3, C4, C6, C10 (`design/11-simulation-channel.md`).
-- **Status:** Ceiling (a later `sim` version may interpolate and add complex path gains).
+- **When:** a receiver hears a transmitter whenever their bands overlap, |f_tx − f_rx| < (rate_tx + rate_rx)/2, rotated by the offset; nothing filters the path, so an offset, or a transmitted signal, that reaches outside the receiver's band (|f| ≥ rate_rx/2 at the receiver) is heard folded into it — with one shared rate, an offset of 0.8 × rate_rx is heard at −0.2 × rate_rx — where hardware's decimation filter removes it; between different sample rates, or for a delay that is not a whole number of transmit samples, the signal is held from one transmit sample to the next (zero-order hold), not interpolated; noise is one power per receiving radio, the same on each of its channels.
+- **Workaround:** keep the offset plus the signal's half-bandwidth inside rate_rx/2 (better, inside the receiver's passband); for exact results use one shared rate and whole-sample delays.
+- **Evidence:** CH-4, CH-5, CH-8 and decisions C3, C4, C6 (`design/11-simulation-channel.md`).
+- **Status:** Ceiling (a band-limited path is planned, plan 36 S2; the user-stage and RF front-end steps come first, so this stays for a while).
 
 ### KL-18 Reproducibility caveats
 - **Symptom:** (a) adding or moving a fault that loses samples changes the noise of every later sample on that channel; (b) the same Spec, BindingProfile and seed can differ in the last bits of noisy or scaled samples on another platform.
@@ -301,6 +301,13 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **When:** the id names a Spec output instead of the radio's resource; a `sim.radios` key naming an output, or a radio that is not a MockRadio, passes `validate` and fails the Run at `arm` when a MockRadio is in channel mode; a MockRadio named by `sim.radios` that has no `sim.channel` is refused at `prepare` (MR-44); with no MockRadio in channel mode in the Run and no MockRadio named by `sim.radios`, `validate` checks the section's shape and that each name is a fragment, and nothing applies the section.
 - **Workaround:** use the radio's Spec resource name in `target`, `tx`, `rx` and `noise_dbfs`; check the Manifest's events for each fault you planned.
 - **Evidence:** SE-4, SE-5 (`design/08-simulation.md`); CH-2, CH-13 (`design/11-simulation-channel.md`); MR-44 (`design/09-mock-radio.md`).
+- **Status:** Ceiling.
+
+### KL-62 `frequency_shift_hz` only moves the spectrum
+- **Symptom:** a channel given `sim.radios.<radio>.<tx|rx>.<c>.frequency_shift_hz` radiates and hears at its tuned frequency plus the shift, and nothing else changes: no spectral inversion (a low-side conversion, LO − IF, conjugates the signal on hardware), no image and no LO leakage; the radio still reports its tuned frequency.
+- **When:** the shift stands for an offset of an external board's LO or for a fixed external conversion (for example an LFTX at 10 MHz followed by an external 2.39 GHz LO); |shift| ≤ 1e11 Hz; tuned frequency plus shift is one f64, which resolves 2^−12 Hz near 1 THz; MockRadio only, and the Manifest records the shift in its environment, not in the radio's values.
+- **Workaround:** conjugate the samples in your processing for a low-side conversion; add images and leakage yourself (RF front-end stages are planned, plan 36).
+- **Evidence:** CH-4, CH-13 (`design/11-simulation-channel.md`); MR-33, MR-44 (`design/09-mock-radio.md`).
 - **Status:** Ceiling.
 
 ## Python client and Sessions
@@ -384,7 +391,7 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 
 ### KL-28 A Manifest does not identify the build
 - **Symptom:** Manifests from different code revisions record the same Module versions and `impl_hash` values.
-- **When:** always: `impl_hash` names the release (`ezsdr.radio.uhd 0.4.0`), not the build, and versions are not bumped before the v4.0 freeze.
+- **When:** always: `impl_hash` names the release (`ezsdr.radio.uhd 0.4.0`), not the build, and versions are not bumped before the v4.0 freeze, and until the freeze the `sim` 1.1.0 a Manifest records names more than one channel model (the frequency gate, the rotation and the delay's carrier phase changed on 2026-12-20), so a Run reproduces bit for bit only on the build that made it.
 - **Workaround:** keep the git commit (`git rev-parse HEAD`) and the server binary you ran with each result.
 - **Evidence:** SE-8 (`design/08-simulation.md`); NX-3 (`design/14-native-executor.md`); UR-1 (`design/18-uhd-radio.md`); `AGENTS.md` §6.
 - **Status:** Ceiling (a build hash is later work).

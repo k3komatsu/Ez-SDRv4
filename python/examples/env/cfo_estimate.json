@@ -1,0 +1,7 @@
+{
+  "about": "cfo_estimate.py: a coupling with a delay that is not a whole number of samples (so the offset's rotation over the delay is in the signal), and a little receive noise. 'expect' means something only in simulation.",
+  "environment": {
+    "sim.channel": {"couplings": [{"tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0, "delay_ns": 2345}], "noise_dbfs": {"radio": -46}}
+  },
+  "expect": {"delay_ns": 2345, "noise_dbfs": -46}
+}

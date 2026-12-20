@@ -4,6 +4,8 @@
 use super::*;
 use ezsdr_hostmem::{dequantize, quantize};
 use ezsdr_kernel::spec::CapabilityValue;
+use ezsdr_kernel::time::TimeAuthority;
+use ezsdr_sim::channel::TxGrid;
 
 fn delay_row(direction: &str, channel: u16, rate_hz: u64, declared: i64, applied: i64, source: &str) -> serde_json::Value {
     json!({
@@ -363,7 +365,7 @@ fn s1a_d8_d9_prepare_refusals() {
     assert!(!world.medium.has_joined(&Ident::parse("radio").unwrap()));
     assert!(refusal(json!({"radio": {"rx": {"1": {}}}})).0.is_none());
     let (message, world) = refusal(json!({"radio": {"rx": {"0": {"carrier": 0.0}}}}));
-    assert_eq!(message.as_deref(), Some("MR-7: CH-13: sim.radios.radio.rx.0: unknown field `carrier`, expected `rx_delay_samples` or `stages`"));
+    assert_eq!(message.as_deref(), Some("MR-7: CH-13: sim.radios.radio.rx.0: unknown field `carrier`, expected one of `rx_delay_samples`, `frequency_shift_hz`, `stages`"));
     assert!(!world.medium.has_joined(&Ident::parse("radio").unwrap()));
 }
 
@@ -1689,4 +1691,690 @@ fn s1a_b4_random_scenes_begin_as_the_block_headers_say() {
         overruns >= 15 && gaps >= 15 && restarts >= 30 && retuned >= 30 && early >= 5,
         "the scenes cover each kind: overruns {overruns}, gaps {gaps}, restarts {restarts}, retuned {retuned}, early {early}"
     );
+}
+
+#[test]
+fn s1b_w9_a_shift_out_of_range_is_refused_at_prepare() {
+    let mut environment = loopback(None);
+    environment["sim.radios"] = json!({ "radio": { "tx": { "0": { "frequency_shift_hz": 2e11 } } } });
+    let world = World::new(environment);
+    let refused = prepare(&world, Options::default()).err().expect("a frequency shift out of range is refused at prepare");
+    assert_eq!(refused.message, "MR-7: CH-13: sim.radios.radio.tx.0.frequency_shift_hz: 200000000000 is not in -1e11 ..= 1e11");
+    assert!(!world.medium.has_joined(&Ident::parse("radio").unwrap()));
+
+    let mut environment = loopback(None);
+    environment["sim.radios"] = json!({ "radio": { "tx": { "0": { "frequency_shift_hz": 1e11 } } } });
+    let world = World::new(environment);
+    let constraints = [
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+        ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+    ];
+    let radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, ..Options::default() }).expect("1e11 is inside the range and x3xx prepares");
+    assert!(world.medium.has_joined(&Ident::parse("radio").unwrap()));
+    drop(radio);
+}
+
+#[test]
+fn s1b_w6_the_gate_takes_each_receivers_rate() {
+    let environment = json!({
+        "sim.seed": 5,
+        "sim.channel": { "couplings": [
+            { "tx": "a", "tx_channel": 0, "rx": "a", "rx_channel": 0, "gain_db": 0.0 },
+            { "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0.0 },
+        ] },
+    });
+    let world = World::new(environment);
+    let a_constraints = [
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.rx.c0.stream", eq(Scalar::from(0))),
+        ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+        ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+        ("radio.tx.c0.frequency_hz", eq(Scalar::try_from(1_001_400_000.0).unwrap())),
+        ("radio.rx.c0.frequency_hz", eq(Scalar::try_from(1_000_000_000.0).unwrap())),
+    ];
+    let b_constraints = [
+        ("radio.rx.c0.stream", eq(Scalar::from(0))),
+        ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(2_000_000.0).unwrap())),
+        ("radio.rx.c0.frequency_hz", eq(Scalar::try_from(1_000_000_000.0).unwrap())),
+    ];
+    let mut a = prepare(&world, Options { fragment: "a", constraints: &a_constraints, ..Options::default() }).unwrap();
+    let mut b = prepare(&world, Options { fragment: "b", id: "dev_b", constraints: &b_constraints, ..Options::default() }).unwrap();
+    for radio in [&mut a, &mut b] {
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    }
+    step(&world, &mut [&mut a, &mut b], 0);
+    let wave = world.waveform(&vec![(0.5, 0.0); 50]);
+    a.push(burst(&a, &world, wave.clone(), 1_000, false));
+    step(&world, &mut [&mut a, &mut b], 0);
+    step(&world, &mut [&mut a, &mut b], 1_100_000);
+    a.push(s4a::update("radio.tx.c0.frequency_hz", 1_001_500_000.0));
+    a.push(burst(&a, &world, wave.clone(), 1_200, false));
+    step(&world, &mut [&mut a, &mut b], 1_100_000);
+    step(&world, &mut [&mut a, &mut b], 1_300_000);
+    a.push(s4a::update("radio.tx.c0.frequency_hz", 1_000_000_000.0));
+    a.push(burst(&a, &world, wave, 1_400, false));
+    step(&world, &mut [&mut a, &mut b], 1_300_000);
+    step(&world, &mut [&mut a, &mut b], 4_000_001);
+    let (a_received, b_received) = (a.received(0), b.received(0));
+    let window = |received: &[(i64, f32, f32)], start: i64, len: i64| -> Vec<(f32, f32)> {
+        (start..start + len)
+            .map(|label| {
+                let (_, re, im) = received.iter().find(|(k, _, _)| *k == label).unwrap_or_else(|| panic!("sample {label} was delivered"));
+                (*re, *im)
+            })
+            .collect()
+    };
+    let silent = |samples: &[(f32, f32)]| -> bool { samples.iter().all(|(re, im)| *re == 0.0 && *im == 0.0) };
+    let nonzero = |samples: &[(f32, f32)]| -> usize { samples.iter().filter(|(re, im)| *re != 0.0 || *im != 0.0).count() };
+    // a receives at 1 MS/s (50 samples a burst); b receives at 2 MS/s (100 samples a burst).
+    // +1.4 MHz: outside a's B = 1 MHz, inside b's B = 1.5 MHz.
+    let a_14 = window(&a_received, 1_000, 50);
+    let b_14 = window(&b_received, 2_000, 100);
+    assert!(silent(&a_14), "+1.4 MHz: a's window is exact zeros for its 1 MHz band");
+    assert_eq!(nonzero(&b_14), 100, "+1.4 MHz: b hears all 100 samples of its 2 MS/s window");
+    // +1.5 MHz: on the edge of b's band; strict < makes both silent.
+    let a_15 = window(&a_received, 1_200, 50);
+    let b_15 = window(&b_received, 2_400, 100);
+    assert!(silent(&a_15), "+1.5 MHz: a is silent");
+    assert!(silent(&b_15), "+1.5 MHz: b is on its band edge and silent");
+    // 0 Hz: both hear (positive control).
+    let a_0 = window(&a_received, 1_400, 50);
+    let b_0 = window(&b_received, 2_800, 100);
+    assert_eq!(nonzero(&a_0), 50, "0 Hz: a hears its 50 samples");
+    assert_eq!(nonzero(&b_0), 100, "0 Hz: b hears its 100 samples");
+}
+
+#[test]
+fn s1b_w1_a_tuned_offset_keeps_turning_across_every_boundary() {
+    let environment = json!({
+        "sim.seed": 5,
+        "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] },
+    });
+    let world = World::new(environment);
+    let constraints = [
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.rx.c0.stream", eq(Scalar::from(0))),
+        ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+        ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+        ("radio.tx.c0.frequency_hz", eq(Scalar::try_from(1_000_001_013.0).unwrap())),
+        ("radio.rx.c0.frequency_hz", eq(Scalar::try_from(1_000_000_000.0).unwrap())),
+    ];
+    let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    step(&world, &mut [&mut radio], 0);
+    let a_wave = world.waveform(&vec![(0.5, 0.0); 100]);
+    let b_wave = world.waveform(&vec![(0.25, 0.0); 100]);
+    let c_wave = world.waveform(&vec![(0.5, 0.0); 100]);
+    radio.push(burst(&radio, &world, a_wave, 100, true));
+    step(&world, &mut [&mut radio], 0);
+    // Two wraps of the 100-sample repeat (boundaries at 200 and 300), switch at the next boundary 400.
+    step(&world, &mut [&mut radio], 400_000);
+    radio.push(switch_burst(&radio, &world, b_wave, 400));
+    step(&world, &mut [&mut radio], 400_000);
+    // One wrap of the switched repeat (boundary 500), then Stop the transmitter at 600: 100 silent samples.
+    step(&world, &mut [&mut radio], 600_000);
+    radio.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
+    step(&world, &mut [&mut radio], 600_000);
+    radio.push(burst(&radio, &world, c_wave.clone(), 700, false));
+    step(&world, &mut [&mut radio], 600_000);
+    // Stop the receiver, retune it to 1e9 + 300 and restart: delta becomes 713 Hz.
+    step(&world, &mut [&mut radio], 900_000);
+    radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    radio.push(s4a::update("radio.rx.c0.frequency_hz", 1_000_000_300.0));
+    radio.push(s4a::start_rx(None));
+    step(&world, &mut [&mut radio], 900_000);
+    radio.push(burst(&radio, &world, c_wave, 1_100, false));
+    step(&world, &mut [&mut radio], 900_000);
+    step(&world, &mut [&mut radio], 6_000_001);
+    let got = s4a::blocks(&radio, &world);
+    let mut origins: Vec<i64> = got.iter().map(|block| block.origin).collect();
+    origins.sort_unstable();
+    origins.dedup();
+    assert_eq!(origins.len(), 2, "two receive segment origins (before and after the restart): {origins:?}");
+    assert!(origins[0] < origins[1], "the restart's origin is later: {origins:?}");
+    // The reference takes the receive tick as the transmitter's point: that holds only while both
+    // receive origins sit on the transmitter's 1000-tick grid, whose origin is 0.
+    assert_eq!(clock_of(&world, "mock", "tx").0, 0, "the transmitter's origin");
+    assert!(origins.iter().all(|origin| origin % 1_000 == 0), "receive origins on the transmitter's grid: {origins:?}");
+    let (_, rx_ratio) = clock_of(&world, "mock", "rx");
+    assert_eq!(rx_ratio, Rational::new(1000, 1).unwrap(), "both segments run at 1 MS/s");
+    let mut received: Vec<(i64, i64, f32, f32)> = Vec::new();
+    for block in &got {
+        let delta: i64 = if block.origin == origins[0] { 1013 } else { 713 };
+        for (index, (re, im)) in block.samples.iter().enumerate() {
+            let k = block.first + index as i64;
+            let tick = block.origin + 1_000 * k;
+            received.push((tick, delta, *re, *im));
+        }
+    }
+    received.sort_by_key(|(tick, ..)| *tick);
+    let window = |start_tick: i64, len: i64| -> Vec<(i64, i64, f32, f32)> {
+        let samples: Vec<_> = received.iter().copied().filter(|(tick, ..)| *tick >= start_tick && *tick < start_tick + 1_000 * len).collect();
+        assert_eq!(samples.len(), len as usize, "the receive stream delivered {len} samples in [{start_tick}, {})", start_tick + 1_000 * len);
+        samples
+    };
+    let first = window(100_000, 100);
+    let first_nonzero = first.iter().find(|(_, _, re, im)| *re != 0.0 || *im != 0.0).map(|(tick, ..)| *tick);
+    assert!(first_nonzero.is_some(), "the first burst's window [100, 200) has a nonzero sample");
+    let code_of = |w: f64, delta: i64, tick: i64| -> (i16, i16) {
+        let v = f64::from(dequantize(quantize(w as f32)));
+        let psi = (i128::from(delta) * i128::from(tick)).rem_euclid(1_000_000_000) as f64 / 1_000_000_000.0;
+        let (sin, cos) = (std::f64::consts::TAU * psi).sin_cos();
+        (quantize((v * cos) as f32), quantize((v * sin) as f32))
+    };
+    for &(tick, delta, re, im) in &received {
+        let m = tick.div_euclid(1_000);
+        let amplitude = if (100..400).contains(&m) || (700..800).contains(&m) || (1_100..1_200).contains(&m) {
+            0.5
+        } else if (400..600).contains(&m) {
+            0.25
+        } else {
+            assert_eq!((re.to_bits(), im.to_bits()), (0.0f32.to_bits(), 0.0f32.to_bits()), "silent sample at tick {tick}");
+            continue;
+        };
+        let (want_re, want_im) = code_of(amplitude, delta, tick);
+        let (got_re, got_im) = (quantize(re), quantize(im));
+        assert!((i32::from(got_re) - i32::from(want_re)).abs() <= 1, "sample tick {tick}: real code {got_re} vs {want_re}");
+        assert!((i32::from(got_im) - i32::from(want_im)).abs() <= 1, "sample tick {tick}: imaginary code {got_im} vs {want_im}");
+    }
+    for (start_tick, what) in [
+        (100_000, "burst A first period"),
+        (200_000, "burst A wrap 1"),
+        (300_000, "burst A wrap 2"),
+        (400_000, "burst B after switch"),
+        (500_000, "burst B wrap"),
+        (700_000, "burst C after Stop"),
+        (1_100_000, "burst D after restart"),
+    ] {
+        let samples = window(start_tick, 100);
+        let nonzero = samples.iter().filter(|(_, _, re, im)| *re != 0.0 || *im != 0.0).count();
+        assert_eq!(nonzero, 100, "{what}: every sample of the 100-sample window is nonzero");
+    }
+    for (tick, amplitude, delta, what) in [
+        (200_000i64, 0.5f64, 1013i64, "first wrap"),
+        (300_000, 0.5, 1013, "second wrap"),
+        (400_000, 0.25, 1013, "switch"),
+        (500_000, 0.25, 1013, "switched wrap"),
+        (700_000, 0.5, 1013, "burst after Stop"),
+        (1_100_000, 0.5, 713, "burst after restart"),
+    ] {
+        let reference = code_of(amplitude, delta, tick);
+        assert!(reference.0 != 0 || reference.1 != 0, "{what}: the first sample after the boundary is nonzero");
+        let reset = code_of(amplitude, delta, 0);
+        let difference = (i32::from(reference.0) - i32::from(reset.0)).abs().max((i32::from(reference.1) - i32::from(reset.1)).abs());
+        assert!(difference > 2, "{what}: the reference at tick {tick} differs from a phase reset at the boundary by {difference} codes");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// S1b-2: frequency_shift_hz reaches the medium, the arm fixes every transmit grid (MR-9)
+// ---------------------------------------------------------------------------------------------
+
+/// The folded phase in degrees of a coupling's `phase_deg`, into `[−180, 180)` (CH-1).
+fn folded_phase_degrees(deg: f64) -> f64 {
+    (deg + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Draws a transmit frequency offset: in-band in `[−400 000, 400 000]` (80 %) or out of the
+/// 1 MHz two-radio band in `±[1 200 000, 1 300 000]` (20 %), so the shift differences leave it there too.
+fn draw_frequency_offset(rng: &mut SimRng) -> i64 {
+    if rng.below(100) < 80 {
+        rng.below(800_001) as i64 - 400_000
+    } else {
+        let sign = if rng.below(2) == 0 { -1i64 } else { 1i64 };
+        sign * (1_200_000 + rng.below(100_001) as i64)
+    }
+}
+
+struct RefBurstRotating {
+    start: i64,
+    len: i64,
+    samples: Vec<(f32, f32)>,
+    frequency_hz: i64,
+}
+
+/// R2: the code one received sample carries under CH-4's gate and rotation with the transmit and
+/// receive shifts of CH-13, computed independently with exact integer phase arithmetic. `None`
+/// is silence: no burst at `j` or outside the gate.
+#[allow(clippy::too_many_arguments)]
+fn ref_received_rotating(
+    bursts: &[RefBurstRotating],
+    k: i64,
+    n_tx: i64,
+    n_rx: i64,
+    delay_ns: i64,
+    gain: (f64, f64),
+    shift_tx: i128,
+    shift_rx: i128,
+    tx_origin: i128,
+    tx_ratio: Rational,
+    rx_origin: i128,
+    rx_ratio: Rational,
+) -> Option<(i16, i16)> {
+    let (rn, rd) = (i128::from(rx_ratio.num()), i128::from(rx_ratio.den()));
+    let (tn, td) = (i128::from(tx_ratio.num()), i128::from(tx_ratio.den()));
+    // Root 1 GHz: one nanosecond of delay is one root tick, so D_p = delay_ns.
+    let delay = i128::from(delay_ns);
+    let a_num = rx_origin * rd + (i128::from(k) - i128::from(n_rx)) * rn;
+    let x_num = a_num - delay * rd;
+    let m = ((x_num - tx_origin * rd) * td).div_euclid(rd * tn);
+    let j = m - i128::from(n_tx);
+    let burst = bursts.iter().find(|burst| j >= i128::from(burst.start) && j < i128::from(burst.start + burst.len))?;
+    // t_n = tx_origin + m · T + D_p; the 1 MS/s clock has a whole-tick period, so t_n is an integer.
+    let t_num = tx_origin * td + m * tn + delay * td;
+    assert_eq!(t_num % td, 0, "t_n is an integer number of root ticks on the 1 MS/s grid");
+    let t_n = t_num / td;
+    let f = i128::from(burst.frequency_hz) + shift_tx;
+    let f_r = 1_000_000_000 + shift_rx;
+    let delta = f - f_r;
+    if delta.abs() >= 1_000_000 {
+        return None;
+    }
+    let psi = (delta * t_n - f * delay).rem_euclid(1_000_000_000) as f64 / 1_000_000_000.0;
+    let index = usize::try_from(j - i128::from(burst.start)).expect("a burst sample index");
+    let (wr, wi) = burst.samples[index];
+    let v = (f64::from(dequantize(quantize(wr))), f64::from(dequantize(quantize(wi))));
+    let (sin, cos) = (std::f64::consts::TAU * psi).sin_cos();
+    let y = (v.0 * cos - v.1 * sin, v.0 * sin + v.1 * cos);
+    let (mut re, mut im) = (0.0, 0.0);
+    re += gain.0 * y.0 - gain.1 * y.1;
+    im += gain.0 * y.1 + gain.1 * y.0;
+    Some((quantize(re as f32), quantize(im as f32)))
+}
+
+/// The angle between the first two samples of the longest run of consecutive nonzero samples,
+/// asserting that the run is at least `required` samples long.
+fn rotation_angle_of_longest_run(received: &[(i64, f32, f32)], required: usize, what: &str) -> f64 {
+    let mut best: Vec<(i64, f32, f32)> = Vec::new();
+    let mut run: Vec<(i64, f32, f32)> = Vec::new();
+    for &(k, re, im) in received {
+        let nonzero = re != 0.0 || im != 0.0;
+        let contiguous = run.last().is_some_and(|(last, ..)| k == last + 1);
+        if nonzero && contiguous {
+            run.push((k, re, im));
+        } else {
+            if run.len() > best.len() {
+                best = std::mem::take(&mut run);
+            }
+            run.clear();
+            if nonzero {
+                run.push((k, re, im));
+            }
+        }
+    }
+    if run.len() > best.len() {
+        best = run;
+    }
+    assert!(best.len() >= required, "{what}: the longest consecutive run of nonzero samples has {} samples, fewer than {required}", best.len());
+    let ((_, re0, im0), (_, re1, im1)) = (best[0], best[1]);
+    let (re0, im0, re1, im1) = (f64::from(re0), f64::from(im0), f64::from(re1), f64::from(im1));
+    (im1 * re0 - re1 * im0).atan2(re1 * re0 + im1 * im0)
+}
+
+#[test]
+fn s1b_w2_the_loopback_against_the_rotating_reference() {
+    let mut in_band_delta_nonzero_seeds = 0;
+    let mut out_of_band_seeds = 0;
+    let mut shift_tx_seeds = 0;
+    let mut shift_rx_seeds = 0;
+    let mut large_pair_seeds = 0;
+    let mut large_pair_heard_seeds = 0;
+    let mut large_pair_negative_seeds = 0;
+    let mut fractional_delay_seeds = 0;
+    let mut phase_seeds = 0;
+    let mut delayed_over_gap = 0;
+    for seed in 0..100_u64 {
+        let mut rng = SimRng::new(seed, "s1b-w2");
+        let n_tx = rng.below(301) as i64;
+        let n_rx = rng.below(61) as i64;
+        let delay_ns = rng.below(3001) as i64;
+        let gain_db = if rng.below(2) == 0 { 0.0 } else { -6.0 };
+        let phase_deg = [0.0, 37.5, -90.0, -359.75][rng.below(4) as usize];
+        let (shift_tx, shift_rx, large_pair, sigma): (i128, i128, bool, Option<i64>) = match rng.below(100) {
+            0..=39 => (0, 0, false, None),
+            40..=79 => {
+                let shift_tx = rng.below(100_001) as i64 - 50_000;
+                let shift_rx = rng.below(100_001) as i64 - 50_000;
+                (i128::from(shift_tx), i128::from(shift_rx), false, None)
+            }
+            _ => {
+                let sigma = if rng.below(2) == 0 { -1i64 } else { 1i64 };
+                let u = rng.below(50_001) as i64;
+                (i128::from(sigma) * 100_000_000_000, i128::from(sigma) * i128::from(100_000_000_000 - u), true, Some(sigma))
+            }
+        };
+        let burst_count = 1 + rng.below(6) as usize;
+        let mut start = 100 + rng.below(100) as i64;
+        let first_offset = draw_frequency_offset(&mut rng);
+        let environment = json!({
+            "sim.seed": 5,
+            "sim.channel": { "couplings": [{
+                "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0,
+                "gain_db": gain_db, "delay_ns": delay_ns, "phase_deg": phase_deg
+            }] },
+            "sim.radios": { "radio": {
+                "tx": { "0": { "tx_delay_samples": { "1000000": n_tx }, "frequency_shift_hz": i64::try_from(shift_tx).unwrap() } },
+                "rx": { "0": { "rx_delay_samples": { "1000000": n_rx }, "frequency_shift_hz": i64::try_from(shift_rx).unwrap() } }
+            } }
+        });
+        let world = World::new(environment);
+        let constraints = [
+            ("radio.tx.c0.stream", eq(Scalar::from(0))),
+            ("radio.rx.c0.stream", eq(Scalar::from(0))),
+            ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+            ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+            ("radio.tx.c0.frequency_hz", eq(Scalar::try_from(1_000_000_000.0 + first_offset as f64).unwrap())),
+            ("radio.rx.c0.frequency_hz", eq(Scalar::try_from(1_000_000_000.0).unwrap())),
+        ];
+        let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+        step(&world, &mut [&mut radio], 0);
+        let mut references: Vec<RefBurstRotating> = Vec::new();
+        let mut now = 0i64;
+        for index in 0..burst_count {
+            let len = 1 + rng.below(300) as i64;
+            let offset = if index == 0 { first_offset } else { draw_frequency_offset(&mut rng) };
+            if index > 0 {
+                let previous = &references[references.len() - 1];
+                let previous_end = previous.start + previous.len;
+                let gap = 40 + rng.below(40) as i64;
+                start = previous_end + gap;
+                if n_tx > gap {
+                    delayed_over_gap += 1;
+                }
+            }
+            let samples: Vec<(f32, f32)> = (0..len as usize).map(|_| (random_component(&mut rng), random_component(&mut rng))).collect();
+            let waveform = world.waveform(&samples);
+            let frequency_hz = 1_000_000_000 + offset;
+            if index == 0 {
+                radio.push(burst(&radio, &world, waveform, start, false));
+                step(&world, &mut [&mut radio], now);
+            } else {
+                let previous = &references[references.len() - 1];
+                now = (previous.start + previous.len + 1) * 1_000;
+                radio.push(Action::UpdateParameter { target: tgt("mock"), key: key("radio.tx.c0.frequency_hz"), value: Value::num(frequency_hz as f64).unwrap(), class: UpdateClass::Cold, at: None });
+                radio.push(burst(&radio, &world, waveform, start, false));
+                step(&world, &mut [&mut radio], now);
+            }
+            references.push(RefBurstRotating { start, len, samples, frequency_hz });
+        }
+        let last = references.last().unwrap();
+        let last_end = last.start + last.len;
+        let delay_samples = (delay_ns + 999) / 1_000;
+        let needed = last_end + n_tx + n_rx + 10 + delay_samples + 1;
+        let blocks = (needed + 1_999) / 2_000;
+        let final_tick = (blocks * 2_000 - 1) * 1_000 + 1;
+        assert!(final_tick >= now, "seed {seed}: the final step is forward");
+        step(&world, &mut [&mut radio], final_tick);
+        let rejected = radio.section("rejected");
+        assert!(rejected.as_array().unwrap().is_empty(), "seed {seed}: {rejected}");
+        let received = radio.received(0);
+        assert_eq!(received.len() as i64, blocks * 2_000, "seed {seed}: blocks received");
+        let (tx_origin, tx_ratio) = clock_of(&world, "mock", "tx");
+        let (rx_origin, rx_ratio) = clock_of(&world, "mock", "rx");
+        let amplitude = 10f64.powf(gain_db / 20.0);
+        let angle = folded_phase_degrees(phase_deg) * std::f64::consts::PI / 180.0;
+        let gain = (amplitude * angle.cos(), amplitude * angle.sin());
+        let mut heard = 0i64;
+        let mut mismatched = 0i64;
+        for &(k, re, im) in &received {
+            let reference = ref_received_rotating(&references, k, n_tx, n_rx, delay_ns, gain, shift_tx, shift_rx, i128::from(tx_origin), tx_ratio, i128::from(rx_origin), rx_ratio);
+            match reference {
+                Some((want_re, want_im)) => {
+                    heard += 1;
+                    let (got_re, got_im) = (quantize(re), quantize(im));
+                    let off_re = (i32::from(got_re) - i32::from(want_re)).abs();
+                    let off_im = (i32::from(got_im) - i32::from(want_im)).abs();
+                    assert!(
+                        off_re <= 1 && off_im <= 1,
+                        "seed {seed}: sample {k} (n_tx {n_tx}, n_rx {n_rx}, delay_ns {delay_ns}, gain_db {gain_db}, phase_deg {phase_deg}, shift_tx {shift_tx}, shift_rx {shift_rx}, bursts {:?}) gave code ({got_re}, {got_im}), reference ({want_re}, {want_im})",
+                        references.iter().map(|burst| (burst.start, burst.len, burst.frequency_hz)).collect::<Vec<_>>()
+                    );
+                    if got_re != want_re || got_im != want_im {
+                        mismatched += 1;
+                    }
+                }
+                None => assert_eq!((re.to_bits(), im.to_bits()), (0.0f32.to_bits(), 0.0f32.to_bits()), "seed {seed}: sample {k} is silent in the reference but the radio gave ({re}, {im})"),
+            }
+        }
+        assert!(mismatched <= 1.max(heard / 100), "seed {seed}: {mismatched} differing codes among {heard} heard samples");
+        let deltas: Vec<i128> = references.iter().map(|burst| i128::from(burst.frequency_hz) + shift_tx - (1_000_000_000 + shift_rx)).collect();
+        let in_band_delta_nonzero = deltas.iter().any(|delta| *delta != 0 && delta.abs() < 1_000_000);
+        if deltas.iter().any(|delta| delta.abs() < 1_000_000) {
+            assert!(heard > 0, "seed {seed}: an in-band burst was heard ({deltas:?})");
+        }
+        if in_band_delta_nonzero {
+            in_band_delta_nonzero_seeds += 1;
+            if large_pair {
+                large_pair_heard_seeds += 1;
+            }
+        }
+        if deltas.iter().any(|delta| delta.abs() >= 1_000_000) {
+            out_of_band_seeds += 1;
+        }
+        if shift_tx != 0 {
+            shift_tx_seeds += 1;
+        }
+        if shift_rx != 0 {
+            shift_rx_seeds += 1;
+        }
+        if large_pair {
+            large_pair_seeds += 1;
+            if sigma == Some(-1) {
+                large_pair_negative_seeds += 1;
+            }
+        }
+        if delay_ns % 1_000 != 0 {
+            fractional_delay_seeds += 1;
+        }
+        if phase_deg != 0.0 {
+            phase_seeds += 1;
+        }
+    }
+    assert!(in_band_delta_nonzero_seeds >= 60, "seeds with an in-band Δ ≠ 0 burst heard: {in_band_delta_nonzero_seeds}");
+    assert!(out_of_band_seeds >= 15, "seeds with an out-of-band burst: {out_of_band_seeds}");
+    assert!(shift_tx_seeds >= 45, "seeds with a nonzero transmit shift: {shift_tx_seeds}");
+    assert!(shift_rx_seeds >= 45, "seeds with a nonzero receive shift: {shift_rx_seeds}");
+    assert!(large_pair_seeds >= 12, "seeds with the large shift pair: {large_pair_seeds}");
+    assert!(large_pair_heard_seeds >= 8, "large-pair seeds with an in-band Δ ≠ 0 burst heard: {large_pair_heard_seeds}");
+    assert!(large_pair_negative_seeds >= 4, "large-pair seeds with σ = −1: {large_pair_negative_seeds}");
+    assert!(fractional_delay_seeds >= 80, "seeds with delay_ns not a multiple of 1000: {fractional_delay_seeds}");
+    assert!(phase_seeds >= 50, "seeds with a nonzero phase_deg: {phase_seeds}");
+    assert!(delayed_over_gap >= 10, "n_tx longer than the burst gap: {delayed_over_gap}");
+}
+
+#[test]
+fn s1b_w3_the_shifts_reach_their_own_radio_and_channel() {
+    let environment = json!({
+        "sim.seed": 5,
+        "sim.channel": { "couplings": [
+            { "tx": "a", "tx_channel": 1, "rx": "a", "rx_channel": 1, "gain_db": 0.0 },
+            { "tx": "b", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0.0 },
+        ] },
+        "sim.radios": {
+            "a": {
+                "tx": { "0": { "frequency_shift_hz": 7000 }, "1": { "frequency_shift_hz": 2000 } },
+                "rx": { "0": { "frequency_shift_hz": 9000 }, "1": { "frequency_shift_hz": -500 } },
+            },
+            "b": { "rx": { "0": { "frequency_shift_hz": 3000 } } },
+        }
+    });
+    let world = World::new(environment);
+    let a_constraints =
+        [("radio.tx.c0.stream", eq(Scalar::from(-1))), ("radio.tx.c1.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(-1))), ("radio.rx.c1.stream", eq(Scalar::from(0)))];
+    let b_constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0)))];
+    let mut a = prepare(&world, Options { fragment: "a", id: "dev_a", constraints: &a_constraints, ..Options::default() }).unwrap();
+    let mut b = prepare(&world, Options { fragment: "b", id: "dev_b", constraints: &b_constraints, ..Options::default() }).unwrap();
+    for radio in [&mut a, &mut b] {
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    }
+    step(&world, &mut [&mut a, &mut b], 0);
+    let wave = world.waveform(&vec![(0.5, 0.0); 200]);
+    a.push(burst(&a, &world, wave.clone(), 1_000, false));
+    b.push(burst(&b, &world, wave, 1_000, false));
+    step(&world, &mut [&mut a, &mut b], 0);
+    run_to(&world, &mut [&mut a, &mut b], 4_000_000);
+    for id in ["dev_a", "dev_b"] {
+        for direction in ["tx", "rx"] {
+            let (_, ratio) = clock_of(&world, id, direction);
+            assert_eq!(ratio, Rational::new(1_000, 1).unwrap(), "{id}/{direction}: 1 MS/s at a 1 GHz root");
+        }
+    }
+    let angle_a = rotation_angle_of_longest_run(&a.received(0), 100, "a's receive channel 1");
+    assert!((angle_a - std::f64::consts::TAU * 2.5e-3).abs() < 5e-4, "a hears tx.1 +2000 and rx.1 -500 as a 2500 Hz offset: {angle_a}");
+    let angle_b = rotation_angle_of_longest_run(&b.received(0), 100, "b's receive channel 0");
+    assert!((angle_b - (-std::f64::consts::TAU * 3e-3)).abs() < 5e-4, "b hears tx.0 unshifted and rx.0 +3000 as a -3000 Hz offset: {angle_b}");
+}
+
+#[test]
+fn s1b_w4_reported_frequencies_stay_tuned() {
+    let mut environment = staged(vec![recorder("s1b-w4-tx")], vec![recorder("s1b-w4-rx")]);
+    environment["sim.radios"]["radio"]["tx"]["0"]["frequency_shift_hz"] = json!(2000);
+    environment["sim.radios"]["radio"]["rx"]["0"]["frequency_shift_hz"] = json!(-500);
+    let (world, mut radio) = stage_rig(environment);
+    let effective = &radio.report.effective;
+    assert_eq!(effective.get(&key("radio.tx.c0.frequency_hz")), Some(&Value::num(1e9).unwrap()), "effective transmit frequency");
+    assert_eq!(effective.get(&key("radio.rx.c0.frequency_hz")), Some(&Value::num(1e9).unwrap()), "effective receive frequency");
+    let wave = world.waveform(&vec![(0.5, 0.0); 1_000]);
+    radio.push(burst(&radio, &world, wave.clone(), 1_000, false));
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 4_000_000);
+    let first = radio.received(0);
+    let angle1 = rotation_angle_of_longest_run(&first, 100, "the first receive segment");
+    assert!((angle1 - std::f64::consts::TAU * 2.5e-3).abs() < 5e-4, "tx +2000 and rx -500 rotate the loopback by 2500 Hz: {angle1}");
+    let rows = radio.section("segments");
+    let rows = rows.as_array().cloned().unwrap_or_default();
+    let tx_rows: Vec<_> = rows.iter().filter(|row| row["direction"] == "tx").collect();
+    assert!(!tx_rows.is_empty(), "a transmit segment row");
+    assert!(tx_rows.iter().all(|row| row.get("values").is_none()), "a transmit row has no values: {tx_rows:?}");
+    let rx_rows: Vec<_> = rows.iter().filter(|row| row["direction"] == "rx").collect();
+    assert_eq!(rx_rows.len(), 1, "one receive segment before the restart: {rx_rows:?}");
+    assert_eq!(rx_rows[0]["values"]["c0"]["frequency_hz"].as_f64(), Some(1e9), "the segment's tuned receive frequency");
+    let tx_begins = trace("s1b-w4-tx").begins;
+    assert!(tx_begins.iter().any(|begin| begin.frequency_hz == 1e9), "a transmit Begin at the tuned frequency: {tx_begins:?}");
+    let rx_begins_before = trace("s1b-w4-rx").begins;
+    assert!(rx_begins_before.iter().any(|begin| begin.frequency_hz == 1e9), "a receive Begin at the tuned frequency: {rx_begins_before:?}");
+
+    radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    radio.push(s4a::update("radio.rx.c0.frequency_hz", 1_000_001_000.0));
+    radio.push(s4a::start_rx(None));
+    step(&world, &mut [&mut radio], 4_000_000);
+    radio.push(burst(&radio, &world, wave, 5_000, false));
+    step(&world, &mut [&mut radio], 4_000_000);
+    step(&world, &mut [&mut radio], 8_000_001);
+    let second = radio.received(0);
+    let angle2 = rotation_angle_of_longest_run(&second, 100, "the restarted receive segment");
+    assert!((angle2 - std::f64::consts::TAU * 1.5e-3).abs() < 5e-4, "tx +2000 and rx (1e9 + 1000) - 500 rotate by 1500 Hz: {angle2}");
+    let rows = radio.section("segments");
+    let rows = rows.as_array().cloned().unwrap_or_default();
+    let rx_rows: Vec<_> = rows.iter().filter(|row| row["direction"] == "rx").collect();
+    assert_eq!(rx_rows.len(), 2, "two receive segment rows after the restart: {rx_rows:?}");
+    assert_eq!(rx_rows[0]["values"]["c0"]["frequency_hz"].as_f64(), Some(1e9));
+    assert_eq!(rx_rows[1]["values"]["c0"]["frequency_hz"].as_f64(), Some(1_000_001_000.0));
+    let tx_begins = trace("s1b-w4-tx").begins;
+    assert!(tx_begins.iter().any(|begin| begin.frequency_hz == 1e9), "a transmit Begin at the tuned frequency: {tx_begins:?}");
+    assert!(tx_begins.iter().all(|begin| begin.frequency_hz == 1e9), "every transmit Begin stays tuned: {tx_begins:?}");
+    let rx_begins = trace("s1b-w4-rx").begins;
+    let new_rx_begins = &rx_begins[rx_begins_before.len()..];
+    assert!(!new_rx_begins.is_empty(), "the restarted segment has a Begin: {rx_begins:?}");
+    assert!(new_rx_begins.iter().all(|begin| begin.frequency_hz == 1_000_001_000.0), "the restarted Begin is at the new tuned frequency: {new_rx_begins:?}");
+}
+
+/// The transmit clock record `(origin, ratio)` of transmit stream `stream` of `id`.
+fn tx_clock_of(world: &World, id: &str, stream: usize) -> (i64, Rational) {
+    let node = rid(&format!("{id}/tx/s{stream}"));
+    let records = world.clocks.sample_clock_records();
+    let record = records.iter().rev().find(|record| record.stream() == Some(&node)).expect("the transmit stream's clock record");
+    (record.origin.ticks_in(ROOT).unwrap(), record.root_ticks_per_tick)
+}
+
+/// A burst on transmit stream `stream` at sample `at` of that stream's clock.
+fn tx_burst_on(radio: &Radio, world: &World, stream: usize, waveform: ArtifactRef, at: i64) -> Action {
+    let node = rid(&format!("{}/tx/s{stream}", radio.id));
+    let domain = world.clocks.sample_clock_records().iter().rev().find(|record| record.stream() == Some(&node)).expect("the transmit stream's clock record").domain;
+    Action::TxBurst {
+        target: tgt(&format!("{}/tx/s{stream}", radio.id)),
+        waveform: waveform.into(),
+        repeat: false,
+        at: AbsoluteDeadline::new(TimePoint::new(domain, at)),
+        requested_at: None,
+        late_policy: LatePolicy::SendAsapAndFlag,
+        metadata: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn s1b_w5_arm_fixes_each_transmit_grid() {
+    let environment = json!({
+        "sim.seed": 5,
+        "sim.channel": { "couplings": [
+            { "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 },
+            { "tx": "radio", "tx_channel": 1, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }
+        ] },
+        "sim.radios": { "radio": { "tx": {
+            "0": { "tx_delay_samples": { "2000000": 37 } },
+            "1": { "tx_delay_samples": { "1000000": 11 } },
+        } } }
+    });
+    let constraints = [
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.tx.c1.stream", eq(Scalar::from(1))),
+        ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(2_000_000.0).unwrap())),
+        ("radio.tx.s1.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+    ];
+    let world = World::new(environment.clone());
+    let mut radio = prepare(&world, Options { profile: "ideal", constraints: &constraints, ..Options::default() }).unwrap();
+    assert_eq!(radio.mock.tx_grid(0), None, "before arm channel 0 has no grid");
+    assert_eq!(radio.mock.tx_grid(1), None, "before arm channel 1 has no grid");
+    world.auth.advance_to(TimePoint::new(ROOT, 17)).unwrap();
+    radio.mock.arm().unwrap();
+    let now = world.auth.now(ROOT).unwrap().ticks_in(ROOT).unwrap();
+    assert_eq!(now, 17, "the arm instant is tick 17");
+    let grid0 = radio.mock.tx_grid(0).expect("channel 0 has a grid right after arm, before any burst");
+    let grid1 = radio.mock.tx_grid(1).expect("channel 1 has a grid right after arm, before any burst");
+    assert_eq!(grid0, TxGrid { origin: RootInstant::tick(500), period: Rational::new(500, 1).unwrap(), delay_samples: 37 });
+    assert_eq!(grid1, TxGrid { origin: RootInstant::tick(1_000), period: Rational::new(1_000, 1).unwrap(), delay_samples: 11 });
+    assert_ne!(now, 500);
+    assert_ne!(now, 1_000);
+    assert_ne!(grid0.origin, grid1.origin, "the two streams' origins differ");
+    assert_ne!(grid0.delay_samples, 0);
+    assert_ne!(grid1.delay_samples, 0);
+    assert_ne!(grid0.delay_samples, grid1.delay_samples, "the two channels' applied delays differ");
+    let (origin0, ratio0) = clock_of(&world, "mock", "tx");
+    let (origin1, ratio1) = tx_clock_of(&world, "mock", 1);
+    assert_eq!((origin0, ratio0), (500, Rational::new(500, 1).unwrap()));
+    assert_eq!((origin1, ratio1), (1_000, Rational::new(1_000, 1).unwrap()));
+    assert_eq!(grid0, TxGrid { origin: RootInstant::tick(origin0), period: ratio0, delay_samples: 37 });
+    assert_eq!(grid1, TxGrid { origin: RootInstant::tick(origin1), period: ratio1, delay_samples: 11 });
+    radio.mock.start(Some(TimePoint::new(ROOT, 17))).unwrap();
+    step(&world, &mut [&mut radio], 17);
+    assert_eq!(radio.mock.retained().segments, 0, "no segment is held before a burst");
+    let wave = world.waveform(&ramp(4));
+    radio.push(tx_burst_on(&radio, &world, 0, wave.clone(), 10));
+    radio.push(tx_burst_on(&radio, &world, 1, wave, 10));
+    step(&world, &mut [&mut radio], 17);
+    assert_eq!(radio.section("rejected"), json!([]), "both bursts were accepted");
+    assert_eq!(radio.mock.retained().segments, 2, "both bursts reached admit: two segments are held");
+    assert_eq!(radio.mock.tx_grid(0), Some(grid0), "channel 0's grid is unchanged by a burst");
+    assert_eq!(radio.mock.tx_grid(1), Some(grid1), "channel 1's grid is unchanged by a burst");
+
+    // Channel 1 in no stream has no grid after arm.
+    let none_constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c1.stream", eq(Scalar::from(-1))), ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(2_000_000.0).unwrap()))];
+    let world = World::new(environment.clone());
+    let mut radio = prepare(&world, Options { profile: "ideal", constraints: &none_constraints, ..Options::default() }).unwrap();
+    world.auth.advance_to(TimePoint::new(ROOT, 17)).unwrap();
+    radio.mock.arm().unwrap();
+    assert!(radio.mock.tx_grid(0).is_some(), "channel 0 in stream 0 has a grid");
+    assert_eq!(radio.mock.tx_grid(1), None, "channel 1 in no stream has no grid after arm");
+
+    // A Mock without sim.channel never has a transmit grid, even after arm.
+    let world = World::new(json!({}));
+    let mut radio = prepare(&world, Options::default()).unwrap();
+    radio.mock.arm().unwrap();
+    assert_eq!(radio.mock.tx_grid(0), None, "a Mock without sim.channel has no transmit grid");
 }

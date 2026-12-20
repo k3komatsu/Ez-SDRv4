@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ezsdr_hostmem::{dequantize, quantize, saturates};
 use ezsdr_kernel::time::Rational;
-use ezsdr_sim::channel::{Floor, Radiated, RootInstant, Transmitter};
+use ezsdr_sim::channel::{Floor, Radiated, RootInstant, Transmitter, TxGrid};
 
 /// A parameter's value over time: `initial` until its first change, and each change from
 /// its effective instant on; changes are appended in application order (MR-33, UC-2).
@@ -88,7 +88,9 @@ pub(crate) struct ChannelModel {
     pub phase_behavior: String,
     /// The applied transmit path delay in samples (MR-44, RM-23).
     pub path_delay_samples: i64,
-    /// The clock `(origin, ratio)` of the one stream that transmits this channel, known from its first admitted segment (MR-32); the timelines are read at instants of it.
+    /// The channel's frequency shift in hertz (CH-13, MR-44).
+    pub frequency_shift_hz: f64,
+    /// The clock `(origin, ratio)` of the one stream that transmits this channel, fixed at `arm` (MR-9); the timelines are read at instants of it.
     pub clock: Option<(i64, Rational)>,
 }
 
@@ -238,9 +240,16 @@ impl Transmitter for TxShared {
             let phase = model.phase.at(stamp);
             let (sin, cos) = phase.sin_cos();
             let frequency = model.frequency_hz.at(stamp);
-            return Some(Radiated { re: amplitude * (re * cos - im * sin), im: amplitude * (re * sin + im * cos), frequency_hz: frequency });
+            return Some(Radiated { re: amplitude * (re * cos - im * sin), im: amplitude * (re * sin + im * cos), frequency_hz: frequency + model.frequency_shift_hz });
         }
         None
+    }
+
+    fn grid(&self, channel: u16) -> Option<TxGrid> {
+        let plan = self.plan();
+        let model = plan.channel_models.get(usize::from(channel))?;
+        let (origin, ratio) = model.clock?;
+        Some(TxGrid { origin: RootInstant::tick(origin), period: ratio, delay_samples: u64::try_from(model.path_delay_samples).expect("MR-44: an applied path delay is not negative") })
     }
 }
 
@@ -252,6 +261,8 @@ pub(crate) struct RxChannelModel {
     pub phase_behavior: String,
     /// The applied receive path delay in samples (MR-44, RM-23).
     pub path_delay_samples: i64,
+    /// The channel's frequency shift in hertz (CH-13, MR-44).
+    pub frequency_shift_hz: f64,
 }
 
 impl ChannelModel {
@@ -391,7 +402,7 @@ mod tests {
         phase.set(3_000, std::f64::consts::FRAC_PI_2);
         let ratio = Rational::new(1_000, 1).unwrap();
         let segment = Segment { origin: 0, ratio, start: 0, len: 4, repeat: false, channels: 1, channel_numbers: vec![0], samples: [1.0f32, 0.0].repeat(4).into(), end: None };
-        let model = ChannelModel { gain_db, frequency_hz, phase, phase_behavior: "deterministic".to_owned(), path_delay_samples: 2, clock: None };
+        let model = ChannelModel { gain_db, frequency_hz, phase, phase_behavior: "deterministic".to_owned(), path_delay_samples: 2, frequency_shift_hz: 0.0, clock: None };
         let shared = TxShared::new(TxPlan { segments: BTreeMap::from([((0, None, 0, 0), segment)]), channel_models: vec![model] });
         // Antenna instant 4 900 (sample 4): the radiated sample is 2, at tick 2 000, before the change at 3 000.
         let before = shared.radiated(0, RootInstant::tick(4_900)).unwrap();
@@ -413,7 +424,15 @@ mod tests {
     }
 
     fn model(delay: i64) -> ChannelModel {
-        ChannelModel { gain_db: Timeline::new(0.0), frequency_hz: Timeline::new(100.0), phase: Timeline::new(0.0), phase_behavior: "deterministic".to_owned(), path_delay_samples: delay, clock: None }
+        ChannelModel {
+            gain_db: Timeline::new(0.0),
+            frequency_hz: Timeline::new(100.0),
+            phase: Timeline::new(0.0),
+            phase_behavior: "deterministic".to_owned(),
+            path_delay_samples: delay,
+            frequency_shift_hz: 0.0,
+            clock: None,
+        }
     }
 
     fn plan_of(segments: Vec<(SegmentKey, Segment)>, delays: &[i64]) -> TxPlan {
@@ -466,6 +485,7 @@ mod tests {
                     phase: m.phase.clone(),
                     phase_behavior: m.phase_behavior.clone(),
                     path_delay_samples: m.path_delay_samples,
+                    frequency_shift_hz: m.frequency_shift_hz,
                     clock: m.clock,
                 })
                 .collect(),
@@ -675,7 +695,7 @@ mod tests {
     /// the delay off; a floor without it retires the marker while three of its samples are unread.
     #[test]
     fn i144_u4_a_receiver_with_a_path_delay_still_hears_the_marker_it_has_not_read() {
-        use ezsdr_sim::channel::{ChannelSpec, Coupling};
+        use ezsdr_sim::channel::{ChannelSpec, Coupling, RxGrid};
         let one = ratio(1_000, 1);
         let spec = ChannelSpec {
             couplings: vec![Coupling {
@@ -685,11 +705,13 @@ mod tests {
                 rx_channel: 0,
                 gain_db: 0.0,
                 delay_ns: 0,
+                phase_deg: 0.0,
             }],
             noise_dbfs: BTreeMap::new(),
         };
         let medium = ezsdr_sim::channel::Medium::new();
         let plan = TxShared::new(plan_of(vec![((0, None, 0, 1_982), segment(0, one, 1_982, 16, false, &[0], None))], &[0]));
+        plan.plan().channel_models[0].clock = Some((0, one));
         let run = ezsdr_kernel::id::RunId::from_string("u4".to_owned());
         let (t, r) = (ezsdr_kernel::spec::Ident::parse("t").unwrap(), ezsdr_kernel::spec::Ident::parse("r").unwrap());
         medium.join(&run, &t, &spec, 0, 1_000_000_000, plan.clone()).unwrap();
@@ -699,7 +721,7 @@ mod tests {
         let mut counts = Vec::new();
         for block in 0..3i64 {
             for s in block * 2_000..(block + 1) * 2_000 {
-                let (re, im) = medium.field(&r, 0, 100.0, RootInstant::of_sample(0, one, s - delay));
+                let (re, im) = medium.field(&r, 0, 100.0, RxGrid { period: one, delay_samples: 5 }, RootInstant::of_sample(0, one, s - delay));
                 if re != 0.0 || im != 0.0 {
                     heard.push((s, re));
                 }

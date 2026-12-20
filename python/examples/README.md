@@ -36,6 +36,11 @@ dB. With `EZSDR_PROFILE` set the same receiver code measures the X310 loopback a
 transmit gain of 100 dB (no profile accepts it): the UBX allows 0 to 31.5 dB, and the Mock refuses the request at `connect` with
 `RM-8: 100 is outside 0..31.5`, as the X310 does. Saves `simulation_then_hardware.png` (Mock only).
 
+**`cfo_estimate.py`: carrier frequency offset.** Transmits a constant at 1 GHz and tunes the receiver `delta` below it (5 offsets from -250 kHz to +250 kHz, inside the
+receiver's passband), restarting the receive stream on each (`sdr.rx.stop()`, `sdr.rx.start(frequency=...)`). The estimate is the phase of the lag-1 autocorrelation, after the
+24-sample settling head of each start (KL-47); the table prints the offset asked for, the one the Session accepted (tx minus rx frequency as the Session holds them, not a device read-back), the estimate and the error. On the Mock
+(`env/cfo_estimate.json`: a delay of 2.345 us, receive noise of -46 dBFS) the error is under a few Hz. Not yet run on the X310, so the estimate against the accepted difference there is unmeasured. Saves `cfo_estimate.png`.
+
 **`gaps.py`: captures that stay honest.** Provokes a gap in the receive stream: on the Mock an `rx_overflow` written into `sim.faults`
 250 ms after T0 (`env/gaps.json`), on a USRP a capture of one second at `EZSDR_RATE` (default 100 MS/s; raise it if no overrun comes). The capture is booked 0.2 s ahead, so that its request is at the recorder before its first sample. `capture` raises
 `CaptureGap` before reading a byte, `sdr.pieces(e.artifact)` returns the runs without a gap, and the example prints each piece's start

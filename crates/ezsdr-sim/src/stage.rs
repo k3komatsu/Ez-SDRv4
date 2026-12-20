@@ -146,9 +146,8 @@ struct GainTableStage {
 impl Stage for GainTableStage {
     fn begin(&mut self, begin: &Begin) {
         let ((db, deg), _) = radios::lookup(&self.table, begin.frequency_hz, begin.gain_db);
-        let amplitude = 10f64.powf(db / 20.0);
-        let angle = deg * std::f64::consts::PI / 180.0;
-        self.factor = Iq { re: amplitude * angle.cos(), im: amplitude * angle.sin() };
+        let (re, im) = radios::complex_gain(db, deg);
+        self.factor = Iq { re, im };
     }
 
     fn process(&mut self, samples: &mut [Iq]) {

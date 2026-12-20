@@ -104,6 +104,14 @@
       "additionalProperties": false,
       "description": "One receive channel's delay and stage chain (CH-13).",
       "properties": {
+        "frequency_shift_hz": {
+          "default": 0.0,
+          "description": "The frequency offset of this channel's carrier in hertz, in `-1e11..=1e11` (CH-13).",
+          "format": "double",
+          "maximum": 100000000000.0,
+          "minimum": -100000000000.0,
+          "type": "number"
+        },
         "rx_delay_samples": {
           "$ref": "#/$defs/Delays",
           "description": "Measured receive delay in samples per canonical rate in Hz (CH-13)."
@@ -171,6 +179,14 @@
       "additionalProperties": false,
       "description": "One transmit channel's delays and stage chain (CH-13).",
       "properties": {
+        "frequency_shift_hz": {
+          "default": 0.0,
+          "description": "The frequency offset of this channel's carrier in hertz, in `-1e11..=1e11` (CH-13).",
+          "format": "double",
+          "maximum": 100000000000.0,
+          "minimum": -100000000000.0,
+          "type": "number"
+        },
         "loop_delay_samples": {
           "$ref": "#/$defs/Delays",
           "description": "Measured loop-back delay in samples per canonical rate in Hz (CH-13)."

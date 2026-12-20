@@ -34,7 +34,7 @@ use ezsdr_radio::staging::{
 };
 use ezsdr_radio::timeline::{self, Item, Kind, Line, Segment, StreamKey};
 use ezsdr_radio::{Addressed, channels, x3xx};
-use ezsdr_sim::channel::{Medium, RootInstant};
+use ezsdr_sim::channel::{Medium, RootInstant, RxGrid, Transmitter, TxGrid};
 use ezsdr_sim::radios::{self, Source};
 use ezsdr_sim::stage::{StageImpl, Why};
 use ezsdr_sim::{FaultEntry, FaultKind, SimRng};
@@ -742,6 +742,13 @@ impl MockRadio {
         self
     }
 
+    /// A transmit channel's grid (CH-8); a test hook, on no contract.
+    #[doc(hidden)]
+    pub fn tx_grid(&self, channel: u16) -> Option<TxGrid> {
+        let plan = self.tx.iter().find_map(|stream| stream.plan.clone())?;
+        plan.grid(channel)
+    }
+
     /// What the transmit side still holds (#144); a test hook, on no contract.
     #[doc(hidden)]
     pub fn retained(&self) -> Retained {
@@ -972,12 +979,14 @@ impl MockRadio {
             let mut out = vec![(0, 0); samples];
             'channels: for (position, logical) in channel_set.iter().enumerate() {
                 let model = &mode.rx_channels[logical as usize];
+                let receive = RxGrid { period: ratio, delay_samples: u64::try_from(model.path_delay_samples).expect("MR-44: an applied path delay is not negative") };
                 // Loop 1: the field, the receive gain and the LO phase, then the stages (MR-35, MR-44); the head's samples go through the stages too.
                 let mut signal = Vec::with_capacity(length);
                 for sample in first..stop {
                     let stamp = RootInstant::of_sample(origin, ratio, sample);
                     let antenna = RootInstant::of_sample(origin, ratio, sample.saturating_sub(model.path_delay_samples));
-                    let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, model.frequency_hz.at(stamp), antenna);
+                    let f_r = model.frequency_hz.at(stamp) + model.frequency_shift_hz;
+                    let (fr, fi) = mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna);
                     let amplitude = 10f64.powf(model.gain_db.at(stamp) / 20.0);
                     let (sin, cos) = model.phase.at(stamp).sin_cos();
                     let (re, im) = (amplitude * (fr * cos + fi * sin), amplitude * (fi * cos - fr * sin));
@@ -3324,6 +3333,7 @@ impl Provider for MockRadio {
                             phase: channel::Timeline::new(rx_phase[number]),
                             phase_behavior: behavior.to_owned(),
                             path_delay_samples: applied,
+                            frequency_shift_hz: radio_spec.and_then(|radio| radio.rx.get(&(number as u16))).map_or(0.0, |channel| channel.frequency_shift_hz),
                         }
                     })
                     .collect::<Vec<_>>();
@@ -3340,6 +3350,7 @@ impl Provider for MockRadio {
                             phase_behavior: behavior.to_owned(),
                             path_delay_samples: applied,
                             clock: None,
+                            frequency_shift_hz: radio_spec.and_then(|radio| radio.tx.get(&(number as u16))).map_or(0.0, |channel| channel.frequency_shift_hz),
                         }
                     })
                     .collect::<Vec<_>>();
@@ -3415,7 +3426,7 @@ impl Provider for MockRadio {
         // or after the arm instant (VE-4), and its line is booked.
         for k in 0..self.tx.len() {
             let stream = Self::tx_key(k);
-            let (_, rate) = self.stream_set(Direction::Tx, k, &self.config);
+            let (channels, rate) = self.stream_set(Direction::Tx, k, &self.config);
             let ratio = self.ratio(rate)?;
             let origin = timeline::lattice(now, ratio).map_err(|error| self.reject(format!("MR-9: {error}")))?;
             let line = self.line(Direction::Tx, k, origin, &self.config)?;
@@ -3423,6 +3434,12 @@ impl Provider for MockRadio {
             if let Some(handle) = self.tx[k].clock.clone() {
                 let domain = clocks.register_sample_clock(&handle, origin).map_err(|error| self.reject(format!("MR-9: {error}")))?;
                 self.tx[k].registered = Some(TxClock { handle, domain, origin, by, ended: false, row: None });
+            }
+            if let Some(plan) = self.tx[k].plan.clone() {
+                let mut plan = plan.plan();
+                for channel in channels.iter() {
+                    plan.channel_models[channel as usize].clock = Some((origin, ratio));
+                }
             }
             let current = self.tx[k].registered.is_some();
             self.lines.insert(stream, line);

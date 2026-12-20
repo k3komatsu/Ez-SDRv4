@@ -22,8 +22,8 @@ pub const MAX_DOCUMENT_BYTES: usize = 1 << 20;
 const MAX_DELAY_SAMPLES: i64 = 65_535;
 
 const RADIO_FIELDS: &[&str] = &["chain", "tx", "rx"];
-const TX_CHANNEL_FIELDS: &[&str] = &["loop_delay_samples", "tx_delay_samples", "stages"];
-const RX_CHANNEL_FIELDS: &[&str] = &["rx_delay_samples", "stages"];
+const TX_CHANNEL_FIELDS: &[&str] = &["loop_delay_samples", "tx_delay_samples", "frequency_shift_hz", "stages"];
+const RX_CHANNEL_FIELDS: &[&str] = &["rx_delay_samples", "frequency_shift_hz", "stages"];
 const GAIN_TABLE_FIELDS: &[&str] = &["model", "lookup", "source", "points"];
 const GAIN_POINT_FIELDS: &[&str] = &["frequency_hz", "gain_db", "db", "deg"];
 
@@ -104,6 +104,10 @@ pub struct TxChannel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Delays")]
     pub tx_delay_samples: Option<Delays>,
+    /// The frequency offset of this channel's carrier in hertz, in `-1e11..=1e11` (CH-13).
+    #[serde(default)]
+    #[schemars(range(min = -1e11, max = 1e11))]
+    pub frequency_shift_hz: f64,
     /// Stages applied to each burst in order (CH-13).
     #[serde(default)]
     pub stages: Vec<StageSpec>,
@@ -117,6 +121,10 @@ pub struct RxChannel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Delays")]
     pub rx_delay_samples: Option<Delays>,
+    /// The frequency offset of this channel's carrier in hertz, in `-1e11..=1e11` (CH-13).
+    #[serde(default)]
+    #[schemars(range(min = -1e11, max = 1e11))]
+    pub frequency_shift_hz: f64,
     /// Stages applied in order (CH-13).
     #[serde(default)]
     pub stages: Vec<StageSpec>,
@@ -389,6 +397,7 @@ fn parse_tx_channel(path: &str, value: &JsonValue, table: &[StageImpl]) -> Resul
         match key.as_str() {
             "loop_delay_samples" => channel.loop_delay_samples = Some(parse_delays(&format!("{path}.loop_delay_samples"), field)?),
             "tx_delay_samples" => channel.tx_delay_samples = Some(parse_delays(&format!("{path}.tx_delay_samples"), field)?),
+            "frequency_shift_hz" => channel.frequency_shift_hz = parse_frequency_shift(path, "frequency_shift_hz", field)?,
             "stages" => channel.stages = parse_stages(&format!("{path}.stages"), field, table)?,
             _ => return Err(unknown_field(path, key, TX_CHANNEL_FIELDS)),
         }
@@ -407,6 +416,7 @@ fn parse_rx_channel(path: &str, value: &JsonValue, table: &[StageImpl]) -> Resul
     for (key, field) in object {
         match key.as_str() {
             "rx_delay_samples" => channel.rx_delay_samples = Some(parse_delays(&format!("{path}.rx_delay_samples"), field)?),
+            "frequency_shift_hz" => channel.frequency_shift_hz = parse_frequency_shift(path, "frequency_shift_hz", field)?,
             "stages" => channel.stages = parse_stages(&format!("{path}.stages"), field, table)?,
             _ => return Err(unknown_field(path, key, RX_CHANNEL_FIELDS)),
         }
@@ -554,6 +564,11 @@ fn parse_db(path: &str, field: &str, value: &JsonValue) -> Result<f64, String> {
     Ok(x)
 }
 
+fn parse_frequency_shift(path: &str, field: &str, value: &JsonValue) -> Result<f64, String> {
+    let x = parse_number(path, field, value)?;
+    if (-1e11..=1e11).contains(&x) { Ok(x) } else { Err(format!("CH-13: {path}.{field}: {x} is not in -1e11 ..= 1e11")) }
+}
+
 /// `-0.0` and `0.0` are one value in a table's keys.
 fn key(x: f64) -> f64 {
     x + 0.0
@@ -656,7 +671,14 @@ fn interpolate(v0: f64, v1: f64, t: f64) -> f64 {
     v0 + t * (v1 - v0)
 }
 
-fn fold_deg(v: f64) -> f64 {
+/// The complex gain of `db` decibels of amplitude and `deg` degrees, one formula for a coupling (CH-4) and a `gain_table` stage (CH-13).
+pub(crate) fn complex_gain(db: f64, deg: f64) -> (f64, f64) {
+    let amplitude = 10f64.powf(db / 20.0);
+    let angle = deg * std::f64::consts::PI / 180.0;
+    (amplitude * angle.cos(), amplitude * angle.sin())
+}
+
+pub(crate) fn fold_deg(v: f64) -> f64 {
     (v + 180.0).rem_euclid(360.0) - 180.0
 }
 

@@ -91,6 +91,16 @@ class Examples(unittest.TestCase):
         self.assertTrue(reason.startswith("HD-11: cancelled by action"), reason)
         self.assertEqual(example("gated_frames"), r, "a rerun is the same")
 
+    def test_cfo_estimate_finds_the_tuned_offset(self) -> None:
+        r = example("cfo_estimate")
+        rows = r["rows"]
+        self.assertGreaterEqual(len(rows), 2)
+        self.assertTrue(any(row["applied_hz"] > 0 for row in rows) and any(row["applied_hz"] < 0 for row in rows), "both signs were applied")
+        # 100 Hz is far above a lag-1 estimate's spread at N = 10 000 and 40 dB (well under 1 Hz), yet far below the smallest offset (1 kHz).
+        for row in rows:
+            self.assertLessEqual(abs(row["applied_hz"] - row["set_hz"]), 1, row)
+            self.assertLessEqual(abs(row["estimate_hz"] - row["applied_hz"]), 100, row)
+
     def test_a_gap_is_reported_with_its_pieces(self) -> None:
         r = example("gaps")
         self.assertTrue(r["gap"], "CaptureGap was raised")

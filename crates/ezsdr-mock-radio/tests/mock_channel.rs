@@ -13,7 +13,7 @@ use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, AttachedPort, Endpoint, ModuleError, ModuleRef, Pacing, PrepareContext, ProfileRef, Provider, Requested, RfFidelity, Role, UpdateClass, Version,
 };
-use ezsdr_kernel::plan::Fragment;
+use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::policy::{EventKindRegistry, Policy};
 use ezsdr_kernel::spec::{Constraint, Ident, Key, Namespace, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockRef, BurstEnd, BurstRecord, DataLink, DropCarry, LatePolicy, PublishOutcome};
@@ -168,6 +168,7 @@ impl World {
 struct Radio {
     mock: MockRadio,
     id: String,
+    report: PrepareReport,
     events: Arc<EventCollector>,
     actions: Arc<Queue>,
     link: Arc<Sink>,
@@ -268,8 +269,8 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
     let requested = Requested { resource: rid(&id), constraints: constraints.into_iter().collect() };
     let fragment =
         Fragment { id: Ident::parse(options.fragment).unwrap(), instance: module_ref(), role: Role::Provider, content: json!({ "selector": {}, "requested": requested }), after: Vec::new() };
-    mock.prepare(&fragment, ctx)?;
-    Ok(Radio { mock, id, events, actions, link, link16, _link1: link1 })
+    let report = mock.prepare(&fragment, ctx)?;
+    Ok(Radio { mock, id, report, events, actions, link, link16, _link1: link1 })
 }
 
 impl Radio {
@@ -485,7 +486,14 @@ fn mr_32_a_loopback_receives_what_it_transmits() {
         { "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 },
         { "tx": "radio", "tx_channel": 1, "rx": "radio", "rx_channel": 0, "gain_db": 20.0 }
     ] } }));
-    let mut radio = prepare(&world, Options::default()).unwrap();
+    // Transmit channel 1 is in its own stream s1, which has a grid from `arm` but no burst: the burst on s0 lacks channel 1, and channel 1 must stay silent.
+    let constraints = [
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.tx.c1.stream", eq(Scalar::from(1))),
+        ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+        ("radio.tx.s1.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+    ];
+    let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
     radio.mock.arm().unwrap();
     radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
     let samples = ramp(3_000);
@@ -925,7 +933,7 @@ fn mr_33_gain_scales_the_samples() {
 
 #[test]
 fn mr_33_a_receiver_hears_only_its_own_frequency() {
-    // CH-4's gate is exact equality of the two frequencies asked at the start.
+    // CH-4's gate is the overlap of the two bands: at 1 MS/s a 1 GHz difference leaves none.
     for (tx, rx, heard) in [(2.0e9, 2.0e9, true), (2.0e9, 1.0e9, false)] {
         let world = World::new(loopback(None));
         let constraints =

@@ -228,6 +228,11 @@ fn ch_13_schema_pins_key_patterns_and_db_ranges() {
         assert_eq!(point[field]["minimum"].as_f64(), Some(-400.0), "{field} minimum");
         assert_eq!(point[field]["maximum"].as_f64(), Some(400.0), "{field} maximum");
     }
+    for channel in ["TxChannel", "RxChannel"] {
+        let shift = &schema["$defs"][channel]["properties"]["frequency_shift_hz"];
+        assert_eq!(shift["minimum"].as_f64(), Some(-1e11), "{channel} frequency_shift_hz minimum");
+        assert_eq!(shift["maximum"].as_f64(), Some(1e11), "{channel} frequency_shift_hz maximum");
+    }
 }
 
 #[test]
@@ -243,6 +248,36 @@ fn ch_13_gain_table_new_refuses_an_invalid_grid() {
     assert!(GainTable::new(Lookup::Linear, None, vec![point(0.0, 0.0, 400.5, 0.0)]).is_err());
     assert!(GainTable::new(Lookup::Linear, None, vec![point(0.0, 0.0, 0.0, 0.0), point(10.0, 0.0, -400.5, 0.0)]).is_err());
     assert!(GainTable::new(Lookup::Linear, None, vec![point(0.0, -400.0, 0.0, 0.0), point(0.0, 400.0, 400.0, 0.0)]).is_ok());
+}
+
+#[test]
+fn ch_13_reader_reads_and_bounds_frequency_shift_hz() {
+    let spec = read_doc(json!({
+        "radio": {
+            "tx": { "0": { "frequency_shift_hz": 1e11 } },
+            "rx": { "1": { "frequency_shift_hz": -1e11 } }
+        }
+    }))
+    .unwrap()
+    .unwrap();
+    assert_eq!(spec.radios[&id("radio")].tx[&0].frequency_shift_hz, 1e11);
+    assert_eq!(spec.radios[&id("radio")].rx[&1].frequency_shift_hz, -1e11);
+    let empty = read_doc(json!({ "radio": { "tx": { "0": {} }, "rx": { "0": {} } } })).unwrap().unwrap();
+    assert_eq!(empty.radios[&id("radio")].tx[&0].frequency_shift_hz, 0.0);
+    assert_eq!(empty.radios[&id("radio")].rx[&0].frequency_shift_hz, 0.0);
+    let integer = read_doc(json!({ "radio": { "tx": { "0": { "frequency_shift_hz": 100_000_000_000u64 } } } })).unwrap().unwrap();
+    assert_eq!(integer.radios[&id("radio")].tx[&0].frequency_shift_hz, 1e11);
+    let up = f64::from_bits(1e11_f64.to_bits() + 1);
+    let error = read_doc(json!({ "radio": { "tx": { "0": { "frequency_shift_hz": up } } } })).unwrap_err();
+    assert_eq!(error, "CH-13: sim.radios.radio.tx.0.frequency_shift_hz: 100000000000.00002 is not in -1e11 ..= 1e11");
+    let error = read_doc(json!({ "radio": { "rx": { "1": { "frequency_shift_hz": -up } } } })).unwrap_err();
+    assert_eq!(error, "CH-13: sim.radios.radio.rx.1.frequency_shift_hz: -100000000000.00002 is not in -1e11 ..= 1e11");
+    let error = read_doc(json!({ "radio": { "tx": { "0": { "frequency_shift_hz": 2e11 } } } })).unwrap_err();
+    assert_eq!(error, "CH-13: sim.radios.radio.tx.0.frequency_shift_hz: 200000000000 is not in -1e11 ..= 1e11");
+    for bad in [json!(f64::NAN), json!("1e3")] {
+        let error = read_doc(json!({ "radio": { "tx": { "0": { "frequency_shift_hz": bad } } } })).unwrap_err();
+        assert_eq!(error, "CH-13: sim.radios.radio.tx.0.frequency_shift_hz: must be a number", "for {bad}");
+    }
 }
 
 #[test]
@@ -276,9 +311,12 @@ fn ch_13_reader_refuses() {
         (json!({"radio": {"frontend": {}}}), unknown("sim.radios.radio", "frontend", "one of `chain`, `tx`, `rx`")),
         (json!({"radio": {"reference_ppm": 1.0}}), unknown("sim.radios.radio", "reference_ppm", "one of `chain`, `tx`, `rx`")),
         (json!({"radio": {"time_offset_ns": 1}}), unknown("sim.radios.radio", "time_offset_ns", "one of `chain`, `tx`, `rx`")),
-        (json!({"radio": {"tx": {"0": {"frequency_shift_hz": 0.0}}}}), unknown("sim.radios.radio.tx.0", "frequency_shift_hz", "one of `loop_delay_samples`, `tx_delay_samples`, `stages`")),
-        (json!({"radio": {"rx": {"0": {"carrier": 0.0}}}}), unknown("sim.radios.radio.rx.0", "carrier", "`rx_delay_samples` or `stages`")),
-        (json!({"radio": {"rx": {"0": {"loop_delay_samples": {}}}}}), unknown("sim.radios.radio.rx.0", "loop_delay_samples", "`rx_delay_samples` or `stages`")),
+        (
+            json!({"radio": {"tx": {"0": {"frequency_offset_hz": 0.0}}}}),
+            unknown("sim.radios.radio.tx.0", "frequency_offset_hz", "one of `loop_delay_samples`, `tx_delay_samples`, `frequency_shift_hz`, `stages`"),
+        ),
+        (json!({"radio": {"rx": {"0": {"carrier": 0.0}}}}), unknown("sim.radios.radio.rx.0", "carrier", "one of `rx_delay_samples`, `frequency_shift_hz`, `stages`")),
+        (json!({"radio": {"rx": {"0": {"loop_delay_samples": {}}}}}), unknown("sim.radios.radio.rx.0", "loop_delay_samples", "one of `rx_delay_samples`, `frequency_shift_hz`, `stages`")),
         (json!({"radio": {"tx": {"x": {}}}}), channel_err("x")),
         (json!({"radio": {"tx": {"01": {}}}}), channel_err("01")),
         (json!({"radio": {"tx": {"-1": {}}}}), channel_err("-1")),
@@ -404,6 +442,12 @@ fn ch_13_check() {
         assert_eq!(violation.key, None);
         assert_eq!(violation.requested, None);
     }
+
+    let out_of_range = json!({"a": {"tx": {"0": {"frequency_shift_hz": 2e11}}}});
+    let violations = check.check(&out_of_range, &effective, &empty, CheckStage::Validate);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].reason, "CH-13: sim.radios.a.tx.0.frequency_shift_hz: 200000000000 is not in -1e11 ..= 1e11");
+    assert_eq!(violations[0].check, namespace("sim.radios"));
 
     let malformed = json!({"a": {"frontend": {}}});
     let expected_reason = radios::read(&env(malformed.clone()), &stage::builtin()).unwrap_err();

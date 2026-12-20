@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::SimRng;
+use crate::radios;
 
 /// The environment section carrying the SimulationChannel (CH-1).
 pub const CHANNEL_SECTION: &str = "sim.channel";
@@ -52,6 +53,10 @@ pub struct Coupling {
     /// The path's delay in nanoseconds, in `0..=2^62` (CH-1, CH-4).
     #[serde(default)]
     pub delay_ns: u64,
+    /// The path's carrier phase in degrees, in `−360..=360` (CH-1, CH-4).
+    #[serde(default)]
+    #[schemars(range(min = -360.0, max = 360.0))]
+    pub phase_deg: f64,
 }
 
 static CHANNEL_NAMESPACE: OnceLock<Namespace> = OnceLock::new();
@@ -61,8 +66,9 @@ fn channel_namespace() -> &'static Namespace {
 }
 
 /// Reads `sim.channel`: `None` when the section is absent, an error when it is not a
-/// [`ChannelSpec`] of JSON objects, when a gain is outside `−400..=400` dB, a noise power
-/// outside `−400..=100` dBFS or a delay above 2^62 (CH-1).
+/// [`ChannelSpec`] of JSON objects, when a gain is outside `−400..=400` dB, a phase is
+/// outside `−360..=360` degrees, a noise power outside `−400..=100` dBFS or a delay above
+/// 2^62 (CH-1).
 pub fn read(environment: &BTreeMap<Namespace, serde_json::Value>) -> Result<Option<ChannelSpec>, String> {
     let Some(value) = environment.get(channel_namespace()) else {
         return Ok(None);
@@ -75,6 +81,9 @@ pub fn read(environment: &BTreeMap<Namespace, serde_json::Value>) -> Result<Opti
     let spec: ChannelSpec = serde_json::from_value(value.clone()).map_err(|error| format!("CH-1: {error}"))?;
     if let Some(coupling) = spec.couplings.iter().find(|c| !(-400.0..=400.0).contains(&c.gain_db)) {
         return Err(format!("CH-1: the gain of {} -> {} is outside -400..=400 dB", coupling.tx, coupling.rx));
+    }
+    if let Some((i, c)) = spec.couplings.iter().enumerate().find(|(_, c)| !(-360.0..=360.0).contains(&c.phase_deg)) {
+        return Err(format!("CH-1: sim.channel.couplings[{i}].phase_deg: {} is not in -360 ..= 360", c.phase_deg));
     }
     if let Some(coupling) = spec.couplings.iter().find(|c| c.delay_ns > MAX_DELAY_NS) {
         return Err(format!("CH-1: delay_ns {} exceeds 2^62", coupling.delay_ns));
@@ -233,11 +242,36 @@ pub enum Floor {
     Never,
 }
 
+/// A transmit channel's grid in true root ticks: point `m` leaves the antenna at
+/// `origin + m·period` and is sample `m − delay_samples` of its stream (CH-8).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TxGrid {
+    /// The instant of point `0` (CH-8).
+    pub origin: RootInstant,
+    /// Root ticks per sample (CH-8).
+    pub period: Rational,
+    /// The applied path delay in samples of the grid, never negative (CH-8, MR-44).
+    pub delay_samples: u64,
+}
+
+/// The grid of the receive channel a field is asked for: its sample `n` holds the
+/// antenna point `n − delay_samples` (CH-4, MR-35).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RxGrid {
+    /// Root ticks per sample (CH-4).
+    pub period: Rational,
+    /// The applied path delay in samples of the grid, never negative (CH-4, MR-35).
+    pub delay_samples: u64,
+}
+
 /// What a simulated radio exposes to the medium for its transmit side (CH-8).
 pub trait Transmitter: Send + Sync {
     /// The sample `channel` radiates at `at`, held from its own instant until the next
     /// one (a zero-order hold), or `None` when nothing is radiated then (CH-8).
     fn radiated(&self, channel: u16, at: RootInstant) -> Option<Radiated>;
+
+    /// Channel `channel`'s grid: `Some` from `arm` for the rest of the Run for a channel of a transmit stream, `None` for a channel in no stream (CH-8).
+    fn grid(&self, channel: u16) -> Option<TxGrid>;
 }
 
 struct Path {
@@ -245,9 +279,11 @@ struct Path {
     tx_channel: u16,
     rx: Ident,
     rx_channel: u16,
-    amplitude: f64,
+    gain: (f64, f64),
     delay_ticks: i64,
 }
+
+type Source = (Arc<dyn Transmitter>, u16, (f64, f64), i64);
 
 #[derive(Default)]
 struct State {
@@ -298,7 +334,7 @@ impl Medium {
                         tx_channel: coupling.tx_channel,
                         rx: coupling.rx.clone(),
                         rx_channel: coupling.rx_channel,
-                        amplitude: 10f64.powf(coupling.gain_db / 20.0),
+                        gain: radios::complex_gain(coupling.gain_db, radios::fold_deg(coupling.phase_deg)),
                         delay_ticks: i64::try_from(ticks).map_err(|_| "CH-6: a delay overflows the root".to_owned())?,
                     });
                 }
@@ -368,12 +404,14 @@ impl Medium {
     }
 
     /// The field at receive channel `channel` of `rx` at antenna instant `at`, for a
-    /// receiver tuned to `frequency_hz`: the sum over the paths into it of amplitude ×
-    /// the transmitter's radiated sample at `at − delay`, counting a path only when the
-    /// transmitter radiates on `frequency_hz`, plus one draw of the receiver's noise.
-    /// A receiver calls it once per sample, in sample order (CH-4, CH-5, CH-9).
-    pub fn field(&self, rx: &Ident, channel: u16, frequency_hz: f64, at: RootInstant) -> (f64, f64) {
-        let (sources, sigma) = {
+    /// receiver tuned to `frequency_hz`: the sum over the paths into it of the path's
+    /// complex gain times the transmitter's radiated sample at `at − delay`, rotated by
+    /// the carrier offset at the sample's arrival instant and by the carrier phase of the
+    /// path's delay, counting a path only when the two bands overlap, plus one draw of
+    /// the receiver's noise. A receiver calls it once per sample, in sample order
+    /// (CH-4, CH-5, CH-9).
+    pub fn field(&self, rx: &Ident, channel: u16, frequency_hz: f64, grid: RxGrid, at: RootInstant) -> (f64, f64) {
+        let (sources, sigma, root_hz) = {
             let state = lock(&self.state);
             // CH-12: a read below the receiver's promise, or after `Never`, would find samples a transmitter has been told it may drop.
             match state.floors.get(rx) {
@@ -381,22 +419,45 @@ impl Medium {
                 Some(Floor::From(floor)) => debug_assert!(at >= *floor, "CH-12: {rx} read channel {channel} below its released floor ({at:?} < {floor:?})"),
                 _ => {}
             }
-            let sources: Vec<(Arc<dyn Transmitter>, u16, f64, i64)> = state
+            let sources: Vec<Source> = state
                 .paths
                 .iter()
                 .filter(|path| path.rx == *rx && path.rx_channel == channel)
-                .filter_map(|path| state.transmitters.get(&path.tx).map(|tx| (tx.clone(), path.tx_channel, path.amplitude, path.delay_ticks)))
+                .filter_map(|path| state.transmitters.get(&path.tx).map(|tx| (tx.clone(), path.tx_channel, path.gain, path.delay_ticks)))
                 .collect();
             let sigma = state.spec.as_ref().and_then(|spec| spec.noise_dbfs.get(rx)).map(|dbfs| (10f64.powf(dbfs / 10.0) / 2.0).sqrt());
-            (sources, sigma)
+            let root_hz = state.root_rate_hz;
+            (sources, sigma, root_hz)
         };
         let (mut re, mut im) = (0.0, 0.0);
-        for (tx, tx_channel, amplitude, delay) in sources {
-            if let Some(sample) = tx.radiated(tx_channel, at.minus_ticks(delay)) {
-                if sample.frequency_hz == frequency_hz {
-                    re += amplitude * sample.re;
-                    im += amplitude * sample.im;
-                }
+        let rx_rate = rate(root_hz, grid.period);
+        for (tx, tx_channel, gain, delay) in sources {
+            let Some(tx_grid) = tx.grid(tx_channel) else {
+                continue;
+            };
+            let Some(x) = checked_minus_ticks(at, delay) else {
+                debug_assert!(false, "CH-4: {at:?} less a delay of {delay} ticks does not fit i128");
+                continue;
+            };
+            let Some(sample) = tx.radiated(tx_channel, x) else {
+                continue;
+            };
+            let f = sample.frequency_hz;
+            if (f - frequency_hz).abs() < 0.5 * (rate(root_hz, tx_grid.period) + rx_rate) {
+                // CH-4: a point or an arrival instant that does not fit `i128` after reduction is a contract violation (CH-8 bounds a grid), not a quiet path.
+                let Some(m) = point_at_or_before(x, tx_grid.origin, tx_grid.period) else {
+                    debug_assert!(false, "CH-4: the point at or before {x:?} on grid {tx_grid:?} does not fit i128");
+                    continue;
+                };
+                let Some(t_n) = arrival_instant(m, tx_grid.origin, tx_grid.period, delay) else {
+                    debug_assert!(false, "CH-4: the arrival of point {m} on grid {tx_grid:?} does not fit i128");
+                    continue;
+                };
+                let psi = cycles(f, frequency_hz, t_n, delay, root_hz);
+                let (sin, cos) = (std::f64::consts::TAU * psi).sin_cos();
+                let y = (sample.re * cos - sample.im * sin, sample.re * sin + sample.im * cos);
+                re += gain.0 * y.0 - gain.1 * y.1;
+                im += gain.0 * y.1 + gain.1 * y.0;
             }
         }
         if let Some(sigma) = sigma {
@@ -409,6 +470,101 @@ impl Medium {
         }
         (re, im)
     }
+}
+
+/// The sample rate in hertz of a grid with `period` root ticks per sample at `root_hz`.
+fn rate(root_hz: u64, period: Rational) -> f64 {
+    root_hz as f64 * period.den() as f64 / period.num() as f64
+}
+
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// `t` in lowest terms (the value is unchanged, CH-3).
+fn reduced(t: RootInstant) -> RootInstant {
+    let g = gcd(t.num.unsigned_abs(), t.den as u128) as i128;
+    RootInstant { num: t.num / g, den: t.den / g }
+}
+
+/// `at` less `ticks` root ticks, `None` when the numerator does not fit `i128` (CH-4).
+fn checked_minus_ticks(at: RootInstant, ticks: i64) -> Option<RootInstant> {
+    let at = reduced(at);
+    Some(RootInstant { num: at.num.checked_sub(i128::from(ticks).checked_mul(at.den)?)?, den: at.den })
+}
+
+/// `⌊(x − origin) / period⌋`, exact: the instants are reduced, and the difference over the common denominator and the period are cross-reduced before they are multiplied. `None` when a product still does not fit `i128` (CH-4).
+fn point_at_or_before(x: RootInstant, origin: RootInstant, period: Rational) -> Option<i128> {
+    let (x, origin) = (reduced(x), reduced(origin));
+    let g = gcd(x.den as u128, origin.den as u128) as i128;
+    let (x_den, origin_den) = (x.den / g, origin.den / g);
+    let diff = x.num.checked_mul(origin_den)?.checked_sub(origin.num.checked_mul(x_den)?)?;
+    let (mut a, mut b, mut c, mut d) = (diff, i128::from(period.den()), x.den.checked_mul(origin_den)?, i128::from(period.num()));
+    let g = gcd(a.unsigned_abs(), c as u128) as i128;
+    (a, c) = (a / g, c / g);
+    let g = gcd(a.unsigned_abs(), d as u128) as i128;
+    (a, d) = (a / g, d / g);
+    let g = gcd(b as u128, c as u128) as i128;
+    (b, c) = (b / g, c / g);
+    Some(a.checked_mul(b)?.div_euclid(c.checked_mul(d)?))
+}
+
+/// `origin + m · period + delay` root ticks in lowest terms; `None` when a product does not fit `i128` (CH-4).
+fn arrival_instant(m: i128, origin: RootInstant, period: Rational, delay: i64) -> Option<RootInstant> {
+    let origin = reduced(origin);
+    let g = gcd(m.unsigned_abs(), u128::from(period.den())) as i128;
+    let (m, period_den) = (m / g, i128::from(period.den()) / g);
+    let step = m.checked_mul(i128::from(period.num()))?;
+    let g = gcd(origin.den as u128, period_den as u128) as i128;
+    let den = (origin.den / g).checked_mul(period_den)?;
+    let num = origin.num.checked_mul(period_den / g)?.checked_add(step.checked_mul(origin.den / g)?)?.checked_add(i128::from(delay).checked_mul(den)?)?;
+    Some(reduced(RootInstant { num, den }))
+}
+
+/// The phase `(f − f_r) · t / R − f · d / R` in cycles, in `[0, 1]` (CH-4).
+fn cycles(f: f64, f_r: f64, t: RootInstant, d: i64, root_hz: u64) -> f64 {
+    let (r, rh) = (i128::from(root_hz), root_hz as f64);
+    let (fi, fri) = (f.trunc(), f_r.trunc());
+    let (ff, frf) = (f - fi, f_r - fri);
+    let (fm, frm) = (integer_hz_mod(fi, root_hz), integer_hz_mod(fri, root_hz));
+    let (q, rem) = (t.num.div_euclid(t.den), t.num.rem_euclid(t.den));
+    let whole = (mul_mod(fm - frm, q, r) - mul_mod(fm, i128::from(d), r)).rem_euclid(r);
+    let x = whole as f64 / rh + (fi - fri) * (rem as f64 / t.den as f64) / rh + (ff - frf) * (t.num as f64 / t.den as f64) / rh - ff * d as f64 / rh;
+    x.rem_euclid(1.0)
+}
+
+/// `x mod R` for an integer-valued finite `x`, exact for every `R`: `f64`'s own `%` is exact only while `R` is an `f64` (`R ≤ 2^53`); above that the mantissa is scaled by `2^exponent` modulo `R`.
+fn integer_hz_mod(x: f64, root_hz: u64) -> i128 {
+    if root_hz <= 1 << 53 {
+        return (x % root_hz as f64) as i128;
+    }
+    let (r, bits) = (i128::from(root_hz), x.to_bits());
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mantissa, shift) = if exponent == 0 { (fraction, -1074) } else { (fraction | (1u64 << 52), exponent - 1075) };
+    let magnitude = if shift >= 0 {
+        let (mut power, mut base, mut n) = (1i128, 2i128, shift as u32);
+        while n > 0 {
+            if n & 1 == 1 {
+                power = mul_mod(power, base, r);
+            }
+            base = mul_mod(base, base, r);
+            n >>= 1;
+        }
+        mul_mod(i128::from(mantissa), power, r)
+    } else {
+        // an integer-valued f64 has no set bit below 2^0, so the shift drops only zeros
+        i128::from(mantissa.checked_shr((-shift) as u32).unwrap_or(0)) % r
+    };
+    if bits >> 63 != 0 { -magnitude } else { magnitude }
+}
+
+/// `a·b mod m` in `[0, m)` for `0 < m < 2^64`: both factors are reduced first, so the product fits `u128`.
+fn mul_mod(a: i128, b: i128, m: i128) -> i128 {
+    ((a.rem_euclid(m) as u128 * b.rem_euclid(m) as u128) % m as u128) as i128
 }
 
 /// Two independent standard normal values from two draws of `rng`, by the Box–Muller

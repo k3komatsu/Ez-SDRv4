@@ -16,6 +16,14 @@
           "format": "double",
           "type": "number"
         },
+        "phase_deg": {
+          "default": 0.0,
+          "description": "The path's carrier phase in degrees, in `−360..=360` (CH-1, CH-4).",
+          "format": "double",
+          "maximum": 360.0,
+          "minimum": -360.0,
+          "type": "number"
+        },
         "rx": {
           "$ref": "#/$defs/Ident",
           "description": "The receiving fragment (CH-1)."
