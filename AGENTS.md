@@ -98,9 +98,9 @@ Full operational details, CLI invocations, quotas, and checklists live in [plan/
 4. **Implement** (Sonnet subagent; optional mechanical offload to DeepSeek). Add tests & mutation rows for every added path.
 5. **Sub-step review / self-review:** behaviour-changing sub-steps are reviewed by Opus + Neon in parallel (mechanical sub-steps: Neon alone). Orchestrator commits each clean sub-step locally on `work/<step>` (never pushed) only after the implementer has exited.
 6. **Pre-code-review check:** orchestrator checks brief fidelity, unchanged behaviour, and design intent, and runs the full mutation lists (`remote_mutate.py all`) so broken rows settle before code review.
-7. **Independent step-end code review:** Astra (+ Neon when Gemini window allows), without seeing orchestrator findings. Checks correctness, missed scenarios, maintainability, and UX clarity.
+7. **Independent step-end code review:** Astra alone (trial from 2026-12-21; Neon optional), without seeing orchestrator findings. Checks correctness, missed scenarios, maintainability, and UX clarity.
 8. **Fixes & Gate:**
-   - **Fix re-check:** Neon alone for test / mutation-row / single-branch / text-only fixes; Opus + Neon for concurrency, lock, lifecycle, or design-level fixes.
+   - **Fix re-check:** Neon alone, plus the orchestrator reading the fixed code for concurrency, lock, lifecycle, or design-level fixes (trial from 2026-12-21).
    - **2-FAIL loop cap:** if a sub-step's fix round fails review **twice in a row** with a major in production code or design (especially on the same `mech:`), stop local patching and either decouple the responsibility or return to step 0. If both FAILs are only tests, mutation rows or text, the third fix follows the reviewer's concrete fix, is shown failing at its claimed assert with the mutant applied, and gets one Neon re-check; a further FAIL goes to the owner.
    - Close with `gate.py --mutation all --base <step start>` (re-gate after any code, test, schema, configuration, or tooling change), squash-land on `main` via `land.sh`, and archive durable records (`brief`, final `test-plan` if any, per-finding `dispositions`, `gate.json`).
 
