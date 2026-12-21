@@ -34,7 +34,7 @@ use ezsdr_radio::staging::{
 };
 use ezsdr_radio::timeline::{self, Item, Kind, Line, Segment, StreamKey};
 use ezsdr_radio::{Addressed, channels, x3xx};
-use ezsdr_sim::channel::{Medium, RootInstant, RxGrid, Transmitter, TxGrid};
+use ezsdr_sim::channel::{Interpolation, Medium, Receive, RootInstant, RxGrid, Transmitter, TxGrid};
 use ezsdr_sim::radios::{self, Source};
 use ezsdr_sim::stage::{StageImpl, Why};
 use ezsdr_sim::{FaultEntry, FaultKind, SimRng};
@@ -190,6 +190,8 @@ struct ChannelMode {
     rx_stages: Vec<Vec<RxStage>>,
     /// CH-14: the window of this radio's RF front end, `0` for a radio without one; the receive floor is that many receive samples lower.
     window: u32,
+    /// CH-15, MR-27: the `windows` section is written once, at the first receive publish, when every radio has armed.
+    windows_written: bool,
 }
 
 type MakeFn = fn(&serde_json::Value, ezsdr_sim::stage::StageContext) -> Result<Box<dyn ezsdr_sim::stage::Stage>, String>;
@@ -674,6 +676,7 @@ impl MockRadio {
         sections.insert(section("segments"), serde_json::json!([]));
         sections.insert(section("switches"), serde_json::json!([]));
         sections.insert(section("delays"), serde_json::json!([]));
+        sections.insert(section("windows"), serde_json::json!([]));
         sections.insert(section("limits"), limits_section(record_rows, tx_booked_bytes));
         sections.insert(section("record_bound"), serde_json::json!({ "omitted": {} }));
         let instance = ProviderInstance {
@@ -979,6 +982,24 @@ impl MockRadio {
             };
             let length = len as usize;
             let mut out = vec![(0, 0); samples];
+            if !std::mem::replace(&mut mode.windows_written, true) {
+                let rows: Vec<serde_json::Value> = mode
+                    .medium
+                    .windows(&mode.fragment)
+                    .into_iter()
+                    .map(|row| {
+                        let kernel = match row.kernel {
+                            Interpolation::Full => "full",
+                            Interpolation::Shrunk => "shrunk",
+                            Interpolation::Zoh => "zoh",
+                        };
+                        serde_json::json!({ "coupling": row.coupling, "tx": row.tx.as_str(), "tx_channel": row.tx_channel, "rx_channel": row.rx_channel, "window_ticks": format!("{}/{}", row.window_ticks.num, row.window_ticks.den), "kernel": kernel })
+                    })
+                    .collect();
+                if let Some(serde_json::Value::Array(list)) = self.instance.sections.get_mut(&section("windows")) {
+                    list.extend(rows);
+                }
+            }
             // CH-14: a front end's `radiate` of any radio runs inside this publish, so the mark stands from here until every channel has passed, not only while a stage runs (MR-44, MR-45).
             let front_end = mode.medium.has_front_end();
             if front_end {
@@ -996,6 +1017,8 @@ impl MockRadio {
                     let (fr, fi) = match mode.medium.field(&mode.fragment, logical as u16, f_r, receive, antenna) {
                         Ok((fr, fi)) => (fr, fi),
                         Err(reason) => {
+                            // CH-14, CH-15: a failure of the field marks the receive like a stage's, so a Stop after it does not evaluate the block again (MR-44).
+                            self.user_code_failed = true;
                             failure = Some(ModuleError::rejected(format!("MR-45: {reason}")));
                             break 'channels;
                         }
@@ -2938,6 +2961,8 @@ impl MockRadio {
                 }
                 Ok(BurstStep::Started | BurstStep::Continued) => {}
                 Err(error) => {
+                    // CH-9, INFERRED: a reserved sequence never reaches a refusal, so the cut at `next` (which may lie before the round) is not one a window reads past.
+                    debug_assert!(self.channel.is_none(), "CH-9: a refused block cuts the plan at `next`");
                     self.reject_action_at(None, "tx_burst", &format!("MR-15: {error}"), until)?;
                     self.end_open_segment(k, next);
                     if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) {
@@ -2958,6 +2983,8 @@ impl MockRadio {
                 })
                 .expect("device error payload");
                 self.emit_event(&self.tx[k].path, ezsdr_radio::kinds::TIME_ERROR, Severity::Error, payload, header.first_sample_time)?;
+                // CH-9, INFERRED: as for MR-15 above.
+                debug_assert!(self.channel.is_none(), "CH-9: a device refusal cuts the plan at `next`");
                 self.record_rejected_action("tx_burst", "MR-24: the device rejected an unclosed burst", until);
                 self.end_open_segment(k, next);
                 if let Some(record) = self.tx[k].tracker.as_mut().and_then(BurstTracker::stop) {
@@ -3223,7 +3250,7 @@ fn end_in(record: &BurstRecord, domain: ClockDomainId) -> Option<i64> {
 /// The row lists RM-42 bounds, by section name.
 const LISTS: [&str; 5] = ["bursts", "faults", "rejected", "segments", "switches"];
 
-/// One of a MockRadio instance's ten Manifest sections, `ezsdr.radio.mock.<suffix>`; the
+/// One of a MockRadio instance's eleven Manifest sections, `ezsdr.radio.mock.<suffix>`; the
 /// Kernel files it under the instance's source root (MR-27, RS-39).
 fn section(suffix: &str) -> Namespace {
     Namespace::parse(&format!("ezsdr.radio.mock.{suffix}")).expect("module section")
@@ -3274,6 +3301,7 @@ impl Provider for MockRadio {
         // stream's own node; the stream's rate key serves MR-44's delay lookup.
         let mut rx_rate_keys: Vec<Option<u64>> = vec![None; self.profile.channel_count(Direction::Rx)];
         let mut tx_rate_keys: Vec<Option<u64>> = vec![None; self.profile.channel_count(Direction::Tx)];
+        let mut rx_periods: Vec<Option<Rational>> = vec![None; self.profile.channel_count(Direction::Rx)];
         for k in 0..self.rx.len() {
             let (channels, rate) = self.stream_set(Direction::Rx, k, &config);
             if channels.is_empty() {
@@ -3283,6 +3311,7 @@ impl Provider for MockRadio {
             let key = radios::rate_key(root_rate.checked_div(ratio).map_err(|error| self.reject(format!("MR-7: {error}")))?);
             for number in channels.iter() {
                 rx_rate_keys[number as usize] = Some(key);
+                rx_periods[number as usize] = Some(ratio);
             }
             let node = self.rx[k].node.clone();
             self.rx[k].clock = Some(ctx.clocks.declare_sample_clock(node, root, ratio).map_err(|error| self.reject(format!("MR-7: {error}")))?);
@@ -3419,17 +3448,24 @@ impl Provider for MockRadio {
                 let lo_retune = SimRng::new(seed, &format!("{}/lo/retune", self.selector_id()));
                 // One transmitter covers the instance's logical channels; segment membership
                 // selects the owning stream at each instant (MR-32).
+                // CH-15: each stream-holding receive channel declares the grid its samples sit on, the applied delay included.
+                let declared = rx_channels
+                    .iter()
+                    .zip(&rx_periods)
+                    .map(|(model, period)| period.map(|period| RxGrid { period, delay_samples: u64::try_from(model.path_delay_samples).expect("MR-44: an applied path delay is not negative") }))
+                    .collect();
+                let receive = Receive::Grids(declared);
                 if let Some(joined) = front_end {
-                    medium.join_with_front_end(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), joined).map_err(|error| self.reject(format!("MR-31: {error}")))?;
+                    medium.join_with_front_end(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), joined, receive).map_err(|error| self.reject(format!("MR-31: {error}")))?;
                 } else {
-                    medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone()).map_err(|error| self.reject(format!("MR-31: {error}")))?;
+                    medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), receive).map_err(|error| self.reject(format!("MR-31: {error}")))?;
                 }
                 for stream in &mut self.tx {
                     stream.plan = Some(tx.clone());
                 }
                 self.instance.sections.insert(section("delays"), serde_json::json!(delay_rows));
                 self.add_stat("impairment_outside", outside);
-                Some(ChannelMode { medium, fragment: f.id.clone(), sim_radios, lo_retune, rx_channels, seed, tx_chains, rx_stages, window: lookback.unwrap_or(0) })
+                Some(ChannelMode { medium, fragment: f.id.clone(), sim_radios, lo_retune, rx_channels, seed, tx_chains, rx_stages, window: lookback.unwrap_or(0), windows_written: false })
             }
         };
         if channel_mode.is_some() {
@@ -4004,7 +4040,7 @@ mod view_tests {
     }
 
     /// #144 (MR-35): a receive path delay of five samples. A marker of 16 samples from 1 982 ends three samples before the block boundary at 2 000, and the next block reads from sample
-    /// 1 995 of the transmit clock; a floor without the delay would drop it after the first block. No profile has a receive delay, so the private field is set.
+    /// 1 995 of the transmit clock; a floor without the delay would drop it after the first block. No profile has a receive delay, so `sim.radios` sets it before `prepare`, which declares it to the Medium (CH-15).
     #[test]
     fn i144_l1_a_receive_path_delay_keeps_the_marker_the_next_block_still_reads() {
         let binding = Binding {
@@ -4032,6 +4068,7 @@ mod view_tests {
         ctx.environment = std::sync::Arc::new(BTreeMap::from([
             (Namespace::parse("sim.seed").unwrap(), serde_json::json!(5)),
             (Namespace::parse("sim.channel").unwrap(), serde_json::json!({ "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] })),
+            (Namespace::parse("sim.radios").unwrap(), serde_json::json!({ "radio": { "rx": { "0": { "rx_delay_samples": { "1000000": 5 } } } } })),
         ]));
         ctx.links = vec![AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse("rx0").unwrap(), ezsdr_kernel::module_api::Endpoint::StreamOut(link.clone()))];
         let requested = Requested {
@@ -4044,7 +4081,6 @@ mod view_tests {
         let fragment =
             Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }), after: Vec::new() };
         radio.prepare(&fragment, ctx).unwrap();
-        radio.channel.as_mut().unwrap().rx_channels[0].path_delay_samples = 5;
         radio.arm().unwrap();
         radio.start(Some(TimePoint::new(root, 0))).unwrap();
         let plan = radio.tx[0].plan.clone().expect("channel mode");

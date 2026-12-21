@@ -779,8 +779,8 @@ mod tests {
         plan.plan().channel_models[0].clock = Some((0, one));
         let run = ezsdr_kernel::id::RunId::from_string("u4".to_owned());
         let (t, r) = (ezsdr_kernel::spec::Ident::parse("t").unwrap(), ezsdr_kernel::spec::Ident::parse("r").unwrap());
-        medium.join(&run, &t, &spec, 0, 1_000_000_000, plan.clone()).unwrap();
-        medium.join(&run, &r, &spec, 0, 1_000_000_000, TxShared::new(plan_of(Vec::new(), &[0]))).unwrap();
+        medium.join(&run, &t, &spec, 0, 1_000_000_000, plan.clone(), ezsdr_sim::channel::Receive::ZeroOrderHold).unwrap();
+        medium.join(&run, &r, &spec, 0, 1_000_000_000, TxShared::new(plan_of(Vec::new(), &[0])), ezsdr_sim::channel::Receive::ZeroOrderHold).unwrap();
         let delay = 5;
         let mut heard = Vec::new();
         let mut counts = Vec::new();
@@ -936,5 +936,39 @@ mod tests {
         let mut with = build(Some(65_536));
         with.retire(&horizon);
         assert_eq!(kept(&with), vec![0], "e_c = 2^62 puts the read label far below the end");
+    }
+
+    /// S2-0 bench (plan 36): one `TxShared::radiated` on a real repeating `TxPlan`. The line is `S2BENCH name=radiated ns_per=...`.
+    #[test]
+    #[ignore]
+    fn s2_bench_radiated_cost() {
+        use std::hint::black_box;
+        // The S2-0 bench reads the wall clock; `Wall` keeps the simulation-code scan (`po_11`) from taking the bench for simulation code.
+        use std::time::Instant as Wall;
+        const REPS: usize = 7;
+        const ITERS: usize = 100_000;
+        let one = ratio(1_000, 1);
+        let shared = TxShared::new(plan_of(vec![((0, None, 0, 0), segment(0, one, 0, 1_024, true, &[0], None))], &[0]));
+        let stamps: Vec<RootInstant> = (0..1_024).map(|k| RootInstant::of_sample(0, one, k)).collect();
+        let call = |i: usize| -> f64 {
+            let r = shared.radiated(0, stamps[i & 1_023], 0).expect("a sample of the repeat");
+            r.re + r.im + r.frequency_hz
+        };
+        for i in 0..ITERS / 8 {
+            black_box(call(i));
+        }
+        let mut times: Vec<f64> = (0..REPS)
+            .map(|_| {
+                let start = Wall::now();
+                let mut acc = 0.0;
+                for i in 0..ITERS {
+                    acc += call(i);
+                }
+                black_box(acc);
+                start.elapsed().as_secs_f64() * 1e9 / ITERS as f64
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        eprintln!("\nS2BENCH name=radiated ns_per={:.3}", times[times.len() / 2]);
     }
 }

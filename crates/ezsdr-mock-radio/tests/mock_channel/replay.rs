@@ -1016,7 +1016,8 @@ fn mr_25_f2_the_replay_stop_window_follows_the_rate() {
     for (mhz, period, window) in [(1i64, 1_000i64, 84_752_000i64), (5, 200, 24_950_400), (10, 100, 17_475_200), (50, 20, 11_495_040), (200, 5, 10_373_760)] {
         let rate = [("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(mhz as f64 * 1e6).unwrap()))];
         let s0 = T0 / period;
-        let mut rig = rig_from(10, true, true, &rate, &[], 1_000_000_000, T0, s0);
+        // No channel: this test never reads the receive path, and the loopback of a 200 MS/s transmit over 340 ms costs minutes (KL-19; 3.8 s with the hold, 96 s with the kernel).
+        let mut rig = rig_in(json!({ "sim.seed": 1 }), 10, true, true, &rate, &[], 1_000_000_000, T0, s0);
         let per_ms = mhz * 1_000;
         let wave = tone(&rig, 1_000);
         rig.radio.push(rig.book_with(0, wave, 30 * per_ms, true, LatePolicy::DropAndFlag));
@@ -1324,7 +1325,8 @@ fn mr_42_n1_an_omitted_switch_is_applied_at_a_stop_then_cancelled_by_a_loss() {
 /// `device_lost` at 4.028 s leaves that burst unradiated. s0's switch stays `applied`.
 #[test]
 fn mr_42_a_loss_does_not_settle_another_stream_s_switch_that_shares_a_sample_number() {
-    let environment = json!({ "sim.seed": 1, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] },
+    // No channel: the receive path is not read, and the loopback of a 2 MS/s transmit over a 4 s Run costs a minute (KL-19; 3.7 s with the hold, 66 s with the kernel).
+    let environment = json!({ "sim.seed": 1,
         "sim.faults": [{ "at_ns": 2_028_000_000i64, "fault": "device_lost", "target": "radio" }] });
     let extra = [
         ("radio.tx.c1.stream", eq(Scalar::from(1))),

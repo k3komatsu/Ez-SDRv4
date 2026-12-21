@@ -91,15 +91,27 @@ fn heard(origin: i64, d: u64, k: i64) -> f64 {
     magnitude(wave[j as usize % WAVE])
 }
 
-/// The 16 samples from `from` are what the clock puts there: several samples against their own ticks, so a signal shifted by the head or by one transmit
-/// sample differs.
+/// The first 16 samples from `from` whose window is clear of the ramp's edges are what the clock puts there: several samples against their own ticks, so a
+/// signal shifted by the head or by one transmit sample differs. Since S2 (CH-15) a receive sample is the band-limited sum over the path's window, the
+/// x3xx's 45 transmit samples either side: a linear ramp passes it unchanged (symmetric weights that sum to 1), but a window that holds the ramp's wrap or
+/// its first sample does not, so such a sample is passed over for the next one.
 fn assert_on_time(origin: i64, samples: &[Option<(f32, f32)>], from: usize, d: u64, gain: f64, what: &str) {
     assert!(samples.len() >= from + 16, "{what}: {} samples", samples.len());
-    for (k, sample) in samples.iter().enumerate().skip(from).take(16) {
+    let mut checked = 0;
+    for (k, sample) in samples.iter().enumerate().skip(from) {
+        let j = (origin - TX_AT).div_euclid(5) + d as i64 * k as i64 - 45;
+        if !(45..WAVE as i64 - 45).contains(&j.rem_euclid(WAVE as i64)) {
+            continue;
+        }
         let got = magnitude(sample.expect("a delivered sample"));
         let want = gain * heard(origin, d, k as i64);
         assert!((got - want).abs() < f64::from(super::RX_MAGNITUDE_BOUND), "{what}: sample {k}: magnitude {got}, the clock puts {want} there");
+        checked += 1;
+        if checked == 16 {
+            return;
+        }
     }
+    panic!("{what}: only {checked} samples have a window clear of the ramp's edges");
 }
 
 /// The first `head` samples are exact zero where the source is on the air, the next 16 are on time, and no sample after the head is zero to the segment's
@@ -167,7 +179,9 @@ fn restarted(d: u64, kind: Kind) -> (i64, Vec<Option<(f32, f32)>>, f64) {
     }
     radio.push(start_rx(at));
     step(&world, &mut [&mut radio], t1);
-    step(&world, &mut [&mut radio], t1 + 40_000_000 + 20_000 * 5 * d as i64);
+    // The restarted segment is checked over three blocks and the start of a fourth (8 000 samples after the 17 ms the restart needs, the timed start 40); the interpolation's cost per sample grows with the transmit rate over the receive rate, so no more.
+    let run = if matches!(kind, Kind::Timed) { 40_000_000 } else { 17_000_000 } + 8_000 * 5 * d as i64;
+    step(&world, &mut [&mut radio], t1 + run);
     let got = blocks(&radio, &world);
     let (origin, samples) = latest(&got);
     let first = got.iter().find(|block| block.origin == origin && block.first == 0).expect("the segment's first block");
@@ -177,9 +191,10 @@ fn restarted(d: u64, kind: Kind) -> (i64, Vec<Option<(f32, f32)>>, f64) {
 
 #[test]
 fn s4a_every_receive_restart_begins_with_the_head_of_its_rate() {
-    // (b) an untimed restart at each class (D = 25, 10, 4, 2, 1 and 200: 2, 13, 18, 13, 2 and 24 zeros), (c) a staged receive gain that the next start takes; the timed start is the next test's.
+    // (b) an untimed restart at each class (D = 25, 10, 4, 1 and 200: 2, 13, 18, 2 and 24 zeros; D = 1 is the pass-through case; D = 2 is in the first segment's test), (c) a staged receive gain that the next start takes; the timed start is the next test's.
     // The Mock keeps a stream's rate for the whole Run (KL-7), so a new rate is the Fake's case (UR-33), and a retune of the frequency would silence the loopback.
-    for (d, kind) in [(200, Kind::Restart), (25, Kind::Restart), (10, Kind::Restart), (4, Kind::Restart), (2, Kind::Restart), (1, Kind::Restart), (200, Kind::Retune)] {
+    // D = 2 shares the head class of 10 and costs 65 points a sample at 100 MS/s, so the first segment's test alone has it (KL-19); D = 1 is the same rate as the transmit, a pass-through.
+    for (d, kind) in [(200, Kind::Restart), (25, Kind::Restart), (10, Kind::Restart), (4, Kind::Restart), (1, Kind::Restart), (200, Kind::Retune)] {
         let (origin, samples, gain) = restarted(d, kind);
         assert_head_then_on_time(origin, &samples, 0, d, gain, &format!("{kind:?} D {d}"));
     }

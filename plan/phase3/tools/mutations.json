@@ -192,8 +192,8 @@
  {
   "name": "CH-4 path ignores rx_channel",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": ".filter(|path| path.rx == *rx && path.rx_channel == channel)",
-  "new": ".filter(|path| path.rx == *rx)",
+  "old": ".filter(|(_, path)| path.rx == *rx && path.rx_channel == channel)",
+  "new": ".filter(|(_, path)| path.rx == *rx)",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "",
@@ -487,7 +487,7 @@
   "new": "",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
-  "filter": "",
+  "filter": "mr_31",
   "id": "M56"
  },
  {
@@ -507,7 +507,7 @@
   "new": "                self.emit_late_burst(k, late_by, at.time_point, decided_tx, ezsdr_radio::payloads::TimeErrorOutcome::Drop)?;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
-  "filter": "",
+  "filter": "mr_17",
   "id": "M60"
  },
  {
@@ -527,7 +527,7 @@
    "new": "            let index = (position * (segment.samples.len() / 2 / usize::from(segment.channels)) + n) * 2;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
-  "filter": "",
+  "filter": "mr_32",
   "id": "M62"
  },
  {
@@ -554,8 +554,8 @@
   "id": "M71",
   "name": "MR-31 the medium joins with seed 0",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone())",
-  "new": "medium.join(&ctx.run, &f.id, &spec, 0, root_rate.num(), tx.clone())",
+  "old": "medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), receive)",
+  "new": "medium.join(&ctx.run, &f.id, &spec, 0, root_rate.num(), tx.clone(), receive)",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "mr_31_the_medium_takes_the_run_s_seed"
@@ -584,8 +584,8 @@
   "id": "M75",
   "name": "MR-31 a join refusal lacks the MR-31 prefix",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone()).map_err(|error| self.reject(format!(\"MR-31: {error}\")))?;",
-  "new": "medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone()).map_err(|error| self.reject(format!(\"{error}\")))?;",
+  "old": "medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), receive).map_err(|error| self.reject(format!(\"MR-31: {error}\")))?;",
+  "new": "medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), receive).map_err(|error| self.reject(format!(\"{error}\")))?;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "mr_31_channel_mode"

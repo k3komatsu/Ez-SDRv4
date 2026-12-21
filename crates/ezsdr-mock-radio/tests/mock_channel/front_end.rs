@@ -146,7 +146,7 @@ impl FrontEnd for Half {
     }
 }
 
-fn fe_stages() -> Vec<StageImpl> {
+pub(super) fn fe_stages() -> Vec<StageImpl> {
     vec![
         StageImpl { id: "test.fe".to_owned(), hash: "test.fe 1".to_owned(), make: Make::FrontEnd(make_probe) },
         StageImpl { id: "test.default".to_owned(), hash: "test.default 1".to_owned(), make: Make::FrontEnd(|_, _| Ok(Box::new(Identity))) },
@@ -187,7 +187,7 @@ fn two_streams(tx0_hz: f64, tx1_hz: f64) -> Vec<(&'static str, Constraint)> {
 }
 
 /// The one-channel loopback of `radio` (`tx0 -> rx0`) with a probe front end.
-fn self_loop(tag: &str, extra: Json) -> Json {
+pub(super) fn self_loop(tag: &str, extra: Json) -> Json {
     json!({ "sim.seed": 5, "sim.channel": { "couplings": [coupling("radio", 0, "radio", 0)] }, "sim.radios": { "radio": { "frontend": fe(tag, extra) } } })
 }
 
@@ -786,6 +786,77 @@ fn mr_45_a_failed_reader_with_a_stage_on_channel_zero_calls_nothing_again() {
     assert_eq!(super::radios::trace("f1e-rx").processed.len(), stage_calls, "the stage is not called after the failure");
 }
 
+/// MR-44 (the panic path, where no `Err` arm sets the mark): the same rig as the test above with a front end that PANICS in the 2 500-th `receive` of channel 1, after the stage of channel 0 succeeded in the same
+/// publish. The mark that was set before the channels and kept after the stage stays set through the panic, so no later round calls user code of Y (the counts of the front end and of the stage stay).
+#[test]
+fn mr_45_a_panic_after_a_stage_on_channel_zero_calls_nothing_again() {
+    let environment = json!({
+        "sim.seed": 5,
+        "sim.channel": { "couplings": [coupling("v", 0, "y", 0), coupling("v", 0, "y", 1)] },
+        "sim.radios": { "y": { "frontend": fe("f1p", json!({ "panic_receive": [1, 2500] })), "rx": { "0": { "stages": [super::radios::recorder("f1p-rx")] } } } }
+    });
+    let world = World::new(environment);
+    let mut stages = fe_stages();
+    stages.extend(super::radios::test_stages());
+    let mut v = prepare(&world, Options { fragment: "v", id: "dev_v", unlinked: true, stages: stages.clone(), ..Options::default() }).unwrap();
+    let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(0)))];
+    let mut y = prepare(&world, Options { fragment: "y", id: "dev_y", constraints: &constraints, stages, ..Options::default() }).unwrap();
+    for radio in [&mut v, &mut y] {
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    }
+    step(&world, &mut [&mut y, &mut v], 0);
+    let mut panics = 0;
+    let mut seen = None;
+    // The rounds are fixed, not the Authority's wakeups: a Y that panicked schedules none.
+    for due in [1_999_001, 3_999_001, 5_999_001, 7_999_001] {
+        world.auth.advance_to(TimePoint::new(ROOT, due)).unwrap();
+        v.mock.step(TimePoint::new(ROOT, due)).unwrap();
+        panics += usize::from(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| y.mock.step(TimePoint::new(ROOT, due)))).is_err());
+        let now = (calls("f1p").receive.get(&0).copied(), calls("f1p").receive.get(&1).copied(), super::radios::trace("f1p-rx").processed.len());
+        if panics == 1 && seen.is_none() {
+            seen = Some(now);
+        }
+        assert!(seen.is_none() || seen == Some(now), "round {due}: nothing runs after the panic: {seen:?} then {now:?}");
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| y.mock.stop(StopMode::Abort)));
+    assert_eq!(panics, 1);
+    assert_eq!(seen.unwrap().1, Some(2_500), "(hand) channel 1 panics at its 2 500-th `receive`");
+}
+
+/// MR-44, MR-45 (the panic path): Y has no front end of its own and X's `radiate` PANICS in Y's field (its 2 500-th call). The mark is set before the channels for the medium's front end, not for Y's own window, so
+/// it stays through the panic and Y calls no user code again (X's `radiate` count stays).
+#[test]
+fn mr_45_a_reader_without_a_front_end_latches_a_panic_too() {
+    let environment = json!({
+        "sim.seed": 5,
+        "sim.channel": { "couplings": [coupling("x", 0, "y", 0)] },
+        "sim.radios": { "x": { "frontend": fe("f2p", json!({ "panic_radiate": [0, 2500] })) } }
+    });
+    let world = World::new(environment);
+    let mut x = prepare(&world, Options { fragment: "x", id: "dev_x", unlinked: true, stages: fe_stages(), ..Options::default() }).unwrap();
+    let mut y = prepare(&world, Options { fragment: "y", id: "dev_y", stages: fe_stages(), ..Options::default() }).unwrap();
+    for radio in [&mut x, &mut y] {
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    }
+    step(&world, &mut [&mut y, &mut x], 0);
+    let mut panics = 0;
+    let mut seen = None;
+    for tick in [2_500_000, 4_500_000, 6_500_000, 8_500_000] {
+        world.auth.advance_to(TimePoint::new(ROOT, tick)).unwrap();
+        let _ = x.mock.step(TimePoint::new(ROOT, tick));
+        panics += usize::from(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| y.mock.step(TimePoint::new(ROOT, tick)))).is_err());
+        let radiated = calls("f2p").radiate.get(&0).copied().unwrap_or(0);
+        if panics == 1 && seen.is_none() {
+            seen = Some(radiated);
+        }
+        assert!(seen.is_none() || seen == Some(radiated), "round {tick}: Y calls no user code after the panic: {seen:?} then {radiated}");
+    }
+    assert_eq!(panics, 1);
+    assert_eq!(seen, Some(2_500), "(hand) X's `radiate` panics at its 2 500-th call");
+}
+
 const FAILED_TEXT: &str = "MR-45: sim.radios.y.frontend (test.fe) read tx(9, 0), beyond its 2 transmit channels";
 
 /// MR-45, MR-44: after Y's front end failed in block two (its 2 500-th `receive`) nothing calls user code of Y again, in whichever way the Run goes on: more rounds then Stop(Abort), then Stop(Orderly), a failure
@@ -1263,4 +1334,130 @@ fn c_retention_matches_a_twin_that_keeps_everything() {
     assert!(informative >= 50, "only {informative} of 100 seeds retired something while Y heard a marker");
     assert!(folded, "some seed folded a gain change that the twin kept");
     assert_eq!(schedules.len(), 100, "every seed makes a different schedule");
+}
+
+/// S2-2 (CH-15): X has a front end whose LO (channel 0, a stream at `lo_hz`) and port (channel 1, a stream at 1 MS/s) both carry 45 samples of transmit path delay, as an x3xx's do, so the budget
+/// of X's port into Y is the least of the two, 45 LO periods, plus the coupling's 500 ns; Y is an `ideal` receiver at 1 MS/s. The probe reads the LO (`reads`), nothing of its own, and Y hears it at the port.
+fn delayed_rig(lo_hz: f64, window: u32, reads: Json) -> Rig {
+    let delays = |hz: f64| json!({ (hz as u64).to_string(): 45 });
+    let environment = json!({
+        "sim.seed": 5,
+        "sim.channel": { "couplings": [{ "tx": "a", "tx_channel": 1, "rx": "b", "rx_channel": 0, "gain_db": 0.0, "delay_ns": 500 }] },
+        "sim.radios": { "a": {
+            "frontend": fe("delayed", json!({ "window": window, "own": false, "reads": reads })),
+            "tx": { "0": { "tx_delay_samples": delays(lo_hz) }, "1": { "tx_delay_samples": delays(1_000_000.0) } }
+        } }
+    });
+    let world = World::new(environment);
+    let constraints = two_streams(lo_hz, 1_000_000.0);
+    let mut a = prepare(&world, Options { fragment: "a", id: "dev_a", constraints: &constraints, unlinked: true, stages: fe_stages(), ..Options::default() }).unwrap();
+    let mut b = prepare(&world, Options { fragment: "b", id: "dev_b", stages: fe_stages(), ..Options::default() }).unwrap();
+    for radio in [&mut a, &mut b] {
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    }
+    Rig { world, a, b }
+}
+
+impl Rig {
+    /// Rounds at every wakeup up to `tick` in the order `a_first` says.
+    fn ordered_until(&mut self, tick: i64, a_first: bool) {
+        while let Some(due) = self.world.auth.next_due().map(|due| due.ticks_in(ROOT).unwrap()).filter(|due| *due <= tick) {
+            ordered(&self.world, &mut self.a, &mut self.b, due, a_first);
+        }
+        ordered(&self.world, &mut self.a, &mut self.b, tick, a_first);
+    }
+}
+
+/// CH-9, CH-15: a LO burst that begins at a round's own tick is read by Y's window in the same round or the next whichever radio steps first, so the order does not change what Y hears. The budget
+/// is the least over X's transmit channels (CH-15), and `windows` says so: LO at 200 MS/s leaves 45 LO periods and the coupling's 500 ns (725 ticks, under one IQ period): a hold; at 10 MS/s 5 000 ticks: shrunk;
+/// at the IQ's own rate 45 500 ticks, over the full 16 000: full.
+#[test]
+fn ch_09_s2_a_front_end_reads_only_settled_lo() {
+    for (lo_hz, window, kernel) in [(200_000_000.0, "0/1", "zoh"), (10_000_000.0, "5000/1", "shrunk"), (1_000_000.0, "16000/1", "full")] {
+        let run = |a_first: bool| {
+            let mut rig = delayed_rig(lo_hz, 2, json!([[0, 0], [0, 2]]));
+            rig.ordered_until(0, a_first);
+            // The burst is booked for the first LO label at or after V = 3 999 001, the round in which Y publishes its second block, and the one round at V steps X and Y in the order under test.
+            let v = 3_999_001;
+            rig.ordered_until(v - 1, a_first);
+            assert_eq!(rig.world.auth.next_due().map(|due| due.ticks_in(ROOT).unwrap()), Some(v), "V is Y's publish round");
+            let first = (v * lo_hz as i64 + 999_999_999) / 1_000_000_000;
+            rig.a.push(burst(&rig.a, &rig.world, rig.world.waveform(&ramp(400)), first, false));
+            ordered(&rig.world, &mut rig.a, &mut rig.b, v, a_first);
+            rig.ordered_until(9_000_000, a_first);
+            (rig.b.received(0), rows_of(&rig.b))
+        };
+        let (first, rows_first) = run(true);
+        let (second, rows_second) = run(false);
+        assert_eq!(first, second, "LO {lo_hz}: the order of the steps changes nothing Y hears");
+        assert_eq!(rows_first, rows_second);
+        assert_eq!(rows_first, vec![json!({ "coupling": 0, "tx": "a", "tx_channel": 1, "rx_channel": 0, "window_ticks": window, "kernel": kernel })], "LO {lo_hz}");
+        assert!(first.iter().any(|(_, re, im)| *re != 0.0 || *im != 0.0), "LO {lo_hz}: Y hears the LO burst");
+    }
+}
+
+fn rows_of(radio: &Radio) -> Vec<Json> {
+    radio.section("windows").as_array().unwrap().clone()
+}
+
+/// CH-12, CH-14, CH-15: X's front end has a window of 4 (LO bursts are read at `tx(0, 0)` and `tx(0, 4)`, Y hears at `0` and `4`) and the port's path is `full` (16 000 ticks): the horizon keeps `W_p + W_fe + e_c`.
+/// A twin whose receiver Z is never stepped retires nothing; Y hears the same bit for bit while the unpinned X retires, and the LO bursts end just before block boundaries so a window reaches them from the next block.
+#[test]
+fn ch_12_s2_a_front_end_at_its_full_window() {
+    let run = |pin: bool| {
+        let couplings = if pin { json!([coupling("a", 1, "b", 0), coupling("a", 1, "z", 0)]) } else { json!([coupling("a", 1, "b", 0)]) };
+        let delays = json!({ "1000000": 45 });
+        let environment = json!({
+            "sim.seed": 5,
+            "sim.channel": { "couplings": couplings },
+            "sim.radios": { "a": {
+                "frontend": fe("full", json!({ "window": 4, "own": false, "reads": [[0, 0], [0, 4]], "hears": [0] })),
+                "tx": { "0": { "tx_delay_samples": delays.clone() }, "1": { "tx_delay_samples": delays } }
+            }, "b": { "frontend": fe("fullb", json!({ "window": 4, "hears": [0, 4] })) } }
+        });
+        let world = World::new(environment);
+        // The port is 100 kHz off Y's tune: no pass-through, the kernel's 33 points.
+        let mut constraints = two_streams(1_000_000.0, 1_000_000.0);
+        constraints.push(("radio.tx.c0.frequency_hz", eq(rate(1_000_100_000.0))));
+        let mut a = prepare(&world, Options { fragment: "a", id: "dev_a", constraints: &constraints, unlinked: true, stages: fe_stages(), ..Options::default() }).unwrap();
+        let mut b = prepare(&world, Options { fragment: "b", id: "dev_b", stages: fe_stages(), ..Options::default() }).unwrap();
+        let mut z = pin.then(|| prepare(&world, Options { fragment: "z", id: "dev_z", stages: fe_stages(), ..Options::default() }).unwrap());
+        for radio in [Some(&mut a), Some(&mut b), z.as_mut()].into_iter().flatten() {
+            radio.mock.arm().unwrap();
+            radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+        }
+        step(&world, &mut [&mut b, &mut a], 0);
+        // Ten LO bursts of 20 samples that end 60 samples before a block boundary.
+        for i in 1..=10_i64 {
+            let label = 2_000 * i - 60 - 20;
+            a.push(burst(&a, &world, world.waveform(&wave(20)), label, false));
+        }
+        step(&world, &mut [&mut b, &mut a], 0);
+        // The round that publishes Y's first block (1 999 001): the burst of block 1 ends at label 1 940, 60 labels before the boundary, 15 000 ticks (the LO's 45 samples of path delay are on the air
+        // after it) before Y's next sample, which still reads back `W_p` = 16 000 ticks, so X holds all ten bursts: the oldest retained label is the horizon's `W_p + W_fe + e_c` back (CH-12).
+        until(&world, &mut [&mut b, &mut a], 1_999_001);
+        if !pin {
+            assert_eq!(a.mock.retained().segments, 10, "no burst is retired while Y's next block can still read it");
+        }
+        until(&world, &mut [&mut b, &mut a], 24_000_000);
+        let kept = a.mock.retained().segments;
+        if !pin {
+            // X keeps what Y's next sample can still read: Y's floor (its next sample, 24 000 000, less its window of 4 samples) less the path's reach, which is `W_p` = 16 000 ticks (the full kernel;
+            // the transmit delays are in the budget, not in the shift), CH-12.
+            let floor = tick_of_floor(world.medium.horizon(&Ident::parse("a").unwrap(), 1));
+            assert_eq!(floor, 24_000_000 - 4_000 - 16_000, "the horizon reaches W_p further back");
+        }
+        (b.received(0), kept)
+    };
+    let (unpinned, kept) = run(false);
+    let (pinned, pinned_kept) = run(true);
+    assert!(pinned_kept > kept, "the unpinned X retired what the twin kept ({kept} against {pinned_kept})");
+    assert_eq!(unpinned, pinned, "Y hears the same with or without the pin");
+    assert!(unpinned.iter().filter(|(_, re, im)| *re != 0.0 || *im != 0.0).count() >= 150, "Y hears the bursts");
+}
+
+/// `len` samples on the sc16 grid whose two parts differ.
+fn wave(len: usize) -> Vec<(f32, f32)> {
+    (0..len).map(|n| (d((((n * 37 + 11) % 400) as i16 - 200) * 40), d((((n * 53 + 5) % 300) as i16 - 150) * 50))).collect()
 }

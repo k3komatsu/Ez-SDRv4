@@ -19,7 +19,7 @@ struct Outcome {
     changes: Vec<(usize, usize)>,
 }
 
-fn capture_of(radio: &Radio) -> Capture {
+pub(super) fn capture_of(radio: &Radio) -> Capture {
     radio.received_all().into_iter().map(|channel| channel.into_iter().map(|(k, re, im)| (k, re.to_bits(), im.to_bits())).collect()).collect()
 }
 
@@ -29,7 +29,7 @@ fn sections_of(radio: &Radio) -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
-fn hash_of(capture: &Capture) -> String {
+pub(super) fn hash_of(capture: &Capture) -> String {
     let mut hasher = ezsdr_kernel::hash::ContentHasher::new();
     for (channel, samples) in capture.iter().enumerate() {
         for (k, re, im) in samples {
@@ -77,7 +77,7 @@ fn loopback_rig(pin: bool, noise: Option<f64>) -> (World, Radio, Option<Radio>) 
     loopback_rig_in(loopback_with_pin(pin, noise), pin)
 }
 
-fn loopback_rig_in(environment: serde_json::Value, pin: bool) -> (World, Radio, Option<Radio>) {
+pub(super) fn loopback_rig_in(environment: serde_json::Value, pin: bool) -> (World, Radio, Option<Radio>) {
     let world = World::new(environment);
     let mut radio = prepare(&world, Options::default()).unwrap();
     let z = pin.then(|| prepare(&world, Options { fragment: "z", id: "dev_z", ..Options::default() }).unwrap());
@@ -733,7 +733,19 @@ fn i144_s7_fractional_ratios_round_safely() {
         let (u, v) = (unpinned.outcome(), pinned.outcome());
         assert_eq!(u.capture[1], v.capture[1]);
         assert_eq!(u.sections, v.sections);
-        let heard = u.capture[1][0].windows(2).filter(|w| (w[0].1 == 0 && w[0].2 == 0) && (w[1].1 != 0 || w[1].2 != 0)).count();
+        // Since S2 (CH-15) a pulse rings: the receiver's window holds up to 16 periods of the slower side either side, so one pulse is a run of nonzero codes with zeros inside it. A pulse is a nonzero code
+        // after at least 48 zero codes, counted in receive samples: the pulses are at least 100 receive samples apart (200 transmit samples at 2 MS/s into 1 MS/s, 100 at 1 MS/s into 2 MS/s) and the
+        // response is at most about 38 receive samples long, which leaves at least 62 quiet ones.
+        let mut quiet = 48;
+        let mut heard = 0;
+        for (_, re, im) in &u.capture[1][0] {
+            if *re == 0 && *im == 0 {
+                quiet += 1;
+            } else {
+                heard += usize::from(quiet >= 48);
+                quiet = 0;
+            }
+        }
         assert_eq!(heard, pulses.len(), "the control hears every pulse ({tx_rate} -> {rx_rate})");
         let last_kept = unpinned.log.last().map(|(_, a, _)| *a).unwrap();
         assert_eq!(last_kept, 0, "nothing is kept at the end ({tx_rate} -> {rx_rate})");
@@ -1213,25 +1225,27 @@ fn s1a_d5b_each_reader_keeps_what_the_applied_delay_still_needs() {
     assert_eq!(run_fold(&json!({})), 0, "with the declared delay the fold has already passed them");
 
     // (3) receive floor: a stopped receiver's floor is five samples lower with the applied
-    // receive delay; the segment stays for exactly five sample rounds past the declared retire.
+    // receive delay; since S2 the receive side's window (CH-15, CH-12) holds the segment 16 more
+    // sample rounds (the full kernel's half window, 16 periods of 1 000 ticks, inside the budget
+    // of 37 + 5 samples), so it stays for exactly 5 + 16 sample rounds past the declared retire.
     let run_floor = |environment: &serde_json::Value| {
         let (world, mut radio) = rig(environment);
         radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
         step(&world, &mut [&mut radio], 0);
         radio.push(burst(&radio, &world, world.waveform(&[(HALF, 0.0); 10]), 990, false));
         step(&world, &mut [&mut radio], 0);
-        [1_037_000, 1_038_000, 1_039_000, 1_040_000, 1_041_000, 1_042_000]
-            .into_iter()
-            .map(|tick| {
-                step(&world, &mut [&mut radio], tick);
+        (0..24)
+            .map(|round| {
+                step(&world, &mut [&mut radio], 1_037_000 + 1_000 * round);
                 radio.mock.retained().segments
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(run_floor(&environment), vec![1, 1, 1, 1, 1, 0], "the receive delay of five samples keeps the segment five sample rounds longer");
+    let kept_for = |rounds: usize| (0..24).map(|round| usize::from(round < rounds)).collect::<Vec<_>>();
+    assert_eq!(run_floor(&environment), kept_for(5 + 16), "the receive delay of five samples and the window of 16 keep the segment 21 sample rounds longer");
     let mut tx_only = environment.clone();
     tx_only["sim.radios"]["radio"]["rx"] = json!({});
-    assert_eq!(run_floor(&tx_only), vec![0, 0, 0, 0, 0, 0], "without the receive delay the floor retires it at the first round");
+    assert_eq!(run_floor(&tx_only), kept_for(16), "without the receive delay the floor retires it after the window alone");
 }
 
 const GOLDEN_T2B: &str = "sha256:8be0c2e7e55dfe6d60e8219463064486b3f8cbf5142230ac3b486907f7454307";

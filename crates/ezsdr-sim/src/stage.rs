@@ -11,7 +11,7 @@ use ezsdr_kernel::time::Rational;
 use serde_json::Value;
 
 use crate::SimRng;
-use crate::channel::{ChannelSpec, Coupling, Joined, Medium, Radiated, RootInstant, RxGrid, Transmitter, TxGrid};
+use crate::channel::{ChannelSpec, Coupling, Joined, Medium, Radiated, Receive, RootInstant, RxGrid, Transmitter, TxGrid};
 use crate::frontend::{FrontEnd, FrontEndContext};
 use crate::radios::{self, GainTable};
 
@@ -398,9 +398,11 @@ fn check_front_end(implementation: &StageImpl, make: MakeFrontEnd, params: &Valu
         let medium = Medium::new();
         let joined = Joined { model: id.clone(), front_end: instance.into(), window: windows[n], tx_channels: 4 };
         medium
-            .join_with_front_end(&RunId::from_string("check".to_owned()), &check_ident(), &spec, 0, root_hz, std::sync::Arc::new(CheckTransmitter), joined)
+            .join_with_front_end(&RunId::from_string("check".to_owned()), &check_ident(), &spec, 0, root_hz, std::sync::Arc::new(CheckTransmitter), joined, Receive::ZeroOrderHold)
             .map_err(|error| format!("{id}: {error}"))?;
-        medium.join(&RunId::from_string("check".to_owned()), &plain_ident(), &spec, 0, root_hz, std::sync::Arc::new(CheckTransmitter)).map_err(|error| format!("{id}: {error}"))?;
+        medium
+            .join(&RunId::from_string("check".to_owned()), &plain_ident(), &spec, 0, root_hz, std::sync::Arc::new(CheckTransmitter), Receive::ZeroOrderHold)
+            .map_err(|error| format!("{id}: {error}"))?;
         let mut bits = vec![(0, 0); inputs.len()];
         for i in check_order(inputs.len(), if n == 0 { "sim.stage.check/order-a" } else { "sim.stage.check/order-b" }) {
             let (at, plain, channel, f) = inputs[i];

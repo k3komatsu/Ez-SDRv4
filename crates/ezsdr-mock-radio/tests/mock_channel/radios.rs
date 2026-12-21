@@ -632,7 +632,7 @@ fn stage_rig(environment: serde_json::Value) -> (World, Radio) {
     (world, radio)
 }
 
-fn clock_of(world: &World, id: &str, direction: &str) -> (i64, Rational) {
+pub(super) fn clock_of(world: &World, id: &str, direction: &str) -> (i64, Rational) {
     let stream = rid(&format!("{id}/{direction}/s0"));
     let records = world.clocks.sample_clock_records();
     let record = records.iter().rev().find(|record| record.stream() == Some(&stream)).expect("the stream's clock record");
@@ -1631,7 +1631,8 @@ fn s1a_b4_random_scenes_begin_as_the_block_headers_say() {
         let (world, mut radio) = x3_rig(vec![], vec![recorder(&tag)], json!(faults), None);
         let mut gains: Vec<(i64, f64)> = Vec::new();
         let mut blocks = Vec::new();
-        for step_no in 1..=60i64 {
+        // 32 steps of 10 ms: the faults are drawn within 300 ms, and a band-limited loopback costs wall time with every simulated second (KL-19).
+        for step_no in 1..=32i64 {
             let now = t0 + step_no * 10_000_000;
             if draw(16) == 0 {
                 let gain = [3.0, -3.0, 6.0][draw(3) as usize];
@@ -1929,18 +1930,18 @@ fn draw_frequency_offset(rng: &mut SimRng) -> i64 {
     }
 }
 
-struct RefBurstRotating {
-    start: i64,
-    len: i64,
-    samples: Vec<(f32, f32)>,
-    frequency_hz: i64,
+pub(super) struct RefBurstRotating {
+    pub(super) start: i64,
+    pub(super) len: i64,
+    pub(super) samples: Vec<(f32, f32)>,
+    pub(super) frequency_hz: i64,
 }
 
 /// R2: the code one received sample carries under CH-4's gate and rotation with the transmit and
 /// receive shifts of CH-13, computed independently with exact integer phase arithmetic. `None`
 /// is silence: no burst at `j` or outside the gate.
 #[allow(clippy::too_many_arguments)]
-fn ref_received_rotating(
+pub(super) fn ref_received_rotating(
     bursts: &[RefBurstRotating],
     k: i64,
     n_tx: i64,
@@ -1983,6 +1984,64 @@ fn ref_received_rotating(
     re += gain.0 * y.0 - gain.1 * y.1;
     im += gain.0 * y.1 + gain.1 * y.0;
     Some((quantize(re as f32), quantize(im as f32)))
+}
+
+/// R2 for a path that is band-limited (CH-15), at 1 MS/s on both sides on a 1 GHz root (1 000 ticks a sample, so every instant here is a whole tick): the window is
+/// `W = min(16 000, B)` with the budget `B = (n_tx + n_rx) · 1 000 + delay_ns`; the term of each point `m` of it (`|x − s_m| ≤ W`, `s_m = tx_origin + 1 000 · m`,
+/// `x = a − delay`) that holds a burst's sample is `y · b · sinc(b·u) · e^{j2πc·u} · w(u / W_u) / S`, with `Δ = (f − f_r) / 10^6`, `b = 1 − |Δ|`, `c = Δ / 2`, `w` the Blackman window,
+/// and `S` the sum of `sinc(u) · w(u / W_u)` over every integer point of the window, those before the first sample included. `y` is the sample turned by CH-4's exact phase.
+/// `None` is silence: no point of the window holds a component inside the gate.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ref_received_kernel(
+    bursts: &[RefBurstRotating],
+    k: i64,
+    n_tx: i64,
+    n_rx: i64,
+    delay_ns: i64,
+    gain: (f64, f64),
+    shift_tx: i128,
+    shift_rx: i128,
+    tx_origin: i128,
+    rx_origin: i128,
+) -> Option<(i16, i16)> {
+    let sinc = |x: f64| if x == 0.0 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+    let blackman = |x: f64| if x.abs() > 1.0 { 0.0 } else { 0.42 + 0.5 * (std::f64::consts::PI * x).cos() + 0.08 * (std::f64::consts::TAU * x).cos() };
+    let delay = i128::from(delay_ns);
+    let w = (i128::from(n_tx + n_rx) * 1_000 + delay).min(16_000);
+    let w_u = w as f64 / 1_000.0;
+    let x = rx_origin + i128::from(k - n_rx) * 1_000 - delay;
+    let (first, last) = ((x - w - tx_origin + 999).div_euclid(1_000), (x + w - tx_origin).div_euclid(1_000));
+    let u_of = |m: i128| (x - (tx_origin + m * 1_000)) as f64 / 1_000.0;
+    let s: f64 = (first..=last).map(|m| sinc(u_of(m)) * blackman(u_of(m) / w_u)).sum();
+    let f_r = 1_000_000_000 + shift_rx;
+    let (mut re, mut im, mut any) = (0.0, 0.0, false);
+    for m in first.max(0)..=last {
+        let j = m - i128::from(n_tx);
+        let Some(burst) = bursts.iter().find(|burst| j >= i128::from(burst.start) && j < i128::from(burst.start + burst.len)) else { continue };
+        let f = i128::from(burst.frequency_hz) + shift_tx;
+        let delta = f - f_r;
+        if delta.abs() >= 1_000_000 {
+            continue;
+        }
+        let (big_delta, u) = (delta as f64 / 1e6, u_of(m));
+        let (b, c) = (1.0 - big_delta.abs(), big_delta / 2.0);
+        let t_n = tx_origin + m * 1_000 + delay;
+        let psi = (delta * t_n - f * delay).rem_euclid(1_000_000_000) as f64 / 1_000_000_000.0;
+        let (wr, wi) = burst.samples[usize::try_from(j - i128::from(burst.start)).expect("a burst sample index")];
+        let v = (f64::from(dequantize(quantize(wr))), f64::from(dequantize(quantize(wi))));
+        let (sin, cos) = (std::f64::consts::TAU * psi).sin_cos();
+        let y = (v.0 * cos - v.1 * sin, v.0 * sin + v.1 * cos);
+        let weight = b * sinc(b * u) * blackman(u / w_u) / s;
+        let (ksin, kcos) = (std::f64::consts::TAU * c * u).sin_cos();
+        let (kr, ki) = (weight * kcos, weight * ksin);
+        re += y.0 * kr - y.1 * ki;
+        im += y.0 * ki + y.1 * kr;
+        any = true;
+    }
+    any.then(|| {
+        let (out_re, out_im) = (gain.0 * re - gain.1 * im, gain.0 * im + gain.1 * re);
+        (quantize(out_re as f32), quantize(out_im as f32))
+    })
 }
 
 /// The angle between the first two samples of the longest run of consecutive nonzero samples,
@@ -2122,7 +2181,12 @@ fn s1b_w2_the_loopback_against_the_rotating_reference() {
         let mut heard = 0i64;
         let mut mismatched = 0i64;
         for &(k, re, im) in &received {
-            let reference = ref_received_rotating(&references, k, n_tx, n_rx, delay_ns, gain, shift_tx, shift_rx, i128::from(tx_origin), tx_ratio, i128::from(rx_origin), rx_ratio);
+            // A path whose budget is under one transmit sample holds (CH-4); any other is band-limited (CH-15).
+            let reference = if (n_tx + n_rx) * 1_000 + delay_ns < 1_000 {
+                ref_received_rotating(&references, k, n_tx, n_rx, delay_ns, gain, shift_tx, shift_rx, i128::from(tx_origin), tx_ratio, i128::from(rx_origin), rx_ratio)
+            } else {
+                ref_received_kernel(&references, k, n_tx, n_rx, delay_ns, gain, shift_tx, shift_rx, i128::from(tx_origin), i128::from(rx_origin))
+            };
             match reference {
                 Some((want_re, want_im)) => {
                     heard += 1;

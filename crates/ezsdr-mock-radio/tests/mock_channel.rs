@@ -48,6 +48,9 @@ mod radios;
 #[path = "mock_channel/front_end.rs"]
 mod front_end;
 
+#[path = "mock_channel/s2.rs"]
+mod s2;
+
 const ROOT: ClockDomainId = ClockDomainId::local(7);
 
 fn rid(name: &str) -> ResourceId {
@@ -1951,4 +1954,63 @@ fn n74_s2_the_sc16_view_of_a_loopback_is_the_code_the_cf32_view_rounds_from() {
         let clipped = radio.section("stats")["rx_clipped"].as_u64().unwrap_or(0);
         assert_eq!(clipped, if saturated { sc16.len() as u64 } else { 0 }, "{name}: rx_clipped is once per saturated sample, not per view");
     }
+}
+
+/// S2-0 bench (plan 36): wall nanoseconds per received sample of an `x3xx` self loopback, receive 1 MS/s, transmit 1 or 10 MS/s, without a front end and with the
+/// `Probe` front end calling `hear` twice. Each line is `S2BENCH name=... ns_per=...`.
+#[test]
+#[ignore]
+fn s2_bench_field_cost() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    const T0: i64 = 2_000_000_000;
+    const LEAD_NS: i64 = 10_000_000;
+    const BLOCK_NS: i64 = 2_000_000; // 2 000 samples at 1 MS/s
+    const WARMUP_BLOCKS: i64 = 5;
+    const BLOCKS: i64 = 10;
+    const REPS: usize = 7;
+    let mut lines = Vec::new();
+    for (tx_hz, label, offset_hz) in [(1_000_000.0, "tx1m", 0.0), (1_000_000.0, "tx1m_off", 100_000.0), (10_000_000.0, "tx10m", 0.0)] {
+        for front_end in [false, true] {
+            let environment = if front_end { front_end::self_loop(&format!("s2bench-{label}"), json!({ "hears": [0, 0] })) } else { loopback(None) };
+            let world = World::new(environment);
+            let constraints = [
+                ("radio.tx.c0.stream", eq(Scalar::from(0))),
+                ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(tx_hz).unwrap())),
+                ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())),
+                ("radio.tx.c0.frequency_hz", eq(Scalar::try_from(1_000_000_000.0 + offset_hz).unwrap())),
+                ("radio.rx.c0.frequency_hz", eq(Scalar::try_from(1_000_000_000.0).unwrap())),
+            ];
+            let stages = if front_end { front_end::fe_stages() } else { Vec::new() };
+            let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, stages, ..Options::default() }).unwrap();
+            radio.mock.arm().unwrap();
+            radio.mock.start(Some(TimePoint::new(ROOT, T0))).unwrap();
+            step(&world, &mut [&mut radio], T0);
+            let waveform = world.waveform(&ramp(1_000));
+            let at = ((T0 + LEAD_NS) as i128 * tx_hz as i128 / 1_000_000_000) as i64;
+            radio.push(burst(&radio, &world, waveform, at, true));
+            step(&world, &mut [&mut radio], T0);
+            assert_eq!(radio.section("rejected"), json!([]), "the benchmark burst is admitted");
+            // Warm up past the lead and the first samples.
+            step(&world, &mut [&mut radio], T0 + LEAD_NS + WARMUP_BLOCKS * BLOCK_NS);
+            let warmed = radio.received(0);
+            assert!(warmed.len() >= (WARMUP_BLOCKS * 2_000) as usize && warmed.iter().any(|(_, re, im)| *re != 0.0 || *im != 0.0), "the warm-up emits the loopback's signal");
+            let mut times = Vec::with_capacity(REPS);
+            for rep in 0..REPS {
+                let until = T0 + LEAD_NS + (WARMUP_BLOCKS + (rep as i64 + 1) * BLOCKS) * BLOCK_NS;
+                world.auth.advance_to(TimePoint::new(ROOT, until)).unwrap();
+                let started = Instant::now();
+                let outcome = radio.mock.step(TimePoint::new(ROOT, until));
+                let elapsed = started.elapsed();
+                black_box(outcome.unwrap());
+                let got = radio.received(0);
+                assert_eq!(got.len(), (BLOCKS * 2_000) as usize, "one repetition's received samples");
+                times.push(elapsed.as_secs_f64() * 1e9 / got.len() as f64);
+            }
+            times.sort_by(f64::total_cmp);
+            let name = format!("field_x3xx_rx1m_{label}_{}", if front_end { "probe_hear2" } else { "plain" });
+            lines.push(format!("S2BENCH name={name} ns_per={:.3}", times[times.len() / 2]));
+        }
+    }
+    eprintln!("\n{}", lines.join("\n"));
 }

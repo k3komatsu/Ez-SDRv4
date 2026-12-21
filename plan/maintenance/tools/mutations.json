@@ -4528,8 +4528,8 @@
    "id": "P164",
    "name": "a SimulationChannel joins the fragment once per transmit stream",
    "file": "crates/ezsdr-mock-radio/src/lib.rs",
-   "old": "                medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone()).map_err(|error| self.reject(format!(\"MR-31: {error}\")))?;",
-   "new": "                for _ in 0..self.tx.len() { medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone()).map_err(|error| self.reject(format!(\"MR-31: {error}\")))?; }",
+   "old": "                medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), receive).map_err(|error| self.reject(format!(\"MR-31: {error}\")))?;",
+   "new": "                for _ in 0..self.tx.len() { medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), receive.clone()).map_err(|error| self.reject(format!(\"MR-31: {error}\")))?; }",
    "crate": "ezsdr-mock-radio",
    "test_bin": "mock_layout",
    "filter": "mr_33_layout_gain_and_frequency_timelines_are_per_logical_channel"
@@ -4558,7 +4558,7 @@
    "id": "P174",
    "name": "a channel-mode instance never joins its medium",
    "file": "crates/ezsdr-mock-radio/src/lib.rs",
-   "old": "medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone()).map_err(|error| self.reject(format!(\"MR-31: {error}\")))?;",
+   "old": "medium.join(&ctx.run, &f.id, &spec, seed, root_rate.num(), tx.clone(), receive).map_err(|error| self.reject(format!(\"MR-31: {error}\")))?;",
    "new": "let _ = (&ctx.run, &f.id, &spec, seed, root_rate.num(), &tx);",
    "crate": "ezsdr-mock-radio",
    "test_bin": "mock_layout",
@@ -58591,8 +58591,8 @@
   "id": "C-06",
   "name": "CH-14 radiate is called at x, not at the grid point s_m",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "at: s_m }, &mut out);",
-  "new": "at: x }, &mut out);",
+  "old": "at: s_m }, out);",
+  "new": "at: x }, out);",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "ch_14_radiate_is_called_at_the_port_point"
@@ -58855,8 +58855,8 @@
   "id": "C-60",
   "name": "CH-14 radiate is called at x, not at the grid point (same change as C-06)",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "at: s_m }, &mut out);",
-  "new": "at: x }, &mut out);",
+  "old": "at: s_m }, out);",
+  "new": "at: x }, out);",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "ch_14_the_lock_is_not_held_in_user_code"
@@ -59060,7 +59060,7 @@
   "new": "self.user_code_failed = false;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
-  "filter": "mr_45_a_failed_reader_with_a_stage_on_channel_zero_calls_nothing_again"
+  "filter": "mr_45_a_panic_after_a_stage_on_channel_zero_calls_nothing_again"
  },
  {
   "id": "C-49",
@@ -59080,7 +59080,7 @@
   "new": "let front_end = mode.window > 0;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
-  "filter": "mr_45_a_reader_without_a_front_end_latches_too"
+  "filter": "mr_45_a_reader_without_a_front_end_latches_a_panic_too"
  },
  {
   "id": "C-51",
@@ -59484,5 +59484,365 @@
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "stage_check_a_front_end"
+ },
+ {
+  "id": "S2-01",
+  "name": "CH-15 the budget's minimum is taken over the port alone",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "for grid in ports {",
+  "new": "for grid in std::slice::from_ref(port) {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_w1"
+ },
+ {
+  "id": "S2-02",
+  "name": "CH-15 the budget drops the receive delay",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": ".checked_add(rx_tau.num.checked_mul(least.den)?)?",
+  "new": ".checked_add(0)?",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_b1"
+ },
+ {
+  "id": "S2-03",
+  "name": "CH-15 the budget drops the path delay",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": ".checked_add(i128::from(delay_ticks).checked_mul(den)?)?",
+  "new": ".checked_add(0)?",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_b2"
+ },
+ {
+  "id": "S2-04",
+  "name": "CH-15 the budget is floored to whole ticks",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let budget = reduced(RootInstant { num, den });",
+  "new": "let budget = RootInstant { num: num.div_euclid(den), den: 1 };",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_b2"
+ },
+ {
+  "id": "S2-05",
+  "name": "CH-15 a budget of exactly one transmit period holds",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if budget < t_c {",
+  "new": "if budget <= t_c {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_b2"
+ },
+ {
+  "id": "S2-06",
+  "name": "CH-15 the window's last point is one too far",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "n_hi: hi }",
+  "new": "n_hi: hi + 1 }",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_k2"
+ },
+ {
+  "id": "S2-07",
+  "name": "CH-15 the window's first point is one too far",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "n_lo: lo,",
+  "new": "n_lo: lo - 1,",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_k2"
+ },
+ {
+  "id": "S2-08",
+  "name": "CH-15 pass-through ignores the offset from the grid",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "aligned: tx_grid.period == rx_period && edges.d.num == 0,",
+  "new": "aligned: tx_grid.period == rx_period,",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_p1"
+ },
+ {
+  "id": "S2-09",
+  "name": "CH-15 pass-through ignores the rate",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "aligned: tx_grid.period == rx_period && edges.d.num == 0,",
+  "new": "aligned: edges.d.num == 0,",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_p1"
+ },
+ {
+  "id": "S2-11",
+  "name": "CH-15 the normalizer is 1",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let s = *self.s.get_or_init(|| normalizer(self.rho, self.w_u, self.r, self.q - self.n_hi, self.q - self.n_lo));",
+  "new": "let s = 1.0;",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_k1"
+ },
+ {
+  "id": "S2-12",
+  "name": "CH-15 the prototype's band is 1",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let b_0 = rho.min(1.0);",
+  "new": "let b_0 = 1.0;",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_k1"
+ },
+ {
+  "id": "S2-13",
+  "name": "CH-15 the kernel's centre has the wrong sign",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let g = b * sinc(b * u) * window_weight(u, self.w_u) / s;\n        let (sin, cos) = (std::f64::consts::TAU * c * u).sin_cos();",
+  "new": "let g = b * sinc(b * u) * window_weight(u, self.w_u) / s;\n        let (sin, cos) = (std::f64::consts::TAU * -c * u).sin_cos();",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_k5"
+ },
+ {
+  "id": "S2-14",
+  "name": "CH-15 the overlap's width may go negative",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "((hi - lo).max(0.0), (lo + hi) / 2.0)",
+  "new": "(hi - lo, (lo + hi) / 2.0)",
+  "crate": "ezsdr-sim",
+  "test_bin": "lib",
+  "filter": "s2_k0_overlap_and_kernel_by_hand"
+ },
+ {
+  "id": "S2-15",
+  "name": "CH-15 the horizon does not subtract the window",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "Some(Ok(window)) => ceiling(window.ticks),",
+  "new": "Some(Ok(_)) => 0,",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_r1"
+ },
+ {
+  "id": "S2-16",
+  "name": "CH-15 the horizon subtracts the window for a front end only",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "Some(Ok(window)) => ceiling(window.ticks),",
+  "new": "Some(Ok(window)) => if front_end { ceiling(window.ticks) } else { 0 },",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_r1"
+ },
+ {
+  "id": "S2-17",
+  "name": "CH-15 a receiver that holds is given a grid",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "Receive::ZeroOrderHold => None,",
+  "new": "Receive::ZeroOrderHold => Some(RxGrid { period: Rational::new(1, 1).unwrap(), delay_samples: 0 }),",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_d1"
+ },
+ {
+  "id": "S2-18",
+  "name": "CH-15 a ring is shared by the paths of one port",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "std::mem::take(&mut lock(&self.state).rings[index])",
+  "new": "{ let mut state = lock(&self.state); let key = state.paths.iter().position(|p| p.tx == state.paths[index].tx && p.tx_channel == state.paths[index].tx_channel).unwrap_or(index); std::mem::take(&mut state.rings[key]) }",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_m2"
+ },
+ {
+  "id": "S2-19",
+  "name": "CH-15 a latched evaluation returns its rings",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if self.latch.borrow().is_none() {\n            self.medium.put_rings(rings);",
+  "new": "if true {\n            self.medium.put_rings(rings);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_m6"
+ },
+ {
+  "id": "S2-20",
+  "name": "CH-15 a ring is not rebuilt when the request goes back",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "|| lo < self.lo || lo > end",
+  "new": "|| lo > end",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_m7"
+ },
+ {
+  "id": "S2-21",
+  "name": "CH-15 full and shrunk are swapped",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "Some(if half <= budget { Window { ticks: half, kernel: Interpolation::Full } } else { Window { ticks: budget, kernel: Interpolation::Shrunk } })",
+  "new": "Some(if half <= budget { Window { ticks: half, kernel: Interpolation::Shrunk } } else { Window { ticks: budget, kernel: Interpolation::Full } })",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_w1"
+ },
+ {
+  "id": "S2-22",
+  "name": "CH-15 the Mock declares a hold instead of its receive grids",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let receive = Receive::Grids(declared);",
+  "new": "let receive = { let _: Vec<Option<RxGrid>> = declared; Receive::ZeroOrderHold };",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s2_x2"
+ },
+ {
+  "id": "S2-23",
+  "name": "MR-27 the windows rows are written at every publish",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if !std::mem::replace(&mut mode.windows_written, true) {",
+  "new": "if true {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s2_x4"
+ },
+ {
+  "id": "S2-24",
+  "name": "CH-15 a component on the receiver's frequency goes through the kernel",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "Some(band) if tone.frequency_hz == frequency_hz && band.aligned => {",
+  "new": "Some(band) if false && band.aligned => {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_p2"
+ },
+ {
+  "id": "S2-31",
+  "name": "CH-15 a pass-through path with a tone off the receiver's frequency in its window skips the window",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if band.aligned && ring.only_on(frequency_hz) {",
+  "new": "if band.aligned {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_p2"
+ },
+ {
+  "id": "S2-32",
+  "name": "CH-15 the ring keeps a frequency whose count reached zero",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if self.on[i].1 == 0 {",
+  "new": "if false {",
+  "crate": "ezsdr-sim",
+  "test_bin": "lib",
+  "filter": "s2_m8"
+ },
+ {
+  "id": "S2-33",
+  "name": "CH-15 an exact window edge on a grid point reaches one point further",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "q.checked_add(k)?)))",
+  "new": "q.checked_add(k + 1)?)))",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_k2"
+ },
+ {
+  "id": "S2-34",
+  "name": "CH-12 the horizon does not reach the window's W_p further back",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let delay = i128::from(path.delay_ticks) + reach;",
+  "new": "let delay = i128::from(path.delay_ticks) + 0 * reach;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "ch_12_s2"
+ },
+ {
+  "id": "S2-35",
+  "name": "CH-14 the pass-through shortcut skips a non-finite on-frequency tone",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "self.non_finite == 0 && self.on.iter()",
+  "new": "self.on.iter()",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_p4"
+ },
+ {
+  "id": "S2-36",
+  "name": "MR-45 a field error on a path without a front end does not mark the failure",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.user_code_failed = true;\n                            failure = Some(ModuleError::rejected(format!(\"MR-45: {reason}\")));",
+  "new": "failure = Some(ModuleError::rejected(format!(\"MR-45: {reason}\")));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s2_x8"
+ },
+ {
+  "id": "S2-37",
+  "name": "CH-15 a path between different periods counts its tones",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "tx_grid.period == grid.period, |n| {",
+  "new": "true, |n| {",
+  "crate": "ezsdr-sim",
+  "test_bin": "lib",
+  "filter": "s2_m9"
+ },
+ {
+  "id": "S2-25",
+  "name": "CH-15 a point exactly W away is left out",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "Some(distance <= w)",
+  "new": "Some(distance < w)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_k2"
+ },
+ {
+  "id": "S2-26",
+  "name": "CH-15 the normalizer sums the points from n = 0 only",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "self.q - self.n_lo));",
+  "new": "self.q - self.n_lo.max(0)));",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_k7"
+ },
+ {
+  "id": "S2-27",
+  "name": "CH-15 a window is cached while the port has no grid",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "let port_grid = tx.grid(port)?;",
+  "new": "let Some(port_grid) = tx.grid(port) else { lock(&self.state).windows[index] = Some(Err(())); return Some(Err(())) };",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_r3"
+ },
+ {
+  "id": "S2-28",
+  "name": "CH-15 a holding path's row carries the budget",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "return Some(Window { ticks: RootInstant::tick(0), kernel: Interpolation::Zoh });",
+  "new": "return Some(Window { ticks: budget, kernel: Interpolation::Zoh });",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_w1"
+ },
+ {
+  "id": "S2-29",
+  "name": "CH-15 a band-limited sum that overflows is not latched on a plain path",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "(None, Some(_)) => self.fail_path(index, at),",
+  "new": "(None, Some(_)) => {}",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_n1"
+ },
+ {
+  "id": "S2-30",
+  "name": "CH-15 the horizon floors the window",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "Some(Ok(window)) => ceiling(window.ticks),",
+  "new": "Some(Ok(window)) => window.ticks.num.div_euclid(window.ticks.den),",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "s2_r1"
  }
 ]

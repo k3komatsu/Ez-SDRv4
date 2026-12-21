@@ -242,7 +242,8 @@ class StageModels(unittest.TestCase):
 
     def leak(self, profile: dict, server: Any) -> float:
         # Channel 0 repeats a constant (the local oscillator); channel 1 (the IQ channel, in a stream of its own because a coupled port needs one) sends nothing. The receiver's tune is at its least, 10 MHz,
-        # away from the oscillator's carrier, so the leak is in its band only when the band gate (the mean of the two rates, 20 MHz here) is wider.
+        # away from the oscillator's carrier, which is half the rate, so the leak sits on the edge of the receiver's band (CH-15): the band-limiting kernel passes the overlap of the two bands, half of one
+        # rate wide, and half the amplitude of a tone on its edge.
         rx, tx = {0: ezsdr.Stream([0], sample_rate=20e6, frequency={0: 10e6})}, {0: [0], 1: ezsdr.Stream([1], sample_rate=20e6)}
         with ezsdr.connect(profile, server=server, runs_dir=self.runs, rx=rx, tx=tx) as sdr:
             sdr.tx.repeat(TONE)
@@ -251,9 +252,10 @@ class StageModels(unittest.TestCase):
         return float(np.median(np.abs(y[1000:])))  # the first samples are the radio's head (KL-47)
 
     def test_a_front_end_runs_on_the_example_server(self) -> None:
-        # The mixer's local oscillator leaks into the receiver (-20 dBc of a constant of modulus 0.5 turned to unit size is 0.1) although the IQ channel sends nothing; without the front end nothing is heard.
+        # The mixer's local oscillator leaks into the receiver (-20 dBc of a constant of modulus 0.5 turned to unit size is 0.1, and half of that on the edge of the receiver's band, 0.05) although the IQ channel
+        # sends nothing; without the front end nothing is heard.
         mixer = {"model": "lab.iq_mixer", "hash": "lab.iq_mixer 1", "lo_channel": 0, "iq_channel": 1, "lo_leak_dbc": -20.0}
-        self.assertAlmostEqual(self.leak(self.front_end_profile(mixer), self.server), 0.1, delta=1e-3)
+        self.assertAlmostEqual(self.leak(self.front_end_profile(mixer), self.server), 0.05, delta=1e-3)
         self.assertLess(self.leak(self.front_end_profile(None), self.server), 1e-3)
         # The shipped server has no front end: the same note as for a stage the server lacks (EA-10d).
         with self.assertRaises(ezsdr.RunEnded) as raised:

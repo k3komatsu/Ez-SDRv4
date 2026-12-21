@@ -13,7 +13,7 @@ use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
 use ezsdr_sim::SimRng;
-use ezsdr_sim::channel::{ChannelSpec, Coupling, Joined, Medium, Radiated, RootInstant, RxGrid, Transmitter, TxGrid};
+use ezsdr_sim::channel::{ChannelSpec, Coupling, Joined, Medium, Radiated, Receive, RootInstant, RxGrid, Transmitter, TxGrid};
 use ezsdr_sim::frontend::{FrontEnd, FrontEndContext};
 use ezsdr_sim::stage::{self, Begin, Iq, Make, Place, Stage, StageContext, StageImpl, Why};
 use serde_json::{Value, json};
@@ -243,9 +243,9 @@ fn scene(params: &Value, wave: Wave, gain_db: f64, phase_deg: f64, plain: bool) 
     let medium = Medium::new();
     let run = RunId::from_string("lab-run".to_owned());
     let joined = Joined { model: MIXER.to_owned(), window: front_end.window(), front_end: Arc::from(front_end), tx_channels: 2 };
-    medium.join_with_front_end(&run, &Ident::parse("radio").unwrap(), &spec, 0, ROOT_HZ, Arc::new(wave), joined).unwrap();
+    medium.join_with_front_end(&run, &Ident::parse("radio").unwrap(), &spec, 0, ROOT_HZ, Arc::new(wave), joined, Receive::ZeroOrderHold).unwrap();
     if plain {
-        medium.join(&run, &Ident::parse("rx").unwrap(), &spec, 0, ROOT_HZ, Arc::new(Quiet)).unwrap();
+        medium.join(&run, &Ident::parse("rx").unwrap(), &spec, 0, ROOT_HZ, Arc::new(Quiet), Receive::ZeroOrderHold).unwrap();
     }
     medium
 }
