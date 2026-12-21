@@ -285,7 +285,7 @@ Stop は終わった segment の読み出しを止めない（その sample は 
 
 ### 7.4 次の segment の ready
 
-`ready = max(cut の時刻 + 2·w_r, 列が空く時刻) + readout_ns(その segment の byte) + w_r`（静まり，列，読み出し，掃除）．最初の segment は arm の終わり（掃除を含む．T0 の前）で，record の始めは窓を待たないので untimed の start も D＝2040 で間に合う．掃除が ready を越えたら命令を出さず UR-17 の missed start（上書きしない）．次の origin は RM-25．関数は `ezsdr_radio::replay`，Mock と UHD が同じものを呼ぶ．
+`ready = max(cut の時刻 + 2·w_r, 列が空く時刻) + readout_ns(その segment の byte) + w_r`（静まり，列，読み出し，掃除）．最初の segment は arm の終わり（掃除を含む．T0 の前）で，record の始めは窓を待たないので untimed の start も D＝2040 で間に合う．掃除の終わりが origin − 命令の lead を越えたら命令を出さず UR-17 の missed start（上書きしない．掃除が ready をわずかに越えるのは普通：RX-0 の bench で 0.3〜0.8 ms．RX-2 の brief）．次の origin は RM-25．関数は `ezsdr_radio::replay`，Mock と UHD が同じものを呼ぶ．
 
 ## 8. lifecycle と FFI
 
@@ -469,7 +469,7 @@ RX-1 を先に置くのは，Mock だけが `samples` を受ける間（Mock が
 
 ### 14.4 KNOWN_LIMITATIONS（文は着地のとき．D11 と同じ）
 
-新しい KL-61（§4.4 の (a)〜(f)．Status は Ceiling：(b) は装置，(a)・(c)・(d) は決めた設計，(e) は host）．KL-5，KL-14 の Workaround に一行．KL-47 の When に「受信 Replay の segment の始まりも」（R1 で INFERRED を消す）．KL-58 の鍵の名．
+新しい KL（この文書の KL-61．KL-61〜63 は plan 36 が先に使ったので着地のときの次の空き番号，今は KL-64．§4.4 の (a)〜(f)．Status は Ceiling：(b) は装置，(a)・(c)・(d) は決めた設計，(e) は host）．KL-5，KL-14 の Workaround に一行．KL-47 の When に「受信 Replay の segment の始まりも」（R1 で INFERRED を消す）．KL-58 の鍵の名．
 
 ## 15. owner への問い（一つずつ．推奨つき）
 
