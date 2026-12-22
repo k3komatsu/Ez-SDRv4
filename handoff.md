@@ -38,7 +38,7 @@
 3. **owner の指示待ち（2026-12-21，22）**：S2 と RX-2 はそれぞれ着地で止める．**次の段は owner の指示があるまで始めない．** 候補：RX-3，補間を速くする段，#164 と #165（凍結の前に直す），汎用性の点検の続き（§3），plan 36 の S3．
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - Sonnet 5.6：2026-12-22 の時点の Claude Code 2.1.353 では `sonnet` は 5.5 を指した．owner は RX-2 の後に 5.6 へ切り替える．始める前に小さい subagent で model ID を確かめる（[claude-subagents.md](plan/maintenance/claude-subagents.md)）．
-   - 走っている作業はない（lane，worktree，cron とも片付けた）．残り物で，消すのは owner の ok の後：mutant の test が空回りしている process（PID 582386，`/tmp/rx2c-mut-target`），着地した段の build cache（`~/.cache/cargo-target/Ez-SDRv4-{s1a,s1b,s2,u,c,rx2,untimed}` など，約 150 GB）．
+   - 走っている作業はない（lane，worktree，cron とも片付けた）．worktree のない古い build cache が残っている（`~/.cache/cargo-target/` の `Ez-SDRv4-{8b4,a1,e3,n73,n97,n122,p10,…}`，約 125 GB．消すのは owner の ok の後）．
 4. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 受信側の Replay（RX-3〜RX-5．上の 1）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型の設計メモ〈済み：[37](plan/maintenance/37-untimed-devices.md)，凍結前の段 K も着地〉，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 5. **持ち越し負債・bench 前提**：
