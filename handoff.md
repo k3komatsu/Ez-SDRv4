@@ -35,7 +35,7 @@
    - **着地**：S1a（`sim.radios`，送受の段），S1b（帯域の重なりの門，回転，`frequency_shift_hz`，例 `cfo_estimate.py`〈X310 で誤差 9〜129 Hz〉），U（利用者の Rust の段，`--list-stages`），C（radio ごとの RF 前段 `frontend`，例 `lab.iq_mixer`，KL-63），**S2**（`1dc9a1c7`，2026-12-22：帯域制限の補間，CH-15，Manifest の `ezsdr.radio.mock.windows`，KL-17・19）．記録は `plan/maintenance/reviews/{s1a,s1b,u,c,s2}-*`．
    - 凍結の前に要る段（S1a〜S2）は終わった．残りは S3 → M1 → M2 → S4 で，凍結の前後どちらでもよい．
    - 別の小さな段の候補：**補間を速くする**（係数の表と回転の漸化式．今は 1 点 約 0.15 µs，最悪で模擬 1 秒に約 16 分〈推定〉．回転の漸化式は受信の bit が変わるので owner に聞く）．
-3. **owner の指示待ち（2026-12-21，22）**：S2 と RX-2 はそれぞれ着地で止める．**次の段は owner の指示があるまで始めない．** 候補：RX-3，補間を速くする段，#164 と #165（凍結の前に直す），汎用性の点検の続き（§3），plan 36 の S3．
+3. **次の段の候補**：RX-3，補間を速くする段，#164 と #165（凍結の前に直す），汎用性の点検の続き（§3），plan 36 の S3．
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - Sonnet 5.6：2026-12-22 の時点の Claude Code 2.1.353 では `sonnet` は 5.5 を指した．owner は RX-2 の後に 5.6 へ切り替える．始める前に小さい subagent で model ID を確かめる（[claude-subagents.md](plan/maintenance/claude-subagents.md)）．
    - 走っている作業はない（lane，worktree，cron とも片付けた）．
