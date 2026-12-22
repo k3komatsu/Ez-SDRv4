@@ -7,13 +7,15 @@ use ezsdr_kernel::event::{EventKind, Severity};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{CompileRule, ModuleRegistry, UpdateClass, Version};
 use ezsdr_kernel::policy::{EventKindRegistry, Reaction};
-use ezsdr_kernel::spec::{CoercionPolicy, Ident, Key, Namespace, Value, ValueKind};
+use ezsdr_kernel::spec::{CoercionPolicy, Ident, Key, Namespace, Scalar, Value, ValueKind};
 use ezsdr_kernel::stream::LatePolicy;
 use ezsdr_kernel::time::TimePoint;
+use ezsdr_radio::RecordLimits;
 use ezsdr_radio::RfEnvelopeCheck;
+use ezsdr_radio::channels::{self, Description};
 use ezsdr_radio::payloads::{
-    AlignmentErrorPayload, ClockLostPayload, ClockReference, CommandRejectedPayload, LateCommandPayload, RxOverflowCause, RxOverflowPayload, StartLeadShortPayload, TimeErrorCause, TimeErrorOutcome,
-    TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload,
+    AlignmentErrorPayload, ClockLostPayload, ClockReference, CommandRejectedPayload, LateCommandPayload, RxOverflowCause, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, TimeErrorCause,
+    TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value as JsonValue, json};
@@ -83,7 +85,7 @@ fn rm_01_register_adds_the_descriptor_the_check_and_the_kinds() {
     assert!(violations[0].key.is_none());
     assert!(violations[0].requested.is_none());
 
-    assert_eq!(kinds.kinds().len(), 9);
+    assert_eq!(kinds.kinds().len(), 10);
     for declaration in &descriptor.event_kinds {
         assert_eq!(kinds.get(&declaration.kind), Some(declaration));
     }
@@ -97,8 +99,8 @@ fn rm_01_register_twice_is_refused() {
     ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).unwrap();
     assert!(ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).is_err());
 
-    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 36);
-    assert_eq!(kinds.kinds().len(), 9);
+    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 40);
+    assert_eq!(kinds.kinds().len(), 10);
     assert_eq!(checks.run(&envelope_section(json!({"allowed_bands": "not a list"})), &BTreeMap::new(), &BTreeMap::new(), CheckStage::Validate,).len(), 1,);
 }
 
@@ -132,6 +134,10 @@ fn rm_04_the_key_table_is_exactly_the_declared_one() {
         ("radio.perf.tx_prepare_ns", int, false, reject, none),
         ("radio.timing.tx_stop_held_samples", int, false, reject, none),
         ("radio.timing.tx_issue_lead_ns", int, false, reject, none),
+        ("radio.rx.record_max_samples", int, false, reject, none),
+        ("radio.rx.record_align_samples", int, false, reject, none),
+        ("radio.perf.rx_readout_bytes_per_s", int, false, reject, none),
+        ("radio.perf.rx_readout_fixed_ns", int, false, reject, none),
         ("radio.rx.c.frequency_hz", num, true, reject, cold),
         ("radio.rx.c.gain_db", num, true, warn, cold),
         ("radio.rx.c.antenna", str_, false, reject, cold),
@@ -174,6 +180,7 @@ fn rm_10_the_kinds_are_registered_under_radio_with_their_defaults() {
         ("radio.CLOCK_LOST", Severity::Fatal, Reaction::Abort),
         ("radio.COMMAND_REJECTED", Severity::Error, Reaction::MarkArtifact),
         ("radio.START_LEAD_SHORT", Severity::Warning, Reaction::Continue),
+        ("radio.RX_UNREAD", Severity::Warning, Reaction::MarkArtifact),
     ];
     let declarations = ezsdr_radio::vocabulary().event_kinds;
     assert_eq!(declarations.len(), expected.len());
@@ -486,6 +493,118 @@ fn rm_20_a_timing_document_with_a_removed_key_is_refused() {
     for removed in ["command_queue_depth", "release_window_ns"] {
         assert!(schema["properties"].get(removed).is_none(), "{removed} is not in the schema");
     }
+}
+
+#[test]
+fn rm_20_the_envelope_carries_replay_rx() {
+    let description = |tx_replay: bool, rx_replay: bool| {
+        let mut selector = BTreeMap::from([
+            (Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
+            (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
+            (Ident::parse("link_gbps").unwrap(), Value::List(vec![Scalar::from(10)])),
+        ]);
+        if tx_replay {
+            selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+        }
+        if rx_replay {
+            selector.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+        }
+        Description::new(&channels::from_selector(&selector).unwrap(), 2_000)
+    };
+    // Receive only: the envelope's replay has `rx` with the four terms and no `tx`.
+    let receive = description(false, true);
+    let expected = receive.rx_replay.expect("a receive Replay radio declares receive terms");
+    let rx = serde_json::to_value(receive.envelope()).unwrap();
+    let replay = &rx["replay"];
+    assert!(replay.get("tx").is_none(), "{replay}");
+    let terms = &replay["rx"];
+    let fields: Vec<&str> = terms.as_object().expect("replay.rx is an object").keys().map(String::as_str).collect();
+    assert_eq!(fields, ["record_align_samples", "record_max_samples", "rx_readout_bytes_per_s", "rx_readout_fixed_ns"], "{terms}");
+    assert_eq!(terms["record_max_samples"], json!(expected.record_max_samples));
+    assert_eq!(terms["record_align_samples"], json!(expected.record_align_samples));
+    assert_eq!(terms["rx_readout_bytes_per_s"], json!(expected.rx_readout_bytes_per_s));
+    assert_eq!(terms["rx_readout_fixed_ns"], json!(expected.rx_readout_fixed_ns));
+    // Transmit only: `tx` and no `rx` (the host's shape is unchanged).
+    let tx = serde_json::to_value(description(true, false).envelope()).unwrap();
+    assert!(tx["replay"].get("rx").is_none() && tx["replay"]["tx"].is_object(), "{}", tx["replay"]);
+    // Both: both members.
+    let both = serde_json::to_value(description(true, true).envelope()).unwrap();
+    assert!(both["replay"].get("tx").is_some() && both["replay"].get("rx").is_some(), "{}", both["replay"]);
+    // Host: no replay member.
+    assert!(serde_json::to_value(description(false, false).envelope()).unwrap().get("replay").is_none());
+    // The ReplayTerms document refuses unknown fields.
+    let mut document = serde_json::to_value(description(false, true).envelope()).unwrap()["replay"].clone();
+    document.as_object_mut().unwrap().insert("extra".to_owned(), json!(true));
+    assert!(serde_json::from_value::<ezsdr_radio::x3xx::ReplayTerms>(document).is_err(), "an unknown ReplayTerms field is refused");
+    // The schema carries both optional members, the four receive terms, and refuses unknown ones.
+    let schema = &ezsdr_radio::document_schemas()["envelope"]["$defs"]["ReplayTerms"];
+    assert_eq!(schema["additionalProperties"], json!(false));
+    assert!(schema["properties"].get("tx").is_some() && schema["properties"].get("rx").is_some(), "{schema}");
+    let rx_schema = &ezsdr_radio::document_schemas()["envelope"]["$defs"]["ReplayRxTerms"];
+    assert_eq!(rx_schema["additionalProperties"], json!(false));
+    for field in ["record_max_samples", "record_align_samples", "rx_readout_bytes_per_s", "rx_readout_fixed_ns"] {
+        assert!(rx_schema["properties"].get(field).is_some(), "{field}");
+    }
+    assert_eq!(rx_schema["required"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn rm_12_start_rx_on_a_receive_replay_radio() {
+    let limits = RecordLimits { max_samples: 1_000, align_samples: 2 };
+    let key = |name: &str| Key::parse(name).unwrap();
+    let params = |pairs: &[(&str, Value)]| pairs.iter().map(|(name, value)| (key(name), value.clone())).collect::<BTreeMap<Key, Value>>();
+    let missing = BTreeMap::new();
+    assert_eq!(ezsdr_radio::start_rx_samples(&missing, Some(limits)), Err("RM-12: start_rx on a receive Replay radio needs radio.rx.samples, the samples to record".to_owned()));
+    for bad in [Value::from(0), Value::from(-2), Value::from(true)] {
+        assert_eq!(
+            ezsdr_radio::start_rx_samples(&params(&[("radio.rx.samples", bad.clone())]), Some(limits)),
+            Err("RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned()),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(ezsdr_radio::start_rx_samples(&params(&[("radio.rx.samples", Value::from(1_000_i64))]), Some(limits)), Ok(Some(1_000)));
+    assert_eq!(
+        ezsdr_radio::start_rx_samples(&params(&[("radio.rx.samples", Value::from(1_002_i64))]), Some(limits)),
+        Err("RM-12: start_rx radio.rx.samples 1002 is more than the 1000 samples the device memory holds per channel of this stream (radio.rx.record_max_samples)".to_owned())
+    );
+    assert_eq!(
+        ezsdr_radio::start_rx_samples(&params(&[("radio.rx.samples", Value::from(1_001_i64))]), Some(limits)),
+        Err("RM-12: start_rx radio.rx.samples 1001 is more than the 1000 samples the device memory holds per channel of this stream (radio.rx.record_max_samples)".to_owned()),
+        "the maximum is checked before the alignment"
+    );
+    assert_eq!(
+        ezsdr_radio::start_rx_samples(&params(&[("radio.rx.samples", Value::from(3_i64))]), Some(limits)),
+        Err("RM-12: start_rx radio.rx.samples 3 is not a multiple of 2 (radio.rx.record_align_samples)".to_owned())
+    );
+    assert_eq!(
+        ezsdr_radio::start_rx_samples(&params(&[("radio.now", Value::from(0)), ("radio.rx.samples", Value::from(3_i64))]), Some(limits)),
+        Err("RM-12: start_rx takes no param radio.now".to_owned()),
+        "an unknown key is refused before the alignment"
+    );
+    assert_eq!(
+        ezsdr_radio::start_rx_samples(&params(&[("radio.now", Value::from(0))]), Some(limits)),
+        Err("RM-12: start_rx takes no param radio.now".to_owned()),
+        "an unknown key is refused before the missing value"
+    );
+    // Without record limits the host path is RX-1's: no samples is allowed and there is no bound or alignment.
+    assert_eq!(ezsdr_radio::start_rx_samples(&missing, None), Ok(None));
+    assert_eq!(ezsdr_radio::start_rx_samples(&params(&[("radio.rx.samples", Value::from(3_i64))]), None), Ok(Some(3)));
+}
+
+#[test]
+fn rm_10_rx_unread_kind() {
+    assert_eq!(ezsdr_radio::kinds::RX_UNREAD, "radio.RX_UNREAD");
+    let declarations = ezsdr_radio::vocabulary().event_kinds;
+    let unread = declarations.iter().find(|declaration| declaration.kind.as_str() == "radio.RX_UNREAD").expect("radio.RX_UNREAD is declared");
+    assert_eq!(unread.severity, Severity::Warning);
+    assert_eq!(unread.default, Reaction::MarkArtifact);
+    let payload = RxUnreadPayload { lost: 7 };
+    assert_payload_round_trip(payload, json!({ "lost": 7 }));
+    let schemas = ezsdr_radio::document_schemas();
+    let schema = &schemas["rx_unread_payload"];
+    assert!(schema["properties"].get("lost").is_some(), "{schema}");
+    let committed = std::fs::read_to_string(schemas_dir().join("rx_unread_payload.v1.json")).expect("the committed schema");
+    assert!(ezsdr_kernel::schema::drift(&committed, &ezsdr_kernel::schema::render(schema)).is_none());
 }
 
 #[test]

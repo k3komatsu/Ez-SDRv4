@@ -125,7 +125,9 @@ pub struct Item {
     pub seq: u64,
     /// The instant the Provider is ready for a segment this item starts: the receipt or
     /// booking (VH-4). What a transmit replay tells a command booked before its stream's end
-    /// from one booked after (VH-2) is this instant, so only a Provider writes it.
+    /// from one booked after (VH-2) is this instant, so only a Provider writes it. For a
+    /// receive Replay stream it is the receipt or the end of the previous readout and sweep
+    /// (RM-40).
     pub ready: i64,
     /// The first sample of the running segment not yet delivered when the Provider handled
     /// the item, if it knows it: every cut is at or after it (RM-16). Only for an item that
@@ -196,6 +198,15 @@ impl Line {
     /// A stream with nothing booked: its first segment, if it has a channel.
     pub fn new(stream: Stream) -> Line {
         let start = State::new(&stream);
+        let mut line = Line { stream, items: Vec::new(), plan: Vec::new(), start };
+        line.plan = line.replan(&line.items, None).expect("a plan with no item");
+        line
+    }
+
+    /// A receive Replay stream's line: off from the Run's start, with no segment at T0 and no
+    /// previous cut; its first `start_rx` turns it on (RM-21, RM-25, RM-40).
+    pub fn off(stream: Stream) -> Line {
+        let start = State::off(&stream);
         let mut line = Line { stream, items: Vec::new(), plan: Vec::new(), start };
         line.plan = line.replan(&line.items, None).expect("a plan with no item");
         line
@@ -464,6 +475,10 @@ impl State {
         let config = stream.config;
         let running = (!config.channels.is_empty()).then_some(Segment { origin: stream.origin, cut: None, config, by: None, bound: None });
         State { out: Vec::new(), running, previous: None, config, on: true, ended: None, over: false, refused_running: false }
+    }
+
+    fn off(stream: &Stream) -> State {
+        State { out: Vec::new(), running: None, previous: None, config: stream.config, on: false, ended: None, over: false, refused_running: false }
     }
 
     /// The items, in the order they take effect, take effect in turn.

@@ -597,6 +597,43 @@ fn a_json_float_of_seventeen_digits_parses_to_the_double_it_was_written_from() {
 }
 
 #[test]
+fn rm_35_receive_replay_rules() {
+    use ezsdr_radio::measurement::Rule;
+    use std::collections::BTreeMap;
+    // The four receive Replay keys and their comparison rules (RM-35).
+    for (key, expected) in [
+        ("radio.rx.record_max_samples", Rule::UpperBound),
+        ("radio.rx.record_align_samples", Rule::Multiple),
+        ("radio.perf.rx_readout_bytes_per_s", Rule::UpperBound),
+        ("radio.perf.rx_readout_fixed_ns", Rule::LowerBound),
+    ] {
+        assert_eq!(measurement::rule(key), Some(expected), "{key}");
+    }
+    // A receive Replay radio's worst values are the terms in its envelope (RM-29, RM-40).
+    let mut selector = BTreeMap::new();
+    selector.insert(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")]));
+    selector.insert(Ident::parse("tx").unwrap(), Value::List(vec![]));
+    selector.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    selector.insert(Ident::parse("link_gbps").unwrap(), Value::List(vec![Scalar::from(10)]));
+    let description = Description::new(&channels::from_selector(&selector).unwrap(), 2_000);
+    let values = measurement::profile_values(&description);
+    let envelope = serde_json::to_value(description.envelope()).unwrap();
+    let rx = envelope["replay"]["rx"].as_object().expect("the envelope's replay.rx");
+    for (key, field) in [
+        ("radio.rx.record_max_samples", "record_max_samples"),
+        ("radio.rx.record_align_samples", "record_align_samples"),
+        ("radio.perf.rx_readout_bytes_per_s", "rx_readout_bytes_per_s"),
+        ("radio.perf.rx_readout_fixed_ns", "rx_readout_fixed_ns"),
+    ] {
+        let Some(Worst::Number(worst)) = values.get(&Key::parse(key).unwrap()) else {
+            panic!("{key}: no worst value");
+        };
+        assert_eq!(*worst, rx[field].as_f64().unwrap(), "{key}");
+    }
+    assert_eq!(rx.len(), 4, "the envelope carries the four receive terms");
+}
+
+#[test]
 fn rm_35_rule_labels_match_the_declared_comparison_classes() {
     for (key, expected) in [
         ("radio.timing.min_timed_command_lead_ns", measurement::Rule::LowerBound),

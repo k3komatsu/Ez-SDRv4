@@ -3,9 +3,12 @@
 
 mod generator;
 
+use std::collections::BTreeMap;
+
 use ezsdr_kernel::id::ResourceId;
 use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
+use ezsdr_radio::replay::{Readout, guaranteed_end, overrun_words, readout_ns, readout_schedule, rx_ready};
 use ezsdr_radio::timeline::{Channels, Config, Item, Kind, Line, Segment, Stream, plan};
 use ezsdr_radio::{Addressed, addressed, stream_target};
 use generator::{CLASSES, Terms};
@@ -263,7 +266,7 @@ fn rm_26_generated_sequences_keep_the_timeline_invariants() {
             let planned = plan(&stream, &items).unwrap();
             items.reverse();
             assert_eq!(plan(&stream, &items).unwrap(), planned, "seed {seed}: the plan depends on the items' order");
-            check(&stream, &planned, seed);
+            check(&stream, &planned, seed, true);
             fractional += planned.iter().filter(|segment| segment.config.ratio.den() > 1).count();
         }
     }
@@ -442,8 +445,11 @@ fn rm_29_addressed_names_the_instance_its_streams_or_another_node() {
     assert_eq!(addressed(&device, Some(&at("other")), streams), Addressed::Other);
 }
 
-fn check(stream: &Stream, planned: &[Segment], seed: u64) {
+fn check(stream: &Stream, planned: &[Segment], seed: u64, initially_on: bool) {
     let receive = stream.direction == Direction::Rx;
+    if !initially_on {
+        assert!(planned.iter().all(|segment| segment.by.is_some()), "seed {seed}: an off line plans a segment no start began: {planned:?}");
+    }
     for (index, segment) in planned.iter().enumerate() {
         let at = format!("seed {seed}, {:?} segment {index}: {planned:?}", stream.direction);
         // RM-25: on the lattice, the first at the stream's origin.
@@ -587,7 +593,7 @@ fn rm_25_a_refusal_does_not_move_a_later_origin() {
             assert!(booked.iter().all(|segment| segment.by != Some(k)), "seed {seed}: the refused segment is planned: {booked:?}");
             let others: Vec<Segment> = plain.iter().filter(|segment| segment.by != Some(k)).copied().collect();
             assert_eq!(booked, others, "seed {seed}: refusing {k} moves a later segment");
-            check(&stream, &booked, seed);
+            check(&stream, &booked, seed, true);
             // Recorded after the booking, the refusal plans the same, and at every instant the plan
             // and `streaming()` agree.
             let (mut full, mut after) = (Line::new(stream), Line::new(stream));
@@ -1516,7 +1522,7 @@ fn rx1_draw_delivered(rng: &mut generator::Rng, model: &generator::model::RefLin
     Some((rng.below(high as u64 + 1) as i64, sample_at))
 }
 
-fn rx1_check_agreement(line: &Line, model: &generator::model::RefLine, at: &str, seed: u64, rng: &mut generator::Rng) {
+fn rx1_check_agreement(line: &Line, model: &generator::model::RefLine, at: &str, seed: u64, rng: &mut generator::Rng, initially_on: bool) {
     assert_eq!(line.streaming(), model.streaming(), "{at}: streaming");
     assert_eq!(line.bound_end(), model.bound_end(), "{at}: bound_end");
     let model_plan = model.plan();
@@ -1535,7 +1541,7 @@ fn rx1_check_agreement(line: &Line, model: &generator::model::RefLine, at: &str,
             }
         }
     }
-    check(&line.stream, &line.plan, seed);
+    check(&line.stream, &line.plan, seed, initially_on);
     for segment in &model_plan {
         let mut times = Vec::new();
         if let Some(bound) = segment.bound {
@@ -1594,7 +1600,7 @@ fn rx1_case(terms: &Terms, sequence: &generator::Sequence, rng: &mut generator::
     }
     let mut pending: Vec<(usize, u64)> = Vec::new();
     let mut done = 0usize;
-    rx1_check_agreement(&line, &model, &format!("seed {seed} initial"), seed, rng);
+    rx1_check_agreement(&line, &model, &format!("seed {seed} initial"), seed, rng, true);
     for event in events {
         let event_now = event.now();
         match event {
@@ -1683,7 +1689,7 @@ fn rx1_case(terms: &Terms, sequence: &generator::Sequence, rng: &mut generator::
             }
         }
         done += 1;
-        rx1_check_agreement(&line, &model, &format!("seed {seed} after booking at {event_now}"), seed, rng);
+        rx1_check_agreement(&line, &model, &format!("seed {seed} after booking at {event_now}"), seed, rng, true);
         let mut index = 0;
         while index < pending.len() {
             if pending[index].0 <= done {
@@ -1694,7 +1700,7 @@ fn rx1_case(terms: &Terms, sequence: &generator::Sequence, rng: &mut generator::
                 if bounded && finite {
                     cov.refused_finite += 1;
                 }
-                rx1_check_agreement(&line, &model, &format!("seed {seed} after refuse {seq}"), seed, rng);
+                rx1_check_agreement(&line, &model, &format!("seed {seed} after refuse {seq}"), seed, rng, true);
             } else {
                 index += 1;
             }
@@ -1708,7 +1714,7 @@ fn rx1_case(terms: &Terms, sequence: &generator::Sequence, rng: &mut generator::
         if bounded && finite {
             cov.refused_finite += 1;
         }
-        rx1_check_agreement(&line, &model, &format!("seed {seed} after final refuse {seq}"), seed, rng);
+        rx1_check_agreement(&line, &model, &format!("seed {seed} after final refuse {seq}"), seed, rng, true);
     }
     if bounded {
         cov.bound_ended += model.plan().iter().filter(|segment| segment.ended_by_bound).count();
@@ -1745,4 +1751,491 @@ fn rx1_the_timeline_against_the_reference_model() {
     assert!(cov.stop_delivered_over >= 20, "Stops with delivered past sample_at(e): {cov:?}");
     assert!(cov.equal_e >= 50, "equal-e item pairs: {cov:?}");
     assert!(cov.fractional_bound >= 10, "fractional bounds rounding up: {cov:?}");
+}
+
+// ---------------------------------------------------------------- RX-2 2b: Line::off and the Replay timeline sequence
+
+#[test]
+fn rm_21_an_off_line_has_no_segment_before_its_first_start() {
+    let stream = rx_stream(&[0], 1_000_000);
+    let off = Line::off(stream);
+    assert!(!off.streaming(), "an off line is not streaming");
+    assert_eq!(off.bound_end(), None, "an off line has no bound end");
+    assert_eq!(off.segment(stream.origin, stream.config), None, "an off line has no segment at T0");
+    assert!(off.plan.is_empty(), "an off line plans no segment before its first start");
+    // the contrast: Line::new has the T0 segment, so only the initial state differs
+    let on = Line::new(stream);
+    assert_eq!(on.segment(stream.origin, stream.config).map(|segment| segment.by), Some(None));
+    assert!(on.streaming());
+    // the first start's origin is lattice(max(at, now + L, ready + L)): no previous cut or call term (even if the stream names a call)
+    let with_call = Stream { call: 2_000, allowance: 3 * MS, ..rx_stream(&[0], 1_000_000) };
+    let mut line = Line::off(with_call);
+    line.book(item(MS, 1, 0, Kind::Start { bound: Some(10_000) })).unwrap();
+    assert_eq!(line.plan.len(), 1);
+    assert_eq!(line.plan[0].origin, 50 * MS, "origin = ready + 50 ms lead, with no T0 cut's call/allowance");
+    // a timed start after now and ready + lead lands on the lattice at or after at
+    let mut timed = Line::off(with_call);
+    timed.book(item(80 * MS, 1, 20 * MS, Kind::Start { bound: Some(10_000) })).unwrap();
+    assert_eq!(timed.plan[0].origin, 80 * MS);
+    // ready + lead is the floor when at and now are earlier
+    let mut ready_floor = Line::off(with_call);
+    ready_floor.book(item(MS, 1, 20 * MS, Kind::Start { bound: Some(10_000) })).unwrap();
+    assert_eq!(ready_floor.plan[0].origin, 70 * MS);
+    // command_instant's floor is still stream.origin (T0)
+    let t0 = 2_000 * MS;
+    let later = Stream { origin: t0, ..stream };
+    let off_later = Line::off(later);
+    assert_eq!(ezsdr_radio::timeline::command_instant(Some(&off_later), Some(0), 0), t0);
+    assert_eq!(Line::new(later).segment(t0, later.config).map(|segment| segment.by), Some(None));
+}
+
+#[test]
+fn rm_21_an_off_line_after_an_end_stays_off() {
+    let stream = rx_stream(&[0], 1_000_000);
+    // an End with no start before it leaves the off line off
+    let mut empty = Line::off(stream);
+    empty.book(item(10 * MS, 1, 10 * MS, Kind::End { abort: false })).unwrap();
+    assert!(!empty.streaming(), "an End on an off line leaves it off");
+    assert!(empty.plan.is_empty());
+    // a finite segment ended by an End before its bound leaves the line off too (RX-1 E8's rule on an off line)
+    let mut finite = Line::off(stream);
+    finite.book(item(10 * MS, 1, 10 * MS, Kind::Start { bound: Some(100_000) })).unwrap();
+    assert!(!finite.streaming(), "a finite segment is not streaming");
+    let origin = finite.plan[0].origin;
+    finite.book(item(origin + 20 * MS, 2, origin + 20 * MS, Kind::End { abort: false })).unwrap();
+    assert!(!finite.streaming(), "the End that cuts a finite segment leaves the line off");
+    assert_eq!(finite.plan.len(), 1);
+    let cut = finite.plan[0].cut.expect("an End cuts the segment");
+    assert!(cut > 0 && cut < 100_000);
+    assert_eq!(finite.plan[0].bound, None, "the End clears the bound");
+    // an aborting End leaves it off, and nothing after the End takes effect
+    let mut aborted = Line::off(stream);
+    aborted.book(item(10 * MS, 1, 10 * MS, Kind::Start { bound: Some(100_000) })).unwrap();
+    let origin = aborted.plan[0].origin;
+    aborted.book(item(origin + 10 * MS, 2, origin + 10 * MS, Kind::End { abort: true })).unwrap();
+    assert!(!aborted.streaming(), "an aborting End leaves the line off");
+    let before = aborted.plan.clone();
+    aborted.book(item(origin + 50 * MS, 3, origin + 50 * MS, Kind::Start { bound: Some(10) })).unwrap();
+    assert_eq!(aborted.plan, before, "nothing after the Run's End takes effect");
+}
+
+#[derive(Default, Debug)]
+struct ReplayCoverage {
+    stop_before_first_start: usize,
+    second_start_after_cut: usize,
+    stop_while_recording: usize,
+    end_cutting_running: usize,
+    two_stream_seeds: usize,
+    prunes: usize,
+    refusals: usize,
+    loss_faults: usize,
+    overruns: usize,
+    kf_zero: usize,
+    kf_last: usize,
+    mid_overrun: usize,
+    empty_readouts: usize,
+    end_during_record: usize,
+    end_during_readout: usize,
+    second_overrun: usize,
+    two_streams_hit: usize,
+    stopped_then_recording: usize,
+    bound_cuts: usize,
+    stop_cuts: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ReplayCoverSegment {
+    stream: usize,
+    order: u64,
+    origin: i64,
+    cut: i64,
+    samples: u64,
+    cut_at: i64,
+    recorded_to: Option<u64>,
+}
+
+/// The end of the last readout of `stream`'s queued segments at `base`'s terms.
+fn replay_planned_last_end(lines: &[Line], starts: &BTreeMap<u64, (usize, u64)>, base: &generator::ReplayTerms, stream: usize) -> Option<i64> {
+    let mut readouts = Vec::new();
+    for line in lines {
+        for segment in &line.plan {
+            let Some(by) = segment.by else { continue };
+            if !starts.contains_key(&by) {
+                continue;
+            }
+            let Some(c) = segment.cut else { continue };
+            if c <= 0 {
+                continue;
+            }
+            let cut_at = segment.instant(c).unwrap();
+            let bytes = (c as u64).saturating_mul(4); // one channel
+            let dur = base.ticks(readout_ns(&base.readout, bytes));
+            readouts.push(Readout { order: by, ready: cut_at.saturating_add(2 * base.w_r), dur });
+        }
+    }
+    let rows = readout_schedule(None, &readouts);
+    rows.iter().rev().find(|(order, _, _)| starts.get(order).is_some_and(|&(owner, _)| owner == stream)).map(|&(_, _, end)| end)
+}
+
+/// Draws a ready instant above the receipt about 30 % of the time.
+fn replay_stress_ready(rng: &mut generator::Rng, receipt: i64) -> i64 {
+    if rng.below(100) < 30 { receipt + 1 + rng.below(20_000_000) as i64 } else { receipt }
+}
+
+/// Prunes a copy of `line` at three sorted boundaries and checks that the handed segments followed by the plan are
+/// the full plan.
+fn replay_check_prune(line: &Line, cov: &mut ReplayCoverage) {
+    let full = planned(line);
+    let mut boundaries: Vec<i64> = line.items.iter().map(|item| item.e).collect();
+    boundaries.sort_unstable();
+    let mut pruned = line.clone();
+    let mut history = Vec::new();
+    let picks = if boundaries.is_empty() { vec![0] } else { vec![boundaries[0], boundaries[boundaries.len() / 2], boundaries[boundaries.len() - 1].saturating_add(1)] };
+    for before in picks {
+        history.extend(pruned.prune(before));
+        assert_eq!(planned_with(&history, &pruned), full, "prune before {before} changed the plan");
+        cov.prunes += 1;
+    }
+}
+
+/// The clean 1 MS/s pass: bookings use the Provider's `rx_ready` from the readout schedule, so the model's windows are
+/// the generator's windows; it also counts the placement coverage.
+fn replay_clean_case(seed: u64, sequence: &generator::ReplaySequence, cov: &mut ReplayCoverage, rng: &mut generator::Rng) {
+    use generator::model::RefLine;
+    use generator::{EndMode, Fault, Op};
+
+    let base = generator::ReplayTerms::x3xx();
+    let t0 = 2_000 * MS;
+    let stream = Stream { origin: t0, ..base.stream };
+    let streams = sequence.linked.len();
+    let mut lines: Vec<Line> = (0..streams).map(|_| Line::off(stream)).collect();
+    let mut models: Vec<RefLine> = (0..streams).map(|_| RefLine::off(stream)).collect();
+    let mut starts: BTreeMap<u64, (usize, u64)> = BTreeMap::new();
+    let mut seen_start = vec![false; streams];
+    for (index, &(at, fault)) in sequence.faults.iter().enumerate() {
+        if fault == Fault::Loss {
+            let receipt = t0 + base.ticks(at);
+            cov.loss_faults += 1;
+            for k in 0..streams {
+                models[k].end(index as u64, receipt, receipt, false, None);
+                lines[k].book(item(receipt, index as u64, receipt, Kind::End { abort: false })).unwrap();
+                rx1_check_agreement(&lines[k], &models[k], &format!("seed {seed} loss {index}"), seed, rng, false);
+            }
+        }
+    }
+    let mut next_seq = sequence.faults.len() as u64;
+    for (round, ops) in &sequence.rounds {
+        let receipt = t0 + base.ticks(*round);
+        for &(stream_of, op) in ops {
+            let k = stream_of as usize;
+            if !sequence.linked[k] {
+                continue;
+            }
+            match op {
+                Op::Stop { .. } => {
+                    let seq = next_seq;
+                    next_seq += 1;
+                    if !seen_start[k] {
+                        cov.stop_before_first_start += 1;
+                    }
+                    if models[k].plan().iter().any(|seg| {
+                        seg.cut.is_some_and(|c| {
+                            let cut_at = generator::model::instant(seg.origin, seg.config.ratio, c);
+                            seg.origin <= receipt && receipt < cut_at
+                        })
+                    }) {
+                        cov.stop_while_recording += 1;
+                    }
+                    models[k].stop(seq, receipt, receipt, None);
+                    lines[k].book(item(receipt, seq, receipt, Kind::Stop)).unwrap();
+                    rx1_check_agreement(&lines[k], &models[k], &format!("seed {seed} stop {seq}"), seed, rng, false);
+                }
+                Op::StartRx { at: offset, samples } => {
+                    let Some(samples) = samples else { continue };
+                    if samples < 2 || samples % 2 != 0 {
+                        continue;
+                    }
+                    let last_end = replay_planned_last_end(&lines, &starts, &base, k);
+                    let ready = rx_ready(receipt, last_end, base.w_r);
+                    let at = offset.map(|ns| receipt + base.ticks(ns));
+                    let seq = next_seq;
+                    let e = ezsdr_radio::timeline::command_instant(Some(&lines[k]), at, receipt);
+                    let outcome = models[k].start(seq, ready, receipt, at, Some(samples));
+                    assert_eq!(outcome.e, e, "seed {seed}: start {seq} effective instant");
+                    if outcome.booked {
+                        lines[k].book(Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound: Some(samples) } }).unwrap();
+                        starts.insert(seq, (k, samples as u64));
+                        seen_start[k] = true;
+                        next_seq += 1;
+                        if let Some(new) = lines[k].plan.iter().find(|seg| seg.by == Some(seq)) {
+                            let cut_before = lines[k].plan.iter().filter(|seg| seg.by != Some(seq)).any(|seg| seg.cut.and_then(|c| seg.instant(c).ok()).is_some_and(|cut_at| cut_at <= new.origin));
+                            if cut_before {
+                                cov.second_start_after_cut += 1;
+                            }
+                        }
+                        rx1_check_agreement(&lines[k], &models[k], &format!("seed {seed} start {seq}"), seed, rng, false);
+                    }
+                }
+                Op::Set { .. } => unreachable!("replay draws only start_rx and Stop"),
+            }
+        }
+    }
+    let natural: Vec<Vec<generator::model::RefSegment>> = models.iter().map(|m| m.plan()).collect();
+    let end_at = t0 + base.ticks(sequence.end.0);
+    let abort = sequence.end.1 == EndMode::Abort;
+    if natural.iter().flatten().any(|seg| {
+        seg.cut.is_some_and(|c| {
+            let cut_at = generator::model::instant(seg.origin, seg.config.ratio, c);
+            seg.origin <= end_at && end_at < cut_at
+        })
+    }) {
+        cov.end_cutting_running += 1;
+    }
+    for k in 0..streams {
+        let seq = next_seq;
+        next_seq += 1;
+        models[k].end(seq, end_at, end_at, abort, None);
+        lines[k].book(item(end_at, seq, end_at, Kind::End { abort })).unwrap();
+        rx1_check_agreement(&lines[k], &models[k], &format!("seed {seed} end {seq}"), seed, rng, false);
+    }
+    for line in &lines {
+        replay_check_prune(line, cov);
+    }
+    // Coverage of the generator's placement against the clean model's natural segments.
+    let ratio = stream.config.ratio;
+    let align = base.readout.record_align_samples.max(1);
+    let mut segs: Vec<ReplayCoverSegment> = Vec::new();
+    for (k, plan) in natural.iter().enumerate() {
+        for seg in plan {
+            let Some(by) = seg.by else { continue };
+            let Some(&(owner, samples)) = starts.get(&by) else { continue };
+            assert_eq!(owner, k, "seed {seed}: segment by {by} belongs to stream {owner}, not {k}");
+            let Some(c) = seg.cut else { continue };
+            if c <= 0 {
+                continue;
+            }
+            let cut_at = generator::model::instant(seg.origin, seg.config.ratio, c);
+            if seg.ended_by_bound {
+                cov.bound_cuts += 1;
+            } else {
+                cov.stop_cuts += 1;
+            }
+            segs.push(ReplayCoverSegment { stream: k, order: by, origin: seg.origin, cut: c, samples, cut_at, recorded_to: None });
+        }
+    }
+    for seg in &segs {
+        let seconds: usize = sequence
+            .faults
+            .iter()
+            .filter(|&&(at, fault)| {
+                fault == Fault::Overrun && {
+                    let t = t0 + base.ticks(at);
+                    seg.origin <= t && t < seg.cut_at
+                }
+            })
+            .count();
+        if seconds >= 2 {
+            cov.second_overrun += 1;
+        }
+    }
+    let mut stream_hit = vec![false; streams];
+    for &(at, fault) in &sequence.faults {
+        if fault != Fault::Overrun {
+            continue;
+        }
+        let t = t0 + base.ticks(at);
+        let mut target = None;
+        for k in 0..streams {
+            if let Some(index) = segs.iter().position(|seg| seg.stream == k && seg.origin <= t && t < seg.cut_at) {
+                if segs[index].recorded_to.is_none() {
+                    target = Some(index);
+                    break;
+                }
+            }
+        }
+        if let Some(index) = target {
+            let k_f = generator::model::sample_at_or_after(segs[index].origin, ratio, t).max(0) as u64;
+            cov.overruns += 1;
+            if k_f == 0 {
+                cov.kf_zero += 1;
+            } else if k_f + 1 == segs[index].samples {
+                cov.kf_last += 1;
+            } else if k_f < segs[index].samples.saturating_sub(1) {
+                cov.mid_overrun += 1;
+            }
+            if (0..segs[index].stream).any(|i| segs.iter().any(|lower| lower.stream == i && lower.origin <= t && t < lower.cut_at && lower.recorded_to.is_some())) {
+                cov.stopped_then_recording += 1;
+            }
+            segs[index].recorded_to = Some(k_f);
+            stream_hit[segs[index].stream] = true;
+        }
+    }
+    if streams == 2 && stream_hit[0] && stream_hit[1] {
+        cov.two_streams_hit += 1;
+    }
+    let mut readouts = Vec::new();
+    for seg in &mut segs {
+        let delivered = if let Some(k_f) = seg.recorded_to { (seg.cut as u64).min(guaranteed_end(0, overrun_words(0, k_f, align), seg.samples, true, align)) } else { seg.cut as u64 };
+        if delivered == 0 {
+            cov.empty_readouts += 1;
+        }
+        let bytes = delivered.saturating_mul(4);
+        let dur = base.ticks(readout_ns(&base.readout, bytes));
+        readouts.push(Readout { order: seg.order, ready: seg.cut_at.saturating_add(2 * base.w_r), dur });
+    }
+    if segs.iter().any(|seg| seg.origin <= end_at && end_at < seg.cut_at) {
+        cov.end_during_record += 1;
+    }
+    let rows = readout_schedule(None, &readouts);
+    if rows.iter().any(|&(_, start, end)| start <= end_at && end_at < end) {
+        cov.end_during_readout += 1;
+    }
+}
+
+/// The timeline-agreement stress pass at `rate`: `ready` is drawn above the receipt about 30 % of the time, starts are
+/// refused sometimes, and every line is checked and pruned.
+fn replay_stress_case(seed: u64, sequence: &generator::ReplaySequence, rate: u64, cov: &mut ReplayCoverage, rng: &mut generator::Rng) {
+    use generator::model::RefLine;
+    use generator::{EndMode, Fault, Op};
+
+    let base = generator::ReplayTerms::x3xx();
+    let t0 = 2_000 * MS;
+    let stream = Stream { direction: Direction::Rx, origin: t0, config: config(1, rate), lead: base.stream.lead, call: 0, allowance: 0 };
+    let streams = sequence.linked.len();
+    let mut lines: Vec<Line> = (0..streams).map(|_| Line::off(stream)).collect();
+    let mut models: Vec<RefLine> = (0..streams).map(|_| RefLine::off(stream)).collect();
+    let mut seen_start = vec![false; streams];
+    for (index, &(at, fault)) in sequence.faults.iter().enumerate() {
+        if fault == Fault::Loss {
+            let receipt = t0 + base.ticks(at);
+            for k in 0..streams {
+                models[k].end(index as u64, receipt, receipt, false, None);
+                lines[k].book(item(receipt, index as u64, receipt, Kind::End { abort: false })).unwrap();
+                rx1_check_agreement(&lines[k], &models[k], &format!("seed {seed} rate {rate} loss {index}"), seed, rng, false);
+            }
+        }
+    }
+    let mut next_seq = sequence.faults.len() as u64;
+    for (round, ops) in &sequence.rounds {
+        let receipt = t0 + base.ticks(*round);
+        for &(stream_of, op) in ops {
+            let k = stream_of as usize;
+            if !sequence.linked[k] {
+                continue;
+            }
+            match op {
+                Op::Stop { .. } => {
+                    let seq = next_seq;
+                    next_seq += 1;
+                    if !seen_start[k] {
+                        cov.stop_before_first_start += 1;
+                    }
+                    if models[k].plan().iter().any(|seg| {
+                        seg.cut.is_some_and(|c| {
+                            let cut_at = generator::model::instant(seg.origin, seg.config.ratio, c);
+                            seg.origin <= receipt && receipt < cut_at
+                        })
+                    }) {
+                        cov.stop_while_recording += 1;
+                    }
+                    let ready = replay_stress_ready(rng, receipt);
+                    models[k].stop(seq, ready, receipt, None);
+                    lines[k].book(Item { e: receipt, seq, ready, delivered: None, refused: false, kind: Kind::Stop }).unwrap();
+                    rx1_check_agreement(&lines[k], &models[k], &format!("seed {seed} rate {rate} stop {seq}"), seed, rng, false);
+                }
+                Op::StartRx { at: offset, samples } => {
+                    let Some(samples) = samples else { continue };
+                    if samples < 2 || samples % 2 != 0 {
+                        continue;
+                    }
+                    let ready = replay_stress_ready(rng, receipt);
+                    let at = offset.map(|ns| receipt + base.ticks(ns));
+                    let seq = next_seq;
+                    let e = ezsdr_radio::timeline::command_instant(Some(&lines[k]), at, receipt);
+                    let outcome = models[k].start(seq, ready, receipt, at, Some(samples));
+                    assert_eq!(outcome.e, e, "seed {seed} rate {rate}: start {seq} effective instant");
+                    if outcome.booked {
+                        lines[k].book(Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound: Some(samples) } }).unwrap();
+                        seen_start[k] = true;
+                        next_seq += 1;
+                        if let Some(new) = lines[k].plan.iter().find(|seg| seg.by == Some(seq)) {
+                            let cut_before = lines[k].plan.iter().filter(|seg| seg.by != Some(seq)).any(|seg| seg.cut.and_then(|c| seg.instant(c).ok()).is_some_and(|cut_at| cut_at <= new.origin));
+                            if cut_before {
+                                cov.second_start_after_cut += 1;
+                            }
+                        }
+                        if rng.below(5) == 0 {
+                            assert!(lines[k].refuse(seq).unwrap(), "seed {seed} rate {rate}: line has start {seq} to refuse");
+                            assert!(models[k].refuse(seq), "seed {seed} rate {rate}: model has start {seq} to refuse");
+                            cov.refusals += 1;
+                        }
+                        rx1_check_agreement(&lines[k], &models[k], &format!("seed {seed} rate {rate} start {seq}"), seed, rng, false);
+                    }
+                }
+                Op::Set { .. } => unreachable!("replay draws only start_rx and Stop"),
+            }
+        }
+    }
+    let natural: Vec<Vec<generator::model::RefSegment>> = models.iter().map(|m| m.plan()).collect();
+    let end_at = t0 + base.ticks(sequence.end.0);
+    let abort = sequence.end.1 == EndMode::Abort;
+    if natural.iter().flatten().any(|seg| {
+        seg.cut.is_some_and(|c| {
+            let cut_at = generator::model::instant(seg.origin, seg.config.ratio, c);
+            seg.origin <= end_at && end_at < cut_at
+        })
+    }) {
+        cov.end_cutting_running += 1;
+    }
+    for k in 0..streams {
+        let seq = next_seq;
+        next_seq += 1;
+        let ready = replay_stress_ready(rng, end_at);
+        models[k].end(seq, ready, end_at, abort, None);
+        lines[k].book(Item { e: end_at, seq, ready, delivered: None, refused: false, kind: Kind::End { abort } }).unwrap();
+        rx1_check_agreement(&lines[k], &models[k], &format!("seed {seed} rate {rate} end {seq}"), seed, rng, false);
+    }
+    for line in &lines {
+        replay_check_prune(line, cov);
+    }
+}
+
+#[test]
+fn rm_26_the_timeline_against_the_model() {
+    let mut cov = ReplayCoverage::default();
+    for seed in 0..500u64 {
+        let sequence = generator::replay(seed);
+        let streams = sequence.linked.len();
+        assert!(streams == 1 || streams == 2, "seed {seed}: {streams} streams");
+        if streams == 2 {
+            cov.two_stream_seeds += 1;
+        }
+        let mut rng = generator::Rng(seed ^ 0xB0_10);
+        replay_clean_case(seed, &sequence, &mut cov, &mut rng);
+        for rate in [1_000_000u64, 3_000_000] {
+            let mut stress = generator::Rng(seed ^ 0xB0_11 ^ rate);
+            replay_stress_case(seed, &sequence, rate, &mut cov, &mut stress);
+        }
+    }
+    eprintln!("RX-2 replay coverage: {cov:?}");
+    assert!(cov.stop_before_first_start >= 10, "Stops before an off line's first start: {cov:?}");
+    assert!(cov.second_start_after_cut >= 10, "second starts after a cut: {cov:?}");
+    assert!(cov.stop_while_recording >= 10, "Stops while recording: {cov:?}");
+    assert!(cov.end_cutting_running >= 10, "Ends cutting a running segment: {cov:?}");
+    assert!(cov.two_stream_seeds >= 10, "two-stream seeds: {cov:?}");
+    assert!(cov.prunes >= 10, "prunes: {cov:?}");
+    assert!(cov.refusals >= 10, "refusals: {cov:?}");
+    assert!(cov.loss_faults >= 1, "Loss faults: {cov:?}");
+    assert!(cov.overruns >= 30, "applied overruns: {cov:?}");
+    assert!(cov.kf_zero >= 5, "overruns at k_f = 0: {cov:?}");
+    assert!(cov.kf_last >= 3, "overruns at k_f = n - 1: {cov:?}");
+    assert!(cov.mid_overrun >= 50, "mid-record overruns: {cov:?}");
+    assert!(cov.empty_readouts >= 5, "empty readouts: {cov:?}");
+    assert!(cov.end_during_record >= 25, "Ends during a record: {cov:?}");
+    assert!(cov.end_during_readout >= 25, "Ends during a readout: {cov:?}");
+    assert!(cov.second_overrun >= 5, "second overruns in one segment: {cov:?}");
+    assert!(cov.two_streams_hit >= 5, "two streams both hit: {cov:?}");
+    assert!(cov.stopped_then_recording >= 5, "faults on a recording stream after a stopped one: {cov:?}");
+    assert!(cov.bound_cuts >= 100, "segments cut by their bound: {cov:?}");
+    assert!(cov.stop_cuts >= 40, "segments cut by a Stop: {cov:?}");
 }

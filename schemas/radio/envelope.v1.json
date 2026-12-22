@@ -46,10 +46,57 @@
       ],
       "type": "object"
     },
+    "ReplayRxTerms": {
+      "additionalProperties": false,
+      "description": "The Replay radio's declared receive terms (RM-40): the record bounds of a stream and the readout link and fixed cost. `record_max_samples` and `rx_readout_bytes_per_s`\nare upper bounds; `rx_readout_fixed_ns` is a lower bound; `record_align_samples` is a multiple (RM-35).",
+      "properties": {
+        "record_align_samples": {
+          "description": "`radio.rx.record_align_samples`: the sample alignment of a record (a DRAM word on X300: 2).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "record_max_samples": {
+          "description": "`radio.rx.record_max_samples`: the samples one channel of a receive stream may record.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rx_readout_bytes_per_s": {
+          "description": "`radio.perf.rx_readout_bytes_per_s`: what one link reads out of DRAM, in bytes per second.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rx_readout_fixed_ns": {
+          "description": "`radio.perf.rx_readout_fixed_ns`: the fixed cost of one readout, in nanoseconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "record_max_samples",
+        "record_align_samples",
+        "rx_readout_bytes_per_s",
+        "rx_readout_fixed_ns"
+      ],
+      "type": "object"
+    },
     "ReplayTerms": {
       "additionalProperties": false,
-      "description": "The envelope's `replay` object (RM-20, RM-40): the terms of each direction a Replay radio declares. Only `tx` exists; the receive terms come with receive-side Replay.",
+      "description": "The envelope's `replay` object (RM-20, RM-40): the terms of each direction a Replay radio declares.",
       "properties": {
+        "rx": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplayRxTerms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The receive-side Replay terms."
+        },
         "tx": {
           "anyOf": [
             {
@@ -196,7 +243,7 @@
           "type": "null"
         }
       ],
-      "description": "The Replay terms (RM-40), written only for a Replay radio; `tx`'s field names are the key names without the `radio.perf.` / `radio.timing.` prefix."
+      "description": "The Replay terms (RM-40), written only for a Replay radio; `tx` and `rx` field names are the key names without the `radio.perf.` / `radio.timing.` / `radio.rx.` prefix."
     },
     "timing": {
       "$ref": "#/$defs/TimingEnvelope",

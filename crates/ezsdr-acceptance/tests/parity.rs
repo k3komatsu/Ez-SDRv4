@@ -5638,3 +5638,47 @@ fn vh_8_bounded_streams_and_channels_are_alike() {
     }
     assert_eq!(mock.segments(0), uhd.segments(0), "C3: the same origins and ends for stream 0");
 }
+
+/// RX-2 (UR-5): until the UHD Module takes `rx_replay` (RX-4) there is nothing to compare a receive Replay with. The Mock takes the binding and the UHD Module refuses it with UR-5's own text; with
+/// `rx_replay: false` both take it. RX-4 replaces this test with the comparison.
+#[test]
+fn parity_receive_replay_is_refused_by_uhd_until_rx4() {
+    let mut on = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
+    on.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    let mock = MockRig::new(on.clone(), &[]);
+    assert!(mock.mock.instance().tree.capabilities.contains_key(&key("radio.rx.record_max_samples")), "the Mock takes the receive Replay binding");
+    let error = UhdRig::new(on.clone(), &[], FakeConfig::default()).err().expect("the UHD Module refuses rx_replay until RX-4");
+    assert!(error.message.contains("UR-5: rx_replay is not available on the UHD Module yet"), "{}", error.message);
+    on.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(false)));
+    let (mock, uhd) = (MockRig::new(on.clone(), &[]), UhdRig::new(on, &[], FakeConfig::default()).expect("rx_replay false is the host path on both"));
+    for instance in [mock.mock.instance(), uhd.radio.instance()] {
+        assert!(!instance.tree.capabilities.contains_key(&key("radio.rx.record_max_samples")), "no receive Replay keys without rx_replay");
+    }
+}
+
+/// RX-2: what a receive Replay radio declares is `channels::Description`'s, on the Mock: the capabilities `radio.rx.record_*` and `radio.perf.rx_readout_*` hold the envelope's `replay.rx` values,
+/// and a radio without `rx_replay` seals no `replay.rx` on either Provider (the values they already declared do not change).
+#[test]
+fn parity_receive_replay_vocabulary() {
+    let mut on = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
+    on.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    let layout = ezsdr_radio::channels::from_selector(&mock_binding(on.clone()).selector).expect("a receive Replay layout");
+    let terms = ezsdr_radio::channels::Description::new(&layout, 2_000).envelope().replay.and_then(|replay| replay.rx).expect("a receive Replay radio seals `replay.rx`");
+    let mock = MockRig::new(on, &[]);
+    let sealed = &mock.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.envelope").unwrap()]["replay"]["rx"];
+    assert_eq!(*sealed, serde_json::to_value(terms).unwrap(), "the Mock seals the Description's receive terms");
+    for (name, value) in [
+        ("radio.rx.record_max_samples", i64::try_from(terms.record_max_samples).unwrap()),
+        ("radio.rx.record_align_samples", i64::try_from(terms.record_align_samples).unwrap()),
+        ("radio.perf.rx_readout_bytes_per_s", i64::try_from(terms.rx_readout_bytes_per_s).unwrap()),
+        ("radio.perf.rx_readout_fixed_ns", terms.rx_readout_fixed_ns),
+    ] {
+        assert_eq!(mock.mock.instance().tree.capabilities[&key(name)], CapabilityValue::One { value: Scalar::from(value) }, "{name}");
+    }
+    let off = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
+    let (mock, uhd) = (MockRig::new(off.clone(), &[]), UhdRig::new(off, &[], FakeConfig::default()).unwrap());
+    for (instance, name) in [(mock.mock.instance(), "mock"), (uhd.radio.instance(), "uhd")] {
+        let envelope = &instance.sections[&Namespace::parse(&format!("ezsdr.radio.{name}.envelope")).unwrap()];
+        assert!(envelope["replay"]["rx"].is_null(), "{name}: no receive terms without rx_replay");
+    }
+}

@@ -14,6 +14,9 @@ use ezsdr_radio::{RadioEnvelope, TimingEnvelope};
 /// The samples in one receive block (MR-3).
 pub const BLOCK_LEN: u32 = 2_000;
 
+/// The samples of one packet of the receive Replay's path: the radio's output is a multiple of a DRAM word (owner 2026-12-21, RX-0's `RXFACTS`), not the host path's `RX_PACKET_SAMPLES` (RM-40).
+const RX_REPLAY_SPP: u64 = 2_032;
+
 /// Which profile the Mock presents (MR-3).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProfileKind {
@@ -113,6 +116,16 @@ impl Profile {
     /// RM-29, RM-40: the Replay terms of a Replay radio, none for a host radio.
     pub(crate) fn replay_terms(&self) -> Option<x3xx::ReplayTxTerms> {
         self.description.replay
+    }
+
+    /// RM-29, RM-40: the receive Replay terms of a receive Replay radio, none for a host radio.
+    pub(crate) fn rx_replay(&self) -> Option<x3xx::ReplayRxTerms> {
+        self.description.rx_replay
+    }
+
+    /// RM-40: the packet `w_r` waits for, never the host path's.
+    pub(crate) fn rx_replay_spp(&self) -> u64 {
+        RX_REPLAY_SPP
     }
 
     pub(crate) fn repeat_max_samples(&self) -> u64 {

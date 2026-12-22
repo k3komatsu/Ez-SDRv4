@@ -20,7 +20,7 @@ pub const PROFILE_VERSION: Version = Version::new(0, 1, 0);
 pub const MASTER_CLOCK_HZ: u64 = 200_000_000;
 /// The selector keys both Providers read (design 33 D5). A Provider adds its own keys to
 /// these, and refuses every other key of its binding.
-pub const SELECTOR_KEYS: [&str; 7] = ["master_clock_hz", "image", "links", "link_gbps", "rx", "tx", "tx_replay"];
+pub const SELECTOR_KEYS: [&str; 8] = ["master_clock_hz", "image", "links", "link_gbps", "rx", "tx", "tx_replay", "rx_replay"];
 
 /// The profile this Module's binding must name (design 33 D5).
 pub fn profile_ref() -> ProfileRef {
@@ -464,19 +464,51 @@ pub struct ReplayTxTerms {
     pub tx_prepare_ns: i64,
 }
 
-/// The envelope's `replay` object (RM-20, RM-40): the terms of each direction a Replay radio declares. Only `tx` exists; the receive terms come with receive-side Replay.
+/// The Replay radio's declared receive terms (RM-40): the record bounds of a stream and the readout link and fixed cost. `record_max_samples` and `rx_readout_bytes_per_s`
+/// are upper bounds; `rx_readout_fixed_ns` is a lower bound; `record_align_samples` is a multiple (RM-35).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayRxTerms {
+    /// `radio.rx.record_max_samples`: the samples one channel of a receive stream may record.
+    pub record_max_samples: u64,
+    /// `radio.rx.record_align_samples`: the sample alignment of a record (a DRAM word on X300: 2).
+    pub record_align_samples: u64,
+    /// `radio.perf.rx_readout_bytes_per_s`: what one link reads out of DRAM, in bytes per second.
+    pub rx_readout_bytes_per_s: u64,
+    /// `radio.perf.rx_readout_fixed_ns`: the fixed cost of one readout, in nanoseconds.
+    pub rx_readout_fixed_ns: i64,
+}
+
+/// The envelope's `replay` object (RM-20, RM-40): the terms of each direction a Replay radio declares.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayTerms {
     /// The transmit-side Replay terms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tx: Option<ReplayTxTerms>,
+    /// The receive-side Replay terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx: Option<ReplayRxTerms>,
 }
 
 /// The Replay terms of an `x3xx` with one `link_gbps` GbE link (RM-40).
 pub fn replay_terms(link_gbps: u8) -> ReplayTxTerms {
     let (tx_upload_bytes_per_s, tx_upload_fixed_ns) = if link_gbps >= 10 { (380_000_000, 10_000_000) } else { (95_000_000, 15_000_000) };
     ReplayTxTerms { tx_upload_bytes_per_s, tx_upload_fixed_ns, tx_stop_held_samples: 74_752, tx_issue_lead_ns: 5_000_000, tx_prepare_ns: 2_000_000 }
+}
+
+/// The receive Replay terms of an `x3xx` with one `link_gbps` GbE link over `dram` (RM-40, owner Q-C): the readout rate and fixed cost of the link, and the record's share
+/// and alignment from the DRAM plan. The readout values are 10 GbE checked on R3a; 1 GbE and two ports read in turn are INFERRED.
+pub fn replay_rx_terms(link_gbps: u8, dram: &crate::replay::Dram) -> ReplayRxTerms {
+    let (rx_readout_bytes_per_s, rx_readout_fixed_ns) = if link_gbps >= 10 { (400_000_000, 5_000_000) } else { (80_000_000, 15_000_000) };
+    ReplayRxTerms { record_max_samples: dram.repeat_max_samples(), record_align_samples: dram.repeat_align_samples(), rx_readout_bytes_per_s, rx_readout_fixed_ns }
+}
+
+/// The readout chunk of one receive Replay port, in samples (RM-40, owner Q-C): 262 144 samples (1 MiB) on 10 GbE and 65 536 samples (256 KiB) on 1 GbE. A
+/// Provider reads at most one such chunk at a time per port, so a chunk satisfies `p * t(s) <= C_r` and `4 * s / t(s) >= U_r` on the bench's times; 10 GbE
+/// checked on R3a; 1 GbE and two ports read in turn are INFERRED.
+pub fn rx_readout_chunk_samples(link_gbps: u8) -> u64 {
+    if link_gbps >= 10 { 262_144 } else { 65_536 }
 }
 
 /// The Replay block's raw DRAM in bytes (RM-40).

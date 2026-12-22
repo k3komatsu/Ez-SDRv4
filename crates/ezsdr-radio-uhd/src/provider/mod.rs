@@ -260,7 +260,11 @@ pub fn tx_booked_bytes(binding: &Binding) -> Result<u64, ModuleError> {
 
 /// The layout the binding's selector describes for `devices` devices (UR-5, RM-28): pure and device-free, so that the server refuses a bad layout before it opens a device.
 pub fn layout(binding: &Binding, devices: usize) -> Result<channels::Layout, ModuleError> {
-    channels::from_selector_with(&binding.selector, devices).map_err(|why| rejected(format!("UR-5: {why}")))
+    let layout = channels::from_selector_with(&binding.selector, devices).map_err(|why| rejected(format!("UR-5: {why}")))?;
+    if matches!(&layout, channels::Layout::X3xx { rx_replay: true, .. }) {
+        return Err(rejected("UR-5: rx_replay is not available on the UHD Module yet"));
+    }
+    Ok(layout)
 }
 
 /// The selector's keys are all keys of this Module (UR-5): pure and device-free, so that the server refuses a typo before it opens the device.
@@ -1179,6 +1183,23 @@ mod tests {
             let error = tx_booked_bytes(&binding(json!({ "tx_booked_bytes": value.clone() }))).unwrap_err();
             assert_eq!(error.message, "UR-5: selector `tx_booked_bytes` must be an Int >= 1", "{value}");
         }
+    }
+
+    /// RX-2 (UR-5): `rx_replay: true` is refused at the layout until receive-side Replay reaches the UHD Module (RX-4); false and absent are the host path.
+    #[test]
+    fn ur_5_the_uhd_module_refuses_rx_replay() {
+        let binding = |selector: Json| -> Binding {
+            let mut selector = selector;
+            selector["args"] = json!(["type=fake-rig"]);
+            serde_json::from_value(json!({ "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } }, "selector": selector })).unwrap()
+        };
+        let error = layout(&binding(json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "rx_replay": true })), 1).unwrap_err();
+        assert_eq!(error.message, "UR-5: rx_replay is not available on the UHD Module yet");
+        for selector in [json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }), json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "rx_replay": false })] {
+            layout(&binding(selector), 1).expect("the host layout is unchanged");
+        }
+        let error = layout(&binding(json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "rx_replay": 1 })), 1).unwrap_err();
+        assert_eq!(error.message, "UR-5: the layout's `rx_replay` must be a Bool");
     }
 
     fn active_rx_chain(core: &Core, k: usize) {

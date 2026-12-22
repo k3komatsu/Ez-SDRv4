@@ -101,12 +101,19 @@ pub struct RefLine {
     /// The stream's terms.
     pub stream: Stream,
     items: Vec<Item>,
+    /// Whether the line is on at the Run's start with a T0 segment (`false`: a receive Replay line off at T0).
+    initially_on: bool,
 }
 
 impl RefLine {
     /// A stream with no item booked.
     pub fn new(stream: Stream) -> RefLine {
-        RefLine { stream, items: Vec::new() }
+        RefLine { stream, items: Vec::new(), initially_on: true }
+    }
+
+    /// A receive Replay stream with no item booked: off at T0, with no segment at T0 and no previous cut.
+    pub fn off(stream: Stream) -> RefLine {
+        RefLine { stream, items: Vec::new(), initially_on: false }
     }
 
     /// The items booked so far, in booking order.
@@ -124,7 +131,7 @@ impl RefLine {
     /// Whether the line after all booked items is streaming (RM-21): on, holding a channel,
     /// and on a running segment with no bound.
     pub fn streaming(&self) -> bool {
-        let state = sweep(&self.stream, &self.items);
+        let state = sweep(&self.stream, &self.items, self.initially_on);
         state.on && !self.stream.config.channels.is_empty() && state.running.as_ref().is_none_or(|run| run.segment.bound.is_none())
     }
 
@@ -132,7 +139,7 @@ impl RefLine {
     /// (a refused segment included), with nothing after the last item's effective time applied.
     /// Only the item's `e` is fixed at booking; the origin is recomputed by RM-25 (v2-2').
     pub fn bound_end(&self) -> Option<i64> {
-        let state = sweep(&self.stream, &self.items);
+        let state = sweep(&self.stream, &self.items, self.initially_on);
         let run = state.running?;
         let bound = run.segment.bound?;
         Some(instant(run.segment.origin, run.segment.config.ratio, bound))
@@ -168,27 +175,27 @@ impl RefLine {
 
     /// The plan after every booked item, with a running bounded segment shown cut at its bound.
     pub fn plan(&self) -> Vec<RefSegment> {
-        finish(sweep(&self.stream, &self.items), &self.stream, None)
+        finish(sweep(&self.stream, &self.items, self.initially_on), &self.stream, None)
     }
 
     /// What the items before `(t, seq)` have made by `t`: a running bounded segment is cut at
     /// its bound only when its bound's instant is at or before `t`.
     pub fn made(&self, origin: i64, config: Config, t: i64, seq: u64) -> Option<RefSegment> {
         let made: Vec<Item> = self.items.iter().filter(|item| (item.e, item.seq) < (t, seq)).copied().collect();
-        finish(sweep(&self.stream, &made), &self.stream, Some(t)).into_iter().find(|segment| segment.origin == origin && segment.config == config)
+        finish(sweep(&self.stream, &made, self.initially_on), &self.stream, Some(t)).into_iter().find(|segment| segment.origin == origin && segment.config == config)
     }
 
     /// The segments the items before `before` ended (what a prune at `before` hands back).
     pub fn handed(&self, before: i64) -> Vec<RefSegment> {
         let early: Vec<Item> = self.items.iter().filter(|item| item.e < before).copied().collect();
-        sweep(&self.stream, &early).out
+        sweep(&self.stream, &early, self.initially_on).out
     }
 
     /// The running segment just before the item at `(t, seq)`, after every bound due at or
     /// before `t` has cut it: a refused segment is not a real running segment.
     pub fn active_at(&self, t: i64, seq: u64) -> Option<RefSegment> {
         let before: Vec<Item> = self.items.iter().filter(|item| (item.e, item.seq) < (t, seq)).copied().collect();
-        let mut state = sweep(&self.stream, &before);
+        let mut state = sweep(&self.stream, &before, self.initially_on);
         if let Some(run) = state.running {
             if let Some(bound) = run.segment.bound {
                 let at = instant(run.segment.origin, run.segment.config.ratio, bound);
@@ -215,10 +222,10 @@ impl RefLine {
     }
 }
 
-fn sweep(stream: &Stream, items: &[Item]) -> State {
+fn sweep(stream: &Stream, items: &[Item], initially_on: bool) -> State {
     let config = stream.config;
-    let running = (!config.channels.is_empty()).then_some(Run { segment: Segment { origin: stream.origin, cut: None, config, by: None, bound: None }, refused: false });
-    let mut state = State { out: Vec::new(), running, previous: None, on: true, ended: None, over: false };
+    let running = (initially_on && !config.channels.is_empty()).then_some(Run { segment: Segment { origin: stream.origin, cut: None, config, by: None, bound: None }, refused: false });
+    let mut state = State { out: Vec::new(), running, previous: None, on: initially_on, ended: None, over: false };
     let mut sorted: Vec<Item> = items.to_vec();
     sorted.sort_by_key(|item| (item.e, item.seq));
     let mut heap: BinaryHeap<Reverse<Key>> = BinaryHeap::new();

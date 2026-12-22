@@ -11,9 +11,9 @@ type Json = serde_json::Value;
 
 /// What a probe front end was asked, by tag: the `radiate` calls per port and the `receive` calls per channel.
 #[derive(Clone, Default)]
-struct Calls {
-    radiate: BTreeMap<u16, u64>,
-    receive: BTreeMap<u16, u64>,
+pub(super) struct Calls {
+    pub(super) radiate: BTreeMap<u16, u64>,
+    pub(super) receive: BTreeMap<u16, u64>,
 }
 
 fn all_calls() -> &'static Mutex<BTreeMap<String, Calls>> {
@@ -21,7 +21,7 @@ fn all_calls() -> &'static Mutex<BTreeMap<String, Calls>> {
     CALLS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn calls(tag: &str) -> Calls {
+pub(super) fn calls(tag: &str) -> Calls {
     all_calls().lock().unwrap_or_else(|error| error.into_inner()).get(tag).cloned().unwrap_or_default()
 }
 
@@ -155,7 +155,7 @@ pub(super) fn fe_stages() -> Vec<StageImpl> {
 }
 
 /// The `frontend` object of `sim.radios.<radio>` for a probe: the parameters `extra` writes, the model and the hash.
-fn fe(tag: &str, extra: Json) -> Json {
+pub(super) fn fe(tag: &str, extra: Json) -> Json {
     let mut object = json!({ "model": "test.fe", "hash": "test.fe 1", "tag": tag });
     for (name, value) in extra.as_object().expect("parameters are an object") {
         object[name] = value.clone();
@@ -163,7 +163,7 @@ fn fe(tag: &str, extra: Json) -> Json {
     object
 }
 
-fn coupling(tx: &str, tx_channel: u16, rx: &str, rx_channel: u16) -> Json {
+pub(super) fn coupling(tx: &str, tx_channel: u16, rx: &str, rx_channel: u16) -> Json {
     json!({ "tx": tx, "tx_channel": tx_channel, "rx": rx, "rx_channel": rx_channel, "gain_db": 0.0 })
 }
 

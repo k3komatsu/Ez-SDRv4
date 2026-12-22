@@ -24,8 +24,12 @@ use ezsdr_mock_radio::MockRadio;
 use ezsdr_radio::payloads::RxOverflowPayload;
 use ezsdr_sim::channel::Medium;
 
+#[path = "../../ezsdr-radio/tests/generator/mod.rs"]
+mod generator;
 #[path = "../../ezsdr-acceptance/src/layout.rs"]
 mod layout_support;
+#[path = "mock_layout/rx_replay.rs"]
+mod rx_replay;
 
 const ROOT: ClockDomainId = ClockDomainId::local(7);
 const HOST: ClockDomainId = ClockDomainId::HOST_MONOTONIC;
@@ -38,6 +42,11 @@ const T0: i64 = 2_000_000_000;
 const SCALE: f32 = f32::from_bits(0x3800_0100);
 const HALF: f32 = 16384.0 * SCALE;
 const QUARTER: f32 = 8192.0 * SCALE;
+
+thread_local! {
+    /// The policy and capacity of the links a layout harness attaches to its ports (the receive Replay tests set a `Block` link).
+    static PRIMARY_LINK: std::cell::Cell<(BackPressure, usize)> = const { std::cell::Cell::new((BackPressure::DropOldest, 64)) };
+}
 
 fn module_ref() -> ModuleRef {
     ModuleRef { id: ModuleId::parse("ezsdr.radio.mock").unwrap(), version: Version::new(2, 0, 0) }
@@ -284,7 +293,16 @@ fn build_layout(options: Layout<'_>, extra: &[(&str, BackPressure, usize)], inpu
     let sources: Vec<EventSource> = std::iter::once(rid(options.id)).chain(streams).map(|node| node_src(node.path())).collect();
     let pairs: Vec<_> = sources.into_iter().flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind))).collect();
     let events = Arc::new(EventCollector::new(&pairs, &event_kinds, 4096, &Policy::default()));
-    let links: BTreeMap<String, Arc<MemLink>> = options.ports.iter().map(|port| ((*port).to_owned(), Arc::new(MemLink::new(BackPressure::DropOldest, 64)))).collect();
+    let links: BTreeMap<String, Arc<MemLink>> = options
+        .ports
+        .iter()
+        .map(|port| {
+            ((*port).to_owned(), {
+                let (policy, capacity) = PRIMARY_LINK.with(std::cell::Cell::get);
+                Arc::new(MemLink::new(policy, capacity))
+            })
+        })
+        .collect();
     let mut attached: Vec<_> = links.iter().map(|(port, link)| AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(port).unwrap(), Endpoint::StreamOut(link.clone()))).collect();
     attached.extend(
         extra.iter().map(|(port, policy, capacity)| AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(port).unwrap(), Endpoint::StreamOut(Arc::new(MemLink::new(*policy, *capacity))))),
@@ -431,11 +449,17 @@ fn two() -> Value {
 
 #[test]
 fn mr_38_keys_is_an_unknown_selector_key() {
-    let mut binding =
-        Binding { module: module_ref(), selector: layout_support::ideal_selector("mock", 1, 0), profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }), feed: None };
-    binding.selector.insert(Ident::parse("keys").unwrap(), Value::from("channel"));
-    let why = MockRadio::from_binding(&binding).err().expect("the `keys` selector is refused").message;
-    assert_eq!(why, "MR-2: unsupported selector key `keys`");
+    for (name, value) in [("keys", Value::from("channel")), ("rx_replay", Value::Scalar(Scalar::Bool(true)))] {
+        let mut binding = Binding {
+            module: module_ref(),
+            selector: layout_support::ideal_selector("mock", 1, 0),
+            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }),
+            feed: None,
+        };
+        binding.selector.insert(Ident::parse(name).unwrap(), value);
+        let why = MockRadio::from_binding(&binding).err().unwrap_or_else(|| panic!("the `{name}` selector is refused")).message;
+        assert_eq!(why, format!("MR-2: unsupported selector key `{name}`"));
+    }
 }
 
 #[test]
@@ -957,6 +981,43 @@ fn mr_21_a_two_channel_stream_loses_the_same_bound() {
     let headers = harness.headers("rx0");
     let restarted = headers.iter().find(|header| header.flags.contains(BlockFlags::GAP_BEFORE | BlockFlags::RESTARTED)).expect("the restarted block");
     assert_eq!((restarted.channels, restarted.first_sample_time.ticks_in(restarted.first_sample_time.domain()).unwrap(), restarted.lost), (2, 145_996, Some(144_996)));
+}
+
+#[test]
+fn mr_21_a_cut_at_the_faults_instant_comes_before_the_fault() {
+    // RM-25: a `Stop` Action received at `f` cuts stream 0 at `f` before the overrun at `f`, so the overrun lands on stream 1, which still records.
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1)))];
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" }]))];
+    let mut harness = built(Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0", "rx1"] });
+    harness.arm_start(T0).unwrap();
+    harness.step(T0 + 999_999).unwrap();
+    harness.push(stop("mock/rx/s0"));
+    harness.step(T0 + 1_000_000).unwrap();
+    harness.step(T0 + (1_000 + gap_samples() + 1_999) * 1_000 + 1).unwrap();
+    let faults = harness.section("faults");
+    assert_eq!((faults[0]["applied"].clone(), faults[0]["lost"].clone()), (serde_json::json!(true), serde_json::json!(gap_samples())));
+    let sources: Vec<_> = harness.events().into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).map(|event| event.source.clone()).collect();
+    assert_eq!(sources, [node_src("mock/rx/s1")], "the overrun is stream 1's");
+    assert!(harness.headers("rx0").iter().all(|header| !header.flags.contains(BlockFlags::GAP_BEFORE)), "stream 0 was cut, not overrun");
+}
+
+#[test]
+fn mr_21_a_stop_in_a_later_round_does_not_revise_the_processed_fault() {
+    // RM-25's limit: the round at `f` processes the overrun (stream 0 is the lowest running), and a second round at the same `f` brings stream 0's `Stop`: the overrun stays stream 0's.
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1)))];
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" }]))];
+    let mut harness = built(Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0", "rx1"] });
+    harness.arm_start(T0).unwrap();
+    harness.step(T0 + 1_000_000).unwrap();
+    harness.push(stop("mock/rx/s0"));
+    harness.step(T0 + 1_000_000).unwrap();
+    harness.step(T0 + (1_000 + gap_samples() + 1_999) * 1_000 + 1).unwrap();
+    let faults = harness.section("faults");
+    assert_eq!((faults[0]["applied"].clone(), faults[0]["lost"].clone()), (serde_json::json!(true), serde_json::json!(gap_samples())));
+    let sources: Vec<_> = harness.events().into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).map(|event| event.source.clone()).collect();
+    // Stream 0 is cut at `f`, the sample its overrun began at, so it reports no loss; stream 1, which a revised fault would have hit, is untouched.
+    assert!(sources.is_empty(), "no stream reports a loss");
+    assert!(harness.headers("rx1").iter().all(|header| !header.flags.contains(BlockFlags::GAP_BEFORE)), "the overrun is not stream 1's");
 }
 
 #[test]

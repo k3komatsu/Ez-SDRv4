@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Receive samples recorded but not delivered at the end of a Run (RM-11, RM-22, RM-40).",
+  "properties": {
+    "lost": {
+      "description": "Number of recorded samples the Run did not deliver.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "lost"
+  ],
+  "title": "RxUnreadPayload",
+  "type": "object"
+}

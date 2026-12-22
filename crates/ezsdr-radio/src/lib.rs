@@ -42,18 +42,41 @@ pub const START_RX: &str = "start_rx";
 /// begins ends at (RM-12, RM-16).
 pub const RX_SAMPLES: &str = "radio.rx.samples";
 
+/// The recorded-sample bounds of a receive Replay radio (RM-12, RM-29): `radio.rx.record_max_samples` and `radio.rx.record_align_samples`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RecordLimits {
+    /// Most samples one channel of a receive stream may record.
+    pub max_samples: u64,
+    /// The record's alignment in samples.
+    pub align_samples: u64,
+}
+
 /// RM-12: the parameters of a `start_rx`, parsed before the Provider converts its instant:
 /// none, or only `radio.rx.samples`, an Int of at least 1 (the bound of the receive segment
-/// it begins). Another key is refused first, then the type and range.
-pub fn start_rx_samples(params: &BTreeMap<Key, Value>) -> Result<Option<i64>, String> {
+/// it begins). Another key is refused first, then a missing value on a receive Replay radio
+/// (when `record` is `Some`), then the type and range, the record's maximum and its alignment.
+pub fn start_rx_samples(params: &BTreeMap<Key, Value>, record: Option<RecordLimits>) -> Result<Option<i64>, String> {
     if let Some(key) = params.keys().find(|key| key.as_str() != RX_SAMPLES) {
         return Err(format!("RM-12: start_rx takes no param {}", key.as_str()));
     }
-    match params.get(&Key::parse(RX_SAMPLES).expect("a valid Radio Model command parameter")) {
-        None => Ok(None),
-        Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => Ok(Some(*n)),
-        Some(_) => Err("RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned()),
+    let samples = match params.get(&Key::parse(RX_SAMPLES).expect("a valid Radio Model command parameter")) {
+        None if record.is_some() => return Err("RM-12: start_rx on a receive Replay radio needs radio.rx.samples, the samples to record".to_owned()),
+        None => return Ok(None),
+        Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => *n,
+        Some(_) => return Err("RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned()),
+    };
+    if let Some(record) = record {
+        if samples as u64 > record.max_samples {
+            return Err(format!(
+                "RM-12: start_rx radio.rx.samples {samples} is more than the {} samples the device memory holds per channel of this stream (radio.rx.record_max_samples)",
+                record.max_samples
+            ));
+        }
+        if samples as u64 % record.align_samples != 0 {
+            return Err(format!("RM-12: start_rx radio.rx.samples {samples} is not a multiple of {} (radio.rx.record_align_samples)", record.align_samples));
+        }
     }
+    Ok(Some(samples))
 }
 
 /// Radio Model keys declared by RM-4.
@@ -72,6 +95,14 @@ pub mod keys {
     pub const TX_STOP_HELD_SAMPLES: &str = "radio.timing.tx_stop_held_samples";
     /// How long before a repeat's start a Replay radio issues the play command, in nanoseconds (RM-4, RM-40).
     pub const TX_ISSUE_LEAD_NS: &str = "radio.timing.tx_issue_lead_ns";
+    /// Maximum samples a receive Replay radio records per channel of a stream (RM-4, RM-40).
+    pub const RX_RECORD_MAX_SAMPLES: &str = "radio.rx.record_max_samples";
+    /// Required sample-count alignment of a receive Replay record (RM-4, RM-40).
+    pub const RX_RECORD_ALIGN_SAMPLES: &str = "radio.rx.record_align_samples";
+    /// The rate at which a receive Replay radio reads a stream out of device memory, in bytes per second (RM-4, RM-40).
+    pub const RX_READOUT_BYTES_PER_S: &str = "radio.perf.rx_readout_bytes_per_s";
+    /// The fixed part of one receive Replay readout, in nanoseconds (RM-4, RM-40).
+    pub const RX_READOUT_FIXED_NS: &str = "radio.perf.rx_readout_fixed_ns";
     /// Maximum samples in a repeated waveform (RM-4).
     pub const TX_REPEAT_MAX_SAMPLES: &str = "radio.tx.repeat_max_samples";
     /// Required sample-count alignment for repeated waveforms (RM-4).
@@ -135,6 +166,8 @@ pub mod kinds {
     pub const COMMAND_REJECTED: &str = "radio.COMMAND_REJECTED";
     /// A receive start's configure left less than the declared command lead before the planned origin (RM-10, RM-25).
     pub const START_LEAD_SHORT: &str = "radio.START_LEAD_SHORT";
+    /// Recorded receive samples left unread at the end of a Run (RM-10, RM-40).
+    pub const RX_UNREAD: &str = "radio.RX_UNREAD";
 }
 
 /// Why a Provider cancelled an accepted held transmit burst (RM-16).
@@ -206,6 +239,10 @@ pub(crate) fn radio_keys() -> Vec<KeyDecl> {
         key_decl(keys::TX_PREPARE_NS, Int, false, Reject, None),
         key_decl(keys::TX_STOP_HELD_SAMPLES, Int, false, Reject, None),
         key_decl(keys::TX_ISSUE_LEAD_NS, Int, false, Reject, None),
+        key_decl(keys::RX_RECORD_MAX_SAMPLES, Int, false, Reject, None),
+        key_decl(keys::RX_RECORD_ALIGN_SAMPLES, Int, false, Reject, None),
+        key_decl(keys::RX_READOUT_BYTES_PER_S, Int, false, Reject, None),
+        key_decl(keys::RX_READOUT_FIXED_NS, Int, false, Reject, None),
     ];
     for direction in ["rx", "tx"] {
         // A channel's frequency, gain and antenna change on a stopped stream (RM-21, RM-27
@@ -238,6 +275,7 @@ fn radio_event_kinds() -> Vec<EventKindDecl> {
         (CLOCK_LOST, Severity::Fatal, Reaction::Abort),
         (COMMAND_REJECTED, Severity::Error, Reaction::MarkArtifact),
         (START_LEAD_SHORT, Severity::Warning, Reaction::Continue),
+        (RX_UNREAD, Severity::Warning, Reaction::MarkArtifact),
     ]
     .into_iter()
     .map(|(name, severity, default)| EventKindDecl { kind: EventKind::parse(name).expect("a declared radio event kind is valid"), severity, default })
@@ -617,7 +655,7 @@ pub struct RadioEnvelope {
     pub timing: TimingEnvelope,
     /// The throughput limits declared by the Provider (RM-20).
     pub performance: PerformanceEnvelope,
-    /// The Replay terms (RM-40), written only for a Replay radio; `tx`'s field names are the key names without the `radio.perf.` / `radio.timing.` prefix.
+    /// The Replay terms (RM-40), written only for a Replay radio; `tx` and `rx` field names are the key names without the `radio.perf.` / `radio.timing.` / `radio.rx.` prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<x3xx::ReplayTerms>,
 }
@@ -651,6 +689,14 @@ pub mod payloads {
 
     /// The length of [`RxOverflowPayload`]'s hot-path form (RM-24).
     pub const RX_OVERFLOW_HOT_BYTES: usize = 9;
+
+    /// Receive samples recorded but not delivered at the end of a Run (RM-11, RM-22, RM-40).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct RxUnreadPayload {
+        /// Number of recorded samples the Run did not deliver.
+        pub lost: u64,
+    }
 
     /// `RX_OVERFLOW`'s payload as a Manifest holds it when a Provider emitted it on the
     /// hot path: the Kernel's drain turns the record's bytes into this array (RS-34).
@@ -853,10 +899,11 @@ pub mod payloads {
     }
 }
 
-/// Generates the twelve committed Radio Model schemas (RM-20, RM-22, RM-24, RM-35).
+/// Generates the thirteen committed Radio Model schemas (RM-20, RM-22, RM-24, RM-35).
 pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     use payloads::{
-        AlignmentErrorPayload, ClockLostPayload, CommandRejectedPayload, LateCommandPayload, RxOverflowHotPayload, RxOverflowPayload, StartLeadShortPayload, TimeErrorPayload, TxUnderflowPayload,
+        AlignmentErrorPayload, ClockLostPayload, CommandRejectedPayload, LateCommandPayload, RxOverflowHotPayload, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, TimeErrorPayload,
+        TxUnderflowPayload,
     };
 
     fn of<T: JsonSchema>() -> serde_json::Value {
@@ -868,6 +915,7 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
         ("measurement", of::<measurement::Record>()),
         ("rx_overflow_payload", of::<RxOverflowPayload>()),
         ("rx_overflow_hot_payload", of::<RxOverflowHotPayload>()),
+        ("rx_unread_payload", of::<RxUnreadPayload>()),
         ("time_error_payload", of::<TimeErrorPayload>()),
         ("late_command_payload", of::<LateCommandPayload>()),
         ("start_lead_short_payload", of::<StartLeadShortPayload>()),
@@ -895,15 +943,15 @@ mod tests {
     fn rx1_start_rx_samples_parses_one_int_of_at_least_1() {
         let key = |name: &str| Key::parse(name).unwrap();
         let sampling = |value: Value| BTreeMap::from([(key(RX_SAMPLES), value)]);
-        assert_eq!(start_rx_samples(&BTreeMap::new()), Ok(None));
-        assert_eq!(start_rx_samples(&sampling(Value::from(1))), Ok(Some(1)));
-        assert_eq!(start_rx_samples(&sampling(Value::from(i64::MAX))), Ok(Some(i64::MAX)));
+        assert_eq!(start_rx_samples(&BTreeMap::new(), None), Ok(None));
+        assert_eq!(start_rx_samples(&sampling(Value::from(1)), None), Ok(Some(1)));
+        assert_eq!(start_rx_samples(&sampling(Value::from(i64::MAX)), None), Ok(Some(i64::MAX)));
         for bad in [Value::from(0), Value::from(-1), Value::from(true), Value::num(5.0).unwrap(), Value::from("5".to_owned())] {
-            assert_eq!(start_rx_samples(&sampling(bad.clone())), Err("RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned()), "{bad:?}");
+            assert_eq!(start_rx_samples(&sampling(bad.clone()), None), Err("RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned()), "{bad:?}");
         }
-        assert_eq!(start_rx_samples(&BTreeMap::from([(key("radio.now"), Value::from(0))])), Err("RM-12: start_rx takes no param radio.now".to_owned()));
+        assert_eq!(start_rx_samples(&BTreeMap::from([(key("radio.now"), Value::from(0))]), None), Err("RM-12: start_rx takes no param radio.now".to_owned()));
         assert_eq!(
-            start_rx_samples(&BTreeMap::from([(key("radio.now"), Value::from(0)), (key(RX_SAMPLES), Value::from(0))])),
+            start_rx_samples(&BTreeMap::from([(key("radio.now"), Value::from(0)), (key(RX_SAMPLES), Value::from(0))]), None),
             Err("RM-12: start_rx takes no param radio.now".to_owned()),
             "an unknown key is refused before the value"
         );

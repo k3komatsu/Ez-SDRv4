@@ -532,7 +532,7 @@ impl Control {
             Action::Command { verb, params, at, .. } if verb.as_str() == ezsdr_radio::START_RX && matches!(addressed, Addressed::Stream { direction: Direction::Rx, .. }) => {
                 let Addressed::Stream { k, .. } = addressed else { unreachable!("the guard names a receive stream") };
                 // RM-12: the params are parsed before the instant is converted, so a bad `at` with a bad `samples` names RM-12.
-                let bound = match ezsdr_radio::start_rx_samples(&params) {
+                let bound = match ezsdr_radio::start_rx_samples(&params, None) {
                     Ok(bound) => bound,
                     Err(reason) => return self.core.command_rejected(Some(id), "command", &format!("UR-26: {reason}")),
                 };

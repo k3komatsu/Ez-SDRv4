@@ -4,11 +4,16 @@
 //! no crate takes another as a dev-dependency (PO-8) and none ships it.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
+
 use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
+use ezsdr_radio::replay::{Readout, guaranteed_end, overrun_words, plan_dram, readout_ns, readout_schedule, rx_ready, rx_window_ticks};
 use ezsdr_radio::timeline::{Channels, Config, Item, Kind, Stream};
+use ezsdr_radio::x3xx::{self, ReplayRxTerms};
 
 pub mod model;
+pub mod ref_replay;
 
 /// The most a sequence exercises: a sequence holds its own class's operation or fault and
 /// may hold any earlier class's. The order is how far today's Providers stray from the
@@ -144,6 +149,44 @@ pub struct Terms {
 }
 
 impl Terms {
+    /// Root ticks for `ns` nanoseconds.
+    pub fn ticks(&self, ns: i64) -> i64 {
+        (i128::from(ns) * i128::from(self.root_hz) / 1_000_000_000) as i64
+    }
+}
+
+/// The receive Replay terms a generated sequence is timed against: on the 1 GHz root at T0, a 1 MS/s one-channel
+/// receive stream with x3xx's start lead and no host call, the receive window `w_r` and the 10 GbE readout terms.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ReplayTerms {
+    /// T0 in root ticks.
+    pub t0: i64,
+    /// Root ticks per second.
+    pub root_hz: u64,
+    /// The receive stream's terms.
+    pub stream: Stream,
+    /// The receive window `w_r` in root ticks.
+    pub w_r: i64,
+    /// The readout link's terms (`U_r`, `C_r` and the record alignment).
+    pub readout: ReplayRxTerms,
+}
+
+impl ReplayTerms {
+    /// x3xx's receive Replay terms at 1 MS/s, one channel, 10 GbE, on the 1 GHz root at T0.
+    pub fn x3xx() -> ReplayTerms {
+        let dram = plan_dram(x3xx::REPLAY_DRAM_BYTES, x3xx::REPLAY_WORD_BYTES, 0, 1, x3xx::REPLAY_PORTS).expect("one receive channel fits the replay block");
+        let stream = Stream {
+            direction: Direction::Rx,
+            origin: 0,
+            config: Config { channels: Channels::first(1), ratio: Rational::new(1_000_000_000, 1_000_000).expect("ratio") },
+            lead: x3xx::timing().rx_start_lead_ns,
+            call: 0,
+            allowance: 0,
+        };
+        let w_r = rx_window_ticks(2_032, stream.config.ratio, x3xx::DELIVERY_ALLOWANCE_NS, x3xx::RX_WAIT_MAX_NS);
+        ReplayTerms { t0: 0, root_hz: 1_000_000_000, stream, w_r, readout: x3xx::replay_rx_terms(10, &dram) }
+    }
+
     /// Root ticks for `ns` nanoseconds.
     pub fn ticks(&self, ns: i64) -> i64 {
         (i128::from(ns) * i128::from(self.root_hz) / 1_000_000_000) as i64
@@ -473,4 +516,406 @@ pub fn bounded(seed: u64) -> Sequence {
         }
     }
     sequence
+}
+
+/// How a receive Replay Run ends.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EndMode {
+    /// The Run ends in order.
+    Orderly,
+    /// The Run aborts.
+    Abort,
+    /// The Run is lost.
+    Loss,
+}
+
+/// One receive Replay sequence: rounds of commands with their stream number, faults without a stream, the Run's end and the streams' links.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ReplaySequence {
+    /// The rounds in arrival order, each its instant and its `(stream, op)`.
+    pub rounds: Vec<(i64, Vec<(u8, Op)>)>,
+    /// The faults, each its instant and kind (`ReplaySequence`'s faults name no stream).
+    pub faults: Vec<(i64, Fault)>,
+    /// The Run's end: its instant and mode.
+    pub end: (i64, EndMode),
+    /// Whether each stream has a link (a stream without one is not read out, MR-39).
+    pub linked: Vec<bool>,
+}
+
+/// The largest even `samples` the receive Replay generator draws.
+pub const MAX_SMALL: i64 = 4_000;
+
+/// One finite receive Replay segment in the generator's own timeline and readout plan (nanoseconds after T0).
+#[derive(Clone, Copy, Debug)]
+struct ReplaySegment {
+    stream: u8,
+    order: u64,
+    origin: i64,
+    cut: i64,
+    samples: u64,
+    cut_at: i64,
+    recorded_to: Option<u64>,
+    delivered: u64,
+    readout_start: i64,
+    readout_end: i64,
+}
+
+/// The readout schedule of the segments the lines plan now: booking order, `cut + 2 * w_r`, and the readout
+/// time of each segment's delivered bytes (one channel, four bytes a sample).
+fn replay_readout_rows(lines: &[model::RefLine], starts: &BTreeMap<u64, (usize, u64)>, terms: &ReplayTerms, delivered: Option<&BTreeMap<u64, u64>>) -> Vec<(u64, i64, i64)> {
+    let mut readouts = Vec::new();
+    for line in lines {
+        for segment in line.plan() {
+            let Some(by) = segment.by else { continue };
+            let Some(c) = segment.cut else { continue };
+            if c <= 0 || !starts.contains_key(&by) {
+                continue;
+            }
+            let cut_at = model::instant(segment.origin, segment.config.ratio, c);
+            let samples = delivered.and_then(|map| map.get(&by).copied()).unwrap_or(c as u64);
+            let bytes = samples.saturating_mul(4);
+            let dur = terms.ticks(readout_ns(&terms.readout, bytes));
+            readouts.push(Readout { order: by, ready: cut_at.saturating_add(2 * terms.w_r), dur });
+        }
+    }
+    readout_schedule(None, &readouts)
+}
+
+/// The end of the last readout of `stream`'s queued segments on `rows`, if any.
+fn replay_last_end(rows: &[(u64, i64, i64)], starts: &BTreeMap<u64, (usize, u64)>, stream: usize) -> Option<i64> {
+    rows.iter().rev().find(|&&(order, _, _)| starts.get(&order).is_some_and(|&(owner, _)| owner == stream)).map(|&(_, _, end)| end)
+}
+
+/// Books the rounds on the reference lines at `terms`'s receive Replay stream and returns the segments they plan, with
+/// their fault-free readout schedule filled in.
+fn replay_layout(rounds: &[(i64, Vec<(u8, Op)>)], linked: &[bool], terms: &ReplayTerms) -> Vec<ReplaySegment> {
+    let stages = linked.len();
+    let mut lines: Vec<model::RefLine> = (0..stages).map(|_| model::RefLine::off(terms.stream)).collect();
+    let mut starts: BTreeMap<u64, (usize, u64)> = BTreeMap::new();
+    let mut next_seq = 0u64;
+    for (at, ops) in rounds {
+        let receipt = terms.t0 + terms.ticks(*at);
+        for &(stream, op) in ops {
+            let k = stream as usize;
+            // A device `Stop` stops every linked stream (RM-21); a stream's own stops that stream alone.
+            if let Op::Stop { device: true } = op {
+                for j in (0..stages).filter(|&j| linked[j]) {
+                    lines[j].stop(next_seq, receipt, receipt, None);
+                    next_seq += 1;
+                }
+                continue;
+            }
+            if !linked.get(k).copied().unwrap_or(false) {
+                continue;
+            }
+            match op {
+                Op::Stop { .. } => {
+                    lines[k].stop(next_seq, receipt, receipt, None);
+                    next_seq += 1;
+                }
+                Op::StartRx { at: offset, samples } => {
+                    let Some(samples) = samples else { continue };
+                    if samples < 2 || samples % 2 != 0 {
+                        continue;
+                    }
+                    let rows = replay_readout_rows(&lines, &starts, terms, None);
+                    let last_end = replay_last_end(&rows, &starts, k);
+                    let ready = rx_ready(receipt, last_end, terms.w_r);
+                    let at = offset.map(|ns| receipt + terms.ticks(ns));
+                    if lines[k].start(next_seq, ready, receipt, at, Some(samples)).booked {
+                        starts.insert(next_seq, (k, samples as u64));
+                        next_seq += 1;
+                    }
+                }
+                Op::Set { .. } => {}
+            }
+        }
+    }
+    let ratio = terms.stream.config.ratio;
+    let mut segments: Vec<ReplaySegment> = Vec::new();
+    for line in &lines {
+        for segment in line.plan() {
+            let Some(by) = segment.by else { continue };
+            let Some(&(stream, samples)) = starts.get(&by) else { continue };
+            let Some(cut) = segment.cut else { continue };
+            if cut <= 0 {
+                continue;
+            }
+            let cut_at = model::instant(segment.origin, ratio, cut);
+            segments.push(ReplaySegment { stream: stream as u8, order: by, origin: segment.origin, cut, samples, cut_at, recorded_to: None, delivered: cut as u64, readout_start: 0, readout_end: 0 });
+        }
+    }
+    let readouts: Vec<Readout> = segments
+        .iter()
+        .map(|w| {
+            let bytes = w.delivered.saturating_mul(4);
+            Readout { order: w.order, ready: w.cut_at.saturating_add(2 * terms.w_r), dur: terms.ticks(readout_ns(&terms.readout, bytes)) }
+        })
+        .collect();
+    let schedule: BTreeMap<u64, (i64, i64)> = readout_schedule(None, &readouts).into_iter().map(|(order, start, end)| (order, (start, end))).collect();
+    for w in &mut segments {
+        if let Some(&(start, end)) = schedule.get(&w.order) {
+            w.readout_start = start;
+            w.readout_end = end;
+        }
+    }
+    segments
+}
+
+/// A valid even-sampled start at the receipt (the two-stream overlap pair's one side).
+fn replay_start_pair(rng: &mut Rng) -> Op {
+    let samples = 2 * (1 + rng.below((MAX_SMALL / 2) as u64) as i64);
+    Op::StartRx { at: None, samples: Some(samples) }
+}
+
+/// The receive Replay sequence for `seed`: 1 or 2 streams, rounds of `start_rx` and `Stop` with stream numbers, faults inside
+/// the real recording windows, a Run end inside a recording, queued, readout or quiet window, and one stream sometimes without a
+/// link. Its own salt, so RX-1's `sequence` and `bounded` draws stay unchanged.
+pub fn replay(seed: u64) -> ReplaySequence {
+    let mut rng = Rng(seed ^ 0xB0_0F);
+    let streams = if rng.below(100) < 40 { 2usize } else { 1 };
+    // Rounds of start_rx ops; Stop slots are inserted into real windows after the start layout is known.
+    let mut start_rounds: Vec<(i64, Vec<Op>)> = Vec::new();
+    let mut pending_stops = 0usize;
+    let mut at = 0i64;
+    for round_index in 0..2 + rng.below(4) {
+        at += match rng.below(4) {
+            0 => 0,
+            1 => 100 * rng.below(500) as i64,
+            2 => 1_000_000 * rng.below(5) as i64,
+            _ => 1_000_000 * rng.below(10) as i64,
+        };
+        let ops_count = if streams == 2 && round_index == 0 { 2 + rng.below(2) } else { 1 + rng.below(3) };
+        let mut ops = Vec::new();
+        for slot in 0..ops_count {
+            if streams == 2 && round_index == 0 && slot < 2 {
+                ops.push(replay_start_pair(&mut rng));
+            } else if rng.below(100) < 20 {
+                pending_stops += 1;
+            } else {
+                ops.push(replay_start(&mut rng));
+            }
+        }
+        if !ops.is_empty() {
+            start_rounds.push((at, ops));
+        }
+    }
+    let total: usize = start_rounds.iter().map(|(_, ops)| ops.len()).sum();
+    let reverse = streams == 2 && rng.below(100) < 30;
+    let mut linked = vec![true; streams];
+    if rng.below(100) < 10 {
+        let k = rng.below(streams as u64) as usize;
+        linked[k] = false;
+    }
+    let mut stream_of = Vec::with_capacity(total);
+    if streams == 1 {
+        stream_of.resize(total, 0u8);
+    } else {
+        let offset = if reverse { 1u8 } else { rng.below(2) as u8 };
+        for i in 0..total {
+            let mut stream = (offset + (i % 2) as u8) % 2;
+            if i >= 2 && rng.below(4) == 0 {
+                stream = rng.below(2) as u8;
+            }
+            stream_of.push(stream);
+        }
+    }
+    let mut index = 0;
+    let mut rounds: Vec<(i64, Vec<(u8, Op)>)> = Vec::with_capacity(start_rounds.len() + pending_stops);
+    for (at, ops) in start_rounds {
+        let mut assigned = Vec::with_capacity(ops.len());
+        for op in ops {
+            assigned.push((stream_of[index], op));
+            index += 1;
+        }
+        rounds.push((at, assigned));
+    }
+    let terms = ReplayTerms::x3xx();
+    let ratio = terms.stream.config.ratio;
+    let align = terms.readout.record_align_samples.max(1);
+    let step = model::instant(0, ratio, 1).max(1);
+    let mut segments = replay_layout(&rounds, &linked, &terms);
+    let linked_streams: Vec<u8> = (0..streams as u8).filter(|&k| linked[k as usize]).collect();
+    for _ in 0..pending_stops {
+        let s = if linked_streams.is_empty() { rng.below(streams as u64) as u8 } else { linked_streams[rng.below(linked_streams.len() as u64) as usize] };
+        let stop = Op::Stop { device: rng.below(4) == 0 };
+        let category = rng.below(100);
+        if category < 30 || segments.is_empty() {
+            // A Stop before the stream's first start (off from T0).
+            let pos = rounds.iter().position(|(round_at, _)| *round_at >= 0).unwrap_or(0);
+            rounds.insert(pos, (0, vec![(s, stop)]));
+        } else if category < 70 {
+            // A Stop while recording: inside a real recording window.
+            let w = &segments[rng.below(segments.len() as u64) as usize];
+            let k = if w.cut > 1 { 1 + rng.below((w.cut - 1) as u64) as i64 } else { 0 };
+            let t = model::instant(w.origin, ratio, k);
+            let pos = rounds.iter().position(|(round_at, _)| *round_at >= t).unwrap_or(rounds.len());
+            rounds.insert(pos, (t, vec![(s, stop)]));
+        } else {
+            // A Stop while the segment is being read out.
+            let w = &segments[rng.below(segments.len() as u64) as usize];
+            let span = (w.readout_end - w.readout_start).max(1) as u64;
+            let t = w.readout_start + rng.below(span) as i64;
+            let pos = rounds.iter().position(|(round_at, _)| *round_at >= t).unwrap_or(rounds.len());
+            rounds.insert(pos, (t, vec![(s, stop)]));
+        }
+        segments = replay_layout(&rounds, &linked, &terms);
+    }
+    // A start received just after a readout ended, in the sweep `w_r` that follows it (RM-40): on the stream that readout belonged to.
+    if !segments.is_empty() && rng.below(100) < 35 {
+        let w = segments[rng.below(segments.len() as u64) as usize];
+        let t = w.readout_end + rng.below(2 * terms.w_r as u64) as i64;
+        let pos = rounds.iter().position(|(round_at, _)| *round_at >= t).unwrap_or(rounds.len());
+        rounds.insert(pos, (t, vec![(w.stream, replay_start(&mut rng))]));
+        segments = replay_layout(&rounds, &linked, &terms);
+    }
+    let mut faults: Vec<(i64, Fault)> = Vec::new();
+    // A two-stream pair: s1 is recording while s0 (stopped by its first overrun) still waits for its cut.
+    let pair = if streams == 2 && rng.below(100) < 5 {
+        let s0: Vec<usize> = segments.iter().enumerate().filter_map(|(i, w)| (w.stream == 0).then_some(i)).collect();
+        let s1: Vec<usize> = segments.iter().enumerate().filter_map(|(i, w)| (w.stream == 1).then_some(i)).collect();
+        let mut pairs = Vec::new();
+        for &i0 in &s0 {
+            for &i1 in &s1 {
+                let (w0, w1) = (&segments[i0], &segments[i1]);
+                let first = w0.origin;
+                let second = w1.origin.max(first.saturating_add(step));
+                if w1.origin < w0.cut_at && first < second && second < w1.cut_at && second < w0.cut_at {
+                    pairs.push((i0, i1, first, second));
+                }
+            }
+        }
+        if pairs.is_empty() { None } else { Some(pairs[rng.below(pairs.len() as u64) as usize]) }
+    } else {
+        None
+    };
+    for (index, w) in segments.iter().enumerate() {
+        let cut = w.cut as u64;
+        if cut == 0 {
+            continue;
+        }
+        let k_at = |k: u64| model::instant(w.origin, ratio, k as i64);
+        let reserved = pair.is_some_and(|(i0, i1, _, _)| index == i0 || index == i1);
+        let draw = rng.below(100);
+        if !reserved {
+            if draw < 1 {
+                faults.push((k_at(0), Fault::Overrun));
+            } else if draw < 2 {
+                faults.push((k_at(1.min(cut - 1)), Fault::Overrun));
+            } else if draw < 3 {
+                faults.push((k_at((w.samples - 1).min(cut - 1)), Fault::Overrun));
+            } else if draw < 13 {
+                faults.push((k_at(rng.below(cut)), Fault::Overrun));
+            }
+            if rng.below(100) < 3 {
+                faults.push((k_at(rng.below(cut)), Fault::Overrun));
+            }
+        } else {
+            let _ = rng.below(100);
+        }
+        if rng.below(100) < 5 {
+            faults.push((k_at(rng.below(cut)), Fault::Sequence));
+        }
+        // An overrun at the instant the segment begins or is cut: it records at its origin and not at its cut (`o <= f < c`, MR-21).
+        // A segment a `Stop` cut, on two streams, is the case where the other stream can take the fault.
+        let chance = if streams == 2 && (w.cut as u64) < w.samples { 35 } else { 8 };
+        if rng.below(100) < chance {
+            faults.push((if rng.below(2) == 0 { w.cut_at } else { w.origin }, Fault::Overrun));
+        }
+    }
+    if rng.below(100) < 2 && pair.is_none() && !segments.is_empty() {
+        let w = &segments[rng.below(segments.len() as u64) as usize];
+        let k = rng.below(w.cut.max(1) as u64);
+        faults.push((model::instant(w.origin, ratio, k as i64), Fault::Loss));
+    }
+    if let Some((_, _, first, second)) = pair {
+        faults.push((first, Fault::Overrun));
+        faults.push((second, Fault::Overrun));
+    }
+    faults.sort_by_key(|(at, _)| *at);
+    // Apply the overruns to the segments as the model does: the lowest-numbered recording stream that has not stopped records.
+    for &(at, fault) in &faults {
+        if fault != Fault::Overrun {
+            continue;
+        }
+        let mut target = None;
+        for k in 0..streams {
+            let active = segments.iter().position(|w| w.stream as usize == k && w.origin <= at && at < w.cut_at);
+            if let Some(index) = active {
+                if segments[index].recorded_to.is_none() {
+                    target = Some(index);
+                    break;
+                }
+            }
+        }
+        if let Some(index) = target {
+            let k_f = model::sample_at_or_after(segments[index].origin, ratio, at).max(0) as u64;
+            segments[index].recorded_to = Some(k_f);
+        }
+    }
+    for w in &mut segments {
+        w.delivered = if let Some(k_f) = w.recorded_to { (w.cut as u64).min(guaranteed_end(0, overrun_words(0, k_f, align), w.samples, true, align)) } else { w.cut as u64 };
+    }
+    let readouts: Vec<Readout> = segments
+        .iter()
+        .map(|w| {
+            let bytes = w.delivered.saturating_mul(4);
+            Readout { order: w.order, ready: w.cut_at.saturating_add(2 * terms.w_r), dur: terms.ticks(readout_ns(&terms.readout, bytes)) }
+        })
+        .collect();
+    let schedule: BTreeMap<u64, (i64, i64)> = readout_schedule(None, &readouts).into_iter().map(|(order, start, end)| (order, (start, end))).collect();
+    for w in &mut segments {
+        if let Some(&(start, end)) = schedule.get(&w.order) {
+            w.readout_start = start;
+            w.readout_end = end;
+        }
+    }
+    let end_mode = match rng.below(100) {
+        0..=69 => EndMode::Orderly,
+        70..=89 => EndMode::Abort,
+        _ => EndMode::Loss,
+    };
+    let last_round = rounds.last().map_or(terms.t0, |(at, _)| terms.t0 + terms.ticks(*at));
+    let last_window = segments.iter().map(|w| w.readout_end.max(w.cut_at)).max().unwrap_or(last_round).max(last_round);
+    let end_at = match rng.below(4) {
+        0 if !segments.is_empty() => {
+            let w = &segments[rng.below(segments.len() as u64) as usize];
+            let k = rng.below(w.cut.max(1) as u64);
+            model::instant(w.origin, ratio, k as i64)
+        }
+        1 if !segments.is_empty() => {
+            let w = &segments[rng.below(segments.len() as u64) as usize];
+            // Half of the readouts of more than one block are ended between their blocks, or at the first block's due instant.
+            let first_due = w.readout_start + terms.ticks(readout_ns(&terms.readout, 2_000 * 4));
+            let first = if w.delivered > 2_000 && rng.below(100) < 50 { Some(first_due) } else { None };
+            match first {
+                Some(due) if rng.below(100) < 20 => due,
+                Some(due) => due + rng.below((w.readout_end - due).max(1) as u64) as i64,
+                None => w.readout_start + rng.below((w.readout_end - w.readout_start).max(1) as u64) as i64,
+            }
+        }
+        2 if !segments.is_empty() => {
+            let w = &segments[rng.below(segments.len() as u64) as usize];
+            let span = (w.readout_start - w.cut_at).max(1) as u64;
+            w.cut_at + rng.below(span) as i64
+        }
+        _ => last_window.saturating_add(rng.below(200_000_000) as i64),
+    };
+    ReplaySequence { rounds, faults, end: (end_at, end_mode), linked }
+}
+
+fn replay_start(rng: &mut Rng) -> Op {
+    let samples = match rng.below(100) {
+        0..=4 => None,
+        5..=7 => Some(1 + 2 * rng.below(((MAX_SMALL - 1) / 2 + 1) as u64) as i64),
+        _ => Some(2 + 2 * rng.below((MAX_SMALL / 2) as u64) as i64),
+    };
+    let at = match rng.below(5) {
+        0 => None,
+        1 => Some(-100 * (1 + rng.below(100)) as i64),
+        2 => Some(100 * rng.below(50_000) as i64),
+        3 => Some(1_000_000 * (1 + rng.below(50)) as i64),
+        _ => Some(1_000_000 * (50 + rng.below(150)) as i64),
+    };
+    Op::StartRx { at, samples }
 }

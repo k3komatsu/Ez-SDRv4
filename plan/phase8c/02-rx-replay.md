@@ -418,6 +418,19 @@ Mock と FakeDevice に同じ Session の列（§14.2）を流し，届く block
 
 RX-1 を先に置くのは，Mock だけが `samples` を受ける間（Mock が実機より緩い）を作らないため．
 
+**着地**：RX-1 の頭（2026-12-18），RX-1（2026-12-19），RX-0 の bench（2026-12-21），RX-2（2026-12-22）．
+
+**RX-2 の着地**（記録 [reviews/rx2-dispositions.md](reviews/rx2-dispositions.md)）．本文の「KL-61」は受信 Replay の項を指し，着地した番号は **KL-64**．
+
+- 読み出しは録った segment を所有し，stream ごとの列に予約順で並ぶ．radio 全体で予約順に一本ずつ読む（RM-40，MR-46）．
+- 先の予約が Stop で消えて進めるようになった読み出しは，その Stop の時刻より前には始まらず，始まった読み出しは動かない（RM-40）．RX-4 の owner も同じ規則で作る．
+- 同じ時刻の順は RM-25（Mock が注入する fault だけに効く）：上限と Stop Action の cut は，fault を処理する時点までに届いていれば fault より先．処理が済んだ fault は変えない．
+- 後の段へ送ったもの：
+  - RX-3・RX-4：overrun の後の掃除が `w_r` か `2·w_r` か（R9 は二度掃いた．Mock は `w_r`，INFERRED）．1 GbE の 80 MB/s・15 ms・256 KiB（INFERRED），2 port の交互の読み，録音や送信 Replay との重なり．読み直しは宣言より遅れうる（KL）．
+  - RX-4・RX-5 の bench：R3b（実物の Sink を通した読み出し）の後に `U_r` と `C_r` を採り直す．
+  - RX-5：Python の `samples`，既定の timeout（Q4），`connected` の envelope（v2-5）．
+  - 段の失敗で cut より短く止まった録音の `[next, c)` は，`RX_UNREAD` にも overflow にも出さない（`rx_replay.rs` の `shortcut:`）．
+
 ### 14.2 操作の列（期待つき．brief に載せる）
 
 | # | 列 | 期待 |
@@ -506,3 +519,5 @@ Q1〜Q6，v2 の N1〜N8（表の v2-1〜v2-8），再確認-A・B は決まっ�
 | Q-B 読み出しの間の `Block` link の `Full`（RX-2 の brief） | **host と同じ RM-38：捨てて gap**（`GAP_BEFORE` と lost，`LINK_BACKPRESSURE` を segment に一つ．遅い受け手一つが列と次の segment を遅らせない．KL-61 (e) を `Block` の link にも広げる：DRAM にあった sample も遅い受け手には落ちうる．退けた案：§6.5 の「待って出し直す」，予約済みの start を遅らせる道が要り Q-A と食い違う） | 2026-12-19 |
 | RX-0 の bench の値 spp（2026-12-21） | **Replay の道の spp は 2 032**（測った値．radio の出口が Replay へ 8 192 B．§6.1 の 1 996 は host の道の値だった）．受信 Replay の Mock は 2 032 を宣言し（host の道の Mock は 1 996 のまま），UHD Module は open で読み返す．`w_r` は D＝2040 で 23.73 ms，決定の表は変わらない．結果は [reviews/rx0-bench-2026-12-21.md](reviews/rx0-bench-2026-12-21.md) | 2026-12-21 |
 | Q-C 読み出しの値と届け方（RX-2 の plan review，Astra M1：今の §6.5 の刻みでは Mock の block が実機より 0.6〜9.9 ms 早い） | **10 GbE：`U_r` 400 MB/s，`C_r` 5 ms，chunk 1 MiB／port．1 GbE：80 MB/s，15 ms，256 KiB（INFERRED）**．Module の chunk の刻みから `C_r` を外し，chunk の大きさで `C_r` と `U_r` を満たす（§6.5）．RX-0 の bench（R3a の chunk ごとの時間）で Mock はどの block も実機より 2 ms 以上遅く，合計は 42 回すべて宣言以下．R3b（実物の Sink）の後に採り直す仮の値．退けた：§6.5 のまま，800 MB/s・4 MiB・12 ms（余裕 0.04 %，KL-5），500〜600 MB/s，4 MiB・15 ms | 2026-12-21 |
+| RX-2 同じ時刻の Stop と溢れ（A′） | **今の code の順を規則にする**：上限か Stop Action による f での cut は同じ f の fault より先，`Provider::stop` は受けた順（RM-25）．効くのは Mock が注入する fault だけで，UHD は stream ごとに自分の overflow を出す．退けた案：RM-25 の元の文どおり fault を先に（寿命の順の code をもう一度開き，host と Replay の Mock が分かれる） | 2026-12-21 |
+| RX-2 fault の処理の後に届いた Stop | **処理が済んだ fault は変えない**．A′ は fault を処理する時点までに届いた Stop Action に限る（同じ時刻に round が何度も回る Session のため）．退けた案：後から届いた Stop に合わせて付け直す（済んだ記録が変わる） | 2026-12-22 |

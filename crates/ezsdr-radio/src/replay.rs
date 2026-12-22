@@ -1,7 +1,9 @@
-//! The Replay radio's pure rules (RM-40): the DRAM plan, tiling, upload time, the earliest start, the Stop window and the sub-period parts.
-//! No state and no clock: the Mock and, in 8c-2b, the UHD Module call these functions, so that a rule is written once.
+//! The Replay radio's pure rules (RM-40): the DRAM plan, tiling, upload time, the earliest start, the Stop window, the sub-period parts and the receive Replay's
+//! window, readout time and schedule, readiness, record span, word bounds, intervals and tails.
+//! No state and no clock: the Mock and the UHD Module call these functions, so that a rule is written once.
 
-use crate::x3xx::{self, ReplayTxTerms};
+use crate::payloads::RxOverflowCause;
+use crate::x3xx::{self, ReplayRxTerms, ReplayTxTerms};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::stream::{LateOutcome, LatePolicy};
 use ezsdr_kernel::time::{Duration, Rational};
@@ -392,4 +394,185 @@ pub fn sub_period_parts(len: u64, samples_per_s: Rational) -> Option<Vec<Span>> 
             Some(Span { start: start - len, len })
         })
         .collect()
+}
+
+// ------------------------------------------------------------ receive Replay (RM-40)
+
+/// RM-40: the receive window `w_r` in root ticks: one Replay packet of `spp` samples at `ratio` plus `allowance_ticks`, at most `cap_ticks`. It is
+/// `x3xx::rx_wait_ticks` with the packet for both the block length and the packet: a receive Replay radio never uses the host's `block_len`.
+pub fn rx_window_ticks(spp: u64, ratio: Rational, allowance_ticks: i64, cap_ticks: i64) -> i64 {
+    x3xx::rx_wait_ticks(spp, spp, ratio, allowance_ticks, cap_ticks)
+}
+
+/// RM-40: the readout time of `bytes` from the device memory: `C_r + ceil(bytes * 10^9 / U_r)` nanoseconds, saturating.
+pub fn readout_ns(terms: &ReplayRxTerms, bytes: u64) -> i64 {
+    let ns = (u128::from(bytes) * 1_000_000_000).div_ceil(u128::from(terms.rx_readout_bytes_per_s.max(1)));
+    i64::try_from(ns).unwrap_or(i64::MAX).saturating_add(terms.rx_readout_fixed_ns)
+}
+
+/// RM-40: the earliest instant of a readout chunk, in nanoseconds after the readout's start: `ceil(bytes_before * 10^9 / U_r)`, without the fixed cost
+/// `C_r`. A Provider issues chunk `k` no earlier than the readout's start plus this with the bytes before chunk `k`.
+pub fn chunk_issue_ns(terms: &ReplayRxTerms, bytes_before: u64) -> i64 {
+    let ns = (u128::from(bytes_before) * 1_000_000_000).div_ceil(u128::from(terms.rx_readout_bytes_per_s.max(1)));
+    i64::try_from(ns).unwrap_or(i64::MAX)
+}
+
+/// A receive Replay readout booked on the radio's device link (RM-40).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Readout {
+    /// The booking order of receipt: the arrival order of the `start_rx` that began the segment.
+    pub order: u64,
+    /// The earliest root tick the readout starts at: the segment's cut plus the settle time.
+    pub ready: i64,
+    /// Its duration in root ticks.
+    pub dur: i64,
+}
+
+/// RM-40: the readouts of a radio's device link sorted by booking `order`, serialized one at a time. Each starts at the later of `free_at` (the end of the
+/// last finished readout; `None` is `-∞`) or the previous readout's end and its `ready`, and ends `dur` root ticks later, saturating.
+pub fn readout_schedule(free_at: Option<i64>, readouts: &[Readout]) -> Vec<(u64, i64, i64)> {
+    let mut sorted = readouts.to_vec();
+    sorted.sort_by_key(|readout| readout.order);
+    let mut end = free_at.unwrap_or(i64::MIN);
+    sorted
+        .into_iter()
+        .map(|readout| {
+            let start = end.max(readout.ready);
+            end = start.saturating_add(readout.dur);
+            (readout.order, start, end)
+        })
+        .collect()
+}
+
+/// RM-40: the ready instant of the next segment of a stream: `max(receipt, last_end + w_r)`, where `last_end` is the end of the last readout of the
+/// stream's queue or of its finished readout (`None` when neither exists) and `w` is `w_r` in root ticks.
+pub fn rx_ready(receipt: i64, last_end: Option<i64>, w: i64) -> i64 {
+    last_end.map_or(receipt, |end| receipt.max(end.saturating_add(w)))
+}
+
+/// RM-40: the byte span a segment records in its port's DRAM `share`: from `share.start + 4 * s_p` for `4 * (samples - s_p)` bytes, or `None` when the
+/// range is outside the share or `s_p` or `samples` is not aligned to a DRAM word of `align_samples` samples (RM-40's guard (3)).
+pub fn record_span(share: Span, s_p: u64, samples: u64, align_samples: u64) -> Option<Span> {
+    let align = align_samples.max(1);
+    if s_p % align != 0 || samples % align != 0 || samples < s_p {
+        return None;
+    }
+    let start = share.start.checked_add(s_p.checked_mul(4)?)?;
+    let len = samples.checked_sub(s_p)?.checked_mul(4)?;
+    let end = start.checked_add(len)?;
+    let share_end = share.start.checked_add(share.len)?;
+    (end <= share_end).then_some(Span { start, len })
+}
+
+/// RM-40: the guaranteed end of one port's record: `samples` when `!overrun` and `align * words == samples - s_p` (the segment filled the range), `s_p`
+/// for no word, and otherwise `s_p + align * (words - 1)`, never above `samples` (`s_p <= samples`). An `overrun` never takes the full branch: the device's last
+/// word may be partial. `align` is the DRAM word in samples (2 on X300; 4 or 16 on X4xx).
+pub fn guaranteed_end(s_p: u64, words: u64, samples: u64, overrun: bool, align_samples: u64) -> u64 {
+    if words == 0 {
+        return s_p.min(samples);
+    }
+    let align = align_samples.max(1);
+    let full = samples >= s_p && u128::from(words) * u128::from(align) == u128::from(samples - s_p);
+    (if !overrun && full { samples } else { s_p.saturating_add(align.saturating_mul(words - 1)) }).min(samples)
+}
+
+/// RM-40: the words recorded by the overrun at sample `k_f`: `ceil((k_f - s_p) / align)` samples per word, and 0 when `k_f <= s_p`.
+pub fn overrun_words(s_p: u64, k_f: u64, align_samples: u64) -> u64 {
+    if k_f <= s_p {
+        return 0;
+    }
+    (k_f - s_p).div_ceil(align_samples.max(1))
+}
+
+/// RM-40: the fewest words (at most the range's words) whose [`guaranteed_end`] is at or after `c`: the fullness at which a provider may stop the radio
+/// (RM-16, RM-40). `align` is the DRAM word in samples.
+pub fn stop_words(s_p: u64, c: u64, samples: u64, align_samples: u64) -> u64 {
+    let align = align_samples.max(1);
+    if c <= s_p || samples <= s_p {
+        return 0;
+    }
+    let full = (samples - s_p) / align;
+    let partial = (c - s_p).div_ceil(align).saturating_add(1);
+    partial.min(full)
+}
+
+/// RM-40: the intervals of one segment's cut `c`: `A = max s_p` is the end of the missing head, `B = min(c, min g_p)` the end of the guaranteed common
+/// region, and `P` the first sample not published, clamped to `[A, max(A, B)]`. The four intervals `[0, A)`, `[A, P)`, `[P, max(A, B))` and
+/// `[max(A, B), c)` are disjoint, have non-negative lengths and sum to `c`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RxIntervals {
+    /// `A`: the first sample every port recorded from.
+    pub a: i64,
+    /// `B = min(c, min g_p)`: the end every port guarantees.
+    pub b: i64,
+    /// `P`: the first sample not published (the end of the last published block), within `[A, max(A, B)]`.
+    pub p: i64,
+}
+
+impl RxIntervals {
+    /// The head's length, `A` (`[0, A)`).
+    pub fn head(&self) -> i64 {
+        self.a.max(0)
+    }
+    /// The published interval's length, `P - A` (`[A, P)`).
+    pub fn published(&self) -> i64 {
+        (self.p - self.a).max(0)
+    }
+    /// The unread interval's length, `max(A, B) - P` (`[P, max(A, B))`).
+    pub fn unread(&self) -> i64 {
+        (self.a.max(self.b) - self.p).max(0)
+    }
+    /// The unrecorded interval's length, `c - max(A, B)` (`[max(A, B), c)`).
+    pub fn unrecorded(&self, c: i64) -> i64 {
+        (c - self.a.max(self.b)).max(0)
+    }
+}
+
+/// RM-40: the intervals from the per-port starts `s_p` (each at most `c`, i.e. `s_p <= c`) and guaranteed ends `g_p` of a segment cut at `c`, and its first
+/// sample not published (the end of the last published block), `published`. `A = max s_p`, `B = min(c, min g_p)`, and `P` is clamped to `[A, max(A, B)]`.
+pub fn intervals(starts: &[i64], ends: &[i64], c: i64, published: i64) -> RxIntervals {
+    let a = starts.iter().copied().max().unwrap_or(0);
+    let b = ends.iter().copied().min().map_or(c, |g| g.min(c));
+    let p = published.max(a).min(a.max(b));
+    RxIntervals { a, b, p }
+}
+
+/// How a receive Replay segment ended (RM-40).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SegmentEnd {
+    /// The readout finished.
+    Delivered,
+    /// The Run ended in order.
+    RunEnd,
+    /// An abort or a device loss.
+    Abort,
+}
+
+/// The tails of a receive Replay segment (RM-40).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RxTails {
+    /// `RX_UNREAD`: the first unread sample and the samples lost.
+    pub unread: Option<(i64, u64)>,
+    /// `RX_OVERFLOW`: the first lost sample, the samples lost and the cause.
+    pub overflow: Option<(i64, u64, RxOverflowCause)>,
+}
+
+/// RM-40: the tails of a segment ending as `end`: `Delivered` has the unrecorded tail as `overrun` when non-empty, `RunEnd` has the unread interval and
+/// the unrecorded tail, and `Abort` has neither. With `retries_exhausted` (a Provider that retries its readout) `Delivered` leaves one tail `[P, c)`
+/// whose cause is `overrun` when `B < c` and `sequence` otherwise (RM-17).
+pub fn rx_tails(intervals: RxIntervals, c: i64, end: SegmentEnd, retries_exhausted: bool) -> RxTails {
+    if end == SegmentEnd::Abort {
+        return RxTails { unread: None, overflow: None };
+    }
+    let common = intervals.a.max(intervals.b);
+    let unread_len = (common - intervals.p).max(0) as u64;
+    let unread = (end == SegmentEnd::RunEnd && unread_len > 0).then_some((intervals.p, unread_len));
+    let overflow = if end == SegmentEnd::Delivered && retries_exhausted {
+        let lost = (c - intervals.p).max(0) as u64;
+        (lost > 0).then_some((intervals.p, lost, if intervals.b < c { RxOverflowCause::Overrun } else { RxOverflowCause::Sequence }))
+    } else {
+        let lost = (c - common).max(0) as u64;
+        (lost > 0).then_some((common, lost, RxOverflowCause::Overrun))
+    };
+    RxTails { unread, overflow }
 }

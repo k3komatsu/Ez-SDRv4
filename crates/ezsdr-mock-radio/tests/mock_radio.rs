@@ -487,7 +487,7 @@ fn mr_02_from_binding_refusals() {
     b.selector.insert(Ident::parse("master_clock_hz").unwrap(), Value::List(vec![Scalar::from(184_320_000)]));
     assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("master_clock_hz"));
     // X3xx-only layout selectors are unsupported by `ideal`.
-    for name in ["master_clock_hz", "image", "links", "link_gbps"] {
+    for name in ["master_clock_hz", "image", "links", "link_gbps", "rx_replay"] {
         b = binding("ideal");
         b.selector.insert(Ident::parse(name).unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")]));
         assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("unsupported selector key"), "{name}");

@@ -4348,8 +4348,8 @@
   "id": "P133",
   "name": "a fault cuts the highest-numbered receive stream running, not the lowest",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "        for k in 0..self.rx.len() {\n            if self.rx_runs(k, f, seq)? { return Ok(Some(k)); }",
-  "new": "        for k in (0..self.rx.len()).rev() {\n            if self.rx_runs(k, f, seq)? { return Ok(Some(k)); }",
+  "old": "        for k in 0..self.rx.len() {\n            if self.rx_runs(k, f, seq)? && (self.rx_next_segment",
+  "new": "        for k in (0..self.rx.len()).rev() {\n            if self.rx_runs(k, f, seq)? && (self.rx_next_segment",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "mr_21_a_fault_cuts_the_lowest_running_receive_stream"
@@ -26557,8 +26557,8 @@
   "id": "S4A-30",
   "name": "MockRadio's receive test pattern `ramp` has a head (MR-13, MR-35, stage 4a)",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "ramp_code(first + index as i64, channel)",
-  "new": "ramp_code(if first + (index as i64) < head_until { 0 } else { first + index as i64 }, channel)",
+  "old": "ramp_code(self.first + index as i64, channel)",
+  "new": "ramp_code(if self.first + (index as i64) < 13 { 0 } else { self.first + index as i64 }, channel)",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "s4a_the_head_is_only_on_the_x3xx_signal_path"
@@ -31427,7 +31427,7 @@
   "name": "MockRadio counts a discarded block's planned length, not its length clipped at the cut",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
   "old": "                let samples = (stop - next) as u64;\n                let refused = self.rx[k].running.as_mut().map(|rx| rx.discards.refuse(samples)).expect(\"a receive stream\");",
-  "new": "                let samples = planned as u64;\n                let refused = self.rx[k].running.as_mut().map(|rx| rx.discards.refuse(samples)).expect(\"a receive stream\");",
+  "new": "                let samples = self.rx[k].running.as_ref().and_then(|rx| rx.planned).unwrap_or(0) as u64;\n                let refused = self.rx[k].running.as_mut().map(|rx| rx.discards.refuse(samples)).expect(\"a receive stream\");",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_19_a_stop_inside_a_stretch_makes_no_event_and_counts_to_the_cut"
@@ -39806,7 +39806,7 @@
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
   "old": "= (quantize(re), quantize(im));",
   "new": "= ((re * 32767.0) as i16, (im * 32767.0) as i16);",
-  "scope": "fn publish_rx",
+  "scope": "fn rx_code",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
   "filter": "n74_s5_the_receive_value_is_quantized_after_the_gain"
@@ -45206,8 +45206,8 @@
   "id": "RP1-13",
   "name": "8c-1b: a Replay radio counts its transmit sum (RM-32)",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "if direction == Direction::Tx && self.replay.is_some() {",
-  "new": "if false {",
+  "old": "let replay = match direction {\n                Direction::Tx => self.replay.is_some(),\n                Direction::Rx => self.rx_replay.is_some(),\n            };",
+  "new": "let replay = false;",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_32_a_replay_radios_transmit_is_not_counted_and_its_receive_is"
@@ -45216,8 +45216,8 @@
   "id": "RP1-13b",
   "name": "8c-1b: a Replay radio skips the receive sum too (RM-32)",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "if direction == Direction::Tx && self.replay.is_some() {",
-  "new": "if self.replay.is_some() {",
+  "old": "let replay = match direction {\n                Direction::Tx => self.replay.is_some(),\n                Direction::Rx => self.rx_replay.is_some(),\n            };",
+  "new": "let replay = self.replay.is_some() || self.rx_replay.is_some();",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_32_a_replay_radios_transmit_is_not_counted_and_its_receive_is"
@@ -45226,8 +45226,8 @@
   "id": "RP1-14",
   "name": "8c-1b: a host radio takes a Replay share and keys",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "if !replay {\n        return host;\n    }",
-  "new": "",
+  "old": "if tx_replay {\n        for element in tx {",
+  "new": "if true {\n        for element in tx {",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_29_a_replay_description_declares_its_share_and_values"
@@ -45246,8 +45246,8 @@
   "id": "RP1-14c",
   "name": "8c-1b: the Replay envelope member is not written",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "replay: self.replay.map(|tx| x3xx::ReplayTerms { tx: Some(tx) }) }",
-  "new": "replay: None }",
+  "old": "let replay = if self.replay.is_some() || self.rx_replay.is_some() {\n            Some(x3xx::ReplayTerms { tx: self.replay, rx: self.rx_replay })\n        } else {\n            None\n        };",
+  "new": "let replay: Option<x3xx::ReplayTerms> = None;",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_29_a_replay_description_declares_its_share_and_values"
@@ -45367,7 +45367,7 @@
   "name": "8c-1b: a Replay layout with no transmit channel is not a host radio",
   "file": "crates/ezsdr-radio/src/channels.rs",
   "old": "None => host,",
-  "new": "None => unreachable!(\"a Replay radio has a transmit channel\"),",
+  "new": "None if tx_replay => unreachable!(\"a Replay radio has a transmit channel\"),\n        None => host,",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_29_zero_tx_layouts"
@@ -51511,8 +51511,8 @@
   "id": "RP2B-233",
   "name": "8c-2b-5: the selector admits no `tx_replay` key",
   "file": "crates/ezsdr-radio/src/x3xx.rs",
-  "old": "\"rx\", \"tx\", \"tx_replay\"]",
-  "new": "\"rx\", \"tx\", \"tx_replay_\"]",
+  "old": "\"tx_replay\", \"rx_replay\"]",
+  "new": "\"tx_replay_\", \"rx_replay\"]",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "rp2b_e02_a09"
@@ -56610,8 +56610,8 @@
     "id": "RX1-9",
     "name": "RX-1 (RM-12): start_rx_samples accepts samples = 0",
     "file": "crates/ezsdr-radio/src/lib.rs",
-    "old": "Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => Ok(Some(*n)),",
-    "new": "Some(Value::Scalar(Scalar::Int(n))) if *n >= 0 => Ok(Some(*n)),",
+    "old": "Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => *n,",
+    "new": "Some(Value::Scalar(Scalar::Int(n))) if *n >= 0 => *n,",
     "crate": "ezsdr-radio",
     "test_bin": "lib",
     "filter": "rx1_start_rx_samples_parses_one_int_of_at_least_1"
@@ -59844,5 +59844,627 @@
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "s2_r1"
+ },
+ {
+  "id": "RX2-1",
+  "name": "RX-2 (RM-28): a non-Bool `rx_replay` is read as off",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "Some(_) => return Err(\"the layout's `rx_replay` must be a Bool\".to_owned()),",
+  "new": "Some(_) => false,",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_28_rx_replay_is_a_radio_wide_bool"
+ },
+ {
+  "id": "RX2-2",
+  "name": "RX-2 (RM-40): the DRAM plan ignores the receive channels",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "match replay::plan_dram(x3xx::REPLAY_DRAM_BYTES, x3xx::REPLAY_WORD_BYTES, tx_count, rx_count, x3xx::REPLAY_PORTS) {",
+  "new": "match replay::plan_dram(x3xx::REPLAY_DRAM_BYTES, x3xx::REPLAY_WORD_BYTES, tx_count, 0, x3xx::REPLAY_PORTS) {",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_40_the_receive_share_shrinks_the_transmit_share"
+ },
+ {
+  "id": "RX2-3",
+  "name": "RX-2 (RM-40): a Replay block with too few ports is not refused",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "            Err(replay::DramRefusal::PortsExceeded { needed, ports }) => {\n                let channels = if rx_count == 1 { \"channel\" } else { \"channels\" };\n                return Err(format!(\n                    \"RM-40: device {device} needs {needed} Replay ports ({tx_count} transmit, {rx_count} receive {channels}); its Replay block has {ports}\"\n                ));\n            }\n",
+  "new": "            Err(replay::DramRefusal::PortsExceeded { .. }) => {}\n",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_40_receive_ports_count_against_the_replay_block"
+ },
+ {
+  "id": "RX2-4",
+  "name": "RX-2 (RM-29): the receive Replay capabilities require `tx_replay`",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "if let Some(terms) = &self.rx_replay {",
+  "new": "if let Some(terms) = self.rx_replay.as_ref().filter(|_| self.replay.is_some()) {",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_29_receive_replay_capabilities_only_on_a_receive_replay_radio"
+ },
+ {
+  "id": "RX2-5",
+  "name": "RX-2 (RM-32): a receive Replay radio counts its receive sum",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "let replay = match direction {\n                Direction::Tx => self.replay.is_some(),\n                Direction::Rx => self.rx_replay.is_some(),\n            };",
+  "new": "let replay = direction == Direction::Tx && self.replay.is_some();",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_32_receive_replay_is_outside_the_link_sum"
+ },
+ {
+  "id": "RX2-6",
+  "name": "RX-2 (RM-35): `record_align_samples` is an UpperBound",
+  "file": "crates/ezsdr-radio/src/measurement.rs",
+  "old": "keys::TX_REPEAT_ALIGN_SAMPLES | keys::RX_RECORD_ALIGN_SAMPLES => return Some(Multiple),",
+  "new": "keys::TX_REPEAT_ALIGN_SAMPLES => return Some(Multiple),\n        keys::RX_RECORD_ALIGN_SAMPLES => return Some(UpperBound),",
+  "crate": "ezsdr-radio",
+  "test_bin": "measurement",
+  "filter": "rm_35_receive_replay_rules"
+ },
+ {
+  "id": "RX2-7",
+  "name": "RX-2 (RM-12): `start_rx_samples` accepts a missing `radio.rx.samples` on a receive Replay radio",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "None if record.is_some() => return Err(\"RM-12: start_rx on a receive Replay radio needs radio.rx.samples, the samples to record\".to_owned()),",
+  "new": "None if record.is_some() => return Ok(None),",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_12_start_rx_on_a_receive_replay_radio"
+ },
+ {
+  "id": "RX2-8",
+  "name": "RX-2 (RM-12): `start_rx_samples` refuses `record_max_samples` exactly",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if samples as u64 > record.max_samples {",
+  "new": "if samples as u64 >= record.max_samples {",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_12_start_rx_on_a_receive_replay_radio"
+ },
+ {
+  "id": "RX2-9",
+  "name": "RX-2 (RM-12): `start_rx_samples` accepts a misaligned `radio.rx.samples`",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if samples as u64 % record.align_samples != 0 {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_12_start_rx_on_a_receive_replay_radio"
+ },
+ {
+  "id": "RX2-10",
+  "name": "RX-2 (RM-12): `start_rx_samples` checks alignment before an unknown param",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "    if let Some(key) = params.keys().find(|key| key.as_str() != RX_SAMPLES) {\n        return Err(format!(\"RM-12: start_rx takes no param {}\", key.as_str()));\n    }\n",
+  "new": "",
+  "old2": "Ok(Some(samples))",
+  "new2": "    if let Some(key) = params.keys().find(|key| key.as_str() != RX_SAMPLES) {\n        return Err(format!(\"RM-12: start_rx takes no param {}\", key.as_str()));\n    }\n    Ok(Some(samples))",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_12_start_rx_on_a_receive_replay_radio"
+ },
+ {
+  "id": "RX2-10a",
+  "name": "RX-2 (RM-12): `start_rx_samples` checks alignment before the maximum",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "    if let Some(record) = record {\n        if samples as u64 > record.max_samples {\n            return Err(format!(\n                \"RM-12: start_rx radio.rx.samples {samples} is more than the {} samples the device memory holds per channel of this stream (radio.rx.record_max_samples)\",\n                record.max_samples\n            ));\n        }\n        if samples as u64 % record.align_samples != 0 {\n            return Err(format!(\"RM-12: start_rx radio.rx.samples {samples} is not a multiple of {} (radio.rx.record_align_samples)\", record.align_samples));\n        }\n    }",
+  "new": "    if let Some(record) = record {\n        if samples as u64 % record.align_samples != 0 {\n            return Err(format!(\"RM-12: start_rx radio.rx.samples {samples} is not a multiple of {} (radio.rx.record_align_samples)\", record.align_samples));\n        }\n        if samples as u64 > record.max_samples {\n            return Err(format!(\n                \"RM-12: start_rx radio.rx.samples {samples} is more than the {} samples the device memory holds per channel of this stream (radio.rx.record_max_samples)\",\n                record.max_samples\n            ));\n        }\n    }",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_12_start_rx_on_a_receive_replay_radio"
+ },
+ {
+  "id": "RX2-10b",
+  "name": "RX-2 (RM-12): `start_rx_samples` checks a missing value before an unknown param",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "    if let Some(key) = params.keys().find(|key| key.as_str() != RX_SAMPLES) {\n        return Err(format!(\"RM-12: start_rx takes no param {}\", key.as_str()));\n    }\n",
+  "new": "    if record.is_some() && !params.contains_key(&Key::parse(RX_SAMPLES).expect(\"a valid Radio Model command parameter\")) {\n        return Err(\"RM-12: start_rx on a receive Replay radio needs radio.rx.samples, the samples to record\".to_owned());\n    }\n    if let Some(key) = params.keys().find(|key| key.as_str() != RX_SAMPLES) {\n        return Err(format!(\"RM-12: start_rx takes no param {}\", key.as_str()));\n    }\n",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_12_start_rx_on_a_receive_replay_radio"
+ },
+ {
+  "id": "RX2-11",
+  "name": "RX-2 (UR-5): the UHD Module accepts `rx_replay: true`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "    if matches!(&layout, channels::Layout::X3xx { rx_replay: true, .. }) {\n        return Err(rejected(\"UR-5: rx_replay is not available on the UHD Module yet\"));\n    }\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_5_the_uhd_module_refuses_rx_replay"
+ },
+ {
+  "id": "RX2-13",
+  "name": "RX-2 (RM-40): `readout_ns` rounds down",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    let ns = (u128::from(bytes) * 1_000_000_000).div_ceil(u128::from(terms.rx_readout_bytes_per_s.max(1)));\n    i64::try_from(ns).unwrap_or(i64::MAX).saturating_add(terms.rx_readout_fixed_ns)",
+  "new": "    let ns = (u128::from(bytes) * 1_000_000_000) / u128::from(terms.rx_readout_bytes_per_s.max(1));\n    i64::try_from(ns).unwrap_or(i64::MAX).saturating_add(terms.rx_readout_fixed_ns)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_21_readout_time"
+ },
+ {
+  "id": "RX2-14",
+  "name": "RX-2 (RM-40): a readout starts at its ready without waiting for the previous end",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let start = end.max(readout.ready);",
+  "new": "let start = readout.ready;",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_22_the_readout_queue_is_booking_ordered"
+ },
+ {
+  "id": "RX2-15",
+  "name": "RX-2 (RM-40): the readout queue is ordered by ready",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "sorted.sort_by_key(|readout| readout.order);",
+  "new": "sorted.sort_by_key(|readout| readout.ready);",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_23_the_readout_queue_is_monotone"
+ },
+ {
+  "id": "RX2-16",
+  "name": "RX-2 (RM-40): `rx_ready` drops the sweep `w_r`",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "last_end.map_or(receipt, |end| receipt.max(end.saturating_add(w)))",
+  "new": "last_end.map_or(receipt, |end| receipt.max(end))",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_24_the_next_ready_follows_the_last_readout"
+ },
+ {
+  "id": "RX2-17",
+  "name": "RX-2 (RM-40): `guaranteed_end` never takes the full branch",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    if !overrun && full {",
+  "new": "    if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_26_the_guaranteed_end"
+ },
+ {
+  "id": "RX2-18",
+  "name": "RX-2 (RM-40): `stop_words` always asks for the full range",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    partial.min(full)",
+  "new": "    full",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_26_the_guaranteed_end"
+ },
+ {
+  "id": "RX2-18a",
+  "name": "RX-2 (RM-40): `stop_words` asks for one word too many",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    partial.min(full)",
+  "new": "    partial.saturating_add(1).min(full)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_26_the_guaranteed_end"
+ },
+ {
+  "id": "RX2-19",
+  "name": "RX-2 (RM-40): intervals do not clamp the guaranteed end at the cut",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "let b = ends.iter().copied().min().map_or(c, |g| g.min(c));",
+  "new": "let b = ends.iter().copied().min().unwrap_or(c);",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_27_the_intervals_partition_the_cut"
+ },
+ {
+  "id": "RX2-20",
+  "name": "RX-2 (RM-40): a Run's end reports no unread tail",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    let unread = (end == SegmentEnd::RunEnd && unread_len > 0).then_some((intervals.p, unread_len));",
+  "new": "    let unread: Option<(i64, u64)> = None;",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_28_tails_by_how_the_segment_ended"
+ },
+ {
+  "id": "RX2-21",
+  "name": "RX-2 (RM-40): a delivered segment reports an unread tail",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    let unread = (end == SegmentEnd::RunEnd && unread_len > 0).then_some((intervals.p, unread_len));",
+  "new": "    let unread = (end != SegmentEnd::Abort && unread_len > 0).then_some((intervals.p, unread_len));",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_28_tails_by_how_the_segment_ended"
+ },
+ {
+  "id": "RX2-22",
+  "name": "RX-2 (RM-21): `Line::off` starts with the T0 segment",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "    fn off(stream: &Stream) -> State {\n        State { out: Vec::new(), running: None, previous: None, config: stream.config, on: false, ended: None, over: false, refused_running: false }\n    }",
+  "new": "    fn off(stream: &Stream) -> State {\n        let running = (!stream.config.channels.is_empty()).then_some(Segment { origin: stream.origin, cut: None, config: stream.config, by: None, bound: None });\n        State { out: Vec::new(), running, previous: None, config: stream.config, on: false, ended: None, over: false, refused_running: false }\n    }",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_21_an_off_line_has_no_segment_before_its_first_start"
+ },
+ {
+  "id": "RX2-35",
+  "name": "RX-2 (RM-40): an overrun enters `guaranteed_end`'s full branch",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    if !overrun && full {",
+  "new": "    if full {",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_26_the_guaranteed_end"
+ },
+ {
+  "id": "RX2-36",
+  "name": "RX-2 (RM-40): `chunk_issue_ns` includes the fixed cost `C_r`",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    let ns = (u128::from(bytes_before) * 1_000_000_000).div_ceil(u128::from(terms.rx_readout_bytes_per_s.max(1)));\n    i64::try_from(ns).unwrap_or(i64::MAX)",
+  "new": "    let ns = (u128::from(bytes_before) * 1_000_000_000).div_ceil(u128::from(terms.rx_readout_bytes_per_s.max(1)));\n    i64::try_from(ns).unwrap_or(i64::MAX).saturating_add(terms.rx_readout_fixed_ns)",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_30_the_readout_chunk_is_never_early"
+ },
+ {
+  "id": "RX2-46",
+  "name": "RX-2 (RM-40): the readout queue ignores `free_at`",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "    let mut end = free_at.unwrap_or(i64::MIN);",
+  "new": "    let mut end = i64::MIN;",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_22_the_readout_queue_is_booking_ordered"
+ },
+ {
+  "id": "RX2-12",
+  "name": "RX-2 (MR-46): the receive window takes the host `block_len` for its packet",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "self.profile.rx_replay_spp()",
+  "new": "u64::from(self.profile.block_len())",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_one_segment_is_recorded_then_read_out"
+ },
+ {
+  "id": "RX2-23",
+  "name": "RX-2 (MR-46): the record advances `undelivered`",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "rx.cuts.push(stop);\n        rx.next = stop;",
+  "new": "rx.cuts.push(stop);\n        rx.next = stop;\n        rx.undelivered = stop;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_abort_while_recording_leaves_nothing"
+ },
+ {
+  "id": "RX2-24",
+  "name": "RX-2 (MR-46): a block's time leaves out `C_r`",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "let due = start.saturating_add(self.ns_ticks(replay::readout_ns(&terms, bytes))?);",
+  "new": "let due = start.saturating_add(self.ns_ticks(replay::chunk_issue_ns(&terms, bytes))?);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_one_segment_is_recorded_then_read_out"
+ },
+ {
+  "id": "RX2-25",
+  "name": "RX-2 (MR-46): a readout is ready `w_r` after the cut, not `2 w_r`",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "let ready = at.saturating_add(w.saturating_mul(2));",
+  "new": "let ready = at.saturating_add(w);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_"
+ },
+ {
+  "id": "RX2-26",
+  "name": "RX-2 (MR-46): a booking's ready ignores the readouts queued before it",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": ".map(|queued| queued.end).or(self.rx[k].last_readout_end);",
+  "new": ".map(|_| now).or(self.rx[k].last_readout_end);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_stop_moves_the_readout_but_not_the_booked_ready"
+ },
+ {
+  "id": "RX2-27",
+  "name": "RX-2 (MR-46): the clock ends one tick after the cut",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "self.rx_replay_end_clock(k, readout.c)?;",
+  "new": "self.rx_replay_end_clock(k, readout.c + 1)?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_one_segment_is_recorded_then_read_out"
+ },
+ {
+  "id": "RX2-28",
+  "name": "RX-2 (MR-46): the first segment declares a new clock",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".filter(|_| !self.rx[stream].begun && self.profile.rx_replay().is_some());",
+  "new": ".filter(|_| false);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_the_first_segment_uses_the_declared_clock"
+ },
+ {
+  "id": "RX2-29",
+  "name": "RX-2 (MR-46): an overrun on a receive Replay takes the host's restart path",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if self.profile.rx_replay().is_some() {\n            return self.apply_replay_fault(k, index);",
+  "new": "if false {\n            return self.apply_replay_fault(k, index);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_an_overrun_stops_the_record"
+ },
+ {
+  "id": "RX2-30",
+  "name": "RX-2 (MR-46): an abort reports the unread too",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "if orderly {",
+  "new": "if true {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_abort_while_reading_keeps_what_was_published"
+ },
+ {
+  "id": "RX2-31",
+  "name": "RX-2 (MR-46): the Run's end leaves the readouts in place (its wakes stay)",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "for (_, k) in owed {",
+  "new": "for (_, k) in owed.into_iter().filter(|_| false) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_run_end_while_reading_reports_the_rest"
+ },
+ {
+  "id": "RX2-32",
+  "name": "RX-2 (MR-46): a refused block's samples are not counted as discarded",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.add_stat(ezsdr_radio::rx_link::DISCARDED_STAT, refused.samples);",
+  "new": "self.add_stat(ezsdr_radio::rx_link::DISCARDED_STAT, 0);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_full_block_link_discards_during_readout"
+ },
+ {
+  "id": "RX2-33",
+  "name": "RX-2 (MR-46): the three counters are in every radio's stats",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if profile.rx_replay().is_some() {\n            // MR-46: a receive Replay radio's three counters, from the start (a counter at 0 is never added).",
+  "new": "if true {\n            // MR-46: a receive Replay radio's three counters, from the start (a counter at 0 is never added).",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_stats_keys_only_on_a_receive_replay_radio"
+ },
+ {
+  "id": "RX2-34",
+  "name": "RX-2 (MR-46): P counts the block now due as published",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "let p = self.rx[k].running.as_ref().map_or(readout.a, |rx| rx.next);",
+  "new": "let p = self.rx[k].running.as_ref().map_or(readout.a, |rx| rx.next.max(readout.blocks.get(readout.sent).map_or(rx.next, |block| block.1)));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_run_end_while_reading_reports_the_rest"
+ },
+ {
+  "id": "RX2-37",
+  "name": "RX-2 (MR-46): the Run's own `advance` delivers readout blocks",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "if self.stopping || !self.started {",
+  "new": "if !self.started {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_run_end_while_reading_reports_the_rest"
+ },
+ {
+  "id": "RX2-38",
+  "name": "RX-2 (MR-46): a finished readout does not write the stream's last end",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "self.rx[k].last_readout_end = Some(end);",
+  "new": "self.rx[k].last_readout_end = None;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_the_next_ready_survives_the_prune"
+ },
+ {
+  "id": "RX2-39",
+  "name": "RX-2 (MR-46): the queue takes a stream with no link",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "if let (true, Some(line)) = (stream.linked(), self.lines.line(Self::rx_key(k))) {",
+  "new": "if let (true, Some(line)) = (true, self.lines.line(Self::rx_key(k))) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_an_unlinked_stream_does_not_block_the_queue"
+ },
+ {
+  "id": "RX2-40",
+  "name": "RX-2 (MR-46): a receive Replay line has the host's call and allowance",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "return Ok(Line::off(timeline::Stream { call: 0, allowance: 0, ..stream }));",
+  "new": "return Ok(Line::off(stream));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_cut_at_sample_zero_does_not_add_the_host_call"
+ },
+ {
+  "id": "RX2-41",
+  "name": "RX-2 (MR-46): an empty readout is never due (it does not end)",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "let Some((readout, Some(rx))) = stream.readouts.front().map(|readout| (readout, readout.rx.as_ref())) else { continue };",
+  "new": "let Some((readout, Some(rx))) = stream.readouts.front().map(|readout| (readout, readout.rx.as_ref())) else { continue };\n            if readout.blocks.is_empty() {\n                continue;\n            }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_an_empty_readout_completes"
+ },
+ {
+  "id": "RX2-44",
+  "name": "RX-2 (MR-46): a readout's bytes do not count the channels",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "(stop - readout.a) as u64 * u64::from(rx.channels.count()) * 4",
+  "new": "(stop - readout.a) as u64 * 4",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_stop_delivers_to_the_cut"
+ },
+ {
+  "id": "RX2-45",
+  "name": "RX-2 (MR-46): an orderly end after a stage failure reports no unread",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if let Err(error) = self.rx_replay_end(mode == StopMode::Orderly) {",
+  "new": "if let Err(error) = self.rx_replay_end(mode == StopMode::Orderly && !self.user_code_failed) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_46_a_stage_failure_while_recording_stops_the_readout_too"
+ },
+ {
+  "id": "RX2-49",
+  "name": "RX-2 (MR-46): a fault names a stream whose record already stopped",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if self.rx_runs(k, f, seq)? && (self.rx_next_segment(k).is_some_and(|segment| segment.origin <= f) || self.rx[k].running.as_ref().is_some_and(|rx| rx.recorded_to.is_none())) {",
+  "new": "if self.rx_runs(k, f, seq)? {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_fault_goes_to_the_lowest_stream_still_recording"
+ },
+ {
+  "id": "RX2-50",
+  "name": "RX-2 (MR-46): the queue takes one unstarted segment of a stream",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "for segment in line.plan.iter().filter(|segment| segment.origin >= stream.from) {",
+  "new": "for segment in line.plan.iter().find(|segment| segment.origin >= stream.from) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_three_bookings_on_one_stream_queue_in_order"
+ },
+ {
+  "id": "RX2-35b",
+  "name": "RX-2 (MR-46): a Stop takes `guaranteed_end`'s overrun branch (no full branch)",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "replay::stop_words(0, rx.next.min(cut) as u64, limit, align), false),",
+  "new": "replay::stop_words(0, rx.next.min(cut) as u64, limit, align), true),",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_stop_delivers_to_the_cut"
+ },
+ {
+  "id": "RX2-51",
+  "name": "RX-2 (MR-46): a receive Replay's record keeps computing codes after the overrun that stopped it",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if self.rx[k].running.as_ref().is_some_and(|rx| rx.recorded_to.is_some()) {\n                // MR-46: an overrun stopped the record; the segment waits for its logical cut.",
+  "new": "if false && self.rx[k].running.as_ref().is_some_and(|rx| rx.recorded_to.is_some()) {\n                // MR-46: an overrun stopped the record; the segment waits for its logical cut.",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "mr_46_an_overrun_stops_the_code_at_k_f"
+ },
+ {
+  "id": "RX2-52",
+  "name": "RX-2 (MR-46): a step delivers the readout blocks due before it settles the cuts",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "for k in 0..self.rx.len() {\n                    self.emit_rx_until(k, tick)?;\n                }\n                progressed |= self.deliver_readouts(tick)?;",
+  "new": "progressed |= self.deliver_readouts(tick)?;\n                for k in 0..self.rx.len() {\n                    self.emit_rx_until(k, tick)?;\n                }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_one_step_spanning_a_cut_its_readout_and_a_device_loss_delivers_what_fell_due"
+ },
+ {
+  "id": "RX2-53",
+  "name": "RX-2 (MR-46): a device loss does not cut a receive Replay's record",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "fault.fires() && (fault.entry.fault == FaultKind::DeviceLost || fault.entry.fault == FaultKind::RxOverflow && hits(*index))",
+  "new": "fault.fires() && (fault.entry.fault == FaultKind::RxOverflow && hits(*index))",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_device_lost_while_recording_and_while_reading"
+ },
+ {
+  "id": "RX2-54",
+  "name": "RX-2 (MR-46): a stream's readouts queue last-booked first",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "self.rx[k].readouts.push_back(Readout {",
+  "new": "self.rx[k].readouts.push_front(Readout {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_run_end_while_reading_with_the_next_origin_passed_keeps_each_segment_its_own"
+ },
+ {
+  "id": "RX2-59",
+  "name": "RX-2 (MR-21): on a receive Replay radio a fault is judged in its arrival order, not at `o <= f < c`",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let seq = if replay { u64::MAX } else { seq };",
+  "new": "let seq = seq;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_same_instant_"
+ },
+ {
+  "id": "RX2-60",
+  "name": "RX-2 (MR-21): the fault does not see a segment that begins at its instant as recording",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(self.rx_next_segment(k).filter(|segment| segment.origin <= f), self.lines.line",
+  "new": "(self.rx_next_segment(k).filter(|_| false), self.lines.line",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_same_instant_"
+ },
+ {
+  "id": "RX2-61",
+  "name": "RX-2 (MR-46): the next readout block due is the latest, not the earliest, across streams",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "(due, order) < (held, held_order)",
+  "new": "(due, order) > (held, held_order)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_receive_replay_against_the_model"
+ },
+ {
+  "id": "RX2-62",
+  "name": "RX-2 (MR-21): a segment that begins before the fault, inside another stream's last sample period, is not seen as recording",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "(self.rx_next_segment(k).filter(|segment| segment.origin <= f), self.lines.line",
+  "new": "(self.rx_next_segment(k).filter(|segment| segment.origin == f), self.lines.line",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_same_instant_two_rates"
+ },
+ {
+  "id": "RX2-63",
+  "name": "RX-2 (RM-40): a readout that had not started is placed at its own ready, ignoring the release of a vanished booking",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "self.readout_starts.get(&order).copied().unwrap_or_else(|| readout.ready.max(floor))",
+  "new": "self.readout_starts.get(&order).copied().unwrap_or(readout.ready)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_readout_freed_by_a_vanished_booking"
+ },
+ {
+  "id": "RX2-64",
+  "name": "RX-2 (RM-40): a readout that would have started by the release is not kept where it was",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "filter(|queued| queued.start <= now)",
+  "new": "filter(|queued| queued.start < now - now)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_readout_that_has_started_does_not_move"
+ },
+ {
+  "id": "RX2-65",
+  "name": "RX-2 (MR-46): an orderly end reports the unread in stream order, not booking order",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "owed.sort_unstable();",
+  "new": "owed.sort_by_key(|&(_, k)| k);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_an_orderly_end_reports_unread_in_the_radios"
+ },
+ {
+  "id": "RX2-66",
+  "name": "RX-2 (RM-40): a segment still recording or booked is placed at the floor though its readout has started",
+  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "old": "booking.ready = self.readout_starts.get(&booking.order).copied().unwrap_or_else(|| booking.ready.max(floor));",
+  "new": "booking.ready = booking.ready.max(floor);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_one_step_spanning_a_cut_and_its_readout_start"
  }
 ]

@@ -241,8 +241,8 @@ fn rm_28_a_number_is_a_canonical_ascii_decimal() {
 
 #[test]
 fn rm_28_the_layout_analysis_cases() {
-    let Layout::X3xx { master_clock_hz, image, links, link_gbps, replay, rx, tx } = owner_layout() else { panic!("an x3xx layout") };
-    assert_eq!((master_clock_hz, image, links, link_gbps, replay), (200_000_000, Image::Xg, 2, 10, false));
+    let Layout::X3xx { master_clock_hz, image, links, link_gbps, replay, rx_replay, rx, tx } = owner_layout() else { panic!("an x3xx layout") };
+    assert_eq!((master_clock_hz, image, links, link_gbps, replay, rx_replay), (200_000_000, Image::Xg, 2, 10, false, false));
     assert_eq!(rx.len(), 3);
     assert_eq!(tx.len(), 2);
     assert_eq!((rx[0].slot, rx[0].front_end, rx[0].frontend), (Slot::A, FrontEnd::Ubx, 0));
@@ -1264,6 +1264,10 @@ fn replay_on() -> (&'static str, Value) {
     ("tx_replay", Value::Scalar(Scalar::Bool(true)))
 }
 
+fn rx_replay_on() -> (&'static str, Value) {
+    ("rx_replay", Value::Scalar(Scalar::Bool(true)))
+}
+
 /// One timekeeper's description with `tx_replay` on (10 GbE) or as given.
 fn replay_description(rx: &[&str], tx: &[&str], shared: &[(&str, Value)]) -> Description {
     let mut all = vec![replay_on(), ("link_gbps", ints(&[10]))];
@@ -1390,4 +1394,140 @@ fn rm_32_a_replay_radios_transmit_is_not_counted_and_its_receive_is() {
     let rx_at = |rate: f64| pairs(&[("radio.rx.c0.stream", eq_int(0)), ("radio.rx.s0.sample_rate_hz", eq_num(rate))]);
     assert!(slow.coerce(&id, &rx_at(25_000_000.0)).unwrap().rejected.is_empty());
     assert!(!slow.coerce(&id, &rx_at(50_000_000.0)).unwrap().rejected.is_empty());
+}
+
+#[test]
+fn rm_28_rx_replay_is_a_radio_wide_bool() {
+    let layout = |extra: &[(&str, Value)]| channels::from_selector(&many(&["0:A:ubx:0"], &["0:A:ubx:0"], extra));
+    let flag = |layout: Layout| match layout {
+        Layout::X3xx { rx_replay, .. } => rx_replay,
+        other => panic!("{other:?}"),
+    };
+    assert!(!flag(layout(&[]).unwrap()), "absent is off");
+    assert!(!flag(layout(&[("rx_replay", Value::Scalar(Scalar::Bool(false)))]).unwrap()));
+    assert!(flag(layout(&[("rx_replay", Value::Scalar(Scalar::Bool(true)))]).unwrap()));
+    // A non-Bool is refused naming the key; a list is not per timekeeper (the key is radio-wide).
+    for bad in [Value::from(1_i64), Value::from("yes"), Value::List(vec![Scalar::Bool(true)])] {
+        let refusal = layout(&[("rx_replay", bad.clone())]).unwrap_err();
+        assert_eq!(refusal, "the layout's `rx_replay` must be a Bool", "{bad:?}");
+    }
+    let two = many(&["0:A:ubx:0", "1:A:ubx:0"], &["0:A:ubx:0", "1:A:ubx:0"], &[("rx_replay", Value::Scalar(Scalar::Bool(true)))]);
+    assert!(flag(channels::from_selector_with(&two, 2).unwrap()));
+}
+
+#[test]
+fn rm_40_receive_ports_count_against_the_replay_block() {
+    let build = |rx: &[&str], tx: &[&str], devices: usize| {
+        let shared = [replay_on(), rx_replay_on()];
+        channels::from_selector_with(&many(rx, tx, &shared), devices).map(|_| ())
+    };
+    // One device with more than two counted channels needs more Replay ports than the block has.
+    assert_eq!(build(&["0:A:basic_rx:0"], &["0:A:basic_tx:0", "0:B:basic_tx:0"], 1).unwrap_err(), "RM-40: device 0 needs 3 Replay ports (2 transmit, 1 receive channel); its Replay block has 2");
+    assert_eq!(build(&["0:A:basic_rx:0", "0:B:basic_rx:0"], &["0:A:basic_tx:0"], 1).unwrap_err(), "RM-40: device 0 needs 3 Replay ports (1 transmit, 2 receive channels); its Replay block has 2");
+    assert_eq!(build(&["0:A:ubx:0", "0:B:basic_rx:0", "0:B:basic_rx:1"], &[], 1).unwrap_err(), "RM-40: device 0 needs 3 Replay ports (0 transmit, 3 receive channels); its Replay block has 2");
+    // Two channels fit: one of each, two receive, or two transmit.
+    assert!(build(&["0:B:basic_rx:0"], &["0:A:basic_tx:0"], 1).is_ok());
+    assert!(build(&["0:A:basic_rx:0", "0:B:basic_rx:0"], &[], 1).is_ok());
+    assert!(build(&[], &["0:A:basic_tx:0", "0:B:basic_tx:0"], 1).is_ok());
+    // Two devices, two transmit on device 0 and two receive on device 1: each has its own two ports.
+    assert!(build(&["1:A:basic_rx:0", "1:B:basic_rx:0"], &["0:A:basic_tx:0", "0:B:basic_tx:0"], 2).is_ok());
+}
+
+#[test]
+fn rm_40_the_receive_share_shrinks_the_transmit_share() {
+    let build = |rx: &[&str], tx: &[&str], shared: &[(&str, Value)], devices: usize| Description::new(&channels::from_selector_with(&many(rx, tx, shared), devices).unwrap(), 2_000);
+    let both = [replay_on(), rx_replay_on()];
+    // One device with one transmit and one receive channel: both shares are 134 213 632 samples.
+    let one = build(&["0:A:ubx:0"], &["0:A:ubx:0"], &both, 1);
+    assert_eq!(one.repeat_max_samples, 134_213_632);
+    assert_eq!(capability_int(&one, "radio.rx.record_max_samples"), Some(134_213_632));
+    // Receive only, one channel: the whole share, 268 427 264, and the host's repeat limits.
+    let rx_one = build(&["0:A:ubx:0"], &[], &[rx_replay_on()], 1);
+    assert_eq!(capability_int(&rx_one, "radio.rx.record_max_samples"), Some(268_427_264));
+    assert_eq!((rx_one.repeat_max_samples, rx_one.repeat_align_samples), (4_294_967_295, 1));
+    // Two receive channels on one device: 134 213 632 each.
+    let rx_two = build(&["0:A:ubx:0", "0:B:ubx:0"], &[], &[rx_replay_on()], 1);
+    assert_eq!(capability_int(&rx_two, "radio.rx.record_max_samples"), Some(134_213_632));
+    // Two devices, transmit on device 0 and receive on device 1: the transmit share does not shrink.
+    let apart = build(&["1:A:ubx:0"], &["0:A:ubx:0"], &both, 2);
+    assert_eq!(apart.repeat_max_samples, 268_427_264);
+    assert_eq!(capability_int(&apart, "radio.rx.record_max_samples"), Some(268_427_264));
+}
+
+#[test]
+fn rm_29_receive_replay_capabilities_only_on_a_receive_replay_radio() {
+    let build = |rx: &[&str], tx: &[&str], shared: &[(&str, Value)]| {
+        let mut all = vec![("link_gbps", ints(&[10]))];
+        all.extend(shared.iter().cloned());
+        Description::new(&channels::from_selector(&many(rx, tx, &all)).unwrap(), 2_000)
+    };
+    let rx_keys = ["radio.rx.record_max_samples", "radio.rx.record_align_samples", "radio.perf.rx_readout_bytes_per_s", "radio.perf.rx_readout_fixed_ns"];
+    // A receive Replay radio with a receive channel declares the four receive keys and not the five transmit ones.
+    let receive = build(&["0:A:ubx:0"], &[], &[rx_replay_on()]);
+    for name in rx_keys {
+        assert!(capability_int(&receive, name).is_some(), "{name}");
+    }
+    assert_eq!(capability_int(&receive, "radio.rx.record_align_samples"), Some(2));
+    for name in REPLAY_KEYS {
+        assert_eq!(capability_int(&receive, name), None, "{name}");
+    }
+    // Transmit Replay alone keeps its five keys and declares none of the receive ones.
+    let transmit = replay_description(&["0:A:ubx:0"], &["0:A:ubx:0"], &[]);
+    for name in rx_keys {
+        assert_eq!(capability_int(&transmit, name), None, "{name}");
+    }
+    for name in REPLAY_KEYS {
+        assert!(capability_int(&transmit, name).is_some(), "{name}");
+    }
+    // A host radio declares none of the nine.
+    let host = description_of(&["0:A:ubx:0"], &["0:A:ubx:0"]);
+    for name in rx_keys.iter().chain(REPLAY_KEYS.iter()) {
+        assert_eq!(capability_int(&host, name), None, "{name}");
+    }
+    // `rx_replay: true` with no receive channel: no terms and no receive keys.
+    let no_rx = build(&[], &["0:A:ubx:0"], &[rx_replay_on()]);
+    for name in rx_keys {
+        assert_eq!(capability_int(&no_rx, name), None, "{name}");
+    }
+    // Both directions on one device: all nine keys.
+    let both = build(&["0:A:ubx:0"], &["0:A:ubx:0"], &[replay_on(), rx_replay_on()]);
+    for name in rx_keys.iter().chain(REPLAY_KEYS.iter()) {
+        assert!(capability_int(&both, name).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn rm_32_receive_replay_is_outside_the_link_sum() {
+    let id = ResourceId::parse("dev").unwrap();
+    let build = |rx: &[&str], tx: &[&str], shared: &[(&str, Value)]| Description::new(&channels::from_selector(&many(rx, tx, shared)).unwrap(), 2_000);
+    let two_rx = [("radio.rx.c0.stream", eq_int(0)), ("radio.rx.c1.stream", eq_int(1)), ("radio.rx.s0.sample_rate_hz", eq_num(200_000_000.0)), ("radio.rx.s1.sample_rate_hz", eq_num(200_000_000.0))];
+    // 1 GbE, two channels at 200 MS/s: a receive Replay radio admits it; the host radio refuses it.
+    let receive = build(&["0:A:ubx:0", "0:B:ubx:0"], &[], &[rx_replay_on(), ("link_gbps", ints(&[1]))]);
+    let report = receive.coerce(&id, &request(&two_rx)).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    let host = build(&["0:A:ubx:0", "0:B:ubx:0"], &[], &[("link_gbps", ints(&[1]))]);
+    let report = host.coerce(&id, &request(&two_rx)).unwrap();
+    assert!(report.rejected.iter().any(|rejection| rejection.reason.starts_with("RM-32: ")), "{:?}", report.rejected);
+    // Receive Replay only: the transmit direction is still summed, so 1 GbE refuses a transmit over 25 MS/s.
+    let rx_only = build(&["0:A:ubx:0"], &["0:A:ubx:0"], &[rx_replay_on(), ("link_gbps", ints(&[1]))]);
+    let tx_at = |rate: f64| request(&[("radio.tx.c0.stream", eq_int(0)), ("radio.tx.s0.sample_rate_hz", eq_num(rate))]);
+    let report = rx_only.coerce(&id, &tx_at(25_000_000.0)).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    let report = rx_only.coerce(&id, &tx_at(50_000_000.0)).unwrap();
+    assert!(report.rejected.iter().any(|rejection| rejection.reason.starts_with("RM-32: ")), "{:?}", report.rejected);
+    // Both directions Replay, 1 GbE, two receive and two transmit streams at 200 MS/s on two devices: neither direction is summed.
+    let shared = [replay_on(), rx_replay_on(), ("link_gbps", ints(&[1, 1]))];
+    let both = Description::new(&channels::from_selector_with(&many(&["0:A:ubx:0", "1:A:ubx:0"], &["0:B:ubx:0", "1:B:ubx:0"], &shared), 2).unwrap(), 2_000);
+    let pairs = [
+        ("radio.rx.c0.stream", eq_int(0)),
+        ("radio.rx.c1.stream", eq_int(1)),
+        ("radio.rx.s0.sample_rate_hz", eq_num(200_000_000.0)),
+        ("radio.rx.s1.sample_rate_hz", eq_num(200_000_000.0)),
+        ("radio.tx.c0.stream", eq_int(0)),
+        ("radio.tx.c1.stream", eq_int(1)),
+        ("radio.tx.s0.sample_rate_hz", eq_num(200_000_000.0)),
+        ("radio.tx.s1.sample_rate_hz", eq_num(200_000_000.0)),
+    ];
+    let report = both.coerce(&id, &request(&pairs)).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
 }

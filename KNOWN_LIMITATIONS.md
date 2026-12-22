@@ -20,7 +20,7 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 | **Components & Data Thread** | KL-53, KL-54, KL-55 | One shared data thread steps all native components and Sinks; keep `step()` short/non-blocking and set `timing.budget` (KL-53). |
 | **Receive (UHD)** | KL-7, KL-8, KL-32, KL-47 | Every RX restart pauses (duration varies with rate, block size, and lead; ~15 ms derived at 1 MS/s, 2 000-sample blocks) and starts a new `SampleClock` (KL-7) with a settling head (exact zeros on MockRadio; on USRP, exact-zero count drops with signal level, KL-47); after overflow, timestamps round to nearest sample (KL-8). |
 | **Transmit (UHD)** | KL-13, KL-36, KL-37, KL-38, KL-39, KL-40, KL-41, KL-44, KL-45, KL-46 | TX rates on `x3xx` start at 1 MS/s (KL-40); book bursts in start order (KL-37) and leave `g` samples after short <= 32-sample bursts (KL-36) or >= 5 ms lead for continuations (KL-13); repeats auto-resume on underflow (KL-13). |
-| **`x3xx` & Replay** | KL-14, KL-15, KL-58 | Declare 10 GbE link above 25 MS/s on HG image (KL-14); timing profile assumes a quiet host (KL-15); check Replay upload/Stop bounds (KL-58). |
+| **`x3xx` & Replay** | KL-14, KL-15, KL-58, KL-64 | Declare 10 GbE link above 25 MS/s on HG image (KL-14); timing profile assumes a quiet host (KL-15); check Replay upload/Stop bounds (KL-58). Receive Replay (`rx_replay`) records first, delivers after the record, and today runs only on MockRadio through the raw protocol (KL-64). |
 | **Mock & Simulator** | KL-16, KL-17, KL-18, KL-19, KL-20, KL-62, KL-63 | MockRadio matches envelopes and major paths and supports device-loss injection, but omits transmit-fault and hardware-specific distortion models (KL-16); a receiver hears a transmitter whose band overlaps its own, rotated by the offset, and a band-limiting kernel removes what lies outside its band wherever a path has the time budget for one (KL-17); channel-coupled sim runs near real time while a path holds or passes through, and slower with a band-limiting kernel (KL-19). |
 | **Python Easy API** | KL-21, KL-22, KL-23, KL-24, KL-35, KL-43, KL-52 | `capture()` raises `CaptureGap` on gaps — read pieces with `sdr.pieces(e.artifact)` (KL-21); radio params change only on stopped streams (KL-35); in-memory captures are read once unless `keep=True` (KL-52). |
 | **Specs & Records** | KL-25–KL-31, KL-48, KL-57, KL-59 | Events and Manifest rows keep the first `N` entries per kind with exact total counts (KL-46, KL-48); generated bursts are capped by `tx_booked_bytes` (KL-59) and recorded per `policies.generated_waveforms` (KL-57). |
@@ -317,6 +317,21 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Workaround:** put two devices in one radio (KL-16, KL-50) to read another's transmission; a model that needs a longer memory can declare a window up to 65 536 (`lab.iq_mixer`: taps - 1), and a shorter window keeps less (item 12); write the response a window cannot hold in the model's parameters or in a receive stage.
 - **Evidence:** CH-14 (`design/11-simulation-channel.md`), MR-44, MR-45 (`design/09-mock-radio.md`), EA-7 (`design/16-easy-api.md`); `plan/maintenance/36-sim-impairments.md` §8.9.
 - **Status:** Ceiling; item 11 is INFERRED.
+
+### KL-64 Receive Replay (`rx_replay`) records first and reads out later, and only the Mock and the raw protocol have it
+- **Symptom:** a radio bound with `rx_replay: true` records each segment in device memory and delivers it only after the segment ends.
+  - The UHD Module refuses `rx_replay: true` at `layout` ("UR-5: rx_replay is not available on the UHD Module yet") until RX-4; only the Mock runs it.
+  - Python (until RX-5): `Rx.start()` sends `params: {}`, so it cannot send `radio.rx.samples`, which a receive Replay radio requires, and `start_rx` is refused; `capture()` waits `n / rate + 1` seconds by default, which can be less than the record plus its readout takes (for a large record or a queued readout), so pass an explicit `timeout=`. If `Rx.start()` is refused, the values it sent before the refusal stay staged for the next start. A raw-protocol client can send `start_rx` with `radio.rx.samples` (RM-12).
+  - A segment is finite: `samples` is at most `radio.rx.record_max_samples` and a multiple of `radio.rx.record_align_samples`, and a stream does not record until a `start_rx` asks for it (nothing arrives for a script that relies on T0).
+  - The first block arrives about `2·w_r` after the segment's cut plus the readout time (`readout_ns`); the radio reads one segment at a time in booking order, so a segment booked later waits for the earlier ones, whichever stream they are on.
+  - Values staged while a segment records or waits go to the segments booked after them; a segment keeps the values it was booked with.
+  - A `Block` link that is full while a segment is read out discards the block (`rx_link_discarded_samples`, one `LINK_BACKPRESSURE`) and the later block carries the gap; a drop-class link counts its own drops. Neither is reported as `RX_UNREAD`.
+  - A Run's orderly end does not read what is still owed: it reports `RX_UNREAD { lost }` for each segment in booking order. An abort or a loss reports none.
+  - The record is read once (`rx_readout_retries` is 0 in the Mock); the sweep time `w_r` after an overrun is the same value as after a normal cut (INFERRED).
+- **When:** `rx_replay: true` in the layout.
+- **Workaround:** use the host path (`rx_replay` false) on the UHD Module; with the raw protocol, end a Spec with a `Stop` early and let `duration` cover the readout, and leave a gap of a few `w_r` after a fault before the next `start_rx`.
+- **Evidence:** RM-12, RM-25, RM-40 (`design/07-radio-model.md`), MR-46 (`design/09-mock-radio.md`), UR-5 (`design/18-uhd-radio.md`); `plan/phase8c/02-rx-replay.md`; `mr_46_receive_replay_against_the_model`, `mr_46_a_full_block_link_discards_during_readout`, `mr_46_a_refused_start_keeps_the_staged_values`, `parity_receive_replay_is_refused_by_uhd_until_rx4`.
+- **Status:** Ceiling; the sweep after an overrun is INFERRED until RX-4 measures it on the X310.
 
 ## Python client and Sessions
 

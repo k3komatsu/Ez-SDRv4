@@ -1,9 +1,15 @@
 //! RM-40: the Replay radio's pure rules. Expected numbers are hand-computed literals with their derivation; none is read from the function under test.
 
+mod generator;
+
 use ezsdr_kernel::time::Rational;
-use ezsdr_radio::replay::{DramRefusal, Span, lead_ns, plan_dram, start_floor, stop_window_ticks, sub_period_parts, tile_samples, upload_bytes, upload_ns};
+use ezsdr_radio::payloads::RxOverflowCause;
+use ezsdr_radio::replay::{
+    DramRefusal, Readout, RxTails, SegmentEnd, Span, chunk_issue_ns, guaranteed_end, intervals, lead_ns, overrun_words, plan_dram, readout_ns, readout_schedule, record_span, rx_ready, rx_tails,
+    rx_window_ticks, start_floor, stop_window_ticks, stop_words, sub_period_parts, tile_samples, upload_bytes, upload_ns,
+};
 use ezsdr_radio::staging::ordinary_k;
-use ezsdr_radio::x3xx::{self, ReplayTxTerms};
+use ezsdr_radio::x3xx::{self, ReplayRxTerms, ReplayTxTerms, replay_rx_terms, rx_readout_chunk_samples};
 
 const GIB: u64 = 1 << 30;
 const ZERO: u64 = 32_768; // 8192 samples * 4 B
@@ -605,4 +611,333 @@ fn rp_17d_a_cancel_inside_the_preparation_holds_the_link_to_its_end() {
     let mut list = vec![Upload { order: 1, ready: 5_000, dur: 1_000, prepare: 0 }];
     assert!(cancel_upload(&mut list, 1, 4_000, 300));
     assert_eq!(link_schedule(&list), vec![(1, 4_300)], "no preparation: today's rule");
+}
+
+// ------------------------------------------------------------ RX-2 2b: the receive Replay pure rules
+
+/// The receive Replay terms of a one-channel 1 GiB X3xx on `link_gbps`.
+fn receive_terms(link_gbps: u8) -> ReplayRxTerms {
+    let dram = plan_dram(x3xx::REPLAY_DRAM_BYTES, x3xx::REPLAY_WORD_BYTES, 0, 1, x3xx::REPLAY_PORTS).unwrap();
+    replay_rx_terms(link_gbps, &dram)
+}
+
+#[test]
+fn rp_20_the_receive_window() {
+    // `w_r`: one Replay packet (2 032 samples) at the stream's ratio plus the 3 ms delivery allowance, capped at 100 ms, on a 1 GHz root.
+    let (allowance, cap) = (x3xx::DELIVERY_ALLOWANCE_NS, x3xx::RX_WAIT_MAX_NS);
+    assert_eq!(rx_window_ticks(2_032, Rational::new(5, 1).unwrap(), allowance, cap), 3_010_160, "200 MS/s: 2032 * 5 ns + 3 ms");
+    assert_eq!(rx_window_ticks(2_032, Rational::new(1_000, 1).unwrap(), allowance, cap), 5_032_000, "1 MS/s: 2032 * 1000 ns + 3 ms");
+    // D = 2040 at 200 MS/s: 10 200 ns a sample; 2032 * 10 200 + 3 000 000 = 23 726 400 ns
+    assert_eq!(rx_window_ticks(2_032, Rational::new(10_200, 1).unwrap(), allowance, cap), 23_726_400, "D = 2040");
+    // capped at 100 ms: 2032 samples at 1 ms a sample
+    assert_eq!(rx_window_ticks(2_032, Rational::new(1_000_000, 1).unwrap(), allowance, cap), 100_000_000, "cap");
+    // the window is not the host's block_len window (a 2 000-sample block would give a shorter one)
+    assert_ne!(rx_window_ticks(2_032, Rational::new(5, 1).unwrap(), allowance, cap), x3xx::rx_wait_ticks(2_000, 2_032, Rational::new(5, 1).unwrap(), allowance, cap), "block_len is not read");
+}
+
+#[test]
+fn rp_21_readout_time() {
+    for link in [10u8, 1] {
+        let terms = receive_terms(link);
+        assert_eq!(readout_ns(&terms, 0), terms.rx_readout_fixed_ns, "{link} GbE: C_r");
+        assert_eq!(readout_ns(&terms, terms.rx_readout_bytes_per_s), terms.rx_readout_fixed_ns + 1_000_000_000, "{link} GbE: U_r bytes take 1 s");
+        let one_byte = (1_000_000_000u128).div_ceil(u128::from(terms.rx_readout_bytes_per_s)) as i64;
+        assert_eq!(readout_ns(&terms, 1), terms.rx_readout_fixed_ns + one_byte, "{link} GbE: 1 byte rounds up");
+        let slow = ReplayRxTerms { rx_readout_bytes_per_s: 1, ..terms };
+        assert_eq!(readout_ns(&slow, u64::MAX), i64::MAX, "{link} GbE: saturates");
+    }
+}
+
+#[test]
+fn rp_22_the_readout_queue_is_booking_ordered() {
+    let mut rng = generator::Rng(0x22B0_0C4D);
+    let mut saw_free = 0;
+    for _ in 0..2_000 {
+        let n = rng.below(9) as usize;
+        let free_at = if rng.below(4) == 0 { None } else { Some(rng.below(5_000) as i64) };
+        let readouts: Vec<Readout> = (0..n).map(|i| Readout { order: rng.below(100_000) << 8 | i as u64, ready: rng.below(5_000) as i64, dur: rng.below(2_000) as i64 }).collect();
+        let mut reversed = readouts.clone();
+        reversed.reverse();
+        let out = readout_schedule(free_at, &readouts);
+        assert_eq!(readout_schedule(free_at, &reversed), out, "the input's order does not matter");
+        assert_eq!(out.len(), n);
+        let mut sorted = readouts.clone();
+        sorted.sort_by_key(|readout| readout.order);
+        let mut end = free_at.unwrap_or(i64::MIN);
+        for (row, readout) in out.iter().zip(&sorted) {
+            let (order, start, row_end) = *row;
+            assert_eq!(order, readout.order, "sorted by booking order");
+            assert_eq!(start, end.max(readout.ready), "start = max(previous end or free_at, ready)");
+            assert_eq!(row_end, start + readout.dur, "end = start + dur");
+            end = row_end;
+        }
+        if let Some(free) = free_at {
+            let first = out.first().map(|row| (row.1, row.2));
+            assert!(first.is_none_or(|(start, _)| start >= free), "first start >= free_at");
+            if first.is_some_and(|(start, _)| start == free) && !sorted.is_empty() && sorted[0].ready < free {
+                saw_free += 1;
+            }
+        }
+    }
+    assert!(saw_free > 0, "free_at pushed the first start past ready");
+}
+
+#[test]
+fn rp_23_the_readout_queue_is_monotone() {
+    let mut rng = generator::Rng(0x23B0_0C4D);
+    for _ in 0..2_000 {
+        let n = 1 + rng.below(6) as usize;
+        let free_at = if rng.below(4) == 0 { None } else { Some(rng.below(4_000) as i64) };
+        let readouts: Vec<Readout> = (0..n).map(|i| Readout { order: i as u64 * 2 + rng.below(2), ready: rng.below(4_000) as i64, dur: rng.below(1_000) as i64 }).collect();
+        let base = readout_schedule(free_at, &readouts);
+        let base_end = |order: u64| base.iter().find(|row| row.0 == order).expect("every order is scheduled").2;
+        let index = rng.below(n as u64) as usize;
+        // a smaller ready
+        let mut smaller = readouts.clone();
+        smaller[index].ready -= 1 + rng.below(3_000) as i64;
+        for row in readout_schedule(free_at, &smaller) {
+            assert!(row.2 <= base_end(row.0), "a smaller ready increased the end of order {}: {} -> {}", row.0, base_end(row.0), row.2);
+        }
+        // a smaller dur
+        let cut = rng.below(readouts[index].dur as u64 + 1) as i64;
+        if cut > 0 {
+            let mut shorter = readouts.clone();
+            shorter[index].dur -= cut;
+            for row in readout_schedule(free_at, &shorter) {
+                assert!(row.2 <= base_end(row.0), "a smaller dur increased the end of order {}: {} -> {}", row.0, base_end(row.0), row.2);
+            }
+        }
+        // a later booking added leaves every earlier end unchanged
+        let next_order = readouts.iter().map(|readout| readout.order).max().unwrap() + 1 + rng.below(3);
+        let mut more = readouts.clone();
+        more.insert(rng.below(n as u64 + 1) as usize, Readout { order: next_order, ready: rng.below(4_000) as i64, dur: rng.below(1_000) as i64 });
+        let extended = readout_schedule(free_at, &more);
+        for readout in &readouts {
+            let end_after = extended.iter().find(|row| row.0 == readout.order).unwrap().2;
+            assert_eq!(end_after, base_end(readout.order), "a later booking changed the end of order {}", readout.order);
+        }
+    }
+}
+
+#[test]
+fn rp_24_the_next_ready_follows_the_last_readout() {
+    for receipt in [0i64, 100, 125_000_000, -5_000] {
+        for w in [0i64, 3_000_000, 23_726_400] {
+            assert_eq!(rx_ready(receipt, None, w), receipt, "no readout: receipt {receipt}");
+            for end in [-10_000i64, 0, 50_000_000, 500_000_000] {
+                assert_eq!(rx_ready(receipt, Some(end), w), receipt.max(end + w), "receipt {receipt}, end {end}, w {w}");
+            }
+        }
+    }
+    assert_eq!(rx_ready(10, Some(100), 50), 150, "the last readout end plus w_r");
+    assert_eq!(rx_ready(200, Some(100), 50), 200, "the receipt is later");
+}
+
+#[test]
+fn rp_25_the_record_span_stays_inside_the_share() {
+    let share = Span { start: 536_854_528, len: 536_854_528 };
+    assert_eq!(record_span(share, 0, 134_213_632, 2), Some(Span { start: 536_854_528, len: 536_854_528 }));
+    assert_eq!(record_span(share, 2, 10, 2), Some(Span { start: 536_854_536, len: 32 }));
+    assert_eq!(record_span(share, 0, 134_213_632 + 2, 2), None, "past the share");
+    assert_eq!(record_span(share, 1, 4, 2), None, "misaligned s_p");
+    assert_eq!(record_span(share, 2, 5, 2), None, "misaligned samples");
+    assert_eq!(record_span(share, 0, 0, 2), Some(Span { start: 536_854_528, len: 0 }));
+    assert_eq!(record_span(share, 4, 2, 2), None, "s_p past samples");
+    // align is a parameter: a 4-sample word rejects s_p 2 and accepts 4
+    let small = Span { start: 100, len: 64 };
+    assert_eq!(record_span(small, 2, 8, 4), None);
+    assert_eq!(record_span(small, 4, 8, 4), Some(Span { start: 116, len: 16 }));
+    assert_eq!(record_span(small, 8, 20, 4), None, "past the share");
+}
+
+#[test]
+fn rp_26_the_guaranteed_end() {
+    for align in [2u64, 4, 16] {
+        for samples in (align..=64).step_by(align as usize) {
+            for s_p in (0u64..=samples).step_by(align as usize) {
+                let full = (samples - s_p) / align;
+                for words in 0..=full {
+                    for overrun in [false, true] {
+                        let end = guaranteed_end(s_p, words, samples, overrun, align);
+                        let expected = if words == 0 {
+                            s_p
+                        } else if !overrun && words * align == samples - s_p {
+                            samples
+                        } else {
+                            s_p + align * (words - 1)
+                        };
+                        assert_eq!(end, expected, "align {align}, samples {samples}, s_p {s_p}, words {words}, overrun {overrun}");
+                        assert!(end <= samples && end >= s_p, "non-negative and within the range: align {align}, samples {samples}, s_p {s_p}, words {words}, overrun {overrun}: {end}");
+                    }
+                }
+                // words past the range never pass samples
+                assert!(guaranteed_end(s_p, full + 1, samples, false, align) <= samples, "align {align}, samples {samples}, s_p {s_p}: clamped to samples");
+                assert!(guaranteed_end(s_p, full + 2, samples, true, align) <= samples, "align {align}, samples {samples}, s_p {s_p}: clamped to samples");
+                for c in 0..=samples {
+                    let words = stop_words(s_p, c, samples, align);
+                    assert!(words <= full, "align {align}, stop_words within the range: samples {samples}, s_p {s_p}, c {c}, words {words}");
+                    assert!(guaranteed_end(s_p, words, samples, false, align) >= c, "align {align}, stop_words reaches c: samples {samples}, s_p {s_p}, c {c}, words {words}");
+                    if words > 0 {
+                        assert!(guaranteed_end(s_p, words - 1, samples, false, align) < c, "align {align}, stop_words is the least: samples {samples}, s_p {s_p}, c {c}, words {words}");
+                    }
+                }
+                for k_f in 0..=samples + 2 {
+                    let words = overrun_words(s_p, k_f, align);
+                    if k_f <= s_p {
+                        assert_eq!(words, 0, "align {align}: k_f <= s_p: s_p {s_p}, k_f {k_f}");
+                    } else {
+                        assert!(words * align >= k_f - s_p && (words - 1) * align < k_f - s_p, "align {align}, overrun_words is the ceiling: s_p {s_p}, k_f {k_f}, words {words}");
+                    }
+                }
+            }
+            // a Stop at the cap's near edge: full words with overrun false reaches samples, so B = samples >= c
+            let words = stop_words(0, samples - 1, samples, align);
+            assert_eq!(guaranteed_end(0, words, samples, false, align), samples, "align {align}, Stop near the cap: samples {samples}");
+        }
+    }
+    // samples 1000 (align 2): k_f = 0, 1, 2, 3, 999 gives B = 0, 0, 0, 2, 998; k_f = n - 1 stays below n and emits RX_OVERFLOW { lost: 2 }
+    let align = 2u64;
+    for (k_f, b) in [(0u64, 0u64), (1, 0), (2, 0), (3, 2), (999, 998)] {
+        assert_eq!(guaranteed_end(0, overrun_words(0, k_f, align), 1_000, true, align), b, "k_f {k_f}");
+    }
+    assert!(guaranteed_end(0, overrun_words(0, 999, align), 1_000, true, align) < 1_000, "k_f = n - 1 is below n");
+}
+
+#[test]
+fn rp_27_the_intervals_partition_the_cut() {
+    let mut unrecorded_cases = 0;
+    for align in [2u64, 4] {
+        let mut rng = generator::Rng(0x27B0_0C4D ^ align);
+        for _ in 0..10_000 {
+            let ports = 1 + rng.below(2) as usize;
+            let c = rng.below(10_000) as i64;
+            let samples = c as u64 + rng.below(2_000);
+            let starts: Vec<i64> = (0..ports).map(|_| (rng.below(c as u64 / align + 1) * align) as i64).collect();
+            let ends: Vec<i64> = (0..ports)
+                .map(|_| {
+                    let words = rng.below(samples / align + 1);
+                    let s_p = if rng.below(4) == 0 { words * align } else { 0 };
+                    let g = guaranteed_end(s_p.min(samples), words.min((samples - s_p.min(samples)) / align), samples, true, align);
+                    if rng.below(4) == 0 { g as i64 + rng.below(500) as i64 } else { g as i64 }
+                })
+                .collect();
+            let published = rng.below(samples + 2_000) as i64 - 100;
+            let iv = intervals(&starts, &ends, c, published);
+            let a = *starts.iter().max().unwrap();
+            let b = ends.iter().copied().min().unwrap().min(c);
+            assert_eq!((iv.a, iv.b), (a, b), "align {align}: A = max s_p, B = min(c, min g_p)");
+            assert!(a <= iv.p && iv.p <= a.max(b), "align {align}: A <= P <= max(A, B): A {a}, B {b}, P {}", iv.p);
+            let (head, published_len, unread, unrecorded) = (iv.head(), iv.published(), iv.unread(), iv.unrecorded(c));
+            assert!(head >= 0 && published_len >= 0 && unread >= 0 && unrecorded >= 0, "align {align}, non-negative lengths: {iv:?}");
+            assert_eq!(head + published_len + unread + unrecorded, c, "align {align}, the intervals partition c: {iv:?}");
+            if b < c {
+                unrecorded_cases += 1;
+            }
+        }
+    }
+    assert!(unrecorded_cases > 0);
+    let align = 2u64;
+    // design §6.3's example: A = 100, B = 78, c = 1 000, P clamped to A gives 100, 0, 0, 900
+    let iv = intervals(&[100], &[78], 1_000, 50);
+    assert_eq!((iv.a, iv.b, iv.p), (100, 78, 100));
+    assert_eq!((iv.head(), iv.published(), iv.unread(), iv.unrecorded(1_000)), (100, 0, 0, 900));
+    // P inside the common region
+    let iv = intervals(&[100], &[200], 1_000, 150);
+    assert_eq!((iv.head(), iv.published(), iv.unread(), iv.unrecorded(1_000)), (100, 50, 50, 800));
+    // all ports full with s_p = 0 gives B == c
+    let samples = 1_000u64;
+    let full = samples / align;
+    for ports in 1..=2 {
+        let starts = vec![0i64; ports];
+        let ends: Vec<i64> = (0..ports).map(|_| guaranteed_end(0, full, samples, false, align) as i64).collect();
+        assert_eq!(intervals(&starts, &ends, samples as i64, 0).b, samples as i64);
+    }
+}
+
+#[test]
+fn rp_27_one_short_port_shortens_both_views() {
+    let align = 2u64;
+    let (samples, c) = (1_000u64, 1_000i64);
+    for words in [[40u64, 500], [500, 40]] {
+        let ends: Vec<i64> = words.iter().map(|&w| guaranteed_end(0, w, samples, false, align) as i64).collect();
+        let iv = intervals(&[0, 0], &ends, c, 0);
+        assert_eq!((iv.a, iv.b), (0, 78), "one short port: words {words:?}");
+        assert_eq!(iv.published() + iv.unread(), 78, "both views deliver B - A");
+        let tails = rx_tails(iv, c, SegmentEnd::Delivered, false);
+        assert_eq!(tails.unread, None);
+        assert_eq!(tails.overflow, Some((78, 922, RxOverflowCause::Overrun)), "words {words:?}");
+    }
+}
+
+#[test]
+fn rp_28_tails_by_how_the_segment_ended() {
+    // A = 10, B = 40, c = 100, P = 25: head 10, published 15, unread 15, unrecorded 60
+    let iv = intervals(&[10], &[40], 100, 25);
+    assert_eq!((iv.a, iv.b, iv.p), (10, 40, 25));
+    assert_eq!(rx_tails(iv, 100, SegmentEnd::Delivered, false), RxTails { unread: None, overflow: Some((40, 60, RxOverflowCause::Overrun)) });
+    assert_eq!(rx_tails(iv, 100, SegmentEnd::RunEnd, false), RxTails { unread: Some((25, 15)), overflow: Some((40, 60, RxOverflowCause::Overrun)) });
+    assert_eq!(rx_tails(iv, 100, SegmentEnd::Abort, false), RxTails { unread: None, overflow: None });
+    // B == c: Delivered has no tail, RunEnd has the unread interval only
+    let full = intervals(&[10], &[100], 100, 25);
+    assert_eq!(rx_tails(full, 100, SegmentEnd::Delivered, false), RxTails { unread: None, overflow: None });
+    assert_eq!(rx_tails(full, 100, SegmentEnd::RunEnd, false), RxTails { unread: Some((25, 75)), overflow: None });
+    // A > B: the unrecorded tail begins at A, and P is clamped to A
+    let short = intervals(&[50], &[20], 100, 10);
+    assert_eq!((short.a, short.b, short.p), (50, 20, 50));
+    assert_eq!(rx_tails(short, 100, SegmentEnd::RunEnd, false), RxTails { unread: None, overflow: Some((50, 50, RxOverflowCause::Overrun)) });
+    // retries exhausted: one tail [P, c), cause overrun when B < c and sequence when B == c
+    assert_eq!(rx_tails(iv, 100, SegmentEnd::Delivered, true), RxTails { unread: None, overflow: Some((25, 75, RxOverflowCause::Overrun)) });
+    assert_eq!(rx_tails(full, 100, SegmentEnd::Delivered, true), RxTails { unread: None, overflow: Some((25, 75, RxOverflowCause::Sequence)) });
+}
+
+#[test]
+fn rp_29_the_x3xx_receive_replay_values() {
+    // owner Q-C (2026-12-21): 10 GbE U_r 400 MB/s, C_r 5 ms, 1 MiB chunk; 1 GbE 80 MB/s, 15 ms, 256 KiB chunk
+    for (link, u_r, c_r, chunk) in [(10u8, 400_000_000u64, 5_000_000i64, 262_144u64), (1, 80_000_000, 15_000_000, 65_536)] {
+        let terms = receive_terms(link);
+        assert_eq!(terms.rx_readout_bytes_per_s, u_r, "{link} GbE U_r");
+        assert_eq!(terms.rx_readout_fixed_ns, c_r, "{link} GbE C_r");
+        assert_eq!(rx_readout_chunk_samples(link), chunk, "{link} GbE chunk samples");
+        assert_eq!(terms.record_align_samples, 2, "{link} GbE alignment");
+        assert_eq!(terms.record_max_samples, 268_427_264, "{link} GbE share");
+        assert!(terms.rx_readout_bytes_per_s <= x3xx::performance(link).rx_bytes_per_s as u64, "{link} GbE: U_r is within the host receive declaration");
+    }
+}
+
+#[test]
+fn rp_30_the_readout_chunk_is_never_early() {
+    // A port's worst one-chunk read, from the RX-0 bench's `R3a-cells-r2.log` (`RXCHUNK attempt=0`, 10 GbE):
+    // 256 KiB (65 536 samples) 0.656 ms, 1 MiB (262 144 samples) 1.630 ms, 4 MiB (1 048 576 samples) 5.241 ms.
+    // 10 GbE is checked on R3a; 1 GbE and two ports read in turn are INFERRED (1 GbE has no measured table here).
+    let bench: [(u64, i64); 3] = [(65_536, 656_000), (262_144, 1_630_000), (1_048_576, 5_241_000)];
+    let terms = receive_terms(10);
+    let s = rx_readout_chunk_samples(10);
+    assert_eq!(s, 262_144, "the 10 GbE chunk is 1 MiB");
+    let t = bench.iter().find(|&&(samples, _)| samples == s).expect("bench table has the chunk").1;
+    for ports in 1..=2u64 {
+        assert!(ports as i64 * t <= terms.rx_readout_fixed_ns, "(i) p*t <= C_r: p {ports}, t {t}, C {}", terms.rx_readout_fixed_ns);
+        assert!(4 * u128::from(s) * 1_000_000_000 / t as u128 >= u128::from(terms.rx_readout_bytes_per_s), "(ii) 4s/t >= U_r");
+    }
+    // chunk_issue_ns excludes C_r
+    assert_eq!(chunk_issue_ns(&terms, 0), 0);
+    assert_eq!(chunk_issue_ns(&terms, terms.rx_readout_bytes_per_s), 1_000_000_000);
+    for bytes in [0u64, 1, 1_048_576, 4_000_000_001] {
+        assert_eq!(readout_ns(&terms, bytes), terms.rx_readout_fixed_ns + chunk_issue_ns(&terms, bytes), "bytes {bytes}");
+    }
+    // Simulated prefix: E = 0, chunks of `s` samples on `ports` ports; the real finish `done_k` stays at or before the Mock's first block
+    // of chunk k (`E + readout_ns(terms, bytes before k)`), for 1..=64 chunks.
+    for ports in 1..=2u64 {
+        let chunk_bytes = 4 * s * ports;
+        for chunks in 1..=64u64 {
+            let mut done = i64::MIN;
+            for k in 0..chunks {
+                let bytes_before = k * chunk_bytes;
+                let issue = chunk_issue_ns(&terms, bytes_before);
+                done = done.max(issue) + ports as i64 * t;
+                let mock_first_block = readout_ns(&terms, bytes_before);
+                assert!(done <= mock_first_block, "ports {ports}, chunk {k}: real finish {done} after Mock block time {mock_first_block}");
+                assert!(mock_first_block <= readout_ns(&terms, bytes_before + 4), "a block ends after the bytes before it");
+            }
+        }
+    }
 }

@@ -401,19 +401,19 @@ pub(super) struct Trace {
     makes: usize,
     places: Vec<(usize, Place)>,
     first_draws: Vec<(usize, u64)>,
-    begins: Vec<BeginRec>,
+    pub(super) begins: Vec<BeginRec>,
     pub(super) processed: Vec<(usize, usize)>,
     calls: usize,
 }
 
 #[derive(Clone, Debug)]
-struct BeginRec {
-    instance: usize,
-    why: Why,
-    at: RootInstant,
-    rate: Rational,
-    frequency_hz: f64,
-    gain_db: f64,
+pub(super) struct BeginRec {
+    pub(super) instance: usize,
+    pub(super) why: Why,
+    pub(super) at: RootInstant,
+    pub(super) rate: Rational,
+    pub(super) frequency_hz: f64,
+    pub(super) gain_db: f64,
 }
 
 fn traces() -> &'static Mutex<BTreeMap<String, Trace>> {

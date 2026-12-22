@@ -296,8 +296,8 @@ pub fn rule(key: &str) -> Option<Rule> {
 
     match key {
         keys::FULL_DUPLEX | keys::HARDWARE_TIME => return Some(TrueImplies),
-        keys::TX_REPEAT_MAX_SAMPLES | keys::RX_BYTES_PER_S | keys::TX_UPLOAD_BYTES_PER_S => return Some(UpperBound),
-        keys::TX_REPEAT_ALIGN_SAMPLES => return Some(Multiple),
+        keys::TX_REPEAT_MAX_SAMPLES | keys::RX_BYTES_PER_S | keys::TX_UPLOAD_BYTES_PER_S | keys::RX_RECORD_MAX_SAMPLES | keys::RX_READOUT_BYTES_PER_S => return Some(UpperBound),
+        keys::TX_REPEAT_ALIGN_SAMPLES | keys::RX_RECORD_ALIGN_SAMPLES => return Some(Multiple),
         keys::MIN_TIMED_COMMAND_LEAD_NS
         | keys::STARTUP_LATENCY_NS
         | keys::OVERFLOW_RESTART_GAP_NS
@@ -306,6 +306,7 @@ pub fn rule(key: &str) -> Option<Rule> {
         | keys::TX_UPLOAD_FIXED_NS
         | keys::TX_PREPARE_NS
         | keys::TX_STOP_HELD_SAMPLES
+        | keys::RX_READOUT_FIXED_NS
         | keys::TX_ISSUE_LEAD_NS => {
             return Some(LowerBound);
         }
@@ -381,6 +382,10 @@ fn profile_value(description: &channels::Description, key: &Key) -> Option<Worst
         keys::TX_PREPARE_NS => Worst::Number(description.replay?.tx_prepare_ns as f64),
         keys::TX_STOP_HELD_SAMPLES => Worst::Number(description.replay?.tx_stop_held_samples as f64),
         keys::TX_ISSUE_LEAD_NS => Worst::Number(description.replay?.tx_issue_lead_ns as f64),
+        keys::RX_RECORD_MAX_SAMPLES => Worst::Number(description.rx_replay?.record_max_samples as f64),
+        keys::RX_RECORD_ALIGN_SAMPLES => Worst::Number(description.rx_replay?.record_align_samples as f64),
+        keys::RX_READOUT_BYTES_PER_S => Worst::Number(description.rx_replay?.rx_readout_bytes_per_s as f64),
+        keys::RX_READOUT_FIXED_NS => Worst::Number(description.rx_replay?.rx_readout_fixed_ns as f64),
         _ => return None,
     })
 }

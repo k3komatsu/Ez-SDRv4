@@ -721,6 +721,27 @@ fn mr_06_a_replay_radio_admits_two_200_msps_transmit_streams() {
     }
 }
 
+/// RX-2 (MR-2, MR-46): `rx_replay: true` makes a receive Replay radio on `x3xx` (the record bounds are declared); false and absent are the host radio, and `ideal` refuses the key.
+#[test]
+fn mr_46_rx_replay_is_accepted_on_x3xx_only() {
+    let binding = |profile: &str, value: Option<Value>| {
+        let mut selector = if profile == "x3xx" { layout_support::mock_x3xx_selector("mock", &["0:A:ubx:0"], &["0:A:ubx:0"]) } else { layout_support::ideal_selector("mock", 2, 2) };
+        if let Some(value) = value {
+            selector.insert(Ident::parse("rx_replay").unwrap(), value);
+        }
+        let version = if profile == "x3xx" { Version::new(0, 1, 0) } else { Version::new(2, 0, 0) };
+        Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }), feed: None }
+    };
+    let replay = MockRadio::from_binding(&binding("x3xx", Some(Value::Scalar(Scalar::Bool(true))))).expect("rx_replay is the receive Replay radio");
+    assert!(replay.instance().tree.capabilities.contains_key(&key("radio.rx.record_max_samples")));
+    for value in [None, Some(Value::Scalar(Scalar::Bool(false)))] {
+        let radio = MockRadio::from_binding(&binding("x3xx", value)).expect("rx_replay off is the host radio");
+        assert!(!radio.instance().tree.capabilities.contains_key(&key("radio.rx.record_max_samples")));
+    }
+    let message = MockRadio::from_binding(&binding("ideal", Some(Value::Scalar(Scalar::Bool(true))))).err().expect("ideal refuses rx_replay").message;
+    assert_eq!(message, "MR-2: unsupported selector key `rx_replay`");
+}
+
 /// MR-2: `tx_replay` is a Bool on `x3xx`; a string is refused naming the key, and `ideal` refuses the key as unsupported. A Replay radio with no transmit channel is
 /// accepted and has no Replay keys (RM-29).
 #[test]
@@ -1415,6 +1436,318 @@ fn mr_17_c6_a_cancel_inside_the_preparation_holds_the_link_to_its_end() {
         assert_eq!(errors.len(), usize::from(late), "at {at}: {events:?}");
         if late {
             assert_eq!(errors[0].payload["late_by_ns"], 474, "{events:?}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------- RX-2 2c: the receive Replay's codes are the host's (MR-35, MR-46)
+
+fn recv_start(at: i64, samples: i64) -> Action {
+    let params = BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(samples))]);
+    Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params, at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, at))) }
+}
+
+/// The blocks a radio published, by the sample clock they name in the order the clocks first appear, as `(sample index, re, im)` of channel 0.
+fn by_segment(radio: &Radio) -> Vec<Vec<(i64, f32, f32)>> {
+    type Samples = Vec<(i64, f32, f32)>;
+    let mut segments: Vec<(ClockDomainId, Samples)> = Vec::new();
+    while let Some((block, _)) = radio.link.receive() {
+        let header = block.header().clone();
+        let domain = header.first_sample_time.domain();
+        let position = segments.iter().position(|(d, _)| *d == domain).unwrap_or_else(|| {
+            segments.push((domain, Vec::new()));
+            segments.len() - 1
+        });
+        let bytes = block.host_bytes().unwrap();
+        let first = header.first_sample_time.ticks_in(domain).unwrap();
+        for index in 0..header.len as usize {
+            let (re, im) = ezsdr_hostmem::read_cf32(bytes, header.len as usize, 0, index);
+            segments[position].1.push((first + index as i64, re, im));
+        }
+    }
+    segments.into_iter().map(|(_, samples)| samples).collect()
+}
+
+/// A loopback of channel 0 with a ramp burst inside the recorded window, an rx chain of a recording stage and an adder, and its segment; returns the radio after
+/// everything is delivered and the world.
+fn code_run(replay: bool, tag: &str) -> (World, Radio) {
+    let mut environment = json!({ "sim.seed": 3, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
+    environment["sim.radios"] = json!({ "radio": { "rx": { "0": { "stages": [super::radios::recorder(tag), { "model": "test.add", "hash": "test", "c": 0.25 }] } } } });
+    let world = World::new(environment);
+    let selector: Vec<(&str, Value)> = if replay { vec![("rx_replay", Value::Scalar(Scalar::Bool(true)))] } else { Vec::new() };
+    let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0)))];
+    let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, selector: &selector, stages: super::radios::test_stages(), ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, T0))).unwrap();
+    step(&world, &mut [&mut radio], T0);
+    let waveform = world.waveform(&ramp(1_000));
+    radio.push(burst(&radio, &world, waveform, T0 / 1_000 + 20_500, false));
+    if !replay {
+        radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    }
+    step(&world, &mut [&mut radio], T0 + 1_000_000);
+    radio.push(recv_start(T0 + 20_000_000, 4_000));
+    step(&world, &mut [&mut radio], T0 + 2_000_000);
+    run_to(&world, &mut [&mut radio], T0 + 900_000_000);
+    (world, radio)
+}
+
+#[test]
+fn mr_35_receive_replay_codes_match_the_host() {
+    {
+        let (tag_h, tag_r) = ("t34-host", "t34-replay");
+        let (_, host) = code_run(false, tag_h);
+        let (_, replay) = code_run(true, tag_r);
+        let (h, r) = (by_segment(&host), by_segment(&replay));
+        let (h, r) = (h.last().unwrap(), r.last().unwrap());
+        assert_eq!(h.len(), 4_000);
+        assert!(h.iter().any(|(_, re, _)| *re != 0.0), "the burst is heard");
+        assert_eq!(r, h, "the same code at every sample index (the stage chain included)");
+        assert_eq!(replay.section("stats")["rx_clipped"], host.section("stats")["rx_clipped"]);
+        // The stage ran while recording: the same calls, over the same blocks, as the host's segment, and none more while reading out.
+        let (th, tr) = (super::radios::trace(tag_h).processed, super::radios::trace(tag_r).processed);
+        assert!(!tr.is_empty());
+        assert_eq!(tr.iter().map(|(_, len)| len).sum::<usize>(), 4_000);
+        assert!(th.iter().map(|(_, len)| len).sum::<usize>() >= 4_000);
+    }
+}
+
+#[test]
+fn mr_46_the_stage_calls_stop_at_the_cut() {
+    // The recording calls the stage; the readout does not (MR-46).
+    let tag = "t34-calls";
+    let (world, mut radio) = {
+        let mut environment = json!({ "sim.seed": 3, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
+        environment["sim.radios"] = json!({ "radio": { "rx": { "0": { "stages": [super::radios::recorder(tag)] } } } });
+        let world = World::new(environment);
+        let selector = [("rx_replay", Value::Scalar(Scalar::Bool(true)))];
+        let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0)))];
+        let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, selector: &selector, stages: super::radios::test_stages(), ..Options::default() }).unwrap();
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, T0))).unwrap();
+        (world, radio)
+    };
+    step(&world, &mut [&mut radio], T0);
+    radio.push(recv_start(T0 + 20_000_000, 4_000));
+    step(&world, &mut [&mut radio], T0 + 2_000_000);
+    run_to(&world, &mut [&mut radio], T0 + 24_100_000);
+    let at_cut = super::radios::trace(tag).processed.len();
+    assert!(at_cut > 0);
+    assert!(by_segment(&radio).iter().all(|s| s.is_empty()), "nothing is delivered before the readout is due");
+    run_to(&world, &mut [&mut radio], T0 + 900_000_000);
+    assert_eq!(super::radios::trace(tag).processed.len(), at_cut, "the readout calls no stage");
+}
+
+#[test]
+fn mr_46_a_stage_failure_while_recording_stops_the_readout_too() {
+    for orderly in [true, false] {
+        let tag = if orderly { "t34b-o" } else { "t34b-a" };
+        let mut environment = json!({ "sim.seed": 3, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
+        environment["sim.radios"] = json!({ "radio": { "rx": { "1": { "stages": [{ "model": "test.bad", "hash": "test", "log": tag, "at": 0, "what": "nan", "call": 1, "memory": 0 }] } } } });
+        let world = World::new(environment);
+        let selector = [("rx_replay", Value::Scalar(Scalar::Bool(true)))];
+        let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(1)))];
+        let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, selector: &selector, stages: super::radios::test_stages(), rx1: true, ..Options::default() }).unwrap();
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, T0))).unwrap();
+        step(&world, &mut [&mut radio], T0);
+        // Stream 0 records 100 000 samples from T0 + 20 ms and reads out from 2 w_r after its cut (w_r = 2 032 samples + 3 ms); its first 2 000-sample block (8 000 bytes) is out C_r + 8 000 / U_r later.
+        let terms = radio.section("envelope")["replay"]["rx"].clone();
+        let (u_r, c_r) = (terms["rx_readout_bytes_per_s"].as_i64().unwrap(), terms["rx_readout_fixed_ns"].as_i64().unwrap());
+        let first_block = T0 + 20_000_000 + 100_000_000 + 2 * (2_032_000 + 3_000_000) + c_r + (8_000 * 1_000_000_000 + u_r - 1) / u_r;
+        radio.push(recv_start(T0 + 20_000_000, 100_000));
+        step(&world, &mut [&mut radio], T0 + 2_000_000);
+        // Stream 1 records from just after stream 0's first block, while stream 0's readout is being published.
+        let mut b = recv_start(first_block + 2_000_000, 4_000);
+        if let Action::Command { target, .. } = &mut b {
+            *target = tgt("mock/rx/s1");
+        }
+        radio.push(b);
+        step(&world, &mut [&mut radio], T0 + 3_000_000);
+        let (mut delivered_before, mut failed_at) = (0, None);
+        while let Some(due) = world.auth.next_due() {
+            let tick = due.ticks_in(ROOT).unwrap();
+            if tick > T0 + 400_000_000 {
+                break;
+            }
+            match try_step(&world, &mut radio, tick) {
+                Ok(_) => delivered_before = radio.link.queue.lock().unwrap().len(),
+                Err(error) => {
+                    assert!(error.message.starts_with("MR-44"), "{}", error.message);
+                    failed_at = Some(tick);
+                    break;
+                }
+            }
+        }
+        let failed_at = failed_at.expect("the stage fails in stream 1's first block");
+        let domain = radio.link.queue.lock().unwrap().front().expect("stream 0 published").header().first_sample_time.domain();
+        assert!(delivered_before > 0, "stream 0's readout had begun");
+        assert!(failed_at >= first_block && failed_at < first_block + 5_000_000, "{failed_at}");
+        let _ = try_step(&world, &mut radio, failed_at + 10_000_000);
+        run_to(&world, &mut [&mut radio], T0 + 900_000_000);
+        assert_eq!(radio.link.queue.lock().unwrap().len(), delivered_before, "no block is published after the failure");
+        let result = radio.mock.stop(if orderly { ezsdr_kernel::module_api::StopMode::Orderly } else { ezsdr_kernel::module_api::StopMode::Abort });
+        assert!(result.is_ok(), "MR-44: the failure was returned once, by the step");
+        let unread: Vec<_> = radio.drain_events().into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_UNREAD).collect();
+        assert_eq!(unread.len(), usize::from(orderly), "orderly reports the unread, abort none");
+        if let Some(event) = unread.first() {
+            // Stream 0 recorded 100 000 samples and published `delivered_before` 2 000-sample blocks before the failure stopped the readout: P is the first sample no block carried.
+            let p = 2_000 * delivered_before as i64;
+            assert_eq!(event.payload["lost"].as_u64(), Some(100_000 - p as u64), "the samples not published");
+            assert_eq!(event.time, TimePoint::new(domain, p), "at sample P in the segment's clock");
+        }
+    }
+}
+
+/// MR-35, MR-46: a stateful stage begins at each segment's first sample (one instance kept) and an RF front end is read while recording, and neither runs again during the readout.
+#[test]
+fn mr_46_a_stage_begins_per_segment_and_the_front_end_is_read_while_recording() {
+    let (tag, fe_tag) = ("t34-begins", "t34-fe");
+    let mut environment = json!({ "sim.seed": 3, "sim.channel": { "couplings": [super::front_end::coupling("radio", 0, "radio", 0)] } });
+    environment["sim.radios"] = json!({ "radio": { "frontend": super::front_end::fe(fe_tag, json!({})), "rx": { "0": { "stages": [super::radios::recorder(tag)] } } } });
+    let world = World::new(environment);
+    let selector = [("rx_replay", Value::Scalar(Scalar::Bool(true)))];
+    let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0)))];
+    let mut stages = super::front_end::fe_stages();
+    stages.extend(super::radios::test_stages());
+    let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, selector: &selector, stages, ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, T0))).unwrap();
+    step(&world, &mut [&mut radio], T0);
+    radio.push(recv_start(T0 + 20_000_000, 4_000));
+    step(&world, &mut [&mut radio], T0 + 2_000_000);
+    radio.push(recv_start(T0 + 20_000_000, 4_000));
+    step(&world, &mut [&mut radio], T0 + 3_000_000);
+    // The two segments: A at 20 ms (cut 24 ms), B after A's readout and sweep. Run to just after B's cut.
+    run_to(&world, &mut [&mut radio], T0 + 150_000_000);
+    let begins = super::radios::trace(tag).begins;
+    assert_eq!(begins.len(), 2, "one begin for each segment: {begins:?}");
+    assert!(begins.iter().all(|begin| begin.why == ezsdr_sim::stage::Why::Start && begin.instance == begins[0].instance), "{begins:?}");
+    let ratio = Rational::new(1_000, 1).unwrap();
+    let origins: Vec<i64> = radio.section("segments").as_array().unwrap().iter().filter(|row| row["direction"] == "rx").map(|row| row["origin"]["ticks"].as_i64().unwrap()).collect();
+    assert_eq!(origins.len(), 2);
+    for (begin, origin) in begins.iter().zip(&origins) {
+        assert_eq!(begin.at, ezsdr_sim::channel::RootInstant::of_sample(*origin, ratio, 0), "a begin's `at` is its segment row's origin");
+    }
+    let (processed, receives) = (super::radios::trace(tag).processed.len(), super::front_end::calls(fe_tag).receive.values().sum::<u64>());
+    assert!(processed > 0 && receives > 0, "the front end was read while recording");
+    run_to(&world, &mut [&mut radio], T0 + 900_000_000);
+    assert_eq!((super::radios::trace(tag).processed.len(), super::front_end::calls(fe_tag).receive.values().sum::<u64>()), (processed, receives), "the readouts call neither");
+    assert_eq!(by_segment(&radio).iter().map(Vec::len).collect::<Vec<_>>(), [4_000, 4_000]);
+}
+
+/// A loopback radio (rx stream 0, tx stream 0) whose rx chain is `stages`, `extra` added to the environment; host path or receive Replay.
+fn chain_radio(replay: bool, d: u64, stages: Vec<serde_json::Value>, extra: serde_json::Value) -> (World, Radio) {
+    let mut environment = json!({ "sim.seed": 3, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
+    environment["sim.radios"] = json!({ "radio": { "rx": { "0": { "stages": stages } } } });
+    for (name, value) in extra.as_object().unwrap() {
+        environment[name] = value.clone();
+    }
+    let world = World::new(environment);
+    let selector: Vec<(&str, Value)> = if replay { vec![("rx_replay", Value::Scalar(Scalar::Bool(true)))] } else { Vec::new() };
+    let mut constraints = vec![("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0)))];
+    if d != 200 {
+        constraints.push(("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(200_000_000.0 / d as f64).unwrap())));
+    }
+    let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, selector: &selector, stages: super::radios::test_stages(), ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, T0))).unwrap();
+    step(&world, &mut [&mut radio], T0);
+    (world, radio)
+}
+
+/// MR-46: after an overrun stops the record at `k_f` no code is computed any more: the stage is called for `[0, k_f)` only (the segment waits for its cut).
+#[test]
+fn mr_46_an_overrun_stops_the_code_at_k_f() {
+    let origin_ns = {
+        let (world, mut radio) = chain_radio(true, 200, vec![], json!({}));
+        radio.push(recv_start(T0 + 20_000_000, 4_000));
+        step(&world, &mut [&mut radio], T0 + 2_000_000);
+        run_to(&world, &mut [&mut radio], T0 + 900_000_000);
+        let segments = radio.section("segments");
+        let row = segments.as_array().unwrap().iter().find(|row| row["direction"] == "rx").expect("the rx segment");
+        row["origin"]["ticks"].as_i64().unwrap() - T0
+    };
+    for k_f in [1_000, 2_500] {
+        let tag = format!("t40-{k_f}");
+        let faults = json!({ "sim.faults": [{ "at_ns": origin_ns + k_f * 1_000, "fault": "rx_overflow", "target": "radio" }] });
+        let (world, mut radio) = chain_radio(true, 200, vec![super::radios::recorder(&tag)], faults);
+        radio.push(recv_start(T0 + 20_000_000, 4_000));
+        step(&world, &mut [&mut radio], T0 + 2_000_000);
+        run_to(&world, &mut [&mut radio], T0 + 900_000_000);
+        assert_eq!(radio.section("faults").as_array().unwrap().len(), 1, "the overrun fired");
+        let processed: usize = super::radios::trace(&tag).processed.iter().map(|(_, len)| len).sum();
+        assert_eq!(processed as i64, k_f, "the stage saw the samples before the overrun and no more");
+    }
+}
+
+/// MR-35, MR-46: a stage with memory over two segments gives the receive Replay path and the host path the same bits, and begins once per segment, at the segment's origin. The stage's state is
+/// carried across the segments (`rx_code` keeps it), so B, which hears silence, shows A's tail: at D = 200 (`test.memory1`, a 24-sample head) the carry falls inside the zeroed head and only the bits
+/// are compared; at the odd D = 125 (`test.memory5`, a 2-sample head) B's third to fifth samples are A's last inputs. B's origin differs between the paths (the host's is its `start_rx` instant, the
+/// Replay's follows A's readout), so B is compared without its sample index.
+#[test]
+fn mr_35_a_stateful_stage_over_two_segments_is_the_hosts() {
+    for (d, model) in [(200u64, "test.memory1"), (125, "test.memory5")] {
+        let p = 5 * d as i64; // root ticks a sample
+        let (at_a, at_b) = (T0 + 20_000_000, T0 + 36_000_000 + 4_000 * p);
+        // A segment's origin is its booked instant (no lattice: the sample clock counts from there).
+        let lattice = |at: i64| at;
+        let end_a = lattice(at_a) + 4_000 * p;
+        let run = |replay: bool, tag: &str| {
+            let (world, mut radio) = chain_radio(replay, d, vec![super::radios::recorder(tag), json!({ "model": model, "hash": "test" })], json!({}));
+            let waveform = world.waveform(&ramp(4_000));
+            // Three ms before A's cut, so it covers A's last samples and B hears silence.
+            radio.push(burst(&radio, &world, waveform, (end_a - 3_000_000) / 1_000, false));
+            let start = |at: i64| {
+                let params = if replay { BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(4_000))]) } else { BTreeMap::new() };
+                Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params, at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, at))) }
+            };
+            let stop = || Action::Stop { target: Some(tgt("mock/rx/s0")) };
+            if replay {
+                radio.push(start(at_a));
+                radio.push(start(at_b));
+                step(&world, &mut [&mut radio], T0 + 2_000_000);
+            } else {
+                // The host path has no sample count: its segments are bracketed by Stops at the instants the Replay segments' 4 000 samples end (B's origin differs, B hears silence).
+                radio.push(stop());
+                step(&world, &mut [&mut radio], T0 + 1_000_000);
+                radio.push(start(at_a));
+                step(&world, &mut [&mut radio], T0 + 2_000_000);
+                run_to(&world, &mut [&mut radio], end_a - 1);
+                radio.push(stop());
+                step(&world, &mut [&mut radio], end_a);
+                radio.push(start(at_b));
+                step(&world, &mut [&mut radio], at_b - 10_000_000);
+                run_to(&world, &mut [&mut radio], lattice(at_b) + 4_000 * p - 1);
+                radio.push(stop());
+                step(&world, &mut [&mut radio], lattice(at_b) + 4_000 * p);
+            }
+            run_to(&world, &mut [&mut radio], T0 + 2_000_000_000);
+            let origins: Vec<i64> = radio.section("segments").as_array().unwrap().iter().filter(|row| row["direction"] == "rx").map(|row| row["origin"]["ticks"].as_i64().unwrap()).collect();
+            (by_segment(&radio), super::radios::trace(tag).begins, origins)
+        };
+        let (replay, replay_begins, replay_origins) = run(true, &format!("t34-m-replay-{d}"));
+        assert_eq!(replay.len(), 2, "D {d}");
+        assert_eq!(replay_begins.len(), 2, "one begin for each segment: {replay_begins:?}");
+        assert!(replay_begins.iter().all(|begin| begin.instance == replay_begins[0].instance));
+        let ratio = Rational::new(p as u64, 1).unwrap();
+        for (begin, origin) in replay_begins.iter().zip(&replay_origins) {
+            assert_eq!(begin.at, ezsdr_sim::channel::RootInstant::of_sample(*origin, ratio, 0), "a begin's `at` is its segment row's origin");
+        }
+        assert_eq!(replay_origins[0], at_a);
+        assert!(replay[0].last().is_some_and(|(_, re, _)| *re != 0.0), "the burst covers A's end");
+        let (host, host_begins, host_origins) = run(false, &format!("t34-m-host-{d}"));
+        // The host stream also runs from the Run's start to the first Stop; its two booked segments are the last two.
+        let host = host[host.len() - 2..].to_vec();
+        assert_eq!(host_begins.len(), 3, "the host: one begin for the Run's own segment and one for each booked");
+        for (begin, origin) in host_begins[1..].iter().zip(&host_origins[1..]) {
+            assert_eq!(begin.at, ezsdr_sim::channel::RootInstant::of_sample(*origin, ratio, 0), "the host's begin `at` is its segment row's origin");
+        }
+        assert_eq!(replay[0], host[0], "D {d}: segment A is the same code at every sample index");
+        let bits = |segments: &Vec<Vec<(i64, f32, f32)>>| segments[1].iter().map(|(_, re, im)| (re.to_bits(), im.to_bits())).collect::<Vec<_>>();
+        assert_eq!(bits(&replay), bits(&host), "D {d}: B, the stage's state kept, bit for bit");
+        if d == 125 {
+            assert!(replay[1][2..5].iter().all(|(_, re, _)| *re != 0.0), "B's third to fifth samples carry A's last inputs past the 2-sample head: {:?}", &replay[1][..6]);
         }
     }
 }

@@ -5,6 +5,7 @@
 mod channel;
 mod device;
 mod profile;
+mod rx_replay;
 mod time;
 
 use std::borrow::Cow;
@@ -90,6 +91,24 @@ fn ramp_code(sample: i64, channel: usize) -> (i16, i16) {
     (sample as u16 as i16, (512 * channel as i32) as i16)
 }
 
+/// The wire codes of one block (MR-35): computed by the channel model (`received`, channel after channel) or the test pattern, or recorded and kept (MR-46).
+struct Codes {
+    received: Option<Vec<(i16, i16)>>,
+    ramp: bool,
+    first: i64,
+    len: usize,
+}
+
+impl Codes {
+    fn at(&self, channel: usize, index: usize) -> (i16, i16) {
+        match &self.received {
+            Some(received) => received[channel * self.len + index],
+            None if self.ramp => ramp_code(self.first + index as i64, channel),
+            None => (0, 0),
+        }
+    }
+}
+
 /// Publishes `block` to every link of one view; whether any answered `Full` (RM-38). Every link is offered the block.
 fn publish_to(links: &[std::sync::Arc<dyn DataLink>], block: &std::sync::Arc<SampleBlock>) -> bool {
     links.iter().fold(false, |full, link| (link.publish(block.clone()) == PublishOutcome::Full) | full)
@@ -147,6 +166,14 @@ pub struct MockRadio {
     stages: Vec<StageImpl>,
     /// MR-44: set before a stage's code runs and cleared when every stage of the call passed; a stage that fails (or panics) leaves it set, and then no stage code runs again and no receive block is published.
     user_code_failed: bool,
+    /// The end of the last finished readout on this radio's device link (RM-40, MR-46): the queue's `free_at`.
+    readout_free_at: Option<i64>,
+    /// RM-40: the latest `Stop` Action's receipt: no readout that had not started by then starts before it. A booking that vanishes (a cut at sample 0) frees the queue behind it, and the floor keeps what is behind it from starting in the past.
+    readout_floor: Option<i64>,
+    /// RM-40: the start of every readout that has begun (or would have by a `Stop`'s receipt), by the booking order of its segment, until the readout finishes: later bookings may move what is queued behind them, never what has begun.
+    readout_starts: BTreeMap<u64, i64>,
+    /// Set while `stop` brings the due work up to date: a receive Replay delivers no readout block then (RM-40, MR-46).
+    stopping: bool,
 }
 
 /// RM-42: the Mock's row lists live in `instance.sections`; a [`Budget`] per list decides which rows go in and counts the rest, and `record_bound` states the counts.
@@ -332,6 +359,36 @@ struct Rx {
     pending_row: Option<serde_json::Value>,
     /// The index of its row in the `segments` section, when that row was kept (RM-42): the row `end_layout_segment` updates, so it does not scan the section (#145).
     row: Option<usize>,
+    /// A receive Replay segment (RM-40): the samples it may record, `radio.rx.samples`, kept from its booking because a Stop clears the plan's bound.
+    limit: i64,
+    /// The codes it recorded, per channel (MR-46); they are taken from here when its readout delivers them.
+    code: Vec<Vec<(i16, i16)>>,
+    /// The end of each block it recorded, which its readout cuts at `[A, B)`.
+    cuts: Vec<i64>,
+    /// The sample an overrun stopped its record at: the record does not restart, and the segment waits for its logical cut (RM-40).
+    recorded_to: Option<i64>,
+}
+
+/// A receive Replay segment after its cut (RM-40, MR-46): the readout still owed. It owns the segment (`rx`, `ended`), which carries the delivery state of RM-38 (`next` is `P`, the first sample no
+/// block has been accepted or dropped for); the stream's `running` is the next segment's, independent of it.
+struct Readout {
+    /// The segment it reads out, moved here at its settle: its codes, SampleClock handle and block boundaries are its own, whatever the stream records next (`None` only while it is swapped into
+    /// the stream's `running` for a step, `with_readout`).
+    rx: Option<Rx>,
+    /// The guaranteed end `g` every port of the segment has and the number of its ports (RM-39): `A`, `B` and the tails are `ezsdr_radio::replay`'s.
+    g: i64,
+    ports: usize,
+    /// `A`, the first sample every port recorded from (the Mock never misses the start: 0).
+    a: i64,
+    /// The cut as the plan has it, which its clock ends at, and the end of what was recorded (a stage's failure stops the record short of the cut).
+    c: i64,
+    c_tail: i64,
+    /// The earliest root tick it starts at (the cut and `2 · w_r`) and how long it takes.
+    ready: i64,
+    dur: i64,
+    /// The blocks left to deliver, `[first, stop)` each: the recorded blocks cut at `[A, B)`, and how many are out.
+    blocks: Vec<(i64, i64)>,
+    sent: usize,
 }
 
 impl Rx {
@@ -384,6 +441,14 @@ struct RxStream {
     from: i64,
     /// The segment being delivered (RM-21).
     running: Option<Rx>,
+    /// Whether a segment has begun on the clock declared in `prepare` (RM-3): the first one takes it, the others declare their own (RM-25).
+    begun: bool,
+    /// The settled segments whose readouts are owed, in the order they arrived; only the first is delivered (MR-46).
+    readouts: std::collections::VecDeque<Readout>,
+    /// The end of the stream's last finished readout: the next segment's ready reads it after the plan has dropped the segment (MR-46).
+    last_readout_end: Option<i64>,
+    /// The `radio.rx.samples` each booked `start_rx` took, by arrival order, kept as long as `snapshots` is (MR-46).
+    limits: BTreeMap<u64, i64>,
     /// The links the stream's cf32 view `rx<k>` is attached to (MR-7).
     links: Vec<std::sync::Arc<dyn DataLink>>,
     /// The links the stream's sc16 view `rx<k>_sc16` is attached to (MR-7).
@@ -409,6 +474,10 @@ impl RxStream {
             clock: None,
             from: i64::MIN,
             running: None,
+            begun: false,
+            readouts: std::collections::VecDeque::new(),
+            last_readout_end: None,
+            limits: BTreeMap::new(),
             links: Vec::new(),
             links16: Vec::new(),
             pool: None,
@@ -673,6 +742,14 @@ impl MockRadio {
         sections.insert(section("faults"), serde_json::json!([]));
         sections.insert(section("rejected"), serde_json::json!([]));
         sections.insert(section("stats"), serde_json::json!({"rx_blocks": 0, "rx_samples": 0, "rx_link_discarded_samples": 0, "tx_blocks": 0, "rx_clipped": 0, "tx_clipped": 0, "tx_bursts": 0, "tx_switches_applied": 0, "tx_switches_cancelled": 0, "tx_switches_uncertain": 0, "impairment_interpolated": 0, "impairment_outside": 0, "tx_stops_applied": 0, "rx_stops_applied": 0}));
+        if profile.rx_replay().is_some() {
+            // MR-46: a receive Replay radio's three counters, from the start (a counter at 0 is never added).
+            if let Some(serde_json::Value::Object(stats)) = sections.get_mut(&section("stats")) {
+                for name in ["rx_record_samples", "rx_readout_retries", "rx_unread_samples"] {
+                    stats.insert(name.to_owned(), serde_json::json!(0));
+                }
+            }
+        }
         sections.insert(section("segments"), serde_json::json!([]));
         sections.insert(section("switches"), serde_json::json!([]));
         sections.insert(section("delays"), serde_json::json!([]));
@@ -731,6 +808,10 @@ impl MockRadio {
             tx_booked_bytes,
             stages: ezsdr_sim::stage::builtin(),
             user_code_failed: false,
+            readout_free_at: None,
+            readout_floor: None,
+            readout_starts: BTreeMap::new(),
+            stopping: false,
         })
     }
 
@@ -891,6 +972,8 @@ impl MockRadio {
             return Ok(false);
         }
         let mut progressed = false;
+        // MR-46: nothing in the loop applies a fault, so a receive Replay's cutting fault is found once.
+        let replay_fault = self.profile.rx_replay().is_some().then(|| self.rx_replay_fault_tick(k));
         while let Some(rx) = self.rx[k].running.as_ref() {
             let (next, origin, ratio) = (rx.next, rx.origin, rx.ratio);
             let cut = self.rx_cut(k);
@@ -898,8 +981,15 @@ impl MockRadio {
                 self.rx_settle(k, until)?;
                 break;
             }
+            if self.rx[k].running.as_ref().is_some_and(|rx| rx.recorded_to.is_some()) {
+                // MR-46: an overrun stopped the record; the segment waits for its logical cut.
+                self.rx_settle(k, until)?;
+                break;
+            }
             // Every fault cuts the block in progress at its instant (MR-20).
             let fault = self.faults.iter().filter(|fault| fault.fires()).map(|fault| fault.tick).min();
+            // MR-46: a receive Replay's record is cut only by the overrun that stops it and a device loss (`rx_replay_fault_tick`), found once above the loop.
+            let fault = replay_fault.unwrap_or(fault);
             let fault_cut = fault.map(|tick| time::k_at_or_after(origin, ratio, tick).ok_or_else(|| self.reject("MR-12: receive cut overflow"))).transpose()?;
             if fault_cut.is_some_and(|fault_cut| fault_cut <= next) {
                 break;
@@ -917,53 +1007,64 @@ impl MockRadio {
                 break;
             }
             let (flags, lost, channels) = self.rx[k].running.as_ref().map(|rx| (rx.flags, rx.lost, rx.channels.count() as u16)).expect("a receive stream");
+            if self.profile.rx_replay().is_some() {
+                // MR-46: a receive Replay records the codes of the block; its readout publishes them later.
+                self.record_rx(k, next, stop, channels)?;
+                progressed = true;
+                continue;
+            }
             let full = self.publish_rx(k, next, stop, channels, flags, lost)?;
             progressed = true;
-            if full {
-                // RM-38: the device does not wait; the block is discarded and the next one carries the gap. Nothing else moves: `undelivered`, the head and the pending report stay (RM-16, MR-35).
-                let samples = (stop - next) as u64;
-                let refused = self.rx[k].running.as_mut().map(|rx| rx.discards.refuse(samples)).expect("a receive stream");
-                self.add_stat(ezsdr_radio::rx_link::DISCARDED_STAT, refused.samples);
-                if refused.raise_event {
-                    let domain = self.rx[k].running.as_ref().and_then(|rx| rx.domain).expect("a published block registered the clock");
-                    let path = self.rx[k].path.clone();
-                    self.emit_event(&path, EventKind::LINK_BACKPRESSURE, Severity::Warning, ezsdr_radio::rx_link::event_payload(), TimePoint::new(domain, next))?;
-                }
-                if let Some(rx) = self.rx[k].running.as_mut() {
-                    rx.next = stop;
-                    rx.planned = None;
-                    rx.flags = rx.flags | ezsdr_radio::rx_link::GAP_FLAGS;
-                    rx.lost = Some(lost.unwrap_or(0).saturating_add(samples));
-                }
-            } else if self.rx[k].running.is_some() {
-                let pending_row = self.rx[k].running.as_mut().and_then(|rx| rx.pending_row.take());
-                let pushed = pending_row.map(|row| self.push_segment_row(Direction::Rx, k, row));
-                let rx = self.rx[k].running.as_mut().expect("a receive stream");
-                if let Some(row) = pushed {
-                    rx.row = row;
-                }
-                rx.next = stop;
-                rx.undelivered = stop;
-                rx.planned = None;
-                rx.flags = BlockFlags::NONE;
-                rx.lost = None;
-                // `stop > next` was checked above, so both counts are at least one.
-                let samples = (stop - next) as u64;
-                self.add_stat("rx_blocks", 1);
-                self.add_stat("rx_samples", samples);
-            }
+            self.rx_published(k, next, stop, full, lost)?;
         }
         Ok(progressed)
     }
 
-    fn publish_rx(&mut self, k: usize, first: i64, stop: i64, channels: u16, flags: BlockFlags, lost: Option<u64>) -> Result<bool, ModuleError> {
-        let domain = self.rx_register(k)?;
+    /// RM-38, MR-19: what the block `[next, stop)` leaves once its views were offered: a `Full` link discarded it and the next block carries the gap; an accepted one moves the delivered position.
+    /// The one place both a host receive and a receive Replay's readout come to (MR-46).
+    fn rx_published(&mut self, k: usize, next: i64, stop: i64, full: bool, lost: Option<u64>) -> Result<(), ModuleError> {
+        if full {
+            // RM-38: the device does not wait; the block is discarded and the next one carries the gap. Nothing else moves: `undelivered`, the head and the pending report stay (RM-16, MR-35).
+            let samples = (stop - next) as u64;
+            let refused = self.rx[k].running.as_mut().map(|rx| rx.discards.refuse(samples)).expect("a receive stream");
+            self.add_stat(ezsdr_radio::rx_link::DISCARDED_STAT, refused.samples);
+            if refused.raise_event {
+                let domain = self.rx[k].running.as_ref().and_then(|rx| rx.domain).expect("a published block registered the clock");
+                let path = self.rx[k].path.clone();
+                self.emit_event(&path, EventKind::LINK_BACKPRESSURE, Severity::Warning, ezsdr_radio::rx_link::event_payload(), TimePoint::new(domain, next))?;
+            }
+            if let Some(rx) = self.rx[k].running.as_mut() {
+                rx.next = stop;
+                rx.planned = None;
+                rx.flags = rx.flags | ezsdr_radio::rx_link::GAP_FLAGS;
+                rx.lost = Some(lost.unwrap_or(0).saturating_add(samples));
+            }
+        } else if self.rx[k].running.is_some() {
+            let pending_row = self.rx[k].running.as_mut().and_then(|rx| rx.pending_row.take());
+            let pushed = pending_row.map(|row| self.push_segment_row(Direction::Rx, k, row));
+            let rx = self.rx[k].running.as_mut().expect("a receive stream");
+            if let Some(row) = pushed {
+                rx.row = row;
+            }
+            rx.next = stop;
+            rx.undelivered = stop;
+            rx.planned = None;
+            rx.flags = BlockFlags::NONE;
+            rx.lost = None;
+            // `stop > next` was checked above, so both counts are at least one.
+            let samples = (stop - next) as u64;
+            self.add_stat("rx_blocks", 1);
+            self.add_stat("rx_samples", samples);
+        }
+        Ok(())
+    }
+
+    /// MR-35, RM-2: the wire codes of samples `[first, stop)` of receive stream `k`'s running segment, channel after channel: the channel model, the stages and the RF front end, or the test pattern.
+    /// One function for a host receive's block and a receive Replay's record (MR-46); it starts the stages' `begin`, counts what they looked up and what clipped.
+    fn rx_code(&mut self, k: usize, first: i64, stop: i64, channels: u16) -> Result<Codes, ModuleError> {
         let len = u32::try_from(stop - first).map_err(|_| self.reject("MR-13: block length overflow"))?;
         let samples = channels as usize * len as usize;
         let pattern = self.selector.rx_test_pattern.clone();
-        if self.rx[k].pool.is_none() || self.rx[k].pool16.is_none() {
-            return Err(self.reject("MR-13: receive pool is absent"));
-        }
         let (origin, ratio, head_until) = self.rx[k].running.as_ref().map(|rx| (rx.origin, rx.ratio, rx.head_until)).expect("a receive stream publishes");
         let mut clipped = 0u64;
         let (mut interpolated, mut outside) = (0u64, 0u64);
@@ -1081,13 +1182,23 @@ impl MockRadio {
         if let Some(error) = failure {
             return Err(error);
         }
-        let code = |channel: usize, index: usize| -> (i16, i16) {
-            match &received {
-                Some(received) => received[channel * len as usize + index],
-                None if pattern == "ramp" => ramp_code(first + index as i64, channel),
-                None => (0, 0),
-            }
+        self.add_stat("rx_clipped", clipped);
+        Ok(Codes { received, ramp: pattern == "ramp", first, len: len as usize })
+    }
+
+    fn publish_rx(&mut self, k: usize, first: i64, stop: i64, channels: u16, flags: BlockFlags, lost: Option<u64>) -> Result<bool, ModuleError> {
+        let domain = self.rx_register(k)?;
+        let len = u32::try_from(stop - first).map_err(|_| self.reject("MR-13: block length overflow"))?;
+        let samples = channels as usize * len as usize;
+        if self.rx[k].pool.is_none() || self.rx[k].pool16.is_none() {
+            return Err(self.reject("MR-13: receive pool is absent"));
+        }
+        // MR-46: a receive Replay's readout publishes the codes it recorded; every other block's codes are computed now (MR-35).
+        let codes = match self.readout_codes(k, first, stop) {
+            Some(codes) => codes,
+            None => self.rx_code(k, first, stop, channels)?,
         };
+        let code = |channel: usize, index: usize| codes.at(channel, index);
         // RM-2: `D` runs only when the cf32 view is linked, and the sc16 view is the codes themselves.
         let bytes = (!self.rx[k].links.is_empty()).then(|| {
             self.rx[k].pool.as_mut().expect("pool was checked").fill(samples * channels::RxView::Cf32.bytes_per_sample() as usize, |buffer| {
@@ -1131,7 +1242,6 @@ impl MockRadio {
             let block = std::sync::Arc::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, channels::RxView::Sc16.bytes_per_sample()).map_err(|error| self.reject(format!("MR-13: {error}")))?);
             full |= publish_to(&self.rx[k].links16, &block);
         }
-        self.add_stat("rx_clipped", clipped);
         // MR-19, RM-38: a block the link refused consumes no pending report; the report waits for the block a link accepts.
         if !full {
             // RM-17, MR-37: one event for the faults' loss, at their first lost sample and with their causes.
@@ -1147,9 +1257,20 @@ impl MockRadio {
     /// MR-21: whether receive stream `k` runs its segment at the fault instant `f` received
     /// with `seq`.
     fn rx_runs(&self, k: usize, f: i64, seq: u64) -> Result<bool, ModuleError> {
-        Ok(match (self.rx[k].running.as_ref(), self.lines.line(Self::rx_key(k))) {
+        // MR-21: on a receive Replay radio a stream records at `f` iff `o <= f < c`, so a segment that begins at `f` records and one cut at `f` (a bound or a `Stop` Action) does not: Replay counts both before the fault with `seq = u64::MAX`, a host radio counts by the fault's `seq`. `Provider::stop` comes after `advance(now)`, which applies the fault first.
+        let replay = self.profile.rx_replay().is_some();
+        let seq = if replay { u64::MAX } else { seq };
+        let running = match (self.rx[k].running.as_ref(), self.lines.line(Self::rx_key(k))) {
             (Some(rx), _) if rx.ended => false,
             (Some(rx), Some(line)) => f >= rx.origin && line.made(rx.origin, rx.config(), f, seq).map_err(rm25)?.filter(|segment| segment.by == rx.by).is_some_and(|segment| segment.cut.is_none()),
+            _ => false,
+        };
+        if running || !replay {
+            return Ok(running);
+        }
+        // The fault is found (`rx_replay_fault_tick`) before a segment that begins at or before `f` has begun.
+        Ok(match (self.rx_next_segment(k).filter(|segment| segment.origin <= f), self.lines.line(Self::rx_key(k))) {
+            (Some(segment), Some(line)) => line.made(segment.origin, segment.config, f, seq).map_err(rm25)?.filter(|made| made.by == segment.by).is_some_and(|made| made.cut.is_none()),
             _ => false,
         })
     }
@@ -1159,8 +1280,9 @@ impl MockRadio {
     /// the fault unapplied (MR-20).
     fn faulted_rx_stream(&self, index: usize) -> Result<Option<usize>, ModuleError> {
         let (f, seq) = (self.faults[index].tick, self.faults[index].order);
+        // MR-21, MR-46: a receive Replay record an overrun stopped cannot overflow again, so it is not the stream the next fault names.
         for k in 0..self.rx.len() {
-            if self.rx_runs(k, f, seq)? {
+            if self.rx_runs(k, f, seq)? && (self.rx_next_segment(k).is_some_and(|segment| segment.origin <= f) || self.rx[k].running.as_ref().is_some_and(|rx| rx.recorded_to.is_none())) {
                 return Ok(Some(k));
             }
         }
@@ -1181,6 +1303,9 @@ impl MockRadio {
             self.record_fault(index, 0);
             return Ok(());
         };
+        if self.profile.rx_replay().is_some() {
+            return self.apply_replay_fault(k, index);
+        }
         let (origin, ratio, next) = (rx.origin, rx.ratio, rx.next);
         let kf = time::k_at_or_after(origin, ratio, f).unwrap_or(next).max(next);
         let (kg, cause) = match self.faults[index].entry.fault {
@@ -1265,8 +1390,9 @@ impl MockRadio {
         }
         for k in 0..self.rx.len() {
             let cut = self.rx_cut(k);
-            if self.rx[k].running.as_ref().is_some_and(|rx| cut.is_none_or(|cut| rx.next < cut)) {
+            if self.rx[k].running.as_ref().is_some_and(|rx| rx.recorded_to.is_none() && cut.is_none_or(|cut| rx.next < cut)) {
                 let fault = self.faults.iter().filter(|fault| fault.fires()).map(|fault| fault.tick).min();
+                let fault = if self.profile.rx_replay().is_some() { self.rx_replay_fault_tick(k) } else { fault };
                 let rx = self.rx[k].running.as_ref().expect("a receive stream");
                 let fault_cut = fault.and_then(|tick| time::k_at_or_after(rx.origin, rx.ratio, tick));
                 if fault_cut.is_none_or(|fault_cut| fault_cut > rx.next) {
@@ -1291,6 +1417,16 @@ impl MockRadio {
                     }
                 }
             }
+            // MR-46: a receive Replay whose record an overrun stopped settles at its logical cut, though it has not reached it.
+            if let (Some(cut), Some(rx)) = (cut, self.rx[k].running.as_ref().filter(|rx| !rx.ended && rx.recorded_to.is_some())) {
+                if let Some(tick) = time::v_of(rx.origin, rx.ratio, cut) {
+                    wake(tick);
+                }
+            }
+        }
+        // MR-46: a receive Replay wakes for the next block of its readout, or the end of an empty one.
+        if let Some(tick) = self.rx_readout_wake()? {
+            wake(tick);
         }
         for k in 0..self.tx.len() {
             if let (Some(block), Some(clock)) = (self.tx_block(k, None), self.tx_now(k)) {
@@ -1827,7 +1963,7 @@ impl MockRadio {
             delivered.push(if !abort {
                 None
             } else if self.rx_runs(k, now, seq)? {
-                self.rx[k].running.as_ref().map(|rx| rx.undelivered)
+                self.rx[k].running.as_ref().map(|rx| rx.undelivered).or(Some(0))
             } else {
                 Some(0)
             });
@@ -1877,6 +2013,13 @@ impl MockRadio {
             }
         }
         self.losing = false;
+        // MR-46: what a receive Replay's readouts still owe is reported at an orderly end, and its clocks end whatever the end was.
+        if self.profile.rx_replay().is_some() {
+            if let Err(error) = self.rx_replay_end(mode == StopMode::Orderly) {
+                raise_held(panicked);
+                return Err(error);
+            }
+        }
         // CH-12: a stopped or lost device reads nothing more, whatever the other devices still hold of its signal.
         if let Some(channel) = self.channel.as_ref() {
             channel.medium.release(&channel.fragment, ezsdr_sim::channel::Floor::Never);
@@ -1958,6 +2101,7 @@ impl MockRadio {
                 self.rx[k].running = None;
                 self.rx[k].from = origin;
             }
+            Some(Segment { cut: Some(cut), .. }) if self.profile.rx_replay().is_some() => self.rx_replay_settle(k, cut)?,
             Some(Segment { cut: Some(cut), .. }) => {
                 self.count_rx_stop();
                 self.rx_tail(k, cut)?;
@@ -2004,6 +2148,7 @@ impl MockRadio {
     /// The receive segment stream `k` is delivering ends, its cut made by `t` (RM-16).
     fn rx_finish(&mut self, k: usize, t: i64) -> Result<(), ModuleError> {
         self.rx_settle(k, t)?;
+        // MR-46: a receive Replay's settled segment is its readout's already (moved out of `running`); a host's, or a lost device's, is dropped here.
         if self.rx[k].running.as_ref().is_some_and(|rx| rx.ended) {
             self.rx[k].running = None;
         }
@@ -2066,7 +2211,12 @@ impl MockRadio {
             begin: Some(ezsdr_sim::stage::Why::Start),
             pending_row: Some(pending_row),
             row: None,
+            limit: segment.by.and_then(|by| self.rx[k].limits.get(&by).copied()).or(segment.bound).or(segment.cut).unwrap_or(0),
+            code: vec![Vec::new(); channels.count() as usize],
+            cuts: Vec::new(),
+            recorded_to: None,
         });
+        self.rx[k].begun = true;
         self.rx[k].pool = Some(HostPool::new(self.profile.block_len() as usize * 2 * channels.count() as usize * 8));
         self.rx[k].pool16 = Some(HostPool::new(self.profile.block_len() as usize * 2 * channels.count() as usize * channels::RxView::Sc16.bytes_per_sample() as usize));
         self.rx[k].from = segment.origin.saturating_add(1);
@@ -2307,7 +2457,7 @@ impl MockRadio {
         let clocks = self.clocks.as_ref().expect("prepared clocks");
         let root = self.root.expect("prepared root");
         let ticks = |ns: i64| time::ns_to_v(clocks, root, ns).map_err(|error| ModuleError::rejected(format!("MR-18: {error}")));
-        Ok(Line::new(timeline::Stream {
+        let stream = timeline::Stream {
             direction,
             origin,
             config: timeline::Config { channels, ratio },
@@ -2317,7 +2467,12 @@ impl MockRadio {
             },
             call: self.profile.rx_call_samples(),
             allowance: ticks(self.profile.delivery_allowance_ns())?,
-        }))
+        };
+        // MR-46, RM-25: a receive Replay's stream is off until its first `start_rx`, and no host receive call stands between a cut and the next ready: that wait is the readout's and the sweep's (RM-40).
+        if direction == Direction::Rx && self.profile.rx_replay().is_some() {
+            return Ok(Line::off(timeline::Stream { call: 0, allowance: 0, ..stream }));
+        }
+        Ok(Line::new(stream))
     }
 
     /// `node` is what the Kernel resolved the target to (KC-23), which is what a
@@ -2350,6 +2505,7 @@ impl MockRadio {
                 if !device && stream.is_none() {
                     return self.reject_action_at(Some(id), "stop", "MR-25: Stop target is not this device or its stream", now);
                 }
+                self.rx_replay_release(now)?;
                 let streams: Vec<(Direction, usize)> =
                     if device { (0..self.tx.len()).map(|k| (Direction::Tx, k)).chain((0..self.rx.len()).map(|k| (Direction::Rx, k))).collect() } else { stream.into_iter().collect() };
                 // RM-16, MR-25: a stream whose Stop has no bound that fits its clock is refused with the Action's id, nothing changed; the others go on.
@@ -2379,7 +2535,8 @@ impl MockRadio {
                 let Addressed::Stream { direction: Direction::Rx, k } = self.addressed(node) else {
                     return self.reject_action_at(Some(id), "command", "MR-29: Action `command` is not supported by MockRadio", now);
                 };
-                let bound = match ezsdr_radio::start_rx_samples(&params) {
+                let record = self.profile.rx_replay().map(|terms| ezsdr_radio::RecordLimits { max_samples: terms.record_max_samples, align_samples: terms.record_align_samples });
+                let bound = match ezsdr_radio::start_rx_samples(&params, record) {
                     Ok(bound) => bound,
                     Err(reason) => return self.reject_action_at(Some(id), "command", &format!("MR-29: {reason}"), now),
                 };
@@ -2394,10 +2551,15 @@ impl MockRadio {
                     Err(refusal) => return self.reject_action_at(Some(id), "command", &format!("MR-29: {}", refusal.reason()), now),
                 };
                 let e = timeline::command_instant(line, requested, now);
+                // MR-46, RM-40: a receive Replay's next segment is ready after the readout and the sweep of the one before it (the stream's last booking on the queue, or its finished readout).
+                let ready = if self.profile.rx_replay().is_some() { self.rx_replay_ready(k, now)? } else { now };
                 let seq = self.arrival();
                 // RM-25: a booking the line cannot represent (an instant that overflows) is a refusal with the Action's id, never a failed Run.
-                if let Err(error) = self.book_rx(k, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } }) {
+                if let Err(error) = self.book_rx(k, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }) {
                     return self.reject_action_at(Some(id), "command", &error.message, now);
+                }
+                if let Some(bound) = bound {
+                    self.rx[k].limits.insert(seq, bound);
                 }
                 self.rx[k].snapshots.insert(seq, snapshot);
                 Ok(())
@@ -3069,9 +3231,11 @@ impl MockRadio {
                 break;
             }
             if self.started {
+                // MR-46: a segment's cut settles first (its readout exists then), and the readout blocks that fell due by `tick` go out before what happens at `tick`.
                 for k in 0..self.rx.len() {
                     self.emit_rx_until(k, tick)?;
                 }
+                progressed |= self.deliver_readouts(tick)?;
                 for k in 0..self.tx.len() {
                     self.emit_tx_until(k, tick, None)?;
                 }
@@ -3105,7 +3269,11 @@ impl MockRadio {
                     }
                 }
                 WorkKind::RxBegin { stream, origin } => match self.rx_next_segment(stream).filter(|segment| segment.origin == origin) {
-                    Some(segment) => self.rx_begin(stream, segment, None)?,
+                    Some(segment) => {
+                        // RM-3, MR-46: a receive Replay's first segment is not at T0, so it takes the clock `prepare` declared when it begins.
+                        let declared = self.rx[stream].clock.clone().filter(|_| !self.rx[stream].begun && self.profile.rx_replay().is_some());
+                        self.rx_begin(stream, segment, declared)?
+                    }
                     None => self.rx[stream].from = origin.saturating_add(1),
                 },
                 WorkKind::Tune { stream, key } => {
@@ -3120,6 +3288,7 @@ impl MockRadio {
             for k in 0..self.rx.len() {
                 progressed |= self.emit_rx_until(k, u)?;
             }
+            progressed |= self.deliver_readouts(u)?;
             for k in 0..self.tx.len() {
                 progressed |= self.emit_tx_until(k, u, None)?;
             }
@@ -3145,6 +3314,7 @@ impl MockRadio {
             self.lines.prune_stream(key, u);
             if let Some(line) = self.lines.line(key) {
                 self.rx[k].snapshots.retain(|seq, _| line.names(*seq));
+                self.rx[k].limits.retain(|seq, _| line.names(*seq));
             }
         }
     }
@@ -3172,7 +3342,7 @@ impl MockRadio {
             .filter(|(_, stream)| stream.linked())
             .filter_map(|(k, stream)| {
                 let ratio = stream.clock.as_ref()?.root_ticks_per_tick();
-                Some(match stream.running.as_ref().filter(|rx| !rx.ended) {
+                Some(match stream.running.as_ref().filter(|rx| !rx.ended).filter(|rx| rx.recorded_to.is_none()) {
                     Some(rx) => (k, channel::RxCursor { origin: rx.origin, ratio, next: Some(rx.next) }),
                     None => (k, channel::RxCursor { origin: 0, ratio, next: None }),
                 })
@@ -3591,6 +3761,12 @@ impl Provider for MockRadio {
         // RM-21, RM-25: every receive stream with a link runs from T0, its first segment's
         // clock registered at its first block.
         for k in 0..self.rx.len() {
+            if self.profile.rx_replay().is_some() {
+                // MR-46, RM-25: a receive Replay's stream, linked or not, is off at T0: no segment, no Stop to book.
+                let line = self.line(Direction::Rx, k, target, &self.config)?;
+                self.lines.insert(Self::rx_key(k), line);
+                continue;
+            }
             if !self.rx[k].linked() {
                 let line = self.line(Direction::Rx, k, target, &self.config)?;
                 self.lines.insert(Self::rx_key(k), line);
@@ -3650,6 +3826,8 @@ impl Provider for MockRadio {
         let mut panicked: Option<Box<dyn std::any::Any + Send>> = None;
         if self.started && !self.device_lost_reported {
             let was_failed = self.user_code_failed;
+            // MR-46, RM-40: the Run's end publishes nothing of a readout (the block due at `now` that no step has seen is unread).
+            self.stopping = true;
             let advanced = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.advance(now))) {
                 Ok(advanced) => advanced,
                 Err(payload) if was_failed || !self.user_code_failed => std::panic::resume_unwind(payload),
@@ -3658,6 +3836,7 @@ impl Provider for MockRadio {
                     Ok(false)
                 }
             };
+            self.stopping = false;
             match advanced {
                 Err(error) if error.kind == ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost => {}
                 Err(error) if self.user_code_failed => failed = Some(error),
@@ -3707,6 +3886,10 @@ impl Provider for MockRadio {
         self.root = None;
         self.channel = None;
         self.user_code_failed = false;
+        self.readout_free_at = None;
+        self.readout_floor = None;
+        self.readout_starts.clear();
+        self.stopping = false;
         self.medium = None;
         self.inputs = None;
     }
