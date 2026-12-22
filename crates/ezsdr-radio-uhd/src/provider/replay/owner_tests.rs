@@ -148,6 +148,7 @@ fn own_md(configs: Vec<FakeConfig>, device_of: &[usize], streams: &[usize], lens
     let rx = vec![PreparedStream { k: 0, handle: Some(rx_handle), channels: Channels::first(1), clock: None }];
     radio.prepared = Some(Prepared { core: core.clone(), actions: Arc::new(NoActions), config: description.defaults(), rx, tx: tx_streams });
     ezsdr_kernel::module_api::Provider::arm(&mut radio).expect("arm");
+    spies.iter().for_each(|spy| spy.forget_sweep());
     let prepared = radio.prepared.as_ref().unwrap();
     let clocks: Vec<Clock> = prepared.tx.iter().map(|stream| stream.clock.expect("the armed clock")).collect();
     let mut settings = description.defaults();
@@ -1676,13 +1677,13 @@ fn rp2b_fx2_a_stop_confirmation_is_not_lost_to_another_owners_drain() {
     });
     gate.as_ref().unwrap().wait();
     // Stream 1's turn STOPs its port while stream 0's drain is held in its poll (its own drain then waits its turn behind that one).
-    let stops = o.lines("replay_stop").len();
+    let stops = o.spy.stops_returned();
     let second = std::thread::spawn(move || {
         b.pass();
         b
     });
     let begun = std::time::Instant::now();
-    while o.lines("replay_stop").len() == stops {
+    while o.spy.stops_returned() == stops {
         if begun.elapsed() > Wall::from_secs(5) {
             gate.take().unwrap().release();
             panic!("stream 1's STOP waited behind the drain's device call");

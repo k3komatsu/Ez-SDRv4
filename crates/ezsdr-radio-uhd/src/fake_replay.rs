@@ -5,8 +5,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
+#[path = "fake_replay_rx.rs"]
+pub(crate) mod rx;
+use rx::{Content, RxLine, RxModel};
+
 use super::{DeviceError, FakeDevice, FakeFault, Iq, TxCode, TxReport, no_replay};
-use crate::replay::{PlayOutcome, REPLAY_QUEUE, ReplayInfo, ReplayLink, ReplayPlay, ReplayPoll, SAMPLE_BYTES, check_connect_once, check_connected, check_link, check_play, check_port, check_record};
+use crate::replay::{
+    PlayOutcome, REPLAY_QUEUE, ReplayInfo, ReplayPlay, ReplayPoll, ReplayRecv, ReplayRole, SAMPLE_BYTES, check_connected, check_play, check_port, check_record, check_recv_buffer, check_roles,
+    check_rx_count, check_same_roles, check_send_role, check_streamer_channels, role,
+};
 
 /// The pending commands one port's FIFO holds (U4: 32 entries, the command the radio runs and those the block has read ahead are not counted; VERIFIED `axi_fifo_short.v:8,82`).
 const FIFO_DEPTH: usize = 32;
@@ -24,6 +31,10 @@ pub struct FakeReplayConfig {
     pub link_bytes_per_s: u64,
     /// The `sc16` samples of one play packet (2 032 in the probe2 runs).
     pub packet_samples: usize,
+    /// The radio's samples per packet on a receive port (bench RX-0).
+    pub rx_spp: u32,
+    /// The samples of one packet of the readout streamer (bench RX-0: not the radio's).
+    pub rx_recv_max: usize,
     /// How early a starving chain reports its UNDERFLOW, in device ticks; `None`: the measured value of the nearest rate (U14).
     pub starve_early_ticks: Option<i64>,
     /// Ports a killed process left playing, before `replay_open` stops them (R12; INFERRED: what a dead client leaves; bench 12-08 step 4 saw `moving=0` only after a reopen).
@@ -40,6 +51,30 @@ pub struct FakeReplayConfig {
     /// Nanoseconds a send's samples stay on the block's input after `send` returns (0 by default: they land before it returns). The recorder's restart resets its address and counters but keeps what is on
     /// the input (VERIFIED `axis_replay.v:638-666`), so a restart does not drop these: they land in whatever record is current when the time comes (INFERRED: the delay on the bench).
     pub input_tail_ns: i64,
+    /// The receive link's rate: how fast a readout's packets arrive, shared by the ports.
+    pub readout_bytes_per_s: u64,
+    /// The packets a readout still delivers after a STOP, at least 1: it ends with its end of burst (16 was seen once on the bench; no bound).
+    pub read_after_stop: u64,
+    /// The samples of a radio's packets a port's input holds behind a full record before the radio overruns; `None`: one radio packet, `rx_spp` (INFERRED).
+    pub rx_input_samples: Option<u32>,
+    /// Radios a killed process left streaming into a port since the device was made, until the open's STOP, which comes before it rewires. A radio at `ratio` 1 fills a small memory in milliseconds and then
+    /// overruns and stops by itself: give it a low rate or little time before the open.
+    pub left_recording: Vec<LeftRecording>,
+    /// Old words that reach a port's input this long after the first open: `(port, after, samples)`, an even number of samples.
+    pub left_input: Vec<(usize, Duration, Vec<Iq>)>,
+}
+
+/// A receive radio left streaming (`FakeReplayConfig::left_recording`), decimating by `ratio`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LeftRecording {
+    /// The daughterboard slot.
+    pub slot: usize,
+    /// The slot's front end.
+    pub frontend: usize,
+    /// The port the last process had wired it to.
+    pub port: usize,
+    /// Device ticks of one output sample.
+    pub ratio: u32,
 }
 
 /// What a port was left doing: a continuous play (a STOP ends it with an EOB ACK) or a no-EOB chain (a STOP ends it with an UNDERFLOW and leaves the DUC without a time).
@@ -62,6 +97,8 @@ impl Default for FakeReplayConfig {
             ports: 2,
             link_bytes_per_s: 380_000_000,
             packet_samples: 2_032,
+            rx_spp: 2_032,
+            rx_recv_max: 1_996,
             starve_early_ticks: None,
             left_playing: Vec::new(),
             stop_samples: STOP_SAMPLES,
@@ -69,6 +106,11 @@ impl Default for FakeReplayConfig {
             upload_fixed_ns: 0,
             stop_in_flight_ns: 0,
             input_tail_ns: 0,
+            readout_bytes_per_s: 800_000_000,
+            read_after_stop: 16,
+            rx_input_samples: None,
+            left_recording: Vec::new(),
+            left_input: Vec::new(),
         }
     }
 }
@@ -76,12 +118,18 @@ impl Default for FakeReplayConfig {
 /// One thing the block did, in the order it did it (test oracle; `FakeDevice::replay_log`).
 #[derive(Clone, PartialEq, Debug)]
 pub enum ReplayEvent {
-    /// `replay_open` read the registers.
-    Open,
+    /// `replay_open` wired the ports for these roles.
+    Open { roles: Vec<ReplayRole> },
     /// A STOP of a port, at a device tick.
     Stop { port: usize, tick: i64 },
-    /// A connect, with the destination block and port the native call names (slot 0 is `Radio#0`, slot 1 `Radio#1`; the radio's port is 0).
-    Connect { port: usize, block: String, block_port: usize },
+    /// An untimed STOP of a receive radio (its slot and front end).
+    RadioStop { slot: usize, frontend: usize },
+    /// A timed start of a receive radio, `samples` before decimation.
+    RadioStart { slot: usize, frontend: usize, samples: u64, at: i64 },
+    /// A play accepted on a receive port: the readout of `num_samps` from `offset_bytes`.
+    Readout { port: usize, offset_bytes: u64, num_samps: u64 },
+    /// A `replay_recv` call.
+    Recv { port: usize },
     /// A `record` call.
     Record { port: usize, offset: u64, bytes: u64 },
     /// A `record_restart`.
@@ -673,11 +721,8 @@ fn charge(budget: &mut i64, cmd: &mut Cmd, done: i64) {
 
 #[derive(Clone, Copy)]
 struct Rec {
-    offset: u64,
     bytes: u64,
-    /// The bytes that reached the memory (what `replay_fullness` reads).
-    landed: u64,
-    /// The bytes sends in flight or done have claimed: the next send writes after them.
+    /// The bytes sends in flight or done have claimed since the record or the restart.
     reserved: u64,
 }
 
@@ -692,8 +737,8 @@ fn starve_early_ticks(rate: f64) -> i64 {
 /// The block's state (inside `Fake`).
 pub(crate) struct ReplayState {
     info: Option<ReplayInfo>,
-    opened: bool,
-    pub(crate) links: Vec<Option<ReplayLink>>,
+    /// The roles the block is wired for, one per port; `None` until it is opened.
+    pub(crate) roles: Option<Vec<ReplayRole>>,
     /// Sample index (from the DRAM's start) to the sample written there: the one store both ports share.
     dram: HashMap<u64, Iq>,
     rec: Vec<Option<Rec>>,
@@ -701,8 +746,6 @@ pub(crate) struct ReplayState {
     pub(crate) line: Line,
     /// Bumped by every `record` and `record_restart`: a send whose record changed while its chunk was on the link lands nothing.
     rec_gen: Vec<u64>,
-    /// Per port, the samples still on the block's input and the host time each lands (`FakeReplayConfig::input_tail_ns`).
-    input: Vec<Vec<(Duration, Vec<Iq>)>>,
     sends: usize,
     /// The host time the upload link is busy until: sends take the link one after the other.
     link_free: Duration,
@@ -713,29 +756,59 @@ pub(crate) struct ReplayState {
     booked: Vec<bool>,
     plays: usize,
     short_fired: Vec<bool>,
+    /// The receive side: radios, inputs, record ranges and readouts.
+    rx: RxLine,
+    /// The `replay_recv` calls made (the `FakeFault::ReplayRecv*` ordinals).
+    recvs: usize,
     /// Whether a drop of the device checks that no port is playing (UR-33d); a test that takes the flag clears it.
     pub(crate) check_drop: bool,
 }
 
 impl ReplayState {
-    pub(crate) fn new(config: Option<&FakeReplayConfig>, drop_acks: bool, drop_ack_of: Vec<usize>, mcr: u64) -> ReplayState {
+    pub(crate) fn new(config: Option<&FakeReplayConfig>, faults: &[FakeFault], mcr: u64) -> ReplayState {
+        let drop_acks = faults.contains(&FakeFault::DropBurstAck);
+        let drop_ack_of = faults.iter().filter_map(|f| if let FakeFault::ReplayDropAckOfPlay(n) = f { Some(*n) } else { None }).collect();
         let ports = config.map_or(0, |c| c.ports);
-        let info = config.map(|c| ReplayInfo { mem_bytes: c.mem_bytes, word_bytes: c.word_bytes, ports: c.ports });
+        let info = config.map(|c| ReplayInfo { mem_bytes: c.mem_bytes, word_bytes: c.word_bytes, ports: c.ports, rx_packet: None, rx_recv_max: None });
+        assert!(config.is_none_or(|c| c.read_after_stop > 0), "FakeReplayConfig::read_after_stop is 0: a STOPped readout would end with no end of burst");
         assert!(config.is_none_or(|c| c.packet_samples > 0 && c.stop_samples >= c.packet_samples as i64), "FakeReplayConfig::stop_samples is below one packet (or packet_samples is zero)");
+        assert!(
+            config.is_none_or(|c| c.rx_spp > 0 && c.rx_recv_max > 0 && c.readout_bytes_per_s > 0),
+            "FakeReplayConfig::rx_spp, rx_recv_max or readout_bytes_per_s is 0: the receive line could not advance"
+        );
         let mut line = Line::new(ports, drop_acks, drop_ack_of, config.map_or(STOP_SAMPLES, |c| c.stop_samples), mcr);
         line.stop_delay = config.map_or(0, |c| (i128::from(c.stop_in_flight_ns) * i128::from(mcr) / 1_000_000_000) as i64);
         for &(port, kind) in config.map_or(&[][..], |c| &c.left_playing) {
             line.left_playing(port, kind == LeftPlaying::Continuous);
         }
+        let mut rx = config.map_or_else(RxLine::default, |c| {
+            RxLine::new(RxModel {
+                ports,
+                mem_bytes: c.mem_bytes,
+                word_samples: u64::from(c.word_bytes) / SAMPLE_BYTES,
+                spp: u64::from(c.rx_spp),
+                recv_max: c.rx_recv_max as u64,
+                mcr,
+                readout_bytes_per_s: c.readout_bytes_per_s,
+                read_after_stop: c.read_after_stop,
+                input_samples: u64::from(c.rx_input_samples.unwrap_or(c.rx_spp)),
+                overrun: faults.iter().filter_map(|f| if let FakeFault::ReplayRecordOverrun(p, m) = f { Some((*p, *m)) } else { None }).collect(),
+                deaf: faults.iter().filter_map(|f| if let FakeFault::ReplayRadioStopIgnored(s, f) = f { Some((*s, *f)) } else { None }).collect(),
+            })
+        });
+        for left in config.map_or(&[][..], |c| &c.left_recording) {
+            assert!(left.port < ports, "FakeReplayConfig::left_recording names port {} of {ports}", left.port);
+            rx.left_recording((left.slot, left.frontend), left.port, 0, i64::from(left.ratio));
+        }
         ReplayState {
             info,
-            opened: false,
-            links: vec![None; ports],
+            rx,
+            recvs: 0,
+            roles: None,
             dram: HashMap::new(),
             rec: vec![None; ports],
             line,
             rec_gen: vec![0; ports],
-            input: vec![Vec::new(); ports],
             sends: 0,
             link_free: Duration::ZERO,
             link_sent: 0,
@@ -744,6 +817,10 @@ impl ReplayState {
             short_fired: vec![false; ports],
             check_drop: true,
         }
+    }
+
+    pub(super) fn rx_rebase(&mut self, delta: i64, new_now: i64) {
+        self.rx.rebase(delta, new_now);
     }
 
     /// The first port with a command whose end was not read through `replay_poll` (running, cut by a STOP that nobody read, or whose report the queue dropped): UR-33d. Brought up to `now` first.
@@ -766,66 +843,113 @@ impl FakeDevice {
         // A PPS-armed set whose edge has passed is folded (and the line moved with it) before the call reads the count, at the same host instant: the count it goes on with is the one after the fold.
         let now = self.fold_now(&mut st)?;
         let info = st.replay.info.ok_or_else(no_replay)?;
-        Self::rp_settle_input(&mut st, self.host.now());
+        self.rp_advance_rx(&mut st, now);
         Ok((st, info, now))
     }
 
-    /// The samples on a port's input whose time has come land at the end of the port's current record, as many as it has room for (the rest stay on the input).
-    fn rp_settle_input(st: &mut super::Fake, host_now: Duration) {
-        for port in 0..st.replay.input.len() {
-            while let Some(&(due, _)) = st.replay.input[port].first() {
-                let Some(rec) = st.replay.rec[port] else { break };
-                if due > host_now {
-                    break;
-                }
-                let (_, mut samples) = st.replay.input[port].remove(0);
-                let room = ((rec.bytes - rec.landed) / SAMPLE_BYTES) as usize;
-                let rest = samples.split_off(samples.len().min(room));
-                Self::rp_land(st, port, rec.landed, &samples);
-                if !rest.is_empty() {
-                    st.replay.input[port].insert(0, (due, rest));
-                    break;
-                }
-            }
-        }
+    /// One step of the receive line with the DRAM and the fake's signal (`sample_at`, the host path's).
+    fn rp_rx(&self, st: &mut super::Fake, step: impl FnOnce(&mut RxLine, &mut HashMap<u64, Iq>, Content)) {
+        let (mut rx, mut dram) = (std::mem::take(&mut st.replay.rx), std::mem::take(&mut st.replay.dram));
+        step(&mut rx, &mut dram, &|chan, tick, ratio| self.sample_at(st, chan, tick, ratio, (None, None)));
+        (st.replay.rx, st.replay.dram) = (rx, dram);
+    }
+
+    pub(super) fn rp_advance_rx(&self, st: &mut super::Fake, now: i64) {
+        self.rp_rx(st, |rx, dram, content| rx.advance(now, dram, content));
     }
 
     fn rp_port(st: &super::Fake, info: &ReplayInfo, port: usize) -> Result<(), DeviceError> {
-        if !st.replay.opened {
+        if st.replay.roles.is_none() {
             return Err(DeviceError::failed("fake: Replay is not open"));
         }
         check_port(info, port)
     }
 
-    /// The device ticks of one sample of the transmit channel `port` is linked to (the channel of the same number before it is linked), at its rate now.
+    /// The role of `port` in the open block.
+    fn rp_role(st: &super::Fake, port: usize) -> ReplayRole {
+        role(st.replay.roles.as_deref().unwrap_or_default(), port)
+    }
+
+    /// The device ticks of one sample of the transmit channel `port` plays into (the channel of the same number without a transmit role), at its rate now.
     fn rp_ratio(&self, st: &super::Fake, port: usize) -> i64 {
-        let chan = st.replay.links.get(port).copied().flatten().map_or(port, |l| l.tx_channel);
+        let chan = match Self::rp_role(st, port) {
+            ReplayRole::Tx { tx_channel, .. } => tx_channel,
+            _ => port,
+        };
         self.ratio(st.settings[1].get(chan).map_or(1e6, |c| c.rate))
     }
 
-    pub(crate) fn rp_open(&self) -> Result<ReplayInfo, DeviceError> {
-        let (mut st, info, now) = self.rp_enter("replay_open")?;
-        st.replay.line.log.push(ReplayEvent::Open);
+    /// Every radio of the device's receive front end table, or the one of receive port `port`, STOPped.
+    fn rp_stop_radios(&self, st: &mut super::Fake, port: Option<usize>) -> Result<(), DeviceError> {
+        let radios: Vec<(usize, usize)> = match port {
+            None => self.table(super::Dir::Rx).into_iter().map(|(slot, fe)| (slot, fe as usize)).collect(),
+            Some(port) => match Self::rp_role(st, port) {
+                ReplayRole::Rx { slot, frontend, .. } => vec![(slot, frontend)],
+                _ => return Err(DeviceError::failed(format!("UR-3b: Replay port {port} has no receive role"))),
+            },
+        };
+        let now = self.fold_now(st)?;
+        for (slot, frontend) in radios {
+            self.rp_rx(st, |rx, dram, content| rx.stop((slot, frontend), now, dram, content));
+            st.replay.line.log.push(ReplayEvent::RadioStop { slot, frontend });
+        }
+        if port.is_none() {
+            // Every radio is stopped, so the host's receive streams are too, a closed streamer's queued start with them.
+            st.rx.values_mut().for_each(|streamer| super::stop_streamer(streamer, now));
+            st.orphans.clear();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rp_open(&self, roles: &[ReplayRole]) -> Result<ReplayInfo, DeviceError> {
+        let (mut st, mut info, now) = self.rp_enter("replay_open")?;
+        match &st.replay.roles {
+            Some(held) => check_same_roles(held, roles)?,
+            None => {
+                for dir in [super::Dir::Rx, super::Dir::Tx] {
+                    check_streamer_channels(roles, dir, &st.hosted[dir as usize])?;
+                }
+                let places = |dir: super::Dir| st.spec[dir as usize].iter().map(|&(slot, fe)| Some((slot, fe as usize))).collect::<Vec<_>>();
+                check_roles(&info, roles, &places(super::Dir::Tx), &places(super::Dir::Rx))?;
+            }
+        }
+        let table: Vec<ReplayRole> = (0..info.ports).map(|port| role(roles, port)).collect();
+        if table.iter().any(|r| matches!(r, ReplayRole::Rx { .. })) {
+            let config = self.config.replay.as_ref().ok_or_else(no_replay)?;
+            if u64::from(config.rx_spp) * SAMPLE_BYTES % u64::from(info.word_bytes) != 0 {
+                return Err(DeviceError::failed(format!("fake: a radio has a packet of {} samples, not a whole number of memory words", config.rx_spp)));
+            }
+            (info.rx_packet, info.rx_recv_max) = (Some(config.rx_spp), Some(config.rx_recv_max));
+        }
+        st.replay.line.log.push(ReplayEvent::Open { roles: table.clone() });
+        let first = st.replay.roles.is_none();
+        st.replay.roles = Some(table.clone());
         for port in 0..info.ports {
             let ratio = self.rp_ratio(&st, port);
             st.replay.line.advance(now);
             st.replay.line.stop(port, now, ratio);
+            st.replay.rx.stop_readout(port);
         }
-        st.replay.opened = true;
+        // The radios stop before the wiring changes: a cut packet goes where the radio was wired.
+        self.rp_stop_radios(&mut st, None)?;
+        st.replay.rx.wire(&table);
+        if first {
+            for (port, after, samples) in self.config.replay.iter().flat_map(|c| &c.left_input) {
+                st.replay.rx.arrive_later(now + self.ticks_of(*after), *port, samples.clone());
+            }
+        }
         Ok(info)
     }
 
-    pub(crate) fn rp_connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
-        let (mut st, info, _) = self.rp_enter("replay_connect")?;
-        Self::rp_port(&st, &info, link.port)?;
-        check_link(link, st.spec[1].get(link.tx_channel).map(|c| c.0))?;
-        check_connect_once(link.port, st.replay.links[link.port].is_some())?;
-        if let Some(other) = st.replay.links.iter().flatten().find(|l| l.port != link.port && l.slot == link.slot) {
-            return Err(DeviceError::failed(format!("fake: slot {} already feeds Replay port {} (one port to a radio, INFERRED from the RFNoC graph)", link.slot, other.port)));
+    pub(crate) fn rp_rx_stop(&self, port: Option<usize>) -> Result<(), DeviceError> {
+        let (mut st, info, _) = self.rp_enter("replay_rx_stop")?;
+        if st.replay.roles.is_none() {
+            return Err(DeviceError::failed("fake: Replay is not open"));
         }
-        st.replay.links[link.port] = Some(*link);
-        st.replay.line.log.push(ReplayEvent::Connect { port: link.port, block: format!("Radio#{}", link.slot), block_port: 0 });
-        Ok(())
+        if let Some(port) = port {
+            check_port(&info, port)?;
+        }
+        self.rp_stop_radios(&mut st, port)
     }
 
     pub(crate) fn rp_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
@@ -834,27 +958,33 @@ impl FakeDevice {
         check_record(&info, offset_bytes, bytes)?;
         let fixed = self.config.replay.as_ref().map_or(0, |c| c.upload_fixed_ns);
         let now = self.host.now();
-        if !st.replay.booked.iter().any(|b| *b) || st.replay.booked[port] {
-            st.replay.booked.fill(false);
-            st.replay.link_sent = 0;
-            if fixed > 0 && st.replay.link_free <= now {
-                st.replay.link_free = now + Duration::from_nanos(fixed as u64);
+        // A receive port's record is no upload: it takes no part in a booking.
+        if !matches!(Self::rp_role(&st, port), ReplayRole::Rx { .. }) {
+            if !st.replay.booked.iter().any(|b| *b) || st.replay.booked[port] {
+                st.replay.booked.fill(false);
+                st.replay.link_sent = 0;
+                if fixed > 0 && st.replay.link_free <= now {
+                    st.replay.link_free = now + Duration::from_nanos(fixed as u64);
+                }
             }
+            st.replay.booked[port] = true;
         }
-        st.replay.booked[port] = true;
-        st.replay.rec[port] = Some(Rec { offset: offset_bytes, bytes, landed: 0, reserved: 0 });
+        st.replay.rec[port] = Some(Rec { bytes, reserved: 0 });
         st.replay.rec_gen[port] += 1;
         st.replay.line.log.push(ReplayEvent::Record { port, offset: offset_bytes, bytes });
         st.replay.line.log.push(ReplayEvent::Restart { port });
+        let replay = &mut st.replay;
+        replay.rx.record(port, offset_bytes, bytes, &mut replay.dram);
         Ok(())
     }
 
     pub(crate) fn rp_send(&self, port: usize, samples: &[Iq], timeout: Duration) -> Result<usize, DeviceError> {
-        let (sent, wait, generation, cursor) = {
+        let (sent, wait, generation) = {
             let (mut st, info, _) = self.rp_enter("replay_send")?;
             let config = self.config.replay.clone().ok_or_else(no_replay)?;
             // An empty send is nothing, whatever the record (as on the native device), and counts as no send.
             Self::rp_port(&st, &info, port)?;
+            check_send_role(st.replay.roles.as_deref().unwrap_or_default(), port)?;
             if samples.is_empty() {
                 return Ok(0);
             }
@@ -893,11 +1023,10 @@ impl FakeDevice {
             st.replay.link_free = start + transfer;
             st.replay.link_sent += sent as u64 * SAMPLE_BYTES;
             let wait = start + transfer - at;
-            let cursor = rec.reserved;
             if self.config.faults.contains(&FakeFault::ReplayUploadLost(n)) {
                 let word_samples = (u64::from(info.word_bytes) / SAMPLE_BYTES) as usize;
                 let half = samples.len() / 2 / word_samples * word_samples;
-                Self::rp_land(&mut st, port, cursor, &samples[..half]);
+                Self::rp_land(&mut st, port, &samples[..half]);
                 st.gone = true;
                 self.marked_lost.store(true, std::sync::atomic::Ordering::Release);
                 return Err(DeviceError { lost: true, message: "fake: the device is gone (lost in an upload)".to_owned(), device: None, reached: true });
@@ -905,7 +1034,7 @@ impl FakeDevice {
             if let Some(rec) = st.replay.rec[port].as_mut() {
                 rec.reserved += sent as u64 * SAMPLE_BYTES;
             }
-            (sent, wait, st.replay.rec_gen[port], cursor)
+            (sent, wait, st.replay.rec_gen[port])
         };
         // The state lock is not held across the wait: another call (a poll, a STOP) goes through while a chunk is on the link.
         self.host.sleep(wait);
@@ -918,47 +1047,49 @@ impl FakeDevice {
         if sent == 0 && !samples.is_empty() {
             return Err(DeviceError::failed("fake: the upload send moved nothing within its timeout (UHD error 47, op_timeout)"));
         }
-        if self.config.replay.as_ref().is_some_and(|c| c.input_tail_ns > 0) {
-            let due = self.host.now() + Duration::from_nanos(self.config.replay.as_ref().map_or(0, |c| c.input_tail_ns) as u64);
-            st.replay.input[port].push((due, samples[..sent].to_vec()));
+        // The readout's packets that arrived during the wait were read before these words are written.
+        let now = self.fold_now(&mut st)?;
+        self.rp_advance_rx(&mut st, now);
+        let tail = self.config.replay.as_ref().map_or(0, |c| c.input_tail_ns);
+        if tail > 0 {
+            st.replay.rx.arrive_later(now + self.ticks_of(Duration::from_nanos(tail as u64)), port, samples[..sent].to_vec());
         } else {
-            Self::rp_land(&mut st, port, cursor, &samples[..sent]);
+            Self::rp_land(&mut st, port, &samples[..sent]);
         }
         Ok(sent)
     }
 
-    /// Lands `samples` at `cursor` bytes into the port's record, the place its send reserved.
-    fn rp_land(st: &mut super::Fake, port: usize, cursor: u64, samples: &[Iq]) {
-        let Some(rec) = st.replay.rec[port] else { return };
-        let first = (rec.offset + cursor) / SAMPLE_BYTES;
-        for (i, s) in samples.iter().enumerate() {
-            st.replay.dram.insert(first + i as u64, *s);
-        }
-        st.replay.rec[port] = Some(Rec { landed: rec.landed + samples.len() as u64 * SAMPLE_BYTES, ..rec });
+    /// An upload's samples reach the port's input, as a radio's words do.
+    fn rp_land(st: &mut super::Fake, port: usize, samples: &[Iq]) {
+        let replay = &mut st.replay;
+        replay.rx.arrive(port, samples, &mut replay.dram);
     }
 
     pub(crate) fn rp_fullness(&self, port: usize) -> Result<u64, DeviceError> {
         let (mut st, info, _) = self.rp_enter("replay_fullness")?;
         Self::rp_port(&st, &info, port)?;
-        let rec = st.replay.rec[port].ok_or_else(|| DeviceError::failed("fake: no record on this port"))?;
-        if rec.landed == rec.bytes && !st.replay.short_fired[port] && self.config.faults.contains(&FakeFault::ReplayUploadShort(port)) {
+        let landed = st.replay.rx.fullness(port);
+        if st.replay.rec[port].is_some_and(|r| landed == r.bytes) && !st.replay.short_fired[port] && self.config.faults.contains(&FakeFault::ReplayUploadShort(port)) {
             st.replay.short_fired[port] = true;
-            return Ok(rec.landed - u64::from(info.word_bytes));
+            return Ok(landed - u64::from(info.word_bytes));
         }
-        Ok(rec.landed)
+        Ok(landed)
     }
 
     pub(crate) fn rp_restart(&self, port: usize) -> Result<(), DeviceError> {
         let (mut st, info, _) = self.rp_enter("replay_record_restart")?;
         Self::rp_port(&st, &info, port)?;
         if let Some(rec) = st.replay.rec[port].as_mut() {
-            rec.landed = 0;
             rec.reserved = 0;
         }
         st.replay.rec_gen[port] += 1;
-        st.replay.booked.fill(false);
-        st.replay.link_sent = 0;
+        if !matches!(Self::rp_role(&st, port), ReplayRole::Rx { .. }) {
+            st.replay.booked.fill(false);
+            st.replay.link_sent = 0;
+        }
         st.replay.line.log.push(ReplayEvent::Restart { port });
+        let replay = &mut st.replay;
+        replay.rx.restart(port, &mut replay.dram);
         Ok(())
     }
 
@@ -967,16 +1098,24 @@ impl FakeDevice {
         let config = self.config.replay.clone().ok_or_else(no_replay)?;
         Self::rp_port(&st, &info, play.port)?;
         check_play(&info, play)?;
-        check_connected(play.port, st.replay.links[play.port].is_some())?;
-        let link = st.replay.links[play.port].expect("checked connected");
+        let of_port = Self::rp_role(&st, play.port);
+        check_connected(play.port, of_port != ReplayRole::Unused)?;
         let nth = st.replay.plays;
         st.replay.plays += 1;
         st.replay.line.advance(now);
+        let ReplayRole::Tx { tx_channel, .. } = of_port else {
+            // A receive port's play is the readout (no radio, so no report and no end to confirm); `at` is only the first packet's stamp.
+            if self.config.faults.contains(&FakeFault::ReplayOpFailed(nth)) || !st.replay.rx.play(play, now, FIFO_DEPTH) {
+                return Ok(PlayOutcome::QueueFull);
+            }
+            st.replay.line.log.push(ReplayEvent::Readout { port: play.port, offset_bytes: play.offset_bytes, num_samps: play.num_samps });
+            return Ok(PlayOutcome::Queued);
+        };
         if self.config.faults.contains(&FakeFault::ReplayOpFailed(nth)) || st.replay.line.unread(play.port, now) >= FIFO_DEPTH {
             return Ok(PlayOutcome::QueueFull);
         }
-        // The rate is the linked channel's at play time, not at connect (the chain's length in ticks follows it).
-        let rate = st.settings[1].get(link.tx_channel).map_or(1e6, |c| c.rate);
+        // The rate is the port's channel's at play time, not at the open (the chain's length in ticks follows it).
+        let rate = st.settings[1].get(tx_channel).map_or(1e6, |c| c.rate);
         let ratio = self.ratio(rate);
         // R11 (INFERRED): the Nth no-EOB command of the port, if a fault names it, finds the DRAM dry `after` into its run; the commands queued behind it go on.
         let earlier = st.replay.line.log.iter().filter(|e| matches!(e, ReplayEvent::Play { port, no_eob: true, .. } if *port == play.port)).count();
@@ -1029,23 +1168,136 @@ impl FakeDevice {
         st.replay.line.advance(now);
         let acts = now + st.replay.line.stop_delay;
         st.replay.line.stop(port, acts, ratio);
+        st.replay.rx.stop_readout(port);
         Ok(())
     }
 
     pub(crate) fn rp_poll(&self) -> Result<ReplayPoll, DeviceError> {
         let (mut st, _, now) = self.rp_enter("replay_poll")?;
-        if !st.replay.opened {
+        if st.replay.roles.is_none() {
             return Err(DeviceError::failed("fake: Replay is not open"));
         }
         st.replay.line.advance(now);
         let drained = st.replay.line.drain();
-        Ok(ReplayPoll::from_drained(drained))
+        let mut poll = ReplayPoll::from_drained(drained);
+        poll.record = st.replay.rx.drain_reports();
+        Ok(poll)
     }
 
-    /// The block's connections in the form `UhdDevice::replay_routes` lists them: one `0/Replay#0:<port> -> 0/Radio#<slot>:0` line per connected port (the rehearsal of `hw_8c_replay_connect`).
+    pub(crate) fn rp_rx_start(&self, port: usize, radio_samples: u64, at: i64) -> Result<(), DeviceError> {
+        let (mut st, info, now) = self.rp_enter("replay_rx_start")?;
+        Self::rp_port(&st, &info, port)?;
+        check_rx_count(radio_samples)?;
+        let ReplayRole::Rx { slot, frontend, rx_channel } = Self::rp_role(&st, port) else {
+            return Err(DeviceError::failed(format!("UR-3b: Replay port {port} has no receive role")));
+        };
+        let ratio = self.ratio(st.settings[0].get(rx_channel).map_or(1e6, |c| c.rate));
+        let ratio = if self.config.faults.contains(&FakeFault::ReplayHalfDecimation) { (ratio / 2).max(1) } else { ratio };
+        st.replay.line.log.push(ReplayEvent::RadioStart { slot, frontend, samples: radio_samples, at });
+        if !st.replay.rx.start((slot, frontend), at, radio_samples / ratio as u64, ratio, now) {
+            return Err(DeviceError::failed(format!("fake: the radio of Replay port {port} already has a command")));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rp_recv(&self, port: usize, buf: &mut [Iq], timeout: Duration) -> Result<ReplayRecv, DeviceError> {
+        let nth = {
+            let (mut st, info, _) = self.rp_enter("replay_recv")?;
+            Self::rp_port(&st, &info, port)?;
+            if !matches!(Self::rp_role(&st, port), ReplayRole::Rx { .. }) {
+                return Err(DeviceError::failed(format!("UR-3b: Replay port {port} has no receive role")));
+            }
+            check_recv_buffer(buf.len(), self.config.replay.as_ref().map_or(0, |c| c.rx_recv_max))?;
+            st.replay.line.log.push(ReplayEvent::Recv { port });
+            let nth = st.replay.recvs;
+            st.replay.recvs += 1;
+            if self.config.faults.contains(&FakeFault::ReplayRecvLost(nth)) {
+                st.gone = true;
+                self.lost(&st)?;
+            }
+            nth
+        };
+        // As the native call: UHD waits in whole milliseconds, and never not at all.
+        let wait = timeout.max(Duration::from_millis(1));
+        if self.config.faults.contains(&FakeFault::ReplayRecvTimeout(nth)) {
+            self.host.sleep(wait);
+            return Ok(ReplayRecv::Timeout);
+        }
+        let deadline = self.host.now() + wait;
+        loop {
+            // The state lock is held for a look only, never across the wait.
+            let (now, next) = {
+                let mut st = self.lock();
+                self.lost(&st)?;
+                let now = self.fold_now(&mut st)?;
+                self.rp_advance_rx(&mut st, now);
+                if let Some(packet) = st.replay.rx.take(port) {
+                    if self.config.faults.contains(&FakeFault::ReplayRecvSequence(nth)) {
+                        return Ok(ReplayRecv::Sequence);
+                    }
+                    buf[..packet.data.len()].copy_from_slice(&packet.data);
+                    let wrong = i64::from(self.config.faults.contains(&FakeFault::ReplayRecvWrongTime(nth)));
+                    return Ok(ReplayRecv::Packet { samples: packet.data.len(), tick: packet.tick.map(|t| t + wrong), eob: packet.eob });
+                }
+                (now, st.replay.rx.next_arrival())
+            };
+            let left = deadline.saturating_sub(self.host.now());
+            if left.is_zero() {
+                return Ok(ReplayRecv::Timeout);
+            }
+            let step = next.map_or(Duration::from_millis(1), |t| Duration::from_nanos(((i128::from(t - now) * 1_000_000_000) / i128::from(self.mcr())).max(1_000) as u64));
+            // Never more than a millisecond: a play, a STOP or a loss made meanwhile is seen at the next look.
+            self.host.sleep(step.min(left).min(Duration::from_millis(1)));
+        }
+    }
+
+    /// The next process's device on `old`'s hardware (tests): the DRAM, the record ranges, the ports' inputs, the readouts and the receive radios go on; the handle and the roles are new.
+    #[cfg(test)]
+    pub(crate) fn reopened(old: &FakeDevice) -> FakeDevice {
+        let mut config = old.config.clone();
+        if let Some(replay) = config.replay.as_mut() {
+            replay.left_recording.clear();
+            replay.left_input.clear();
+            replay.left_playing.clear();
+        }
+        let new = FakeDevice::on_clock(config, old.host.clone());
+        {
+            let (from, mut st) = (old.lock(), new.lock());
+            (st.zero, st.offset, st.pps_edge, st.pps_last) = (from.zero, from.offset, from.pps_edge, from.pps_last);
+            st.replay.dram = from.replay.dram.clone();
+            st.replay.rec = (0..from.replay.rec.len()).map(|p| from.replay.rec[p].map(|r| Rec { reserved: from.replay.rx.fullness(p), ..r })).collect();
+            st.replay.rx = from.replay.rx.clone();
+        }
+        new
+    }
+
+    /// Words of the last process that reach port `port`'s input `after` from now (tests).
+    #[cfg(test)]
+    pub(crate) fn arrive_old_words(&self, port: usize, after: Duration, samples: Vec<Iq>) {
+        let mut st = self.lock();
+        let due = self.fold_now(&mut st).expect("a count in range") + self.ticks_of(after);
+        st.replay.rx.arrive_later(due, port, samples);
+    }
+
+    /// Writes the DRAM directly (tests).
+    #[cfg(test)]
+    pub(crate) fn replay_fill(&self, offset_bytes: u64, samples: &[Iq]) {
+        let mut st = self.lock();
+        // What has arrived by now was read before the overwrite.
+        let now = self.fold_now(&mut st).expect("a count in range");
+        self.rp_advance_rx(&mut st, now);
+        st.replay.dram.extend(samples.iter().enumerate().map(|(i, s)| (offset_bytes / SAMPLE_BYTES + i as u64, *s)));
+    }
+
+    /// The block's connections in the form `UhdDevice::replay_routes` lists them (the rehearsal of `hw_8c_replay_roles`): a transmit port to its radio, a receive port from its radio through its DDC.
     pub fn replay_routes(&self) -> String {
         let st = self.lock();
-        st.replay.links.iter().flatten().map(|l| format!("0/Replay#0:{} -> 0/Radio#{}:0\n", l.port, l.slot)).collect()
+        let edges = st.replay.roles.iter().flatten().enumerate().map(|(port, role)| match *role {
+            ReplayRole::Unused => String::new(),
+            ReplayRole::Tx { slot, .. } => format!("0/Replay#0:{port} -> 0/Radio#{slot}:0\n"),
+            ReplayRole::Rx { slot, frontend, .. } => format!("0/Radio#{slot}:{frontend} -> 0/DDC#{slot}:{frontend}\n0/DDC#{slot}:{frontend} -> 0/Replay#0:{port}\n"),
+        });
+        edges.collect()
     }
 
     /// The block's log, oldest first, with each `Play` filled in with what became of it: the timeline cloned and advanced to a horizon past every end, on the assumption that nothing else is issued (tests).
@@ -1185,11 +1437,17 @@ mod tests {
         let d = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, replay: Some(small()), ..FakeConfig::default() }));
         let drive = d.host().drive();
         d.set_time_now(0).unwrap();
-        d.replay_open().unwrap();
-        for p in 0..2 {
-            d.replay_connect(&ReplayLink { port: p, slot: p, tx_channel: p }).unwrap();
-        }
+        d.replay_open(&both()).unwrap();
         (d, drive)
+    }
+
+    /// The transmit role of port `p`: channel `p`, slot `p`.
+    fn tx(p: usize) -> ReplayRole {
+        ReplayRole::Tx { slot: p, tx_channel: p }
+    }
+
+    fn both() -> [ReplayRole; 2] {
+        [tx(0), tx(1)]
     }
 
     fn small() -> FakeReplayConfig {
@@ -1200,22 +1458,16 @@ mod tests {
         with(Some(small()), faults)
     }
 
-    /// Open, and connect port 0 to transmit channel 0 (slot A) and port 1 to channel 1 (slot B).
+    /// Open with port 0 for transmit channel 0 (slot A) and port 1 for channel 1 (slot B).
     fn ready(faults: Vec<FakeFault>) -> (Arc<FakeDevice>, Driver) {
         let (d, g) = dev(faults);
-        d.replay_open().unwrap();
-        for p in 0..2 {
-            d.replay_connect(&ReplayLink { port: p, slot: p, tx_channel: p }).unwrap();
-        }
+        d.replay_open(&both()).unwrap();
         (d, g)
     }
 
     fn ready_with(config: FakeReplayConfig) -> (Arc<FakeDevice>, Driver) {
         let (d, g) = with(Some(config), vec![]);
-        d.replay_open().unwrap();
-        for p in 0..2 {
-            d.replay_connect(&ReplayLink { port: p, slot: p, tx_channel: p }).unwrap();
-        }
+        d.replay_open(&both()).unwrap();
         (d, g)
     }
 
@@ -1262,25 +1514,30 @@ mod tests {
     fn rp2_01_open_stops_every_port_after_discovery() {
         let (d, _g) = dev(vec![]);
         // Nothing may be used before the open, and a refused call writes nothing.
-        let early = d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap_err();
+        let early = d.replay_rx_stop(None).unwrap_err();
         assert!(!early.lost);
         assert!(d.replay_log().is_empty());
         advance_us(&d, 7);
         let t = tick(&d);
-        assert_eq!(d.replay_open().unwrap(), ReplayInfo { mem_bytes: 4 * MIB, word_bytes: 8, ports: 2 });
-        assert_eq!(d.replay_log(), vec![ReplayEvent::Open, ReplayEvent::Stop { port: 0, tick: t }, ReplayEvent::Stop { port: 1, tick: t }], "info, then STOP of port 0 and of port 1");
+        assert_eq!(d.replay_open(&both()).unwrap(), ReplayInfo { mem_bytes: 4 * MIB, word_bytes: 8, ports: 2, rx_packet: None, rx_recv_max: None });
+        let radio = |slot| ReplayEvent::RadioStop { slot, frontend: 0 };
+        assert_eq!(
+            d.replay_log(),
+            vec![ReplayEvent::Open { roles: both().to_vec() }, ReplayEvent::Stop { port: 0, tick: t }, ReplayEvent::Stop { port: 1, tick: t }, radio(0), radio(1)],
+            "info, then STOP of port 0 and of port 1 and of each receive radio"
+        );
         let (one, _g1) = with(Some(FakeReplayConfig { ports: 1, ..small() }), vec![]);
-        one.replay_open().unwrap();
+        one.replay_open(&[tx(0)]).unwrap();
         assert_eq!(one.replay_log().iter().filter(|e| matches!(e, ReplayEvent::Stop { .. })).count(), 1);
     }
 
     #[test]
     fn rp2_02_info_gives_the_block_registers() {
         let (d, _g) = with(Some(FakeReplayConfig { mem_bytes: 8 * MIB, word_bytes: 16, ports: 1, ..small() }), vec![]);
-        assert_eq!(d.replay_open().unwrap(), ReplayInfo { mem_bytes: 8 * MIB, word_bytes: 16, ports: 1 });
+        assert_eq!(d.replay_open(&[tx(0)]).unwrap(), ReplayInfo { mem_bytes: 8 * MIB, word_bytes: 16, ports: 1, rx_packet: None, rx_recv_max: None });
         // The default is the X300 HG block, and the Mock's plan (8c-1) reads the same numbers from it.
         let (x, _g) = with(Some(FakeReplayConfig::default()), vec![]);
-        let info = x.replay_open().unwrap();
+        let info = x.replay_open(&both()).unwrap();
         let plan = |tx| ezsdr_radio::replay::plan_dram(info.mem_bytes, u64::from(info.word_bytes), tx, 0, info.ports as u64);
         assert_eq!(plan(1).unwrap().repeat_max_samples(), 268_427_264);
         assert_eq!(plan(2).unwrap().repeat_max_samples(), 134_213_632);
@@ -1588,37 +1845,21 @@ mod tests {
     }
 
     #[test]
-    fn rp2_11_connect_checks_the_link() {
-        let (d, _g) = dev(vec![]);
-        d.replay_open().unwrap();
-        let link = |port, slot, tx_channel| ReplayLink { port, slot, tx_channel };
-        for bad in [link(0, 1, 0), link(1, 0, 1), link(2, 0, 0), link(0, 0, 5), link(0, 2, 0)] {
-            assert!(!d.replay_connect(&bad).unwrap_err().lost, "{bad:?}");
-        }
-        assert_eq!(d.replay_log().iter().filter(|e| matches!(e, ReplayEvent::Connect { .. })).count(), 0);
-        d.replay_connect(&link(0, 0, 0)).unwrap();
-        d.replay_connect(&link(1, 1, 1)).unwrap();
-        // The destination block and port are named by the slot, never by the port: A+B, then a reordered markup, then B alone.
-        let blocks = |d: &FakeDevice| {
-            d.replay_log().into_iter().filter_map(|e| if let ReplayEvent::Connect { port, block, block_port } = e { Some((port, block, block_port)) } else { None }).collect::<Vec<_>>()
+    fn rp2_11_the_open_wires_each_port_to_its_slot() {
+        // The destination radio is named by the role's slot, never by the port: A+B, then a reordered markup, then B alone; a port with no role is not played.
+        let routes = |spec: &str, roles: &[ReplayRole]| {
+            let (d, _g) = dev(vec![]);
+            d.set_subdev_spec(Dir::Tx, spec).unwrap();
+            d.replay_open(roles).unwrap();
+            d.replay_routes()
         };
-        assert_eq!(blocks(&d), vec![(0, "Radio#0".to_owned(), 0), (1, "Radio#1".to_owned(), 0)]);
+        let role = |slot, tx_channel| ReplayRole::Tx { slot, tx_channel };
+        assert_eq!(routes("A:0 B:0", &[role(0, 0), role(1, 1)]), "0/Replay#0:0 -> 0/Radio#0:0\n0/Replay#0:1 -> 0/Radio#1:0\n");
+        assert_eq!(routes("B:0 A:0", &[role(1, 0), role(0, 1)]), "0/Replay#0:0 -> 0/Radio#1:0\n0/Replay#0:1 -> 0/Radio#0:0\n");
+        assert_eq!(routes("B:0", &[role(1, 0)]), "0/Replay#0:0 -> 0/Radio#1:0\n");
         let (d, _g) = dev(vec![]);
-        d.replay_open().unwrap();
-        d.set_subdev_spec(Dir::Tx, "B:0 A:0").unwrap();
-        d.replay_connect(&link(0, 1, 0)).unwrap();
-        d.replay_connect(&link(1, 0, 1)).unwrap();
-        assert_eq!(blocks(&d), [(0, "Radio#1".to_owned(), 0), (1, "Radio#0".to_owned(), 0)]);
-        let (d, _g) = dev(vec![]);
-        d.replay_open().unwrap();
-        d.set_subdev_spec(Dir::Tx, "B:0").unwrap();
-        d.replay_connect(&link(0, 1, 0)).unwrap();
-        assert!(d.replay_connect(&link(1, 0, 0)).is_err(), "slot 0 is not in the spec");
-        // A play on a port that was never connected.
-        let (d, _g) = dev(vec![]);
-        d.replay_open().unwrap();
-        d.replay_connect(&link(0, 0, 0)).unwrap();
-        assert!(d.replay_play(&play(1, 0, 4000, 1000, None, true)).is_err());
+        d.replay_open(&[tx(0)]).unwrap();
+        assert!(d.replay_play(&play(1, 0, 4000, 1000, None, true)).unwrap_err().message.contains("not connected"));
     }
 
     /// Plays `n` EOB commands of 100 samples on `port`, back to back, and moves the clock past the last ACK.
@@ -1707,8 +1948,10 @@ mod tests {
     type Call = Box<dyn Fn(&FakeDevice) -> Result<(), DeviceError>>;
     fn calls() -> Vec<(&'static str, Call)> {
         vec![
-            ("replay_open", Box::new(|d| d.replay_open().map(|_| ()))),
-            ("replay_connect", Box::new(|d| d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }))),
+            ("replay_open", Box::new(|d| d.replay_open(&both()).map(|_| ()))),
+            ("replay_rx_start", Box::new(|d| d.replay_rx_start(0, 2, i64::MAX / 2))),
+            ("replay_recv", Box::new(|d| d.replay_recv(0, &mut vec![[0; 2]; 1996], Duration::ZERO).map(|_| ()))),
+            ("replay_rx_stop", Box::new(|d| d.replay_rx_stop(None))),
             ("replay_record", Box::new(|d| d.replay_record(0, 0, 4096))),
             ("replay_send", Box::new(|d| d.replay_send(0, &ramp(100, 0), Duration::from_secs(1)).map(|_| ()))),
             ("replay_fullness", Box::new(|d| d.replay_fullness(0).map(|_| ()))),
@@ -1733,11 +1976,10 @@ mod tests {
         };
         for (name, call) in calls() {
             // A loss on the first call of each method, the call's own error first.
-            // The setup calls each of open, connect and record once, so the lost call is the second of those and the first of the others.
-            let nth = usize::from(["replay_open", "replay_connect", "replay_record"].contains(&name));
+            // The setup calls each of open and record once, so the lost call is the second of those and the first of the others.
+            let nth = usize::from(["replay_open", "replay_record"].contains(&name));
             let (d, _g) = dev(vec![FakeFault::LostOnCall(name, nth)]);
-            d.replay_open().unwrap();
-            d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+            d.replay_open(&[tx(0)]).unwrap();
             d.replay_record(0, 0, 4096).unwrap();
             let e = call(&d).unwrap_err();
             assert!(e.lost && e.reached, "{name}: the named call's own loss reached the device: {e:?}");
@@ -1775,7 +2017,7 @@ mod tests {
     #[test]
     fn rp2_16_a_device_without_the_block_refuses() {
         let (d, _g) = with(None, vec![]);
-        assert!(d.replay_open().is_err());
+        assert!(d.replay_open(&both()).is_err());
         let e = d.replay_poll().unwrap_err();
         assert!(!e.lost && e.message.contains("has no Replay block"), "{e:?}");
     }
@@ -1907,7 +2149,7 @@ mod tests {
         for _ in 0..3 {
             d.replay_play(&play(0, 0, 4000, 1_000_000, None, false)).unwrap();
         }
-        d.replay_open().unwrap();
+        d.replay_open(&both()).unwrap();
         for i in 0..32 {
             assert_eq!(d.replay_play(&play(0, 0, 4000, 1_000_000, None, false)).unwrap(), PlayOutcome::Queued, "pending {i}: the two pending ones of before are gone");
         }
@@ -1918,7 +2160,7 @@ mod tests {
     fn rp2_04c_a_send_that_moves_nothing_is_op_timeout_not_a_short_send() {
         // 1 MB/s: 32 bytes need 32 us, and 1 us carries not even one 8-byte word. The native layer answers that as `op_timeout` (UHD error 47, UR-3b): the same here, not lost, nothing landed.
         let (d, _g) = with(Some(FakeReplayConfig { link_bytes_per_s: 1_000_000, ..small() }), vec![]);
-        d.replay_open().unwrap();
+        d.replay_open(&both()).unwrap();
         d.replay_record(0, 0, 4096).unwrap();
         let error = d.replay_send(0, &ramp(8, 0), Duration::from_micros(1)).unwrap_err();
         assert!(!error.lost && error.message.contains("error 47"), "{error}");
@@ -1930,7 +2172,7 @@ mod tests {
     fn rp2_04b_a_send_past_its_timeout_is_short_by_whole_words() {
         // 1 MB/s: 4 096 bytes need 4.096 ms; with 1.004 ms the link carries 1 004 bytes: 125 whole words (1 000 bytes, 250 samples) and a part word that is not taken.
         let (d, _g) = with(Some(FakeReplayConfig { link_bytes_per_s: 1_000_000, ..small() }), vec![]);
-        d.replay_open().unwrap();
+        d.replay_open(&both()).unwrap();
         d.replay_record(0, 0, 4096).unwrap();
         let before = d.host().now();
         let taken = d.replay_send(0, &ramp(1024, 0), Duration::from_micros(1_004)).unwrap();
@@ -1987,8 +2229,7 @@ mod tests {
     fn rp2_09h_a_command_issued_at_the_end_of_a_chain_that_ends_at_its_underflow_is_not_chained() {
         // With no offset (`starve_early_ticks: Some(0)`) the UNDERFLOW is at the end itself. A timed command sent at that instant is not chained (nothing is running) and leaves a gap: the UNDERFLOW stays.
         let (d, _g) = with(Some(FakeReplayConfig { starve_early_ticks: Some(0), ..small() }), vec![]);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         let t = tick(&d);
         d.replay_play(&play(0, 0, 4000, 1000, None, false)).unwrap();
         advance_us(&d, 1_000);
@@ -2318,8 +2559,7 @@ mod tests {
         assert!(queued_dram >= 1);
         // A starvation at that same tick has nothing queued: the two are told apart by the queue, not by the tick.
         let (d, _g) = with(Some(FakeReplayConfig { starve_early_ticks: Some(500), ..small() }), vec![]);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         upload(&d, 0, 0, &ramp(1000, 1));
         d.replay_play(&play(0, 0, 4000, 100_000, None, false)).unwrap();
         let start2 = span(&plays(&d)[0]).1;
@@ -2456,7 +2696,7 @@ mod tests {
         assert!(d.replay_playing(0) && d.replay_playing(1), "both stream before the open");
         advance_us(&d, 1_000_000);
         assert!(d.replay_playing(0) && d.replay_playing(1), "and go on streaming: nothing else stops them");
-        d.replay_open().unwrap();
+        d.replay_open(&both()).unwrap();
         let s = tick(&d);
         advance_us(&d, 66_560);
         assert!(!d.replay_playing(0) && !d.replay_playing(1), "each stopped at its STOP tick plus 66 560 samples");
@@ -2467,9 +2707,6 @@ mod tests {
             vec![TxReport { code: TxCode::Underflow, tick: Some(cut), channel: 1 }, TxReport { code: TxCode::BurstAck, tick: Some(cut + 1), channel: 0 }],
             "port 0 (continuous) gives an EOB ACK, port 1 (a chain) an UNDERFLOW"
         );
-        for p in 0..2 {
-            d.replay_connect(&ReplayLink { port: p, slot: p, tx_channel: p }).unwrap();
-        }
         let at = tick(&d) + 50_000 * US;
         d.replay_play(&play(0, 0, 4000, 4000, Some(at), false)).unwrap();
         assert!(!time_ignored(&last_play(&d)), "port 0 is Fresh");
@@ -2543,8 +2780,7 @@ mod tests {
         let d = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, replay: Some(small()), faults: vec![FakeFault::Lost(Duration::from_millis(1))], ..FakeConfig::default() }));
         let _g = d.host().drive();
         d.set_time_now(0).unwrap();
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         d.replay_play(&play(0, 0, 4000, 1_000_000, None, false)).unwrap();
         advance_us(&d, 2_000);
         assert_eq!(drop_panics(d), None, "lost by fault");
@@ -2552,33 +2788,6 @@ mod tests {
         d.replay_play(&play(0, 0, 4000, 1_000_000, None, false)).unwrap();
         d.mark_lost();
         assert_eq!(drop_panics(d), None, "marked lost");
-    }
-
-    #[test]
-    fn rp2_11b_one_port_to_a_slot() {
-        let (d, _g) = dev(vec![]);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
-        let err = d.replay_connect(&ReplayLink { port: 1, slot: 0, tx_channel: 0 }).unwrap_err();
-        assert!(!err.lost && err.message.contains("already feeds Replay port 0"), "{err:?}");
-        let again = d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap_err();
-        assert!(!again.lost && again.message.contains("already connected"), "a port connects once: {again:?}");
-        assert_eq!(d.replay_log().iter().filter(|e| matches!(e, ReplayEvent::Connect { .. })).count(), 1, "a refused connect writes nothing");
-    }
-
-    #[test]
-    fn rp2_11c_a_tx_spec_change_is_refused_while_a_port_is_connected() {
-        let (d, _g) = ready(vec![]);
-        upload(&d, 0, 0, &ramp(1000, 4));
-        let err = d.set_subdev_spec(Dir::Tx, "B:0 A:0").unwrap_err();
-        assert!(!err.lost && err.message.contains("cannot change while a Replay port is connected"), "{err:?}");
-        d.replay_play(&play(0, 0, 4000, 1000, None, false)).unwrap();
-        d.set_subdev_spec(Dir::Rx, "A:0 B:0").unwrap();
-        // Before the first connect the spec is free; a new fake has its ports unconnected.
-        let (d, _g) = dev(vec![]);
-        d.replay_open().unwrap();
-        d.set_subdev_spec(Dir::Tx, "B:0 A:0").unwrap();
-        assert!(d.replay_play(&play(0, 0, 4000, 1000, None, false)).unwrap_err().message.contains("not connected"));
     }
 
     #[test]
@@ -2697,8 +2906,7 @@ mod tests {
         // The UNDERFLOW tick is 200 ticks before the end. A command sent exactly then does not chain, whether or not the report was read first: one UNDERFLOW, and the command streams from the end.
         for polled in [true, false] {
             let (d, _g) = with(Some(FakeReplayConfig { starve_early_ticks: Some(200), ..small() }), vec![]);
-            d.replay_open().unwrap();
-            d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+            d.replay_open(&[tx(0)]).unwrap();
             d.replay_play(&play(0, 0, 4000, 1000, None, false)).unwrap();
             advance_us(&d, 999);
             assert_eq!(tick(&d), 199_800);
@@ -3167,8 +3375,7 @@ mod tests {
         // only in the log. A fault is not cancelled by a successor, and a STOP that cuts before it cancels it (rp2_32b).
         let poll = |faults: Vec<FakeFault>, early: Option<i64>, second: bool| {
             let (d, _g) = with(Some(FakeReplayConfig { starve_early_ticks: early, ..small() }), faults);
-            d.replay_open().unwrap();
-            d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+            d.replay_open(&[tx(0)]).unwrap();
             set_rate(&d, 200e6);
             d.replay_play(&play(0, 0, 4000, 100_000, None, false)).unwrap();
             if second {
@@ -3195,7 +3402,7 @@ mod tests {
         let (d, _g) = with(Some(FakeReplayConfig { left_playing: vec![(0, LeftPlaying::Continuous), (1, LeftPlaying::Chain)], ..small() }), vec![]);
         d.host().advance_for_test(Duration::from_secs(3_600 * 24 * 365));
         assert!(d.replay_playing(0) && d.replay_playing(1));
-        d.replay_open().unwrap();
+        d.replay_open(&both()).unwrap();
         advance_us(&d, 66_561);
         let reports: Vec<_> = d.replay_poll().unwrap().reports.iter().map(|r| (r.code, r.channel)).collect();
         assert!(reports.contains(&(TxCode::BurstAck, 0)) && reports.contains(&(TxCode::Underflow, 1)));
@@ -3206,8 +3413,7 @@ mod tests {
     fn rp2_t_advance_terminates() {
         // The longest sequences, both ports, a fault and a port left playing, advanced over an enormous span: the events taken stay within the cap, and the cap is tight enough to see: `steps` passes, `steps - 1` does not.
         let (d, _g) = with(Some(FakeReplayConfig { left_playing: vec![(1, LeftPlaying::Chain)], ..small() }), vec![FakeFault::ReplayDramUnderflow(0, Duration::from_millis(2))]);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         set_rate(&d, 200e6);
         for k in 0..32 {
             d.replay_play(&play(0, 0, 4000, 1000 + 2 * k, if k == 3 { Some(5_000) } else { None }, k % 7 == 6)).unwrap();
@@ -3224,8 +3430,7 @@ mod tests {
     #[should_panic(expected = "the Replay timeline took")]
     fn rp2_t_advance_cap_panics() {
         let (d, _g) = with(Some(small()), vec![]);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         d.replay_play(&play(0, 0, 4000, 1000, None, false)).unwrap();
         let mut line = d.lock().replay.line.clone();
         line.advance_bounded(1_000_000_000_000, 1);
@@ -3284,8 +3489,7 @@ mod tests {
     fn rp2_t_30_a_stop_after_a_starvation_or_near_the_end() {
         // The command starved 100 000 ticks in (an early offset longer than the budget); a STOP then cuts it but adds no second UNDERFLOW (Neon M4).
         let (d, _g) = with(Some(FakeReplayConfig { starve_early_ticks: Some(100_000), ..small() }), vec![]);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         set_rate(&d, R200);
         d.replay_play(&play(0, 0, 4000, 200_000, None, false)).unwrap();
         goto(&d, 100_000);
@@ -3331,7 +3535,7 @@ mod tests {
         set_rate(&d, R1);
         d.replay_play(&play(0, 0, 4000, 1_000_000, None, false)).unwrap();
         goto(&d, 200_000);
-        d.replay_open().unwrap();
+        d.replay_open(&both()).unwrap();
         assert_eq!(span(&plays(&d)[0]).2, 200_000 + D * 200);
         let _ = d.take_replay_unconfirmed();
     }
@@ -3554,8 +3758,7 @@ mod tests {
         for (rate, depth) in [(5e6, 70_177), (200e6, 71_122), (1e6, 70_100)] {
             let ratio = (200e6 / rate) as i64;
             let (d, _g) = with(Some(FakeReplayConfig { stop_samples: depth, ..small() }), vec![]);
-            d.replay_open().unwrap();
-            d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+            d.replay_open(&[tx(0)]).unwrap();
             set_rate(&d, rate);
             // T10's shape: one long command, the STOP at 0: the UNDERFLOW `depth` samples on.
             d.replay_play(&play(0, 0, 4000, 1_000_000, None, false)).unwrap();
@@ -3564,8 +3767,7 @@ mod tests {
             assert_eq!(d.replay_poll().unwrap().reports, vec![TxReport { code: TxCode::Underflow, tick: Some(depth * ratio), channel: 0 }], "rate {rate}");
             // T11b's shape: the second command reaches the budget (cut at its own end for an even depth, one sample before it for the odd one); the third is purged.
             let (d, _g) = with(Some(FakeReplayConfig { stop_samples: depth, ..small() }), vec![]);
-            d.replay_open().unwrap();
-            d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+            d.replay_open(&[tx(0)]).unwrap();
             set_rate(&d, rate);
             let first = 20_000;
             d.replay_play(&play(0, 0, 4000, first, None, false)).unwrap();
@@ -3588,8 +3790,7 @@ mod tests {
         // 200 MS/s, depth 71 122: the second command has 68 000 samples ahead of it, fewer than the depth though more than 66 560: it is read, and cut at the rest of the budget (3 122); with the default depth it
         // would have been purged.
         let (d, _g) = with(Some(FakeReplayConfig { stop_samples: 71_122, ..small() }), vec![]);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         set_rate(&d, R200);
         d.replay_play(&play(0, 0, 4000, 68_000, None, false)).unwrap();
         d.replay_play(&play(0, 0, 4000, 10_000, None, false)).unwrap();
@@ -3599,8 +3800,7 @@ mod tests {
         // Admission counts the same unread commands: behind 68 000 samples the first 1 000-sample command is read (fewer than the depth ahead), the second has 69 000 ahead (still fewer), the third 70 000, and the
         // fourth 71 000; from the fifth on the commands wait unread: 32 of them fit, the 37th play is refused.
         let (d, _g) = with(Some(FakeReplayConfig { stop_samples: 71_122, ..small() }), vec![]);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         set_rate(&d, R200);
         d.replay_play(&play(0, 0, 4000, 68_000, None, false)).unwrap();
         let outcomes: Vec<bool> = (0..40).map(|_| d.replay_play(&play(0, 0, 4000, 1_000, None, false)).unwrap() == PlayOutcome::QueueFull).collect();
@@ -3723,8 +3923,7 @@ mod tests {
         // `at` is 50 000 ticks (250 us) ahead of the issue: on time with no delay, late when the command takes 100 000 ticks to reach the radio.
         for (delay, late) in [(0, false), (100_000, true)] {
             let (d, _g) = with(Some(FakeReplayConfig { issue_delay_ticks: delay, ..small() }), vec![]);
-            d.replay_open().unwrap();
-            d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+            d.replay_open(&[tx(0)]).unwrap();
             let at = tick(&d) + 50_000;
             d.replay_play(&play(0, 0, 4000, 1000, Some(at), true)).unwrap();
             goto(&d, at + 10_000_000);
@@ -3736,8 +3935,7 @@ mod tests {
     fn at_200_with(faults: Vec<FakeFault>) -> (Arc<FakeDevice>, Driver, i64) {
         let packet = FakeReplayConfig::default().packet_samples as i64;
         let (d, g) = with(Some(FakeReplayConfig { stop_samples: packet, ..small() }), faults);
-        d.replay_open().unwrap();
-        d.replay_connect(&ReplayLink { port: 0, slot: 0, tx_channel: 0 }).unwrap();
+        d.replay_open(&[tx(0)]).unwrap();
         set_rate(&d, 200e6);
         (d, g, packet)
     }

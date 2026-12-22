@@ -418,6 +418,10 @@ pub const DELIVERY_ALLOWANCE_NS: i64 = 3_000_000;
 /// The receive packet of the bench X300 at MTU 9000, in samples: UHD's `max_num_samps`, which the UHD Module reads from its streamer and the MockRadio plays (RM-17, MR-3, UR-17).
 pub const RX_PACKET_SAMPLES: u64 = 1_996;
 
+/// The packet of the receive Replay's path, in samples: the radio's output is a multiple of a DRAM word (owner 2026-12-21, RX-0's `RXFACTS`), not the host path's [`RX_PACKET_SAMPLES`] (RM-40). The longest
+/// the profile declares: the MockRadio's `w_r` waits for it, and the UHD Module refuses a device whose packet is longer.
+pub const RX_REPLAY_PACKET_SAMPLES: u64 = 2_032;
+
 /// The longest receive wait, in nanoseconds (UR-17): the cap of [`rx_wait_ticks`] and the idle wait of a receive owner with no stream.
 pub const RX_WAIT_MAX_NS: i64 = 100_000_000;
 

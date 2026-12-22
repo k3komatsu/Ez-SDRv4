@@ -4,7 +4,7 @@ use std::time::Duration as Wall;
 
 use super::super::core::Core;
 use crate::device::{DeviceError, Iq};
-use crate::replay::{PlayOutcome, Played, ReplayInfo, ReplayLink, ReplayPlay, ReplayPoll};
+use crate::replay::{PlayOutcome, Played, ReplayInfo, ReplayPlay, ReplayPoll, ReplayRecv, ReplayRole};
 
 /// The calls of one device's Replay block (R3.1: a stream lives on one device). A port in these calls is the stream's port, the layout's transmit channel (`Core::tx_place`); the call makes it the device's own
 /// port, and a `ReplayPoll`'s `channel` is the device's own (the block router maps it back, `block::drain`).
@@ -45,14 +45,9 @@ impl<'a> ReplayCall<'a> {
         self.run(|bundle, device| bundle.time_now_of(device))
     }
 
-    pub fn open(&self) -> Result<ReplayInfo, DeviceError> {
-        self.run(|bundle, device| bundle.replay_open_of(device))
-    }
-
-    /// `link` names the stream's port, which is its transmit channel too (the slot is the layout's).
-    pub fn connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
-        let local = ReplayLink { port: self.local(link.port), tx_channel: self.local(link.tx_channel), ..*link };
-        self.run(|bundle, device| bundle.replay_connect_of(device, &local))
+    /// `roles` are the device's own (`Core::replay_roles`).
+    pub fn open(&self, roles: &[ReplayRole]) -> Result<ReplayInfo, DeviceError> {
+        self.run(|bundle, device| bundle.replay_open_of(device, roles))
     }
 
     pub fn record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
@@ -97,6 +92,29 @@ impl<'a> ReplayCall<'a> {
     /// A STOP of the device's own port `local`, which the layout may have no channel for (the open's and a rollback's STOP of every port of the block).
     pub fn stop_local(&self, local: usize) -> Result<(), DeviceError> {
         self.run(|bundle, device| bundle.replay_stop_of(device, local))
+    }
+
+    // The arm's sweep (UR-13d) reaches every used port, a receive port too, which the layout's transmit channels do not name: the `_local` calls take the device's own port.
+
+    pub fn record_local(&self, local: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
+        self.run(|bundle, device| bundle.replay_record_of(device, local, offset_bytes, bytes))
+    }
+
+    pub fn restart_local(&self, local: usize) -> Result<(), DeviceError> {
+        self.run(|bundle, device| bundle.replay_record_restart_of(device, local))
+    }
+
+    pub fn fullness_local(&self, local: usize) -> Result<u64, DeviceError> {
+        self.run(|bundle, device| bundle.replay_fullness_of(device, local))
+    }
+
+    pub fn recv_local(&self, local: usize, buf: &mut [Iq], timeout: Wall) -> Result<ReplayRecv, DeviceError> {
+        self.run(|bundle, device| bundle.replay_recv_of(device, local, buf, timeout))
+    }
+
+    /// An untimed STOP of receive port `local`'s radio, or with `None` of every receive port of every radio.
+    pub fn rx_stop(&self, local: Option<usize>) -> Result<(), DeviceError> {
+        self.run(|bundle, device| bundle.replay_rx_stop_of(device, local))
     }
 
     pub fn poll(&self) -> Result<ReplayPoll, DeviceError> {

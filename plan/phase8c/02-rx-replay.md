@@ -431,6 +431,13 @@ RX-1 を先に置くのは，Mock だけが `samples` を受ける間（Mock が
   - RX-5：Python の `samples`，既定の timeout（Q4），`connected` の envelope（v2-5）．
   - 段の失敗で cut より短く止まった録音の `[next, c)` は，`RX_UNREAD` にも overflow にも出さない（`rx_replay.rs` の `shortcut:`）．
 
+**RX-3 の着地**（記録 [reviews/rx3-dispositions.md](reviews/rx3-dispositions.md)，brief [reviews/rx3-brief.md](reviews/rx3-brief.md)）．実機では何も流していない．
+
+- 本文から変えた点：back edge は，同じ slot の送信の役が輪を作るときの Replay への辺だけ（輪のまま組むと UHD が拒む）．native の open は「block を取る」「役の表どおりに組んで一度だけ commit」の二段で，役の検査は Rust に一つ．読み出しの命令は専用の関数を作らず今の `replay_play`．
+- 送信だけの Replay radio も arm で掃除をするので，arm が約 0.12 s 長い（見積もり）．
+- RX-4 の bench で確かめる（どれも INFERRED）：実際の配線と back edge（D＞1，slot B．`hw_8c_replay_roles`，`hw_8c_replay_rx_roundtrip`），組んだ後の受信 rate の変更，commit の前の radio の STOP，別の thread からの `recv` と STOP の同時，録り中の process の kill の後の掃除の回数，radio があふれるまでの入口の深さ，block へ直に出す `replay_play` の読み出し．
+- RX-4 の code に送ったもの：`start` が受信 Replay radio でも host の受信 owner を作る（今は UR-5 の拒否で届かない）；record の code は，続く送信の報告の読みが失敗すると失う；host の受信が overrun の再開の途中のときの全 radio の STOP；`no_replay()` の文と分け前の越境の検査（受信だけの radio）．
+
 ### 14.2 操作の列（期待つき．brief に載せる）
 
 | # | 列 | 期待 |
@@ -521,3 +528,4 @@ Q1〜Q6，v2 の N1〜N8（表の v2-1〜v2-8），再確認-A・B は決まっ�
 | Q-C 読み出しの値と届け方（RX-2 の plan review，Astra M1：今の §6.5 の刻みでは Mock の block が実機より 0.6〜9.9 ms 早い） | **10 GbE：`U_r` 400 MB/s，`C_r` 5 ms，chunk 1 MiB／port．1 GbE：80 MB/s，15 ms，256 KiB（INFERRED）**．Module の chunk の刻みから `C_r` を外し，chunk の大きさで `C_r` と `U_r` を満たす（§6.5）．RX-0 の bench（R3a の chunk ごとの時間）で Mock はどの block も実機より 2 ms 以上遅く，合計は 42 回すべて宣言以下．R3b（実物の Sink）の後に採り直す仮の値．退けた：§6.5 のまま，800 MB/s・4 MiB・12 ms（余裕 0.04 %，KL-5），500〜600 MB/s，4 MiB・15 ms | 2026-12-21 |
 | RX-2 同じ時刻の Stop と溢れ（A′） | **今の code の順を規則にする**：上限か Stop Action による f での cut は同じ f の fault より先，`Provider::stop` は受けた順（RM-25）．効くのは Mock が注入する fault だけで，UHD は stream ごとに自分の overflow を出す．退けた案：RM-25 の元の文どおり fault を先に（寿命の順の code をもう一度開き，host と Replay の Mock が分かれる） | 2026-12-21 |
 | RX-2 fault の処理の後に届いた Stop | **処理が済んだ fault は変えない**．A′ は fault を処理する時点までに届いた Stop Action に限る（同じ時刻に round が何度も回る Session のため）．退けた案：後から届いた Stop に合わせて付け直す（済んだ記録が変わる） | 2026-12-22 |
+| RX-3 掃除の繰り返しの上限（§6.1，§8.4） | **8 回，かつ全体で 1 s**．超えたら arm を refuse（その port は開き直すまで使えない）．RX-0 の bench の掃除の行 505 件はどれも 2 回以下．録り中の process の kill の後の回数は RX-4 の bench で測る | 2026-12-22 |

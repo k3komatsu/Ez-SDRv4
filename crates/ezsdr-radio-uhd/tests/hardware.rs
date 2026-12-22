@@ -4544,9 +4544,18 @@ fn hw_8c_replay_open_stop() {
 
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
-fn hw_8c_replay_connect() {
-    let device = ezsdr_radio_uhd::UhdDevice::open(&args()).expect("the USRP opens");
-    replay_smoke::smoke_connect(&device, 1e6, &|| device.replay_routes().map_err(|e| e.to_string())).expect("each port reaches its slot's radio, the refusals, and the shared-graph calls");
+fn hw_8c_replay_roles() {
+    for roles in replay_smoke::role_tables() {
+        let device = ezsdr_radio_uhd::UhdDevice::open(&args()).expect("the USRP opens");
+        replay_smoke::smoke_roles(&device, &roles, 1e6, &|| device.replay_routes().map_err(|e| e.to_string())).expect("each port reaches its radio, the refusals, and the shared-graph calls");
+    }
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_replay_rx_roundtrip() {
+    let open = || Arc::new(ezsdr_radio_uhd::UhdDevice::open(&args()).expect("the USRP opens"));
+    replay_smoke::smoke_rx_roundtrip(&open, &|device| device.replay_routes().map_err(|e| e.to_string())).expect("four packets recorded and read out at each decimation, and again after a STOP");
 }
 
 #[test]
@@ -4558,7 +4567,7 @@ fn hw_8c_replay_free() {
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_8c_replay_info_matches_the_vocabulary() {
-    let info = usrp().replay_open().expect("the block opens");
+    let info = usrp().replay_open(&replay_smoke::ONE_TX).expect("the block opens");
     replay_smoke::vocabulary_matches(&info).expect("the registers give the Vocabulary's plan");
 }
 

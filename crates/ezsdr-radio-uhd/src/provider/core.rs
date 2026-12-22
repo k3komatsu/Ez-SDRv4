@@ -26,6 +26,8 @@ use crate::device::{Device, DeviceError, Dir, Settings, decimation};
 use crate::device::{Iq, TxCode, TxReport};
 use crate::host::{ClockGuard, ClockMutex};
 use crate::profile::{DELIVERY_ALLOWANCE_NS, DEVICE_LEAD_NS};
+use crate::replay::ReplayRole;
+use ezsdr_radio::x3xx::Slot;
 
 mod records;
 pub(crate) use records::{Records, applied_key, async_key, burst_key, rejected_key, timing_key, timing_stat};
@@ -1130,9 +1132,32 @@ impl Core {
         (on, tx[..port.min(tx.len())].iter().filter(|channel| device(channel) == on).count())
     }
 
-    /// The transmit channels (layout positions) of device `device`, in order: its Replay ports 0, 1, ...
+    /// The roles of device `device`'s Replay ports (UR-3b): its Replay transmit channels first, then its Replay receive channels, each in its own slot (and front end).
+    pub fn replay_roles(&self, device: usize) -> Vec<ReplayRole> {
+        let element = |channel: &ezsdr_radio::channels::Channel| channel.element.expect("RM-40: a Replay channel has a slot");
+        let slot = |element: ezsdr_radio::channels::Element| usize::from(element.slot == Slot::B);
+        let tx = self.tx_ports_of(device).into_iter().enumerate().map(|(local, port)| ReplayRole::Tx { slot: slot(element(&self.description.tx[port])), tx_channel: local });
+        let rx = self.rx_ports_of(device).into_iter().enumerate().map(|(local, port)| {
+            let element = element(&self.description.rx[port]);
+            ReplayRole::Rx { slot: slot(element), frontend: element.frontend as usize, rx_channel: local }
+        });
+        tx.chain(rx).collect()
+    }
+
+    /// The Replay transmit channels (layout positions) of device `device`, in order: its Replay ports 0, 1, ... None without transmit Replay.
     pub fn tx_ports_of(&self, device: usize) -> Vec<usize> {
+        if self.description.replay.is_none() {
+            return Vec::new();
+        }
         (0..self.description.tx.len()).filter(|port| self.tx_place(*port).0 == device).collect()
+    }
+
+    /// The Replay receive channels (layout positions) of device `device`, in order: its Replay ports after the transmit ones. None without receive Replay.
+    pub fn rx_ports_of(&self, device: usize) -> Vec<usize> {
+        if self.description.rx_replay.is_none() {
+            return Vec::new();
+        }
+        (0..self.description.rx.len()).filter(|&port| self.description.rx[port].element.map_or(0, |element| element.timekeeper as usize) == device).collect()
     }
 
     pub fn is_lost(&self) -> bool {

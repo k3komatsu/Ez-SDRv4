@@ -59,7 +59,7 @@ Full list: Vision §65 (42 invariants). Core rules that shape every type:
 
 ## 4. Order of work
 
-Vision §67: Phases 1–7 -> Phase 8 (Mock <-> X310 parity, accepted) -> 8b (multi-device, in progress/bench) -> 8c (RFNoC Replay, accepted) -> receive Replay (RX-3 to RX-5) -> Radio/UHD generality audit -> Phase 10 (Processor/Reactor, accepted) -> full rule verification & freeze review -> **v4.0 Kernel freeze** -> Phase 11+ (Packet/PDU + TUN/TAP, WASM, GPU).
+Vision §67: Phases 1–7 -> Phase 8 (Mock <-> X310 parity, accepted) -> 8b (multi-device, in progress/bench) -> 8c (RFNoC Replay, accepted) -> receive Replay (RX-4, RX-5) -> Radio/UHD generality audit -> Phase 10 (Processor/Reactor, accepted) -> full rule verification & freeze review -> **v4.0 Kernel freeze** -> Phase 11+ (Packet/PDU + TUN/TAP, WASM, GPU).
 
 - Most tests run without hardware (§61); parity tests fail if Mock is looser than measured hardware (§59).
 - Logical boundaries matter, not crate count (§60).

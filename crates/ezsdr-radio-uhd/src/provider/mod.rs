@@ -779,13 +779,14 @@ impl Provider for UhdRadio {
         // link; a receive stream with no link has no stream. The rates the device reports
         // are the profile's, compared after each direction's first streamer opened
         // (design 33 D5).
-        // A Replay radio's graph changes precede every streamer (UR-13): its arm opens the block and connects the ports first, and opens no transmit streamer.
-        let replay = core.description.replay.is_some() && prepared.tx.iter().any(|stream| !stream.channels.is_empty());
-        if replay {
+        // A Replay radio's graph changes precede every streamer (UR-13): its arm opens the block and connects the ports first, and opens no streamer of a Replay direction.
+        let tx_replay = core.description.replay.is_some() && prepared.tx.iter().any(|stream| !stream.channels.is_empty());
+        let rx_replay = core.description.rx_replay.is_some() && prepared.rx.iter().any(|stream| !stream.channels.is_empty());
+        if tx_replay || rx_replay {
             replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;
         }
         for stream in &mut prepared.rx {
-            if stream.channels.is_empty() || !core.linked(stream.k) {
+            if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {
                 continue;
             }
             // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.
@@ -795,7 +796,7 @@ impl Provider for UhdRadio {
             if stream.channels.is_empty() {
                 continue;
             }
-            if !replay {
+            if !tx_replay {
                 core.open_streamer(Dir::Tx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;
             }
             // RM-21: the open keeps the connect values the device was configured with, generation 0.
@@ -997,7 +998,8 @@ impl Provider for UhdRadio {
             self.device.close_streams();
         }
         // R3.7: a Replay port whose stop was not confirmed (or an owner still inside a call) leaves the device kept, not freed: its reclaim STOPs and drains the ports before it frees the handle.
-        if core.description.replay.is_some() && !core.is_lost() && (!self.detached.is_empty() || core.replay_blocks().any(|block| lock(block).unconfirmed())) {
+        if (core.description.replay.is_some() || core.description.rx_replay.is_some()) && !core.is_lost() && (!self.detached.is_empty() || core.replay_blocks().any(|block| lock(block).unconfirmed()))
+        {
             self.device.mark_lost();
         }
         self.write_sections(&core);

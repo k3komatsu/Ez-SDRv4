@@ -14,9 +14,9 @@ use ezsdr_kernel::module_api::Fidelity;
 use crate::host::{ClockMode, HostClock};
 #[path = "fake_replay.rs"]
 pub(crate) mod fake_replay;
-use crate::replay::{PlayOutcome, ReplayInfo, ReplayLink, ReplayPlay, ReplayPoll};
+use crate::replay::{PlayOutcome, ReplayInfo, ReplayPlay, ReplayPoll, ReplayRecv, ReplayRole};
 use fake_replay::ReplayState;
-pub use fake_replay::{FakeReplayConfig, LeftPlaying};
+pub use fake_replay::{FakeReplayConfig, LeftPlaying, LeftRecording};
 
 /// One complex `sc16` sample, UHD's `std::complex<int16_t>` (UR-2, UR-3): the host format of every stream is `sc16`, so no conversion runs between the host buffer and the wire.
 pub type Iq = [i16; 2];
@@ -274,12 +274,21 @@ pub trait Device: Send + Sync {
     /// Frees every streamer of both directions (UR-2, UR-16); called only when no thread
     /// holds one.
     fn close_streams(&self);
-    /// UR-2b: opens the Replay block of this device, reads its registers and STOPs every port, in port order, before it returns. The default refuses: a device without a Replay block.
-    fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
+    /// UR-2b: opens the Replay block of this device, wires each port for `roles` (`roles[p]` is port `p`, the rest unused), and STOPs every port, in port order, before it returns.
+    /// A second open takes the same roles. The default refuses: a device without a Replay block.
+    fn replay_open(&self, _roles: &[ReplayRole]) -> Result<ReplayInfo, DeviceError> {
         Err(no_replay())
     }
-    /// UR-2b: connects a Replay port to a transmit front end.
-    fn replay_connect(&self, _link: &ReplayLink) -> Result<(), DeviceError> {
+    /// UR-2b: the radio of receive port `port` records `radio_samples` samples (counted before decimation) from device tick `at`.
+    fn replay_rx_start(&self, _port: usize, _radio_samples: u64, _at: i64) -> Result<(), DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: one packet of receive port `port`'s readout, waiting at most `timeout`.
+    fn replay_recv(&self, _port: usize, _buf: &mut [Iq], _timeout: Duration) -> Result<ReplayRecv, DeviceError> {
+        Err(no_replay())
+    }
+    /// UR-2b: an untimed STOP of the radio of receive port `port`, or with `None` of every receive port of every radio.
+    fn replay_rx_stop(&self, _port: Option<usize>) -> Result<(), DeviceError> {
         Err(no_replay())
     }
     /// UR-2b: points the port's upload at `bytes` from `offset_bytes` and restarts its count.
@@ -306,7 +315,7 @@ pub trait Device: Send + Sync {
     fn replay_stop(&self, _port: usize) -> Result<(), DeviceError> {
         Err(no_replay())
     }
-    /// UR-2b: drains the block's report queue, without waiting.
+    /// UR-2b: drains the block's two report queues, play and record, without waiting.
     fn replay_poll(&self) -> Result<ReplayPoll, DeviceError> {
         Err(no_replay())
     }
@@ -403,7 +412,7 @@ pub enum FakeFault {
     DropAckOfSend(usize),
     /// Every call fails with `lost: true`.
     Lost(Duration),
-    /// The `nth` (0-based) call of the named `Device` method — `"apply"`, `"rates"`, `"ref_locked"`, `"rx_open"`, `"rx_start"`, `"tx_open"`, `"time_now"`, `"time_last_pps"`, `"set_time_next_pps"` or a Replay method (`"replay_open"`, `"replay_connect"`, `"replay_record"`, `"replay_send"`, `"replay_fullness"`, `"replay_record_restart"`, `"replay_play"`, `"replay_stop"`, `"replay_poll"`) — fails with
+    /// The `nth` (0-based) call of the named `Device` method — `"apply"`, `"rates"`, `"ref_locked"`, `"rx_open"`, `"rx_start"`, `"tx_open"`, `"time_now"`, `"time_last_pps"`, `"set_time_next_pps"` or a Replay method (`"replay_open"`, `"replay_rx_start"`, `"replay_recv"`, `"replay_rx_stop"`, `"replay_record"`, `"replay_send"`, `"replay_fullness"`, `"replay_record_restart"`, `"replay_play"`, `"replay_stop"`, `"replay_poll"`) — fails with
     /// `lost: true`, and so does every later call that checks for a lost device: the link is gone from that call on (UR-29).
     LostOnCall(&'static str, usize),
     /// `tx_async` fails from this instant on, with this `lost` (UR-28).
@@ -498,6 +507,20 @@ pub enum FakeFault {
     ReplayDramUnderflow(usize, Duration),
     /// As `ReplayDramUnderflow`, for the port's `n`th (0-based) command without an EOB: the commands the arm's zero plays and an EOB close made do not count.
     ReplayDramUnderflowNth(usize, usize, Duration),
+    /// The radio recording into this port overruns at output sample `m` of its command: it stops there with one record report (once).
+    ReplayRecordOverrun(usize, u64),
+    /// An untimed STOP of the radio `(slot, front end)` does nothing.
+    ReplayRadioStopIgnored(usize, usize),
+    /// The `n`th (0-based) `replay_recv` of the device loses the packet it would have returned and answers `Sequence`.
+    ReplayRecvSequence(usize),
+    /// The `n`th (0-based) `replay_recv` answers `Timeout` after its wait, whatever has arrived.
+    ReplayRecvTimeout(usize),
+    /// The `n`th (0-based) `replay_recv`'s packet, if it carries a time, carries one tick more.
+    ReplayRecvWrongTime(usize),
+    /// The `n`th (0-based) `replay_recv` finds the device lost.
+    ReplayRecvLost(usize),
+    /// Every `replay_rx_start` above decimation 1 decimates by half as much as the channel's rate says.
+    ReplayHalfDecimation,
 }
 
 /// How [`FakeDevice`] behaves (UR-33).
@@ -711,6 +734,20 @@ fn retire_tx(st: &mut Fake, stream: usize) {
         stale_tx_header(st, &old.channels);
         if let Some(drain) = old.radio.drain {
             st.tx_drains.insert(stream, drain);
+        }
+    }
+}
+
+/// An untimed STOP of one receive stream: what the radio already produced is still delivered, a start that has not begun is cancelled.
+fn stop_streamer(streamer: &mut RxStreamer, now: i64) {
+    streamer.restart = false;
+    streamer.survivor = false;
+    streamer.then = None;
+    match streamer.next {
+        Some(next) if next < now => streamer.end = Some(streamer.end.map_or(now, |end| end.min(now))),
+        _ => {
+            streamer.next = None;
+            streamer.end = None;
         }
     }
 }
@@ -1133,6 +1170,8 @@ struct Fake {
     /// Each direction's channels some streamer has been opened on (UR-33's `rates`
     /// pre-chain path and the duplicate-open refusal).
     opened: [std::collections::BTreeSet<usize>; 2],
+    /// Each direction's channels some streamer was ever opened on: unlike `opened` never cleared (UR-3b).
+    hosted: [std::collections::BTreeSet<usize>; 2],
     /// Each chain's DSP state, by direction and front end (UR-33).
     dsp: BTreeMap<(usize, (usize, u32)), Dsp>,
     rx: BTreeMap<usize, RxStreamer>,
@@ -1312,6 +1351,7 @@ impl FakeDevice {
                 spec,
                 settings,
                 opened: [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()],
+                hosted: Default::default(),
                 dsp: BTreeMap::new(),
                 rx: BTreeMap::new(),
                 orphans: BTreeMap::new(),
@@ -1332,12 +1372,7 @@ impl FakeDevice {
                 named_calls: BTreeMap::new(),
                 gone: false,
                 aborted: None,
-                replay: ReplayState::new(
-                    config.replay.as_ref(),
-                    config.faults.contains(&FakeFault::DropBurstAck),
-                    config.faults.iter().filter_map(|f| if let FakeFault::ReplayDropAckOfPlay(n) = f { Some(*n) } else { None }).collect(),
-                    config.master_clock_rate,
-                ),
+                replay: ReplayState::new(config.replay.as_ref(), &config.faults, config.master_clock_rate),
             }),
             config,
             host,
@@ -1634,6 +1669,8 @@ impl FakeDevice {
             // The count jumps at the edge: the Replay line runs to the old count there, then moves with the new one (as `set_time_now` does).
             st.replay.line.advance(old_edge);
             st.replay.line.rebase(delta, ticks);
+            self.rp_advance_rx(st, old_edge);
+            st.replay.rx_rebase(delta, ticks);
             st.offset = offset;
             st.pps_arm = None;
         }
@@ -1847,9 +1884,7 @@ impl Device for FakeDevice {
         self.lost(&st)?;
         st.calls.push(format!("set_subdev_spec {} {markup}", dir.name()));
         let spec = self.parse_spec(dir, markup)?;
-        if dir == Dir::Tx {
-            crate::replay::check_spec_free(st.replay.links.iter().any(Option::is_some))?;
-        }
+        crate::replay::check_spec_free(st.replay.roles.iter().flatten().any(|r| *r != ReplayRole::Unused))?;
         // UHD rebuilds the direction's channel map: its open streamers are disconnected with
         // it (`_set_subdev_spec`'s "Disconnect and clear existing chains",
         // `multi_usrp_rfnoc.cpp:2822-2834`; the other direction's stay). No thread holds one
@@ -1921,12 +1956,14 @@ impl Device for FakeDevice {
         self.fold_at(&mut st, at)?;
         let old_now = self.count_at(&st, at).unwrap_or(i64::MAX);
         st.replay.line.advance(old_now);
+        self.rp_advance_rx(&mut st, old_now);
         st.pps_arm = None;
         st.zero = at;
         st.offset = ticks;
         let new_now = self.count_at(&st, at).unwrap_or(i64::MAX);
         if let (true, Some(delta)) = (old_now != i64::MAX && new_now != i64::MAX, new_now.checked_sub(old_now)) {
             st.replay.line.rebase(delta, new_now);
+            st.replay.rx_rebase(delta, new_now);
         }
         for streamer in st.tx.values_mut() {
             streamer.radio.reset_clock();
@@ -2160,6 +2197,7 @@ impl Device for FakeDevice {
         let mut st = self.lock();
         self.lost_at(&mut st, "rx_open")?;
         st.calls.push(format!("rx_open {stream} {channels:?}"));
+        crate::replay::check_host_channels(st.replay.roles.as_deref().unwrap_or_default(), Dir::Rx, channels)?;
         // UHD reads an empty channel list as channel 0 (`sanitize_stream_args`, UR-33), and
         // `UhdDevice` sends it as channel 0: the streamer the fake opens is the device's.
         let channels: &[usize] = if channels.is_empty() { &[0] } else { channels };
@@ -2198,6 +2236,7 @@ impl Device for FakeDevice {
         }
         st.rx.insert(stream, streamer);
         st.opened[Dir::Rx as usize].extend(channels.iter().copied());
+        st.hosted[Dir::Rx as usize].extend(channels.iter().copied());
         Ok(())
     }
 
@@ -2238,15 +2277,7 @@ impl Device for FakeDevice {
                 return Ok(());
             }
         }
-        streamer.survivor = false;
-        streamer.then = None;
-        match streamer.next {
-            Some(next) if next < now => streamer.end = Some(streamer.end.map_or(now, |end| end.min(now))),
-            _ => {
-                streamer.next = None;
-                streamer.end = None;
-            }
-        }
+        stop_streamer(streamer, now);
         Ok(())
     }
 
@@ -2471,6 +2502,7 @@ impl Device for FakeDevice {
         let mut st = self.lock();
         self.lost_at(&mut st, "tx_open")?;
         st.calls.push(format!("tx_open {stream} {channels:?}"));
+        crate::replay::check_host_channels(st.replay.roles.as_deref().unwrap_or_default(), Dir::Tx, channels)?;
         let nth = st.tx_opens;
         st.tx_opens += 1;
         // As on the receive side: an empty channel list is channel 0 (UR-33).
@@ -2502,6 +2534,7 @@ impl Device for FakeDevice {
         streamer.radio.drain = st.tx_drains.remove(&stream);
         st.tx.insert(stream, streamer);
         st.opened[Dir::Tx as usize].extend(channels.iter().copied());
+        st.hosted[Dir::Tx as usize].extend(channels.iter().copied());
         Ok(())
     }
 
@@ -2792,11 +2825,19 @@ impl Device for FakeDevice {
         Ok(())
     }
 
-    fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
-        self.rp_open()
+    fn replay_open(&self, roles: &[ReplayRole]) -> Result<ReplayInfo, DeviceError> {
+        self.rp_open(roles)
     }
-    fn replay_connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
-        self.rp_connect(link)
+    fn replay_rx_start(&self, port: usize, radio_samples: u64, at: i64) -> Result<(), DeviceError> {
+        self.rp_rx_start(port, radio_samples, at)
+    }
+
+    fn replay_recv(&self, port: usize, buf: &mut [Iq], timeout: Duration) -> Result<ReplayRecv, DeviceError> {
+        self.rp_recv(port, buf, timeout)
+    }
+
+    fn replay_rx_stop(&self, port: Option<usize>) -> Result<(), DeviceError> {
+        self.rp_rx_stop(port)
     }
     fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
         self.rp_record(port, offset_bytes, bytes)
@@ -5554,14 +5595,15 @@ mod tests {
     }
 
     #[test]
-    fn rp2_16_the_nine_replay_defaults_refuse_without_a_loss() {
-        // UR-2b: a device with no Replay block, `UhdDevice` until it has one included, refuses all nine calls and is not lost.
+    fn rp2_16_the_replay_defaults_refuse_without_a_loss() {
+        // UR-2b: a device with no Replay block, `UhdDevice` until it has one included, refuses every Replay call and is not lost.
         let device = Minimal;
-        let link = ReplayLink { port: 0, slot: 0, tx_channel: 0 };
         let play = ReplayPlay { port: 0, offset_bytes: 0, buffer_bytes: 8, num_samps: 2, at: None, eob: true };
         let answers = [
-            ("replay_open", device.replay_open().err()),
-            ("replay_connect", device.replay_connect(&link).err()),
+            ("replay_open", device.replay_open(&[]).err()),
+            ("replay_rx_start", device.replay_rx_start(0, 2, 0).err()),
+            ("replay_recv", device.replay_recv(0, &mut [], Duration::ZERO).err()),
+            ("replay_rx_stop", device.replay_rx_stop(None).err()),
             ("replay_record", device.replay_record(0, 0, 8).err()),
             ("replay_send", device.replay_send(0, &[], Duration::ZERO).err()),
             ("replay_fullness", device.replay_fullness(0).err()),

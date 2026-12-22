@@ -5705,8 +5705,8 @@
   "id": "P461",
   "name": "`arm` opens a receive stream whose port has no link (UR-13, RM-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "if stream.channels.is_empty() || !core.linked(stream.k) {",
-  "new": "            if stream.channels.is_empty() {",
+  "old": "if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {",
+  "new": "if rx_replay || stream.channels.is_empty() {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_13_a_linkless_receive_stream_has_no_streamer"
@@ -40247,8 +40247,8 @@
   "id": "N74S2-UHD-LINKED-ARM",
   "name": "#74 S2: arm opens no streamer for a stream linked only on its sc16 view",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "if stream.channels.is_empty() || !core.linked(stream.k) {",
-  "new": "if stream.channels.is_empty() || core.links(stream.k).is_empty() {",
+  "old": "if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {",
+  "new": "if rx_replay || stream.channels.is_empty() || core.links(stream.k).is_empty() {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_after_a_stop_on_the_uhd_module"
@@ -47653,8 +47653,8 @@
   "id": "RP2A-23",
   "name": "8c-2a: `ReplayOpFailed` is ignored",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "self.config.faults.contains(&FakeFault::ReplayOpFailed(nth))",
-  "new": "false",
+  "old": "self.config.faults.contains(&FakeFault::ReplayOpFailed(nth)) || st.replay.line.unread",
+  "new": "false || st.replay.line.unread",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_07"
@@ -47730,21 +47730,10 @@
   "filter": "rp2_15"
  },
  {
-  "id": "RP2A-31",
-  "name": "8c-2a: connect accepts a slot that is not the channel's (one rule, both devices: the Fake's rp2_11 and the native device's rp2_u24 fail)",
-  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
-  "old": "if slot != link.slot {",
-  "new": "if false {",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "rp2_",
-  "features": ["uhd"]
- },
- {
   "id": "RP2A-32",
   "name": "8c-2a: the chain's rate is read at connect, not at play",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "let rate = st.settings[1].get(link.tx_channel).map_or(1e6, |c| c.rate);",
+  "old": "let rate = st.settings[1].get(tx_channel).map_or(1e6, |c| c.rate);",
   "new": "let rate = 1e6;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -47754,8 +47743,8 @@
   "id": "RP2A-33",
   "name": "8c-2a: fullness is not short when the fault says so",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "return Ok(rec.landed - u64::from(info.word_bytes));",
-  "new": "return Ok(rec.landed);",
+  "old": "return Ok(landed - u64::from(info.word_bytes));",
+  "new": "return Ok(landed);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_04"
@@ -47763,9 +47752,9 @@
  {
   "id": "RP2A-34",
   "name": "8c-2a: a record restart keeps the count",
-  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "rec.landed = 0;",
-  "new": "rec.landed = rec.landed;",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.ports[port].landed = 0;",
+  "new": "",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_04"
@@ -47784,7 +47773,7 @@
   "id": "RP2A-38",
   "name": "8c-2a: an upload lost half way lands nothing",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "Self::rp_land(&mut st, port, cursor, &samples[..half]);",
+  "old": "Self::rp_land(&mut st, port, &samples[..half]);",
   "new": "let _ = half;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -47834,8 +47823,8 @@
   "id": "RP2A-45",
   "name": "8c-2a: open's STOP is a log line, not the stop path",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "st.replay.line.stop(port, now, ratio); } st.replay.opened = true;",
-  "new": "st.replay.line.log.push(ReplayEvent::Stop { port, tick: now }); } st.replay.opened = true;",
+  "old": "st.replay.line.stop(port, now, ratio); st.replay.rx.stop_readout(port); }",
+  "new": "st.replay.line.log.push(ReplayEvent::Stop { port, tick: now }); st.replay.rx.stop_readout(port); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_"
@@ -47878,7 +47867,7 @@
   "new": "fn replay_poll(&self) -> Result<ReplayPoll, DeviceError> {\n        Ok(ReplayPoll::from_drained(Vec::new()))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_16_the_nine"
+  "filter": "rp2_16_the_replay"
  },
  {
   "id": "RP2A-50",
@@ -47888,14 +47877,14 @@
   "new": "DeviceError { lost: true, message: \"the device's FPGA image has no Replay block (selector tx_replay)\".to_owned(), device: None, reached: true }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_16_the_nine"
+  "filter": "rp2_16_the_replay"
  },
  {
   "id": "RP2A-51",
   "name": "8c-2a: a Bundle of several leaves passes a Replay call to leaf 0",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.replay_open_of(self.only(\"replay_open\")?)",
-  "new": "self.replay_open_of(0)",
+  "old": "self.replay_open_of(self.only(\"replay_open\")?, roles)",
+  "new": "self.replay_open_of(0, roles)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_16_bundle_of_two"
@@ -47914,8 +47903,8 @@
   "id": "RP2A-53",
   "name": "8c-2a: a closed Bundle of several leaves answers the admission refusal before the mapping one",
   "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
-  "old": "self.replay_open_of(self.only(\"replay_open\")?)",
-  "new": "{ self.admit()?; self.replay_open_of(self.only(\"replay_open\")?) }",
+  "old": "self.replay_open_of(self.only(\"replay_open\")?, roles)",
+  "new": "{ self.admit()?; self.replay_open_of(self.only(\"replay_open\")?, roles) }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_16c"
@@ -47923,9 +47912,9 @@
  {
   "id": "RP2A-54",
   "name": "8c-2a: one map per port: a record's samples land in the port's own store",
-  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "st.replay.dram.insert(first + i as u64, *s);",
-  "new": "st.replay.dram.insert(first + i as u64 + ((port as u64) << 40), *s);",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "dram.insert(first + i as u64, sample);",
+  "new": "dram.insert(first + i as u64 + ((port as u64) << 40), sample);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_05b"
@@ -48082,13 +48071,14 @@
  },
  {
   "id": "RP2A-77",
-  "name": "8c-2a: two ports may feed one slot",
-  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": ".find(|l| l.port != link.port && l.slot == link.slot)",
-  "new": ".find(|_| false)",
+  "name": "RX-3a: two transmit ports may share one slot",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "if before.iter().any(|r| matches!(r, ReplayRole::Tx { slot: other, .. } if *other == slot)) {",
+  "new": "if false {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_11b"
+  "filter": "rx3_a01",
+  "features": ["uhd"]
  },
  {
   "id": "RP2A-79",
@@ -48224,8 +48214,8 @@
   "id": "RP2A-94",
   "name": "8c-2a: a restart does not change the record's generation",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "rec.landed = 0; rec.reserved = 0; } st.replay.rec_gen[port] += 1;",
-  "new": "rec.landed = 0; rec.reserved = 0; }",
+  "old": "rec.reserved = 0; } st.replay.rec_gen[port] += 1;",
+  "new": "rec.reserved = 0; }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_03c"
@@ -48234,8 +48224,8 @@
   "id": "RP2A-95",
   "name": "8c-2a: a new record does not change the record's generation",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "st.replay.rec[port] = Some(Rec { offset: offset_bytes, bytes, landed: 0, reserved: 0 }); st.replay.rec_gen[port] += 1;",
-  "new": "st.replay.rec[port] = Some(Rec { offset: offset_bytes, bytes, landed: 0, reserved: 0 });",
+  "old": "st.replay.rec[port] = Some(Rec { bytes, reserved: 0 }); st.replay.rec_gen[port] += 1;",
+  "new": "st.replay.rec[port] = Some(Rec { bytes, reserved: 0 });",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_03c"
@@ -48474,8 +48464,8 @@
   "id": "RP2A-127",
   "name": "8c-2a: a play does not bring the timeline up to the clock",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "st.replay.line.advance(now); if self.config.faults.contains(&FakeFault::ReplayOpFailed(nth))",
-  "new": "if self.config.faults.contains(&FakeFault::ReplayOpFailed(nth))",
+  "old": "st.replay.line.advance(now); let ReplayRole::Tx {",
+  "new": "let ReplayRole::Tx {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_"
@@ -48484,8 +48474,8 @@
   "id": "RP2A-128",
   "name": "8c-2a: a STOP does not bring the timeline up to the clock",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "st.replay.line.advance(now); let acts = now + st.replay.line.stop_delay; st.replay.line.stop(port, acts, ratio); Ok(())",
-  "new": "let acts = now + st.replay.line.stop_delay; st.replay.line.stop(port, acts, ratio); Ok(())",
+  "old": "st.replay.line.advance(now); let acts = now + st.replay.line.stop_delay; st.replay.line.stop(port, acts, ratio); st.replay.rx.stop_readout(port);",
+  "new": "let acts = now + st.replay.line.stop_delay; st.replay.line.stop(port, acts, ratio); st.replay.rx.stop_readout(port);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_"
@@ -49105,13 +49095,13 @@
  },
  {
   "id": "RP2A-U24",
-  "name": "8c-2a: replay_connect changes the graph outside the control mutex",
+  "name": "RX-3a: replay_rx_stop issues its command outside the control mutex",
   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "let _control = lock(&self.control); self.replay_op(|h| { check_link(",
-  "new": "self.replay_op(|h| { check_link(",
+  "old": "let _control = lock(&self.control); self.replay_op(|h| h.call(\"ezsdr_replay_rx_stop\",",
+  "new": "self.replay_op(|h| h.call(\"ezsdr_replay_rx_stop\",",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_u",
+  "filter": "rp2_u16",
   "features": ["uhd"]
  },
  {
@@ -49149,13 +49139,13 @@
  },
  {
   "id": "RP2A-U28",
-  "name": "8c-2a: a RUNTIME answer of connect is a loss",
+  "name": "RX-3a: a RUNTIME answer of the build is a loss",
   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "h.call(\"ezsdr_replay_connect\", false,",
-  "new": "h.call(\"ezsdr_replay_connect\", true,",
+  "old": "handle.call(\"ezsdr_replay_build\", false,",
+  "new": "handle.call(\"ezsdr_replay_build\", true,",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_u",
+  "filter": "rx3_a0",
   "features": ["uhd"]
  },
  {
@@ -49325,13 +49315,13 @@
  },
  {
   "id": "RP2A-U44",
-  "name": "8c-2a: connect does not commit the graph",
+  "name": "RX-3a: the build does not commit the graph",
   "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
-  "old": "backend.commit();",
+  "old": "b.commit();",
   "new": "(void)0;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_u",
+  "filter": "rx3_a02",
   "features": ["uhd"]
  },
  {
@@ -49382,11 +49372,11 @@
   "id": "RP2A-U49",
   "name": "8c-2a: a second open STOPs no port",
   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "for port in 0..info.ports {",
-  "new": "for port in 0..0 {",
+  "old": "Self::replay_halt(&h, info.ports)?;",
+  "new": "Self::replay_halt(&h, 0)?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_u",
+  "filter": "rp2_u21",
   "features": ["uhd"]
  },
  {
@@ -49403,11 +49393,11 @@
   "id": "RP2A-U52",
   "name": "8c-2a: board B reads as slot 0 in the transmit spec",
   "file": "crates/ezsdr-radio-uhd/src/replay.rs",
-  "old": "\"B\" => Some(1),",
-  "new": "\"B\" => Some(0),",
+  "old": "\"B\" => 1,",
+  "new": "\"B\" => 0,",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_u",
+  "filter": "rx3_a01",
   "features": ["uhd"]
  },
  {
@@ -49513,7 +49503,7 @@
   "new": "Err(PartialOpen { raw, error }) => { if false {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_s16",
+  "filter": "rx3_a06",
   "features": ["uhd"]
  },
  {
@@ -49524,56 +49514,58 @@
   "new": "if false { *lock(&self.replay) = Some(Arc::new(handle)); } } return Err(error);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_s16",
+  "filter": "rx3_a06",
   "features": ["uhd"]
  },
  {
   "id": "RP2A-S11",
-  "name": "8c-2a stage: the Fake accepts a second connect of a connected port",
+  "name": "RX-3a: the Fake accepts a second open with other roles",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "check_connect_once(link.port, st.replay.links[link.port].is_some())?;",
-  "new": "check_connect_once(link.port, false)?;",
+  "old": "Some(held) => check_same_roles(held, roles)?,",
+  "new": "Some(_) => {}",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_11b"
+  "filter": "rx3_a07",
+  "features": ["uhd"]
  },
  {
   "id": "RP2A-S12",
-  "name": "8c-2a stage: the native device accepts a second connect of a connected port",
+  "name": "RX-3a: the native device accepts a second open with other roles",
   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "check_connect_once(link.port, lock(&h.linked).contains(&link.port))?;",
-  "new": "check_connect_once(link.port, false)?;",
+  "old": "check_same_roles(h.roles(), roles)?;",
+  "new": "",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_s12",
+  "filter": "rx3_a07",
   "features": ["uhd"]
  },
  {
   "id": "RP2A-S13",
-  "name": "8c-2a stage: the Fake accepts a transmit spec change with a port connected",
+  "name": "RX-3a: the Fake accepts a subdev spec change while a port has a role",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "crate::replay::check_spec_free(st.replay.links.iter().any(Option::is_some))?;",
+  "old": "crate::replay::check_spec_free(st.replay.roles.iter().flatten().any(|r| *r != ReplayRole::Unused))?;",
   "new": "crate::replay::check_spec_free(false)?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_11c"
+  "filter": "rx3_a08",
+  "features": ["uhd"]
  },
  {
   "id": "RP2A-S14",
-  "name": "8c-2a stage: the native device accepts a transmit spec change with a port connected",
+  "name": "RX-3a: the native device accepts a subdev spec change while a port has a role",
   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "check_spec_free(lock(&self.replay).as_ref().is_some_and(|h| !lock(&h.linked).is_empty()))?;",
+  "old": "self.unless_lost(check_spec_free(lock(&self.replay).as_ref().is_some_and(|h| h.roles().iter().any(|r| *r != ReplayRole::Unused))))?;",
   "new": "check_spec_free(false)?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_s12",
+  "filter": "rx3_a08",
   "features": ["uhd"]
  },
  {
   "id": "RP2A-S15",
   "name": "8c-2a stage: the Fake plays on a port that was never connected",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "check_connected(play.port, st.replay.links[play.port].is_some())?;",
+  "old": "check_connected(play.port, of_port != ReplayRole::Unused)?;",
   "new": "check_connected(play.port, true)?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -49583,11 +49575,11 @@
   "id": "RP2A-S16",
   "name": "8c-2a stage: the native device plays on a port that was never connected",
   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "check_connected(play.port, lock(&h.linked).contains(&play.port))?;",
+  "old": "check_connected(play.port, role(h.roles(), play.port) != ReplayRole::Unused)?;",
   "new": "check_connected(play.port, true)?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2_s12",
+  "filter": "rx3_a09",
   "features": ["uhd"]
  },
  {
@@ -49622,17 +49614,6 @@
   "filter": "rp2_s05"
  },
  {
-  "id": "RP2A-S20",
-  "name": "8c-2a stage: an empty send on a bad port is accepted (native)",
-  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "check_port(&h.info()?, port)?; if samples.is_empty() {",
-  "new": "if samples.is_empty() {",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "rp2_s13",
-  "features": ["uhd"]
- },
- {
   "id": "RP2A-S21",
   "name": "8c-2a stage: the Fake's close gap after an EOB is not applied to a Replay line",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
@@ -49641,16 +49622,6 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_27b"
- },
- {
-  "id": "RP2A-S22",
-  "name": "8c-2a stage: an empty send on a bad port is accepted",
-  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "Self::rp_port(&st, &info, port)?; if samples.is_empty() {",
-  "new": "if samples.is_empty() {",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "rp2_s06"
  },
  {
   "id": "RP2A-S23",
@@ -49758,8 +49729,8 @@
   "id": "RP2A-S33",
   "name": "8c-2a re-check: the Fake's empty send on a valid port with no record fails",
   "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
-  "old": "Self::rp_port(&st, &info, port)?; if samples.is_empty() { return Ok(0); }",
-  "new": "Self::rp_port(&st, &info, port)?; if false { return Ok(0); }",
+  "old": "check_send_role(st.replay.roles.as_deref().unwrap_or_default(), port)?; if samples.is_empty() { return Ok(0); }",
+  "new": "check_send_role(st.replay.roles.as_deref().unwrap_or_default(), port)?; if false { return Ok(0); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_s06"
@@ -50089,8 +50060,8 @@
   "id": "RP2B-06",
   "name": "8c-2b-2: a Replay arm opens a transmit streamer",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "if !replay { core.open_streamer(Dir::Tx, stream.k, stream.channels)",
-  "new": "if true { core.open_streamer(Dir::Tx, stream.k, stream.channels)",
+  "old": "if !tx_replay {\n                core.open_streamer(Dir::Tx, stream.k, stream.channels)",
+  "new": "if true {\n                core.open_streamer(Dir::Tx, stream.k, stream.channels)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_a01"
@@ -50099,8 +50070,8 @@
   "id": "RP2B-07",
   "name": "8c-2b-2: the Replay graph calls come after the receive streamers' opens",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "        if replay {\n            replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;\n        }\n        for stream in &mut prepared.rx {\n            if stream.channels.is_empty() || !core.linked(stream.k) {\n                continue;\n            }\n            // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.\n            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;\n        }\n",
-  "new": "        for stream in &mut prepared.rx {\n            if stream.channels.is_empty() || !core.linked(stream.k) {\n                continue;\n            }\n            // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.\n            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;\n        }\n        if replay {\n            replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;\n        }\n",
+  "old": "        if tx_replay || rx_replay {\n            replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;\n        }\n        for stream in &mut prepared.rx {\n            if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {\n                continue;\n            }\n            // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.\n            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;\n        }\n",
+  "new": "        for stream in &mut prepared.rx {\n            if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {\n                continue;\n            }\n            // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.\n            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;\n        }\n        if tx_replay || rx_replay {\n            replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;\n        }\n",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_n2"
@@ -50128,9 +50099,9 @@
  {
   "id": "RP2B-10",
   "name": "8c-2b-2: a port connects to the slot of its own number",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "slot: usize::from(slot == Slot::B), tx_channel: port",
-  "new": "slot: port, tx_channel: port",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "slot: slot(element(&self.description.tx[port])), tx_channel: local",
+  "new": "slot: port, tx_channel: local",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_a04"
@@ -50139,11 +50110,11 @@
   "id": "RP2B-11",
   "name": "8c-2b-2: the arm does not settle the open's STOPs (no wait, no drain)",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "settle(core, call, s, w).map_err(fail)?;",
+  "old": "settle(core, call, s, w.max(core.ticks(x3xx::RX_WAIT_MAX_NS))).map_err(fail)?;",
   "new": "();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "rp2b_a05"
+  "filter": "rx3_d04"
  },
  {
   "id": "RP2B-12",
@@ -50169,8 +50140,8 @@
   "id": "RP2B-14",
   "name": "8c-2b-2: the rate set is not compared after the connects",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "core.check_rates(Dir::Tx, ports[0]).map_err(fail)?;",
-  "new": "();",
+  "old": "core.check_rates(Dir::Tx, channel).map_err(fail)?;",
+  "new": "let _ = channel;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_a07a"
@@ -50179,8 +50150,8 @@
   "id": "RP2B-67",
   "name": "8c-2b-2: reclaim frees a kept Replay handle without the STOPs",
   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "handle.settle(wait).is_err()",
-  "new": "false",
+  "old": "handle.settle(wait)",
+  "new": "Ok::<(), DeviceError>(())",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_k01",
@@ -50192,8 +50163,8 @@
   "id": "RP2B-69",
   "name": "8c-2b-2: reclaim frees after a failed STOP or drain (the failure ignored)",
   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-  "old": "handle.settle(wait).is_err()",
-  "new": "{ let _ = handle.settle(wait); false }",
+  "old": "if let Err(error) = handle.settle(wait) {",
+  "new": "if let Err(error) = handle.settle(wait).or(Ok::<(), DeviceError>(())) {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_k0",
@@ -51754,7 +51725,7 @@
   "id": "RP2B-258",
   "name": "8c-2b-6: arm opens a device that has no transmit channel",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "for device in (0..devices).filter(|device| !core.tx_ports_of(*device).is_empty()) {",
+  "old": "for device in (0..devices).filter(|device| !core.replay_roles(*device).is_empty()) {",
   "new": "for device in 0..devices {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -60466,5 +60437,2207 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "mr_46_one_step_spanning_a_cut_and_its_readout_start"
+ },
+ {
+  "id": "RX3-01",
+  "name": "RX-3a: the edge that closes a cycle is not a back edge",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "back = back || (other.kind == EZSDR_REPLAY_ROLE_TX && other.slot == role.slot);",
+  "new": "back = false && other.slot == role.slot;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a03",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-02",
+  "name": "RX-3a: a transmit port on another slot makes the receive edge a back edge",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "back = back || (other.kind == EZSDR_REPLAY_ROLE_TX && other.slot == role.slot);",
+  "new": "back = back || other.kind == EZSDR_REPLAY_ROLE_TX;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a03",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-03",
+  "name": "RX-3a: the graph is committed after each receive edge",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "b.connect(edge, false);",
+  "new": "b.connect(edge, false); b.commit();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a02",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-04",
+  "name": "RX-3a: the ports are not STOPped before the wiring",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "    for (size_t port = 0; port < ports; ++port) {\n        backend.stop(port);\n    }\n    stop_radios(backend);\n",
+  "new": "    (void)ports;\n    stop_radios(backend);\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a04",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-05",
+  "name": "RX-3a: the receive radios are not STOPped before the wiring",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "    for (size_t port = 0; port < ports; ++port) {\n        backend.stop(port);\n    }\n    stop_radios(backend);\n",
+  "new": "    for (size_t port = 0; port < ports; ++port) {\n        backend.stop(port);\n    }\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a04",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-06",
+  "name": "RX-3a: a failed build leaves no half-built mark",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "self.half_built.store(true, Ordering::Release);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a06",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-07",
+  "name": "RX-3a: a half-built graph may be opened again",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "if self.half_built.load(Ordering::Acquire) { return Err(half_built()); } if let Some(h)",
+  "new": "if let Some(h)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a06",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-08",
+  "name": "RX-3a: a half-built graph takes a subdev spec change",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "return Err(if self.lost.load(Ordering::Acquire) { DeviceError::lost_before_call() } else { half_built() });",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a06",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-09",
+  "name": "RX-3a: the Rust send check ignores the transmit role",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "check_send_role(h.roles(), port)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a09",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-10",
+  "name": "RX-3a: the Fake sends on a port without the transmit role",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "check_send_role(st.replay.roles.as_deref().unwrap_or_default(), port)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a09",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-11",
+  "name": "RX-3a: the native send ignores the transmit role",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "ezsdr::role_of(h, port, EZSDR_REPLAY_ROLE_TX, \"transmit\");",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a09",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-12",
+  "name": "RX-3a: more roles than ports are accepted",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "if roles.len() > info.ports {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a01",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-13",
+  "name": "RX-3a: a transmit channel may sit on another slot than its port's",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "if at != slot {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a01",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-14",
+  "name": "RX-3a: a receive channel may sit elsewhere than its port's slot and front end",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "if (at, fe) != (slot, frontend) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a01",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-15",
+  "name": "RX-3a: two receive ports may share a slot and front end",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "if (*s, *f) == (slot, frontend))) {",
+  "new": "if (*s, *f) == (slot, frontend))) && false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a01",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-16",
+  "name": "RX-3a: every front end of a subdev spec reads as 0",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "Some((slot, frontend.parse().ok()?))",
+  "new": "Some((slot, 0))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a10",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-17",
+  "name": "RX-3a: a packet of no samples is accepted",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "if (spp < 1 || static_cast<uint64_t>(spp) * 4 % h->info.word != 0) {",
+  "new": "if (static_cast<uint64_t>(spp) * 4 % h->info.word != 0) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a05",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-18",
+  "name": "RX-3a: a packet that is not whole memory words is accepted",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "if (spp < 1 || static_cast<uint64_t>(spp) * 4 % h->info.word != 0) {",
+  "new": "if (spp < 1) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a05",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-19",
+  "name": "RX-3a: a Replay tick rate that is not the radio's is accepted",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "if (replay_ticks != radio_ticks) {",
+  "new": "if (false) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a05",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-20",
+  "name": "RX-3a: the ports are not STOPped after the build",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "Self::replay_halt(handle, ports)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a04",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-21",
+  "name": "RX-3a: a receive STOP of one port stops every radio",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "if (all != 0) {",
+  "new": "if (all != 0 || port < 99) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a11",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-22",
+  "name": "RX-3a: the graph may be built twice",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "if (h->built || n > h->info.ports) {",
+  "new": "if (n > h->info.ports) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a11",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-23",
+  "name": "RX-3a: a second open leaves the receive radios running",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "h.call(\"ezsdr_replay_rx_stop\", false, |err, n| unsafe { ffi::ezsdr_replay_rx_stop(h.raw, 0, 1, err, n) })?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a07",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-24",
+  "name": "RX-3a: the Fake's open leaves the receive radios running",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.rp_stop_radios(&mut st, None)?; st.replay.rx.wire(&table);",
+  "new": "st.replay.rx.wire(&table);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2_01"
+ },
+ {
+  "id": "RX3-25",
+  "name": "RX-3a: a radio without Replay has Replay ports",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if self.description.replay.is_none() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a12"
+ },
+ {
+  "id": "RX3-26",
+  "name": "RX-3a: the device opens a receive streamer on a channel with a receive role",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "self.check_host_channels(Dir::Rx, channels)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a13",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-27",
+  "name": "RX-3a: the device opens a transmit streamer on a channel with a transmit role",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "self.check_host_channels(Dir::Tx, channels)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a13",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-28",
+  "name": "RX-3a: the Fake opens a receive streamer on a channel with a receive role",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "crate::replay::check_host_channels(st.replay.roles.as_deref().unwrap_or_default(), Dir::Rx, channels)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a13",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-29",
+  "name": "RX-3a: the Fake opens a transmit streamer on a channel with a transmit role",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "crate::replay::check_host_channels(st.replay.roles.as_deref().unwrap_or_default(), Dir::Tx, channels)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a13",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-30",
+  "name": "RX-3a: a lost device answers the half-built refusal",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "DeviceError::lost_before_call() } else { half_built() }",
+  "new": "half_built() } else { half_built() }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a15",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-31",
+  "name": "RX-3a: a STOP confirmation read by the drain held across the STOP is not counted",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "Ok(()) => self.ports[i].state = PortState::Stopping { t0, after },",
+  "new": "Ok(()) => self.ports[i].state = PortState::Stopping { t0, after: after + 1 },",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2b_fx2"
+ },
+ {
+  "id": "RX3-32",
+  "name": "RX-3a: a STOP waits behind another owner's drain",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "let after = lock(self.core.replay_block(self.device)).drains();",
+  "new": "super::block::drain(&self.core, self.device)?; let after = lock(self.core.replay_block(self.device)).drains();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2b_fx2"
+ },
+ {
+  "id": "RX3-33",
+  "name": "RX-3a: every receive front end is wired as 0",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "ReplayRole::Rx { slot, frontend, .. } => (2, slot, frontend),",
+  "new": "ReplayRole::Rx { slot, .. } => (2, slot, 0),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a0",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-34",
+  "name": "RX-3a: only port 0 of a radio's receive side is stopped",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "port < radio.second",
+  "new": "port < 1",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a04",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-35",
+  "name": "RX-3a: the back edge looks at earlier ports only",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "other.slot == role.slot);",
+  "new": "other.slot == role.slot && &other < &role);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a03",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-36",
+  "name": "RX-3a: an unknown role kind is taken",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "if (kinds[port] < EZSDR_REPLAY_ROLE_UNUSED || kinds[port] > EZSDR_REPLAY_ROLE_RX) {",
+  "new": "if (false) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a14",
+  "features": ["uhd"]
+ },
+ {
+  "id": "RX3-37",
+  "name": "RX-3a: a role is held before its build succeeded",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "ezsdr::build(h, roles, rx_packet, rx_recv_max);\n        h->roles = std::move(roles);",
+  "new": "h->roles = roles;\n        ezsdr::build(h, roles, rx_packet, rx_recv_max);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a14",
+  "features": ["uhd"]
+ },
+  {
+    "id": "RX3-38",
+    "name": "RX-3b: the receive start takes the port's slot as its front end",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "backend.radio_start(ezsdr::radio_block(role.slot), role.frontend, command);",
+    "new": "backend.radio_start(ezsdr::radio_block(role.slot), role.slot, command);",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b01",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-39",
+    "name": "RX-3b: the receive start is untimed",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "command.stream_now = false;",
+    "new": "command.stream_now = true;",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b01",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-40",
+    "name": "RX-3b: the receive start keeps streaming",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "uhd::stream_cmd_t command(uhd::stream_cmd_t::STREAM_MODE_NUM_SAMPS_AND_DONE);",
+    "new": "uhd::stream_cmd_t command(uhd::stream_cmd_t::STREAM_MODE_NUM_SAMPS_AND_MORE);",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b01",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-41",
+    "name": "RX-3b: a receive start of 0 samples is issued",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "radio_samples == 0 || (radio_samples >> 48) != 0",
+    "new": "(radio_samples >> 48) != 0",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b01",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-42",
+    "name": "RX-3b: a receive start of more than 48 bits is issued",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "radio_samples == 0 || (radio_samples >> 48) != 0",
+    "new": "radio_samples == 0",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b01",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-43",
+    "name": "RX-3b: a recv of a port without the receive role is made",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "ezsdr::role_of(h, port, EZSDR_REPLAY_ROLE_RX, \"receive\");\n        // A shorter buffer",
+    "new": "// A shorter buffer",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b02",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-44",
+    "name": "RX-3b: a recv buffer shorter than a packet is taken",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "if (cap < h->rx_max[port]) {",
+    "new": "if (false) {",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b04",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-45",
+    "name": "RX-3b: a recv is not one packet",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "cap, md, timeout, true);",
+    "new": "cap, md, timeout, false);",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b04",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-46",
+    "name": "RX-3b: a recv timeout under 1 ms spins",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "timeout.max(Duration::from_millis(1)).as_secs_f64()",
+    "new": "timeout.as_secs_f64()",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b04",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-47",
+    "name": "RX-3b: a sequence error reads as another error",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "UHD_RX_METADATA_ERROR_CODE_OVERFLOW if got.out_of_sequence != 0 => ReplayRecv::Sequence,",
+    "new": "",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b03",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-48",
+    "name": "RX-3b: every overflow reads as a sequence error",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "UHD_RX_METADATA_ERROR_CODE_OVERFLOW if got.out_of_sequence != 0",
+    "new": "UHD_RX_METADATA_ERROR_CODE_OVERFLOW",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b03",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-49",
+    "name": "RX-3b: another metadata error reads as a timeout",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "other => ReplayRecv::Other(other),",
+    "new": "_ => ReplayRecv::Timeout,",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b03",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-50",
+    "name": "RX-3b: an empty packet is not a packet",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "UHD_RX_METADATA_ERROR_CODE_NONE => {",
+    "new": "UHD_RX_METADATA_ERROR_CODE_NONE if got.samples > 0 || got.eob != 0 => {",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b03",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-51",
+    "name": "RX-3b: a failed recv is not a streaming call's loss",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "h.call(\"ezsdr_replay_recv\", true,",
+    "new": "h.call(\"ezsdr_replay_recv\", false,",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b03",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-52",
+    "name": "RX-3b: a recv takes the block's control mutex",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "let _turn = h.recv.get().and_then(|ports| ports.get(port)).map(lock);",
+    "new": "let _turn = h.recv.get().and_then(|ports| ports.get(port)).map(lock); let _control = lock(&h.control);",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b05",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-53",
+    "name": "RX-3b: two recvs of a port do not take turns",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "let _turn = h.recv.get().and_then(|ports| ports.get(port)).map(lock);",
+    "new": "",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b06",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-54",
+    "name": "RX-3b: a recv checks the loss before its turn only",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "let _turn = h.recv.get().and_then(|ports| ports.get(port)).map(lock);\n        h.check_not_lost()?;",
+    "new": "h.check_not_lost()?;\n        let _turn = h.recv.get().and_then(|ports| ports.get(port)).map(lock);",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b07",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-55",
+    "name": "RX-3b: the play drain follows a loss",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "record.truncate(n);\n        self.check_not_lost()?;",
+    "new": "record.truncate(n);",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b08",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-56",
+    "name": "RX-3b: the record drain waits",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "backend.get_record_async_metadata(metadata, 0.0)",
+    "new": "backend.get_record_async_metadata(metadata, 0.1)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b08",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-57",
+    "name": "RX-3b: the record drain stops at one report",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "while (*n < cap && backend.get_record_async_metadata",
+    "new": "if (*n < cap && backend.get_record_async_metadata",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b08",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-58",
+    "name": "RX-3b: the poll drops the record codes",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "Ok(ReplayPoll { record, ..ReplayPoll::from_drained(reports) })",
+    "new": "drop(record); Ok(ReplayPoll::from_drained(reports))",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b08",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-59",
+    "name": "RX-3b: the block is freed before the streamers",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "void release(size_t ports) {",
+    "new": "void release(size_t ports) {\n        free_block();",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b09",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-60",
+    "name": "RX-3b: the upload streamers are freed first",
+    "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+    "old": "free_readout(port - 1);\n        }\n        for (size_t port = ports; port > 0; --port) {\n            free_upload(port - 1);",
+    "new": "free_upload(port - 1);\n        }\n        for (size_t port = ports; port > 0; --port) {\n            free_readout(port - 1);",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_b09",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-61",
+    "name": "RX-3b: a Bundle starts the receive on device 0",
+    "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+    "old": "self.replay_call(i, |leaf| leaf.replay_rx_start(port, radio_samples, at))",
+    "new": "self.replay_call(0, |leaf| leaf.replay_rx_start(port, radio_samples, at))",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_md01"
+  },
+  {
+    "id": "RX3-62",
+    "name": "RX-3b: a Bundle reads the readout of device 0",
+    "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+    "old": "self.replay_call(i, |leaf| leaf.replay_recv(port, buf, timeout))",
+    "new": "self.replay_call(0, |leaf| leaf.replay_recv(port, buf, timeout))",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2b_md01"
+  },
+  {
+    "id": "RX3-63",
+    "name": "RX-3b: a Bundle's lost recv is not latched",
+    "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+    "old": "self.replay_call(i, |leaf| leaf.replay_recv(port, buf, timeout))",
+    "new": "self.leaves[i].replay_recv(port, buf, timeout)",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rp2_16_bundle_of_one"
+  },
+  {
+    "id": "RX3-64",
+    "name": "RX-3b: a lost device with a role held answers the role refusal",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "DeviceError::lost_before_call() } else { error })",
+    "new": "error } else { error })",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_a16",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-65",
+    "name": "RX-3b: the device opens the Replay over a receive streamer's channel",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "for dir in [Dir::Rx, Dir::Tx] {\n            check_streamer_channels",
+    "new": "for dir in [Dir::Tx] {\n            check_streamer_channels",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_a17",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-66",
+    "name": "RX-3b: the device opens the Replay over a transmit streamer's channel",
+    "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+    "old": "for dir in [Dir::Rx, Dir::Tx] {\n            check_streamer_channels",
+    "new": "for dir in [Dir::Rx] {\n            check_streamer_channels",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_a17",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-67",
+    "name": "RX-3b: the Fake opens the Replay over a receive streamer's channel",
+    "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+    "old": "for dir in [super::Dir::Rx, super::Dir::Tx] {\n                    check_streamer_channels",
+    "new": "for dir in [super::Dir::Tx] {\n                    check_streamer_channels",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_a17",
+    "features": [
+      "uhd"
+    ]
+  },
+  {
+    "id": "RX3-68",
+    "name": "RX-3b: the Fake opens the Replay over a transmit streamer's channel",
+    "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+    "old": "for dir in [super::Dir::Rx, super::Dir::Tx] {\n                    check_streamer_channels",
+    "new": "for dir in [super::Dir::Rx] {\n                    check_streamer_channels",
+    "crate": "ezsdr-radio-uhd",
+    "test_bin": "lib",
+    "filter": "rx3_a17",
+    "features": [
+      "uhd"
+    ]
+  },
+  {"id": "RX3-69", "name": "RX-3b: the receive start takes the port's front end as its slot", "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp", "old": "backend.radio_start(ezsdr::radio_block(role.slot), role.frontend, command);", "new": "backend.radio_start(ezsdr::radio_block(role.frontend), role.frontend, command);", "crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "rx3_b01", "features": ["uhd"]},
+  {"id": "RX3-70", "name": "RX-3b: the receive STOP takes the port's slot as its front end", "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp", "old": "backend.radio_stop(ezsdr::radio_block(role.slot), role.frontend);", "new": "backend.radio_stop(ezsdr::radio_block(role.slot), role.slot);", "crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "rx3_a11", "features": ["uhd"]},
+  {"id": "RX3-71", "name": "RX-3b: the receive STOP takes the port's front end as its slot", "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp", "old": "backend.radio_stop(ezsdr::radio_block(role.slot), role.frontend);", "new": "backend.radio_stop(ezsdr::radio_block(role.frontend), role.frontend);", "crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "rx3_a11", "features": ["uhd"]},
+  {
+   "id": "RX3-72",
+   "name": "RX-3b: a loss between the drains answers the record codes",
+   "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+   "old": "record.truncate(n);\n        self.check_not_lost()?;",
+   "new": "record.truncate(n);\n        if self.lost.load(Ordering::Acquire) { return Ok((Vec::new(), record)); }",
+   "crate": "ezsdr-radio-uhd",
+   "test_bin": "lib",
+   "filter": "rx3_b08",
+   "features": [
+    "uhd"
+   ]
+  },
+  {"id": "RX3-73", "name": "RX-3b: a readout packet of 0 samples is taken", "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp", "old": "if (h->rx_max[port] == 0) {", "new": "if (false) {", "crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "rx3_a05", "features": ["uhd"]},
+  {"id": "RX3-74", "name": "RX-3b: the readout streamers are freed in port order", "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp", "old": "free_readout(port - 1);", "new": "free_readout(ports - port);", "crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "rx3_b09", "features": ["uhd"]},
+  {"id": "RX3-75", "name": "RX-3b: the upload streamers are freed in port order", "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp", "old": "free_upload(port - 1);", "new": "free_upload(ports - port);", "crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "rx3_b09", "features": ["uhd"]},
+  {"id": "RX3-76", "name": "RX-3b: the graph is freed before the block", "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp", "old": "free_block();\n        free_graph();", "new": "free_graph();\n        free_block();", "crate": "ezsdr-radio-uhd", "test_bin": "lib", "filter": "rx3_b09", "features": ["uhd"]},
+  {
+   "id": "RX3-77",
+   "name": "RX-3b: a refusal for a channel that had a host streamer says a role is held",
+   "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+   "old": "Some((name, channel)) => Err(DeviceError::failed(format!(\"UR-3b: {name} channel {channel} has had a host streamer on this device; no Replay port takes it; open the device again\"))),",
+   "new": "Some((name, channel)) => Err(DeviceError::failed(format!(\"UR-3b: {name} channel {channel} has a Replay role; no host streamer takes it\"))),",
+   "crate": "ezsdr-radio-uhd",
+   "test_bin": "lib",
+   "filter": "rx3_a17",
+   "features": [
+    "uhd"
+   ]
+  },
+ {
+  "id": "RX3-78",
+  "name": "RX-3c: a full record range drops what comes after it",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "let n = ((p.bytes - p.landed) / SAMPLE_BYTES).min(p.input.len() as u64) / word * word;",
+  "new": "let n = ((p.bytes - p.landed) / SAMPLE_BYTES).min(p.input.len() as u64) / word * word; if n < p.input.len() as u64 { p.input.truncate(n as usize); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-79",
+  "name": "RX-3c: a record keeps the range before it",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "(self.ports[port].offset, self.ports[port].bytes) = (offset, bytes);",
+  "new": "let _ = (offset, bytes);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-80",
+  "name": "RX-3c: a restart keeps the count",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.ports[port].landed = 0;\n        self.land(port, dram);",
+  "new": "self.land(port, dram);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-81",
+  "name": "RX-3c: a restart takes what waits only at the next packet",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.ports[port].landed = 0;\n        self.land(port, dram);",
+  "new": "self.ports[port].landed = 0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-82",
+  "name": "RX-3c: a late receive command streams",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "if at <= now {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-83",
+  "name": "RX-3c: a late receive command reports nothing",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "            self.report(LATE_COMMAND);\n        } else if n > 0 {",
+  "new": "        } else if n > 0 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-84",
+  "name": "RX-3c: a radio takes a second command",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "if r.cmd.is_some() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-85",
+  "name": "RX-3c: a STOP keeps the radio's command",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.radios.get_mut(&radio).expect(\"found above\").cmd = None; } fn packet_ticks",
+  "new": "} fn packet_ticks",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-86",
+  "name": "RX-3c: a STOP loses the cut packet",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "if taken > c.sent && self.emit(radio, taken, dram, content) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-87",
+  "name": "RX-3c: an ignored STOP is obeyed",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "if self.model.deaf.contains(&radio) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c12"
+ },
+ {
+  "id": "RX3-88",
+  "name": "RX-3c: an odd packet end is not made a word",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "packet.resize((packet.len() as u64).div_ceil(word) as usize * word as usize, last);",
+  "new": "let _ = last;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-89",
+  "name": "RX-3c: an overrun does not stop the radio",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.radios.get_mut(&key).expect(\"just emitted\").cmd = None;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c02"
+ },
+ {
+  "id": "RX3-90",
+  "name": "RX-3c: an overrun fires again",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.model.overrun.remove(i);",
+  "new": "let _ = i;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c02"
+ },
+ {
+  "id": "RX3-91",
+  "name": "RX-3c: an overrun reports nothing",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "if trip || full { self.report(OVERFLOW);",
+  "new": "if trip || full {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c02"
+ },
+ {
+  "id": "RX3-92",
+  "name": "RX-3c: the record report queue has no limit",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "if self.reports.len() == REPLAY_QUEUE {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c06"
+ },
+ {
+  "id": "RX3-93",
+  "name": "RX-3c: every readout packet carries the time",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "tick: c.at.filter(|_| c.sent == 0),",
+  "new": "tick: c.at,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c03"
+ },
+ {
+  "id": "RX3-94",
+  "name": "RX-3c: no readout packet ends the burst",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "eob: c.eob && c.sent + samples == c.num",
+  "new": "eob: false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c03"
+ },
+ {
+  "id": "RX3-95",
+  "name": "RX-3c: each port has its own readout link",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "(self.link_free.max(c.issued), (p + ports",
+  "new": "(c.issued, (p + ports",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c09"
+ },
+ {
+  "id": "RX3-96",
+  "name": "RX-3c: a port's readout takes the link until it is done",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "(p + ports - self.last_port - 1) % ports",
+  "new": "p",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c09"
+ },
+ {
+  "id": "RX3-97",
+  "name": "RX-3c: a STOP keeps the queued readouts",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "cmds.truncate(1);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c04"
+ },
+ {
+  "id": "RX3-98",
+  "name": "RX-3c: a STOP does not shorten the readout",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "(c.num, c.eob) = (c.num.min(c.sent + keep), true);",
+  "new": "(c.eob, _) = (true, keep);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c04"
+ },
+ {
+  "id": "RX3-99",
+  "name": "RX-3c: a STOP ends the readout at once",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "(c.num, c.eob) = (c.num.min(c.sent + keep), true);",
+  "new": "(c.num, c.eob) = (c.num.min(c.sent), true); let _ = keep;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c04"
+ },
+ {
+  "id": "RX3-100",
+  "name": "RX-3c: a passed waiting command still streams after a clock set",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "} else if c.at <= new_now {",
+  "new": "} else if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c15"
+ },
+ {
+  "id": "RX3-101",
+  "name": "RX-3c: a radio keeps its port across a rewire",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.radios.values_mut().for_each(|r| r.port = None);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c02"
+ },
+ {
+  "id": "RX3-102",
+  "name": "RX-3c: the open does not wire the radios",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "st.replay.rx.wire(&table);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c"
+ },
+ {
+  "id": "RX3-103",
+  "name": "RX-3c: the words of the last process never arrive",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "flat_map(|c| &c.left_input) {",
+  "new": "flat_map(|c| &c.left_input).take(0) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c12"
+ },
+ {
+  "id": "RX3-104",
+  "name": "RX-3c: a receive STOP does not reach the radio",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.rp_rx(st, |rx, dram, content| rx.stop((slot, frontend), now, dram, content));",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c"
+ },
+ {
+  "id": "RX3-105",
+  "name": "RX-3c: the open's STOP leaves a readout",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "st.replay.line.stop(port, now, ratio);\n            st.replay.rx.stop_readout(port);",
+  "new": "st.replay.line.stop(port, now, ratio);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c04"
+ },
+ {
+  "id": "RX3-106",
+  "name": "RX-3c: a port's STOP leaves its readout",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "st.replay.line.stop(port, acts, ratio);\n        st.replay.rx.stop_readout(port);",
+  "new": "st.replay.line.stop(port, acts, ratio);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c04"
+ },
+ {
+  "id": "RX3-107",
+  "name": "RX-3c: the fullness of a port whose range was never set is refused",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "let landed = st.replay.rx.fullness(port);",
+  "new": "let landed = st.replay.rx.fullness(port); if st.replay.rec[port].is_none() { return Err(DeviceError::failed(\"fake: no record on this port\")); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c16"
+ },
+ {
+  "id": "RX3-108",
+  "name": "RX-3c: the Fake records the radio's samples before decimation",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "radio_samples / ratio as u64, ratio, now)",
+  "new": "radio_samples, ratio, now)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c07"
+ },
+ {
+  "id": "RX3-109",
+  "name": "RX-3c: the Fake takes any receive count",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "check_rx_count(radio_samples)?;\n        let ReplayRole",
+  "new": "let ReplayRole",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c11"
+ },
+ {
+  "id": "RX3-110",
+  "name": "RX-3c: the Fake takes a short recv buffer",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "check_recv_buffer(buf.len(), self.config.replay.as_ref().map_or(0, |c| c.rx_recv_max))?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c11"
+ },
+ {
+  "id": "RX3-111",
+  "name": "RX-3c: a waiting recv holds the state lock",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.host.sleep(step.min(left).min(Duration::from_millis(1)));",
+  "new": "let _held = self.lock(); self.host.sleep(step.min(left).min(Duration::from_millis(1)));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c08"
+ },
+ {
+  "id": "RX3-112",
+  "name": "RX-3c: the poll loses the record reports",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "poll.record = st.replay.rx.drain_reports();",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c06"
+ },
+ {
+  "id": "RX3-113",
+  "name": "RX-3c: a clock set leaves the receive line behind",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.replay.rx_rebase(delta, new_now);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c15"
+ },
+ {
+  "id": "RX3-114",
+  "name": "RX-3c: a receive start of 0 samples is taken",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "radio_samples == 0 || radio_samples >> 48 != 0",
+  "new": "radio_samples >> 48 != 0",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c11"
+ },
+ {
+  "id": "RX3-115",
+  "name": "RX-3c: a receive start of more than 48 bits is taken",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "radio_samples == 0 || radio_samples >> 48 != 0",
+  "new": "radio_samples == 0",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c11"
+ },
+ {
+  "id": "RX3-116",
+  "name": "RX-3c: a recv buffer shorter than a packet passes the rule",
+  "file": "crates/ezsdr-radio-uhd/src/replay.rs",
+  "old": "if len < packet {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c11"
+ },
+ {
+  "id": "RX3-117",
+  "name": "RX-3c: UhdDevice does not check the receive count",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "check_rx_count(radio_samples)?;\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b01",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-118",
+  "name": "RX-3c: UhdDevice does not check the recv buffer",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "check_recv_buffer(buf.len(), packet)?;",
+  "new": "let _ = packet;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b04",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-119",
+  "name": "RX-3c: new words replace what waits on a port's input",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.ports[port].input.extend(samples);",
+  "new": "self.ports[port].input.clear(); self.ports[port].input.extend(samples);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c02"
+ },
+ {
+  "id": "RX3-120",
+  "name": "RX-3c: a packet is stamped with no end of burst rule of its command",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "eob: c.eob && c.sent + samples == c.num",
+  "new": "eob: c.sent + samples == c.num",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c03"
+ },
+ {
+  "id": "RX3-121",
+  "name": "RX-3c: a STOP leaves an open readout without its end of burst",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "(c.num, c.eob) = (c.num.min(c.sent + keep), true);",
+  "new": "c.num = c.num.min(c.sent + keep);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c03"
+ },
+ {
+  "id": "RX3-122",
+  "name": "RX-3c: the input is unbounded",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "let overrun = packet.len() as u64 > free; packet.truncate(free as usize);",
+  "new": "let overrun = false; let _ = free;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-123",
+  "name": "RX-3c: a packet that does not fit is lost whole",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "packet.truncate(free as usize);",
+  "new": "if overrun { packet.clear(); } packet.truncate(free as usize);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-124",
+  "name": "RX-3c: a radio that overruns a full input goes on",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "if overrun { self.radios",
+  "new": "if false { self.radios",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-125",
+  "name": "RX-3c: a STOP's overrun is not reported",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.emit(radio, taken, dram, content) { self.report(OVERFLOW); }",
+  "new": "self.emit(radio, taken, dram, content) {}",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c0"
+ },
+ {
+  "id": "RX3-126",
+  "name": "RX-3c: the input holds nothing by default",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "u64::from(c.rx_input_samples.unwrap_or(c.rx_spp))",
+  "new": "u64::from(c.rx_input_samples.unwrap_or(0))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c16"
+ },
+ {
+  "id": "RX3-127",
+  "name": "RX-3c: the larger overrun of a port fires first",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": ".map(|o| o.1).min();",
+  "new": ".map(|o| o.1).max();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c02"
+ },
+ {
+  "id": "RX3-128",
+  "name": "RX-3c: the open rewires before it STOPs the radios",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.rp_stop_radios(&mut st, None)?; st.replay.rx.wire(&table);",
+  "new": "st.replay.rx.wire(&table); self.rp_stop_radios(&mut st, None)?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c13"
+ },
+ {
+  "id": "RX3-129",
+  "name": "RX-3c: a recv sleeps to the next arrival",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.host.sleep(step.min(left).min(Duration::from_millis(1)));",
+  "new": "self.host.sleep(step.min(left));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c08"
+ },
+ {
+  "id": "RX3-130",
+  "name": "RX-3c: a waiting recv does not look for a loss",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "let mut st = self.lock(); self.lost(&st)?; let now = self.fold_now(&mut st)?;",
+  "new": "let mut st = self.lock(); let now = self.fold_now(&mut st)?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c08"
+ },
+ {
+  "id": "RX3-131",
+  "name": "RX-3c: an upload lands over a packet that arrived during its wait",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.rp_advance_rx(&mut st, now);\n        let tail =",
+  "new": "let tail =",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c04"
+ },
+ {
+  "id": "RX3-132",
+  "name": "RX-3c: a PPS fold leaves the receive line unadvanced",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "self.rp_advance_rx(st, old_edge);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c18"
+ },
+ {
+  "id": "RX3-133",
+  "name": "RX-3c: a PPS fold leaves the receive line behind",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.replay.rx_rebase(delta, ticks);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c18"
+ },
+ {
+  "id": "RX3-134",
+  "name": "RX-3c: a receive record takes part in an upload booking",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "if !matches!(Self::rp_role(&st, port), ReplayRole::Rx { .. }) { if !st.replay.booked",
+  "new": "if true { if !st.replay.booked",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c17"
+ },
+ {
+  "id": "RX3-135",
+  "name": "RX-3c: a receive restart ends the booking",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "if !matches!(Self::rp_role(&st, port), ReplayRole::Rx { .. }) { st.replay.booked.fill(false);",
+  "new": "if true { st.replay.booked.fill(false);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c17"
+ },
+ {
+  "id": "RX3-136",
+  "name": "RX-3c: a STOPped readout may keep no packet",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "c.read_after_stop > 0)",
+  "new": "c.read_after_stop < u64::MAX)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c19"
+ },
+ {
+  "id": "RX3-137",
+  "name": "RX-3c: a port without the receive role starts a radio",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "return Err(DeviceError::failed(format!(\"UR-3b: Replay port {port} has no receive role\"))); }; let ratio",
+  "new": "return Ok(()); }; let ratio",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c11"
+ },
+ {
+  "id": "RX3-138",
+  "name": "RX-3c: a port without the receive role is read",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "if !matches!(Self::rp_role(&st, port), ReplayRole::Rx { .. }) { return Err(",
+  "new": "if false { return Err(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c11"
+ },
+ {
+  "id": "RX3-139",
+  "name": "RX-3c: the recv Sequence fault does nothing",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.config.faults.contains(&FakeFault::ReplayRecvSequence(nth))",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c05"
+ },
+ {
+  "id": "RX3-140",
+  "name": "RX-3c: the recv Timeout fault does nothing",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.config.faults.contains(&FakeFault::ReplayRecvTimeout(nth))",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c05"
+ },
+ {
+  "id": "RX3-141",
+  "name": "RX-3c: the recv WrongTime fault does nothing",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.config.faults.contains(&FakeFault::ReplayRecvWrongTime(nth))",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c05"
+ },
+ {
+  "id": "RX3-142",
+  "name": "RX-3c: the recv Lost fault does nothing",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "self.config.faults.contains(&FakeFault::ReplayRecvLost(nth))",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c05"
+ },
+ {
+  "id": "RX3-143",
+  "name": "RX-3c: no readout packet ends the burst (the rehearsal)",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "eob: c.eob && c.sent + samples == c.num",
+  "new": "eob: false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rx3_c10"
+ },
+ {
+  "id": "RX3-144",
+  "name": "RX-3c: a recv is not logged",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "st.replay.line.log.push(ReplayEvent::Recv { port });",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c14"
+ },
+ {
+  "id": "RX3-145",
+  "name": "RX-3d: old words waiting on the way are written at once",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "if tail > 0 {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c20"
+ },
+ {
+  "id": "RX3-146",
+  "name": "RX-3d: the fake writes half a word",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": ".min(p.input.len() as u64) / word * word;",
+  "new": ".min(p.input.len() as u64);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c16"
+ },
+ {
+  "id": "RX3-147",
+  "name": "RX-3d: the sweep restarts a port without giving it a range",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "call.record_local(port, share.start, share.len)?;",
+  "new": "let _ = share; call.restart_local(port)?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d03"
+ },
+ {
+  "id": "RX3-148",
+  "name": "RX-3d: the sweep records a port that has no role",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "for (port, share) in dram.shares.iter().enumerate() {",
+  "new": "for (port, share) in dram.shares.iter().cycle().take(2).enumerate() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d02"
+ },
+ {
+  "id": "RX3-149",
+  "name": "RX-3d: the sweep restarts a moving port once",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "for pass in 0..SWEEP_PASSES {",
+  "new": "for pass in 0..2 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d05_"
+ },
+ {
+  "id": "RX3-150",
+  "name": "RX-3d: the sweep reads twice with no window between",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "host.sleep(window);\n        let mut still",
+  "new": "let mut still",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d0"
+ },
+ {
+  "id": "RX3-151",
+  "name": "RX-3d: the sweep cuts a window short at its bound",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "if host.now() + window > deadline {",
+  "new": "if host.now() > deadline {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d05_"
+ },
+ {
+  "id": "RX3-152",
+  "name": "RX-3d: a port that keeps recording passes the sweep",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "Err(stuck(call.device(), format!(\"UR-13: Replay port {} did not stop recording; the radio is not usable until the device is opened again\", moving[0])))",
+  "new": "Ok(())",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d05_"
+ },
+ {
+  "id": "RX3-153",
+  "name": "RX-3d: the readouts are not drained",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "drain_readouts(core, call, tx.len()..tx.len() + rx.len(), info.rx_recv_max.unwrap_or_default()).map_err(fail)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d01"
+ },
+ {
+  "id": "RX3-154",
+  "name": "RX-3d: the readout drain takes one packet",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "while call.recv_local(port, &mut buf, STEP)? != ReplayRecv::Timeout {",
+  "new": "if call.recv_local(port, &mut buf, STEP)? != ReplayRecv::Timeout {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d01"
+ },
+ {
+  "id": "RX3-155",
+  "name": "RX-3d: a readout that does not end is received for ever",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "if host.now() >= deadline {\n                return Err",
+  "new": "if false {\n                return Err",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d05_"
+ },
+ {
+  "id": "RX3-156",
+  "name": "RX-3d: the reports of the sweep are left in the queue",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "drain_and_discard(core, device).map_err(fail)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d01"
+ },
+ {
+  "id": "RX3-157",
+  "name": "RX-3d: the receive declaration is not compared with the plan",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "transmit.into_iter().chain(receive)",
+  "new": "transmit.into_iter()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d07"
+ },
+ {
+  "id": "RX3-158",
+  "name": "RX-3d: the transmit declaration is compared on a device with no transmit port",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "(!tx.is_empty()).then_some(",
+  "new": "true.then_some(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d0"
+ },
+ {
+  "id": "RX3-159",
+  "name": "RX-3d: a receive packet longer than declared is admitted",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "u64::from(packet) > RX_REPLAY_PACKET_SAMPLES",
+  "new": "u64::from(packet) < RX_REPLAY_PACKET_SAMPLES",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d07"
+ },
+ {
+  "id": "RX3-160",
+  "name": "RX-3d: the zeros are written before the sweep",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "sweep(core, call, &dram).map_err(fail)?;",
+  "new": "if let Some(&first) = tx.first() { zero_write(core, call, &dram, first, done, fail)?; } sweep(core, call, &dram).map_err(fail)?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d04"
+ },
+ {
+  "id": "RX3-161",
+  "name": "RX-3d: the zeros play on receive ports too",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "zero_close(core, call, &tx, dram.zero).map_err(fail)\n}",
+  "new": "zero_close(core, call, &(0..dram.shares.len()).collect::<Vec<_>>(), dram.zero).map_err(fail)\n}",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d04"
+ },
+ {
+  "id": "RX3-162",
+  "name": "RX-3d: the receive rate set is not compared",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "core.check_rates(Dir::Rx, channel).map_err(fail)?;",
+  "new": "let _ = channel;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d06"
+ },
+ {
+  "id": "RX3-163",
+  "name": "RX-3d: a wait on a still device clock has no end",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "if core.device.host().now() < deadline {",
+  "new": "if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d05b"
+ },
+ {
+  "id": "RX3-164",
+  "name": "RX-3d: the zero region landing waits on the device clock alone",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "return Err(DeviceError::failed(\"UR-13: the zero region did not land in the device's memory in full\"));\n        }\n        unstalled(core, call.device(), stall)?;",
+  "new": "return Err(DeviceError::failed(\"UR-13: the zero region did not land in the device's memory in full\"));\n        }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d05b"
+ },
+ {
+  "id": "RX3-165",
+  "name": "RX-3d: the zero acknowledgement waits on the device clock alone",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "return Err(DeviceError::failed(format!(\"UR-13: the zero play of port {pending:?} was not acknowledged\")));\n        }\n        unstalled(core, call.device(), stall)?;",
+  "new": "return Err(DeviceError::failed(format!(\"UR-13: the zero play of port {pending:?} was not acknowledged\")));\n        }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d05b"
+ },
+ {
+  "id": "RX3-166",
+  "name": "RX-3d: the rollback leaves the radios running",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "    tried(call.rx_stop(None))?;\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d09"
+ },
+ {
+  "id": "RX3-167",
+  "name": "RX-3d: a receive Replay radio is not armed",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "if tx_replay || rx_replay {",
+  "new": "if tx_replay {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d06"
+ },
+ {
+  "id": "RX3-168",
+  "name": "RX-3d: a receive Replay radio opens a host receive streamer",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "if rx_replay || stream.channels.is_empty()",
+  "new": "if tx_replay || stream.channels.is_empty()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d06"
+ },
+ {
+  "id": "RX3-169",
+  "name": "RX-3d: receive Replay stops the host transmit streamer too",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "if !tx_replay {",
+  "new": "if !(tx_replay || rx_replay) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d06"
+ },
+ {
+  "id": "RX3-170",
+  "name": "RX-3d: a receive Replay radio is freed under a running thread",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "(core.description.replay.is_some() || core.description.rx_replay.is_some()) && !core.is_lost()",
+  "new": "core.description.replay.is_some() && !core.is_lost()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d06"
+ },
+ {
+  "id": "RX3-171",
+  "name": "RX-3d: receive ports have no role",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "tx.chain(rx).collect()",
+  "new": "tx.chain(rx.take(0)).collect()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d06"
+ },
+ {
+  "id": "RX3-172",
+  "name": "RX-3d: a receive port takes the first slot",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "ReplayRole::Rx { slot: slot(element),",
+  "new": "ReplayRole::Rx { slot: 0,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d04"
+ },
+ {
+  "id": "RX3-173",
+  "name": "RX-3d: a device takes the first device's receive channels",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "element.timekeeper as usize) == device).collect()",
+  "new": "element.timekeeper as usize) == 0).collect()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d06"
+ },
+ {
+  "id": "RX3-174",
+  "name": "RX-3d: reclaim leaves the radios running",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "self.call(\"ezsdr_replay_rx_stop\", false, |err, n| unsafe { ffi::ezsdr_replay_rx_stop(self.raw, 0, 1, err, n) })?;\n        }\n        wait();",
+  "new": "}\n        wait();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2_k01",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-175",
+  "name": "RX-3d: a failed radio STOP frees the kept device",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "ffi::ezsdr_replay_rx_stop(self.raw, 0, 1, err, n) })?;\n        }\n        wait();",
+  "new": "ffi::ezsdr_replay_rx_stop(self.raw, 0, 1, err, n) }).ok();\n        }\n        wait();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d11",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-176",
+  "name": "RX-3d: a Stop window longer than the receive wait is not waited out",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "w.max(core.ticks(x3xx::RX_WAIT_MAX_NS))",
+  "new": "core.ticks(x3xx::RX_WAIT_MAX_NS)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d04b"
+ },
+ {
+  "id": "RX3-177",
+  "name": "RX-3d: a long receive packet names the first device whatever the device",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "fail(stuck(device, format!(",
+  "new": "fail(stuck(0, format!(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d07"
+ },
+ {
+  "id": "RX3-178",
+  "name": "RX-3d: a STOP of the rollback that fails keeps the others from being tried",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "        Err(error) if !error.lost => {\n            failed.get_or_insert(error);",
+  "new": "        Err(error) if false && !error.lost => {\n            failed.get_or_insert(error);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d09"
+ },
+ {
+  "id": "RX3-179",
+  "name": "RX-3d: the receive rate set is read for the first device's channel",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "core.check_rates(Dir::Rx, channel).map_err(fail)?;",
+  "new": "let _ = channel; core.check_rates(Dir::Rx, 0).map_err(fail)?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d06"
+ },
+ {
+  "id": "RX3-180",
+  "name": "RX-3 fix: an open goes on after a failed settle of the kept device",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "reclaim(args)?;",
+  "new": "let _ = reclaim(args);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d12",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-181",
+  "name": "RX-3 fix: a failed settle of a kept device is not the answer",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "answer = answer.and(Err(",
+  "new": "answer = answer.or(Err(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d12",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-182",
+  "name": "RX-3 fix: a failed settle of a kept device is answered as a loss",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "error.message))));",
+  "new": "error.message))).map_err(|e| DeviceError { lost: true, ..e }));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d12",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-183",
+  "name": "RX-3 fix: the device forgets that a Rx channel had a host streamer",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "lock(&self.hosted)[Dir::Rx as usize].extend(list);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a17",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-184",
+  "name": "RX-3 fix: the Fake forgets that a Rx channel had a host streamer",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.hosted[Dir::Rx as usize].extend(channels.iter().copied());",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a17",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-185",
+  "name": "RX-3 fix: the device forgets that a Tx channel had a host streamer",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "lock(&self.hosted)[Dir::Tx as usize].extend(list);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a17",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-186",
+  "name": "RX-3 fix: the Fake forgets that a Tx channel had a host streamer",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.hosted[Dir::Tx as usize].extend(channels.iter().copied());",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a17",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-187",
+  "name": "RX-3 fix: a close of the receive streamer forgets its channels",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "drop(lock(&self.rx).remove(&stream));\n    }",
+  "new": "drop(lock(&self.rx).remove(&stream));\n        lock(&self.hosted)[Dir::Rx as usize].clear();\n    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a17",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-188",
+  "name": "RX-3 fix: a close of the transmit streamer forgets its channels",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "drop(lock(&self.tx).remove(&stream));\n    }",
+  "new": "drop(lock(&self.tx).remove(&stream));\n        lock(&self.hosted)[Dir::Tx as usize].clear();\n    }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a17",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-189",
+  "name": "RX-3 fix: a spec change makes the Fake forget the host channels",
+  "file": "crates/ezsdr-radio-uhd/src/device.rs",
+  "old": "st.opened[dir as usize].clear();",
+  "new": "st.opened[dir as usize].clear();\n        st.hosted[dir as usize].clear();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_a17",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-190",
+  "name": "RX-3 fix: the Fake takes a radio packet of no frame",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "c.rx_spp > 0 && c.rx_recv_max",
+  "new": "c.rx_recv_max",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c22",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-191",
+  "name": "RX-3 fix: the Fake takes a readout packet of no sample",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "c.rx_recv_max > 0 && c.readout_bytes_per_s",
+  "new": "c.readout_bytes_per_s",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c22",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-192",
+  "name": "RX-3 fix: the Fake takes a link of no rate",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": " && c.readout_bytes_per_s > 0),",
+  "new": "),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c22",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-193",
+  "name": "RX-3 fix: the Fake takes a radio packet that is not whole words",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "if u64::from(config.rx_spp) * SAMPLE_BYTES % u64::from(info.word_bytes) != 0 {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c21",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-194",
+  "name": "RX-3 fix: an IO loss at a radio STOP goes on to the next radio",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "code == UHD_ERROR_IO ||",
+  "new": "false ||",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b10",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-195",
+  "name": "RX-3 fix: a USB loss at a radio STOP goes on to the next radio",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "code == UHD_ERROR_USB ||",
+  "new": "false ||",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b10",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-196",
+  "name": "RX-3 fix: an OS loss at a radio STOP goes on to the next radio",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "code == UHD_ERROR_OS ||",
+  "new": "false ||",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b10",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-197",
+  "name": "RX-3 fix: a failed radio STOP skips the rest",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "failed = std::current_exception();",
+  "new": "throw;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b10",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-198",
+  "name": "RX-3 fix: a failed radio STOP is not answered",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "std::rethrow_exception(failed);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b10",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-203",
+  "name": "RX-3 fix: a RUNTIME loss at a radio STOP goes on to the next radio",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "code == UHD_ERROR_RUNTIME;",
+  "new": "false;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b10",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-204",
+  "name": "RX-3 fix: the last failed radio STOP is answered, not the first",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "                if (!failed) {",
+  "new": "                {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b10",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-205",
+  "name": "RX-3 fix: an exception that is not UHD's at a radio STOP skips the rest",
+  "file": "crates/ezsdr-radio-uhd/cpp/replay.cpp",
+  "old": "failed = failed ? failed : std::current_exception();",
+  "new": "throw;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b10",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-199",
+  "name": "RX-3 fix: the play reports are read before the record codes",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "        let mut record = vec![0i32; REPLAY_QUEUE + 1];\n        let mut n = 0usize;\n        self.call(\"ezsdr_replay_record_poll\", true, |err, len| unsafe { ffi::ezsdr_replay_record_poll(self.raw, record.as_mut_ptr(), REPLAY_QUEUE, &mut n, err, len) })?;\n        assert!(n <= REPLAY_QUEUE, \"UR-3b: the native record drain wrote {n} codes into a cap of {REPLAY_QUEUE}\");\n        record.truncate(n);\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b08",
+  "features": [
+   "uhd"
+  ],
+  "old2": "        out.truncate(n);\n        Ok((out, record))",
+  "new2": "        out.truncate(n);\n        let mut record = vec![0i32; REPLAY_QUEUE + 1];\n        let mut n = 0usize;\n        self.call(\"ezsdr_replay_record_poll\", true, |err, len| unsafe { ffi::ezsdr_replay_record_poll(self.raw, record.as_mut_ptr(), REPLAY_QUEUE, &mut n, err, len) })?;\n        assert!(n <= REPLAY_QUEUE, \"UR-3b: the native record drain wrote {n} codes into a cap of {REPLAY_QUEUE}\");\n        record.truncate(n);\n        Ok((out, record))"
+ },
+ {
+  "id": "RX3-200",
+  "name": "RX-3 fix: a STOP of every radio leaves the host streams running",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "st.rx.values_mut().for_each(|streamer| super::stop_streamer(streamer, now));",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c23",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-201",
+  "name": "RX-3 fix: a STOP of every radio leaves a closed streamer's start",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "st.orphans.clear();",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_c23",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX3-202",
+  "name": "RX-3 fix: the Fake's half decimation is none",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "(ratio / 2).max(1)",
+  "new": "ratio",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rx3_c10",
+  "features": [
+   "uhd"
+  ]
  }
 ]

@@ -15,7 +15,7 @@ use ezsdr_kernel::module_api::Fidelity;
 
 use crate::device::{Applied, Device, DeviceError, Dir, Iq, RxRecv, Settings, TxReport};
 use crate::host::HostClock;
-use crate::replay::{PlayOutcome, ReplayInfo, ReplayLink, ReplayPlay, ReplayPoll};
+use crate::replay::{PlayOutcome, ReplayInfo, ReplayPlay, ReplayPoll, ReplayRecv, ReplayRole};
 use crate::set_time::TimeCheck;
 
 /// The devices of one radio (UR-2).
@@ -496,12 +496,20 @@ impl Device for Bundle {
         self.stamp(0, self.leaves[0].raise_thread_priority())
     }
 
-    fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
-        self.replay_open_of(self.only("replay_open")?)
+    fn replay_open(&self, roles: &[ReplayRole]) -> Result<ReplayInfo, DeviceError> {
+        self.replay_open_of(self.only("replay_open")?, roles)
     }
 
-    fn replay_connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
-        self.replay_connect_of(self.only("replay_connect")?, link)
+    fn replay_rx_start(&self, port: usize, radio_samples: u64, at: i64) -> Result<(), DeviceError> {
+        self.replay_rx_start_of(self.only("replay_rx_start")?, port, radio_samples, at)
+    }
+
+    fn replay_recv(&self, port: usize, buf: &mut [Iq], timeout: Duration) -> Result<ReplayRecv, DeviceError> {
+        self.replay_recv_of(self.only("replay_recv")?, port, buf, timeout)
+    }
+
+    fn replay_rx_stop(&self, port: Option<usize>) -> Result<(), DeviceError> {
+        self.replay_rx_stop_of(self.only("replay_rx_stop")?, port)
     }
 
     fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
@@ -536,13 +544,23 @@ impl Device for Bundle {
 impl Bundle {
     /// Device `i`'s Replay calls (UR-2b), as `serial_of` and `time_now_of` are: the leaf's own answer is stamped with `i` and a loss latched by `call`, which refuses a device no leaf is. A stream lives on one device
     /// (RM-39), so the Provider names the device of its stream and the port is that device's own.
-    pub fn replay_open_of(&self, i: usize) -> Result<ReplayInfo, DeviceError> {
-        self.replay_call(i, |leaf| leaf.replay_open())
+    pub fn replay_open_of(&self, i: usize, roles: &[ReplayRole]) -> Result<ReplayInfo, DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_open(roles))
     }
 
-    /// Connects Replay port `link.port` of device `i` (UR-13).
-    pub fn replay_connect_of(&self, i: usize, link: &ReplayLink) -> Result<(), DeviceError> {
-        self.replay_call(i, |leaf| leaf.replay_connect(link))
+    /// Starts the radio of device `i`'s receive port (UR-2b).
+    pub fn replay_rx_start_of(&self, i: usize, port: usize, radio_samples: u64, at: i64) -> Result<(), DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_rx_start(port, radio_samples, at))
+    }
+
+    /// One packet of the readout of device `i`'s receive port; it waits in the leaf, holding no `Bundle` lock.
+    pub fn replay_recv_of(&self, i: usize, port: usize, buf: &mut [Iq], timeout: Duration) -> Result<ReplayRecv, DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_recv(port, buf, timeout))
+    }
+
+    /// STOPs receive radios of device `i` (UR-2b).
+    pub fn replay_rx_stop_of(&self, i: usize, port: Option<usize>) -> Result<(), DeviceError> {
+        self.replay_call(i, |leaf| leaf.replay_rx_stop(port))
     }
 
     /// Begins a record on device `i`'s port (UR-13d).
@@ -581,7 +599,7 @@ impl Bundle {
         self.replay_call(i, |leaf| leaf.replay_stop(port))
     }
 
-    /// One drain of device `i`'s report queue.
+    /// One drain of device `i`'s report queues.
     pub fn replay_poll_of(&self, i: usize) -> Result<ReplayPoll, DeviceError> {
         self.replay_call(i, |leaf| leaf.replay_poll())
     }
@@ -906,12 +924,20 @@ pub(crate) mod test_leaf {
             self.result("raise_thread_priority", "raise_thread_priority".to_owned())
         }
 
-        fn replay_open(&self) -> Result<ReplayInfo, DeviceError> {
-            self.result("replay_open", "replay_open".to_owned()).map(|()| ReplayInfo { mem_bytes: 1 << 20, word_bytes: 8, ports: 2 })
+        fn replay_open(&self, roles: &[ReplayRole]) -> Result<ReplayInfo, DeviceError> {
+            self.result("replay_open", format!("replay_open {roles:?}")).map(|()| ReplayInfo { mem_bytes: 1 << 20, word_bytes: 8, ports: 2, rx_packet: None, rx_recv_max: None })
         }
 
-        fn replay_connect(&self, link: &ReplayLink) -> Result<(), DeviceError> {
-            self.result("replay_connect", format!("replay_connect {link:?}"))
+        fn replay_rx_start(&self, port: usize, radio_samples: u64, at: i64) -> Result<(), DeviceError> {
+            self.result("replay_rx_start", format!("replay_rx_start {port} {radio_samples} {at}"))
+        }
+
+        fn replay_recv(&self, port: usize, buf: &mut [Iq], timeout: Duration) -> Result<ReplayRecv, DeviceError> {
+            self.result("replay_recv", format!("replay_recv {port} {} {timeout:?}", buf.len())).map(|()| ReplayRecv::Timeout)
+        }
+
+        fn replay_rx_stop(&self, port: Option<usize>) -> Result<(), DeviceError> {
+            self.result("replay_rx_stop", format!("replay_rx_stop {port:?}"))
         }
 
         fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
@@ -2297,14 +2323,16 @@ mod tests {
 
     type ReplayCall = Box<dyn Fn(&Bundle) -> Result<(), DeviceError>>;
 
-    /// The nine Replay methods as calls on a `Bundle`, each with the line a leaf logs for it.
+    /// The Replay methods as calls on a `Bundle`, each with the line a leaf logs for it.
     fn replay_calls() -> Vec<(&'static str, String, ReplayCall)> {
-        let link = ReplayLink { port: 0, slot: 1, tx_channel: 1 };
+        let roles = [ReplayRole::Tx { slot: 1, tx_channel: 1 }];
         let play = ReplayPlay { port: 1, offset_bytes: 8, buffer_bytes: 16, num_samps: 4, at: Some(9), eob: false };
         let wait = Duration::from_millis(5);
         vec![
-            ("replay_open", "replay_open".to_owned(), Box::new(|b: &Bundle| b.replay_open().map(|_| ()))),
-            ("replay_connect", format!("replay_connect {link:?}"), Box::new(move |b: &Bundle| b.replay_connect(&link))),
+            ("replay_open", format!("replay_open {roles:?}"), Box::new(move |b: &Bundle| b.replay_open(&roles).map(|_| ()))),
+            ("replay_rx_start", "replay_rx_start 1 4 9".to_owned(), Box::new(|b: &Bundle| b.replay_rx_start(1, 4, 9))),
+            ("replay_recv", format!("replay_recv 1 2 {wait:?}"), Box::new(move |b: &Bundle| b.replay_recv(1, &mut [[0; 2]; 2], wait).map(|_| ()))),
+            ("replay_rx_stop", "replay_rx_stop Some(1)".to_owned(), Box::new(|b: &Bundle| b.replay_rx_stop(Some(1)))),
             ("replay_record", "replay_record 1 8 16".to_owned(), Box::new(|b: &Bundle| b.replay_record(1, 8, 16))),
             ("replay_send", format!("replay_send 1 1 {wait:?}"), Box::new(move |b: &Bundle| b.replay_send(1, &[[1, 2]], wait).map(|_| ()))),
             ("replay_fullness", "replay_fullness 1".to_owned(), Box::new(|b: &Bundle| b.replay_fullness(1).map(|_| ()))),
@@ -2344,14 +2372,16 @@ mod tests {
 
     type ReplayCallOf = Box<dyn Fn(&Bundle, usize) -> Result<(), DeviceError>>;
 
-    /// The nine Replay methods as calls on device `i` of a `Bundle`, each with the line a leaf logs for it.
+    /// The Replay methods as calls on device `i` of a `Bundle`, each with the line a leaf logs for it.
     fn replay_calls_of() -> Vec<(&'static str, String, ReplayCallOf)> {
-        let link = ReplayLink { port: 0, slot: 1, tx_channel: 1 };
+        let roles = [ReplayRole::Tx { slot: 1, tx_channel: 1 }];
         let play = ReplayPlay { port: 1, offset_bytes: 8, buffer_bytes: 16, num_samps: 4, at: Some(9), eob: false };
         let wait = Duration::from_millis(5);
         vec![
-            ("replay_open", "replay_open".to_owned(), Box::new(|b: &Bundle, i| b.replay_open_of(i).map(|_| ()))),
-            ("replay_connect", format!("replay_connect {link:?}"), Box::new(move |b: &Bundle, i| b.replay_connect_of(i, &link))),
+            ("replay_open", format!("replay_open {roles:?}"), Box::new(move |b: &Bundle, i| b.replay_open_of(i, &roles).map(|_| ()))),
+            ("replay_rx_start", "replay_rx_start 1 4 9".to_owned(), Box::new(|b: &Bundle, i| b.replay_rx_start_of(i, 1, 4, 9))),
+            ("replay_recv", format!("replay_recv 1 2 {wait:?}"), Box::new(move |b: &Bundle, i| b.replay_recv_of(i, 1, &mut [[0; 2]; 2], wait).map(|_| ()))),
+            ("replay_rx_stop", "replay_rx_stop Some(1)".to_owned(), Box::new(|b: &Bundle, i| b.replay_rx_stop_of(i, Some(1)))),
             ("replay_record", "replay_record 1 8 16".to_owned(), Box::new(|b: &Bundle, i| b.replay_record_of(i, 1, 8, 16))),
             ("replay_send", format!("replay_send 1 1 {wait:?}"), Box::new(move |b: &Bundle, i| b.replay_send_of(i, 1, &[[1, 2]], wait).map(|_| ()))),
             ("replay_fullness", "replay_fullness 1".to_owned(), Box::new(|b: &Bundle, i| b.replay_fullness_of(i, 1).map(|_| ()))),
@@ -2377,7 +2407,7 @@ mod tests {
             }
         }
         let (_, _, bundle) = two();
-        let error = bundle.replay_open().unwrap_err();
+        let error = bundle.replay_open(&[]).unwrap_err();
         assert!(!error.lost && error.message.contains("needs a device to ask"), "{error:?}");
     }
 

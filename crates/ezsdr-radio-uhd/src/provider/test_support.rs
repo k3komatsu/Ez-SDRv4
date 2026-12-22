@@ -1549,6 +1549,13 @@ pub(super) struct ReplaySpy {
     withheld_acks: std::sync::atomic::AtomicBool,
     withheld_underflows: std::sync::atomic::AtomicBool,
     marks: std::sync::atomic::AtomicUsize,
+    stops_returned: std::sync::atomic::AtomicUsize,
+    /// The count `time_now` answers once `freeze_time` was called (`i64::MIN`: the device's own).
+    frozen: std::sync::atomic::AtomicI64,
+    /// `replay_recv` answers a sequence error, a millisecond a call.
+    endless_recv: AtomicBool,
+    /// The calls answered by `frozen` or `endless_recv`: past `STUCK_CALLS` the spy gives up, so that a wait with no bound fails its test instead of hanging it.
+    stuck_calls: std::sync::atomic::AtomicUsize,
     /// Once marked lost, a Replay call answers lost before the device is called, as a `UhdDevice`'s own check under its lock does (UR-29).
     refuse_marked: AtomicBool,
 }
@@ -1572,8 +1579,40 @@ impl ReplaySpy {
             withheld_acks: AtomicBool::new(false),
             withheld_underflows: AtomicBool::new(false),
             marks: std::sync::atomic::AtomicUsize::new(0),
+            stops_returned: Default::default(),
             refuse_marked: AtomicBool::new(false),
+            frozen: std::sync::atomic::AtomicI64::new(i64::MIN),
+            endless_recv: AtomicBool::new(false),
+            stuck_calls: Default::default(),
         }
+    }
+
+    /// Whether a frozen or endless answer has been given often enough (10 000 of them: seconds of the manual clock, past any bound of the arm).
+    fn gave_up(&self) -> bool {
+        self.stuck_calls.fetch_add(1, Ordering::SeqCst) >= 10_000
+    }
+
+    /// From now on the device's time stands still, at what it reads now.
+    pub fn freeze_time(&self) {
+        self.frozen.store(self.inner.time_now().unwrap(), Ordering::SeqCst);
+    }
+
+    /// From now on a readout never ends.
+    pub fn endless_recv(&self) {
+        self.endless_recv.store(true, Ordering::SeqCst);
+    }
+
+    /// Takes the arm's sweep out of the log (the records, counts and restarts before the zero write's record), for a rig whose tests read the calls of the Run's own uploads.
+    pub fn forget_sweep(&self) {
+        let mut log = self.log.lock().unwrap();
+        let Some(sent) = log.iter().position(|line| line.starts_with("replay_send ")) else { return };
+        let zero = log[..sent].iter().rposition(|line| line.starts_with("replay_record ")).expect("the zero write's record");
+        let mut i = 0;
+        log.retain(|line| {
+            let swept = i < zero && ["replay_record ", "replay_record_restart ", "replay_fullness "].iter().any(|call| line.starts_with(call));
+            i += 1;
+            !swept
+        });
     }
 
     /// From now on a call made after `mark_lost` is refused as a lost device's own pre-call check refuses it (`reached: false`).
@@ -1658,6 +1697,11 @@ impl ReplaySpy {
             let _ = hold.release.recv();
         });
         gate
+    }
+
+    /// How many `replay_stop` calls have come back from the device (the log's line is written before the device is called).
+    pub fn stops_returned(&self) -> usize {
+        self.stops_returned.load(Ordering::SeqCst)
     }
 
     /// Every `replay_fullness` answers `bytes` less than the device (an upload that never lands in full).
@@ -1790,7 +1834,11 @@ impl Device for ReplaySpy {
     }
     fn time_now(&self) -> Result<i64, DeviceError> {
         self.checked("time_now")?;
-        self.inner.time_now()
+        match self.frozen.load(Ordering::SeqCst) {
+            i64::MIN => self.inner.time_now(),
+            _ if self.gave_up() => Err(DeviceError::failed("test: a wait on a still clock did not end")),
+            frozen => Ok(frozen),
+        }
     }
     fn time_last_pps(&self) -> Result<i64, DeviceError> {
         self.inner.time_last_pps()
@@ -1842,13 +1890,25 @@ impl Device for ReplaySpy {
     fn close_streams(&self) {
         self.inner.close_streams()
     }
-    fn replay_open(&self) -> Result<crate::replay::ReplayInfo, DeviceError> {
-        self.enter("replay_open", String::new())?;
-        self.inner.replay_open()
+    fn replay_open(&self, roles: &[crate::replay::ReplayRole]) -> Result<crate::replay::ReplayInfo, DeviceError> {
+        self.enter("replay_open", format!("{roles:?}"))?;
+        self.inner.replay_open(roles)
     }
-    fn replay_connect(&self, link: &crate::replay::ReplayLink) -> Result<(), DeviceError> {
-        self.enter("replay_connect", format!("port={} slot={} tx_channel={}", link.port, link.slot, link.tx_channel))?;
-        self.inner.replay_connect(link)
+    fn replay_rx_start(&self, port: usize, radio_samples: u64, at: i64) -> Result<(), DeviceError> {
+        self.enter("replay_rx_start", format!("port={port} n={radio_samples} at={at}"))?;
+        self.inner.replay_rx_start(port, radio_samples, at)
+    }
+    fn replay_recv(&self, port: usize, buf: &mut [Iq], timeout: Wall) -> Result<crate::replay::ReplayRecv, DeviceError> {
+        self.enter("replay_recv", format!("port={port} cap={} timeout={timeout:?}", buf.len()))?;
+        if self.endless_recv.load(Ordering::SeqCst) && !self.gave_up() {
+            self.inner.host().sleep(Wall::from_millis(1));
+            return Ok(crate::replay::ReplayRecv::Sequence);
+        }
+        self.inner.replay_recv(port, buf, timeout)
+    }
+    fn replay_rx_stop(&self, port: Option<usize>) -> Result<(), DeviceError> {
+        self.enter("replay_rx_stop", format!("port={port:?}"))?;
+        self.inner.replay_rx_stop(port)
     }
     fn replay_record(&self, port: usize, offset_bytes: u64, bytes: u64) -> Result<(), DeviceError> {
         self.enter("replay_record", format!("port={port} offset={offset_bytes} bytes={bytes}"))?;
@@ -1872,7 +1932,9 @@ impl Device for ReplaySpy {
     }
     fn replay_stop(&self, port: usize) -> Result<(), DeviceError> {
         self.enter("replay_stop", format!("port={port}"))?;
-        self.inner.replay_stop(port)
+        let answer = self.inner.replay_stop(port);
+        self.stops_returned.fetch_add(1, Ordering::SeqCst);
+        answer
     }
     fn replay_poll(&self) -> Result<crate::replay::ReplayPoll, DeviceError> {
         self.enter("replay_poll", String::new())?;

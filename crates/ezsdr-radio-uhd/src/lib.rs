@@ -26,8 +26,8 @@ use ezsdr_kernel::spec::Namespace;
 pub use authority::{DeviceAuthority, REFERENCE_DID_NOT_LOCK};
 pub use bundle::{Bundle, TimeSetting, mark_if_lost};
 pub use device::{
-    Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, FakeReplayConfig, Iq, LeftPlaying, RxRecv, SendRecord, Settings, TxCode, TxReport, cf32_from_iq, decimation, from_time_spec,
-    iq_from_cf32, to_time_spec,
+    Applied, Device, DeviceError, Dir, FakeConfig, FakeDevice, FakeFault, FakeReplayConfig, Iq, LeftPlaying, LeftRecording, RxRecv, SendRecord, Settings, TxCode, TxReport, cf32_from_iq, decimation,
+    from_time_spec, iq_from_cf32, to_time_spec,
 };
 pub use host::{ClockMode, Driver, HostClock};
 pub use provider::{OneDevice, UhdRadio, at_device, check_binding, check_selector, devices, distinct_serials, identify, layout, open_args, record_rows_per_kind, tx_booked_bytes};

@@ -16026,14 +16026,14 @@ mod replay_rehearsal {
     }
 
     fn info_of(replay: FakeReplayConfig) -> ReplayInfo {
-        fake(config(replay)).replay_open().unwrap()
+        fake(config(replay)).replay_open(&[]).unwrap()
     }
 
     #[test]
     fn replay_smoke_info() {
         // The X300's registers pass, and are the Vocabulary's (`hw_8c_replay_open_info`, `hw_8c_replay_info_matches_the_vocabulary`).
         let info = replay_smoke::smoke_info(fake(x300()).as_ref()).unwrap();
-        assert_eq!(info, ReplayInfo { mem_bytes: x3xx::REPLAY_DRAM_BYTES, word_bytes: x3xx::REPLAY_WORD_BYTES as u32, ports: x3xx::REPLAY_PORTS as usize });
+        assert_eq!(info, ReplayInfo { mem_bytes: x3xx::REPLAY_DRAM_BYTES, word_bytes: x3xx::REPLAY_WORD_BYTES as u32, ports: x3xx::REPLAY_PORTS as usize, rx_packet: None, rx_recv_max: None });
         replay_smoke::vocabulary_matches(&info).unwrap();
         // One port: the plan for two channels is a refusal, the smoke's own limit moves with the ports.
         let one_port = info_of(FakeReplayConfig { ports: 1, ..FakeReplayConfig::default() });
@@ -16055,18 +16055,31 @@ mod replay_rehearsal {
     }
 
     #[test]
-    fn replay_smoke_connect() {
-        let device = fake(x300());
-        replay_smoke::smoke_connect(device.as_ref(), 1e6, &|| Ok(device.replay_routes())).unwrap();
+    fn replay_smoke_roles() {
+        for roles in replay_smoke::role_tables() {
+            let device = fake(x300());
+            replay_smoke::smoke_roles(device.as_ref(), &roles, 1e6, &|| Ok(device.replay_routes())).unwrap();
+        }
         replay_smoke::route_end_cases().unwrap();
-        // The routes decide: a device that lists the other slot's radio for port 0, and one that lists none, fail the smoke.
+        let [both_tx, same_slot, _] = replay_smoke::role_tables();
+        // The routes decide: a device that lists the other slot's radio for a port, and one that lists none, fail the smoke.
         let swapped = fake(x300());
-        assert!(replay_smoke::smoke_connect(swapped.as_ref(), 1e6, &|| Ok("0/Replay#0:0 -> 0/Radio#0:0\n0/Replay#0:1 -> 0/Radio#1:0\n".to_owned())).is_err());
+        assert!(replay_smoke::smoke_roles(swapped.as_ref(), &both_tx, 1e6, &|| Ok("0/Replay#0:0 -> 0/Radio#0:0\n0/Replay#0:1 -> 0/Radio#1:0\n".to_owned())).is_err());
         let silent = fake(x300());
-        assert!(replay_smoke::smoke_connect(silent.as_ref(), 1e6, &|| Ok(String::new())).is_err());
+        assert!(replay_smoke::smoke_roles(silent.as_ref(), &same_slot, 1e6, &|| Ok(String::new())).is_err());
         // A device with no Replay block refuses the open itself.
         let none = fake(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() });
-        assert!(replay_smoke::smoke_connect(none.as_ref(), 1e6, &|| Ok(none.replay_routes())).is_err());
+        assert!(replay_smoke::smoke_roles(none.as_ref(), &both_tx, 1e6, &|| Ok(none.replay_routes())).is_err());
+    }
+
+    #[test]
+    fn rx3_c10_roundtrip_rehearsal() {
+        // `hw_8c_replay_rx_roundtrip`'s body: a new device for each role table, as on hardware. A readout whose packets lose their time fails it, and so does a radio that decimates by half as much.
+        let run = |faults: &[ezsdr_radio_uhd::FakeFault]| replay_smoke::smoke_rx_roundtrip(&|| fake(FakeConfig { faults: faults.to_vec(), ..x300() }), &|device| Ok(device.replay_routes()));
+        run(&[]).unwrap();
+        assert!(run(&[ezsdr_radio_uhd::FakeFault::ReplayRecvWrongTime(0)]).is_err());
+        let half = run(&[ezsdr_radio_uhd::FakeFault::ReplayHalfDecimation]).unwrap_err();
+        assert!(half.contains("decimation 200: 65024 bytes recorded, not 32512"), "{half}");
     }
 
     #[test]
