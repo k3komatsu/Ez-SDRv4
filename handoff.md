@@ -8,7 +8,7 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Processor/Reactor 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（12-16〜17）**：
+- **直近の着地（12-16〜22）**：
   - **12-18〜22**：受信 Replay の RX-1 と RX-2，plan 36 の S1a・S1b・U・C・S2，[plan 37](plan/maintenance/37-untimed-devices.md) の段 K（`1a5daff2`）．中身は §2．レビュー体制の試行（段の終わりは Astra だけ，直しの再確認は Neon だけ．owner 12-21，[分析](plan/maintenance/reviews/2026-12-21-reviewer-analysis.md)，経過は [workflow-ops.md](plan/maintenance/workflow-ops.md) §1）．
   - **#151**（12-16，owner 決定：1 本の装置 burst が名指しするつながった burst は `record_rows_per_kind` 本まで，残りは `stats.tx_late_unnamed`）と **OV-12a**（凍結後に Kernel minor で外してよい拒否，owner 12-16）．
   - **規則の照合で見つかった code 側 6 件をすべて着地**（12-16，計画は Opus，実装は DeepSeek）：#156（UHD の radio event を stream の SampleClock で，`dd9810bb`）・#157（複数台接続中の喪失で開いた装置すべてに印を付けて保持，`cc8eda65`）・#158（Replay 取消後の link を `freed` まで待ちの列が保持，`d746f8c3`）・#159〜#161（MR-31 の文面，字句 3 件と `timedelta64`，`Rx.pieces`，`7a6bb1bd`）．記録は `plan/phase8/reviews/i15[6-8]-*`・`i159-160-161-dispositions.md`．
@@ -28,7 +28,7 @@
 0. **8c は受理**（Gate X，owner 2026-12-17．状態と段の記録は [01-replay.md](plan/phase8c/01-replay.md)，8c-3 の bench は [12-14](bench/2026-12-14-8c3/README.md)・[12-15](bench/2026-12-15-8c3/README.md)・[12-17](bench/2026-12-17-8c3/README.md)，生の log は `Ez-SDRv4-bench-raw` の release．最後の段 #162 は `11277318`）．
    - 8c で測らず他の段に回したもの（01-replay.md §7.2）：二台の束の Replay の再生と揃い，1 GbE の U と二台への同時 upload は 8b の二台時刻差の bench；B10 の marker のずれは 12-18 に測り直し済み；RECLAIM_WAIT，poll の負荷，submit の遅れ，gain の設定時間は道具を足すとき．KL-60 と KL-1 は続く．
 1. **受信側の Replay（進行中．RX-2 まで着地）**：設計は [02-rx-replay.md](plan/phase8c/02-rx-replay.md)（決定は末尾の表，段の表は §14.1）．形：binding の `rx_replay`（送信は `tx_replay`），`start_rx` の `radio.rx.samples` で区切った segment を DRAM に録り，録り終えてから読み出して普通の block で届ける．T0 からは録らない，Run の終わりには読み出さない（`radio.RX_UNREAD`）．Kernel は変えない．
-   - **着地**：RX-1 の頭（`d2fe8b1e`），RX-1（`a794469e`，記録 `plan/phase8c/reviews/rx1-*`），RX-0 の bench（2026-12-21，[結果](plan/phase8c/reviews/rx0-bench-2026-12-21.md)），**RX-2**（2026-12-22：Radio Model と MockRadio の受信 Replay．記録 `plan/phase8c/reviews/rx2-*`，KL-64）．
+   - **着地**：RX-1 の頭（`d2fe8b1e`），RX-1（`a794469e`，記録 `plan/phase8c/reviews/rx1-*`），RX-0 の bench（2026-12-21，[結果](plan/phase8c/reviews/rx0-bench-2026-12-21.md)），**RX-2**（`50f30b0c`，2026-12-22：Radio Model と MockRadio の受信 Replay．記録 `plan/phase8c/reviews/rx2-*`，KL-64）．
    - **今の状態**：動くのは MockRadio と raw protocol だけ．UHD Module は `rx_replay` を UR-5 で断る（RX-4 まで）．Python は `radio.rx.samples` を送れない（RX-5 まで）．
    - **次は RX-3**（native の層と FakeDevice，risky）→ RX-4（UHD Module）→ RX-5（Python，実機の test）．RX-2 から送ったものは 02-rx-replay.md の「RX-2 の着地」．probe の道具は `work/8c`（`e4b6942d`，push しない）．
 2. **シミュレーションの不完全性と利用者のモデル（S2 まで着地）**：設計は [36-sim-impairments.md](plan/maintenance/36-sim-impairments.md)（決定は末尾の表，段の表は §18）．owner の動機：実機を測り，その特性で模擬して試し，同じ script で実機へ．
@@ -38,6 +38,7 @@
 3. **owner の指示待ち（2026-12-21，22）**：S2 と RX-2 はそれぞれ着地で止める．**次の段は owner の指示があるまで始めない．** 候補：RX-3，補間を速くする段，#164 と #165（凍結の前に直す），汎用性の点検の続き（§3），plan 36 の S3．
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - Sonnet 5.6：2026-12-22 の時点の Claude Code 2.1.353 では `sonnet` は 5.5 を指した．owner は RX-2 の後に 5.6 へ切り替える．始める前に小さい subagent で model ID を確かめる（[claude-subagents.md](plan/maintenance/claude-subagents.md)）．
+   - 走っている作業はない（lane，worktree，cron とも片付けた）．残り物で，消すのは owner の ok の後：mutant の test が空回りしている process（PID 582386，`/tmp/rx2c-mut-target`），着地した段の build cache（`~/.cache/cargo-target/Ez-SDRv4-{s1a,s1b,s2,u,c,rx2,untimed}` など，約 150 GB）．
 4. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 受信側の Replay（RX-3〜RX-5．上の 1）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型の設計メモ〈済み：[37](plan/maintenance/37-untimed-devices.md)，凍結前の段 K も着地〉，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 5. **持ち越し負債・bench 前提**：
@@ -84,7 +85,7 @@
 - **旧節番号の対応**（過去記録からの参照用）：旧 `handoff.md` §5（進め方・モデル・gate・道具）→ [plan/maintenance/workflow-ops.md](plan/maintenance/workflow-ops.md) ／ 旧 `handoff.md` §6（`usrp-lnx03`・NIC・Docker 実機環境）→ [plan/maintenance/bench-env.md](plan/maintenance/bench-env.md)．
 - **ローカル worktree（`usrp-lnx03`）**：
   - `~/local_work/Ez-SDRv4`（`main`），`v3/`（v3 detached `4a474e99`，移動・削除禁止．確認：`[ "$(git -C v3 rev-parse HEAD)" = 4a474e995e2fbbf13fbf5b7d57350b718f6770c0 ]` および `grep -rhoE 'v3/[A-Za-z0-9_./-]+' design plan Ez-SDR_v4_ARCHITECTURE_VISION.md | sort -u | while read p; do test -e "$p" || echo "MISSING $p"; done`）．
-  - その他：`Ez-SDRv4-8c`（`work/8c`，8c-3 用 `replay_probe`），`Ez-SDRv4-bench` / `-bench-p10` / `-bench-t0`（bench build 用），`Ez-SDRv4-pages`（`gh-pages`）．不要 worktree 削除時は対応 Docker volume（`ezsdr-v4-cargo-target-<hash>`）も削除．
+  - その他：`Ez-SDRv4-8c`（`work/8c`，8c-3 用 `replay_probe`），`Ez-SDRv4-bench` / `-bench-t0`（bench build 用），`Ez-SDRv4-pages`（`gh-pages`）．不要 worktree 削除時は対応 Docker volume（`ezsdr-v4-cargo-target-<hash>`）も削除．
 - **記録の置き場**：
   - Phase 記録：`plan/phase1/`〜`plan/phase10/` の `00-overview.md`．
   - 失敗機構台帳：[plan/maintenance/failure-mechanisms.md](plan/maintenance/failure-mechanisms.md)．
