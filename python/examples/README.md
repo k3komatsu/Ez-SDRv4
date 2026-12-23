@@ -36,6 +36,14 @@ dB. With `EZSDR_PROFILE` set the same receiver code measures the X310 loopback a
 transmit gain of 100 dB (no profile accepts it): the UBX allows 0 to 31.5 dB, and the Mock refuses the request at `connect` with
 `RM-8: 100 is outside 0..31.5`, as the X310 does. Saves `simulation_then_hardware.png` (Mock only).
 
+**`replay_capture.py`: a receive Replay segment.** Two receive channels record 200 MS/s into the device memory (`rx_replay: true`,
+`link_gbps: [10]`; on the Mock the example adds both to the default profile's selector) while the same radio's host transmitter sends
+a chirp on channel 0 at the same instant, then the segment is read out after the record. `start(at=t, samples=n)` books 2 ms
+(quick) or 20 ms of samples a channel; `capture(n, at=t)` waits for the readout (the default timeout counts it) and the correlation
+finds the marker at the radio's transmit path delay (45 samples on the Mock). With `EZSDR_PROFILE` set the profile is used as
+written: its selector needs `"rx_replay": true`, `"link_gbps": [10]`, two receive channels and a transmit channel on the same
+device as receive channel 0; it transmits, so put at least 30 dB of attenuation in the loopback. Saves `replay_capture.png`.
+
 **`cfo_estimate.py`: carrier frequency offset.** Transmits a constant at 1 GHz and tunes the receiver `delta` below it (5 offsets from -250 kHz to +250 kHz, inside the
 receiver's passband), restarting the receive stream on each (`sdr.rx.stop()`, `sdr.rx.start(frequency=...)`). The estimate is the phase of the lag-1 autocorrelation, after the
 24-sample settling head of each start (KL-47); the table prints the offset asked for, the one the Session accepted (tx minus rx frequency as the Session holds them, not a device read-back), the estimate and the error. On the Mock

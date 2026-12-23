@@ -562,6 +562,15 @@ impl Description {
         RadioEnvelope { profile: self.profile.clone(), timing: self.timing, performance: self.performance, replay }
     }
 
+    /// EA-10e, KL-64: the capacity a drop-class feed from one of this radio's receive ports needs so
+    /// that a readout chunk does not overflow it: twice the blocks of one readout chunk at
+    /// `radio.rx.block_len`; `None` without receive Replay terms.
+    pub fn rx_feed_capacity(&self) -> Option<u32> {
+        self.rx_replay?;
+        let blocks = self.rx_readout_chunk_samples.div_ceil(u64::from(self.block_len.max(1)));
+        u32::try_from(2 * blocks).ok()
+    }
+
     /// RM-29's tree: one stream node per channel and direction, and two receive ports per
     /// receive stream, `rx<k>` and `rx<k>_sc16` (RM-2). Channel and timekeeper nodes are not built.
     pub fn tree(&self, device: &ResourceId, memory_domain: MemoryDomainId) -> Resource {

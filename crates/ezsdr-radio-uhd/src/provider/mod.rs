@@ -321,9 +321,9 @@ fn parse_binding(binding: &Binding) -> Result<Parsed, ModuleError> {
     Ok(Parsed { devices, resource, block_len, record_rows, tx_booked_bytes, layout })
 }
 
-/// The checks of `from_binding` that need no device, pure, so that the server refuses a bad document before it opens the device (UR-5): the device list and the layout that names them.
-pub fn check_binding(binding: &Binding) -> Result<(Vec<OneDevice>, channels::Layout), ModuleError> {
-    parse_binding(binding).map(|parsed| (parsed.devices, parsed.layout))
+/// The checks of `from_binding` that need no device, pure, so that the server refuses a bad document before it opens the device (UR-5): the device list and the description `from_binding` builds too (RM-29, EA-10e).
+pub fn check_binding(binding: &Binding) -> Result<(Vec<OneDevice>, channels::Description), ModuleError> {
+    parse_binding(binding).map(|parsed| (parsed.devices, channels::Description::new(&parsed.layout, parsed.block_len)))
 }
 
 impl UhdRadio {

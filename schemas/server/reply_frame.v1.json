@@ -2521,6 +2521,12 @@
               "description": "The effective configuration (KC-27).",
               "type": "object"
             },
+            "envelopes": {
+              "additionalProperties": true,
+              "default": {},
+              "description": "The `RadioEnvelope` document each Provider radio records in the Manifest (RM-20,\nEA-10e): one entry per Provider radio of the profile, from its binding alone.",
+              "type": "object"
+            },
             "now": {
               "$ref": "#/$defs/TimePoint",
               "description": "The Run's current instant, equal to `start_instant`."

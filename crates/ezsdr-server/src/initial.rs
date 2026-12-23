@@ -1,7 +1,7 @@
 //! The server's half of `connect`'s initial streams (EA-10, RS-12): expands what a client
 //! wrote into the radio-independent `InitialRequests` the Kernel's Session entry takes.
 //! It runs before any Module is built, from the channel counts the bindings' layouts give
-//! (`catalogue::channel_counts`), so a request for a channel the layout lacks is refused
+//! (`catalogue::descriptions`), so a request for a channel the layout lacks is refused
 //! here, no device has opened and no Run exists. A channel name is resolved here too, from
 //! the radios' selectors (RM-28): a stream of names goes to the radio that owns them.
 
@@ -15,7 +15,7 @@ use ezsdr_radio::keys;
 use crate::protocol::{ChannelRef, DirectionNames, ResourceInit, StreamInit};
 
 /// The requests for every named resource and the numbers given to stream names. `counts` are
-/// each radio's receive and transmit channels (`catalogue::channel_counts`), `tables` its channel names (`catalogue::channel_tables`).
+/// each radio's receive and transmit channels (`catalogue::descriptions`), `tables` its channel names (`catalogue::channel_tables`).
 pub(crate) fn expand(
     initial: &BTreeMap<String, ResourceInit>,
     counts: &BTreeMap<String, (u32, u32)>,

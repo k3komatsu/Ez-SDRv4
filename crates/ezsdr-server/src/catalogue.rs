@@ -126,25 +126,25 @@ pub fn channel_tables(profile: &BindingProfile) -> Result<BTreeMap<String, Direc
     Ok(tables)
 }
 
-/// What a UHD binding's document says before any device opens, pure and device-free (an open takes seconds): every check of the Provider's binding that needs no device (UR-5: selector keys and values, `block_len`, `id`), its device list and the layout that names those devices by number (RM-28).
-fn uhd_layout(name: &Ident, binding: &ezsdr_kernel::binding::Binding) -> Result<(Vec<ezsdr_radio_uhd::OneDevice>, ezsdr_radio::channels::Layout), String> {
+/// What a UHD binding's document says before any device opens, pure and device-free (an open takes seconds): every check of the Provider's binding that needs no device (UR-5: selector keys and values, `block_len`, `id`), its device list and its description (RM-29).
+fn uhd_document(name: &Ident, binding: &ezsdr_kernel::binding::Binding) -> Result<(Vec<ezsdr_radio_uhd::OneDevice>, ezsdr_radio::channels::Description), String> {
     ezsdr_radio_uhd::check_binding(binding).map_err(|error| format!("EA-7: {name}: {error}"))
 }
 
-/// The number of receive and transmit channels of each radio binding, from its binding alone (RM-4): pure and device-free, so that `connect` refuses a request for a channel or stream the layout lacks, and `run` a binding whose document is wrong (a UHD binding's selector, an unknown Module), before any device opens (EA-10, EA-14a).
-pub fn channel_counts(profile: &BindingProfile) -> Result<BTreeMap<String, (u32, u32)>, String> {
-    let mut counts = BTreeMap::new();
+/// The description of every Provider radio of the profile, from its binding alone (RM-29): pure and device-free, so that before any device opens `connect` refuses a request for a channel or stream the layout lacks (RM-4, EA-10), returns each radio's envelope and sizes a receive Replay feed (EA-10e), and `run` refuses a binding whose document is wrong (a UHD binding's selector, an unknown Module; EA-14a).
+pub fn descriptions(profile: &BindingProfile) -> Result<BTreeMap<String, ezsdr_radio::channels::Description>, String> {
+    let mut descriptions = BTreeMap::new();
     for (name, binding) in &profile.bindings {
         let built = |error: &dyn std::fmt::Display| format!("EA-7: {name}: {error}");
-        let (rx, tx) = match binding.module.id.as_str() {
-            RADIO => ezsdr_mock_radio::MockRadio::from_binding(binding).map_err(|e| built(&e))?.channel_counts(),
-            UHD => uhd_layout(name, binding)?.1.counts(),
+        let description = match binding.module.id.as_str() {
+            RADIO => ezsdr_mock_radio::MockRadio::from_binding(binding).map_err(|e| built(&e))?.description().clone(),
+            UHD => uhd_document(name, binding)?.1,
             SINK | EXECUTOR | AUTHORITY => continue,
             other => return Err(format!("EA-7: {name}: no Module {other} in this server")),
         };
-        counts.insert(name.to_string(), (rx as u32, tx as u32));
+        descriptions.insert(name.to_string(), description);
     }
-    Ok(counts)
+    Ok(descriptions)
 }
 
 /// Builds the Assembly of one Run from its BindingProfile document: every binding
@@ -216,7 +216,7 @@ pub fn assemble(
             }
             UHD => {
                 // UR-5: the document's own checks (selector keys, device list, layout) come before any device opens.
-                let (devices, _) = uhd_layout(name, binding)?;
+                let (devices, _) = uhd_document(name, binding)?;
                 // UR-7's reopen (design-notes §18): an Authority refused because the X300's
                 // reference PLL did not lock is built again once on a new open of every device,
                 // unless the binding's `reopen_on_unlock` is false; a second refusal stands.

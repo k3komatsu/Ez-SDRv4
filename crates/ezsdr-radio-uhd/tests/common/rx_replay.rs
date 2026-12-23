@@ -188,7 +188,12 @@ pub fn instants(from: i64, decimation: i64) -> (i64, i64) {
 
 /// KL-64's rule for the capture's feed: a readout delivers a chunk at once, so the feed holds twice a chunk's blocks.
 pub fn feed_capacity(link_gbps: u8, block_len: i64) -> u64 {
-    2 * ezsdr_radio::x3xx::rx_readout_chunk_samples(link_gbps).div_ceil(block_len as u64)
+    let selector: BTreeMap<ezsdr_kernel::spec::Ident, ezsdr_kernel::spec::Value> = serde_json::from_value(json!({
+        "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "rx_replay": true, "link_gbps": [link_gbps]
+    }))
+    .expect("a selector");
+    let layout = ezsdr_radio::channels::from_selector(&selector).expect("a receive Replay layout");
+    u64::from(ezsdr_radio::channels::Description::new(&layout, block_len as u32).rx_feed_capacity().expect("a receive Replay radio"))
 }
 
 /// Runs `cell`, or says why the layout cannot.

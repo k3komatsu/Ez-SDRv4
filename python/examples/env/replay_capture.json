@@ -1,0 +1,5 @@
+{
+  "about": "replay_capture.py: the default Mock loopback (tx 0 to rx 0), with no channel delay or noise.",
+  "environment": {},
+  "expect": {"delay_ns": 0, "radio_path_delay_samples": 45}
+}

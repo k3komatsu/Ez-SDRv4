@@ -11286,8 +11286,8 @@
       "id": "P1373",
       "name": "EA-10: connected returns no channel names",
       "file": "crates/ezsdr-server/src/lib.rs",
-      "old": "streams, channels, capture_memory_bytes, };",
-      "new": "streams, channels: Default::default(), capture_memory_bytes, };",
+      "old": "streams, channels, envelopes, capture_memory_bytes, };",
+      "new": "streams, channels: Default::default(), envelopes, capture_memory_bytes, };",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_connected_carries_the_channel_name_table"
@@ -26278,7 +26278,7 @@
   "name": "the server checks no value of the UHD binding before it opens the device, so a bad record_rows_per_kind is refused after the open (UR-5, EA-7, #106)",
   "file": "crates/ezsdr-server/src/catalogue.rs",
   "old": "ezsdr_radio_uhd::check_binding(binding).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
-  "new": "ezsdr_radio_uhd::devices(binding).and_then(|devices| ezsdr_radio_uhd::layout(binding, devices.len()).map(|layout| (devices, layout))).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
+  "new": "ezsdr_radio_uhd::devices(binding).and_then(|devices| ezsdr_radio_uhd::layout(binding, devices.len()).map(|layout| (devices, ezsdr_radio::channels::Description::new(&layout, 2_000)))).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_07_a_bad_record_rows_per_kind_is_refused_with_the_ur_5_text_before_the_device_opens"
@@ -38892,9 +38892,9 @@
  {
    "id": "N122-08",
    "name": "#132: the Mock's channel counts are not read from its binding",
-   "file": "crates/ezsdr-server/src/catalogue.rs",
-   "old": ".channel_counts(),",
-   "new": ".channel_counts().max((usize::MAX / 2, usize::MAX / 2)),",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "let counts: BTreeMap<String, (u32, u32)> = descriptions.iter().map(|(name, description)| (name.clone(), (description.rx.len() as u32, description.tx.len() as u32))).collect();",
+   "new": "let counts: BTreeMap<String, (u32, u32)> = descriptions.iter().map(|(name, description)| (name.clone(), if parsed.bindings.get(&ezsdr_kernel::spec::Ident::parse(name).expect(\"an ident\")).is_some_and(|binding| binding.module.id.as_str() == \"ezsdr.radio.mock\") { (u32::MAX / 2, u32::MAX / 2) } else { (description.rx.len() as u32, description.tx.len() as u32) })).collect();",
    "crate": "ezsdr-server",
    "test_bin": "protocol",
    "filter": "ea_10_a_request_the_layout_cannot_meet_is_refused_before_any_run"
@@ -38962,10 +38962,10 @@
  {
    "id": "N122-16",
    "name": "#132: the UHD layout's channel counts are not read before the open",
-   "file": "crates/ezsdr-server/src/catalogue.rs",
-   "old": "uhd_layout(name, binding)?.1.counts()",
-   "new": "(usize::MAX / 2, usize::MAX / 2)",
-    "crate": "ezsdr-server",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "let counts: BTreeMap<String, (u32, u32)> = descriptions.iter().map(|(name, description)| (name.clone(), (description.rx.len() as u32, description.tx.len() as u32))).collect();",
+   "new": "let counts: BTreeMap<String, (u32, u32)> = descriptions.iter().map(|(name, description)| (name.clone(), if parsed.bindings.get(&ezsdr_kernel::spec::Ident::parse(name).expect(\"an ident\")).is_some_and(|binding| binding.module.id.as_str() == \"ezsdr.radio.uhd\") { (u32::MAX / 2, u32::MAX / 2) } else { (description.rx.len() as u32, description.tx.len() as u32) })).collect();",
+   "crate": "ezsdr-server",
    "test_bin": "protocol",
    "filter": "ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens"
  },
@@ -39108,7 +39108,7 @@
    "name": "#122 review: the UHD binding is checked for its selector keys only before the open",
    "file": "crates/ezsdr-server/src/catalogue.rs",
    "old": "ezsdr_radio_uhd::check_binding(binding).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
-   "new": "ezsdr_radio_uhd::check_selector(binding).and_then(|()| ezsdr_radio_uhd::devices(binding)).and_then(|devices| ezsdr_radio_uhd::layout(binding, devices.len()).map(|layout| (devices, layout))).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
+   "new": "ezsdr_radio_uhd::check_selector(binding).and_then(|()| ezsdr_radio_uhd::devices(binding)).and_then(|devices| ezsdr_radio_uhd::layout(binding, devices.len()).map(|layout| (devices, ezsdr_radio::channels::Description::new(&layout, 2_000)))).map_err(|error| format!(\"EA-7: {name}: {error}\"))",
    "crate": "ezsdr-server",
    "test_bin": "protocol",
    "filter": "ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens"
@@ -64065,5 +64065,151 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx4_p08"
- }
+ },
+ {
+   "id": "RX5-1",
+   "name": "a radio without receive Replay needs a feed capacity",
+   "file": "crates/ezsdr-radio/src/channels.rs",
+   "old": "        self.rx_replay?;\n",
+   "new": "        let _ = self.rx_replay;\n",
+   "crate": "ezsdr-radio",
+   "test_bin": "replay",
+   "filter": "rm_40_the_feed"
+ },
+ {
+   "id": "RX5-2",
+   "name": "the receive Replay feed capacity rounds the blocks down",
+   "file": "crates/ezsdr-radio/src/channels.rs",
+   "old": "self.rx_readout_chunk_samples.div_ceil(u64::from(self.block_len.max(1)))",
+   "new": "self.rx_readout_chunk_samples / u64::from(self.block_len.max(1))",
+   "crate": "ezsdr-radio",
+   "test_bin": "replay",
+   "filter": "rm_40_the_feed"
+ },
+ {
+   "id": "RX5-3",
+   "name": "the receive Replay feed holds one chunk's blocks, not two",
+   "file": "crates/ezsdr-radio/src/channels.rs",
+   "old": "u32::try_from(2 * blocks).ok()",
+   "new": "u32::try_from(blocks).ok()",
+   "crate": "ezsdr-radio",
+   "test_bin": "replay",
+   "filter": "rm_40_the_feed"
+ },
+ {
+   "id": "RX5-4",
+   "name": "a larger feed capacity is lowered to the lengthened one",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "let capacity = feed.capacity.max(needed);",
+   "new": "let capacity = needed;",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10e_a_receive_replay_feed_is_lengthened"
+ },
+ {
+   "id": "RX5-5",
+   "name": "any radio feed is lengthened without checking the port is a receive port",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "if ezsdr_radio::channels::rx_view_of(feed.port.port.as_str(), description.rx.len()).is_none() {",
+   "new": "if false {",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10e_a_receive_replay_feed_is_lengthened"
+ },
+ {
+   "id": "RX5-6",
+   "name": "a host radio's feed is lengthened as though it had receive Replay",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "let Some(needed) = description.rx_feed_capacity() else { continue };",
+   "new": "let needed = description.rx_feed_capacity().unwrap_or(u32::MAX);",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10e_a_receive_replay_feed_is_lengthened"
+ },
+ {
+   "id": "RX5-7",
+   "name": "connected carries the radio profile instead of its envelope",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "serde_json::to_value(description.envelope()).expect(\"a RadioEnvelope serializes\")",
+   "new": "serde_json::to_value(description.envelope().profile).expect(\"a RadioEnvelope serializes\")",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10e_connected_gives_each_radio_its_envelope"
+ },
+ {
+   "id": "RX5-8",
+   "name": "UHD's description ignores its block_len",
+   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+   "old": "(parsed.devices, channels::Description::new(&parsed.layout, parsed.block_len))",
+   "new": "(parsed.devices, channels::Description::new(&parsed.layout, 2_000))",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10e_a_receive_replay_feed_is_lengthened"
+ },
+ {
+   "id": "RX5-9",
+   "name": "the receive Replay timeout's first term omits readout(n)",
+   "file": "python/ezsdr/session.py",
+   "old": "        first = Fraction(int(n)) / rate + _readout_seconds(terms, int(n), channels) + 1",
+   "new": "        first = Fraction(int(n)) / rate + 1",
+   "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+ },
+ {
+   "id": "RX5-10",
+   "name": "the receive Replay timeout ignores the booked owed",
+   "file": "python/ezsdr/session.py",
+   "old": "        return float(max(first, (owed - now) / self._session._rate + 1))",
+   "new": "        return float(first)",
+   "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+ },
+ {
+   "id": "RX5-11",
+   "name": "a later segment's readout is not queued behind the earlier one",
+   "file": "python/ezsdr/session.py",
+   "old": "        owed = (end if radio_owed is None else max(end, radio_owed)) + readout + self._rate / 10",
+   "new": "        owed = end + readout + self._rate / 10",
+   "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+ },
+ {
+   "id": "RX5-12",
+   "name": "a stream's next segment does not wait for its own readout",
+   "file": "python/ezsdr/session.py",
+   "old": "            begin = max(begin, stream_owed)",
+   "new": "            begin = begin",
+   "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+ },
+  {
+   "id": "RX5-13",
+   "name": "a booked segment leaves out the radio's own waits",
+   "file": "python/ezsdr/session.py",
+   "old": "max(end, radio_owed)) + readout + self._rate / 10",
+   "new": "max(end, radio_owed)) + readout",
+   "python": "test_easy_api.EasyApi.test_ea_17h_the_last_of_many_queued_segments_is_captured"
+  },
+  {
+   "id": "RX5-14",
+   "name": "an at on another domain is read as a root instant",
+   "file": "python/ezsdr/session.py",
+   "old": "        if at[\"domain\"] == self._root:",
+   "new": "        if True:",
+   "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+  },
+  {
+   "id": "RX5-15",
+   "name": "a feed capacity of 0 is lengthened",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": ".filter(|feed| feed.capacity > 0)",
+   "new": "",
+   "crate": "ezsdr-server",
+   "test_bin": "protocol",
+   "filter": "ea_10e_a_receive_replay_feed_is_lengthened"
+  },
+  {
+   "id": "RX5-16",
+   "name": "the timeout counts from the cached instant",
+   "file": "python/ezsdr/session.py",
+   "old": "now = Fraction(int(self._session.now[\"ticks\"]))",
+   "new": "now = Fraction(int(self._session._now[\"ticks\"]))",
+   "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+  }
 ]

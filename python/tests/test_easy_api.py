@@ -100,6 +100,25 @@ class EasyApi(unittest.TestCase):
         profile["placements"]["links"][0]["from"]["port"] = "rx0"
         return profile
 
+    def replay_profile(self, link_gbps: int = 10) -> dict:
+        """The default profile's Mock radio as a receive Replay radio on one link."""
+        profile = self.default_profile()
+        selector = profile["bindings"]["radio"]["selector"]
+        selector["rx_replay"] = True
+        selector["link_gbps"] = [link_gbps]
+        return profile
+
+    def add_second_replayer(self, profile: dict) -> str:
+        """Adds a recorder fed from ``radio``'s ``rx1_sc16`` beside the default recorder."""
+        binding = copy.deepcopy(profile["bindings"]["rec"])
+        binding["feed"]["port"]["port"] = "rx1_sc16"
+        profile["bindings"]["rec1"] = binding
+        link = copy.deepcopy(profile["placements"]["links"][0])
+        link["from"]["port"] = "rx1_sc16"
+        link["to"]["component"] = "rec1"
+        profile["placements"]["links"].append(link)
+        return "rec1"
+
     def wait_for_tx_signal(self, sdr: ezsdr.Session) -> None:
         # An untimed repeat is admitted at the declared command lead, 5 ms after its Action (KC-28; RS-19's
         # earliest instant), and x3xx's TX path is 45 samples (46 µs at 1 Msps): after 6 ms of Run time the waveform is out.
@@ -1075,6 +1094,63 @@ class EasyApi(unittest.TestCase):
             t = sdr.sleep(0.0041)
         self.assertEqual(t, a)
 
+    def test_ea_17h_the_last_of_many_queued_segments_is_captured(self) -> None:
+        # The radio waits 3·w_r + 10 ms around each segment of a stream, 81 ms at this rate: 16 segments of 10 ms take more than their records, readouts and 1 s.
+        n, rate, count = 1_000, 1e5, 16
+        with self.connect(self.replay_profile(), rx={0: ezsdr.Stream([0], sample_rate=rate)}) as sdr:
+            t = sdr.after(0.05)
+            for _ in range(count):
+                sdr.rx.start(at=t, samples=n)
+            asked = [sdr.rx.request(n) for _ in range(count)]
+            self.assertEqual(sdr.rx.result(asked[-1]).shape, (n,))
+            took = (sdr.now["ticks"] - t["ticks"]) / float(sdr._rate)
+            self.assertGreater(took, count * (n / rate + 0.005) + 1, "without the 0.1 s a segment it would have been cancelled")
+
+    def test_ea_16_a_finite_segment_on_a_host_radio_ends_itself(self) -> None:
+        with self.connect(rx={0: ezsdr.Stream([0], sample_rate=1e6)}) as sdr:
+            sdr.rx.stop()
+            t = sdr.after(0.01)
+            sdr.rx.start(at=t, samples=5_000)
+            y = sdr.rx.capture(5_000, at=t)
+            self.assertEqual(y.shape, (5_000,))
+            # A finite segment ends by itself and does not make the stream streaming, so a second start is admitted without a stop between.
+            t2 = sdr.after(0.01)
+            entry = sdr.rx.start(at=t2, samples=5_000)
+            self.assertEqual(entry["outcome"]["kind"], "admitted")
+
+    def test_ea_17h_a_receive_replay_capture_needs_no_timeout(self) -> None:
+        # 12 500 000 samples a channel at 200 MS/s is 62.5 ms of record; two channels read out at 80 MB/s (1 GbE) take 15 ms + 1.25 s = 1.265 s,
+        # so record plus readout is 1.3275 s, over the old default n / rate + 1 = 1.0625 s.
+        n, rate = 12_500_000, 200e6
+        profile = self.replay_profile(1)
+        old = n / rate + 1.0
+        with self.connect(profile, rx={0: ezsdr.Stream([0, 1], sample_rate=rate)}) as sdr:
+            t = sdr.after(0.05)
+            sdr.rx.start(at=t, samples=n)
+            asked = sdr.now["ticks"]
+            y = sdr.rx.capture(n, at=t)
+            self.assertEqual(y.shape, (2, n))
+            self.assertGreater((sdr.now["ticks"] - asked) / float(sdr._rate), old, "the old default would have cancelled it")
+
+    def test_ea_17h_two_queued_segments_are_both_captured(self) -> None:
+        # Two receive streams of one radio at 1 GbE: stream 0's 20 000 000 samples (80 MB) take 1.015 s to read out at 80 MB/s, and stream 1's short segment
+        # waits for them, beyond what its own record and readout allow (1.015 s and its 20 us of record).
+        n0, n1, rate1 = 20_000_000, 2_000, 100e6
+        profile = self.replay_profile(1)
+        self.add_second_replayer(profile)
+        with self.connect(profile, rx={0: ezsdr.Stream([0], sample_rate=200e6), 1: ezsdr.Stream([1], sample_rate=rate1)}) as sdr:
+            t = sdr.after(0.05)
+            sdr.rx_streams[0].start(at=t, samples=n0)
+            sdr.rx_streams[1].start(at=t, samples=n1)
+            r0 = sdr.rx_streams[0].request(n0, at=t)
+            r1 = sdr.rx_streams[1].request(n1, at=t)
+            asked = sdr.now["ticks"]
+            y1 = sdr.rx_streams[1].result(r1)
+            self.assertGreater((sdr.now["ticks"] - asked) / float(sdr._rate), 1.015 + n1 / rate1 + 0.001, "its own terms alone would have cancelled it")
+            y0 = sdr.rx_streams[0].result(r0)
+            self.assertEqual(y0.shape, (n0,))
+            self.assertEqual(y1.shape, (n1,))
+
     def test_ea_17_a_capture_across_a_restart_is_refused(self) -> None:
         with self.connect() as sdr:
             sdr.submit({
@@ -1892,6 +1968,27 @@ class StartValues(unittest.TestCase):
     def submits(self, sent: list) -> list:
         return [r["action"] for r in sent if r["op"] == "submit"]
 
+    def test_ea_16_start_samples_is_checked_before_anything_is_sent(self) -> None:
+        for bad in [True, np.bool_(True), np.timedelta64(1, "s"), np.timedelta64(1, "ns"), 0, -1, 1.5, "8", 2**63]:
+            with self.subTest(samples=bad):
+                sdr, sent = self.session()
+                with self.assertRaises(ezsdr.Error) as raised:
+                    ezsdr.session.Rx(sdr, "radio", 0).start(samples=bad, frequency={0: 1.0e9})
+                self.assertNotIsInstance(raised.exception, ezsdr.Rejected)
+                self.assertTrue(str(raised.exception).startswith("EA-16: samples"), str(raised.exception))
+                self.assertEqual(sent, [], "no request is sent, not even status")
+        for given in [np.int64(8), 8]:
+            with self.subTest(samples=repr(given)):
+                sdr, sent = self.session()
+                ezsdr.session.Rx(sdr, "radio", 0).start(samples=given)
+                (action,) = self.submits(sent)
+                self.assertEqual(action["params"], {"radio.rx.samples": 8})
+                self.assertIs(type(action["params"]["radio.rx.samples"]), int, "a JSON int")
+        sdr, sent = self.session()
+        ezsdr.session.Rx(sdr, "radio", 0).start()
+        (action,) = self.submits(sent)
+        self.assertEqual(action["params"], {}, "no samples sends no parameter")
+
     def test_ea_16_start_checks_everything_before_sending(self) -> None:
         bad = {
             "a channel in another stream": {"frequency": {0: 1e9, 2: 1e9}},
@@ -1994,6 +2091,124 @@ class StartValues(unittest.TestCase):
         sdr._connection.call.side_effect = ezsdr.RunEnded("ended", "the Run has ended", {"termination": {"kind": "stopped"}})
         with self.assertRaises(ezsdr.RunEnded):
             sdr.set("radio", "radio.rx.c0.frequency_hz", 1.0e9)
+
+
+class ReceiveReplayTimeouts(unittest.TestCase):
+    """The default timeout of a receive Replay radio and the root-tick bookings it counts (EA-17h), over a mocked connection."""
+
+    ROOT = {"node": 0, "local": 1}
+    AT = {"domain": ROOT, "ticks": 10_000_000}
+    TERMS = {"record_max_samples": 268_427_264, "record_align_samples": 2, "rx_readout_bytes_per_s": 400_000_000, "rx_readout_fixed_ns": 5_000_000}
+    EFFECTIVE = {
+        "radio.rx.c0.stream": 0, "radio.rx.c1.stream": 0, "radio.rx.c2.stream": 1,
+        "radio.rx.s0.sample_rate_hz": 200_000_000, "radio.rx.s1.sample_rate_hz": 100_000_000,
+    }
+
+    def session(self, *, replay: bool = True, refused_on: Optional[int] = None, effective: Optional[dict] = None):
+        """A Session over a connection that admits each submit (the `refused_on`-th with one Provider refusal), at 10 ms of a 1 GHz root."""
+        sent: list = []
+        effective = dict(self.EFFECTIVE if effective is None else effective)
+        envelopes = {name: {"replay": {"rx": self.TERMS}} if replay else {} for name in ("radio", "other")}
+        submits = 0
+
+        def call(request: dict, body: bytes = b"") -> tuple:
+            nonlocal submits
+            sent.append(request)
+            if request["op"] == "status":
+                return ({"now": dict(self.AT), "effective": {"radio": effective, "other": effective}, "events": 0, "sample_clocks": []}, b"")
+            if request["op"] == "submit":
+                submits += 1
+                refused = [{"kind": "radio.COMMAND_REJECTED", "payload": {"action": submits, "kind": "start", "reason": "streaming"}}] if submits == refused_on else []
+                return ({"entry": {"outcome": {"kind": "admitted", "dispatched": [submits]}, "action": request["action"]}, "refused": refused, "now": dict(self.AT), "events": 0}, b"")
+            raise AssertionError(f"unexpected {request}")
+
+        connection = Mock()
+        connection.call.side_effect = call
+        connected = {
+            "run": "test", "dir": "", "profile": {"bindings": {
+                "radio": {},
+                "rec": {"feed": {"port": {"component": "radio", "port": "rx0_sc16"}, "policy": "drop_oldest", "capacity": 64}},
+                "rec1": {"feed": {"port": {"component": "radio", "port": "rx1_sc16"}, "policy": "drop_oldest", "capacity": 64}},
+                "other": {}, "rec2": {"feed": {"port": {"component": "other", "port": "rx0_sc16"}, "policy": "drop_oldest", "capacity": 64}},
+            }},
+            "start_instant": self.AT, "now": dict(self.AT), "root_rate": {"num": 1_000_000_000, "den": 1},
+            "capture_memory_bytes": 1 << 30, "effective": {"radio": effective, "other": effective}, "envelopes": envelopes,
+        }
+        return ezsdr.Session(connection, connected), sent
+
+    def ticks(self, sdr: ezsdr.Session, out: ezsdr.Output, n: int) -> int:
+        return sdr._duration(out._timeout(n, None))["ticks"]
+
+    def test_ea_17h_the_default_timeout_counts_what_is_booked(self) -> None:
+        at = self.AT
+        # Each booked segment also owes 0.1 s (100 000 000 ticks) for the radio's own waits. One segment at now: 10 000 samples on stream 0 (2 channels at
+        # 200 MS/s) end at 10 050 000 ticks and are read out by 115 250 000. A capture of 5 000 000 samples has the first term 1.13 s, over the owed term's 1.10525 s.
+        sdr, _ = self.session()
+        rx0 = ezsdr.session.Rx(sdr, "radio", 0)
+        out = rx0._output()
+        rx0.start(at=at, samples=10_000)
+        self.assertEqual(self.ticks(sdr, out, 5_000_000), 1_130_000_000)
+        self.assertEqual(repr(out._timeout(5_000_000, None)), "1.13", "seconds as CaptureTimeout prints them")
+
+        # An `at` in the future sets the segment's begin: from 50 000 000 it owes 155 250 000, so the owed term is 1.14525 s.
+        sdr, _ = self.session()
+        rx0 = ezsdr.session.Rx(sdr, "radio", 0)
+        rx0.start(at={"domain": self.ROOT, "ticks": 50_000_000}, samples=10_000)
+        self.assertEqual(self.ticks(sdr, rx0._output(), 20_000), 1_145_250_000)
+
+        # An `at` on another domain is no root instant: the segment counts from now.
+        sdr, _ = self.session()
+        rx0 = ezsdr.session.Rx(sdr, "radio", 0)
+        rx0.start(at={"domain": {"node": 0, "local": 7}, "ticks": 50_000_000}, samples=10_000)
+        self.assertEqual(self.ticks(sdr, rx0._output(), 20_000), 1_105_250_000)
+
+        # Two segments on one stream: the second begins at the first's readout (125 250 000), ends at 125 400 000 and is read out by 231 000 000.
+        sdr, _ = self.session()
+        rx0 = ezsdr.session.Rx(sdr, "radio", 0)
+        rx0.start(at={"domain": self.ROOT, "ticks": 20_000_000}, samples=10_000)
+        rx0.start(at={"domain": self.ROOT, "ticks": 15_000_000}, samples=30_000)
+        self.assertEqual(self.ticks(sdr, rx0._output(), 40_000), 1_221_000_000)
+
+        # Two streams of one radio, with different samples, rates and channel counts: stream 1 (1 channel at 100 MS/s) is booked after stream 0,
+        # so its readout waits for stream 0's (to 230 450 000 ticks) while stream 0's own stays 125 250 000. Another radio's stream owes nothing.
+        sdr, _ = self.session()
+        rx0, rx1 = ezsdr.session.Rx(sdr, "radio", 0), ezsdr.session.Rx(sdr, "radio", 1)
+        rx0.start(at={"domain": self.ROOT, "ticks": 20_000_000}, samples=10_000)
+        rx1.start(at={"domain": self.ROOT, "ticks": 12_000_000}, samples=20_000)
+        self.assertEqual(self.ticks(sdr, rx1._output(), 50_000), 1_220_450_000)
+        self.assertEqual(self.ticks(sdr, rx0._output(), 40_000), 1_115_250_000)
+        other = ezsdr.session.Rx(sdr, "other", 0)
+        other.start(at=at, samples=10_000)
+        self.assertEqual(self.ticks(sdr, other._output(), 20_000), 1_105_250_000)
+
+        # A rejected start books nothing: its capture keeps only the first term 1 005 025 000 ticks (had it booked, 1 105 250 000).
+        sdr, _ = self.session(refused_on=1)
+        rx0 = ezsdr.session.Rx(sdr, "radio", 0)
+        with self.assertRaises(ezsdr.Rejected):
+            rx0.start(at=at, samples=10_000)
+        self.assertEqual(self.ticks(sdr, rx0._output(), 1_000), 1_005_025_000)
+
+        # Stream 1's own rate and channel count: 2 000 000 samples at 100 MS/s end 20 ms after its start, past stream 0's readout, and take 25 ms to read out.
+        sdr, _ = self.session()
+        rx0, rx1 = ezsdr.session.Rx(sdr, "radio", 0), ezsdr.session.Rx(sdr, "radio", 1)
+        rx0.start(at={"domain": self.ROOT, "ticks": 20_000_000}, samples=10_000)
+        rx1.start(at={"domain": self.ROOT, "ticks": 200_000_000}, samples=2_000_000)
+        self.assertEqual(self.ticks(sdr, rx1._output(), 50_000), 1_335_000_000)
+
+        # What a caller does to an instant it was given changes no timeout.
+        sdr, _ = self.session()
+        rx0 = ezsdr.session.Rx(sdr, "radio", 0)
+        rx0.start(at={"domain": self.ROOT, "ticks": 50_000_000}, samples=10_000)
+        sdr.now["ticks"] += 10_000_000_000
+        self.assertEqual(self.ticks(sdr, rx0._output(), 20_000), 1_145_250_000)
+
+        # `timeout=` wins over the default.
+        self.assertEqual(out._timeout(20_000, 0.25), 0.25)
+
+        # A host radio's default is unchanged: 500 000 samples at 1 MS/s plus 1 s.
+        sdr, _ = self.session(replay=False, effective={"radio.rx.c0.stream": 0, "radio.rx.s0.sample_rate_hz": 1_000_000})
+        rx0 = ezsdr.session.Rx(sdr, "radio", 0)
+        self.assertEqual(rx0._output()._timeout(500_000, None), 1.5)
 
 
 class Targets(unittest.TestCase):

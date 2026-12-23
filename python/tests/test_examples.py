@@ -110,6 +110,11 @@ class Examples(unittest.TestCase):
         self.assertGreater(r["gaps"][1], 0)
         self.assertEqual(r["span"], sum(r["lengths"]) + r["gaps"][1], "the capture spans its pieces and the gap between them")
 
+    def test_replay_capture_finds_the_marker_at_the_expected_sample(self) -> None:
+        r = example("replay_capture")
+        self.assertEqual(r["expected"], 45)
+        self.assertEqual(r["peak"], r["expected"])
+
     def test_the_ofdm_link_is_error_free_at_high_snr_and_near_theory_at_mid_snr(self) -> None:
         rows = {row["tx_gain"]: row for row in example("ofdm_ber")["rows"]}
         self.assertEqual(rows[15]["errors"], 0)

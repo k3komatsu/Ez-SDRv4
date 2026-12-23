@@ -446,3 +446,24 @@ fn ea_07_list_stages_prints_the_table() {
     assert!(status.success(), "{status:?}");
     drop(stdin);
 }
+
+#[test]
+fn ea_10e_a_component_s_feed_is_left() {
+    // EA-10e: a Session's recorder fed from a component's port keeps its capacity on a receive Replay radio, in `connected` and in the Manifest.
+    let temp = rig::TempDir::new("ea-10e-component-feed");
+    let mut setup = Setup::with(json!(0));
+    setup.profile = "x3xx";
+    let (mut profile, session_spec) = docs(&temp, &setup);
+    profile["bindings"]["radio"]["selector"]["rx_replay"] = json!(true);
+    profile["bindings"]["radio"]["selector"]["link_gbps"] = json!([10]);
+    assert_eq!(profile["bindings"]["rec"]["feed"]["capacity"], json!(64));
+    let mut server = example_server::server(temp.0.join("runs"));
+    result(server.handle(Request::Hello { protocol: 2 }, Vec::new()));
+    let stream = || vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }];
+    let initial = Some(BTreeMap::from([("radio".to_owned(), ResourceInit { rx: stream(), tx: stream() })]));
+    let request = Request::Connect { profile: Some(profile), lease: None, initial, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
+    let Response::Connected { profile: used, .. } = result(server.handle(request, Vec::new())) else { panic!("connected") };
+    assert_eq!(used["bindings"]["rec"]["feed"]["capacity"], json!(64));
+    let Response::Finished { manifest, .. } = result(server.handle(Request::Finish {}, Vec::new())) else { panic!("finished") };
+    assert_eq!(manifest.binding.body["bindings"]["rec"]["feed"]["capacity"], json!(64));
+}

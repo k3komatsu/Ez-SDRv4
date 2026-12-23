@@ -4,7 +4,9 @@ mod generator;
 
 use std::collections::BTreeMap;
 
+use ezsdr_kernel::spec::{Ident, Scalar, Value};
 use ezsdr_kernel::time::Rational;
+use ezsdr_radio::channels::{self, Description};
 use ezsdr_radio::payloads::RxOverflowCause;
 use ezsdr_radio::replay::{
     DramRefusal, Queued, Readout, ReadoutLedger, RxTails, SegmentEnd, Span, chunk_issue_ns, guaranteed_end, intervals, lead_ns, overrun_words, plan_dram, readout_ns, readout_schedule, record_span,
@@ -904,6 +906,39 @@ fn rp_29_the_x3xx_receive_replay_values() {
         assert_eq!(terms.record_max_samples, 268_427_264, "{link} GbE share");
         assert!(terms.rx_readout_bytes_per_s <= x3xx::performance(link).rx_bytes_per_s as u64, "{link} GbE: U_r is within the host receive declaration");
     }
+}
+
+#[test]
+fn rm_40_the_feed_a_receive_replay_radio_needs() {
+    // EA-10e, KL-64: twice the blocks of a readout chunk at block_len, for a radio with receive Replay terms; block_len 2 000 and 300 divide neither chunk.
+    let follow = |rx_replay: bool, tx_replay: bool, link_gbps: i64, block_len: u32| {
+        let mut selector = BTreeMap::from([
+            (Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
+            (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
+            (Ident::parse("link_gbps").unwrap(), Value::List(vec![Scalar::from(link_gbps)])),
+        ]);
+        if rx_replay {
+            selector.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+        }
+        if tx_replay {
+            selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+        }
+        Description::new(&channels::from_selector(&selector).unwrap(), block_len).rx_feed_capacity()
+    };
+    for (link, block_len, expected) in [(10, 2_000, 264), (10, 256, 2_048), (10, 300, 1_748), (1, 2_000, 66), (1, 256, 512), (1, 300, 438)] {
+        assert_eq!(follow(true, false, link, block_len), Some(expected), "{link} GbE at block_len {block_len}");
+    }
+    assert_eq!(follow(false, false, 10, 2_000), None, "a host radio");
+    assert_eq!(follow(false, true, 10, 2_000), None, "a transmit Replay radio");
+    let no_rx = BTreeMap::from([
+        (Ident::parse("rx").unwrap(), Value::List(Vec::new())),
+        (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
+        (Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true))),
+        (Ident::parse("link_gbps").unwrap(), Value::List(vec![Scalar::from(10)])),
+    ]);
+    assert_eq!(Description::new(&channels::from_selector(&no_rx).unwrap(), 2_000).rx_feed_capacity(), None, "no receive channel");
+    let ideal = Description::new(&channels::ideal_from_selector(&BTreeMap::new()).unwrap(), 2_000);
+    assert_eq!(ideal.rx_feed_capacity(), None, "an ideal radio");
 }
 
 #[test]

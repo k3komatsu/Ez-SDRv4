@@ -26,7 +26,7 @@ use ezsdr_kernel::run::{Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, Duration, EpochRef, Rational, TimePoint};
-use ezsdr_radio_uhd::{Device, FakeConfig, FakeDevice};
+use ezsdr_radio_uhd::{Device, FakeConfig, FakeDevice, FakeReplayConfig};
 use ezsdr_server::protocol::{ChannelRef, DirectionNames, ErrorKind, ProtocolError, Reply, ReplyFrame, Request, ResourceInit, Response, StreamInit};
 use ezsdr_server::test_support::write_reply;
 use ezsdr_server::{Body, Config, Exit, Handled, Server, serve};
@@ -4526,4 +4526,161 @@ fn ea_13_the_control_path_never_allocates_and_the_sink_arms_the_refill() {
     advance_ms(&mut server, 20);
     assert!(matches!(store_of(&server).peek(&MemKey::new(Ident::parse("rec").unwrap(), id)), Peek::NotHeld(NotHeld::Needed { bytes: u64::MAX, .. })));
     finish(&mut server);
+}
+
+// ---------------------------------------------------------------- RX-5: connected envelopes and Session feeds (EA-10e)
+
+fn connected_response(dir: &Path, profile: serde_json::Value, initial: Initial) -> (Server, Response) {
+    let mut server = greeted(dir);
+    let response = ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    (server, response)
+}
+
+fn replay_fake_server(dir: &Path) -> Server {
+    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Manual, replay: Some(FakeReplayConfig::default()), ..FakeConfig::default() }));
+    let held = device.clone();
+    let open: ezsdr_server::OpenDevice = Arc::new(move |_args: &str| Ok(held.clone() as Arc<dyn Device>));
+    let mut server = Server::new(Config { open_device: Some(open), ..config(dir) });
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    server
+}
+
+#[test]
+fn ea_10e_connected_gives_each_radio_its_envelope() {
+    let radio = EventSource::Node { node: ResourceId::parse("radio").unwrap() };
+    let usrp = EventSource::Node { node: ResourceId::parse("usrp").unwrap() };
+    // A Mock host radio: no replay member, and only the radio is in `envelopes`.
+    let temp = TempDir::new("env-mock-host");
+    let profile = ezsdr_server::default_profile(&temp.0.to_string_lossy());
+    let (mut server, response) = connected_response(&temp.0, profile, rx0());
+    let Response::Connected { envelopes, .. } = response else { panic!() };
+    assert_eq!(envelopes.len(), 1, "only Provider radios: {:?}", envelopes.keys().collect::<Vec<_>>());
+    let (manifest, _) = finish(&mut server);
+    let section = manifest.section(&radio, "ezsdr.radio.mock.envelope").expect("the Mock envelope section");
+    assert_eq!(envelopes.get("radio"), Some(section));
+    assert!(section.get("replay").is_none(), "{section}");
+
+    // A Mock receive Replay radio: the same section with `replay.rx`.
+    let temp = TempDir::new("env-mock-replay");
+    let mut profile = ezsdr_server::default_profile(&temp.0.to_string_lossy());
+    profile["bindings"]["radio"]["selector"]["rx_replay"] = json!(true);
+    profile["bindings"]["radio"]["selector"]["link_gbps"] = json!([10]);
+    let (mut server, response) = connected_response(&temp.0, profile, rx0());
+    let Response::Connected { envelopes, .. } = response else { panic!() };
+    assert_eq!(envelopes.len(), 1);
+    let (manifest, _) = finish(&mut server);
+    let section = manifest.section(&radio, "ezsdr.radio.mock.envelope").expect("the Mock envelope section");
+    assert_eq!(envelopes.get("radio"), Some(section));
+    assert!(section["replay"]["rx"].is_object(), "{section}");
+
+    // UHD on the FakeDevice with receive Replay.
+    let temp = TempDir::new("env-uhd-replay");
+    let mut server = replay_fake_server(&temp.0);
+    let mut profile = uhd_profile(&temp.0);
+    profile["bindings"]["radio"]["selector"]["rx_replay"] = json!(true);
+    profile["bindings"]["radio"]["selector"]["link_gbps"] = json!([10]);
+    let Response::Connected { envelopes, .. } =
+        ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+    else {
+        panic!("connect")
+    };
+    assert_eq!(envelopes.len(), 1);
+    let (manifest, _) = finish(&mut server);
+    let section = manifest.section(&usrp, "ezsdr.radio.uhd.envelope").expect("the UHD envelope section");
+    assert_eq!(envelopes.get("radio"), Some(section));
+    assert!(section["replay"]["rx"].is_object(), "{section}");
+}
+
+fn feed_profile(dir: &Path, selector: serde_json::Value, capacity: u32, port: &str) -> serde_json::Value {
+    let mut profile = ezsdr_server::default_profile(&dir.to_string_lossy());
+    for (key, value) in selector.as_object().expect("selector keys") {
+        profile["bindings"]["radio"]["selector"][key.as_str()] = value.clone();
+    }
+    profile["bindings"]["rec"]["feed"]["capacity"] = json!(capacity);
+    profile["bindings"]["rec"]["feed"]["port"]["port"] = json!(port);
+    profile["placements"]["links"][0]["from"]["port"] = json!(port);
+    profile
+}
+
+fn recorded_feed_capacity(profile: &serde_json::Value) -> u64 {
+    profile["bindings"]["rec"]["feed"]["capacity"].as_u64().expect("a feed capacity")
+}
+
+fn mock_feed_session(dir: &Path, profile: serde_json::Value) -> (u64, u64) {
+    let (mut server, response) = connected_response(dir, profile, rx0());
+    let Response::Connected { profile: used, .. } = response else { panic!("connect") };
+    let connected = recorded_feed_capacity(&used);
+    let (manifest, _) = finish(&mut server);
+    (connected, recorded_feed_capacity(&manifest.binding.body))
+}
+
+fn uhd_feed_session(dir: &Path, selector: serde_json::Value) -> (u64, u64) {
+    let mut profile = uhd_profile(dir);
+    for (key, value) in selector.as_object().expect("selector keys") {
+        profile["bindings"]["radio"]["selector"][key.as_str()] = value.clone();
+    }
+    let mut server = replay_fake_server(dir);
+    let Response::Connected { profile: used, .. } =
+        ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+    else {
+        panic!("connect")
+    };
+    let connected = recorded_feed_capacity(&used);
+    let (manifest, _) = finish(&mut server);
+    (connected, recorded_feed_capacity(&manifest.binding.body))
+}
+
+#[test]
+fn ea_10e_a_receive_replay_feed_is_lengthened() {
+    let temp = TempDir::new("feed-lengthened");
+    // 10 GbE at block_len 2 000: ceil(262 144 / 2 000) = 132 blocks, twice is 264.
+    let profile = feed_profile(&temp.0, json!({ "rx_replay": true, "link_gbps": [10] }), 64, "rx0_sc16");
+    assert_eq!(mock_feed_session(&temp.0, profile), (264, 264));
+    // 1 GbE at block_len 2 000 from the cf32 view: ceil(65 536 / 2 000) = 33 blocks, twice is 66.
+    let profile = feed_profile(&temp.0, json!({ "rx_replay": true, "link_gbps": [1] }), 64, "rx0");
+    assert_eq!(mock_feed_session(&temp.0, profile), (66, 66));
+    // UHD on the FakeDevice at 10 GbE and block_len 256: 262 144 / 256 = 1 024 blocks, twice is 2 048.
+    assert_eq!(uhd_feed_session(&temp.0, json!({ "rx_replay": true, "link_gbps": [10], "block_len": 256 })), (2_048, 2_048));
+    // A capacity already larger is kept.
+    let profile = feed_profile(&temp.0, json!({ "rx_replay": true, "link_gbps": [10] }), 5_000, "rx0_sc16");
+    assert_eq!(mock_feed_session(&temp.0, profile), (5_000, 5_000));
+    // A host radio and a transmit-only Replay radio keep their 64.
+    let profile = feed_profile(&temp.0, json!({ "link_gbps": [10] }), 64, "rx0_sc16");
+    assert_eq!(mock_feed_session(&temp.0, profile), (64, 64));
+    let profile = feed_profile(&temp.0, json!({ "tx_replay": true, "link_gbps": [10] }), 64, "rx0_sc16");
+    assert_eq!(mock_feed_session(&temp.0, profile), (64, 64));
+    // A capacity of 0 is refused as on a host radio, not lengthened.
+    let refusals = [json!({ "rx_replay": true, "link_gbps": [10] }), json!({ "link_gbps": [10] })].map(|selector| {
+        let profile = feed_profile(&temp.0, selector, 0, "rx0_sc16");
+        let mut server = greeted(&temp.0);
+        err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+    });
+    assert_eq!(refusals[0].kind, refusals[1].kind);
+    assert!(format!("{:?}", refusals[0]).contains("SB-17"), "{:?}", refusals[0]);
+    // A binding or a feed written as an array parses, but cannot be lengthened: refused with the capacity, not a panic; one long enough connects.
+    let connect = |profile| {
+        let mut server = greeted(&temp.0);
+        let request = Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None };
+        let reply = handle(&mut server, request, Vec::new());
+        (server, reply)
+    };
+    let as_array = |capacity: u32| {
+        let mut profile = feed_profile(&temp.0, json!({ "rx_replay": true, "link_gbps": [10] }), capacity, "rx0_sc16");
+        let feed = profile["bindings"]["rec"]["feed"].take();
+        profile["bindings"]["rec"]["feed"] = json!([feed["port"], feed["policy"], feed["capacity"]]);
+        profile
+    };
+    let (_server, reply) = connect(as_array(64));
+    let error = err(reply);
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert!(error.message.starts_with("EA-10e: rec:") && error.message.contains("capacity of 264"), "{error:?}");
+    let (_server, reply) = connect(as_array(300));
+    ok(reply);
+    // A feed whose port is not one of the radio's receive ports is left alone: the connect fails at plan, and the binding it records keeps 64.
+    let profile = feed_profile(&temp.0, json!({ "rx_replay": true, "link_gbps": [10] }), 64, "tx0");
+    let mut server = greeted(&temp.0);
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Ended);
+    let written: Manifest = serde_json::from_str(&std::fs::read_to_string(server.dir().unwrap().join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(recorded_feed_capacity(&written.binding.body), 64);
 }

@@ -209,7 +209,7 @@ fn sweep(core: &Core, call: &ReplayCall, ports: Vec<(usize, Span)>) -> Result<()
 }
 
 /// Records [`PRIME_PACKETS`] on every receive port that a stream holds, until each record is whole: what the chain loses after a kill is taken by these, not by the first segment. The radios run at the rate
-/// `prepare` configured, which the segments' own configure repeats; were it another, no port would be whole. That the Replay graph's commit keeps it is measured at D = 200 (2026-12-23: the counts were whole), INFERRED at the others. The reports are drained here and reach no row and no owner.
+/// `prepare` configured, which the segments' own configure repeats; were it another, no port would be whole. That the Replay graph's commit keeps it is measured at D = 1, 200 and 2040 (2026-12-23: the counts were whole). The reports are drained here and reach no row and no owner.
 fn prove(core: &Core, call: &ReplayCall, info: &ReplayInfo, dram: &Dram, rx: &[PreparedStream]) -> Result<(), DeviceError> {
     let device = call.device();
     let packet = u64::from(info.rx_packet.unwrap_or_default());

@@ -451,6 +451,14 @@ RX-1 を先に置くのは，Mock だけが `samples` を受ける間（Mock が
 - chunk は一度に届くので，drop の link は `2 × ⌈chunk / block_len⌉` の capacity が要る（KL-64）．届け方は変えない（owner 2026-12-23）．**RX-5 の Python は，受信 Replay の capture の feed をこの長さに自動でする**．
 - RX-5 へ：静かな host で `hw_8c_rx_replay_module` の通し（最後の版は混んだ host でしか流していない），1 GbE の値（INFERRED），R7 の残り（RX→TX，TX→RX），R8（loss），Python からの実機の test，混んだ host では読み出しが宣言より遅れること（最大 62 ms を見た）を既定の timeout の余裕に入れるか．
 
+**RX-5 の着地**（記録 [reviews/rx5-dispositions.md](reviews/rx5-dispositions.md)，brief [reviews/rx5-brief.md](reviews/rx5-brief.md)，実機 [reviews/rx5-bench-2026-12-23.md](reviews/rx5-bench-2026-12-23.md)）．Python から `Rx.start(samples=…)` で録れる．受信側の Replay の段はこれで終わり．
+
+- 本文から変えた点：
+  - feed を伸ばすのは Python でなく server の `connect`（EA-10e）：chunk と `block_len` は server の側にあり，raw protocol の client にも効く．Spec の出力と graph の link は利用者が決める．
+  - 既定の timeout（EA-17h）は Q4 の式に，同じ client が先に予約した録音と読み出しを足し，segment ごとに 0.1 s（`3·w_r`＋lead）を足す．Q4 の式より短くはならない．
+- 混んだ host での読み出しの遅れ（RX-4 で最大 62 ms）は，今の余裕 1 s の中なので足さない．`U_r`，`C_r` は宣言どおりに間に合うので採り直さない．
+- 残り：1 GbE の値（INFERRED．RX-0 の配線がある日に），二台（8b の bench と一緒に）．
+
 ### 14.2 操作の列（期待つき．brief に載せる）
 
 | # | 列 | 期待 |

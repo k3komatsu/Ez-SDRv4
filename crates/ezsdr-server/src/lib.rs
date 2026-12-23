@@ -182,6 +182,27 @@ pub struct Server {
     seam: Arc<keeper::Seam>,
 }
 
+/// EA-10e: a Session's feed from a receive port of a receive Replay radio holds two readout chunks of blocks (KL-64), written into the profile document the Run records.
+/// The document may write a binding or a feed as an array of its members, which parses; one that must be lengthened is refused then.
+fn lengthen_feeds(profile: &mut serde_json::Value, parsed: &BindingProfile, descriptions: &BTreeMap<String, ezsdr_radio::channels::Description>) -> Result<(), String> {
+    for (name, binding) in &parsed.bindings {
+        // A capacity of 0 stays, for SB-17 to refuse.
+        let Some(feed) = binding.feed.as_ref().filter(|feed| feed.capacity > 0) else { continue };
+        let Some(description) = descriptions.get(feed.port.component.as_str()) else { continue };
+        let Some(needed) = description.rx_feed_capacity() else { continue };
+        if ezsdr_radio::channels::rx_view_of(feed.port.port.as_str(), description.rx.len()).is_none() {
+            continue;
+        }
+        let capacity = feed.capacity.max(needed);
+        if capacity != feed.capacity {
+            let written = profile.get_mut("bindings").and_then(|bindings| bindings.get_mut(name.as_str())?.get_mut("feed")?.get_mut("capacity"));
+            *written.ok_or_else(|| format!("EA-10e: {name}: a receive Replay radio's feed needs a capacity of {capacity}: write the binding and its `feed` as objects, or give that capacity"))? =
+                serde_json::Value::from(capacity);
+        }
+    }
+    Ok(())
+}
+
 impl Server {
     /// A server that has not yet been greeted.
     pub fn new(config: Config) -> Server {
@@ -344,16 +365,29 @@ impl Server {
             Ok(dir) => dir,
             Err(error) => return fail(session_dir_error_kind(&error), format!("EA-8: {error}")),
         };
-        let profile = match self.named_profile(profile) {
+        let mut profile = match self.named_profile(profile) {
             Ok(named) => named.unwrap_or_else(|| default_profile(&dir.to_string_lossy())),
             Err(refused) => return *refused,
         };
         // EA-10: a request for a channel or stream the layouts lack is refused before any device opens, from the bindings alone.
-        let (channels, counts) = match BindingProfile::from_json(&profile).map_err(|e| e.to_string()).and_then(|parsed| Ok((catalogue::channel_tables(&parsed)?, catalogue::channel_counts(&parsed)?)))
-        {
-            Ok(tables) => tables,
+        let parsed = match BindingProfile::from_json(&profile) {
+            Ok(parsed) => parsed,
+            Err(error) => return fail(ErrorKind::Refused, error.to_string()),
+        };
+        let channels = match catalogue::channel_tables(&parsed) {
+            Ok(channels) => channels,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
+        let descriptions = match catalogue::descriptions(&parsed) {
+            Ok(descriptions) => descriptions,
+            Err(message) => return fail(ErrorKind::Refused, message),
+        };
+        let counts: BTreeMap<String, (u32, u32)> = descriptions.iter().map(|(name, description)| (name.clone(), (description.rx.len() as u32, description.tx.len() as u32))).collect();
+        let envelopes: BTreeMap<String, serde_json::Value> =
+            descriptions.iter().map(|(name, description)| (name.clone(), serde_json::to_value(description.envelope()).expect("a RadioEnvelope serializes"))).collect();
+        if let Err(message) = lengthen_feeds(&mut profile, &parsed, &descriptions) {
+            return fail(ErrorKind::Refused, message);
+        }
         let (requests, streams) = match initial::expand(&initial.unwrap_or_default(), &counts, &channels) {
             Ok(expanded) => expanded,
             Err(message) => return fail(ErrorKind::Refused, message),
@@ -403,6 +437,7 @@ impl Server {
             },
             streams,
             channels,
+            envelopes,
             capture_memory_bytes,
         };
         self.live = Some(Live { run, store, clocks, profile, device_paced, watched });
@@ -509,13 +544,13 @@ impl Server {
             Ok(named) => named,
             Err(refused) => return *refused,
         };
-        // The bindings' documents alone answer: the profile parses, a profile the client names has no `feed`, and its radios' selector keys, device lists and layouts are valid (`channel_counts`, as EA-10 uses it).
+        // The bindings' documents alone answer: the profile parses, a profile the client names has no `feed`, and its radios' selector keys, device lists and layouts are valid (`descriptions`, as EA-10 uses it).
         if let Some(named) = &named {
             let checked = BindingProfile::from_json(named).map_err(|e| e.to_string()).and_then(|parsed| {
                 // SB-22g: a profile the client names is used as written, so a `feed` in it is refused here, before any device opens; the default's feeds are removed (EA-9).
                 match parsed.bindings.iter().find(|(_, binding)| explicit && binding.feed.is_some()) {
                     Some((name, _)) => Err(format!("SB-22g: binding {name} carries `feed`, which only a Session profile may; a Spec Run declares it in `outputs[]`")),
-                    None => catalogue::channel_counts(&parsed).map(drop),
+                    None => catalogue::descriptions(&parsed).map(drop),
                 }
             });
             if let Err(message) = checked {

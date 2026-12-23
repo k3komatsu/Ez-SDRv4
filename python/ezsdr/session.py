@@ -219,6 +219,18 @@ def _seconds(value: Any) -> Fraction:
     raise TypeError(f"seconds must be a number, not {type(value).__name__}")
 
 
+def _samples(value: Any) -> int:
+    """``samples`` as an int in 1..=2**63 - 1 (EA-16): a numpy integer is one, a bool and a ``numpy.timedelta64`` are not; anything else raises ``Error`` before anything is sent."""
+    if isinstance(value, (bool, np.bool_, np.timedelta64)) or not isinstance(value, (int, np.integer)) or not 1 <= int(value) <= 2**63 - 1:
+        raise Error(f"EA-16: samples must be an int from 1 to 2**63 - 1, not {value!r}")
+    return int(value)
+
+
+def _readout_seconds(terms: dict, samples: int, channels: int) -> Fraction:
+    """A receive Replay readout's time in seconds (EA-17h): ``C_r`` plus 4 bytes a sample and channel at ``U_r``."""
+    return Fraction(int(terms["rx_readout_fixed_ns"]), 1_000_000_000) + Fraction(int(samples) * channels * 4, int(terms["rx_readout_bytes_per_s"]))
+
+
 def _count(value: Any, rate: Fraction, most: int) -> int:
     """``ceil(s · rate)`` for a duration of ``value`` seconds (EA-16): a negative one, or one
     whose count exceeds ``most``, raises ``ValueError``."""
@@ -608,6 +620,7 @@ class _Stream:
         """Submits ``Stop`` for this stream: a receive stream stays stopped through every
         parameter change until ``start()``, and a transmit stream sends again on its next
         ``repeat()`` (RM-16, RM-21; EA-16)."""
+        # shortcut: a Stop does not shorten the receive Replay readout the client booked; it only makes a capture that will never fill wait longer.
         return self._session.stop(Target.resource(self._radio, f"{self._direction}/s{self._number}"))
 
 
@@ -636,6 +649,7 @@ class Rx(_Stream):
         self,
         at: Optional[dict] = None,
         *,
+        samples: Any = None,
         frequency: Optional[Mapping[Any, Any]] = None,
         gain: Optional[Mapping[Any, Any]] = None,
         antenna: Optional[Mapping[Any, Any]] = None,
@@ -643,18 +657,24 @@ class Rx(_Stream):
     ) -> dict:
         """Starts this receive stream with ``at``, a ``TimePoint`` as ``capture`` takes — without one, the
         Session's current instant, so that the start takes effect when the radio receives it — and returns
-        the ``start_rx`` entry. ``frequency``, ``gain`` and ``antenna`` are dicts keyed by logical channel
-        (a number, or a name its profile's selector gives): each value is sent as one ``UpdateParameter``
-        (all frequencies, then all gains, then all antennas, each by ascending channel number) before
-        ``start_rx``, so that the new segment begins with them (RM-21). Everything is checked before the first
-        request: a channel outside this stream, a value of the wrong type, ``sample_rate`` (which waits for
-        the bench) raise ``Error`` with nothing sent. Then each request stops the call at its first
-        ``Rejected`` (a Kernel rejection or a Provider refusal, which a streaming stream gives): nothing
-        more is sent, and the values already accepted stay staged for the next start; there is no rollback.
-        A receive stream ``stop()`` ended runs again from then, on a new SampleClock that begins the radio's
-        start lead later; a start on a streaming stream (one that has not been stopped, or whose start is booked) is
-        ``Rejected``, and so are values for it. Calls act in
+        the ``start_rx`` entry. ``samples``, when given, is an int from 1 to 2**63 - 1 (a numpy integer is
+        one, a bool is not) sent as ``radio.rx.samples``: the finite segment begins at ``at`` or, behind
+        another one, as soon after it as the radio can, and ends by itself after that many samples. A further
+        ``start`` is accepted while finite segments run or wait, without a ``stop()``, and is queued. On a receive Replay radio nothing is recorded until such a ``start``,
+        and the recorded samples come after the record has been read out. ``frequency``, ``gain`` and
+        ``antenna`` are dicts keyed by logical channel (a number, or a name its profile's selector gives):
+        each value is sent as one ``UpdateParameter`` (all frequencies, then all gains, then all antennas,
+        each by ascending channel number) before ``start_rx``, so that the new segment begins with them
+        (RM-21). Everything is checked before the first request: a channel outside this stream, a value of the
+        wrong type, a wrong ``samples`` and any ``sample_rate`` (which waits for the bench) raise ``Error`` with nothing
+        sent. Then each request stops the call at its first ``Rejected`` (a Kernel rejection or a Provider
+        refusal, which a streaming stream gives): nothing more is sent, and the values already accepted stay
+        staged for the next start; there is no rollback. A receive stream ``stop()`` ended runs again from then,
+        on a new SampleClock that begins the radio's start lead later; a start on a streaming stream (one whose segment
+        without ``samples`` runs or is booked) is ``Rejected``, and so are values for it. Calls act in
         the order made (RM-12, RM-21; EA-16)."""
+        if samples is not None:
+            samples = _samples(samples)
         if sample_rate is not None:
             raise Error(f"EA-16: {self._key('sample_rate_hz')}: {BENCH_RATE}")
         values = self._channel_values({"frequency": frequency, "gain": gain, "antenna": antenna})
@@ -666,9 +686,12 @@ class Rx(_Stream):
             "verb": "start_rx",
             "target": Target.resource(self._radio, f"rx/s{self._number}"),
             "at": at if at is not None else self._session._aligned or self._session.now,
-            "params": {},
+            "params": {} if samples is None else {"radio.rx.samples": samples},
         }
-        return _admitted(*self._session._submit(action))
+        entry = _admitted(*self._session._submit(action))
+        if samples is not None:
+            self._session._book_receive_segment(self, samples, entry["action"]["at"])
+        return entry
 
 
     def next_at(self, start: dict, period: int, ahead: Any = 0.05) -> dict:
@@ -720,7 +743,10 @@ class Rx(_Stream):
 
     def result(self, handle: CaptureRequest, timeout: Optional[float] = None) -> np.ndarray:
         """Waits, in Run time, for ``handle``'s capture and returns its samples (EA-17);
-        ``timeout`` defaults to ``n / rate + 1`` seconds. A request not answered within it is cancelled and
+        ``timeout`` defaults to ``n / rate + 1`` seconds on a host radio, and on a receive Replay radio to
+        one second past the end of the readout of what ``start(samples=...)`` has booked on this stream, and at
+        least ``n / rate`` plus the readout of ``n`` samples plus 1 (EA-17h). It does not know a start this client did not
+        book, nor an ``at`` on another clock than ``sdr.now``'s: give ``timeout`` then. A request not answered within it is cancelled and
         ``CaptureTimeout`` raised: its ``artifact`` is ``None`` when the request had not started and what it had recorded (``partial``) when it had, and ``handle`` is no longer
         usable (``Error``); to wait on, ``wait_for`` the capture's event instead. A capture that filled while it was being cancelled is returned. An exception that
         ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
@@ -748,7 +774,16 @@ class Output:
             return timeout
         if self._rx is None:
             raise Error(f"EA-17: output {self.name} is not a radio's receive stream, which has no rate to give a default timeout: pass timeout")
-        return n / float(self._rx.sample_rate) + 1.0
+        replay = self._session._receive_replay(self._rx)
+        if replay is None:
+            return n / float(self._rx.sample_rate) + 1.0
+        terms, channels, rate = replay
+        first = Fraction(int(n)) / rate + _readout_seconds(terms, int(n), channels) + 1
+        owed = self._session._owed.get((self._rx._radio, self._rx._number))
+        if owed is None:
+            return float(first)
+        now = Fraction(int(self._session.now["ticks"]))  # asked anew: an old instant would misjudge what is left of the booking
+        return float(max(first, (owed - now) / self._session._rate + 1))
 
     def request(self, n: int, at: Optional[dict] = None, *, keep: bool = False) -> CaptureRequest:
         """Asks the recorder for ``n`` samples and returns at once, as ``Rx.request``."""
@@ -1066,10 +1101,14 @@ class Session(_Readers):
         self._stream_names: Dict[str, Dict[str, Dict[str, int]]] = connected.get("streams", {})
         # The channels the selectors name, per radio: name -> number by direction (RM-28, EA-10).
         self._channel_names: Dict[str, Dict[str, Dict[str, int]]] = connected.get("channels", {})
+        # The RadioEnvelope documents the radios record, per radio (EA-10e).
+        self._envelopes: Dict[str, Dict[str, Any]] = connected.get("envelopes", {})
         # The bytes of the Session's capture memory, as `connected` returns them (EA-10b).
         self._capture_memory: int = connected["capture_memory_bytes"]
         # The effective configuration at connect, from which a request counts the channels of its stream (EA-17b).
         self._connected_effective: Dict[str, Dict[str, Any]] = connected["effective"]
+        # The root tick by which the last booked receive Replay segment of each radio and stream is read out (EA-17h).
+        self._owed: Dict[Any, Fraction] = {}
         self._waited = 0
         # The instant `aligned` gives the timed calls in its block (EA-16).
         self._aligned: Optional[dict] = None
@@ -1127,6 +1166,35 @@ class Session(_Readers):
                 f"EA-17: this request timed out after {handle._timed_out} s and was cancelled, so its handle is no longer usable; make a new request, "
                 f"or wait for a capture you do not cancel with sdr.wait_for([{CAPTURE_WRITTEN!r}], timeout)"
             )
+
+    def _receive_replay(self, rx: "Rx") -> Optional[Tuple[dict, int, Fraction]]:
+        """A receive Replay stream's readout terms, channel count and sample rate (EA-17h); ``None`` on a host radio."""
+        terms = ((self._envelopes.get(rx._radio) or {}).get("replay") or {}).get("rx")
+        if terms is None:
+            return None
+        effective = self._connected_effective.get(rx._radio, {})
+        return terms, len(rx._members(effective)), _seconds(effective[f"radio.rx.s{rx._number}.sample_rate_hz"])
+
+    def _book_receive_segment(self, rx: "Rx", samples: int, at: dict) -> None:
+        """EA-17h: once a ``start_rx`` with ``samples`` is admitted on a receive Replay radio, books its record and readout in the radio's root-tick queue."""
+        replay = self._receive_replay(rx)
+        if replay is None:
+            return
+        terms, channels, rate = replay
+        now = Fraction(int(self._now["ticks"]))
+        begin = now
+        if at["domain"] == self._root:
+            begin = max(begin, Fraction(int(at["ticks"])))
+        stream_owed = self._owed.get((rx._radio, rx._number))
+        if stream_owed is not None:
+            begin = max(begin, stream_owed)
+        end = begin + Fraction(samples) * self._rate / rate
+        readout = _readout_seconds(terms, samples, channels) * self._rate
+        radio_owed = self._owed.get(rx._radio)
+        # 0.1 s a segment for what the radio waits around it: 3·w_r + the start lead, at most 81 ms (RM-25, RM-40).
+        owed = (end if radio_owed is None else max(end, radio_owed)) + readout + self._rate / 10
+        self._owed[rx._radio] = owed
+        self._owed[(rx._radio, rx._number)] = owed
 
     def _request(self, recorder: str, channels: Optional[int], n: int, at: Optional[dict], keep: bool) -> CaptureRequest:
         """Sends the capture request of ``n`` samples to ``recorder`` (EA-17); ``channels`` is its stream's, when known, for the memory check."""

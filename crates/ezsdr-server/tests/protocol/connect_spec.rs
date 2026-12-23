@@ -168,6 +168,6 @@ fn connect_does_not_change_the_response_shape() {
     let mut server = greeted(&temp.0);
     let reply = ok(connect_spec(&mut server, Some(json!({ "version": 1 })), Vec::new(), Vec::new()));
     let keys: std::collections::BTreeSet<String> = serde_json::to_value(reply).unwrap().as_object().unwrap().keys().cloned().collect();
-    let expected = ["op", "capture_memory_bytes", "channels", "dir", "effective", "now", "profile", "root_epoch", "root_rate", "run", "start_instant", "streams"];
+    let expected = ["op", "capture_memory_bytes", "channels", "dir", "effective", "envelopes", "now", "profile", "root_epoch", "root_rate", "run", "start_instant", "streams"];
     assert_eq!(keys, expected.iter().map(|key| key.to_string()).collect());
 }

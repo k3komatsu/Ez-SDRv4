@@ -261,6 +261,10 @@ pub enum Response {
         /// entry per Provider radio of the profile, empty for a radio that names nothing.
         #[serde(default)]
         channels: BTreeMap<String, DirectionNames>,
+        /// The `RadioEnvelope` document each Provider radio records in the Manifest (RM-20,
+        /// EA-10e): one entry per Provider radio of the profile, from its binding alone.
+        #[serde(default)]
+        envelopes: BTreeMap<String, serde_json::Value>,
         /// The capacity of the Session's capture memory in bytes that is in force (EA-10).
         capture_memory_bytes: u64,
     },

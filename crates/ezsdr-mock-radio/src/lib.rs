@@ -847,6 +847,11 @@ impl MockRadio {
         (self.profile.channel_count(Direction::Rx), self.profile.channel_count(Direction::Tx))
     }
 
+    /// RM-29, EA-10e: the description built from this binding's layout, for `connected` and a Session's feed, known before any device opens.
+    pub fn description(&self) -> &channels::Description {
+        self.profile.channels()
+    }
+
     fn reject(&self, reason: impl Into<String>) -> ModuleError {
         ModuleError::rejected(reason)
     }
