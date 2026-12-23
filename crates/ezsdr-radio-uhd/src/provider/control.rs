@@ -331,7 +331,7 @@ impl Control {
         // allowance (UR-25). The call term is each receive stream's own packet size.
         let allowance = core.ticks(DELIVERY_ALLOWANCE_NS);
         let line = |key: StreamKey, origin: i64, channels: Channels, n: i64, call: i64| {
-            Line::new(timeline::Stream {
+            let stream = timeline::Stream {
                 direction: key.0,
                 origin,
                 config: Config { channels, ratio: Rational::new(n.max(1) as u64, 1).expect("a positive ratio") },
@@ -341,7 +341,9 @@ impl Control {
                 },
                 call,
                 allowance,
-            })
+            };
+            // RM-25, RM-40: a receive Replay's stream is off until its first `start_rx`, and no host receive call stands between a cut and the next ready: that wait is the readout's and the sweep's.
+            if key.0 == Direction::Rx && core.description.rx_replay.is_some() { Line::off(timeline::Stream { call: 0, allowance: 0, ..stream }) } else { Line::new(stream) }
         };
         let n = |dir: Dir, k: usize| {
             let rate = core.description.stream_rate(&config, dir, k);
@@ -512,6 +514,8 @@ impl Control {
                 if !rx.is_empty() {
                     let mut streams = lock(&self.core.streams);
                     let now = self.core.now();
+                    // RM-40: before the Stop is booked, so that what it removes leaves the queue behind it where it stands.
+                    super::replay::rx::release(&self.core, &mut streams, now);
                     // UR-26: each stream's receipt is ordered against the loss in its own section: a receive Stop received after the loss is dropped as the transmit one is.
                     if streams.lost_at.is_none() {
                         for k in rx {
@@ -532,7 +536,8 @@ impl Control {
             Action::Command { verb, params, at, .. } if verb.as_str() == ezsdr_radio::START_RX && matches!(addressed, Addressed::Stream { direction: Direction::Rx, .. }) => {
                 let Addressed::Stream { k, .. } = addressed else { unreachable!("the guard names a receive stream") };
                 // RM-12: the params are parsed before the instant is converted, so a bad `at` with a bad `samples` names RM-12.
-                let bound = match ezsdr_radio::start_rx_samples(&params, None) {
+                let record = self.core.description.rx_replay.map(|terms| ezsdr_radio::RecordLimits { max_samples: terms.record_max_samples, align_samples: terms.record_align_samples });
+                let bound = match ezsdr_radio::start_rx_samples(&params, record) {
                     Ok(bound) => bound,
                     Err(reason) => return self.core.command_rejected(Some(id), "command", &format!("UR-26: {reason}")),
                 };
@@ -555,7 +560,9 @@ impl Control {
                 let (seq, now) = (streams.next_seq(), self.core.now());
                 let e = timeline::command_instant(streams.line(stream), requested, now);
                 // The configuration is kept only for a start the line booked (#145): none for an unlinked stream or an instant that overflows.
-                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {
+                // RM-40: a receive Replay's next segment is ready after the readout and the sweep of the one before it.
+                let ready = super::replay::rx::ready(&self.core, &streams, stream, now);
+                if streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {
                     streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));
                 }
                 self.core.release_streams(streams);

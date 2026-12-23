@@ -939,6 +939,14 @@ fn half_built() -> DeviceError {
     DeviceError::failed("UR-3b: the Replay graph was left half built; open the device again")
 }
 
+/// UR-3b: the seconds `replay_recv` hands UHD, which waits `(timeout * 1000)` cut to an integer of milliseconds: `timeout` rounded up to whole milliseconds, at least 1 (0 would spin), and nudged up where
+/// the quotient times 1000 comes out under that number.
+fn replay_recv_secs(timeout: Duration) -> f64 {
+    let ms = timeout.as_nanos().div_ceil(1_000_000).max(1) as f64;
+    let secs = ms / 1000.0;
+    if secs * 1000.0 < ms { f64::from_bits(secs.to_bits() + 1) } else { secs }
+}
+
 /// A test's hook, run by `replay_recv` just before it takes its port's mutex.
 #[cfg(test)]
 static RECV_GAP: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
@@ -1690,8 +1698,7 @@ impl Device for UhdDevice {
         if let Some(packet) = h.info.get().and_then(|info| info.rx_recv_max) {
             check_recv_buffer(buf.len(), packet)?;
         }
-        // UHD cuts a timeout to whole milliseconds; 0 would spin.
-        let timeout = timeout.max(Duration::from_millis(1)).as_secs_f64();
+        let timeout = replay_recv_secs(timeout);
         let mut got = ffi::ezsdr_replay_packet::default();
         h.call("ezsdr_replay_recv", true, |err, n| unsafe { ffi::ezsdr_replay_recv(h.raw, port, buf.as_mut_ptr().cast(), buf.len(), timeout, &mut got, err, n) })?;
         assert!(got.samples <= buf.len(), "UR-3b: the native recv wrote {} samples into {}", got.samples, buf.len());
@@ -5230,6 +5237,15 @@ mod replay_tests {
     }
 
     #[test]
+    fn rx4_b21_recv_waits_at_least_its_timeout_in_uhd_s_milliseconds() {
+        // What UHD waits (`static_cast<int32_t>(timeout * 1000)`, rx_streamer_impl.hpp): never less than asked.
+        for micros in (0..100_000u64).chain((1..400_000).map(|ms| ms * 1_000)) {
+            let waited = (replay_recv_secs(Duration::from_micros(micros)) * 1000.0) as i32;
+            assert_eq!(waited, micros.div_ceil(1_000).max(1) as i32, "{micros} us");
+        }
+    }
+
+    #[test]
     fn rx3_b04_recv_asks_for_one_packet_and_a_whole_buffer() {
         let _test = lock(&TEST_LOCK);
         let device = fresh("b04");
@@ -5239,6 +5255,8 @@ mod replay_tests {
         let mut buffer = vec![[0; 2]; 1996];
         device.replay_recv(0, &mut buffer, Duration::from_micros(300)).unwrap();
         device.replay_recv(0, &mut buffer, Duration::from_millis(100)).unwrap();
+        // w_r at D = 2040, 23.7264 ms: UHD would wait 23.
+        device.replay_recv(0, &mut buffer, Duration::from_nanos(23_726_400)).unwrap();
         let short = device.replay_recv(0, &mut buffer[..1995], Duration::from_millis(1));
         // SAFETY: a live substitute handle and a buffer of the length passed.
         let native = run(|e, l| unsafe { ffi::ezsdr_replay_recv(h, 0, buffer.as_mut_ptr().cast(), 1995, 0.001, &mut Default::default(), e, l) });
@@ -5246,7 +5264,7 @@ mod replay_tests {
         forget(device);
         assert!(short.is_err_and(|e| !e.lost && e.message.starts_with("UR-2c: recv:") && e.message.contains("shorter than a packet of 1996")));
         assert_eq!(native.0, 43, "the C++ layer keeps the rule as the last line: {}", native.1);
-        assert_eq!(got, ["recv 0 1996 0.001000000 one=1", "recv 0 1996 0.100000000 one=1"], "a short buffer reaches no recv");
+        assert_eq!(got, ["recv 0 1996 0.001000000 one=1", "recv 0 1996 0.100000000 one=1", "recv 0 1996 0.024000000 one=1"], "a short buffer reaches no recv");
     }
 
     /// Two receive ports and a transmit port on a block of three.

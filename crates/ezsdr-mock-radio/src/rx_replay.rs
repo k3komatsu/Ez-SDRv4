@@ -4,15 +4,6 @@
 use super::*;
 use ezsdr_radio::replay::{self, SegmentEnd};
 
-/// One entry of the readout queue (RM-40): the readout of the segment booked as `order`, of stream `stream`, as the queue places it.
-#[derive(Clone, Copy)]
-struct Queued {
-    order: u64,
-    stream: usize,
-    start: i64,
-    end: i64,
-}
-
 impl MockRadio {
     /// Nanoseconds as root ticks, rounded up (MR-7).
     fn ns_ticks(&self, ns: i64) -> Result<i64, ModuleError> {
@@ -133,7 +124,8 @@ impl MockRadio {
         let w = self.rx_replay_w(ratio)?;
         let dur = self.ns_ticks(replay::readout_ns(&terms, (common - a) as u64 * u64::from(channels.count()) * 4))?;
         let ready = at.saturating_add(w.saturating_mul(2));
-        self.rx[k].readouts.push_back(Readout { rx: Some(rx), g, ports, a, c: cut, c_tail, ready, dur, blocks, sent: 0 });
+        self.ledger.settle(k, replay::Readout { order: rx.by.unwrap_or(0), ready, dur });
+        self.rx[k].readouts.push_back(Readout { rx: Some(rx), g, ports, a, c: cut, c_tail, blocks, sent: 0 });
         // The readouts of a stream queue in the order the segments were booked, and only the first is delivered.
         debug_assert!(self.rx[k].readouts.iter().map(|readout| readout.rx.as_ref().map(|rx| rx.by)).is_sorted(), "a stream's readouts are in booking order");
         Ok(())
@@ -146,49 +138,32 @@ impl MockRadio {
         Ok(replay::Readout { order: by.unwrap_or(0), ready, dur: self.ns_ticks(replay::readout_ns(terms, cut as u64 * u64::from(channels) * 4))? })
     }
 
-    /// RM-40: the radio's readout queue as it stands: each stream's settled readout (a started one at its start), its recording segment at the cut the plan gives it so far, and every segment its plan
-    /// has booked and not begun, served one at a time in the order the `start_rx` arrived, after the last readout that finished. A segment is in the queue once, as the most real thing it is.
-    fn rx_readout_queue(&self) -> Result<Vec<Queued>, ModuleError> {
+    /// RM-40: the segments the radio still plans, for the ledger: each stream's recording segment at the cut the plan gives it so far, and every segment its plan has booked and not begun.
+    fn rx_readout_planned(&self) -> Result<Vec<(usize, replay::Readout)>, ModuleError> {
         let Some(terms) = self.profile.rx_replay() else { return Ok(Vec::new()) };
-        let mut booked: Vec<(replay::Readout, usize)> = Vec::new();
-        // RM-40: what had not started when a booking was released does not start before it.
-        let floor = self.readout_floor.unwrap_or(i64::MIN);
-        // A readout that has started is at its kept start, whatever it is now (settled, recording or booked).
-        let floored = |mut booking: replay::Readout| {
-            booking.ready = self.readout_starts.get(&booking.order).copied().unwrap_or_else(|| booking.ready.max(floor));
-            booking
-        };
+        let mut booked = Vec::new();
         for (k, stream) in self.rx.iter().enumerate() {
-            for readout in &stream.readouts {
-                let order = readout.rx.as_ref().and_then(|rx| rx.by).unwrap_or(0);
-                booked.push((replay::Readout { order, ready: self.readout_starts.get(&order).copied().unwrap_or_else(|| readout.ready.max(floor)), dur: readout.dur }, k));
-            }
             if let Some(rx) = stream.running.as_ref().filter(|rx| !rx.ended) {
                 if let Some(cut) = self.rx_cut(k).filter(|cut| *cut > 0) {
-                    booked.push((floored(self.rx_replay_booking(&terms, rx.origin, rx.ratio, rx.channels.count(), rx.by, cut)?), k));
+                    booked.push((k, self.rx_replay_booking(&terms, rx.origin, rx.ratio, rx.channels.count(), rx.by, cut)?));
                 }
             }
             if let (true, Some(line)) = (stream.linked(), self.lines.line(Self::rx_key(k))) {
                 for segment in line.plan.iter().filter(|segment| segment.origin >= stream.from) {
                     if let Some(cut) = segment.cut.filter(|cut| *cut > 0) {
-                        booked.push((floored(self.rx_replay_booking(&terms, segment.origin, segment.config.ratio, segment.config.channels.count(), segment.by, cut)?), k));
+                        booked.push((k, self.rx_replay_booking(&terms, segment.origin, segment.config.ratio, segment.config.channels.count(), segment.by, cut)?));
                     }
                 }
             }
         }
-        // The schedule serves the bookings sorted by order (stable), so it lines up with them one for one.
-        booked.sort_by_key(|(booking, _)| booking.order);
-        let inputs: Vec<replay::Readout> = booked.iter().map(|(booking, _)| *booking).collect();
-        Ok(replay::readout_schedule(self.readout_free_at, &inputs).into_iter().zip(booked).map(|((order, start, end), (_, stream))| Queued { order, stream, start, end }).collect())
+        Ok(booked)
     }
 
     /// RM-40: the instant a `start_rx` of stream `k` received at `now` is ready: `now`, or `w_r` after the stream's last readout on the queue (or finished) ends.
     pub(super) fn rx_replay_ready(&self, k: usize, now: i64) -> Result<i64, ModuleError> {
         let Some(line) = self.lines.line(Self::rx_key(k)) else { return Ok(now) };
-        let queue = self.rx_readout_queue()?;
-        let last_end = queue.iter().filter(|queued| queued.stream == k).max_by_key(|queued| queued.order).map(|queued| queued.end).or(self.rx[k].last_readout_end);
-        // shortcut: the sweep after a readout is `w_r` (R5), as after an overrun, where R9 swept twice and `2 · w_r` may be the truth; RX-4's Fake measures it and decides the factor here.
-        Ok(replay::rx_ready(now, last_end, self.rx_replay_w(line.stream.config.ratio)?))
+        // The sweep after a readout is `w_r` (R5), as after an overrun (measured on an X300, 2026-12-23: with the counts first read 1 ms after its records, one window does).
+        Ok(self.ledger.ready(&self.rx_readout_planned()?, k, now, self.rx_replay_w(line.stream.config.ratio)?))
     }
 
     /// MR-46: the next readout block due on the radio: `(its instant, its stream, the readout's start)`. A readout starts where the queue puts it, or where it started; its block `j` is due
@@ -199,12 +174,12 @@ impl MockRadio {
         if self.user_code_failed || self.rx.iter().all(|stream| stream.readouts.is_empty()) {
             return Ok(None);
         }
-        let queue = self.rx_readout_queue()?;
+        let queue = self.ledger.queue(&self.rx_readout_planned()?);
         let mut first: Option<(i64, u64, usize, i64)> = None;
         for (k, stream) in self.rx.iter().enumerate() {
             let Some((readout, Some(rx))) = stream.readouts.front().map(|readout| (readout, readout.rx.as_ref())) else { continue };
             let order = rx.by.unwrap_or(0);
-            let start = queue.iter().find(|queued| queued.order == order && queued.stream == k).map_or(readout.ready, |queued| queued.start);
+            let start = queue.iter().find(|queued| queued.order == order).expect("an owed readout is queued").start;
             let bytes = readout.blocks.get(readout.sent).map_or(0, |&(_, stop)| (stop - readout.a) as u64 * u64::from(rx.channels.count()) * 4);
             let due = start.saturating_add(self.ns_ticks(replay::readout_ns(&terms, bytes))?);
             if first.is_none_or(|(held, held_order, ..)| (due, order) < (held, held_order)) {
@@ -221,9 +196,9 @@ impl MockRadio {
             return Ok(false);
         }
         let mut progressed = false;
-        while let Some((due, k, start)) = self.rx_readout_due()?.filter(|(due, ..)| *due <= u) {
+        while let Some((_, k, start)) = self.rx_readout_due()?.filter(|(due, ..)| *due <= u) {
             let before = (self.rx[k].readouts.len(), self.rx[k].readouts.front().map(|readout| readout.sent));
-            self.rx_readout_step(k, due, start)?;
+            self.rx_readout_step(k, start)?;
             debug_assert!((self.rx[k].readouts.len(), self.rx[k].readouts.front().map(|readout| readout.sent)) != before, "a readout step did not advance, so this loop would not end");
             progressed = true;
         }
@@ -244,10 +219,12 @@ impl MockRadio {
         done.map(|_| ())
     }
 
-    /// MR-46: stream `k`'s next readout block goes out at `due`, or its empty readout ends; the last block ends the readout.
-    fn rx_readout_step(&mut self, k: usize, due: i64, start: i64) -> Result<(), ModuleError> {
+    /// MR-46: stream `k`'s next readout block goes out, or its empty readout ends; the last block ends the readout.
+    fn rx_readout_step(&mut self, k: usize, start: i64) -> Result<(), ModuleError> {
         self.with_readout(k, |this, readout| {
-            this.readout_starts.insert(readout.rx.as_ref().and_then(|rx| rx.by).unwrap_or(0), start);
+            // The segment is in `running` for this step (`with_readout`), not in `readout`.
+            let order = this.rx[k].running.as_ref().and_then(|rx| rx.by).unwrap_or(0);
+            this.ledger.begin(order, start);
             if let Some(&(first, stop)) = readout.blocks.get(readout.sent) {
                 readout.sent += 1;
                 let more = readout.sent < readout.blocks.len();
@@ -258,7 +235,7 @@ impl MockRadio {
                     return Ok(false);
                 }
             }
-            this.rx_readout_finish(k, readout, due)?;
+            this.rx_readout_finish(k, readout)?;
             Ok(true)
         })
     }
@@ -288,33 +265,27 @@ impl MockRadio {
         replay::intervals(&vec![readout.a; readout.ports], &vec![readout.g; readout.ports], readout.c_tail, p)
     }
 
-    /// MR-46, RM-40: the readout of stream `k` has delivered everything (or is empty) at `end`: the unrecorded tail is its one `RX_OVERFLOW`, its clock ends at its cut, and the queue and the
-    /// stream's next ready now stand on `end`.
-    fn rx_readout_finish(&mut self, k: usize, readout: &Readout, end: i64) -> Result<(), ModuleError> {
+    /// MR-46, RM-40: the readout of stream `k` has delivered everything (or is empty): the unrecorded tail is its one `RX_OVERFLOW`, its clock ends at its cut, and the queue and the stream's next
+    /// ready now stand on its end.
+    fn rx_readout_finish(&mut self, k: usize, readout: &Readout) -> Result<(), ModuleError> {
         let tails = replay::rx_tails(self.rx_replay_intervals(k, readout), readout.c_tail, SegmentEnd::Delivered, false);
         if let Some((first, lost, cause)) = tails.overflow {
             let at = self.rx_replay_time(k, first)?;
             self.emit_overflow(k, ezsdr_radio::payloads::RxOverflowPayload { cause, lost }, at)?;
         }
         self.rx_replay_end_clock(k, readout.c)?;
-        self.readout_starts.remove(&readout.rx.as_ref().and_then(|rx| rx.by).unwrap_or(0));
-        self.rx[k].last_readout_end = Some(end);
-        self.readout_free_at = Some(self.readout_free_at.map_or(end, |free| free.max(end)));
+        self.ledger.finish(self.rx[k].running.as_ref().and_then(|rx| rx.by).unwrap_or(0));
+        self.ledger.prune(&self.rx_readout_planned()?);
         Ok(())
     }
 
-    /// RM-40: a `Stop` Action received at `now` may remove a booking that held the queue (a cut at sample 0). Every readout the queue starts by `now`, settled or not, has started and keeps its start,
-    /// and none of the others starts before `now`: a queue rebuilt without the booking never places a readout in the past. A `Stop` that removes nothing changes nothing: what starts by `now` is
-    /// kept, and a floor of `now` leaves every other entry where it is (its ready or its predecessor's end is already at or after `now`).
-    // shortcut: a single step that spans an overrun, the readouts behind the record it shortens and a `Stop` keeps those readouts behind the longer record; the Kernel steps at every wakeup (KC-20), so no Run does. Upgrade if a driver steps coarsely.
+    /// RM-40: a `Stop` Action received at `now`, before it is booked ([`replay::ReadoutLedger::release`]).
     pub(super) fn rx_replay_release(&mut self, now: i64) -> Result<(), ModuleError> {
         if self.profile.rx_replay().is_none() {
             return Ok(());
         }
-        for queued in self.rx_readout_queue()?.into_iter().filter(|queued| queued.start <= now) {
-            self.readout_starts.entry(queued.order).or_insert(queued.start);
-        }
-        self.readout_floor = Some(self.readout_floor.map_or(now, |floor| floor.max(now)));
+        let planned = self.rx_readout_planned()?;
+        self.ledger.release(&planned, now);
         Ok(())
     }
 

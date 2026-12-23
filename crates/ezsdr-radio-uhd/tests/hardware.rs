@@ -4657,3 +4657,29 @@ fn hw_8c2b_issue_lead() {
 fn hw_8c2b_two_port_aligned() {
     on_replay_layout(|| replay_run::two_port_aligned(&usrp, 1e6).expect("both ports' repeats end by the Stop's bound"));
 }
+
+// ---------------------------------------------------------------- RX-4: the receive Replay through the Module (`common::rx_replay`)
+
+/// Receive only, nothing is transmitted: D = 1, 200 and 2040 and two ports, one bounded segment each: the counts, the clock, `rx_readout_retries` 0 and no chunk later than MockRadio publishes it; then
+/// the block's own measurements. Run with `--nocapture`; the `RXREPLAY` lines are the record.
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_rx_replay_module() {
+    on_replay_layout(|| common::rx_replay::bench(&usrp).unwrap_or_else(|why| panic!("{why}")));
+}
+
+/// Transmits into the 30 dB loopback: the owner confirms the attenuator before every run (bench.md). A burst is at the same sample in a Replay receive and a host receive (by correlation).
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_rx_replay_marker() {
+    on_replay_layout(|| {
+        let mut failed = Vec::new();
+        for decimation in common::rx_replay::MARKER_DECIMATIONS {
+            match common::rx_replay::marker(&usrp, decimation) {
+                Ok(onsets) => println!("RXREPLAY marker D={decimation}: aligned, onset (Replay, host) at sample {onsets:?}"),
+                Err(why) => failed.push(format!("D = {decimation}: {why}")),
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    });
+}

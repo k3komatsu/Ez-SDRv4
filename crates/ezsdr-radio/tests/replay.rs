@@ -2,11 +2,13 @@
 
 mod generator;
 
+use std::collections::BTreeMap;
+
 use ezsdr_kernel::time::Rational;
 use ezsdr_radio::payloads::RxOverflowCause;
 use ezsdr_radio::replay::{
-    DramRefusal, Readout, RxTails, SegmentEnd, Span, chunk_issue_ns, guaranteed_end, intervals, lead_ns, overrun_words, plan_dram, readout_ns, readout_schedule, record_span, rx_ready, rx_tails,
-    rx_window_ticks, start_floor, stop_window_ticks, stop_words, sub_period_parts, tile_samples, upload_bytes, upload_ns,
+    DramRefusal, Queued, Readout, ReadoutLedger, RxTails, SegmentEnd, Span, chunk_issue_ns, guaranteed_end, intervals, lead_ns, overrun_words, plan_dram, readout_ns, readout_schedule, record_span,
+    rx_ready, rx_tails, rx_window_ticks, start_floor, stop_window_ticks, stop_words, sub_period_parts, tile_samples, upload_bytes, upload_ns,
 };
 use ezsdr_radio::staging::ordinary_k;
 use ezsdr_radio::x3xx::{self, ReplayRxTerms, ReplayTxTerms, replay_rx_terms, rx_readout_chunk_samples};
@@ -939,5 +941,150 @@ fn rp_30_the_readout_chunk_is_never_early() {
                 assert!(mock_first_block <= readout_ns(&terms, bytes_before + 4), "a block ends after the bytes before it");
             }
         }
+    }
+}
+
+/// A booking of the naive queue of `rx4_m02`.
+struct Modelled {
+    stream: usize,
+    ready: i64,
+    dur: i64,
+    started: Option<i64>,
+    settled: bool,
+}
+
+/// The naive queue: one booking at a time in order, each found by walking the ticks until it may start.
+fn modelled_queue(bookings: &BTreeMap<u64, Modelled>, free_at: i64, floor: i64) -> Vec<Queued> {
+    let mut end = free_at;
+    bookings
+        .iter()
+        .map(|(&order, b)| {
+            let start = b.started.unwrap_or_else(|| {
+                let mut t = end;
+                while t < b.ready || t < floor {
+                    t += 1;
+                }
+                t
+            });
+            end = start + b.dur;
+            Queued { order, stream: b.stream, start, end }
+        })
+        .collect()
+}
+
+#[test]
+fn rx4_m02_ledger_matches_a_simulated_queue() {
+    let (mut shortened, mut removed, mut pruned, mut floored, mut finished_in_plan, mut early, mut forgotten) = (0, 0, 0, 0, 0, 0, 0);
+    for seed in 0..600u64 {
+        let mut rng = generator::Rng(0x44B0_0C4D ^ seed);
+        let mut ledger = ReadoutLedger::default();
+        // `bookings` is the unfinished queue; `plan` is what a Provider still holds, a finished segment until a prune.
+        let mut bookings: BTreeMap<u64, Modelled> = BTreeMap::new();
+        let mut plan: Vec<(usize, Readout)> = Vec::new();
+        let (mut free_at, mut floor, mut now, mut order) = (0, 0, 0, 0);
+        let mut last_end: BTreeMap<usize, i64> = BTreeMap::new();
+        for step in 0..60 {
+            now += rng.below(8) as i64;
+            let queue = modelled_queue(&bookings, free_at, floor);
+            let head = queue.first().copied();
+            match rng.below(7) {
+                0 => {
+                    order += 1;
+                    let (stream, ready, dur) = (rng.below(3) as usize + 2, now + 1 + rng.below(20) as i64, 1 + rng.below(15) as i64);
+                    bookings.insert(order, Modelled { stream, ready, dur, started: None, settled: false });
+                    plan.push((stream, Readout { order, ready, dur }));
+                }
+                1 => {
+                    let open: Vec<u64> = bookings.iter().filter(|(_, b)| !b.settled).map(|(&o, _)| o).collect();
+                    if !open.is_empty() {
+                        let o = open[rng.below(open.len() as u64) as usize];
+                        let b = bookings.get_mut(&o).unwrap();
+                        let dur = 1 + rng.below(b.dur as u64) as i64;
+                        shortened += usize::from(dur < b.dur);
+                        (b.dur, b.settled) = (dur, true);
+                        ledger.settle(b.stream, Readout { order: o, ready: b.ready, dur });
+                    }
+                }
+                // The settled head starts and later finishes at any time, also before its declared start (the UHD owner does not wait for it): only the declared times count.
+                2 | 3 => {
+                    if let Some(head) = head.filter(|head| bookings[&head.order].settled) {
+                        if bookings[&head.order].started.is_none() || rng.below(2) == 0 {
+                            bookings.get_mut(&head.order).unwrap().started = Some(head.start);
+                            early += usize::from(head.start > now);
+                            ledger.begin(head.order, head.start);
+                        } else {
+                            ledger.finish(head.order);
+                            bookings.remove(&head.order);
+                            free_at = free_at.max(head.end);
+                            last_end.insert(head.stream, head.end);
+                        }
+                    }
+                }
+                // A Stop: the release, then a booking that had not started may vanish (a cut at sample 0, or a refusal).
+                4 => {
+                    ledger.release(&plan, now);
+                    for queued in queue.iter().filter(|queued| queued.start <= now) {
+                        bookings.get_mut(&queued.order).unwrap().started.get_or_insert(queued.start);
+                    }
+                    floor = floor.max(now);
+                    let open: Vec<u64> = bookings.iter().filter(|(_, b)| !b.settled && b.started.is_none()).map(|(&o, _)| o).collect();
+                    if !open.is_empty() {
+                        let o = open[rng.below(open.len() as u64) as usize];
+                        bookings.remove(&o);
+                        plan.retain(|(_, b)| b.order != o);
+                        removed += 1;
+                    }
+                }
+                // A segment given up while the plan still holds it: it leaves the queue and counts for nothing.
+                5 => {
+                    let open: Vec<u64> = bookings.iter().filter(|(_, b)| b.started.is_none()).map(|(&o, _)| o).collect();
+                    if !open.is_empty() {
+                        let o = open[rng.below(open.len() as u64) as usize];
+                        bookings.remove(&o);
+                        ledger.forget(o);
+                        forgotten += 1;
+                    }
+                }
+                _ => {
+                    let before = plan.len();
+                    plan.retain(|(_, b)| bookings.contains_key(&b.order));
+                    pruned += before - plan.len();
+                    // What the plan dropped is forgotten; a finished order it still holds is not, or the queue would take it again.
+                    ledger.prune(&plan);
+                    assert!(ledger.finished_kept() <= plan.len(), "seed {seed}: {} finished orders kept, {} planned", ledger.finished_kept(), plan.len());
+                }
+            }
+            finished_in_plan += usize::from(plan.iter().any(|(_, b)| !bookings.contains_key(&b.order)));
+            let expected = modelled_queue(&bookings, free_at, floor);
+            floored += usize::from(expected.iter().any(|q| q.start == floor && floor > free_at.max(bookings[&q.order].ready)));
+            let what = format!("seed {seed} step {step}");
+            assert_eq!(ledger.queue(&plan), expected, "{what}");
+            for stream in 2..5 {
+                let end = expected.iter().filter(|q| q.stream == stream).map(|q| q.end).next_back().or(last_end.get(&stream).copied());
+                assert_eq!(ledger.ready(&plan, stream, now, 7), end.map_or(now, |end| now.max(end + 7)), "{what} stream {stream}");
+            }
+        }
+    }
+    let reached = [shortened, removed, pruned, floored, finished_in_plan, early, forgotten];
+    assert!(reached.iter().all(|&n| n > 100), "{reached:?}");
+}
+
+#[test]
+fn rp_31_the_ledger_keeps_only_the_finished_orders_the_plan_holds() {
+    // Many short segments, each begun and finished, the plan keeping the last two.
+    let mut ledger = ReadoutLedger::default();
+    let mut plan: Vec<(usize, Readout)> = Vec::new();
+    for order in 1..=1_000u64 {
+        let readout = Readout { order, ready: order as i64 * 10, dur: 1 };
+        plan.push((2, readout));
+        ledger.settle(2, readout);
+        ledger.prune(&plan);
+        let start = ledger.queue(&plan)[0].start;
+        ledger.begin(order, start);
+        ledger.finish(order);
+        // One finished order the plan still holds stays out of the queue.
+        assert!(ledger.queue(&plan).is_empty(), "segment {order}: {:?}", ledger.queue(&plan));
+        plan.retain(|(_, b)| b.order + 1 >= order);
+        assert!(ledger.finished_kept() <= 3, "segment {order}: {} kept", ledger.finished_kept());
     }
 }

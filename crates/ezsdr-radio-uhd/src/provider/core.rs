@@ -301,6 +301,8 @@ pub(crate) struct Streams {
     pub released: Vec<super::tx::Released>,
     /// What `Control` admitted of the Replay bookings (RM-40): the declared link schedules and the bookings a Stop may cancel.
     pub replay: super::replay::Admission,
+    /// The receive Replay's readout queue (RM-40): what a `start_rx`'s ready instant and the owners' turns are read from.
+    pub rx_readouts: ezsdr_radio::replay::ReadoutLedger,
 }
 
 impl Default for Streams {
@@ -324,6 +326,7 @@ impl Streams {
             refused: Vec::new(),
             released: Vec::new(),
             replay: Default::default(),
+            rx_readouts: Default::default(),
         }
     }
 }
@@ -745,6 +748,30 @@ impl Streams {
         }
     }
 
+    /// The segment `stream`'s receive owner begins next, the first planned at or after `from`; `None` while another holder has the streamer or once the Run's end is booked. What the owner has finished with
+    /// leaves the line (UR-17, #145).
+    pub fn next_segment(&mut self, core: &Core, stream: StreamKey, from: i64) -> Option<Planned> {
+        // UR-25: another holder owns the streamer this turn; the plan is read again at the next, and the cursor stands.
+        // UR-26: once the Run's end is booked (`Provider::stop`, a loss) no segment begins, whatever the plan still holds: a bounded segment never started whose bound the end found past stays in the plan for
+        // its row, and a `Shutdown` still on its way does not make it startable. Decided under the lock that picks the segment.
+        if self.holder(stream) != Holder::Free || self.ended {
+            return None;
+        }
+        let next = self.planned(stream).into_iter().find(|planned| planned.segment.origin >= from);
+        // UR-17, #145: the owner holds no segment, so the items before `now` leave the line, but not past the start of the segment it may still refuse (its item takes effect at or after the boundary, so a
+        // refusal finds it). The Run's first segment has no command: nothing is pruned before it begins.
+        let now = core.now();
+        let before = match next.as_ref().map(|planned| planned.segment.by) {
+            Some(Some(by)) => self.line(stream).and_then(|line| line.items.iter().find(|item| item.seq == by)).map(|item| item.e.min(now)),
+            Some(None) => None,
+            None => Some(now),
+        };
+        if let Some(before) = before {
+            self.prune(core, stream, before);
+        }
+        next
+    }
+
     /// The plan of `stream`, each segment with its configuration and its transmit clock.
     pub fn planned(&self, stream: StreamKey) -> Vec<Planned> {
         let Some(line) = self.lines.line(stream) else { return Vec::new() };
@@ -972,6 +999,11 @@ impl Core {
             );
         }
         let device_count = device.len();
+        let mut records = Records::with_limit(record_rows);
+        // UR-30: a receive Replay radio's three counters are there from the start (a counter at 0 is never added).
+        if description.rx_replay.is_some() {
+            records.stats.extend([("rx_record_samples", 0), ("rx_readout_retries", 0), ("rx_unread_samples", 0)]);
+        }
         Ok(Core {
             mcr: device.master_clock_rate(),
             block_len: description.block_len as usize,
@@ -995,7 +1027,7 @@ impl Core {
             links16,
             description,
             replay_blocks: (0..device_count).map(|_| Mutex::new(Default::default())).collect(),
-            rec: Mutex::new(Records::with_limit(record_rows)),
+            rec: Mutex::new(records),
             tx_booked_bytes,
             resume_margin_ns,
             streams: Mutex::new(Streams::with_streams(rx_count, tx_count)),
@@ -1130,6 +1162,13 @@ impl Core {
         let tx = &self.description.tx;
         let on = tx.get(port).map_or(0, device);
         (on, tx[..port.min(tx.len())].iter().filter(|channel| device(channel) == on).count())
+    }
+
+    /// The device and that device's own Replay port of receive channel `channel` (the layout's position) on a receive Replay radio: the receive ports follow the transmit ones (UR-13d).
+    pub fn rx_place(&self, channel: usize) -> (usize, usize) {
+        let device = self.description.rx.get(channel).and_then(|c| c.element).map_or(0, |element| element.timekeeper as usize);
+        let at = self.rx_ports_of(device).iter().position(|&c| c == channel).expect("a receive Replay channel");
+        (device, self.tx_ports_of(device).len() + at)
     }
 
     /// The roles of device `device`'s Replay ports (UR-3b): its Replay transmit channels first, then its Replay receive channels, each in its own slot (and front end).
@@ -1805,6 +1844,15 @@ impl Core {
     /// is how a thread holding correlations against the replaced streamer learns of it (UR-28).
     /// On error, the caller books the refusal before giving the claim back (UR-25).
     pub fn owner_configure(&self, dir: Dir, k: usize, next: &Planned) -> Result<bool, (DeviceError, Claim)> {
+        self.owner_claim_configure(dir, k, next, true)
+    }
+
+    /// [`Core::owner_configure`] that opens no streamer: a Replay direction has none (UR-13).
+    pub fn owner_configure_only(&self, dir: Dir, k: usize, next: &Planned) -> Result<bool, (DeviceError, Claim)> {
+        self.owner_claim_configure(dir, k, next, false)
+    }
+
+    fn owner_claim_configure(&self, dir: Dir, k: usize, next: &Planned, streamer: bool) -> Result<bool, (DeviceError, Claim)> {
         let stream = stream_key(dir, k);
         let (current, step, claim) = {
             let mut streams = lock(&self.streams);
@@ -1822,7 +1870,7 @@ impl Core {
             let Some(claim) = streams.claim_owner(stream) else { return Ok(false) };
             (current, step, claim)
         };
-        let opened = if step == Owner::Open { self.open_streamer(dir, k, current.set()) } else { Ok(()) };
+        let opened = if streamer && step == Owner::Open { self.open_streamer(dir, k, current.set()) } else { Ok(()) };
         if let Err(error) = opened {
             lock(&self.streams).record_configured(stream, None);
             return Err((error, claim));

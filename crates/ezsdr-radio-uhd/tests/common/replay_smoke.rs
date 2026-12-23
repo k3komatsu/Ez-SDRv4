@@ -173,7 +173,7 @@ const ROUNDTRIP_PACKETS: u64 = 4;
 const ROUNDTRIP_DECIMATIONS: [u64; 3] = [1, 200, 1];
 
 /// The transmit and receive channel of one slot, the receive on port 1 (the back edge).
-fn roundtrip_roles(slot: usize) -> [ReplayRole; 2] {
+pub fn roundtrip_roles(slot: usize) -> [ReplayRole; 2] {
     [ReplayRole::Tx { slot, tx_channel: slot }, ReplayRole::Rx { slot, frontend: 0, rx_channel: slot }]
 }
 

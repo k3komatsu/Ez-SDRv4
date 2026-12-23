@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::super::core::{Core, lock};
 use super::call::ReplayCall;
-use crate::device::{DeviceError, TxReport};
+use crate::device::{DeviceError, Dir, TxReport};
 use crate::replay::ReplayWatch;
 use ezsdr_radio::replay::Dram;
 
@@ -58,6 +58,10 @@ pub(crate) enum Why {
     Stop,
     /// An unfinished upload could not be cleared from its input (UR-13d).
     Upload,
+    /// A receive port did not stop recording (UR-17).
+    Record,
+    /// A receive port did not stop reading out (UR-17).
+    Readout,
 }
 
 #[derive(Default)]
@@ -70,10 +74,12 @@ pub(crate) struct ReplayBlock {
     gate: Arc<Mutex<()>>,
     /// The DRAM plan arm checked against the registers: the shares the owners upload into.
     pub dram: Option<Dram>,
-    /// Streams whose owner ended with a port whose stop it could not confirm: the device is kept, not freed, at the Run's end (R3.7).
-    unconfirmed: BTreeSet<usize>,
+    /// The largest packet of a readout, in samples, as the open read it: the size of a receive owner's buffer.
+    pub rx_recv_max: usize,
+    /// Streams, by direction and number, whose owner ended with a port whose stop it could not confirm: the device is kept, not freed, at the Run's end (R3.7).
+    unconfirmed: BTreeSet<(Dir, usize)>,
     /// Per stream, the port whose stop it could not confirm, or that could not be cleared of an unfinished upload, and which: one makes every Replay booking of the radio refused until the device is opened again.
-    unusable: std::collections::BTreeMap<usize, (usize, Why)>,
+    unusable: std::collections::BTreeMap<(Dir, usize), (usize, Why)>,
     /// Per Replay stream, what the end of its current booking needs (UR-28d Q10): the owner's one record of it, which `Provider::stop` may take first.
     pub(super) closing: std::collections::BTreeMap<usize, super::closing::Closing>,
     /// Per Replay stream, the burst tracker the headers go through (UR-28d).
@@ -104,8 +110,8 @@ impl ReplayBlock {
         self.drains
     }
 
-    /// Stream `k`'s owner ended with a port unconfirmed, or confirmed again.
-    pub fn set_unconfirmed(&mut self, stream: usize, unconfirmed: bool) {
+    /// The owner of `stream` ended with a port unconfirmed, or confirmed again.
+    pub fn set_unconfirmed(&mut self, stream: (Dir, usize), unconfirmed: bool) {
         if unconfirmed {
             self.unconfirmed.insert(stream);
         } else {
@@ -117,8 +123,8 @@ impl ReplayBlock {
         !self.unconfirmed.is_empty()
     }
 
-    /// Stream `k`'s owner ended with `port` unusable for `why`, or with none.
-    pub fn set_unusable(&mut self, stream: usize, port: Option<(usize, Why)>) {
+    /// The owner of `stream` ended with `port` unusable for `why`, or with none.
+    pub fn set_unusable(&mut self, stream: (Dir, usize), port: Option<(usize, Why)>) {
         self.set_unconfirmed(stream, port.is_some());
         match port {
             Some(port) => self.unusable.insert(stream, port),
@@ -152,6 +158,20 @@ impl ReplayBlock {
     }
 }
 
+/// The name of a record report's code (UHD's `rx_metadata_t` codes).
+fn record_code(code: i32) -> String {
+    match code {
+        0x1 => "Timeout",
+        0x2 => "LateCommand",
+        0x4 => "BrokenChain",
+        0x8 => "Overflow",
+        0xc => "Alignment",
+        0xf => "BadPacket",
+        other => return format!("RecordError:{other:#x}"),
+    }
+    .to_owned()
+}
+
 /// One drain of device `device`'s block queue, for every port: the tick is read before the poll (a report that arrives between them is the next drain's, and the watch never claims more than the poll
 /// saw). The drain's own gate is held across its device calls, so two drains never interleave and the rows keep drain order; the block's lock is taken only to write the result, so no booking, loss
 /// publication or `cleanup` waits for a device call (UR-29a). A report's `channel` is the device's own port: it is the stream's port `core.tx_ports_of(device)[channel]` (R3.1), and a drain reads one
@@ -167,6 +187,11 @@ pub(crate) fn drain(core: &Core, device: usize) -> Result<u64, DeviceError> {
     block.drains += 1;
     let drain = block.drains;
     block.watch.observe(tick, &poll);
+    // The record side's codes name no port and no tick, and decide nothing: rows only (design 8c RX 8.1).
+    for code in &poll.record {
+        let row = json!({ "code": record_code(*code), "tick": null, "channel": null, "device": device, "replay": true, "record": true, "drain": drain });
+        core.async_row(row, false);
+    }
     for report in &poll.reports {
         core.async_row(json!({ "code": format!("{:?}", report.code), "tick": report.tick, "channel": report.channel, "device": device, "replay": true, "drain": drain }), false);
         // A report of a port the layout has no channel for is in the record and no owner's.
@@ -177,4 +202,24 @@ pub(crate) fn drain(core: &Core, device: usize) -> Result<u64, DeviceError> {
         block.stash[port].push_back(Stashed { report: TxReport { channel: port, ..*report }, drain });
     }
     Ok(drain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rx4_a03_the_two_directions_of_a_stream_number_keep_their_own_records() {
+        // Transmit stream 0 and receive stream 0 are unusable at once, on different ports: giving one back leaves the other.
+        for (first, second) in [(Dir::Tx, Dir::Rx), (Dir::Rx, Dir::Tx)] {
+            let mut block = ReplayBlock::default();
+            block.set_unusable((first, 0), Some((3, Why::Stop)));
+            block.set_unusable((second, 0), Some((5, Why::Stop)));
+            assert!(block.unconfirmed());
+            block.set_unusable((first, 0), None);
+            assert_eq!((block.unusable_port(), block.unconfirmed()), (Some((5, Why::Stop)), true), "{first:?} given back");
+            block.set_unusable((second, 0), None);
+            assert_eq!((block.unusable_port(), block.unconfirmed()), (None, false));
+        }
+    }
 }

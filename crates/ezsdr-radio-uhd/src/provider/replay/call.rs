@@ -108,8 +108,17 @@ impl<'a> ReplayCall<'a> {
         self.run(|bundle, device| bundle.replay_fullness_of(device, local))
     }
 
+    pub fn play_local(&self, play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
+        self.run(|bundle, device| bundle.replay_play_of(device, play))
+    }
+
     pub fn recv_local(&self, local: usize, buf: &mut [Iq], timeout: Wall) -> Result<ReplayRecv, DeviceError> {
         self.run(|bundle, device| bundle.replay_recv_of(device, local, buf, timeout))
+    }
+
+    /// The radio of receive port `local` records `radio_samples` samples (counted before decimation) from device tick `at`.
+    pub fn rx_start_local(&self, local: usize, radio_samples: u64, at: i64) -> Result<(), DeviceError> {
+        self.run(|bundle, device| bundle.replay_rx_start_of(device, local, radio_samples, at))
     }
 
     /// An untimed STOP of receive port `local`'s radio, or with `None` of every receive port of every radio.

@@ -5639,24 +5639,594 @@ fn vh_8_bounded_streams_and_channels_are_alike() {
     assert_eq!(mock.segments(0), uhd.segments(0), "C3: the same origins and ends for stream 0");
 }
 
-/// RX-2 (UR-5): until the UHD Module takes `rx_replay` (RX-4) there is nothing to compare a receive Replay with. The Mock takes the binding and the UHD Module refuses it with UR-5's own text; with
-/// `rx_replay: false` both take it. RX-4 replaces this test with the comparison.
-#[test]
-fn parity_receive_replay_is_refused_by_uhd_until_rx4() {
-    let mut on = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
-    on.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
-    let mock = MockRig::new(on.clone(), &[]);
-    assert!(mock.mock.instance().tree.capabilities.contains_key(&key("radio.rx.record_max_samples")), "the Mock takes the receive Replay binding");
-    let error = UhdRig::new(on.clone(), &[], FakeConfig::default()).err().expect("the UHD Module refuses rx_replay until RX-4");
-    assert!(error.message.contains("UR-5: rx_replay is not available on the UHD Module yet"), "{}", error.message);
-    on.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(false)));
-    let (mock, uhd) = (MockRig::new(on.clone(), &[]), UhdRig::new(on, &[], FakeConfig::default()).expect("rx_replay false is the host path on both"));
-    for instance in [mock.mock.instance(), uhd.radio.instance()] {
-        assert!(!instance.tree.capabilities.contains_key(&key("radio.rx.record_max_samples")), "no receive Replay keys without rx_replay");
+// ---------------------------------------------------------------- RX-4: the receive Replay (test plan §5)
+//
+// The Mock and the UHD Module on the Fake take the same Actions; blocks (their clock, first sample, length, gap and loss), events (each stream's, kind by kind), clocks, `segments` rows, the receive
+// counters and the envelope's `replay` object must be equal. Not compared: when a block reaches the host, and the `async` section. Left out: an overrun at sample 0 (the UHD Module reads it as a radio
+// that did not start) or at the last sample (it reads it as a full record), a booking between an overrun's cut and its settling (the ledger still has the planned length), and `rx_record_samples` of an
+// abort that comes while the counts settle (which side counted depends on how far the settling got).
+
+/// One published block: its clock's origin from T0, first sample, length, flags and loss.
+type RxBlock = (i64, i64, u32, BlockFlags, Option<u64>);
+
+#[derive(PartialEq, Debug)]
+struct RxSide {
+    /// The rig's T0 on the root: the lattices count from the root's zero, not from here.
+    t0: i64,
+    /// Each refusal's receipt from T0, in order.
+    refused_at: Vec<i64>,
+    /// Each receive link's blocks.
+    blocks: Vec<Vec<RxBlock>>,
+    /// Each source's events by kind, in order: the time (in its clock, or from T0 on the root) and the payload, the root instants in it from T0, the Provider's prefix off a refusal.
+    events: BTreeMap<(String, String), Vec<String>>,
+    clocks: Vec<ClockRow>,
+    segments: Vec<SegmentRow>,
+    ends: Vec<Option<i64>>,
+    stats: BTreeMap<String, i64>,
+    replay_envelope: serde_json::Value,
+}
+
+struct RxCase {
+    channels: usize,
+    streams: usize,
+    rate_hz: f64,
+    fake_faults: Vec<FakeFault>,
+    mock_faults: Vec<(&'static str, i64)>,
+    full: Vec<(i64, i64)>,
+}
+
+impl Default for RxCase {
+    fn default() -> RxCase {
+        RxCase { channels: 1, streams: 1, rate_hz: 1e6, fake_faults: vec![], mock_faults: vec![], full: vec![] }
     }
 }
 
-/// RX-2: what a receive Replay radio declares is `channels::Description`'s, on the Mock: the capabilities `radio.rx.record_*` and `radio.perf.rx_readout_*` hold the envelope's `replay.rx` values,
+struct RxPair {
+    pair: Started,
+    blocks: [Vec<Vec<BlockRef>>; 2],
+    now_ms: i64,
+}
+
+fn rx_replay_selector(channels: usize) -> BTreeMap<Ident, Value> {
+    let mut selector = selector(&["0:A:ubx:0", "0:B:ubx:0"][..channels], &[]);
+    selector.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
+    selector
+}
+
+impl RxPair {
+    fn new(case: RxCase) -> RxPair {
+        let keys: Vec<(String, Constraint)> = (0..case.channels)
+            .map(|c| (format!("radio.rx.c{c}.stream"), eq(Scalar::from((c % case.streams) as i64))))
+            .chain((0..case.streams).map(|k| (format!("radio.rx.s{k}.sample_rate_hz"), eq(Scalar::try_from(case.rate_hz).unwrap()))))
+            .collect();
+        let constraints: Vec<(&str, Constraint)> = keys.iter().map(|(name, constraint)| (name.as_str(), constraint.clone())).collect();
+        let faults = case.mock_faults.iter().map(|(fault, at_ns)| json!({ "at_ns": at_ns, "fault": fault, "target": "radio" })).collect();
+        let environment = BTreeMap::from([(Namespace::parse("sim.faults").unwrap(), serde_json::Value::Array(faults))]);
+        let fake = FakeConfig { replay: Some(ezsdr_radio_uhd::FakeReplayConfig::default()), faults: case.fake_faults, ..FakeConfig::default() };
+        let ports = &["rx0", "rx1"][..case.streams];
+        let ranges = (!case.full.is_empty()).then_some(case.full.as_slice());
+        let pair = Started::build(rx_replay_selector(case.channels), &constraints, ports, fake, BTreeMap::new(), environment, ranges, false);
+        let blocks = [vec![Vec::new(); case.streams], vec![Vec::new(); case.streams]];
+        RxPair { pair, blocks, now_ms: 5 }
+    }
+
+    fn take(&mut self) {
+        for (side, links) in [&self.pair.mock.rx_links, &self.pair.uhd.rx_links].into_iter().enumerate() {
+            for (k, link) in links.iter().enumerate() {
+                self.blocks[side][k].extend(link.take_blocks());
+            }
+        }
+    }
+
+    /// Both carried to relative `ms`, a millisecond at a time, the links emptied on the way (they keep 64 blocks).
+    fn to(&mut self, ms_to: i64) {
+        while self.now_ms < ms_to {
+            self.now_ms += 1;
+            self.pair.to(self.now_ms);
+            self.take();
+        }
+    }
+
+    /// `action(root, t0)` pushed to both at relative `at` ms: each takes it a millisecond later, at one instant.
+    fn push_at(&mut self, at: i64, action: impl Fn(ClockDomainId, i64) -> Action) {
+        self.to(at);
+        self.pair.mock.push(action(self.pair.mock.root, self.pair.t0));
+        self.pair.uhd.push(action(self.pair.uhd.root, self.pair.uhd_t0));
+        self.pair.mock.step(self.pair.t0 + ms(at + 1));
+        self.pair.take_uhd_actions();
+        self.now_ms = at + 1;
+        self.take();
+    }
+
+    /// `start_rx` of stream `k` for `samples` at `at_ms`, at relative `from_ms` or untimed.
+    fn start(&mut self, at_ms: i64, k: usize, samples: i64, from_ms: Option<i64>) {
+        self.push_at(at_ms, |root, t0| start_rx_at(k, Some(samples), from_ms.map(|from| TimePoint::new(root, t0 + ms(from)))));
+    }
+
+    fn stop_stream(&mut self, at_ms: i64, k: usize) {
+        self.push_at(at_ms, |_, _| Action::Stop { target: Some(Target::Resource { resource: Ident::parse("radio").unwrap(), path: format!("rx/s{k}") }) });
+    }
+
+    /// Both ended at relative `at` ms, orderly or aborted.
+    fn end(mut self, at: i64, abort: bool) -> [RxSide; 2] {
+        self.to(at);
+        // The Fake's clock stands a microsecond past every wait's end: MockRadio ends at the same instant.
+        self.pair.mock.step(self.pair.t0 + ms(at) + ms(1) / 1_000);
+        let (mock_events, uhd_events) = (self.pair.mock.events(), self.pair.uhd.events());
+        let mock = if abort { self.pair.mock.finish_abort_in_place() } else { self.pair.mock.finish_in_place() };
+        let uhd = if abort { self.pair.uhd.finish_abort_in_place() } else { self.pair.uhd.finish_in_place() };
+        self.take();
+        let events = [mock_events.into_iter().chain(self.pair.mock.events()).collect::<Vec<_>>(), uhd_events.into_iter().chain(self.pair.uhd.events()).collect()];
+        let t0 = [self.pair.t0, self.pair.uhd_t0];
+        let clocks = [&self.pair.mock.clocks, &self.pair.uhd.clocks];
+        let instances = [mock, uhd];
+        let [mock_blocks, uhd_blocks] = self.blocks;
+        let blocks = [mock_blocks, uhd_blocks];
+        let sides: Vec<RxSide> = (0..2).map(|side| rx_side(["mock", "uhd"][side], t0[side], clocks[side], &instances[side], &events[side], &blocks[side])).collect();
+        sides.try_into().expect("two sides")
+    }
+}
+
+fn rx_side(name: &str, t0: i64, clocks: &ClockRegistry, instance: &ProviderInstance, events: &[Event], blocks: &[Vec<BlockRef>]) -> RxSide {
+    let records = clocks.sample_clock_records();
+    let origin_of = |domain: ClockDomainId| records.iter().find(|record| record.domain == domain).map(|record| record.origin.ticks_in(record.root).unwrap() - t0);
+    let blocks = blocks
+        .iter()
+        .map(|link| {
+            link.iter()
+                .map(|block| {
+                    let header = block.header();
+                    let domain = header.first_sample_time.domain();
+                    let first = header.first_sample_time.ticks_in(domain).unwrap();
+                    (origin_of(domain).expect("a block's clock is registered"), first, header.len, header.flags, header.lost)
+                })
+                .collect()
+        })
+        .collect();
+    let mut by_kind: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut refused_at = Vec::new();
+    for event in events {
+        let ezsdr_kernel::event::EventSource::Node { node } = &event.source else { continue };
+        let domain = event.time.domain();
+        let ticks = event.time.ticks_in(domain).unwrap();
+        // A refusal's time is its receipt: the UHD Module takes a pushed Action at its own poll, up to a microsecond before MockRadio's round, so these are compared apart (`alike`).
+        if event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED {
+            refused_at.push(ticks - t0);
+        }
+        let time = if event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED {
+            "receipt".to_owned()
+        } else {
+            origin_of(domain).map_or_else(|| format!("T0+{}", ticks - t0), |origin| format!("clock {origin}: {ticks}"))
+        };
+        let mut payload = event.payload.clone();
+        if event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW {
+            let overflow = ezsdr_radio::payloads::RxOverflowPayload::from_payload(&payload).expect("an overflow payload");
+            payload = json!({ "cause": if overflow.cause == ezsdr_radio::payloads::RxOverflowCause::Overrun { "overrun" } else { "sequence" }, "lost": overflow.lost });
+        }
+        for field in ["requested", "applied", "configured"] {
+            if let Some(at) = payload.get(field).and_then(|point| point["ticks"].as_i64()) {
+                payload[field] = json!(at - t0);
+            }
+        }
+        if let Some(reason) = payload.get("reason").and_then(|reason| reason.as_str()) {
+            let reason = reason.strip_prefix("MR-29: ").or_else(|| reason.strip_prefix("UR-26: ")).unwrap_or(reason).to_owned();
+            payload["reason"] = json!(reason);
+        }
+        by_kind.entry((node.path().to_owned(), event.kind.as_str().to_owned())).or_default().push(format!("{:?} at {time} {payload}", event.severity));
+    }
+    let mut clock_rows: Vec<ClockRow> = records
+        .iter()
+        .filter_map(|record| {
+            let origin = record.origin.ticks_in(record.root).unwrap();
+            let end = record.ended_at.map(|end| end.ticks_in(record.root).unwrap() - t0);
+            Some((record.stream()?.path().to_owned(), (record.root_ticks_per_tick.num(), record.root_ticks_per_tick.den()), origin - t0, end))
+        })
+        .collect();
+    clock_rows.sort();
+    let namespace = format!("ezsdr.radio.{name}.segments");
+    let written = instance.sections.contains_key(&Namespace::parse(&namespace).unwrap());
+    let mut segments = if written { segment_rows(instance, &namespace, t0) } else { Vec::new() };
+    let ends = segments.iter().map(|row| segment_end(instance, &namespace, t0, row.1, row.3)).collect();
+    // RM-43: `sequence` is an order, never a count: MockRadio counts arrivals from 0 and the UHD Module from 1, so each is compared as its rank.
+    let mut arrivals: Vec<Option<u64>> = segments.iter().map(|row| row.2).collect();
+    arrivals.sort();
+    for row in &mut segments {
+        row.2 = row.2.map(|sequence| arrivals.iter().position(|a| *a == Some(sequence)).expect("listed") as u64);
+    }
+    let section = |suffix: &str| instance.sections[&Namespace::parse(&format!("ezsdr.radio.{name}.{suffix}")).unwrap()].clone();
+    // The receive counters both Providers keep; the UHD Module's host-path ones beside them stay 0.
+    let compared = ["rx_record_samples", "rx_unread_samples", "rx_readout_retries", "rx_stops_applied", "rx_blocks", "rx_samples", "rx_link_discarded_samples"];
+    let section_stats = section("stats");
+    let stats = section_stats.as_object().expect("stats");
+    for (key, value) in stats.iter().filter(|(key, _)| key.starts_with("rx_") && !compared.contains(&key.as_str())) {
+        assert_eq!(value.as_i64(), Some(0), "{name}: {key}");
+    }
+    // The receive Replay's three are there from the start (RM-42); a Provider may leave the others out until they count.
+    for key in &compared[..3] {
+        assert!(stats.contains_key(*key), "{name}: no {key}");
+    }
+    let stats = compared.iter().map(|key| (key.to_string(), stats.get(*key).map_or(0, |value| value.as_i64().unwrap()))).collect();
+    RxSide { t0, refused_at, blocks, events: by_kind, clocks: clock_rows, segments, ends, stats, replay_envelope: section("envelope")["replay"].clone() }
+}
+
+fn start_rx_at(k: usize, samples: Option<i64>, at: Option<TimePoint>) -> Action {
+    Action::Command {
+        target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: format!("rx/s{k}") },
+        verb: Ident::parse("start_rx").unwrap(),
+        params: samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default(),
+        at: at.map(ezsdr_kernel::time::AbsoluteDeadline::new),
+    }
+}
+
+impl RxSide {
+    fn samples(&self, link: usize) -> i64 {
+        self.blocks[link].iter().map(|block| i64::from(block.2)).sum()
+    }
+
+    fn events_of(&self, kind: &str) -> Vec<&String> {
+        self.events.iter().filter(|((_, k), _)| k == kind).flat_map(|(_, events)| events).collect()
+    }
+}
+
+/// The two Providers agree on everything compared; hands the Mock's side back for the scenario's own asserts.
+fn alike([mock, uhd]: [RxSide; 2]) -> RxSide {
+    assert_eq!(mock.blocks, uhd.blocks, "blocks");
+    assert_eq!(mock.events, uhd.events, "events");
+    assert_eq!(mock.clocks, uhd.clocks, "clocks");
+    assert_eq!((&mock.segments, &mock.ends), (&uhd.segments, &uhd.ends), "segments");
+    assert_eq!(mock.stats, uhd.stats, "stats");
+    assert_eq!(mock.replay_envelope, uhd.replay_envelope, "envelope");
+    assert_eq!(mock.refused_at.len(), uhd.refused_at.len(), "refusals");
+    for (theirs, ours) in mock.refused_at.iter().zip(&uhd.refused_at) {
+        assert!((theirs - ours).abs() <= ms(1) / 1_000, "refused at {theirs} and {ours}");
+    }
+    mock
+}
+
+/// Each of `side`'s clocks begins at the first instant of the `d`-tick lattice, counted from the root's zero, at or after T0 + `nominal`: exactly the rounding, whatever T0's own phase is. `nominal` is the
+/// receipt or the instant plus the lead; a receipt may be a microsecond early.
+fn assert_on_the_lattice(side: &RxSide, d: i64, nominal: i64, early: i64) {
+    let first = |at: i64| (side.t0 + at + d - 1).div_euclid(d) * d - side.t0;
+    for clock in &side.clocks {
+        assert!((first(nominal - early)..=first(nominal)).contains(&clock.2), "origin {} from T0, not the lattice instant at or after {nominal} ({})", clock.2, first(nominal));
+    }
+}
+
+/// As `alike`, at `d` root ticks a sample: T0 is on the 200-tick lattice only (`Started::build`), at another phase of a coarser one in each rig, so the two origins lie less than a sample apart. Each is
+/// held to its own lattice instant (`assert_on_the_lattice`); then each segment's origin, its blocks', its clock's and its end move together to MockRadio's before the comparison.
+fn alike_on_the_lattice([mock, mut uhd]: [RxSide; 2], d: i64, nominal: i64, early: i64) -> RxSide {
+    assert_on_the_lattice(&mock, d, nominal, 0);
+    assert_on_the_lattice(&uhd, d, nominal, early);
+    for (index, theirs) in mock.clocks.iter().enumerate() {
+        let origin = uhd.clocks[index].2;
+        let delta = theirs.2 - origin;
+        uhd.clocks[index].2 += delta;
+        uhd.clocks[index].3 = uhd.clocks[index].3.map(|end| end + delta);
+        for block in uhd.blocks.iter_mut().flatten().filter(|block| block.0 == origin) {
+            block.0 += delta;
+        }
+        for (row, end) in uhd.segments.iter_mut().zip(&mut uhd.ends).filter(|(row, _)| row.3 == origin) {
+            row.3 += delta;
+            *end = end.map(|end| end + delta);
+        }
+    }
+    alike([mock, uhd])
+}
+
+/// As `alike`, for a Run that ends in the middle of a readout: how far each got is when its blocks reach the host, so the blocks are each a prefix of the same segment and each side accounts for every
+/// sample of `samples`: published or `RX_UNREAD`.
+fn alike_but_for_the_split(sides: [RxSide; 2], samples: i64) {
+    let [mock, uhd] = &sides;
+    for (side, name) in [(mock, "mock"), (uhd, "uhd")] {
+        let (published, unread) = (side.samples(0), side.stats["rx_unread_samples"]);
+        assert!(published > 0 && published < samples, "{name}: the end found the readout under way: {published}");
+        assert_eq!(published + unread, samples, "{name}: every sample is published or told unread");
+        assert_eq!(side.events_of(ezsdr_radio::kinds::RX_UNREAD).len(), 1, "{name}");
+        assert!(
+            side.events_of(ezsdr_radio::kinds::RX_UNREAD)[0].contains(&format!("clock {}: {published} ", side.clocks[0].2)),
+            "{name}: unread from the first sample not published: {:?}",
+            side.events
+        );
+        assert!(side.events_of(ezsdr_radio::kinds::RX_OVERFLOW).is_empty(), "{name}: no false tail");
+    }
+    // RM-40: the UHD Module reads at the link's pace and publishes a block no later than MockRadio.
+    assert!(uhd.samples(0) >= mock.samples(0), "{} and {}", uhd.samples(0), mock.samples(0));
+    let shared = mock.blocks[0].len().min(uhd.blocks[0].len());
+    assert_eq!(mock.blocks[0][..shared], uhd.blocks[0][..shared], "the common prefix");
+    assert_eq!(mock.clocks, uhd.clocks, "clocks");
+    assert_eq!((&mock.segments, &mock.ends), (&uhd.segments, &uhd.ends), "segments");
+    for key in ["rx_record_samples", "rx_stops_applied", "rx_readout_retries"] {
+        assert_eq!(mock.stats[key], uhd.stats[key], "{key}");
+    }
+    assert_eq!(mock.replay_envelope, uhd.replay_envelope, "envelope");
+}
+
+#[test]
+fn rx4_d01_a_receive_replay_radio_records_nothing_at_t0() {
+    let pair = RxPair::new(RxCase::default());
+    let calls = pair.pair.uhd.device.calls();
+    assert!(!calls.iter().any(|call| call.starts_with("rx_start") || call.starts_with("replay_rx_start")), "nothing is started: {calls:?}");
+    let side = alike(pair.end(60, false));
+    assert!(side.blocks[0].is_empty() && side.segments.is_empty() && side.clocks.is_empty() && side.events.is_empty(), "{side:?}");
+    assert_eq!(side.stats.get("rx_record_samples"), Some(&0), "the three counters are there from the start: {:?}", side.stats);
+}
+
+#[test]
+fn rx4_d02_the_receive_replay_refusals_are_alike() {
+    // RM-12: the five texts, each naming its Action, each booking and staging nothing: the cold frequency set before them is taken by the start after them.
+    let mut pair = RxPair::new(RxCase::default());
+    pair.push_at(10, |_, _| Action::UpdateParameter {
+        target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: String::new() },
+        key: key("radio.rx.c0.frequency_hz"),
+        value: Value::num(1.25e9).unwrap(),
+        class: ezsdr_kernel::module_api::UpdateClass::Cold,
+        at: None,
+    });
+    let max = ezsdr_radio::channels::Description::new(&ezsdr_radio::channels::from_selector(&mock_binding(rx_replay_selector(1)).selector).unwrap(), 2_000)
+        .envelope()
+        .replay
+        .and_then(|r| r.rx)
+        .unwrap()
+        .record_max_samples as i64;
+    let command = |params: Vec<(&'static str, i64)>| {
+        move |_: ClockDomainId, _: i64| Action::Command {
+            target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+            verb: Ident::parse("start_rx").unwrap(),
+            params: params.iter().map(|(name, n)| (key(name), Value::from(*n))).collect(),
+            at: None,
+        }
+    };
+    let cases = [vec![], vec![("radio.rx.samples", 0)], vec![("radio.rx.samples", max + 2)], vec![("radio.rx.samples", 1_001)], vec![("radio.now", 1)]];
+    for (i, params) in cases.into_iter().enumerate() {
+        pair.push_at(12 + 2 * i as i64, command(params));
+    }
+    pair.start(24, 0, 4_000, None);
+    pair.to(60);
+    let calls = pair.pair.uhd.device.calls();
+    let side = alike(pair.end(90, false));
+    let refused: Vec<serde_json::Value> = side.events_of(ezsdr_radio::kinds::COMMAND_REJECTED).iter().map(|e| serde_json::from_str(&e[e.find('{').unwrap()..]).unwrap()).collect();
+    let reasons: Vec<&str> = refused.iter().map(|payload| payload["reason"].as_str().unwrap()).collect();
+    assert_eq!(
+        reasons,
+        [
+            "RM-12: start_rx on a receive Replay radio needs radio.rx.samples, the samples to record".to_owned(),
+            "RM-12: start_rx radio.rx.samples must be an Int of at least 1".to_owned(),
+            format!("RM-12: start_rx radio.rx.samples {} is more than the {max} samples the device memory holds per channel of this stream (radio.rx.record_max_samples)", max + 2),
+            "RM-12: start_rx radio.rx.samples 1001 is not a multiple of 2 (radio.rx.record_align_samples)".to_owned(),
+            "RM-12: start_rx takes no param radio.now".to_owned(),
+        ]
+    );
+    let actions: Vec<u64> = refused.iter().map(|payload| payload["action"].as_u64().unwrap()).collect();
+    assert!(actions.windows(2).all(|pair| pair[0] < pair[1]), "each names its own Action: {actions:?}");
+    assert_eq!((side.segments.len(), side.samples(0)), (1, 4_000), "only the last one booked");
+    assert!(calls.iter().any(|call| call.starts_with("apply rx 0 ") && call.contains("freq=1250000000 ")), "the staged frequency reached it: {calls:?}");
+}
+
+#[test]
+fn rx4_d03_the_ready_instant_and_origin_are_alike() {
+    // RM-25, RM-40: an untimed start, one at an instant, one booked while the one before is read out, and one after a Stop: the same origins on both.
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 4_000, None);
+    pair.start(12, 0, 4_000, Some(100));
+    // Its predecessor records 100 to 104 ms and is read out from about 114 ms: this one is received in that time.
+    pair.start(120, 0, 4_000, None);
+    pair.start(130, 0, 100_000, None);
+    pair.stop_stream(200, 0);
+    pair.start(202, 0, 4_000, None);
+    let side = alike(pair.end(330, false));
+    assert_eq!(side.segments.len(), 5, "{:?}", side.segments);
+    assert_eq!(side.segments[1].3, ms(100), "the one with an instant begins there");
+    assert!(side.ends[3].unwrap() - side.segments[3].3 < 100_000 * 200, "the Stop cut the fourth");
+    assert_eq!(side.samples(0), 16_000 + (side.ends[3].unwrap() - side.segments[3].3) / 200);
+}
+
+#[test]
+fn rp_r_s1_parity_a_timed_bounded_receive() {
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 10_000, Some(30));
+    let side = alike(pair.end(100, false));
+    assert_eq!((side.segments.len(), side.segments[0].3, side.samples(0), side.stats["rx_unread_samples"]), (1, ms(30), 10_000, 0), "{side:?}");
+}
+
+#[test]
+fn rp_r_s1b_parity_the_run_ends_before_and_during_the_readout() {
+    // Ends 1 ms after the record: nothing is out on either side.
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 100_000, Some(30));
+    let side = alike(pair.end(131, false));
+    assert_eq!((side.samples(0), side.stats["rx_unread_samples"]), (0, 100_000), "{side:?}");
+    // Ends while 4 MB are read at 80 MB/s.
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 1_000_000, Some(30));
+    alike_but_for_the_split(pair.end(1_070, false), 1_000_000);
+}
+
+#[test]
+fn rp_r_s5_parity_a_start_behind_a_bound() {
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 10_000, Some(30));
+    // At an instant before the first one's end: it is queued behind it, and does not cut it.
+    pair.start(15, 0, 4_000, Some(35));
+    let side = alike(pair.end(150, false));
+    assert_eq!((side.segments.len(), side.ends[0], side.samples(0)), (2, Some(ms(40)), 14_000), "{side:?}");
+}
+
+#[test]
+fn rp_r_s5b_parity_a_stop_cuts_a_and_b_follows() {
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 100_000, Some(30));
+    pair.stop_stream(50, 0);
+    // B records 100 to 140 ms: across 130 ms, where A's own bound was before the Stop.
+    pair.start(60, 0, 40_000, Some(100));
+    let side = alike(pair.end(260, false));
+    assert_eq!((side.segments.len(), side.ends[0], side.segments[1].3), (2, Some(ms(51)), ms(100)), "{side:?}");
+    assert_eq!((side.samples(0), side.ends[1]), (21_000 + 40_000, Some(ms(140))));
+}
+
+#[test]
+fn rp_r_s5c_parity_a_cold_value_goes_to_the_later_booking() {
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 20_000, Some(30));
+    pair.push_at(35, |_, _| Action::UpdateParameter {
+        target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: String::new() },
+        key: key("radio.rx.c0.frequency_hz"),
+        value: Value::num(1.25e9).unwrap(),
+        class: ezsdr_kernel::module_api::UpdateClass::Cold,
+        at: None,
+    });
+    pair.start(40, 0, 4_000, Some(60));
+    let calls_of = |pair: &RxPair| pair.pair.uhd.device.calls().into_iter().filter(|call| call.starts_with("apply rx 0 ")).collect::<Vec<_>>();
+    pair.to(120);
+    let applied = calls_of(&pair);
+    assert_eq!(applied.len(), 3, "prepare, A and B: {applied:?}");
+    assert!(applied[1].contains("freq=1000000000 ") && applied[2].contains("freq=1250000000 "), "{applied:?}");
+    let [mock, uhd] = pair.end(150, false);
+    let side = alike([mock, uhd]);
+    assert_eq!((side.segments.len(), side.samples(0)), (2, 24_000), "{side:?}");
+}
+
+#[test]
+fn rp_r_s6_parity_a_stop_during_the_record() {
+    // D = 200: T0 and the Stop are on the sample lattice, so everything is equal.
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 100_000, Some(30));
+    pair.stop_stream(70, 0);
+    let side = alike(pair.end(200, false));
+    let cut = (ms(71) - ms(30)) / 200;
+    assert_eq!((side.ends[0], side.samples(0)), (Some(ms(30) + cut * 200), cut), "{side:?}");
+    assert!(side.events.is_empty(), "no false tail: {:?}", side.events);
+    // D = 2040 and D = 1: the lattice is counted from the root's zero, and the two take the Stop at receipts under a microsecond apart (the UHD Module's is the earlier here), so each side cuts at its own receipt on its own lattice.
+    for (rate_hz, samples, d) in [(200e6 / 2040.0, 10_000, 2040), (200e6, 2_000_000, 1)] {
+        let stop_at = if d == 1 { 33 } else { 70 };
+        let mut pair = RxPair::new(RxCase { rate_hz, ..RxCase::default() });
+        pair.start(10, 0, samples, Some(30));
+        pair.stop_stream(stop_at, 0);
+        let sides = pair.end(200, false);
+        for side in &sides {
+            let (origin, end) = (side.segments[0].3, side.ends[0].unwrap());
+            assert!(origin >= ms(30) && origin < ms(30) + d, "D = {d}: {origin}");
+            assert!((end - ms(stop_at + 1)).abs() <= 2_000.max(2 * d), "D = {d}: cut at the Stop's receipt: {end}");
+            assert_eq!(side.samples(0), (end - origin) / d, "D = {d}: all up to the cut");
+            assert!(side.events.is_empty(), "D = {d}: no false tail: {:?}", side.events);
+            assert_eq!(side.clocks, [("radio/rx/s0".to_owned(), (d as u64, 1), origin, Some(end))], "D = {d}");
+            assert_on_the_lattice(side, d, ms(30), 0);
+            for (key, want) in [("rx_samples", side.samples(0)), ("rx_record_samples", side.samples(0)), ("rx_blocks", side.blocks[0].len() as i64), ("rx_stops_applied", 1)] {
+                assert_eq!(side.stats[key], want, "D = {d}: {key}");
+            }
+            for key in ["rx_unread_samples", "rx_readout_retries", "rx_link_discarded_samples"] {
+                assert_eq!(side.stats[key], 0, "D = {d}: {key}");
+            }
+        }
+        assert_eq!(sides[0].replay_envelope, sides[1].replay_envelope, "D = {d}");
+        if d != 1 {
+            assert!((sides[0].samples(0) - sides[1].samples(0)).abs() <= 1, "{sides:?}");
+        }
+    }
+}
+
+#[test]
+fn rp_r_s7_parity_an_abort_tells_nothing() {
+    // While recording, and while reading.
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 100_000, Some(30));
+    let side = alike(pair.end(60, true));
+    assert_eq!(side.samples(0), 0, "{side:?}");
+    assert!(side.events.is_empty(), "{:?}", side.events);
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 1_000_000, Some(30));
+    let [mock, uhd] = pair.end(1_070, true);
+    for side in [&mock, &uhd] {
+        assert!(side.samples(0) > 0 && side.samples(0) < 1_000_000, "the abort found the readout under way: {}", side.samples(0));
+        assert!(side.events.is_empty(), "{:?}", side.events);
+        assert_eq!(side.stats["rx_unread_samples"], 0);
+    }
+    assert!(uhd.samples(0) >= mock.samples(0), "{} and {}", uhd.samples(0), mock.samples(0));
+    assert_eq!((&mock.clocks, &mock.segments, &mock.ends), (&uhd.clocks, &uhd.segments, &uhd.ends));
+    for key in ["rx_record_samples", "rx_stops_applied"] {
+        assert_eq!(mock.stats[key], uhd.stats[key], "{key}");
+    }
+}
+
+#[test]
+fn rp_r_s8_parity_an_overrun_ends_the_record() {
+    // The radio overruns at sample 4 000 of the segment that begins 30 ms after T0.
+    let mut pair = RxPair::new(RxCase { fake_faults: vec![FakeFault::ReplayRecordOverrun(0, 4_000)], mock_faults: vec![("rx_overflow", 34_000_000)], ..RxCase::default() });
+    pair.start(10, 0, 20_000, Some(30));
+    let side = alike(pair.end(150, false));
+    assert_eq!(side.samples(0), 3_998, "{side:?}");
+    let told = side.events_of(ezsdr_radio::kinds::RX_OVERFLOW);
+    assert!(told.len() == 1 && told[0].contains("\"cause\":\"overrun\"") && told[0].contains("\"lost\":16002"), "{told:?}");
+}
+
+#[test]
+fn rp_r_s16_parity_the_run_ends_while_recording() {
+    let mut pair = RxPair::new(RxCase::default());
+    pair.start(10, 0, 100_000, Some(30));
+    let side = alike(pair.end(60, false));
+    // The end is a microsecond, one sample, past 60 ms.
+    assert_eq!((side.samples(0), side.stats["rx_unread_samples"]), (0, 30_001), "{side:?}");
+}
+
+#[test]
+fn rp_r_s16b_s16d_parity_the_run_ends_with_one_reading_and_one_queued() {
+    let mut pair = RxPair::new(RxCase { channels: 2, streams: 2, ..RxCase::default() });
+    pair.start(10, 0, 1_000_000, Some(30));
+    pair.start(15, 1, 4_000, Some(40));
+    let [mock, uhd] = pair.end(1_070, false);
+    for side in [&mock, &uhd] {
+        assert!(side.samples(0) > 0 && side.samples(0) < 1_000_000, "the first is being read: {}", side.samples(0));
+        assert_eq!(side.samples(1), 0, "the second waits");
+        assert_eq!(side.stats["rx_unread_samples"], 1_000_000 - side.samples(0) + 4_000);
+        assert!(side.events_of(ezsdr_radio::kinds::RX_OVERFLOW).is_empty(), "{:?}", side.events);
+        let of = |stream: &str| side.events.iter().find(|((source, kind), _)| source.ends_with(stream) && kind == ezsdr_radio::kinds::RX_UNREAD).map(|(_, told)| told.clone()).expect("an RX_UNREAD");
+        // The first's on its segment's clock at the first sample not published; the second has no block, so no clock: on the root.
+        let (first, second) = (of("rx/s0"), of("rx/s1"));
+        assert!(first.len() == 1 && first[0].contains(&format!("clock {}: {} ", ms(30), side.samples(0))), "{first:?}");
+        assert!(second.len() == 1 && second[0].contains(&format!("T0+{} ", ms(40))) && second[0].contains("\"lost\":4000"), "{second:?}");
+    }
+    assert!(uhd.samples(0) >= mock.samples(0), "{} and {}", uhd.samples(0), mock.samples(0));
+    let shared = mock.blocks[0].len().min(uhd.blocks[0].len());
+    assert_eq!(mock.blocks[0][..shared], uhd.blocks[0][..shared], "the common prefix");
+    assert_eq!(mock.clocks, uhd.clocks, "clocks");
+    assert_eq!((&mock.segments, &mock.ends), (&uhd.segments, &uhd.ends));
+    for key in ["rx_record_samples", "rx_stops_applied", "rx_readout_retries"] {
+        assert_eq!(mock.stats[key], uhd.stats[key], "{key}");
+    }
+    assert_eq!(mock.replay_envelope, uhd.replay_envelope, "envelope");
+}
+
+#[test]
+fn rp_r_s19_parity_a_full_block_link_during_the_readout() {
+    let mut pair = RxPair::new(RxCase { full: vec![(4_000, 9_000)], ..RxCase::default() });
+    pair.start(10, 0, 20_000, Some(30));
+    let side = alike(pair.end(150, false));
+    assert_eq!((side.samples(0), side.stats["rx_link_discarded_samples"]), (14_000, 6_000), "{side:?}");
+    assert_eq!(side.events_of(ezsdr_kernel::event::EventKind::LINK_BACKPRESSURE).len(), 1);
+    assert_eq!(side.blocks[0].iter().filter(|block| block.3.contains(BlockFlags::GAP_BEFORE)).map(|block| block.4).collect::<Vec<_>>(), [Some(6_000)]);
+}
+
+#[test]
+fn rp_r_s20_parity_one_short_port_cuts_both() {
+    // Port 1 alone overruns at sample 5 000; MockRadio's fault names the stream.
+    let mut pair = RxPair::new(RxCase { channels: 2, fake_faults: vec![FakeFault::ReplayRecordOverrun(1, 5_000)], mock_faults: vec![("rx_overflow", 35_000_000)], ..RxCase::default() });
+    pair.start(10, 0, 20_000, Some(30));
+    let side = alike(pair.end(150, false));
+    assert_eq!(side.samples(0), 4_998, "{side:?}");
+    let told = side.events_of(ezsdr_radio::kinds::RX_OVERFLOW);
+    assert!(told.len() == 1 && told[0].contains("\"lost\":15002"), "{told:?}");
+}
+
+#[test]
+fn rp_r_s24_parity_a_short_untimed_record_at_the_lowest_rate() {
+    let mut pair = RxPair::new(RxCase { rate_hz: 200e6 / 2040.0, ..RxCase::default() });
+    pair.start(10, 0, 1_000, None);
+    // Untimed, taken at 11 ms: the origin is the lattice instant at or after the receipt and the 10 ms lead.
+    let side = alike_on_the_lattice(pair.end(200, false), 2040, ms(11) + ms(10), ms(1) / 1_000);
+    assert_eq!(side.samples(0), 1_000);
+    assert!(side.events.is_empty(), "no START_LEAD_SHORT and no LATE_COMMAND: {:?}", side.events);
+}
+
+/// RX-2, RX-4: what a receive Replay radio declares is `channels::Description`'s, on both Providers: the capabilities `radio.rx.record_*` and `radio.perf.rx_readout_*` hold the envelope's `replay.rx` values,
 /// and a radio without `rx_replay` seals no `replay.rx` on either Provider (the values they already declared do not change).
 #[test]
 fn parity_receive_replay_vocabulary() {
@@ -5664,16 +6234,22 @@ fn parity_receive_replay_vocabulary() {
     on.insert(Ident::parse("rx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
     let layout = ezsdr_radio::channels::from_selector(&mock_binding(on.clone()).selector).expect("a receive Replay layout");
     let terms = ezsdr_radio::channels::Description::new(&layout, 2_000).envelope().replay.and_then(|replay| replay.rx).expect("a receive Replay radio seals `replay.rx`");
-    let mock = MockRig::new(on, &[]);
-    let sealed = &mock.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.envelope").unwrap()]["replay"]["rx"];
-    assert_eq!(*sealed, serde_json::to_value(terms).unwrap(), "the Mock seals the Description's receive terms");
+    let fake = FakeConfig { replay: Some(ezsdr_radio_uhd::FakeReplayConfig::default()), ..FakeConfig::default() };
+    let (mock, uhd) = (MockRig::new(on.clone(), &[]), UhdRig::new(on, &[], fake).unwrap());
+    let instances = [(mock.mock.instance(), "mock"), (uhd.radio.instance(), "uhd")];
+    for (instance, name) in instances {
+        let sealed = &instance.sections[&Namespace::parse(&format!("ezsdr.radio.{name}.envelope")).unwrap()]["replay"]["rx"];
+        assert_eq!(*sealed, serde_json::to_value(terms).unwrap(), "{name} seals the Description's receive terms");
+    }
     for (name, value) in [
         ("radio.rx.record_max_samples", i64::try_from(terms.record_max_samples).unwrap()),
         ("radio.rx.record_align_samples", i64::try_from(terms.record_align_samples).unwrap()),
         ("radio.perf.rx_readout_bytes_per_s", i64::try_from(terms.rx_readout_bytes_per_s).unwrap()),
         ("radio.perf.rx_readout_fixed_ns", terms.rx_readout_fixed_ns),
     ] {
-        assert_eq!(mock.mock.instance().tree.capabilities[&key(name)], CapabilityValue::One { value: Scalar::from(value) }, "{name}");
+        for (instance, provider) in instances {
+            assert_eq!(instance.tree.capabilities[&key(name)], CapabilityValue::One { value: Scalar::from(value) }, "{provider} {name}");
+        }
     }
     let off = selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
     let (mock, uhd) = (MockRig::new(off.clone(), &[]), UhdRig::new(off, &[], FakeConfig::default()).unwrap());

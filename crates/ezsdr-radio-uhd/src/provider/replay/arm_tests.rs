@@ -6,7 +6,7 @@ use std::time::Duration as Wall;
 
 use super::super::core::{Core, DeviceSet, lock, stream_key};
 use super::super::mode::DescriptionExt;
-use super::super::test_support::{ReplaySpy, clock_guard, rig_on_bundle_links};
+use super::super::test_support::{ReplaySpy, ScriptedLink, clock_guard, rig_on_bundle_inputs};
 use super::super::{Prepared, PreparedStream, UhdRadio};
 use crate::device::fake_replay::ReplayEvent;
 use crate::device::{Device, Dir, FakeConfig, FakeDevice, FakeFault, FakeReplayConfig, LeftPlaying, TxCode};
@@ -66,16 +66,18 @@ pub(super) fn sources(n: usize, first: &str) -> Vec<String> {
     (0..n).map(|i| if i == 0 { first.to_owned() } else { "external".to_owned() }).collect()
 }
 
-struct ArmRig {
-    radio: UhdRadio,
-    core: Arc<Core>,
-    spy: Arc<ReplaySpy>,
-    fake: Arc<FakeDevice>,
+pub(super) struct ArmRig {
+    pub(super) radio: UhdRadio,
+    pub(super) core: Arc<Core>,
+    pub(super) spy: Arc<ReplaySpy>,
+    pub(super) fake: Arc<FakeDevice>,
     /// Every device of the rig, the first being `fake` and `spy` (R3.1).
-    fakes: Vec<Arc<FakeDevice>>,
-    spies: Vec<Arc<ReplaySpy>>,
-    events: Arc<EventCollector>,
-    _time: Arc<ManualTimeAuthority>,
+    pub(super) fakes: Vec<Arc<FakeDevice>>,
+    pub(super) spies: Vec<Arc<ReplaySpy>>,
+    pub(super) events: Arc<EventCollector>,
+    /// Each receive stream's one link: it takes every block unless a test says otherwise.
+    pub(super) links: Vec<Arc<ScriptedLink>>,
+    pub(super) _time: Arc<ManualTimeAuthority>,
 }
 
 /// W3: a Provider for `rx` and `tx` elements whose description is the Replay radio's, its repeat limits taken from the plan of the **fake's** registers when `fit` (so that a 16 MiB fake and a
@@ -93,7 +95,24 @@ fn arm_rig_md(configs: Vec<FakeConfig>, rx: &[&str], tx: &[&str], fit: bool, per
 }
 
 /// `arm_rig_md` on fakes already made, `replay` being the layout's `(tx_replay, rx_replay)`.
-fn arm_rig_on(fakes: Vec<Arc<FakeDevice>>, configs: Vec<FakeConfig>, rx: &[&str], tx: &[&str], replay: (bool, bool), fit: bool, per_device: bool) -> ArmRig {
+pub(super) fn arm_rig_on(fakes: Vec<Arc<FakeDevice>>, configs: Vec<FakeConfig>, rx: &[&str], tx: &[&str], replay: (bool, bool), fit: bool, per_device: bool) -> ArmRig {
+    arm_rig_inputs(fakes, configs, rx, tx, replay, fit, per_device, BTreeMap::new(), |_| {})
+}
+
+/// `arm_rig_on` with the Core holding `inputs` (the waveforms a transmit booking names).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn arm_rig_inputs(
+    fakes: Vec<Arc<FakeDevice>>,
+    configs: Vec<FakeConfig>,
+    rx: &[&str],
+    tx: &[&str],
+    replay: (bool, bool),
+    fit: bool,
+    per_device: bool,
+    inputs: BTreeMap<ezsdr_kernel::hash::ContentHash, Arc<[u8]>>,
+    // What a test changes of the description before the Core is built.
+    tweak: impl FnOnce(&mut ezsdr_radio::channels::Description),
+) -> ArmRig {
     let config = configs[0].clone();
     let spies: Vec<Arc<ReplaySpy>> = fakes.iter().map(|fake| Arc::new(ReplaySpy::new(fake.clone()))).collect();
     let (fake, spy) = (fakes[0].clone(), spies[0].clone());
@@ -138,9 +157,11 @@ fn arm_rig_on(fakes: Vec<Arc<FakeDevice>>, configs: Vec<FakeConfig>, rx: &[&str]
             (terms.record_max_samples, terms.record_align_samples) = (plan.repeat_max_samples(), plan.repeat_align_samples());
         }
     }
+    tweak(&mut description);
     radio.description = description.clone();
-    let links = (0..description.stream_count(Dir::Rx)).map(|_| vec![Arc::new(NoLink) as Arc<dyn ezsdr_kernel::stream::DataLink>]).collect();
-    let (core, time, events) = rig_on_bundle_links(bundle, links, description.clone());
+    let scripted: Vec<Arc<ScriptedLink>> = (0..description.stream_count(Dir::Rx)).map(|_| Arc::new(ScriptedLink::new(ezsdr_kernel::stream::BackPressure::Block, &[]))).collect();
+    let links = scripted.iter().map(|link| vec![link.clone() as Arc<dyn ezsdr_kernel::stream::DataLink>]).collect();
+    let (core, time, events) = rig_on_bundle_inputs(bundle, links, inputs, description.clone());
     let declare = |dir: Dir, k: usize, channels: Channels| {
         let handle = core.clocks.declare_sample_clock(core.stream_node(dir, k), core.root, Rational::new(200, 1).unwrap()).unwrap();
         PreparedStream { k, handle: Some(handle), channels, clock: None }
@@ -154,7 +175,7 @@ fn arm_rig_on(fakes: Vec<Arc<FakeDevice>>, configs: Vec<FakeConfig>, rx: &[&str]
         })
         .collect();
     radio.prepared = Some(Prepared { core: core.clone(), actions: Arc::new(NoActions), config: description.defaults(), rx: rx_streams, tx: tx_streams });
-    ArmRig { radio, core, spy, fake, fakes, spies, events, _time: time }
+    ArmRig { radio, core, spy, fake, fakes, spies, events, links: scripted, _time: time }
 }
 
 pub(super) fn empty(k: usize) -> PreparedStream {
@@ -247,7 +268,7 @@ fn rp2b_s15_image_without_replay_refuses() {
     // S15: a device whose image has no Replay block refuses at arm with the image's text, not as a loss, before any other call.
     let mut rig = arm_rig(fake_config(None, vec![]), &["0:A:ubx:0"], &["0:A:ubx:0"], false);
     let error = rig.radio.arm().unwrap_err();
-    assert_eq!(error.message, "UR-13: the device's FPGA image has no Replay block (selector tx_replay)");
+    assert_eq!(error.message, "UR-13: the device's FPGA image has no Replay block (selector tx_replay or rx_replay)");
     assert!(!rig.core.is_lost());
     assert_eq!(rig.spy.names().iter().filter(|n| n.starts_with("replay_")).collect::<Vec<_>>(), ["replay_open"], "only the open was tried");
     assert_eq!((rig.spy.count("tx_open"), rig.spy.count("rx_open")), (0, 0));
@@ -817,9 +838,12 @@ fn rx_config(replay: FakeReplayConfig, faults: Vec<FakeFault>) -> FakeConfig {
 }
 
 /// A rig of one device whose layout is `replay` = `(tx_replay, rx_replay)`.
-fn rig_of(config: FakeConfig, rx: &[&str], tx: &[&str], replay: (bool, bool)) -> ArmRig {
-    let fake = Arc::new(FakeDevice::on_clock(config.clone(), crate::host::HostClock::manual()));
-    arm_rig_on(vec![fake], vec![config], rx, tx, replay, true, false)
+/// The clock is held before the device exists: a radio left streaming starts with the device, and time that ran until the guard would move its packets against the sweep's looks.
+fn rig_of(config: FakeConfig, rx: &[&str], tx: &[&str], replay: (bool, bool)) -> (ArmRig, crate::host::Driver) {
+    let host = crate::host::HostClock::manual();
+    let clock = clock_guard(&host);
+    let fake = Arc::new(FakeDevice::on_clock(config.clone(), host));
+    (arm_rig_on(vec![fake], vec![config], rx, tx, replay, true, false), clock)
 }
 
 const A_AND_B: [&str; 2] = ["0:A:ubx:0", "0:B:ubx:0"];
@@ -835,7 +859,7 @@ fn rx3_d01_old_words_do_not_reach_the_next_record() {
     // O5: a radio the last process left streaming, a readout it left under way, and words still on their way to the input, arriving inside a sweep window and just before its end. After the arm the next record
     // is headed by new samples, however short, and neither a packet nor a report of before is left.
     let port_rx = |port: usize| ReplayRole::Rx { slot: port, frontend: 0, rx_channel: port };
-    for late in [SETTLE + WINDOW / 2, SETTLE + WINDOW - Wall::from_micros(50)] {
+    for late in [SETTLE + WINDOW / 2, SETTLE + super::arm::SWEEP_LAND + WINDOW - Wall::from_micros(50)] {
         for n in [2u64, 3 * 2_032] {
             let replay = FakeReplayConfig { left_recording: vec![LeftRecording { slot: 0, frontend: 0, port: 0, ratio: 200 }], ..replay_config() };
             let config = rx_config(replay, vec![FakeFault::ReplayRecvSequence(0)]);
@@ -858,6 +882,9 @@ fn rx3_d01_old_words_do_not_reach_the_next_record() {
             rig.radio.arm().expect("arm");
             let what = format!("late {late:?}, {n} samples");
             assert_eq!(fake.replay_poll().unwrap().record, Vec::<i32>::new(), "{what}: no report of before");
+            // Both late commands are in the record (UR-28): the one of the settle and the one of the sweep.
+            let rows = format!("{:?}", lock(&rig.core.rec).written());
+            assert_eq!(rows.matches("LateCommand").count(), 2, "{what}: {rows}");
             let mut buf = vec![[0i16; 2]; 1_996];
             assert_eq!(fake.replay_recv(0, &mut buf, Wall::from_millis(1)).unwrap(), ReplayRecv::Timeout, "{what}: no packet of before");
             let share = plan_of(&replay_config(), 0, 1).share_bytes;
@@ -877,22 +904,22 @@ fn rx3_d02_the_sweep_stays_in_the_used_shares() {
     // A marked DRAM: the sweep's only writes are the old words of a used port, into that port's share. A port with no role gets no call.
     let replay = FakeReplayConfig { mem_bytes: 1 << 20, ..FakeReplayConfig::default() };
     for (tx, moved) in [(&A[..], 1), (&[][..], 0)] {
-        let mut rig = rig_of(rx_config(replay.clone(), vec![]), &A, tx, (true, true));
+        let (mut rig, _clock) = rig_of(rx_config(replay.clone(), vec![]), &A, tx, (true, true));
         let dram = plan_of(&replay, tx.len() as u64, 1);
-        let _clock = clock_guard(&rig.fake.host());
         rig.fake.replay_fill(0, &vec![[9, 9]; (replay.mem_bytes / 4) as usize]);
         let fake = rig.fake.clone();
         rig.spy.on_call("replay_open", move || fake.arrive_old_words(moved, SETTLE + WINDOW / 2, vec![OLD; 100]));
+        // Read as the arm's proving record is commanded: what is there is the sweep's.
+        let (then, fake) = (Arc::new(std::sync::Mutex::new(Vec::new())), rig.fake.clone());
+        let seen = then.clone();
+        rig.spy.on_call("replay_rx_start", move || *seen.lock().unwrap() = fake.replay_dram(0, ((1u64 << 20) / 4) as usize));
         rig.radio.arm().expect("arm");
+        let dram_then = then.lock().unwrap().clone();
         let old = dram.shares[moved].start..dram.shares[moved].start + 400;
-        assert_eq!(rig.fake.replay_dram(old.start, 100), vec![Some(OLD); 100], "the old words went to their port's share");
+        assert_eq!(dram_then[(old.start / 4) as usize..][..100], vec![Some(OLD); 100], "the old words went to their port's share");
         for byte in (0..replay.mem_bytes).step_by(4) {
             let expected = if old.contains(&byte) { OLD } else { [9, 9] };
-            // The zero region is the zero write's.
-            if !tx.is_empty() && byte >= dram.zero.start {
-                continue;
-            }
-            assert_eq!(rig.fake.replay_dram(byte, 1), [Some(expected)], "byte {byte}");
+            assert_eq!(dram_then[(byte / 4) as usize], Some(expected), "byte {byte}");
         }
         if tx.is_empty() {
             // Port 1 has no role.
@@ -907,8 +934,7 @@ fn rx3_d03_every_restart_follows_a_record_of_its_port() {
     // first transmit port alone).
     let dram = plan_of(&replay_config(), 1, 1);
     for fail in [false, true] {
-        let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
-        let _clock = clock_guard(&rig.fake.host());
+        let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
         let fake = rig.fake.clone();
         rig.spy.on_call("replay_open", move || (0..2).for_each(|port| fake.arrive_old_words(port, SETTLE + WINDOW / 2, vec![OLD; 8])));
         if fail {
@@ -932,8 +958,8 @@ fn rx3_d03_every_restart_follows_a_record_of_its_port() {
                 _ => {}
             }
         }
-        // A record logs its own restart: 2 of the sweep, 2 of its second pass, the zero write's, and the rollback's.
-        assert_eq!(restarts, 2 + 2 + 1 + usize::from(fail), "{log:?}");
+        // A record logs its own restart: 2 of the sweep, 2 of its second pass, the receive port's proving record, the zero write's, and the rollback's.
+        assert_eq!(restarts, 2 + 2 + 1 + 1 + usize::from(fail), "{log:?}");
     }
 }
 
@@ -941,8 +967,7 @@ fn rx3_d03_every_restart_follows_a_record_of_its_port() {
 fn rx3_d04_zeros_follow_the_sweep_and_play_on_transmit_ports_only() {
     // O6: a receive-only process, then one that transmits and receives on the same hardware. The sweep of every port precedes the zero record, its upload and the plays, which are the transmit ports' alone.
     let config = rx_config(replay_config(), vec![]);
-    let mut first = rig_of(config.clone(), &A_AND_B, &[], (false, true));
-    let _clock = clock_guard(&first.fake.host());
+    let (mut first, _clock) = rig_of(config.clone(), &A_AND_B, &[], (false, true));
     // The sweep begins no earlier than the receive wait's cap after the open: words may still be on their way (with no transmit stream `W` is 0).
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     for call in ["replay_open", "replay_record"] {
@@ -974,8 +999,7 @@ fn rx3_d04_zeros_follow_the_sweep_and_play_on_transmit_ports_only() {
 #[test]
 fn rx3_d04b_the_sweep_waits_out_a_stop_window_longer_than_the_receive_wait() {
     // At 100 kS/s the transmit stream's Stop window is longer than the receive wait's cap, and the sweep's first record waits for it (#142).
-    let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
-    let _clock = clock_guard(&rig.fake.host());
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
     let handle = rig.core.clocks.declare_sample_clock(rig.core.stream_node(Dir::Tx, 0), rig.core.root, Rational::new(2_000, 1).unwrap()).unwrap();
     rig.radio.prepared.as_mut().unwrap().tx[0].handle = Some(handle);
     let w = super::stop_window(&rig.core, &rig.core.description.replay.unwrap(), 2_000);
@@ -1001,8 +1025,7 @@ fn deaf() -> FakeConfig {
 #[test]
 fn rx3_d05_a_port_that_never_quiets_refuses_the_arm() {
     // O7: eight passes and no more.
-    let mut rig = rig_of(deaf(), &A, &[], (false, true));
-    let _clock = clock_guard(&rig.fake.host());
+    let (mut rig, _clock) = rig_of(deaf(), &A, &[], (false, true));
     let error = rig.radio.arm().unwrap_err();
     assert_eq!(error.message, STUCK);
     assert_eq!((rig.spy.count("replay_fullness"), rig.spy.count("replay_record_restart")), (16, 7), "{:?}", rig.spy.log());
@@ -1010,15 +1033,13 @@ fn rx3_d05_a_port_that_never_quiets_refuses_the_arm() {
     assert!(!rig.core.is_lost());
     // Words arriving in each of the first seven windows: the eighth is quiet. In each of eight: none is.
     for (windows, armed) in [(7u32, true), (8, false)] {
-        let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
-        let _clock = clock_guard(&rig.fake.host());
+        let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
         let fake = rig.fake.clone();
         rig.spy.on_call("replay_open", move || (0..windows).for_each(|k| fake.arrive_old_words(0, SETTLE + WINDOW * k + WINDOW / 2, vec![OLD; 8])));
         assert_eq!(rig.radio.arm().is_ok(), armed, "{windows} windows");
     }
     // The second of the bound counts, not only the passes: slow calls end the sweep sooner.
-    let mut rig = rig_of(deaf(), &A, &[], (false, true));
-    let _clock = clock_guard(&rig.fake.host());
+    let (mut rig, _clock) = rig_of(deaf(), &A, &[], (false, true));
     let host = rig.fake.host();
     rig.spy.on_each_call(move |call| {
         if call == "replay_fullness" {
@@ -1028,15 +1049,13 @@ fn rx3_d05_a_port_that_never_quiets_refuses_the_arm() {
     assert_eq!(rig.radio.arm().unwrap_err().message, STUCK);
     assert_eq!(rig.spy.count("replay_record_restart"), 2, "{:?}", rig.spy.log());
     // A window is never cut short: with less than one left the sweep ends, though the port reads empty.
-    let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
-    let _clock = clock_guard(&rig.fake.host());
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
     let host = rig.fake.host();
     rig.spy.on_call("replay_fullness", move || host.sleep(Wall::from_millis(990)));
     assert_eq!(rig.radio.arm().unwrap_err().message, STUCK);
     assert_eq!(rig.spy.count("replay_fullness"), 1, "{:?}", rig.spy.log());
     // A readout that does not end.
-    let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
-    let _clock = clock_guard(&rig.fake.host());
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
     rig.spy.endless_recv();
     assert_eq!(rig.radio.arm().unwrap_err().message, "UR-13: Replay port 0 did not stop reading out; the radio is not usable until the device is opened again");
     assert_eq!(rig.spy.count("replay_rx_stop"), 1, "{:?}", rig.spy.log());
@@ -1055,8 +1074,7 @@ fn rx3_d05b_a_device_whose_time_stands_still_does_not_hang_the_arm() {
     // Each wait on the device's time also ends on the host's clock: the first settle, the zero region's landing, the zero play's acknowledgement and the rollback's own settle.
     const STALLED: &str = "UR-13: the device's time did not advance";
     let rig = |prepare: &dyn Fn(&ArmRig)| {
-        let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
-        let _clock = clock_guard(&rig.fake.host());
+        let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
         prepare(&rig);
         let error = rig.radio.arm().unwrap_err();
         assert!(!rig.core.is_lost(), "{}", error.message);
@@ -1072,8 +1090,12 @@ fn rx3_d05b_a_device_whose_time_stands_still_does_not_hang_the_arm() {
     assert_eq!(frozen.spy.count("replay_record"), 0, "{:?}", frozen.spy.log());
     assert!(rollback_noted(&frozen), "the rollback's settle returned too");
     let (_, message) = rig(&|rig| {
-        rig.spy.short_fullness(8);
-        freeze_at(rig, "replay_send");
+        // From the zero write on: the proving records before it are read in full.
+        let spy = rig.spy.clone();
+        rig.spy.on_call("replay_send", move || {
+            spy.short_fullness(8);
+            spy.freeze_time();
+        });
     });
     assert_eq!(message, STALLED, "the zero region's landing");
     let (_, message) = rig(&|rig| {
@@ -1095,8 +1117,7 @@ fn rx3_d06_rates_of_each_direction_in_use() {
     let tx_role = "Tx { slot: 0, tx_channel: 0 }";
     let rx_role = "Rx { slot: 0, frontend: 0, rx_channel: 0 }";
     for (replay, roles, opens) in [((true, true), format!("[{tx_role}, {rx_role}]"), (0, 0)), ((false, true), format!("[{rx_role}]"), (0, 1)), ((true, false), format!("[{tx_role}]"), (1, 0))] {
-        let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &A, replay);
-        let _clock = clock_guard(&rig.fake.host());
+        let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, replay);
         rig.radio.arm().expect("arm");
         assert_eq!(rig.spy.lines_of("replay_open"), [format!("replay_open {roles}")], "{replay:?}");
         assert_eq!((rig.spy.count("rx_open"), rig.spy.count("tx_open")), opens, "{replay:?}: {:?}", rig.spy.log());
@@ -1104,8 +1125,7 @@ fn rx3_d06_rates_of_each_direction_in_use() {
         assert_eq!(rig.spy.count("rates"), 2, "{replay:?}");
         assert_eq!(rig.spy.count("replay_play"), usize::from(replay.0), "{replay:?}");
     }
-    let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
-    let _clock = clock_guard(&rig.fake.host());
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
     rig.radio.arm().expect("arm");
     assert!(!rig.core.rates_checked_of(0, Dir::Tx) && rig.core.rates_checked_of(0, Dir::Rx));
     // At teardown a receive Replay radio with a thread still inside a call is kept, as a transmit one is (UR-29a).
@@ -1113,8 +1133,7 @@ fn rx3_d06_rates_of_each_direction_in_use() {
     rig.radio.cleanup();
     assert_eq!(rig.spy.mark_losts(), 1);
     // The receive table is the second read of an arm of both directions.
-    let mut rig = rig_of(rx_config(replay_config(), vec![FakeFault::RatesMismatch(1)]), &A, &A, (true, true));
-    let _clock = clock_guard(&rig.fake.host());
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![FakeFault::RatesMismatch(1)]), &A, &A, (true, true));
     assert_eq!(rig.radio.arm().unwrap_err().message, "UR-13: the rx rates the device reports are not the profile's rate set");
     // Device 0 transmits and receives, device 1 receives: its receive channel is the layout's second and the device's first.
     let configs = vec![rx_config(replay_config(), vec![]), rx_config(replay_config(), vec![])];
@@ -1131,10 +1150,11 @@ fn rx3_d06_rates_of_each_direction_in_use() {
 
 #[test]
 fn rx3_d07_the_plan_counts_both_directions() {
-    let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
-    let _clock = clock_guard(&rig.fake.host());
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
     rig.radio.arm().expect("arm");
     assert_eq!(lock(rig.core.replay_block(0)).dram, Some(plan_of(&replay_config(), 1, 1)));
+    // The size the readout's buffers are made with is the device's own.
+    assert_eq!(lock(rig.core.replay_block(0)).rx_recv_max, replay_config().rx_recv_max);
     // Each direction's declared minimum is its own devices': one transmit channel on device 0, two receive channels on device 1.
     let configs = vec![rx_config(replay_config(), vec![]), rx_config(replay_config(), vec![])];
     let host = crate::host::HostClock::manual();
@@ -1154,8 +1174,7 @@ fn rx3_d07_the_plan_counts_both_directions() {
         assert_eq!(rig.spy.count("replay_record"), 0);
     }
     for (spp, armed) in [(2_034u32, false), (1_996, true)] {
-        let mut rig = rig_of(rx_config(FakeReplayConfig { rx_spp: spp, ..replay_config() }, vec![]), &A, &[], (false, true));
-        let _clock = clock_guard(&rig.fake.host());
+        let (mut rig, _clock) = rig_of(rx_config(FakeReplayConfig { rx_spp: spp, ..replay_config() }, vec![]), &A, &[], (false, true));
         let result = rig.radio.arm();
         assert_eq!(result.is_ok(), armed, "spp {spp}");
         if let Err(error) = result {
@@ -1173,8 +1192,8 @@ fn rx3_d07_the_plan_counts_both_directions() {
 
 /// One device with one transmit and one receive channel whose ports each take old words in the first window, so that the sweep restarts them. The test thread holds the clock: the calls of an arm are fixed.
 fn restarting_rig() -> (ArmRig, crate::host::Driver) {
-    let rig = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
-    let clock = clock_guard(&rig.fake.host());
+    // The receive port loses a word of its first record: the arm proves it twice, so every call of a short attempt is here too.
+    let (rig, clock) = rig_of(rx_config(replay_config(), vec![FakeFault::ReplayRecordHeadLoss(1, 2)]), &A, &A, (true, true));
     let fake = rig.fake.clone();
     rig.spy.on_call("replay_open", move || (0..2).for_each(|port| fake.arrive_old_words(port, SETTLE + WINDOW / 2, vec![OLD; 8])));
     (rig, clock)
@@ -1194,7 +1213,20 @@ fn calls_of_an_arm() -> Vec<&'static str> {
     let calls = record_calls(&rig);
     rig.radio.arm().expect("arm");
     let calls = calls.lock().unwrap().clone();
-    for call in ["replay_open", "replay_record", "replay_fullness", "replay_recv", "replay_record_restart", "replay_send", "replay_play", "replay_poll", "time_now", "rates"] {
+    for call in [
+        "replay_open",
+        "replay_record",
+        "replay_fullness",
+        "replay_recv",
+        "replay_record_restart",
+        "replay_send",
+        "replay_play",
+        "replay_poll",
+        "time_now",
+        "rates",
+        "replay_rx_start",
+        "replay_rx_stop",
+    ] {
         assert!(calls.contains(&call), "{call}: {calls:?}");
     }
     calls
@@ -1250,8 +1282,7 @@ fn rx3_d09_a_refusal_at_every_call_of_the_arm() {
     }
     // A STOP or restart of the rollback that fails without a loss leaves none of the others out.
     for failing in ["replay_rx_stop", "replay_record_restart", "replay_stop"] {
-        let mut rig = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
-        let _clock = clock_guard(&rig.fake.host());
+        let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
         rig.spy.fail_nth("replay_send", 0);
         rig.spy.fail_nth(failing, 0);
         assert!(rig.radio.arm().is_err());
@@ -1260,4 +1291,179 @@ fn rx3_d09_a_refusal_at_every_call_of_the_arm() {
             assert!(log.iter().any(|l| l == line), "{failing}, {line}: {log:?}");
         }
     }
+}
+
+#[test]
+fn rx4_a02_the_sweep_takes_one_step_at_a_time_and_restarts_before_its_window_what_has_landed() {
+    use super::arm::{SWEEP_LAND, Sweep, Swept};
+    use super::call::ReplayCall;
+    const PASSES: usize = 8;
+    // Ports 0 and 1 are swept; `old` are the fullness calls (from the first) inside which old words reach port 1.
+    // `late` are old words that reach port 1 that long after its record.
+    let swept = |old: &[usize], late: Option<Wall>| -> (Vec<String>, usize, Swept) {
+        let (rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
+        if let Some(after) = late {
+            let fake = rig.fake.clone();
+            rig.spy.on_call_after("replay_record", 1, move || fake.arrive_old_words(1, after, vec![OLD; 8]));
+        }
+        for &n in old {
+            let fake = rig.fake.clone();
+            rig.spy.on_call_after("replay_fullness", n, move || fake.arrive_old_words(1, Wall::ZERO, vec![OLD; 8]));
+        }
+        let call = ReplayCall::new(&rig.core, 0);
+        call.open(&rig.core.replay_roles(0)).expect("open");
+        let dram = plan_of(&replay_config(), 1, 1);
+        let host = rig.fake.host();
+        let opened = rig.spy.log().len();
+        let mut sweep = Sweep::new(dram.shares.iter().copied().enumerate().collect(), WINDOW, PASSES, Wall::from_secs(1));
+        let mut waits = 0;
+        let end = loop {
+            match sweep.step(&call, &host).expect("a step") {
+                Swept::Wait(until) => {
+                    // A step before the window has passed says the same and calls nothing: it never sleeps.
+                    let (before, calls) = (host.now(), rig.spy.log().len());
+                    assert_eq!(sweep.step(&call, &host).expect("a step"), Swept::Wait(until));
+                    assert_eq!((host.now(), rig.spy.log().len()), (before, calls), "{old:?}");
+                    // The first wait is for the first look, each later one a window.
+                    assert_eq!(until, before + if waits == 0 { SWEEP_LAND } else { WINDOW }, "{old:?}");
+                    waits += 1;
+                    host.sleep(until - before);
+                }
+                end => break end,
+            }
+        };
+        let calls = rig.spy.log().split_off(opened).into_iter().map(|line| line.strip_prefix("replay_").expect("a replay call").split(" offset=").next().unwrap().to_owned()).collect();
+        (calls, waits - 1, end)
+    };
+    let sweep = |old: &[usize]| swept(old, None);
+    let both = |name: &str| [format!("{name} port=0"), format!("{name} port=1")];
+    let start = [both("record"), both("fullness")].concat();
+    let again = ["record_restart port=1".to_owned(), "fullness port=1".to_owned()];
+    // Empty: the arm's sequence as it was.
+    assert_eq!(sweep(&[]), ([start.clone(), both("fullness").to_vec()].concat(), 1, Swept::Quiet));
+    // Port 1 holds words right after its record: restarted and read again before the one window.
+    assert_eq!(sweep(&[1]), ([start.clone(), again.to_vec(), both("fullness").to_vec()].concat(), 1, Swept::Quiet));
+    // Words that land 0.2 ms after the record, as an overrun's do: there at the first look, and one window.
+    assert_eq!(swept(&[], Some(Wall::from_micros(200))), ([start.clone(), again.to_vec(), both("fullness").to_vec()].concat(), 1, Swept::Quiet));
+    // And holds words again at the re-read: no second restart at once, the window and then an ordinary pass, which alone is left.
+    let pass = [vec!["record_restart port=1".to_owned(), "fullness port=1".to_owned(), "fullness port=1".to_owned()]].concat();
+    assert_eq!(sweep(&[1, 2]), ([start.clone(), again.to_vec(), both("fullness").to_vec(), pass.clone()].concat(), 2, Swept::Quiet));
+    // Words at the first count of a later pass are not restarted at once: the first pass alone does that, so each takes its own window.
+    assert_eq!(sweep(&[2, 4]), ([start.clone(), both("fullness").to_vec(), pass.clone(), pass.clone()].concat(), 3, Swept::Quiet));
+    // The restart at once counts as a pass: a port that always holds words is restarted `PASSES - 1` times, over one window less.
+    let (calls, windows, end) = sweep(&(1..40).collect::<Vec<_>>());
+    assert_eq!((calls.iter().filter(|line| *line == "record_restart port=1").count(), windows, end), (PASSES - 1, PASSES - 1, Swept::Stuck(1)), "{calls:?}");
+}
+
+/// The samples of one of the arm's proving records: two radio packets.
+const PRIME: u64 = 2 * 2_032;
+const UNPROVED: &str = "UR-13: Replay port 1 did not record 4064 samples in full; the radio is not usable until the device is opened again";
+
+fn number(line: &str, name: &str) -> i64 {
+    line.split(name).nth(1).and_then(|rest| rest.split(' ').next()).unwrap().parse().unwrap()
+}
+
+#[test]
+fn rx4_p02_a_port_that_never_records_in_full_refuses_the_arm_after_four() {
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![FakeFault::ReplayRecordHeadLoss(0, u64::MAX - 1)]), &A, &[], (false, true));
+    let error = rig.radio.arm().unwrap_err();
+    assert_eq!((error.message.as_str(), rig.core.is_lost()), (UNPROVED.replace("port 1", "port 0").as_str(), false));
+    assert_eq!(rig.spy.count("replay_rx_start"), 4, "{:?}", rig.spy.log());
+    assert_eq!(rig.spy.log().iter().filter(|line| *line == "replay_rx_stop port=None").count(), 1, "the rollback");
+}
+
+#[test]
+fn rx4_p03_each_receive_port_is_proved_after_the_sweep_and_before_the_zeros() {
+    let positions = |log: &[String], start: &str| log.iter().enumerate().filter(|(_, line)| line.starts_with(start)).map(|(i, _)| i).collect::<Vec<_>>();
+    // Two receive ports, and port 1 alone loses a word: it is made again alone, after a STOP of its radio.
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![FakeFault::ReplayRecordHeadLoss(1, 2)]), &A_AND_B, &[], (false, true));
+    rig.radio.arm().expect("arm");
+    let log = rig.spy.log();
+    assert_eq!(rig.spy.lines_of("replay_rx_start").iter().map(|line| number(line, "port=")).collect::<Vec<_>>(), [0, 1, 1], "{log:?}");
+    assert_eq!(log.iter().filter(|line| line.starts_with("replay_rx_stop port=Some")).map(String::as_str).collect::<Vec<_>>(), ["replay_rx_stop port=Some(1)"]);
+    // The sweep's record and the proving's for each port, and for port 1 a sweep and a proving again.
+    assert_eq!([0, 1].map(|port| log.iter().filter(|line| line.starts_with(&format!("replay_record port={port} "))).count()), [2, 4], "{log:?}");
+    for port in [0, 1] {
+        let share = plan_of(&replay_config(), 0, 2).shares[port];
+        let line = format!("replay_record port={port} offset={} bytes={}", share.start, share.len);
+        assert!(log.contains(&line), "{line}: {log:?}");
+    }
+    // A transmit and receive radio: the sweep and the readout drain, the proving, then the zeros.
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
+    rig.radio.arm().expect("arm");
+    let log = rig.spy.log();
+    let drain = *positions(&log, "replay_recv").last().expect("the readout drain");
+    let zero = positions(&log, "replay_send")[0];
+    let proving = positions(&log, "replay_rx_start");
+    assert!(proving.len() == 1 && drain < proving[0] && proving[0] < zero, "{proving:?}: {log:?}");
+}
+
+#[test]
+fn rx4_p04_a_transmit_replay_proves_nothing() {
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, false));
+    rig.radio.arm().expect("arm");
+    assert!(!rig.spy.names().iter().any(|name| name.starts_with("replay_rx_")), "{:?}", rig.spy.names());
+}
+
+#[test]
+fn rx4_p05_the_proving_command_is_the_record_s_length_at_the_streams_rate_and_ahead() {
+    for n in [1u64, 10, 200, 2_040] {
+        let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &[], (false, true));
+        rig.fake.apply(Dir::Rx, 0, &crate::device::Settings { rate: Some(200e6 / n as f64), ..Default::default() }).unwrap();
+        let handle = rig.core.clocks.declare_sample_clock(rig.core.stream_node(Dir::Rx, 0), rig.core.root, Rational::new(n, 1).unwrap()).unwrap();
+        rig.radio.prepared.as_mut().unwrap().rx[0].handle = Some(handle);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (saw, fake) = (seen.clone(), rig.fake.clone());
+        rig.spy.on_call("replay_rx_start", move || saw.lock().unwrap().push(fake.time_now().unwrap()));
+        rig.radio.arm().unwrap_or_else(|error| panic!("D = {n}: {}", error.message));
+        let lines = rig.spy.lines_of("replay_rx_start");
+        assert_eq!(lines.len(), 1, "D = {n}: {lines:?}");
+        assert_eq!(number(&lines[0], "n="), (PRIME * n) as i64, "D = {n}");
+        assert!(number(&lines[0], "at=") > seen.lock().unwrap()[0], "D = {n}: {lines:?}");
+    }
+    // Two streams of one device at different rates, and the slower loses a word: each command is its own length.
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![FakeFault::ReplayRecordHeadLoss(1, 2)]), &A_AND_B, &[], (false, true));
+    rig.fake.apply(Dir::Rx, 1, &crate::device::Settings { rate: Some(200e6 / 2_040.0), ..Default::default() }).unwrap();
+    let handle = rig.core.clocks.declare_sample_clock(rig.core.stream_node(Dir::Rx, 1), rig.core.root, Rational::new(2_040, 1).unwrap()).unwrap();
+    let rx = &mut rig.radio.prepared.as_mut().unwrap().rx;
+    let mut slow = rx[0].clone();
+    (slow.k, slow.handle, slow.channels) = (1, Some(handle), Channels::first(0).with(1));
+    rx[0].channels = Channels::first(1);
+    rx.truncate(1);
+    rx.push(slow);
+    rig.radio.arm().expect("arm");
+    let starts: Vec<_> = rig.spy.lines_of("replay_rx_start").iter().map(|line| (number(line, "port="), number(line, "n="))).collect();
+    assert_eq!(starts, [(0, (PRIME * 200) as i64), (1, (PRIME * 2_040) as i64), (1, (PRIME * 2_040) as i64)]);
+}
+
+#[test]
+fn rx4_p06_a_device_whose_time_stands_still_does_not_hang_the_proving() {
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![FakeFault::ReplayRecordHeadLoss(0, u64::MAX - 1)]), &A, &[], (false, true));
+    let spy = rig.spy.clone();
+    rig.spy.on_call("replay_rx_start", move || spy.freeze_time());
+    assert_eq!(rig.radio.arm().unwrap_err().message, "UR-13: the device's time did not advance");
+}
+
+#[test]
+fn rx4_p08_a_port_still_recording_past_the_count_is_not_proved() {
+    // The radio decimates by half what its rate says: the count passes the record's length while its command runs, and ends at twice it.
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![FakeFault::ReplayHalfDecimation]), &A, &[], (false, true));
+    assert_eq!(rig.radio.arm().unwrap_err().message, UNPROVED.replace("port 1", "port 0"));
+    let log = rig.spy.log();
+    assert_eq!(rig.spy.lines_of("replay_rx_start").len(), 4, "{log:?}");
+    let last = log.iter().rposition(|line| line.starts_with("replay_rx_start")).unwrap();
+    assert!(log[last..].iter().any(|line| line == "replay_rx_stop port=None"), "{log:?}");
+}
+
+#[test]
+fn rx4_p07_the_proving_s_reports_reach_nothing() {
+    // The first command arrives after its time: one LATE_COMMAND on the record side, nothing recorded, and the second is whole. No row and no queued report is left.
+    let (mut rig, _clock) = rig_of(rx_config(replay_config(), vec![]), &A, &A, (true, true));
+    let host = rig.fake.host();
+    rig.spy.on_call("replay_rx_start", move || host.sleep(Wall::from_millis(20)));
+    rig.radio.arm().expect("arm");
+    assert_eq!(rig.spy.count("replay_rx_start"), 2, "{:?}", rig.spy.log());
+    assert_eq!(rig.fake.replay_poll().unwrap().record, Vec::<i32>::new());
+    let written = format!("{:?}", lock(&rig.core.rec).written());
+    assert!(!written.contains("LateCommand"), "{written}");
 }

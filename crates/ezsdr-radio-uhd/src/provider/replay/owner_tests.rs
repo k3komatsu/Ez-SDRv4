@@ -5167,7 +5167,7 @@ fn i148_r8_no_booking_is_reported_twice() {
 
 /// A booking of stream 0 with a port of the radio unusable (another stream's: the radio-wide refusal of UR-39).
 fn with_unusable_port(o: &Own) {
-    lock(o.core.replay_block(0)).set_unusable(7, Some((3, super::block::Why::Stop)));
+    lock(o.core.replay_block(0)).set_unusable((crate::device::Dir::Tx, 7), Some((3, super::block::Why::Stop)));
 }
 
 fn unusable_rejections(o: &Own) -> usize {

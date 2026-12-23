@@ -312,6 +312,9 @@ impl TapSink {
     }
 }
 
+/// `(n, port, answer)`: what the `n`th `replay_recv` answer since it was set becomes.
+pub(super) type AnswerHook = Box<dyn FnMut(usize, usize, crate::replay::ReplayRecv) -> crate::replay::ReplayRecv + Send>;
+
 /// A hook a test runs inside `ScriptedLink::publish`, before the answer is returned.
 pub(super) type PublishHook = Box<dyn Fn(&BlockRef) + Send + Sync>;
 
@@ -1546,6 +1549,8 @@ pub(super) struct ReplaySpy {
     /// The next poll is padded with idle reports up to this many (0: not padded).
     pad_poll: std::sync::atomic::AtomicUsize,
     fullness_short: std::sync::atomic::AtomicU64,
+    /// The next this many `replay_fullness` answers are 16 bytes over (words left in a port).
+    fullness_over: std::sync::atomic::AtomicUsize,
     withheld_acks: std::sync::atomic::AtomicBool,
     withheld_underflows: std::sync::atomic::AtomicBool,
     marks: std::sync::atomic::AtomicUsize,
@@ -1554,6 +1559,8 @@ pub(super) struct ReplaySpy {
     frozen: std::sync::atomic::AtomicI64,
     /// `replay_recv` answers a sequence error, a millisecond a call.
     endless_recv: AtomicBool,
+    /// What each `replay_recv` answer becomes on its way back (`on_answer`), and how many there were since.
+    answers: Mutex<Option<(usize, AnswerHook)>>,
     /// The calls answered by `frozen` or `endless_recv`: past `STUCK_CALLS` the spy gives up, so that a wait with no bound fails its test instead of hanging it.
     stuck_calls: std::sync::atomic::AtomicUsize,
     /// Once marked lost, a Replay call answers lost before the device is called, as a `UhdDevice`'s own check under its lock does (UR-29).
@@ -1576,12 +1583,14 @@ impl ReplaySpy {
             overflow_poll: AtomicBool::new(false),
             pad_poll: std::sync::atomic::AtomicUsize::new(0),
             fullness_short: AtomicU64::new(0),
+            fullness_over: Default::default(),
             withheld_acks: AtomicBool::new(false),
             withheld_underflows: AtomicBool::new(false),
             marks: std::sync::atomic::AtomicUsize::new(0),
             stops_returned: Default::default(),
             refuse_marked: AtomicBool::new(false),
             frozen: std::sync::atomic::AtomicI64::new(i64::MIN),
+            answers: Mutex::default(),
             endless_recv: AtomicBool::new(false),
             stuck_calls: Default::default(),
         }
@@ -1595,6 +1604,11 @@ impl ReplaySpy {
     /// From now on the device's time stands still, at what it reads now.
     pub fn freeze_time(&self) {
         self.frozen.store(self.inner.time_now().unwrap(), Ordering::SeqCst);
+    }
+
+    /// From now on every `replay_recv` answer goes through `hook` (a damaged readout).
+    pub fn on_answer(&self, hook: impl FnMut(usize, usize, crate::replay::ReplayRecv) -> crate::replay::ReplayRecv + Send + 'static) {
+        *self.answers.lock().unwrap() = Some((0, Box::new(hook)));
     }
 
     /// From now on a readout never ends.
@@ -1702,6 +1716,10 @@ impl ReplaySpy {
     /// How many `replay_stop` calls have come back from the device (the log's line is written before the device is called).
     pub fn stops_returned(&self) -> usize {
         self.stops_returned.load(Ordering::SeqCst)
+    }
+
+    pub fn fullness_over_next(&self, calls: usize) {
+        self.fullness_over.store(calls, Ordering::SeqCst);
     }
 
     /// Every `replay_fullness` answers `bytes` less than the device (an upload that never lands in full).
@@ -1904,7 +1922,16 @@ impl Device for ReplaySpy {
             self.inner.host().sleep(Wall::from_millis(1));
             return Ok(crate::replay::ReplayRecv::Sequence);
         }
-        self.inner.replay_recv(port, buf, timeout)
+        let mut answer = self.inner.replay_recv(port, buf, timeout);
+        if let (Some((n, hook)), Ok(was)) = (self.answers.lock().unwrap().as_mut(), &answer) {
+            answer = Ok(hook(*n, port, *was));
+            *n += 1;
+        }
+        // What came back, for a test that asks which command's packet it was.
+        if let Ok(crate::replay::ReplayRecv::Packet { samples, tick, eob }) = answer {
+            self.log.lock().unwrap().push(format!("got port={port} tick={tick:?} n={samples} eob={eob}"));
+        }
+        answer
     }
     fn replay_rx_stop(&self, port: Option<usize>) -> Result<(), DeviceError> {
         self.enter("replay_rx_stop", format!("port={port:?}"))?;
@@ -1920,7 +1947,8 @@ impl Device for ReplaySpy {
     }
     fn replay_fullness(&self, port: usize) -> Result<u64, DeviceError> {
         self.enter("replay_fullness", format!("port={port}"))?;
-        Ok(self.inner.replay_fullness(port)?.saturating_sub(self.fullness_short.load(Ordering::SeqCst)))
+        let over = self.fullness_over.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).map_or(0, |_| 16);
+        Ok(self.inner.replay_fullness(port)?.saturating_sub(self.fullness_short.load(Ordering::SeqCst)) + over)
     }
     fn replay_record_restart(&self, port: usize) -> Result<(), DeviceError> {
         self.enter("replay_record_restart", format!("port={port}"))?;

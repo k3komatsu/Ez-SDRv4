@@ -64,6 +64,7 @@ pub mod replay_run;
 pub mod replay_smoke;
 pub mod rig;
 pub mod run;
+pub mod rx_replay;
 pub mod s4bench;
 pub mod s9bench;
 pub mod sc16;

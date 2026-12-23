@@ -7,6 +7,7 @@ pub(crate) mod block;
 pub(crate) mod call;
 pub(crate) mod closing;
 pub(crate) mod obs;
+pub(crate) mod rx;
 pub(crate) mod tx;
 
 use super::core::{Clock, Core};
@@ -235,3 +236,5 @@ mod admission_tests;
 mod arm_tests;
 #[cfg(test)]
 mod owner_tests;
+#[cfg(test)]
+mod rx_tests;

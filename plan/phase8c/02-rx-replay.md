@@ -438,6 +438,19 @@ RX-1 を先に置くのは，Mock だけが `samples` を受ける間（Mock が
 - RX-4 の bench で確かめる（どれも INFERRED）：実際の配線と back edge（D＞1，slot B．`hw_8c_replay_roles`，`hw_8c_replay_rx_roundtrip`），組んだ後の受信 rate の変更，commit の前の radio の STOP，別の thread からの `recv` と STOP の同時，録り中の process の kill の後の掃除の回数，radio があふれるまでの入口の深さ，block へ直に出す `replay_play` の読み出し．
 - RX-4 の code に送ったもの：`start` が受信 Replay radio でも host の受信 owner を作る（今は UR-5 の拒否で届かない）；record の code は，続く送信の報告の読みが失敗すると失う；host の受信が overrun の再開の途中のときの全 radio の STOP；`no_replay()` の文と分け前の越境の検査（受信だけの radio）．
 
+**RX-4 の着地**（記録 [reviews/rx4-dispositions.md](reviews/rx4-dispositions.md)，brief [reviews/rx4-brief.md](reviews/rx4-brief.md)，実機 [reviews/rx4-bench-2026-12-23.md](reviews/rx4-bench-2026-12-23.md)）．UHD Module が `rx_replay: true` を受ける．上の「RX-4 の bench で確かめる」のうち，配線，rate の変更，kill の後の掃除は済んだ．
+
+- 本文から変えた点：
+  - 読み出しの時刻の印は chunk の先頭の時刻でなく，命令ごとに増える番号（同じ chunk の読み直しを見分ける）．
+  - 始まりの前なら余裕が足りなくても命令を出して警告する（host の受信と同じ）．録音の直前に残りが見つかった port は，一度だけ掃除に戻し，二度目は使えないものとして断る．
+  - 遅れた port の出し直しは一つの segment に一度，全 port を見てから同じ sample でそろえる．
+  - 時刻は装置の時計で決め，host の時計は上限だけ（1 s，Run の終わりの後は 100 ms）．
+  - 掃除は record の 1 ms 後に見る（overrun の残りは約 0.2 ms 後に着く）．窓は `w_r` のまま．
+  - arm は掃除の後に，受信 port ごとに 2 packet の record を捨てる（kill の後の最初の record は頭が欠ける）．arm が D＝1 で約 11 ms，200 で約 15 ms，2040 で約 52 ms 長い（計算）．
+- 値：読み直しは 3 回（owner 2026-12-23）．`U_r`，`C_r`，chunk は今の値で足りた（静かな host）．
+- chunk は一度に届くので，drop の link は `2 × ⌈chunk / block_len⌉` の capacity が要る（KL-64）．届け方は変えない（owner 2026-12-23）．**RX-5 の Python は，受信 Replay の capture の feed をこの長さに自動でする**．
+- RX-5 へ：静かな host で `hw_8c_rx_replay_module` の通し（最後の版は混んだ host でしか流していない），1 GbE の値（INFERRED），R7 の残り（RX→TX，TX→RX），R8（loss），Python からの実機の test，混んだ host では読み出しが宣言より遅れること（最大 62 ms を見た）を既定の timeout の余裕に入れるか．
+
 ### 14.2 操作の列（期待つき．brief に載せる）
 
 | # | 列 | 期待 |

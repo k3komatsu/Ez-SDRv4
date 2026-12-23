@@ -5442,8 +5442,8 @@
    "id": "P357",
    "name": "uhd-control releases the line lock between start_rx's instant and its booking (UR-25, #63)",
    "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-   "old": "                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {",
-   "new": "                drop(streams);\n                streams = lock(&self.core.streams);\n                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {",
+   "old": "                if streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {",
+   "new": "                drop(streams);\n                streams = lock(&self.core.streams);\n                if streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "lib",
    "filter": "ur_25_a_start_rx_takes_the_line_lock_once_for_its_instant_and_its_booking"
@@ -5796,8 +5796,8 @@
   "id": "P475",
   "name": "every receive stream publishes to stream 0's links (UR-17, RM-29)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "publish_view(&self.core, header.clone(), bytes, RxView::Cf32, self.core.links(self.k))",
-  "new": "publish_view(&self.core, header.clone(), bytes, RxView::Cf32, self.core.links(0))",
+  "old": "publish_view(core, header.clone(), bytes, RxView::Cf32, core.links(k))",
+  "new": "publish_view(core, header.clone(), bytes, RxView::Cf32, core.links(0))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_12_a_layout_declares_and_starts_every_stream"
@@ -29565,8 +29565,8 @@
   "id": "C7-04",
   "name": "Core::new drops the margin it is given (bt2 S1b)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-  "old": "rec: Mutex::new(Records::with_limit(record_rows)), tx_booked_bytes, resume_margin_ns,",
-  "new": "rec: Mutex::new(Records::with_limit(record_rows)), tx_booked_bytes, resume_margin_ns: 0,",
+  "old": "rec: Mutex::new(records), tx_booked_bytes, resume_margin_ns,",
+  "new": "rec: Mutex::new(records), tx_booked_bytes, resume_margin_ns: 0,",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_core_margin_sets_r_and_the_fakes_drain_limit_lies_between_the_998_and_999_cases"
@@ -31756,8 +31756,8 @@
   "id": "N126-U17",
   "name": "a block's RX_OVERFLOW is handed to the sink before the block is published (UR-20): a duplicate emission inserted at the publish loop",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "let (mut full, mut built, mut refused) = (false, false, None);",
-  "new": "let (mut full, mut built, mut refused) = (false, false, None); if let Some(payload) = stream.carry.loss.and_then(|report| report.payload()) { emit_overflow(&self.core, self.k, TimePoint::new(clock.domain, stream.carry.loss.expect(\"a loss report\").first), &payload); }",
+  "old": "let (built, full, refused) = publish_views(&self.core, self.k, header, &views, &mut self.pool, &mut self.pool16);",
+  "new": "if let Some(payload) = stream.carry.loss.and_then(|report| report.payload()) { emit_overflow(&self.core, self.k, TimePoint::new(clock.domain, stream.carry.loss.expect(\"a loss report\").first), &payload); } let (built, full, refused) = publish_views(&self.core, self.k, header, &views, &mut self.pool, &mut self.pool16);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_20_the_overflow_follows_the_publish_of_the_block_that_carries_it"
@@ -40287,8 +40287,8 @@
   "id": "N74S2-UHD-FULL",
   "name": "#74 S2: a Full on the sc16 view is not a discard (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "RxView::Sc16, self.core.links16(self.k)) { Ok(discarded) => (built, full) = (true, full | discarded),",
-  "new": "RxView::Sc16, self.core.links16(self.k)) { Ok(discarded) => (built, full) = (true, full),",
+  "old": "RxView::Sc16, core.links16(k)) { Ok(discarded) => (built, full) = (true, full | discarded),",
+  "new": "RxView::Sc16, core.links16(k)) { Ok(discarded) => (built, full) = (true, full),",
   "crate": "ezsdr-acceptance",
   "test_bin": "parity",
   "filter": "n74_s2_a_full_block_link_on_the_sc16_view_discards_alike_on_both_providers"
@@ -40318,7 +40318,7 @@
   "name": "#74 S2: the sc16 block's first_sample_time is one sample late (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
   "old": "contract: RxView::Sc16.contract(), ..header",
-  "new": "contract: RxView::Sc16.contract(), first_sample_time: TimePoint::new(clock.domain, k + 1), ..header",
+  "new": "contract: RxView::Sc16.contract(), first_sample_time: header.first_sample_time.checked_add(ezsdr_kernel::time::Duration::new(header.first_sample_time.domain(), 1)).expect(\"one tick\"), ..header",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_n74_s2_both_views_are_one_device_read"
@@ -40357,8 +40357,8 @@
   "id": "N74S2-UHD-D-GATE",
   "name": "#74 S2: the cf32 view is not built when the sc16 view is linked too (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "if !self.core.links(self.k).is_empty() {",
-  "new": "if !self.core.links(self.k).is_empty() && self.core.links16(self.k).is_empty() {",
+  "old": "if !core.links(k).is_empty() {",
+  "new": "if !core.links(k).is_empty() && core.links16(k).is_empty() {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_n74_s2_both_views_are_one_device_read"
@@ -40367,7 +40367,7 @@
   "id": "N74S2-UHD-POOL-CF32",
   "name": "#74 S2: the cf32 view is built although it has no link (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "if !self.core.links(self.k).is_empty() {",
+  "old": "if !core.links(k).is_empty() {",
   "new": "if true {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -40377,7 +40377,7 @@
   "id": "N74S2-UHD-POOL-SC16",
   "name": "#74 S2: the sc16 view is built although it has no link (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "if !self.core.links16(self.k).is_empty() {",
+  "old": "if !core.links16(k).is_empty() {",
   "new": "if true {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -40387,8 +40387,8 @@
   "id": "N74S2-UHD-POOL-SHARED",
   "name": "#74 S2: the sc16 view comes from the cf32 pool (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "self.pool16.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize",
-  "new": "self.pool.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize",
+  "old": "pool16.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize",
+  "new": "pool.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "n74_s2_an_unlinked_view_uses_no_pool"
@@ -40418,7 +40418,7 @@
   "name": "#74 S2: the cf32 view writes its own rx_block_refused row (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
   "old": "Err(error) => refused = Some(error),",
-  "new": "Err(error) => { self.core.timing(json!({ \"what\": \"rx_block_refused\", \"error\": error.clone() })); refused = Some(error) }",
+  "new": "Err(error) => { core.timing(json!({ \"what\": \"rx_block_refused\", \"error\": error.clone() })); refused = Some(error) }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_n74_s2_a_block_the_views_cannot_build_is_one_refusal_row"
@@ -47873,8 +47873,8 @@
   "id": "RP2A-50",
   "name": "8c-2a: a device without the block answers a loss (the shared refusal)",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "DeviceError::failed(\"the device's FPGA image has no Replay block (selector tx_replay)\")",
-  "new": "DeviceError { lost: true, message: \"the device's FPGA image has no Replay block (selector tx_replay)\".to_owned(), device: None, reached: true }",
+  "old": "DeviceError::failed(\"the device's FPGA image has no Replay block (selector tx_replay or rx_replay)\")",
+  "new": "DeviceError { lost: true, message: \"the device's FPGA image has no Replay block (selector tx_replay or rx_replay)\".to_owned(), device: None, reached: true }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2_16_the_replay"
@@ -50070,8 +50070,8 @@
   "id": "RP2B-07",
   "name": "8c-2b-2: the Replay graph calls come after the receive streamers' opens",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "        if tx_replay || rx_replay {\n            replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;\n        }\n        for stream in &mut prepared.rx {\n            if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {\n                continue;\n            }\n            // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.\n            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;\n        }\n",
-  "new": "        for stream in &mut prepared.rx {\n            if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {\n                continue;\n            }\n            // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.\n            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;\n        }\n        if tx_replay || rx_replay {\n            replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;\n        }\n",
+  "old": "        if tx_replay || rx_replay {\n            replay::arm::arm(&core, &prepared.tx, &prepared.rx, self.clock_sources.len())?;\n        }\n        for stream in &mut prepared.rx {\n            if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {\n                continue;\n            }\n            // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.\n            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;\n        }\n",
+  "new": "        for stream in &mut prepared.rx {\n            if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {\n                continue;\n            }\n            // UR-13: the record says what the streamer now holds; a failed open or rate check holds none.\n            core.open_streamer(Dir::Rx, stream.k, stream.channels).map_err(|e| refuse(&core, e, |e| open_refusal(self.clock_sources.len(), e)))?;\n        }\n        if tx_replay || rx_replay {\n            replay::arm::arm(&core, &prepared.tx, &prepared.rx, self.clock_sources.len())?;\n        }\n",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_n2"
@@ -50462,7 +50462,7 @@
   "id": "RP2B-126",
   "name": "8c-2b-3a: a shutdown that ran out of its bound does not say the owner is unconfirmed",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "lock(self.core.replay_block(self.device)).set_unconfirmed(self.k, unconfirmed);",
+  "old": "lock(self.core.replay_block(self.device)).set_unconfirmed((Dir::Tx, self.k), unconfirmed);",
   "new": "();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -51492,7 +51492,7 @@
   "id": "RP2B-234",
   "name": "8c-2b-5: the image-without-Replay refusal loses UR-13's text",
   "file": "crates/ezsdr-radio-uhd/src/device.rs",
-  "old": "DeviceError::failed(\"the device's FPGA image has no Replay block (selector tx_replay)\")",
+  "old": "DeviceError::failed(\"the device's FPGA image has no Replay block (selector tx_replay or rx_replay)\")",
   "new": "DeviceError::failed(\"no Replay block\")",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -51987,7 +51987,7 @@
   "id": "RP2B-283",
   "name": "8c-2b Sol 1 (d): a stalled input makes the port unusable for its own stream only, not the radio",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "lock(self.core.replay_block(self.device)).set_unusable(self.k, Some((port, Why::Upload)));",
+  "old": "lock(self.core.replay_block(self.device)).set_unusable((Dir::Tx, self.k), Some((port, Why::Upload)));",
   "new": "let _ = port;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -54524,8 +54524,8 @@
  {
   "id": "I145-17",
   "name": "#145 (UR-17): the idle `begin` does not prune",
-  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "            if let Some(before) = before {\n                streams.prune(&self.core, key, before);\n            }",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "        if let Some(before) = before {\n            self.prune(core, stream, before);\n        }",
   "new": "            let _ = before;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -54534,7 +54534,7 @@
  {
   "id": "I145-19",
   "name": "#145 (UR-17): the idle `begin` prunes up to `now`, past the start it may still refuse",
-  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
   "old": ".map(|item| item.e.min(now)),",
   "new": ".map(|_| now),",
   "crate": "ezsdr-radio-uhd",
@@ -54557,8 +54557,8 @@
   "id": "I145-21",
   "name": "#145 (UR-26): a `start_rx` keeps its configuration whether or not the line booked it",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "                if streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {\n                    streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));\n                }",
-  "new": "                streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));\n                streams.book(&self.core, stream, Item { e, seq, ready: now, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id));",
+  "old": "                if streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {\n                    streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));\n                }",
+  "new": "                streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));\n                streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_26_a_start_the_line_did_not_book_keeps_no_configuration"
@@ -56848,15 +56848,15 @@
     "filter": "rx1_ur_17_a_late_bounded_start_restarts_and_keeps_its_bound"
   },
   {
-    "id": "RX1-34",
-    "name": "RX-1 (UR-26): uhd-rx begins a segment once the end of the Run is booked",
-    "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-    "old": "if streams.ended {",
-    "new": "if false {",
-    "crate": "ezsdr-radio-uhd",
-    "test_bin": "lib",
-    "filter": "rx1_ur_26_no_segment_begins_after_the_end_of_the_run_is_booked"
-  },
+  "id": "RX1-34",
+  "name": "RX-1 (UR-26): uhd-rx begins a segment once the end of the Run is booked",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if self.holder(stream) != Holder::Free || self.ended {",
+  "new": "if self.holder(stream) != Holder::Free {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx1_ur_26_no_segment_begins_after_the_end_of_the_run_is_booked"
+ },
   {
     "id": "RX1-35",
     "name": "RX-1 (RM-21): the end of the Run that cuts a finite segment leaves the stream streaming",
@@ -59939,16 +59939,6 @@
   "filter": "rm_12_start_rx_on_a_receive_replay_radio"
  },
  {
-  "id": "RX2-11",
-  "name": "RX-2 (UR-5): the UHD Module accepts `rx_replay: true`",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "    if matches!(&layout, channels::Layout::X3xx { rx_replay: true, .. }) {\n        return Err(rejected(\"UR-5: rx_replay is not available on the UHD Module yet\"));\n    }\n",
-  "new": "",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "ur_5_the_uhd_module_refuses_rx_replay"
- },
- {
   "id": "RX2-13",
   "name": "RX-2 (RM-40): `readout_ns` rounds down",
   "file": "crates/ezsdr-radio/src/replay.rs",
@@ -60131,9 +60121,9 @@
  {
   "id": "RX2-26",
   "name": "RX-2 (MR-46): a booking's ready ignores the readouts queued before it",
-  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
-  "old": ".map(|queued| queued.end).or(self.rx[k].last_readout_end);",
-  "new": ".map(|_| now).or(self.rx[k].last_readout_end);",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": ".map(|queued| queued.end);",
+  "new": ".map(|_| receipt);",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "mr_46_a_stop_moves_the_readout_but_not_the_booked_ready"
@@ -60231,9 +60221,9 @@
  {
   "id": "RX2-38",
   "name": "RX-2 (MR-46): a finished readout does not write the stream's last end",
-  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
-  "old": "self.rx[k].last_readout_end = Some(end);",
-  "new": "self.rx[k].last_readout_end = None;",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "self.last_end.insert(stream, end);",
+  "new": "let _ = stream;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "mr_46_the_next_ready_survives_the_prune"
@@ -60401,9 +60391,9 @@
  {
   "id": "RX2-63",
   "name": "RX-2 (RM-40): a readout that had not started is placed at its own ready, ignoring the release of a vanished booking",
-  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
-  "old": "self.readout_starts.get(&order).copied().unwrap_or_else(|| readout.ready.max(floor))",
-  "new": "self.readout_starts.get(&order).copied().unwrap_or(readout.ready)",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "self.started.get(&b.order).copied().unwrap_or_else(|| b.ready.max(floor))",
+  "new": "self.started.get(&b.order).copied().unwrap_or(b.ready)",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "mr_46_a_readout_freed_by_a_vanished_booking"
@@ -60411,7 +60401,7 @@
  {
   "id": "RX2-64",
   "name": "RX-2 (RM-40): a readout that would have started by the release is not kept where it was",
-  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
+  "file": "crates/ezsdr-radio/src/replay.rs",
   "old": "filter(|queued| queued.start <= now)",
   "new": "filter(|queued| queued.start < now - now)",
   "crate": "ezsdr-mock-radio",
@@ -60431,9 +60421,9 @@
  {
   "id": "RX2-66",
   "name": "RX-2 (RM-40): a segment still recording or booked is placed at the floor though its readout has started",
-  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
-  "old": "booking.ready = self.readout_starts.get(&booking.order).copied().unwrap_or_else(|| booking.ready.max(floor));",
-  "new": "booking.ready = booking.ready.max(floor);",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "self.started.get(&b.order).copied().unwrap_or_else(|| b.ready.max(floor))",
+  "new": "b.ready.max(floor)",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "mr_46_one_step_spanning_a_cut_and_its_readout_start"
@@ -60949,11 +60939,11 @@
     "id": "RX3-46",
     "name": "RX-3b: a recv timeout under 1 ms spins",
     "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
-    "old": "timeout.max(Duration::from_millis(1)).as_secs_f64()",
-    "new": "timeout.as_secs_f64()",
+    "old": ".div_ceil(1_000_000).max(1) as f64",
+    "new": ".div_ceil(1_000_000) as f64",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
-    "filter": "rx3_b04",
+    "filter": "rx4_b21",
     "features": [
       "uhd"
     ]
@@ -61968,8 +61958,8 @@
   "id": "RX3-147",
   "name": "RX-3d: the sweep restarts a port without giving it a range",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "call.record_local(port, share.start, share.len)?;",
-  "new": "let _ = share; call.restart_local(port)?;",
+  "old": "for &(port, share) in &self.ports {\n                    call.record_local(port, share.start, share.len)?;",
+  "new": "for &(port, share) in &self.ports {\n                    let _ = share; call.restart_local(port)?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx3_d03"
@@ -61978,8 +61968,8 @@
   "id": "RX3-148",
   "name": "RX-3d: the sweep records a port that has no role",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "for (port, share) in dram.shares.iter().enumerate() {",
-  "new": "for (port, share) in dram.shares.iter().cycle().take(2).enumerate() {",
+  "old": "dram.shares.iter().copied().enumerate().collect()",
+  "new": "dram.shares.iter().copied().cycle().take(2).enumerate().collect()",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx3_d02"
@@ -61988,8 +61978,8 @@
   "id": "RX3-149",
   "name": "RX-3d: the sweep restarts a moving port once",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "for pass in 0..SWEEP_PASSES {",
-  "new": "for pass in 0..2 {",
+  "old": "window, SWEEP_PASSES, SWEEP_BOUND",
+  "new": "window, 2, SWEEP_BOUND",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx3_d05_"
@@ -61998,8 +61988,8 @@
   "id": "RX3-150",
   "name": "RX-3d: the sweep reads twice with no window between",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "host.sleep(window);\n        let mut still",
-  "new": "let mut still",
+  "old": "self.open = Some((first, now + self.window));\n        Ok(Swept::Wait(now + self.window))",
+  "new": "self.open = Some((first, now));\n        Ok(Swept::Wait(now))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx3_d0"
@@ -62008,8 +61998,8 @@
   "id": "RX3-151",
   "name": "RX-3d: the sweep cuts a window short at its bound",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "if host.now() + window > deadline {",
-  "new": "if host.now() > deadline {",
+  "old": "if now + self.window > self.deadline {",
+  "new": "if now > self.deadline {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx3_d05_"
@@ -62018,8 +62008,8 @@
   "id": "RX3-152",
   "name": "RX-3d: a port that keeps recording passes the sweep",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "Err(stuck(call.device(), format!(\"UR-13: Replay port {} did not stop recording; the radio is not usable until the device is opened again\", moving[0])))",
-  "new": "Ok(())",
+  "old": "Swept::Stuck(port) => return Err(stuck(call.device(), format!(\"UR-13: Replay port {port} did not stop recording; the radio is not usable until the device is opened again\"))),",
+  "new": "Swept::Stuck(_) => return Ok(()),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx3_d05_"
@@ -62098,8 +62088,8 @@
   "id": "RX3-160",
   "name": "RX-3d: the zeros are written before the sweep",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
-  "old": "sweep(core, call, &dram).map_err(fail)?;",
-  "new": "if let Some(&first) = tx.first() { zero_write(core, call, &dram, first, done, fail)?; } sweep(core, call, &dram).map_err(fail)?;",
+  "old": "sweep(core, call, dram.shares.iter().copied().enumerate().collect()).map_err(fail)?;",
+  "new": "if let Some(&first) = tx.first() { zero_write(core, call, &dram, first, done, fail)?; } sweep(core, call, dram.shares.iter().copied().enumerate().collect()).map_err(fail)?;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx3_d04"
@@ -62639,5 +62629,1441 @@
   "features": [
    "uhd"
   ]
+ },
+ {
+  "id": "RX4-12",
+  "name": "RX-4 4a: a later pass restarts at once too",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "                call.restart_local(port)?;\n            }\n            self.counts(call)?",
+  "new": "                call.restart_local(port)?;\n            }\n            let mut first = self.counts(call)?;\n            for (&port, count) in self.moving.iter().zip(&mut first) {\n                if *count != 0 {\n                    call.restart_local(port)?;\n                    *count = call.fullness_local(port)?;\n                }\n            }\n            first",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a02"
+ },
+ {
+  "id": "RX4-01",
+  "name": "RX-4 4a: words right after the record are not restarted at once",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "if first.iter().any(|&count| count != 0) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a02"
+ },
+ {
+  "id": "RX4-02",
+  "name": "RX-4 4a: the restart at once does not count as a pass",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "self.used += 1;\n            }\n            first",
+  "new": "}\n            first",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a02"
+ },
+ {
+  "id": "RX4-03",
+  "name": "RX-4 4a: the count is not read again after the restart at once",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "*count = call.fullness_local(port)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a02"
+ },
+ {
+  "id": "RX4-04",
+  "name": "RX-4 4a: an empty port is restarted at once too",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "if *count != 0 {",
+  "new": "if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a02"
+ },
+ {
+  "id": "RX4-05",
+  "name": "RX-4 4a: a step reads before its window has passed",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "if host.now() < *until {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a02"
+ },
+ {
+  "id": "RX4-06",
+  "name": "RX-4 4a: the unusable record does not tell the directions apart",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+  "old": "self.unusable.insert(stream, port),",
+  "new": "self.unusable.insert((Dir::Tx, stream.1), port),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a03"
+ },
+ {
+  "id": "RX4-07",
+  "name": "RX-4 4a: the unconfirmed record does not tell the directions apart",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+  "old": "self.unconfirmed.insert(stream);",
+  "new": "self.unconfirmed.insert((Dir::Tx, stream.1));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a03"
+ },
+ {
+  "id": "RX4-08",
+  "name": "RX-4 4a: the ledger queues a finished segment the plan still holds",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": ".filter(|(_, booking)| !self.finished.contains(&booking.order))",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rx4_m02"
+ },
+ {
+  "id": "RX4-09",
+  "name": "RX-4 4a: a planned booking replaces the settled one",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "booked.entry(booking.order).or_insert((stream, booking));",
+  "new": "booked.insert(booking.order, (stream, booking));",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rx4_m02"
+ },
+ {
+  "id": "RX4-10",
+  "name": "RX-4 4a: a finished readout does not hold the link",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "self.free_at = Some(self.free_at.map_or(end, |free| free.max(end)));",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rx4_m02"
+ },
+ {
+  "id": "RX4-11",
+  "name": "RX-4 4a: a Stop leaves no floor",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "self.floor = Some(self.floor.map_or(now, |floor| floor.max(now)));",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rx4_m02"
+ },
+ {
+  "id": "RX4-66",
+  "name": "RX-4 4b: a silent port is issued again though another one gave the segment up",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "                    seg.ports[at].state = PortState::Settled { s, g: s };\n                    return Ok(true);",
+  "new": "                    seg.ports[at].state = PortState::Settled { s, g: s };\n                    continue;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b04"
+ },
+ {
+  "id": "RX4-65",
+  "name": "RX-4 4b: the late ports are read again once the first one's window has passed, not the last one's",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "else { None }).max();",
+  "new": "else { None }).min();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b02"
+ },
+ {
+  "id": "RX4-67",
+  "name": "RX-4 4b: an ended Run's margin is none, so a host clock ahead of the device's cuts a record short",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "const END_MARGIN: Wall = Wall::from_millis(100);",
+  "new": "const END_MARGIN: Wall = Wall::ZERO;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b18"
+ },
+ {
+  "id": "RX4-13",
+  "name": "RX-4 4b: a readout is not timed from the settle after the cut",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "let ready = at.saturating_add(window(core, ratio).saturating_mul(2));",
+  "new": "let ready = at;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b17"
+ },
+ {
+  "id": "RX4-14",
+  "name": "RX-4 4b: an unusable port does not refuse the next start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if let Some((port, why)) = core.unusable_port() {",
+  "new": "if let Some((port, why)) = core.unusable_port().filter(|_| false) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b09"
+ },
+ {
+  "id": "RX4-15",
+  "name": "RX-4 4b: words left after the record are not looked for",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Ok(_) => words_left = Some(port),",
+  "new": "Ok(_) => {}",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b14"
+ },
+ {
+  "id": "RX4-16",
+  "name": "RX-4 4b: a port that stays non-empty is swept for ever",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if self.retried.replace(by) == Some(by) {",
+  "new": "if self.retried.replace(by) == Some(by) && by == 0 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b14"
+ },
+ {
+  "id": "RX4-17",
+  "name": "RX-4 4b: nothing is looked at again before the first command",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if !planned(&lock(&core.streams)) || core.is_lost() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b12"
+ },
+ {
+  "id": "RX4-18",
+  "name": "RX-4 4b: a command is sent at or after its origin",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if now >= origin {",
+  "new": "if now > origin {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b06"
+ },
+ {
+  "id": "RX4-19",
+  "name": "RX-4 4b: a short lead is not told",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "self.start_lead(origin, now);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b06"
+ },
+ {
+  "id": "RX4-20",
+  "name": "RX-4 4b: a failed command leaves the sent ones recording",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if (i == at || matches!(rec.state, PortState::Armed { .. })) && self.answer(call.rx_stop(Some(rec.port)))?.is_none() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b08"
+ },
+ {
+  "id": "RX4-21",
+  "name": "RX-4 4b: the check is one window after the start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "check_at = Some(self.due(origin.saturating_add(w.saturating_mul(2)), now));",
+  "new": "check_at = Some(self.due(origin, now));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b03"
+ },
+ {
+  "id": "RX4-22",
+  "name": "RX-4 4b: an abort waits for the cut",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "(Some((cut, external)), false) = (plan.cut, plan.ended == Some(StopMode::Abort)) else {",
+  "new": "(Some((cut, external)), false) = (plan.cut, false) else {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b17"
+ },
+ {
+  "id": "RX4-23",
+  "name": "RX-4 4b: the Run's end waits for the device's clock",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "*cut_due = Due { tick: cut_due.tick.min(now), host: cut_due.host.min(host_now) };",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b07"
+ },
+ {
+  "id": "RX4-25",
+  "name": "RX-4 4b: a full record is stopped like any other",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if words.saturating_mul(align) == (samples - s) as u64 {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b01_the_start_calls"
+ },
+ {
+  "id": "RX4-26",
+  "name": "RX-4 4b: a Stop stops before the words reach the cut",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "(external && words >= replay::stop_words(s as u64, cut as u64, samples as u64, align))",
+  "new": "external",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b05"
+ },
+ {
+  "id": "RX4-27",
+  "name": "RX-4 4b: a record short of its range is waited for without end",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "|| ((external || armed.is_none()) && late) {",
+  "new": "|| (external && late) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b16"
+ },
+ {
+  "id": "RX4-28",
+  "name": "RX-4 4b: a radio with no words at the check is not stopped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "match self.answer(call.rx_stop(Some(rec.port)))? {\n                                        Some(()) => rec.state = PortState::Rechecking",
+  "new": "match Some(()) {\n                                        Some(()) => rec.state = PortState::Rechecking",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b03"
+ },
+ {
+  "id": "RX4-29",
+  "name": "RX-4 4b: words found at the second read are not the record",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(bytes) if bytes > 0 => PortState::Stopped",
+  "new": "Some(bytes) if bytes > u64::MAX - 1 => PortState::Stopped",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b11"
+ },
+ {
+  "id": "RX4-30",
+  "name": "RX-4 4b: a cut before the second issue is issued again",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(_) if external || reissued => PortState::Never,",
+  "new": "Some(_) if reissued => PortState::Never,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b04"
+ },
+ {
+  "id": "RX4-31",
+  "name": "RX-4 4b: the second issue's index is not rounded to a word",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "let i1 = ((behind + seg.n - 1) / seg.n + align_i - 1) / align_i * align_i;",
+  "new": "let i1 = (behind + seg.n - 1) / seg.n;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b02"
+ },
+ {
+  "id": "RX4-32",
+  "name": "RX-4 4b: a second issue with no room is made",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if i1 >= samples || past {",
+  "new": "if past {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b04"
+ },
+ {
+  "id": "RX4-33",
+  "name": "RX-4 4b: the second issue's record starts at sample 0",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "replay::record_span(rec.share, i1 as u64, samples as u64, align)",
+  "new": "replay::record_span(rec.share, 0, samples as u64, align)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b02"
+ },
+ {
+  "id": "RX4-34",
+  "name": "RX-4 4b: words back in the port at the second issue are recorded over",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(_) => {\n                    rec.state = PortState::Never;\n                    return Ok(false);",
+  "new": "Some(_) => {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b14"
+ },
+ {
+  "id": "RX4-35",
+  "name": "RX-4 4b: a moving count is taken as quiet",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(bytes) if self.words(bytes) == words => {",
+  "new": "Some(bytes) if self.words(bytes) >= words => {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b09"
+ },
+ {
+  "id": "RX4-36",
+  "name": "RX-4 4b: a moving count extends the deadline",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(bytes) if host.now() + w <= deadline => rec.state = PortState::Stopped { s, words: self.words(bytes), from: host.now(), deadline },",
+  "new": "Some(bytes) if host.now() + w <= deadline => rec.state = PortState::Stopped { s, words: self.words(bytes), from: host.now(), deadline: host.now() + w * 4 },",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b09"
+ },
+ {
+  "id": "RX4-37",
+  "name": "RX-4 4b: a port left with no sample is settled, not never",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "rec.state = if words == 0 { PortState::Never }",
+  "new": "rec.state = if false { PortState::Never }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b04"
+ },
+ {
+  "id": "RX4-38",
+  "name": "RX-4 4b: the other ports go on when one records nothing",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if broken || seg.has_never() {",
+  "new": "if broken {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b04"
+ },
+ {
+  "id": "RX4-39",
+  "name": "RX-4 4b: an abort is not counted as a stop",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if ended == Some(StopMode::Abort) && now >= seg.origin && !self.core.is_lost() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b07"
+ },
+ {
+  "id": "RX4-40",
+  "name": "RX-4 4b: the settled segment keeps its planned readout",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "streams.rx_readouts.settle(self.k, readout);",
+  "new": "let _ = readout;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b"
+ },
+ {
+  "id": "RX4-41",
+  "name": "RX-4 4b: the Run's end does not tell what was not read",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "self.tails(&seg, intervals, c, SegmentEnd::RunEnd, false);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b07"
+ },
+ {
+  "id": "RX4-42",
+  "name": "RX-4 4b: a segment that is not the head finishes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "let Some(head) = head.filter(|head| head.order == seg.by) else {",
+  "new": "let Some(head) = head else {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b17"
+ },
+ {
+  "id": "RX4-43",
+  "name": "RX-4 4c: an empty record is read",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if intervals.b <= intervals.a {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b09"
+ },
+ {
+  "id": "RX4-44",
+  "name": "RX-4 4b: an ended Run's sweep goes on",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if lock(&self.core.streams).stop.is_some() {\n            return Ok(State::Ended);",
+  "new": "if false {\n            return Ok(State::Ended);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b17"
+ },
+ {
+  "id": "RX4-45",
+  "name": "RX-4 4b: the window is one packet without the delivery allowance",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "core.ticks(x3xx::DELIVERY_ALLOWANCE_NS), core.ticks(x3xx::RX_WAIT_MAX_NS)",
+  "new": "0, core.ticks(x3xx::RX_WAIT_MAX_NS)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b03"
+ },
+ {
+  "id": "RX4-46",
+  "name": "RX-4 4b: the host receive owner takes a receive Replay stream",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "if core.description.rx_replay.is_some() && !stream.channels.is_empty() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b01_the_provider"
+ },
+ {
+  "id": "RX4-47",
+  "name": "RX-4 4b: a receive Replay's line starts with a segment",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "Line::off(timeline::Stream { call: 0, allowance: 0, ..stream })",
+  "new": "Line::new(stream)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b"
+ },
+ {
+  "id": "RX4-48",
+  "name": "RX-4 4b: a ledger's forgotten order stays queued",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "        self.settled.remove(&order);\n        self.finished.insert(order);",
+  "new": "        self.settled.remove(&order);",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rx4_m02"
+ },
+ {
+  "id": "RX4-49",
+  "name": "RX-4 4b: a receive Stop releases nothing on the readout queue",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "super::replay::rx::release(&self.core, &mut streams, now);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b17"
+ },
+ {
+  "id": "RX4-50",
+  "name": "RX-4 4b: a start_rx's ready instant is its receipt",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "let ready = super::replay::rx::ready(&self.core, &streams, stream, now);",
+  "new": "let ready = now;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b17"
+ },
+ {
+  "id": "RX4-51",
+  "name": "RX-4 4b fix: the device's clock does not decide",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "now >= self.tick || host_now >= self.host + margin",
+  "new": "host_now >= self.host + margin",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b03"
+ },
+ {
+  "id": "RX4-52",
+  "name": "RX-4 4b fix: the host's clock does not bound a standing one",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "now >= self.tick || host_now >= self.host + margin",
+  "new": "now >= self.tick",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b18"
+ },
+ {
+  "id": "RX4-53",
+  "name": "RX-4 4b fix: the host's clock decides",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "now >= self.tick || host_now >= self.host + margin",
+  "new": "host_now >= self.host",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b18"
+ },
+ {
+  "id": "RX4-54",
+  "name": "RX-4 4b fix: a cut is waited for on the host's clock alone",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "let late = cut_due.after(seg.w, w).reached(now, host_now, margin);",
+  "new": "let late = host_now >= cut_due.host + w;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b18"
+ },
+ {
+  "id": "RX4-55",
+  "name": "RX-4 4b fix: an ended Run waits out the margin",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if plan.ended.is_some() { END_MARGIN } else { STALL_MARGIN }",
+  "new": "STALL_MARGIN",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b07"
+ },
+ {
+  "id": "RX4-56",
+  "name": "RX-4 4b fix: a port whose count cannot be read is not stopped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "self.answer(call.rx_stop(Some(rec.port)))?;\n                                self.unusable(rec.port);\n                                (rec.state, broken)",
+  "new": "self.unusable(rec.port);\n                                (rec.state, broken)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b08"
+ },
+ {
+  "id": "RX4-57",
+  "name": "RX-4 4b fix: the port of a failed command is not stopped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "(i == at || matches!(rec.state, PortState::Armed { .. }))",
+  "new": "matches!(rec.state, PortState::Armed { .. })",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b08"
+ },
+ {
+  "id": "RX4-58",
+  "name": "RX-4 4b fix: the port of a failed second command is not stopped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "                self.answer(call.rx_stop(Some(rec.port)))?;\n                self.unusable(rec.port);\n                rec.state",
+  "new": "                self.unusable(rec.port);\n                rec.state",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b08"
+ },
+ {
+  "id": "RX4-59",
+  "name": "RX-4 4b fix: a port is issued again without end",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(_) if external || reissued => PortState::Never,",
+  "new": "Some(_) if external => PortState::Never,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b04"
+ },
+ {
+  "id": "RX4-60",
+  "name": "RX-4 4b fix: a bound passed at the Run's end is issued again",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "segment.bound.is_none() || streams.stop.is_some()",
+  "new": "segment.bound.is_none()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b04"
+ },
+ {
+  "id": "RX4-61",
+  "name": "RX-4 4b fix: a DRAM word is taken as 8 bytes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "bytes / (4 * self.core.description.rx_replay.expect(\"a receive Replay radio\").record_align_samples.max(1))",
+  "new": "bytes / 8",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b16"
+ },
+ {
+  "id": "RX4-62",
+  "name": "RX-4 4b fix: a segment that left the plan is marked started",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if planned(&streams) {\n                streams.started",
+  "new": "if true {\n                streams.started",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b12"
+ },
+ {
+  "id": "RX4-63",
+  "name": "RX-4 4b fix: a refused order keeps its mark",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if let Some(by) = next.segment.by {\n            streams.rx_readouts.forget(by);",
+  "new": "if let (false, Some(by)) = (refused, next.segment.by) {\n            streams.rx_readouts.forget(by);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b13"
+ },
+ {
+  "id": "RX4-64",
+  "name": "RX-4 4b fix: the quiet window runs past the deadline",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(bytes) if host.now() + w <= deadline =>",
+  "new": "Some(bytes) if host.now() < deadline =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b09"
+ },
+ {
+  "id": "RX4-69",
+  "name": "RX-4 4c: a later packet with another time is taken",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "} else if tick.is_some_and(|tick| tick != mark) {",
+  "new": "} else if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-70",
+  "name": "RX-4 4c: any stamped packet opens the chunk, whatever its mark",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "seen |= tick == Some(mark);",
+  "new": "seen |= tick.is_some();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c03"
+ },
+ {
+  "id": "RX4-71",
+  "name": "RX-4 4c: every attempt has the same mark",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "*mark += 1;",
+  "new": "*mark = 1;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c03"
+ },
+ {
+  "id": "RX4-72",
+  "name": "RX-4 4c: a chunk without an EOB is taken",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if eob && data.len() == len as usize {",
+  "new": "if data.len() == len as usize {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-73",
+  "name": "RX-4 4c: a short chunk is taken at its EOB",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if eob && data.len() == len as usize {",
+  "new": "if eob {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-74",
+  "name": "RX-4 4c: packets move the deadline",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if !good || host.now() >= deadline {",
+  "new": "if !good {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-75",
+  "name": "RX-4 4c: a shortened drain window counts as quiet",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(ReplayRecv::Timeout) => timeout == w,",
+  "new": "Some(ReplayRecv::Timeout) => true,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-76",
+  "name": "RX-4 4c: a drain has no bound",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if host.now() >= bound {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-77",
+  "name": "RX-4 4c: a failed port is not stopped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if self.answer(call.stop_local(port))?.is_none() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-78",
+  "name": "RX-4 4c: one retry too many",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "} else if r.retries == READOUT_RETRIES {",
+  "new": "} else if r.retries == READOUT_RETRIES + 1 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c04"
+ },
+ {
+  "id": "RX4-79",
+  "name": "RX-4 4c: the retry bound is the segment's, not the chunk's",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "(r.port, r.retries) = (0, 0);",
+  "new": "r.port = 0;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c04"
+ },
+ {
+  "id": "RX4-80",
+  "name": "RX-4 4c: retries are not counted",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "core.stat(\"rx_readout_retries\", 1);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-81",
+  "name": "RX-4 4c: retries spent tell only the unrecorded tail",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "self.over(r, SegmentEnd::Delivered, true);\n                    return",
+  "new": "self.over(r, SegmentEnd::Delivered, false);\n                    return",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c04"
+ },
+ {
+  "id": "RX4-82",
+  "name": "RX-4 4c: a readout that cannot be stopped leaves the radio usable",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "lock(self.core.replay_block(self.device)).set_unusable((Dir::Rx, self.k), Some((port, Why::Readout)));",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c02"
+ },
+ {
+  "id": "RX4-83",
+  "name": "RX-4 4c: chunks are not paced",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if host.now() < self.command_at(r) {",
+  "new": "if host.now() < r.began {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c01"
+ },
+ {
+  "id": "RX4-84",
+  "name": "RX-4 4c: the last chunk is not widened to a word",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "let end = (r.intervals.b + align - 1) / align * align;",
+  "new": "let end = r.intervals.b;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c01"
+ },
+ {
+  "id": "RX4-85",
+  "name": "RX-4 4c: an end booked before the delivery still publishes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "return Ok(Some(self.run_end(r, mode)));\n        }\n        self.publish(r);",
+  "new": "let _ = mode;\n        }\n        self.publish(r);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c06"
+ },
+ {
+  "id": "RX4-86",
+  "name": "RX-4 4c: an ended Run still asks for a chunk",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "return Ok(Some(self.run_end(r, mode)));\n                }\n                if host.now()",
+  "new": "let _ = mode;\n                }\n                if host.now()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c06"
+ },
+ {
+  "id": "RX4-87",
+  "name": "RX-4 4c: an ended Run reads the chunk on",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if ended.is_some() {\n                    return self.failed(r, &call, port);",
+  "new": "if false {\n                    return self.failed(r, &call, port);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c06"
+ },
+ {
+  "id": "RX4-88",
+  "name": "RX-4 4c: an abort tells the tails",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if mode == StopMode::Abort { SegmentEnd::Abort }",
+  "new": "if mode == StopMode::Abort { SegmentEnd::RunEnd }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c06"
+ },
+ {
+  "id": "RX4-89",
+  "name": "RX-4 4c: a finished readout does not end its clock",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "self.end_clock(&r.seg, r.c);\n        lock",
+  "new": "lock",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c01"
+ },
+ {
+  "id": "RX4-90",
+  "name": "RX-4 4c: a finished readout keeps the queue",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "lock(&self.core.streams).rx_readouts.finish(r.seg.by);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c04"
+ },
+ {
+  "id": "RX4-91",
+  "name": "RX-4 4c: a loss published by another leaves the clock open",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "self.end_clock(&reading.seg, reading.c);\n            }\n            return false;",
+  "new": "let _ = reading;\n            }\n            return false;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c08"
+ },
+ {
+  "id": "RX4-92",
+  "name": "RX-4 4c: a loss from a call leaves the clock open",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "self.end_clock(&reading.seg, reading.c);\n                    Err(error)",
+  "new": "Err(error)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c08"
+ },
+ {
+  "id": "RX4-93",
+  "name": "RX-4 4c: a block after a discard carries no loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "let lost = (first > r.accepted).then(|| (first - r.accepted) as u64);",
+  "new": "let lost = None::<u64>;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c07"
+ },
+ {
+  "id": "RX4-94",
+  "name": "RX-4 4c: an accepted block does not move the loss floor",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "r.accepted = end;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c01"
+ },
+ {
+  "id": "RX4-95",
+  "name": "RX-4 4c: every discard raises the event",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if r.discards.refuse(len as u64).raise_event {",
+  "new": "if r.discards.refuse(len as u64).samples > 0 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c07"
+ },
+ {
+  "id": "RX4-96",
+  "name": "RX-4 4c: blocks are counted from A, not from sample 0",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "let end = ((first / block_len + 1) * block_len).min(r.intervals.b);",
+  "new": "let end = (first + block_len).min(r.intervals.b);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b02"
+ },
+ {
+  "id": "RX4-97",
+  "name": "RX-4 4c: a registered clock's tails stay on the root",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(domain) => TimePoint::new(domain, sample),",
+  "new": "Some(_) => TimePoint::new(core.root, seg.tick(sample)),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c04"
+ },
+ {
+  "id": "RX4-98",
+  "name": "RX-4 4c: the queue's order is not waited for",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "let Some(head) = head.filter(|head| head.order == seg.by) else {",
+  "new": "let Some(head) = head else {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c05"
+ },
+ {
+  "id": "RX4-99",
+  "name": "RX-4 4c: the blocks of one publish all read the start of what is held",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": ".map(|held| &held[at..])",
+  "new": ".map(|held| &held[0..])",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c11"
+ },
+ {
+  "id": "RX4-100",
+  "name": "RX-4 4c: what the blocks took stays held",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "held.drain(..at)",
+  "new": "held.drain(..0)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c01"
+ },
+ {
+  "id": "RX4-101",
+  "name": "RX-4 4c: a command that is due is slept on",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "|| self.core.device.host().now() >= self.command_at(reading))",
+  "new": ")",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c12"
+ },
+ {
+  "id": "RX4-102",
+  "name": "RX-4 4c: a command that is not due is not slept on",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "|| self.core.device.host().now() >= self.command_at(reading))",
+  "new": "|| true)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c12"
+ },
+ {
+  "id": "RX4-103",
+  "name": "RX-4 4c: a recv that failed is not waited after",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "host.sleep(Wall::from_millis(1));\n                        false",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c13"
+ },
+ {
+  "id": "RX4-104",
+  "name": "RX-4 4c: the retries carry over to the next port",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "(r.port, r.retries) = (r.port + 1, 0);",
+  "new": "r.port += 1;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c04_each_port"
+ },
+ {
+  "id": "RX4-105",
+  "name": "RX-4 4c: the drain acts on the end read before its recv",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "} else if let Some(mode) = ended_after {",
+  "new": "} else if let Some(mode) = ended {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c06_an_end_booked"
+ },
+ {
+  "id": "RX4-106",
+  "name": "RX-4 4c: the end booked in the last retry's drain is not looked at",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "} else if let Some(mode) = ended_after {",
+  "new": "} else if let Some(mode) = ended_after.filter(|_| r.retries < READOUT_RETRIES) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c06_an_end_booked"
+ },
+ {
+  "id": "RX4-107",
+  "name": "RX-4 4c: a radio without receive Replay has a readout chunk",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "if rx_terms.is_some() { x3xx::rx_readout_chunk_samples(*link_gbps) } else { 0 }",
+  "new": "x3xx::rx_readout_chunk_samples(*link_gbps)",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm40_the_readout_chunk"
+ },
+ {
+  "id": "RX4-108",
+  "name": "RX-4 4c: a recv of the command's packets waits to its deadline",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "w.min(deadline.saturating_sub(host.now())).max",
+  "new": "deadline.saturating_sub(host.now()).max",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c06_run_end_while_reading_and_queued"
+ },
+ {
+  "id": "RX4-109",
+  "name": "RX-4 4c: a recv of the drain waits to its bound",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "w.min(bound.saturating_sub(host.now())).max",
+  "new": "bound.saturating_sub(host.now()).max",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c04"
+ },
+ {
+  "id": "RX4-110",
+  "name": "RX-4 4c: the readout's buffers are not the device's size",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "info.rx_recv_max.unwrap_or_default());\n",
+  "new": "info.rx_recv_max.unwrap_or_default() + 1);\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_d07"
+ },
+ {
+  "id": "RX4-111",
+  "name": "RX-4 4d: the layout refuses rx_replay again",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "map_err(|why| rejected(format!(\"UR-5: {why}\")))?;\n    Ok(layout)\n",
+  "new": "map_err(|why| rejected(format!(\"UR-5: {why}\")))?;\n    if matches!(layout, channels::Layout::X3xx { rx_replay: true, .. }) {\n        return Err(rejected(\"UR-5: rx_replay is not available\"));\n    }\n    Ok(layout)\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_d01_the_layout"
+ },
+ {
+  "id": "RX4-112",
+  "name": "RX-4 4d: the record side's codes are not rows",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+  "old": "    for code in &poll.record {\n",
+  "new": "    for code in &poll.record[..0] {\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_d04"
+ },
+ {
+  "id": "RX4-113",
+  "name": "RX-4 4d: a record row's code is the number, and folds into `other`",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+  "old": "json!({ \"code\": record_code(*code), \"tick\": null",
+  "new": "json!({ \"code\": *code, \"tick\": null",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_d04"
+ },
+ {
+  "id": "RX4-114",
+  "name": "the readout ends after its first chunk",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if r.chunk < r.intervals.b {\n            return Ok(None);",
+  "new": "if false {\n            return Ok(None);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_m01"
+ },
+ {
+  "id": "RX4-115",
+  "name": "a queued segment goes to the sweep unread",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if intervals.b <= intervals.a {\n            streams.rx_readouts.finish(seg.by);",
+  "new": "if true {\n            streams.rx_readouts.finish(seg.by);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_m01"
+ },
+ {
+  "id": "RX4-116",
+  "name": "an uncommanded port is issued before the others are read",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "&& !unseen && !broken && !seg.has_never() {",
+  "new": "&& !broken && !seg.has_never() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b19"
+ },
+ {
+  "id": "RX4-117",
+  "name": "a record report names device 0 whatever drained it",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/block.rs",
+  "old": "\"channel\": null, \"device\": device, \"replay\": true, \"record\": true",
+  "new": "\"channel\": null, \"device\": 0, \"replay\": true, \"record\": true",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_d04"
+ },
+ {
+  "id": "RX4-118",
+  "name": "the receive Replay counters are not there from the start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "records.stats.extend([(\"rx_record_samples\", 0), (\"rx_readout_retries\", 0), (\"rx_unread_samples\", 0)]);",
+  "new": "let _ = ();",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_r_s1_"
+ },
+ {
+  "id": "RX4-119",
+  "name": "a block without a gap carries another flag",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "rx_link::GAP_FLAGS } else { BlockFlags::NONE },",
+  "new": "rx_link::GAP_FLAGS } else { BlockFlags::RESTARTED },",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_r_s1_"
+ },
+ {
+  "id": "RX4-120",
+  "name": "each readout chunk goes out 30 ms late",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "replay::chunk_issue_ns(&terms, before) as u64)",
+  "new": "replay::chunk_issue_ns(&terms, before) as u64 + 30_000_000)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_r_s16b"
+ },
+ {
+  "id": "RX4-121",
+  "name": "a refusal is timed 5 ms after its receipt",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "kinds::COMMAND_REJECTED, Severity::Error, payload, self.at(self.now()));",
+  "new": "kinds::COMMAND_REJECTED, Severity::Error, payload, self.at(self.now() + 1_000_000));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rx4_d02"
+ },
+ {
+  "id": "RX4-122",
+  "name": "a tail is on the root though its segment has a clock",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "Some(domain) => TimePoint::new(domain, sample),\n            None => TimePoint::new(core.root, seg.tick(sample)),",
+  "new": "Some(_) => TimePoint::new(core.root, seg.tick(sample)),\n            None => TimePoint::new(core.root, seg.tick(sample)),",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rp_r_s16b"
+ },
+ {
+  "id": "RX4-123",
+  "name": "a chunk is delivered after another owner's loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if lost {\n            self.end_clock(&r.seg, r.c);",
+  "new": "if false {\n            self.end_clock(&r.seg, r.c);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c14"
+ },
+ {
+  "id": "RX4-124",
+  "name": "a stop is booked after a loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "// UR-29: a loss another owner published books nothing more.\n        if core.is_lost() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c15"
+ },
+ {
+  "id": "RX4-125",
+  "name": "a tail is told after a loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "core.probe(\"rx_replay_before_tails\", None);\n        // UR-29: after a loss no tail is told.\n        if core.is_lost() {",
+  "new": "core.probe(\"rx_replay_before_tails\", None);\n        if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c15"
+ },
+ {
+  "id": "RX4-126",
+  "name": "a segment is refused after a loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if core.publish_loss(&error) || core.is_lost() {",
+  "new": "if core.publish_loss(&error) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c15"
+ },
+ {
+  "id": "RX4-127",
+  "name": "an abort's stop is counted after a loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "&& !self.core.is_lost() {",
+  "new": "{",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_c15"
+ },
+ {
+  "id": "RX4-128",
+  "name": "a segment given up early settles at once",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if past && seg.ports.iter().all(",
+  "new": "if seg.ports.iter().all(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b20"
+ },
+ {
+  "id": "RX4-129",
+  "name": "a receive timeout is cut to whole milliseconds",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "let timeout = replay_recv_secs(timeout);",
+  "new": "let timeout = timeout.max(Duration::from_millis(1)).as_secs_f64();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx3_b04",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX4-130",
+  "name": "a quotient that UHD cuts short is not nudged up",
+  "file": "crates/ezsdr-radio-uhd/src/uhd.rs",
+  "old": "if secs * 1000.0 < ms { f64::from_bits(secs.to_bits() + 1) } else { secs }",
+  "new": "secs",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b21",
+  "features": [
+   "uhd"
+  ]
+ },
+ {
+  "id": "RX4-131",
+  "name": "the ledger keeps every finished order",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "self.finished.retain(|order| planned.iter().any(|(_, booking)| booking.order == *order));",
+  "new": "let _ = planned;",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_31"
+ },
+ {
+  "id": "RX4-132",
+  "name": "the ledger forgets a finished order the plan still holds",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "planned.iter().any(|(_, booking)| booking.order == *order)",
+  "new": "planned.len() == usize::MAX && *order == 0",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_31"
+ },
+ {
+  "id": "RX4-133",
+  "name": "the UHD owner never prunes the ledger",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "streams.rx_readouts.prune(&planned);",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b22"
+ },
+ {
+  "id": "RX4-134",
+  "name": "a sweep looks at once after its records",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "pub(super) const SWEEP_LAND: Wall = Wall::from_millis(1);",
+  "new": "pub(super) const SWEEP_LAND: Wall = Wall::ZERO;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a02"
+ },
+ {
+  "id": "RX4-135",
+  "name": "the Fake lets what an overrun left land at once",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "self.arrive_later(self.now + self.model.behind_ticks, port, held);",
+  "new": "self.arrive_later(self.now, port, held);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a03"
+ },
+ {
+  "id": "RX4-136",
+  "name": "the Fake leaves words behind an overrun of an open range",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay_rx.rs",
+  "old": "if self.model.behind_ticks > 0 && end > 0 {",
+  "new": "if self.model.behind_ticks > 0 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_a03"
+ },
+ {
+  "id": "RX4-137",
+  "name": "a short proving record is accepted",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "call.fullness_local(port.0)? != samples * 4 {",
+  "new": "call.fullness_local(port.0)? == 0 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_p03"
+ },
+ {
+  "id": "RX4-138",
+  "name": "a fifth proving record",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "const PRIME_ATTEMPTS: u32 = 4;",
+  "new": "const PRIME_ATTEMPTS: u32 = 5;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_p02"
+ },
+ {
+  "id": "RX4-139",
+  "name": "the proving command ignores the decimation",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "call.rx_start_local(port, samples * n as u64, at)?;",
+  "new": "call.rx_start_local(port, samples, at)?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_p05"
+ },
+ {
+  "id": "RX4-140",
+  "name": "the proving command is issued at now",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "let at = call.now()?.saturating_add(lead);",
+  "new": "let at = call.now()?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_p05"
+ },
+ {
+  "id": "RX4-141",
+  "name": "the proving comes after the zeros",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "    prove(core, call, info, &dram, streams).map_err(fail)?;\n    // The zeros are written after the sweep, so that no old word lands on them, and are the transmit ports' alone.\n    if let Some(&first) = tx.first() {\n        zero_write(core, call, &dram, first, done, fail)?;\n    }\n",
+  "new": "    if let Some(&first) = tx.first() {\n        zero_write(core, call, &dram, first, done, fail)?;\n    }\n    prove(core, call, info, &dram, streams).map_err(fail)?;\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_p03"
+ },
+ {
+  "id": "RX4-142",
+  "name": "the proving's reports stay queued",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "        drop(call.poll()?);\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_p07"
+ },
+ {
+  "id": "RX4-143",
+  "name": "a short port is not swept before it records again",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "            sweep(core, call, short.iter().map(|&(port, share, _)| (port, share)).collect())?;\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_p03"
+ },
+ {
+  "id": "RX4-144",
+  "name": "the fake's scripted overrun takes the proving record",
+  "file": "crates/ezsdr-radio-uhd/src/fake_replay.rs",
+  "old": "spare_first: true,",
+  "new": "spare_first: false,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b16"
+ },
+ {
+  "id": "RX4-145",
+  "name": "a port is proved while its command runs",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/arm.rs",
+  "old": "if !ended || call.fullness_local(port.0)? != samples * 4 {",
+  "new": "if call.fullness_local(port.0)? != samples * 4 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_p08"
  }
 ]

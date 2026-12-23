@@ -1531,3 +1531,17 @@ fn rm_32_receive_replay_is_outside_the_link_sum() {
     let report = both.coerce(&id, &request(&pairs)).unwrap();
     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
 }
+
+#[test]
+fn rm40_the_readout_chunk_is_the_link_s_and_only_on_a_radio_that_receives_through_replay() {
+    let chunk = |shared: &[(&str, Value)]| {
+        let mut selector = layout_selector(&["0:A:ubx:0"], &["0:A:ubx:0"]);
+        selector.extend(shared.iter().map(|(name, value)| (ident(name), value.clone())));
+        Description::new(&channels::from_selector(&selector).unwrap(), 2_000).rx_readout_chunk_samples
+    };
+    let on = |name| (name, Value::Scalar(Scalar::Bool(true)));
+    assert_eq!(chunk(&[on("rx_replay"), ("link_gbps", ints(&[1]))]), 65_536);
+    assert_eq!(chunk(&[on("rx_replay")]), 262_144);
+    assert_eq!(chunk(&[]), 0, "a host radio");
+    assert_eq!(chunk(&[on("tx_replay")]), 0, "a transmit-only Replay");
+}

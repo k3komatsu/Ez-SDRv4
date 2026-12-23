@@ -98,7 +98,7 @@ Every hardware test takes the device string from `EZSDR_UHD_ARGS` and writes its
 
 ## The steps
 
-Run each with `EZSDR_UHD_ARGS=addr=192.168.40.2 cargo test --release -p ezsdr-radio-uhd --features uhd --test hardware <name> -- --ignored --nocapture`. The order matters: each step checks what the next relies on.
+Run each with `EZSDR_UHD_ARGS=addr=192.168.40.2 cargo test --release -p ezsdr-radio-uhd --features uhd --test hardware <name> -- --exact --ignored --nocapture`. The order matters: each step checks what the next relies on.
 
 | # | Test (spec 18 UR-34) | What it does | Passes when | Records (for `bench-results.md` and Phase 8) |
 |---|---|---|---|---|
@@ -163,7 +163,7 @@ handoff.md に 2026-10-14 まであった記録を，そのまま移した（AGE
 
 **2. 実行順（bench.md の表どおり，順序に意味がある）**
 
-各段は `EZSDR_UHD_ARGS=$ARGS cargo test --release -p ezsdr-radio-uhd --features uhd --test hardware <test> -- --ignored --nocapture`．テスト本体は `crates/ezsdr-radio-uhd/tests/hardware.rs`，B3–B7 の中身は `tests/common/mod.rs` の `rehearse_*`（`tests/fake.rs` が同じ関数を `FakeDevice` で毎回走らせているので，fake で通っていることは確認済み）．
+各段は `EZSDR_UHD_ARGS=$ARGS cargo test --release -p ezsdr-radio-uhd --features uhd --test hardware <test> -- --exact --ignored --nocapture`．テスト本体は `crates/ezsdr-radio-uhd/tests/hardware.rs`，B3–B7 の中身は `tests/common/mod.rs` の `rehearse_*`（`tests/fake.rs` が同じ関数を `FakeDevice` で毎回走らせているので，fake で通っていることは確認済み）．
 
 | 段 | テスト | RF | 注意（実装側の事情） |
 |---|---|---|---|

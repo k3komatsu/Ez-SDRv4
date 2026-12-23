@@ -166,12 +166,8 @@ pub struct MockRadio {
     stages: Vec<StageImpl>,
     /// MR-44: set before a stage's code runs and cleared when every stage of the call passed; a stage that fails (or panics) leaves it set, and then no stage code runs again and no receive block is published.
     user_code_failed: bool,
-    /// The end of the last finished readout on this radio's device link (RM-40, MR-46): the queue's `free_at`.
-    readout_free_at: Option<i64>,
-    /// RM-40: the latest `Stop` Action's receipt: no readout that had not started by then starts before it. A booking that vanishes (a cut at sample 0) frees the queue behind it, and the floor keeps what is behind it from starting in the past.
-    readout_floor: Option<i64>,
-    /// RM-40: the start of every readout that has begun (or would have by a `Stop`'s receipt), by the booking order of its segment, until the readout finishes: later bookings may move what is queued behind them, never what has begun.
-    readout_starts: BTreeMap<u64, i64>,
+    /// The receive Replay's readout queue (RM-40, MR-46).
+    ledger: ezsdr_radio::replay::ReadoutLedger,
     /// Set while `stop` brings the due work up to date: a receive Replay delivers no readout block then (RM-40, MR-46).
     stopping: bool,
 }
@@ -383,9 +379,6 @@ struct Readout {
     /// The cut as the plan has it, which its clock ends at, and the end of what was recorded (a stage's failure stops the record short of the cut).
     c: i64,
     c_tail: i64,
-    /// The earliest root tick it starts at (the cut and `2 · w_r`) and how long it takes.
-    ready: i64,
-    dur: i64,
     /// The blocks left to deliver, `[first, stop)` each: the recorded blocks cut at `[A, B)`, and how many are out.
     blocks: Vec<(i64, i64)>,
     sent: usize,
@@ -445,8 +438,6 @@ struct RxStream {
     begun: bool,
     /// The settled segments whose readouts are owed, in the order they arrived; only the first is delivered (MR-46).
     readouts: std::collections::VecDeque<Readout>,
-    /// The end of the stream's last finished readout: the next segment's ready reads it after the plan has dropped the segment (MR-46).
-    last_readout_end: Option<i64>,
     /// The `radio.rx.samples` each booked `start_rx` took, by arrival order, kept as long as `snapshots` is (MR-46).
     limits: BTreeMap<u64, i64>,
     /// The links the stream's cf32 view `rx<k>` is attached to (MR-7).
@@ -476,7 +467,6 @@ impl RxStream {
             running: None,
             begun: false,
             readouts: std::collections::VecDeque::new(),
-            last_readout_end: None,
             limits: BTreeMap::new(),
             links: Vec::new(),
             links16: Vec::new(),
@@ -808,9 +798,7 @@ impl MockRadio {
             tx_booked_bytes,
             stages: ezsdr_sim::stage::builtin(),
             user_code_failed: false,
-            readout_free_at: None,
-            readout_floor: None,
-            readout_starts: BTreeMap::new(),
+            ledger: Default::default(),
             stopping: false,
         })
     }
@@ -3886,9 +3874,7 @@ impl Provider for MockRadio {
         self.root = None;
         self.channel = None;
         self.user_code_failed = false;
-        self.readout_free_at = None;
-        self.readout_floor = None;
-        self.readout_starts.clear();
+        self.ledger = Default::default();
         self.stopping = false;
         self.medium = None;
         self.inputs = None;

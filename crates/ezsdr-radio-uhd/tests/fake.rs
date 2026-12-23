@@ -16464,7 +16464,7 @@ mod replay_entry {
                 .unwrap();
         let manifest = run.finish();
         let text = failure(&manifest);
-        assert!(text.contains("UR-13: the device's FPGA image has no Replay block (selector tx_replay)"), "R2: {text}");
+        assert!(text.contains("UR-13: the device's FPGA image has no Replay block (selector tx_replay or rx_replay)"), "R2: {text}");
         let small = FakeConfig { replay: Some(FakeReplayConfig { mem_bytes: 16 << 20, ..FakeReplayConfig::default() }), ..config() };
         let device = fake(small);
         let run =
@@ -16611,6 +16611,150 @@ mod replay_entry {
 
     fn terms() -> ezsdr_radio::x3xx::ReplayTxTerms {
         ezsdr_radio::x3xx::replay_terms(10)
+    }
+
+    #[test]
+    fn rehearsal_hw_8c_rx_replay_module() {
+        // The bodies run on the Fake, whose readout is at the declared pace, so the bench's time bound holds; its radio does not hear its own burst, so the marker finds no onset.
+        use super::common::rx_replay;
+        let config = FakeConfig { replay: Some(FakeReplayConfig { readout_bytes_per_s: 800_000_000, ..FakeReplayConfig::default() }), ..config() };
+        // Each open refuses while an earlier one's device is still alive: a second handle on a live Replay graph is what the X310 would be asked for.
+        let devices = std::cell::RefCell::new(Vec::new());
+        let alive = std::cell::RefCell::new(std::sync::Weak::<()>::new());
+        let open = || {
+            assert!(alive.borrow().upgrade().is_none(), "an earlier device of this rehearsal is still open (before open {})", devices.borrow().len() + 1);
+            let device = fake(config.clone());
+            devices.borrow_mut().push(device.clone());
+            let token = Arc::new(());
+            *alive.borrow_mut() = Arc::downgrade(&token);
+            Arc::new(rx_replay::Held::new(device, token)) as Arc<dyn ezsdr_radio_uhd::Device>
+        };
+        for cell in rx_replay::cells().into_iter().map(|cell| rx_replay::Cell { samples: cell.samples / 10, ..cell }) {
+            let ran = rx_replay::run(&open, cell).expect("the Fake's layout has every cell");
+            must(rx_replay::check(cell, &ran).map_err(|why| format!("{cell:?}: {why}")));
+        }
+        must(rx_replay::measure(&open));
+        // Receive only: no transmit streamer, send or configuration, in any cell or measurement.
+        for device in devices.borrow().iter() {
+            let calls = device.calls();
+            assert!(!calls.is_empty() && !calls.iter().any(|call| call.starts_with("tx_") || call.starts_with("apply tx")), "{calls:?}");
+        }
+        // A refused Run panics or says something else.
+        for decimation in rx_replay::MARKER_DECIMATIONS {
+            let why = rx_replay::marker(&open, decimation).unwrap_err();
+            assert!(why.starts_with("onset:"), "D = {decimation}: {why}");
+        }
+    }
+
+    #[test]
+    fn rehearsal_hw_8c_rx_replay_overrun_fills_the_way() {
+        // An X310 holds up to about 470 KiB between the radio and the memory (bench R9): the overrun case must send past that too.
+        must(super::common::rx_replay::measure(&with_replay(FakeReplayConfig { rx_input_samples: Some(120_000), ..FakeReplayConfig::default() })));
+    }
+
+    #[test]
+    fn rehearsal_hw_8c_rx_replay_marker_holds_its_burst() {
+        use super::common::rx_replay::{BURST, MARKER_DECIMATIONS, marker_cell};
+        for decimation in MARKER_DECIMATIONS {
+            let (cell, offset, allow) = marker_cell(decimation);
+            assert!(offset + allow + BURST <= cell.samples as usize, "D = {decimation}: {} samples for a burst at {offset}", cell.samples);
+        }
+    }
+
+    #[test]
+    fn rehearsal_hw_8c_rx_replay_marker_alignment() {
+        use super::common::rx_replay::{BURST, aligned};
+        // The pseudo-noise burst at sample `at`, at `gain`, over noise of its own.
+        let received = |at: usize, gain: f32, seed: u64| {
+            let mut x = seed;
+            let mut samples: Vec<[i16; 2]> = (0..3_000)
+                .map(|_| {
+                    x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    [((x >> 40) % 401) as i16 - 200, ((x >> 20) % 401) as i16 - 200]
+                })
+                .collect();
+            for (sample, (re, im)) in samples[at..].iter_mut().zip(super::common::transmit_samples(BURST)) {
+                *sample = [sample[0] + (re * gain * 16_000.0) as i16, sample[1] + (im * gain * 16_000.0) as i16];
+            }
+            samples
+        };
+        let host = received(1_040, 1.0, 1);
+        for gain in [0.95, 1.0, 1.05] {
+            assert!(aligned(&received(1_040, gain, 2), &host, 1_000, 74).is_ok(), "gain {gain}");
+        }
+        // The last is longer than a filter chain, and inside a wider bound.
+        for (at, shift, allow) in [(1_041, 1, 74), (1_039, -1, 74), (1_170, 130, 264)] {
+            let why = aligned(&received(at, 1.0, 2), &host, 1_000, allow).unwrap_err();
+            assert!(why.contains(&format!("is {shift} samples from")), "{why}");
+        }
+    }
+
+    #[test]
+    fn rehearsal_hw_8c_rx_replay_feed_capacity() {
+        use super::common::rx_replay::feed_capacity;
+        assert_eq!([feed_capacity(10, 2_000), feed_capacity(10, 256), feed_capacity(1, 2_000), feed_capacity(1, 256)], [264, 2_048, 66, 512]);
+    }
+
+    #[test]
+    fn rehearsal_hw_8c_rx_replay_marker_instants() {
+        // A receive start on the stream's lattice and the burst a whole number of samples later: the same index in both Runs, whatever tick each starts from.
+        use super::common::rx_replay::instants;
+        for from in [0i64, 1, 79, 80, 2_039, 2_040, 123_456_789] {
+            let (rx, tx) = instants(from, 2_040);
+            assert!((from..from + 2_040).contains(&rx) && rx % 2_040 == 0, "from {from}: receive at {rx}");
+            assert_eq!(tx - rx, 98 * 2_040, "from {from}: the burst is 98 samples in");
+        }
+    }
+
+    #[test]
+    fn rehearsal_hw_8c_rx_replay_chunk_bound() {
+        // D = 200, 50 000 samples in one chunk, one port, 2 000-sample blocks, 10 GbE: the first block is due 2 w_r = 2 x 1 006 400 ticks and 5 ms + 8 000 B / 400 MB/s = 1 004 000 ticks after the cut.
+        use super::common::rx_replay;
+        let cell = rx_replay::Cell { ports: 1, decimation: 200, samples: 50_000, block_len: 2_000, replay: true, burst: false };
+        let ran = rx_replay::run(&with_replay(FakeReplayConfig::default()), cell).expect("one port");
+        let (_, end) = rx_replay::segment(&ran.manifest).unwrap();
+        for (late, want) in [(0, true), (1, false)] {
+            ran.device.seen.lock().unwrap().chunks[0].1 = end + 3_016_800 + late;
+            let got = rx_replay::check(cell, &ran);
+            assert_eq!(got.is_ok(), want, "{late}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn rehearsal_hw_8c_rx_replay_verdicts() {
+        use super::common::rx_replay::{Cell, Measured, counts, onset, verdict};
+        let cell = Cell { ports: 1, decimation: 200, samples: 10, block_len: 2, replay: true, burst: false };
+        let good = json!({ "rx_samples": 10, "rx_record_samples": 10, "rx_readout_retries": 0, "rx_unread_samples": 0, "rx_stops_applied": 1, "rx_link_discarded_samples": 0, "link_drops_seen": 0 });
+        assert_eq!(counts(cell, &good), Vec::<String>::new());
+        let mut dropped = good.clone();
+        dropped["link_drops_seen"] = json!(1);
+        assert_eq!(counts(cell, &dropped), ["link_drops_seen = 1, not 0"]);
+        let w = std::time::Duration::from_millis(5);
+        let stop = Measured { overrun_case: false, moved: w / 2, recorded: 100, commanded: 400, overrun_reported: false, windows: vec![(0, 0)] };
+        let overrun = Measured { overrun_case: true, overrun_reported: true, ..stop.clone() };
+        assert_eq!((verdict(&stop, w), verdict(&overrun, w)), (vec![], vec![]));
+        for (bad, why) in [
+            (Measured { recorded: 0, ..stop.clone() }, "the record"),
+            (Measured { recorded: 400, ..overrun.clone() }, "the record"),
+            (Measured { overrun_reported: false, ..overrun.clone() }, "the record"),
+            (Measured { moved: w, ..stop.clone() }, "still moved"),
+            (Measured { windows: vec![(0, 8), (0, 0)], ..overrun.clone() }, "took 2 windows"),
+            (Measured { windows: vec![(8, 8); 8], ..stop.clone() }, "never quiet"),
+        ] {
+            let failed = verdict(&bad, w);
+            assert!(failed.len() == 1 && failed[0].contains(why), "{why}: {failed:?}");
+        }
+        // The marker: a burst at sample 1 000, then noise only, a transient at the start, a level before the burst, and the burst's own rise, which is no fault.
+        let burst = |edit: &dyn Fn(&mut Vec<[i16; 2]>)| {
+            let mut samples: Vec<[i16; 2]> = (0..2_000).map(|i| if i < 1_003 { [(i % 7) as i16 * 10, -20] } else { [8_000, -8_000] }).collect();
+            edit(&mut samples);
+            onset(&samples, 1_000, 74)
+        };
+        assert_eq!(burst(&|_| {}), Ok(1_003));
+        assert!(burst(&|s| s.truncate(1_003)).unwrap_err().contains("not in 1000..=1074"), "noise only");
+        assert!(burst(&|s| s[2] = [9_000, 9_000]).unwrap_err().contains("not in 1000..=1074"), "a transient at the start");
+        assert!(burst(&|s| s[999] = [3_000, 3_000]).unwrap_err().contains("over a quarter"));
+        assert_eq!(burst(&|s| s[1_002] = [3_000, 3_000]), Ok(1_003));
     }
 
     #[test]

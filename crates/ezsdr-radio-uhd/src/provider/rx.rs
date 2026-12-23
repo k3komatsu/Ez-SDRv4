@@ -22,7 +22,7 @@ use ezsdr_radio::x3xx;
 use serde_json::json;
 
 use super::control::Planned;
-use super::core::{Clock, Core, Holder, RxChain, RxDevice, SegmentKey, applied_key, lock, stream_key};
+use super::core::{Clock, Core, RxChain, RxDevice, SegmentKey, applied_key, lock, stream_key};
 use super::mode::DescriptionExt;
 use crate::device::{Device, Dir, Iq, RxRecv};
 use crate::host::HostClock;
@@ -426,32 +426,7 @@ impl Rx {
     /// refusal, and the plan it then reads keeps the next segment where it was (RM-25).
     pub(super) fn begin(&mut self) -> bool {
         let key = stream_key(Dir::Rx, self.k);
-        let next: Option<Planned> = {
-            let mut streams = lock(&self.core.streams);
-            if streams.holder(key) != Holder::Free {
-                // UR-25: another holder owns the streamer this turn; the plan is read again at
-                // the next, and the cursor stands.
-                return false;
-            }
-            // UR-26: once the Run's end is booked (`Provider::stop`, a loss) no segment begins, whatever the plan still holds: a bounded segment never started whose bound the end found past stays in the plan for its row, and a
-            // `Shutdown` still on its way does not make it startable. Decided under the lock that picks the segment.
-            if streams.ended {
-                return false;
-            }
-            let next = streams.planned(key).into_iter().find(|planned| planned.segment.origin >= self.from);
-            // UR-17, #145: uhd-rx holds no segment, so what it has finished with leaves the line: the items before `now`, but not past the start of the segment uhd-rx may still
-            // refuse (its item takes effect at or after the boundary, so a refusal finds it). The Run's first segment has no command: nothing is pruned before it begins.
-            let now = self.core.now();
-            let before = match next.as_ref().map(|planned| planned.segment.by) {
-                Some(Some(by)) => streams.line(key).and_then(|line| line.items.iter().find(|item| item.seq == by)).map(|item| item.e.min(now)),
-                Some(None) => None,
-                None => Some(now),
-            };
-            if let Some(before) = before {
-                streams.prune(&self.core, key, before);
-            }
-            next
-        };
+        let next = lock(&self.core.streams).next_segment(&self.core, key, self.from);
         let Some(next) = next else { return false };
         let origin = next.segment.origin;
         // The record decides what is opened and configured (UR-13, UR-36).
@@ -807,7 +782,6 @@ impl Rx {
             }
             let flags = if lost.is_some() { BlockFlags::GAP_BEFORE } else { BlockFlags::NONE } | stream.carry.flags;
             let channels = stream.channels.count().max(1) as usize;
-            let n = len as usize;
             let header = BlockHeader {
                 first_sample_time: TimePoint::new(clock.domain, k),
                 len: len as u32,
@@ -818,36 +792,8 @@ impl Rx {
                 lost,
                 contract: RxView::Cf32.contract(),
             };
-            // RM-2: each linked view gets its own block from the same device codes: sc16 is the codes, cf32 is `D` of them, computed only when that view is linked.
-            // RM-38: a `Full` on either view is a discard, not a drop; a block that could not be built is no discard either.
-            let (mut full, mut built, mut refused) = (false, false, None);
-            if !self.core.links(self.k).is_empty() {
-                let bytes = self.pool.fill(channels * n * RxView::Cf32.bytes_per_sample() as usize, |buffer| {
-                    for (c, channel) in samples.iter().take(channels).enumerate() {
-                        for (i, sample) in channel.iter().take(n).enumerate() {
-                            write_cf32(buffer, n, c, i, dequantize(sample[0]), dequantize(sample[1]));
-                        }
-                    }
-                });
-                match publish_view(&self.core, header.clone(), bytes, RxView::Cf32, self.core.links(self.k)) {
-                    Ok(discarded) => (built, full) = (true, full | discarded),
-                    Err(error) => refused = Some(error),
-                }
-            }
-            if !self.core.links16(self.k).is_empty() {
-                let bytes = self.pool16.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize, |buffer| {
-                    for (c, channel) in samples.iter().take(channels).enumerate() {
-                        for (i, sample) in channel.iter().take(n).enumerate() {
-                            write_sc16(buffer, n, c, i, sample[0], sample[1]);
-                        }
-                    }
-                });
-                let header = BlockHeader { contract: RxView::Sc16.contract(), ..header };
-                match publish_view(&self.core, header, bytes, RxView::Sc16, self.core.links16(self.k)) {
-                    Ok(discarded) => (built, full) = (true, full | discarded),
-                    Err(error) => refused = refused.or(Some(error)),
-                }
-            }
+            let views: Vec<&[Iq]> = samples.iter().map(Vec::as_slice).collect();
+            let (built, full, refused) = publish_views(&self.core, self.k, header, &views, &mut self.pool, &mut self.pool16);
             if let Some(error) = refused {
                 // One row per block, whichever views could not build it.
                 self.core.timing(json!({ "what": "rx_block_refused", "error": error }));
@@ -904,6 +850,41 @@ impl Rx {
     }
 }
 
+/// RM-2: builds each linked view's block of stream `k` from the device codes and publishes it: sc16 is the codes, cf32 is `D` of them, computed only when that view is linked. `header` is the cf32 view's.
+/// Answers whether a block was built, whether a link answered `Full` on either view (RM-38: a discard, not a drop; a block that could not be built is no discard either) and why one could not be built.
+pub(super) fn publish_views(core: &Core, k: usize, header: BlockHeader, samples: &[&[Iq]], pool: &mut HostPool, pool16: &mut HostPool) -> (bool, bool, Option<String>) {
+    let (channels, n) = (usize::from(header.channels), header.len as usize);
+    let (mut built, mut full, mut refused) = (false, false, None);
+    if !core.links(k).is_empty() {
+        let bytes = pool.fill(channels * n * RxView::Cf32.bytes_per_sample() as usize, |buffer| {
+            for (c, channel) in samples.iter().take(channels).enumerate() {
+                for (i, sample) in channel.iter().take(n).enumerate() {
+                    write_cf32(buffer, n, c, i, dequantize(sample[0]), dequantize(sample[1]));
+                }
+            }
+        });
+        match publish_view(core, header.clone(), bytes, RxView::Cf32, core.links(k)) {
+            Ok(discarded) => (built, full) = (true, full | discarded),
+            Err(error) => refused = Some(error),
+        }
+    }
+    if !core.links16(k).is_empty() {
+        let bytes = pool16.fill(channels * n * RxView::Sc16.bytes_per_sample() as usize, |buffer| {
+            for (c, channel) in samples.iter().take(channels).enumerate() {
+                for (i, sample) in channel.iter().take(n).enumerate() {
+                    write_sc16(buffer, n, c, i, sample[0], sample[1]);
+                }
+            }
+        });
+        let header = BlockHeader { contract: RxView::Sc16.contract(), ..header };
+        match publish_view(core, header, bytes, RxView::Sc16, core.links16(k)) {
+            Ok(discarded) => (built, full) = (true, full | discarded),
+            Err(error) => refused = refused.or(Some(error)),
+        }
+    }
+    (built, full, refused)
+}
+
 /// Publishes one view's block to that view's links (UR-17): whether a link answered `Full` (RM-38), or why the block could not be built; any other refusal is a counted drop.
 fn publish_view(core: &Core, header: BlockHeader, bytes: Arc<[u8]>, view: RxView, links: &[Arc<dyn ezsdr_kernel::stream::DataLink>]) -> Result<bool, String> {
     let block = Arc::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, view.bytes_per_sample()).map_err(|error| error.to_string())?);
@@ -953,7 +934,7 @@ fn loss_causes(pending: &[Pending]) -> Vec<RxOverflowCause> {
 }
 
 /// UR-20: one hot-path `RX_OVERFLOW` of stream `k`.
-fn emit_overflow(core: &Core, k: usize, at: TimePoint, payload: &ezsdr_radio::payloads::RxOverflowPayload) {
+pub(super) fn emit_overflow(core: &Core, k: usize, at: TimePoint, payload: &ezsdr_radio::payloads::RxOverflowPayload) {
     if let Err(error) = core.events.emit(core.overflow(k), at, Severity::Warning, &payload.to_hot()) {
         core.reject_note(json!({ "event_not_emitted": kinds::RX_OVERFLOW, "error": error.to_string() }));
     }
@@ -965,7 +946,7 @@ mod differential;
 #[cfg(test)]
 mod tests {
     use super::super::control::ColdConfig;
-    use super::super::core::RxDevice;
+    use super::super::core::{Holder, RxDevice};
     use super::super::test_support::ScriptedLink;
     use super::*;
     use crate::device::Device;

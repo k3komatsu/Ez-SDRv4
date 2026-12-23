@@ -29,8 +29,14 @@ pub(crate) struct RxModel {
     pub input_samples: u64,
     /// `FakeFault::ReplayRecordOverrun`: (port, output sample index), each once.
     pub overrun: Vec<(usize, u64)>,
+    /// `FakeFault::ReplayRecordHeadLoss`: (port, samples still to lose).
+    pub head_loss: Vec<(usize, u64)>,
+    /// A scripted overrun never takes a port's first command after the open: that one is the arm's proving record (UR-13d).
+    pub spare_first: bool,
     /// `FakeFault::ReplayRadioStopIgnored`: (slot, front end).
     pub deaf: Vec<(usize, usize)>,
+    /// How long after the next `record` or restart of a port that overran the words stuck behind the overrun land (bench 2026-12-23: the X300 read none right after the `record` and all 0.2 ms after it). 0: they land at the `record`, and a scripted overrun leaves none.
+    pub behind_ticks: i64,
 }
 
 #[derive(Clone, Default)]
@@ -40,6 +46,11 @@ struct RxPort {
     bytes: u64,
     landed: u64,
     input: VecDeque<Iq>,
+    /// A radio overran into this port since its last `record` or restart, and the words a scripted overrun left on the way.
+    overran: bool,
+    behind: Vec<Iq>,
+    /// The radio commands this port's radio has taken.
+    commands: u64,
     cmds: VecDeque<Readout>,
     ready: VecDeque<Packet>,
 }
@@ -96,6 +107,8 @@ pub(crate) struct RxLine {
     /// The tick the readout link is busy until, and the port it served last.
     link_free: i64,
     last_port: usize,
+    /// The last instant `advance` was brought to.
+    now: i64,
 }
 
 const LATE_COMMAND: i32 = 0x2;
@@ -103,6 +116,7 @@ const OVERFLOW: i32 = 0x8;
 
 impl RxLine {
     pub fn new(model: RxModel) -> RxLine {
+        assert!(model.head_loss.iter().all(|&(_, n)| n % model.word_samples == 0), "a head loss is whole words: the count a device shows is in words");
         let port = RxPort { bytes: model.mem_bytes, ..RxPort::default() };
         RxLine { ports: vec![port; model.ports], link_free: i64::MIN / 4, last_port: model.ports.saturating_sub(1), model, ..RxLine::default() }
     }
@@ -158,6 +172,12 @@ impl RxLine {
     }
 
     pub fn restart(&mut self, port: usize, dram: &mut HashMap<u64, Iq>) {
+        let p = &mut self.ports[port];
+        if std::mem::take(&mut p.overran) && self.model.behind_ticks > 0 {
+            let mut held: Vec<Iq> = p.input.drain(..).collect();
+            held.append(&mut p.behind);
+            self.arrive_later(self.now + self.model.behind_ticks, port, held);
+        }
         self.ports[port].landed = 0;
         self.land(port, dram);
     }
@@ -178,6 +198,9 @@ impl RxLine {
             self.report(LATE_COMMAND);
         } else if n > 0 {
             r.cmd = Some(Capture { at, ratio, n, sent: 0 });
+            if let Some(port) = r.port {
+                self.ports[port].commands += 1;
+            }
         }
         true
     }
@@ -192,7 +215,13 @@ impl RxLine {
     fn next_packet(&self, r: &RxRadio) -> Option<(i64, u64, bool)> {
         let c = r.cmd?;
         let full = (c.sent + self.model.spp).min(c.n);
-        let trip = self.model.overrun.iter().filter(|(port, m)| Some(*port) == r.port && *m >= c.sent && *m <= full && *m < c.n).map(|o| o.1).min();
+        let trip = self
+            .model
+            .overrun
+            .iter()
+            .filter(|(port, m)| Some(*port) == r.port && !(self.model.spare_first && self.ports[*port].commands == 1) && *m >= c.sent && *m <= full && *m < c.n)
+            .map(|o| o.1)
+            .min();
         let end = trip.unwrap_or(full);
         Some((c.at + (end.max(c.sent + 1) - 1) as i64 * c.ratio, end, trip.is_some()))
     }
@@ -211,6 +240,11 @@ impl RxLine {
         }
         let Some(port) = port else { return false };
         let mut packet: Vec<Iq> = (capture.sent..end).map(|i| content(chan, capture.at + i as i64 * capture.ratio, capture.ratio)).collect();
+        if let Some((_, left)) = self.model.head_loss.iter_mut().find(|(lossy, _)| *lossy == port) {
+            let lost = (*left).min(packet.len() as u64);
+            packet.drain(..lost as usize);
+            *left -= lost;
+        }
         if let Some(&last) = packet.last() {
             packet.resize((packet.len() as u64).div_ceil(word) as usize * word as usize, last);
         }
@@ -218,6 +252,7 @@ impl RxLine {
         let free = ((p.bytes - p.landed) / SAMPLE_BYTES + self.model.input_samples).saturating_sub(p.input.len() as u64) / word * word;
         let overrun = packet.len() as u64 > free;
         packet.truncate(free as usize);
+        self.ports[port].overran |= overrun;
         if overrun {
             self.radios.get_mut(&radio).expect("found above").cmd = None;
         }
@@ -277,6 +312,7 @@ impl RxLine {
 
     /// Brings radios, pending words and the readout link up to `now`, earliest event first.
     pub fn advance(&mut self, now: i64, dram: &mut HashMap<u64, Iq>, content: Content) {
+        self.now = now;
         loop {
             let word = self.pending.iter().enumerate().map(|(i, p)| (p.0, i)).min();
             let radio = self.radios.iter().filter_map(|(key, r)| self.next_packet(r).map(|(t, end, trip)| (t, *key, end, trip))).min();
@@ -289,6 +325,15 @@ impl RxLine {
             } else if let Some((_, key, end, trip)) = radio.filter(|r| r.0 == tick) {
                 let port = self.radios[&key].port;
                 let full = self.emit(key, end, dram, content);
+                if let Some(port) = port.filter(|_| trip) {
+                    let p = &mut self.ports[port];
+                    p.overran = true;
+                    // An open range takes what comes: a radio that overran before its first word left nothing behind.
+                    if self.model.behind_ticks > 0 && end > 0 {
+                        // A packet's worth, of no sample of the record.
+                        p.behind = vec![[i16::MIN; 2]; (self.model.spp / self.model.word_samples * self.model.word_samples) as usize];
+                    }
+                }
                 if trip {
                     self.radios.get_mut(&key).expect("just emitted").cmd = None;
                     if let Some(i) = self.model.overrun.iter().position(|o| Some(o.0) == port && o.1 == end) {
@@ -704,6 +749,35 @@ mod tests {
     }
 
     #[test]
+    fn rx4_a03_what_an_overrun_leaves_lands_late_and_once() {
+        // A full range and a full input (its own words, 8), and a scripted overrun after 4 samples of 16 or before the first (none or a packet of others').
+        for (range, scripted, left) in [(8, None, 8), (32, Some(4), 8), (32, Some(0), 0)] {
+            for restart in [false, true] {
+                let what = format!("range {range}, scripted {scripted:?}, restart {restart}");
+                let (mut l, mut d) = (line(1, 8), HashMap::new());
+                l.model.behind_ticks = 100;
+                l.model.overrun = scripted.map(|end| (0, end)).into_iter().collect();
+                l.record(0, 0, range * 4, &mut d);
+                assert!(l.start((0, 0), 100, 64, 1, 0));
+                l.advance(1_000, &mut d, &signal);
+                assert_eq!(l.drain_reports(), [OVERFLOW], "{what}");
+                let mut again = |l: &mut RxLine| if restart { l.restart(0, &mut d) } else { l.record(0, 0, 100 * 4, &mut d) };
+                again(&mut l);
+                let mut seen = Vec::new();
+                for now in [1_000, 1_099, 1_100, 5_000] {
+                    l.advance(now, &mut HashMap::new(), &signal);
+                    seen.push(l.fullness(0) / 4);
+                }
+                assert_eq!(seen, [0, 0, left, left], "{what}");
+                // Once: the next record has none of it.
+                again(&mut l);
+                l.advance(9_000, &mut HashMap::new(), &signal);
+                assert_eq!(l.fullness(0), 0, "{what}");
+            }
+        }
+    }
+
+    #[test]
     fn rx3_c03_a_readout_is_packets_with_one_time_and_one_eob() {
         let (d, _g) = device(small(), vec![]);
         d.replay_open(&[rx(0)]).unwrap();
@@ -826,6 +900,8 @@ mod tests {
             advance_ms(&d, 2);
             assert_eq!(d.replay_fullness(0).unwrap(), 4_000, "the part of a sample that does not divide is not emitted");
             d.replay_record_restart(0).unwrap();
+            // What an overrun held would land a moment after the restart.
+            advance_ms(&d, 1);
             assert_eq!(d.replay_fullness(0).unwrap(), 0, "nothing more than the decimated count left the radio");
             host.rx_open(0, &[0]).unwrap();
             host.rx_start(0, at).unwrap();

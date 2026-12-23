@@ -129,6 +129,8 @@ pub struct Description {
     pub replay: Option<ReplayTxTerms>,
     /// The receive Replay terms (RM-29, RM-40): `Some` exactly when the layout's `rx_replay` is on and some device has a receive channel.
     pub rx_replay: Option<ReplayRxTerms>,
+    /// The most samples one readout command of a receive Replay port asks for, by the link (RM-40, `x3xx::rx_readout_chunk_samples`), on a radio with receive Replay terms; else 0.
+    pub rx_readout_chunk_samples: u64,
     /// `radio.rx.block_len`.
     pub block_len: u32,
     /// The TimingEnvelope (RM-6).
@@ -527,6 +529,7 @@ impl Description {
                     repeat_align_samples,
                     replay: tx_terms,
                     rx_replay: rx_terms,
+                    rx_readout_chunk_samples: if rx_terms.is_some() { x3xx::rx_readout_chunk_samples(*link_gbps) } else { 0 },
                     block_len,
                     timing,
                     performance: x3xx::performance(*link_gbps),
@@ -545,6 +548,7 @@ impl Description {
                 repeat_align_samples: 1,
                 replay: None,
                 rx_replay: None,
+                rx_readout_chunk_samples: 0,
                 block_len,
                 timing,
                 performance: PerformanceEnvelope { rx_bytes_per_s: 1_i64 << 62, tx_bytes_per_s: 1_i64 << 62, wire_bytes_per_sample: 8 },

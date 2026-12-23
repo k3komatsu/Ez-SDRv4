@@ -18,6 +18,7 @@ macro_rules! forward {
         $(fn $name(&self, $($arg: $ty),*) -> $ret { self.inner.$name($($arg),*) })*
     };
 }
+pub(crate) use forward;
 
 /// Every `set_time_next_pps` as `(device, ticks, the manual clock's instant before the call, the instant after it)`.
 pub type Arms = Arc<Mutex<Vec<(usize, i64, Wall, Wall)>>>;

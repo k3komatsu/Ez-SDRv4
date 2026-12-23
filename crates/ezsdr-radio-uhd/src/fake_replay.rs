@@ -57,6 +57,8 @@ pub struct FakeReplayConfig {
     pub read_after_stop: u64,
     /// The samples of a radio's packets a port's input holds behind a full record before the radio overruns; `None`: one radio packet, `rx_spp` (INFERRED).
     pub rx_input_samples: Option<u32>,
+    /// How long after a port's next `record` the words stuck behind a radio's overrun land (bench 2026-12-23, X300: nothing 0.1 ms after the record, all of them 0.2 ms after it).
+    pub overrun_behind_ns: i64,
     /// Radios a killed process left streaming into a port since the device was made, until the open's STOP, which comes before it rewires. A radio at `ratio` 1 fills a small memory in milliseconds and then
     /// overruns and stops by itself: give it a low rate or little time before the open.
     pub left_recording: Vec<LeftRecording>,
@@ -109,6 +111,7 @@ impl Default for FakeReplayConfig {
             readout_bytes_per_s: 800_000_000,
             read_after_stop: 16,
             rx_input_samples: None,
+            overrun_behind_ns: 200_000,
             left_recording: Vec::new(),
             left_input: Vec::new(),
         }
@@ -793,7 +796,10 @@ impl ReplayState {
                 read_after_stop: c.read_after_stop,
                 input_samples: u64::from(c.rx_input_samples.unwrap_or(c.rx_spp)),
                 overrun: faults.iter().filter_map(|f| if let FakeFault::ReplayRecordOverrun(p, m) = f { Some((*p, *m)) } else { None }).collect(),
+                head_loss: faults.iter().filter_map(|f| if let FakeFault::ReplayRecordHeadLoss(p, n) = f { Some((*p, *n)) } else { None }).collect(),
+                spare_first: true,
                 deaf: faults.iter().filter_map(|f| if let FakeFault::ReplayRadioStopIgnored(s, f) = f { Some((*s, *f)) } else { None }).collect(),
+                behind_ticks: (i128::from(c.overrun_behind_ns) * i128::from(mcr) / 1_000_000_000) as i64,
             })
         });
         for left in config.map_or(&[][..], |c| &c.left_recording) {
@@ -1341,6 +1347,22 @@ impl FakeDevice {
         let mut line = line.clone();
         line.advance(i64::MAX / 8);
         line
+    }
+
+    /// The sample the receive radio of channel `chan` takes at device tick `tick`, `ratio` ticks a sample: what a record holds there (tests).
+    #[cfg(test)]
+    pub(crate) fn rx_content(&self, chan: usize, tick: i64, ratio: i64) -> Iq {
+        let st = self.lock();
+        self.sample_at(&st, chan, tick, ratio, (None, None))
+    }
+
+    /// Writes the DRAM from byte `offset_bytes` (tests).
+    #[cfg(test)]
+    pub(crate) fn replay_poke(&self, offset_bytes: u64, samples: &[Iq]) {
+        let mut st = self.lock();
+        for (i, sample) in samples.iter().enumerate() {
+            st.replay.dram.insert(offset_bytes / SAMPLE_BYTES + i as u64, *sample);
+        }
     }
 
     /// `n` samples of the DRAM from byte `offset_bytes`, `None` where nothing was ever written (tests).

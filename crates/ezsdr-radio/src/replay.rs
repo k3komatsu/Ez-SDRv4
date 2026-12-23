@@ -7,6 +7,7 @@ use crate::x3xx::{self, ReplayRxTerms, ReplayTxTerms};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::stream::{LateOutcome, LatePolicy};
 use ezsdr_kernel::time::{Duration, Rational};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A span: `start` and `len` in bytes of the DRAM in a [`Dram`], in samples of a period in a [`sub_period_parts`] result.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -448,6 +449,103 @@ pub fn readout_schedule(free_at: Option<i64>, readouts: &[Readout]) -> Vec<(u64,
 /// stream's queue or of its finished readout (`None` when neither exists) and `w` is `w_r` in root ticks.
 pub fn rx_ready(receipt: i64, last_end: Option<i64>, w: i64) -> i64 {
     last_end.map_or(receipt, |end| receipt.max(end.saturating_add(w)))
+}
+
+/// One entry of a radio's readout queue as [`ReadoutLedger::queue`] places it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Queued {
+    /// The booking order of its segment.
+    pub order: u64,
+    /// Its stream.
+    pub stream: usize,
+    /// The root tick its readout starts at.
+    pub start: i64,
+    /// The root tick its readout ends at.
+    pub end: i64,
+}
+
+/// RM-40: what a radio's readout queue keeps beyond the segments its Provider still plans: the settled segments, the readouts begun and finished, the floor a `Stop` leaves and each stream's last end.
+/// Declared times only: nothing measured enters. `planned` is, each time, the segments the Provider's plan holds with a cut above sample 0, as `(stream, booking)`; a finished or settled order may
+/// still be among them (a plan keeps a segment until it is pruned) and every order is counted once.
+#[derive(Default)]
+pub struct ReadoutLedger {
+    /// The end of the last finished readout.
+    free_at: Option<i64>,
+    /// The latest `Stop`'s receipt: no readout that had not started by then starts before it. A booking that vanishes frees the queue behind it, and the floor keeps what is behind from starting in the past.
+    floor: Option<i64>,
+    /// The start of every readout begun (or due by a `Stop`'s receipt): later bookings move what is queued behind them, never what has begun.
+    started: BTreeMap<u64, i64>,
+    /// The segments that are quiet, at their real duration, with their streams.
+    settled: BTreeMap<u64, (usize, Readout)>,
+    finished: BTreeSet<u64>,
+    last_end: BTreeMap<usize, i64>,
+}
+
+impl ReadoutLedger {
+    /// Forgets the finished orders whose segments `planned` no longer holds: orders are not reused, so none of them can come back, and a long Session keeps no more than its plan does.
+    pub fn prune(&mut self, planned: &[(usize, Readout)]) {
+        self.finished.retain(|order| planned.iter().any(|(_, booking)| booking.order == *order));
+    }
+
+    /// The finished orders still kept.
+    pub fn finished_kept(&self) -> usize {
+        self.finished.len()
+    }
+
+    /// The segment of `stream` is quiet: `readout`, with its real duration, takes the place of the planned booking of its order.
+    pub fn settle(&mut self, stream: usize, readout: Readout) {
+        self.settled.insert(readout.order, (stream, readout));
+    }
+
+    /// The queue as it stands: the unfinished segments served one at a time in booking order after the last finished readout, a started one at its start.
+    pub fn queue(&self, planned: &[(usize, Readout)]) -> Vec<Queued> {
+        let mut booked: BTreeMap<u64, (usize, Readout)> = self.settled.clone();
+        for &(stream, booking) in planned.iter().filter(|(_, booking)| !self.finished.contains(&booking.order)) {
+            booked.entry(booking.order).or_insert((stream, booking));
+        }
+        let floor = self.floor.unwrap_or(i64::MIN);
+        let inputs: Vec<Readout> = booked.values().map(|&(_, b)| Readout { ready: self.started.get(&b.order).copied().unwrap_or_else(|| b.ready.max(floor)), ..b }).collect();
+        // `booked` iterates by order and the schedule serves by order, so they line up one for one.
+        readout_schedule(self.free_at, &inputs).into_iter().zip(booked.values()).map(|((order, start, end), &(stream, _))| Queued { order, stream, start, end }).collect()
+    }
+
+    /// The ready instant ([`rx_ready`]) of a segment of `stream` booked at `receipt`: after the stream's last booking on the queue, or its last finished readout.
+    pub fn ready(&self, planned: &[(usize, Readout)], stream: usize, receipt: i64, w: i64) -> i64 {
+        let queued = self.queue(planned).into_iter().filter(|queued| queued.stream == stream).max_by_key(|queued| queued.order).map(|queued| queued.end);
+        rx_ready(receipt, queued.or(self.last_end.get(&stream).copied()), w)
+    }
+
+    /// The readout of `order` has begun at `start`.
+    pub fn begin(&mut self, order: u64, start: i64) {
+        self.started.insert(order, start);
+    }
+
+    /// The begun readout of the settled `order` is over, at its declared end however early or late it really was.
+    pub fn finish(&mut self, order: u64) {
+        let start = self.started.remove(&order).expect("a finished readout had begun");
+        let (stream, readout) = self.settled.remove(&order).expect("a finished readout was settled");
+        let end = start.saturating_add(readout.dur);
+        self.finished.insert(order);
+        self.last_end.insert(stream, end);
+        self.free_at = Some(self.free_at.map_or(end, |free| free.max(end)));
+    }
+
+    /// The segment of `order` will never be read (refused, vanished before it began, or given up): it leaves the queue, and nothing it declared counts, and a start `release` marked for it goes. Never called for a readout under way.
+    pub fn forget(&mut self, order: u64) {
+        self.started.remove(&order);
+        self.settled.remove(&order);
+        self.finished.insert(order);
+    }
+
+    /// A `Stop` received at `now` may remove a booking that held the queue (a cut at sample 0): call this before. Every readout the queue starts by `now` has started and keeps its start, and none of the
+    /// others starts before `now`. A `Stop` that removes nothing changes nothing: what starts by `now` is kept, and a floor of `now` leaves every other entry where it is.
+    // shortcut: a single step that spans an overrun, the readouts behind the record it shortens and a `Stop` keeps those readouts behind the longer record; the Kernel steps at every wakeup (KC-20), so no Run does. Upgrade if a driver steps coarsely.
+    pub fn release(&mut self, planned: &[(usize, Readout)], now: i64) {
+        for queued in self.queue(planned).into_iter().filter(|queued| queued.start <= now) {
+            self.started.entry(queued.order).or_insert(queued.start);
+        }
+        self.floor = Some(self.floor.map_or(now, |floor| floor.max(now)));
+    }
 }
 
 /// RM-40: the byte span a segment records in its port's DRAM `share`: from `share.start + 4 * s_p` for `4 * (samples - s_p)` bytes, or `None` when the

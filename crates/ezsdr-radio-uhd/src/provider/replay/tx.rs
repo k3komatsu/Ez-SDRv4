@@ -56,6 +56,8 @@ pub(crate) mod text {
         match why {
             super::Why::Stop => unusable(port),
             super::Why::Upload => format!("UR-21: Replay port {port} could not be cleared of an unfinished upload; the radio is not usable until the device is opened again"),
+            super::Why::Record => format!("UR-17: Replay port {port} did not stop recording; the radio is not usable until the device is opened again"),
+            super::Why::Readout => format!("UR-17: Replay port {port} did not stop reading out; the radio is not usable until the device is opened again"),
         }
     }
     pub const NO_UPLOAD: &str = "UR-21: the repeated waveform has no upload";
@@ -335,7 +337,7 @@ impl ReplayTx {
         }
         // Whatever is not idle or lost now was not confirmed.
         let unconfirmed = !matches!(self.phase, Phase::Idle | Phase::Lost) || self.ports.iter().any(|rec| rec.state == PortState::Unusable);
-        lock(self.core.replay_block(self.device)).set_unconfirmed(self.k, unconfirmed);
+        lock(self.core.replay_block(self.device)).set_unconfirmed((Dir::Tx, self.k), unconfirmed);
     }
 
     /// A halt is queued on the stream's list (a Stop, `Provider::stop` or the Run's end the owner has not read) or the device is lost: it wins over what the owner is about to do to its booking (RM-16, RM-41).
@@ -820,7 +822,7 @@ impl ReplayTx {
         if let Some(i) = self.ports.iter().position(|rec| rec.port == port) {
             self.ports[i].state = PortState::Unusable;
         }
-        lock(self.core.replay_block(self.device)).set_unusable(self.k, Some((port, Why::Upload)));
+        lock(self.core.replay_block(self.device)).set_unusable((Dir::Tx, self.k), Some((port, Why::Upload)));
         ReplayCall::new(&self.core, self.device).restart(port)
     }
 
@@ -1473,7 +1475,7 @@ impl ReplayTx {
         let settle = self.settle.take().expect("settling");
         let closed_at = self.write_end(settle.cause, settle.error_tick, settle.late);
         let unusable = self.ports.iter().find(|rec| rec.state == PortState::Unusable).map(|rec| (rec.port, Why::Stop));
-        lock(self.core.replay_block(self.device)).set_unusable(self.k, unusable);
+        lock(self.core.replay_block(self.device)).set_unusable((Dir::Tx, self.k), unusable);
         for rec in &mut self.ports {
             rec.accepted.clear();
             rec.leases = 0;

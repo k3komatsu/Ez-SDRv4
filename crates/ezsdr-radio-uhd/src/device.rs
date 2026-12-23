@@ -54,7 +54,7 @@ pub fn cf32_from_iq(sample: Iq) -> [f32; 2] {
 }
 
 /// A stream direction (UR-2).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Dir {
     /// Receive.
     Rx,
@@ -142,7 +142,7 @@ impl fmt::Display for DeviceError {
 
 /// The answer of a Replay method on a device without the block (UR-2b): a refusal, not a loss.
 pub(crate) fn no_replay() -> DeviceError {
-    DeviceError::failed("the device's FPGA image has no Replay block (selector tx_replay)")
+    DeviceError::failed("the device's FPGA image has no Replay block (selector tx_replay or rx_replay)")
 }
 
 /// One `rx_recv` outcome (UR-2; UHD's receive metadata codes, spec 18 §2).
@@ -507,8 +507,10 @@ pub enum FakeFault {
     ReplayDramUnderflow(usize, Duration),
     /// As `ReplayDramUnderflow`, for the port's `n`th (0-based) command without an EOB: the commands the arm's zero plays and an EOB close made do not count.
     ReplayDramUnderflowNth(usize, usize, Duration),
-    /// The radio recording into this port overruns at output sample `m` of its command: it stops there with one record report (once).
+    /// The radio recording into this port overruns at output sample `m` of its command: it stops there with one record report (once). Never the port's first command since the open, which is the arm's.
     ReplayRecordOverrun(usize, u64),
+    /// The first `n` output samples (whole words) that radios put into this port after the open are lost: each record lacks its head, until `n` is used up (bench 2026-12-23: after a process was killed while it recorded).
+    ReplayRecordHeadLoss(usize, u64),
     /// An untimed STOP of the radio `(slot, front end)` does nothing.
     ReplayRadioStopIgnored(usize, usize),
     /// The `n`th (0-based) `replay_recv` of the device loses the packet it would have returned and answers `Sequence`.

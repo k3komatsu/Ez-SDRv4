@@ -261,9 +261,6 @@ pub fn tx_booked_bytes(binding: &Binding) -> Result<u64, ModuleError> {
 /// The layout the binding's selector describes for `devices` devices (UR-5, RM-28): pure and device-free, so that the server refuses a bad layout before it opens a device.
 pub fn layout(binding: &Binding, devices: usize) -> Result<channels::Layout, ModuleError> {
     let layout = channels::from_selector_with(&binding.selector, devices).map_err(|why| rejected(format!("UR-5: {why}")))?;
-    if matches!(&layout, channels::Layout::X3xx { rx_replay: true, .. }) {
-        return Err(rejected("UR-5: rx_replay is not available on the UHD Module yet"));
-    }
     Ok(layout)
 }
 
@@ -783,7 +780,7 @@ impl Provider for UhdRadio {
         let tx_replay = core.description.replay.is_some() && prepared.tx.iter().any(|stream| !stream.channels.is_empty());
         let rx_replay = core.description.rx_replay.is_some() && prepared.rx.iter().any(|stream| !stream.channels.is_empty());
         if tx_replay || rx_replay {
-            replay::arm::arm(&core, &prepared.tx, self.clock_sources.len())?;
+            replay::arm::arm(&core, &prepared.tx, &prepared.rx, self.clock_sources.len())?;
         }
         for stream in &mut prepared.rx {
             if rx_replay || stream.channels.is_empty() || !core.linked(stream.k) {
@@ -866,6 +863,17 @@ impl Provider for UhdRadio {
                 failed = Some(format!("UR-15: the device was lost before stream {} was started", stream.k));
                 break;
             }
+            // RM-40: a receive Replay's stream records nothing until a `start_rx` (UR-15): no host start, and the Replay's owner, which takes `prepare`'s clock handle for its first segment.
+            let cmds = from_control_rx[stream.k].take().expect("one receiver per stream");
+            if core.description.rx_replay.is_some() && !stream.channels.is_empty() {
+                let rx = replay::rx::ReplayRx::new(core.clone(), stream.k, cmds, stream.handle.clone(), stream.channels);
+                if let Err(error) = self.spawn(&core, rx_name(stream.k), move || rx.run()) {
+                    failed = Some(error.message);
+                    break;
+                }
+                core.probe("start_stream", None);
+                continue;
+            }
             if rx_first[stream.k].is_some() {
                 // UR-15: a later stream's failed start leaves the owners already begun to
                 // cleanup, which joins them before closing the device's streams.
@@ -885,7 +893,7 @@ impl Provider for UhdRadio {
                 }
             }
             let first = rx_first[stream.k].clone();
-            let rx = Rx::new(core.clone(), stream.k, from_control_rx[stream.k].take().expect("one receiver per stream"), first, (stream.k == 0).then_some(self.rx_stall).flatten());
+            let rx = Rx::new(core.clone(), stream.k, cmds, first, (stream.k == 0).then_some(self.rx_stall).flatten());
             let name = rx_name(stream.k);
             if let Err(error) = self.spawn(&core, name, move || rx.run()) {
                 if rx_first[stream.k].is_some() {
@@ -1187,18 +1195,17 @@ mod tests {
         }
     }
 
-    /// RX-2 (UR-5): `rx_replay: true` is refused at the layout until receive-side Replay reaches the UHD Module (RX-4); false and absent are the host path.
+    /// UR-5, RM-40: the layout takes `rx_replay`, true or false, and refuses anything but a Bool.
     #[test]
-    fn ur_5_the_uhd_module_refuses_rx_replay() {
+    fn rx4_d01_the_layout_takes_rx_replay() {
         let binding = |selector: Json| -> Binding {
             let mut selector = selector;
             selector["args"] = json!(["type=fake-rig"]);
             serde_json::from_value(json!({ "module": { "id": "ezsdr.radio.uhd", "version": { "major": 0, "minor": 4, "patch": 0 } }, "selector": selector })).unwrap()
         };
-        let error = layout(&binding(json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "rx_replay": true })), 1).unwrap_err();
-        assert_eq!(error.message, "UR-5: rx_replay is not available on the UHD Module yet");
-        for selector in [json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }), json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "rx_replay": false })] {
-            layout(&binding(selector), 1).expect("the host layout is unchanged");
+        for on in [true, false] {
+            let layout = layout(&binding(json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "rx_replay": on })), 1).expect("a Bool is taken");
+            assert!(matches!(layout, channels::Layout::X3xx { rx_replay, .. } if rx_replay == on));
         }
         let error = layout(&binding(json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "rx_replay": 1 })), 1).unwrap_err();
         assert_eq!(error.message, "UR-5: the layout's `rx_replay` must be a Bool");

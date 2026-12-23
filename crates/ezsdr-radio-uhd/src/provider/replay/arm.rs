@@ -8,7 +8,7 @@ use std::time::Duration as Wall;
 
 use ezsdr_kernel::module_api::ModuleError;
 use ezsdr_kernel::time::Rational;
-use ezsdr_radio::replay::{Dram, DramRefusal, plan_dram, rx_window_ticks};
+use ezsdr_radio::replay::{Dram, DramRefusal, Span, plan_dram, rx_window_ticks};
 use ezsdr_radio::x3xx::{self, REPLAY_ZERO_SAMPLES, RX_REPLAY_PACKET_SAMPLES, ReplayTxTerms};
 
 use super::super::core::{Core, lock};
@@ -16,6 +16,7 @@ use super::super::{PreparedStream, open_refusal, refuse, rejected};
 use super::block;
 use super::call::ReplayCall;
 use crate::device::{Device, DeviceError, Dir, TxCode};
+use crate::host::HostClock;
 use crate::replay::{PlayOutcome, ReplayInfo, ReplayPlay, ReplayRecv};
 
 /// How long a zero play's acknowledgement is waited for, in device time: the play is 8 192 samples, which is under a second down to 10 kS/s.
@@ -23,10 +24,17 @@ const ACK_BOUND: Wall = Wall::from_secs(2);
 /// The longest single wait of a poll loop.
 const STEP: Wall = Wall::from_millis(1);
 /// What a wait on the device's time may take on the host's clock beyond the time it waits for, so that a device whose time stands still does not hang the arm.
-const STALL_MARGIN: Wall = Wall::from_secs(1);
+pub(super) const STALL_MARGIN: Wall = Wall::from_secs(1);
 /// The sweep's bounds (owner 2026-12-22; bench RX-0's 505 sweep rows took two passes at most): passes, and the host time of all of them.
-const SWEEP_PASSES: usize = 8;
-const SWEEP_BOUND: Wall = Wall::from_secs(1);
+pub(super) const SWEEP_PASSES: usize = 8;
+pub(super) const SWEEP_BOUND: Wall = Wall::from_secs(1);
+/// How long after its records a sweep first looks (bench 2026-12-23, X300, 20 traced overruns at D = 1, 2, 20 and 200: the 44 to 71 kB stuck behind an overrun read 0, once 2 048 B, 0.1 ms after the record,
+/// all of them 0.2 ms after it, and nothing changed in the 10 ms after).
+pub(super) const SWEEP_LAND: Wall = Wall::from_millis(1);
+/// The record each receive port proves itself with at the arm, in radio packets, and how often it is made (UR-13d). A process killed while a radio recorded leaves the chain so that the next record lacks its
+/// head (bench 2026-12-23, X300 at D = 200: 4 to 500 samples in 9 of 10 opens; every later record was whole. The cause, the DDC, is INFERRED).
+const PRIME_PACKETS: u64 = 2;
+const PRIME_ATTEMPTS: u32 = 4;
 /// How long a receive port's readout is received before it is taken as one that does not end.
 const READOUT_BOUND: Wall = Wall::from_secs(1);
 
@@ -86,44 +94,189 @@ fn wait_until(core: &Core, call: &ReplayCall, target: i64) -> Result<(), DeviceE
     }
 }
 
-/// The sweep (UR-13d): a port's input may still hold the last process's words, and they would head the next record. Every used port records into its own share and is restarted until its count stays zero over a
-/// window, so that those words are taken and thrown away. The window is one packet at the lowest rate (the last process's rate is unknown); it and the bounds are the host's clock's.
-fn sweep(core: &Core, call: &ReplayCall, dram: &Dram) -> Result<(), DeviceError> {
-    // The range is the port's own share before any restart: a port's default range is the whole memory.
-    for (port, share) in dram.shares.iter().enumerate() {
-        call.record_local(port, share.start, share.len)?;
+/// What a [`Sweep`] is after a step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Swept {
+    /// The first look or a window is under way: step again at this host instant.
+    Wait(Wall),
+    /// Every port stayed empty over a window.
+    Quiet,
+    /// This port did not stop recording within the bounds.
+    Stuck(usize),
+}
+
+/// The sweep (UR-13d): a port's input may still hold the last process's words (or an overrun's), and they would head the next record. Every port records into its own share and is restarted until its count stays
+/// zero over a window, so that those words are taken and thrown away. It never sleeps: [`Sweep::step`] makes one pass's device calls and says when the next is due. The window and the bound are the host clock's.
+pub(crate) struct Sweep {
+    /// Each port with its share.
+    ports: Vec<(usize, Span)>,
+    window: Wall,
+    passes: usize,
+    bound: Wall,
+    used: usize,
+    /// The first look, set with the records.
+    look: Option<Wall>,
+    /// Set at the first step, after the records.
+    deadline: Wall,
+    moving: Vec<usize>,
+    /// The window under way: the counts at its start and its end.
+    open: Option<(Vec<u64>, Wall)>,
+}
+
+impl Sweep {
+    pub fn new(ports: Vec<(usize, Span)>, window: Wall, passes: usize, bound: Wall) -> Sweep {
+        let moving = ports.iter().map(|&(port, _)| port).collect();
+        Sweep { ports, window, passes, bound, used: 0, look: None, deadline: Wall::ZERO, moving, open: None }
     }
+
+    pub fn step(&mut self, call: &ReplayCall, host: &HostClock) -> Result<Swept, DeviceError> {
+        let first = if let Some((first, until)) = &self.open {
+            if host.now() < *until {
+                return Ok(Swept::Wait(*until));
+            }
+            let mut still = Vec::new();
+            for (&port, &first) in self.moving.iter().zip(first) {
+                if call.fullness_local(port)? != 0 || first != 0 {
+                    still.push(port);
+                }
+            }
+            (self.moving, self.open) = (still, None);
+            let Some(&stuck) = self.moving.first() else { return Ok(Swept::Quiet) };
+            if self.used >= self.passes {
+                return Ok(Swept::Stuck(stuck));
+            }
+            for &port in &self.moving {
+                call.restart_local(port)?;
+            }
+            self.counts(call)?
+        } else {
+            let Some(look) = self.look else {
+                // The range is the port's own share before any restart: a port's default range is the whole memory.
+                for &(port, share) in &self.ports {
+                    call.record_local(port, share.start, share.len)?;
+                }
+                let now = host.now();
+                self.deadline = now + self.bound;
+                self.look = Some(now + SWEEP_LAND);
+                return Ok(Swept::Wait(now + SWEEP_LAND));
+            };
+            if host.now() < look {
+                return Ok(Swept::Wait(look));
+            }
+            let mut first = self.counts(call)?;
+            // What has landed by now is taken before the window, so that one window does: an overrun's remainder (SWEEP_LAND). Once a sweep, and it counts as a pass.
+            if first.iter().any(|&count| count != 0) {
+                for (&port, count) in self.moving.iter().zip(&mut first) {
+                    if *count != 0 {
+                        call.restart_local(port)?;
+                        *count = call.fullness_local(port)?;
+                    }
+                }
+                self.used += 1;
+            }
+            first
+        };
+        self.used += 1;
+        // A window is never cut short: what is left of the bound either holds it or ends the sweep.
+        let now = host.now();
+        if now + self.window > self.deadline {
+            return Ok(Swept::Stuck(self.moving[0]));
+        }
+        self.open = Some((first, now + self.window));
+        Ok(Swept::Wait(now + self.window))
+    }
+
+    fn counts(&self, call: &ReplayCall) -> Result<Vec<u64>, DeviceError> {
+        self.moving.iter().map(|&port| call.fullness_local(port)).collect()
+    }
+}
+
+/// The arm's sweep of `ports`, each with its share. The window is one packet at the lowest rate (the last process's rate is unknown).
+fn sweep(core: &Core, call: &ReplayCall, ports: Vec<(usize, Span)>) -> Result<(), DeviceError> {
     let lowest = x3xx::decimations().iter().copied().max().expect("a rate");
     let ratio = Rational::new(lowest, 1).expect("a decimation");
     let window = rx_window_ticks(RX_REPLAY_PACKET_SAMPLES, ratio, core.ticks(x3xx::DELIVERY_ALLOWANCE_NS), core.ticks(x3xx::RX_WAIT_MAX_NS));
     let window = Wall::from_nanos(core.ns(window) as u64);
     let host = core.device.host();
-    let deadline = host.now() + SWEEP_BOUND;
-    let mut moving: Vec<usize> = (0..dram.shares.len()).collect();
-    for pass in 0..SWEEP_PASSES {
-        if pass > 0 {
-            for &port in &moving {
-                call.restart_local(port)?;
-            }
-        }
-        let first = moving.iter().map(|&port| call.fullness_local(port)).collect::<Result<Vec<_>, _>>()?;
-        // A window is never cut short: what is left of the bound either holds it or ends the sweep.
-        if host.now() + window > deadline {
-            break;
-        }
-        host.sleep(window);
-        let mut still = Vec::new();
-        for (&port, first) in moving.iter().zip(first) {
-            if call.fullness_local(port)? != 0 || first != 0 {
-                still.push(port);
-            }
-        }
-        moving = still;
-        if moving.is_empty() {
-            return Ok(());
+    let mut sweep = Sweep::new(ports, window, SWEEP_PASSES, SWEEP_BOUND);
+    loop {
+        match sweep.step(call, &host)? {
+            Swept::Wait(until) => host.sleep(until.saturating_sub(host.now())),
+            Swept::Quiet => return Ok(()),
+            Swept::Stuck(port) => return Err(stuck(call.device(), format!("UR-13: Replay port {port} did not stop recording; the radio is not usable until the device is opened again"))),
         }
     }
-    Err(stuck(call.device(), format!("UR-13: Replay port {} did not stop recording; the radio is not usable until the device is opened again", moving[0])))
+}
+
+/// Records [`PRIME_PACKETS`] on every receive port that a stream holds, until each record is whole: what the chain loses after a kill is taken by these, not by the first segment. The radios run at the rate
+/// `prepare` configured, which the segments' own configure repeats; were it another, no port would be whole. That the Replay graph's commit keeps it is measured at D = 200 (2026-12-23: the counts were whole), INFERRED at the others. The reports are drained here and reach no row and no owner.
+fn prove(core: &Core, call: &ReplayCall, info: &ReplayInfo, dram: &Dram, rx: &[PreparedStream]) -> Result<(), DeviceError> {
+    let device = call.device();
+    let packet = u64::from(info.rx_packet.unwrap_or_default());
+    let samples = PRIME_PACKETS * packet;
+    let first = core.tx_ports_of(device).len();
+    // Each port with its share and decimation. A channel no stream holds has no rate.
+    let mut short: Vec<(usize, Span, i64)> = core
+        .rx_ports_of(device)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &channel)| {
+            let handle = rx.iter().find(|stream| stream.channels.iter().any(|held| held as usize == channel))?.handle.as_ref()?;
+            Some((first + i, dram.shares[first + i], handle.root_ticks_per_tick().num() as i64))
+        })
+        .collect();
+    let host = core.device.host();
+    let lead = core.ticks(ezsdr_radio::timeline::start_lead_ns(&core.description.timing));
+    for attempt in 1.. {
+        if short.is_empty() {
+            break;
+        }
+        for &(port, share, _) in &short {
+            call.record_local(port, share.start, share.len)?;
+        }
+        let at = call.now()?.saturating_add(lead);
+        let mut until = at;
+        // Each port with the end of its command.
+        let mut ends = Vec::new();
+        for &(port, _, n) in &short {
+            call.rx_start_local(port, samples * n as u64, at)?;
+            let ratio = Rational::new(n as u64, 1).expect("a decimation");
+            let window = rx_window_ticks(packet, ratio, core.ticks(x3xx::DELIVERY_ALLOWANCE_NS), core.ticks(x3xx::RX_WAIT_MAX_NS));
+            ends.push((port, at + samples as i64 * n));
+            until = until.max(at + samples as i64 * n + window);
+        }
+        let stall = host.now() + Wall::from_nanos(core.ns(until - call.now()?).max(0) as u64) + STALL_MARGIN;
+        loop {
+            let now = call.now()?;
+            let late = now >= until;
+            let mut still = Vec::new();
+            for &port in &short {
+                // Whole only once the command has ended: a radio that decimates less passes the count while it streams.
+                let ended = ends.iter().any(|&(of, end)| of == port.0 && now >= end);
+                if !ended || call.fullness_local(port.0)? != samples * 4 {
+                    still.push(port);
+                }
+            }
+            short = still;
+            if short.is_empty() || late {
+                break;
+            }
+            unstalled(core, device, stall)?;
+            host.sleep(STEP);
+        }
+        drop(call.poll()?);
+        if let Some(&(port, _, _)) = short.first() {
+            if attempt == PRIME_ATTEMPTS {
+                return Err(stuck(device, format!("UR-13: Replay port {port} did not record {samples} samples in full; the radio is not usable until the device is opened again")));
+            }
+            // Its words may still come: each radio STOPped and its port swept before the next record.
+            for &(port, _, _) in &short {
+                call.rx_stop(Some(port))?;
+            }
+            sweep(core, call, short.iter().map(|&(port, share, _)| (port, share)).collect())?;
+        }
+    }
+    Ok(())
 }
 
 /// Receives and discards what a readout of the last process still delivers on each of the receive ports `ports`, until a receive times out.
@@ -205,7 +358,7 @@ fn zero_close(core: &Core, call: &ReplayCall, ports: &[usize], zero: ezsdr_radio
     }
 }
 
-pub(crate) fn arm(core: &Core, streams: &[PreparedStream], devices: usize) -> Result<(), ModuleError> {
+pub(crate) fn arm(core: &Core, streams: &[PreparedStream], rx: &[PreparedStream], devices: usize) -> Result<(), ModuleError> {
     let fail = |error: DeviceError| refuse(core, error, |e| open_refusal(devices, e));
     // `W` is the transmit streams' alone: a receive Replay radio with no transmit Replay has none.
     let w = core.description.replay.map_or(0, |terms| window(core, &terms, streams));
@@ -228,7 +381,7 @@ pub(crate) fn arm(core: &Core, streams: &[PreparedStream], devices: usize) -> Re
         };
         armed.push((device, info, Done::default()));
         let (_, info, done) = armed.last_mut().expect("just pushed");
-        result = steps(core, &call, info, w, done, devices);
+        result = steps(core, &call, info, w, done, rx, devices);
         if result.is_err() {
             break;
         }
@@ -251,7 +404,7 @@ pub(crate) fn arm(core: &Core, streams: &[PreparedStream], devices: usize) -> Re
     result
 }
 
-fn steps(core: &Core, call: &ReplayCall, info: &ReplayInfo, w: i64, done: &mut Done, devices: usize) -> Result<(), ModuleError> {
+fn steps(core: &Core, call: &ReplayCall, info: &ReplayInfo, w: i64, done: &mut Done, streams: &[PreparedStream], devices: usize) -> Result<(), ModuleError> {
     let fail = |error: DeviceError| refuse(core, error, |e| open_refusal(devices, e));
     let device = call.device();
     let (tx, rx) = (core.tx_ports_of(device), core.rx_ports_of(device));
@@ -275,12 +428,16 @@ fn steps(core: &Core, call: &ReplayCall, info: &ReplayInfo, w: i64, done: &mut D
     if let Some(packet) = info.rx_packet.filter(|&packet| u64::from(packet) > RX_REPLAY_PACKET_SAMPLES) {
         return Err(fail(stuck(device, format!("UR-13: the device's receive Replay packet of {packet} samples is longer than the {RX_REPLAY_PACKET_SAMPLES} the profile declares"))));
     }
-    lock(core.replay_block(device)).dram = Some(dram.clone());
+    {
+        let mut block = lock(core.replay_block(device));
+        (block.dram, block.rx_recv_max) = (Some(dram.clone()), info.rx_recv_max.unwrap_or_default());
+    }
     // The ports the open STOPped may still report (a chain's UNDERFLOW, a continuous play's ACK), and words may still be on their way to an input: waited for, not trusted early (#142).
     settle(core, call, s, w.max(core.ticks(x3xx::RX_WAIT_MAX_NS))).map_err(fail)?;
-    sweep(core, call, &dram).map_err(fail)?;
+    sweep(core, call, dram.shares.iter().copied().enumerate().collect()).map_err(fail)?;
     drain_readouts(core, call, tx.len()..tx.len() + rx.len(), info.rx_recv_max.unwrap_or_default()).map_err(fail)?;
     drain_and_discard(core, device).map_err(fail)?;
+    prove(core, call, info, &dram, streams).map_err(fail)?;
     // The zeros are written after the sweep, so that no old word lands on them, and are the transmit ports' alone.
     if let Some(&first) = tx.first() {
         zero_write(core, call, &dram, first, done, fail)?;
