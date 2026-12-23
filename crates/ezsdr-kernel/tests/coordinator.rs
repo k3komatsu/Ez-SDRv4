@@ -632,6 +632,30 @@ fn kc_16_a_spec_time_resolves_on_the_target_stream() {
     assert!(!matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Arm, .. }));
 }
 
+#[test]
+fn kc_16_a_spec_time_names_its_sample_when_the_ratio_is_no_whole_number() {
+    // SB-16 rounds the root instant down and SC-23a advances it to the next sample: together they give back the sample the Spec
+    // named. Rounding up twice gave the next one. 5/4 is a 1024 MS/s stream on a 1280 MHz root, 3125/384 a 122.88 MS/s one on 1 GHz.
+    for (num, den) in [(5, 4), (3125, 384), (1000, 3)] {
+        for offset in [0, 1, 2, 3, 7, 1_001] {
+            let mut spec = spec_one();
+            let (bytes, reference) = input_ref();
+            add_schedule(&mut spec, "radio", offset, tx_template("radio/tx", &reference, "send_asap_and_flag"));
+            let probe = Probe::new();
+            let rig = rig(Pacing::FreeRunning);
+            let provider = SteppedProvider::new("p", TestProvider::new("dev", 2), &probe).declaring("dev/tx", num, den).registering_at_arm("dev/tx");
+            let mut assembly = rig.assembly;
+            assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
+            assembly.inputs.insert(reference.hash.clone(), bytes);
+            let mut run = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run");
+            let _ = run.run_until_end(ezsdr_kernel::time::TimePoint::new(rig.root, 1_000_000));
+            let _ = run.finish_checked();
+            let booked: Vec<String> = probe.lines().into_iter().filter(|line| line.starts_with("p:burst_at:")).collect();
+            assert_eq!(booked, [format!("p:burst_at:{offset}")], "ratio {num}/{den}");
+        }
+    }
+}
+
 /// The estimate the twin tests register by (TM-13d).
 fn estimate() -> ezsdr_kernel::time::ClockEstimate {
     ezsdr_kernel::time::ClockEstimate { uncertainty_ticks: Some(7), drift_uncertainty_ppb: None }

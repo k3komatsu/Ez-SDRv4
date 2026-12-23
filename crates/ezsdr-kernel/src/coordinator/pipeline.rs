@@ -820,11 +820,8 @@ impl RunHandle {
                 self.fail(Stage::Arm, format!("KC-16: entry {i}: overflow"));
                 return None;
             };
-            let denominator = clock.root_ticks_per_tick().den() as i128;
-            let Some(rounded) = product.checked_add(denominator - 1).map(|v| v / denominator) else {
-                self.fail(Stage::Arm, format!("KC-16: entry {i}: overflow"));
-                return None;
-            };
+            // Down, not up: SC-23a advances a burst to the next sample, so rounding up here as well would skip the sample the Spec named.
+            let rounded = product / clock.root_ticks_per_tick().den() as i128;
             let Some(instant) = (t0 as i128).checked_add(rounded).filter(|v| *v >= i64::MIN as i128 && *v <= i64::MAX as i128).map(|v| v as i64) else {
                 self.fail(Stage::Arm, format!("KC-16: entry {i}: overflow"));
                 return None;

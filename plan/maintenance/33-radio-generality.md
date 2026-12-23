@@ -1,5 +1,7 @@
 # 33 — Radio Model と UHD Module の汎用性の点検
 
+**再照合（2026-12-24）**：今の spec と Kernel での当てはめと，N3xx・X4xx の性能を引き出せるかは [33-recheck-2026-12-24.md](33-recheck-2026-12-24.md)．
+
 Status: 当てはめと Sol のレビューまで済み．判断1〜4は決定（owner 2026-10-25）．判断1（`untimed`）は 2026-12-05 に owner が取り下げた：note 47 で radio の key がすべて `cold` になり，狭める相手がない．判断4 は Phase 10 の段 A へ．判断2の設計メモは [37-untimed-devices.md](37-untimed-devices.md)（step 0 済み，2026-12-20）．判断3 は取り消し（2026-12-20．下の判断3）．Sol は3回：FAIL（major 6，minor 1）→ FAIL（S1〜S7 は解消，major 1）→ PASS．判断1の書き直しに FAIL（major 5，minor 1）→ PASS（[記録](33-sol-review.md)）（owner 2026-10-24 の依頼，2026-10-25 開始）．事実：[HackRF](33-facts-hackrf.md)，[bladeRF](33-facts-bladerf.md)，[N3xx と X4xx の差分](33-facts-n3xx.md)（いずれも sonnet-researcher，2026-10-25．取得の道具が行番号を落としたので関数名と引用で示す）．handoff §2 の順番で Phase 8 の後・凍結前に置いた点検の設計メモ．紙の作業は Phase 8 段階 2 の合間に先にしてよい（同依頼）．
 
 ## 1. 目的と範囲
@@ -97,7 +99,7 @@ Status: 当てはめと Sol のレビューまで済み．判断1〜4は決定�
 | G15 | 合う／語彙 | N1 は retune ごとに位相がランダム（`random`），B は資料なし（確かめるまで `random`），H も資料なし．LO の共有は design 33 の `lo_group`（形だけ決めて未実装）．N2・X4 の LO の export／import も同じ形 |
 | G16 | 合う | どの装置も資料に値がない．RM-23 の値を bench で測る |
 | G17 | 合う | 繰り返しはどれも host から．N1・N2・X4 の Replay は 8c |
-| G18 | 語彙 | 今の枠にない安全の設定：antenna port の給電（H は 3.3 V・50 mA，B は方向ごと），amp の on/off，N321 の LO 出力，H Pro の trigger 出力．`RfEnvelope` に optional の欄を足す（schema の再生成．凍結後も追加で足せる） |
+| G18 | 語彙 | 今の枠にない安全の設定：antenna port の給電（H は 3.3 V・50 mA，B は方向ごと），amp の on/off，N321 の LO 出力，H Pro の trigger 出力．`RfEnvelope` に optional の欄を足す（schema の再生成．**訂正 2026-12-24**：OV-12 により凍結後は欄を足せない．別の section か v2 になる：[再照合](33-recheck-2026-12-24.md) F2） |
 | G19 | 語彙 | RM-28 の selector は X3xx の形だけ．機種ごとに layout の文法と profile を足す（H：型番と board id，B：xA4/xA9 と FPGA の版，N1・N2：MCR と image，N321 の LO 分配 board） |
 | G20 | 合う | 値はほとんど資料になく bench で測る．timed command のない装置では lead と queue は 0 で，RM-6 の `min_command_lead: None` になる |
 | G21 | 合う | どれも呼び出しの戻り値か poll で分かる（H：`hackrf_is_streaming`，B：`BLADERF_ERR_NODEV`，N1・N2：MPM の claim の失効）．`DEVICE_LOST` で表せる |

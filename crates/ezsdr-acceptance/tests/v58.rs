@@ -1042,6 +1042,46 @@ fn kg_07_a_burst_at_t0_plus_n_samples_is_exact() {
 }
 
 #[test]
+fn kc_16_a_scheduled_burst_plays_at_the_sample_its_spec_names_at_3_msps() {
+    // 1000/3 root ticks a sample: the instant of sample 10 000 is no whole tick (SB-16, SC-23a).
+    let temp = rig::TempDir::new("kc16-3msps");
+    let (bytes, waveform) = experiments::waveform_of(&ramp(3_000));
+    let spec = experiments::link("a", "b", 3.0e6, &waveform, 10_000, 20_000);
+    let profile = rig::link_profile("ideal", "a", "b", false, &temp.0, coupling("a", "b", 0.0, 1_000, None, 0));
+    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    let t0 = run.start_instant().unwrap().ticks_in(run.start_instant().unwrap().domain()).unwrap();
+    let clock = root(&run);
+    let manifest = finish_at(run, clock, T0 + 25_000_000);
+    let bursts: Vec<ezsdr_kernel::stream::BurstRecord> = serde_json::from_value(section(&manifest, "dev_tx", "ezsdr.radio.mock.bursts").clone()).unwrap();
+    let target = bursts[0].target;
+    let tx = manifest.clocks.sample_clocks.iter().find(|record| record.domain == target.domain()).unwrap();
+    assert_eq!((tx.root_ticks_per_tick.num(), tx.root_ticks_per_tick.den()), (1_000, 3));
+    let after_t0 = (tx.origin.ticks_in(tx.origin.domain()).unwrap() - t0) * 3 + target.ticks_in(target.domain()).unwrap() * 1_000;
+    assert_eq!(after_t0, 10_000 * 1_000, "in thirds of a root tick after T0");
+    assert_eq!(bursts[0].requested_target.map(|at| at.ticks_in(clock).unwrap()), Some(t0 + 3_333_333), "the instant it was booked at, rounded down");
+    let capture = rig::read_capture(artifact(&manifest, "rec", 0), 1).remove(0);
+    assert_eq!(capture.iter().position(|sample| *sample != (0.0, 0.0)), Some(10_003), "1 us of delay is three samples");
+}
+
+#[test]
+fn kc_16_a_scheduled_stop_cuts_at_the_sample_its_spec_names_at_3_msps() {
+    // The first sample not received is the one the Spec names: rounding the instant up gave one sample more. A whole Run's Stop and a receiver's alike.
+    for target in [json!(null), json!({ "kind": "resource", "resource": "b", "path": "" })] {
+        for stop in [19_999, 20_000, 20_480] {
+            let temp = rig::TempDir::new("kc16-stop");
+            let (bytes, waveform) = experiments::waveform_of(&ramp(3_000));
+            let mut spec = experiments::link("a", "b", 3.0e6, &waveform, 10_000, 100_000);
+            spec["schedule"].as_array_mut().unwrap().push(json!({ "at": { "clock": "b", "offset_ticks": stop }, "action": { "kind": "stop", "target": target } }));
+            let profile = rig::link_profile("ideal", "a", "b", false, &temp.0, coupling("a", "b", 0.0, 1_000, None, 0));
+            let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+            let clock = root(&run);
+            let manifest = finish_at(run, clock, T0 + 60_000_000);
+            assert_eq!(rig::read_capture(artifact(&manifest, "rec", 0), 1).remove(0).len(), stop, "stop of {target}");
+        }
+    }
+}
+
+#[test]
 fn v58_08_without_a_channel_the_same_spec_hears_nothing() {
     let temp = rig::TempDir::new("v58-08-none");
     let (manifest, capture) = link_run(&temp, "a", "b", "ideal", false, json!({}), &ramp(3_000));

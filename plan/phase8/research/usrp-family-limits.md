@@ -4,6 +4,8 @@ Sonnet researcher, 2026-10-16, read-only, at the owner's request ("現状のv4�
 
 RESULT: v4 today is an X300/X310-only design, and the Phase 8 (c) direction as written keeps that restriction. (c) removes the one-setting-per-direction and one-stream-per-direction limits. It does not touch the master clock, the rate grid, the gain model, the timed-update class, the selector's source names or the throughput model. Each of those is an X3xx constant today.
 
+**Corrections (2026-12-24, read in the v4.10.0.0 source; they override the tables below):** (1) X410, and X420 up to 500 MHz: a timed tune does not fail, it is carried out in part — the NCO changes at once, the rest at the command time, without a warning (1c, 1d). (2) X420 above 500 MHz: the LO is timed, the data-path and IQ-swap calls are immediate. (3) X440 has 8 channels on `X4_200` and `CG_400` too (1e). Details: [33-recheck-2026-12-24.md](../../maintenance/33-recheck-2026-12-24.md).
+
 ## Method and caveats
 
 - Primary source is UHD tag v4.10.0.0. `WebFetch` strips line gutters, so I have no `#Lx-Ly` anchors. Each UHD fact cites a file path under `https://github.com/EttusResearch/uhd/blob/v4.10.0.0/`, and doc anchors are named where I have them.

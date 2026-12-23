@@ -1,6 +1,11 @@
 # Facts: USRP N310, N320/N321 and X4xx delta, against checklist G1–G22 (G5 skipped)
 
 - **Date:** 2026-10-25.
+- **Corrections (2026-12-24, read in the v4.10.0.0 source; they override the text below):**
+  - Part 1 G4: on Magnesium only the AD9371 part of a tune or gain change is immediate; the DSA, the switches and the DDC act at the command time. UHD gives no warning of the split.
+  - G4, G20: `ddc.yml` says `fifo_depth: 64`, not 32 (whether it is the same FIFO is unchecked).
+  - G14: MPM also reads `third_addr` and `fourth_addr`. The frame size UHD picks by itself stops at 8016 bytes. Ethernet on the QSFP+ port is the XQ image only.
+  - Part 3 G8: HBX `lo_locked` is per direction.
 - **UHD tag read:** `v4.10.0.0`. Files are at `https://raw.githubusercontent.com/EttusResearch/uhd/v4.10.0.0/<path>`, so "path" below means that prefix plus the path.
 - **No line numbers:** WebFetch returns a summary written by a small model, not raw text. Evidence is therefore given as file, function and short quoted fragments. Some quotes are fragments the fetcher returned.
 - **Secondary sources:** Ettus KB pages returned 403. A few figures come from search-result snippets and are marked INFERRED.

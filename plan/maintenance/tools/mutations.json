@@ -64211,5 +64211,15 @@
    "old": "now = Fraction(int(self._session.now[\"ticks\"]))",
    "new": "now = Fraction(int(self._session._now[\"ticks\"]))",
    "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+  },
+  {
+   "id": "SB16-1",
+   "name": "SB-16: a SpecTime rounds up to a whole root tick, so SC-23a's advance skips the sample the Spec named",
+   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+   "old": "let rounded = product / clock.root_ticks_per_tick().den() as i128;",
+   "new": "let rounded = (product + clock.root_ticks_per_tick().den() as i128 - 1) / clock.root_ticks_per_tick().den() as i128;",
+   "crate": "ezsdr-kernel",
+   "test_bin": "coordinator",
+   "filter": "kc_16_a_spec_time_names_its_sample_when_the_ratio_is_no_whole_number"
   }
 ]
