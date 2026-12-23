@@ -17,7 +17,7 @@
   - **8c-3 Q10**（`144548bc`：切り離された送信 owner が残した Replay の `end` 行と記録を `Provider::stop` の sweep が一度だけ書く．owner 12-15．実機で確認済み 12-17）．
   - それより前（#153，#154，#150，#152 の索引の半分，note 55 段 A・B，#144〜#149，8c-2c，運用ルールの変更）は各記録と [plan/phase8/00-overview.md](plan/phase8/00-overview.md)・`git log` を見る．
 - **実装規模**：13 crate（`crates/`），schema（`schemas/`），Python package（`python/ezsdr`）．
-- **open issue（2026-12-22）**：
+- **open issue（2026-12-24）**：
   - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
   - **#133**：`raw=True`（需要が出たら）．
   - **#164**：validate・prepare の拒否の理由が Debug の形で Python に届く（凍結前に直す）．
@@ -27,21 +27,19 @@
 
 0. **8c は受理**（Gate X，owner 2026-12-17．状態と段の記録は [01-replay.md](plan/phase8c/01-replay.md)，8c-3 の bench は [12-14](bench/2026-12-14-8c3/README.md)・[12-15](bench/2026-12-15-8c3/README.md)・[12-17](bench/2026-12-17-8c3/README.md)，生の log は `Ez-SDRv4-bench-raw` の release．最後の段 #162 は `11277318`）．
    - 8c で測らず他の段に回したもの（01-replay.md §7.2）：二台の束の Replay の再生と揃い，1 GbE の U と二台への同時 upload は 8b の二台時刻差の bench；B10 の marker のずれは 12-18 に測り直し済み；RECLAIM_WAIT，poll の負荷，submit の遅れ，gain の設定時間は道具を足すとき．KL-60 と KL-1 は続く．
-1. **受信側の Replay（RX-5 まで着地．段はすべて終わり）**：設計は [02-rx-replay.md](plan/phase8c/02-rx-replay.md)（決定は末尾の表，段の表は §14.1）．形：binding の `rx_replay`（送信は `tx_replay`），`start_rx` の `radio.rx.samples` で区切った segment を DRAM に録り，録り終えてから読み出して普通の block で届ける．T0 からは録らない，Run の終わりには読み出さない（`radio.RX_UNREAD`）．Kernel は変えない．
-   - **着地**：RX-1 の頭（`d2fe8b1e`），RX-1（`a794469e`，記録 `plan/phase8c/reviews/rx1-*`），RX-0 の bench（2026-12-21，[結果](plan/phase8c/reviews/rx0-bench-2026-12-21.md)），**RX-2**（`50f30b0c`，2026-12-22：Radio Model と MockRadio の受信 Replay．記録 `plan/phase8c/reviews/rx2-*`，KL-64），**RX-3**（2026-12-22：native の層と FakeDevice，arm の掃除．記録 `plan/phase8c/reviews/rx3-*`），**RX-4**（2026-12-23：UHD Module の受信 owner，X300 で確認．記録 `plan/phase8c/reviews/rx4-*`，[bench](plan/phase8c/reviews/rx4-bench-2026-12-23.md)），**RX-5**（2026-12-24：Python の `Rx.start(samples=…)`，`connected.envelopes`，feed の長さ，既定の timeout，例 `replay_capture.py`．記録 `plan/phase8c/reviews/rx5-*`，[bench](plan/phase8c/reviews/rx5-bench-2026-12-23.md)）．
-   - **今の状態**：MockRadio と UHD Module（X300 の 10 GbE で確認）で，Python，Spec の schedule，raw protocol から使える．
-   - **残り**：1 GbE の値（INFERRED）と二台の確認（8b の bench と一緒に）．02-rx-replay.md の「RX-5 の着地」．probe の道具は `work/8c`（`e4b6942d`，push しない）．
+1. **受信側の Replay は着地**（RX-1〜RX-5，最後は `74546774`，2026-12-24）：binding の `rx_replay: true` で，区切った長さを装置の DRAM に録り，録り終えてから届ける．Python（`Rx.start(samples=…)`，例 `replay_capture.py`），Spec の schedule，raw protocol から使える．MockRadio と X300 の 10 GbE（200 MS/s × 2 ch）で確認．設計と段ごとの記録は [02-rx-replay.md](plan/phase8c/02-rx-replay.md)（変えた点は「RX-N の着地」），review と bench は `plan/phase8c/reviews/rx*`，限界は KL-64・KL-60．
+   - **残り**：1 GbE の値（INFERRED）と二台の確認（8b の bench と一緒に）．RX-5 の最後の直し（timeout の計算，profile の拒否，binding の検査の入口）は試験だけで，実機では流していない．probe の道具は `work/8c`（`e4b6942d`，push しない）．
 2. **シミュレーションの不完全性と利用者のモデル（S2 まで着地）**：設計は [36-sim-impairments.md](plan/maintenance/36-sim-impairments.md)（決定は末尾の表，段の表は §18）．owner の動機：実機を測り，その特性で模擬して試し，同じ script で実機へ．
    - **着地**：S1a（`sim.radios`，送受の段），S1b（帯域の重なりの門，回転，`frequency_shift_hz`，例 `cfo_estimate.py`〈X310 で誤差 9〜129 Hz〉），U（利用者の Rust の段，`--list-stages`），C（radio ごとの RF 前段 `frontend`，例 `lab.iq_mixer`，KL-63），**S2**（`1dc9a1c7`，2026-12-22：帯域制限の補間，CH-15，Manifest の `ezsdr.radio.mock.windows`，KL-17・19）．記録は `plan/maintenance/reviews/{s1a,s1b,u,c,s2}-*`．
    - 凍結の前に要る段（S1a〜S2）は終わった．残りは S3 → M1 → M2 → S4 で，凍結の前後どちらでもよい．
    - 別の小さな段の候補：**補間を速くする**（係数の表と回転の漸化式．今は 1 点 約 0.15 µs，最悪で模擬 1 秒に約 16 分〈推定〉．回転の漸化式は受信の bit が変わるので owner に聞く）．
-3. **次の段の候補**：Radio Model と UHD Module の汎用性の点検（下の 4 の順では次），補間を速くする段，#164 と #165（凍結の前に直す），plan 36 の S3．
+3. **次の段は Radio Model と UHD Module の汎用性の点検の残り**（owner の「始めて」待ち．中身は下の 4）．ほかの候補：補間を速くする段，#164 と #165（凍結の前に直す），plan 36 の S3．
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - RX-3 の実装は Sonnet 5.6（`sonnet`）で行った．試験は review なしでは通せない：作業指示に「番号は全部違う値に」「飛ばさず assert」「試験の時計を止める」を書く．brief で変える所と試験が決まる段は DeepSeek（RX-5：約 50 分，Blocking 0，review の Major は timeout と拒否の端の場合と試験）．
-   - 揺れる試験（この段では直していない．負荷のときまれに落ちる）：`q10d_07_two_devices_each_stream_closes_once`（負荷つき 200 回に 1 回），`kc_36_a_disconnect_signal_does_nothing_for_a_detached_lease_or_an_ended_run`（全体の試験で 1 回，200 回の繰り返しでは 0）．sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちる：流す前に負荷を見る．
+   - 揺れる試験（この段では直していない．負荷のときまれに落ちる）：`q10d_07_two_devices_each_stream_closes_once`（負荷つき 200 回に 1 回），`kc_36_a_disconnect_signal_does_nothing_for_a_detached_lease_or_an_ended_run`（全体の試験で 1 回，200 回の繰り返しでは 0），`ezsdr-radio` の `staging::tests::w1_receipts_and_late_moves_read_log_n_nodes`（RX-5 で 1 回，5 回の繰り返しでは 0）．sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちる：流す前に負荷を見る．
    - 走っている作業はない（lane，worktree，cron とも片付けた）．
 4. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
-   - 受信側の Replay（済み．上の 1）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：HackRF 時刻なし模型の設計メモ〈済み：[37](plan/maintenance/37-untimed-devices.md)，凍結前の段 K も着地〉，X4xx/N3xx ソース調査，移管された BP4b 混在構成・BP4c XG）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
+   - 受信側の Replay（済み．上の 1）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：紙の調査は済み：HackRF・bladeRF・N3xx/X4xx の事実と当てはめ〈2026-10-25〉，時刻なし模型〈[37](plan/maintenance/37-untimed-devices.md)，段 K も着地〉．残り：(a) 10-25 の当てはめ〈§5〉が，その後に変わった spec 07・18 と Kernel でも成り立つかの照合〈案〉，(b) 移管された BP4b 混在構成〈LF 系の盤がない〉と BP4c XG〈FPGA image の書き換えが要る〉を実機で測るか外すか〈owner〉）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 5. **持ち越し負債・bench 前提**：
    - 過去の持ち越し参照：[1b4a-fix-reports](plan/phase8/reviews/1b4a-fix-reports.md) §9，[1b4e2-opus](plan/phase8/reviews/1b4e2-opus.md) §1（4d-3 の `plan` e2e Manifest 残りは 52 §2d #6 で捨てる判断済み）．
    - 残る bench 前提：8b の 2 台時刻差 RF 配線（1 信号を分配して両 RX へ，減衰器付き），8c の FPGA image ブロック確認（`uhd_usrp_probe`），BP4b（混在構成）と BP4c（XG）は汎用性の点検へ移管済み（owner 2026-12-05）．

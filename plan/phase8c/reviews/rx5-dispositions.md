@@ -31,4 +31,5 @@
 
 ## Neon の二度目の再確認（PASS）と全 mutation
 
-- 全 mutation（review の直しの前の版）は 6 807/6 810．`G09` のほかに `N106-35` と `N122-26` が生き残った：RX-5 で UHD の binding の検査の入口が二つ（`check_binding`，`description`）になり，片方の誤りをもう片方が隠した．製品の動きは正しい．入口を `check_binding` 一つに戻した．
+- 全 mutation（review の直しの前の版）は 6 807/6 810．`G09` のほかに `N106-35` と `N122-26` が生き残った：RX-5 で UHD の binding の検査の入口が二つ（`check_binding`，`description`）になり，片方の誤りをもう片方が隠した．製品の動きは正しい．入口を `check_binding` 一つに戻した（関係する 53 行は全部合格．この変更は再確認の後なので review は受けていない）．
+- KL-64 と KL-60 の変更：owner が承認（2026-12-23）．
