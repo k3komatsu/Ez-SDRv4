@@ -55,6 +55,7 @@
 | テストのない条件（B） | [計画32](plan/maintenance/32-test-line-sweep.md) の実機必須 4 件（A1/A2 は完了，C 82 件は `none named` のまま） | 次の実機機会 |
 | Provider の id 名乗り重複 | 拒否時の id 付与が MockRadio・UHD に約 15 か所ずつ | 3 つ目の radio Provider 実装時（52 §2d #8） |
 | 規則ごとの確認への記録 | TM-21 budget/block period 比較未実装；TM-16c paced Authority 未固定；SC-29 SOB なし/あり time jump 未固定；Authority panic 扱い；RM-8 `number()` の 2^53 超整数（#124 Terra）；`RunStateMachine` の HostClock 呼び出し箇所（KC-24a）；KC-24 手順 10/12 文言差 | 凍結前の全規則確認（§4） |
+| 時刻指定 retune の点検で出た別件（[38](plan/maintenance/38-timed-retune.md)，着地 `b513c340`） | (1) Spec の予定の値が丸められたことが Kernel の記録に残らない（SB-46，owner に聞く）；(2) `rx.stop()` は予約済みの区間を取り消さないが，EA-16 と docstring は「止まったまま」と書く；(3) Spec の予定の `start_rx` が host の radio でいつも断られることが KL-35 にない．(2)(3) はソースを読んだ結果で，再現していない | 凍結前の見直し（§4） |
 | server の小さな文言 | `Ran.path` doc/schema に「書けなかったときは無い」を追記可（第 6 監査） | 任意 |
 | 後の phase へ | Session replay・artifact store（frontend）；Phase 2 test ceilings（[implementation-notes.md](plan/phase2/implementation-notes.md)）；#130 装置ごとの RM-32 | Phase 11+ |
 | GitHub Pages | https://k3komatsu.github.io/Ez-SDRv4/ の更新は owner 依頼時のみ（[AGENTS.md](AGENTS.md) §1） | owner |
