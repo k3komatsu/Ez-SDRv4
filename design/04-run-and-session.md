@@ -291,6 +291,7 @@ RunError         StructuralMutationForbidden | RunNotRunning | LeaseTtlRequired 
   ├── plan           { summary, placement as bound }
   ├── prepare        { reports: { <fragment>: PrepareReport } }   filed under the fragment invoked; plan order is `plan`'s
   ├── admission      { matched, needs, rejected, violations, coercions_preview, warnings }
+  ├── schedule       [{ entry, coercions, warnings }]   the schedule entries admission coerced, by index; absent when none (SB-46)
   ├── modules        [{ id, version, impl_hash, profile }] and the Vocabulary versions in use
   ├── components     Map<Ident, impl_hash>
   ├── inputs         [ArtifactRef]        artifacts the Run consumed, by reference
@@ -537,3 +538,4 @@ Subsampling and any export of counters (Sink Modules). Authentication beyond the
 | 2026-12-16 | the Not-in-scope row | spec 08 SE-3's fault kinds are three since `cold_change_refused` was withdrawn (spec 08, 2026-11-04) (pre-freeze rule sweep, specs 07–18); no change of behaviour | [plan 32](../plan/maintenance/32-test-line-sweep.md) |
 | 2026-12-20 | RS-19, RS-30 | plan 37 stage K2: the Test lines name the tests of a stream whose Provider replaced its clock (a restart or after a loss); no change of behaviour | [plan 37](../plan/maintenance/37-untimed-devices.md) |
 | 2026-12-24 | §4 types, RS-19, RS-49a | a Session's `SetParameter` may name a time; a scheduled update takes effect as its key's update class says | timed retune, K-0 ([38-timed-retune.md](../plan/maintenance/38-timed-retune.md), owner 2026-12-24) |
+| 2026-12-24 | RS-38 (envelope) | `schedule`: what admission coerced in the schedule, absent when nothing | #166, owner 2026-12-24 |

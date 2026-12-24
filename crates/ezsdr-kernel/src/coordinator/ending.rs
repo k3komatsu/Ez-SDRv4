@@ -149,6 +149,7 @@ impl RunHandle {
             plan,
             prepare,
             admission: self.admission.clone(),
+            schedule: self.schedule.clone(),
             modules,
             vocabularies,
             components,

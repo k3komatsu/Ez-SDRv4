@@ -222,6 +222,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         agenda: Vec::<(i64, usize, Action)>::new(),
         t0: None,
         admission: AdmissionResult::default(),
+        schedule: Vec::new(),
         reports: None,
         links_by_ref: assembly.links,
         attached_links: BTreeMap::new(),
@@ -895,11 +896,15 @@ impl RunHandle {
     fn admit_schedule(&mut self, batch: Vec<(usize, Inst, Ident, crate::event::PendingAction)>) -> Option<Vec<super::admission::AdmittedAction>> {
         let mut configuration = self.shared.configuration.lock().clone();
         let mut admitted = Vec::with_capacity(batch.len());
+        let mut coerced = Vec::new();
         for (index, _instance, _fragment, input) in batch {
             match super::admission::admit_with(&self.shared, input, super::state::Origin::Schedule, &[], &configuration, false, None) {
                 Ok(action) => {
                     if let Action::UpdateParameter { key, value, .. } = &action.action {
                         configuration.entry(action.fragment.clone()).or_default().insert(key.clone(), value.clone());
+                    }
+                    if !action.coercions.is_empty() || !action.warnings.is_empty() {
+                        coerced.push(crate::manifest::ScheduledCoercions { entry: index as u32, coercions: action.coercions.clone(), warnings: action.warnings.clone() });
                     }
                     admitted.push(action);
                 }
@@ -909,6 +914,8 @@ impl RunHandle {
                 }
             }
         }
+        coerced.sort_by_key(|record| record.entry);
+        self.schedule = coerced;
         // KC-17, KC-24: the batch takes its ids together, once every entry is admitted; an end before its dispatch leaves them to RS-6 step 1.
         *self.shared.start_batch.lock() = self.shared.take_action_ids(admitted.len());
         Some(admitted)

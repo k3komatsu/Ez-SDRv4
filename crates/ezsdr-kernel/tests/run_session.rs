@@ -1110,6 +1110,7 @@ fn manifest_fixture(reason: Termination) -> Manifest {
         plan: None,
         prepare: PrepareSection::default(),
         admission: Default::default(),
+        schedule: Vec::new(),
         modules: Vec::new(),
         vocabularies: BTreeMap::new(),
         components: BTreeMap::new(),

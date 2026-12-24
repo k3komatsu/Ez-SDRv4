@@ -64261,5 +64261,15 @@
    "crate": "ezsdr-acceptance",
    "test_bin": "sim_stages",
    "filter": "mr_44_a_stage_make_that_panics_at_prepare_fails_the_prepare"
+  },
+  {
+   "id": "I166-1",
+   "name": "#166 (SB-46): a scheduled value's coercion is in no Kernel record",
+   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+   "old": "        self.schedule = coerced;",
+   "new": "        drop(coerced);",
+   "crate": "ezsdr-kernel",
+   "test_bin": "coordinator",
+   "filter": "sb_46_a_scheduled_coercion_is_in_the_manifest"
   }
 ]

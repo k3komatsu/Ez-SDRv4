@@ -13,7 +13,7 @@ use crate::module_api::{ExecutionClass, Fidelity, ModuleRef, ProfileRef, Version
 use crate::plan::{ExecutionPlan, PrepareReport};
 use crate::policy::Policy;
 use crate::run::{CleanupFailure, LeaseRecord, Termination, TransitionRecord};
-use crate::spec::{ExperimentSpec, Ident, Namespace};
+use crate::spec::{Coercion, ExperimentSpec, Ident, Namespace, Warning};
 use crate::stream::ContinuityMap;
 use crate::time::{ClockDomain, ClockRelation, SampleClockRecord, TimePoint};
 
@@ -295,6 +295,10 @@ pub struct Manifest {
     /// What `validate()` matched, rejected and refused (SB-38).
     #[serde(default)]
     pub admission: AdmissionResult,
+    /// The schedule entries admission coerced or warned about, by index; absent when there is
+    /// none (SB-46, KC-45).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedule: Vec<ScheduledCoercions>,
     /// The Modules and Vocabulary versions in use (RS-38).
     #[serde(default)]
     pub modules: Vec<ModuleEntry>,
@@ -341,6 +345,24 @@ pub struct Manifest {
     /// RS-46 as written would otherwise compute a different digest (RS-46, OV-17).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hash: Option<ContentHash>,
+}
+
+/// What admission changed in one entry of the Spec's schedule: the Spec keeps the value as
+/// asked, this names the one admitted for the Provider. An entry the Run's end discarded
+/// before its delivery is here too (`termination.undelivered`).
+///
+/// Rule: SB-46, KC-45.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledCoercions {
+    /// The entry's index in `spec.body.schedule`.
+    pub entry: u32,
+    /// What was asked and what is applied (SB-44).
+    #[serde(default)]
+    pub coercions: Vec<Coercion>,
+    /// The warnings the coercion policy gave (SB-46).
+    #[serde(default)]
+    pub warnings: Vec<Warning>,
 }
 
 /// The Manifest's `generated_waveforms`: how many generated bursts the Run admitted, which waveforms

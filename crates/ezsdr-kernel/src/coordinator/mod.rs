@@ -569,6 +569,8 @@ pub struct RunHandle {
     agenda: Vec<(i64, usize, crate::event::Action)>,
     t0: Option<TimePoint>,
     admission: crate::binding::AdmissionResult,
+    /// SB-46: what the admission of the schedule coerced, for the Manifest.
+    schedule: Vec<crate::manifest::ScheduledCoercions>,
     reports: Option<BTreeMap<Ident, PrepareReport>>,
     links_by_ref: BTreeMap<ModuleRef, Box<dyn Link>>,
     attached_links: BTreeMap<Ident, Vec<crate::module_api::AttachedPort>>,

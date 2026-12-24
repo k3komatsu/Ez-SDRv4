@@ -1796,6 +1796,47 @@ fn rs_17_a_kind_only_coercion_is_recorded() {
 }
 
 #[test]
+fn sb_46_a_scheduled_coercion_is_in_the_manifest() {
+    // #166: the Spec keeps what was asked, so without this record nothing in the Kernel's documents says another value was applied.
+    let radio = serde_json::to_value(support::target("radio")).unwrap();
+    let entry = |ticks: i64, value: f64| serde_json::json!({ "at": { "clock": "radio", "offset_ticks": ticks }, "action": { "kind": "update_parameter", "target": radio, "key": "test.grid", "value": value } });
+    let manifest_of = |policy: &str, schedule: serde_json::Value| {
+        let mut spec = spec_one();
+        spec["policies"] = serde_json::json!({ "coercion": { "test.grid": policy } });
+        spec["schedule"] = schedule;
+        let probe = Probe::new();
+        let mut assembly = rig(Pacing::FreeRunning).assembly;
+        assembly.registry = run_registry_classed();
+        assembly.checks = run_checks(true);
+        let mut profile = profile_one();
+        profile["environment"] = serde_json::json!({ "test.limits": { "max_grid": 100 } });
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2).with_grid(20.0), &probe).declaring("radio/rx", 1, 1)));
+        let run = start_spec_run(&spec, &profile, assembly).unwrap();
+        (run.finish_checked(), probe.lines())
+    };
+    // Entries 0 and 2 are off the grid, 0 at the later instant; 1 is on it.
+    let schedule = serde_json::json!([entry(30, 39.0), entry(10, 40.0), entry(20, 19.5)]);
+    for (policy, warned) in [("warn", 1), ("accept", 0)] {
+        let (manifest, lines) = manifest_of(policy, schedule.clone());
+        assert!(!matches!(manifest.termination.reason, Termination::Failed { .. }), "{:?}", manifest.termination.reason);
+        assert!(lines.iter().any(|line| line == "p:update:test.grid=20.0"), "the Provider was sent the grid value: {lines:?}");
+        let recorded: Vec<_> =
+            manifest.schedule.iter().map(|record| (record.entry, record.coercions[0].key.as_str(), record.coercions[0].requested.clone(), record.coercions[0].applied.clone())).collect();
+        let num = |x: f64| Value::num(x).unwrap();
+        assert_eq!(recorded, [(0, "test.grid", num(39.0), num(40.0)), (2, "test.grid", num(19.5), num(20.0))], "{policy}: by entry, the one on the grid left out");
+        assert!(manifest.schedule.iter().all(|record| record.coercions.len() == 1 && record.warnings.len() == warned), "{policy}: {:?}", manifest.schedule);
+        let document = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(serde_json::from_value::<ezsdr_kernel::manifest::Manifest>(document).unwrap(), manifest);
+    }
+    let (manifest, _) = manifest_of("warn", serde_json::json!([entry(10, 40.0)]));
+    assert!(serde_json::to_value(&manifest).unwrap().get("schedule").is_none(), "nothing coerced, no field: the document is what it was");
+    // A batch refused as a whole applied nothing: the first entry's coercion is not recorded.
+    let (manifest, _) = manifest_of("warn", serde_json::json!([entry(10, 19.5), entry(20, 120.0)]));
+    assert!(failure(&manifest).starts_with("KC-17: entry 1: "), "{}", failure(&manifest));
+    assert!(manifest.schedule.is_empty(), "{:?}", manifest.schedule);
+}
+
+#[test]
 fn rs_17_a_scheduled_rate_change_under_reject_is_refused() {
     let mut spec = spec_one();
     let radio = serde_json::to_value(support::target("radio")).unwrap();

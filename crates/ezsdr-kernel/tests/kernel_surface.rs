@@ -434,7 +434,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 119 of 299: Phase 10 stage D2 added `time::SampleClockOwner` (TM-13a), NEW:.
     // 128 of 311: Phase 10 stage E added `module_api::WaveformKeeper`, `module_api::KeptWaveform` and the four `coordinator::GENERATED_KEEP_*` bounds (RS-44d), NEW:, and `module_api::GeneratedWaveform`, `coordinator::GENERATED_IN_FLIGHT_BYTES` and `coordinator::GeneratedLimits` (RS-44b), NEW:; `event::WaveformRef`, `spec::GeneratedWaveforms` and `manifest::GeneratedWaveformsSection` are Action set, ExperimentSpec envelope and Manifest envelope.
     // 129 of 312: plan 37 stage K added `time::ClockEstimate` (TM-13d), NEW:.
-    assert_eq!((new.len(), total), (129, 312), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 129 of 313: #166 added `manifest::ScheduledCoercions` (Manifest envelope).
+    assert_eq!((new.len(), total), (129, 313), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

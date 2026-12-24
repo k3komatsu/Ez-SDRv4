@@ -282,6 +282,7 @@ manifest::RunKind = NEW: RS-12 distinguishes a Session's implicit Spec from a Sp
 manifest::SpecSection = Manifest envelope
 manifest::BindingSection = Manifest envelope
 manifest::PrepareSection = Manifest envelope
+manifest::ScheduledCoercions = Manifest envelope
 manifest::ClocksSection = Manifest envelope
 manifest::EventsSection = Manifest envelope
 manifest::TerminationSection = Manifest envelope

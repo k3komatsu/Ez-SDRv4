@@ -2420,6 +2420,38 @@
       ],
       "description": "The one scalar type: a `Value`'s scalar, a constraint's and a capability's value,\nand a `DataContract` attribute (SB-4, SB-5, SC-2).\n\nCarries no tag (OV-13's carve-out): a scalar is the value an author wrote, not a\ntwo-field object wrapping it.\n\nRule: SB-4, SB-6, SC-2."
     },
+    "ScheduledCoercions": {
+      "additionalProperties": false,
+      "description": "What admission changed in one entry of the Spec's schedule: the Spec keeps the value as\nasked, this names the one admitted for the Provider. An entry the Run's end discarded\nbefore its delivery is here too (`termination.undelivered`).\n\nRule: SB-46, KC-45.",
+      "properties": {
+        "coercions": {
+          "default": [],
+          "description": "What was asked and what is applied (SB-44).",
+          "items": {
+            "$ref": "#/$defs/Coercion"
+          },
+          "type": "array"
+        },
+        "entry": {
+          "description": "The entry's index in `spec.body.schedule`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "default": [],
+          "description": "The warnings the coercion policy gave (SB-46).",
+          "items": {
+            "$ref": "#/$defs/Warning"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entry"
+      ],
+      "type": "object"
+    },
     "Segment": {
       "additionalProperties": false,
       "description": "A contiguous run of valid samples on one channel (SC-30).",
@@ -3403,6 +3435,13 @@
     "run": {
       "$ref": "#/$defs/RunSection",
       "description": "Identity, class, fidelity and the transition sequence (RS-38)."
+    },
+    "schedule": {
+      "description": "The schedule entries admission coerced or warned about, by index; absent when there is\nnone (SB-46, KC-45).",
+      "items": {
+        "$ref": "#/$defs/ScheduledCoercions"
+      },
+      "type": "array"
     },
     "sections": {
       "default": [],
