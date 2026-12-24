@@ -1,0 +1,300 @@
+{
+  "verdict": "PASS",
+  "reasons": [],
+  "started": "2026-12-24T22:40:00+00:00",
+  "finished": "2026-12-24T23:11:24+00:00",
+  "renames": null,
+  "identity": {
+    "before": {
+      "head": "8beccdf42d455d002fbda8e4fe36349832d6cdf1",
+      "status": [],
+      "untracked": [],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "after": {
+      "head": "8beccdf42d455d002fbda8e4fe36349832d6cdf1",
+      "status": [],
+      "untracked": [],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "toolchain": {
+    "docker_image": "sha256:89806b0f473553d4e6df978041b934ca951ae6bb57f22395c31bf22fbb297b61",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "rustfmt": "rustfmt 1.11.0-stable (20ddd01716 2026-11-25)",
+    "python314": "Python 3.14.4",
+    "python39": "Python 3.9.25",
+    "remote": "sim02"
+  },
+  "steps": [
+    {
+      "name": "fmt",
+      "command": "python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- cargo fmt --all --check",
+      "exit": 0,
+      "seconds": 3.0,
+      "counts": {
+        "diffs": 0
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/fmt.log",
+      "ok": true
+    },
+    {
+      "name": "test",
+      "command": "python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- sh -c 'cargo test --workspace --doc && cargo nextest run --color never --workspace --no-fail-fast --status-level fail --final-status-level slow'",
+      "exit": 0,
+      "seconds": 209.3,
+      "counts": {
+        "passed": 6087,
+        "failed": 0,
+        "results": 15,
+        "failing": []
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/test.log",
+      "ok": true
+    },
+    {
+      "name": "clippy",
+      "command": "python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- cargo clippy --workspace --all-targets -- -D warnings",
+      "exit": 0,
+      "seconds": 0.8,
+      "counts": {
+        "errors": 0,
+        "warnings": 0,
+        "executables": 0
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/clippy.log",
+      "ok": true
+    },
+    {
+      "name": "rules",
+      "command": "python3 plan/maintenance/tools/rules.py --base 72edacfb47403867e55756d09302bf4a5ce91227",
+      "exit": 0,
+      "seconds": 4.9,
+      "counts": {
+        "problems": 0,
+        "base": "72edacfb47403867e55756d09302bf4a5ce91227"
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/rules.log",
+      "ok": true
+    },
+    {
+      "name": "rules-self-test",
+      "command": "python3 plan/maintenance/tools/rules.py --self-test",
+      "exit": 0,
+      "seconds": 0.0,
+      "counts": {
+        "ok": 1
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/rules-self-test.log",
+      "ok": true
+    },
+    {
+      "name": "uhd-clippy",
+      "command": "python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- cargo clippy -p ezsdr-radio-uhd --features uhd --all-targets -- -D warnings && python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- cargo clippy -p ezsdr-acceptance --features uhd --test hardware_reactor -- -D warnings",
+      "exit": 0,
+      "seconds": 1.7,
+      "counts": {
+        "errors": 0,
+        "warnings": 0,
+        "executables": 0
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/uhd-clippy.log",
+      "ok": true
+    },
+    {
+      "name": "uhd-test",
+      "command": "python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- cargo nextest run --color never -p ezsdr-radio-uhd --features uhd --lib --test uhd_api --no-fail-fast --status-level fail",
+      "exit": 0,
+      "seconds": 155.8,
+      "counts": {
+        "passed": 1733,
+        "failed": 0,
+        "results": 1,
+        "failing": []
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/uhd-test.log",
+      "ok": true
+    },
+    {
+      "name": "hw-build",
+      "command": "python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- cargo test -p ezsdr-radio-uhd --features uhd --test hardware --no-run && python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- cargo test -p ezsdr-acceptance --features uhd --test hardware_reactor --no-run",
+      "exit": 0,
+      "seconds": 1.9,
+      "counts": {
+        "errors": 0,
+        "warnings": 0,
+        "executables": 2
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/hw-build.log",
+      "ok": true
+    },
+    {
+      "name": "py314",
+      "command": "python3 plan/maintenance/tools/remote/rdev.py --host sim02 -- sh -c 'cargo build -p ezsdr-server -p ezsdr-acceptance --bin ezsdr-server --bin ezsdr-example-server && EZSDR_EXAMPLE_SERVER=/cargo-target/debug/ezsdr-example-server python3 -m unittest discover -s python/tests'",
+      "exit": 0,
+      "seconds": 49.5,
+      "counts": {
+        "ran": 307,
+        "result": "OK"
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/py314.log",
+      "ok": true
+    },
+    {
+      "name": "py39",
+      "command": "python3 plan/maintenance/tools/remote/rdev.py --host sim02 --image python:3.9-slim -- sh -c 'pip -q install --user numpy && EZSDR_SERVER=/cargo-target/debug/ezsdr-server EZSDR_EXAMPLE_SERVER=/cargo-target/debug/ezsdr-example-server PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s python/tests'",
+      "exit": 0,
+      "seconds": 52.5,
+      "counts": {
+        "ran": 307,
+        "result": "OK"
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/py39.log",
+      "ok": true
+    },
+    {
+      "name": "e2e",
+      "command": "REMOTE_SSH='ssh -o BatchMode=yes' python3 plan/maintenance/tools/remote/remote_mutate.py --e2e sim02:16,sim03:16",
+      "exit": 0,
+      "seconds": 78.3,
+      "counts": {
+        "cases": {
+          "1-assert-failure": true,
+          "2-stopped-clock": true,
+          "2-stopped-clock-bound": true,
+          "3-creation-limit": true,
+          "3b-creation-limit-spec": true,
+          "4-submit-limit": true,
+          "4b-agenda-limit": true,
+          "6-cleanup-limit": true,
+          "7-declared-end-cleanup-limit": true,
+          "8-join-at-finish": true,
+          "5-abort-without-marker": true,
+          "5-abort-without-marker-bound": true,
+          "T1-timing-always": true,
+          "T2-timing-once": true,
+          "T3-trials-plain-failure": true,
+          "T4-trials-all-skipped": true
+        },
+        "ok": 16,
+        "total": 16,
+        "self_test": "ok"
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/e2e.log",
+      "ok": true
+    },
+    {
+      "name": "mutation",
+      "command": "REMOTE_SSH='ssh -o BatchMode=yes' REMOTE_CPUS=2 python3 plan/maintenance/tools/remote/remote_mutate.py all sim02:16,sim03:16",
+      "exit": 1,
+      "seconds": 1324.2,
+      "counts": {
+        "passed": 6816,
+        "total": 6817
+      },
+      "log": "~/.cache/ezsdr-fixes/gates/i167/mutation.log",
+      "ok": true
+    }
+  ],
+  "mutation": {
+    "lists": {
+      "maintenance": {
+        "passed": 6432,
+        "total": 6432
+      },
+      "phase3": {
+        "passed": 65,
+        "total": 65
+      },
+      "phase4": {
+        "passed": 35,
+        "total": 35
+      },
+      "phase5": {
+        "passed": 25,
+        "total": 25
+      },
+      "phase6": {
+        "passed": 63,
+        "total": 63
+      },
+      "phase7": {
+        "passed": 196,
+        "total": 197
+      }
+    },
+    "not_killed": [
+      "phase7/G09"
+    ],
+    "known": [
+      "phase7/G09"
+    ],
+    "unexpected": [],
+    "baseline_failed": [],
+    "broken": {},
+    "missing": [],
+    "missing_ids": [],
+    "notes": [],
+    "remote_exit": 1,
+    "errors": [],
+    "killed_by_bound": [
+      "maintenance/A1-1",
+      "maintenance/A1-2",
+      "maintenance/E2A2A-10",
+      "maintenance/J317",
+      "maintenance/J318",
+      "maintenance/N51-2A-21",
+      "maintenance/N51A-14",
+      "maintenance/N51A-15",
+      "maintenance/N51B-08",
+      "maintenance/N51C-06",
+      "maintenance/N73S2-20",
+      "maintenance/N73S2-23",
+      "maintenance/N73S2-24b",
+      "maintenance/N73S2-25",
+      "maintenance/N73S2-27",
+      "maintenance/N73S2-36",
+      "maintenance/N73S2-62",
+      "maintenance/PC51",
+      "maintenance/S4B-49",
+      "phase7/G16",
+      "phase7/R15"
+    ],
+    "timing_reruns": {},
+    "real-clock (declared)": [
+      "maintenance/B1115-124",
+      "maintenance/B1115-125",
+      "maintenance/B1115-126",
+      "maintenance/B1115-127",
+      "maintenance/B1115-128",
+      "maintenance/B1115-129",
+      "maintenance/B1115-30",
+      "maintenance/B1115-31",
+      "maintenance/B1115-83",
+      "maintenance/J290",
+      "maintenance/J295",
+      "maintenance/J299",
+      "maintenance/J316",
+      "maintenance/N51-2A-14",
+      "maintenance/N51-2A-15",
+      "maintenance/N51-2A-17",
+      "maintenance/P1190",
+      "maintenance/P245",
+      "maintenance/P274",
+      "maintenance/P275",
+      "maintenance/P277",
+      "maintenance/P442",
+      "maintenance/P467",
+      "phase7/B23",
+      "phase7/B24",
+      "phase7/U42"
+    ],
+    "real-clock (undeclared)": [],
+    "hosts": "sim02:16,sim03:16",
+    "images": {
+      "sim02": "sha256:fe978a639fa8b8bd2d3095f95bc563a16ebf5993ca3dc11f5780a5241f61fa98",
+      "sim03": "sha256:45c6d10c4f622af233ff50f12f994f2cba00a7c63b9d06e49f7ee757da9aac63"
+    }
+  }
+}

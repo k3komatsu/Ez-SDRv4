@@ -627,9 +627,11 @@ class _Stream:
         return self._members(self._session.effective[self._radio])
 
     def stop(self) -> dict:
-        """Submits ``Stop`` for this stream: a receive stream stays stopped through every
-        parameter change until ``start()``, and a transmit stream sends again on its next
-        ``repeat()`` (RM-16, RM-21; EA-16)."""
+        """Submits ``Stop`` for this stream. On a receive stream it ends the segment that runs and
+        cancels none that is booked: segments queued with ``start(samples=...)`` and a
+        ``start(at=...)`` still to come begin all the same (KL-66). With nothing booked the stream
+        stays stopped, through every parameter change, until ``start()``. A transmit stream sends
+        again on its next ``repeat()`` (RM-16, RM-21; EA-16)."""
         # shortcut: a Stop does not shorten the receive Replay readout the client booked; it only makes a capture that will never fill wait longer.
         return self._session.stop(Target.resource(self._radio, f"{self._direction}/s{self._number}"))
 
@@ -681,8 +683,9 @@ class Rx(_Stream):
         refusal, which a streaming stream gives): nothing more is sent, and the values already accepted stay
         staged for the next start; there is no rollback. A receive stream ``stop()`` ended runs again from then,
         on a new SampleClock that begins the radio's start lead later; a start on a streaming stream (one whose segment
-        without ``samples`` runs or is booked) is ``Rejected``, and so are values for it. Calls act in
-        the order made (RM-12, RM-21; EA-16)."""
+        without ``samples`` runs or is booked) is ``Rejected``, and so are values for it, until a ``stop()`` at
+        or after that start's instant (KL-66). Calls act in the order of their instants, those of one instant
+        in the order made (RM-12, RM-21; EA-16)."""
         if samples is not None:
             samples = _samples(samples)
         if sample_rate is not None:
