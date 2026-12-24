@@ -21,6 +21,7 @@
   - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
   - **#133**：`raw=True`（需要が出たら）．
   - **#168**：`rx.start()` の返す記録をタグにして，予約した受信区間を 1 つ取り消す（凍結の後．owner 12-25）．
+  - **#169**：UHD からは操作できる未対応の USRP・盤を，範囲を先に読み出して「未確認」として使う（凍結の後．owner 12-25）．
 
 ## 2. 次にすること
 
@@ -76,7 +77,7 @@
 - [ ] MockRadio と FakeDevice の送信経路二重実装を `ezsdr-radio` へ統合するか判断（8c-3 bench 後）．
 - [x] 将来の設定エディタ（[34-future-config-editor.md](plan/maintenance/34-future-config-editor.md)）のために Kernel 型変更が不要であることを確認． → 済み：凍結前の Kernel 型変更は不要（[35](plan/maintenance/35-freeze-checks.md)）．
 - [ ] クリーン環境（個人 venv なし）での `README.md` クイックスタート＋全 `python/examples/` 実行確認．
-- [ ] **凍結前の見直し**（owner 2026-12-19．受信 Replay と汎用性の点検の後，凍結レビューの前）：簡単にできる・消せる仕様と機能，前提が崩れたかもしれない決定，凍結すると困る所を洗い出す．偏りを避けるため，レビュアーには orchestrator の要約（handoff，問いの文）を見せず一次の材料だけ（`design/01`〜`18`，Vision §65，code，各段の決定の表と退けた案の記録）．決定ごとに「選択肢に抜けがなかったか，前提は今も正しいか」も見る．4 領域（Kernel 01〜06＋§65／Radio と UHD 07・18／sim と Mock 08・09・11／data path・Executor・Python 10・14・16）× Fable・Astra ＋ Neon の横断 1 回．owner にはレビュアーの文をそのまま出し，orchestrator の見立ては別欄，見送る指摘も理由つきで一覧に残す．
+- [ ] **凍結前の見直し**（owner 2026-12-19．受信 Replay と汎用性の点検の後，凍結レビューの前）：簡単にできる・消せる仕様と機能，前提が崩れたかもしれない決定，凍結すると困る所を洗い出す．偏りを避けるため，レビュアーには orchestrator の要約（handoff，問いの文）を見せず一次の材料だけ（`design/01`〜`18`，Vision §65，code，各段の決定の表と退けた案の記録）．決定ごとに「選択肢に抜けがなかったか，前提は今も正しいか」も見る．4 領域（Kernel 01〜06＋§65／Radio と UHD 07・18／sim と Mock 08・09・11／data path・Executor・Python 10・14・16）× Fable・Astra ＋ Neon の横断 1 回．owner にはレビュアーの文をそのまま出し，orchestrator の見立ては別欄，見送る指摘も理由つきで一覧に残す．#168・#169 の形を Kernel が妨げないことも確かめる（owner 12-25）．
 
 ## 5. リポジトリと記録の索引
 
