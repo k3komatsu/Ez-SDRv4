@@ -531,7 +531,7 @@ fn check_numbered_configuration(
                             push_numbered_violation(violations, check, fragment, &key, asked, format!("{frequency} Hz is in no allowed band"));
                         }
                     }
-                    None => push_numbered_violation(violations, check, fragment, &key, asked, format!("radio.tx.c{number}.frequency_hz is not a number: {value:?}")),
+                    None => push_numbered_violation(violations, check, fragment, &key, asked, format!("radio.tx.c{number}.frequency_hz is not a number: {value}")),
                 }
             }
             if let Some(value) = values.get("gain_db") {
@@ -542,7 +542,7 @@ fn check_numbered_configuration(
                             push_numbered_violation(violations, check, fragment, &key, asked, format!("gain {gain} dB exceeds {maximum}"));
                         }
                     }
-                    None => push_numbered_violation(violations, check, fragment, &key, asked, format!("radio.tx.c{number}.gain_db is not a number: {value:?}")),
+                    None => push_numbered_violation(violations, check, fragment, &key, asked, format!("radio.tx.c{number}.gain_db is not a number: {value}")),
                 }
             }
             let enabled = match &envelope.tx_enabled {
@@ -552,7 +552,7 @@ fn check_numbered_configuration(
             };
             if !enabled {
                 let stream = values.get("stream").expect("a channel judged has a stream");
-                push_numbered_violation(violations, check, fragment, &channel_key(false, *number, "stream"), asked, format!("transmit channel c{number} is not enabled (its stream is {stream:?})"));
+                push_numbered_violation(violations, check, fragment, &channel_key(false, *number, "stream"), asked, format!("transmit channel c{number} is not enabled (its stream is {stream})"));
             }
         }
         check_channel_antenna(values, asked, envelope, fragment, check, (*is_rx, *number), violations);
@@ -575,7 +575,7 @@ fn check_channel_antenna(
     };
     let key = channel_key(is_rx, number, "antenna");
     let Some(antenna) = value.as_scalar().and_then(text) else {
-        push_numbered_violation(violations, check, fragment, &key, asked, format!("radio.{} antenna is not a string: {value:?}", if is_rx { "rx" } else { "tx" }));
+        push_numbered_violation(violations, check, fragment, &key, asked, format!("radio.{} antenna is not a string: {value}", if is_rx { "rx" } else { "tx" }));
         return;
     };
     if envelope.antenna_ports.as_ref().is_some_and(|ports| !ports.iter().any(|port| port == antenna)) {

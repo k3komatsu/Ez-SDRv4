@@ -127,7 +127,8 @@ fn mr_44_a_stage_make_that_panics_at_prepare_fails_the_prepare() {
     let Termination::Failed { stage, reason } = &manifest.termination.reason else { panic!("the Run did not fail: {:?}", manifest.termination.reason) };
     assert_eq!(*stage, ezsdr_kernel::run::Stage::Prepare, "{reason}");
     assert_eq!(reason, "KC-12: fragment radio: a Module panicked");
-    // Not asserted: a MockRadio whose prepare failed answers the cleanup's Stop with `MR-25: not prepared`, a cleanup failure older than U (any prepare refusal, Phase 2).
+    // MA-7: the cleanup still stops the radio whose prepare failed, and that is no failure of its own (#165).
+    assert!(manifest.termination.cleanup_failures.is_empty(), "{:?}", manifest.termination.cleanup_failures);
 }
 
 #[test]

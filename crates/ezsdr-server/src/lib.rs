@@ -757,7 +757,7 @@ fn refused(events: Vec<ezsdr_kernel::event::Event>, dispatched: &[ezsdr_kernel::
 fn run_error(error: RunHandleError) -> Handled {
     match error {
         RunHandleError::Ended { termination } => {
-            Handled::error(ProtocolError { termination: Some(termination.clone()), ..ProtocolError::new(ErrorKind::Ended, format!("the Run has ended: {termination:?}")) })
+            Handled::error(ProtocolError { termination: Some(termination.clone()), ..ProtocolError::new(ErrorKind::Ended, format!("the Run has ended: {termination}")) })
         }
         RunHandleError::NotOnPrimaryRoot { t } => fail(ErrorKind::NotOnPrimaryRoot, format!("{t} is not on the Authority's primary root")),
         RunHandleError::NotSession => fail(ErrorKind::Protocol, "the request is available only on a Session"),

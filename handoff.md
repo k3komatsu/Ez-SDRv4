@@ -20,8 +20,6 @@
 - **open issue（2026-12-24）**：
   - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
   - **#133**：`raw=True`（需要が出たら）．
-  - **#164**：validate・prepare の拒否の理由が Debug の形で Python に届く（凍結前に直す）．
-  - **#165**：prepare に失敗した MockRadio が後始末の Stop に `MR-25: not prepared` と答える（凍結前に直す）．
   - **#166**：Spec の予定の値の丸めが Kernel の記録に残らない（SB-46．仕様を弱めず記録する案．凍結前に直す）．
   - **#167**：`rx.stop()` の後も，先に予約した受信区間は始まる（EA-16 と docstring に合わない．直し方は owner に聞く．凍結前に直す）．
 
@@ -35,7 +33,7 @@
    - **着地**：S1a（`sim.radios`，送受の段），S1b（帯域の重なりの門，回転，`frequency_shift_hz`，例 `cfo_estimate.py`〈X310 で誤差 9〜129 Hz〉），U（利用者の Rust の段，`--list-stages`），C（radio ごとの RF 前段 `frontend`，例 `lab.iq_mixer`，KL-63），**S2**（`1dc9a1c7`，2026-12-22：帯域制限の補間，CH-15，Manifest の `ezsdr.radio.mock.windows`，KL-17・19）．記録は `plan/maintenance/reviews/{s1a,s1b,u,c,s2}-*`．
    - 凍結の前に要る段（S1a〜S2）は終わった．残りは S3 → M1 → M2 → S4 で，凍結の前後どちらでもよい．
    - 別の小さな段の候補：**補間を速くする**（係数の表と回転の漸化式．今は 1 点 約 0.15 µs，最悪で模擬 1 秒に約 16 分〈推定〉．回転の漸化式は受信の bit が変わるので owner に聞く）．
-3. **次の段は Radio Model と UHD Module の汎用性の点検の残り**（(a) は済み：[33-recheck-2026-12-24.md](plan/maintenance/33-recheck-2026-12-24.md)．F1 の時刻指定 retune も済み：[38-timed-retune.md](plan/maintenance/38-timed-retune.md)．Session の `SetParameter` に `at` を足し，機能は凍結の後．この点検は終わり）．**次は全規則の確認の残りと凍結前の見直し**（下の 4 と §4）．ほかの候補：補間を速くする段，#164〜#167（凍結の前に直す），plan 36 の S3．
+3. **次の段は Radio Model と UHD Module の汎用性の点検の残り**（(a) は済み：[33-recheck-2026-12-24.md](plan/maintenance/33-recheck-2026-12-24.md)．F1 の時刻指定 retune も済み：[38-timed-retune.md](plan/maintenance/38-timed-retune.md)．Session の `SetParameter` に `at` を足し，機能は凍結の後．この点検は終わり）．**次は全規則の確認の残りと凍結前の見直し**（下の 4 と §4）．ほかの候補：補間を速くする段，#166 と #167（凍結の前に直す），plan 36 の S3．
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - RX-3 の実装は Sonnet 5.6（`sonnet`）で行った．試験は review なしでは通せない：作業指示に「番号は全部違う値に」「飛ばさず assert」「試験の時計を止める」を書く．brief で変える所と試験が決まる段は DeepSeek（RX-5：約 50 分，Blocking 0，review の Major は timeout と拒否の端の場合と試験）．
    - 揺れる試験（この段では直していない．負荷のときまれに落ちる）：`q10d_07_two_devices_each_stream_closes_once`（負荷つき 200 回に 1 回），`kc_36_a_disconnect_signal_does_nothing_for_a_detached_lease_or_an_ended_run`（全体の試験で 1 回，200 回の繰り返しでは 0），`ezsdr-radio` の `staging::tests::w1_receipts_and_late_moves_read_log_n_nodes`（RX-5 で 1 回，5 回の繰り返しでは 0）．sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちる：流す前に負荷を見る．

@@ -88,6 +88,29 @@ pub enum Termination {
     },
 }
 
+impl fmt::Display for StopCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StopCause::Client {} => f.write_str("by the client"),
+            StopCause::ClientDisconnect {} => f.write_str("because the client disconnected"),
+            StopCause::LeaseExpiry {} => f.write_str("because the lease expired"),
+            StopCause::Policy { event } => write!(f, "by the policy on {event}"),
+            StopCause::Abort { message } => write!(f, "by an abort: {message}"),
+        }
+    }
+}
+
+/// The end in words, the reason as written: a user reads it when the Run is gone.
+impl fmt::Display for Termination {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Termination::Completed {} => f.write_str("completed"),
+            Termination::Stopped { cause } => write!(f, "stopped {cause}"),
+            Termination::Failed { stage, reason } => write!(f, "failed at {stage:?}: {reason}"),
+        }
+    }
+}
+
 /// The eight states of a Run (RS-2).
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

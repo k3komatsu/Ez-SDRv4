@@ -385,25 +385,25 @@ fn rm_19_a_prepare_violation_records_no_requested_and_names_the_reported_value()
     let violations = run_check(base_rf_envelope(), &string_frequency, &empty, CheckStage::Prepare);
     assert_eq!(violations.len(), 1);
     assert!(violations[0].requested.is_none(), "{violations:?}");
-    assert!(violations[0].reason.contains(r#"Scalar(Str("2.45 GHz"))"#), "{}", violations[0].reason);
+    assert!(violations[0].reason.contains(r#""2.45 GHz""#), "{}", violations[0].reason);
 
     let string_gain = radio_configuration(&[("radio.tx.c0.stream", Value::from(0_i64)), ("radio.tx.c0.gain_db", Value::from("10 dB"))]);
     let violations = run_check(base_rf_envelope(), &string_gain, &empty, CheckStage::Prepare);
     assert_eq!(violations.len(), 1);
     assert!(violations[0].requested.is_none(), "{violations:?}");
-    assert!(violations[0].reason.contains(r#"Scalar(Str("10 dB"))"#), "{}", violations[0].reason);
+    assert!(violations[0].reason.contains(r#""10 dB""#), "{}", violations[0].reason);
 
     let non_string_tx_antenna = radio_configuration(&[("radio.tx.c0.stream", Value::from(0_i64)), ("radio.tx.c0.antenna", Value::from(0_i64))]);
     let violations = run_check(base_rf_envelope(), &non_string_tx_antenna, &empty, CheckStage::Prepare);
     assert_eq!(violations.len(), 1);
     assert!(violations[0].requested.is_none(), "{violations:?}");
-    assert!(violations[0].reason.contains("radio.tx antenna is not a string: Scalar(Int(0))"), "{}", violations[0].reason);
+    assert!(violations[0].reason.contains("radio.tx antenna is not a string: 0"), "{}", violations[0].reason);
 
     let non_string_rx_antenna = radio_configuration(&[("radio.rx.c0.stream", Value::from(0_i64)), ("radio.rx.c0.antenna", Value::from(0_i64))]);
     let violations = run_check(base_rf_envelope(), &non_string_rx_antenna, &empty, CheckStage::Prepare);
     assert_eq!(violations.len(), 1);
     assert!(violations[0].requested.is_none(), "{violations:?}");
-    assert!(violations[0].reason.contains("radio.rx antenna is not a string: Scalar(Int(0))"), "{}", violations[0].reason);
+    assert!(violations[0].reason.contains("radio.rx antenna is not a string: 0"), "{}", violations[0].reason);
 
     let mut short_channel_envelope = base_rf_envelope();
     short_channel_envelope["tx_enabled"] = json!([true]);
@@ -411,7 +411,7 @@ fn rm_19_a_prepare_violation_records_no_requested_and_names_the_reported_value()
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].key.as_ref().unwrap().as_str(), "radio.tx.c1.stream");
     assert!(violations[0].requested.is_none(), "{violations:?}");
-    assert!(violations[0].reason.contains("its stream is Scalar(Int(0))"), "{}", violations[0].reason);
+    assert!(violations[0].reason.contains("its stream is 0"), "{}", violations[0].reason);
 }
 
 #[test]

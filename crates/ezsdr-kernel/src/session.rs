@@ -252,7 +252,7 @@ impl Admitter<'_> {
                         check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
                         key: Some(c.key.clone()),
                         requested: Some(c.requested.clone()),
-                        reason: format!("SB-46: coercion to {:?} rejected", c.applied),
+                        reason: format!("SB-46: coercion to {} rejected", c.applied),
                     }]);
                 }
                 Err(e) => {

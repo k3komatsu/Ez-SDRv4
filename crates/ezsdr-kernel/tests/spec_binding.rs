@@ -608,7 +608,7 @@ fn sb_35_no_single_instance() {
     assert!(matches!(
         result.into_result(),
         Err(SpecError::NoSingleInstance { name, constraint })
-            if name == id("radio") && constraint.contains("Min")
+            if name == id("radio") && constraint.contains("at least")
     ));
 }
 
@@ -2017,7 +2017,7 @@ fn sb_46_a_rejected_coercion_records_the_specs_request_at_validate() {
     assert_eq!(rejected.check, ns("ezsdr.coercion"));
     assert_eq!(rejected.key, Some(key("test.grid")));
     assert_eq!(rejected.requested, Some(Value::num(19.5).unwrap()), "the Spec's request");
-    assert!(rejected.reason.contains("Num(Finite(20.0))"), "{rejected:?}");
+    assert!(rejected.reason.contains("20.0"), "{rejected:?}");
     // No non-`Eq` case: `TestProvider::coerce` only applies an `Eq` request, so a
     // range or set on `test.grid` previews nothing for SB-46 to reject.
 }
@@ -2042,7 +2042,7 @@ fn sb_46_a_rejected_coercion_of_a_key_with_no_exact_request_records_none_at_vali
     assert_eq!(rejected.check, ns("ezsdr.coercion"));
     assert_eq!(rejected.key, Some(key("test.flag")));
     assert_eq!(rejected.requested, None, "a `Present` asks no one value, not the Module's reported false");
-    assert!(rejected.reason.contains("Bool(true)"), "the reason keeps the applied value: {rejected:?}");
+    assert!(rejected.reason.contains("true"), "the reason keeps the applied value: {rejected:?}");
 }
 
 #[test]
@@ -2156,7 +2156,7 @@ fn sb_46_a_rejected_coercion_records_the_specs_request_at_prepare() {
     assert_eq!(v[0].check, ns("ezsdr.coercion"));
     assert_eq!(v[0].key, Some(key("test.grid")));
     assert_eq!(v[0].requested, Some(Value::num(20.0).unwrap()), "the Spec's request");
-    assert!(v[0].reason.contains("Num(Finite(20.0))"), "{v:?}");
+    assert!(v[0].reason.contains("20.0"), "{v:?}");
 
     // A `Min` asks no one value, so a rejected coercion of it records `None` — and
     // the Module's 7.0 is not compared with anything, which is why it may differ here
@@ -2168,7 +2168,7 @@ fn sb_46_a_rejected_coercion_records_the_specs_request_at_prepare() {
     assert_eq!(v[0].check, ns("ezsdr.coercion"));
     assert_eq!(v[0].key, Some(key("test.grid")));
     assert_eq!(v[0].requested, None, "a range asks no one value, not the report's 7.0");
-    assert!(v[0].reason.contains("Num(Finite(20.0))"), "{v:?}");
+    assert!(v[0].reason.contains("20.0"), "{v:?}");
 }
 
 #[test]
@@ -2201,7 +2201,7 @@ fn sb_46_a_rejected_coercion_of_a_sink_records_its_params_value_at_prepare() {
     assert_eq!(refused[0].key, Some(key("test.grid")));
     assert_eq!(refused[0].requested, Some(Value::num(40.0).unwrap()), "the output's own param");
     assert!(refused[0].reason.starts_with("SB-46: "), "{v:?}");
-    assert!(refused[0].reason.contains("Num(Finite(20.0))"), "the reason keeps the applied value: {v:?}");
+    assert!(refused[0].reason.contains("20.0"), "the reason keeps the applied value: {v:?}");
 }
 
 #[test]
@@ -2249,8 +2249,8 @@ fn sb_44_a_coercion_with_a_false_requested_is_refused_at_validate() {
     let refused = refused[0];
     assert_eq!(refused.key, Some(key("test.grid")));
     assert_eq!(refused.requested, Some(Value::num(19.5).unwrap()), "the Spec's request, not the Module's 7.0");
-    assert!(refused.reason.contains("Num(Finite(7.0))"), "the reason names the Module's claim: {refused:?}");
-    assert!(refused.reason.contains("Num(Finite(19.5))"), "and the Spec's request: {refused:?}");
+    assert!(refused.reason.contains("7.0"), "the reason names the Module's claim: {refused:?}");
+    assert!(refused.reason.contains("19.5"), "and the Spec's request: {refused:?}");
     assert!(admission.coercions_preview.iter().all(|p| p.coercion.key != key("test.grid")), "the false coercion is not recorded: {:?}", admission.coercions_preview);
 }
 
@@ -2277,7 +2277,7 @@ fn sb_44_a_coercion_with_a_false_requested_is_refused_at_prepare() {
         assert_eq!(v[0].check, ns("ezsdr.coercion"));
         assert_eq!(v[0].key, Some(key("test.grid")));
         assert_eq!(v[0].requested, Some(Value::num(20.0).unwrap()), "the Spec's request, not the report's 7.0");
-        assert!(v[0].reason.contains("Num(Finite(7.0))"), "the reason names the Module's claim: {v:?}");
+        assert!(v[0].reason.contains("7.0"), "the reason names the Module's claim: {v:?}");
     };
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
     assert!(admission.is_admitted(), "20.0 is in the declared grid, so validate admits: {admission:?}");
@@ -2327,7 +2327,7 @@ fn sb_44_a_coercion_of_a_sink_with_a_false_requested_is_refused_at_prepare() {
     assert_eq!(v[0].check, ns("ezsdr.coercion"));
     assert_eq!(v[0].key, Some(key("test.grid")));
     assert_eq!(v[0].requested, Some(Value::num(40.0).unwrap()), "the output's own param, not the report's 7.0");
-    assert!(v[0].reason.contains("Num(Finite(7.0))"), "the reason names the Module's claim: {v:?}");
+    assert!(v[0].reason.contains("7.0"), "the reason names the Module's claim: {v:?}");
 }
 
 #[test]
@@ -2357,14 +2357,14 @@ fn sb_44_a_coercion_that_applies_another_value_than_coerce_returned_is_refused_a
     assert_eq!(v[0].check, ns("ezsdr.coercion"));
     assert_eq!(v[0].key, Some(key("test.grid")));
     assert_eq!(v[0].requested, Some(Value::num(19.5).unwrap()), "the Spec's request, not the reported value");
-    assert!(v[0].reason.contains("Num(Finite(40.0))"), "the reason carries the reported value: {v:?}");
+    assert!(v[0].reason.contains("40.0"), "the reason carries the reported value: {v:?}");
     // The preview governs, not `effective`: a report whose `effective` and coercion both say
     // 40 agrees with itself and disagrees with `coerce`'s 20, and the refusal says so.
     let both = PrepareReport { effective: [(key("test.grid"), Value::num(40.0).unwrap())].into_iter().collect(), ..report(40.0) };
     let failed = collect_prepare(vec![(id("radio"), Ok(both))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("40 is not what `coerce` returned");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert_eq!(v.len(), 1, "{v:?}");
-    assert!(v[0].reason.starts_with("SB-44a: ") && v[0].reason.contains("`coerce` returned Scalar(Num(Finite(20.0)))"), "{v:?}");
+    assert!(v[0].reason.starts_with("SB-44a: ") && v[0].reason.contains("`coerce` returned 20.0"), "{v:?}");
 }
 
 #[test]
@@ -2401,7 +2401,7 @@ fn sb_44_a_coercion_with_no_preview_applies_the_reports_effective_value() {
     assert!(v[0].reason.starts_with("SB-44a: ") && v[0].reason.contains("its effective is"), "{v:?}");
     assert_eq!(v[0].check, ns("ezsdr.coercion"));
     assert_eq!(v[0].requested, None, "a range asks no one value");
-    assert!(v[0].reason.contains("Num(Finite(40.0))"), "the reason carries the reported value: {v:?}");
+    assert!(v[0].reason.contains("40.0"), "the reason carries the reported value: {v:?}");
 }
 
 #[test]
@@ -2725,7 +2725,7 @@ fn ma_12_a_narrowing_violation_records_the_specs_request_and_the_reported_value(
     assert_eq!(narrowing.check, ns("ezsdr.effective"));
     assert_eq!(narrowing.key, Some(key("test.count")));
     assert_eq!(narrowing.requested, Some(Value::from(2)), "the Spec's request, not the reported value");
-    assert!(narrowing.reason.contains("Int(7)"), "{narrowing:?}");
+    assert!(narrowing.reason.contains(" is 7"), "{narrowing:?}");
 
     // A key the Spec does not name asks no one value, so `requested` is `None` even
     // though the node declares it and the report widens it.
@@ -2737,7 +2737,7 @@ fn ma_12_a_narrowing_violation_records_the_specs_request_and_the_reported_value(
     assert_eq!(narrowing.check, ns("ezsdr.effective"));
     assert_eq!(narrowing.key, Some(key("test.count")));
     assert_eq!(narrowing.requested, None, "a key the Spec does not name asks no one value, not the reported value");
-    assert!(narrowing.reason.contains("Int(7)"), "{narrowing:?}");
+    assert!(narrowing.reason.contains(" is 7"), "{narrowing:?}");
 }
 
 #[test]
@@ -2763,7 +2763,7 @@ fn ma_12_a_rematch_violation_records_the_specs_request_and_the_reported_value() 
     assert_eq!(rematch.check, ns("ezsdr.effective"));
     assert_eq!(rematch.key, Some(key("test.count")));
     assert_eq!(rematch.requested, Some(Value::from(2)), "the Spec's request, not the reported value");
-    assert!(rematch.reason.contains("Int(7)"), "{rematch:?}");
+    assert!(rematch.reason.contains(" is 7"), "{rematch:?}");
 
     // `Min(2)` is satisfied directly by the declared `One(2)`, so the request reaches
     // `prepare` with no preview; a report of 1 violates it and asks no one value.
@@ -2777,7 +2777,7 @@ fn ma_12_a_rematch_violation_records_the_specs_request_and_the_reported_value() 
     assert_eq!(rematch.check, ns("ezsdr.effective"));
     assert_eq!(rematch.key, Some(key("test.count")));
     assert_eq!(rematch.requested, None, "a lower bound asks no one value, not the reported value");
-    assert!(rematch.reason.contains("Int(1)"), "{rematch:?}");
+    assert!(rematch.reason.contains(" is 1"), "{rematch:?}");
 }
 
 #[test]
@@ -3171,7 +3171,7 @@ fn sb_44_a_preview_mismatch_records_the_specs_request_and_the_reported_value() {
     assert_eq!(mismatch.check, ns("ezsdr.effective"));
     assert_eq!(mismatch.key, Some(key("test.grid")));
     assert_eq!(mismatch.requested, Some(Value::num(19.5).unwrap()), "the Spec's request, not the reported value");
-    assert!(mismatch.reason.contains("Num(Finite(40.0))"), "{mismatch:?}");
+    assert!(mismatch.reason.contains("40.0"), "{mismatch:?}");
     // No non-`Eq` case: `TestProvider::coerce` only applies an `Eq` request, so a
     // range or set on `test.grid` previews nothing for SB-44 to compare.
 }
@@ -3628,7 +3628,7 @@ fn sb_44_a_coercion_whose_key_the_report_has_no_effective_for_is_refused_at_prep
     assert_eq!(v.len(), 1, "{v:?}");
     assert!(v[0].reason.starts_with("SB-44a: ") && v[0].reason.contains("no effective value"), "{v:?}");
     assert_eq!(v[0].check, ns("ezsdr.coercion"));
-    assert!(v[0].reason.contains("Num(Finite(40.0))"), "{v:?}");
+    assert!(v[0].reason.contains("40.0"), "{v:?}");
 }
 
 #[test]
@@ -3657,7 +3657,7 @@ fn sb_44_a_report_that_omits_a_previewed_key_from_effective_is_refused_at_prepar
     assert_eq!(v[0].check, ns("ezsdr.effective"));
     assert_eq!(v[0].key, Some(key("test.grid")));
     assert_eq!(v[0].requested, Some(Value::num(19.5).unwrap()), "the Spec's request, not a reported value");
-    assert!(v[0].reason.starts_with("SB-44: ") && v[0].reason.contains("no effective") && v[0].reason.contains("Num(Finite(20.0))"), "{v:?}");
+    assert!(v[0].reason.starts_with("SB-44: ") && v[0].reason.contains("no effective") && v[0].reason.contains("20.0"), "{v:?}");
     // The control carries the coercion `coerce` returned (MA-12) and the previewed value.
     let preview = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(19.5).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() };
     collect_prepare(vec![(id("radio"), Ok(report(Some(Value::num(20.0).unwrap()), vec![preview])))], &spec, &profile, &fx.inputs(&providers), &admission)
@@ -3990,7 +3990,7 @@ fn sb_44_a_coercion_of_an_unrequested_key_is_refused_at_validate() {
     assert_eq!(stray.key, Some(key("test.flag")));
     assert_eq!(stray.requested, None, "a key the request does not name asks no one value, not the Provider's reported false");
     assert!(stray.reason.contains("test.flag") && stray.reason.contains("does not name"), "{stray:?}");
-    assert!(stray.reason.contains("Bool(false)") && stray.reason.contains("Bool(true)"), "the reason keeps the reported coercion: {stray:?}");
+    assert!(stray.reason.contains("false") && stray.reason.contains("true"), "the reason keeps the reported coercion: {stray:?}");
     // And it is not recorded. `coercions_preview` reaches the Manifest through the
     // `AdmissionResult` (SB-38): recording the stray there kept both harms the refusal
     // exists to prevent — a substitution of a value nobody requested in the document,
@@ -4036,7 +4036,7 @@ fn sb_44_a_coercion_of_an_unrequested_key_is_refused_at_prepare() {
     assert_eq!(stray.requested, None, "a key the request does not name asks no one value, not the Provider's reported false");
     assert!(stray.reason.starts_with("SB-44: "), "{v:?}");
     assert!(stray.reason.contains("test.flag") && stray.reason.contains("does not name"), "{v:?}");
-    assert!(stray.reason.contains("Bool(false)") && stray.reason.contains("Bool(true)"), "the reason keeps the reported coercion: {v:?}");
+    assert!(stray.reason.contains("false") && stray.reason.contains("true"), "the reason keeps the reported coercion: {v:?}");
 
     // Two distinct stray keys: one violation per key.
     let coercion = |k: &str| ezsdr_kernel::spec::Coercion { key: key(k), requested: Value::from(false), applied: Value::from(true), reason: "a key the request does not name".to_owned() };

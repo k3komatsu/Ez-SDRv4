@@ -58,7 +58,7 @@ fn refuse_wrong_kind(name: &Ident, req: &ResourceReq, key: &Key, value: &Value, 
             check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
             key: Some(key.clone()),
             requested: super::coercion::exact_request(Some(req), key),
-            reason: format!("SB-6: {name}'s Provider applied {error}: {value:?}"),
+            reason: format!("SB-6: {name}'s Provider applied {error}: {value}"),
         });
         return true;
     }
@@ -171,7 +171,7 @@ pub(super) fn match_constraints(name: &Ident, req: &ResourceReq, node: &Resource
             key: Some(stray.key.clone()),
             requested: None,
             reason: format!(
-                "SB-44: {name}'s Provider reports a coercion of {} ({:?} to {:?}), which its request does \
+                "SB-44: {name}'s Provider reports a coercion of {} ({} to {}), which its request does \
                  not name",
                 stray.key, stray.requested, stray.applied
             ),

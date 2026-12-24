@@ -34,7 +34,7 @@ pub(super) fn false_request(asked: Option<Value>, c: &Coercion, whose: &str) -> 
     Some(Violation {
         check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
         key: Some(c.key.clone()),
-        reason: format!("SB-44: {whose} reports a coercion of {} whose requested value is {:?}, but the Spec asked {:?}", c.key, c.requested, asked),
+        reason: format!("SB-44: {whose} reports a coercion of {} whose requested value is {}, but the Spec asked {}", c.key, c.requested, asked),
         requested: Some(asked),
     })
 }
@@ -47,7 +47,7 @@ pub(super) fn no_change(registry: &ModuleRegistry, asked: Option<Value>, c: &Coe
     Some(Violation {
         check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
         key: Some(c.key.clone()),
-        reason: format!("SB-44: {whose} reports a coercion of {} from {:?} to {:?}, which is no change under SB-6a", c.key, c.requested, c.applied),
+        reason: format!("SB-44: {whose} reports a coercion of {} from {} to {}, which is no change under SB-6a", c.key, c.requested, c.applied),
         requested: asked,
     })
 }
@@ -67,7 +67,7 @@ pub(super) fn apply_coercion(policy: CoercionPolicy, coercion: &Coercion) -> Res
         CoercionPolicy::Reject => Err(SpecError::CoercionRejected(coercion.clone())),
         CoercionPolicy::Warn => Ok(Some(Warning {
             source: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
-            message: format!("{} was coerced from {:?} to {:?}: {}", coercion.key, coercion.requested, coercion.applied, coercion.reason),
+            message: format!("{} was coerced from {} to {}: {}", coercion.key, coercion.requested, coercion.applied, coercion.reason),
         })),
         CoercionPolicy::Accept => Ok(None),
     }

@@ -193,11 +193,11 @@ pub(crate) fn coerce_numeric(key: &Key, constraint: &Constraint, grid: &Grid, de
         }
         Constraint::Min { value: scalar } => {
             let value = number(scalar).ok_or_else(|| "RM-4: expected a number".to_owned())?;
-            snap_num(grid, scalar).or_else(|| grid.at_or_above(value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
+            snap_num(grid, scalar).or_else(|| grid.at_or_above(value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))?
         }
         Constraint::Max { value: scalar } => {
             let value = number(scalar).ok_or_else(|| "RM-4: expected a number".to_owned())?;
-            snap_num(grid, scalar).or_else(|| grid.at_or_below(value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
+            snap_num(grid, scalar).or_else(|| grid.at_or_below(value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))?
         }
         Constraint::Range { min: min_scalar, max: max_scalar } => {
             let min = bound(min_scalar.as_ref(), grid.min())?;
@@ -208,12 +208,12 @@ pub(crate) fn coerce_numeric(key: &Key, constraint: &Constraint, grid: &Grid, de
                 .and_then(|scalar| snap_num(grid, scalar))
                 .or_else(|| grid.at_or_above(min))
                 .filter(|value| *value <= max || max_is_num && close(max, *value))
-                .ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?
+                .ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))?
         }
         Constraint::Set { values } => values
             .iter()
             .find_map(|member| snap_num(grid, member).or_else(|| number(member).filter(|value| matches!(member, Scalar::Int(_)) && grid.contains(*value))))
-            .ok_or_else(|| format!("RM-8: no grid value satisfies {constraint:?}"))?,
+            .ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))?,
         Constraint::Present {} => default.ok_or_else(|| "RM-5: no default".to_owned())?.as_scalar().and_then(number).ok_or_else(|| "RM-5: numeric default is invalid".to_owned())?,
     };
     let applied = Value::from(num(value));

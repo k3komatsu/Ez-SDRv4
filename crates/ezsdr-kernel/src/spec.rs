@@ -242,6 +242,49 @@ pub(crate) fn kind_accepts(declared: ValueKind, found: ValueKind) -> bool {
     declared == found || (declared == ValueKind::Num && found == ValueKind::Int)
 }
 
+/// A value as a document writes it: `20.0`, `"RX2"`, `[1,2]`. For the reasons a user reads.
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&serde_json::to_string(self).map_err(|_| fmt::Error)?)
+    }
+}
+
+impl fmt::Display for Scalar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&serde_json::to_string(self).map_err(|_| fmt::Error)?)
+    }
+}
+
+impl fmt::Display for Constraint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Constraint::Eq { value } => write!(f, "{value}"),
+            Constraint::Range { min: Some(min), max: Some(max) } => write!(f, "between {min} and {max}"),
+            Constraint::Range { min: Some(value), max: None } | Constraint::Min { value } => write!(f, "at least {value}"),
+            Constraint::Range { min: None, max: Some(value) } | Constraint::Max { value } => write!(f, "at most {value}"),
+            Constraint::Range { min: None, max: None } => f.write_str("any value"),
+            Constraint::Present {} => f.write_str("present"),
+            Constraint::Set { values } => write!(f, "one of {}", values.iter().map(Scalar::to_string).collect::<Vec<_>>().join(", ")),
+        }
+    }
+}
+
+impl fmt::Display for CapabilityValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CapabilityValue::One { value } => write!(f, "{value}"),
+            CapabilityValue::Range { min, max } => write!(f, "{min} to {max}"),
+            CapabilityValue::AnyOf { values } => write!(f, "one of {}", values.iter().map(Scalar::to_string).collect::<Vec<_>>().join(", ")),
+        }
+    }
+}
+
+impl fmt::Display for RejectedConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} ({}): {}", self.resource, self.key, self.constraint, self.reason)
+    }
+}
+
 impl Value {
     /// The declared shape this value has (SB-2).
     pub fn kind(&self) -> ValueKind {
@@ -996,9 +1039,9 @@ impl fmt::Display for SpecError {
                 write!(f, "no single instance satisfies {constraint} for {name}")
             }
             SpecError::ArmCycle { path } => write!(f, "arm order has a cycle: {path}"),
-            SpecError::Violation(v) => write!(f, "admission violation: {}", v.reason),
+            SpecError::Violation(v) => write!(f, "admission violation: {v}"),
             SpecError::CoercionRejected(c) => {
-                write!(f, "coercion of {} to {:?} was rejected", c.key, c.applied)
+                write!(f, "coercion of {} to {} was rejected", c.key, c.applied)
             }
             SpecError::Structural { reason } => f.write_str(reason),
         }

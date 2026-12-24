@@ -527,7 +527,11 @@ impl RunHandle {
                     dispatched.push(super::admission::dispatch(&self.shared, admitted).1);
                 }
                 Err(violations) => {
-                    super::ending::request(&self.shared, Termination::Failed { stage: Stage::Run, reason: format!("KC-17: agenda entry {index}: {violations:?}") }, CleanupMode::Abort);
+                    super::ending::request(
+                        &self.shared,
+                        Termination::Failed { stage: Stage::Run, reason: format!("KC-17: agenda entry {index}: {}", crate::binding::listed(&violations)) },
+                        CleanupMode::Abort,
+                    );
                     break;
                 }
             }

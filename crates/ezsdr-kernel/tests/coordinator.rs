@@ -86,7 +86,11 @@ fn with_provider(mut assembly: Assembly, name: &str, path: &str) -> Assembly {
 /// The reason of a Run that ended `Failed` (KC-7).
 fn failure(manifest: &ezsdr_kernel::manifest::Manifest) -> &str {
     match &manifest.termination.reason {
-        Termination::Failed { reason, .. } => reason,
+        Termination::Failed { reason, .. } => {
+            // #164: a user reads this, so no Rust struct and no escaped quote.
+            assert!(!["Violation {", "RejectedConstraint {", "Scalar(", "Finite(", "\\\""].iter().any(|debug| reason.contains(debug)), "a Debug-formatted reason: {reason}");
+            reason
+        }
         other => panic!("the Run did not fail: {other:?}"),
     }
 }
@@ -399,7 +403,7 @@ fn sb_6_a_provider_effective_of_the_wrong_kind_for_an_undeclared_capability_is_r
     let manifest = run.finish_checked();
     let reason = failure(&manifest);
     assert!(reason.contains("SB-6:") && reason.contains("test.gain") && reason.contains("Num") && reason.contains("Str"), "{reason}");
-    assert!(reason.contains("loud"), "{reason}");
+    assert!(reason.starts_with("KC-12: ") && reason.contains(": test.gain: SB-6: ") && reason.ends_with(": \"loud\""), "the value as the document writes it: {reason}");
     assert!(manifest.prepare.reports.values().all(|report| report.effective.get(&Key::parse("test.gain").unwrap()) != Some(&wrong)), "{:?}", manifest.prepare.reports);
 }
 
@@ -1217,6 +1221,25 @@ fn kc_01_a_parse_failure_is_no_run() {
     doc["version"] = serde_json::json!(2);
     let result = start_spec_run(&doc, &profile_one(), rig(Pacing::FreeRunning).assembly);
     assert!(matches!(result, Err(SpecError::UnsupportedVersion { found: 2, .. })));
+}
+
+#[test]
+fn kc_07_a_validate_refusal_reads_as_a_sentence() {
+    // #164: a failed constraint and a check's refusal, in words a user can read: what was asked, of which key, and why.
+    let reason_of = |key: &str, constraint: serde_json::Value| {
+        let mut spec = spec_one();
+        spec["resources"]["radio"]["requires"][key] = constraint;
+        let mut profile = profile_one();
+        profile["environment"] = serde_json::json!({ "test.limits": { "max_grid": 30 } });
+        let mut assembly = rig(Pacing::FreeRunning).assembly;
+        assembly.checks = run_checks(true);
+        let run = start_spec_run(&spec, &profile, with_provider(assembly, "radio", "radio")).expect("entry creates a Run");
+        failure(&run.finish_checked()).to_owned()
+    };
+    let rejected = reason_of("test.count", serde_json::json!({ "kind": "min", "value": 9 }));
+    assert!(rejected.starts_with("KC-7: not admitted: radio test.count (at least 9): SB-7: "), "{rejected}");
+    let violated = reason_of("test.grid", serde_json::json!({ "kind": "eq", "value": 40.0 }));
+    assert!(violated.starts_with("KC-7: not admitted: test.limits: test.grid = 40.0: "), "{violated}");
 }
 
 #[test]
@@ -5112,8 +5135,7 @@ fn kc_24_a_update_is_refused_by_the_same_check_at_a_session_and_at_arm() {
     let run = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run");
     assert_eq!(run.effective()[&Ident::parse("radio").unwrap()].get(&Key::parse("test.gain").unwrap()), None, "a refused scheduled update is not recorded (KC-25)");
     let reason = failure(&run.finish_checked()).to_owned();
-    assert!(reason.starts_with("KC-17: entry 0"), "{reason}");
-    assert!(reason.contains("ezsdr.value"), "{reason}");
+    assert!(reason.starts_with("KC-17: entry 0: ezsdr.value: test.gain"), "{reason}");
     assert!(reason.contains("SB-2"), "{reason}");
 
     let submitted = &submitted[0];

@@ -120,6 +120,16 @@ def _warn_left_out(manifest: Optional[dict], stacklevel: int) -> None:
         warnings.warn(text, RecordBoundWarning, stacklevel=stacklevel + 1)
 
 
+def _violation_text(violation: dict) -> str:
+    """The Kernel's own wording of a refusal (KC-7): ``<check>: <key> = <requested>: <reason>``."""
+    parts = [violation["check"]]
+    key, requested = violation.get("key"), violation.get("requested")
+    asked = [part for part in (key, None if requested is None else json.dumps(requested, ensure_ascii=False)) if part is not None]
+    if asked:
+        parts.append(" = ".join(asked))
+    return ": ".join([*parts, violation["reason"]])
+
+
 class Rejected(Error):
     """A call was rejected and logged (Vision §3); ``entry`` is the log entry. The Kernel rejected
     it (``violations``), or admitted it and the Provider refused it: ``event`` is then that
@@ -130,7 +140,7 @@ class Rejected(Error):
         self.entry = entry
         self.event = event
         self.violations = outcome.get("violations", [])
-        reasons = "; ".join(f"{v['check']}: {v['reason']}" for v in self.violations)
+        reasons = "; ".join(_violation_text(v) for v in self.violations)
         if event is not None:
             reasons = f"{event['kind']}: {event['payload'].get('reason', event['payload'])}"
         super().__init__(reasons or "rejected")

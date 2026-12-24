@@ -360,6 +360,25 @@ pub struct Violation {
     pub reason: String,
 }
 
+/// The refusal in one line: the check, the key and what was asked when it names them, and the reason as written.
+impl std::fmt::Display for Violation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: ", self.check)?;
+        match (&self.key, &self.requested) {
+            (Some(key), Some(requested)) => write!(f, "{key} = {requested}: ")?,
+            (Some(key), None) => write!(f, "{key}: ")?,
+            (None, Some(requested)) => write!(f, "{requested}: ")?,
+            (None, None) => {}
+        }
+        f.write_str(&self.reason)
+    }
+}
+
+/// Several refusals as a Run's `Failed` reason gives them.
+pub(crate) fn listed<T: std::fmt::Display>(items: &[T]) -> String {
+    items.iter().map(T::to_string).collect::<Vec<_>>().join("; ")
+}
+
 /// A Vocabulary's own enforcement, registered against an `environment` section.
 ///
 /// This is how Vision §52's demand that the Kernel enforce the RF safety envelope
@@ -503,7 +522,7 @@ impl AdmissionResult {
     /// Rule: SB-30, SB-35, SB-38.
     pub fn into_result(self) -> Result<AdmissionResult, SpecError> {
         if let Some(r) = self.rejected.first() {
-            return Err(SpecError::NoSingleInstance { name: r.resource.clone(), constraint: format!("{:?} on {}", r.constraint, r.key) });
+            return Err(SpecError::NoSingleInstance { name: r.resource.clone(), constraint: format!("{} on {}", r.constraint, r.key) });
         }
         if let Some(v) = self.violations.first() {
             return Err(SpecError::Violation(v.clone()));
@@ -515,6 +534,45 @@ impl AdmissionResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_reads_as_its_document_writes_it() {
+        let int = Scalar::from(1_i64);
+        for (constraint, text) in [
+            (Constraint::Present {}, "present"),
+            (Constraint::Eq { value: Scalar::from("a \"b\"") }, r#""a \"b\"""#),
+            (Constraint::Range { min: Some(int.clone()), max: Some(Scalar::from(2_i64)) }, "between 1 and 2"),
+            (Constraint::Range { min: Some(int.clone()), max: None }, "at least 1"),
+            (Constraint::Range { min: None, max: Some(int.clone()) }, "at most 1"),
+            (Constraint::Range { min: None, max: None }, "any value"),
+            (Constraint::Set { values: vec![int.clone(), Scalar::from(true)] }, "one of 1, true"),
+            (Constraint::Min { value: int.clone() }, "at least 1"),
+            (Constraint::Max { value: int }, "at most 1"),
+        ] {
+            assert_eq!(constraint.to_string(), text);
+        }
+        for (capability, text) in [
+            (CapabilityValue::One { value: Scalar::from(2_i64) }, "2"),
+            (CapabilityValue::Range { min: Scalar::from(1_i64), max: Scalar::from(2_i64) }, "1 to 2"),
+            (CapabilityValue::AnyOf { values: vec![Scalar::from("A"), Scalar::from("B")] }, r#"one of "A", "B""#),
+        ] {
+            assert_eq!(capability.to_string(), text);
+        }
+        let failed = crate::run::Termination::Failed { stage: crate::run::Stage::Prepare, reason: "KC-12: \"x\"".to_owned() };
+        assert_eq!(failed.to_string(), "failed at Prepare: KC-12: \"x\"");
+        let stopped = |cause| crate::run::Termination::Stopped { cause }.to_string();
+        assert_eq!(stopped(crate::run::StopCause::Policy { event: crate::event::EventKind::parse("test.LOST").unwrap() }), "stopped by the policy on test.LOST");
+        assert_eq!(stopped(crate::run::StopCause::Abort { message: "a \"b\"".to_owned() }), "stopped by an abort: a \"b\"");
+        let violation = |key: Option<&str>, requested| Violation {
+            check: Namespace::parse("test.check").unwrap(),
+            key: key.map(|key| Key::parse(key).unwrap()),
+            requested,
+            reason: "XX-1: not \"this\"".to_owned(),
+        };
+        let all = [violation(None, None), violation(Some("test.a"), None), violation(Some("test.a"), Some(Value::num(3.0).unwrap()))];
+        assert_eq!(violation(None, Some(Value::num(3.0).unwrap())).to_string(), "test.check: 3.0: XX-1: not \"this\"");
+        assert_eq!(listed(&all), "test.check: XX-1: not \"this\"; test.check: test.a: XX-1: not \"this\"; test.check: test.a = 3.0: XX-1: not \"this\"");
+    }
 
     fn environment(section: Option<serde_json::Value>) -> BindingProfile {
         let environment = section.map(|value| (Namespace::parse("ezsdr.events").expect("a namespace"), value)).into_iter().collect();

@@ -1037,7 +1037,7 @@ fn coerce_capability(key: &Key, constraint: &Constraint, capability: &Capability
                 report.applied.insert(key.clone(), Value::from(value.clone()));
             }
         }
-        _ => report.rejected.push(rejected(key, constraint, format!("RM-8: the device declares {capability:?}"))),
+        _ => report.rejected.push(rejected(key, constraint, format!("RM-8: the device declares {capability}"))),
     }
 }
 
@@ -1049,13 +1049,13 @@ fn coerce_stream(constraint: &Constraint, max: i64, default: i64) -> Result<(Val
             let lower = min.as_ref().map(integer_bound).transpose()?.unwrap_or(-1) as f64;
             let upper = upper.as_ref().map(integer_bound).transpose()?.unwrap_or(max) as f64;
             let Some(value) = grid.at_or_above(lower).filter(|value| *value <= upper) else {
-                return Err(format!("RM-8: no stream satisfies {constraint:?}"));
+                return Err(format!("RM-8: no stream satisfies {constraint}"));
             };
             return Ok((Value::from(value as i64), None));
         }
         Constraint::Set { values } => {
             let Some(value) = values.iter().filter_map(|value| integer_bound(value).ok()).find(|value| *value >= -1 && *value <= max) else {
-                return Err(format!("RM-8: no stream satisfies {constraint:?}"));
+                return Err(format!("RM-8: no stream satisfies {constraint}"));
             };
             return Ok((Value::from(value), None));
         }

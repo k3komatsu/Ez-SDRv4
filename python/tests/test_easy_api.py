@@ -2030,6 +2030,13 @@ class StartValues(unittest.TestCase):
         self.assertTrue(all(a["target"] == ezsdr.Target.resource("radio") for a in actions[:-1]))
         self.assertTrue(all("at" not in a for a in actions[:-1]), "a value carries no instant")
 
+    def test_a_rejected_call_says_which_key_was_asked_what(self) -> None:
+        def text(**more: object) -> str:
+            return str(ezsdr.Rejected({"outcome": {"violations": [{"check": "a.b", "reason": "SB-46: no", **more}]}}))
+        self.assertEqual(text(key="test.grid", requested=19.5), "a.b: test.grid = 19.5: SB-46: no")
+        self.assertEqual(text(key="test.grid", requested=None), "a.b: test.grid: SB-46: no")
+        self.assertEqual(text(key=None, requested=None), "a.b: SB-46: no")
+
     def test_ea_16_set_sends_a_time_only_when_given(self) -> None:
         sdr, sent = self.session()
         at = {**self.AT, "ticks": 5}

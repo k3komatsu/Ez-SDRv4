@@ -3444,7 +3444,7 @@ impl Provider for MockRadio {
         let requested: Requested = serde_json::from_value(requested).map_err(|error| self.reject(format!("MR-7: invalid Requested: {error}")))?;
         let report = self.coerce(&requested)?;
         if !report.rejected.is_empty() {
-            return Err(self.reject(format!("MR-7: rejected requests: {:?}", report.rejected)));
+            return Err(self.reject(format!("MR-7: rejected requests: {}", report.rejected.iter().map(|r| format!("{} ({}): {}", r.key, r.requested, r.reason)).collect::<Vec<_>>().join("; "))));
         }
         let mut config = self.profile.defaults().clone();
         for (key, value) in report.applied {
@@ -3811,7 +3811,8 @@ impl Provider for MockRadio {
     }
 
     fn stop(&mut self, mode: StopMode) -> Result<(), ModuleError> {
-        let root = self.root.ok_or_else(|| self.reject("MR-25: not prepared"))?;
+        // MA-7: `stop` also follows a refused `prepare`, which left nothing running.
+        let Some(root) = self.root.filter(|_| self.prepared) else { return Ok(()) };
         let now = self.time.as_ref().expect("prepared time").now(root).and_then(|t| t.ticks_in(root)).map_err(|error| self.reject(format!("MR-25: {error}")))?;
         // What is due by now first, the stop then at now (RM-16, RM-25).
         // MR-44: a stage that fails while the due work is done does not leave the Stop undone; its error is returned after the Stop.

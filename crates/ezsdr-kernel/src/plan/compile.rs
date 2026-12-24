@@ -200,8 +200,9 @@ fn derive_class(profile: &BindingProfile, pacing: Pacing) -> Result<ExecutionCla
             Some("simulated") => RfPath::Simulated,
             Some("cabled") => RfPath::Cabled,
             Some("over_the_air") => RfPath::OverTheAir,
-            other => {
-                return Err(SpecError::Structural { reason: format!("MA-41: ezsdr.rf_path.path must be simulated, cabled or over_the_air, not {other:?}") });
+            _ => {
+                let found = section.get("path").map_or("absent".to_owned(), |path| path.to_string());
+                return Err(SpecError::Structural { reason: format!("MA-41: ezsdr.rf_path.path must be simulated, cabled or over_the_air, and is {found}") });
             }
         },
     };

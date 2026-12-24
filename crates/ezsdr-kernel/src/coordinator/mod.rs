@@ -551,7 +551,7 @@ pub enum RunHandleError {
 impl fmt::Display for RunHandleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Ended { termination } => write!(f, "the Run has ended: {termination:?}"),
+            Self::Ended { termination } => write!(f, "the Run has ended: {termination}"),
             Self::NotSession => f.write_str("submit is available only on a Session"),
             Self::NotOnPrimaryRoot { t } => write!(f, "{t} is not on the Authority's primary root"),
         }

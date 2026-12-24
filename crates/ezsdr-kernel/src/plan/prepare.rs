@@ -113,7 +113,7 @@ pub(super) fn collect_prepare(
                     check: Namespace::parse(check).expect("a valid literal"),
                     key: Some(key.clone()),
                     requested: super::coercion::fragment_request(spec, fragment, key),
-                    reason: format!("SB-6: {fragment}'s report has {error}: {value:?}"),
+                    reason: format!("SB-6: {fragment}'s report has {error}: {value}"),
                 });
             }
         };
@@ -138,7 +138,7 @@ pub(super) fn collect_prepare(
                     check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
                     key: Some(stray.key.clone()),
                     requested: None,
-                    reason: format!("SB-44: {} reports a coercion of {} ({:?} to {:?}), which its request does not name", fragment, stray.key, stray.requested, stray.applied),
+                    reason: format!("SB-44: {} reports a coercion of {} ({} to {}), which its request does not name", fragment, stray.key, stray.requested, stray.applied),
                 });
             }
         }
@@ -165,7 +165,7 @@ pub(super) fn collect_prepare(
             // SB-44a: the value a reported coercion applies is the one `coerce` returned for the key at `validate`, or, for a key with no preview (a Sink's), the report's own `effective` value for it, which a coercion's report must carry.
             let effective = r.effective.get(&c.key);
             let wrong = match preview_for(admission, fragment, &c.key).map(|p| (&p.applied, "`coerce` returned")).or(effective.map(|v| (v, "its effective is"))) {
-                Some((expected, source)) => (*expected != c.applied).then(|| format!("but {source} {expected:?} for it")),
+                Some((expected, source)) => (*expected != c.applied).then(|| format!("but {source} {expected} for it")),
                 None => Some("but its report carries no effective value for it".to_owned()),
             };
             if let Some(wrong) = wrong {
@@ -173,7 +173,7 @@ pub(super) fn collect_prepare(
                     check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
                     key: Some(c.key.clone()),
                     requested: super::coercion::fragment_request(spec, fragment, &c.key),
-                    reason: format!("SB-44a: {fragment} reports a coercion of {} that applies {:?}, {wrong}", c.key, c.applied),
+                    reason: format!("SB-44a: {fragment} reports a coercion of {} that applies {}, {wrong}", c.key, c.applied),
                 });
                 refused.insert(at);
                 continue;
@@ -187,7 +187,7 @@ pub(super) fn collect_prepare(
                         check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
                         key: Some(c.key.clone()),
                         requested: super::coercion::fragment_request(spec, fragment, &c.key),
-                        reason: format!("SB-46: coercion to {:?} rejected at prepare", c.applied),
+                        reason: format!("SB-46: coercion to {} rejected at prepare", c.applied),
                     });
                     refused.insert(at);
                 }
@@ -236,7 +236,7 @@ pub(super) fn collect_prepare(
                     check: Namespace::parse("ezsdr.effective").expect("a valid literal"),
                     key: Some(key.clone()),
                     requested: super::coercion::exact_request(Some(req), key),
-                    reason: format!("{} ({name}'s effective {key} is {applied:?})", e.message),
+                    reason: format!("{} ({name}'s effective {key} is {applied})", e.message),
                 });
                 refused.insert((name.clone(), key.clone()));
             }
@@ -272,8 +272,8 @@ pub(super) fn collect_prepare(
                             key: Some(key.clone()),
                             requested: super::coercion::exact_request(Some(req), key),
                             reason: format!(
-                                "SB-44: {name}'s effective {key} is {applied:?}, and `coerce` \
-                                 returned {:?} for it at validate",
+                                "SB-44: {name}'s effective {key} is {applied}, and `coerce` \
+                                 returned {} for it at validate",
                                 preview.applied
                             ),
                         });
@@ -284,7 +284,7 @@ pub(super) fn collect_prepare(
                         check: Namespace::parse("ezsdr.effective").expect("a valid literal"),
                         key: Some(key.clone()),
                         requested: super::coercion::exact_request(Some(req), key),
-                        reason: format!("SB-44: {name}'s report has no effective {key}, and `coerce` returned {:?} for it at validate", preview.applied),
+                        reason: format!("SB-44: {name}'s report has no effective {key}, and `coerce` returned {} for it at validate", preview.applied),
                     });
                 }
                 continue;
@@ -303,7 +303,7 @@ pub(super) fn collect_prepare(
                     key: Some(key.clone()),
                     requested: super::coercion::exact_request(Some(req), key),
                     reason: format!(
-                        "MA-12 (re-match): {name}'s effective {key} is {applied:?}, which does not satisfy the \
+                        "MA-12 (re-match): {name}'s effective {key} is {applied}, which does not satisfy the \
                          Spec's constraint"
                     ),
                 });

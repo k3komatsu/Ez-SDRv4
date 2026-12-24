@@ -297,7 +297,10 @@ impl RunHandle {
         };
         self.admission = admission;
         if !self.admission.is_admitted() {
-            self.fail(Stage::Validate, format!("KC-7: not admitted: rejected {:?}, violations {:?}", self.admission.rejected, self.admission.violations));
+            self.fail(Stage::Validate, {
+                let refused: Vec<String> = self.admission.rejected.iter().map(ToString::to_string).chain(self.admission.violations.iter().map(ToString::to_string)).collect();
+                format!("KC-7: not admitted: {}", crate::binding::listed(&refused))
+            });
             return;
         }
         let policy = match self.shared.ctx.kinds.compile(&self.shared.ctx.spec.policies.failure) {
@@ -453,7 +456,7 @@ impl RunHandle {
         for decl in declarations {
             let placement = self.shared.ctx.profile.placements.links.iter().find(|p| p.from == decl.from && p.to == decl.to);
             let Some(placement) = placement else {
-                self.fail(Stage::Plan, format!("KC-10: no LinkPlacement for {:?} -> {:?}", decl.from, decl.to));
+                self.fail(Stage::Plan, format!("KC-10: no LinkPlacement for {}.{} -> {}.{}", decl.from.component, decl.from.port, decl.to.component, decl.to.port));
                 break;
             };
             let Some(link) = self.links_by_ref.get(&placement.link) else {
@@ -697,7 +700,7 @@ impl RunHandle {
                 return false;
             }
             Ok(Err(crate::plan::PrepareError::Violations(violations))) => {
-                self.fail(Stage::Prepare, format!("KC-12: {violations:?}"));
+                self.fail(Stage::Prepare, format!("KC-12: {}", crate::binding::listed(&violations)));
                 return false;
             }
             Ok(Ok(reports)) => reports,
@@ -901,7 +904,7 @@ impl RunHandle {
                     admitted.push(action);
                 }
                 Err(violations) => {
-                    self.fail(Stage::Arm, format!("KC-17: entry {index}: {violations:?}"));
+                    self.fail(Stage::Arm, format!("KC-17: entry {index}: {}", crate::binding::listed(&violations)));
                     return None;
                 }
             }
