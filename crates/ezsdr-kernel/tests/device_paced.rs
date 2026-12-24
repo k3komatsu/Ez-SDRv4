@@ -822,7 +822,7 @@ fn kg_03_dropping_a_live_device_paced_handle_cleans_up() {
 // ---------------------------------------------------------------- KG-4
 
 fn gain(value: f64) -> SessionAction {
-    SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(value).unwrap() }
+    SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(value).unwrap(), at: None }
 }
 
 fn admitted(entry: &ezsdr_kernel::session::LogEntry) -> bool {
@@ -869,7 +869,7 @@ fn kg_04_the_next_admission_sees_the_state_the_previous_action_made() {
         let probe = Probe::new();
         let assembly = provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", &probe));
         let mut run = session(assembly, &profile_one());
-        let clock = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.tx_clock").unwrap(), value: Value::from(10) }, None).unwrap();
+        let clock = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.tx_clock").unwrap(), value: Value::from(10), at: None }, None).unwrap();
         assert!(admitted(&clock), "{clock:?}");
         let burst = run
             .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&[0u8; 80]))

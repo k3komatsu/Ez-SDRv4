@@ -1022,7 +1022,7 @@ fn rs_16_rejected_action_not_dispatched() {
     // 2's, and RS-16's Phase 1 carrier is the refusal plus the log entry below.
 
     let mut log = SessionLog::new();
-    log.append(t(0), SessionAction::SetParameter { target: support::target("radio"), key: key("test.grid"), value: Value::num(40.0).unwrap() }, Outcome::Rejected { violations });
+    log.append(t(0), SessionAction::SetParameter { target: support::target("radio"), key: key("test.grid"), value: Value::num(40.0).unwrap(), at: None }, Outcome::Rejected { violations });
     assert!(matches!(log.entries()[0].outcome, Outcome::Rejected { .. }));
 }
 

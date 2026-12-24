@@ -131,7 +131,7 @@ fn resource(name: &str, path: &str) -> Target {
 }
 
 fn set(key: &str, value: Value) -> SessionAction {
-    SessionAction::SetParameter { target: resource("radio", ""), key: Key::parse(key).unwrap(), value }
+    SessionAction::SetParameter { target: resource("radio", ""), key: Key::parse(key).unwrap(), value, at: None }
 }
 
 fn repeat() -> SessionAction {
@@ -3106,7 +3106,7 @@ fn kc_23_an_output_target_cannot_address_a_provider() {
     let (mut server, _) = connected(&temp.0);
     let entry = submit(
         &mut server,
-        SessionAction::SetParameter { target: Target::Output { output: Ident::parse("radio").unwrap() }, key: Key::parse("radio.rx.c0.gain_db").unwrap(), value: Value::num(3.0).unwrap() },
+        SessionAction::SetParameter { target: Target::Output { output: Ident::parse("radio").unwrap() }, key: Key::parse("radio.rx.c0.gain_db").unwrap(), value: Value::num(3.0).unwrap(), at: None },
         vec![],
     );
     assert!(
@@ -4500,8 +4500,12 @@ fn ea_13_the_control_path_never_allocates_and_the_sink_arms_the_refill() {
     let temp = TempDir::new("mem-arm-set");
     let (mut server, _) = connect_cap(&temp.0, None);
     let store = store_of(&server);
-    let set_memory =
-        SessionAction::SetParameter { target: Target::Output { output: Ident::parse("rec").unwrap() }, key: Key::parse("sink.capture_in_memory_samples").unwrap(), value: Value::from(100_i64) };
+    let set_memory = SessionAction::SetParameter {
+        target: Target::Output { output: Ident::parse("rec").unwrap() },
+        key: Key::parse("sink.capture_in_memory_samples").unwrap(),
+        value: Value::from(100_i64),
+        at: None,
+    };
     submit(&mut server, set_memory, Vec::new());
     advance_ms(&mut server, 20);
     store.quiesce();

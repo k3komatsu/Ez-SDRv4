@@ -514,11 +514,12 @@ fn v58_11_a_session_asks_a_nearby_rate_at_connect_and_updates_a_nearby_frequency
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let frequency = 0.1 * 6.0 * 1e9;
     assert!(frequency != 6e8);
-    let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap() }, None).unwrap();
+    let entry =
+        run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, .. } if coercions.is_empty() && warnings.is_empty()), "{:?}", entry.outcome);
     assert_eq!(
         entry.action,
-        SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap() },
+        SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap(), at: None },
         "the log keeps what was asked"
     );
     assert!(matches!(&run.effective()[&radio][&Key::parse("radio.rx.c0.frequency_hz").unwrap()], Value::Scalar(Scalar::Num(x)) if x.get().to_bits() == 6e8f64.to_bits()));
@@ -551,7 +552,7 @@ fn v58_16_a_gain_at_the_envelope_edge_runs_on_a_stepped_grid_and_is_refused_wher
     let clock = root(&run);
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let key = Key::parse("radio.tx.c0.gain_db").unwrap();
-    let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: key.clone(), value: Value::num(f64::from_bits(3.0f64.to_bits() + 1)).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: key.clone(), value: Value::num(f64::from_bits(3.0f64.to_bits() + 1)).unwrap(), at: None }, None).unwrap();
     assert!(matches!(&entry.outcome, Outcome::Rejected { violations } if violations.iter().any(|v| v.check.as_str() == "radio.rf_envelope" && v.key.as_ref() == Some(&key))), "{:?}", entry.outcome);
     assert_eq!(run.effective()[&Ident::parse("radio").unwrap()][&key], Value::num(3.0).unwrap());
     let manifest = end_session(run, clock, T0 + 5_000_000);
@@ -757,7 +758,7 @@ fn v58_16_a_transmit_value_outside_the_rf_envelope_is_refused_on_an_empty_stream
     let clock = root(&run);
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let set = |run: &mut ezsdr_kernel::coordinator::RunHandle, frequency: f64| {
-        run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.tx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap() }, None).unwrap()
+        run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.tx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap(), at: None }, None).unwrap()
     };
     let inside = set(&mut run, 2.42e9);
     assert!(matches!(inside.outcome, Outcome::Admitted { .. }), "{:?}", inside.outcome);
@@ -770,6 +771,28 @@ fn v58_16_a_transmit_value_outside_the_rf_envelope_is_refused_on_an_empty_stream
     for seq in seqs {
         assert!(manifest.action_log.iter().any(|logged| logged.seq == seq), "action {seq} is logged");
     }
+}
+
+#[test]
+fn rm_21_a_session_radio_value_with_a_time_is_refused_by_the_radio() {
+    let temp = rig::TempDir::new("rm-21-session-at");
+    let profile = rig::session_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
+    let assembly = rig::assemble(&profile, BTreeMap::new());
+    let initial = asking("radio", &[("radio.tx.c0.stream", Scalar::Int(0)), ("radio.tx.c0.frequency_hz", Scalar::Num(ezsdr_kernel::spec::Finite::new(2.45e9).unwrap()))]);
+    let mut run = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly, ezsdr_kernel::run::Lease::attached()).unwrap();
+    let clock = root(&run);
+    run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
+    let mut set =
+        |at| run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.tx.c0.frequency_hz").unwrap(), value: Value::num(2.42e9).unwrap(), at }, None).unwrap();
+    // No burst holds the stream, so the same value without a time is taken: the time is the reason. That a refused value stays unused is MockRadio's
+    // `mr_18_a_staged_value_with_an_instant_a_channel_in_no_stream_and_another_stream_s_state`.
+    let timed = set(Some(TimePoint::new(clock, T0 + 3_000_000)));
+    let bare = set(None);
+    assert!(matches!((&timed.outcome, &bare.outcome), (Outcome::Admitted { .. }, Outcome::Admitted { .. })));
+    let manifest = end_session(run, clock, T0 + 5_000_000);
+    let refused: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].payload["reason"].as_str().unwrap().contains("RM-21: a staged value takes effect at the next start, never at an instant"), "{refused:?}");
 }
 
 #[test]
@@ -793,7 +816,7 @@ fn v58_16_a_runtime_refusal_records_what_the_action_asked_not_the_coerced_value(
     let clock = root(&run);
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let gain = Key::parse("radio.tx.c0.gain_db").unwrap();
-    let refused = run.submit(SessionAction::SetParameter { target: resource("radio"), key: gain.clone(), value: Value::num(2.9).unwrap() }, None).unwrap();
+    let refused = run.submit(SessionAction::SetParameter { target: resource("radio"), key: gain.clone(), value: Value::num(2.9).unwrap(), at: None }, None).unwrap();
     let Outcome::Rejected { violations } = &refused.outcome else { panic!("a gain outside the envelope was admitted: {:?}", refused.outcome) };
     assert_eq!(violations.len(), 1, "the envelope is the only refusal: {violations:?}");
     let violation = &violations[0];
@@ -817,7 +840,7 @@ fn v58_16_a_receive_antenna_outside_the_rf_envelope_is_refused_on_a_stopped_stre
     let stop = run.submit(SessionAction::Stop { target: Some(resource("radio/rx/s0")) }, None).unwrap();
     assert!(matches!(stop.outcome, Outcome::Admitted { .. }));
     let set = |run: &mut ezsdr_kernel::coordinator::RunHandle, key: &str, value: Value| {
-        run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse(key).unwrap(), value }, None).unwrap()
+        run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse(key).unwrap(), value, at: None }, None).unwrap()
     };
     let outside = set(&mut run, "radio.rx.c0.antenna", Value::from("TX/RX"));
     let Outcome::Rejected { violations } = &outside.outcome else { panic!("an antenna outside the envelope was admitted: {:?}", outside.outcome) };
@@ -847,7 +870,7 @@ fn v58_16_an_allowed_value_for_a_streaming_stream_is_refused_by_the_provider_and
     let mut run = session_run(&temp, &profile);
     let clock = root(&run);
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
-    let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.antenna").unwrap(), value: Value::from("TX/RX") }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.antenna").unwrap(), value: Value::from("TX/RX"), at: None }, None).unwrap();
     let Outcome::Admitted { dispatched, .. } = &entry.outcome else { panic!("an allowed value was rejected by the Kernel: {:?}", entry.outcome) };
     let id = serde_json::to_value(dispatched[0]).unwrap();
     // KC-27: the admitted configuration holds the value the Provider refused.
@@ -874,7 +897,8 @@ fn v58_16_a_rate_beyond_the_envelope_is_refused_at_connect_and_a_runtime_change_
     let clock = root(&run);
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let prior = run.effective()[&Ident::parse("radio").unwrap()].get(&Key::parse("radio.rx.s0.sample_rate_hz").unwrap()).cloned();
-    let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.s0.sample_rate_hz").unwrap(), value: Value::num(200.0e6).unwrap() }, None).unwrap();
+    let entry =
+        run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.s0.sample_rate_hz").unwrap(), value: Value::num(200.0e6).unwrap(), at: None }, None).unwrap();
     let Outcome::Rejected { violations } = &entry.outcome else { panic!("a runtime radio value change was admitted") };
     assert!(violations.iter().any(|violation| violation.check.as_str() == "ezsdr.update_class" && violation.reason.contains("declares no update class")), "{violations:?}");
     assert_eq!(run.effective()[&Ident::parse("radio").unwrap()].get(&Key::parse("radio.rx.s0.sample_rate_hz").unwrap()).cloned(), prior);

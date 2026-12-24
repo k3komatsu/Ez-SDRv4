@@ -1053,6 +1053,13 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
         Ok(earliest) => earliest,
         Err(violation) => return Ok(rejected(run, now, action, vec![violation])),
     };
+    // KC-28: a component fails its step, and so the Run, on an instant it cannot order (NX-11); a mistyped clock costs only its own Action here.
+    if let SessionAction::SetParameter { at: Some(at), .. } | SessionAction::Vocabulary { target: Target::Component { .. }, at: Some(at), .. } = &action {
+        if run.shared.ctx.clocks.get(at.domain()).ok().map(|domain| domain.root_id()) != Some(run.shared.primary) {
+            let reason = format!("the time {at} is on a clock this Run cannot place on its own time; use a time read from this Session (KC-28)");
+            return Ok(rejected(run, now, action, vec![violation("ezsdr.time", reason)]));
+        }
+    }
     let mut compiled = match crate::session::compile(&action, &run.shared.ctx.registry, earliest, waveform) {
         Ok(compiled) => compiled,
         Err(violations) => return Ok(rejected(run, now, action, violations)),

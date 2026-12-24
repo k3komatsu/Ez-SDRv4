@@ -1420,7 +1420,7 @@
       "oneOf": [
         {
           "const": "cold",
-          "description": "The target stops the affected function, applies the value and, if the function was\nrunning, starts it again; a stream so restarted continues on a new SampleClock (UC-3,\nTM-13c).",
+          "description": "The target stops the affected function, applies the value and, if the function was\nrunning, starts it again; a stream so restarted continues on a new SampleClock (UC-3,\nTM-13c). A Vocabulary may instead keep the value for the next start or refuse it (UC-3).",
           "type": "string"
         },
         {

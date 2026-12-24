@@ -2313,8 +2313,8 @@
   "file": "crates/ezsdr-kernel/src/session.rs",
   "old": "/* OV-23a: RS-20's session replay, not §6's Replay block */ &self, recorded: &ContentHash, target: &ContentHash",
   "new": "// OV-23a: RS-20's session replay, not §6's Replay block\n        &self,\n        recorded: &ContentHash,\n        target: &ContentHash,",
-  "old2": "None }));",
-  "new2": "None }));\n            out.items.push(crate::event::PendingAction::Update(crate::event::PendingUpdate {\n                target: target.clone(),\n                key: key.clone(),\n                value: value.clone(),\n                at: Some(AbsoluteDeadline::new(earliest)),\n            }));",
+  "old2": "at: at.map(AbsoluteDeadline::new) }));",
+  "new2": "at: at.map(AbsoluteDeadline::new) }));\n            out.items.push(crate::event::PendingAction::Update(crate::event::PendingUpdate {\n                target: target.clone(),\n                key: key.clone(),\n                value: value.clone(),\n                at: Some(AbsoluteDeadline::new(earliest)),\n            }));",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_25_an_admitted_update_changes_the_configuration"
@@ -64221,5 +64221,25 @@
    "crate": "ezsdr-kernel",
    "test_bin": "coordinator",
    "filter": "kc_16_a_spec_time_names_its_sample_when_the_ratio_is_no_whole_number"
+  },
+  {
+   "id": "K0-1",
+   "name": "RS-19: a Session's SetParameter loses the time it names",
+   "file": "crates/ezsdr-kernel/src/session.rs",
+   "old": "value: value.clone(), at: at.map(AbsoluteDeadline::new) }));",
+   "new": "value: value.clone(), at: at.and(None) }));",
+   "crate": "ezsdr-kernel",
+   "test_bin": "lib",
+   "filter": "rs_19_a_set_parameter_carries_the_instant_it_names"
+  },
+  {
+   "id": "K0-2",
+   "name": "KC-28: a SetParameter's time on a clock off the primary root is admitted",
+   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+   "old": "if run.shared.ctx.clocks.get(at.domain()).ok().map(|domain| domain.root_id()) != Some(run.shared.primary) {",
+   "new": "if run.shared.ctx.clocks.get(at.domain()).ok().map(|domain| domain.root_id()) != Some(run.shared.primary) && false {",
+   "crate": "ezsdr-kernel",
+   "test_bin": "coordinator",
+   "filter": "kc_28_a_set_parameter_s_time_must_be_on_a_clock_of_the_run"
   }
 ]

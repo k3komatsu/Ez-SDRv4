@@ -132,6 +132,7 @@ impl Client {
             target: ezsdr_kernel::event::Target::Component { component: Ident::parse("sq").unwrap() },
             key: Key::parse(squelch::THRESHOLD).unwrap(),
             value: serde_json::from_value(threshold).unwrap(),
+            at: None,
         };
         self.submit(action, Vec::new());
     }

@@ -1437,10 +1437,16 @@ class Session(_Readers):
                 self._issued[dispatched] = target["output"]
         return result["entry"], result.get("refused", [])
 
-    def set(self, target: Any, key: str, value: Any) -> dict:
+    def set(self, target: Any, key: str, value: Any, at: Optional[dict] = None) -> dict:
         """``SetParameter`` of ``target``, a ``Target`` or a resource string; raises
-        ``Rejected`` if the Kernel rejects it."""
-        return _admitted(*self._submit({"kind": "set_parameter", "target": _target(target), "key": key, "value": value}))
+        ``Rejected`` if the Kernel rejects it or a radio refuses it. ``at`` is the time a
+        component's parameter takes effect at, and the earliest first sample of a recorder's
+        request (requests are served in the order sent); a radio refuses a value with a time.
+        ``aligned()`` does not fill it in."""
+        action = {"kind": "set_parameter", "target": _target(target), "key": key, "value": value}
+        if at is not None:
+            action["at"] = at
+        return _admitted(*self._submit(action))
 
     def stop(self, target: Any = None) -> dict:
         """``Stop``: of ``target``, a ``Target`` or a resource string, or of the Session

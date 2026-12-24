@@ -298,7 +298,7 @@ impl Fidelity {
 pub enum UpdateClass {
     /// The target stops the affected function, applies the value and, if the function was
     /// running, starts it again; a stream so restarted continues on a new SampleClock (UC-3,
-    /// TM-13c).
+    /// TM-13c). A Vocabulary may instead keep the value for the next start or refuse it (UC-3).
     Cold,
     /// Applied from the first block or sample boundary at or after the effective
     /// instant; no block mixes the old and new value (UC-4).

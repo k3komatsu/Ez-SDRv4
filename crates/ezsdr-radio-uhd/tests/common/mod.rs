@@ -850,7 +850,7 @@ pub fn verb(verb: &str, target: Target, at: Option<TimePoint>, params: &[(&str, 
 }
 
 pub fn set(key: &str, value: Value) -> SessionAction {
-    SessionAction::SetParameter { target: resource("radio"), key: Key::parse(key).unwrap(), value }
+    SessionAction::SetParameter { target: resource("radio"), key: Key::parse(key).unwrap(), value, at: None }
 }
 
 pub fn admitted(entry: &ezsdr_kernel::session::LogEntry) -> bool {

@@ -119,7 +119,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The instant at or after which the update takes effect under its class.\nAbsent means the first instant the class permits, which is what a bare\n`sdr.rx.gain = 20` asks for (Vision §3). Optional for every class,\nincluding `hardware_timed`: a class cannot make the field mandatory,\nbecause the `set_parameter` Session action carries no time to put in it\n(RS-49, RS-19, RS-14)."
+              "description": "The instant at or after which the update takes effect under its class.\nAbsent means the first instant the class permits, which is what a bare\n`sdr.rx.gain = 20` asks for (Vision §3). Optional for every class,\nincluding `hardware_timed`: a class cannot make the field mandatory,\nbecause a `set_parameter` Session action may name no time (RS-49, RS-19,\nRS-14)."
             },
             "class": {
               "$ref": "#/$defs/UpdateClass",
@@ -1109,7 +1109,7 @@
       "oneOf": [
         {
           "const": "cold",
-          "description": "The target stops the affected function, applies the value and, if the function was\nrunning, starts it again; a stream so restarted continues on a new SampleClock (UC-3,\nTM-13c).",
+          "description": "The target stops the affected function, applies the value and, if the function was\nrunning, starts it again; a stream so restarted continues on a new SampleClock (UC-3,\nTM-13c). A Vocabulary may instead keep the value for the next start or refuse it (UC-3).",
           "type": "string"
         },
         {

@@ -165,7 +165,7 @@ fn capture(n: i64, at: Option<TimePoint>) -> SessionAction {
 }
 
 fn set(key: &str, value: Value) -> SessionAction {
-    SessionAction::SetParameter { target: resource("radio"), key: Key::parse(key).unwrap(), value }
+    SessionAction::SetParameter { target: resource("radio"), key: Key::parse(key).unwrap(), value, at: None }
 }
 
 fn admitted(run: &mut Run, action: SessionAction, waveform: Option<&[u8]>) {

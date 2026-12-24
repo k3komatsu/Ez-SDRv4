@@ -1338,8 +1338,8 @@ pub enum Action {
         /// Absent means the first instant the class permits, which is what a bare
         /// `sdr.rx.gain = 20` asks for (Vision §3). Optional for every class,
         /// including `hardware_timed`: a class cannot make the field mandatory,
-        /// because the `set_parameter` Session action carries no time to put in it
-        /// (RS-49, RS-19, RS-14).
+        /// because a `set_parameter` Session action may name no time (RS-49, RS-19,
+        /// RS-14).
         at: Option<AbsoluteDeadline>,
     },
     /// A Vocabulary-defined verb sent to any target: a radio stream, a peripheral
@@ -1491,8 +1491,8 @@ pub(crate) struct PendingUpdate {
     pub(crate) key: Key,
     /// Its new value (SB-4).
     pub(crate) value: Value,
-    /// When, once `arm` resolved the Spec's time; `None` for a bare Session
-    /// `SetParameter`, which carries no time (RS-19, RS-49).
+    /// When, once `arm` resolved the Spec's time; `None` for a Session
+    /// `SetParameter` that names no time (RS-19, RS-49).
     pub(crate) at: Option<AbsoluteDeadline>,
 }
 

@@ -2448,6 +2448,17 @@
           "additionalProperties": false,
           "description": "Generic over a namespaced key and value (RS-13a).",
           "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimePoint"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "When. Absent means the first instant the key's update class permits (RS-19); it is then not written either."
+            },
             "key": {
               "$ref": "#/$defs/Key",
               "description": "Which parameter (SB-2)."

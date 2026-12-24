@@ -1624,7 +1624,7 @@ fn rs_16_an_executor_action_the_freeze_discards_is_undelivered() {
 #[test]
 fn kc_23_an_unknown_target_is_refused() {
     let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("nothing"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("nothing"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Rejected { ref violations }
         if violations.iter().any(|v| v.check == ns("ezsdr.target") && v.reason.starts_with("KC-23: "))));
     let _ = run.finish_checked();
@@ -1645,7 +1645,10 @@ fn kc_24_the_target_is_resolved_before_the_update_class() {
     //     nothing, which is this gap.
     let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
     let entry = run
-        .submit(SessionAction::SetParameter { target: Target::Component { component: Ident::parse("nothing").unwrap() }, key: Key::parse("test.count").unwrap(), value: Value::from(1) }, None)
+        .submit(
+            SessionAction::SetParameter { target: Target::Component { component: Ident::parse("nothing").unwrap() }, key: Key::parse("test.count").unwrap(), value: Value::from(1), at: None },
+            None,
+        )
         .unwrap();
     assert!(
         matches!(entry.outcome, Outcome::Rejected { ref violations }
@@ -1653,7 +1656,7 @@ fn kc_24_the_target_is_resolved_before_the_update_class() {
                 && violations.iter().all(|v| v.check != ns("ezsdr.update_class"))),
         "an undeclared target is refused by step 3: {entry:?}"
     );
-    let gap = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.count").unwrap(), value: Value::from(1) }, None).unwrap();
+    let gap = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.count").unwrap(), value: Value::from(1), at: None }, None).unwrap();
     assert!(
         matches!(gap.outcome, Outcome::Rejected { ref violations }
             if violations.iter().any(|v| v.check == ns("ezsdr.update_class")
@@ -1669,7 +1672,7 @@ fn kc_21_an_action_is_seen_at_its_admission_instant() {
     let mut run = session_with_provider(Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe)));
     let root = run.now().domain();
     run.advance_to(TimePoint::new(root, 500)).unwrap();
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Admitted { .. }));
     assert!(probe.lines().iter().any(|line| line == "p:action:UpdateParameter:radio@500"));
     let _ = run.finish_checked();
@@ -1679,12 +1682,56 @@ fn kc_21_an_action_is_seen_at_its_admission_instant() {
 fn kc_25_an_admitted_update_changes_the_configuration() {
     let probe = Probe::new();
     let mut run = session_with_provider(Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe)));
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(3.0).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(3.0).unwrap(), at: None }, None).unwrap();
     // Item 3: one `SetParameter` compiles to exactly one request, so the entry
     // dispatches once; a compile that produced two requests would make this two.
     assert!(matches!(entry.outcome, Outcome::Admitted { dispatched, .. } if dispatched.len() == 1));
     assert_eq!(run.effective()[&Ident::parse("radio").unwrap()][&Key::parse("test.gain").unwrap()], Value::num(3.0).unwrap());
     assert!(probe.lines().iter().any(|line| line == "p:update:test.gain=3.0"));
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_28_a_set_parameter_s_time_must_be_on_a_clock_of_the_run() {
+    let probe = Probe::new();
+    let rig = rig(Pacing::FreeRunning);
+    let clocks = rig.assembly.clocks.clone();
+    let other = clocks.allocate_id().unwrap();
+    clocks.register(ezsdr_kernel::time::ClockDomain::root(other, ezsdr_kernel::time::Rational::new(1_000, 1).unwrap(), ezsdr_kernel::time::EpochRef::Arbitrary { set_by: "test".to_owned() })).unwrap();
+    let never = clocks.allocate_id().unwrap();
+    let mut assembly = rig.assembly;
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 5, 4).registering_at_arm("radio/tx")));
+    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let stream = record_of(&clocks, "radio/tx").domain;
+    let set = |run: &mut ezsdr_kernel::coordinator::RunHandle, value: f64, clock| {
+        let at = Some(ezsdr_kernel::time::TimePoint::new(clock, 1_000));
+        run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(value).unwrap(), at }, None).unwrap()
+    };
+    for (clock, what) in [(other, "another root"), (never, "a clock nobody registered")] {
+        let entry = set(&mut run, 9.0, clock);
+        assert!(
+            matches!(&entry.outcome, Outcome::Rejected { violations } if violations.len() == 1 && violations[0].check.as_str() == "ezsdr.time" && violations[0].reason.contains("KC-28")),
+            "{what}: {entry:?}"
+        );
+        assert!(matches!(run.state(), RunState::Running {}), "{what}");
+    }
+    assert!(!probe.lines().iter().any(|line| line == "p:update:test.gain=9.0"), "nothing was dispatched: {:?}", probe.lines());
+    // A verb to a component is judged alike: it may compile to an update too.
+    let verb = |run: &mut ezsdr_kernel::coordinator::RunHandle, clock| {
+        let (target, at) = (Target::Component { component: Ident::parse("c").unwrap() }, Some(ezsdr_kernel::time::TimePoint::new(clock, 1_000)));
+        let params = [(Key::parse("test.capture").unwrap(), Value::Scalar(Scalar::Bool(true)))].into_iter().collect();
+        run.submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("capture").unwrap(), target, at, params }, None).unwrap().outcome
+    };
+    let checks = |outcome: Outcome| match outcome {
+        Outcome::Rejected { violations } => violations.iter().map(|v| v.check.as_str().to_owned()).collect::<Vec<_>>(),
+        other => panic!("no such component: {other:?}"),
+    };
+    assert_eq!(checks(verb(&mut run, other)), ["ezsdr.time"]);
+    assert!(!checks(verb(&mut run, rig.root)).contains(&"ezsdr.time".to_owned()), "the Run's own clock is not the reason");
+    for (clock, value) in [(rig.root, 1.0), (stream, 2.0)] {
+        assert!(matches!(set(&mut run, value, clock).outcome, Outcome::Admitted { ref coercions, .. } if coercions.is_empty()));
+        assert!(probe.lines().iter().any(|line| line == &format!("p:update:test.gain={value:?}")));
+    }
     let _ = run.finish_checked();
 }
 
@@ -1695,7 +1742,7 @@ fn rs_17_a_session_rate_change_is_coerced_by_its_provider() {
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2).with_grid(20.0), &probe)));
     let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(19.5).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(19.5).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
         if coercions.iter().any(|c| c.requested == Value::num(19.5).unwrap() && c.applied == Value::num(20.0).unwrap())));
     assert!(probe.lines().iter().any(|line| line == "p:update:test.grid=20.0"));
@@ -1713,7 +1760,7 @@ fn rs_17_a_kind_only_coercion_is_recorded() {
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_grid(0.001)));
     let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::from(3) }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::from(3), at: None }, None).unwrap();
     assert!(
         matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
         if coercions.iter().any(|c| c.key == Key::parse("test.grid").unwrap()
@@ -1753,7 +1800,7 @@ fn grid_session(provider: TestProvider, probe: &Probe) -> ezsdr_kernel::coordina
 }
 
 fn set_parameter(run: &mut ezsdr_kernel::coordinator::RunHandle, name: &str, value: f64) -> ezsdr_kernel::session::LogEntry {
-    run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(name).unwrap(), value: Value::num(value).unwrap() }, None).unwrap()
+    run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(name).unwrap(), value: Value::num(value).unwrap(), at: None }, None).unwrap()
 }
 
 #[test]
@@ -1767,7 +1814,7 @@ fn kc_24_a_session_update_within_the_tolerance_is_no_coercion() {
     assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, ref dispatched } if coercions.is_empty() && warnings.is_empty() && dispatched.len() == 1), "{entry:?}");
     assert_eq!(
         entry.action,
-        SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(asked).unwrap() },
+        SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(asked).unwrap(), at: None },
         "the log keeps the asked value"
     );
     assert!(probe.lines().iter().any(|line| line == "p:update:test.grid=20.0"), "{:?}", probe.lines());
@@ -1868,7 +1915,7 @@ fn rs_17_a_session_change_beyond_a_joint_limit_is_refused() {
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_joint_limit(50.0).with_effective("test.count", Value::from(2))));
     let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(40.0).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(40.0).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Rejected { ref violations }
         if violations.iter().any(|v| v.check == ns("ezsdr.coercion") && v.key == Some(Key::parse("test.grid").unwrap()))));
     let _ = run.finish_checked();
@@ -1877,7 +1924,7 @@ fn rs_17_a_session_change_beyond_a_joint_limit_is_refused() {
 #[test]
 fn kc_26_a_provider_that_applies_nothing_is_refused() {
     let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2).omitting_from_applied("test.gain")));
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Rejected { ref violations }
         if violations.iter().any(|v| v.check == ns("ezsdr.coercion")
             && v.key == Some(Key::parse("test.gain").unwrap())
@@ -1894,7 +1941,7 @@ fn sb_05_a_provider_parameter_update_is_a_scalar() {
     // `List`, so KC-24's step 6 passes it and step 8 is the refusal the test names:
     // for a key whose declaration is scalar, step 6 refuses it first.
     let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.list").unwrap(), value: Value::List(vec![Scalar::from(1)]) }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.list").unwrap(), value: Value::List(vec![Scalar::from(1)]), at: None }, None).unwrap();
     assert!(
         matches!(entry.outcome, Outcome::Rejected { ref violations }
         if violations.iter().any(|v| v.check == ns("ezsdr.value")
@@ -1910,11 +1957,11 @@ fn sb_05_a_provider_parameter_update_is_a_scalar() {
 fn kc_28_a_session_value_with_a_non_ascii_key_is_logged_and_the_manifest_reads_back() {
     let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
     let bad_value = Value::Map(BTreeMap::from([("nonascii-\u{e9}".to_owned(), Scalar::from(true))]));
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: bad_value.clone() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: bad_value.clone(), at: None }, None).unwrap();
     assert_eq!(entry.seq, 0);
     assert!(matches!(entry.outcome, Outcome::Rejected { .. }), "{:?}", entry.outcome);
     assert!(!format!("{:?}", entry.outcome).contains("ASCII"), "the value-kind rule is the refusal: {:?}", entry.outcome);
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap(), at: None }, None).unwrap();
     assert_eq!(entry.seq, 1);
     let manifest = run.finish_checked();
     assert_eq!(manifest.action_log.len(), 2);
@@ -4094,7 +4141,7 @@ fn kf_02_wait_for_answers_ended_first() {
 #[test]
 fn kf_03_children_are_recorded_in_order() {
     let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
-    run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.count").unwrap(), value: Value::from(2) }, None).unwrap();
+    run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.count").unwrap(), value: Value::from(2), at: None }, None).unwrap();
     let (first, one) = run.run_child(&spec_one(), &profile_one(), child_assembly(), &mut drive_to(100)).unwrap();
     let (second, two) = run.run_child(&spec_one(), &profile_one(), child_assembly(), &mut drive_to(100)).unwrap();
     support::assert_reads_back(one.as_ref().expect("an admitted child returns its Manifest"));
@@ -4793,7 +4840,7 @@ fn kc_24_a_registered_check_s_violation_records_what_the_action_asked() {
     assembly.checks = run_checks(true);
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_grid(20.0)));
     let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(19.5).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(19.5).unwrap(), at: None }, None).unwrap();
     let Outcome::Rejected { violations } = &entry.outcome else { panic!("the coerced value is outside the ceiling: {:?}", entry.outcome) };
     assert_eq!(violations.len(), 1, "the ceiling is the only refusal: {violations:?}");
     let violation = &violations[0];
@@ -4811,7 +4858,7 @@ fn kc_24_a_registered_check_s_violation_records_what_the_action_asked() {
     assembly.checks.register(Arc::new(RefuseOtherKey::new()));
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
     let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(25.0).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(25.0).unwrap(), at: None }, None).unwrap();
     let Outcome::Rejected { violations } = &entry.outcome else { panic!("the check refuses the update: {:?}", entry.outcome) };
     assert_eq!(violations.len(), 1, "the check's refusal is the only one: {violations:?}");
     assert_eq!(violations[0].check, ns("test.other"));
@@ -4901,7 +4948,7 @@ fn sb_02a_a_session_update_reads_a_numbered_declaration_s_class() {
     // kind refusal names that same concrete key. The declaration's own spelling is no
     // key at all, exactly as another undeclared key is none.
     let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
-    let set = |key_name: &str, value: Value| SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(key_name).unwrap(), value };
+    let set = |key_name: &str, value: Value| SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(key_name).unwrap(), value, at: None };
     // `test.item` declares `hardware_timed` (SB-2a's numbered declaration), so an Int
     // value is admitted and recorded under the concrete key (KC-25).
     let admitted = run.submit(set("test.item0", Value::from(3)), None).unwrap();
@@ -4939,7 +4986,7 @@ fn kc_24_an_admission_refusal_leaves_no_configuration_and_no_action_id() {
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(KindWrongProvider::new(TestProvider::new("radio", 2).stepped())));
     let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
-    let set = |key_name: &str, value: Value| SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(key_name).unwrap(), value };
+    let set = |key_name: &str, value: Value| SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(key_name).unwrap(), value, at: None };
 
     let refused = run.submit(set("test.gain", Value::num(3.0).unwrap()), None).unwrap();
     assert!(
@@ -5005,7 +5052,7 @@ fn kc_24_a_update_is_refused_by_the_same_check_at_a_session_and_at_arm() {
     // outside the order, so the Session reports a `Rejected` entry and the schedule
     // reports `Failed { arm }` — but the refusal itself, the key it names and the
     // value it transcribes are one rule's.
-    let set = |key_name: &str, value: Value| SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(key_name).unwrap(), value };
+    let set = |key_name: &str, value: Value| SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(key_name).unwrap(), value, at: None };
     let submitted = {
         let mut assembly = rig(Pacing::FreeRunning).assembly;
         assembly.registry = run_registry_classed();
@@ -6722,7 +6769,7 @@ fn answers_to(manifest: &Manifest, kind: &str, action: ActionId) -> usize {
 }
 
 fn set_gain(run: &mut ezsdr_kernel::coordinator::RunHandle) -> ActionId {
-    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap() }, None).unwrap();
+    let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap(), at: None }, None).unwrap();
     dispatched_ids(&entry)[0]
 }
 
@@ -8213,7 +8260,7 @@ fn rs_12_connect_is_the_session_spec_entry_point_with_none() {
         } else {
             connect(&fed_profile(), &initial_count(), assembly, Lease::attached()).unwrap()
         };
-        let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap() }, None).unwrap();
+        let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap(), at: None }, None).unwrap();
         assert_eq!(entry.seq, 0);
         assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{entry:?}");
         let id = run.id();

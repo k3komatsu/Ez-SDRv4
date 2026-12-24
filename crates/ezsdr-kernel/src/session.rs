@@ -41,6 +41,9 @@ pub enum SessionAction {
         key: Key,
         /// Its new value (SB-4).
         value: Value,
+        /// When. Absent means the first instant the key's update class permits (RS-19); it is then not written either.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<TimePoint>,
     },
     /// A domain verb, whose compilation its Vocabulary declares (RS-13a, RS-14).
     Vocabulary {
@@ -334,17 +337,16 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
     let reject = |check: &str, reason: String| -> Vec<Violation> { vec![Violation { check: Namespace::parse(check).expect("a valid literal"), key: None, requested: None, reason }] };
     let mut out = Compiled::default();
     match action {
-        SessionAction::SetParameter { target, key, value } => {
-            // RS-19 / finding OQ2: a bare `SetParameter` carries no time, so the
-            // Action carries none either and the class applies it at its first
-            // permitted instant. No coercion is recorded: nothing was requested to
-            // coerce, unlike the `Vocabulary` path below, whose `at` is a field the
-            // caller left empty.
+        SessionAction::SetParameter { target, key, value, at } => {
+            // RS-19: the caller's instant goes on as it is. Without one the Action carries
+            // none either and the class applies it at its first permitted instant; no
+            // coercion is recorded, unlike the `Vocabulary` path below, which resolves an
+            // absent `at`.
             //
             // RS-52 (item 3): no class is read here. The declaration is read at
             // admission, so a target that is undeclared or fixed is refused by
             // KC-24's step 5 with the same violation shape as a Module's Action.
-            out.items.push(crate::event::PendingAction::Update(crate::event::PendingUpdate { target: target.clone(), key: key.clone(), value: value.clone(), at: None }));
+            out.items.push(crate::event::PendingAction::Update(crate::event::PendingUpdate { target: target.clone(), key: key.clone(), value: value.clone(), at: at.map(AbsoluteDeadline::new) }));
         }
         SessionAction::Vocabulary { ns, verb, target, at, params } => {
             let decl = registry.verb(ns, verb).ok_or_else(|| reject("ezsdr.vocabulary", format!("RS-13a: no loaded Vocabulary claims {ns}.{verb}")))?;
@@ -769,7 +771,7 @@ mod tests {
         // `hardware_timed`, and the pending update carries no class at all — admission
         // fills it from the same declaration at KC-24 step 5.
         let reg = registry();
-        let gain = SessionAction::SetParameter { target: target("radio"), key: key("test.gain"), value: Value::num(20.0).unwrap() };
+        let gain = SessionAction::SetParameter { target: target("radio"), key: key("test.gain"), value: Value::num(20.0).unwrap(), at: None };
         let compiled = compile(&gain, &reg, t(0), None).expect("compiles");
         assert!(matches!(
             &compiled.items[0],
@@ -779,12 +781,25 @@ mod tests {
 
         // A key whose `KeyDecl` declares no class compiles too: the refusal is
         // admission's own (KC-24 step 5), never compile's.
-        let flag = SessionAction::SetParameter { target: target("radio"), key: key("test.flag"), value: Value::from(true) };
+        let flag = SessionAction::SetParameter { target: target("radio"), key: key("test.flag"), value: Value::from(true), at: None };
         let compiled = compile(&flag, &reg, t(0), None).expect("the class is admission's");
         assert!(matches!(
             &compiled.items[0],
             crate::event::PendingAction::Update(pending) if pending.key == key("test.flag")
         ));
+    }
+
+    #[test]
+    fn rs_19_a_set_parameter_carries_the_instant_it_names() {
+        let action: SessionAction =
+            serde_json::from_value(serde_json::json!({ "kind": "set_parameter", "target": { "kind": "resource", "resource": "radio", "path": "" }, "key": "test.gain", "value": 1 }))
+                .expect("`at` may be left out");
+        assert!(matches!(&action, SessionAction::SetParameter { at: None, .. }));
+        assert!(serde_json::to_value(&action).unwrap().get("at").is_none(), "an absent instant is not written");
+        let SessionAction::SetParameter { target, key, value, .. } = action else { unreachable!() };
+        let compiled = compile(&SessionAction::SetParameter { target, key, value, at: Some(t(4_242)) }, &registry(), t(9), None).expect("compiles");
+        assert!(matches!(&compiled.items[0], crate::event::PendingAction::Update(pending) if pending.at == Some(AbsoluteDeadline::new(t(4_242)))));
+        assert!(compiled.coercions.is_empty() && !compiled.untimed);
     }
 
     // A component update compiles to the same class-pending form as any other; the

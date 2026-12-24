@@ -2030,6 +2030,16 @@ class StartValues(unittest.TestCase):
         self.assertTrue(all(a["target"] == ezsdr.Target.resource("radio") for a in actions[:-1]))
         self.assertTrue(all("at" not in a for a in actions[:-1]), "a value carries no instant")
 
+    def test_ea_16_set_sends_a_time_only_when_given(self) -> None:
+        sdr, sent = self.session()
+        at = {**self.AT, "ticks": 5}
+        with sdr.aligned(self.AT):
+            sdr.set("radio", "radio.rx.c0.gain_db", 1.0)
+            sdr.set(ezsdr.Target.component("c"), "ext.k", 2, at=at)
+        bare, timed = self.submits(sent)
+        self.assertNotIn("at", bare)
+        self.assertEqual((timed["value"], timed["at"]), (2, at))
+
     def test_ea_16_start_stops_at_the_first_rejected_call(self) -> None:
         sdr, sent = self.session(refused_on=2)
         with self.assertRaises(ezsdr.Rejected) as raised:

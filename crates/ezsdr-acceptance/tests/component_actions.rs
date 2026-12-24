@@ -550,7 +550,7 @@ fn logger_session(temp: &rig::TempDir, extra: &[(&str, &str)]) -> Result<ezsdr_k
 }
 
 fn set_responder(key: &str, value: i64) -> SessionAction {
-    SessionAction::SetParameter { target: Target::Component { component: Ident::parse("responder").unwrap() }, key: ezsdr_kernel::spec::Key::parse(key).unwrap(), value: Value::from(value) }
+    SessionAction::SetParameter { target: Target::Component { component: Ident::parse("responder").unwrap() }, key: ezsdr_kernel::spec::Key::parse(key).unwrap(), value: Value::from(value), at: None }
 }
 
 #[test]
@@ -595,6 +595,42 @@ fn rs_13_a_session_set_parameter_reaches_a_component_at_the_step_at_or_after_its
         assert_eq!(*y, expected, "step to {until}, block from {block}: {seen:?}");
         start = Some(*until);
     }
+    assert!(seen.iter().any(|(_, _, _, y)| *y == 5), "the block-boundary update was read: {seen:?}");
+}
+
+#[test]
+fn rs_19_a_session_set_parameter_with_a_time_applies_at_that_time_and_a_foreign_clock_costs_only_itself() {
+    let _one = LOGGING.lock().unwrap_or_else(|e| e.into_inner());
+    LOGGED.lock().unwrap().clear();
+    OPERATION.store(0, Ordering::SeqCst);
+    let temp = rig::TempDir::new("rs-19-session-at");
+    let mut run = logger_session(&temp, &[]).expect("the Session connects");
+    let clock = root(&run);
+    run.advance_to(TimePoint::new(clock, T0 + 10_000_000)).unwrap();
+    let timed = |key: &str, value: i64, at: TimePoint| {
+        let SessionAction::SetParameter { target, key, value, .. } = set_responder(key, value) else { unreachable!() };
+        SessionAction::SetParameter { target, key, value, at: Some(at) }
+    };
+    let entry = run.submit(timed(LOG_X, 9, TimePoint::new(ezsdr_kernel::id::ClockDomainId::UTC, 5)), None).unwrap();
+    assert!(matches!(&entry.outcome, Outcome::Rejected { violations } if violations[0].check.as_str() == "ezsdr.time"), "{entry:?}");
+    let at = T0 + 15_000_001;
+    // `at` lies inside a block, so for `y` the block's start and its end fall on different sides of it.
+    for (key, value) in [(LOG_X, 7), (LOG_Y, 5)] {
+        let entry = run.submit(timed(key, value, TimePoint::new(clock, at)), None).unwrap();
+        assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{entry:?}");
+    }
+    run.advance_to(TimePoint::new(clock, T0 + 20_000_000)).unwrap();
+    assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
+    let _ = support::finish_checked(run);
+    let seen = LOGGED.lock().unwrap().clone();
+    assert!(seen.iter().any(|(_, until, ..)| (T0 + 10_000_000..at).contains(until)) && seen.iter().any(|(_, until, ..)| *until >= at), "steps on both sides: {seen:?}");
+    assert!(seen.iter().all(|(_, until, x, _)| *x == if *until >= at { 7 } else { 0 }), "7 from its time on, and not before: {seen:?}");
+    // y is read at the block's first instant: the block that holds `at` keeps the old value.
+    for pair in seen.windows(2) {
+        let (block, until, y) = (pair[0].1, pair[1].1, pair[1].3);
+        assert_eq!(y, if block >= at { 5 } else { 0 }, "step to {until}, block from {block}: {seen:?}");
+    }
+    assert!(seen.windows(2).any(|pair| pair[0].1 < at && at < pair[1].1), "one block holds the time: {seen:?}");
     assert!(seen.iter().any(|(_, _, _, y)| *y == 5), "the block-boundary update was read: {seen:?}");
 }
 
