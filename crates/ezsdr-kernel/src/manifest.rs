@@ -438,7 +438,7 @@ impl Manifest {
     ///
     /// Rule: RS-38, SB-47.
     pub fn from_json(doc: &serde_json::Value) -> Result<Manifest, crate::spec::SpecError> {
-        crate::spec::check_version(doc)?;
+        crate::spec::check_version(doc, &[1])?;
         let manifest: Manifest = serde_json::from_value(doc.clone()).map_err(|e| crate::spec::SpecError::Structural { reason: format!("RS-38: {e}") })?;
         manifest.events.check().map_err(|reason| crate::spec::SpecError::Structural { reason })?;
         Ok(manifest)

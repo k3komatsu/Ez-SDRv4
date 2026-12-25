@@ -315,37 +315,14 @@ fn ea_05_errors() {
 
 #[test]
 fn ea_06_schema_freeze() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas/server");
     let update = std::env::var("EZSDR_UPDATE_SCHEMAS").is_ok();
-    let schemas = ezsdr_server::protocol::document_schemas();
-    let mut stale = Vec::new();
-    if update {
-        std::fs::create_dir_all(&dir).unwrap();
-    } else {
-        for entry in std::fs::read_dir(&dir).expect("schemas/server is readable") {
-            let file = entry.unwrap().file_name().to_string_lossy().into_owned();
-            if file.ends_with(".json") && !schemas.keys().any(|name| ezsdr_kernel::schema::file_name(name) == file) {
-                stale.push(format!("{file}: no frame type generates it"));
-            }
-        }
-    }
-    for (name, schema) in schemas {
-        let path = dir.join(ezsdr_kernel::schema::file_name(name));
-        let rendered = ezsdr_kernel::schema::render(&schema);
-        if update {
-            std::fs::write(&path, &rendered).unwrap();
-            continue;
-        }
-        match std::fs::read_to_string(&path) {
-            Ok(committed) => {
-                if let Some(how) = ezsdr_kernel::schema::drift(&committed, &rendered) {
-                    stale.push(format!("{name}: differs from the committed schema {how}"));
-                }
-            }
-            Err(_) => stale.push(format!("{name}: no committed schema at {}", path.display())),
-        }
-    }
-    assert!(stale.is_empty(), "EA-6: schema freeze failed:\n{}", stale.join("\n"));
+    let problems = ezsdr_kernel::schema::check_committed(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas/server"),
+        &ezsdr_server::protocol::document_schemas(),
+        update,
+        ezsdr_kernel::schema::FROZEN,
+    );
+    assert!(problems.is_empty(), "EA-6: schema freeze failed:\n{}", problems.join("\n"));
 }
 
 #[test]

@@ -886,9 +886,6 @@ pub struct ExperimentSpec {
     pub extensions: BTreeMap<Namespace, serde_json::Value>,
 }
 
-/// The document versions Phase 1 supports (SB-10, SB-47).
-pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1];
-
 /// Top-level fields an [`ExperimentSpec`] may carry. An unknown one is
 /// `UnknownField`, not a warning: v3's configuration accreted keys nobody removed
 /// (SB-9).
@@ -1050,12 +1047,12 @@ impl fmt::Display for SpecError {
 
 impl std::error::Error for SpecError {}
 
-/// Checks a document's `version` against [`SUPPORTED_VERSIONS`] (SB-10, SB-47).
-pub(crate) fn check_version(doc: &serde_json::Value) -> Result<u32, SpecError> {
+/// Checks a document's `version` against the versions its own type supports (SB-10, SB-47).
+pub(crate) fn check_version(doc: &serde_json::Value, supported: &[u32]) -> Result<u32, SpecError> {
     let found = doc.get("version").and_then(|v| v.as_u64()).ok_or_else(|| SpecError::UnknownField { path: "version".to_owned() })?;
     let found = u32::try_from(found).unwrap_or(u32::MAX);
-    if found == 0 || !SUPPORTED_VERSIONS.contains(&found) {
-        return Err(SpecError::UnsupportedVersion { found, supported: SUPPORTED_VERSIONS.to_vec() });
+    if found == 0 || !supported.contains(&found) {
+        return Err(SpecError::UnsupportedVersion { found, supported: supported.to_vec() });
     }
     Ok(found)
 }
@@ -1113,7 +1110,7 @@ impl ExperimentSpec {
     /// fields and by SB-4 as values that are not scalars. There is no evaluation
     /// pass; parametrisation is the client-side builder of Vision §9 (SB-14).
     pub fn from_json(doc: &serde_json::Value) -> Result<ExperimentSpec, SpecError> {
-        check_version(doc)?;
+        check_version(doc, &[1])?;
         check_top_level(doc, SPEC_TOP_LEVEL)?;
         check_no_placement(doc)?;
         serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })

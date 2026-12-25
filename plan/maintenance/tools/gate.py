@@ -73,6 +73,7 @@ VENV_PYTHON = os.path.expanduser("~/.cache/ezsdr-venv/bin/python")
 EXAMPLE_BUILD = "cargo build -p ezsdr-server -p ezsdr-acceptance --bin ezsdr-server --bin ezsdr-example-server"
 # What ships: without dev-dependencies no crate gets the Kernel's `testing` feature, which would hide a use of a crate-private item (OV-23).
 SHIPPED = ["--workspace", "--lib", "--bins"]
+MSRV = "+1.85.0"  # Cargo.toml's rust-version, which the dev image holds beside stable
 KNOWN_FILE = "plan/maintenance/tools/known-survivors.txt"
 REMOTE_SSH = "ssh -o BatchMode=yes"
 STEPS = ["fmt", "test", "clippy", "rules", "rules-self-test", "uhd-clippy", "uhd-test", "hw-build", "py314", "py39", "e2e", "mutation"]
@@ -351,9 +352,11 @@ def remote_commands_for(name, ctx):
         "fmt": [(rdev + ["cargo", "fmt", "--all", "--check"], {})],
         "test": [(rdev + ["sh", "-c", nextest_ws], {})],
         "clippy": [(rdev + ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {}),
-                   (rdev + ["cargo", "clippy", *SHIPPED, "--", "-D", "warnings"], {})],
+                   (rdev + ["cargo", "clippy", *SHIPPED, "--", "-D", "warnings"], {}),
+                   (rdev + ["cargo", MSRV, "check", *SHIPPED], {})],
         "uhd-clippy": [(rdev + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {}),
                        (rdev + ["cargo", "clippy", *feature, "--lib", "--", "-D", "warnings"], {}),
+                       (rdev + ["cargo", MSRV, "check", *feature, "--lib"], {}),
                        (rdev + ["cargo", "clippy", *reactor, "--", "-D", "warnings"], {})],
         "uhd-test": [(rdev + ["cargo", "nextest", "run", "--color", "never", *feature, "--lib", "--test", "uhd_api", "--no-fail-fast", "--status-level", "fail"], {})],
         "hw-build": [(rdev + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
@@ -383,11 +386,13 @@ def local_commands_for(name, ctx):
         "fmt": [(["cargo", "fmt", "--all", "--check"], {})],
         "test": local_test,
         "clippy": [(["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {}),
-                   (["cargo", "clippy", *SHIPPED, "--", "-D", "warnings"], {})],
+                   (["cargo", "clippy", *SHIPPED, "--", "-D", "warnings"], {}),
+                   (uhd + ["cargo", MSRV, "check", *SHIPPED], {})],
         "rules": [(["python3", "plan/maintenance/tools/rules.py", "--base", ctx.base, *(["--renames", ctx.renames] if getattr(ctx, "renames", None) else [])], {})],
         "rules-self-test": [(["python3", "plan/maintenance/tools/rules.py", "--self-test"], {})],
         "uhd-clippy": [(uhd + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {}),
                        (uhd + ["cargo", "clippy", *feature, "--lib", "--", "-D", "warnings"], {}),
+                       (uhd + ["cargo", MSRV, "check", *feature, "--lib"], {}),
                        (uhd + ["cargo", "clippy", *reactor, "--", "-D", "warnings"], {})],
         "uhd-test": [(uhd + ["cargo", "nextest", "run", "--color", "never", *feature, "--lib", "--test", "uhd_api", "--no-fail-fast", "--status-level", "fail"], {})],
         "hw-build": [(uhd + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
@@ -776,6 +781,7 @@ def self_test():
     par = SimpleNamespace(**{**vars(remote), "parallel_local": True})
     assert commands_for("test", par)[0][0][0] == "cargo" and "rdev.py" not in " ".join(commands_for("clippy", par)[0][0]), "self-test: --parallel-local routes build/test steps locally"
     assert "remote_mutate.py" in " ".join(commands_for("e2e", par)[0][0]) and "remote_mutate.py" in " ".join(commands_for("mutation", par)[0][0]), "self-test: --parallel-local keeps e2e/mutation remote"
+    assert all(any(MSRV in argv for argv, _ in commands_for(n, c)) for n in ("clippy", "uhd-clippy") for c in (remote, par)), "self-test: the MSRV check runs on every route"
     loc_lane, rem_lane = partition_lanes(STEPS)
     assert loc_lane + rem_lane == STEPS and rem_lane == ["e2e", "mutation"] and not (set(loc_lane) & set(rem_lane)), f"self-test: lane partition: {loc_lane}, {rem_lane}"
     # Prove `run_ordered_lanes` actually runs local and remote lanes concurrently and returns all steps.

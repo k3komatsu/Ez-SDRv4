@@ -152,36 +152,7 @@ fn se_06_draw_is_the_n_th_value_of_its_stream() {
 
 #[test]
 fn se_12_schema_freeze() {
-    let dir = schemas_dir();
     let update = std::env::var("EZSDR_UPDATE_SCHEMAS").is_ok();
-    if update {
-        std::fs::create_dir_all(&dir).expect("schemas/sim is writable");
-    }
-    let mut stale = Vec::new();
-    let schemas = ezsdr_sim::document_schemas();
-    if !update {
-        for entry in std::fs::read_dir(&dir).expect("schemas/sim is readable") {
-            let file = entry.expect("an entry").file_name().to_string_lossy().into_owned();
-            if file.ends_with(".json") && !schemas.keys().any(|name| ezsdr_kernel::schema::file_name(name) == file) {
-                stale.push(format!("{file}: no registered document generates it"));
-            }
-        }
-    }
-    for (name, schema) in schemas {
-        let path = dir.join(ezsdr_kernel::schema::file_name(name));
-        let rendered = ezsdr_kernel::schema::render(&schema);
-        if update {
-            std::fs::write(&path, &rendered).expect("schemas/sim is writable");
-            continue;
-        }
-        match std::fs::read_to_string(&path) {
-            Ok(committed) => {
-                if let Some(how) = ezsdr_kernel::schema::drift(&committed, &rendered) {
-                    stale.push(format!("{name}: differs from the committed schema {how}"));
-                }
-            }
-            Err(_) => stale.push(format!("{name}: no committed schema at {}", path.display())),
-        }
-    }
-    assert!(stale.is_empty(), "SE-12: schema freeze failed:\n{}", stale.join("\n"));
+    let problems = ezsdr_kernel::schema::check_committed(&schemas_dir(), &ezsdr_sim::document_schemas(), update, ezsdr_kernel::schema::FROZEN);
+    assert!(problems.is_empty(), "SE-12: schema freeze failed:\n{}", problems.join("\n"));
 }

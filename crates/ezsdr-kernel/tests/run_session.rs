@@ -1275,7 +1275,7 @@ fn rs_38_manifest_carries_its_mandatory_version() {
     // so `from_value` accepted `version: 99` and SB-47 had nothing to act on.
     let mut future = doc.clone();
     future["version"] = serde_json::json!(2);
-    assert!(matches!(Manifest::from_json(&future), Err(ezsdr_kernel::spec::SpecError::UnsupportedVersion { found: 2, .. })));
+    assert!(matches!(Manifest::from_json(&future), Err(ezsdr_kernel::spec::SpecError::UnsupportedVersion { found: 2, supported }) if supported == [1]));
     // And the reader exists, so a version-1 Manifest round-trips through it.
     let back = Manifest::from_json(&doc).expect("a v1 Manifest reads");
     assert_eq!(back.version, 1);

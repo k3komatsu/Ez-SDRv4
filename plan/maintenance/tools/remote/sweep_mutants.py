@@ -7,7 +7,7 @@ may use the sims, and never beside a gate or a full mutation run:
     python3 plan/maintenance/tools/remote/sweep_mutants.py baselines <host>
     python3 plan/maintenance/tools/remote/sweep_mutants.py run  <target> <host:shards>[,<host:shards>...] [--out DIR] [-- <cargo-mutants args>]
 
-Targets: `radio` (the `ezsdr-radio` crate), `uhd` (`crates/ezsdr-radio-uhd/src/uhd.rs` with feature `uhd`; its mutants
+Targets: any crate by its name without `ezsdr-` (`radio`, `sim`, `kernel`, …; its own package tests judge its mutants), `uhd` (`crates/ezsdr-radio-uhd/src/uhd.rs` with feature `uhd`; its mutants
 run the gate's `uhd-test` set, `--lib --test uhd_api`), `workspace` (every crate; `list` only: the feature `uhd` is
 on). `list` prints cargo-mutants' mutant list and its count from one container; `baselines` prints each crate's own build and test seconds. `run` copies the tree, builds the
 image and runs one container per shard exactly as remote_mutate.py does (its `upload`, its image: the same
@@ -31,8 +31,8 @@ import time
 import remote_mutate as rm
 
 # cargo-mutants arguments per target, then what follows `--` (cargo test's own: the tests every mutant runs).
-TARGETS = {
-    "radio": (["-p", "ezsdr-radio"], []),
+TARGETS = {name.removeprefix("ezsdr-"): (["-p", name], []) for name in os.listdir("crates")} if os.path.isdir("crates") else {}
+TARGETS |= {
     "uhd": (["-p", "ezsdr-radio-uhd", "--file", "crates/ezsdr-radio-uhd/src/uhd.rs", "--features", "uhd"], ["--lib", "--test", "uhd_api"]),
     "workspace": (["--workspace", "--features", "ezsdr-radio-uhd/uhd"], []),
 }

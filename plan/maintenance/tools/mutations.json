@@ -42014,7 +42014,7 @@
   "id": "PCP15",
   "name": "SB-10: a session_spec is parsed without the version check",
   "file": "crates/ezsdr-kernel/src/session.rs",
-  "old": "crate::spec::check_version(doc)?;",
+  "old": "crate::spec::check_version(doc, &[1])?;",
   "new": "",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
@@ -64345,5 +64345,85 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_16_an_untimed_burst_before_synchronization_is_placed_at_its_end"
+ },
+ {
+  "id": "SVF-1",
+  "name": "SB-47: a BindingProfile of version 2 is accepted",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "check_version(doc, &[1])?;",
+  "new": "check_version(doc, &[1, 2])?;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_47_version_two_refused_by_name"
+ },
+ {
+  "id": "SVF-2",
+  "name": "SB-47: an ExperimentSpec of version 2 is accepted",
+  "file": "crates/ezsdr-kernel/src/spec.rs",
+  "old": "check_version(doc, &[1])?;",
+  "new": "check_version(doc, &[1, 2])?;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_47_version_two_refused_by_name"
+ },
+ {
+  "id": "SVF-3",
+  "name": "OV-12: after the freeze an update rewrites a changed shape",
+  "file": "crates/ezsdr-kernel/src/schema/freeze.rs",
+  "old": "if frozen && how",
+  "new": "if false && how",
+  "crate": "ezsdr-kernel",
+  "test_bin": "schema_freeze",
+  "filter": "ov_12_a_frozen_schema_keeps_its_shape_under_update"
+ },
+ {
+  "id": "SVF-4",
+  "name": "OV-12: after the freeze a corrected description is refused too",
+  "file": "crates/ezsdr-kernel/src/schema/freeze.rs",
+  "old": "how.is_some_and(|how| how.starts_with(\"in shape\"))",
+  "new": "how.is_some()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "schema_freeze",
+  "filter": "ov_12_a_frozen_schema_keeps_its_shape_under_update"
+ },
+ {
+  "id": "SVF-5",
+  "name": "OV-22: a committed schema no document generates passes",
+  "file": "crates/ezsdr-kernel/src/schema/freeze.rs",
+  "old": "!schemas.keys().any(|name| file_name(name) == file)",
+  "new": "false",
+  "crate": "ezsdr-kernel",
+  "test_bin": "schema_freeze",
+  "filter": "ov_12_a_frozen_schema_keeps_its_shape_under_update"
+ },
+ {
+  "id": "SVF-6",
+  "name": "OV-22: a document with no committed schema passes",
+  "file": "crates/ezsdr-kernel/src/schema/freeze.rs",
+  "old": "} else if committed.is_none() {",
+  "new": "} else if false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "schema_freeze",
+  "filter": "ov_12_a_frozen_schema_keeps_its_shape_under_update"
+ },
+ {
+  "id": "SVF-7",
+  "name": "SB-47: a Manifest of version 2 is read",
+  "file": "crates/ezsdr-kernel/src/manifest.rs",
+  "old": "check_version(doc, &[1])?;",
+  "new": "check_version(doc, &[1, 2])?;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "run_session",
+  "filter": "rs_38_manifest_carries_its_mandatory_version"
+ },
+ {
+  "id": "SVF-8",
+  "name": "OV-12: after the freeze an update drops a renamed document silently",
+  "file": "crates/ezsdr-kernel/src/schema/freeze.rs",
+  "old": "if !update || frozen {",
+  "new": "if !update {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "schema_freeze",
+  "filter": "ov_12_a_frozen_schema_keeps_its_shape_under_update"
  }
 ]

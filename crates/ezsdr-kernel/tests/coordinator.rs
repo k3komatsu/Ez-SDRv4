@@ -8138,7 +8138,7 @@ fn sb_9_a_session_spec_member_outside_the_four_is_refused() {
         assert_eq!(parse_error(&with(member, serde_json::json!({}))), SpecError::UnknownField { path: member.to_owned() }, "{member}");
     }
     assert_eq!(parse_error(&serde_json::json!({ "graph": {} })), SpecError::UnknownField { path: "version".to_owned() }, "no version");
-    assert!(matches!(parse_error(&serde_json::json!({ "version": 2 })), SpecError::UnsupportedVersion { found: 2, .. }));
+    assert!(matches!(parse_error(&serde_json::json!({ "version": 2 })), SpecError::UnsupportedVersion { found: 2, supported } if supported == [1]));
     let mut graph = c1_graph();
     graph["components"]["c1"]["island"] = serde_json::json!({ "node": 0, "local": 0 });
     assert_eq!(parse_error(&with("graph", graph)), SpecError::PlacementInSpec { path: "graph.components.c1.island".to_owned() }, "SB-13 names the placement, not serde's unknown field");

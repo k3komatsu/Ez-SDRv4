@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use ezsdr_kernel::contract::{Port, PortRef};
-use ezsdr_kernel::schema::{document_schemas, file_name, render};
+use ezsdr_kernel::schema::{check_committed, document_schemas};
 
 fn schemas_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas")
@@ -15,45 +15,40 @@ fn schemas_dir() -> PathBuf {
 
 #[test]
 fn ov_22_schema_freeze() {
-    let dir = schemas_dir();
     let update = std::env::var("EZSDR_UPDATE_SCHEMAS").is_ok();
-    if update {
-        std::fs::create_dir_all(&dir).expect("schemas/ is writable");
-    }
-    let mut stale = Vec::new();
-    let schemas = document_schemas();
-    // And the other way: a committed schema no registered type generates is a frozen
-    // contract for nothing, and removing a registration left its file passing.
-    if !update {
-        for entry in std::fs::read_dir(&dir).expect("schemas/ is readable") {
-            let file = entry.expect("an entry").file_name().to_string_lossy().into_owned();
-            if file.ends_with(".json") && !schemas.keys().any(|n| file_name(n) == file) {
-                stale.push(format!("{file}: no registered document generates it"));
-            }
-        }
-    }
-    for (name, schema) in schemas {
-        let path = dir.join(file_name(name));
-        let rendered = render(&schema);
-        if update {
-            std::fs::write(&path, &rendered).expect("schemas/ is writable");
-            continue;
-        }
-        match std::fs::read_to_string(&path) {
-            Ok(committed) => {
-                if let Some(how) = ezsdr_kernel::schema::drift(&committed, &rendered) {
-                    stale.push(format!("{name}: differs from the committed schema {how}"));
-                }
-            }
-            Err(_) => stale.push(format!("{name}: no committed schema at {}", path.display())),
-        }
-    }
+    let problems = ezsdr_kernel::schema::check_committed(&schemas_dir(), &document_schemas(), update, ezsdr_kernel::schema::FROZEN);
     assert!(
-        stale.is_empty(),
-        "OV-10: the committed schema is the contract. Re-run with EZSDR_UPDATE_SCHEMAS=1 \
-         and add a SCHEMA_CHANGELOG.md entry (OV-12).\n{}",
-        stale.join("\n")
+        problems.is_empty(),
+        "OV-10: the committed schema is the contract. Re-run with EZSDR_UPDATE_SCHEMAS=1 and, after the freeze, add a SCHEMA_CHANGELOG.md entry (OV-12).\n{}",
+        problems.join("\n")
     );
+}
+
+#[test]
+fn ov_12_a_frozen_schema_keeps_its_shape_under_update() {
+    use std::collections::BTreeMap;
+    let dir = std::env::temp_dir().join(format!("ezsdr-freeze-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let doc = |kind: &str, text: &str| BTreeMap::from([("doc", serde_json::json!({ "type": kind, "description": text }))]);
+    let agrees = |schemas: &BTreeMap<_, _>| check_committed(&dir, schemas, false, true).is_empty();
+    assert!(check_committed(&dir, &doc("string", "a"), true, true).is_empty(), "a new document is written after the freeze too");
+    assert!(agrees(&doc("string", "a")));
+    assert!(check_committed(&dir, &doc("string", "b"), true, true).is_empty(), "a description may be corrected");
+    assert!(agrees(&doc("string", "b")));
+    let refused = check_committed(&dir, &doc("integer", "b"), true, true);
+    assert!(refused.len() == 1 && refused[0].contains("new major (OV-12)"), "{refused:?}");
+    assert!(agrees(&doc("string", "b")), "the refused change left the committed file as it was");
+    assert!(!agrees(&doc("integer", "b")), "a difference is reported");
+    assert!(!check_committed(&dir, &BTreeMap::new(), true, true).is_empty(), "after the freeze an update reports a dropped or renamed document too");
+    assert!(!agrees(&BTreeMap::new()), "a file no document generates is reported");
+    assert!(check_committed(&dir, &doc("integer", "b"), true, false).is_empty(), "before the freeze the shape is rewritten");
+    assert!(agrees(&doc("integer", "b")));
+    std::fs::remove_file(dir.join("doc.v1.json")).unwrap();
+    assert!(!agrees(&doc("integer", "b")), "a missing file is reported");
+    std::fs::write(dir.join("doc.v1.json"), [0xff]).unwrap();
+    assert!(std::panic::catch_unwind(|| check_committed(&dir, &doc("integer", "b"), true, true)).is_err(), "an unreadable file is not taken for an absent one");
+    assert_eq!(std::fs::read(dir.join("doc.v1.json")).unwrap(), [0xff], "nor overwritten");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

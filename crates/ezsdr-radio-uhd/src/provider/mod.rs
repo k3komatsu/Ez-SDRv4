@@ -2242,11 +2242,10 @@ mod tests {
                 let clock = JoinClock::new();
                 radio.join_seam.now = Some(Arc::new(move || clock.now()));
                 radio.join_seam.at = Some(Arc::new(move |point| {
-                    if let JoinPoint::Begun { names, .. } = point
-                        && stage_of(names) == "rx"
-                        && let Some(release) = release.lock().unwrap().take()
-                    {
-                        release.send(()).unwrap();
+                    if matches!(point, JoinPoint::Begun { names, .. } if stage_of(names) == "rx") {
+                        if let Some(release) = release.lock().unwrap().take() {
+                            release.send(()).unwrap();
+                        }
                     }
                 }));
                 radio.stop(StopMode::Orderly).unwrap();
@@ -2666,10 +2665,11 @@ mod tests {
     /// A poll of a stage in `stages` moves the clock by `POLL_STEP`: virtual time passes only while the joiner polls, and only in stages whose
     /// threads are all stuck, so a stage that is to end by itself keeps a frozen clock and cannot expire.
     fn advance(clock: &JoinClock, stages: &[&str], point: &JoinPoint<'_>) {
-        if let JoinPoint::Polled { names, .. } = point
-            && stages.contains(&stage_of(names))
-        {
-            clock.advance(POLL_STEP);
+        match point {
+            JoinPoint::Polled { names, .. } if stages.contains(&stage_of(names)) => {
+                clock.advance(POLL_STEP);
+            }
+            _ => {}
         }
     }
 
@@ -2905,11 +2905,12 @@ mod tests {
             let clock = rig.clock.clone();
             rig.hook(move |point| {
                 advance(&clock, &[before], point);
-                if let JoinPoint::Polled { names, round: 0, finished } = point
-                    && stage_of(names) == to
-                {
-                    release.open();
-                    wait_ended(*finished, held);
+                match point {
+                    JoinPoint::Polled { names, round: 0, finished } if stage_of(names) == to => {
+                        release.open();
+                        wait_ended(*finished, held);
+                    }
+                    _ => {}
                 }
             });
             rig.radio.stop(StopMode::Orderly).unwrap();
@@ -2945,12 +2946,13 @@ mod tests {
             let (clock, saw) = (rig.clock.clone(), ended.clone());
             rig.hook(move |point| {
                 advance(&clock, &[stage], point);
-                if let JoinPoint::Noted { name, finished, .. } = point
-                    && *name == stuck
-                {
-                    late.open();
-                    wait_ended(*finished, ends_late);
-                    saw.store(true, Ordering::SeqCst);
+                match point {
+                    JoinPoint::Noted { name, finished, .. } if *name == stuck => {
+                        late.open();
+                        wait_ended(*finished, ends_late);
+                        saw.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
                 }
             });
             rig.radio.stop(StopMode::Orderly).unwrap();
@@ -3142,11 +3144,12 @@ mod tests {
             let clock = rig.clock.clone();
             rig.hook(move |point| {
                 advance(&clock, &["tx"], point);
-                if let JoinPoint::Begun { names, finished } = point
-                    && stage_of(names) == "tx"
-                {
-                    panics.open();
-                    wait_ended(*finished, "uhd-tx-s0");
+                match point {
+                    JoinPoint::Begun { names, finished } if stage_of(names) == "tx" => {
+                        panics.open();
+                        wait_ended(*finished, "uhd-tx-s0");
+                    }
+                    _ => {}
                 }
             });
             rig.radio.stop(StopMode::Orderly).unwrap();

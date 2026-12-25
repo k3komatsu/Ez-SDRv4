@@ -299,10 +299,10 @@ pub type InitialRequests = BTreeMap<Ident, BTreeMap<Key, crate::spec::Scalar>>;
 
 /// Declares, once, the Vocabulary that declares `key`, at its registered major, so `validate` judges the key like any other (RS-12, SB-11).
 fn declare_vocabulary_of(spec: &mut ExperimentSpec, registry: &ModuleRegistry, key: &Key) {
-    if let Some(v) = registry.vocabulary_of(key)
-        && !spec.requirements.vocabularies.iter().any(|r| r.id == v.id)
-    {
-        spec.requirements.vocabularies.push(crate::spec::VocabularyReq { id: v.id.clone(), major: v.version.major });
+    if let Some(v) = registry.vocabulary_of(key) {
+        if !spec.requirements.vocabularies.iter().any(|r| r.id == v.id) {
+            spec.requirements.vocabularies.push(crate::spec::VocabularyReq { id: v.id.clone(), major: v.version.major });
+        }
     }
 }
 
@@ -337,7 +337,7 @@ const SESSION_SPEC_TOP_LEVEL: &[&str] = &["version", "graph", "inputs", "policie
 impl SessionSpec {
     /// Parses a `session_spec` document as a Spec is parsed: the version (SB-10), the closed top-level set (SB-9), the placement scan (SB-13), then the shapes.
     pub fn from_json(doc: &serde_json::Value) -> Result<SessionSpec, SpecError> {
-        crate::spec::check_version(doc)?;
+        crate::spec::check_version(doc, &[1])?;
         crate::spec::check_top_level(doc, SESSION_SPEC_TOP_LEVEL)?;
         crate::spec::check_no_placement(doc)?;
         serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })

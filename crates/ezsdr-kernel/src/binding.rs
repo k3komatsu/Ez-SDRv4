@@ -133,7 +133,7 @@ impl BindingProfile {
     /// top-level set (SB-21). Unlike a Spec, a profile is where placement and
     /// environment belong, so no field scan runs (SB-13).
     pub fn from_json(doc: &serde_json::Value) -> Result<BindingProfile, SpecError> {
-        check_version(doc)?;
+        check_version(doc, &[1])?;
         check_top_level(doc, BINDING_TOP_LEVEL)?;
         serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-21: {e}") })
     }

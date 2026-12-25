@@ -69,15 +69,15 @@
 - [x] OV・PO 規則を `design/` へ移すか決定． → 済み（12-25）：公開後も効くものを番号を変えずに [design/00](design/00-documents-and-crates.md) へ移した．phase の進め方だけの規則（OV-5〜7，PO-1・9・10・12）は計画書に残す．
 - [x] MA-16a の公開 API 許可リスト（`kernel_surface_allow.txt`）と `Admitter::admit` 表面の見直し． → 済み（12-25）：Kernel 内部の 40 個を公開から外し，試験には `testing` で見せる（許可リストは 272 個）．
 - [x] RS-20（Session の再実行）． → 済み（12-25）：約束は残し，再実行を作る側（Kernel の外）の義務にした．使われていない処理と `RunError` の 2 つを消した．操作の記録に波形の hash（`waveform`）を足した．
-- [ ] 文書種別ごとの対応版設定（現状の共通 `SUPPORTED_VERSIONS` から移行）．
-- [ ] Kernel API を `4.0.0` に，`schemas/SCHEMA_CHANGELOG.md` を凍結後形式へ（凍結まで版上げ禁止）．
-- [ ] 凍結後 OV-12 の機械ガード：`EZSDR_UPDATE_SCHEMAS=1` が構造変化した `*.v1.json` の書き換えを拒否．
+- [x] 文書種別ごとの対応版設定． → 済み（12-25）：Spec，BindingProfile，session_spec，Manifest がそれぞれ自分の版の組で確かめる（SB-47）．
+- [ ] Kernel API を `4.0.0` に，`schema::FROZEN`（`schema/freeze.rs`）を `true` に，`schemas/SCHEMA_CHANGELOG.md` を凍結後形式へ（凍結まで版上げ禁止）．
+- [x] 凍結後 OV-12 の機械ガード． → 済み（12-25）：`EZSDR_UPDATE_SCHEMAS=1` は，凍結後は形の変わる書き換えを断る．
 - [ ] 生成器見渡し：純粋規則 crate（`ezsdr-radio` 等）を crate ごとに `sweep_mutants.py`（`simq` 下）で流し生き残りを仕分け（workspace 全体は 14.7 h のため流さない，52 D1）．
 - [x] 凍結定義に「Kernel major なしで凍結後に外してよい拒否」一覧を明記（少なくとも 9 件：`cross_process: true` Link [MA-28]，Island `affinity`/`rt_policy` [KC-2a]，`RealtimeEmulation` [KC-2]，装置律速の子 Run [KC-37a]，MA-22 resource 単位循環，Simulation Authority の主 root 外 `next_wakeup` [MA-29/KC-30]，Island ごと data thread [NX-14]，NX-13 `prepare` 拒否，data thread 外 Executor）． → 済み：OV-12a（owner 12-16，[35-freeze-checks](plan/maintenance/35-freeze-checks.md)）．
 - [x] 独自伝搬路モデル（`ezsdr-sim` trait）の出所（id＋実装 hash）を Kernel 無変更で Manifest に残せることを確認． → 済み：変更不要（Provider 節 RS-39 に model＋impl hash，[35](plan/maintenance/35-freeze-checks.md)）．
 - [x] MockRadio と FakeDevice の送信経路二重実装． → まとめない（12-25，[理由](plan/maintenance/reviews/tx-path-merge.md)）：両者に同じ規則の二重実装はなく，残る重なり（MockRadio と UHD Module の送信受付，片側約 300 行）は Kernel の外なので凍結後でもまとめられる．
 - [x] 将来の設定エディタ（[34-future-config-editor.md](plan/maintenance/34-future-config-editor.md)）のために Kernel 型変更が不要であることを確認． → 済み：凍結前の Kernel 型変更は不要（[35](plan/maintenance/35-freeze-checks.md)）．
-- [ ] クリーン環境（個人 venv なし）での `README.md` クイックスタート＋全 `python/examples/` 実行確認．
+- [x] クリーン環境での `README.md` クイックスタート＋全 `python/examples/` 実行確認． → 済み（12-25）：README の「Rust 1.85 以上」が build できなくなっていたのを直し，gate の `clippy` に 1.85 の `cargo check` を足した．
 - [ ] **凍結前の見直し**（owner 2026-12-19．受信 Replay と汎用性の点検の後，凍結レビューの前）：簡単にできる・消せる仕様と機能，前提が崩れたかもしれない決定，凍結すると困る所を洗い出す．偏りを避けるため，レビュアーには orchestrator の要約（handoff，問いの文）を見せず一次の材料だけ（`design/01`〜`18`，Vision §65，code，各段の決定の表と退けた案の記録）．決定ごとに「選択肢に抜けがなかったか，前提は今も正しいか」も見る．4 領域（Kernel 01〜06＋§65／Radio と UHD 07・18／sim と Mock 08・09・11／data path・Executor・Python 10・14・16）× Fable・Astra ＋ Neon の横断 1 回．owner にはレビュアーの文をそのまま出し，orchestrator の見立ては別欄，見送る指摘も理由つきで一覧に残す．#168・#169 の形を Kernel が妨げないことも確かめる（owner 12-25）．
 
 ## 5. リポジトリと記録の索引

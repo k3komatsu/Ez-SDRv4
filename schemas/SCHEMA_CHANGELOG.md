@@ -8,12 +8,12 @@ the build when regeneration does not reproduce one byte for byte
 Regenerate with:
 
 ```bash
-EZSDR_UPDATE_SCHEMAS=1 cargo test --test schema_freeze
+EZSDR_UPDATE_SCHEMAS=1 cargo test -p ezsdr-kernel --test schema_freeze
 ```
 
 Until the v4.0 freeze no entries are written (owner, 2026-10-09: no users, so git history is the record; AGENTS.md §6). At the freeze this file restarts, and from then on any schema diff requires an entry (OV-12). After the v4.0 freeze a committed
-`*.v1.json` is immutable: a change creates `*.v2.json` plus a migration or a refusal
-(Vision §10, OV-12, SB-47, SB-48).
+`*.v1.json` is immutable in shape: a change of shape creates `*.v2.json`, and the older major is refused
+(Vision §10, OV-12, SB-47).
 
 ## v1 — a PPS epoch (`EpochRef::Pps`, `Session.next_pps`)
 

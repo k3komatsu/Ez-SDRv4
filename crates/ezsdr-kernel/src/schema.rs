@@ -19,6 +19,11 @@ use std::collections::BTreeMap;
 
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 
+#[cfg(feature = "testing")]
+mod freeze;
+#[cfg(feature = "testing")]
+pub use freeze::{FROZEN, check_committed};
+
 /// The document major version every schema is currently generated at (OV-10, OV-12).
 pub(crate) const SCHEMA_MAJOR: u32 = 1;
 
