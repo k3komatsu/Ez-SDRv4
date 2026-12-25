@@ -989,7 +989,7 @@ fn rs_15_log_sequence_is_dense() {
     let mut log = SessionLog::new();
     for i in 0..5 {
         let outcome = if i == 1 || i == 3 { Outcome::Rejected { violations: Vec::new() } } else { Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new() } };
-        log.append(t(i), SessionAction::Renew {}, outcome);
+        log.append(t(i), SessionAction::Renew {}, None, outcome);
     }
     let seqs: Vec<u32> = log.entries().iter().map(|e| e.seq).collect();
     assert_eq!(seqs, vec![0, 1, 2, 3, 4], "a rejected Action occupies a number too");
@@ -1022,7 +1022,7 @@ fn rs_16_rejected_action_not_dispatched() {
     // 2's, and RS-16's Phase 1 carrier is the refusal plus the log entry below.
 
     let mut log = SessionLog::new();
-    log.append(t(0), SessionAction::SetParameter { target: support::target("radio"), key: key("test.grid"), value: Value::num(40.0).unwrap(), at: None }, Outcome::Rejected { violations });
+    log.append(t(0), SessionAction::SetParameter { target: support::target("radio"), key: key("test.grid"), value: Value::num(40.0).unwrap(), at: None }, None, Outcome::Rejected { violations });
     assert!(matches!(log.entries()[0].outcome, Outcome::Rejected { .. }));
 }
 
@@ -1035,7 +1035,7 @@ fn rs_18_action_before_running_rejected() {
     }
     assert_eq!(run.check_running(), Err(RunError::RunNotRunning));
     let mut log = SessionLog::new();
-    log.append(t(0), SessionAction::Renew {}, Outcome::Rejected { violations: Vec::new() });
+    log.append(t(0), SessionAction::Renew {}, None, Outcome::Rejected { violations: Vec::new() });
     assert_eq!(log.entries().len(), 1, "it is rejected and logged");
     run.move_to(RunState::Running {}, None, &clock).expect("forward");
     assert!(run.check_running().is_ok());

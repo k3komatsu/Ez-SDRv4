@@ -718,7 +718,7 @@
               "type": "string"
             },
             "token": {
-              "description": "The token issued at grant.",
+              "description": "The token issued at grant; empty in a log entry, which keeps no secret.",
               "type": "string"
             }
           },

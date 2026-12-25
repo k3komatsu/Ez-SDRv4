@@ -509,6 +509,7 @@ fn rs_08_cleanup_reverses_a_dependency_chain() {
     let lines = probe.lines();
     let order = |what: &str| lines.iter().filter_map(|line| line.strip_suffix(what)).map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(order(":arm"), ["c", "a", "b"]);
+    assert_eq!(order(":stop:Orderly"), ["b", "a", "c"]);
     assert_eq!(order(":cleanup"), ["b", "a", "c"]);
 }
 
@@ -3421,12 +3422,13 @@ fn rs_24_both_refused_lease_outcomes_are_logged() {
     first.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
     let mut run = connect(&profile_one(), &Default::default(), first.assembly, lease).unwrap();
     let wrong = SessionAction::Adopt { token: "wrong".to_owned() };
-    let entry = run.submit(wrong.clone(), None).unwrap();
+    let entry = run.submit(wrong, None).unwrap();
     let Outcome::Rejected { violations } = entry.outcome else { panic!("a wrong token is refused, not admitted: {:?}", entry.outcome) };
     assert_eq!(violations[0].check, ns("ezsdr.lease"));
     assert!(violations[0].reason.contains("RS-24") && violations[0].reason.contains("adoption token does not match"), "{violations:?}");
     let manifest = run.finish_checked();
-    assert!(manifest.action_log.iter().any(|e| e.action == wrong && matches!(e.outcome, Outcome::Rejected { .. })), "{:?}", manifest.action_log);
+    let logged = SessionAction::Adopt { token: String::new() };
+    assert!(manifest.action_log.iter().any(|e| e.action == logged && matches!(e.outcome, Outcome::Rejected { .. })), "logged, without the token it carried: {:?}", manifest.action_log);
 
     // The other outcome: the Lease is Detached and not renewable (RS-24).
     let mut fixed = rig(Pacing::FreeRunning);
@@ -8323,6 +8325,28 @@ fn rs_44a_a_session_ingest_never_takes_a_declared_input_s_id() {
     unique.dedup();
     assert_eq!(unique.len(), ids.len(), "{ids:?}");
     assert_eq!(manifest.inputs.iter().find(|input| input.id.as_str() == "input_2").and_then(|input| input.hash.clone()), Some(ContentHash::of_bytes(&a)));
+}
+
+#[test]
+fn rs_15_an_entry_names_the_waveform_that_came_with_it() {
+    let (a, b, c) = ([4u8; 80], [5u8; 80], [6u8; 80]);
+    let (mut run, probe) = tx_session(&[], &[]);
+    for bytes in [&a, &b, &a] {
+        transmit(&mut run, &probe, bytes);
+    }
+    let unknown = SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("no_such_verb").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() };
+    let refused = run.submit(unknown, Some(&c)).unwrap();
+    let Outcome::Rejected { violations } = &refused.outcome else { panic!("an unknown verb is refused: {refused:?}") };
+    assert_eq!(violations[0].check, ns("ezsdr.vocabulary"));
+    run.submit(SessionAction::Stop { target: Some(support::target("radio/tx")) }, None).unwrap();
+    let manifest = run.finish_checked();
+    let hash = |bytes: &[u8]| Some(ContentHash::of_bytes(bytes));
+    let logged: Vec<_> = manifest.action_log.iter().map(|entry| entry.waveform.clone()).collect();
+    assert_eq!(logged, [hash(&a), hash(&b), hash(&a), hash(&c), None], "a repeated body is named each time, and so is a refused Action's");
+    let inputs: Vec<_> = manifest.inputs.iter().map(|input| input.hash.clone()).collect();
+    assert_eq!(inputs, [hash(&a), hash(&b), hash(&c)], "each logged hash names one input");
+    let stop = serde_json::to_value(&manifest.action_log[4]).unwrap();
+    assert!(stop.get("waveform").is_none(), "no field without a waveform: {stop}");
 }
 
 #[test]

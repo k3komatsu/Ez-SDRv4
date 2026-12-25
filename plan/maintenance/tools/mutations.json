@@ -3328,10 +3328,10 @@
   "id": "T11",
   "name": "RS-24: a refused Adopt and Renew are swallowed and logged as admitted",
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "if let Err(error) = run.lease.adopt(&token, \"client\") {\n                return Ok(rejected(run, now, action, vec![violation(\"ezsdr.lease\", format!(\"RS-24: {error}\"))]));\n            }",
+  "old": "if let Err(error) = run.lease.adopt(&token, \"client\") {\n                return Ok(rejected(run, now, action, sent, vec![violation(\"ezsdr.lease\", format!(\"RS-24: {error}\"))]));\n            }",
   "new": "let _ = run.lease.adopt(&token, \"client\");",
   "scope": "fn submit(run",
-  "old2": "if let Err(error) = run.lease.renew(&*run.shared.ctx.host_clock) {\n                return Ok(rejected(run, now, action, vec![violation(\"ezsdr.lease\", format!(\"RS-24: {error}\"))]));\n            }",
+  "old2": "if let Err(error) = run.lease.renew(&*run.shared.ctx.host_clock) {\n                return Ok(rejected(run, now, action, sent, vec![violation(\"ezsdr.lease\", format!(\"RS-24: {error}\"))]));\n            }",
   "new2": "let _ = run.lease.renew(&*run.shared.ctx.host_clock);",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
@@ -64285,5 +64285,45 @@
    "crate": "ezsdr-kernel",
    "test_bin": "run_session",
    "filter": "rs_44_an_artifact_may_carry_no_hash"
-  }
+  },
+ {
+  "id": "KLW-1",
+  "name": "RS-15: an admitted entry does not name its waveform",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "run.log.append(now, action.clone(), sent, Outcome::Admitted",
+  "new": "run.log.append(now, action.clone(), None, Outcome::Admitted",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_15_an_entry_names"
+ },
+ {
+  "id": "KLW-2",
+  "name": "RS-15: a refused entry does not name its waveform",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "run.log.append(at, action, waveform, Outcome::Rejected",
+  "new": "run.log.append(at, action, None, Outcome::Rejected",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_15_an_entry_names"
+ },
+ {
+  "id": "KLW-3",
+  "name": "RS-15: an entry without a waveform writes `waveform: null`",
+  "file": "crates/ezsdr-kernel/src/session.rs",
+  "old": "#[serde(default, skip_serializing_if = \"Option::is_none\")]\n    pub waveform: Option<ContentHash>,",
+  "new": "#[serde(default)]\n    pub waveform: Option<ContentHash>,",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_15_an_entry_names"
+ },
+ {
+  "id": "KLW-4",
+  "name": "RS-24: an `Adopt`'s token is kept in the log",
+  "file": "crates/ezsdr-kernel/src/session/log.rs",
+  "old": "            token.clear();",
+  "new": "            let _ = token;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_24_both_refused_lease_outcomes_are_logged"
+ }
 ]

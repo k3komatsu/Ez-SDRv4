@@ -86,7 +86,7 @@ pub enum SessionAction {
     /// Reclaim a Detached Lease. Adoption by run id alone would let any client
     /// seize a live transmitter (RS-24).
     Adopt {
-        /// The token issued at grant.
+        /// The token issued at grant; empty in a log entry, which keeps no secret.
         token: String,
     },
     /// Extend a renewable Lease (RS-24).
@@ -137,6 +137,9 @@ pub struct LogEntry {
     pub time: TimePoint,
     /// What was asked (RS-13).
     pub action: SessionAction,
+    /// The hash of the waveform that came with the Action; absent, and not written, when none came (RS-15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<ContentHash>,
     /// What happened (RS-15).
     pub outcome: Outcome,
 }

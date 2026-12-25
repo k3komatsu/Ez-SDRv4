@@ -1,7 +1,6 @@
 //! The Session's log of Actions (RS-15).
 
 use super::{LogEntry, Outcome, SessionAction};
-#[cfg(feature = "testing")]
 use crate::hash::ContentHash;
 #[cfg(feature = "testing")]
 use crate::run::RunError;
@@ -22,10 +21,13 @@ impl SessionLog {
     /// Appends an entry with the next dense sequence number (RS-15).
     ///
     /// RS-15 logs every Action, admitted or not: a **rejected** Action still takes a
-    /// number.
-    pub fn append(&mut self, time: TimePoint, action: SessionAction, outcome: Outcome) -> u32 {
+    /// number. An `Adopt`'s token is a shared secret, so its entry holds an empty one (RS-24).
+    pub fn append(&mut self, time: TimePoint, mut action: SessionAction, waveform: Option<ContentHash>, outcome: Outcome) -> u32 {
+        if let SessionAction::Adopt { token } = &mut action {
+            token.clear();
+        }
         let seq = self.entries.len() as u32;
-        self.entries.push(LogEntry { seq, time, action, outcome });
+        self.entries.push(LogEntry { seq, time, action, waveform, outcome });
         seq
     }
 

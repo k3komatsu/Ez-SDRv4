@@ -1029,8 +1029,8 @@ impl SlotRef {
 /// Records one refused Session Action and hands back its log entry, which is the
 /// whole of `submit`'s answer to a refusal: the Action takes a sequence number and
 /// the caller learns why (RS-15, RS-18).
-fn rejected(run: &mut RunHandle, at: TimePoint, action: SessionAction, violations: Vec<Violation>) -> crate::session::LogEntry {
-    run.log.append(at, action, Outcome::Rejected { violations });
+fn rejected(run: &mut RunHandle, at: TimePoint, action: SessionAction, waveform: Option<ContentHash>, violations: Vec<Violation>) -> crate::session::LogEntry {
+    run.log.append(at, action, waveform, Outcome::Rejected { violations });
     run.log.entries().last().expect("entry appended").clone()
 }
 
@@ -1058,24 +1058,27 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
         None
     };
 
+    // RS-15: the entry names the waveform the client sent with the Action, admitted or not.
+    let sent = waveform.as_ref().and_then(|reference| reference.hash.clone());
+
     let earliest = match session_earliest(&run.shared, &action, now) {
         Ok(earliest) => earliest,
-        Err(violation) => return Ok(rejected(run, now, action, vec![violation])),
+        Err(violation) => return Ok(rejected(run, now, action, sent, vec![violation])),
     };
     // KC-28: a component fails its step, and so the Run, on an instant it cannot order (NX-11); a mistyped clock costs only its own Action here.
     if let SessionAction::SetParameter { at: Some(at), .. } | SessionAction::Vocabulary { target: Target::Component { .. }, at: Some(at), .. } = &action {
         if run.shared.ctx.clocks.get(at.domain()).ok().map(|domain| domain.root_id()) != Some(run.shared.primary) {
             let reason = format!("the time {at} is on a clock this Run cannot place on its own time; use a time read from this Session (KC-28)");
-            return Ok(rejected(run, now, action, vec![violation("ezsdr.time", reason)]));
+            return Ok(rejected(run, now, action, sent, vec![violation("ezsdr.time", reason)]));
         }
     }
     let mut compiled = match crate::session::compile(&action, &run.shared.ctx.registry, earliest, waveform) {
         Ok(compiled) => compiled,
-        Err(violations) => return Ok(rejected(run, now, action, violations)),
+        Err(violations) => return Ok(rejected(run, now, action, sent, violations)),
     };
 
     if matches!(compiled.control.as_ref(), Some(ControlOp::RunChild { .. })) {
-        return Ok(rejected(run, now, action, vec![violation("ezsdr.run_child", "RS-25a: a child Run is created with `run_child`, which carries its documents and Modules")]));
+        return Ok(rejected(run, now, action, sent, vec![violation("ezsdr.run_child", "RS-25a: a child Run is created with `run_child`, which carries its documents and Modules")]));
     }
 
     let mut end_after_admission = None;
@@ -1089,12 +1092,12 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
         }
         Some(ControlOp::Adopt { token }) => {
             if let Err(error) = run.lease.adopt(&token, "client") {
-                return Ok(rejected(run, now, action, vec![violation("ezsdr.lease", format!("RS-24: {error}"))]));
+                return Ok(rejected(run, now, action, sent, vec![violation("ezsdr.lease", format!("RS-24: {error}"))]));
             }
         }
         Some(ControlOp::Renew) => {
             if let Err(error) = run.lease.renew(&*run.shared.ctx.host_clock) {
-                return Ok(rejected(run, now, action, vec![violation("ezsdr.lease", format!("RS-24: {error}"))]));
+                return Ok(rejected(run, now, action, sent, vec![violation("ezsdr.lease", format!("RS-24: {error}"))]));
             }
         }
         Some(ControlOp::RunChild { .. }) => unreachable!("refused above"),
@@ -1137,7 +1140,7 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
 
     if !violations.is_empty() {
         drop(admission_guard);
-        return Ok(rejected(run, now, log_action, violations));
+        return Ok(rejected(run, now, log_action, sent, violations));
     }
 
     let (dispatched, targets): (Vec<_>, Vec<_>) = admitted.into_iter().map(|action| super::admission::dispatch(&run.shared, action)).unzip();
@@ -1145,7 +1148,7 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
     if run.shared.device_paced() {
         super::paced::wait_finished(&run.shared, &targets);
     }
-    run.log.append(now, action.clone(), Outcome::Admitted { coercions: all_coercions, warnings: all_warnings, dispatched });
+    run.log.append(now, action.clone(), sent, Outcome::Admitted { coercions: all_coercions, warnings: all_warnings, dispatched });
     let entry = run.log.entries().last().expect("entry appended").clone();
 
     if let Some((termination, mode)) = end_after_admission {
@@ -1172,7 +1175,7 @@ pub(super) fn run_child(
             // An admitted child's documents were parsed and hashed once, by
             // `child_refusal`, so the entry names the child's Manifest hashes (RS-45).
             let action = SessionAction::RunChild { spec_hash: sections.0.hash.clone(), binding_hash: sections.1.hash.clone() };
-            run.log.append(now, action, Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new() });
+            run.log.append(now, action, None, Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new() });
             let entry = run.log.entries().last().expect("entry appended").clone();
             // The child reads its Lease copy on the parent's host clock and is judged by the
             // parent's checks, whatever the caller's Assembly holds (Phase 6 Review H, P1-2).
@@ -1188,7 +1191,7 @@ pub(super) fn run_child(
         }
         Err(reason) => {
             let action = child_action_as_sent(spec_doc, profile_doc);
-            let entry = rejected(run, now, action, vec![violation("ezsdr.run_child", reason)]);
+            let entry = rejected(run, now, action, None, vec![violation("ezsdr.run_child", reason)]);
             Ok((entry, None))
         }
     }

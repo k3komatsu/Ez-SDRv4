@@ -1752,6 +1752,17 @@
         "time": {
           "$ref": "#/$defs/TimePoint",
           "description": "The Run-time instant at which it arrived (RS-15)."
+        },
+        "waveform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The hash of the waveform that came with the Action; absent, and not written, when none came (RS-15)."
         }
       },
       "required": [
@@ -3395,7 +3406,7 @@
               "type": "string"
             },
             "token": {
-              "description": "The token issued at grant.",
+              "description": "The token issued at grant; empty in a log entry, which keeps no secret.",
               "type": "string"
             }
           },

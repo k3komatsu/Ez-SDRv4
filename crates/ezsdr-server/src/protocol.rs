@@ -214,6 +214,7 @@ pub enum Request {
 /// A result or an error (EA-4, EA-5).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)] // One reply exists per request, so its size costs nothing.
 pub enum Reply {
     /// The request was carried out.
     Result(Response),

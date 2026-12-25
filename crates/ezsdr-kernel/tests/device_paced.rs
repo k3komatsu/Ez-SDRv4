@@ -434,6 +434,7 @@ fn kc_36_adopt_clears_the_deadline_the_data_thread_checks() {
     run.disconnect();
     let entry = run.submit(SessionAction::Adopt { token: "token".to_owned() }, None).unwrap();
     assert!(admitted(&entry), "{entry:?}");
+    assert_eq!(entry.action, SessionAction::Adopt { token: String::new() }, "RS-24: the log keeps no token");
     host.advance_seen(300);
     assert!(!provider_stopped(&probe), "{:?}", probe.lines());
     running(&run);

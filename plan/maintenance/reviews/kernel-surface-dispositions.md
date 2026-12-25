@@ -39,7 +39,7 @@ Added by the orchestrator: `lib.rs` warns on `unnameable_types` in the default b
 |---|---|---|
 | Inline modules; a module public under another `cfg` | major | as Astra's, fixed |
 | `pub use b as c;` or `pub use b::{self};` ships a whole private module | major | fixed, with fixtures: a module any other `pub use` names keeps its items on the surface |
-| A private `use … as` followed by `pub use` | major | no change: `src/` may hold no `use … as` outside the gate's list (D100, the rename test in `kernel_surface.rs`) |
+| A private `use … as` followed by `pub use` | major | no change: `src/` may hold no `use … as` (D100, the rename test in `kernel_surface.rs`) |
 | SB-42's test row names `release_order` and RS-8 | major | fixed |
 | A public doc comment links to `admit_burst_target` | minor | fixed |
 | Stale paths in spec 00 PO-11 and `35-freeze-checks.md` | minor | fixed |
