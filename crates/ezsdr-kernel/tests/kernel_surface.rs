@@ -553,8 +553,8 @@ fn ma_04_kernel_surface_ban() {
     // `DPDK_QUEUES` are exactly how a §6 concept enters a Rust identifier, and a
     // scan that treated `_` as part of a word would miss every one of them.
     // `uncertainty` still does not match `taint`, because that collision is
-    // letter-adjacent; `check_replay_target` does match `replay`, which is why its
-    // declaration line cites OV-23a.
+    // letter-adjacent; a name such as `replay_target` does match `replay`, and its
+    // line would cite OV-23a.
     let mut hits = Vec::new();
     for (path, text) in sources() {
         for (n, line) in text.lines().enumerate() {
@@ -583,7 +583,7 @@ fn ma_04_kernel_surface_ban() {
 fn ov_23a_the_ban_catches_a_token_inside_an_identifier() {
     // The way a Vision §6 concept actually enters Rust is as part of a name, so the
     // scan has to see `uhd_open` and `rfnoc_graph_id`, and must still not see
-    // `uncertainty` or `ReplayDivergence`.
+    // `uncertainty` or `Replayed`.
     let hits = |line: &str, token: &str| {
         let lower = line.to_lowercase();
         let mut from = 0;
@@ -601,7 +601,7 @@ fn ov_23a_the_ban_catches_a_token_inside_an_identifier() {
     assert!(hits("const DPDK_QUEUES: usize = 4;", "dpdk"));
     assert!(hits("// a replay against a profile", "replay"));
     assert!(!hits("pub uncertainty: Duration,", "taint"));
-    assert!(!hits("RunError::ReplayDivergence { field }", "replay"));
+    assert!(!hits("Outcome::Replayed { field }", "replay"));
     assert!(!hits("let drift_uncertainty = 0.0;", "taint"));
 }
 

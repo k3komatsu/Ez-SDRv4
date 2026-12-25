@@ -70,15 +70,6 @@ impl RunStateMachine {
         self.move_to(RunState::CleanedUp { termination }, at, clock)
     }
 
-    /// Refuses a structural change while the Run is `Running` (RS-4).
-    #[cfg(feature = "testing")]
-    pub fn check_structural_mutation(&self) -> Result<(), RunError> {
-        if matches!(self.state, RunState::Running {}) {
-            return Err(RunError::StructuralMutationForbidden);
-        }
-        Ok(())
-    }
-
     /// Whether the Run has entered its ending: `Stopping` or `CleanedUp` (RS-2, RS-6).
     pub fn is_ending(&self) -> bool {
         matches!(self.state, RunState::Stopping { .. } | RunState::CleanedUp { .. })

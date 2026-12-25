@@ -2237,6 +2237,21 @@ fn mr_16_an_untimed_switch_takes_its_timed_twin_boundary() {
     assert!(timed.1.is_some(), "its timed twin was pushed");
 }
 
+/// RM-15: an untimed burst asked for before synchronization is placed at its end, 2 s after the arm at 0.
+#[test]
+fn mr_16_an_untimed_burst_before_synchronization_is_placed_at_its_end() {
+    let t0 = 2_000_000_000;
+    let mut harness = tx_harness("x3xx");
+    harness.arm_start(t0).unwrap();
+    let domain = tx_domain(&harness);
+    harness.actions.push_untimed(tx_action(domain, 1_000_000, 10, false, LatePolicy::DropAndFlag));
+    harness.step(1_000_000_000).unwrap();
+    harness.step(t0 + 30_000_000).unwrap();
+    assert!(rejected_rows(&harness).is_empty(), "{:?}", rejected_rows(&harness));
+    let record = bursts(&harness).into_iter().find(|record| record.samples == 10).expect("the burst played");
+    assert_eq!(record.target, TimePoint::new(domain, 2_000_000));
+}
+
 #[test]
 fn mr_16_an_untimed_switch_before_synchronization_is_refused_as_its_timed_twin() {
     // RM-13, RM-16: a switch is not placed (its boundary comes from the repeat), so an untimed switch before synchronization is refused for

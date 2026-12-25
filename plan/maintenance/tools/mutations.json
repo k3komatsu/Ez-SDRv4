@@ -64325,5 +64325,25 @@
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_24_both_refused_lease_outcomes_are_logged"
+ },
+ {
+  "id": "UNT-1",
+  "name": "RM-15: the UHD Module places an untimed burst without the start-up floor",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "map_or(ordinary, |up| ordinary.max(up));",
+  "new": "map_or(ordinary, |_| ordinary);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_21_an_untimed_burst_before_start_up_is_placed_at_its_end"
+ },
+ {
+  "id": "UNT-2",
+  "name": "RM-15: MockRadio places an untimed burst without the synchronization floor",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "place_untimed(target, ordinary.max(sync_k), ",
+  "new": "place_untimed(target, ordinary, ",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_16_an_untimed_burst_before_synchronization_is_placed_at_its_end"
  }
 ]

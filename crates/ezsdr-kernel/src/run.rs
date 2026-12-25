@@ -176,12 +176,9 @@ impl RunState {
     }
 }
 
-/// Why a Run operation was refused (RS-4, RS-18, RS-20, RS-21, RS-24, RS-32, RS-39).
+/// Why a Run operation was refused (RS-18, RS-21, RS-24, RS-32, RS-39).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RunError {
-    /// The graph's structure does not change while a Run is `Running`. A structural
-    /// change is `stop`, re-plan, `start` (RS-4).
-    StructuralMutationForbidden,
     /// An Action arrived while the Run was not `Running` (RS-18).
     RunNotRunning,
     /// A `Detached` Lease was requested without a TTL (RS-21).
@@ -219,11 +216,6 @@ pub enum RunError {
         /// The namespace it may write under.
         ns: String,
     },
-    /// Re-application against a different BindingProfile was attempted (RS-20).
-    ReplayDivergence {
-        /// Which field differed.
-        field: String,
-    },
     /// A hot-path payload exceeded [`crate::event::HOT_PAYLOAD_BYTES`] (RS-32).
     PayloadTooLarge,
     /// A transition RS-2 does not allow. Not in `04-run-and-session.md` §4's error
@@ -240,7 +232,6 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RunError::StructuralMutationForbidden => f.write_str("the graph's structure does not change while a Run is Running"),
             RunError::RunNotRunning => f.write_str("the Run is not Running"),
             RunError::LeaseTtlRequired => f.write_str("a Detached Lease needs a TTL"),
             RunError::LeaseNotRenewable => f.write_str("this Lease is not renewable"),
@@ -258,7 +249,6 @@ impl fmt::Display for RunError {
             RunError::SectionNamespaceForbidden { ns } => {
                 write!(f, "a Module may write only under {ns:?}")
             }
-            RunError::ReplayDivergence { field } => write!(f, "the recorded log diverges from the target profile on {field}"),
             RunError::PayloadTooLarge => f.write_str("a hot-path payload is over 32 bytes"),
             RunError::IllegalTransition { from, to } => {
                 write!(f, "illegal transition from {from:?} to {to:?}")

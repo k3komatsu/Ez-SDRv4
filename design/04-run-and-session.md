@@ -93,9 +93,9 @@ ArtifactRef      { id: Ident, kind: Namespace, uri: string, hash: optional Conte
                    size_bytes: u64, partial: bool, marks: [{ kind: EventKind, time: TimePoint }],
                    continuity: [ContinuityMap] }     in SampleClock order; see RS-40
 ContentHash      "sha256:" followed by 64 lowercase hex digits
-RunError         StructuralMutationForbidden | RunNotRunning | LeaseTtlRequired | LeaseNotRenewable
+RunError         RunNotRunning | LeaseTtlRequired | LeaseNotRenewable
                  | AdoptRejected | UnknownEventKind { kind } | SectionNamespaceForbidden { ns }
-                 | ReplayDivergence { field } | PayloadTooLarge
+                 | PayloadTooLarge
                  | EventSourceOutsideRoot { root, source } | ForeignEventHandle      RS-27, RS-32, RS-33
 ```
 
@@ -111,8 +111,8 @@ RunError         StructuralMutationForbidden | RunNotRunning | LeaseTtlRequired 
   *Test:* `rs_02_happy_path_transitions`, `rs_02_an_illegal_transition_reads_no_clock`; no `Failed` state (the eight states are frozen by `ov_22_schema_freeze`, which pins `$defs/RunState` in `manifest.v1.json` — a drift guard, not a behaviour assert).
 - **RS-3** A failure at any stage moves the Run to `Stopping { abort }` with `Failed { stage, reason }`, and cleanup runs; `reason` is the failure's text, beginning with the rule that refused (spec 06 KC-7). A cancellation before `Running` moves it to `Stopping { orderly }` with `Stopped { client }`, performing only the steps that apply to the state reached.
   *Test:* `rs_03_failure_at_each_stage_reaches_cleanup`.
-- **RS-4** The graph's structure does not change while a Run is `Running`. An attempt to add, remove or reconnect a component or a link is `StructuralMutationForbidden`. A structural change is `stop`, re-plan, `start`.
-  *Test:* `rs_04_structural_mutation_forbidden` (the predicate `RunStateMachine::check_structural_mutation`).
+- **RS-4** The graph's structure does not change while a Run is `Running`: no Session Action, Kernel Action or `RunHandle` call adds, removes or reconnects a component or a link. A structural change is `stop`, re-plan, `start`.
+  *Test:* `ov_22_schema_freeze` (the two Action sets are frozen as `action.v1.json` and `$defs/SessionAction` in `log_entry.v1.json`: a drift guard, not a behaviour assert); none named for the `RunHandle` calls.
 - **RS-5** Every transition after `Created` is recorded with its runtime `TimePoint` and the host UTC time, and the sequence appears in the Manifest; `Created` is recorded without an instant (spec 06 KC-43).
   *Test:* `rs_02_happy_path_transitions` (the eight states, each with a non-zero host UTC time); spec 06's `kc_01_a_validate_failure_records_its_reason` (KC-43; `Created` has no `at`, every later row has one) and `kc_17_a_scheduled_stop_ends_the_run_at_its_instant` (the last transition's `at`, which `termination.at` copies); none named for every transition's `at` being its own runtime instant.
 
@@ -185,8 +185,8 @@ RunError         StructuralMutationForbidden | RunNotRunning | LeaseTtlRequired 
   A `Vocabulary` action with no `at` is untimed: the Kernel marks the Action it dispatches (`Dispatched.untimed`, MA-14) and sets no requested instant. Each Vocabulary decides what the mark means; for a radio burst, RM-15 says. `SetParameter` and `Stop` are not untimed.
   *Test:* `rs_19_capture_asap_records_applied_time`, `rs_19_vocabulary_action_carries_a_time` (a timed verb, so no coercion) and `rs_19_an_untimed_command_carries_its_resolved_time` (the untimed case records the resolution); a `SetParameter` by `rs_17_a_set_parameter_compiles_to_a_class_pending_update`, `rs_19_a_set_parameter_carries_the_instant_it_names` and, as a Run, `rs_19_a_session_set_parameter_with_a_time_applies_at_that_time_and_a_foreign_clock_costs_only_itself`;
   spec 06's `kc_24_step_7_a_component_clock_is_not_a_tx_target` (a component's port clock is not the clock; origin 5 000 000, not 50 000 000), `kc_28_an_untimed_burst_is_not_admitted_before_its_clock_s_origin` (the origin wins over a smaller lead), `kc_28_an_untimed_burst_is_admitted_at_now_plus_lead` and `kc_28_an_untimed_update_verb_to_a_resource_waits_for_the_provider_lead` (the current instant plus the lead); the untimed marking by `rs_19_an_untimed_session_action_is_dispatched_untimed` (the `Dispatched.untimed` mark), `rs_19_an_untimed_session_action_has_no_requested_instant` (no requested instant) and `rs_19_a_timed_session_action_is_not_untimed` (a timed one unmarked); on a stream whose clock its Provider replaced, `rs_19_an_action_without_at_waits_for_the_latest_span_origin` (the latest record's origin) and `rs_19_a_restart_window_without_a_running_clock` (no origin term while none runs, and a capture to an Output admitted at `now`); none named for the lead's rounding up when its rescale to the primary root is inexact, or for `SetParameter` and `Stop` staying unmarked.
-- **RS-20** Replaying a Session means re-applying its admitted entries against the same BindingProfile and the same `session_spec`. A replay against a profile with a different hash reports `ReplayDivergence` rather than proceeding (Vision §3); the `session_spec` is not compared.
-  *Test:* `rs_20_replay_divergence`; none named for a replay against another `session_spec`.
+- **RS-20** Replaying a Session means re-applying its admitted entries against the same BindingProfile and the same `session_spec`, both in the Manifest (`binding`, `spec`). Whoever builds a replay, outside the Kernel, compares the Manifest's `binding.hash` with the target profile's hash and refuses a difference rather than proceeding (Vision §3). The Manifest names each entry's waveform by its hash (RS-15) but holds neither the bytes of a waveform nor a child Run's documents, so a replay also needs those kept elsewhere.
+  *Producer obligation:* a frontend that replays Sessions; none exists. *Test:* none.
 
 ### Lease
 
@@ -380,7 +380,6 @@ Fixtures: the test-double Provider of spec 00 OV-21 with a recording call log an
 | `rs_06_cleanup_step_failure_continues` | `drain_and_stop_consumers` returning an error | step 7 is still called; the three failures are in `CleanupOutcome.failures` (the Manifest's `termination.cleanup_failures` for a failing Sink stop is spec 06's `kc_41_a_failing_sink_stop_is_a_cleanup_failure`); none named for steps 4 to 6 still running after a failing step | RS-6 |
 | `rs_07_pending_burst_cancelled_before_tx_stop` | `run_cleanup` in `Orderly`, with the recording double | the dispatch-freeze entry precedes the stop-providers entry (no burst is scheduled, so none is cancelled: none named for a burst's cancellation) | RS-7 |
 | `rs_10_abort_during_orderly_escalates` | an abort raised while stopping | `Orderly` first and `Abort` last (the modes of the steps between are not asserted, and the trailing `also` check is on a hand-built fixture; both causes recorded is spec 06's `kc_32_an_abort_during_orderly_escalates_and_is_recorded` and `kc_32_a_module_abort_during_an_orderly_cleanup_escalates_and_is_recorded`) | RS-10 |
-| `rs_04_structural_mutation_forbidden` | a Run in `Running` | the predicate `RunStateMachine::check_structural_mutation` returns `StructuralMutationForbidden` (no link is added; no Action and no `RunHandle` call changes the structure) | RS-4 |
 | `rs_12_session_implicit_spec_hashed` | `implicit_spec` with one Provider binding and one fed Sink | an implicit Spec with empty `requires`, one output and a hash; `connect()` itself is `rs_12_initial_requests_reach_the_provider_through_connect`'s and `rs_14_a_capture_reaches_the_output_it_names_with_two_sinks_bound`'s | RS-12 |
 | `rs_16_rejected_action_not_dispatched` | a `SetParameter` violating the `test.limits` check | the `test.limits` check refuses the proposed `test.grid = 40` (`admit` returns `Err`); a `Rejected` entry built from those violations is kept by `SessionLog`; a Session `submit` returning a `Rejected` entry is `rs_17_a_session_change_beyond_a_joint_limit_is_refused`'s (the joint-limit check); none named for the Provider queue staying empty | RS-16, RS-17, SB-30 |
 | `rs_16_an_action_the_freeze_discards_is_undelivered` (`device_paced.rs`) | a device-paced Session whose Provider never calls `recv()` and loses its device 100 ms after the start, one `SetParameter` | logged `Admitted` with one id; `termination.undelivered` holds that id | RS-16, RS-6, KC-21a |
@@ -408,7 +407,6 @@ Fixtures: the test-double Provider of spec 00 OV-21 with a recording call log an
 | `rs_19_a_restart_window_without_a_running_clock` (`coordinator.rs`) | the same stream after its clock ended and the next is declared but not registered, `now` 6 500 000: a sweep with no `at`, then a capture to an Output with no `at` | the sweep is admitted at now + lead, 8 500 000, with no origin term; the capture at now, 6 500 000, and it reaches the Output only | RS-19, TM-13b |
 | `rs_15_an_entry_names_the_waveform_that_came_with_it` | a Session that transmits bodies A, B, A, sends an unknown verb with C, then a `Stop` | `waveform` is the hash of A, B, A, C, then absent, also from the JSON; `inputs` holds A, B, C once each | RS-15 |
 | `rs_15_log_sequence_is_dense` | five Actions, two of them rejected | sequence numbers 0 to 4 with nothing missing | RS-15 |
-| `rs_20_replay_divergence` | `SessionLog::check_replay_target` with a different profile hash | `ReplayDivergence`; none named for re-applying a Session's admitted entries | RS-20 |
 | `rs_21_lease_default_and_ttl_required` | a Run with no Lease; then `Detached` with no TTL | `Attached`; then `LeaseTtlRequired` | RS-21 |
 | `rs_22_ttl_uses_the_host_clock` | the host clock advanced one millisecond on a Detached Lease whose client disconnected | the Lease has not expired | RS-22 |
 | `rs_23_attached_stops_on_disconnect` | a disconnect on an `Attached` Lease | `Lease::on_disconnect` returns `StopCause::ClientDisconnect {}` (the Run's end is spec 06's `kc_36_attached_disconnect_ends_the_run`) | RS-23 |
@@ -544,3 +542,4 @@ Subsampling and any export of counters (Sink Modules). Authentication beyond the
 | 2026-12-25 | RS-4, RS-8, RS-17 (texts) | name the functions and tests that exist: `admit_asked`; RS-8's order is tested on a Run, its helper `release_order` is gone | public API review (owner 2026-12-25) |
 | 2026-12-25 | §4 `LogEntry`, RS-15 | an entry names the hash of the waveform that came with its Action | two Sessions that sent A, B, A and A, B, B had the same action log; owner 2026-12-25 |
 | 2026-12-25 | RS-24 | an `Adopt`'s log entry holds no token | a refused `Adopt` may carry another live Run's token ([pre-freeze audit](../plan/maintenance/24-prefreeze-audit.md) F41) |
+| 2026-12-25 | RS-4, RS-20, §4 `RunError` | `StructuralMutationForbidden` and `ReplayDivergence` are removed with the two checks only tests called: no call changes the structure, and a replay is a frontend's, which refuses another profile itself | owner 2026-12-25 |

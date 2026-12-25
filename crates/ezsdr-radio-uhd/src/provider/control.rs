@@ -784,6 +784,8 @@ impl Control {
                 let rec_len = (!repeat).then_some(len as i64);
                 let mut unplaced = false;
                 if untimed && !switch {
+                    // RM-15: no free sample lies before the start-up ends.
+                    let ordinary = clock.try_at_or_after(self.core.start_up.load(Ordering::Acquire)).map_or(ordinary, |up| ordinary.max(up));
                     match stream.book.record.place_untimed(start, ordinary, rec_len, receipt, join_by, horizon) {
                         Some(free) => start = free,
                         None => unplaced = true,
@@ -1568,6 +1570,17 @@ mod tests {
         let event = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).into_iter().find(|event| event.kind.as_str() == kinds::COMMAND_REJECTED).expect("COMMAND_REJECTED");
         assert_eq!(event.payload["reason"], "UR-21: the burst begins before the device's start-up", "{event:?}");
         assert_eq!(event.payload["action"], 1, "{event:?}");
+    }
+
+    #[test]
+    fn ur_21_an_untimed_burst_before_start_up_is_placed_at_its_end() {
+        // RM-15: the same instant as the timed burst above; an untimed one is placed, not refused.
+        let (core, mut control, _time, events) = tx_rig();
+        let start_up = core.ticks(1_000_000_000);
+        core.start_up.store(start_up, std::sync::atomic::Ordering::Release);
+        control.book(tx_burst_dispatch(&core, 1, 20_000, false, ezsdr_kernel::stream::LatePolicy::DropAndFlag, true));
+        assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty(), "{:?}", lock(&core.rec).rejected);
+        assert_eq!(next_booking(&core).expect("placed").k, tx_clock(&core).at_or_after(start_up));
     }
 
     #[test]

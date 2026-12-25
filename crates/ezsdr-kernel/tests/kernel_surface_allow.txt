@@ -192,7 +192,7 @@ run::LeaseMode = Lease{Attached|Detached}
 run::LeaseRecord = Manifest envelope
 run::HostClock = NEW: RS-22 runs the TTL on an injectable host clock, because a Lease is a wall-clock fact.
 run::SystemHostClock = NEW: the real clock behind RS-22's injectable one.
-run::RunError = NEW: the closed refusal set of RS-4, RS-18, RS-20, RS-21, RS-24, RS-27, RS-32, RS-33 and RS-39.
+run::RunError = NEW: the closed refusal set of RS-18, RS-21, RS-24, RS-27, RS-32, RS-33 and RS-39.
 
 # --- session (audit §13 `lifecycle`) -----------------------------------------
 session::SessionAction = Run state machine

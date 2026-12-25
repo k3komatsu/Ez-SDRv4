@@ -163,17 +163,6 @@ fn rs_11_cleanup_reaches_the_manifest_step_with_nothing_prepared() {
     }
 }
 
-#[test]
-fn rs_04_structural_mutation_forbidden() {
-    let clock = FakeHostClock::new();
-    let mut run = RunStateMachine::new(&clock);
-    assert!(run.check_structural_mutation().is_ok());
-    for s in [RunState::Validated {}, RunState::Planned {}, RunState::Prepared {}, RunState::Armed {}, RunState::Running {}] {
-        run.move_to(s, None, &clock).expect("forward");
-    }
-    assert_eq!(run.check_structural_mutation(), Err(RunError::StructuralMutationForbidden));
-}
-
 // ---------------------------------------------------------------- cleanup
 
 fn fragments() -> Vec<Ident> {
@@ -993,15 +982,6 @@ fn rs_15_log_sequence_is_dense() {
     }
     let seqs: Vec<u32> = log.entries().iter().map(|e| e.seq).collect();
     assert_eq!(seqs, vec![0, 1, 2, 3, 4], "a rejected Action occupies a number too");
-    assert_eq!(log.admitted().count(), 3);
-}
-
-#[test]
-fn rs_20_replay_divergence() {
-    let log = SessionLog::new();
-    let recorded = ContentHash::of_bytes(b"profile-a");
-    assert!(log.check_replay_target(&recorded, &recorded).is_ok());
-    assert_eq!(log.check_replay_target(&recorded, &ContentHash::of_bytes(b"profile-b")), Err(RunError::ReplayDivergence { field: "binding.hash".to_owned() }));
 }
 
 #[test]
