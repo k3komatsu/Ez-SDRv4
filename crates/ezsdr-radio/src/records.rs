@@ -379,4 +379,22 @@ mod tests {
     fn rm_42_the_limits_section_names_both_bounds_by_their_selector_keys() {
         assert_eq!(limits_section(7, 4096), json!({ "record_rows_per_kind": 7, "tx_booked_bytes": 4096 }));
     }
+
+    #[test]
+    fn rm_42_rule_id_is_the_capitals_dash_number_prefix_of_a_reason() {
+        for (reason, id) in [("UR-22: x", Some("UR-22")), ("UR-22b: x", Some("UR-22b"))] {
+            assert_eq!(rule_id(reason), id, "{reason}");
+        }
+        for reason in ["UR-22 x", "-22: x", "ur-22: x", "UR-: x", "UR-1x2: x", "UR-22ab: x", "UR-222ab: x"] {
+            assert_eq!(rule_id(reason), None, "{reason}");
+        }
+    }
+
+    #[test]
+    fn rm_42_a_kept_row_is_settled_in_place() {
+        let mut bounded = Bounded::new(1);
+        bounded.push(kind("k"), json!("pending"));
+        bounded.rows_mut()[0] = json!("applied");
+        assert_eq!(*bounded, [json!("applied")]);
+    }
 }

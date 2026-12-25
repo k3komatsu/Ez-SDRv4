@@ -865,6 +865,7 @@ fn ch_13_lookup_by_hand() {
     assert_eq!(got.1, Class::Interpolated);
     assert!(got.0.0.is_finite() && got.0.1.is_finite(), "(9) finite: {got:?}");
     assert_lookup(got, Class::Interpolated, 0.0, 0.0, "(9) halved t");
+    assert_lookup(radios::lookup(&table, 5.0e307, 0.0), Class::Interpolated, 5.0, 0.0, "(9) halved t = 3/4");
 }
 
 #[test]
@@ -1266,6 +1267,7 @@ fn ch_13_nearest_compares_both_sides_alike_when_one_difference_overflows() {
 
 #[test]
 fn ch_13_iq_arithmetic_by_hand() {
+    assert_eq!(Iq { re: 2.0, im: 3.0 } * 4.0, Iq { re: 8.0, im: 12.0 });
     assert_eq!(Iq { re: 1.0, im: 2.0 } * Iq { re: 3.0, im: 4.0 }, Iq { re: -5.0, im: 10.0 });
     assert_eq!(Iq { re: 1.0, im: 2.0 } * 2.0, Iq { re: 2.0, im: 4.0 });
     assert_eq!(Iq { re: 1.0, im: 2.0 } + Iq { re: 3.0, im: 4.0 }, Iq { re: 4.0, im: 6.0 });
@@ -1351,6 +1353,55 @@ fn ch_13_check_accepts_a_sound_stage() {
     let memory3 = StageImpl { id: "test.memory3".to_owned(), hash: "test.memory3 1".to_owned(), make: Make::Stage(make_memory3) };
     let params = json!({"model": "test.memory3", "hash": "test.memory3 1"});
     assert_eq!(stage::check(&memory3, &params), Ok(()));
+    assert_eq!(make_gain_stage(&gain_stage_params(0.0, 0.0)).memory(), 0, "a stage that says nothing keeps no state");
+}
+
+static PROBE_MADE: AtomicU64 = AtomicU64::new(0);
+static PROBE_CALLS: std::sync::Mutex<Vec<(u64, Vec<Iq>)>> = std::sync::Mutex::new(Vec::new());
+
+/// An identity stage that records what `check` gives each of its instances.
+struct Probe(u64);
+
+fn make_probe(_: &JsonValue, _: StageContext) -> Result<Box<dyn Stage>, String> {
+    Ok(Box::new(Probe(PROBE_MADE.fetch_add(1, Ordering::SeqCst))))
+}
+
+impl Stage for Probe {
+    fn begin(&mut self, _: &Begin) {}
+
+    fn process(&mut self, samples: &mut [Iq]) {
+        PROBE_CALLS.lock().unwrap().push((self.0, samples.to_vec()));
+    }
+}
+
+#[test]
+fn ch_13_check_feeds_the_documented_input_and_chunks() {
+    let probe = StageImpl { id: "test.probe".to_owned(), hash: "test.probe 1".to_owned(), make: Make::Stage(make_probe) };
+    assert_eq!(stage::check(&probe, &json!({"model": "test.probe", "hash": "test.probe 1"})), Ok(()));
+    let calls = PROBE_CALLS.lock().unwrap();
+
+    // The reference: the whole array at once, 4096 samples with each component in [-1, 1).
+    let input = &calls[0].1;
+    assert_eq!(input.len(), 4096);
+    for part in [input.iter().map(|s| s.re).collect::<Vec<_>>(), input.iter().map(|s| s.im).collect()] {
+        assert!(part.iter().all(|v| (-1.0..1.0).contains(v)), "a component outside [-1, 1)");
+        assert!(part.iter().any(|v| *v < -0.9) && part.iter().any(|v| *v > 0.9), "the range is not used");
+    }
+
+    // Then instances B (1) and C (2) in alternating chunks of 1..=257 samples from one stream.
+    let mut rng = SimRng::new(0, "sim.stage.check/chunks");
+    let (mut next, mut want) = ([0usize; 2], Vec::new());
+    while next.iter().any(|&n| n < 4096) {
+        for (i, n) in next.iter_mut().enumerate() {
+            if *n < 4096 {
+                let len = (1 + rng.below(257) as usize).min(4096 - *n);
+                want.push((i as u64 + 1, len));
+                *n += len;
+            }
+        }
+    }
+    let got: Vec<(u64, usize)> = calls[1..].iter().map(|(instance, samples)| (*instance, samples.len())).collect();
+    assert_eq!(got, want);
 }
 
 #[test]

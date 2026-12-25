@@ -689,7 +689,7 @@ mod tests {
 
     use ezsdr_kernel::spec::{Ident, Key, Scalar, Value};
 
-    use super::{GridValue, Rule, Worst, profile_values, rule};
+    use super::{Grid, GridValue, Rule, Worst, compare_value, grid_numbers_are_exact, grid_subset, profile_values, rule};
     use crate::channels::{self, Description};
 
     #[test]
@@ -731,5 +731,99 @@ mod tests {
         assert!(matches!(frequency, Worst::Grid(GridValue::Step { hi, .. }) if *hi == 8_400_000_000.0));
         assert!(values.contains_key(&Key::parse("radio.rx.s1.sample_rate_hz").unwrap()));
         assert!(values.contains_key(&Key::parse("radio.tx.s1.sample_rate_hz").unwrap()));
+        // A channel's stream is one of the direction's two, or -1 for none (RM-27).
+        assert_eq!(values.get(&Key::parse("radio.rx.c1.stream").unwrap()), Some(&Worst::Grid(GridValue::Integer { lo: -1, hi: 1 })));
+    }
+
+    /// Small grids with every nonempty shape: integers, halves, thirds of a step, points and continuous ranges.
+    fn small_grids() -> Vec<GridValue> {
+        let points = [-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
+        let mut grids = Vec::new();
+        for mask in 1_u32..1 << points.len() {
+            grids.push(GridValue::Values { values: points.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, v)| *v).collect() });
+        }
+        for lo in -1..=4 {
+            grids.extend((lo..=4).map(|hi| GridValue::Integer { lo, hi }));
+        }
+        for step in [0.0, 0.5, 1.0, 1.5, 2.0, 3.0] {
+            for lo in points {
+                grids.extend(points.iter().filter(|hi| **hi >= lo).map(|&hi| GridValue::Step { lo, hi, step }).filter(|grid| grid.to_grid().is_ok()));
+            }
+        }
+        grids
+    }
+
+    #[test]
+    fn rm_35_grid_containment_agrees_with_member_by_member_containment() {
+        // The reference: every member of the profile grid is in the measured grid. A continuous range is sampled every quarter, finer than any measured spacing above.
+        let grids: Vec<(Grid, Vec<f64>)> = small_grids()
+            .iter()
+            .map(|value| {
+                let grid = value.to_grid().unwrap();
+                let within = |spacing: f64, lo: f64, hi: f64| (-16..=16).map(|k| f64::from(k) * spacing).filter(|v| *v >= lo && *v <= hi).collect();
+                let members = match value {
+                    GridValue::Values { values } => values.clone(),
+                    GridValue::Integer { lo, hi } => within(1.0, *lo as f64, *hi as f64),
+                    GridValue::Step { lo, hi, step } => within(if *step == 0.0 { 0.25 } else { *step }, *lo, *hi),
+                };
+                (grid, members)
+            })
+            .collect();
+        for (profile, members) in &grids {
+            for (measured, _) in &grids {
+                assert_eq!(grid_subset(profile, measured), members.iter().all(|v| measured.contains(*v)), "{profile:?} in {measured:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rm_35_grid_containment_rejects_inexact_numbers_and_oversized_profiles() {
+        let big = 9_007_199_254_740_992.0;
+        let whole = 1_i64 << 53;
+        for grid in [
+            Grid::Values(vec![0.0, big]),
+            Grid::Integer { lo: -whole, hi: 0 },
+            Grid::Integer { lo: 0, hi: whole },
+            Grid::Step { lo: -big, hi: 0.0, step: 1.0 },
+            Grid::Step { lo: 0.0, hi: big, step: 1.0 },
+            Grid::Step { lo: 0.0, hi: 0.0, step: big },
+        ] {
+            assert!(!grid_numbers_are_exact(&grid), "{grid:?}");
+        }
+        // One inexact side is enough.
+        assert!(!grid_subset(&Grid::Integer { lo: 0, hi: 1 }, &Grid::Integer { lo: 0, hi: whole }));
+        // A profile with far more members than the measured list is refused without being listed.
+        let measured = Grid::Values(vec![0.0]);
+        assert!(!grid_subset(&Grid::Integer { lo: 0, hi: whole / 2 }, &measured));
+        assert!(!grid_subset(&Grid::Step { lo: 0.0, hi: big / 2.0, step: 1.0 }, &measured));
+    }
+
+    #[test]
+    fn rm_35_a_malformed_measured_grid_is_refused() {
+        let (inf, nan) = (f64::INFINITY, f64::NAN);
+        let values = |values: &[f64]| GridValue::Values { values: values.to_vec() };
+        let step = |lo, hi, step| GridValue::Step { lo, hi, step };
+        for (grid, reason) in [
+            (values(&[]), "nonempty and ascending"),
+            (values(&[1.0, inf]), "nonempty and ascending"),
+            (values(&[2.0, 1.0]), "nonempty and ascending"),
+            (values(&[1.0, 1.0]), "nonempty and ascending"),
+            (GridValue::Integer { lo: 2, hi: 1 }, "lo > hi"),
+            (step(-inf, 1.0, 0.0), "finite bounds"),
+            (step(0.0, inf, 0.0), "finite bounds"),
+            (step(0.0, 1.0, inf), "finite bounds"),
+            (step(0.0, 1.0, nan), "finite bounds"),
+            (step(2.0, 1.0, 0.0), "finite bounds"),
+            (step(0.0, 1.0, -1.0), "finite bounds"),
+            (step(1.0, 2.0, 5.0), "has no values"),
+        ] {
+            let error = grid.to_grid().unwrap_err();
+            assert!(error.contains(reason), "{grid:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn rm_35_zero_is_not_a_positive_multiple() {
+        assert!(compare_value("radio.tx.repeat_align_samples", Rule::Multiple, &Worst::Number(0.0), &Worst::Number(2.0)).is_err());
     }
 }

@@ -9,7 +9,7 @@ use ezsdr_kernel::id::ResourceId;
 use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
 use ezsdr_radio::replay::{Readout, guaranteed_end, overrun_words, readout_ns, readout_schedule, rx_ready};
-use ezsdr_radio::timeline::{Channels, Config, Item, Kind, Line, Segment, Stream, plan};
+use ezsdr_radio::timeline::{Channels, Config, Item, Kind, Line, Lines, Segment, Stream, decided_at, lattice, plan};
 use ezsdr_radio::{Addressed, addressed, stream_target};
 use generator::{CLASSES, Terms};
 
@@ -136,6 +136,73 @@ fn rm_15_late_front_applies_each_late_policy() {
     assert_eq!(late_policy_front_outcome(LatePolicy::DropAndFlag, 9, 10, Some(11), |_| Ok::<_, ()>(late_by)).unwrap(), Some(LateOutcome::Drop { late_by }));
     assert_eq!(late_policy_front_outcome(LatePolicy::DropAndFlag, 11, 10, Some(11), |_| Ok::<_, ()>(late_by)).unwrap(), None, "equality with the front is on time");
     assert_eq!(late_policy_front_outcome(LatePolicy::DropAndFlag, 9, 11, Some(10), |_| Ok::<_, ()>(late_by)).unwrap(), None, "a front at or before the ordinary bound adds no lateness");
+    assert_eq!(late_policy_front_outcome(LatePolicy::DropAndFlag, 9, 10, Some(10), |_| Ok::<_, ()>(late_by)).unwrap(), None, "a front at the ordinary bound adds no lateness");
+}
+
+#[test]
+fn rm_21_a_channel_set_holds_each_channel_number_once() {
+    let set = channels(&[0, 3, 63]);
+    assert_eq!(set.count(), 3);
+    assert_eq!(set.iter().collect::<Vec<_>>(), [0, 3, 63]);
+    for (channel, held) in [(0, true), (1, false), (3, true), (62, false), (63, true), (64, false)] {
+        assert_eq!(set.contains(channel), held, "channel {channel}");
+    }
+    assert_eq!(set.with(3), set, "a channel is held at most once");
+    assert_ne!(set, channels(&[0, 3, 62]), "as many channels, another set");
+}
+
+#[test]
+fn rm_25_the_lattice_instant_is_the_first_multiple_of_the_numerator_at_or_after() {
+    // 400 kS/s on 1 GHz is 2 500 ticks a sample; 3 MS/s is 1 000/3, its lattice 1 000.
+    for (rate, t, expected) in [(400_000, 0, 0), (400_000, 1, 2_500), (400_000, 2_500, 2_500), (400_000, 2_501, 5_000), (400_000, -1, 0), (3_000_000, 1, 1_000)] {
+        assert_eq!(lattice(t, config(1, rate).ratio).unwrap(), expected, "{t} at {rate}");
+    }
+}
+
+#[test]
+fn rm_14_a_burst_is_decided_no_earlier_than_the_lead_before_its_clock_s_origin() {
+    assert_eq!(decided_at(100, 50, 10), 100);
+    assert_eq!(decided_at(0, 50, 10), 40);
+    assert_eq!(decided_at(0, i64::MIN, 10), 0);
+}
+
+#[test]
+fn rm_25_a_planned_segment_is_found_by_origin_and_configuration_and_names_its_command() {
+    let rx = stream(Direction::Rx, 1);
+    let mut line = Line::new(rx);
+    line.book(item(1_000 * MS, 5, 1_000 * MS, Kind::Stop)).unwrap();
+    // RM-25: `made(t, seq)` is what the items before `(t, seq)` made: not the item at it.
+    let cut = |seq| line.made(0, rx.config, 1_000 * MS, seq).unwrap().unwrap().cut;
+    assert_eq!((cut(5), cut(6)), (None, Some(1_000_000)));
+    line.book(item(1_000 * MS, 7, 1_000 * MS, Kind::Start { bound: None })).unwrap();
+    assert_eq!(line.segment(1_050 * MS, rx.config).map(|segment| segment.by), Some(Some(7)));
+    assert_eq!(line.segment(7 * MS, rx.config), None);
+    assert!(line.names(7), "the restart began with command 7");
+    assert!(!line.names(5), "the Stop began no segment");
+}
+
+#[test]
+fn rm_29_an_instance_s_lines_are_held_and_booked_per_stream() {
+    let (rx0, tx0, rx1) = ((Direction::Rx, 0), (Direction::Tx, 0), (Direction::Rx, 1));
+    let rx = Line::new(stream(Direction::Rx, 1));
+    let tx = Line::new(stream(Direction::Tx, 1));
+    let second = Line::new(stream(Direction::Rx, 2));
+    let mut lines = Lines::new();
+    assert_eq!(lines.line(rx0), None);
+    lines.insert(rx0, second.clone());
+    lines.insert(tx0, tx.clone());
+    lines.insert(rx1, second.clone());
+    lines.insert(rx0, rx.clone());
+    assert_eq!((lines.line(rx0), lines.line(tx0), lines.line(rx1)), (Some(&rx), Some(&tx), Some(&second)), "a later insert replaces that stream's line only");
+
+    assert_eq!(lines.book(rx1, item(1_000 * MS, 0, 1_000 * MS, Kind::Stop)), Ok(1_000 * MS));
+    assert_eq!(lines.book(rx1, item(2_000 * MS, 1, 2_000 * MS, Kind::Start { bound: None })), Ok(2_000 * MS));
+    assert_eq!((lines.line(rx0), lines.line(tx0)), (Some(&rx), Some(&tx)), "booked on rx1 alone");
+    assert_eq!(lines.refuse(rx1, 9), Ok(false), "no such command");
+    assert_eq!(lines.refuse(rx1, 1), Ok(true));
+    assert_eq!(lines.line(rx1).unwrap().plan.len(), 1, "the refused segment is in no plan");
+    let handed = lines.prune_stream(rx1, 1_500 * MS);
+    assert_eq!(handed.iter().map(|segment| (segment.origin, segment.cut)).collect::<Vec<_>>(), [(0, Some(1_000_000))]);
 }
 
 #[test]

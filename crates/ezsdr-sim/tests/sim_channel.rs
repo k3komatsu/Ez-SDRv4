@@ -1280,7 +1280,9 @@ fn ch_06_join_rules_and_missing_fragments() {
     let spec = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, 0.0, 0)], noise_dbfs: BTreeMap::from([(id("c"), -30.0)]) };
     let medium = Medium::new();
     assert!(medium.missing().is_empty());
+    assert!(!medium.has_joined(&id("a")), "false before any join");
     medium.join(&run(), &id("a"), &spec, 1, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
+    assert!(medium.has_joined(&id("a")) && !medium.has_joined(&id("b")));
     assert_eq!(medium.missing(), vec![id("b"), id("c")]);
     let refusals = [
         medium.join(&run(), &id("a"), &spec, 1, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold),
@@ -2057,6 +2059,9 @@ impl FrontEnd for Model {
             RECORDED.lock().unwrap().push((self.instance, "radiate", port, 0, 0, 0));
         }
         out.extend(rf.tx(port, 0));
+        if self.mode == "needs_history" && rf.tx(port, self.window).is_none() {
+            out.push(tone(f64::NAN, 0.0, 1.0e9));
+        }
         match self.mode.as_str() {
             "honest" => out.extend(rf.tx((port + 1) % 4, self.window)),
             "windows_differ" if self.window > 0 => out.extend(rf.tx(3, self.window)),
@@ -2072,6 +2077,7 @@ impl FrontEnd for Model {
     fn receive(&self, channel: u16, f: f64, rf: &Rf, air: &Air) -> Iq {
         match self.mode.as_str() {
             "honest" => air.hear(f, 0) + air.hear(f, self.window) * 0.5 + rf.tx(0, self.window).map_or(Iq::ZERO, |t| t.value),
+            "needs_history" => air.hear(f, self.window),
             "counting" => air.hear(f, 0) * (1.0 + self.counter.fetch_add(1, Ordering::SeqCst) as f64 * 1.0e-3),
             "memo_without_frequency" => {
                 let key = (rf.at().num, rf.at().den, channel);
@@ -2136,6 +2142,8 @@ fn stage_check_a_front_end() {
     let error = check(json!({"mode": "receive_nan"})).unwrap_err();
     assert!(error.starts_with(&format!("{P}gave a non-finite value on receive channel ")), "{error}");
     assert_eq!(check(json!({"mode": "make_error"})), Err("boom".to_owned()), "a refusal of `make` is returned as it is");
+    // the instants lie far enough after the grids' start that a whole window is radiated behind every read, through the loopback too
+    assert_eq!(check(json!({"mode": "needs_history", "window": 1000})), Ok(()));
 
     // What the check itself did, from the events of a recording model.
     RECORDED.lock().unwrap().clear();
@@ -2156,6 +2164,7 @@ fn stage_check_a_front_end() {
     assert_eq!(sorted.0, sorted.1, "the same inputs in both orders");
     let two_frequencies = first.iter().any(|a| first.iter().any(|b| (a.0, a.1, a.2) == (b.0, b.1, b.2) && a.3 != b.3));
     assert!(two_frequencies, "one instant was asked at two frequencies");
+    assert!(first.iter().all(|e| (f64::from_bits(e.3) - 1.0e9).abs() < 1.0e6), "both frequencies hear the check's carriers");
     let (mut depth, mut loopback) = (0, 0);
     for event in &events {
         match event.1 {

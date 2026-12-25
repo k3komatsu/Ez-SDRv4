@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use ezsdr_kernel::event::ActionId;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::spec::{Key, Value};
+use ezsdr_kernel::stream::LatePolicy;
 use ezsdr_radio::CancelReason;
 use ezsdr_radio::staging::{
     Booked, Bookings, Carried, DeviceChain, DeviceEnd, DeviceSend, MoveRefusal, OpId, Outcome, Overlap, Paused, Playing, Read, Receipt, Recovery, Refusal, Reopen, STOP_FRONT, Settle, Settled,
@@ -2914,6 +2915,11 @@ fn c2_txbook_an_abandon_that_leaves_the_switch_waiting_ends_the_playing_repeat()
         assert_eq!(settled(&mut book.record), [], "{id:?}: the switch waits");
         assert_eq!(book.playing, None, "{id:?}: the repeat is over");
     }
+    // A switch the abandon settles as applied is the repeat that played, whatever booking the abandon names.
+    let mut book = TxBook { record: switch_carried(Carried::Sent), playing: Some(Playing { id: ActionId(2), origin: 100, period: 10, started: true }), ..new_book() };
+    book.abandon(true, None, 150, 120, abandon_bound(150), None);
+    assert_eq!(book.record.pending_switch(), None);
+    assert_eq!(book.playing, None);
 }
 
 #[test]
@@ -3348,6 +3354,9 @@ fn txbook_a_settled_switch_past_the_newest_kept_row_is_not_searched_for() {
     assert_eq!(rows[0]["outcome"], "pending");
     write_settled(&mut rows, [settled(2)], Some(ActionId(2)));
     assert_eq!(rows[0]["outcome"], "applied");
+    let mut older = vec![kept(1), kept(2)];
+    write_settled(&mut older, [settled(1)], Some(ActionId(2)));
+    assert_eq!(older[0]["outcome"], "applied", "a row older than the newest kept one is written");
 }
 
 fn cf32(samples: &[f32]) -> Vec<u8> {
@@ -3581,4 +3590,174 @@ fn astra_m4_a_cut_mid_record_changes_where_the_run_ends_on_a_sparse_record() {
     // The horizon exactly at a region's start hands nothing (`start < horizon`), one past it hands that region.
     assert_eq!(s.first_free(950, true, 0, |e| JoinBy::OnTime.at(e), 1_000), Some(950));
     assert_eq!(s.first_free(950, true, 0, |e| JoinBy::OnTime.at(e), 1_001), Some(front(0)));
+}
+
+// Triage of surviving mutants: one small table per unpinned edge.
+
+#[test]
+fn rm_16_every_join_point_of_a_long_chain_is_found_and_nothing_between() {
+    let mut bookings = armed();
+    bookings.accept(1000, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    for point in [1100, 1110, 1120, 1130, 1140] {
+        bookings.accept(point, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    }
+    // Every join deadline has passed, so only a joined piece's start holds the chain open.
+    for point in [1100, 1110, 1120, 1130, 1140] {
+        assert!(bookings.continuation_open(point, 1, |_| 0), "{point} is a join point");
+        assert!(!bookings.continuation_open(point + 5, 1, |_| 0), "{} is not", point + 5);
+    }
+}
+
+#[test]
+fn rm_16_a_short_piece_at_the_handed_bound_does_not_extend_the_stop_region() {
+    // B(39 990, 10) is the head left by a refused A, C(40 000, 4) behind it. Bound 40 005 puts C exactly at the handed cursor's bound (bound - 5): only pieces below it count.
+    let mut bookings = armed();
+    bookings.accept(39950, Some(40), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(39990, Some(10), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(40000, Some(4), 30000, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.drop_piece(39950, Some(40));
+    bookings.halt(30000, 40005);
+    assert_eq!(bookings.view().1, Some((30000, 40015)), "B's own front, not C's 40 019");
+}
+
+#[test]
+fn rm_16_a_cancelled_long_head_s_short_piece_adds_no_own_front() {
+    let mut bookings = armed();
+    bookings.accept(10, Some(40), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.accept(50, Some(8), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.halt(0, 60);
+    assert_eq!(bookings.view().1, Some((0, 60)), "only a short head reaches its pieces' own fronts");
+    // And the region lives until the receipt reaches its front.
+    bookings.prune(59);
+    assert_eq!(bookings.view().1, Some((0, 60)));
+    bookings.prune(60);
+    assert_eq!(bookings.view().1, None);
+}
+
+#[test]
+fn rm_37_a_loss_before_the_boundary_revisits_an_applied_switch_until_device_time_reaches_it() {
+    let mut bookings = armed();
+    bookings.accept(0, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    bookings.switch(ActionId(2), 100, 10, true, Carried::Sent).unwrap();
+    bookings.halt(50, 160);
+    bookings.settle_unresolved();
+    assert_eq!(settled(&mut bookings), [(ActionId(2), SwitchOutcome::Applied)]);
+    bookings.advance(99);
+    bookings.lose(80);
+    assert_eq!(settled(&mut bookings), [(ActionId(2), SwitchOutcome::Cancelled)], "the loss played nothing at the boundary");
+}
+
+#[test]
+fn rm_14_a_moved_lone_head_still_takes_a_join_at_its_new_end() {
+    let mut bookings = armed();
+    bookings.accept(1000, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(bookings.move_start(1000, 5000, Some(100), |_, _| Ok(())), Ok(()));
+    assert_eq!(bookings.accept(5100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
+    bookings.check();
+}
+
+#[test]
+fn rm_15_a_moved_long_head_takes_a_join_whatever_became_of_its_chain() {
+    let join_at_the_new_end = |bookings: &mut Bookings| {
+        assert_eq!(bookings.move_start(1000, 5000, Some(100), |_, _| Ok(())), Ok(()));
+        assert_eq!(bookings.accept(5100, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Ok(()));
+        bookings.check();
+    };
+    let mut pruned = armed();
+    pruned.accept(1000, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    pruned.prune(3000);
+    join_at_the_new_end(&mut pruned);
+    let mut with_a_tail = armed();
+    with_a_tail.accept(1000, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    with_a_tail.accept(1100, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    join_at_the_new_end(&mut with_a_tail);
+    // The pieces behind a head that left take no join as they stand; the one that then moves is a burst of its own.
+    let mut left_behind = armed();
+    for start in [900, 1000, 1100] {
+        left_behind.accept(start, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    }
+    left_behind.drop_piece(900, Some(100));
+    join_at_the_new_end(&mut left_behind);
+    let mut short = armed();
+    short.accept(1000, Some(32), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(short.move_start(1000, 5000, Some(32), |_, _| Ok(())), Ok(()));
+    assert_eq!(short.accept(5032, Some(10), 0, ON_TIME, UNHANDED, Receipt::input()), Err(Overlap::Booking), "a burst of 32 samples takes none");
+}
+
+#[test]
+fn rm_15_the_hand_over_horizon_is_the_sample_at_now_plus_the_window() {
+    assert_eq!(ezsdr_radio::staging::handover_horizon(100, 7, |t| t * 2), 214);
+}
+
+#[test]
+fn rm_13_only_the_exact_marked_repeat_is_a_switch() {
+    let mark = |value: &str| (ezsdr_kernel::spec::Key::parse("radio.repeat_operation").unwrap(), Value::from(value));
+    let marked = BTreeMap::from([mark("switch")]);
+    let mut extra = marked.clone();
+    extra.insert(key("radio.tx.c0.gain_db"), num(0.0));
+    let is_switch = ezsdr_radio::staging::is_switch;
+    assert!(is_switch(true, LatePolicy::SendAsapAndFlag, &marked));
+    assert!(!is_switch(false, LatePolicy::SendAsapAndFlag, &marked), "not a repeat");
+    assert!(!is_switch(true, LatePolicy::DropAndFlag, &marked), "another late policy");
+    assert!(!is_switch(true, LatePolicy::SendAsapAndFlag, &extra), "more than the mark");
+    assert!(!is_switch(true, LatePolicy::SendAsapAndFlag, &BTreeMap::from([mark("other")])), "another value");
+    assert!(!is_switch(true, LatePolicy::SendAsapAndFlag, &BTreeMap::new()), "no mark");
+}
+
+#[test]
+fn ur_22_busy_is_the_latest_of_itself_the_return_and_the_first_sample_plus_the_send() {
+    let mut book = new_book();
+    book.note_sent(10, None, 5);
+    assert_eq!(book.busy, 15);
+    book.note_sent(12, Some(100), 5);
+    assert_eq!(book.busy, 105);
+    book.note_sent(50, Some(20), 1);
+    assert_eq!(book.busy, 106);
+}
+
+#[test]
+fn ur_23_the_switch_at_the_device_cursor_is_the_held_switch_there() {
+    let mut book = new_book();
+    book.list.held.insert(100, switch_pl(1, 2));
+    assert_eq!(book.switch_at_cursor(), None, "no device burst");
+    book.device.send(DeviceSend { sob: true, eob: false, first: 0, next: 100, tail: None, front: None });
+    assert_eq!(book.switch_at_cursor(), Some(&switch_pl(1, 2)));
+    book.list.held.insert(100, pl(3));
+    assert_eq!(book.switch_at_cursor(), None, "a held booking that is no switch");
+}
+
+#[test]
+fn ur_23_the_owner_s_close_waits_while_a_booking_can_still_join() {
+    let mut book = new_book();
+    book.record.arm(GAP_1M);
+    book.record.accept(0, Some(100), 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    assert_eq!(book.close_unjoined(100, 10, |_| 10), None);
+    assert_eq!(book.close_unjoined(100, 11, |_| 10), Some(Some(104)));
+    assert_eq!(book.close_unjoined(100, 11, |_| 10), Some(None), "already closed");
+}
+
+#[test]
+fn rm_37_cancelling_a_switch_removes_only_its_own_payload() {
+    let mut book = new_book();
+    book.list.held.insert(100, switch_pl(1, 2));
+    book.list.held.insert(200, switch_pl(2, 3));
+    assert!(!book.cancel_switch(ActionId(9)));
+    assert!(book.cancel_switch(ActionId(3)));
+    assert_eq!(book.list.held.keys().copied().collect::<Vec<_>>(), [100]);
+    // An open switch that is not paused by a gap has started: it is not cancelled with the record's switch.
+    book.take(switch_pl(3, 4), 300);
+    assert!(!book.cancel_switch(ActionId(4)));
+}
+
+#[test]
+fn rm_37_abandoning_another_booking_leaves_the_playing_repeat() {
+    let mut book = new_book();
+    book.record.arm(GAP_1M);
+    book.record.accept(100, None, 0, ON_TIME, UNHANDED, Receipt::input()).unwrap();
+    book.play(true, ActionId(1), 0, 10);
+    let playing = book.playing;
+    book.abandon(true, Some(ActionId(9)), 300, 0, 300 * 200, None);
+    assert_eq!(book.playing, playing);
+    book.abandon(true, Some(ActionId(1)), 300, 0, 300 * 200, None);
+    assert_eq!(book.playing, None);
 }

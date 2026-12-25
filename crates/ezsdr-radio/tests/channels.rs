@@ -1545,3 +1545,114 @@ fn rm40_the_readout_chunk_is_the_link_s_and_only_on_a_radio_that_receives_throug
     assert_eq!(chunk(&[]), 0, "a host radio");
     assert_eq!(chunk(&[on("tx_replay")]), 0, "a transmit-only Replay");
 }
+
+#[test]
+fn rm_30_the_configuration_keys_are_the_four_channel_settings_and_the_stream_rate() {
+    for name in ["radio.rx.c0.frequency_hz", "radio.tx.c1.gain_db", "radio.rx.c0.antenna", "radio.tx.c0.stream", "radio.rx.s0.sample_rate_hz"] {
+        assert!(channels::is_configuration(&key(name)), "{name}");
+    }
+    for name in ["radio.rx.c0.frequency_step_hz", "radio.tx.c0.gain_step_db", "radio.rx.c0.phase_behavior_on_retune", "radio.tx.c0.path_delay_samples", "radio.full_duplex"] {
+        assert!(!channels::is_configuration(&key(name)), "{name}");
+    }
+}
+
+#[test]
+fn rm_30_a_stream_s_channels_are_those_whose_stream_is_its_number() {
+    let description = owner_description();
+    let configuration = configuration(&description, &[("radio.rx.c0.stream", Value::from(1_i64)), ("radio.rx.c2.stream", Value::from(1_i64))]);
+    let none = description.stream_channels(&configuration, true, 0);
+    let two = description.stream_channels(&configuration, true, 1);
+    assert_eq!([0, 1, 2].map(|c| none.contains(c)), [false; 3]);
+    assert_eq!([0, 1, 2].map(|c| two.contains(c)), [true, false, true]);
+    assert!([0, 1].iter().all(|&stream| description.stream_channels(&std::collections::BTreeMap::new(), true, stream).is_empty()), "a channel with no `stream` value is in none");
+}
+
+#[test]
+fn rm_08_a_channel_s_stream_is_selected_by_every_constraint() {
+    // Three receive channels: `stream` is an integer in -1..=2 (RM-30).
+    let description = owner_description();
+    let id = ResourceId::parse("dev").unwrap();
+    let int = |value: i64| Scalar::from(value);
+    let range = |min: Option<i64>, max: Option<i64>| Constraint::Range { min: min.map(int), max: max.map(int) };
+    let set = |values: &[i64]| Constraint::Set { values: values.iter().copied().map(int).collect() };
+    for (constraint, want) in [
+        (Constraint::Min { value: int(2) }, Some(2)),
+        (Constraint::Min { value: int(3) }, None),
+        (Constraint::Max { value: int(5) }, Some(2)),
+        (Constraint::Max { value: int(-1) }, Some(-1)),
+        (Constraint::Max { value: int(-2) }, None),
+        (range(None, Some(2)), Some(-1)),
+        (range(Some(0), Some(2)), Some(0)),
+        (range(Some(2), Some(2)), Some(2)),
+        (range(Some(1), None), Some(1)),
+        (range(Some(3), None), None),
+        (range(None, Some(-2)), None),
+        (set(&[0]), Some(0)),
+        (set(&[-1]), Some(-1)),
+        (set(&[5, 1]), Some(1)),
+        (set(&[-2, 0]), Some(0)),
+        (set(&[3, -2]), None),
+    ] {
+        let report = description.coerce(&id, &request(&[("radio.rx.c0.stream", constraint.clone())])).unwrap();
+        match want {
+            Some(want) => assert_eq!(value_of(&report, "radio.rx.c0.stream"), Value::from(want), "{constraint}"),
+            None => assert!(rejection(&report, "radio.rx.c0.stream").reason.starts_with("RM-8: "), "{constraint}: {report:?}"),
+        }
+    }
+}
+
+#[test]
+fn rm_32_a_rate_held_as_an_integer_is_counted() {
+    let description = description_of(&["0:A:ubx:0", "0:B:ubx:0"], &[]);
+    let over = configuration(&description, &[("radio.rx.c0.stream", Value::from(0_i64)), ("radio.rx.c1.stream", Value::from(0_i64)), ("radio.rx.s0.sample_rate_hz", Value::from(200_000_000_i64))]);
+    assert_eq!(description.violations(&over).len(), 1);
+}
+
+#[test]
+fn rm_30_an_instance_wide_refusal_stands_beside_another_key_s() {
+    let description = description_of(&["0:A:ubx:0", "0:B:ubx:0"], &[]);
+    let pairs = [("radio.rx.bogus", eq_int(1)), ("radio.rx.c0.stream", eq_int(0)), ("radio.rx.c1.stream", eq_int(0)), ("radio.rx.s0.sample_rate_hz", eq_num(200_000_000.0))];
+    let report = description.coerce(&ResourceId::parse("dev").unwrap(), &request(&pairs)).unwrap();
+    rejection(&report, "radio.rx.bogus");
+    assert!(rejection(&report, "radio.rx.s0.sample_rate_hz").reason.starts_with("RM-32: "));
+}
+
+#[test]
+fn rm_29_a_channel_s_step_and_phase_keys_are_matched_against_their_own_values() {
+    let description = owner_description();
+    let id = ResourceId::parse("dev").unwrap();
+    for (name, constraint) in [("radio.rx.c0.frequency_step_hz", eq_num(1.0)), ("radio.rx.c0.gain_step_db", eq_num(0.5)), ("radio.rx.c0.phase_behavior_on_retune", eq_str("random_unless_timed_tune"))]
+    {
+        let report = description.coerce(&id, &request(&[(name, constraint)])).unwrap();
+        assert!(report.rejected.is_empty(), "{name}: {:?}", report.rejected);
+    }
+}
+
+#[test]
+fn rm_31_every_duplex_board_s_receive_channel_is_reported() {
+    let description = description_of(&["0:A:ubx:0", "0:B:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"]);
+    let both = ["radio.tx.c0.stream", "radio.tx.c1.stream"].map(|name| (name, Value::from(0_i64)));
+    let antennas = ["radio.rx.c0.antenna", "radio.rx.c1.antenna"].map(|name| (name, Value::from("TX/RX")));
+    let violations = description.violations(&configuration(&description, &[both, antennas].concat()));
+    assert_eq!(violations.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), [key("radio.rx.c0.antenna"), key("radio.rx.c1.antenna")]);
+}
+
+#[test]
+fn rm_31_a_default_receive_antenna_is_charged_to_the_board_s_transmit_stream() {
+    // No described board has this default; a board whose receive antenna defaults to the duplex port would.
+    let mut description = description_of(&["0:A:ubx:0", "0:B:ubx:0"], &["0:A:ubx:0", "0:B:ubx:0"]);
+    description.rx[1].default_antenna = "TX/RX".to_owned();
+    let id = ResourceId::parse("dev").unwrap();
+    let report = description.coerce(&id, &request(&[("radio.tx.c0.stream", eq_int(0)), ("radio.tx.c1.stream", eq_int(0))])).unwrap();
+    assert_eq!(report.rejected.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), [key("radio.tx.c1.stream")], "{report:?}");
+}
+
+#[test]
+fn rm_29_the_ideal_gain_is_minus_200_to_200_db_inclusive() {
+    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000);
+    let id = ResourceId::parse("dev").unwrap();
+    for (gain, admitted) in [(-200.0, true), (-10.0, true), (200.0, true), (-200.5, false), (200.5, false)] {
+        let report = ideal.coerce(&id, &request(&[("radio.rx.c0.gain_db", eq_num(gain))])).unwrap();
+        assert_eq!(report.rejected.is_empty(), admitted, "{gain}: {report:?}");
+    }
+}

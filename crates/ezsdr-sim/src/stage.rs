@@ -458,3 +458,25 @@ impl Stage for GainTableStage {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ch_14_the_check_transmitter_radiates_full_scale_values_that_follow_the_label() {
+        for (channel, (num, den)) in CHECK_PORTS.into_iter().enumerate() {
+            let period = Rational::new(num, den).unwrap();
+            let (mut re, mut im) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+            for k in 0..64 {
+                let value = CheckTransmitter.radiated(channel as u16, RootInstant::of_sample(0, period, k), 0).unwrap();
+                for part in [value.re, value.im] {
+                    assert!(part != 0.0 && part.abs() <= 1.0, "channel {channel}, label {k}: {part}");
+                }
+                re.insert(value.re.to_bits());
+                im.insert(value.im.to_bits());
+            }
+            assert!(re.len() > 60 && im.len() > 60, "channel {channel}: {} real and {} imaginary values in 64 labels", re.len(), im.len());
+        }
+    }
+}

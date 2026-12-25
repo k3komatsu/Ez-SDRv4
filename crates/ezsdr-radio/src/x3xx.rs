@@ -148,11 +148,6 @@ impl Board {
         }
     }
 
-    /// The board the selector name `name` names, if this stage describes it.
-    pub fn parse(name: &str) -> Option<Board> {
-        [Board::Ubx, Board::Obx, Board::Cbx].into_iter().find(|board| board.name() == name)
-    }
-
     /// How UHD's names of its front ends begin (`UBX RX`, `OBX TX`, `CBX-120 TX`; UR-5).
     pub fn uhd_name(self) -> &'static str {
         match self {
@@ -400,14 +395,6 @@ impl Image {
             "hg" => Some(Image::Hg),
             "xg" => Some(Image::Xg),
             _ => None,
-        }
-    }
-
-    /// Its selector name.
-    pub fn name(self) -> &'static str {
-        match self {
-            Image::Hg => "hg",
-            Image::Xg => "xg",
         }
     }
 }

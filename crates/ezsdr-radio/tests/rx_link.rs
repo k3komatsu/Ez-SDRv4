@@ -26,6 +26,7 @@ fn rm_38_the_event_is_owed_once_per_segment() {
     assert_eq!(discards.refuse(2_000), Refused { samples: 2_000, raise_event: true }, "the segment's first discard owes the event");
     assert_eq!(discards.refuse(2_000), Refused { samples: 2_000, raise_event: false }, "a later discard of the same segment owes none");
     assert!(!discards.refuse(1).raise_event);
+    assert_eq!(ezsdr_radio::rx_link::event_payload(), serde_json::json!({}), "the event carries no fields");
     // MR-19: the memory is the segment's; the next segment owes its own event (a new `Discards`).
     let mut successor = Discards::default();
     assert!(successor.refuse(2_000).raise_event, "a new receive segment raises its own event");

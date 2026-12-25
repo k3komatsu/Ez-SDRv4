@@ -773,3 +773,17 @@ fn rm_17_reported_losses_make_one_payload_for_the_block_jump() {
     assert_eq!(rx_overflow_payload(&[RxOverflowCause::Sequence, RxOverflowCause::Overrun, RxOverflowCause::Overrun], Some(12)), Some(RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 12 }),);
     assert_eq!(rx_overflow_payload(&[RxOverflowCause::Overrun, RxOverflowCause::Sequence], Some(12)), Some(RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 12 }),);
 }
+
+#[test]
+fn rm_19_a_gain_exactly_at_the_limit_and_integer_values_are_admitted() {
+    let empty = BTreeMap::new();
+    let at_max = radio_configuration(&tx_values(1, 2_450_000_000.0, 20.0));
+    for stage in [CheckStage::Validate, CheckStage::Prepare] {
+        assert!(run_check(base_rf_envelope(), &at_max, &empty, stage).is_empty(), "{stage:?}");
+    }
+    assert!(run_check(base_rf_envelope(), &empty, &at_max, CheckStage::Runtime).is_empty(), "runtime");
+    let mut integers = tx_values(1, 0.0, 0.0);
+    integers[1].1 = Value::from(2_450_000_000_i64);
+    integers[2].1 = Value::from(20_i64);
+    assert!(run_check(base_rf_envelope(), &radio_configuration(&integers), &empty, CheckStage::Prepare).is_empty());
+}

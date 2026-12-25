@@ -64425,5 +64425,45 @@
   "crate": "ezsdr-kernel",
   "test_bin": "schema_freeze",
   "filter": "ov_12_a_frozen_schema_keeps_its_shape_under_update"
+ },
+ {
+  "id": "SWP-1",
+  "name": "RM-15: a moved head takes a join as its old chain did, not by its length",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "let join = len.is_some_and(|len| len > PACKETS.min_open_first_send);",
+  "new": "let join = head.is_none() || head.is_some_and(|c| c.join);",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "rm_15_a_moved_long_head_takes_a_join_whatever_became_of_its_chain"
+ },
+ {
+  "id": "SWP-2",
+  "name": "RM-15: a moved long head whose chain was pruned or had pieces behind it takes no join",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "let join = len.is_some_and(|len| len > PACKETS.min_open_first_send);",
+  "new": "let join = head.is_some_and(|c| c.join && c.last() == old);",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "rm_15_a_moved_long_head_takes_a_join_whatever_became_of_its_chain"
+ },
+ {
+  "id": "SWP-3",
+  "name": "UR-13: a device range that names no finite set is passed over",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "ranges.iter().map(|(start, stop, step)| expand(*start, *stop, *step)).collect();",
+  "new": "ranges.iter().map(|(start, stop, step)| expand(*start, *stop, *step)).filter(Option::is_some).collect();",
+  "crate": "ezsdr-radio",
+  "test_bin": "device",
+  "filter": "ur_13_the_rate_set_comparison_expands_ranges_and_ignores_order"
+ },
+ {
+  "id": "SWP-4",
+  "name": "RM-37: an abandon that settles the playing switch as applied leaves it playing",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "settled.iter().any(|s| s.id == playing.id)",
+  "new": "settled.iter().any(|s| s.id != playing.id)",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "c2_txbook_an_abandon_that_leaves_the_switch_waiting_ends_the_playing_repeat"
  }
 ]

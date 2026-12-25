@@ -2234,7 +2234,8 @@ impl Record {
             return Err(MoveRefusal::Overlap);
         }
         // The rollback restores the head's chain only: `remove_head` rewrites it in place or removes it, and says how to undo either.
-        let join = head.is_some_and(|c| c.join && c.last() == old);
+        // RM-15: the head alone moves and starts a device burst of its own, so its length alone says whether it takes a join there, whatever became of its old chain.
+        let join = len.is_some_and(|len| len > PACKETS.min_open_first_send);
         let undo = head.is_some().then(|| self.remove_head(old, len));
         let gap = self.gap;
         let placed = place(self).and_then(|start| predicted_front(&PACKETS, gap, start, len, false).map(|front| (start, front)).ok_or(MoveRefusal::Overlap));

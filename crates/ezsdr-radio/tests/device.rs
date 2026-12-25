@@ -68,6 +68,21 @@ fn ur_13_the_rate_set_comparison_expands_ranges_and_ignores_order() {
     assert!(!rate_set_matches(&values, &[(1.0, 4.0, 1.0)]), "a different set");
     assert!(rate_set_matches(&Grid::Step { lo: 1.0, hi: 4.0, step: 1.5 }, &[(1.0, 2.5, 1.5), (4.0, 4.0, 0.0)]));
     assert!(!rate_set_matches(&Grid::Step { lo: 0.0, hi: 1.0, step: 0.0 }, &[(1.0, 1.0, 0.0)]), "an interval is not a finite set");
+    // A `Step` grid of step 0 is never equal, even to its own `lo`.
+    assert!(!rate_set_matches(&Grid::Step { lo: 1.0, hi: 2.0, step: 0.0 }, &[(1.0, 1.0, 0.0)]));
+    // A range with a non-finite end names no rate.
+    assert!(!rate_set_matches(&Grid::Values(vec![1.0]), &[(1.0, f64::INFINITY, 0.0)]));
+    assert!(!rate_set_matches(&Grid::Values(vec![1.0]), &[(1.0, f64::NAN, 0.0)]));
+    // Such a range is a mismatch beside ranges that match too, as is one that names no finite set in another way.
+    for odd in
+        [(1.0, 2.0, 0.0), (2.0, 1.0, 1.0), (1.0, 2.0, -1.0), (1.0, 2.0, f64::NAN), (1.0, 2.0, f64::INFINITY), (1.0, f64::INFINITY, 1.0), (f64::INFINITY, f64::INFINITY, 0.0), (0.0, 10_001.0, 1.0)]
+    {
+        assert!(!rate_set_matches(&Grid::Values(vec![1.0]), &[(1.0, 1.0, 0.0), odd]), "{odd:?}");
+    }
+    // A range expands from a first value other than 1, and up to 10 001 values.
+    assert!(rate_set_matches(&Grid::Values(vec![2.0, 3.0, 4.0, 5.0, 6.0]), &[(2.0, 6.0, 1.0)]));
+    let many = Grid::Values((0..=10_000).map(f64::from).collect());
+    assert!(rate_set_matches(&many, &[(0.0, 10_000.0, 1.0)]));
 }
 
 #[test]
@@ -182,6 +197,8 @@ fn next_up(x: f64) -> f64 {
 
 #[test]
 fn rm_08_snap() {
+    // Values closer together than 1: the nearest is still chosen by difference.
+    assert_eq!(Grid::Values(vec![0.5, 1.0]).snap(1.0), Some(1.0));
     // RM-8, SB-6a: the grid value `close` to the request, itself exactly, whatever the grid; never off the grid, never `-0.0`.
     let off = |value: f64, relative: f64| value * (1.0 + relative);
     // A `Values` grid, a stepped one and an integer one: just inside the tolerance (both signs) is the grid value, just outside is none, and the ends count.

@@ -237,6 +237,8 @@ fn rp_11_a_period_over_one_second_is_k_equal_parts() {
     assert_eq!(sub_period_parts(3_000_000, r(1_000_000, 1)).unwrap().len(), 3);
     // 200e6 / 6 S/s, exactly 3 s: 50_000_000 words = 16_666_666 * 3 + 2
     assert_eq!(sub_period_parts(100_000_000, r(100_000_000, 3)), Some(parts(&[(0, 33_333_334), (33_333_334, 33_333_334), (66_666_668, 33_333_332)])));
+    // exactly one word per part
+    assert_eq!(sub_period_parts(4, r(2, 1)), Some(parts(&[(0, 2), (2, 2)])));
     // guards
     assert_eq!(sub_period_parts(0, r(1, 1)), None);
     assert_eq!(sub_period_parts(1_001, r(1_000_000, 1)), None);
@@ -889,6 +891,8 @@ fn rp_28_tails_by_how_the_segment_ended() {
     let short = intervals(&[50], &[20], 100, 10);
     assert_eq!((short.a, short.b, short.p), (50, 20, 50));
     assert_eq!(rx_tails(short, 100, SegmentEnd::RunEnd, false), RxTails { unread: None, overflow: Some((50, 50, RxOverflowCause::Overrun)) });
+    // retries exhausted with everything read: no tail
+    assert_eq!(rx_tails(intervals(&[10], &[100], 100, 100), 100, SegmentEnd::Delivered, true), RxTails { unread: None, overflow: None });
     // retries exhausted: one tail [P, c), cause overrun when B < c and sequence when B == c
     assert_eq!(rx_tails(iv, 100, SegmentEnd::Delivered, true), RxTails { unread: None, overflow: Some((25, 75, RxOverflowCause::Overrun)) });
     assert_eq!(rx_tails(full, 100, SegmentEnd::Delivered, true), RxTails { unread: None, overflow: Some((25, 75, RxOverflowCause::Sequence)) });
@@ -1117,6 +1121,7 @@ fn rp_31_the_ledger_keeps_only_the_finished_orders_the_plan_holds() {
         let start = ledger.queue(&plan)[0].start;
         ledger.begin(order, start);
         ledger.finish(order);
+        assert!(ledger.finished_kept() >= 1, "segment {order}: the plan still holds it");
         // One finished order the plan still holds stays out of the queue.
         assert!(ledger.queue(&plan).is_empty(), "segment {order}: {:?}", ledger.queue(&plan));
         plan.retain(|(_, b)| b.order + 1 >= order);

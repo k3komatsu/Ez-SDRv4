@@ -1675,6 +1675,32 @@ mod tests {
         assert!(ring.only_on(1.0), "no tone is on every frequency");
     }
 
+    #[test]
+    fn ch_04_mul_mod_is_exact_for_every_modulus() {
+        // (m − 1)² ≡ 1 (mod m), at the largest modulus, where the product uses all of u128.
+        let m = i128::from(u64::MAX);
+        assert_eq!(mul_mod(m - 1, m - 1, m), 1);
+        assert_eq!(mul_mod(-1, 1, m), m - 1);
+    }
+
+    #[test]
+    fn ch_15_the_ring_reads_only_what_it_does_not_hold_and_starts_again_on_another_grid() {
+        let mut ring = Ring::default();
+        let mut reads = |grid: &TxGrid, lo: i128, hi: i128| {
+            let mut n = 0;
+            ring.cover(grid, lo, hi, true, |_| {
+                n += 1;
+                Vec::new()
+            });
+            n
+        };
+        let (a, b) = (grid(0, 1000, 1, 0), grid(500, 1000, 1, 0));
+        assert_eq!(reads(&a, 0, 3), 4);
+        assert_eq!(reads(&a, 1, 4), 1, "a run from point 0 that moves by one");
+        assert_eq!(reads(&b, 2, 5), 4, "the points of another grid are other instants");
+        assert_eq!(reads(&b, 1_000_000_000_000, 1_000_000_000_003), 4, "a run far ahead starts again and does not walk there");
+    }
+
     /// S2-0 bench (plan 36): one rotation (`cycles` and `sin_cos`) and one candidate kernel point for `h` ∈ {8, 16, 32} and the windows Hann, Blackman and
     /// Kaiser β = 6, 8, 10. Each line is `S2BENCH name=... ns_per=...`.
     #[test]
