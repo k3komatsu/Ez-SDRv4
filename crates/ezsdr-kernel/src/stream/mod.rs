@@ -16,9 +16,18 @@ use std::fmt;
 
 pub use block::{BlockFlags, BlockHeader, BlockRef, ChannelMask, Direction, SampleBlock};
 pub use buffer::BufferRef;
-pub use burst::{AdmittedTarget, BurstEnd, BurstOpen, BurstRecord, BurstState, BurstStep, BurstTracker, LateOutcome, LatePolicy, admit_burst_target};
+pub use burst::{BurstEnd, BurstOpen, BurstRecord, BurstState, BurstStep, BurstTracker, LateOutcome, LatePolicy};
 pub use continuity::{ChannelGap, ContinuityBuilder, ContinuityMap, Gap, GapCause, Segment};
-pub use link::{BackPressure, DataLink, DataLinkDecl, DropCarry, PublishOutcome, check_sink_link};
+pub use link::{BackPressure, DataLink, DataLinkDecl, DropCarry, PublishOutcome};
+
+#[cfg(not(feature = "testing"))]
+pub(crate) use burst::admit_burst_target;
+#[cfg(feature = "testing")]
+pub use burst::{AdmittedTarget, admit_burst_target};
+#[cfg(feature = "testing")]
+pub use link::check_sink_link;
+#[cfg(not(feature = "testing"))]
+pub(crate) use link::check_sink_link;
 
 use crate::contract::DataContractId;
 use crate::id::ClockDomainId;

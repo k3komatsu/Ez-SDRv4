@@ -71,6 +71,8 @@ IMAGE = "ezsdr-v4-dev:uhd4.10"
 VENV_PYTHON = os.path.expanduser("~/.cache/ezsdr-venv/bin/python")
 # The Python suites' two servers: the shipped one and the example embedding server (EA-7, F3), which the tests of a Session with a component run against.
 EXAMPLE_BUILD = "cargo build -p ezsdr-server -p ezsdr-acceptance --bin ezsdr-server --bin ezsdr-example-server"
+# What ships: without dev-dependencies no crate gets the Kernel's `testing` feature, which would hide a use of a crate-private item (OV-23).
+SHIPPED = ["--workspace", "--lib", "--bins"]
 KNOWN_FILE = "plan/maintenance/tools/known-survivors.txt"
 REMOTE_SSH = "ssh -o BatchMode=yes"
 STEPS = ["fmt", "test", "clippy", "rules", "rules-self-test", "uhd-clippy", "uhd-test", "hw-build", "py314", "py39", "e2e", "mutation"]
@@ -348,8 +350,10 @@ def remote_commands_for(name, ctx):
     table = {
         "fmt": [(rdev + ["cargo", "fmt", "--all", "--check"], {})],
         "test": [(rdev + ["sh", "-c", nextest_ws], {})],
-        "clippy": [(rdev + ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {})],
+        "clippy": [(rdev + ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {}),
+                   (rdev + ["cargo", "clippy", *SHIPPED, "--", "-D", "warnings"], {})],
         "uhd-clippy": [(rdev + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {}),
+                       (rdev + ["cargo", "clippy", *feature, "--lib", "--", "-D", "warnings"], {}),
                        (rdev + ["cargo", "clippy", *reactor, "--", "-D", "warnings"], {})],
         "uhd-test": [(rdev + ["cargo", "nextest", "run", "--color", "never", *feature, "--lib", "--test", "uhd_api", "--no-fail-fast", "--status-level", "fail"], {})],
         "hw-build": [(rdev + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),
@@ -378,10 +382,12 @@ def local_commands_for(name, ctx):
     table = {
         "fmt": [(["cargo", "fmt", "--all", "--check"], {})],
         "test": local_test,
-        "clippy": [(["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {})],
+        "clippy": [(["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {}),
+                   (["cargo", "clippy", *SHIPPED, "--", "-D", "warnings"], {})],
         "rules": [(["python3", "plan/maintenance/tools/rules.py", "--base", ctx.base, *(["--renames", ctx.renames] if getattr(ctx, "renames", None) else [])], {})],
         "rules-self-test": [(["python3", "plan/maintenance/tools/rules.py", "--self-test"], {})],
         "uhd-clippy": [(uhd + ["cargo", "clippy", *feature, "--all-targets", "--", "-D", "warnings"], {}),
+                       (uhd + ["cargo", "clippy", *feature, "--lib", "--", "-D", "warnings"], {}),
                        (uhd + ["cargo", "clippy", *reactor, "--", "-D", "warnings"], {})],
         "uhd-test": [(uhd + ["cargo", "nextest", "run", "--color", "never", *feature, "--lib", "--test", "uhd_api", "--no-fail-fast", "--status-level", "fail"], {})],
         "hw-build": [(uhd + ["cargo", "test", *feature, "--test", "hardware", "--no-run"], {}),

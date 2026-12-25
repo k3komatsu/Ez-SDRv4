@@ -1,16 +1,25 @@
 //! The Run state machine, cleanup and the Lease —
 //! `04-run-and-session.md` RS-1…RS-11, RS-21…RS-25 (Vision §50, §53).
 
+mod cleanup;
+mod machine;
+
 use std::fmt;
-use std::sync::Arc;
-use std::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::event::{EventKind, EventSource};
-use crate::module_api::ModuleError;
 use crate::spec::Ident;
 use crate::time::TimePoint;
+
+#[cfg(feature = "testing")]
+pub use cleanup::{CLEANUP_STEPS, CleanupOps, CleanupOutcome, run_cleanup};
+#[cfg(not(feature = "testing"))]
+pub(crate) use cleanup::{CleanupOps, run_cleanup};
+#[cfg(feature = "testing")]
+pub use machine::RunStateMachine;
+#[cfg(not(feature = "testing"))]
+pub(crate) use machine::RunStateMachine;
 
 /// Whether a stop delivers the declared tail (RS-9).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -492,17 +501,6 @@ pub enum CleanupStep {
     ReleaseAndWriteManifest,
 }
 
-/// The seven steps in order (RS-6).
-pub const CLEANUP_STEPS: [CleanupStep; 7] = [
-    CleanupStep::FreezeDispatch,
-    CleanupStep::StopProviders,
-    CleanupStep::DrainAndStopConsumers,
-    CleanupStep::RestoreBaseline,
-    CleanupStep::FinaliseArtifacts,
-    CleanupStep::FlushEvents,
-    CleanupStep::ReleaseAndWriteManifest,
-];
-
 impl CleanupStep {
     /// The three steps that run per fragment, in reverse dependency order: the
     /// device that was armed first is released last (RS-8).
@@ -527,91 +525,9 @@ pub struct CleanupFailure {
     pub timed_out: bool,
 }
 
-/// What the coordinator asks of the Run's Modules during cleanup.
-///
-/// `&self` rather than `&mut self` because RS-8a abandons a step that exceeds its
-/// deadline, and a wedged step must not hold the coordinator's only handle;
-/// implementers use interior mutability.
-///
-/// Rule: RS-6, RS-8a.
-pub trait CleanupOps: Send + Sync {
-    /// Performs one step, on one fragment for the three per-fragment steps (RS-6).
-    fn perform(&self, step: CleanupStep, fragment: Option<&Ident>, mode: CleanupMode) -> Result<(), ModuleError>;
-
-    /// The deadline for a step, in milliseconds: the Provider's declared one where
-    /// it has one and a Kernel default otherwise (RS-8a).
-    fn deadline_millis(&self, _step: CleanupStep, _fragment: Option<&Ident>) -> u64 {
-        DEFAULT_CLEANUP_DEADLINE_MS
-    }
-}
-
 /// The Kernel's default per-step cleanup deadline, used where a Provider declares
 /// none (RS-8a).
 pub const DEFAULT_CLEANUP_DEADLINE_MS: u64 = 5_000;
-
-/// What cleanup recorded (RS-6, RS-8a, RS-10).
-#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CleanupOutcome {
-    /// Every step and fragment that failed or timed out (RS-6, RS-8a).
-    pub failures: Vec<CleanupFailure>,
-    /// The mode each step actually ran under; an abort raised mid-cleanup
-    /// escalates the remaining steps (RS-10).
-    pub modes: Vec<(CleanupStep, CleanupMode)>,
-}
-
-/// Runs RS-6's seven steps.
-///
-/// `reverse_order` is the inverse of SB-39's arm order, and is used for the three
-/// per-fragment steps. Every step is attempted even when an earlier one failed.
-/// Each step runs under a deadline; one that exceeds it is abandoned, recorded as a
-/// timeout, and the sequence continues — without that, a single wedged peripheral
-/// stops cleanup before the Manifest step, so no Manifest is written for exactly the failure
-/// that most needs recording.
-///
-/// ponytail: an abandoned step's thread is left running, because an in-process call
-/// cannot be cancelled. MA-8's ceiling names the same limit and the upgrade is the
-/// same: a worker thread with a join timeout, which is what this is.
-///
-/// Rule: RS-6, RS-7, RS-8, RS-8a, RS-9, RS-10.
-pub fn run_cleanup(ops: Arc<dyn CleanupOps>, reverse_order: &[Ident], mode: CleanupMode, escalate: &dyn Fn() -> Option<CleanupMode>) -> CleanupOutcome {
-    let mut out = CleanupOutcome::default();
-    let mut mode = mode;
-    for step in CLEANUP_STEPS {
-        // RS-10: an abort raised while an orderly stop is in progress escalates the
-        // remaining steps.
-        if let Some(escalated) = escalate() {
-            mode = escalated;
-        }
-        out.modes.push((step, mode));
-        let targets: Vec<Option<Ident>> = if step.is_per_fragment() { reverse_order.iter().cloned().map(Some).collect() } else { vec![None] };
-        for fragment in targets {
-            let deadline = ops.deadline_millis(step, fragment.as_ref());
-            match perform_with_deadline(&ops, step, fragment.clone(), mode, deadline) {
-                Ok(()) => {}
-                Err(Some(e)) => out.failures.push(CleanupFailure { step, fragment, reason: e.message, timed_out: false }),
-                Err(None) => out.failures.push(CleanupFailure { step, fragment, reason: format!("RS-8a: abandoned after {deadline} ms"), timed_out: true }),
-            }
-        }
-    }
-    out
-}
-
-/// `Err(None)` means the step exceeded its deadline and was abandoned (RS-8a).
-fn perform_with_deadline(ops: &Arc<dyn CleanupOps>, step: CleanupStep, fragment: Option<Ident>, mode: CleanupMode, deadline_ms: u64) -> Result<(), Option<ModuleError>> {
-    let (tx, rx) = mpsc::channel();
-    let ops = Arc::clone(ops);
-    std::thread::spawn(move || {
-        let r = ops.perform(step, fragment.as_ref(), mode);
-        let _ = tx.send(r);
-    });
-    match rx.recv_timeout(std::time::Duration::from_millis(deadline_ms)) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(Some(e)),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(None),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(Some(ModuleError::rejected("RS-6: the cleanup step panicked".to_owned()))),
-    }
-}
 
 // ---------------------------------------------------------------- the state machine
 
@@ -625,85 +541,4 @@ pub struct TransitionRecord {
     pub at: Option<TimePoint>,
     /// When, in UTC nanoseconds (RS-5).
     pub host_utc_nanos: i64,
-}
-
-/// The Run's state and its recorded transitions. Every execution is a Run,
-/// including an interactive Session (RS-1, Vision §50).
-pub struct RunStateMachine {
-    state: RunState,
-    transitions: Vec<TransitionRecord>,
-}
-
-impl RunStateMachine {
-    /// A Run in `Created`, with that transition recorded (RS-2, RS-5).
-    pub fn new(clock: &dyn HostClock) -> RunStateMachine {
-        RunStateMachine { state: RunState::Created {}, transitions: vec![TransitionRecord { state: RunState::Created {}, at: None, host_utc_nanos: clock.utc_nanos() }] }
-    }
-
-    /// Where the Run is (RS-2).
-    pub fn state(&self) -> &RunState {
-        &self.state
-    }
-
-    /// Every transition, in order; the sequence appears in the Manifest (RS-5).
-    pub fn transitions(&self) -> &[TransitionRecord] {
-        &self.transitions
-    }
-
-    /// Moves to `to`, recording it. An illegal transition is refused (RS-2, RS-5).
-    pub fn move_to(&mut self, to: RunState, at: Option<TimePoint>, clock: &dyn HostClock) -> Result<(), RunError> {
-        self.check_move(&to)?;
-        self.record(to, at, clock.utc_nanos());
-        Ok(())
-    }
-
-    /// `move_to` with the host UTC time already read, so that a caller holding a lock can take the clock first (KC-24a).
-    pub(crate) fn move_to_at(&mut self, to: RunState, at: Option<TimePoint>, host_utc_nanos: i64) -> Result<(), RunError> {
-        self.check_move(&to)?;
-        self.record(to, at, host_utc_nanos);
-        Ok(())
-    }
-
-    fn check_move(&self, to: &RunState) -> Result<(), RunError> {
-        if !self.state.can_move_to(to) {
-            return Err(RunError::IllegalTransition { from: self.state.clone(), to: to.clone() });
-        }
-        Ok(())
-    }
-
-    fn record(&mut self, to: RunState, at: Option<TimePoint>, host_utc_nanos: i64) {
-        self.transitions.push(TransitionRecord { state: to.clone(), at, host_utc_nanos });
-        self.state = to;
-    }
-
-    /// A failure at any stage moves the Run to `Stopping { abort }` with
-    /// `Failed { stage, reason }`; a cancellation before `Running` moves it to
-    /// `Stopping { orderly }` (RS-3).
-    pub fn begin_stopping(&mut self, mode: CleanupMode, at: Option<TimePoint>, clock: &dyn HostClock) -> Result<(), RunError> {
-        self.move_to(RunState::Stopping { mode }, at, clock)
-    }
-
-    /// Ends the Run. A Manifest is written for every Run that reaches `CleanedUp`,
-    /// including one that failed at `validate` (RS-11).
-    pub fn finish(&mut self, termination: Termination, at: Option<TimePoint>, clock: &dyn HostClock) -> Result<(), RunError> {
-        self.move_to(RunState::CleanedUp { termination }, at, clock)
-    }
-
-    /// Refuses a structural change while the Run is `Running` (RS-4).
-    pub fn check_structural_mutation(&self) -> Result<(), RunError> {
-        if matches!(self.state, RunState::Running {}) {
-            return Err(RunError::StructuralMutationForbidden);
-        }
-        Ok(())
-    }
-
-    /// Whether the Run has entered its ending: `Stopping` or `CleanedUp` (RS-2, RS-6).
-    pub fn is_ending(&self) -> bool {
-        matches!(self.state, RunState::Stopping { .. } | RunState::CleanedUp { .. })
-    }
-
-    /// Refuses an Action while the Run is not `Running` (RS-18).
-    pub fn check_running(&self) -> Result<(), RunError> {
-        if matches!(self.state, RunState::Running {}) { Ok(()) } else { Err(RunError::RunNotRunning) }
-    }
 }

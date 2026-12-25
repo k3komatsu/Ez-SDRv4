@@ -1,6 +1,8 @@
 //! The Manifest envelope and `ArtifactRef` —
 //! `04-run-and-session.md` RS-38…RS-47 (Vision §50, §51).
 
+mod marks;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,11 @@ use crate::run::{CleanupFailure, LeaseRecord, Termination, TransitionRecord};
 use crate::spec::{Coercion, ExperimentSpec, Ident, Namespace, Warning};
 use crate::stream::ContinuityMap;
 use crate::time::{ClockDomain, ClockRelation, SampleClockRecord, TimePoint};
+
+#[cfg(feature = "testing")]
+pub use marks::mark_open_artifacts;
+#[cfg(not(feature = "testing"))]
+pub(crate) use marks::mark_open_artifacts;
 
 /// Large data is always by reference: a locator, a content hash and a size, never
 /// the bytes (RS-44, Vision §50, §51).
@@ -403,18 +410,6 @@ impl Manifest {
     /// The content of section `name` written by the instance `source` (RS-39).
     pub fn section(&self, source: &crate::event::EventSource, name: &str) -> Option<&serde_json::Value> {
         self.sections.iter().find(|s| &s.source == source && s.name.as_str() == name).map(|s| &s.content)
-    }
-}
-
-/// `mark_artifact` records the kind and time against every artifact open at that
-/// moment, and those marks appear in the `ArtifactRef`.
-///
-/// Rule: RS-30.
-pub fn mark_open_artifacts(open: &mut [ArtifactRef], kind: EventKind, time: TimePoint) {
-    // Every artifact open at that moment, with no exception: MA-26 makes `partial`
-    // the ordinary state of an artifact still open on an abort.
-    for a in open.iter_mut() {
-        a.marks.push(ArtifactMark { kind: kind.clone(), time });
     }
 }
 

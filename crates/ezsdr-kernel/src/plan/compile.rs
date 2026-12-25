@@ -26,7 +26,25 @@ fn provider_content(name: &Ident, binding: &Binding, spec: &ExperimentSpec, admi
     Ok(serde_json::Value::Object(out))
 }
 
-pub(super) fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &AdmissionResult, inputs: &CompileInputs<'_>) -> Result<ExecutionPlan, SpecError> {
+/// `plan(spec, binding)` adds the fragments, the DataLink declarations, the
+/// dependency edges, the Authority and the derived ExecutionClass.
+///
+/// Dependency edges come from the explicit `ezsdr.arm_order` section and from each
+/// Provider instance's declared `arm_after`, which is how the device that sources
+/// PPS is armed before the devices that consume it. A cycle is `ArmCycle`.
+/// Fragments with no edge between them are ordered by their `Ident`, so a plan is
+/// deterministic.
+///
+/// `plan` does not presume that `validate()` ran: it runs `validate()`'s structural
+/// and endpoint checks again, through the same functions, and takes from `admission`
+/// only what matching produced (SB-39, D99). A Provider fragment's `content` is
+/// `{ selector, requested }`, where `requested` names the node the matcher bound and
+/// the constraints the Spec asked of it: without it `prepare` receives the selector
+/// alone, and MA-12's rule that a report's coercions equal what `coerce` returned
+/// for the same request has no request to be about (SB-39, SB-44, MA-12).
+///
+/// Rule: SB-39, SB-44, MA-12, MA-41.
+pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &AdmissionResult, inputs: &CompileInputs<'_>) -> Result<ExecutionPlan, SpecError> {
     super::validation::check_structure(spec, profile, inputs)?;
     // SB-30's first point: "A non-empty violation list fails the stage, and nothing
     // transmits until every check at every applicable stage has passed." `validate`

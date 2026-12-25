@@ -122,7 +122,7 @@ pub(crate) fn arm_order_entry(entry: &serde_json::Value) -> Option<(&str, &str)>
 }
 
 /// Top-level fields a [`BindingProfile`] may carry (SB-21).
-pub const BINDING_TOP_LEVEL: &[&str] = &["version", "bindings", "authority", "placements", "environment"];
+pub(crate) const BINDING_TOP_LEVEL: &[&str] = &["version", "bindings", "authority", "placements", "environment"];
 
 /// The five `environment` sections the Kernel reads by name; every other section is
 /// opaque to it (SB-26).
@@ -307,7 +307,7 @@ pub(crate) fn satisfies_by(c: &Constraint, cap: &CapabilityValue, order: fn(&Sca
 /// refusal names `key`, the concrete key the document wrote; for a numbered
 /// declaration, which does not cover its own spelling, that is the only key a reader
 /// could act on (SB-2a).
-pub fn check_constraint_kind(decl: &KeyDecl, key: &Key, c: &Constraint) -> Result<(), SpecError> {
+pub(crate) fn check_constraint_kind(decl: &KeyDecl, key: &Key, c: &Constraint) -> Result<(), SpecError> {
     for v in c.values() {
         if !crate::spec::kind_accepts(decl.kind, v.kind()) {
             return Err(SpecError::KeyShape { key: key.to_string(), expected: format!("{:?}", decl.kind), found: format!("{:?}", v.kind()) });

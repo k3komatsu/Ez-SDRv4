@@ -1,18 +1,33 @@
 //! Sessions, the action log and `admit()` —
 //! `04-run-and-session.md` RS-12…RS-20 (Vision §3).
 
-use std::collections::{BTreeMap, BTreeSet};
+mod admission;
+mod implicit;
+mod log;
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::binding::{AdmissionCheckRegistry, BindingProfile, CheckStage, Violation};
+use crate::binding::Violation;
 use crate::event::{Action, ActionId, Target};
 use crate::hash::ContentHash;
-use crate::module_api::{CompileRule, ModuleRegistry, Role};
-use crate::plan::{apply_coercion, coercion_policy};
-use crate::run::RunError;
-use crate::spec::{Coercion, CoercionPolicy, Constraint, ExperimentSpec, Ident, Key, Namespace, ResourceReq, SpecError, Value, Warning};
+use crate::module_api::{CompileRule, ModuleRegistry};
+use crate::spec::{Coercion, ExperimentSpec, Ident, Key, Namespace, SpecError, Value, Warning};
 use crate::time::{AbsoluteDeadline, TimePoint};
+
+#[cfg(not(feature = "testing"))]
+pub(crate) use admission::Admitter;
+#[cfg(feature = "testing")]
+pub use admission::{Admitted, Admitter};
+#[cfg(feature = "testing")]
+pub use implicit::implicit_spec;
+#[cfg(not(feature = "testing"))]
+pub(crate) use implicit::implicit_spec;
+#[cfg(feature = "testing")]
+pub use log::SessionLog;
+#[cfg(not(feature = "testing"))]
+pub(crate) use log::SessionLog;
 
 /// The Session action envelope: a closed set, and **not** the Kernel Action set.
 ///
@@ -124,149 +139,6 @@ pub struct LogEntry {
     pub action: SessionAction,
     /// What happened (RS-15).
     pub outcome: Outcome,
-}
-
-/// Every Action, admitted or not, in order (RS-15).
-#[derive(Clone, PartialEq, Debug, Default)]
-pub struct SessionLog {
-    entries: Vec<LogEntry>,
-}
-
-impl SessionLog {
-    /// An empty log (RS-15).
-    pub fn new() -> SessionLog {
-        SessionLog::default()
-    }
-
-    /// Appends an entry with the next dense sequence number (RS-15).
-    ///
-    /// RS-15 logs every Action, admitted or not: a **rejected** Action still takes a
-    /// number.
-    pub fn append(&mut self, time: TimePoint, action: SessionAction, outcome: Outcome) -> u32 {
-        let seq = self.entries.len() as u32;
-        self.entries.push(LogEntry { seq, time, action, outcome });
-        seq
-    }
-
-    /// Every entry, in order (RS-15).
-    pub fn entries(&self) -> &[LogEntry] {
-        &self.entries
-    }
-
-    /// The entries RS-20 re-applies: those that were admitted (RS-20).
-    pub fn admitted(&self) -> impl Iterator<Item = &LogEntry> {
-        self.entries.iter().filter(|e| matches!(e.outcome, Outcome::Admitted { .. }))
-    }
-
-    /// Replaying a Session means re-applying its admitted entries against the same
-    /// BindingProfile. Re-applying against a profile with a different hash reports
-    /// `ReplayDivergence` rather than proceeding (RS-20, Vision §3).
-    pub fn check_replay_target(/* OV-23a: RS-20's session replay, not §6's Replay block */ &self, recorded: &ContentHash, target: &ContentHash) -> Result<(), RunError> {
-        if recorded == target { Ok(()) } else { Err(RunError::ReplayDivergence { field: "binding.hash".to_owned() }) }
-    }
-}
-
-// ---------------------------------------------------------------- admission
-
-/// What `admit()` returns when it passes (RS-17).
-#[derive(Clone, PartialEq, Debug, Default)]
-pub struct Admitted {
-    /// What was coerced (SB-44).
-    pub coercions: Vec<Coercion>,
-    /// Non-fatal notes (SB-46).
-    pub warnings: Vec<Warning>,
-}
-
-/// The check set of RS-17 as admission uses it: the registered admission checks of
-/// SB-30's third point and the coercion policy of SB-45, in that order.
-///
-/// Admission is its only caller outside tests, over one Action's key and value
-/// (RS-16, RS-17): the coordinator builds the Run's one `Admitter` at the point of
-/// admission. `validate()` and `prepare()` run the same registered checks and
-/// coercion policy inside their own stage functions (SB-30) and construct no
-/// `Admitter`. The parameter's declared update class is **not** here: it is
-/// `ExperimentSpec::declared_class`, and the runtime refusal that reads it is KC-24's
-/// step 5, which runs before this check set (pre-freeze item 3).
-///
-/// Rule: RS-16, RS-17.
-pub struct Admitter<'a> {
-    /// The registered checks (SB-29).
-    pub checks: &'a AdmissionCheckRegistry,
-    /// The profile's `environment`, whose sections the checks read (SB-26).
-    pub environment: &'a BTreeMap<Namespace, serde_json::Value>,
-    /// The Spec's `policies.coercion` overrides (SB-19).
-    pub spec_coercion: &'a BTreeMap<Key, CoercionPolicy>,
-    /// The registry, for each key's `KeyDecl` default (SB-45, MA-34).
-    pub registry: &'a ModuleRegistry,
-    /// Whether this is a Session, which warns rather than taking the Vocabulary's
-    /// default (SB-45, re-review R16).
-    pub is_session: bool,
-}
-
-impl Admitter<'_> {
-    /// Runs the checks in RS-17's order. A non-empty violation list fails the
-    /// stage, and nothing transmits until every check at every applicable stage has
-    /// passed (SB-30, Vision invariant 42).
-    ///
-    /// Rule: RS-16, RS-17, SB-30, SB-45, SB-46.
-    pub fn admit(
-        &self,
-        effective: &BTreeMap<Ident, BTreeMap<Key, Value>>,
-        proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>,
-        coercions: &[Coercion],
-        stage: CheckStage,
-    ) -> Result<Admitted, Vec<Violation>> {
-        self.admit_asked(effective, proposed, coercions, stage, None)
-    }
-
-    /// As [`admit`](Admitter::admit), for an Action whose own values are `asked` (KC-24 step 12): each registered check's violation then records as `requested` the Action's value for the key it names, and none for another key, whatever the check put there. `proposed` may hold the value after a Provider's coercion, which is not what the Action asked.
-    ///
-    /// Rule: KC-24, SB-30.
-    pub fn admit_asked(
-        &self,
-        effective: &BTreeMap<Ident, BTreeMap<Key, Value>>,
-        proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>,
-        coercions: &[Coercion],
-        stage: CheckStage,
-        asked: Option<&BTreeMap<Key, Value>>,
-    ) -> Result<Admitted, Vec<Violation>> {
-        // 1. the registered admission checks (SB-30)
-        let mut violations = self.checks.run(self.environment, effective, proposed, stage);
-        if let Some(asked) = asked {
-            for violation in &mut violations {
-                violation.requested = violation.key.as_ref().and_then(|key| asked.get(key)).cloned();
-            }
-        }
-        if !violations.is_empty() {
-            return Err(violations);
-        }
-        // 2. the coercion policy (SB-45, SB-46)
-        let mut out = Admitted { coercions: coercions.to_vec(), warnings: Vec::new() };
-        for c in coercions {
-            let policy = coercion_policy(self.spec_coercion.get(&c.key).copied(), self.is_session, self.registry.key_decl(&c.key));
-            match apply_coercion(policy, c) {
-                Ok(None) => {}
-                Ok(Some(w)) => out.warnings.push(w),
-                Err(SpecError::CoercionRejected(c)) => {
-                    return Err(vec![Violation {
-                        check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
-                        key: Some(c.key.clone()),
-                        requested: Some(c.requested.clone()),
-                        reason: format!("SB-46: coercion to {} rejected", c.applied),
-                    }]);
-                }
-                Err(e) => {
-                    return Err(vec![Violation {
-                        check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
-                        key: Some(c.key.clone()),
-                        requested: Some(c.requested.clone()),
-                        reason: e.to_string(),
-                    }]);
-                }
-            }
-        }
-        Ok(out)
-    }
 }
 
 // ---------------------------------------------------------------- compilation
@@ -422,84 +294,6 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
 /// implicit Spec is hashed (RS-12, SB-22c).
 pub type InitialRequests = BTreeMap<Ident, BTreeMap<Key, crate::spec::Scalar>>;
 
-/// Builds a Session's implicit ExperimentSpec from the BindingProfile, one binding at
-/// a time, by the first row of spec 03's table SB-T2 that applies (SB-22c):
-///
-/// 1. named by an Island's `executor` — its Executor; no Spec entry;
-/// 2. carries `feed` — a Sink: one **output**, taking its artifact kind from the bound
-///    Sink's first declared `artifact_kinds` and its `feed` from the binding;
-/// 3. its Module holds Provider — one resource with empty `requires`, of the bound
-///    instance's root kind;
-/// 4. named by `authority` — the Authority's own slot; no Spec entry;
-/// 5. anything else — no slot, which `validate` refuses (SB-22d).
-///
-/// The derivation refuses a binding only when its row lacks what the row reads, in
-/// the order registered roles, then role, then instance, with SB-22e's or SB-22f's
-/// error; every other refusal is `validate`'s, which runs over the result unchanged.
-///
-/// The Sink clause is not a convenience: RS-4 forbids adding a recorder while the
-/// Run is `Running` and RS-14 refuses a capture with no recorder, so an implicit
-/// Spec with no outputs would reject every capture in Vision §3's own example. It is
-/// an output and not a graph component because a Sink is a Module role and not
-/// Executor-loaded code (MA-25), and because only an output carries the link that
-/// feeds it — the placed-component form had no field for that link, so a Session's
-/// capture was connected to nothing.
-///
-/// Rule: RS-12, SB-22c.
-pub fn implicit_spec(
-    profile: &BindingProfile,
-    registry: &ModuleRegistry,
-    providers: &BTreeMap<Ident, &dyn crate::module_api::Provider>,
-    sinks: &BTreeMap<Ident, &dyn crate::module_api::Sink>,
-    initial: &InitialRequests,
-) -> Result<ExperimentSpec, SpecError> {
-    let mut spec = ExperimentSpec { version: 1, ..ExperimentSpec::default() };
-    let island_executors: BTreeSet<&Ident> = profile.placements.islands.iter().map(|i| &i.executor).collect();
-    let missing = |what: &str, name: &Ident| SpecError::Structural { reason: format!("SB-22f: no {what} for binding {name}") };
-    for (name, binding) in &profile.bindings {
-        // Row 1: an Island names it. A `feed` on it is SB-22g's to refuse.
-        if island_executors.contains(name) {
-            continue;
-        }
-        // Row 2: a Sink, whose output takes its `feed` from the binding and its
-        // artifact kind from the bound Sink, because a Session states no preference.
-        if let Some(feed) = &binding.feed {
-            crate::plan::require_role(registry, name, &binding.module, Role::Sink)?;
-            let sink = sinks.get(name).ok_or_else(|| missing("Sink instance", name))?;
-            let kind = sink.descriptor().artifact_kinds.first().cloned().ok_or_else(|| SpecError::Structural { reason: format!("RS-12: Sink binding {name} declares no artifact kind") })?;
-            spec.outputs.push(crate::spec::OutputReq { id: name.clone(), kind, feed: feed.clone(), params: BTreeMap::new() });
-            continue;
-        }
-        // Rows 3 and 4 read the registered roles, which a version nobody registered
-        // does not have: refused as SB-22e refuses it on a Spec Run.
-        let Some(module) = registry.modules().find(|m| crate::module_api::is_module(m, &binding.module)) else {
-            return Err(crate::plan::not_registered(name, &binding.module));
-        };
-        // Row 3: a resource, of the bound instance's own root kind. Inventing a
-        // Kernel kind here would give the matcher (SB-34) nothing to bind to, and
-        // would put a Kernel-owned vocabulary word where RS-12 asks only for "one
-        // resource per binding with empty `requires`" (finding D21).
-        if module.roles.contains(&Role::Provider) {
-            let provider = providers.get(name).ok_or_else(|| missing("Provider instance", name))?;
-            let requires = initial.get(name).into_iter().flatten().map(|(key, value)| (key.clone(), Constraint::Eq { value: value.clone() })).collect();
-            spec.resources.insert(name.clone(), ResourceReq { kind: provider.instance().tree.kind.clone(), requires, needs: BTreeMap::new(), extensions: BTreeMap::new() });
-        }
-        // Rows 4 and 5 add nothing: the Authority's own slot comes from `authority`
-        // (SB-22b), and a binding with no slot is `validate`'s to refuse (SB-22d).
-    }
-    // RS-12: an initial request names a Provider resource, and its key's Vocabulary is
-    // declared at its registered major, so `validate` judges the request like any `requires`.
-    for (name, requests) in initial {
-        if !spec.resources.contains_key(name) {
-            return Err(SpecError::Structural { reason: format!("RS-12: initial requests name {name}, which is no Provider resource") });
-        }
-        for key in requests.keys() {
-            declare_vocabulary_of(&mut spec, registry, key);
-        }
-    }
-    Ok(spec)
-}
-
 /// Declares, once, the Vocabulary that declares `key`, at its registered major, so `validate` judges the key like any other (RS-12, SB-11).
 fn declare_vocabulary_of(spec: &mut ExperimentSpec, registry: &ModuleRegistry, key: &Key) {
     if let Some(v) = registry.vocabulary_of(key)
@@ -573,6 +367,7 @@ mod tests {
     use crate::id::ClockDomainId;
     use crate::module_api::UpdateClass;
     use crate::policy::EventKindDecl;
+    use crate::spec::ResourceReq;
 
     fn t(ticks: i64) -> TimePoint {
         TimePoint::new(ClockDomainId::HOST_MONOTONIC, ticks)

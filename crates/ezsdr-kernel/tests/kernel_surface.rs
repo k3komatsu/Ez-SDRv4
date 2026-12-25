@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use syn::ext::IdentExt;
 
 fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -159,12 +160,99 @@ fn allow_key(path: &Path, inline_mods: &[String], name: &str) -> String {
 /// allow-list line OV-20 and OV-23 give the feature.
 fn module_level_public_items() -> BTreeMap<String, (PathBuf, String)> {
     let mut out = BTreeMap::new();
+    let mut reexports = Reexports::default();
     let modules = crate_modules();
     for (path, text) in sources() {
         let file = syn::parse_file(&text).unwrap_or_else(|e| panic!("OV-23: {} does not parse, so its surface is unknown: {e}", path.display()));
         walk_items(&path, &file.items, &[], &modules, &mut out);
+        reexports.read(&path, &file.items, &[]);
+    }
+    for key in reexports.testing_only() {
+        out.remove(&key);
     }
     out
+}
+
+/// What `testing_only` needs from the source: `use` leaves and `mod x;` declarations.
+#[derive(Default)]
+struct Reexports {
+    /// `(module, name)` of each `#[cfg(feature = "testing")] pub use`.
+    gated: BTreeSet<(String, String)>,
+    /// Every name any other `pub use` mentions, wherever it stands.
+    shipped: BTreeSet<String>,
+    /// The modules declared `mod x;`.
+    private: BTreeSet<String>,
+    /// The modules with any other declaration, under any `cfg`: `pub mod x;`, `pub(crate) mod x;`, `mod x { … }`.
+    other: BTreeSet<String>,
+}
+
+impl Reexports {
+    fn read(&mut self, path: &Path, items: &[syn::Item], inline: &[String]) {
+        for item in items {
+            match item {
+                syn::Item::Use(u) if matches!(u.vis, syn::Visibility::Public(_)) => {
+                    let mut leaves = Vec::new();
+                    use_leaves(&u.tree, "", &mut leaves);
+                    for (module, name) in leaves {
+                        if is_testing_gated(&u.attrs) {
+                            self.gated.insert((allow_key(path, inline, &module), name));
+                        } else {
+                            // `pub use b::{self}` ships the module `b`.
+                            self.shipped.insert(if name == "self" { module.rsplit("::").next().unwrap_or_default().to_owned() } else { name });
+                        }
+                    }
+                }
+                syn::Item::Mod(m) => {
+                    let name = m.ident.unraw().to_string();
+                    let private = m.content.is_none() && matches!(m.vis, syn::Visibility::Inherited);
+                    if private { &mut self.private } else { &mut self.other }.insert(allow_key(path, inline, &name));
+                    if let Some((_, inner)) = &m.content {
+                        self.read(path, inner, &[inline, &[name]].concat());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The items of private modules that only a `#[cfg(feature = "testing")] pub use` re-exports: public in the source, `pub(crate)` or unused in the default build (OV-23).
+    ///
+    /// Any doubt leaves the item on the surface: another declaration of its module, or its name or its module's in any other `pub use`. A shipped signature that names one is `unnameable_types`' to refuse (`lib.rs`).
+    fn testing_only(self) -> BTreeSet<String> {
+        let ships = |name: &str| self.shipped.contains(name);
+        let off = |module: &String, name: &String| self.private.contains(module) && !self.other.contains(module) && !ships(name) && !module.split("::").any(ships);
+        self.gated.iter().filter(|(module, name)| off(module, name)).map(|(module, name)| format!("{module}::{name}")).collect()
+    }
+}
+
+/// Each item a `use` tree names, as its module path and the item's own name (never the `as` name).
+fn use_leaves(tree: &syn::UseTree, module: &str, out: &mut Vec<(String, String)>) {
+    match tree {
+        syn::UseTree::Path(p) => use_leaves(&p.tree, &if module.is_empty() { p.ident.unraw().to_string() } else { format!("{module}::{}", p.ident.unraw()) }, out),
+        syn::UseTree::Name(n) => out.push((module.to_owned(), n.ident.unraw().to_string())),
+        syn::UseTree::Rename(r) => out.push((module.to_owned(), r.ident.unraw().to_string())),
+        syn::UseTree::Glob(_) => {}
+        syn::UseTree::Group(g) => g.items.iter().for_each(|t| use_leaves(t, module, out)),
+    }
+}
+
+#[test]
+fn ov_23_only_a_private_module_behind_the_testing_feature_is_off_the_surface() {
+    let scan = |text: &str| {
+        let mut reexports = Reexports::default();
+        reexports.read(&crate_dir().join("src/a.rs"), &syn::parse_file(text).unwrap().items, &[]);
+        reexports.testing_only().len()
+    };
+    let gate = "#[cfg(feature = \"testing\")]";
+    assert_eq!(scan(&format!("mod b; {gate} pub use b::{{X, Y}};")), 2);
+    assert_eq!(scan(&format!("pub mod b; {gate} pub use b::X;")), 0, "a public module ships its items");
+    assert_eq!(scan(&format!("mod b; {gate} pub use b::X; pub use b::X as Z;")), 0, "an ungated re-export ships it");
+    assert_eq!(scan(&format!("mod b; {gate} pub use b::X; pub use b::r#X as Z;")), 0, "a raw identifier is the same name");
+    assert_eq!(scan(&format!("mod b; {gate} pub use b::X; pub use b as c;")), 0, "a re-exported module ships its items");
+    assert_eq!(scan(&format!("mod b; {gate} pub use b::X; pub use b::{{self as c}};")), 0, "and so does its `self`");
+    assert_eq!(scan(&format!("mod b; {gate} pub use b::X; mod c {{ pub use super::b::X as Z; }} pub use self::c::Z;")), 0, "a re-export inside an inline module ships it");
+    assert_eq!(scan(&format!("{gate} mod b; #[cfg(not(feature = \"testing\"))] pub mod b; {gate} pub use b::X;")), 0, "a module public in the default build ships its items");
+    assert_eq!(scan("mod b; #[cfg(not(feature = \"testing\"))] pub use b::X;"), 0, "the default build is not the testing feature");
 }
 
 /// The `#[doc]` text of an item, joined as the old scan's contiguous `///` block was.
@@ -435,7 +523,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 128 of 311: Phase 10 stage E added `module_api::WaveformKeeper`, `module_api::KeptWaveform` and the four `coordinator::GENERATED_KEEP_*` bounds (RS-44d), NEW:, and `module_api::GeneratedWaveform`, `coordinator::GENERATED_IN_FLIGHT_BYTES` and `coordinator::GeneratedLimits` (RS-44b), NEW:; `event::WaveformRef`, `spec::GeneratedWaveforms` and `manifest::GeneratedWaveformsSection` are Action set, ExperimentSpec envelope and Manifest envelope.
     // 129 of 312: plan 37 stage K added `time::ClockEstimate` (TM-13d), NEW:.
     // 129 of 313: #166 added `manifest::ScheduledCoercions` (Manifest envelope).
-    assert_eq!((new.len(), total), (129, 313), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 115 of 272: before the freeze, the compile pipeline, the cleanup and stepping loops, admission's check set and the document checks became crate-private, visible to tests through `testing` (OV-23).
+    assert_eq!((new.len(), total), (115, 272), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]
@@ -523,7 +612,7 @@ fn ov_23_the_allow_list_key_names_the_module() {
     // a leak walks past this check.
     let items = module_level_public_items();
     assert!(items.contains_key("plan::Fragment"));
-    assert!(items.contains_key("plan::plan"));
+    assert!(items.contains_key("plan::ExecutionPlan"));
     assert!(!items.contains_key("Fragment"), "a bare name is never a key");
 }
 

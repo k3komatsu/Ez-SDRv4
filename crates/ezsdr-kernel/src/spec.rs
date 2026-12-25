@@ -887,21 +887,21 @@ pub struct ExperimentSpec {
 }
 
 /// The document versions Phase 1 supports (SB-10, SB-47).
-pub const SUPPORTED_VERSIONS: &[u32] = &[1];
+pub(crate) const SUPPORTED_VERSIONS: &[u32] = &[1];
 
 /// Top-level fields an [`ExperimentSpec`] may carry. An unknown one is
 /// `UnknownField`, not a warning: v3's configuration accreted keys nobody removed
 /// (SB-9).
-pub const SPEC_TOP_LEVEL: &[&str] = &["version", "requirements", "resources", "inputs", "graph", "schedule", "outputs", "policies", "extensions"];
+pub(crate) const SPEC_TOP_LEVEL: &[&str] = &["version", "requirements", "resources", "inputs", "graph", "schedule", "outputs", "policies", "extensions"];
 
 /// Field names a Spec may not carry at any depth outside `extensions` and any
 /// `schema` (D19, D30). A Spec naming an Executor cannot be promoted to a host that
 /// lacks one, which is the regression re-review R21 caught (SB-13, decision B3).
-pub const PLACEMENT_FIELDS: &[&str] = &["placements", "placement", "executor", "memory_domain", "island"];
+pub(crate) const PLACEMENT_FIELDS: &[&str] = &["placements", "placement", "executor", "memory_domain", "island"];
 
 /// The one field name SB-13 reports as `EnvironmentInSpec` rather than
 /// `PlacementInSpec` (SB-13).
-pub const ENVIRONMENT_FIELD: &str = "environment";
+pub(crate) const ENVIRONMENT_FIELD: &str = "environment";
 
 /// Why a document was refused (SB-9…SB-13, SB-47).
 #[derive(Clone, PartialEq, Debug)]
@@ -1051,7 +1051,7 @@ impl fmt::Display for SpecError {
 impl std::error::Error for SpecError {}
 
 /// Checks a document's `version` against [`SUPPORTED_VERSIONS`] (SB-10, SB-47).
-pub fn check_version(doc: &serde_json::Value) -> Result<u32, SpecError> {
+pub(crate) fn check_version(doc: &serde_json::Value) -> Result<u32, SpecError> {
     let found = doc.get("version").and_then(|v| v.as_u64()).ok_or_else(|| SpecError::UnknownField { path: "version".to_owned() })?;
     let found = u32::try_from(found).unwrap_or(u32::MAX);
     if found == 0 || !SUPPORTED_VERSIONS.contains(&found) {
@@ -1061,7 +1061,7 @@ pub fn check_version(doc: &serde_json::Value) -> Result<u32, SpecError> {
 }
 
 /// Refuses a top-level field outside `allowed` (SB-9, SB-21).
-pub fn check_top_level(doc: &serde_json::Value, allowed: &[&str]) -> Result<(), SpecError> {
+pub(crate) fn check_top_level(doc: &serde_json::Value, allowed: &[&str]) -> Result<(), SpecError> {
     let map = doc.as_object().ok_or_else(|| SpecError::UnknownField { path: "$".to_owned() })?;
     match map.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(k) => Err(SpecError::UnknownField { path: k.clone() }),
@@ -1073,7 +1073,7 @@ pub fn check_top_level(doc: &serde_json::Value, allowed: &[&str]) -> Result<(), 
 /// `extensions` and any `schema`. A field-name scan rather than a schema check: a
 /// Spec could otherwise carry placement inside a Vocabulary section and still
 /// validate (SB-13, decision B3).
-pub fn check_no_placement(doc: &serde_json::Value) -> Result<(), SpecError> {
+pub(crate) fn check_no_placement(doc: &serde_json::Value) -> Result<(), SpecError> {
     fn walk(v: &serde_json::Value, path: &str) -> Result<(), SpecError> {
         match v {
             serde_json::Value::Object(map) => {

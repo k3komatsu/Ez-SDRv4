@@ -12,7 +12,7 @@ use ezsdr_kernel::event::{ActionTemplate, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, DataLinkId, IslandId, MemoryDomainId};
 use ezsdr_kernel::module_api::{AuthorityDescriptor, CompileRule, ComponentPlacement, ExecutorDescriptor, Factories, IslandDecl, ModuleRef, ModuleRegistry, Pacing, Provider, Role, UpdateClass};
-use ezsdr_kernel::plan::{CompileInputs, PrepareReport, arm_order, coercion_policy, collect_prepare, plan, release_order, validate};
+use ezsdr_kernel::plan::{CompileInputs, PrepareReport, arm_order, coercion_policy, collect_prepare, plan, validate};
 use ezsdr_kernel::policy::{EventKindRegistry, Reaction};
 use ezsdr_kernel::spec::{
     CapabilityValue, CoercionPolicy, Constraint, ExperimentSpec, Ident, Key, KeyDecl, Namespace, OutputReq, ResourceReq, ScheduleEntry, SinkFeed, SpecError, SpecTime, SubResourceReq, Value, ValueKind,
@@ -527,9 +527,15 @@ fn sb_06_constraint_match_table() {
 
 #[test]
 fn sb_06_key_shape_mismatch() {
-    let decl = KeyDecl { key: key("test.flag"), indexed: None, kind: ValueKind::Bool, coercible: false, coercion_default: CoercionPolicy::Warn, update_class: None };
-    assert!(matches!(ezsdr_kernel::binding::check_constraint_kind(&decl, &key("test.flag"), &Constraint::Eq { value: Scalar::Int(1) }), Err(SpecError::KeyShape { .. })));
-    assert!(ezsdr_kernel::binding::check_constraint_kind(&decl, &key("test.flag"), &Constraint::Eq { value: Scalar::from(true) }).is_ok());
+    let p = TestProvider::new("radio", 2);
+    let (fx, providers, profile) = (Fixture::new(), one_provider("radio", &p), profile_binding(&["radio"]));
+    let asked = |value: Scalar| {
+        let mut spec = minimal_spec();
+        spec.resources.get_mut(&id("radio")).unwrap().requires.insert(key("test.flag"), Constraint::Eq { value });
+        validate(&spec, &profile, &fx.inputs(&providers))
+    };
+    assert!(matches!(asked(Scalar::Int(1)), Err(SpecError::KeyShape { .. })));
+    assert!(asked(Scalar::from(true)).is_ok());
 }
 
 #[test]
@@ -1030,16 +1036,6 @@ fn sb_39_arm_cycle_refused() {
 }
 
 #[test]
-fn rs_08_reverse_dependency_order() {
-    // Three fragments with `b after a`, `c after b`: released c, b, a (RS-8, SB-39).
-    let nodes = vec![id("a"), id("b"), id("c")];
-    let edges = vec![(id("a"), id("b")), (id("b"), id("c"))];
-    let order = arm_order(&nodes, &edges).expect("acyclic");
-    assert_eq!(order, vec![id("a"), id("b"), id("c")]);
-    assert_eq!(release_order(&order), vec![id("c"), id("b"), id("a")]);
-}
-
-#[test]
 fn sb_39_arm_after_from_the_provider_declaration() {
     // The device that sources PPS is armed first, because the other declares
     // `arm_after` on it.
@@ -1196,9 +1192,6 @@ fn sb_42_fragment_failure_fails_the_transaction() {
         ),
         "the third fragment failed, and the error names it: {failed:?}"
     );
-    // Cleanup then releases in reverse dependency order (RS-8).
-    let order = arm_order(&[id("a"), id("b"), id("c")], &[(id("a"), id("b")), (id("b"), id("c"))]).expect("acyclic");
-    assert_eq!(release_order(&order), vec![id("c"), id("b"), id("a")]);
 }
 
 #[test]

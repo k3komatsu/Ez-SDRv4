@@ -1585,8 +1585,6 @@
   "file": "crates/ezsdr-kernel/src/session.rs",
    "old": " // own domain: RS-19 records the caller's instant",
    "new": "",
-   "old2": "/* OV-23a: RS-20's session replay, not §6's Replay block */ &self, recorded: &ContentHash, target: &ContentHash",
-   "new2": "// OV-23a: RS-20's session replay, not §6's Replay block\n        &self,\n        recorded: &ContentHash,\n        target: &ContentHash,",
   "crate": "ezsdr-kernel",
   "test_bin": "time_model",
   "filter": "tm_06_no_crate_reads_ticks_in_their_own_domain"
@@ -2311,10 +2309,8 @@
   "id": "J235",
   "name": "one SetParameter compiles to two update requests, so one entry is dispatched twice (item 3)",
   "file": "crates/ezsdr-kernel/src/session.rs",
-  "old": "/* OV-23a: RS-20's session replay, not §6's Replay block */ &self, recorded: &ContentHash, target: &ContentHash",
-  "new": "// OV-23a: RS-20's session replay, not §6's Replay block\n        &self,\n        recorded: &ContentHash,\n        target: &ContentHash,",
-  "old2": "at: at.map(AbsoluteDeadline::new) }));",
-  "new2": "at: at.map(AbsoluteDeadline::new) }));\n            out.items.push(crate::event::PendingAction::Update(crate::event::PendingUpdate {\n                target: target.clone(),\n                key: key.clone(),\n                value: value.clone(),\n                at: Some(AbsoluteDeadline::new(earliest)),\n            }));",
+  "old": "at: at.map(AbsoluteDeadline::new) }));",
+  "new": "at: at.map(AbsoluteDeadline::new) }));\n            out.items.push(crate::event::PendingAction::Update(crate::event::PendingUpdate {\n                target: target.clone(),\n                key: key.clone(),\n                value: value.clone(),\n                at: Some(AbsoluteDeadline::new(earliest)),\n            }));",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_25_an_admitted_update_changes_the_configuration"
@@ -2325,8 +2321,6 @@
   "file": "crates/ezsdr-kernel/src/session.rs",
    "old": "                    out.coercions.push(Coercion {\n                        key: Key::parse(\"ezsdr.action.at\").expect(\"a valid literal\"),\n                        requested: Value::from(\"asap\"),\n                        applied: Value::from(ticks),\n                        reason: \"RS-19: admitted at the earliest instant the envelope allows\"\n                            .to_owned(),\n                    });",
    "new": "",
-   "old2": "/* OV-23a: RS-20's session replay, not §6's Replay block */ &self, recorded: &ContentHash, target: &ContentHash",
-   "new2": "// OV-23a: RS-20's session replay, not §6's Replay block\n        &self,\n        recorded: &ContentHash,\n        target: &ContentHash,",
   "crate": "ezsdr-kernel",
   "test_bin": "lib",
   "filter": "session::tests::rs_19_capture_asap_records_applied_time"
@@ -10775,7 +10769,7 @@
     {
       "id": "P1319",
       "name": "RS-12: a Session's initial requests are not put into the resource's requires",
-      "file": "crates/ezsdr-kernel/src/session.rs",
+      "file": "crates/ezsdr-kernel/src/session/implicit.rs",
       "old": "initial.get(name).into_iter().flatten()",
       "new": "initial.get(name).into_iter().flatten().take(0)",
       "crate": "ezsdr-kernel",
@@ -10785,7 +10779,7 @@
     {
       "id": "P1320",
       "name": "RS-12: an initial request is a Min constraint, not an Eq",
-      "file": "crates/ezsdr-kernel/src/session.rs",
+      "file": "crates/ezsdr-kernel/src/session/implicit.rs",
       "old": "Constraint::Eq { value: value.clone() }",
       "new": "Constraint::Min { value: value.clone() }",
       "crate": "ezsdr-kernel",
@@ -10825,7 +10819,7 @@
     {
       "id": "P1324",
       "name": "RS-12: an initial request naming no Provider resource is accepted",
-      "file": "crates/ezsdr-kernel/src/session.rs",
+      "file": "crates/ezsdr-kernel/src/session/implicit.rs",
       "old": "if !spec.resources.contains_key(name) {",
       "new": "if false {",
       "crate": "ezsdr-kernel",
@@ -10835,7 +10829,7 @@
     {
       "id": "P1325",
       "name": "RS-12: every Provider resource takes the first resource's initial requests",
-      "file": "crates/ezsdr-kernel/src/session.rs",
+      "file": "crates/ezsdr-kernel/src/session/implicit.rs",
       "old": "initial.get(name).into_iter().flatten()",
       "new": "initial.values().next().into_iter().flatten()",
       "crate": "ezsdr-kernel",
@@ -29014,7 +29008,7 @@
  {
   "id": "N115F-1",
   "name": "KC-24 step 12: a runtime violation keeps the check's coerced value as `requested` (the Kernel's overwrite is deleted)",
-  "file": "crates/ezsdr-kernel/src/session.rs",
+  "file": "crates/ezsdr-kernel/src/session/admission.rs",
   "old": "violation.requested = violation.key.as_ref().and_then(|key| asked.get(key)).cloned();",
   "new": "",
   "crate": "ezsdr-kernel",
@@ -29034,7 +29028,7 @@
  {
   "id": "N115F-3",
   "name": "KC-24 step 12: a violation of another key keeps the check's `requested` instead of none",
-  "file": "crates/ezsdr-kernel/src/session.rs",
+  "file": "crates/ezsdr-kernel/src/session/admission.rs",
   "old": "violation.requested = violation.key.as_ref().and_then(|key| asked.get(key)).cloned();",
   "new": "violation.requested = violation.key.as_ref().and_then(|key| asked.get(key)).cloned().or(violation.requested.take());",
   "crate": "ezsdr-kernel",

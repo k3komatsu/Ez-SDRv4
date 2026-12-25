@@ -3,13 +3,47 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::binding::{AdmissionResult, BindingProfile, CheckStage, Violation, check_constraint_kind, check_value_kind, island_fragment};
+use crate::binding::{AdmissionCheckRegistry, AdmissionResult, BindingProfile, CheckStage, Violation, check_constraint_kind, check_value_kind, island_fragment};
+use crate::contract::ContractRegistry;
 use crate::event::Target;
 use crate::id::ResourceId;
-use crate::module_api::{ModuleRef, ModuleRegistry, Role};
+use crate::module_api::{AuthorityDescriptor, ExecutorDescriptor, ModuleRef, ModuleRegistry, Provider, Role};
+use crate::policy::EventKindRegistry;
 use crate::spec::{Constraint, ExperimentSpec, Ident, Key, KeyedEntry, Namespace, SpecError, Value};
 
-use super::CompileInputs;
+/// What the compile pipeline needs beyond the two documents.
+///
+/// The Kernel talks to Providers through the role trait, never through a callback:
+/// `validate()` calls `instance()` and `coerce()` and nothing else, which is what
+/// makes it a true dry run (MA-11, Vision §52).
+///
+/// Rule: SB-37, SB-38.
+pub struct CompileInputs<'a> {
+    /// Modules and Vocabularies (MA-32).
+    pub registry: &'a ModuleRegistry,
+    /// The registered admission checks (SB-29).
+    pub checks: &'a AdmissionCheckRegistry,
+    /// The registered event kinds, for `policies.failure` (SB-18).
+    pub kinds: &'a EventKindRegistry,
+    /// The bound Provider per Spec resource name (SB-22f). An entry under any other
+    /// name is never read (SB-22).
+    pub providers: &'a BTreeMap<Ident, &'a dyn Provider>,
+    /// The Authority's descriptor, under the name `authority` gives (SB-24, SB-22f,
+    /// MA-29). An entry under any other name is never read (SB-22).
+    pub authorities: &'a BTreeMap<Ident, AuthorityDescriptor>,
+    /// What each Island's Executor instance declares. Which **Module** supplies it
+    /// is named by the profile, as `bindings[island.executor]`, so the plan and the
+    /// Manifest rest on the document and not on assembly-time input (MA-18, MA-38).
+    pub executors: &'a BTreeMap<Ident, ExecutorDescriptor>,
+    /// The registered DataContracts, for SC-3 (SB-15).
+    pub contracts: &'a ContractRegistry,
+    /// The bound Sink per output id, from `bindings` (SB-17, SB-22, MA-25). A Sink
+    /// is bound, never placed in an Island: it is a Module role, not a component an
+    /// Executor loads.
+    pub sinks: &'a BTreeMap<Ident, &'a dyn crate::module_api::Sink>,
+    /// Whether this is a Session, which changes the coercion default (SB-45).
+    pub is_session: bool,
+}
 
 /// SB-30's first point: every registered check whose section is present, against the
 /// requested configuration. Checks are pure (SB-31), so `plan()` runs this again
@@ -41,7 +75,16 @@ pub(super) fn requested_violations(spec: &ExperimentSpec, profile: &BindingProfi
     inputs.checks.run(&profile.environment, &requested, &BTreeMap::new(), CheckStage::Validate)
 }
 
-pub(super) fn validate(spec: &ExperimentSpec, profile: &BindingProfile, inputs: &CompileInputs<'_>) -> Result<AdmissionResult, SpecError> {
+/// Capability matching uses the **bound** instances and follows binding resolution
+/// (SB-37). The checks and refusals at each stage are table SB-T4's.
+///
+/// `validate` returns the matched resources, the rejected constraints, the envelope
+/// violations, a preview of the coercions and the warnings. It touches no hardware.
+/// Its structural and endpoint checks are functions of their own because `plan()`
+/// runs them again rather than presuming that this ran (SB-39, D99).
+///
+/// Rule: SB-37, SB-38, SB-T4.
+pub fn validate(spec: &ExperimentSpec, profile: &BindingProfile, inputs: &CompileInputs<'_>) -> Result<AdmissionResult, SpecError> {
     check_structure(spec, profile, inputs)?;
     let mut out = AdmissionResult::default();
     // SB-34: node -> the resource name that bound it, so a collision can name both.

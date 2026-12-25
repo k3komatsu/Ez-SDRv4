@@ -5,7 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::module_api::ModuleError;
 use crate::spec::{Ident, SpecError};
 
-pub(super) fn arm_order(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<Vec<Ident>, SpecError> {
+/// Orders fragments by their dependency edges, breaking ties by `Ident` so that a
+/// plan is deterministic. A cycle is `ArmCycle`.
+///
+/// Dependency edges come from the explicit `ezsdr.arm_order` section and from each
+/// Provider instance's declared `arm_after`, which is how the device that sources
+/// PPS is armed before the devices that consume it.
+///
+/// Rule: SB-39, decision B6.
+pub fn arm_order(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<Vec<Ident>, SpecError> {
     let mut indegree: BTreeMap<&Ident, usize> = nodes.iter().map(|node| (node, 0)).collect();
     if indegree.len() != nodes.len() {
         // A duplicate name would collapse in the map and make edge lookup ambiguous.
@@ -47,10 +55,11 @@ pub(super) fn arm_order(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<Vec
     Ok(out)
 }
 
-pub(super) fn release_order(arm_order: &[Ident]) -> Vec<Ident> {
-    arm_order.iter().rev().cloned().collect()
-}
-
-pub(super) fn check_cycles(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<(), ModuleError> {
+/// Plan admission rejects a cycle of graph links: every graph link is a DataLink
+/// edge (MA-22), and a resource is one node. Adaptive feedback inside a component is state,
+/// not structure.
+///
+/// Rule: MA-22. Vision §19.
+pub fn check_cycles(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<(), ModuleError> {
     arm_order(nodes, edges).map(|_| ()).map_err(|_| ModuleError::rejected("MA-22: a graph link closes a cycle".to_owned()))
 }

@@ -52,7 +52,15 @@ pub(super) fn no_change(registry: &ModuleRegistry, asked: Option<Value>, c: &Coe
     })
 }
 
-pub(super) fn coercion_policy(spec_override: Option<CoercionPolicy>, is_session: bool, decl: Option<&KeyDecl>) -> CoercionPolicy {
+/// The coercion policy for a key, resolved in SB-45's order: the Spec's
+/// `policies.coercion` entry; then, for a Session, `warn`; then the key's
+/// `coercion_default`; then `warn`.
+///
+/// Re-review R16 asks for the split by Run kind, and this is where it lands: an
+/// interactive Session warns, while a Spec Run takes the Vocabulary's default.
+///
+/// Rule: SB-45.
+pub fn coercion_policy(spec_override: Option<CoercionPolicy>, is_session: bool, decl: Option<&KeyDecl>) -> CoercionPolicy {
     if let Some(p) = spec_override {
         return p;
     }
@@ -62,7 +70,12 @@ pub(super) fn coercion_policy(spec_override: Option<CoercionPolicy>, is_session:
     decl.map(|d| d.coercion_default).unwrap_or(CoercionPolicy::Warn)
 }
 
-pub(super) fn apply_coercion(policy: CoercionPolicy, coercion: &Coercion) -> Result<Option<Warning>, SpecError> {
+/// Applies SB-46: under `reject` a coercion fails the stage; under `warn` it is
+/// applied, recorded and warned; under `accept` it is applied and recorded. In all
+/// three cases it appears in the PrepareReport and in the Manifest.
+///
+/// Rule: SB-46.
+pub(crate) fn apply_coercion(policy: CoercionPolicy, coercion: &Coercion) -> Result<Option<Warning>, SpecError> {
     match policy {
         CoercionPolicy::Reject => Err(SpecError::CoercionRejected(coercion.clone())),
         CoercionPolicy::Warn => Ok(Some(Warning {

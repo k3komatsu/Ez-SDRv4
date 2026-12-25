@@ -5,12 +5,57 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::binding::LinkPlacement;
 use crate::contract::PortRef;
 use crate::id::MemoryDomainId;
-use crate::module_api::ModuleError;
+use crate::module_api::{ComponentDescriptor, ExecutorDescriptor, IslandDecl, LinkDescriptor, ModuleError, ModuleRef, SinkDescriptor};
 use crate::spec::Ident;
+use crate::stream::BackPressure;
 
-use super::IslandContext;
+/// What an Island admission check needs to know about the Run (MA-39).
+pub struct IslandContext<'a> {
+    /// The Islands being admitted, each listing its components with their memory
+    /// domains (MA-38, SB-25).
+    pub islands: &'a [IslandDecl],
+    /// Every component of the Spec's graph (SB-15).
+    pub components: &'a BTreeMap<Ident, ComponentDescriptor>,
+    /// The Executor instance behind each Island (MA-18).
+    pub executors: &'a BTreeMap<Ident, ExecutorDescriptor>,
+    /// The registered Link descriptors, keyed by Module id and version (MA-28).
+    pub links: &'a BTreeMap<ModuleRef, LinkDescriptor>,
+    /// The selected Link Module for each data link, named by its endpoints (SB-25,
+    /// D76).
+    pub link_placements: &'a [LinkPlacement],
+    /// The graph's links (SB-15).
+    pub graph_links: &'a [(PortRef, PortRef, BackPressure)],
+    /// The links feeding the Spec's outputs, whose consumer end is `{output id,
+    /// "in"}`. They need a Link like any other data link; they join no component, so
+    /// they take no part in the cycle check, and their consumer's memory domains
+    /// are the bound Sink's (SB-17, SB-25, D75, D81).
+    pub feed_links: &'a [(PortRef, PortRef, BackPressure)],
+    /// The bound Sink's descriptor per output id, for the feed half of the
+    /// memory-domain check (MA-25, MA-39, D81).
+    pub sinks: &'a BTreeMap<Ident, SinkDescriptor>,
+    /// The memory domains of each Spec resource's actually matched Provider node
+    /// (MA-10, MA-39). Resource endpoints are graph nodes but are placed in no Island.
+    pub resource_domains: &'a BTreeMap<Ident, Vec<MemoryDomainId>>,
+}
 
-pub(super) fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
+/// Island admission.
+///
+/// Checks: every component placed exactly once; `requires.executor_kind` is `any`
+/// or the Executor's kind, `impl.kind` is among its `impl_kinds`, and the memory
+/// domain its Island states for it is among its `memory_domains`; every data link —
+/// graph link or output feed — has exactly one `LinkPlacement` naming its ends, whose
+/// selected descriptor supports its policy and each producer domain reaches at least
+/// one consumer domain directly or through its selected Link; MA-22's cycle rule; and
+/// an Island with an `rt_policy` requires a declared budget on every component.
+///
+/// Admission **rejects**; it never creates, merges or moves an Island, and a
+/// rejection names the rule it failed.
+///
+/// Admission checks only that a budget is declared; nothing at admission compares it
+/// with a block period, and no Executor checks a budget at run time yet (spec 14).
+///
+/// Rule: MA-39, MA-40.
+pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
     // SB-25 / D76: a placement names its data link by its two ends. Coverage is
     // exact over graph links and output feeds, so neither an omitted nor a stale
     // placement is ignored, and a pair named twice is ambiguous rather than

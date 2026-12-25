@@ -20,7 +20,6 @@ id = identity
 manifest = Manifest envelope
 module_api = module-api roles
 plan = ExecutionPlan
-plan::plan = ExecutionPlan
 policy = Policy
 run = Run state machine
 schema = ExperimentSpec envelope
@@ -45,7 +44,6 @@ coordinator::GENERATED_KEEP_UNWRITTEN_BYTES = NEW: RS-44d's bound on the kept by
 coordinator::GENERATED_KEEP_BYTES = NEW: RS-44d's bound on the bytes of the waveforms a Run keeps.
 coordinator::GENERATED_KEEP_COUNT = NEW: RS-44d's bound on how many waveforms a Run keeps.
 coordinator::GENERATED_KEEP_WAIT = NEW: RS-44d's bound on one stepped submission's wait for the keeper.
-coordinator::keep::GeneratedLimits = NEW: RS-44b's and RS-44d's bounds as a test may lower them through `Assembly::set_generated_limits` (`testing` feature, which re-exports the type from the private keep module).
 
 # --- identity (audit §13 `identity`) -----------------------------------------
 id::NodeId = NodeId-qualified ids
@@ -111,7 +109,6 @@ stream::link::BackPressure = link policy
 stream::link::PublishOutcome = NEW: SC-20's observable result, which SC-20a requires so that `Full` is not a silent drop.
 stream::link::DropCarry = NEW: SC-20b's attribution of what a drop-class link discarded, so an overflow stays an overflow.
 stream::StreamError = NEW: the closed refusal set of SC-10, SC-12, SC-24 and SC-30.
-stream::link::check_sink_link = NEW: SC-21's predicate, called by the planner so that observation never stalls the real-time path.
 
 # --- transmit bursts (spec 02) -----------------------------------------------
 stream::burst::BurstTracker = NEW: SC-29's single implementation of burst state, so Mock and hardware cannot diverge.
@@ -122,8 +119,6 @@ stream::burst::BurstOpen = NEW: SC-29a's fields no block header carries.
 stream::burst::BurstRecord = NEW: SC-28's record of what was transmitted.
 stream::burst::LatePolicy = NEW: spec 02 names it among the nineteen types audit §13 does not name individually; §13 writes only "(+late policy)" on the Action set line.
 stream::burst::LateOutcome = NEW: SC-27's verdict on a burst's lead.
-stream::burst::AdmittedTarget = NEW: SC-23a's applied-and-requested pair, recorded when a target is advanced onto the sample grid.
-stream::burst::admit_burst_target = NEW: SC-23a and SC-23b's conversion of a burst target onto the transmit SampleClock.
 
 # --- continuity (spec 02) ----------------------------------------------------
 stream::continuity::ContinuityMap = NEW: SC-30's derived record of what a stream carried; Vision §50 makes it an envelope field.
@@ -143,9 +138,6 @@ spec::Warning = NEW: SB-38's non-fatal note, so a `warn` coercion has somewhere 
 spec::RejectedConstraint = NEW: SB-38's record of a constraint the bound instance could not satisfy.
 module_api::RejectedRequest = NEW: MA-11's record of a request the Provider refuses outright.
 binding::satisfies = Capability matcher
-binding::check_constraint_kind = Capability matcher
-plan::coercion_policy = coercion policy
-plan::apply_coercion = coercion policy
 
 # --- resources and binding (audit §13 `resources`, `spec/binding`) -----------
 module_api::Resource = Resource tree
@@ -156,12 +148,7 @@ binding::BindingProfile = BindingProfile
 binding::Placements = NEW: SB-25's island, component and link assignment, which R21 keeps out of the Spec.
 binding::LinkPlacement = NEW: SB-25's Link Module per data link, named by its ends.
 binding::KERNEL_SECTIONS = environment
-binding::BINDING_TOP_LEVEL = BindingProfile
 spec::ExperimentSpec = ExperimentSpec envelope
-spec::SPEC_TOP_LEVEL = ExperimentSpec envelope
-spec::PLACEMENT_FIELDS = NEW: SB-13's field-name scan, which decision B3 makes mechanical rather than schema-trusting.
-spec::ENVIRONMENT_FIELD = NEW: the one field name SB-13 reports as EnvironmentInSpec.
-spec::SUPPORTED_VERSIONS = ExperimentSpec envelope
 spec::Requirements = NEW: SB-11's Vocabulary majors, the only content of `requirements`.
 spec::VocabularyReq = NEW: SB-11's one Vocabulary major a Spec's keys draw on.
 spec::ResourceReq = NEW: SB-12's per-resource requirement, direction asymmetry flattened into keys.
@@ -175,9 +162,6 @@ spec::OutputReq = NEW: SB-17's declared artifact, whose source must have a place
 spec::SinkFeed = NEW: SB-17's link into a bound Sink: the source port plus SC-19's mandatory policy and capacity.
 spec::LinkReq = NEW: SB-15's graph link, with the policy and capacity SC-19 makes mandatory.
 spec::SpecError = NEW: the closed refusal set of SB-9 to SB-13 and SB-47.
-spec::check_version = ExperimentSpec envelope
-spec::check_top_level = ExperimentSpec envelope
-spec::check_no_placement = NEW: SB-13's scan for placement and environment fields at any depth.
 
 # --- admission checks (audit §13 `spec/binding`) -----------------------------
 binding::AdmissionCheck = environment
@@ -190,35 +174,19 @@ binding::PreviewedCoercion = NEW: SB-44's coercion preview with the resource it 
 # --- lifecycle and the plan (audit §13 `lifecycle`) --------------------------
 plan::ExecutionPlan = ExecutionPlan
 plan::Fragment = fragments
-plan::PrepareError = NEW: SB-42's transaction failure and SB-30's prepare-stage refusal are two different outcomes, and collect_prepare must be able to report either.
 plan::PrepareReport = PrepareReport
-plan::arm_order = dependency DAG
-plan::release_order = dependency DAG
-plan::collect_prepare = PrepareReport
-plan::validate = validate
 plan = plan
-plan::plan = plan
-plan::CompileInputs = NEW: what SB-37's pipeline needs beyond the two documents.
-plan::IslandContext = ExecutionIsland admission
-plan::admit_islands = ExecutionIsland admission
-plan::check_cycles = NEW: MA-22's cycle rule, which no §13 line names.
-plan::check_effective_narrows = NEW: MA-12's rule that `effective` may narrow and must not widen.
 
 # --- run, ownership and cleanup (audit §13 `lifecycle`, `ownership`) ---------
 run::RunState = Run state machine
-run::RunStateMachine = Run state machine
 run::TransitionRecord = Run state machine
 run::Stage = Run state machine
 run::Termination = Run state machine
 run::StopCause = cleanup policy
 run::CleanupMode = cleanup policy
 run::CleanupStep = cleanup policy
-run::CLEANUP_STEPS = cleanup policy
-run::CleanupOps = cleanup policy
-run::CleanupOutcome = cleanup policy
 run::CleanupFailure = NEW: RS-6 and RS-8a record each failed or abandoned step rather than stopping.
 run::DEFAULT_CLEANUP_DEADLINE_MS = NEW: RS-8a's Kernel default where a Provider declares no deadline.
-run::run_cleanup = cleanup policy
 run::Lease = Lease{Attached|Detached}
 run::LeaseMode = Lease{Attached|Detached}
 run::LeaseRecord = Manifest envelope
@@ -229,11 +197,7 @@ run::RunError = NEW: the closed refusal set of RS-4, RS-18, RS-20, RS-21, RS-24,
 # --- session (audit §13 `lifecycle`) -----------------------------------------
 session::SessionAction = Run state machine
 session::LogEntry = Run state machine
-session::SessionLog = Run state machine
 session::Outcome = NEW: RS-15's per-entry verdict, without which a log cannot be audited.
-session::Admitter = NEW: RS-17's check set at admission, SB-30's third point and SB-45's coercion policy, run at KC-24 steps 12 and 13.
-session::Admitted = NEW: what RS-17 returns when it passes.
-session::implicit_spec = Run state machine
 session::SessionSpec = NEW: RS-12a's closed document of the four Spec members a Session may state (graph, inputs, policies, extensions), with its schema.
 session::InitialRequests = NEW: RS-12's radio-independent initial requests, per resource name and key, which `connect` puts into the implicit Spec's `requires`.
 
@@ -290,7 +254,6 @@ manifest::ChildRecord = Manifest envelope
 manifest::GeneratedWaveformsSection = Manifest envelope
 manifest::LinkRecord = Manifest envelope
 manifest::ModuleEntry = ModuleId+version
-manifest::mark_open_artifacts = NEW: RS-30's marking of every artifact open at that moment.
 manifest::ingest_input = NEW: RS-44a turns a client's waveform into something hashable before the Action is admitted.
 
 # --- module API (audit §13 `module-api`) -------------------------------------
@@ -319,7 +282,6 @@ module_api::ComponentRequires = NEW: MA-36's requirements-only half, with the pl
 module_api::ComponentTiming = timing
 module_api::ParamDecl = params+class
 module_api::UpdateClass = params+class
-module_api::UPDATE_CLASSES = params+class
 module_api::IslandDecl = ExecutionIsland admission
 module_api::ComponentPlacement = NEW: SB-25's and MA-38's Island entry: a component with its memory domain.
 module_api::RtPolicy = NEW: MA-38's real-time policy, which MA-39 then requires a budget for.
@@ -334,10 +296,7 @@ module_api::InputStore = NEW: KB-1's read handle on the Run's inputs by hash, so
 module_api::Endpoint = NEW: SC-19's attached link end, handed over at prepare.
 module_api::AttachedPort = NEW: which of a component's ports an Endpoint belongs to.
 module_api::StepOutcome = step(until) requirement
-module_api::SteppedRef = step(until) requirement
-module_api::SteppedInstance = step(until) requirement
 module_api::STEP_ROUND_CAP = NEW: MA-30's cap, so a zero-latency cycle raises STEP_LIVELOCK instead of hanging.
-module_api::step_until_quiescent = step(until) requirement
 module_api::StopMode = cleanup policy
 module_api::ModuleError = NEW: MA-9's only way a fault crosses a Module boundary.
 module_api::ModuleErrorKind = NEW: MA-9's five kinds, one of which spec 04's Policy maps to abort.
@@ -354,7 +313,6 @@ module_api::RfFidelity = fidelity vector
 module_api::TransportFidelity = fidelity vector
 
 # --- schema generation (design/00-documents-and-crates.md §2) --------------------------------------
-schema::SCHEMA_MAJOR = ExperimentSpec envelope
 schema::generator = ExperimentSpec envelope
 schema::file_name = ExperimentSpec envelope
 schema::document_schemas = ExperimentSpec envelope

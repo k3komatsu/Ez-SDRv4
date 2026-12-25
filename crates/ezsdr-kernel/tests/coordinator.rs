@@ -493,6 +493,26 @@ fn kc_13_arm_and_start_follow_instance_order_cleanup_reverses_it() {
 }
 
 #[test]
+fn rs_08_cleanup_reverses_a_dependency_chain() {
+    // `a` after `c`, `b` after `a`: neither the names' order nor its reverse.
+    let (spec, profile) = distinct_resource_docs(&["a", "b", "c"]);
+    let probe = Probe::new();
+    let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
+    for (name, after) in [("a", Some("c")), ("b", Some("a")), ("c", None)] {
+        let mut inner = TestProvider::new(name, 2);
+        if let Some(after) = after {
+            inner = inner.arm_after(ezsdr_kernel::id::ResourceId::parse(after).unwrap());
+        }
+        assembly.providers.insert(Ident::parse(name).unwrap(), Box::new(SteppedProvider::new(name, inner, &probe)));
+    }
+    let _ = start_spec_run(&spec, &profile, assembly).expect("entry creates a Run").finish_checked();
+    let lines = probe.lines();
+    let order = |what: &str| lines.iter().filter_map(|line| line.strip_suffix(what)).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(order(":arm"), ["c", "a", "b"]);
+    assert_eq!(order(":cleanup"), ["b", "a", "c"]);
+}
+
+#[test]
 fn kc_15_t0_is_arm_end_plus_the_lead() {
     let spec = spec_one();
     let mut profile = profile_one();

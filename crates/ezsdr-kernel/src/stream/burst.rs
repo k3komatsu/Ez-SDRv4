@@ -137,7 +137,7 @@ pub struct BurstOpen {
     pub waveform_hash: Option<[u8; 32]>,
     /// What [`LatePolicy::decide`] returned for this burst (SC-27, SC-29a).
     pub late: Option<LateOutcome>,
-    /// What the caller asked for, when [`admit_burst_target`] advanced the target
+    /// What the caller asked for, when `admit_burst_target` advanced the target
     /// onto the sample grid. SC-23a requires **both** times in the record, and the
     /// tracker cannot derive this one from a header any more than it can derive
     /// `waveform_len`, so it travels on the same block (SC-23a, SC-29a).

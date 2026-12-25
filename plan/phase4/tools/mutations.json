@@ -2,7 +2,7 @@
  {
   "id": "D01",
   "name": "KD-1 return at the first error",
-  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "file": "crates/ezsdr-kernel/src/module_api/stepping.rs",
   "old": "                Err(error) => {\n                    *failed = true;\n                    first_error.get_or_insert(error);\n                }",
   "new": "                Err(error) => return Err(error),",
   "crate": "ezsdr-kernel",
@@ -12,7 +12,7 @@
  {
   "id": "D02",
   "name": "KD-1 return at the first error, end to end",
-  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "file": "crates/ezsdr-kernel/src/module_api/stepping.rs",
   "old": "                Err(error) => {\n                    *failed = true;\n                    first_error.get_or_insert(error);\n                }",
   "new": "                Err(error) => return Err(error),",
   "crate": "ezsdr-acceptance",
@@ -22,7 +22,7 @@
  {
   "id": "D03",
   "name": "KD-1 a failed instance is stepped again",
-  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "file": "crates/ezsdr-kernel/src/module_api/stepping.rs",
   "old": "            if *failed {\n                continue;\n            }\n",
   "new": "",
   "crate": "ezsdr-kernel",
@@ -32,7 +32,7 @@
  {
   "id": "D04",
   "name": "KD-1 the last error wins",
-  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "file": "crates/ezsdr-kernel/src/module_api/stepping.rs",
   "old": "                    first_error.get_or_insert(error);",
   "new": "                    first_error = Some(error);",
   "crate": "ezsdr-kernel",
@@ -193,7 +193,7 @@
  {
   "id": "D21",
   "name": "KD-1 the cap's STEP_LIVELOCK beats a failure",
-  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "file": "crates/ezsdr-kernel/src/module_api/stepping.rs",
   "old": "    if let Some(error) = first_error {\n        return Err(error);\n    }\n",
   "new": "",
   "crate": "ezsdr-kernel",
@@ -203,7 +203,7 @@
  {
   "id": "D22",
   "name": "KD-1 the cap's STEP_LIVELOCK beats a failure, in the coordinator",
-  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "file": "crates/ezsdr-kernel/src/module_api/stepping.rs",
   "old": "    if let Some(error) = first_error {\n        return Err(error);\n    }\n",
   "new": "",
   "crate": "ezsdr-kernel",

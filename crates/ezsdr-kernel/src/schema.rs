@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 
 /// The document major version every schema is currently generated at (OV-10, OV-12).
-pub const SCHEMA_MAJOR: u32 = 1;
+pub(crate) const SCHEMA_MAJOR: u32 = 1;
 
 /// The pinned generator settings. Changing them is a deliberate change whose schema
 /// diff is reviewed and whose `schema_freeze` failure is the gate (OV-11).

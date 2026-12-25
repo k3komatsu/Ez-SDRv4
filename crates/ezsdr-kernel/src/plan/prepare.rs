@@ -7,9 +7,30 @@ use crate::binding::{AdmissionResult, BindingProfile, CheckStage, Violation, isl
 use crate::module_api::ModuleError;
 use crate::spec::{CapabilityValue, Constraint, ExperimentSpec, Ident, Key, Namespace, Scalar, Value};
 
-use super::{CompileInputs, PrepareError, PrepareReport};
+use super::{CompileInputs, PrepareReport};
 
-pub(super) fn check_effective_narrows(declared: &CapabilityValue, effective: &CapabilityValue) -> Result<(), ModuleError> {
+/// Why `prepare` failed (SB-30, SB-42).
+#[derive(Clone, PartialEq, Debug)]
+pub enum PrepareError {
+    /// A fragment failed, which fails the whole transaction (SB-42).
+    Fragment {
+        /// Which fragment (SB-42).
+        fragment: Ident,
+        /// What the Module said (MA-9).
+        error: ModuleError,
+    },
+    /// A registered admission check refused the **applied** configuration. Not
+    /// redundant with `validate`: a coercion can move an applied value outside a
+    /// limit that the requested value respected (SB-30).
+    Violations(Vec<crate::binding::Violation>),
+}
+
+/// `effective` may narrow a declared capability and **must not** widen one; the
+/// coordinator then re-runs constraint matching over `effective`, which is also
+/// Vision §52's re-check of applied values.
+///
+/// Rule: MA-12, SB-30.
+pub fn check_effective_narrows(declared: &CapabilityValue, effective: &CapabilityValue) -> Result<(), ModuleError> {
     let within = |value: &Scalar| satisfies(&Constraint::Eq { value: value.clone() }, declared).unwrap_or(false);
     let narrows = match effective {
         CapabilityValue::One { value } => within(value),
@@ -34,7 +55,20 @@ fn preview_for<'a>(admission: &'a AdmissionResult, resource: &Ident, key: &Key) 
     admission.coercions_preview.iter().find(|p| p.resource == *resource && p.coercion.key == *key).map(|p| &p.coercion)
 }
 
-pub(super) fn collect_prepare(
+/// `prepare(plan, ctx)` calls each fragment in plan order and collects one
+/// `PrepareReport` per fragment, paired with the fragment it invoked; this returns them
+/// keyed by that fragment, and builds no merged configuration from them. It runs every
+/// registered admission check against the per-fragment configuration
+/// `{ fragment: report.effective }` — SB-30's second point, which exists
+/// because a coercion can move an applied value outside a limit the requested value
+/// respected. Any fragment's failure fails the whole transaction, and the Run moves
+/// to cleanup.
+///
+/// The checks are run here rather than by the caller so that SB-30's second point
+/// cannot be forgotten.
+///
+/// Rule: SB-30, SB-41, SB-42 (spec 20, KH-1).
+pub fn collect_prepare(
     reports: Vec<(Ident, Result<PrepareReport, ModuleError>)>,
     spec: &ExperimentSpec,
     profile: &BindingProfile,

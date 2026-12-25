@@ -22,6 +22,8 @@
 //! | `UC-n` | `plan/phase2/06-kernel-coordinator.md` §10 — update classes |
 
 #![forbid(unsafe_code)]
+// A shipped signature may not name an item only the `testing` feature re-exports (OV-23).
+#![cfg_attr(not(feature = "testing"), warn(unnameable_types))]
 #![warn(missing_docs)]
 
 /// BindingProfile, the generic matcher and the admission-check hook (SB-6…SB-36).

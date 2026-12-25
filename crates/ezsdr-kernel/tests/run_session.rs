@@ -1288,14 +1288,13 @@ fn rs_38_manifest_carries_its_mandatory_version() {
     m.seal().expect("seals");
     let doc = serde_json::to_value(&m).expect("serialises");
     assert_eq!(doc["version"], serde_json::json!(1), "the version is in the hashed body");
-    assert_eq!(ezsdr_kernel::spec::check_version(&doc), Ok(1));
+    assert!(Manifest::from_json(&doc).is_ok());
 
     // SB-47: a stored Manifest from a future major is refused by name, never
     // reinterpreted under version 1's defaults. The field arrived without this path,
     // so `from_value` accepted `version: 99` and SB-47 had nothing to act on.
     let mut future = doc.clone();
     future["version"] = serde_json::json!(2);
-    assert!(matches!(ezsdr_kernel::spec::check_version(&future), Err(ezsdr_kernel::spec::SpecError::UnsupportedVersion { found: 2, .. })));
     assert!(matches!(Manifest::from_json(&future), Err(ezsdr_kernel::spec::SpecError::UnsupportedVersion { found: 2, .. })));
     // And the reader exists, so a version-1 Manifest round-trips through it.
     let back = Manifest::from_json(&doc).expect("a v1 Manifest reads");
