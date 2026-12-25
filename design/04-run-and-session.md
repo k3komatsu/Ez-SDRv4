@@ -540,4 +540,4 @@ Subsampling and any export of counters (Sink Modules). Authentication beyond the
 | 2026-12-20 | RS-19, RS-30 | plan 37 stage K2: the Test lines name the tests of a stream whose Provider replaced its clock (a restart or after a loss); no change of behaviour | [plan 37](../plan/maintenance/37-untimed-devices.md) |
 | 2026-12-24 | §4 types, RS-19, RS-49a | a Session's `SetParameter` may name a time; a scheduled update takes effect as its key's update class says | timed retune, K-0 ([38-timed-retune.md](../plan/maintenance/38-timed-retune.md), owner 2026-12-24) |
 | 2026-12-24 | RS-38 (envelope) | `schedule`: what admission coerced in the schedule, absent when nothing | #166, owner 2026-12-24 |
-| 2026-12-25 | §4 types, RS-44, RS-44a | an `ArtifactRef`'s `hash` may be absent, except an input's; every producer still computes it | evidence generation is the user's choice (owner 2026-12-08); owner 2026-12-25 |
+| 2026-12-25 | §4 types, RS-44, RS-44a, RS-45 | an `ArtifactRef`'s `hash` may be absent, except an input's; every producer still computes it | evidence generation is the user's choice (owner 2026-12-08); owner 2026-12-25 |
