@@ -68,7 +68,7 @@ pub(super) fn rig_at(origin: i64, waves: Vec<Vec<Iq>>) -> SwitchRig {
     let mut refs = Vec::new();
     for (i, samples) in waves.iter().enumerate() {
         let (wave, bytes) = waveform_input(&format!("e1_{i}"), samples);
-        inputs.insert(wave.hash.clone(), Arc::<[u8]>::from(bytes));
+        inputs.insert(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes));
         refs.push(wave);
     }
     let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);

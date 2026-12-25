@@ -28,8 +28,10 @@ pub struct ArtifactRef {
     pub kind: Namespace,
     /// Where it lives (RS-44).
     pub uri: String,
-    /// The hash of its bytes (RS-45).
-    pub hash: ContentHash,
+    /// The hash of its bytes (RS-45); absent when its producer computed none (RS-44). An input
+    /// always has one: its bytes are found by it (RS-44a, KC-9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<ContentHash>,
     /// How big it is (RS-44).
     pub size_bytes: u64,
     /// True when it was still open at cleanup, or the Run aborted (RS-26, RS-44).
@@ -427,7 +429,7 @@ pub fn mark_open_artifacts(open: &mut [ArtifactRef], kind: EventKind, time: Time
 ///
 /// Rule: RS-44a, RS-45.
 pub fn ingest_input(id: Ident, kind: Namespace, uri: impl Into<String>, bytes: &[u8]) -> ArtifactRef {
-    ArtifactRef { id, kind, uri: uri.into(), hash: ContentHash::of_bytes(bytes), size_bytes: bytes.len() as u64, partial: false, marks: Vec::new(), continuity: Vec::new() }
+    ArtifactRef { id, kind, uri: uri.into(), hash: Some(ContentHash::of_bytes(bytes)), size_bytes: bytes.len() as u64, partial: false, marks: Vec::new(), continuity: Vec::new() }
 }
 
 impl Manifest {

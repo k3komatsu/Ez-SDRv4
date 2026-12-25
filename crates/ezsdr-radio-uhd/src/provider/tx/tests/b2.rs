@@ -198,7 +198,7 @@ fn held_copy(rig: &SwitchRig, k: i64) -> Arc<Vec<Vec<Iq>>> {
 
 /// An independent `Weak` to the decoded copy the share holds for input `wave`.
 fn weak_of(rig: &SwitchRig, wave: usize) -> Weak<Vec<Vec<Iq>>> {
-    rig.control.copy_of(&rig.waves[wave].hash, 0).expect("the input was decoded")
+    rig.control.copy_of(rig.waves[wave].hash.as_ref().unwrap(), 0).expect("the input was decoded")
 }
 
 fn alive<T>(weak: &Weak<T>) -> bool {
@@ -250,7 +250,7 @@ fn ur_21_the_same_input_on_two_streams_with_different_channel_counts_is_two_copi
     let frames: Vec<[f32; 2]> = (0..8).map(|i| [0.1 * (i + 1) as f32, -0.1 * (i + 1) as f32]).collect();
     let (wave, bytes) = waveform_input_cf32("two_streams", &frames);
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-    let (core, _, _) = crate::provider::test_support::rig_on_description(device, Vec::new(), BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]), two_tx_description());
+    let (core, _, _) = crate::provider::test_support::rig_on_description(device, Vec::new(), BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes))]), two_tx_description());
     let (clock0, clock1) = (core.register_in(Dir::Tx, 0, 200, 0).unwrap(), core.register_in(Dir::Tx, 1, 200, 0).unwrap());
     let mut start = crate::provider::control::Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; 2] };
     start.tx[0] = Some((clock0, Channels::first(1)));
@@ -290,7 +290,7 @@ fn ur_21_a_cached_input_still_has_its_size_bytes_checked_and_a_non_finite_one_is
     }
     let reasons: Vec<String> = rejected(&rig.events).iter().map(|e| e.payload["reason"].as_str().unwrap().to_owned()).collect();
     assert_eq!(reasons, ["RM-13: a waveform sample is not finite"; 2], "refused each time");
-    assert!(rig.control.copy_of(&rig.waves[1].hash, 0).is_none() && rig.control.decodes() == 1, "and never cached");
+    assert!(rig.control.copy_of(rig.waves[1].hash.as_ref().unwrap(), 0).is_none() && rig.control.decodes() == 1, "and never cached");
 }
 
 #[test]

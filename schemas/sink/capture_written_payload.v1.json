@@ -38,8 +38,15 @@
           "type": "array"
         },
         "hash": {
-          "$ref": "#/$defs/ContentHash",
-          "description": "The hash of its bytes (RS-45)."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The hash of its bytes (RS-45); absent when its producer computed none (RS-44). An input\nalways has one: its bytes are found by it (RS-44a, KC-9)."
         },
         "id": {
           "$ref": "#/$defs/Ident",
@@ -76,7 +83,6 @@
         "id",
         "kind",
         "uri",
-        "hash",
         "size_bytes",
         "partial"
       ],

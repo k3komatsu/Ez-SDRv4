@@ -107,7 +107,7 @@ fn waveform(samples: usize, channels: usize) -> ArtifactRef {
         id: Ident::parse("waveform").unwrap(),
         kind: Namespace::parse("ezsdr.input").unwrap(),
         uri: format!("mem:{hash}"),
-        hash,
+        hash: Some(hash),
         size_bytes: bytes.len() as u64,
         partial: false,
         marks: Vec::new(),
@@ -127,7 +127,7 @@ fn waveform_values(samples: &[(f32, f32)]) -> (ArtifactRef, Arc<[u8]>) {
             id: Ident::parse("waveform").unwrap(),
             kind: Namespace::parse("ezsdr.input").unwrap(),
             uri: format!("mem:{hash}"),
-            hash,
+            hash: Some(hash),
             size_bytes: bytes.len() as u64,
             partial: false,
             marks: Vec::new(),
@@ -834,7 +834,7 @@ fn mr_31_a_layout_instance_joins_simulation_channel() {
     let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 100]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(0).unwrap();
     assert_eq!(harness.mock.instance().fidelity.rf, ezsdr_kernel::module_api::RfFidelity::ImpairmentModel);
@@ -871,7 +871,7 @@ fn mr_31_a_coupling_names_logical_channels_across_devices() {
             env: &env,
             ports: &["rx0", "rx1"],
         },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(T0).unwrap();
     harness.step(T0 + 2_100_001).unwrap();
@@ -1223,7 +1223,7 @@ fn mr_32_a_layout_transmit_path_delay_silences_samples_before_the_antenna() {
     let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 100]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:ubx:0"]), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     assert_eq!(harness.mock.instance().tree.capabilities[&key("radio.tx.c0.path_delay_samples")], ezsdr_kernel::spec::CapabilityValue::One { value: Scalar::from(45) });
     harness.arm_start(T0).unwrap();
@@ -1288,7 +1288,7 @@ fn mr_33_layout_gain_and_frequency_timelines_are_per_logical_channel() {
     let (waveform, bytes) = waveform_values(&vec![(0.5, 0.0); 100]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(2), tx: count(2), selector: &[], constraints: &constraints, env: &env, ports: &["rx0", "rx1"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(0).unwrap();
     let (tx0, tx1) = (harness.clocks_of("mock/tx/s0")[0].domain, harness.clocks_of("mock/tx/s1")[0].domain);
@@ -1315,7 +1315,7 @@ fn mr_34_ideal_layout_channels_are_deterministic_and_reproduce_with_the_seed() {
     let build = || {
         built_with_inputs(
             Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-            BTreeMap::from([(waveform.hash.clone(), bytes.clone())]),
+            BTreeMap::from([(waveform.hash.clone().unwrap(), bytes.clone())]),
         )
     };
     let run = |mut harness: Harness| {
@@ -1378,7 +1378,7 @@ fn mr_34_a_layout_deterministic_channel_keeps_its_phase_and_coherence_through_en
     let (waveform, bytes) = waveform_values(&vec![(QUARTER, 0.0); 100_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(0).unwrap();
     let tx = harness.clocks_of("mock/tx/s0")[0].domain;
@@ -1417,7 +1417,7 @@ fn mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune() {
     let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(T0).unwrap();
     let tx = harness.clocks_of("mock/tx/s0")[0].domain;
@@ -1457,7 +1457,7 @@ fn mr_25_a_stream_stop_leaves_another_transmit_stream_radiating() {
     let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 10_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(2), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(0).unwrap();
     let s1 = harness.clocks_of("mock/tx/s1")[0].domain;
@@ -1502,7 +1502,7 @@ fn mr_34_a_restart_redraws_each_random_channel_in_channel_order() {
     let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:cbx:0", "0:B:cbx:0"]), tx: elements(&["0:A:cbx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(T0).unwrap();
     let tx = harness.clocks_of("mock/tx/s0")[0].domain;
@@ -1540,7 +1540,7 @@ fn mr_34_two_streams_restarted_at_one_origin_draw_in_stream_order() {
     let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:cbx:0", "0:B:cbx:0"]), tx: elements(&["0:A:cbx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0", "rx1"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(T0).unwrap();
     let tx = harness.clocks_of("mock/tx/s0")[0].domain;
@@ -1597,7 +1597,7 @@ fn mr_18_a_value_set_on_a_stopped_receive_stream_is_heard_by_its_next_segment_on
     let (waveform, bytes) = waveform_values(&vec![(HALF, QUARTER); 1_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(2), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(0).unwrap();
     let tx = harness.clocks_of("mock/tx/s0")[0].domain;
@@ -1635,7 +1635,7 @@ fn mr_18_a_refused_value_is_not_heard_by_the_next_segment() {
     let (waveform, bytes) = waveform_values(&vec![(HALF, QUARTER); 1_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(0).unwrap();
     let tx = harness.clocks_of("mock/tx/s0")[0].domain;
@@ -1673,7 +1673,7 @@ fn mr_34_a_start_draws_one_phase_per_random_channel_whatever_the_values_and_a_ca
     let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 400_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:cbx:0", "0:B:cbx:0"]), tx: elements(&["0:A:cbx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(T0).unwrap();
     let tx = harness.clocks_of("mock/tx/s0")[0].domain;
@@ -1999,7 +1999,7 @@ fn n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment() {
     let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
     let mut harness = built_with_inputs(
         Layout { profile: "x3xx", id: "mock", rx: two(), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0_sc16"] },
-        BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]),
     );
     harness.arm_start(T0).unwrap();
     let tx = harness.clocks_of("mock/tx/s0")[0].domain;

@@ -119,8 +119,9 @@ fn rs_44c_a_two_channel_generated_waveform_records_its_samples_per_channel_and_i
     assert_eq!(bytes.len(), 64);
     assert_eq!((manifest.generated_waveforms.admitted, manifest.generated_waveforms.kept.len(), manifest.generated_waveforms.not_kept), (1, 1, 0), "{:?}", manifest.termination.cleanup_failures);
     let file = &manifest.generated_waveforms.kept[0];
+    assert_eq!(file.hash, Some(ContentHash::of_bytes(&bytes)));
     let records = bursts(&manifest);
-    let record = records.iter().find(|record| record.waveform_hash.as_ref() == Some(&file.hash)).unwrap_or_else(|| panic!("no burst of the kept waveform: {records:?}"));
+    let record = records.iter().find(|record| record.waveform_hash == file.hash).unwrap_or_else(|| panic!("no burst of the kept waveform: {records:?}"));
     assert_eq!((file.size_bytes, record.waveform_len, record.samples), (64, Some(4), 4), "samples per channel, on a two-channel stream");
     assert_eq!(file.size_bytes / (8 * u64::from(record.waveform_len.unwrap())), 2, "EA-13b: the channel count");
     assert_eq!(keeper.files.lock().unwrap().as_slice(), [(ContentHash::of_bytes(&bytes), bytes)]);
@@ -213,7 +214,7 @@ fn rs_44d_ten_thousand_distinct_waveforms_keep_the_first_4096() {
     assert_eq!((section.admitted, section.kept.len(), section.not_kept), (10_000, 4096, 10_000 - 4096), "the count cap keeps a prefix");
     for (i, file) in section.kept.iter().enumerate() {
         let expected = generator::waveform_bytes("seq", 4, 1, i as u64 + 1, false);
-        assert_eq!(file.hash, ContentHash::of_bytes(&expected), "file {i}: the first waveforms, in order");
+        assert_eq!(file.hash, Some(ContentHash::of_bytes(&expected)), "file {i}: the first waveforms, in order");
         assert_eq!(file.id.to_string(), format!("generated_{i}"));
     }
     assert_eq!(keeper.files.lock().unwrap().len(), 4096, "nothing past the cap was offered");
@@ -237,7 +238,7 @@ fn rs_44d_a_waveform_the_provider_refuses_is_still_kept_with_its_original_bytes(
     let (manifest, _) = run_keeping(&c, T0 + 60_000_000, &keeper, None);
     let original = generator::waveform_bytes("nan", 8, 1, 1, true);
     assert_eq!((manifest.generated_waveforms.admitted, manifest.generated_waveforms.kept.len(), manifest.generated_waveforms.not_kept), (1, 1, 0));
-    assert_eq!(manifest.generated_waveforms.kept[0].hash, ContentHash::of_bytes(&original));
+    assert_eq!(manifest.generated_waveforms.kept[0].hash, Some(ContentHash::of_bytes(&original)));
     assert_eq!(keeper.files.lock().unwrap().as_slice(), [(ContentHash::of_bytes(&original), original)]);
     let rejected = section(&manifest, "dev_b", "ezsdr.radio.mock.rejected");
     assert!(rejected.as_array().unwrap().iter().any(|row| row["reason"] == "RM-13: a waveform sample is not finite"), "{rejected}");

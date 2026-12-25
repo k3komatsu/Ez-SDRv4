@@ -52,7 +52,7 @@ fn waveform(samples: usize) -> ArtifactRef {
         id: Ident::parse("waveform").unwrap(),
         kind: Namespace::parse("ezsdr.input").unwrap(),
         uri: format!("mem:{hash}"),
-        hash,
+        hash: Some(hash),
         size_bytes: bytes.len() as u64,
         partial: false,
         marks: Vec::new(),
@@ -1195,12 +1195,12 @@ fn rm_13_waveform_bytes_are_refused_at_receipt_outside_channel_mode() {
     let domain = tx_domain(&harness);
     let stored = |bytes: Vec<u8>| {
         let mut reference = waveform(2);
-        reference.hash = ContentHash::of_bytes(&bytes);
-        ZEROS.lock().unwrap().insert(reference.hash.clone(), bytes.into());
+        reference.hash = Some(ContentHash::of_bytes(&bytes));
+        ZEROS.lock().unwrap().insert(reference.hash.clone().unwrap(), bytes.into());
         reference
     };
     let mut absent = waveform(2);
-    absent.hash = ContentHash::of_bytes(b"never stored");
+    absent.hash = Some(ContentHash::of_bytes(b"never stored"));
     let mut short = stored(vec![0; 8]);
     short.size_bytes = 16;
     let mut nan = f32::NAN.to_le_bytes().to_vec();
@@ -1287,7 +1287,7 @@ fn mr_32_a_burst_records_its_waveform_length_and_hash() {
     let records = bursts(&harness);
     assert_eq!(records.len(), 3, "{records:?}");
     assert_eq!(records.iter().map(|r| (r.samples, r.waveform_len)).collect::<Vec<_>>(), [(100, Some(100)), (100, Some(100)), (100, Some(100))], "samples per channel");
-    assert_eq!(records[0].waveform_hash, Some(input_hash), "an input's hash, in every mode (Q4)");
+    assert_eq!(records[0].waveform_hash, input_hash, "an input's hash, in every mode (Q4)");
     assert_eq!(records[1].waveform_hash, Some(ContentHash::of_bytes(&bytes)), "the hash the Kernel wrote");
     assert_eq!(records[2].waveform_hash, None, "count: the Kernel wrote none");
 }
@@ -1308,7 +1308,7 @@ fn rm_13_the_metadata_refusal_comes_before_the_waveform_bytes() {
     let domain = tx_domain(&harness);
     let mut action = tx_action(domain, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { waveform, metadata, .. } = &mut action {
-        input_mut(waveform).hash = ContentHash::of_bytes(b"never stored");
+        input_mut(waveform).hash = Some(ContentHash::of_bytes(b"never stored"));
         metadata.insert(key("test.tag"), Value::from(true));
     }
     harness.actions.push(action);

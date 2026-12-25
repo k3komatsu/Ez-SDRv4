@@ -166,7 +166,7 @@ impl World {
     fn waveform(&self, samples: &[(f32, f32)]) -> ArtifactRef {
         let bytes: Vec<u8> = samples.iter().flat_map(|(re, im)| re.to_le_bytes().into_iter().chain(im.to_le_bytes())).collect();
         let reference = ezsdr_kernel::manifest::ingest_input(Ident::parse("waveform").unwrap(), Namespace::parse("ezsdr.input").unwrap(), "mem:test", &bytes);
-        self.inputs.lock().unwrap().insert(reference.hash.clone(), bytes.into());
+        self.inputs.lock().unwrap().insert(reference.hash.clone().unwrap(), bytes.into());
         reference
     }
 }

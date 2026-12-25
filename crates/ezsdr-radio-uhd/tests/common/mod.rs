@@ -1104,7 +1104,7 @@ pub fn rehearse_txrx_and_repeat(device: Arc<dyn Device>, exact: bool) -> (Manife
     let dir = TempDir::new();
     let mut burst = with_burst(with_tx(receive_spec(1, 1e6, bench_hz(&*device), None), 1e6), &waveform, false, "drop_and_flag", 10_000);
     capture(&mut burst, 10_000, 5_000);
-    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes.clone())]);
+    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes.clone())]);
     let heard = captured(spec_run(&burst, &bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false), device.clone(), inputs.clone()));
     require_stream_timing(&heard, "B6 single-burst loopback", true);
     // The finite burst's own acknowledgement (a Run that drops every report has no fault), and a capture of codes' values (#74 S3c).

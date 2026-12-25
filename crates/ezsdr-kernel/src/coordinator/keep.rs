@@ -352,7 +352,7 @@ impl KeepAnswers for KeepRecord {
         };
         let id = Ident::parse(&format!("generated_{}", entry.n)).expect("generated_<n> is an identifier");
         let kind = Namespace::parse("ezsdr.generated").expect("a valid namespace");
-        entry.file = Some(ArtifactRef { id, kind, uri, hash: hash.clone(), size_bytes: entry.size, partial: false, marks: Vec::new(), continuity: Vec::new() });
+        entry.file = Some(ArtifactRef { id, kind, uri, hash: Some(hash.clone()), size_bytes: entry.size, partial: false, marks: Vec::new(), continuity: Vec::new() });
         self.answered(&mut state, hash);
         true
     }

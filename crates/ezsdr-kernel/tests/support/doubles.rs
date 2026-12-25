@@ -969,7 +969,7 @@ impl TestSink {
                 id: id("capture0"),
                 kind: ns("test.capture"),
                 uri: "memory://capture0".to_owned(),
-                hash: some_hash("capture0"),
+                hash: Some(some_hash("capture0")),
                 size_bytes: 0,
                 partial: false,
                 marks: Vec::new(),

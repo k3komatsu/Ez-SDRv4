@@ -820,7 +820,7 @@ fn vh_8_a_channel_less_stream_is_the_same_on_both() {
         id: Ident::parse("waveform").unwrap(),
         kind: ezsdr_kernel::spec::Namespace::parse("vh8").unwrap(),
         uri: "vh8://s1".to_owned(),
-        hash: ContentHash::of(b"vh8-s1").unwrap(),
+        hash: Some(ContentHash::of(b"vh8-s1").unwrap()),
         size_bytes: 16,
         partial: false,
         marks: Vec::new(),
@@ -1978,7 +1978,7 @@ fn waveform_of(samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::ArtifactRef, BT
         id: Ident::parse("waveform").unwrap(),
         kind: Namespace::parse("ezsdr.input").unwrap(),
         uri: format!("mem:{hash}"),
-        hash: hash.clone(),
+        hash: Some(hash.clone()),
         size_bytes: bytes.len() as u64,
         partial: false,
         marks: Vec::new(),
@@ -4772,7 +4772,7 @@ fn rp_s6_parity_a_switch_is_refused_and_the_playing_repeat_is_unchanged() {
     assert_eq!((tx_rejected_rows(&ended.mock, "ezsdr.radio.mock.rejected").len(), tx_rejected_rows(&ended.uhd, "ezsdr.radio.uhd.rejected").len()), (1, 1));
     let (m, u) = (burst_records(&ended.mock, "ezsdr.radio.mock.bursts"), burst_records(&ended.uhd, "ezsdr.radio.uhd.bursts"));
     assert_eq!((m.len(), u.len()), (1, 1), "the first repeat plays on as one burst: {m:?} {u:?}");
-    let first_hash = Some(first.hash.clone());
+    let first_hash = first.hash.clone();
     for (case, r, at) in [("Mock", &m[0], booked.0), ("UHD", &u[0], booked.1)] {
         assert_eq!(r.waveform_hash, first_hash, "{case}: the first repeat's waveform, not the switch's");
         assert_eq!(r.target, at, "{case}: still starts at the first repeat's `at`, to the sample");

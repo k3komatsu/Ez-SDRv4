@@ -116,7 +116,7 @@ pub fn level_cell(device: Arc<dyn Device>) -> LevelRow {
         "action": { "kind": "update_parameter", "target": serde_json::to_value(output("rec")).unwrap(), "key": "sink.capture_samples", "value": 5_000 }
     }));
     let dir = TempDir::new();
-    let manifest = captured(spec_run(&spec, &bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false), device, BTreeMap::from([(waveform.hash.clone(), bytes)])));
+    let manifest = captured(spec_run(&spec, &bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false), device, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)])));
     require_stream_timing(&manifest, "N74 level cell", true);
     let artifact = capture_of(&manifest, "rec");
     let map = &artifact.continuity[0];

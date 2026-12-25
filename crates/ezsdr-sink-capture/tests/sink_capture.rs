@@ -483,7 +483,7 @@ fn artifact_samples(artifact: &ArtifactRef) -> Vec<f32> {
     let path = artifact.uri.strip_prefix("file://").expect("file URI");
     let bytes = fs::read(path).expect("capture file");
     assert_eq!(bytes.len() as u64, artifact.size_bytes);
-    assert_eq!(ContentHash::of_bytes(&bytes), artifact.hash);
+    assert_eq!(Some(ContentHash::of_bytes(&bytes)), artifact.hash);
     bytes.chunks_exact(8).map(|sample| f32::from_le_bytes(sample[..4].try_into().expect("real sample"))).collect()
 }
 
@@ -502,7 +502,7 @@ fn tx_burst() -> Action {
             id: ident("wave"),
             kind: Namespace::parse("test.waveform").expect("waveform kind"),
             uri: "memory://waveform".to_owned(),
-            hash: ContentHash::of_bytes(&[]),
+            hash: Some(ContentHash::of_bytes(&[])),
             size_bytes: 0,
             partial: false,
             marks: Vec::new(),
@@ -607,9 +607,9 @@ fn hd_10_the_hash_is_over_every_written_byte_once_in_order() {
     assert!(!artifacts[0].partial);
     let expected = ramp_bytes(0, 3_000);
     assert_eq!(artifacts[0].size_bytes, expected.len() as u64);
-    assert_eq!(artifacts[0].hash, ContentHash::of_bytes(&expected), "no block hashed twice or skipped, and the cut block hashed only as far as it was written");
+    assert_eq!(artifacts[0].hash, Some(ContentHash::of_bytes(&expected)), "no block hashed twice or skipped, and the cut block hashed only as far as it was written");
     let path = artifacts[0].uri.strip_prefix("file://").expect("file URI");
-    assert_eq!(artifacts[0].hash, ContentHash::of_bytes(&fs::read(path).unwrap()));
+    assert_eq!(artifacts[0].hash, Some(ContentHash::of_bytes(&fs::read(path).unwrap())));
 
     let mut partial = Rig::new("hash-partial", sample_count(5_000));
     for (first, len) in [(0, 1_500_u32), (1_500, 2_500)] {
@@ -618,7 +618,7 @@ fn hd_10_the_hash_is_over_every_written_byte_once_in_order() {
     }
     let artifacts = partial.stop(StopMode::Abort);
     assert!(artifacts[0].partial);
-    assert_eq!(artifacts[0].hash, ContentHash::of_bytes(&ramp_bytes(0, 4_000)));
+    assert_eq!(artifacts[0].hash, Some(ContentHash::of_bytes(&ramp_bytes(0, 4_000))));
     assert_eq!(artifacts[0].size_bytes, 4_000 * 8);
 }
 
@@ -1879,7 +1879,7 @@ fn hd_10_a_colliding_request_preserves_the_completed_recording() {
     rig.push_ramp(2, 3);
     assert!(rig.step().unwrap_err().message.contains("cannot create"));
     assert_eq!(fs::read(path).unwrap(), data);
-    assert_eq!(ContentHash::of_bytes(&data), original.hash);
+    assert_eq!(Some(ContentHash::of_bytes(&data)), original.hash);
     assert_eq!(fs::read(meta_path).unwrap(), meta);
     assert!(rig.stop(StopMode::Abort).is_empty());
 }
@@ -2028,7 +2028,7 @@ fn hd_10_requests_in_memory_and_to_files_share_one_queue() {
         let artifact = &written[index].artifact;
         let bytes = held_bytes(&store, &rig.mem(index as u64 + 1));
         assert_eq!(bytes, ramp_bytes(from as usize, to as usize));
-        assert_eq!(artifact.hash, ContentHash::of_bytes(&bytes), "the hash is of the bytes the store holds");
+        assert_eq!(artifact.hash, Some(ContentHash::of_bytes(&bytes)), "the hash is of the bytes the store holds");
         assert_eq!(artifact.size_bytes, bytes.len() as u64);
     }
 }
@@ -2185,7 +2185,7 @@ fn hd_10_captures_in_progress_over_the_cap_drop_the_one_that_crosses() {
     let (a_written, _) = a.announced();
     let (b_written, _) = b.announced();
     assert_eq!(held_bytes(&store, &a.mem(1)), ramp_bytes(a0 as usize, (a0 + chunks(8)) as usize));
-    assert_eq!(a_written[0].artifact.hash, ContentHash::of_bytes(&ramp_bytes(a0 as usize, (a0 + chunks(8)) as usize)));
+    assert_eq!(a_written[0].artifact.hash, Some(ContentHash::of_bytes(&ramp_bytes(a0 as usize, (a0 + chunks(8)) as usize))));
     let reference = CaptureStore::new(BIG);
     let mut big = Rig::with_store("crossing-b", "b", &reference);
     big.env.actions.push(request_in_memory(Value::from(chunks(8)), None));
@@ -2316,7 +2316,7 @@ fn hd_13_stop_finishes_an_in_memory_capture_as_partial() {
         assert_eq!(artifacts.len(), 1);
         assert!(artifacts[0].partial);
         assert_eq!(artifacts[0].uri, "mem:rec/capture_1");
-        assert_eq!(artifacts[0].hash, ContentHash::of_bytes(&ramp_bytes(0, 300)));
+        assert_eq!(artifacts[0].hash, Some(ContentHash::of_bytes(&ramp_bytes(0, 300))));
         assert_eq!(store.stats().in_progress, 0, "stop moved the bytes out of progress");
         assert_eq!(held_bytes(&store, &rig.mem(1)), ramp_bytes(0, 300));
         rig.sink.cleanup();
@@ -2443,7 +2443,7 @@ fn hd_10_a_channel_count_or_width_change_mid_capture_grows_the_held_bytes() {
     let bytes = held_bytes(&store, &rig.mem(1));
     assert_eq!(bytes, expected);
     assert_eq!(bytes.len(), 4 * 8 + 6 * 16);
-    assert_eq!((written[0].artifact.size_bytes, written[0].artifact.hash.clone()), (expected.len() as u64, ContentHash::of_bytes(&expected)));
+    assert_eq!((written[0].artifact.size_bytes, written[0].artifact.hash.clone()), (expected.len() as u64, Some(ContentHash::of_bytes(&expected))));
     assert_eq!(written[0].artifact.continuity.len(), 2, "one continuity map per channel count");
 
     // (2) A capture on sc16 only: four bytes a sample in the estimate and in the interleave. Cap one chunk, n x 1 x 4 = one chunk.
@@ -2478,7 +2478,7 @@ fn hd_10_a_channel_count_or_width_change_mid_capture_grows_the_held_bytes() {
     let (written, _) = rig.announced();
     assert_eq!(written[0].artifact.size_bytes, CHUNK_BYTES as u64 + 2 * CHUNK_BYTES as u64, "the record counts every byte");
     let all = [cf32_channel_bytes(0, 0, CHUNK_SAMPLES as usize, 1), cf32_channel_bytes(CHUNK_SAMPLES, 0, CHUNK_SAMPLES as usize, 2)].concat();
-    assert_eq!(written[0].artifact.hash, ContentHash::of_bytes(&all), "the hash covers the bytes the store dropped too");
+    assert_eq!(written[0].artifact.hash, Some(ContentHash::of_bytes(&all)), "the hash covers the bytes the store dropped too");
     assert_eq!(written[0].artifact.continuity.len(), 2, "and so does the continuity");
 }
 

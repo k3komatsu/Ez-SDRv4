@@ -25,7 +25,7 @@ fn manifest_of(name: &str, profile_name: &str, seed: u64, side: &str, chain: Vec
     });
     let temp = rig::TempDir::new(name);
     let profile = rig::spec_profile(profile_name, json!({ "id": "mock" }), &temp.0, environment);
-    let run = spec_run_with_stages(&spec, &profile, BTreeMap::from([(waveform.hash, bytes)]), stages);
+    let run = spec_run_with_stages(&spec, &profile, BTreeMap::from([(waveform.hash.unwrap(), bytes)]), stages);
     let clock = root(&run);
     (finish_at(run, clock, T0 + 20_000_000), temp)
 }
@@ -204,7 +204,7 @@ fn front_end_run_ended(name: &str, fail_at: usize, panic_at: usize, end: i64, mi
     });
     let temp = rig::TempDir::new(name);
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, environment);
-    let run = spec_run_with_stages(&spec, &profile, BTreeMap::from([(waveform.hash, bytes)]), front_ends());
+    let run = spec_run_with_stages(&spec, &profile, BTreeMap::from([(waveform.hash.unwrap(), bytes)]), front_ends());
     let clock = root(&run);
     let manifest = if mid_block { support::end_session(run, clock, T0 + end) } else { finish_at(run, clock, T0 + end) };
     (manifest, temp)
@@ -348,7 +348,7 @@ fn two_readers(x: &str, readers: [&str; 2], ids: [&str; 2], lost: Option<&str>, 
         "test.fe2",
         Make::FrontEnd(|params: &Value, _: &FrontEndContext| Ok(Box::new(FailsFirst { radio: params["radio"].as_str().unwrap().to_owned(), how: params["how"].as_str().unwrap().to_owned() }))),
     )];
-    let run = spec_run_with_stages(&spec, &profile, BTreeMap::from([(waveform.hash, bytes)]), stages);
+    let run = spec_run_with_stages(&spec, &profile, BTreeMap::from([(waveform.hash.unwrap(), bytes)]), stages);
     let clock = root(&run);
     let manifest = finish_at(run, clock, T0 + 25_000_000);
     (manifest, temp)

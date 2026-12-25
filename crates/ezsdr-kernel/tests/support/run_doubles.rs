@@ -1326,7 +1326,7 @@ impl Sink for RecordingSink {
                     id: id(&artifact_id),
                     kind: ns("test.capture"),
                     uri: format!("memory://{artifact_id}"),
-                    hash: ContentHash::of_bytes(artifact_id.as_bytes()),
+                    hash: Some(ContentHash::of_bytes(artifact_id.as_bytes())),
                     size_bytes: 0,
                     partial: mode == StopMode::Abort,
                     marks: Vec::new(),

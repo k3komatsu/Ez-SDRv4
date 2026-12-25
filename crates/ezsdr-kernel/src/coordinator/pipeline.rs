@@ -421,20 +421,19 @@ impl RunHandle {
             // (Phase 5 Review F, P2-3).
             let refusal = if waveform.partial || !waveform.marks.is_empty() || !waveform.continuity.is_empty() {
                 Some("an input carries no partial flag, marks or continuity; those are a produced artifact's".to_owned())
-            } else if named.iter().any(|(_, other)| other.id == waveform.id && other.hash != waveform.hash) {
+            } else if named.iter().any(|(_, other)| other.id == waveform.id && other.hash.is_some() && waveform.hash.is_some() && other.hash != waveform.hash) {
                 Some(format!("another input is also called {}", waveform.id))
             } else if !(waveform.uri.starts_with("mem:") || waveform.uri.starts_with("file://")) {
                 Some("uri must begin with mem: or file://".to_owned())
-            } else if let Some(bytes) = crate::module_api::InputStore::get(&*self.shared.store, &waveform.hash) {
-                if bytes.len() as u64 != waveform.size_bytes {
-                    Some(format!("size is {}, but the ArtifactRef declares {}", bytes.len(), waveform.size_bytes))
-                } else if crate::hash::ContentHash::of_bytes(&bytes) != waveform.hash {
-                    Some("bytes do not match the ArtifactRef hash".to_owned())
-                } else {
-                    None
+            } else if let Some(hash) = &waveform.hash {
+                match crate::module_api::InputStore::get(&*self.shared.store, hash) {
+                    None => Some(format!("no bytes were supplied for {hash}")),
+                    Some(bytes) if bytes.len() as u64 != waveform.size_bytes => Some(format!("size is {}, but the ArtifactRef declares {}", bytes.len(), waveform.size_bytes)),
+                    Some(bytes) if crate::hash::ContentHash::of_bytes(&bytes) != *hash => Some("bytes do not match the ArtifactRef hash".to_owned()),
+                    Some(_) => None,
                 }
             } else {
-                Some(format!("no bytes were supplied for {}", waveform.hash))
+                Some("it has no hash to find its bytes by".to_owned())
             };
             if let Some(reason) = refusal {
                 self.fail(Stage::Plan, format!("KC-9: {what}: {reason}"));
@@ -447,7 +446,7 @@ impl RunHandle {
         // KC-9: the store keeps only the inputs verified above, so a Module reads no
         // unverified bytes and KC-28 never finds a mis-keyed entry under a waveform's hash.
         let inputs = &self.inputs;
-        lock(&self.shared.store).retain(|hash, _| inputs.iter().any(|input| &input.hash == hash));
+        lock(&self.shared.store).retain(|hash, _| inputs.iter().any(|input| input.hash.as_ref() == Some(hash)));
         true
     }
 
@@ -1041,7 +1040,7 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
 
     let waveform = if let Some(bytes) = waveform {
         let hash = ContentHash::of_bytes(bytes);
-        let reference = if let Some(existing) = run.inputs.iter().find(|input| input.hash == hash) {
+        let reference = if let Some(existing) = run.inputs.iter().find(|input| input.hash.as_ref() == Some(&hash)) {
             existing.clone()
         } else {
             // KC-28 step 2: an ingest takes the first `input_<n>` (n from the held count upward) that neither the sealed Spec's declared inputs nor an earlier ingest uses,

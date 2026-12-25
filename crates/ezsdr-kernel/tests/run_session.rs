@@ -1082,7 +1082,7 @@ fn rs_48_action_set_is_closed_and_schematised() {
 // ---------------------------------------------------------------- the Manifest
 
 fn artifact(name: &str) -> ArtifactRef {
-    ArtifactRef { id: id(name), kind: ns("test.capture"), uri: format!("memory://{name}"), hash: some_hash(name), size_bytes: 0, partial: false, marks: Vec::new(), continuity: Vec::new() }
+    ArtifactRef { id: id(name), kind: ns("test.capture"), uri: format!("memory://{name}"), hash: Some(some_hash(name)), size_bytes: 0, partial: false, marks: Vec::new(), continuity: Vec::new() }
 }
 
 fn termination_fixture(reason: Termination) -> TerminationSection {
@@ -1422,6 +1422,14 @@ fn rs_44_partial_artifact_on_abort() {
     assert!(refs[0].partial, "the ArtifactRef is marked partial");
     let mut orderly = TestSink::new(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("id"));
     assert!(!orderly.stop(StopMode::Orderly).expect("stops")[0].partial);
+}
+
+#[test]
+fn rs_44_an_artifact_may_carry_no_hash() {
+    let unhashed = ArtifactRef { hash: None, ..artifact("a") };
+    let document = serde_json::to_value(&unhashed).unwrap();
+    assert!(document.get("hash").is_none(), "absent, not null: {document}");
+    assert_eq!(serde_json::from_value::<ArtifactRef>(document).unwrap(), unhashed);
 }
 
 #[test]

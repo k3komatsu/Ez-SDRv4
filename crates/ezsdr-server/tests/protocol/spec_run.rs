@@ -634,7 +634,7 @@ fn ea_14_a_run_takes_the_inputs_of_its_body() {
     let (manifest, _) = spec_ran(handled);
     let listed: Vec<_> = manifest.inputs.iter().map(|input| (input.id.as_str().to_owned(), input.size_bytes, input.hash.clone())).collect();
     let (first_hash, second_hash) = (ezsdr_kernel::hash::ContentHash::of_bytes(&first), ezsdr_kernel::hash::ContentHash::of_bytes(&second));
-    assert_eq!(listed, [("a".to_owned(), 800, first_hash), ("b".to_owned(), 1_600, second_hash)]);
+    assert_eq!(listed, [("a".to_owned(), 800, Some(first_hash)), ("b".to_owned(), 1_600, Some(second_hash))]);
 }
 
 #[test]

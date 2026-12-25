@@ -44101,7 +44101,7 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "rm_13_waveform_bytes_are_refused_at_receipt_outside_channel_mode",
-  "old": "WaveformRef::Input { artifact } => inputs.get(&artifact.hash),",
+  "old": "WaveformRef::Input { artifact } => inputs.get(artifact.hash.as_ref()?),",
   "new": "WaveformRef::Input { .. } => carried.map(|waveform| waveform.bytes().clone()),"
  },
  {
@@ -53429,8 +53429,8 @@
   "id": "N55B-70",
   "name": "RM-41: the input share ignores the stream",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "Some((artifact.hash.clone(), k))",
-  "new": "Some((artifact.hash.clone(), 0))",
+  "old": "artifact.hash.clone().map(|hash| (hash, k))",
+  "new": "artifact.hash.clone().map(|hash| (hash, 0))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_the_same_input_on_two_streams_with_different_channel_counts_is_two_copies"
@@ -64271,5 +64271,25 @@
    "crate": "ezsdr-kernel",
    "test_bin": "coordinator",
    "filter": "sb_46_a_scheduled_coercion_is_in_the_manifest"
+  },
+  {
+   "id": "KAH-1",
+   "name": "KC-9: an input without a hash is not refused at plan",
+   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+   "old": "Some(\"it has no hash to find its bytes by\".to_owned())",
+   "new": "None",
+   "crate": "ezsdr-kernel",
+   "test_bin": "coordinator",
+   "filter": "kc_09_an_input_must_be_supplied_and_match_its_hash"
+  },
+  {
+   "id": "KAH-2",
+   "name": "RS-44: an artifact without a hash writes `hash: null`",
+   "file": "crates/ezsdr-kernel/src/manifest.rs",
+   "old": "#[serde(default, skip_serializing_if = \"Option::is_none\")]\n    pub hash: Option<ContentHash>,",
+   "new": "#[serde(default)]\n    pub hash: Option<ContentHash>,",
+   "crate": "ezsdr-kernel",
+   "test_bin": "run_session",
+   "filter": "rs_44_an_artifact_may_carry_no_hash"
   }
 ]

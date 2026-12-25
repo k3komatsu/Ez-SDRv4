@@ -525,7 +525,7 @@ fn kc_09_an_input_must_be_supplied_and_match_its_hash() {
     let run_case = |reference: ezsdr_kernel::manifest::ArtifactRef, stored: Option<Vec<u8>>| {
         let mut assembly = with_provider(rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly, "radio", "radio");
         if let Some(stored) = stored {
-            assembly.inputs.insert(reference.hash.clone(), stored);
+            assembly.inputs.insert(reference.hash.clone().unwrap(), stored);
         }
         start_spec_run(&scheduled(&reference), &profile_one(), assembly).expect("entry creates a Run")
     };
@@ -545,6 +545,17 @@ fn kc_09_an_input_must_be_supplied_and_match_its_hash() {
     bad_uri_ref.uri = "http://x".to_owned();
     let bad_uri = run_case(bad_uri_ref, Some(bytes.clone()));
     assert!(failure(&bad_uri.finish_checked()).starts_with("KC-9: "));
+
+    // RS-44: an artifact may carry no hash, but an input is found by it.
+    let unhashed = run_case(ezsdr_kernel::manifest::ArtifactRef { hash: None, ..valid.clone() }, None).finish_checked();
+    assert_eq!(failure(&unhashed), "KC-9: entry 0: it has no hash to find its bytes by");
+    // The same input listed with its hash is not the one at fault.
+    let mut spec = scheduled(&ezsdr_kernel::manifest::ArtifactRef { hash: None, ..valid.clone() });
+    spec["inputs"] = serde_json::json!([valid]);
+    let mut assembly = with_provider(rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly, "radio", "radio");
+    assembly.inputs.insert(valid.hash.clone().unwrap(), bytes.clone());
+    let listed = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run").finish_checked();
+    assert_eq!(failure(&listed), "KC-9: entry 0: it has no hash to find its bytes by");
 
     let good = run_case(valid.clone(), Some(bytes));
     let manifest = good.finish_checked();
@@ -628,7 +639,7 @@ fn kc_16_a_spec_time_resolves_on_the_target_stream() {
     let provider = SteppedProvider::new("p", TestProvider::new("dev", 2), &probe).declaring("dev/rx", 50, 1).declaring("dev/tx", 20, 1).registering_at_arm("dev/tx");
     let mut assembly = rig.assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
-    assembly.inputs.insert(reference.hash.clone(), bytes);
+    assembly.inputs.insert(reference.hash.clone().unwrap(), bytes);
     let mut run = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run");
     let _ = run.run_until_end(ezsdr_kernel::time::TimePoint::new(rig.root, 1_000));
     let manifest = run.finish_checked();
@@ -650,7 +661,7 @@ fn kc_16_a_spec_time_names_its_sample_when_the_ratio_is_no_whole_number() {
             let provider = SteppedProvider::new("p", TestProvider::new("dev", 2), &probe).declaring("dev/tx", num, den).registering_at_arm("dev/tx");
             let mut assembly = rig.assembly;
             assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
-            assembly.inputs.insert(reference.hash.clone(), bytes);
+            assembly.inputs.insert(reference.hash.clone().unwrap(), bytes);
             let mut run = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run");
             let _ = run.run_until_end(ezsdr_kernel::time::TimePoint::new(rig.root, 1_000_000));
             let _ = run.finish_checked();
@@ -692,7 +703,7 @@ fn estimated_schedule_run(estimate: Option<ezsdr_kernel::time::ClockEstimate>) -
     let (clocks, root) = (rig.clocks.clone(), rig.root);
     let mut assembly = rig.assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
-    assembly.inputs.insert(reference.hash.clone(), bytes);
+    assembly.inputs.insert(reference.hash.clone().unwrap(), bytes);
     let mut run = start_spec_run(&spec, &profile_one(), assembly).expect("entry creates a Run");
     let t0 = run.start_instant().map(|t| t.ticks_in(root).unwrap());
     let _ = run.run_until_end(TimePoint::new(root, 100_000));
@@ -1087,7 +1098,7 @@ fn kc_19_a_reject_at_plan_burst_with_a_short_lead_is_refused() {
                 .registering_at_arm("radio/tx"),
         ),
     );
-    assembly.inputs.insert(reference.hash.clone(), bytes);
+    assembly.inputs.insert(reference.hash.clone().unwrap(), bytes);
     let run = start_spec_run(&spec, &profile_one(), assembly).unwrap();
     let manifest = run.finish_checked();
     assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Arm, .. }));
@@ -3562,7 +3573,7 @@ fn kb_01_a_provider_reads_a_spec_input_by_hash() {
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
     let size = bytes.len();
-    assembly.inputs.insert(reference.hash.clone(), bytes);
+    assembly.inputs.insert(reference.hash.clone().unwrap(), bytes);
     let run = start_spec_run(&spec, &profile_one(), assembly).unwrap();
     let manifest = run.finish_checked();
     assert_eq!(manifest.inputs.len(), 1);
@@ -3722,7 +3733,7 @@ fn ke_run(listed: &[ezsdr_kernel::manifest::ArtifactRef], burst: ezsdr_kernel::m
     let mut assembly = rig(Pacing::FreeRunning).assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
     if let Some(bytes) = stored {
-        assembly.inputs.insert(burst.hash.clone(), bytes);
+        assembly.inputs.insert(burst.hash.clone().or_else(|| listed[0].hash.clone()).unwrap(), bytes);
     }
     assembly.executors.insert(
         Ident::parse("exec").unwrap(),
@@ -3799,16 +3810,16 @@ fn ke_01_a_declared_input_is_verified_as_a_scheduled_one_is() {
     // Two listed inputs under one name and two hashes: refused.
     let other_bytes = vec![1u8; 80];
     let mut namesake = valid.clone();
-    namesake.hash = ContentHash::of_bytes(&other_bytes);
-    namesake.uri = format!("mem:{}", namesake.hash);
+    namesake.hash = Some(ContentHash::of_bytes(&other_bytes));
+    namesake.uri = format!("mem:{}", namesake.hash.as_ref().unwrap());
     let twice = {
         let (mut spec, profile) = executor_docs();
         spec["inputs"] = serde_json::json!([valid, namesake]);
         let mut assembly = rig(Pacing::FreeRunning).assembly;
         assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
         assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &Probe::new())));
-        assembly.inputs.insert(valid.hash.clone(), bytes.clone());
-        assembly.inputs.insert(namesake.hash.clone(), other_bytes);
+        assembly.inputs.insert(valid.hash.clone().unwrap(), bytes.clone());
+        assembly.inputs.insert(namesake.hash.clone().unwrap(), other_bytes);
         start_spec_run(&spec, &profile, assembly).unwrap().finish_checked()
     };
     assert!(matches!(twice.termination.reason, Termination::Failed { stage: Stage::Plan, .. }));
@@ -3826,8 +3837,8 @@ fn ke_01_a_declared_input_is_verified_as_a_scheduled_one_is() {
                 "repeat": false, "late_policy": "send_asap_and_flag", "metadata": {} }
         }]);
         let mut assembly = with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio");
-        assembly.inputs.insert(valid.hash.clone(), bytes.clone());
-        assembly.inputs.insert(namesake.hash.clone(), vec![1u8; 80]);
+        assembly.inputs.insert(valid.hash.clone().unwrap(), bytes.clone());
+        assembly.inputs.insert(namesake.hash.clone().unwrap(), vec![1u8; 80]);
         start_spec_run(&spec, &profile_one(), assembly).unwrap().finish_checked()
     };
     assert!(matches!(listed_and_scheduled.termination.reason, Termination::Failed { stage: Stage::Plan, .. }));
@@ -3844,7 +3855,7 @@ fn ke_01_a_declared_input_is_verified_as_a_scheduled_one_is() {
             "repeat": false, "late_policy": "send_asap_and_flag", "metadata": {} }
     }]);
     let mut assembly = with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio");
-    assembly.inputs.insert(valid.hash.clone(), bytes);
+    assembly.inputs.insert(valid.hash.clone().unwrap(), bytes);
     let manifest = start_spec_run(&spec, &profile_one(), assembly).unwrap().finish_checked();
     assert!(!matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Plan, .. }));
     assert_eq!(manifest.inputs, vec![valid]);
@@ -3856,10 +3867,15 @@ fn ke_02_a_module_burst_must_name_a_run_input() {
     // naming bytes nobody held (Phase 5 §2, hole 2).
     let (bytes, reference) = input_ref();
     let (probe, manifest) = ke_run(&[], reference.clone(), Some(bytes.clone()));
-    let refused = format!("x:submit:err:ezsdr.input:RS-44a: {} is not an input of this Run", reference.hash);
+    let refused = format!("x:submit:err:ezsdr.input:RS-44a: {} is not an input of this Run", reference.hash.as_ref().unwrap());
     assert!(probe.lines().contains(&refused), "{:?}", probe.lines());
     assert!(probe.with_prefix("p:burst_input:").is_empty(), "the Provider must not receive it");
     assert!(manifest.inputs.is_empty());
+
+    let (probe, _) = ke_run(std::slice::from_ref(&reference), ezsdr_kernel::manifest::ArtifactRef { hash: None, ..reference.clone() }, Some(bytes.clone()));
+    let refused = format!("x:submit:err:ezsdr.input:RS-44a: input {} has no hash to find its bytes by", reference.id);
+    assert!(probe.lines().contains(&refused), "{:?}", probe.lines());
+    assert!(probe.with_prefix("p:burst_input:").is_empty());
 
     // Either way round: a burst declaring more bytes than the input holds, or fewer
     // (Review F, P2-4).
@@ -3867,7 +3883,7 @@ fn ke_02_a_module_burst_must_name_a_run_input() {
         let mut wrong_size = reference.clone();
         wrong_size.size_bytes = declared;
         let (probe, _) = ke_run(std::slice::from_ref(&reference), wrong_size, Some(bytes.clone()));
-        let refused = format!("x:submit:err:ezsdr.input:RS-44a: input {} holds 80 bytes, and the burst declares {declared}", reference.hash);
+        let refused = format!("x:submit:err:ezsdr.input:RS-44a: input {} holds 80 bytes, and the burst declares {declared}", reference.hash.as_ref().unwrap());
         assert!(probe.lines().contains(&refused), "{:?}", probe.lines());
         assert!(probe.with_prefix("p:burst_input:").is_empty());
     }
@@ -5234,7 +5250,7 @@ fn kc_24_a_module_action_with_a_non_ascii_map_key_is_admitted_and_the_manifest_r
         spec["inputs"] = serde_json::to_value([&waveform]).unwrap();
         let probe = Probe::new();
         let mut assembly = rig(Pacing::FreeRunning).assembly;
-        assembly.inputs.insert(waveform.hash.clone(), bytes.clone());
+        assembly.inputs.insert(waveform.hash.clone().unwrap(), bytes.clone());
         assembly
             .providers
             .insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
@@ -8286,7 +8302,7 @@ fn rs_44a_a_session_ingest_never_takes_a_declared_input_s_id() {
     unique.sort();
     unique.dedup();
     assert_eq!(unique.len(), ids.len(), "{ids:?}");
-    assert_eq!(manifest.inputs.iter().find(|input| input.id.as_str() == "input_2").map(|input| input.hash.clone()), Some(ContentHash::of_bytes(&a)));
+    assert_eq!(manifest.inputs.iter().find(|input| input.id.as_str() == "input_2").and_then(|input| input.hash.clone()), Some(ContentHash::of_bytes(&a)));
 }
 
 #[test]
@@ -8301,7 +8317,7 @@ fn rs_44a_a_declared_id_hash_dedup_dropped_stays_reserved() {
     let declared: Vec<_> = manifest.spec.body["inputs"].as_array().unwrap().iter().map(|input| (input["id"].as_str().unwrap().to_owned(), input["hash"].as_str().unwrap().to_owned())).collect();
     assert!(declared.contains(&("input_1".to_owned(), ContentHash::of_bytes(&a).to_string())), "{declared:?}");
     let ingested = manifest.inputs.iter().find(|input| input.id.as_str() == fresh).expect("the ingest is in the Manifest's inputs");
-    assert_eq!(ingested.hash, ContentHash::of_bytes(&[6u8; 80]));
+    assert_eq!(ingested.hash, Some(ContentHash::of_bytes(&[6u8; 80])));
     assert!(manifest.inputs.iter().all(|input| input.id.as_str() != "input_1"), "dedup keeps one entry per hash");
 }
 

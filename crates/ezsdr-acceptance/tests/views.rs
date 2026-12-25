@@ -172,7 +172,7 @@ fn reactor_documents(dir: &Path, from_port: &str, consumer: &str) -> (Json, Json
     spec["graph"]["components"]["responder"]["ports"][0]["contract"] = json!(consumer);
     let mut profile = rig::ping_pong_profile("x3xx", "a", "b", false, dir, json!({}));
     profile["placements"]["links"][1]["from"]["port"] = json!(from_port);
-    (spec, profile, BTreeMap::from([(ping.hash.clone(), ping_bytes), (pong.hash.clone(), pong_bytes)]))
+    (spec, profile, BTreeMap::from([(ping.hash.clone().unwrap(), ping_bytes), (pong.hash.clone().unwrap(), pong_bytes)]))
 }
 
 /// How the Run of those documents began: the Validate-stage reason if it was refused there, `None` if it got past Validate.

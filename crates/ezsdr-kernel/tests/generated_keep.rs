@@ -213,7 +213,7 @@ fn keep_failures(manifest: &Manifest) -> Vec<String> {
 }
 
 fn is_hash(manifest: &Manifest, n: usize, fill: u8, units: usize) -> bool {
-    manifest.generated_waveforms.kept[n].hash == ezsdr_kernel::hash::ContentHash::of_bytes(&vec![fill; units * UNIT])
+    manifest.generated_waveforms.kept[n].hash == Some(ezsdr_kernel::hash::ContentHash::of_bytes(&vec![fill; units * UNIT]))
 }
 
 // ---------------------------------------------------------------- sequences 14 and 15: acceptance

@@ -141,15 +141,15 @@ fn chained(temp: &rig::TempDir, pings: &[(i64, usize)], end: i64) -> Carrier {
     // The carrier's own PONG (a tone of the same id as the class-0 PONG below, another content) is not used by the chain: drop it so that each input is one name and one content (KC-9).
     let own = c.spec["inputs"].as_array().unwrap().iter().find(|input| input["id"] == "pong").expect("the carrier's PONG input").clone();
     c.spec["inputs"].as_array_mut().unwrap().retain(|input| input["id"] != "pong");
-    c.inputs.remove(&serde_json::from_value::<ArtifactRef>(own).unwrap().hash);
+    c.inputs.remove(&serde_json::from_value::<ArtifactRef>(own).unwrap().hash.unwrap());
     let pong = |class: usize, id: &str| -> (Vec<u8>, ArtifactRef) {
         let (bytes, mut reference) = experiments::waveform_of(&vec![(0.0_f32, PONG_AMPLITUDES[class]); PONG_LENGTHS[class]]);
         reference.id = Ident::parse(id).unwrap();
         (bytes, reference)
     };
     let ((bytes0, pong0), (bytes1, pong1)) = (pong(0, "pong"), pong(1, "pong1"));
-    c.inputs.insert(pong0.hash.clone(), bytes0);
-    c.inputs.insert(pong1.hash.clone(), bytes1);
+    c.inputs.insert(pong0.hash.clone().unwrap(), bytes0);
+    c.inputs.insert(pong1.hash.clone().unwrap(), bytes1);
     // One schedule entry per PING, each its own waveform (two amplitudes are two inputs of two names, KC-9).
     let template = c.spec["schedule"].as_array().unwrap().iter().find(|entry| entry["action"]["kind"] == "tx_burst").unwrap().clone();
     c.spec["schedule"].as_array_mut().unwrap().retain(|entry| entry["action"]["kind"] != "tx_burst");
@@ -160,7 +160,7 @@ fn chained(temp: &rig::TempDir, pings: &[(i64, usize)], end: i64) -> Carrier {
         entry["at"]["offset_ticks"] = serde_json::json!(at);
         entry["action"]["waveform"] = serde_json::to_value(&ping).unwrap();
         c.spec["schedule"].as_array_mut().unwrap().push(entry);
-        c.inputs.insert(ping.hash.clone(), bytes);
+        c.inputs.insert(ping.hash.clone().unwrap(), bytes);
     }
     extend(&mut c, end);
     pdu_chain::chain(&mut c.spec, &mut c.profile, [&pong0, &pong1], CLASS_THRESHOLD, None);
@@ -169,7 +169,7 @@ fn chained(temp: &rig::TempDir, pings: &[(i64, usize)], end: i64) -> Carrier {
 
 /// The class's PONG waveform's content hash: what an Action that carries that class's answer names.
 fn pong_hash(class: usize) -> ezsdr_kernel::hash::ContentHash {
-    experiments::waveform_of(&vec![(0.0_f32, PONG_AMPLITUDES[class]); PONG_LENGTHS[class]]).1.hash
+    experiments::waveform_of(&vec![(0.0_f32, PONG_AMPLITUDES[class]); PONG_LENGTHS[class]]).1.hash.unwrap()
 }
 
 /// The deadline the Reactor is specified to ask for (`pdu_chain::Reactor`: the PDU's instant plus the turnaround, in the PDU's own domain): the receive SampleClock's, whatever tick number another domain would give.

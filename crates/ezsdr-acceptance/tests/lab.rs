@@ -486,7 +486,7 @@ fn mixer_capture(name: &str, params: &Value, rx_hz: f64) -> Vec<(f32, f32)> {
     });
     let temp = rig::TempDir::new(name);
     let profile = rig::link_profile("ideal", "x", "r", false, &temp.0, environment);
-    let run = spec_run_with_stages(&spec, &profile, BTreeMap::from([(lo.hash, lo_bytes), (iq.hash, iq_bytes)]), lab::stages());
+    let run = spec_run_with_stages(&spec, &profile, BTreeMap::from([(lo.hash.unwrap(), lo_bytes), (iq.hash.unwrap(), iq_bytes)]), lab::stages());
     let clock = root(&run);
     let manifest = finish_at(run, clock, T0 + 30_000_000);
     assert!(!matches!(manifest.termination.reason, ezsdr_kernel::run::Termination::Failed { .. }), "{:?}", manifest.termination.reason);

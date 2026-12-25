@@ -173,7 +173,7 @@ Implementation notes for `hash.rs` (about 80 lines). `serde_json::to_string` alr
 
 Tests use the RFC 8785 number vectors for the floating-point rule (`1e21 → "1e+21"`, `1e-7 → "1e-7"`, `0.000001 → "0.000001"`, `333333333.33333329 → "333333333.3333333"`, `5e-324`, `1.7976931348623157e+308`) and, for the integer profile, the values `9007199254740992` (2^53), `9007199254740993` (2^53 + 1), `1700000000000000000` (a realistic epoch-to-UTC offset in nanoseconds) and `-9223372036854775808`, each of which must round-trip as its exact decimal and must hash differently from its neighbour. SHA-256 known answers cover the digest itself.
 
-- **OV-17** What is hashed: the ExperimentSpec and the BindingProfile including its `environment`, each as parsed (RS-45); each artifact's bytes; each component's Module-declared implementation hash. The Manifest's own hash is computed over the Manifest without that field and stored beside it, never inside the hashed body.
+- **OV-17** What is hashed: the ExperimentSpec and the BindingProfile including its `environment`, each as parsed (RS-45); each artifact's bytes, when its producer hashes them (RS-44); each component's Module-declared implementation hash. The Manifest's own hash is computed over the Manifest without that field and stored beside it, never inside the hashed body.
 
 ---
 

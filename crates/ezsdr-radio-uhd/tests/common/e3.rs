@@ -103,7 +103,7 @@ pub fn repeat_sizes_case(mut run: Run, probe: &Arc<ProbeDevice>, rate: f64, chun
 pub fn timed_chunks_spec(hz: f64) -> (Json, BTreeMap<ContentHash, Vec<u8>>) {
     let (bytes, waveform) = waveform_of(&tone_wave(1e6, 60_000, 100e3));
     let spec = with_burst(with_tx(receive_spec(1, 1e6, hz, Some(90_000)), 1e6), &waveform, false, "send_asap_and_flag", 10_000);
-    (spec, BTreeMap::from([(waveform.hash.clone(), bytes)]))
+    (spec, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]))
 }
 
 /// T3's evidence in a Manifest: how many flushes were acknowledged (the async section), and the flushes refused.

@@ -1210,7 +1210,7 @@ fn sb_16_spec_time_resolves_at_arm() {
             id: id("wave"),
             kind: ns("test.waveform"),
             uri: "memory://wave".to_owned(),
-            hash: some_hash("wave"),
+            hash: Some(some_hash("wave")),
             size_bytes: 16,
             partial: false,
             marks: Vec::new(),

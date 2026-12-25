@@ -830,7 +830,7 @@ fn attempt(list: &[OneDevice], find: Find, open: Open, trial: &Trial, after_buil
 
     let codes = [code(0), code(1)];
     let waveforms: Vec<_> = codes.iter().enumerate().map(|(i, c)| waveform_named(&format!("code_{}", ["a", "b"][i]), c)).collect();
-    let inputs: BTreeMap<_, _> = waveforms.iter().map(|(bytes, reference)| (reference.hash.clone(), bytes.clone())).collect();
+    let inputs: BTreeMap<_, _> = waveforms.iter().map(|(bytes, reference)| (reference.hash.clone().unwrap(), bytes.clone())).collect();
     let bursts = schedule(trial.mode);
     let tx_streams = if judge_mode { 2 } else { 1 };
     let envelope = json!({ "radio.rf_envelope": {

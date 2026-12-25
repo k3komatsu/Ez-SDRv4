@@ -860,11 +860,11 @@ mod tests {
         let bytes: Vec<u8> = (0..64u8).collect();
         let waveform = crate::manifest::ingest_input(id("wave"), ns("test.waveform"), "memory://wave", &bytes);
         assert_eq!(waveform.size_bytes, 64);
-        assert_eq!(waveform.hash, ContentHash::of_bytes(&bytes));
+        assert_eq!(waveform.hash, Some(ContentHash::of_bytes(&bytes)));
         let compiled = compile(&action, &reg, t(0), Some(waveform.clone())).expect("compiles with a resolved waveform");
         match &compiled.items[0] {
             crate::event::PendingAction::Action(Action::TxBurst { waveform: w, repeat, at, .. }) => {
-                assert_eq!(w.hash(), Some(&waveform.hash));
+                assert_eq!(w.hash(), waveform.hash.as_ref());
                 assert!(*repeat);
                 assert_eq!(*at, AbsoluteDeadline::new(t(10)));
             }

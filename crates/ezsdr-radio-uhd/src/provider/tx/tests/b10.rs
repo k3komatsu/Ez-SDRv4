@@ -12,7 +12,7 @@ use super::*;
 fn received_at(origin: i64, receipt: i64, k: i64) -> (bool, Vec<ezsdr_kernel::event::Event>, Clock) {
     let (wave, bytes) = waveform_input("b10", &[crate::device::iq_from_cf32([0.25, 0.0]); 40]);
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-    let inputs = BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]);
+    let inputs = BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes))]);
     let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
     let _guard = clock_guard(&device.host());
     device_at(&core, &time, &device, 0);

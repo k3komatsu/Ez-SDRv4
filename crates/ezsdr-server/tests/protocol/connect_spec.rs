@@ -117,7 +117,7 @@ fn connect_inputs_two_unequal_payloads_and_a_wrong_payload() {
     let (manifest, _) = finish(&mut server);
     let refs: Vec<_> = manifest.inputs.iter().map(|input| (input.id.to_string(), input.hash.clone(), input.size_bytes)).collect();
     use ezsdr_kernel::hash::ContentHash;
-    assert_eq!(refs, vec![("one".to_owned(), ContentHash::of_bytes(&first), 6), ("two".to_owned(), ContentHash::of_bytes(&second), 10)]);
+    assert_eq!(refs, vec![("one".to_owned(), Some(ContentHash::of_bytes(&first)), 6), ("two".to_owned(), Some(ContentHash::of_bytes(&second)), 10)]);
     // The right length with other bytes: KC-9 ends the Run, with a Manifest.
     let temp = TempDir::new("connect-wrong-payload");
     let mut server = greeted(&temp.0);

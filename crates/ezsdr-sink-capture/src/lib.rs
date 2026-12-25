@@ -520,7 +520,7 @@ impl CaptureSink {
             id,
             kind: Namespace::parse(CAPTURE_ARTIFACT_KIND).expect("a valid artifact kind"),
             uri,
-            hash,
+            hash: Some(hash),
             size_bytes,
             partial,
             marks: Vec::new(),

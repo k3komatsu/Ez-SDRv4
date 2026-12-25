@@ -118,7 +118,7 @@ pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, ArtifactRef) {
         id: Ident::parse("waveform").expect("valid artifact id"),
         kind: Namespace::parse("ezsdr.input").expect("valid artifact kind"),
         uri: format!("mem:{hash}"),
-        hash,
+        hash: Some(hash),
         size_bytes: bytes.len() as u64,
         partial: false,
         marks: Vec::new(),

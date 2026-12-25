@@ -113,7 +113,7 @@ fn ping_pong(temp: &rig::TempDir, ping: Ping<'_>) -> (Manifest, Vec<(f32, f32)>)
     }
     let environment = couplings(ping.pinger, ping.responder, ping.noise_dbfs, ping.seed);
     let profile = rig::ping_pong_profile("x3xx", ping.pinger, ping.responder, ping.jitter, &temp.0, environment);
-    let inputs = BTreeMap::from([(ping_ref.hash.clone(), ping_bytes), (pong_ref.hash.clone(), pong_bytes)]);
+    let inputs = BTreeMap::from([(ping_ref.hash.clone().unwrap(), ping_bytes), (pong_ref.hash.clone().unwrap(), pong_bytes)]);
     let mut assembly = rig::assemble(&profile, inputs);
     if let Some(implementation) = ping.implementation {
         assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(NativeExecutor::new(vec![implementation]).unwrap()));

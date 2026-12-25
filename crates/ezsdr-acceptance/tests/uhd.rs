@@ -255,7 +255,7 @@ fn uhd_59_a_scheduled_burst_is_recorded() {
     let (bytes, waveform) = experiments::waveform_of(&wave);
     let spec = experiments::transmit(1.0e6, &waveform, false, "drop_and_flag", 5_000, None);
     let temp = rig::TempDir::new("uhd-59-burst");
-    let run = uhd_spec_run(&temp, &spec, BTreeMap::from([(waveform.hash, bytes)]));
+    let run = uhd_spec_run(&temp, &spec, BTreeMap::from([(waveform.hash.unwrap(), bytes)]));
     let t0 = run.start_instant().unwrap();
     let manifest = finish_after(run, 50);
     let bursts: Vec<BurstRecord> = serde_json::from_value(section(&manifest, "usrp", "ezsdr.radio.uhd.bursts").clone()).unwrap();
@@ -596,7 +596,7 @@ fn uhd_61_01_repeat_is_continuous_across_the_wrap() {
     let (bytes, waveform) = experiments::waveform_of(&wave);
     let spec = experiments::with_timed_capture(experiments::transmit(1.0e6, &waveform, true, "send_asap_and_flag", 10_000, None), 5_000, 10_500);
     let temp = rig::TempDir::new("uhd-61-01");
-    let manifest = finish_after(uhd_spec_run(&temp, &spec, BTreeMap::from([(waveform.hash, bytes)])), 100);
+    let manifest = finish_after(uhd_spec_run(&temp, &spec, BTreeMap::from([(waveform.hash.unwrap(), bytes)])), 100);
     // Five wraps of the waveform, sample for sample: the repeat starts at 10 000, the
     // capture at 10 500 (v3 behaviour 1).
     let captured = samples(capture_artifact(&manifest));
@@ -637,7 +637,7 @@ fn uhd_61_03_timed_start_of_tx_and_capture() {
     let (bytes, waveform) = experiments::waveform_of(&wave);
     let spec = experiments::with_timed_capture(experiments::transmit(1.0e6, &waveform, false, "drop_and_flag", 5_000, None), 1_000, 5_000);
     let temp = rig::TempDir::new("uhd-61-03");
-    let manifest = finish_after(uhd_spec_run(&temp, &spec, BTreeMap::from([(waveform.hash, bytes)])), 50);
+    let manifest = finish_after(uhd_spec_run(&temp, &spec, BTreeMap::from([(waveform.hash.unwrap(), bytes)])), 50);
     // The burst and the capture both start at sample 5 000 after T0: the capture is the burst.
     let capture = capture_artifact(&manifest);
     assert_eq!(capture.continuity[0].valid[0][0].start.ticks_in(capture.continuity[0].valid[0][0].start.domain()).unwrap(), 5_000);

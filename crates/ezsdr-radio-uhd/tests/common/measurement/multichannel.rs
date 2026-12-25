@@ -815,7 +815,7 @@ pub fn run_stage(device: Arc<dyn Device>, plan: &MeasurementPlan, stage: &Stage,
     let performance = candidate_performance(&described.performance, link_gbps);
     let (waveform_bytes, waveform) = common::transmit_waveform(plan.tx_waveform_samples);
     let spec = stage_spec(&*device, stage, &waveform);
-    let inputs = BTreeMap::from([(waveform.hash.clone(), waveform_bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), waveform_bytes)]);
     let nics_before = nic_counters(&plan.nics);
     let assembly = common::assembly(&doc, device.clone(), inputs, |radio| radio.with_measurement_performance(performance));
     // Observation-only: a throughput stage records a Policy end (`run_ended_early`) or a refusal; bounds still fail (note 51 §6, stage 2a).

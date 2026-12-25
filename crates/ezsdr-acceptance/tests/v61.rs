@@ -17,7 +17,7 @@ fn v61_01_repeat_is_continuous_across_the_wrap() {
     let spec = experiments::transmit(1.0e6, &waveform, true, "send_asap_and_flag", 10_000, None);
     let temp = rig::TempDir::new("v61-01");
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
-    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash, bytes)]));
+    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.unwrap(), bytes)]));
     let clock = root(&run);
     let manifest = finish_at(run, clock, T0 + 15_000_000);
 
@@ -64,7 +64,7 @@ fn v61_03_timed_start_of_tx_and_capture() {
     let spec = experiments::with_timed_capture(experiments::transmit(1.0e6, &waveform, false, "drop_and_flag", 5_000, None), 1_000, 5_000);
     let temp = rig::TempDir::new("v61-03");
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
-    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash, bytes)]));
+    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.unwrap(), bytes)]));
     let clock = root(&run);
     let manifest = finish_at(run, clock, T0 + 10_000_000);
 

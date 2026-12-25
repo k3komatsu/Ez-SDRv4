@@ -339,7 +339,7 @@ fn v58_07_manifest_records_every_input_and_output() {
     let (bytes, waveform) = experiments::waveform(1_000);
     let spec = experiments::transmit(1.0e6, &waveform, true, "send_asap_and_flag", 10_000, Some(10_000));
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
-    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
     let clock = root(&run);
     let manifest = finish_at(run, clock, T0 + 20_000_000);
     assert_eq!(manifest.inputs, vec![waveform]);
@@ -714,7 +714,7 @@ fn v58_15_repeat_wraps_without_a_gap() {
     let spec = experiments::transmit(1.0e6, &waveform, true, "send_asap_and_flag", 10_000, None);
     let temp = rig::TempDir::new("v58-15");
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
-    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash, bytes)]));
+    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.unwrap(), bytes)]));
     let clock = root(&run);
     let manifest = finish_at(run, clock, T0 + 15_000_000);
     let bursts: Vec<ezsdr_kernel::stream::BurstRecord> = serde_json::from_value(section(&manifest, "mock", "ezsdr.radio.mock.bursts").clone()).unwrap();
@@ -927,7 +927,7 @@ fn link_run(temp: &rig::TempDir, tx: &str, rx: &str, profile: &str, rx_jitter: b
     let (bytes, waveform) = experiments::waveform_of(samples);
     let spec = experiments::link(tx, rx, 1.0e6, &waveform, 10_000, 20_000);
     let profile = rig::link_profile(profile, tx, rx, rx_jitter, &temp.0, environment);
-    let run = spec_run(temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    let run = spec_run(temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
     let clock = root(&run);
     let manifest = finish_at(run, clock, T0 + 25_000_000);
     let capture = rig::read_capture(artifact(&manifest, "rec", 0), 1).remove(0);
@@ -999,7 +999,7 @@ fn kd_01_a_faulted_round_does_not_depend_on_fragment_names() {
         let mut environment = coupling(tx, rx, -6.0, 1_000, None, 0);
         environment["sim.faults"] = json!([{ "at_ns": 1_999_001, "fault": "device_lost", "target": tx }]);
         let profile = rig::link_profile("x3xx", tx, rx, false, &temp.0, environment);
-        let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+        let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
         let clock = root(&run);
         let manifest = finish_at(run, clock, T0 + 25_000_000);
         assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Policy { event: EventKind::parse(EventKind::DEVICE_LOST).unwrap() } });
@@ -1023,7 +1023,7 @@ fn kd_01_a_faulted_round_does_not_depend_on_fragment_names() {
             { "at_ns": 1_999_001, "fault": "device_lost", "target": rx }
         ]);
         let profile = rig::link_profile("x3xx", tx, rx, false, &temp.0, environment);
-        let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+        let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
         let clock = root(&run);
         let manifest = finish_at(run, clock, T0 + 25_000_000);
         let mut lost: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == EventKind::DEVICE_LOST).map(|event| event.source.clone()).collect();
@@ -1045,7 +1045,7 @@ fn kg_07_a_burst_at_t0_plus_n_samples_is_exact() {
         let mut environment = coupling("a", "b", 0.0, 1_000, None, 0);
         environment["ezsdr.time"] = json!({ "class": "simulation", "start_lead_ns": start_lead_ns });
         let profile = rig::link_profile("ideal", "a", "b", false, &temp.0, environment);
-        let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+        let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
         let t0 = run.start_instant().unwrap().ticks_in(run.start_instant().unwrap().domain()).unwrap();
         let clock = root(&run);
         let manifest = finish_at(run, clock, T0 + 25_000_000);
@@ -1072,7 +1072,7 @@ fn kc_16_a_scheduled_burst_plays_at_the_sample_its_spec_names_at_3_msps() {
     let (bytes, waveform) = experiments::waveform_of(&ramp(3_000));
     let spec = experiments::link("a", "b", 3.0e6, &waveform, 10_000, 20_000);
     let profile = rig::link_profile("ideal", "a", "b", false, &temp.0, coupling("a", "b", 0.0, 1_000, None, 0));
-    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
     let t0 = run.start_instant().unwrap().ticks_in(run.start_instant().unwrap().domain()).unwrap();
     let clock = root(&run);
     let manifest = finish_at(run, clock, T0 + 25_000_000);
@@ -1097,7 +1097,7 @@ fn kc_16_a_scheduled_stop_cuts_at_the_sample_its_spec_names_at_3_msps() {
             let mut spec = experiments::link("a", "b", 3.0e6, &waveform, 10_000, 100_000);
             spec["schedule"].as_array_mut().unwrap().push(json!({ "at": { "clock": "b", "offset_ticks": stop }, "action": { "kind": "stop", "target": target } }));
             let profile = rig::link_profile("ideal", "a", "b", false, &temp.0, coupling("a", "b", 0.0, 1_000, None, 0));
-            let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+            let run = spec_run(&temp, &spec, &profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
             let clock = root(&run);
             let manifest = finish_at(run, clock, T0 + 60_000_000);
             assert_eq!(rig::read_capture(artifact(&manifest, "rec", 0), 1).remove(0).len(), stop, "stop of {target}");
@@ -1431,7 +1431,7 @@ fn v58_03_a_run_reproduces_from_its_own_manifest() {
     let (first, _) = link_run(&temp, "a", "b", "x3xx", true, coupling("a", "b", -6.0, 1_000, Some(-30.0), 11), &samples);
     let (bytes, waveform) = experiments::waveform_of(&samples);
     assert_eq!(first.inputs, vec![waveform.clone()]);
-    let rerun = spec_run(&temp, &first.spec.body, &first.binding.body, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    let rerun = spec_run(&temp, &first.spec.body, &first.binding.body, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
     let clock = root(&rerun);
     let second = finish_at(rerun, clock, T0 + 25_000_000);
     assert_eq!(rig::determinism_projection(&first), rig::determinism_projection(&second));
@@ -1448,7 +1448,7 @@ fn mr_34_a_scheduled_radio_value_update_is_refused_at_validate() {
         "action": { "kind": "update_parameter", "target": { "kind": "resource", "resource": "radio", "path": "" }, "key": "radio.rx.s0.sample_rate_hz", "value": 1.0e6 }
     }));
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
-    let assembly = rig::assemble(&profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    let assembly = rig::assemble(&profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
     let run = ezsdr_kernel::coordinator::start_spec_run(&spec, &profile, assembly).expect("a refused Spec is a failed Run");
     assert!(
         matches!(run.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Validate, reason } } if reason.contains("radio.rx.s0.sample_rate_hz")),
@@ -1462,7 +1462,7 @@ fn mr_34_a_scheduled_radio_value_update_is_refused_at_validate() {
         "action": { "kind": "stop", "target": { "kind": "resource", "resource": "radio", "path": "" } }
     }));
     let (bytes, waveform) = experiments::waveform_of(&vec![(0.5, 0.0); 1_000]);
-    let assembly = rig::assemble(&profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    let assembly = rig::assemble(&profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
     let run = ezsdr_kernel::coordinator::start_spec_run(&control, &profile, assembly).expect("the control Spec starts");
     assert!(!matches!(run.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Validate, .. } }), "{:?}", run.state());
     let _ = finish_checked(run);
@@ -1480,7 +1480,7 @@ fn mr_18_a_scheduled_receive_value_is_refused_by_the_provider_for_its_instant() 
         "action": { "kind": "update_parameter", "target": { "kind": "resource", "resource": "radio", "path": "" }, "key": "radio.rx.c0.frequency_hz", "value": 1.0e9 }
     }));
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
-    let assembly = rig::assemble(&profile, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    let assembly = rig::assemble(&profile, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
     let run = ezsdr_kernel::coordinator::start_spec_run(&spec, &profile, assembly).expect("a Spec starts");
     assert!(!matches!(run.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Validate, .. } }), "validate passes: {:?}", run.state());
     let clock = root(&run);

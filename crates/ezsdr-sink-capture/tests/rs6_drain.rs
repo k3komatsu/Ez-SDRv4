@@ -193,7 +193,7 @@ fn artifact(manifest: &Manifest) -> &ArtifactRef {
 /// The file the capture wrote, read back and checked against the artifact's size and hash.
 fn file_bytes(artifact: &ArtifactRef) -> Vec<u8> {
     let bytes = std::fs::read(artifact.uri.strip_prefix("file://").expect("a file URI")).expect("the capture file");
-    assert_eq!((bytes.len() as u64, ContentHash::of_bytes(&bytes)), (artifact.size_bytes, artifact.hash.clone()));
+    assert_eq!((bytes.len() as u64, Some(ContentHash::of_bytes(&bytes))), (artifact.size_bytes, artifact.hash.clone()));
     bytes
 }
 

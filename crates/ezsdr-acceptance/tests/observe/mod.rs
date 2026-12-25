@@ -60,9 +60,9 @@ pub fn add_component(spec: &mut Json, profile: &mut Json, id: &str, implementati
 pub fn add_beacon(spec: &mut Json, profile: &mut Json, inputs: &mut BTreeMap<ContentHash, Vec<u8>>, id: &str, radio: &str, count: i64, lead_us: i64, period_us: i64, stagger_us: i64) {
     let (bytes, mut reference) = experiments::waveform_of(&constant(300, (0.25, 0.0)));
     reference.id = Ident::parse("beacon_wave").unwrap();
-    if !inputs.contains_key(&reference.hash) {
+    if !inputs.contains_key(reference.hash.as_ref().unwrap()) {
         spec["inputs"].as_array_mut().unwrap().push(serde_json::to_value(&reference).unwrap());
-        inputs.insert(reference.hash.clone(), bytes);
+        inputs.insert(reference.hash.clone().unwrap(), bytes);
     }
     let params = [
         (beacon::params::TARGET, json!(format!("{radio}/tx/s0")), None),
@@ -490,6 +490,6 @@ pub fn generated_carrier_with_channels(temp: &rig::TempDir, mode: &str, script: 
     }
     add_generator(&mut spec, &mut profile, "gen", "b", script, gen_mode, channels, count, LEAD_US, PERIOD_US);
     schedule(&mut spec, "b", 13_337, set_timer("gen", 1));
-    let inputs = BTreeMap::from([(ping_ref.hash.clone(), ping_bytes), (pong_ref.hash.clone(), pong_bytes)]);
-    GeneratedCarrier { spec, profile, inputs, pong: pong_ref.hash }
+    let inputs = BTreeMap::from([(ping_ref.hash.clone().unwrap(), ping_bytes), (pong_ref.hash.clone().unwrap(), pong_bytes)]);
+    GeneratedCarrier { spec, profile, inputs, pong: pong_ref.hash.unwrap() }
 }

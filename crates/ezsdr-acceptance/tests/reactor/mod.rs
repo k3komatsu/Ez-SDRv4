@@ -125,7 +125,7 @@ pub fn carrier_at(temp: &rig::TempDir, late_policy: &str, turnaround_ns: i64, le
     let link = profile["placements"]["links"][0]["link"].clone();
     profile["placements"]["islands"] = json!([{ "id": { "node": 0, "local": 0 }, "executor": "exec", "components": [{ "component": "responder", "memory_domain": { "node": 0, "local": 0 } }] }]);
     profile["placements"]["links"].as_array_mut().unwrap().push(json!({ "link": link, "from": { "component": "radio", "port": "rx0" }, "to": { "component": "responder", "port": "rx" } }));
-    Carrier { spec, profile, inputs: BTreeMap::from([(ping.1.hash.clone(), ping.0), (pong_ref.hash.clone(), pong_bytes)]) }
+    Carrier { spec, profile, inputs: BTreeMap::from([(ping.1.hash.clone().unwrap(), ping.0), (pong_ref.hash.clone().unwrap(), pong_bytes)]) }
 }
 
 /// The responder's descriptor declares `budget_ns` (host.monotonic), as `reactor_budget.rs` writes it.

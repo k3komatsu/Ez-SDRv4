@@ -3791,7 +3791,7 @@ fn ea_13_a_capture_in_memory_is_read_once() {
     assert!(artifact.uri.starts_with("mem:rec/capture_"), "{}", artifact.uri);
     let body = read(&mut server, &artifact.uri);
     assert_eq!(body.len(), 400);
-    assert_eq!(ContentHash::of_bytes(&body), artifact.hash, "the body is the bytes the record hashes");
+    assert_eq!(Some(ContentHash::of_bytes(&body)), artifact.hash, "the body is the bytes the record hashes");
     assert_eq!(data_files(&dir), 0);
     assert_eq!(data_files(&dir.join("captures")), 0, "no capture file was written");
     let error = read_error(&mut server, &artifact.uri);
@@ -3815,7 +3815,7 @@ fn ea_13_an_evicted_capture_is_not_held() {
     let error = read_error(&mut server, &artifacts[0].uri);
     assert_eq!((error.kind, error.message), (ErrorKind::NotHeld, evicted_text(&artifacts[0].uri, cap)));
     for artifact in &artifacts[1..] {
-        assert_eq!(ContentHash::of_bytes(&read(&mut server, &artifact.uri)), artifact.hash);
+        assert_eq!(Some(ContentHash::of_bytes(&read(&mut server, &artifact.uri))), artifact.hash);
     }
     finish(&mut server);
     // A capture never held on a sub-chunk capacity names the rounded charge, not its own 400 bytes.
@@ -3979,10 +3979,10 @@ fn ea_13_a_full_cap_body_in_hand_neither_blocks_the_run_nor_is_reused() {
         let (slices, handled) = gated.finish();
         assert_eq!(slices.len(), 3);
         assert!(slices.iter().all(|slice| slice.len() == CHUNK_BYTES));
-        assert_eq!(ContentHash::of_bytes(&slices.concat()), a.hash, "the body is A's bytes, not B's");
+        assert_eq!(Some(ContentHash::of_bytes(&slices.concat())), a.hash, "the body is A's bytes, not B's");
         drop(handled);
         assert_eq!(store.stats().out, 0);
-        assert_eq!(ContentHash::of_bytes(&read(&mut server, &b.uri)), b.hash, "B reads once");
+        assert_eq!(Some(ContentHash::of_bytes(&read(&mut server, &b.uri))), b.hash, "B reads once");
         store.audit().unwrap();
         if cycle == 0 {
             total_after_first = store.stats().total;
@@ -4105,7 +4105,7 @@ fn ea_13_every_capture_in_memory_is_read_past_the_event_bound() {
     let mut server = bounded_session(&temp.0, 1, &[]);
     let artifacts: Vec<_> = (0..3).map(|_| memory_capture(&mut server, 100)).collect();
     for artifact in &artifacts {
-        assert_eq!(ContentHash::of_bytes(&read(&mut server, &artifact.uri)), artifact.hash, "{}", artifact.uri);
+        assert_eq!(Some(ContentHash::of_bytes(&read(&mut server, &artifact.uri))), artifact.hash, "{}", artifact.uri);
     }
     finish(&mut server);
 }
@@ -4157,7 +4157,7 @@ fn ea_13_a_capture_in_memory_has_the_same_reply_frame_as_a_file() {
     assert_eq!(artifact.size_bytes, 3 * CHUNK_BYTES as u64);
     assert!(matches!(frames[4].0.reply, Reply::Result(Response::Read { size }) if size == artifact.size_bytes), "{:?}", frames[4].0.reply);
     assert_eq!(frames[4].0.body_bytes, artifact.size_bytes);
-    assert_eq!(ContentHash::of_bytes(&frames[4].1), artifact.hash, "the body is the capture's bytes");
+    assert_eq!(Some(ContentHash::of_bytes(&frames[4].1)), artifact.hash, "the body is the capture's bytes");
     let error = error_of(&frames[5].0);
     assert_eq!(error.kind, ErrorKind::NotHeld);
     assert_eq!(frames[5].0.body_bytes, 0, "an error reply carries no body");
@@ -4254,7 +4254,7 @@ fn ea_13_two_recorders_share_one_capture_memory() {
         assert!(matches!(store.peek(&mem_key(&artifact_a.uri)), Peek::Held { .. }) && matches!(store.peek(&mem_key(&artifact_b.uri)), Peek::Held { .. }), "both held at two chunks");
         let body_b = read(&mut server, &artifact_b.uri);
         let body_a = read(&mut server, &artifact_a.uri);
-        assert_eq!((ContentHash::of_bytes(&body_a), ContentHash::of_bytes(&body_b)), (artifact_a.hash.clone(), artifact_b.hash.clone()));
+        assert_eq!((Some(ContentHash::of_bytes(&body_a)), Some(ContentHash::of_bytes(&body_b))), (artifact_a.hash.clone(), artifact_b.hash.clone()));
         assert!(is_the_repeat_of(&body_a, &wave_a) && !is_the_repeat_of(&body_a, &wave_b), "rec holds channel 0's pattern");
         assert!(is_the_repeat_of(&body_b, &wave_b) && !is_the_repeat_of(&body_b, &wave_a), "rec2 holds channel 1's pattern");
         finish(&mut server);
@@ -4272,7 +4272,7 @@ fn ea_13_two_recorders_share_one_capture_memory() {
         let artifact_b = announced_for(&mut server, id_b, from);
         let error = read_error(&mut server, &artifact_a.uri);
         assert_eq!((error.kind, error.message), (ErrorKind::NotHeld, evicted_text(&artifact_a.uri, CHUNK_BYTES as u64)), "A was evicted by B");
-        assert_eq!(ContentHash::of_bytes(&read(&mut server, &artifact_b.uri)), artifact_b.hash);
+        assert_eq!(Some(ContentHash::of_bytes(&read(&mut server, &artifact_b.uri))), artifact_b.hash);
         finish(&mut server);
     });
 }
@@ -4308,7 +4308,7 @@ fn ea_13_device_paced_reads_and_inserts_lose_and_duplicate_nothing() {
     for _ in 0..8 {
         let artifact;
         (server, artifact) = paced(server);
-        assert_eq!(ContentHash::of_bytes(&read(&mut server, &artifact.uri)), artifact.hash);
+        assert_eq!(Some(ContentHash::of_bytes(&read(&mut server, &artifact.uri))), artifact.hash);
     }
     // Eight with no read: the first four are evicted in completion order, the last four read once each.
     let mut artifacts = Vec::new();
@@ -4322,7 +4322,7 @@ fn ea_13_device_paced_reads_and_inserts_lose_and_duplicate_nothing() {
         assert_eq!((error.kind, error.message), (ErrorKind::NotHeld, evicted_text(&artifact.uri, 4 * CHUNK_BYTES as u64)), "{}", artifact.uri);
     }
     for artifact in &artifacts[4..] {
-        assert_eq!(ContentHash::of_bytes(&read(&mut server, &artifact.uri)), artifact.hash, "{}", artifact.uri);
+        assert_eq!(Some(ContentHash::of_bytes(&read(&mut server, &artifact.uri))), artifact.hash, "{}", artifact.uri);
     }
     // A body of two chunks, written one slice at a time: a capture is requested, waited for and announced between the slices.
     let (server_back, long) = bounded("a two-chunk paced capture", move || {
@@ -4341,7 +4341,7 @@ fn ea_13_device_paced_reads_and_inserts_lose_and_duplicate_nothing() {
     server = server_back;
     assert_eq!(store.peek(&mem_key(&inserted.uri)), Peek::Held { bytes: 16_000 }, "the insert was not blocked by the write");
     let (slices, handled) = gated.finish();
-    assert_eq!(ContentHash::of_bytes(&slices.concat()), long.hash, "the body written across the insert is the capture's");
+    assert_eq!(Some(ContentHash::of_bytes(&slices.concat())), long.hash, "the body written across the insert is the capture's");
     drop(handled);
     store.audit().unwrap();
     finish(&mut server);
@@ -4374,7 +4374,7 @@ fn ea_14_a_child_in_memory_capture_is_refused_and_parent_bytes_survive() {
     assert!(!artifacts.is_empty() && artifacts.iter().all(|artifact| artifact.uri.starts_with("file://")), "{artifacts:?}");
     assert_eq!(read(&mut server, &artifacts[0].uri).len() as u64, artifacts[0].size_bytes, "a file result is readable");
     assert_eq!(store.stats().held, 1, "the parent's bytes were not touched");
-    assert_eq!(ContentHash::of_bytes(&read(&mut server, &a.uri)), a.hash, "and read once with the right hash");
+    assert_eq!(Some(ContentHash::of_bytes(&read(&mut server, &a.uri))), a.hash, "and read once with the right hash");
     status(&mut server);
     assert!(matches!(store.peek(&mem_key(&memory_capture(&mut server, 100).uri)), Peek::Held { .. }), "a later Session capture is held");
     finish(&mut server);
@@ -4462,7 +4462,7 @@ fn ea_15_the_session_end_keeps_the_record_and_releases_the_store() {
     assert_eq!(own.uri, first_capture.uri, "the same Action sequence gives the same URI");
     assert_ne!(own.hash, first_capture.hash, "with other bytes");
     let bytes = read(&mut fresh, &own.uri);
-    assert_eq!(ContentHash::of_bytes(&bytes), own.hash, "the URI names this Session's own bytes");
+    assert_eq!(Some(ContentHash::of_bytes(&bytes)), own.hash, "the URI names this Session's own bytes");
     assert_eq!(read(&mut first, &first_capture.uri).len(), bytes.len());
     finish(&mut first);
     // (5) The capacity is in no profile and no Manifest.

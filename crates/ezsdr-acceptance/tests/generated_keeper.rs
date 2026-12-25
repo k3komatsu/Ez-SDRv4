@@ -230,8 +230,8 @@ fn ea_08_kept_waveforms_are_cf32_files_in_the_session_directory() {
         let on_disk = std::fs::read(dir.join(format!("generated-{n}.cf32"))).unwrap();
         assert_eq!(on_disk, expected, "token {token}");
         assert_eq!(file.size_bytes, expected.len() as u64);
-        assert_eq!(ContentHash::of_bytes(&on_disk), file.hash);
-        let record = records.iter().find(|record| record.waveform_hash.as_ref() == Some(&file.hash)).unwrap_or_else(|| panic!("no burst of token {token}: {records:?}"));
+        assert_eq!(Some(ContentHash::of_bytes(&on_disk)), file.hash);
+        let record = records.iter().find(|record| record.waveform_hash == file.hash).unwrap_or_else(|| panic!("no burst of token {token}: {records:?}"));
         assert_eq!(record.waveform_len, Some(4));
     }
     // The Session directory also holds the Manifest and any capture; this checks only the keeper's names.

@@ -55,7 +55,7 @@ fn start_with(mode: &str, limit: u64, with_clock: bool, provider: impl FnOnce(St
     spec["inputs"] = serde_json::to_value([&reference]).unwrap();
     let probe = Probe::new();
     let Rig { root, mut assembly } = rig();
-    assembly.inputs.insert(reference.hash.clone(), bytes);
+    assembly.inputs.insert(reference.hash.clone().unwrap(), bytes);
     assembly.set_generated_limits(GeneratedLimits { in_flight_bytes: limit, ..GeneratedLimits::default() });
     let mut radio = SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1);
     if with_clock {

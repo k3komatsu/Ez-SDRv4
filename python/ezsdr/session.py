@@ -371,6 +371,7 @@ def _spec_widths(manifest: dict) -> Dict[str, Optional[int]]:
 def _identity(artifact: dict) -> Tuple[Any, Any, Any, str]:
     """What makes an artifact the one a Run wrote: its id, uri, hash and continuity. Two Sessions can write the same id and uri, and even the same bytes (silence),
     with another continuity (EA-17)."""
+    # shortcut: relies on every capture being hashed; give an unhashed one (RS-44) another distinction when a recorder can make it.
     return artifact.get("id"), artifact.get("uri"), artifact.get("hash"), json.dumps(artifact.get("continuity"), sort_keys=True)
 
 

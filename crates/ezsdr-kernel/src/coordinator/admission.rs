@@ -156,15 +156,20 @@ pub(super) fn admit_with(
             // RS-44a: an input waveform is an input of this Run. KC-9 and KC-28 make that
             // true for the schedule and a Session before admission; nothing did for a
             // Module's burst, which reached its Provider naming bytes nobody holds (KE-2).
-            WaveformRef::Input { artifact } => match crate::module_api::InputStore::get(&*shared.store, &artifact.hash) {
-                None => {
-                    return Err(vec![violation("ezsdr.input", format!("RS-44a: {} is not an input of this Run", artifact.hash))]);
+            WaveformRef::Input { artifact } => {
+                let Some(hash) = &artifact.hash else {
+                    return Err(vec![violation("ezsdr.input", format!("RS-44a: input {} has no hash to find its bytes by", artifact.id))]);
+                };
+                match crate::module_api::InputStore::get(&*shared.store, hash) {
+                    None => {
+                        return Err(vec![violation("ezsdr.input", format!("RS-44a: {hash} is not an input of this Run"))]);
+                    }
+                    Some(bytes) if bytes.len() as u64 != artifact.size_bytes => {
+                        return Err(vec![violation("ezsdr.input", format!("RS-44a: input {hash} holds {} bytes, and the burst declares {}", bytes.len(), artifact.size_bytes))]);
+                    }
+                    Some(_) => {}
                 }
-                Some(bytes) if bytes.len() as u64 != artifact.size_bytes => {
-                    return Err(vec![violation("ezsdr.input", format!("RS-44a: input {} holds {} bytes, and the burst declares {}", artifact.hash, bytes.len(), artifact.size_bytes))]);
-                }
-                Some(_) => {}
-            },
+            }
             // RS-44b: a generated waveform comes with its bytes and fits the in-flight bound; the Kernel writes its size and hash.
             WaveformRef::Generated { size_bytes, hash } => {
                 let Some(carried) = &carried else {

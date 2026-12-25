@@ -1254,10 +1254,10 @@ impl From<ArtifactRef> for WaveformRef {
 }
 
 impl WaveformRef {
-    /// The hash of the bytes: an input's always, a generated waveform's when the Kernel computed it (RS-44c).
+    /// The hash of the bytes: an input's (admission refuses one without, RS-44a), a generated waveform's when the Kernel computed it (RS-44c).
     pub fn hash(&self) -> Option<&ContentHash> {
         match self {
-            WaveformRef::Input { artifact } => Some(&artifact.hash),
+            WaveformRef::Input { artifact } => artifact.hash.as_ref(),
             WaveformRef::Generated { hash, .. } => hash.as_ref(),
         }
     }
@@ -1274,7 +1274,7 @@ impl WaveformRef {
     /// `Dispatched` that carried them. The one place that picks the source (MA-5a, RS-44b).
     pub fn bytes(&self, carried: Option<&GeneratedWaveform>, inputs: &dyn InputStore) -> Option<Arc<[u8]>> {
         match self {
-            WaveformRef::Input { artifact } => inputs.get(&artifact.hash),
+            WaveformRef::Input { artifact } => inputs.get(artifact.hash.as_ref()?),
             WaveformRef::Generated { .. } => carried.map(|waveform| waveform.bytes().clone()),
         }
     }
@@ -1995,7 +1995,7 @@ mod tests {
                 id: Ident::parse("wave").expect("a well-formed Ident"),
                 kind: crate::spec::Namespace::parse("test.waveform").expect("a Namespace"),
                 uri: "memory://wave".to_owned(),
-                hash: crate::hash::ContentHash::of_bytes(b"wave"),
+                hash: Some(crate::hash::ContentHash::of_bytes(b"wave")),
                 size_bytes: 4,
                 partial: false,
                 marks: Vec::new(),

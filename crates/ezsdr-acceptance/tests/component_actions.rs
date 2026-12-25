@@ -59,7 +59,7 @@ fn carrier(temp: &rig::TempDir, pings: &[i64], turnaround_ns: i64) -> Carrier {
         { "tx": "b", "tx_channel": 0, "rx": "a", "rx_channel": 0, "gain_db": -6.0, "delay_ns": 1_000 }
     ] } });
     let profile = rig::ping_pong_profile("x3xx", "a", "b", false, &temp.0, environment);
-    let inputs = BTreeMap::from([(ping_ref.hash.clone(), ping_bytes), (pong_ref.hash.clone(), pong_bytes)]);
+    let inputs = BTreeMap::from([(ping_ref.hash.clone().unwrap(), ping_bytes), (pong_ref.hash.clone().unwrap(), pong_bytes)]);
     Carrier { spec, profile, inputs }
 }
 

@@ -1218,7 +1218,7 @@ fn hw_b6_delay_by_rate() {
             "action": { "kind": "update_parameter", "target": serde_json::to_value(output("rec")).unwrap(),
                         "key": "sink.capture_samples", "value": 5_000 }
         }));
-        let inputs = std::collections::BTreeMap::from([(waveform.hash.clone(), bytes.clone())]);
+        let inputs = std::collections::BTreeMap::from([(waveform.hash.clone().unwrap(), bytes.clone())]);
         let doc = bench_profile(&*device, &dir, serde_json::json!({}), bench_envelope(&*device), false);
         let manifest = captured(spec_run(&spec, &doc, device, inputs));
         let samples = read_capture(&capture_of(&manifest, "rec"), 1).remove(0);

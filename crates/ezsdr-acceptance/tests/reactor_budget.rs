@@ -30,7 +30,7 @@ fn ping_pong(temp: &rig::TempDir, budget_ns: Option<i64>) -> Manifest {
         { "tx": "b", "tx_channel": 0, "rx": "a", "rx_channel": 0, "gain_db": -6.0, "delay_ns": 1_000 }
     ] });
     let profile = rig::ping_pong_profile("x3xx", "a", "b", false, &temp.0, json!({ "sim.seed": 0, "sim.channel": channel }));
-    let inputs = BTreeMap::from([(ping.1.hash.clone(), ping.0), (pong_ref.hash.clone(), pong_bytes)]);
+    let inputs = BTreeMap::from([(ping.1.hash.clone().unwrap(), ping.0), (pong_ref.hash.clone().unwrap(), pong_bytes)]);
     let run = support::spec_run(temp, &spec, &profile, inputs);
     let clock = root(&run);
     finish_at(run, clock, T0 + 25_000_000)
