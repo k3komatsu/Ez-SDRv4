@@ -65,7 +65,7 @@
 済んだ項目（項目 1〜8，F19・F21，#128 イベント上限）は [24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)．凍結レビューは以下すべて完了後：
 
 - [x] 全 accepted spec の規則と OV・PO 規則を DeepSeek で 1 つずつ差分再確認：spec 01〜06・OV・PO（2026-11-15）と spec 07〜18（2026-12-16）とも済み（[計画32](plan/maintenance/32-test-line-sweep.md)）．
-- [ ] Kernel の約束を厳密さ 3 分類へ整理（owner 2026-12-08：1 実行安全・2 記録の不偽証は Kernel 保証，3 証拠生成〈capture の SHA-256 等，KL-5〉は利用者選択＋未選択記録）．3 なのに必須の項目を洗い出すメモを作成．capture の hash は済み：`ArtifactRef.hash` を省略可にした（owner 12-25．「計算しない」選択肢は必要になったら足す）．残り：ほかの必須の項目．
+- [x] Kernel の約束を厳密さ 3 分類へ整理（owner 2026-12-08）． → 済み：証拠生成なのに必須だったのは capture の hash だけで，省略可にした（owner 12-25．[35](plan/maintenance/35-freeze-checks.md) Item 4）．
 - [ ] OV・PO 規則（`plan/phase1/00-overview.md`・`plan/phase2/00-overview.md`）を `design/` へ移すか決定．
 - [ ] MA-16a の公開 API 許可リスト（`kernel_surface_allow.txt`）と `Admitter::admit` 表面の見直し．
 - [ ] 文書種別ごとの対応版設定（現状の共通 `SUPPORTED_VERSIONS` から移行）．

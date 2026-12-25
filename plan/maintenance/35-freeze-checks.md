@@ -70,3 +70,16 @@ Test: lifting is additive when (a) every document accepted today keeps its meani
   > - **OV-12a** After the v4.0 freeze, these refusals may be lifted by a Kernel minor: no schema changes shape, and every document accepted before keeps its meaning and its Manifest. MA-28 `cross_process: true`; KC-2a's stepped Provider and an Island's `affinity`/`rt_policy` in a device-paced class; KC-2 RealtimeEmulation; KC-37a's child Run of a device-paced Session; MA-22's resource as one node; MA-29/KC-30's Simulation `next_wakeup` off the primary root; KC-46's one data thread (NX-14, spec 14 N4), lifted only for Islands that declare `affinity` or `rt_policy`, with `Executor::step` unchanged. Lifting any other refusal, or lifting one of these in a way that changes an accepted Run, is a Kernel major. NX-13's `prepare` refusal is not on this list: admitting an Executor that does not reproduce needs a field the Manifest's `deterministic` can follow (OV-12). *Producer obligation* of the freeze review; none named.
 
 **Conclusion: owner decision.** (1) Drop NX-13 from the list: lifting it is not additive. (2) Lifting #7/#9 counts only as opt-in through `affinity`/`rt_policy`. (3) Whether to add C1 (yes recommended), C2 (conditional) and C3 (consumer break). (4) Approve OV-12a as the place.
+
+## Item 4 — which mandatory records are evidence generation (2026-12-25)
+
+Owner 2026-12-08: the Kernel guarantees (1) a safe Run and (2) a record that does not lie; (3) generating evidence is the user's choice, and what was not chosen is recorded as such. Read from the required members of `schemas/manifest.v1.json` and the specs; nothing was measured.
+
+| Mandatory today | Class | Why |
+|---|---|---|
+| `spec.hash`, `binding.hash` | 2 | identity of two small documents (RS-45); a child Run and a comparison name them; the cost is the document's size, once |
+| an input's `hash` | 1, 2 | its bytes are found by it (KC-9, RS-44a) |
+| transitions, `termination`, `lease`, counters, `continuity` (gaps, drops, validity) | 2 | without them the record would claim more than happened |
+| a produced artifact's `hash` | **3** | made optional in the schema (owner 2026-12-25, `reviews/artifact-hash-dispositions.md`); every producer still computes it, and the choice is added when someone needs it |
+
+Already a choice or absent when not made: `generated_waveforms` (`count`, `hash`, `keep`, RS-44c), `impl_hash`, `spec.source`, the environment capture, `estimate`. So the artifact hash was the only mandatory item of class 3.
