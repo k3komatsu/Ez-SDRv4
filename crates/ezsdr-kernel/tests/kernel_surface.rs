@@ -1,4 +1,4 @@
-//! `00-overview.md` OV-23, OV-23a, OV-23b: the Kernel does not grow.
+//! `design/00-documents-and-crates.md` OV-23, OV-23a, OV-23b: the Kernel does not grow.
 //!
 //! The allow-list **is** the review checklist for "Core remains small". An entry
 //! names either a specific token from audit §13's Kernel tree or a `NEW:`

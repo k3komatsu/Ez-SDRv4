@@ -11,7 +11,7 @@
 //!
 //! | Prefix | Spec |
 //! |---|---|
-//! | `OV-n` | `plan/phase1/00-overview.md` — governance, crate layout, schemas, hashing |
+//! | `OV-n` | `design/00-documents-and-crates.md` — governance, crate layout, schemas, hashing |
 //! | `TM-n` | `design/01-time-model.md` — [`time`] |
 //! | `SC-n` | `design/02-stream-contract.md` — [`stream`], [`contract`] |
 //! | `SB-n` | `design/03-spec-and-binding.md` — [`spec`], [`binding`], [`plan`] |

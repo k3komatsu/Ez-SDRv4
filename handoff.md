@@ -66,7 +66,7 @@
 
 - [x] 全 accepted spec の規則と OV・PO 規則を DeepSeek で 1 つずつ差分再確認：spec 01〜06・OV・PO（2026-11-15）と spec 07〜18（2026-12-16）とも済み（[計画32](plan/maintenance/32-test-line-sweep.md)）．
 - [x] Kernel の約束を厳密さ 3 分類へ整理（owner 2026-12-08）． → 済み：証拠生成なのに必須だったのは capture の hash だけで，省略可にした（owner 12-25．[35](plan/maintenance/35-freeze-checks.md) Item 4）．
-- [ ] OV・PO 規則（`plan/phase1/00-overview.md`・`plan/phase2/00-overview.md`）を `design/` へ移すか決定．
+- [x] OV・PO 規則を `design/` へ移すか決定． → 済み（12-25）：公開後も効くものを番号を変えずに [design/00](design/00-documents-and-crates.md) へ移した．phase の進め方だけの規則（OV-5〜7，PO-1・9・10・12）は計画書に残す．
 - [ ] MA-16a の公開 API 許可リスト（`kernel_surface_allow.txt`）と `Admitter::admit` 表面の見直し．
 - [ ] 文書種別ごとの対応版設定（現状の共通 `SUPPORTED_VERSIONS` から移行）．
 - [ ] Kernel API を `4.0.0` に，`schemas/SCHEMA_CHANGELOG.md` を凍結後形式へ（凍結まで版上げ禁止）．

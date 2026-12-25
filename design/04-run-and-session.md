@@ -50,7 +50,7 @@ RunState         Created | Validated | Planned | Prepared | Armed | Running
                  | Stopping { mode: CleanupMode } | CleanedUp { termination: Termination }
 Termination      Completed | Stopped { cause: StopCause } | Failed { stage: Stage, reason: string }
 StopCause        client | client_disconnect | lease_expiry | policy { event: EventKind } | abort { message }
-                 every data-carrying enum here is tagged `kind` (00-overview OV-13)
+                 every data-carrying enum here is tagged `kind` (spec 00 OV-13)
 Stage            validate | plan | prepare | arm | run
 
 Target           Resource { resource: Ident, path } | Output { output: Ident } | Component { component: Ident }
@@ -236,13 +236,13 @@ RunError         StructuralMutationForbidden | RunNotRunning | LeaseTtlRequired 
   *Test:* `rs_35_dropped_counts_are_deltas`, `rs_35_dropped_events_never_enter_the_ring`, `rs_33_counters_exact_under_drop` (the counter equals the delivered bodies plus the drops for the planned kind), `rs_35_the_dropped_events_meta_event_is_itself_counted` (the same for the `EVENTS_DROPPED` kind, when it drops nothing), `rs_35_the_dropped_events_row_is_itself_bounded`.
 - **RS-36** A kind whose Policy reaction is `stop` or `abort` sets a per-kind escalation flag when the hot path drops its body (the ring full), which the control path acts on although the body never arrives. A body that is queued — on the hot path, or on the control path, which never drops one — raises no flag: it is reacted to when it is drained (KC-31), omitted or not, so that a flag raised before its body arrives cannot name the Run's cause ahead of an event delivered first. Where both a `stop`-reacting and an `abort`-reacting kind have dropped bodies, `abort` takes precedence: the escalation names the `abort`-reacting kind and the Run stops in `Abort` mode, whatever the order the kinds were registered in. A drain takes the flags with the ring's bodies in one hold of the ring's lock, so a body queued before a drop reacts before the drop's escalation (KC-31). A dropped refusal the dispatch freeze caused raises none (NX-6).
   *Test:* `rs_36_a_drain_reacts_to_the_bodies_it_took_before_the_drops_that_followed_them`, `nx_06_a_dropped_refusal_the_dispatch_freeze_caused_raises_no_escalation_and_any_other_does`, `rs_36_abort_survives_a_drop`, `rs_36_a_dropped_stopping_body_ends_the_run`, `rs_36_a_delivered_body_raises_no_escalation_flag`, `kc_31_an_omitted_event_still_reacts`; the escalation flag of a `stop`-reacting kind by `rs_36_a_dropped_stop_body_stops_the_run_orderly` (a dropped body of `ezsdr.LINK_BACKPRESSURE` overridden to `stop` ends the Run `Stopped { Policy { … } }` in `Orderly` mode), and that precedence by `rs_36_a_dropped_stop_must_not_mask_a_dropped_abort` (both kinds' bodies dropped, each with its `EVENTS_DROPPED`, the transitions holding a `Stopping { mode: Abort }`); none named for the precedence with the `abort`-reacting kind registered first, or for the escalation naming the `abort`-reacting kind where both kinds dropped (the test reads only the `Abort` mode), or for the control path never dropping a body (the ring full).
-- **RS-37** *Withdrawn.* Vision §29's prohibition on a metrics framework stands as prose, and `00-overview.md` OV-23a's banned-token list is what would catch an exporter in the Kernel.
+- **RS-37** *Withdrawn.* Vision §29's prohibition on a metrics framework stands as prose, and spec 00 OV-23a's banned-token list is what would catch an exporter in the Kernel.
 
 ### The Kernel Action set
 
 - **RS-48** The Kernel Action set is closed: `TxBurst`, `SetTimer`, `UpdateParameter`, `Command`, `Emit`, `Stop`, `Abort` (Vision §5, §19). Adding a member is a Kernel major.
   *Test:* `rs_48_action_set_is_closed_and_schematised`.
-- **RS-49** An Action is a document with a schema (`00-overview.md` OV-10). Each carries its own fields, and all but `Abort` name a `Target` (§4), resolved per role by spec 06 KC-23, which `Stop` may leave unset (RS-50):
+- **RS-49** An Action is a document with a schema (spec 00 OV-10). Each carries its own fields, and all but `Abort` name a `Target` (§4), resolved per role by spec 06 KC-23, which `Stop` may leave unset (RS-50):
 
   ```text
   TxBurst           { target, waveform: WaveformRef, repeat: bool,
@@ -344,8 +344,8 @@ RunError         StructuralMutationForbidden | RunNotRunning | LeaseTtlRequired 
   *Test:* `rs_45_hash_equal_for_equal_inputs` (a Spec Run and a Session), `kf_03_a_child_run_is_admitted_logged_run_and_recorded`, `kf_03_rs_25a_refusals` (a document that does not parse); an artifact's bytes by `rs_44a_a_burst_without_a_waveform_is_refused` (the hash equals `ContentHash::of_bytes`) and a component's implementation hash by `v58_09_a_reactor_answers_a_ping_with_a_timed_pong` (the Manifest's `components` entry).
 - **RS-46** The Manifest's own hash is computed over the Manifest with that field removed and is stored beside it, never inside the hashed body.
   *Test:* `rs_46_manifest_hash_is_stored_beside_the_body`, which recomputes the hash from the serialised body with `hash` removed, confirms an absent hash is skipped rather than written as `null`, and confirms re-sealing is stable.
-- **RS-47** The canonical form and the digest are those of `00-overview.md` OV-14 to OV-17. This document adds no rule about them and restates none (OV-4).
-  *Test:* none named here; the canonical form and the digest are `00-overview.md`'s (OV-14…OV-17, checked there).
+- **RS-47** The canonical form and the digest are those of spec 00 OV-14 to OV-17. This document adds no rule about them and restates none (OV-4).
+  *Test:* none named here; the canonical form and the digest are spec 00's (OV-14…OV-17, checked there).
 
 ## 6. Decisions
 
@@ -364,7 +364,7 @@ RunError         StructuralMutationForbidden | RunNotRunning | LeaseTtlRequired 
 
 ## 7. Tests
 
-Fixtures: the test-double Provider of `00-overview.md` OV-21 with a recording call log and an injectable failure phase; the in-memory DataLink; the recording TestExecutor; an injectable host clock; a test event kind `test.custom`.
+Fixtures: the test-double Provider of spec 00 OV-21 with a recording call log and an injectable failure phase; the in-memory DataLink; the recording TestExecutor; an injectable host clock; a test event kind `test.custom`.
 
 | test | input | expected | rules |
 |---|---|---|---|

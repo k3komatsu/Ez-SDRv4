@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-# 00-overview.md X6 / §8: exactly four direct dependencies. OV-18 governs additions.
+# plan/phase1/00-overview.md X6 / §8: exactly four direct dependencies. OV-18 governs additions.
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["float_roundtrip"] }  # OV-15: never enable `preserve_order`; float_roundtrip: a 17-digit float parses to the double it was written from (every crate depends on this one)

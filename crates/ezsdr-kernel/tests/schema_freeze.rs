@@ -1,4 +1,4 @@
-//! `00-overview.md` OV-10, OV-12, OV-22: the committed schema is the contract.
+//! `design/00-documents-and-crates.md` OV-10, OV-12, OV-22: the committed schema is the contract.
 //!
 //! Regenerates every document schema with the pinned settings and compares it byte
 //! for byte with `schemas/`, saying whether a difference is one of shape (OV-12). `EZSDR_UPDATE_SCHEMAS=1` rewrites the files from

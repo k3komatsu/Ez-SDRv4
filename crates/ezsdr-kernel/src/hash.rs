@@ -1,4 +1,4 @@
-//! Content hashing — `00-overview.md` §7 (rules `OV-14`…`OV-17`).
+//! Content hashing — `design/00-documents-and-crates.md` (rules `OV-14`…`OV-17`).
 //!
 //! A content hash is `sha256:` followed by 64 lowercase hex digits, taken over the
 //! document's canonical form: **RFC 8785 (JCS) with an integer profile**. A value

@@ -1,4 +1,4 @@
-//! Phase 1 tests for `00-overview.md` §7: canonical JSON and content hashes.
+//! Phase 1 tests for `design/00-documents-and-crates.md` §3: canonical JSON and content hashes.
 
 use ezsdr_kernel::hash::{ContentHash, ContentHasher, HashError, canonical_json};
 use ezsdr_kernel::id::ClockDomainId;

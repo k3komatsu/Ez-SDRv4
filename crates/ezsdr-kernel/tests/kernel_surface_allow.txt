@@ -353,7 +353,7 @@ module_api::CoercionFidelity = fidelity vector
 module_api::RfFidelity = fidelity vector
 module_api::TransportFidelity = fidelity vector
 
-# --- schema generation (00-overview §6) --------------------------------------
+# --- schema generation (design/00-documents-and-crates.md §2) --------------------------------------
 schema::SCHEMA_MAJOR = ExperimentSpec envelope
 schema::generator = ExperimentSpec envelope
 schema::file_name = ExperimentSpec envelope

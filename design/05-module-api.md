@@ -140,7 +140,7 @@ ModuleError       { kind: Rejected | Unsupported | Timeout | DeviceLost | Intern
   *Test:* the five traits by `ma_05_traits_are_object_safe_and_send`; the absence of a supertrait by `ma_06_role_signatures_name_only_documents_and_handles` (it refuses a supertrait other than `Send` or `Sync`); none named for a sixth role trait or for Link and Authority having no lifecycle method.
 - **MA-3** A Module communicates only through Kernel-defined Resources, Ports, Events, Actions, Capabilities and DataContracts. In source terms, a Module crate depends on the Kernel crate and on Vocabulary crates, never on another Module crate as a normal dependency; its test-only exceptions are PO-8's. Binding to a sub-resource of another Module's device is resolved by the Kernel (SB-36) and is not a dependency (Vision §7, §39).
   *Test:* `ma_03_no_module_crate_depends_on_another` (PO-8).
-- **MA-4** *Withdrawn.* It restated `00-overview.md` OV-23a, which OV-4 forbids; the ban stands there and `kernel_surface` enforces it, and the `ma_04_kernel_surface_ban` test row cites OV-23a.
+- **MA-4** *Withdrawn.* It restated spec 00 OV-23a, which OV-4 forbids; the ban stands there and `kernel_surface` enforces it, and the `ma_04_kernel_surface_ban` test row cites OV-23a.
 
 ### Rules common to every role trait
 
@@ -180,7 +180,7 @@ ModuleError       { kind: Rejected | Unsupported | Timeout | DeviceLost | Intern
   *Test:* `ma_15_provider_step_default_is_idle`; none named for the coordinator never stepping a Provider whose `driving.stepped` is false (spec 06's `kg_01_a_stepped_provider_is_refused_in_a_device_paced_class`, KC-2a, pins only that a stepped Provider is refused in a device-paced class).
 - **MA-16** No role trait reaches another role trait, so the Kernel role API gives a Module no reference to a peer Module instance. A walk over names cannot see through a rename, so `src/` contains no `use … as` and no `macro_rules!` other than the ones the gate lists.
   *Test:* `ma_16_role_trait_signatures_do_not_name_peer_roles` (a `syn` walk, which follows from each role trait the routes its documentation lists and fails on reaching another role trait), `ma_16_the_gate_sees_a_peer_behind_a_context_field` (one red route per case) and `ma_16_the_names_the_walk_reads_are_the_names_declared`.
-- **MA-16a** A route the walk does not follow — a conversion defined on another type, a free function, a `static`, a blanket impl — is kept out by the allow-list review of `00-overview.md` OV-23 at each gate and at the v4.0 freeze. A route found later is recorded here, and the walk is extended only when such a route appears in `src/`, never for a demonstration.
+- **MA-16a** A route the walk does not follow — a conversion defined on another type, a free function, a `static`, a blanket impl — is kept out by the allow-list review of spec 00 OV-23 at each gate and at the v4.0 freeze. A route found later is recorded here, and the walk is extended only when such a route appears in `src/`, never for a demonstration.
   *Producer obligation* of the gate reviews at each gate and at the v4.0 freeze; none named.
 - **MA-17** An instance-level capability such as a Peripheral's timing class is knowable at instantiation, from the selector and profile, and appears in `instance()`. `PrepareReport.effective` may narrow it (MA-12).
   *Producer obligation* of the first Provider with a Peripheral; MockRadio has none.

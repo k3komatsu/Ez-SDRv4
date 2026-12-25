@@ -16,7 +16,7 @@ This spec states the coordinator, the Kernel component that drives one Run (§3�
 
 ## 2. Kernel amendments
 
-KA-1…KA-22 amended specs 01–05 and, for KA-20, OV-23 of `plan/phase1/00-overview.md`. Each keeps its heading here as a stub that names the rules it amended, which now hold its text, or says that it was withdrawn. Its evidence, code, tests and schema impact are recorded in [`plan/phase2/`](../plan/phase2/00-overview.md), and a later amendment of those rules in that amendment's record.
+KA-1…KA-22 amended specs 01–05 and, for KA-20, OV-23 (spec 00). Each keeps its heading here as a stub that names the rules it amended, which now hold its text, or says that it was withdrawn. Its evidence, code, tests and schema impact are recorded in [`plan/phase2/`](../plan/phase2/00-overview.md), and a later amendment of those rules in that amendment's record.
 
 ### KA-1 — `PrepareContext` owns its handles, and carries the clock registry and the environment
 
@@ -100,7 +100,7 @@ Amended spec 04's scope lines — its Not-in-scope row and its closing deferred 
 
 ### KA-20 — The surface gate accepts Phase 2 rule ids
 
-Amended OV-23 (`plan/phase1/00-overview.md`), whose rule-id prefixes now include `KA-`, `KC-` and `UC-`. History: `plan/phase2/` and the records of those rules' later amendments.
+Amended OV-23 (spec 00), whose rule-id prefixes now include `KA-`, `KC-` and `UC-`. History: `plan/phase2/` and the records of those rules' later amendments.
 
 ### KA-21 — withdrawn
 

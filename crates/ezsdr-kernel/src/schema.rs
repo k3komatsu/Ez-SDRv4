@@ -1,4 +1,4 @@
-//! JSON Schema generation for every document type — `00-overview.md` §6
+//! JSON Schema generation for every document type — `design/00-documents-and-crates.md` §2
 //! (rules `OV-10`…`OV-13`).
 //!
 //! Rust types are the authoring source; the generated schema is committed under

@@ -3,7 +3,7 @@
 Every schema in this directory is generated from the Rust type that authors it and
 is **the contract**: non-Rust consumers read these files, and `schema_freeze` fails
 the build when regeneration does not reproduce one byte for byte
-(`plan/phase1/00-overview.md` OV-10).
+(`design/00-documents-and-crates.md` OV-10).
 
 Regenerate with:
 
