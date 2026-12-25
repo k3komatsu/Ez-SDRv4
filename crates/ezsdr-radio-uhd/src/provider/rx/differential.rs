@@ -1231,9 +1231,10 @@ fn run(sequence: &Sequence, extra: &Extra) -> Observed {
         violations: Vec::new(),
         staging: {
             // The Run's configuration: receive channel 0 in stream 0.
-            let mut config = super::super::test_support::default_description(extra.block as u32).defaults();
+            let description = super::super::test_support::default_description(extra.block as u32);
+            let mut config = description.defaults();
             config.insert(super::super::core::key("radio.rx.c0.stream"), ezsdr_kernel::spec::Value::from(0));
-            Staging::new(config)
+            Staging::new(config, &description)
         },
         set_refused: 0,
         last_apply: None,

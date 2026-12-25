@@ -1,0 +1,77 @@
+# Findings of the pre-freeze review (2026-12-25)
+
+Brief: [39-prefreeze-review](../39-prefreeze-review.md). Read at `2a6d08a5` (landed as `70acb99c`). Reports, unchanged but for their link paths:
+Kernel [Fable](prefreeze-kernel-fable.md) (KF) and [Astra](prefreeze-kernel-astra.md) (KA); Radio [Fable](prefreeze-radio-fable.md) (RF) and [Astra](prefreeze-radio-astra.md) (RA);
+Simulation [Fable](prefreeze-sim-fable.md) (SF) and [Astra](prefreeze-sim-astra.md) (SA); Data path and Python [Fable](prefreeze-data-fable.md) (DF) and [Astra](prefreeze-data-astra.md) (DA); across, [Neon](prefreeze-across-neon.md) (X).
+
+The middle column is the reviewers' own claim, shortened; the last column is the orchestrator's view. **owner**: the owner decides before the freeze. **fix**: the code or text breaks an accepted rule, repaired without a decision.
+**later**: can follow v4.0. **pass**: not taken, with the reason. "Read" means the orchestrator read the code behind the claim; nothing here has been run unless it says so.
+
+## A. Before the freeze: the Kernel's shapes and rules
+
+| # | Findings | The reviewers' claim | View |
+|---|---|---|---|
+| A1 | KF F1, KA preliminary, RF-1, DF DP-1, X-01 | OV-12 lets no document grow; M11, K7 and R6 call added fields additive | **owner**, first: it prices every other row. Read: `check_version` already takes a set. Recommended: an added optional member or enum member makes the next version, and a reader keeps the older ones. X-01 would ignore unknown members instead; not recommended (invariant 39) |
+| A2 | KA K09, KF F5, RA R08, DA DP-07 | `Action::Command` and its template drop the verb's namespace, so two Vocabularies' `cancel` cannot be told apart | **owner**, recommended: carry the namespace. Four reviewers, a small change, and impossible later (a required member) |
+| A3 | KA K06, SF SIM-2 | A misspelt section (`radio.rf_envelop`, `sim.chanel`) is kept as information and its check never runs | **owner**, recommended: refuse an unknown section under a registered Vocabulary's prefix. Read |
+| A4 | DA DP-04 | One failed `stop` of a Sink drops the artifacts it had already finished from the Manifest | **owner**, recommended: `stop` returns the finished artifacts and the failure together. Read: MA-26 states the loss as a rule |
+| A5 | KF F4, X-12 | Inputs use the output type `ArtifactRef` and must carry three members KC-9 refuses (KL-27) | **owner**, recommended: a small `InputRef` |
+| A6 | DF DP-2 | A capture's `ArtifactRef` does not say whether its bytes are cf32 or sc16 | **owner**, recommended with A5: `contract`, optional |
+| A7 | KF F3 | A profile pins an exact Module version and a Spec a component's hash, so the first patch release refuses saved files | **owner**, recommended: both optional; written means exact |
+| A8 | KA K10, DA DP-05, X-02 | A Link's memory-domain pairs count in both directions, and equal domains pass without asking the Link | **owner**, recommended: ordered pairs, equality declared too. Read. The host Link already declares its pair |
+| A9 | KA K01, KF F8 | `ResourceReq.needs` reserves a resource and tells nobody which | **owner**, recommended: remove (additive again under A1) |
+| A10 | KF F8, DF DP-6 | Detached Leases, `Adopt` and `Renew` have no way in: the only server refuses them | **owner**, recommended: remove from v4.0, the `lease` of `connect` too |
+| A11 | KA K07, RA (users), SA SIM-11, DF DP-9, X-03 | After a refused change the getter and later checks read the refused value (KL-23) | **owner**. A rename (`last_admitted`) is the least; whether a refusal at receipt restores the old value needs a design note |
+| A12 | KA K08 | A schedule entry cannot name the stream clock it counts in (KL-26) | **later** under A1 (an optional member); **owner** if A1 is declined |
+| A13 | KA K11, SA SIM-08, KF F7, X-07 | A Session's record cannot reproduce a Run exactly: advances, child horizons and action references are missing | **owner**, recommended: RS-20 promises that the admitted actions can be submitted again, not the same Run |
+| A14 | KA K12, DA DP-06 | SC-9 and SC-20a promise a path with no allocation and no parking; the shipped path allocates and locks | **owner**, recommended: promise that a publish never waits for a consumer; allocation is each Module's performance contract |
+| A15 | KA K13 | `host_bytes()` returns the whole slot, stale bytes of an earlier block behind a short one | **fix**. Read: the slot's length is returned. Check whether SC-10a allows it as written |
+| A16 | RA R01 | `BurstRecord.wraps` saturates at `u32::MAX`: 43 s for a two-sample repeat at 200 MS/s. The tracker belongs to the Radio Vocabulary | **owner** for the counter's width (recommended: `u64`, `blocks` too). Read. **pass** on the move: S11's sharing works where it is |
+| A17 | KA K04 | `Max(3)` picks 3, `Range { max: 3 }` picks 1 | **owner**, recommended: one selection rule. KF read the two as different requests; to be settled in the owner's question |
+| A18 | KA K03 | The scan for placement words refuses innocent names (`environment`, `island`) and can be bypassed | **owner**, recommended: remove it, once the closed types are shown to refuse the same documents |
+| A19 | SA SIM-01 | `arm_after` and `ezsdr.arm_order` say one thing twice, and a dangling `arm_after` is dropped silently | **owner**, recommended: remove `arm_after`; check multi-radio profiles first |
+| A20 | KF F2, SF SIM-5 | Module authors build descriptors by literal, so an added field breaks them | **owner** by its size, recommended: `#[non_exhaustive]` and constructors |
+| A21 | RA R09 | `validate` admits a scheduled retune that every radio refuses, and the Run goes on | **later** under A1: an optional member of `KeyDecl`. KL-35 names the symptom |
+| A22 | KF F6, X-06 | The instant of an untimed action is recorded as a coercion of a key that does not exist, without its clock | **owner**, recommended: an `at` in the outcome |
+| A23 | DA DP-08 | An Executor's components can take no command, and OV-12a does not list that refusal | **owner**, one line in OV-12a |
+| A24 | SA SIM-09 | A `ScheduleHandle` of one Authority can cancel another's callback | **owner** by its size; small. Not checked yet |
+| A25 | X-04 | A hot event's payload stands in the Manifest as an array of bytes | **owner**. Not checked yet; a decoder per kind would remove three schemas |
+| A26 | X-05 | `Binding.selector` cannot hold a table of channels | **pass**: `environment` can (KA, SA and KF agree that #169 needs no Kernel change) |
+| A27 | X-02 | A GPU buffer has no owner that hears the last reference drop, and memory domains have no kind | **later**: `SampleBlock`'s fields are private, so an owner can be added (KA, SA) |
+| A28 | X-10 | `Executor::step` names no Island; OV-12a ties another thread to `affinity`/`rt_policy` | **owner** together with A23, as text of OV-12a |
+| A29 | X-09 | `HardwareTimed` has no user; `deterministic` is claimed unconditionally; a scheduled Stop and a later start | **pass** on the class (the timed retune needs it, [38](../38-timed-retune.md)); the Stop order is KL-35; `deterministic` with A13 |
+| A30 | KA K02 | A plan is validated twice | **later**: internal since the stages left the public API; SB-39's text needs a look |
+| A31 | RA R10, KF F9, KL-65 | The common start waits for unrelated streams, silently | **pass** on the rule (owner, 12-24). A warning can follow |
+| A32 | X-11 (1) | Past 1000 events of a row, captures carry no mark and look clean (KL-48) | **owner**. Not checked yet |
+| A33 | KF F10 | Small names: `UnknownKeyPrefix`, M11's text, `EpochRef` | **fix** the text; **owner** with A20 for the name; `EpochRef` **later** under A1 |
+
+## B. Before v4.0 has users: Radio, simulation, Python
+
+| # | Findings | The reviewers' claim | View |
+|---|---|---|---|
+| B1 | KA K05, RA R05 | A Reactor's setting is never checked against the radio's range | **fix**, [repaired](prefreeze-fixes-dispositions.md). |
+| B2 | DA DP-09 | `next_at()` can start one sample late at a fractional rate | **fix**, [repaired](prefreeze-fixes-dispositions.md). The X3x0 rates are whole ticks and not affected |
+| B3 | RF-3, DA (student) | A radio profile without `radio.rf_envelope` transmits at a default 1 GHz; an example can reach a radio through `EZSDR_PROFILE` | **owner**, recommended: refuse a transmit channel of a real radio without the section. Read |
+| B4 | DF DP-3, DA (researcher), X-11 (2) | A late `capture(at=t)` returns later samples with no error (KL-22) | **owner**, recommended: raise. Read |
+| B5 | RA R12, DA DP-10 | `rx={0: [1, 0]}` is taken as a set, so rows can belong to the other antenna | **owner**, recommended: refuse an order that is not ascending |
+| B6 | RF-5, RA R06 | `path_delay_samples` says 45 for every rate; the bench measured 35 to 44 | **owner**, recommended: withdraw the capability |
+| B7 | RF-4 | `random_unless_timed_tune` is declared though no timed tune exists | **owner**, recommended: `random` until it does |
+| B8 | RF-10 | Host transmit is admitted up to 800 MB/s though 200 MS/s underflows (KL-5) | **owner**, a bench value |
+| B9 | RF-7, RA R03, SA SIM-03 | `image`, `links` and `master_clock_hz` do nothing | **owner**, recommended: remove |
+| B10 | DF DP-5 | One channel gives `(n,)`, two give `(channels, n)` | **owner** |
+| B11 | DA DP-01, DF DP-7 | A capture is spelled as a parameter change, with a second verb and key for memory | **owner**; larger work, needs a design note |
+| B12 | SF SIM-1 | `sim.radios`, stages and front ends are days old and would be promised | **owner**, recommended: say they are provisional in v4.0 |
+| B13 | SF SIM-3, SIM-4, SIM-5, SA SIM-02 | User stage ids collide with later built-ins; two keys for one delay; `hash` is a label | **owner**, one question |
+| B14 | SF SIM-6, SIM-7, SA SIM-06 | The order of a sum is normative; noise shifts after a gap | **owner** with B12 |
+| B15 | RF-2 | One gain limit for every transmit channel | **later** under the separate-section decision of 12-24 |
+| B16 | RF-9 | Members nobody fills: `LateCommandPayload.key`; the bench's `measurement` schema is frozen | **owner** with B9 |
+| B17 | RA R02, R04 | Drop `Block` on radio receive links; settings addressed to a stream | **owner**, one question each, low priority |
+| B18 | SF SIM-9 | A 64-bit seed does not survive a browser | **owner** with B13 |
+| B19 | DA DP-11 | An artifact of another Session can take a capture of this one from memory | **owner** by its URI's spelling, recommended |
+| B20 | DF DP-4, DP-11, DP-13 | `pieces` hides a timeout; Ctrl-C ends the Session; keywords that only raise | **owner**, one question |
+
+## C. Can follow v4.0
+
+RF-6, RF-8, RA R07, R13, SA SIM-10, X-08 (X3x0 terms in the Radio Vocabulary: the plan of 12-24 for after the freeze); RF-11; RA R11 (with #168); SA SIM-04, SIM-05, SIM-07, SIM-12; SF SIM-8, SIM-10, SIM-11;
+DA DP-02, DP-03, DP-12; DF DP-8 (its wording before the freeze), DP-10, DP-12, DP-14; X-06 (the Executor drops an action's id), X-11 (3, 4).
+SA SIM-07 (an extreme path delay can exhaust memory) and DA DP-12 (a component's bad parameter is not refused) are defects of rare inputs: Issues, not freeze work.

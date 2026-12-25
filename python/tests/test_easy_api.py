@@ -12,6 +12,7 @@ import copy
 import faulthandler
 import hashlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -1836,7 +1837,8 @@ class DurationRequests(unittest.TestCase):
     def test_ea_16_next_at_counts_samples_at_a_fractional_rate(self) -> None:
         # 3 MS/s on a 1 GHz root: 1 000/3 ticks a sample, origin at tick 7. A start at tick 100
         # is sample 1; now + 50 ms is tick 50 010 000, first reached by sample 150 030. Periods
-        # of 10 samples from sample 1 give sample 150 031, at tick 7 + ceil(150 031 · 1 000/3).
+        # of 10 samples from sample 1 give sample 150 031, named by tick 7 + floor(150 031 · 1 000/3):
+        # the recorder rounds a tick up to a sample, so one tick later would be sample 150 032.
         other = {"stream": {"node": 0, "path": "radio/rx/s0"}, "root_ticks_per_tick": {"num": 100, "den": 1},
                  "origin": {"domain": self.ROOT, "ticks": 0}, "ended_at": None}
         clock = {"stream": {"node": 0, "path": "radio/rx/s1"}, "root_ticks_per_tick": {"num": 1000, "den": 3},
@@ -1844,10 +1846,37 @@ class DurationRequests(unittest.TestCase):
         sdr = self.session({"now": {"domain": self.ROOT, "ticks": 10_000}, "sample_clocks": [clock, other]})
         rx = ezsdr.session.Rx(sdr, "radio", 1)
         at = rx.next_at({"domain": self.ROOT, "ticks": 100}, 10)
-        self.assertEqual(at, {"domain": self.ROOT, "ticks": 50_010_341})
+        self.assertEqual(at, {"domain": self.ROOT, "ticks": 50_010_340})
         clock["origin"]["ticks"] = 200
         with self.assertRaises(ezsdr.Error):
             rx.next_at({"domain": self.ROOT, "ticks": 100}, 10)
+
+    def test_ea_16_next_at_names_the_sample_the_recorder_starts_at(self) -> None:
+        # The recorder starts at sample ceil((t - origin) / per) (HD-10): that must be a whole number
+        # of periods from start's sample, at least `ahead` after now, at any rate and origin.
+        start, period, ahead = 1_000_003, 7, 50_000_000
+        for num, den in [(1000, 3), (1000, 7), (100, 1), (625, 3), (3, 2), (1, 1)]:
+            for origin in (0, 1, 7, 999_999):
+                for now in range(10_000, 10_040):
+                    clock = {"stream": {"node": 0, "path": "radio/rx/s0"}, "root_ticks_per_tick": {"num": num, "den": den},
+                             "origin": {"domain": self.ROOT, "ticks": origin}, "ended_at": None}
+                    sdr = self.session({"now": {"domain": self.ROOT, "ticks": now}, "sample_clocks": [clock]})
+                    ticks = ezsdr.session.Rx(sdr, "radio", 0).next_at({"domain": self.ROOT, "ticks": start}, period)["ticks"]
+                    per = Fraction(num, den)
+                    index, first = math.ceil((ticks - origin) / per), math.ceil((start - origin) / per)
+                    self.assertEqual((index - first) % period, 0, (num, den, origin, now))
+                    self.assertGreaterEqual(ticks, now + ahead)
+                    self.assertLess(index - period, math.ceil((now + ahead - origin) / per), "the first such sample")
+
+    def test_ea_16_next_at_refuses_a_sample_no_root_tick_names(self) -> None:
+        # Two samples a tick: a tick selects only even samples, so an odd one is refused.
+        clock = {"stream": {"node": 0, "path": "radio/rx/s0"}, "root_ticks_per_tick": {"num": 1, "den": 2},
+                 "origin": {"domain": self.ROOT, "ticks": 0}, "ended_at": None}
+        sdr = self.session({"now": {"domain": self.ROOT, "ticks": 1}, "sample_clocks": [clock]})
+        rx = ezsdr.session.Rx(sdr, "radio", 0)
+        self.assertEqual(rx.next_at({"domain": self.ROOT, "ticks": 0}, 2, 0), {"domain": self.ROOT, "ticks": 1})
+        with self.assertRaises(ezsdr.Error):
+            rx.next_at({"domain": self.ROOT, "ticks": 0}, 3, 0)
 
     def test_ea_16_next_at_ignores_a_component_clock(self) -> None:
         # A component's out-port SampleClock names a `port`, not a `stream` (TM-13a): next_at passes it by.
@@ -1857,7 +1886,7 @@ class DurationRequests(unittest.TestCase):
                  "origin": {"domain": self.ROOT, "ticks": 7}, "ended_at": None}
         sdr = self.session({"now": {"domain": self.ROOT, "ticks": 10_000}, "sample_clocks": [dict(port), clock, dict(port)]})
         rx = ezsdr.session.Rx(sdr, "radio", 1)
-        self.assertEqual(rx.next_at({"domain": self.ROOT, "ticks": 100}, 10), {"domain": self.ROOT, "ticks": 50_010_341})
+        self.assertEqual(rx.next_at({"domain": self.ROOT, "ticks": 100}, 10), {"domain": self.ROOT, "ticks": 50_010_340})
 
     def test_ea_16_collections_follow_effective_keys_without_selector(self) -> None:
         effective = {

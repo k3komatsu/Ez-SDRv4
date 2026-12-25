@@ -759,11 +759,12 @@ impl MockRadio {
         };
         let (rx, tx) = MockRadio::streams(&profile, &id);
         let defaults = profile.defaults().clone();
+        let staging = Staging::new(defaults.clone(), profile.channels());
         Ok(MockRadio {
             instance,
             source_root: None,
             profile,
-            staging: Staging::new(defaults.clone()),
+            staging,
             config: defaults,
             prepare_called: false,
             prepared: false,
@@ -3659,7 +3660,7 @@ impl Provider for MockRadio {
         self.faults = faults;
         self.next_order = self.faults.len() as u64;
         self.config = config.clone();
-        self.staging = Staging::new(config.clone());
+        self.staging = Staging::new(config.clone(), self.profile.channels());
         self.prepared = true;
         Ok(PrepareReport { effective: config, coercions: report.coercions, warnings: Vec::new() })
     }

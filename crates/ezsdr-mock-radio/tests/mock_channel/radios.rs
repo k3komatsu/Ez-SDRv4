@@ -1635,7 +1635,7 @@ fn s1a_b4_random_scenes_begin_as_the_block_headers_say() {
         for step_no in 1..=32i64 {
             let now = t0 + step_no * 10_000_000;
             if draw(16) == 0 {
-                let gain = [3.0, -3.0, 6.0][draw(3) as usize];
+                let gain = [3.0, 9.0, 6.0][draw(3) as usize];
                 radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
                 radio.push(s4a::update("radio.rx.c0.gain_db", gain));
                 radio.push(s4a::start_rx(None));

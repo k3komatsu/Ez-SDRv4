@@ -386,7 +386,8 @@ impl Control {
             }
         }
         let watch = monitored.into_iter().map(|monitored| Watch { monitored, clock_lost: false, failing_since: None }).collect();
-        Control { core, actions, staging: Staging::new(config), watch, poller: None, host, share: InputShare::default() }
+        let staging = Staging::new(config, &core.description);
+        Control { core, actions, staging, watch, poller: None, host, share: InputShare::default() }
     }
 
     pub fn run(mut self) {
@@ -2186,6 +2187,27 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         );
+    }
+
+    #[test]
+    fn rm_21_a_module_s_value_the_description_does_not_take_is_refused_without_a_device_call() {
+        // An Action booked here has passed no control-path `coerce`, as a Module's has not (RS-17).
+        let (core, mut control, device, events, _guard) = staging_rig();
+        book_stop(&mut control, &core, 1);
+        let calls = device.calls().len();
+        book_value(&mut control, &core, 2, "radio.rx.c0.frequency_hz", frequency(1.0e13), None);
+        let refused = events_of(&events, kinds::COMMAND_REJECTED);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].payload["action"], 2);
+        let reason = refused[0].payload["reason"].as_str().unwrap();
+        assert!(reason.starts_with("UR-26: RM-21: radio.rx.c0.frequency_hz"), "{reason}");
+        assert_eq!(device.calls().len(), calls, "no device call");
+        book_start(&mut control, &core, 3, None);
+        let begun = match core.description.defaults()[&key("radio.rx.c0.frequency_hz")] {
+            Value::Scalar(Scalar::Num(value)) => value.get(),
+            ref other => panic!("{other:?}"),
+        };
+        assert_eq!(snapshots(&core), [begun]);
     }
 
     #[test]

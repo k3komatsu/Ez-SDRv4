@@ -1055,7 +1055,7 @@ fn rm_26_the_staging_oracle_agrees_with_staging() {
         let ops: Vec<&Op> = sequence.ops().map(|(_, op)| op).collect();
         let config =
             [(key("radio.rx.c0.stream"), Value::from(0)), (key("radio.rx.c0.frequency_hz"), Value::num(1.0e9).unwrap()), (key("radio.rx.c0.gain_db"), Value::num(0.0).unwrap())].into_iter().collect();
-        let mut staging = Staging::new(config);
+        let mut staging = Staging::new(config, &ezsdr_radio::channels::Description::new(&ezsdr_radio::channels::Layout::Ideal { rx: 1, tx: 0 }, 1_000));
         let mut line = Line::new(terms.stream);
         let (mut refused, mut starts, mut refused_starts) = (Vec::new(), Vec::new(), Vec::new());
         for (index, op) in ops.iter().enumerate() {
@@ -1494,7 +1494,7 @@ fn rx1_the_staging_oracle_agrees_with_staging_when_bounded() {
         let oracle = sequence.staged(&terms, |_| true);
         let schedule = sequence.schedule(&terms);
         let ops: Vec<&Op> = sequence.ops().map(|(_, op)| op).collect();
-        let mut staging = Staging::new(config.clone());
+        let mut staging = Staging::new(config.clone(), &ezsdr_radio::channels::Description::new(&ezsdr_radio::channels::Layout::Ideal { rx: 1, tx: 0 }, 1_000));
         let mut line = Line::new(terms.stream);
         let (mut refused, mut starts, mut refused_starts) = (Vec::new(), Vec::new(), Vec::new());
         for (index, op) in ops.iter().enumerate() {
@@ -1543,7 +1543,7 @@ fn rx1_the_staging_oracle_agrees_with_staging_when_bounded() {
     line.book(item(10 * MS, 0, 10 * MS, Kind::Stop)).unwrap();
     line.book(item(10 * MS, 1, 10 * MS, Kind::Start { bound: Some(100_000) })).unwrap();
     assert!(!line.streaming(), "S5c: a finite segment is not streaming");
-    let mut staging = Staging::new(config);
+    let mut staging = Staging::new(config, &ezsdr_radio::channels::Description::new(&ezsdr_radio::channels::Layout::Ideal { rx: 1, tx: 0 }, 1_000));
     let frequency = key("radio.rx.c0.frequency_hz");
     staging.set(&frequency, Value::num(1.5e9).unwrap(), false, 0, |_| line.streaming(), |_| None).expect("S5c: a cold value during a finite segment is accepted");
     let snapshot = staging.start(0, line.streaming()).expect("S5c: B is accepted behind A");

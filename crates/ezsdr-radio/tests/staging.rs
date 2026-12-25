@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 
 use ezsdr_kernel::event::ActionId;
-use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::spec::{Key, Value};
+use ezsdr_kernel::id::{ClockDomainId, ResourceId};
+use ezsdr_kernel::module_api::Requested;
+use ezsdr_kernel::spec::{Constraint, Ident, Key, Scalar, Value};
 use ezsdr_kernel::stream::LatePolicy;
 use ezsdr_radio::CancelReason;
+use ezsdr_radio::channels::{Description, Layout, from_selector};
 use ezsdr_radio::staging::{
     Booked, Bookings, Carried, DeviceChain, DeviceEnd, DeviceSend, MoveRefusal, OpId, Outcome, Overlap, Paused, Playing, Read, Receipt, Recovery, Refusal, Reopen, STOP_FRONT, Settle, Settled,
     Staging, Started, SwitchAccepted, SwitchOutcome, SwitchRefusal, TxBook, TxList, TxSend, Until, closed_short_gap, ordinary_k, repeat_boundary, stop_bound, stop_fits, write_settled,
@@ -22,6 +24,11 @@ fn num(x: f64) -> Value {
     Value::num(x).unwrap()
 }
 
+/// An `ideal` description of three channels each way: what the values of these tests are checked against.
+fn ideal() -> Description {
+    Description::new(&Layout::Ideal { rx: 3, tx: 3 }, 1_000)
+}
+
 /// The transmit side of a Run: channel 0 in stream 0, channel 1 in stream 1, channel 2 in none.
 fn transmit_staging() -> Staging {
     let config: BTreeMap<Key, Value> = [
@@ -34,7 +41,7 @@ fn transmit_staging() -> Staging {
     .into_iter()
     .map(|(name, value)| (key(name), value))
     .collect();
-    Staging::new(config)
+    Staging::new(config, &ideal())
 }
 
 /// The Run's configuration: receive channel 0 in stream 0, channel 1 in stream 1, channel 2 in none.
@@ -50,7 +57,7 @@ fn staging() -> Staging {
     .into_iter()
     .map(|(name, value)| (key(name), value))
     .collect();
-    Staging::new(config)
+    Staging::new(config, &ideal())
 }
 
 const NEVER: fn(u32) -> bool = |_| false;
@@ -3760,4 +3767,84 @@ fn rm_37_abandoning_another_booking_leaves_the_playing_repeat() {
     assert_eq!(book.playing, playing);
     book.abandon(true, Some(ActionId(1)), 300, 0, 300 * 200, None);
     assert_eq!(book.playing, None);
+}
+
+// RM-21: a staged value is checked against the radio's description, on the path a Module's update takes (no control-path coercion before it).
+
+/// A UBX in slot A, both directions; channel 0 of each is in stream 0 when `tx_stream` is 0.
+fn ubx(tx_stream: i64) -> (Description, Staging) {
+    let list = |element: &str| Value::List(vec![Scalar::from(element)]);
+    let selector = [("rx", list("0:A:ubx:0")), ("tx", list("0:A:ubx:0"))].into_iter().map(|(name, value)| (Ident::parse(name).unwrap(), value)).collect();
+    let description = Description::new(&from_selector(&selector).unwrap(), 1_000);
+    let mut config = description.defaults();
+    config.insert(key("radio.rx.c0.stream"), Value::from(0));
+    config.insert(key("radio.tx.c0.stream"), Value::from(tx_stream));
+    let staging = Staging::new(config, &description);
+    (description, staging)
+}
+
+#[test]
+fn rm_21_a_value_the_description_does_not_take_is_refused_and_changes_nothing() {
+    let (_, mut staging) = ubx(0);
+    let before = staging.snapshot();
+    for direction in ["rx", "tx"] {
+        for (leaf, value, allowed) in [
+            ("gain_db", num(100.0), "a multiple of 0.5 in 0..31.5"),
+            ("gain_db", num(0.3), "a multiple of 0.5 in 0..31.5"),
+            ("gain_db", Value::from("high"), "a multiple of 0.5 in 0..31.5"),
+            ("frequency_hz", num(7.0e9), "a multiple of 1 in 10000000..6000000000"),
+            ("frequency_hz", num(1.0e9 + 0.5), "a multiple of 1 in 10000000..6000000000"),
+            ("antenna", Value::from("J1"), "TX/RX"),
+        ] {
+            let name = format!("radio.{direction}.c0.{leaf}");
+            let refused = staging.set(&key(&name), value.clone(), false, 0, NEVER, IDLE).expect_err(&name).reason();
+            assert!(refused.starts_with("RM-21:") && refused.contains(&name) && refused.contains(allowed), "{value:?}: {refused}");
+            assert!(refused.contains(&serde_json::to_string(&value).unwrap()), "{refused}");
+        }
+    }
+    assert_eq!(staging.snapshot(), before, "no refused value is kept");
+    assert_eq!(staging.tx_snapshot(0).0, 0, "no refused value is counted");
+    // A Module may send an integer for a number (KC-24): on the grid it is the number, outside it is refused.
+    let gain = key("radio.rx.c0.gain_db");
+    assert!(staging.set(&gain, Value::from(32), false, 0, NEVER, IDLE).is_err());
+    assert_eq!(staging.set(&gain, Value::from(10), false, 0, NEVER, IDLE), Ok(()));
+    assert_eq!(staging.snapshot()[&gain], num(10.0));
+}
+
+#[test]
+fn rm_21_a_value_that_breaks_the_full_duplex_rule_is_refused() {
+    let antenna = key("radio.rx.c0.antenna");
+    let (_, mut staging) = ubx(0);
+    let refused = staging.set(&antenna, Value::from("TX/RX"), false, 0, NEVER, IDLE).unwrap_err().reason();
+    assert!(refused.starts_with("RM-21:") && refused.contains("radio.rx.c0.antenna") && refused.contains("RM-31"), "{refused}");
+    assert_eq!(staging.snapshot()[&antenna], Value::from("RX2"));
+    assert_eq!(staging.set(&antenna, Value::from("RX2"), false, 0, NEVER, IDLE), Ok(()));
+    // With the transmit channel in no stream the same value breaks nothing.
+    let (_, mut staging) = ubx(-1);
+    assert_eq!(staging.set(&antenna, Value::from("TX/RX"), false, 0, NEVER, IDLE), Ok(()));
+}
+
+#[test]
+fn rm_21_every_value_the_coercion_applies_is_staged() {
+    let ideal = ideal();
+    let mut ideal_config = ideal.defaults();
+    ideal_config.insert(key("radio.rx.c0.stream"), Value::from(0));
+    ideal_config.insert(key("radio.tx.c0.stream"), Value::from(0));
+    let scalar = |x: f64| Scalar::try_from(x).unwrap();
+    let mut staged = 0;
+    for (description, mut staging) in [ubx(0), (ideal.clone(), Staging::new(ideal_config, &ideal))] {
+        for name in ["radio.rx.c0.frequency_hz", "radio.tx.c0.frequency_hz", "radio.rx.c0.gain_db", "radio.tx.c0.gain_db"] {
+            for x in [-0.0, 0.1 + 0.2, 7.25, 31.5, 31.500000000001, 10_000_000.3, 1_234_567_891.7, 2.4e9 + 0.3] {
+                for constraint in [Constraint::Eq { value: scalar(x) }, Constraint::Min { value: scalar(x) }, Constraint::Max { value: scalar(x) }] {
+                    let request = Requested { resource: ResourceId::parse("dev").unwrap(), constraints: [(key(name), constraint.clone())].into_iter().collect() };
+                    let report = description.coerce(&request.resource, &request).unwrap();
+                    let Some(applied) = report.applied.get(&key(name)) else { continue };
+                    assert_eq!(staging.set(&key(name), applied.clone(), false, 0, NEVER, IDLE), Ok(()), "{name} {constraint} gave {applied:?}");
+                    assert_eq!(&staging.snapshot()[&key(name)], applied, "{name} {constraint}");
+                    staged += 1;
+                }
+            }
+        }
+    }
+    assert!(staged > 100, "the coercion applied {staged} values");
 }

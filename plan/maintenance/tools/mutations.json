@@ -64465,5 +64465,71 @@
   "crate": "ezsdr-radio",
   "test_bin": "staging",
   "filter": "c2_txbook_an_abandon_that_leaves_the_switch_waiting_ends_the_playing_repeat"
+ },
+ {
+  "id": "PFR-1",
+  "name": "RM-21: a staged value a coercion would change is taken",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": ".filter(|_| report.coercions.is_empty())",
+  "new": ".filter(|_| true)",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "rm_21_a_value_the_description_does_not_take_is_refused_and_changes_nothing"
+ },
+ {
+  "id": "PFR-2",
+  "name": "RM-21: a staged value that breaks the full-duplex rule is taken",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": ".find(|(broken, _)| broken == key)",
+  "new": ".find(|(broken, _)| broken == key && false)",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "rm_21_a_value_that_breaks_the_full_duplex_rule_is_refused"
+ },
+ {
+  "id": "PFR-3",
+  "name": "RM-21: MockRadio stages a Module's value the description does not take",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "        let value = self.description.takes(&self.values, key, rx, number, leaf, &value).map_err(Refusal::NotDescribed)?;\n",
+  "new": "        let _ = (&self.description, leaf);\n",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_21_a_module_s_value_the_description_does_not_take_is_refused_and_not_used"
+ },
+ {
+  "id": "PFR-4",
+  "name": "RM-21: the UHD Module stages a Module's value the description does not take",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "        let value = self.description.takes(&self.values, key, rx, number, leaf, &value).map_err(Refusal::NotDescribed)?;\n",
+  "new": "        let _ = (&self.description, leaf);\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_21_a_module_s_value_the_description_does_not_take_is_refused_without_a_device_call"
+ },
+ {
+  "id": "PFR-5",
+  "name": "RM-21: a refused transmit value bumps its stream's generation",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "        let value = self.description.takes(&self.values, key, rx, number, leaf, &value).map_err(Refusal::NotDescribed)?;\n        if !rx {\n            *self.tx_generation.entry(stream).or_insert(0) += 1;\n        }\n",
+  "new": "        if !rx {\n            *self.tx_generation.entry(stream).or_insert(0) += 1;\n        }\n        let value = self.description.takes(&self.values, key, rx, number, leaf, &value).map_err(Refusal::NotDescribed)?;\n",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "rm_21_a_value_the_description_does_not_take_is_refused_and_changes_nothing"
+ },
+ {
+  "id": "PFR-6",
+  "name": "EA-16: next_at rounds the sample's instant up, so the recorder starts one sample late",
+  "file": "python/ezsdr/session.py",
+  "old": "\"ticks\": origin + ticks}",
+  "new": "\"ticks\": origin + math.ceil(index * per)}",
+  "python": "test_easy_api.DurationRequests.test_ea_16_next_at_names_the_sample_the_recorder_starts_at"
+ },
+ {
+  "id": "PFR-7",
+  "name": "EA-16: next_at names a tick that selects another sample",
+  "file": "python/ezsdr/session.py",
+  "old": "if math.ceil(ticks / per) != index:",
+  "new": "if False:",
+  "python": "test_easy_api.DurationRequests.test_ea_16_next_at_refuses_a_sample_no_root_tick_names"
  }
 ]

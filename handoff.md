@@ -1,4 +1,4 @@
-# Ez-SDR v4 — Handoff (2026-12-24)
+# Ez-SDR v4 — Handoff (2026-12-25)
 
 次のセッション（人間・AI どちらでも）が最初に読む現状メモ．**今のことだけ**を書く：どこに何があるか，何が未解決か，owner の判断待ち，次に何をするか．終わった作業の記録はその置き場（`plan/phaseN/00-overview.md` か各計画ファイル）に書き，ここには 1 行の参照だけ残す（[AGENTS.md](AGENTS.md) §9．`rules.py` が 300 行・25,000 byte を超えると落ちる）．
 
@@ -36,7 +36,7 @@
 3. **次の段は Radio Model と UHD Module の汎用性の点検の残り**（(a) は済み：[33-recheck-2026-12-24.md](plan/maintenance/33-recheck-2026-12-24.md)．F1 の時刻指定 retune も済み：[38-timed-retune.md](plan/maintenance/38-timed-retune.md)．Session の `SetParameter` に `at` を足し，機能は凍結の後．この点検は終わり）．**次は全規則の確認の残りと凍結前の見直し**（下の 4 と §4）．ほかの候補：補間を速くする段，plan 36 の S3．
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - RX-3 の実装は Sonnet 5.6（`sonnet`）で行った．試験は review なしでは通せない：作業指示に「番号は全部違う値に」「飛ばさず assert」「試験の時計を止める」を書く．brief で変える所と試験が決まる段は DeepSeek（RX-5：約 50 分，Blocking 0，review の Major は timeout と拒否の端の場合と試験）．
-   - 揺れる試験（この段では直していない．負荷のときまれに落ちる）：`q10d_07_two_devices_each_stream_closes_once`（負荷つき 200 回に 1 回），`kc_36_a_disconnect_signal_does_nothing_for_a_detached_lease_or_an_ended_run`（全体の試験で 1 回，200 回の繰り返しでは 0）．sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちる：流す前に負荷を見る．
+   - 揺れる試験（この段では直していない．負荷のときまれに落ちる）：`q10d_07_two_devices_each_stream_closes_once`（負荷つき 200 回に 1 回），`kc_36_a_disconnect_signal_does_nothing_for_a_detached_lease_or_an_ended_run`（全体の試験で 1 回，200 回の繰り返しでは 0），`vh_8_an_overrun_across_a_bound_tails_alike`（CPU を埋めた 400 回で 13 回，すべて試験自身の T0 のずれの確認．ほかに「UHD の始まりが 1 sample 遅い」で 1 回落ちたが再現せず，原因は未確認）．sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちる：流す前に負荷を見る．
    - 走っている作業はない（lane，worktree，cron とも片付けた）．
 4. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 受信側の Replay（済み．上の 1）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：紙の調査は済み：HackRF・bladeRF・N3xx/X4xx の事実と当てはめ〈2026-10-25〉，時刻なし模型〈[37](plan/maintenance/37-untimed-devices.md)，段 K も着地〉．残り：(a) は 2026-12-24 に済み：Kernel は Spec の予定時刻の丸めだけを直した〈SB-16，切り下げ〉．残った点：F1 時刻指定 retune は `SetParameter` の `at` を足せば凍結の後に作れる〈[38](plan/maintenance/38-timed-retune.md)，owner 12-24〉，F2 安全枠の欄は凍結後に別の section で足す〈owner 決定 12-24〉，F8 T0 の格子が大きくなりすぎる rate の組は KL-65 に書いた〈owner 12-24〉．N3xx・X4xx は手元にないが，公開するのでどの機種も対象〈owner 2026-12-24〉．(b) BP4b 混在構成と BP4c XG は凍結の条件から外し，KL-6 に未確認のまま残す〈owner 12-24〉．**点検は済み**）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
@@ -78,7 +78,7 @@
 - [x] MockRadio と FakeDevice の送信経路二重実装． → まとめない（12-25，[理由](plan/maintenance/reviews/tx-path-merge.md)）：両者に同じ規則の二重実装はなく，残る重なり（MockRadio と UHD Module の送信受付，片側約 300 行）は Kernel の外なので凍結後でもまとめられる．
 - [x] 将来の設定エディタ（[34-future-config-editor.md](plan/maintenance/34-future-config-editor.md)）のために Kernel 型変更が不要であることを確認． → 済み：凍結前の Kernel 型変更は不要（[35](plan/maintenance/35-freeze-checks.md)）．
 - [x] クリーン環境での `README.md` クイックスタート＋全 `python/examples/` 実行確認． → 済み（12-25）：README の「Rust 1.85 以上」が build できなくなっていたのを直し，gate の `clippy` に 1.85 の `cargo check` を足した．
-- [ ] **凍結前の見直し**（依頼文と進め方：[計画39](plan/maintenance/39-prefreeze-review.md)．owner 2026-12-19．受信 Replay と汎用性の点検の後，凍結レビューの前）：簡単にできる・消せる仕様と機能，前提が崩れたかもしれない決定，凍結すると困る所を洗い出す．偏りを避けるため，レビュアーには orchestrator の要約（handoff，問いの文）を見せず一次の材料だけ（`design/01`〜`18`，Vision §65，code，各段の決定の表と退けた案の記録）．決定ごとに「選択肢に抜けがなかったか，前提は今も正しいか」も見る．4 領域（Kernel 01〜06＋§65／Radio と UHD 07・18／sim と Mock 08・09・11／data path・Executor・Python 10・14・16）× Fable・Astra ＋ Neon の横断 1 回．owner にはレビュアーの文をそのまま出し，orchestrator の見立ては別欄，見送る指摘も理由つきで一覧に残す．#168・#169 の形を Kernel が妨げないことも確かめる（owner 12-25）．
+- [ ] **凍結前の見直し** — 9 本の報告は済み（12-25）．指摘の一覧と見立て：[prefreeze-findings](plan/maintenance/reviews/prefreeze-findings.md)．owner に A1（省略できる欄を足す決まり，OV-12）から 1 件ずつ伺う．B1・B2 は修正済み（[記録](plan/maintenance/reviews/prefreeze-fixes-dispositions.md)）．（依頼文と進め方：[計画39](plan/maintenance/39-prefreeze-review.md)．owner 2026-12-19．受信 Replay と汎用性の点検の後，凍結レビューの前）：簡単にできる・消せる仕様と機能，前提が崩れたかもしれない決定，凍結すると困る所を洗い出す．偏りを避けるため，レビュアーには orchestrator の要約（handoff，問いの文）を見せず一次の材料だけ（`design/01`〜`18`，Vision §65，code，各段の決定の表と退けた案の記録）．決定ごとに「選択肢に抜けがなかったか，前提は今も正しいか」も見る．4 領域（Kernel 01〜06＋§65／Radio と UHD 07・18／sim と Mock 08・09・11／data path・Executor・Python 10・14・16）× Fable・Astra ＋ Neon の横断 1 回．owner にはレビュアーの文をそのまま出し，orchestrator の見立ては別欄，見送る指摘も理由つきで一覧に残す．#168・#169 の形を Kernel が妨げないことも確かめる（owner 12-25）．
 
 ## 5. リポジトリと記録の索引
 

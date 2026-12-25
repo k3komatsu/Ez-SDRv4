@@ -712,7 +712,11 @@ class Rx(_Stream):
         """The first instant ``start`` plus a whole number of ``period`` receive samples that
         is at least ``ahead`` seconds after the Run's current instant, as a ``TimePoint`` on
         the primary root — where a capture of a waveform repeated from ``start`` begins at its
-        first sample again (v3's ``alignSize``; EA-16). It counts on the receive SampleClock
+        first sample again (v3's ``alignSize``; EA-16). The tick is the sample's instant rounded
+        down, since the recorder starts at a tick's sample rounded up; with more than one sample
+        per root tick a sample no tick selects raises ``Error``. At a rate whose samples miss the
+        root ticks, a drop that ends just before the sample can make ``capture`` raise ``CaptureGap``
+        with every sample there: read ``pieces``, or ask again. It counts on the receive SampleClock
         in force, so it is exact at any rate, and raises ``Error`` when that clock is not the
         one ``start`` fell on (a rate change or a ``stop()`` since) or the stream is stopped."""
         if int(period) <= 0:
@@ -733,7 +737,10 @@ class Rx(_Stream):
         first = math.ceil((start["ticks"] - origin) / per)
         earliest = math.ceil((status["now"]["ticks"] + ahead - origin) / per)
         index = first + max(0, math.ceil(Fraction(earliest - first, int(period)))) * int(period)
-        return {"domain": start["domain"], "ticks": origin + math.ceil(index * per)}
+        ticks = math.floor(index * per)
+        if math.ceil(ticks / per) != index:  # per < 1 only
+            raise Error(f"EA-16: {path} has more than one sample per root tick, and no tick names sample {index}")
+        return {"domain": start["domain"], "ticks": origin + ticks}
 
     def _output(self) -> "Output":
         return Output(self._session, self._session._recorder(self._radio, self._number), self)

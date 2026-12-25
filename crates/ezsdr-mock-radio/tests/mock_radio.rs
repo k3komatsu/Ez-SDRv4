@@ -4758,6 +4758,24 @@ fn mr_18_a_value_for_a_streaming_receive_stream_is_refused_and_not_used() {
 }
 
 #[test]
+fn rm_21_a_module_s_value_the_description_does_not_take_is_refused_and_not_used() {
+    // An Action pushed at the Provider has passed no control-path `coerce`, as a Module's has not (RS-17).
+    let mut harness = staging_harness();
+    let first = segment_values(&harness, 0)[0];
+    harness.actions.push(rx_stop());
+    harness.actions.push(set_rx("radio.rx.c0.gain_db", 1_000.0));
+    harness.actions.push(start_rx("mock/rx/s0", None));
+    harness.step(3_000_000).unwrap();
+    harness.step(5_000_000).unwrap();
+    let refused = refusals(&harness);
+    assert_eq!(refused.len(), 1);
+    assert_eq!((&refused[0].payload["action"], &refused[0].payload["kind"]), (&serde_json::json!(2), &serde_json::json!("update_parameter")));
+    let reason = refused[0].payload["reason"].as_str().unwrap();
+    assert!(reason.starts_with("MR-18: RM-21: radio.rx.c0.gain_db"), "{reason}");
+    assert_eq!(segment_values(&harness, 0), [first, first]);
+}
+
+#[test]
 fn mr_18_a_value_set_on_a_stopped_receive_stream_is_used_by_its_next_segment_and_by_no_earlier_one() {
     let mut harness = staging_harness();
     let first = segment_values(&harness, 0)[0];

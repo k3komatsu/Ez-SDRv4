@@ -765,6 +765,38 @@ impl Description {
         }
     }
 
+    /// RM-21: whether a channel's `frequency_hz`, `gain_db` or `antenna` may take `value` on `configuration` with no coercion report: the value the key takes (RM-30's
+    /// coercion of `Eq`), when that changes nothing and RM-31 holds with it; else why not.
+    pub(crate) fn takes(&self, configuration: &BTreeMap<Key, Value>, key: &Key, rx: bool, number: u32, leaf: &str, value: &Value) -> Result<Value, String> {
+        let direction = Direction::of(rx);
+        let Some(channel) = direction.channels(self).get(number as usize) else { return Err(format!("{key}: no such channel c{number}")) };
+        let refused = || {
+            let allowed = match leaf {
+                "antenna" => format!("one of {:?}", channel.antennas),
+                _ => match if leaf == "frequency_hz" { &channel.frequency } else { &channel.gain } {
+                    Grid::Values(values) => format!("one of {values:?}"),
+                    Grid::Integer { lo, hi } => format!("an integer in {lo}..{hi}"),
+                    Grid::Step { lo, hi, step: 0.0 } => format!("a number in {lo}..{hi}"),
+                    Grid::Step { lo, hi, step } => format!("a multiple of {step} in {lo}..{hi}"),
+                },
+            };
+            format!("{key} = {} is not a value the description takes: {allowed}", serde_json::json!(value))
+        };
+        let mut report = CoerceReport::default();
+        let constraint = Constraint::Eq { value: value.as_scalar().ok_or_else(refused)?.clone() };
+        self.coerce_channel(direction, number, leaf, key, &constraint, &mut report);
+        let applied = report.applied.remove(key).filter(|_| report.coercions.is_empty()).ok_or_else(refused)?;
+        // Of the staged keys only a receive antenna is read by a rule of the whole configuration (RM-31), so the others cost no scan: the UHD Module holds its streams' lock here.
+        if rx && leaf == "antenna" {
+            let mut overlaid = configuration.clone();
+            overlaid.insert(key.clone(), applied.clone());
+            if let Some((_, why)) = self.full_duplex(&overlaid).into_iter().find(|(broken, _)| broken == key) {
+                return Err(format!("{key} = {}: {why}", serde_json::json!(value)));
+            }
+        }
+        Ok(applied)
+    }
+
     fn coerce_stream_rate(&self, direction: Direction, number: u32, key: &Key, constraint: &Constraint, report: &mut CoerceReport) {
         if number as usize >= direction.channels(self).len() {
             report.rejected.push(rejected(key, constraint, format!("RM-4: no such stream s{number}")));

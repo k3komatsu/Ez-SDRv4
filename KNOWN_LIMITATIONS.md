@@ -353,9 +353,9 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Status:** Ceiling.
 
 ### KL-23 The getters show what was admitted, not what the device did
-- **Symptom:** after a device refusal at a restart (`radio.COMMAND_REJECTED`), `sdr.rx_channels[n].frequency`, `sdr.rx.sample_rate`, the other getters and `sdr.effective` still hold the value asked for at connect, and later admission checks judge that value.
-- **When:** the device refuses the configuration a `start_rx` applies (UR-12), after the Kernel admitted the value at connect.
-- **Workaround:** watch `events()` for `radio.COMMAND_REJECTED` (a refusal that names the `start()`'s Action is delivered, the first per Action; one that names none is within KL-48); the Manifest's `applied` section records what the device applied; `start()` again or connect with another value.
+- **Symptom:** after a device refusal at a restart (`radio.COMMAND_REJECTED`), `sdr.rx_channels[n].frequency`, `sdr.rx.sample_rate`, the other getters and `sdr.effective` still hold the value asked for at connect, and later admission checks judge that value. The same follows a component's setting the radio refuses as outside its range (RM-21): until that key gets a valid value, a valid setting of another key of the radio can be refused too, with a reason that names the first key.
+- **When:** the device refuses the configuration a `start_rx` applies (UR-12), after the Kernel admitted the value at connect; or a component submits a value the radio does not take.
+- **Workaround:** watch `events()` for `radio.COMMAND_REJECTED` (a refusal that names the `start()`'s Action is delivered, the first per Action; one that names none is within KL-48); the Manifest's `applied` section records what the device applied; `start()` again or connect with another value; after a component's refused setting, set that key to a valid value first.
 - **Evidence:** KC-27 (`design/06-kernel-coordinator.md`); EA-16 (`design/16-easy-api.md`).
 - **Status:** Ceiling (feedback of applied values is later work).
 

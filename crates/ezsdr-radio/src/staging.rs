@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use crate::channels::Description;
+
 use ezsdr_kernel::event::{ActionId, WaveformRef};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::spec::{Key, Scalar, Value};
@@ -108,7 +110,7 @@ use index::{Entry, Index, Query, Region};
 pub type Bookings = Record;
 
 /// Why a receive value is not staged (RM-21). Each cause has its own text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Refusal {
     /// The update carries an instant: a staged value takes effect at the next start, never at an instant.
     Instant,
@@ -130,6 +132,8 @@ pub enum Refusal {
         /// Until when the stream is busy.
         until: Until,
     },
+    /// The radio's description does not take the value as it is (a coercion would change it, which none could report), or it breaks RM-31; the text names key, value and why.
+    NotDescribed(String),
 }
 
 impl Refusal {
@@ -143,6 +147,7 @@ impl Refusal {
             Refusal::StartWhileStreaming(stream) => format!("RM-21: stream {stream} has a start without radio.rx.samples running or booked; send Stop at or after that start's origin, then start_rx"),
             Refusal::TxBusy { until: Until::At(end) } => format!("RM-21: the transmit stream is busy until tick {end}; a value is taken once its last booked burst has ended"),
             Refusal::TxBusy { until: Until::Open } => "RM-21: the transmit stream is repeating; send Stop, then the value once the in-flight window has passed".to_owned(),
+            Refusal::NotDescribed(why) => format!("RM-21: {why}"),
         }
     }
 }
@@ -2490,6 +2495,8 @@ pub fn waveform_bytes_refusal(bytes: Option<&[u8]>, size_bytes: u64) -> Option<&
 pub struct Staging {
     /// Behind an `Arc` and copied on write in [`Staging::set`]: a snapshot is a reference to it, so the bookings of a stream that no value was set between share one map (RM-41's per-booking charge assumes no copy of it).
     values: Arc<BTreeMap<Key, Value>>,
+    /// The radio's description: what a staged value is checked against (RM-21).
+    description: Arc<Description>,
     /// Per transmit stream, the number of values it has accepted (RM-21): a burst's snapshot
     /// carries it, and the device's configuration is told by it (UR-36).
     tx_generation: BTreeMap<u32, u64>,
@@ -2497,8 +2504,8 @@ pub struct Staging {
 
 impl Staging {
     /// The values at the Run's start.
-    pub fn new(configuration: BTreeMap<Key, Value>) -> Staging {
-        Staging { values: Arc::new(configuration), tx_generation: BTreeMap::new() }
+    pub fn new(configuration: BTreeMap<Key, Value>, description: &Description) -> Staging {
+        Staging { values: Arc::new(configuration), description: Arc::new(description.clone()), tx_generation: BTreeMap::new() }
     }
 
     /// RM-21: stages `value` for `key` when it is a receive channel's frequency, gain or antenna,
@@ -2507,8 +2514,9 @@ impl Staging {
     /// for the channel's own stream only), or a transmit stream whose [`Bookings`] allows it at
     /// `receipt` (`busy(k)` is the stream's [`Bookings::until`], read where the record lives, so no record is copied). A later value for the same key replaces an earlier one; an accepted transmit
     /// value bumps its stream's generation.
+    /// A value the description does not take as it is, or an antenna that breaks RM-31, is refused and nothing changes.
     pub fn set(&mut self, key: &Key, value: Value, has_at: bool, receipt: i64, streaming: impl Fn(u32) -> bool, busy: impl Fn(u32) -> Option<Until>) -> Result<(), Refusal> {
-        let Some(Concrete::Channel { rx, number, leaf: "frequency_hz" | "gain_db" | "antenna" }) = concrete(key) else {
+        let Some(Concrete::Channel { rx, number, leaf: leaf @ ("frequency_hz" | "gain_db" | "antenna") }) = concrete(key) else {
             return Err(Refusal::NotStaged);
         };
         if has_at {
@@ -2524,6 +2532,9 @@ impl Staging {
         }
         if !rx {
             stageable(busy(stream), receipt)?;
+        }
+        let value = self.description.takes(&self.values, key, rx, number, leaf, &value).map_err(Refusal::NotDescribed)?;
+        if !rx {
             *self.tx_generation.entry(stream).or_insert(0) += 1;
         }
         Arc::make_mut(&mut self.values).insert(key.clone(), value);
