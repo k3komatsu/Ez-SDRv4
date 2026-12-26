@@ -38,6 +38,10 @@ pub const RF_ENVELOPE_SECTION: &str = "radio.rf_envelope";
 /// The verb that starts a receive stream again after a `Stop` or after a finite segment: a `Command` on
 /// `<device>/rx/s<k>` with no params or only `radio.rx.samples` (RM-12, RM-21).
 pub const START_RX: &str = "start_rx";
+/// Whether a `Command` is `radio.start_rx` (RM-12): the namespace counts, not the verb alone.
+pub fn is_start_rx(ns: &Namespace, verb: &Ident) -> bool {
+    ns == radio_namespace() && verb.as_str() == START_RX
+}
 /// The one parameter a `start_rx` may carry: the sample a finite receive segment it
 /// begins ends at (RM-12, RM-16).
 pub const RX_SAMPLES: &str = "radio.rx.samples";

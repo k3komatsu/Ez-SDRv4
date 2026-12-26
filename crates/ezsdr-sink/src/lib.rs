@@ -20,6 +20,10 @@ pub const CAPTURE_SAMPLES: &str = "sink.capture_samples";
 pub const CAPTURE_IN_MEMORY_SAMPLES: &str = "sink.capture_in_memory_samples";
 /// The verb that cancels one queued or recording capture request (HD-6, HD-11).
 pub const CANCEL_VERB: &str = "cancel";
+/// Whether a `Command` is `sink.cancel` (HD-11): the namespace counts, not the verb alone.
+pub fn is_cancel(ns: &Namespace, verb: &Ident) -> bool {
+    ns.as_str() == VOCABULARY && verb.as_str() == CANCEL_VERB
+}
 /// The `cancel` verb's one parameter: the ActionId of the request it cancels (HD-6).
 pub const CANCEL_REQUEST: &str = "sink.request";
 /// The kind of artifact written by the capture Sink (HD-6).

@@ -73,7 +73,13 @@ fn tx_action(domain: ClockDomainId, target: i64, samples: usize, repeat: bool, l
 }
 
 fn start_rx(target: &str, at: Option<i64>) -> Action {
-    Action::Command { target: tgt(target), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))) }
+    Action::Command {
+        target: tgt(target),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_rx").unwrap(),
+        params: BTreeMap::new(),
+        at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))),
+    }
 }
 
 fn update_action(name: &str, value: Value, class: UpdateClass, at: Option<TimePoint>) -> Action {
@@ -3938,7 +3944,13 @@ fn mr_29_start_rx_is_the_one_command() {
     h.arm_start(0).unwrap();
     h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
     h.step(1_000_000).unwrap();
-    let start = |target: &str, params: BTreeMap<Key, Value>| Action::Command { target: tgt(target), verb: Ident::parse("start_rx").unwrap(), params, at: None };
+    let start = |target: &str, params: BTreeMap<Key, Value>| Action::Command {
+        target: tgt(target),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_rx").unwrap(),
+        params,
+        at: None,
+    };
     h.actions.push(start("mock/tx/s0", BTreeMap::new()));
     h.actions.push(start("mock", BTreeMap::new()));
     h.actions.push(start("mock/rx/s0", BTreeMap::from([(key("radio.now"), Value::from(true))])));
@@ -4591,7 +4603,13 @@ fn mr_29_other_actions_are_command_rejected() {
     let mut harness = Harness::new("ideal", &[], &[], &[], None);
     harness.arm_start(0).unwrap();
     harness.actions.push(Action::SetTimer { target: tgt("mock"), at: ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(ROOT, 1)), token: 3 });
-    harness.actions.push(Action::Command { target: tgt("mock"), verb: Ident::parse("start_repeat").unwrap(), params: BTreeMap::new(), at: None });
+    harness.actions.push(Action::Command {
+        target: tgt("mock"),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_repeat").unwrap(),
+        params: BTreeMap::new(),
+        at: None,
+    });
     // MR-18: an unnumbered key is no channel's, so the Provider's own guard refuses it when it reaches the Provider directly, as this harness does.
     harness.actions.push(update_action("radio.tx.antenna", Value::from("TX/RX"), UpdateClass::Cold, None));
     harness.step(1).unwrap();
@@ -4618,7 +4636,13 @@ fn mr_10_events_carry_the_source_the_context_gave() {
     let mut harness = Harness::new("ideal", &[], &[], &[], None);
     SOURCE_ROOT.with(|root| root.set("mock"));
     harness.arm_start(0).unwrap();
-    harness.actions.push(Action::Command { target: tgt("mock"), verb: Ident::parse("start_repeat").unwrap(), params: BTreeMap::new(), at: None });
+    harness.actions.push(Action::Command {
+        target: tgt("mock"),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_repeat").unwrap(),
+        params: BTreeMap::new(),
+        at: None,
+    });
     harness.step(1).unwrap();
     let events = harness.events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
     let sources: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.source.clone()).collect();
@@ -5923,7 +5947,13 @@ fn start_rx_samples(target: &str, at: Option<i64>, samples: Option<i64>) -> Acti
     if let Some(samples) = samples {
         params.insert(key(ezsdr_radio::RX_SAMPLES), Value::from(samples));
     }
-    Action::Command { target: tgt(target), verb: Ident::parse("start_rx").unwrap(), params, at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))) }
+    Action::Command {
+        target: tgt(target),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_rx").unwrap(),
+        params,
+        at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))),
+    }
 }
 
 /// The `(origin, ended_at)` root ticks of each clock registered for `stream`, in registration order.
@@ -6197,7 +6227,13 @@ fn rx1_mr_start_rx_params_are_refused_by_rm_12() {
     h.step(2_000_000).unwrap();
     let before = (rclocks(&h, "mock/rx/s0"), rx_held(&h), rx_rows(&h));
     let samples = |value: Value| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), value)]);
-    let command = |params: BTreeMap<Key, Value>, at: Option<AbsoluteDeadline>| Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params, at };
+    let command = |params: BTreeMap<Key, Value>, at: Option<AbsoluteDeadline>| Action::Command {
+        target: tgt("mock/rx/s0"),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_rx").unwrap(),
+        params,
+        at,
+    };
     let radio_now = key("radio.now");
     let bad_at = Some(AbsoluteDeadline::new(TimePoint::new(ClockDomainId::local(12_345), 0)));
     h.actions.push(command(samples(Value::from(0)), None));
@@ -6561,4 +6597,27 @@ fn rx1_mr_two_streams_and_two_channels() {
         assert_eq!(rclocks(&h, "mock/rx/s0"), [(0, Some(1_000_000)), (1_000_000, Some(2_000_000))], "C3: the device Stop cuts s0");
         assert_eq!(rclocks(&h, "mock/rx/s1"), [(0, Some(2_000_000))], "C3: the device Stop cuts s1");
     }
+}
+
+#[test]
+fn mr_29_a_start_rx_of_another_namespace_is_refused_and_starts_nothing() {
+    // MR-29, RM-12: the command is `radio.start_rx`; `sink.start_rx` on the receive stream's node is an unserved Command.
+    let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+    h.arm_start(0).unwrap();
+    h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    h.step(1_000_000).unwrap();
+    let start =
+        |ns: &str| Action::Command { target: tgt("mock/rx/s0"), ns: ezsdr_kernel::spec::Namespace::parse(ns).unwrap(), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None };
+    h.actions.push(start("sink"));
+    h.step(2_000_000).unwrap();
+    let rows: Vec<_> = rejected_rows(&h).into_iter().map(|row| (row.0, row.1)).collect();
+    assert_eq!(rows, [("command".to_owned(), "MR-29: Action `command` is not supported by MockRadio".to_owned())]);
+    assert_eq!(h.clocks.sample_clock_records().len(), 1, "nothing started");
+    let drained = h.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
+    assert_eq!(drained.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).count(), 1);
+    h.actions.push(start("radio"));
+    h.step(3_000_000).unwrap();
+    h.step(10_000_000).unwrap();
+    assert_eq!(rejected_rows(&h).len(), 1);
+    assert_eq!(h.clocks.sample_clock_records().len(), 2, "`radio.start_rx` starts");
 }

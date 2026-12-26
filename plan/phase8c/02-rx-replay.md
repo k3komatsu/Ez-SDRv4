@@ -107,7 +107,7 @@ record は送信の upload にだけ使う．upload の前に「入口に溜ま�
 
 ```python
 spec["schedule"] = [{"at": {"clock": "radio", "offset_ticks": 0},
-    "action": {"kind": "command", "target": {"kind": "resource", "resource": "radio", "path": "rx/s0"},
+    "action": {"kind": "command", "ns": "radio", "target": {"kind": "resource", "resource": "radio", "path": "rx/s0"},
                "verb": "start_rx", "params": {"radio.rx.samples": 20_000_000}}}]
 manifest = ezsdr.run(spec, profile, duration=1.0)  # 0.1 s of record, 160 MB of readout, margin
 ```

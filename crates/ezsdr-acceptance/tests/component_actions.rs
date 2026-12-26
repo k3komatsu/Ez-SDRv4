@@ -331,7 +331,13 @@ impl Component for Commander {
     }
     fn step(&mut self, _until: TimePoint, _params: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
         if !std::mem::replace(&mut self.sent, true) {
-            out.push(Action::Command { target: Target::Component { component: Ident::parse("responder").unwrap() }, verb: Ident::parse("go").unwrap(), params: BTreeMap::new(), at: None });
+            out.push(Action::Command {
+                target: Target::Component { component: Ident::parse("responder").unwrap() },
+                ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(),
+                verb: Ident::parse("go").unwrap(),
+                params: BTreeMap::new(),
+                at: None,
+            });
         }
         Ok(StepOutcome { progressed: false })
     }
@@ -345,7 +351,7 @@ fn commander() -> Implementation {
 fn nx_07_a_scheduled_command_to_a_component_is_refused_at_validate_and_the_run_never_starts() {
     let temp = rig::TempDir::new("nx-07-command");
     let mut c = carrier(&temp, &[10_000], 5_000_000);
-    schedule(&mut c.spec, "b", 5_000, json!({ "kind": "command", "target": component("responder"), "verb": "retune", "params": {} }));
+    schedule(&mut c.spec, "b", 5_000, json!({ "kind": "command", "target": component("responder"), "ns": "test", "verb": "retune", "params": {} }));
     // The Run fails at validate and never reaches Running.
     let manifest = run(&c, None, END);
     let (stage, reason) = failure(&manifest);

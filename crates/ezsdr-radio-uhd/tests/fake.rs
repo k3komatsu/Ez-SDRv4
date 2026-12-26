@@ -2023,6 +2023,7 @@ impl Direct {
     fn start_rx_at(&self, node: &str, at: Option<i64>) {
         self.push(Action::Command {
             target: resource(node),
+            ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
             verb: Ident::parse("start_rx").unwrap(),
             params: BTreeMap::new(),
             at: at.map(|t| ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(self.root, t))),
@@ -8509,6 +8510,7 @@ fn ur_26_an_unserved_command_is_refused_under_its_own_action_name() {
     direct.settle(Wall::from_millis(30));
     direct.push(Action::Command {
         target: resource("usrp"),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: BTreeMap::from([(Key::parse("sink.capture_samples").unwrap(), Value::from(1))]),
         at: None,
@@ -17072,4 +17074,26 @@ mod replay_entry {
         assert!(replay_run::verdict_stop(0, 0, w, 2, &[w, w], &[w, w + 1], None).is_err(), "port 1 one tick past the bound");
         must(replay_run::verdict_stop(0, 0, w, 2, &[w, w], &[w, w], None));
     }
+}
+
+#[test]
+fn ur_26_a_start_rx_of_another_namespace_is_refused_and_starts_nothing() {
+    // UR-26, RM-12: the command is `radio.start_rx`; `sink.start_rx` on the receive stream's node is an unserved Command.
+    let mut direct = Direct::build(FakeConfig::default(), &[], vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::DropOldest)], layout_selector());
+    direct.settle(Wall::from_millis(30));
+    direct.stop_at("usrp/rx/s0");
+    direct.settle(Wall::from_millis(30));
+    let before = direct.clocks.sample_clock_records().len();
+    direct.push(Action::Command { target: resource("usrp/rx/s0"), ns: Namespace::parse("sink").unwrap(), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
+    direct.settle(Wall::from_millis(30));
+    let rejected = direct.of("radio.COMMAND_REJECTED");
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert_eq!(rejected[0].payload["kind"], "command");
+    assert_eq!(rejection_reason(&rejected), "UR-26: not supported by this Provider");
+    assert_eq!(direct.clocks.sample_clock_records().len(), before, "nothing started");
+    direct.start_rx_at("usrp/rx/s0", None);
+    direct.settle(Wall::from_millis(30));
+    assert_eq!(direct.of("radio.COMMAND_REJECTED").len(), 1);
+    assert!(direct.clocks.sample_clock_records().len() > before, "`radio.start_rx` starts");
+    direct.finish();
 }

@@ -573,7 +573,13 @@ impl Pair {
 }
 
 fn start_rx(target: &str, at: i64) -> Action {
-    Action::Command { target: tgt(target), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, at))) }
+    Action::Command {
+        target: tgt(target),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_rx").unwrap(),
+        params: BTreeMap::new(),
+        at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, at))),
+    }
 }
 
 /// S4c (seq 4, item 10): `Provider::stop(Orderly)` reaches the transmitter before the receiver: the receiver's orderly tail still hears the repeat to the stop.

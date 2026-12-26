@@ -22,6 +22,7 @@ fn action(stream: u8, op: Op, round: i64) -> Action {
         Op::Stop { device: false } => Action::Stop { target: Some(tgt(&format!("mock/rx/s{stream}"))) },
         Op::StartRx { at, samples } => Action::Command {
             target: tgt(&format!("mock/rx/s{stream}")),
+            ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
             verb: Ident::parse("start_rx").unwrap(),
             params: samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default(),
             at: at.map(|ns| ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(ROOT, T0 + round + ns))),

@@ -913,7 +913,7 @@ fn s1a_g3_a_receive_start_counts_once_and_an_overflow_counts_nothing() {
     assert!(radio.section("faults").as_array().unwrap().iter().any(|row| row["applied"] == true), "the overflow was applied: {}", radio.section("faults"));
     assert_eq!(radio.section("stats")["impairment_interpolated"], 1, "an overflow's restart is not a start");
     radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
-    radio.push(Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
+    radio.push(Action::Command { target: tgt("mock/rx/s0"), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
     step(&world, &mut [&mut radio], T0 + 300_000_000);
     step(&world, &mut [&mut radio], T0 + 320_000_000);
     assert_eq!(radio.section("stats")["impairment_interpolated"], 2, "a restart is a start");

@@ -409,7 +409,13 @@ fn stop(target: &str) -> Action {
 }
 
 fn start_rx(target: &str, at: Option<i64>) -> Action {
-    Action::Command { target: tgt(target), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))) }
+    Action::Command {
+        target: tgt(target),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_rx").unwrap(),
+        params: BTreeMap::new(),
+        at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))),
+    }
 }
 
 fn burst(target: &str, domain: ClockDomainId, sample: i64, samples: usize) -> Action {

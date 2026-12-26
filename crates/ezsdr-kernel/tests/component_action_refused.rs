@@ -35,7 +35,7 @@ fn actions() -> Vec<Action> {
         },
         Action::SetTimer { target: target.clone(), at: deadline, token: 1 },
         Action::UpdateParameter { target: target.clone(), key: Key::parse("ext.test.x").unwrap(), value: Value::from(1), class: UpdateClass::AtomicRealtime, at: None },
-        Action::Command { target: target.clone(), verb: Ident::parse("go").unwrap(), params: BTreeMap::new(), at: None },
+        Action::Command { target: target.clone(), ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(), verb: Ident::parse("go").unwrap(), params: BTreeMap::new(), at: None },
         Action::Emit {
             target,
             event: Event {

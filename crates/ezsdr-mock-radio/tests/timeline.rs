@@ -644,6 +644,7 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
                 LayoutOp::Stop { device: false, stream: None } => unreachable!(),
                 LayoutOp::StartRx { stream, at, samples } => Action::Command {
                     target: tgt(&format!("mock/rx/s{stream}")),
+                    ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
                     verb: Ident::parse("start_rx").unwrap(),
                     params: samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default(),
                     at: at.map(|ns| ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(ROOT, T0 + round + ns))),

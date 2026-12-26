@@ -58,7 +58,7 @@ fn rig_on(streams: usize, ports: &[&str], two_channels: bool, extra: &[(&str, se
 fn start_n(target: &str, n: i64) -> Action {
     let mut params = BTreeMap::new();
     params.insert(key(ezsdr_radio::RX_SAMPLES), Value::from(n));
-    Action::Command { target: tgt(target), verb: Ident::parse("start_rx").unwrap(), params, at: None }
+    Action::Command { target: tgt(target), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params, at: None }
 }
 
 /// One step of the run: its root tick, its result, what it delivered (port, block) and the events it raised.
@@ -268,7 +268,7 @@ fn mr_46_start_rx_refusals_on_a_receive_replay_radio() {
     ];
     for (params, reason) in cases {
         let before = (h.auth.next_due(), rows(&h, 0).len());
-        h.push(Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params, at: None });
+        h.push(Action::Command { target: tgt("mock/rx/s0"), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params, at: None });
         let log = step_log(&mut h, T0 + 1_000_000);
         let refused: Vec<_> = log.events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).collect();
         assert_eq!(refused.len(), 1, "{reason}");
@@ -878,6 +878,7 @@ fn mr_46_run_end_before_the_first_start() {
     let mut h = rig(1, &[], None);
     h.push(Action::Command {
         target: tgt("mock/rx/s0"),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(1_000))]),
         at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, T0 + 300_000_000))),

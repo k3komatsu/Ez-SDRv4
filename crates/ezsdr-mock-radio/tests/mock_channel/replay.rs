@@ -1444,7 +1444,13 @@ fn mr_17_c6_a_cancel_inside_the_preparation_holds_the_link_to_its_end() {
 
 fn recv_start(at: i64, samples: i64) -> Action {
     let params = BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(samples))]);
-    Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params, at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, at))) }
+    Action::Command {
+        target: tgt("mock/rx/s0"),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_rx").unwrap(),
+        params,
+        at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, at))),
+    }
 }
 
 /// The blocks a radio published, by the sample clock they name in the order the clocks first appear, as `(sample index, re, im)` of channel 0.
@@ -1700,7 +1706,13 @@ fn mr_35_a_stateful_stage_over_two_segments_is_the_hosts() {
             radio.push(burst(&radio, &world, waveform, (end_a - 3_000_000) / 1_000, false));
             let start = |at: i64| {
                 let params = if replay { BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(4_000))]) } else { BTreeMap::new() };
-                Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params, at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, at))) }
+                Action::Command {
+                    target: tgt("mock/rx/s0"),
+                    ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+                    verb: Ident::parse("start_rx").unwrap(),
+                    params,
+                    at: Some(AbsoluteDeadline::new(TimePoint::new(ROOT, at))),
+                }
             };
             let stop = || Action::Stop { target: Some(tgt("mock/rx/s0")) };
             if replay {

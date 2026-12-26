@@ -1037,7 +1037,7 @@ fn rs_48_action_set_is_closed_and_schematised() {
         },
         Action::SetTimer { target: support::target("radio"), at: AbsoluteDeadline::new(t(20)), token: 7 },
         Action::UpdateParameter { target: support::target("radio"), key: key("test.flag"), value: Value::from(true), class: UpdateClass::BlockBoundary, at: Some(AbsoluteDeadline::new(t(30))) },
-        Action::Command { target: support::target("radio"), verb: id("sweep"), params: BTreeMap::new(), at: None },
+        Action::Command { target: support::target("radio"), ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(), verb: id("sweep"), params: BTreeMap::new(), at: None },
         Action::Emit {
             target: support::target("radio"),
             event: Event { source: support::node_source("radio"), time: t(1), severity: Severity::Info, kind: EventKind::parse("test.custom").expect("parses"), payload: serde_json::json!({}) },

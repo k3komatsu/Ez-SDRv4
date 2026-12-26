@@ -1664,7 +1664,13 @@ fn rs_16_an_executor_action_the_freeze_discards_is_undelivered() {
         Box::new(
             ProbeExecutor::new("x", &probe)
                 .deaf()
-                .submitting(Action::Command { target: Target::Component { component: Ident::parse("c1").unwrap() }, verb: Ident::parse("probe").unwrap(), params: BTreeMap::new(), at: None })
+                .submitting(Action::Command {
+                    target: Target::Component { component: Ident::parse("c1").unwrap() },
+                    ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(),
+                    verb: Ident::parse("probe").unwrap(),
+                    params: BTreeMap::new(),
+                    at: None,
+                })
                 .then_submitting(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }),
         ),
     );
@@ -4626,7 +4632,13 @@ fn command_to(target: Target) -> Vec<String> {
     assembly.sinks.insert(Ident::parse("rec2").unwrap(), Box::new(RecordingSink::new("rec2", &probe)));
     assembly.executors.insert(
         Ident::parse("exec").unwrap(),
-        Box::new(ProbeExecutor::new("x", &probe).submitting(Action::Command { target, verb: Ident::parse("probe").unwrap(), params: BTreeMap::new(), at: None })),
+        Box::new(ProbeExecutor::new("x", &probe).submitting(Action::Command {
+            target,
+            ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(),
+            verb: Ident::parse("probe").unwrap(),
+            params: BTreeMap::new(),
+            at: None,
+        })),
     );
     let run = start_spec_run(&spec, &profile, assembly).unwrap();
     assert!(run.finish_checked().termination.cleanup_failures.is_empty());
@@ -5256,7 +5268,13 @@ fn kc_24_a_module_action_with_a_non_ascii_map_key_is_admitted_and_the_manifest_r
     let root = rig(Pacing::FreeRunning).root;
     let actions = [
         Action::UpdateParameter { target: target.clone(), key: key.clone(), value: value.clone(), class: UpdateClass::HardwareTimed, at: None },
-        Action::Command { target: target.clone(), verb: Ident::parse("probe").unwrap(), params: BTreeMap::from([(key.clone(), value.clone())]), at: None },
+        Action::Command {
+            target: target.clone(),
+            ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(),
+            verb: Ident::parse("probe").unwrap(),
+            params: BTreeMap::from([(key.clone(), value.clone())]),
+            at: None,
+        },
         Action::TxBurst {
             target: support::target("radio/tx"),
             waveform: waveform.clone().into(),

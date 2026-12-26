@@ -298,7 +298,7 @@ fn nx_08_stop_and_cleanup_each_cancel_the_wakes_of_pending_timers() {
 // ------------------------------------------------------------ C8: what is refused
 
 fn command(target: Target) -> Action {
-    Action::Command { target, verb: id("go"), params: BTreeMap::new(), at: None }
+    Action::Command { target, ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(), verb: id("go"), params: BTreeMap::new(), at: None }
 }
 
 fn emit(target: Target) -> Action {

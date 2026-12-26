@@ -806,6 +806,7 @@ fn vh_8_a_channel_less_stream_is_the_same_on_both() {
     // `start_rx` at the channel-less receive stream: carried out as nothing.
     let start = |node: &str| Action::Command {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: node.to_owned() },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: BTreeMap::new(),
         at: None,
@@ -2274,6 +2275,7 @@ fn planned_with_anchors() -> (Vec<SegmentRow>, Vec<SegmentRow>, [(i64, i64); 2])
     let mut pair = Started::new(selector, &constraints, &["rx0", "rx1"]);
     let start = |root: ClockDomainId, at: i64| Action::Command {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s1".to_owned() },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: BTreeMap::new(),
         at: Some(ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(root, at))),
@@ -2331,6 +2333,7 @@ fn vh_8_the_same_first_segments_and_omissions_at_n_2() {
     let mut pair = Started::new(selector, &constraints, &["rx0", "rx1"]);
     let start = |root: ClockDomainId, at: i64| Action::Command {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s1".to_owned() },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: BTreeMap::new(),
         at: Some(ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(root, at))),
@@ -2370,6 +2373,7 @@ fn vh_8_a_segment_cut_at_sample_0_has_no_row_on_either_provider() {
     let constraints = [("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap()))];
     let start_rx = || Action::Command {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: BTreeMap::new(),
         at: None,
@@ -5302,6 +5306,7 @@ fn rp_c1_parity_every_booking_adds_the_preparation_term_alike() {
 fn start_rx_samples(samples: Option<i64>) -> Action {
     Action::Command {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default(),
         at: None,
@@ -5487,6 +5492,7 @@ fn vh_8_a_bounded_start_is_refused_alike() {
     let bad_at = Some(ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(ClockDomainId::local(9_999), 0)));
     let command = |params: &[(&str, Value)], at: Option<ezsdr_kernel::time::AbsoluteDeadline>| Action::Command {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: params.iter().map(|(name, value)| (key(name), value.clone())).collect(),
         at,
@@ -5852,6 +5858,7 @@ fn rx_side(name: &str, t0: i64, clocks: &ClockRegistry, instance: &ProviderInsta
 fn start_rx_at(k: usize, samples: Option<i64>, at: Option<TimePoint>) -> Action {
     Action::Command {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: format!("rx/s{k}") },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
         verb: Ident::parse("start_rx").unwrap(),
         params: samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default(),
         at: at.map(ezsdr_kernel::time::AbsoluteDeadline::new),
@@ -5971,6 +5978,7 @@ fn rx4_d02_the_receive_replay_refusals_are_alike() {
     let command = |params: Vec<(&'static str, i64)>| {
         move |_: ClockDomainId, _: i64| Action::Command {
             target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+            ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
             verb: Ident::parse("start_rx").unwrap(),
             params: params.iter().map(|(name, n)| (key(name), Value::from(*n))).collect(),
             at: None,

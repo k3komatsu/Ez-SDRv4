@@ -36,7 +36,13 @@ pub(super) fn gap_ns() -> i64 {
 }
 
 pub(super) fn start_rx(at: Option<i64>) -> Action {
-    Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))) }
+    Action::Command {
+        target: tgt("mock/rx/s0"),
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_rx").unwrap(),
+        params: BTreeMap::new(),
+        at: at.map(|tick| AbsoluteDeadline::new(TimePoint::new(ROOT, tick))),
+    }
 }
 
 pub(super) fn update(name: &str, value: f64) -> Action {

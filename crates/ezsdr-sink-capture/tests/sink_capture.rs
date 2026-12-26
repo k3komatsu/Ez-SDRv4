@@ -1116,7 +1116,13 @@ fn hd_11_an_unexpected_action_is_rejected() {
     assert_eq!(events[0].kind.as_str(), REQUEST_REJECTED);
     assert_eq!(events[0].payload["kind"], "tx_burst");
     assert!(events[0].payload["reason"].as_str().unwrap().starts_with("HD-14"));
-    rig.env.actions.push(Action::Command { target: Target::Output { output: ident("rec") }, verb: ident("start_rx"), params: BTreeMap::new(), at: None });
+    rig.env.actions.push(Action::Command {
+        target: Target::Output { output: ident("rec") },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: ident("start_rx"),
+        params: BTreeMap::new(),
+        at: None,
+    });
     assert!(rig.step().expect("unexpected Command is an event"));
     let events = rig.env.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
     assert_eq!(events[0].payload["kind"], "command");
@@ -3113,11 +3119,23 @@ fn hd_11_the_cleanup_loop_drains_a_bounded_sink_completely() {
 // ---- Stage F1: sink.cancel and the seam between queued captures (HD-10, HD-11, HD-14; Phase 10 stage F) ----------------
 
 fn cancel(request: i64) -> Action {
-    Action::Command { target: Target::Output { output: ident("rec") }, verb: ident("cancel"), params: BTreeMap::from([(key("sink.request"), Value::from(request))]), at: None }
+    Action::Command {
+        target: Target::Output { output: ident("rec") },
+        ns: ezsdr_kernel::spec::Namespace::parse("sink").unwrap(),
+        verb: ident("cancel"),
+        params: BTreeMap::from([(key("sink.request"), Value::from(request))]),
+        at: None,
+    }
 }
 
 fn cancel_at(request: i64, at: Option<AbsoluteDeadline>) -> Action {
-    Action::Command { target: Target::Output { output: ident("rec") }, verb: ident("cancel"), params: BTreeMap::from([(key("sink.request"), Value::from(request))]), at }
+    Action::Command {
+        target: Target::Output { output: ident("rec") },
+        ns: ezsdr_kernel::spec::Namespace::parse("sink").unwrap(),
+        verb: ident("cancel"),
+        params: BTreeMap::from([(key("sink.request"), Value::from(request))]),
+        at,
+    }
 }
 
 /// The first sample tick of an artifact's first map.
@@ -3168,6 +3186,23 @@ fn f1_1_cancel_of_an_unstarted_front_answers_its_own_id_and_the_next_request_tak
     let artifacts = rig.stop(StopMode::Orderly);
     assert_eq!(artifacts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["capture_2"]);
     assert_ramp(&artifacts[0], 10, 3);
+}
+
+#[test]
+fn hd_11_a_cancel_of_another_namespace_cancels_nothing() {
+    // HD-11, HD-14: the command is `sink.cancel`; `radio.cancel` is an Action the Sink does not support.
+    let mut rig = Rig::new("hd11-foreign-cancel", BTreeMap::new());
+    rig.env.actions.push(request(Value::from(5), None)); // 1
+    let mut foreign = cancel(1);
+    if let Action::Command { ns, .. } = &mut foreign {
+        *ns = ezsdr_kernel::spec::Namespace::parse("radio").unwrap();
+    }
+    rig.env.actions.push_untimed(foreign); // 2
+    rig.step().unwrap();
+    assert_eq!(rejected(&answers(&rig)), [(2, "HD-14: Action kind `command` is not supported by the capture Sink".to_owned())]);
+    rig.env.actions.push_untimed(cancel(1)); // 3
+    rig.step().unwrap();
+    assert_eq!(rejected(&answers(&rig)).iter().map(|(action, _)| *action).collect::<Vec<_>>(), [1], "`sink.cancel` cancels");
 }
 
 #[test]
@@ -3242,7 +3277,13 @@ fn f1_5b_a_malformed_cancel_is_refused_on_its_own_id_and_the_queue_is_untouched(
     for (name, params) in cases {
         let mut rig = Rig::new(&format!("f1-5b-{name}"), BTreeMap::new());
         rig.env.actions.push(request(Value::from(2), None)); // 1
-        rig.env.actions.push_untimed(Action::Command { target: Target::Output { output: ident("rec") }, verb: ident("cancel"), params, at: None }); // 2
+        rig.env.actions.push_untimed(Action::Command {
+            target: Target::Output { output: ident("rec") },
+            ns: ezsdr_kernel::spec::Namespace::parse("sink").unwrap(),
+            verb: ident("cancel"),
+            params,
+            at: None,
+        }); // 2
         rig.push_ramp(0, 10);
         rig.step().unwrap();
         let list = answers(&rig);

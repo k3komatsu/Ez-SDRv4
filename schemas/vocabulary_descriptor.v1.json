@@ -68,7 +68,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "To a `Command` carrying the verb (RS-14).",
+          "description": "To a `Command` carrying the namespace and the verb (RS-14).",
           "properties": {
             "kind": {
               "const": "command",

@@ -16,7 +16,7 @@ use crate::module_api::UpdateClass;
 use crate::module_api::{GeneratedWaveform, InputStore};
 use crate::policy::{Policy, Reaction};
 use crate::run::{RunError, StopCause};
-use crate::spec::{Ident, Key, Value};
+use crate::spec::{Ident, Key, Namespace, Value};
 use crate::stream::LatePolicy;
 use crate::time::{AbsoluteDeadline, TimePoint};
 
@@ -1345,8 +1345,10 @@ pub enum Action {
     /// A Vocabulary-defined verb sent to any target: a radio stream, a peripheral
     /// (RS-49).
     Command {
-        /// Whose verb (RS-49).
+        /// Whose command (RS-49).
         target: Target,
+        /// The namespace of the Vocabulary whose verb this is (RS-49).
+        ns: Namespace,
         /// The verb, defined by its Vocabulary (RS-13a).
         verb: Ident,
         /// Its parameters (SB-4).
@@ -1442,8 +1444,10 @@ pub enum ActionTemplate {
     },
     /// The `command` Action without `at` (RS-49a).
     Command {
-        /// Whose verb.
+        /// Whose command.
         target: Target,
+        /// The namespace of the Vocabulary whose verb this is.
+        ns: Namespace,
         /// The verb.
         verb: Ident,
         /// Its parameters.
@@ -1533,7 +1537,7 @@ pub(crate) fn resolve_template(template: ActionTemplate, at: AbsoluteDeadline) -
         // from the Spec's declaration at admission; `Action::UpdateParameter.class`
         // has no value to state here (pre-freeze item 3).
         ActionTemplate::UpdateParameter { target, key, value } => PendingAction::Update(PendingUpdate { target, key, value, at: Some(at) }),
-        ActionTemplate::Command { target, verb, params } => PendingAction::Action(Action::Command { target, verb, params, at: Some(at) }),
+        ActionTemplate::Command { target, ns, verb, params } => PendingAction::Action(Action::Command { target, ns, verb, params, at: Some(at) }),
         ActionTemplate::Stop { target } => PendingAction::Action(Action::Stop { target }),
     }
 }
@@ -2013,11 +2017,26 @@ mod tests {
             }
             other => panic!("a TxBurst template resolves to a TxBurst: {other:?}"),
         }
+        let command = ActionTemplate::Command { target: target(), ns: Namespace::parse("test").expect("a Namespace"), verb: Ident::parse("go").expect("an Ident"), params: BTreeMap::new() };
+        match resolve_template(command, deadline) {
+            PendingAction::Action(Action::Command { ns, at, .. }) => assert_eq!((ns.as_str(), at), ("test", Some(deadline))),
+            other => panic!("a Command template resolves to a Command: {other:?}"),
+        }
         let untimed = ActionTemplate::Stop { target: None };
         assert!(!untimed.is_timed());
         match resolve_template(untimed, deadline) {
             PendingAction::Action(Action::Stop { target: None }) => {}
             other => panic!("an untimed Stop keeps its shape: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rs_49_a_command_without_its_namespace_is_refused() {
+        // RS-49, RS-49a: `ns` is required, so two Vocabularies' one verb is never guessed apart.
+        let doc = serde_json::json!({ "kind": "command", "target": { "kind": "resource", "resource": "radio", "path": "rx/s0" }, "verb": "start_rx", "params": {} });
+        for refused in [serde_json::from_value::<Action>(doc.clone()).err(), serde_json::from_value::<ActionTemplate>(doc).err()] {
+            let error = refused.expect("a command without `ns` is refused").to_string();
+            assert!(error.contains("missing field `ns`"), "{error}");
         }
     }
 }

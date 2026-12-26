@@ -738,7 +738,7 @@ pub enum CompileRule {
         /// (OV-21). A Vocabulary wanting both behaviours declares two verbs.
         late_policy: crate::stream::LatePolicy,
     },
-    /// To a `Command` carrying the verb (RS-14).
+    /// To a `Command` carrying the namespace and the verb (RS-14).
     Command {},
     /// To nothing: the verb is recorded in the log and dispatches no Action (RS-13).
     None {},

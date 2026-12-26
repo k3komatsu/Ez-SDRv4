@@ -222,7 +222,10 @@ fn run(sequence: &Sequence) -> Record {
                         Op::StartRx { at, samples } => {
                             let at = at.map(|ns| ezsdr_kernel::time::AbsoluteDeadline::new(core.at(T0 + ticks(*round) + ticks(ns))));
                             let params = samples.map(|n| BTreeMap::from([(key(ezsdr_radio::RX_SAMPLES), Value::from(n))])).unwrap_or_default();
-                            (Action::Command { target: target_of(&core.rx_id), verb: Ident::parse("start_rx").unwrap(), params, at }, core.rx_id.clone())
+                            (
+                                Action::Command { target: target_of(&core.rx_id), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params, at },
+                                core.rx_id.clone(),
+                            )
                         }
                         Op::Set { leaf, v } => {
                             let name = match leaf {

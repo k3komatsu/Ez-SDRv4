@@ -108,6 +108,10 @@
               "const": "command",
               "type": "string"
             },
+            "ns": {
+              "$ref": "#/$defs/Namespace",
+              "description": "The namespace of the Vocabulary whose verb this is."
+            },
             "params": {
               "additionalProperties": {
                 "$ref": "#/$defs/Value"
@@ -118,7 +122,7 @@
             },
             "target": {
               "$ref": "#/$defs/Target",
-              "description": "Whose verb."
+              "description": "Whose command."
             },
             "verb": {
               "$ref": "#/$defs/Ident",
@@ -128,6 +132,7 @@
           "required": [
             "kind",
             "target",
+            "ns",
             "verb"
           ],
           "type": "object"

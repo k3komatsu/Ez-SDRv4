@@ -2525,7 +2525,7 @@ impl MockRadio {
             // receipt if that is later, never before T0 nor before the bound of the segment the
             // line ends on; it is never late. Only a receive stream's own node is that command;
             // its params are RM-12's, parsed before its instant is converted.
-            Action::Command { verb, params, at, .. } if verb.as_str() == ezsdr_radio::START_RX => {
+            Action::Command { ns, verb, params, at, .. } if ezsdr_radio::is_start_rx(&ns, &verb) => {
                 let Addressed::Stream { direction: Direction::Rx, k } = self.addressed(node) else {
                     return self.reject_action_at(Some(id), "command", "MR-29: Action `command` is not supported by MockRadio", now);
                 };

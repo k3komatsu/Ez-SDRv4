@@ -240,7 +240,7 @@ impl Own {
         self.next_id += 1;
         let params = BTreeMap::from([(Key::parse(ezsdr_radio::RX_SAMPLES).unwrap(), Value::from(samples as i64))]);
         let at = ahead.map(|ahead| AbsoluteDeadline::new(self.core.at(self.core.now() + ahead)));
-        let action = Action::Command { target: target_of(&node), verb: Ident::parse("start_rx").unwrap(), params, at };
+        let action = Action::Command { target: target_of(&node), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params, at };
         self.control.lock().unwrap().book(Dispatched::new(ActionId(id), action, Some(node)));
         id
     }
@@ -1160,7 +1160,7 @@ fn rx4_b07_provider_stop_while_two_owners_record() {
         for k in 0..2 {
             let node = o.core.stream_node(Dir::Rx, k);
             let params = BTreeMap::from([(Key::parse(ezsdr_radio::RX_SAMPLES).unwrap(), Value::from(1_000_000i64))]);
-            let action = Action::Command { target: target_of(&node), verb: Ident::parse("start_rx").unwrap(), params, at: None };
+            let action = Action::Command { target: target_of(&node), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params, at: None };
             sender.send(Dispatched::new(ActionId(k as u64 + 1), action, Some(node))).unwrap();
         }
         let host = o.fake.host();
@@ -1716,7 +1716,7 @@ fn rx4_c06_run_end_while_reading_and_queued() {
         for k in 0..2 {
             let node = o.core.stream_node(Dir::Rx, k);
             let params = BTreeMap::from([(Key::parse(ezsdr_radio::RX_SAMPLES).unwrap(), Value::from(samples as i64))]);
-            let action = Action::Command { target: target_of(&node), verb: Ident::parse("start_rx").unwrap(), params, at: None };
+            let action = Action::Command { target: target_of(&node), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params, at: None };
             sender.send(Dispatched::new(ActionId(k as u64 + 1), action, Some(node))).unwrap();
         }
         let host = o.fake.host();

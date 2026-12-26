@@ -970,7 +970,7 @@ fn mr_34_a_restart_at_t0_takes_the_snapshot_in_its_row_and_in_the_channel_model(
     radio.push(burst(&radio, &world, world.waveform(&[(HALF, QUARTER)]), 0, true));
     radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
     radio.push(Action::UpdateParameter { target: tgt("mock"), key: key("radio.rx.c0.frequency_hz"), value: Value::num(2.0e9).unwrap(), class: UpdateClass::Cold, at: None });
-    radio.push(Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
+    radio.push(Action::Command { target: tgt("mock/rx/s0"), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
     step(&world, &mut [&mut radio], 0);
     step(&world, &mut [&mut radio], 6_000_001);
     let rows = radio.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.segments").unwrap()].as_array().unwrap().iter().filter(|row| row["direction"] == "rx").cloned().collect::<Vec<_>>();

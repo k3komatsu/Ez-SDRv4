@@ -535,7 +535,7 @@ impl Source {
                 actions.push(if verb == "stop" {
                     Action::Stop { target: Some(target) }
                 } else {
-                    Action::Command { target, verb: Ident::parse("start_rx").expect("a valid verb"), params: Default::default(), at: None }
+                    Action::Command { target, ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").expect("a valid verb"), params: Default::default(), at: None }
                 });
             }
             Some("timer") => {

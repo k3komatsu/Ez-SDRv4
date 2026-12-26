@@ -29,7 +29,7 @@ use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ContinuityBuilder, ContinuityMap, DataLink, DropCarry, StreamError};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockRegistry, Converted, Duration, TimeAuthority, TimeError, TimePoint};
-use ezsdr_sink::{CANCEL_REQUEST, CANCEL_VERB, CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY_SAMPLES, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
+use ezsdr_sink::{CANCEL_REQUEST, CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY_SAMPLES, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
 
 const CF32_CONTRACT: &str = "ezsdr.stream.cf32";
 const SC16_CONTRACT: &str = "ezsdr.stream.sc16";
@@ -283,7 +283,7 @@ impl CaptureSink {
                 }
                 self.seam = None;
             }
-            Action::Command { target: Target::Output { output }, verb, params, at } if self.output.as_ref() == Some(&output) && verb.as_str() == CANCEL_VERB => {
+            Action::Command { target: Target::Output { output }, ns, verb, params, at } if self.output.as_ref() == Some(&output) && ezsdr_sink::is_cancel(&ns, &verb) => {
                 self.cancel(id, untimed || at.is_none(), &params)?;
             }
             other => {

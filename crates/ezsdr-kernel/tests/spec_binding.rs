@@ -4316,7 +4316,7 @@ fn sb_16_a_scheduled_command_to_a_component_is_refused() {
         spec
     };
     let component = || Target::Component { component: id("proc") };
-    let command = |target: Target| ActionTemplate::Command { target, verb: id("go"), params: BTreeMap::new() };
+    let command = |target: Target| ActionTemplate::Command { target, ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(), verb: id("go"), params: BTreeMap::new() };
     let spec = scheduled(command(component()));
     let err = validate(&spec, &profile, &fx.inputs(&providers)).expect_err("a component applies no Command");
     assert!(matches!(&err, SpecError::Structural { reason } if reason == "NX-7: a component applies no Command or Emit, and proc is a component"), "{err:?}");

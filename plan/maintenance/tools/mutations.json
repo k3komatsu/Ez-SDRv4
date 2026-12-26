@@ -64531,5 +64531,45 @@
   "old": "if math.ceil(ticks / per) != index:",
   "new": "if False:",
   "python": "test_easy_api.DurationRequests.test_ea_16_next_at_refuses_a_sample_no_root_tick_names"
+ },
+ {
+  "id": "CNS-1",
+  "name": "RS-14: compile gives the Command a namespace that is not the Session action's",
+  "file": "crates/ezsdr-kernel/src/session.rs",
+  "old": "ns: ns.clone(), verb: verb.clone()",
+  "new": "ns: crate::spec::Namespace::parse(\"radio\").unwrap(), verb: verb.clone()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "rs_19_vocabulary_action_carries_a_time"
+ },
+ {
+  "id": "CNS-2",
+  "name": "MR-29: MockRadio takes start_rx of any namespace",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if ezsdr_radio::is_start_rx(&ns, &verb)",
+  "new": "if verb.as_str() == ezsdr_radio::START_RX",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_29_a_start_rx_of_another_namespace"
+ },
+ {
+  "id": "CNS-3",
+  "name": "UR-26: the UHD Module takes start_rx of any namespace",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if ezsdr_radio::is_start_rx(&ns, &verb)",
+  "new": "if verb.as_str() == ezsdr_radio::START_RX",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_26_a_start_rx_of_another_namespace"
+ },
+ {
+  "id": "CNS-4",
+  "name": "HD-11: the capture Sink takes cancel of any namespace",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "&& ezsdr_sink::is_cancel(&ns, &verb)",
+  "new": "&& verb.as_str() == \"cancel\"",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_11_a_cancel_of_another_namespace"
  }
 ]

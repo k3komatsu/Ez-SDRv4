@@ -273,7 +273,13 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
                     }));
                 }
                 CompileRule::Command {} => {
-                    out.items.push(crate::event::PendingAction::Action(Action::Command { target: target.clone(), verb: verb.clone(), params: params.clone(), at: Some(AbsoluteDeadline::new(at)) }));
+                    out.items.push(crate::event::PendingAction::Action(Action::Command {
+                        target: target.clone(),
+                        ns: ns.clone(),
+                        verb: verb.clone(),
+                        params: params.clone(),
+                        at: Some(AbsoluteDeadline::new(at)),
+                    }));
                 }
                 CompileRule::None {} => {}
             }
@@ -643,8 +649,9 @@ mod tests {
         let timed = SessionAction::Vocabulary { ns: ns("test"), verb: id("sweep"), target: target("radio"), at: Some(t(900)), params: BTreeMap::new() };
         let compiled = compile(&timed, &reg, t(0), None).expect("compiles");
         match &compiled.items[0] {
-            crate::event::PendingAction::Action(Action::Command { at: Some(at), .. }) => {
+            crate::event::PendingAction::Action(Action::Command { ns: of, at: Some(at), .. }) => {
                 assert_eq!(*at, AbsoluteDeadline::new(t(900)));
+                assert_eq!(*of, ns("test"), "RS-14: the Command keeps the Session action's `ns`");
             }
             other => panic!("expected a timed Command, got {other:?}"),
         }

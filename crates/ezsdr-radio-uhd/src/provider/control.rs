@@ -534,7 +534,7 @@ impl Control {
             // if that is later; it is never late. A stream the layout holds no channel for is
             // accepted and carries out nothing, as MockRadio's does (D14).
             // Another target, with or without params, is an unserved command (below).
-            Action::Command { verb, params, at, .. } if verb.as_str() == ezsdr_radio::START_RX && matches!(addressed, Addressed::Stream { direction: Direction::Rx, .. }) => {
+            Action::Command { ns, verb, params, at, .. } if ezsdr_radio::is_start_rx(&ns, &verb) && matches!(addressed, Addressed::Stream { direction: Direction::Rx, .. }) => {
                 let Addressed::Stream { k, .. } = addressed else { unreachable!("the guard names a receive stream") };
                 // RM-12: the params are parsed before the instant is converted, so a bad `at` with a bad `samples` names RM-12.
                 let record = self.core.description.rx_replay.map(|terms| ezsdr_radio::RecordLimits { max_samples: terms.record_max_samples, align_samples: terms.record_align_samples });
@@ -1156,7 +1156,13 @@ mod tests {
         time.advance_to(core.at(core.ticks(10_000_000))).unwrap();
         core.device_lost(Some(0), "scripted");
         let before = lock(&core.streams).line(key).unwrap().items.clone();
-        let start = Action::Command { target: rx_target, verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None };
+        let start = Action::Command {
+            target: rx_target,
+            ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+            verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(),
+            params: BTreeMap::new(),
+            at: None,
+        };
         // The push and the reading are one step under the queue's lock (an empty poll is counted under it too): every empty poll after the reading comes after the loop popped the start.
         let polls = {
             let mut waiting = queue.queue.lock().unwrap();
@@ -1919,7 +1925,13 @@ mod tests {
         crate::provider::test_support::record_locks();
         control.book(Dispatched::new(
             ActionId(2),
-            Action::Command { target: super::super::test_support::target_of(&node), verb: ezsdr_kernel::spec::Ident::parse(ezsdr_radio::START_RX).unwrap(), params: BTreeMap::new(), at },
+            Action::Command {
+                target: super::super::test_support::target_of(&node),
+                ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+                verb: ezsdr_kernel::spec::Ident::parse(ezsdr_radio::START_RX).unwrap(),
+                params: BTreeMap::new(),
+                at,
+            },
             Some(node),
         ));
         let taken = crate::provider::test_support::taken_locks();
@@ -2137,6 +2149,7 @@ mod tests {
     fn book_start_with(control: &mut Control, core: &Core, id: u64, at: Option<i64>, params: BTreeMap<ezsdr_kernel::spec::Key, Value>) {
         let action = Action::Command {
             target: crate::provider::test_support::target_of(&core.rx_id),
+            ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
             verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(),
             params,
             at: at.map(|ticks| AbsoluteDeadline::new(core.at(ticks))),
@@ -2266,6 +2279,7 @@ mod tests {
             ActionId(6),
             Action::Command {
                 target: crate::provider::test_support::target_of(&core.rx_id),
+                ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
                 verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(),
                 params: samples(Value::from(0)),
                 at: nowhere,

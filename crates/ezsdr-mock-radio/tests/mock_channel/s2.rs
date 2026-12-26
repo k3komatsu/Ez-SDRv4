@@ -293,7 +293,13 @@ fn s2_x6_restart_and_overflow_keep_the_window_exact() {
             let before = rows(&radio);
             radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
             step(&world, &mut [&mut radio], 2_500_000);
-            radio.push(Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
+            radio.push(Action::Command {
+                target: tgt("mock/rx/s0"),
+                ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+                verb: Ident::parse("start_rx").unwrap(),
+                params: BTreeMap::new(),
+                at: None,
+            });
             step(&world, &mut [&mut radio], 3_300_000);
             for block in 2..=8 {
                 step(&world, &mut [&mut radio], block * 2_000_000 + 1_300_000);
@@ -532,7 +538,13 @@ fn s2_x6_a_front_end_receiver_restarts_on_a_path_with_a_window() {
         let before = rows(&radio);
         radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
         step(&world, &mut [&mut radio], 2_500_000);
-        radio.push(Action::Command { target: tgt("mock/rx/s0"), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
+        radio.push(Action::Command {
+            target: tgt("mock/rx/s0"),
+            ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+            verb: Ident::parse("start_rx").unwrap(),
+            params: BTreeMap::new(),
+            at: None,
+        });
         step(&world, &mut [&mut radio], 3_300_000);
         for block in 2..=6 {
             step(&world, &mut [&mut radio], block * 2_000_000 + 1_300_000);
