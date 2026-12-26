@@ -151,7 +151,7 @@ The following should be treated as architecture invariants unless strong evidenc
 36. **Coherence is declared by the Provider that owns the channels; the Core never infers coherence across Providers.**
 37. **Every interaction with the runtime, including the Easy API, is a Run (a Session) with a Manifest and an action log.**
 38. **The ExperimentSpec never describes the environment; channel models, fault schedules and site constraints live in the BindingProfile.**
-39. **Kernel public types are schema-first with language-neutral serialization and explicit versions; old documents are migrated or refused, never silently reinterpreted.**
+39. **Kernel public types are schema-first with language-neutral serialization and explicit versions; old documents are read with the meaning they were written with, migrated, or refused, never silently reinterpreted.**
 40. **No structural graph mutation during RUN; parameters change only through declared update classes.**
 41. **Placement is explicit, lives in the BindingProfile (never in the ExperimentSpec), and is validated, never optimized, by the Core.**
 42. **Nothing transmits before validate() passes, including the RF safety envelope of the BindingProfile; every Session Action passes the same admission before it is dispatched.**

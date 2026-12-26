@@ -524,7 +524,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 129 of 312: plan 37 stage K added `time::ClockEstimate` (TM-13d), NEW:.
     // 129 of 313: #166 added `manifest::ScheduledCoercions` (Manifest envelope).
     // 115 of 272: before the freeze, the compile pipeline, the cleanup and stepping loops, admission's check set and the document checks became crate-private, visible to tests through `testing` (OV-23).
-    assert_eq!((new.len(), total), (115, 272), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 115 of 271: `schema::file_name` (ExperimentSpec envelope) left: it knew one version for every document (OV-12b).
+    assert_eq!((new.len(), total), (115, 271), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

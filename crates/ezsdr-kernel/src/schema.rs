@@ -2,7 +2,7 @@
 //! (rules `OV-10`…`OV-13`).
 //!
 //! Rust types are the authoring source; the generated schema is committed under
-//! `schemas/<name>.v<major>.json` and **is the contract**: non-Rust consumers read
+//! `schemas/<name>.v<version>.json` and **is the contract**: non-Rust consumers read
 //! it, and `schema_freeze` fails the build when regeneration does not reproduce it
 //! byte for byte (OV-10).
 //!
@@ -24,18 +24,10 @@ mod freeze;
 #[cfg(feature = "testing")]
 pub use freeze::{FROZEN, check_committed};
 
-/// The document major version every schema is currently generated at (OV-10, OV-12).
-pub(crate) const SCHEMA_MAJOR: u32 = 1;
-
 /// The pinned generator settings. Changing them is a deliberate change whose schema
 /// diff is reviewed and whose `schema_freeze` failure is the gate (OV-11).
 pub fn generator() -> SchemaGenerator {
     SchemaSettings::draft2020_12().into_generator()
-}
-
-/// The committed file name for a document type (OV-10).
-pub fn file_name(name: &str) -> String {
-    format!("{name}.v{SCHEMA_MAJOR}.json")
 }
 
 fn schema_of<T: JsonSchema>() -> serde_json::Value {
@@ -136,8 +128,8 @@ pub fn render(schema: &serde_json::Value) -> String {
 
 /// How a committed schema differs from the regenerated one, or `None` when they are
 /// byte-identical (OV-10). A difference only in `description` or `title` is not a
-/// change of shape, so after the freeze it is a correction of the v1 file rather
-/// than a new major (OV-12).
+/// change of shape, so after the freeze it is a correction of the committed file rather
+/// than a new version (OV-12).
 pub fn drift(committed: &str, rendered: &str) -> Option<&'static str> {
     if committed == rendered {
         return None;
@@ -149,7 +141,7 @@ pub fn drift(committed: &str, rendered: &str) -> Option<&'static str> {
     };
     match (shape(committed), shape(rendered)) {
         (Some(a), Some(b)) if a == b => Some("in a description or title only"),
-        _ => Some("in shape, which after the freeze is a new major (OV-12)"),
+        _ => Some("in shape, which after the freeze is a new version (OV-12)"),
     }
 }
 

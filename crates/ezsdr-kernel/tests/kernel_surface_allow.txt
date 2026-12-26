@@ -314,7 +314,6 @@ module_api::TransportFidelity = fidelity vector
 
 # --- schema generation (design/00-documents-and-crates.md §2) --------------------------------------
 schema::generator = ExperimentSpec envelope
-schema::file_name = ExperimentSpec envelope
 schema::document_schemas = ExperimentSpec envelope
 schema::render = ExperimentSpec envelope
 schema::drift = ExperimentSpec envelope

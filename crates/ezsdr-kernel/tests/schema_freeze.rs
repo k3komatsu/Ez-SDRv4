@@ -36,7 +36,7 @@ fn ov_12_a_frozen_schema_keeps_its_shape_under_update() {
     assert!(check_committed(&dir, &doc("string", "b"), true, true).is_empty(), "a description may be corrected");
     assert!(agrees(&doc("string", "b")));
     let refused = check_committed(&dir, &doc("integer", "b"), true, true);
-    assert!(refused.len() == 1 && refused[0].contains("new major (OV-12)"), "{refused:?}");
+    assert!(refused.len() == 1 && refused[0].contains("new version (OV-12, OV-12b)"), "{refused:?}");
     assert!(agrees(&doc("string", "b")), "the refused change left the committed file as it was");
     assert!(!agrees(&doc("integer", "b")), "a difference is reported");
     assert!(!check_committed(&dir, &BTreeMap::new(), true, true).is_empty(), "after the freeze an update reports a dropped or renamed document too");
@@ -79,7 +79,7 @@ fn ov_12_a_description_or_title_is_not_the_shape() {
     assert_eq!(edited(|s| s["properties"]["description"]["description"] = "Fixed.".into()), annotation);
     assert_eq!(edited(|s| s["$defs"]["Inner"]["title"] = "Other".into()), annotation);
     assert_eq!(edited(|s| s["oneOf"][0]["description"] = "Fixed.".into()), annotation);
-    let shape = Some("in shape, which after the freeze is a new major (OV-12)");
+    let shape = Some("in shape, which after the freeze is a new version (OV-12)");
     assert_eq!(
         edited(|s| {
             s["properties"].as_object_mut().unwrap().remove("description");

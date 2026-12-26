@@ -355,7 +355,7 @@ pub trait Provider: Send {
 | M8 | Does the Kernel check keys? | Prefix membership and value shape only (MA-34) | No check (a typo passes silently and binds nothing); a key registry in the Kernel (Finding 7) | Meaning stays in the Vocabulary |
 | M9 | Fidelity for hardware Runs | Add the value `real` (MA-42) | Omitting the vector on a Hardware Run (Vision §14 says every Run records it); reusing `hardware_quirk` (it would read as a model) | Recorded as open question 1 for the owner |
 | M10 | ExecutionClass | Derived from the environment, cross-checked against pacing (MA-41) | Declared in the profile (it could lie); derived without the cross-check (a mismatched Authority passes silently) | none |
-| M11 | `ComponentDescriptor.requires` | Two typed fields (MA-36) | A generic constraint map under an `exec.*` prefix (it would need a Kernel-defined Vocabulary anyway) | A third requirement is an additive field |
+| M11 | `ComponentDescriptor.requires` | One typed field, `executor_kind` (MA-36) | A generic constraint map under an `exec.*` prefix (it would need a Kernel-defined Vocabulary anyway) | A second requirement is an additive member (OV-12b) |
 | M12 | What a `VocabularyDescriptor` carries | Keys, event kinds, verbs and admission checks (MA-35) | Leaving each in the Kernel, which is where an earlier draft had all four | Each is data the Kernel enforces and never interprets |
 
 ## 7. Tests

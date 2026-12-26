@@ -122,8 +122,8 @@ pub enum RunKind {
     Session,
 }
 
-/// The `spec` section: the Spec as parsed and re-serialised with every default
-/// written out, its hash, and the source hash its caller supplied (RS-38, RS-45).
+/// The `spec` section: the Spec as parsed and re-serialised with its defaults
+/// written out (OV-12b names the exception), its hash, and the source hash its caller supplied (RS-38, RS-45).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpecSection {
@@ -282,7 +282,7 @@ pub struct PrepareSection {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    /// Mandatory document major, as on every other Kernel document; this build
+    /// Mandatory document version, as on every other Kernel document; this build
     /// supports exactly `{1}` and refuses another (RS-38, SB-47). Vision §10
     /// requires it of the Manifest by name.
     pub version: u32,
@@ -433,8 +433,8 @@ impl Manifest {
     ///
     /// The Manifest is the one document that outlives every Run, so without this
     /// the mandatory `version` RS-38 added was a field with no check: a Manifest
-    /// written by a future major deserialised happily and SB-47's
-    /// migrate-or-refuse had nothing to act on.
+    /// of a later version deserialised happily and SB-47 had
+    /// nothing to act on.
     ///
     /// Rule: RS-38, SB-47.
     pub fn from_json(doc: &serde_json::Value) -> Result<Manifest, crate::spec::SpecError> {

@@ -3,14 +3,19 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::{drift, file_name, render};
+use super::{drift, render};
 
 /// Whether v4.0 has frozen, which makes each committed schema's shape immutable (OV-12). Set at the freeze, never back.
 pub const FROZEN: bool = false;
 
+/// The committed file name for a document type (OV-10). Every document is at version 1 until the first change after the freeze (OV-12b).
+fn file_name(name: &str) -> String {
+    format!("{name}.v1.json")
+}
+
 /// Compares `schemas` with the files committed in `dir`, both ways, and returns each problem; empty when they agree (OV-22).
 ///
-/// With `update` it writes the files instead, except, once `frozen`, one that would change shape: that is a new major (OV-12).
+/// With `update` it writes the files instead, except, once `frozen`, one that would change shape: that is a new version, in a file of its own (OV-12).
 /// It sees only the files that are there: a committed file deleted by hand is written again as a new document, which its diff shows.
 ///
 /// # Panics
@@ -39,7 +44,7 @@ pub fn check_committed(dir: &Path, schemas: &BTreeMap<&'static str, serde_json::
         let how = committed.as_deref().and_then(|committed| drift(committed, &rendered));
         if update {
             if frozen && how.is_some_and(|how| how.starts_with("in shape")) {
-                problems.push(format!("{name}: not rewritten: its shape is frozen, so this change is a new major (OV-12)"));
+                problems.push(format!("{name}: not rewritten: its shape is frozen, so this change is a new version (OV-12, OV-12b)"));
             } else {
                 std::fs::write(&path, &rendered).expect("the schema directory is writable");
             }

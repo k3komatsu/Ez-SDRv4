@@ -1942,7 +1942,7 @@
           "description": "How it ended (RS-3)."
         },
         "version": {
-          "description": "Mandatory document major, as on every other Kernel document; this build\nsupports exactly `{1}` and refuses another (RS-38, SB-47). Vision §10\nrequires it of the Manifest by name.",
+          "description": "Mandatory document version, as on every other Kernel document; this build\nsupports exactly `{1}` and refuses another (RS-38, SB-47). Vision §10\nrequires it of the Manifest by name.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -3488,7 +3488,7 @@
     },
     "SpecSection": {
       "additionalProperties": false,
-      "description": "The `spec` section: the Spec as parsed and re-serialised with every default\nwritten out, its hash, and the source hash its caller supplied (RS-38, RS-45).",
+      "description": "The `spec` section: the Spec as parsed and re-serialised with its defaults\nwritten out (OV-12b names the exception), its hash, and the source hash its caller supplied (RS-38, RS-45).",
       "properties": {
         "body": {
           "description": "The body itself (RS-38, RS-45)."
