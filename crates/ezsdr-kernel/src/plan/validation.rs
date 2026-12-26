@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::binding::{AdmissionCheckRegistry, AdmissionResult, BindingProfile, CheckStage, Violation, check_constraint_kind, check_value_kind, island_fragment};
+use crate::binding::{AdmissionCheckRegistry, AdmissionResult, BindingProfile, CheckStage, KERNEL_SECTIONS, Violation, check_constraint_kind, check_value_kind, island_fragment};
 use crate::contract::ContractRegistry;
 use crate::event::Target;
 use crate::id::ResourceId;
@@ -72,7 +72,41 @@ pub(super) fn requested_violations(spec: &ExperimentSpec, profile: &BindingProfi
     for o in &spec.outputs {
         requested.insert(o.id.clone(), o.params.clone());
     }
-    inputs.checks.run(&profile.environment, &requested, &BTreeMap::new(), CheckStage::Validate)
+    let mut out = unknown_sections(profile, inputs);
+    out.extend(inputs.checks.run(&profile.environment, &requested, &BTreeMap::new(), CheckStage::Validate));
+    out
+}
+
+/// SB-31: under `ezsdr` or a registered Vocabulary's prefix, a section nothing reads is a misspelling or an unregistered check, and is refused.
+fn unknown_sections(profile: &BindingProfile, inputs: &CompileInputs<'_>) -> Vec<Violation> {
+    let none_such = |whose: &str, name: &Namespace, known: BTreeSet<&str>| {
+        let known = if known.is_empty() { "none".to_owned() } else { known.into_iter().collect::<Vec<_>>().join(", ") };
+        format!("SB-31: {whose} has no environment section `{name}`; it has {known}")
+    };
+    let kernel = Namespace::parse("ezsdr").expect("a valid literal");
+    let owner = |section: &Namespace| inputs.registry.vocabularies().filter(|v| section.is_under(&v.prefix)).max_by_key(|v| v.prefix.as_str().len());
+    let mut out = Vec::new();
+    for name in profile.environment.keys() {
+        let reason = if name.is_under(&kernel) {
+            if KERNEL_SECTIONS.contains(&name.as_str()) {
+                continue;
+            }
+            none_such("the Kernel", name, KERNEL_SECTIONS.iter().copied().collect())
+        } else {
+            let Some(vocabulary) = owner(name) else { continue };
+            if inputs.checks.sections().any(|section| section == name) {
+                continue;
+            }
+            let whose = format!("the `{}` Vocabulary", vocabulary.prefix);
+            if vocabulary.checks.contains(name) {
+                format!("SB-31: {whose} declares the environment section `{name}`, but this build registered no check for it")
+            } else {
+                none_such(&whose, name, inputs.checks.sections().filter(|section| owner(section).is_some_and(|v| v.prefix == vocabulary.prefix)).map(Namespace::as_str).collect())
+            }
+        };
+        out.push(Violation { check: Namespace::parse("ezsdr.environment").expect("a valid literal"), key: None, requested: None, reason });
+    }
+    out
 }
 
 /// Capability matching uses the **bound** instances and follows binding resolution

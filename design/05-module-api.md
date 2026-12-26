@@ -325,8 +325,8 @@ pub trait Provider: Send {
   | device timekeeper | — | over the air | Hardware |
   | Simulation Engine | any | over the air, or cabled | rejected |
 
-  The section's fields are `class` and `start_lead_ns` (KC-15) and no other; one it does not name is refused.
-  *Test:* `ma_41_execution_class_table`, `ma_41_an_absent_or_non_string_class_is_refused` and `ma_41_ezsdr_time_is_a_closed_set`; a declared `class` compared with the derivation by `ma_41_a_declared_time_class_that_disagrees_is_refused`; none named for a `class` string outside the four names.
+  The section's fields are `class` and `start_lead_ns` (KC-15) and no other; one it does not name is refused. `ezsdr.rf_path` has the one field `path`, and refuses another likewise.
+  *Test:* `ma_41_execution_class_table`, `ma_41_an_absent_or_non_string_class_is_refused` and `ma_41_ezsdr_time_is_a_closed_set`; a declared `class` compared with the derivation by `ma_41_a_declared_time_class_that_disagrees_is_refused`; `ezsdr.rf_path`'s other field by `ma_41_an_unparseable_rf_path_is_refused_not_defaulted`; none named for a `class` string outside the four names.
 - **MA-42** The value sets of `Fidelity` add `real` to those of Vision §14. A Run's value per aspect is the weakest over the bound Providers whose declarations the coordinator can read (RS-41), in that aspect's own order: `none < envelope < hardware_quirk < real` for timing and continuity, `none < grid < real` for coercion, `none < impairment_model < real` for RF, and `none < model < real` for transport, so a Hardware Run with a best-effort MockPeripheral records `timing: envelope`. An `ideal` Mock profile declares `none` (Vision §13).
   *Test:* `ma_42_fidelity_is_the_weakest`; none named for a Run's Manifest recording the weakest over its bound Providers; the `ideal` Mock profile's all-`none` declaration by MockRadio's `mr_03_profile_values_reach_the_capabilities_and_the_envelope_section`.
 - **MA-43** *Withdrawn.* It restated spec 04's RS-42 verbatim, citation included.
@@ -471,3 +471,4 @@ The Peripheral and Endpoint vocabularies. The WASM and GPU execution ABIs, which
 | 2026-12-08 | MA-14a, §4 | under `keep` a generated waveform's submission may wait for the keeper and an end request releases the wait; `WaveformKeeper` and `KeptWaveform` | Phase 10 stage E, S3a |
 | 2026-12-09 | §3 | an out-of-process Plugin is hosted by a Module (MA-46), with no descriptor field of its own | Phase 10 stage G (P10-6 note) |
 | 2026-12-24 | UC-1, UC-2, UC-3, UC-6 | UC-2 names HD-10's arrival order for captures; UC-3 states what the radio does since note 47: a `cold` value may be kept for the next start or refused; a `hardware_timed` update that is late or impossible may be refused where its Vocabulary says so (no key has that class yet); no change of behaviour | timed retune, K-0 ([38-timed-retune.md](../plan/maintenance/38-timed-retune.md), owner 2026-12-24) |
+| 2026-12-26 | MA-41 | `ezsdr.rf_path` refuses a member other than `path` | pre-freeze review A3, owner 2026-12-26 |

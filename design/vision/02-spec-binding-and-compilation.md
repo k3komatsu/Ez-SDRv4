@@ -78,7 +78,7 @@ bindings:
 authority: radio                         # the device timekeeper, riding on the radio binding
 environment:
   ezsdr.rf_path: { path: cabled }        # or: over_the_air
-  radio.clock_distribution: octoclock    # 10 MHz + PPS to both
+  lab.clock_distribution: octoclock      # a note of the user's: 10 MHz + PPS to both
   radio.rf_envelope:                     # enforced by validate()/prepare(), §52
     allowed_bands: [{ lo_hz: 2.400e9, hi_hz: 2.4835e9 }]
     max_gain_db: 20

@@ -115,9 +115,12 @@ pub(crate) fn island_fragment(island: &IslandDecl) -> Ident {
     Ident::parse(&format!("island_{}", island.id.local)).expect("an Island's numeric local id forms an Ident")
 }
 
-/// An `ezsdr.arm_order` entry's `before` and `after`, or `None` when the entry does not name both as strings: the one reading of the entry,
+/// An `ezsdr.arm_order` entry's `before` and `after`, or `None` when the entry does not name both as strings or carries another member: the one reading of the entry,
 /// by `plan()` (SB-39, which refuses the entry) and by [`BindingProfile::for_child_run`] (which leaves such a section alone).
 pub(crate) fn arm_order_entry(entry: &serde_json::Value) -> Option<(&str, &str)> {
+    if entry.as_object()?.keys().any(|k| !matches!(k.as_str(), "before" | "after")) {
+        return None;
+    }
     Some((entry.get("before")?.as_str()?, entry.get("after")?.as_str()?))
 }
 
@@ -143,7 +146,7 @@ impl BindingProfile {
     /// does every Island, with the binding of an Island's `executor`, every link placement that names a component an Island placed, at
     /// either end, and every `ezsdr.arm_order` entry that names an Island's fragment at either end, whatever its other end. Everything
     /// else, including every other `environment` section, is kept as it is. An `ezsdr.arm_order` whose shape is not an array of entries
-    /// naming `before` and `after` as strings is left alone, as is every identifier in it: the child's `plan` refuses it (SB-39). An order
+    /// naming `before` and `after` as strings and nothing else is left alone, as is every identifier in it: the child's `plan` refuses it (SB-39). An order
     /// that held only through a removed Island is not kept.
     ///
     /// Rule: RS-25a.
@@ -425,11 +428,16 @@ impl AdmissionCheckRegistry {
     ///
     /// # Panics
     ///
-    /// Panics when the check's section is one of [`KERNEL_SECTIONS`]: a registration is code, not a document, so a refusal there is a programming error (SB-29).
+    /// Panics when the check's section is `ezsdr` or under it (SB-26's names are the Kernel's): a registration is code, not a document, so a refusal there is a programming error (SB-29).
     pub fn register(&mut self, check: Arc<dyn AdmissionCheck>) {
         let section = check.section();
-        assert!(!KERNEL_SECTIONS.contains(&section.as_str()), "SB-29: a check cannot be registered against the Kernel's section {section}");
+        assert!(!section.is_under(&Namespace::parse("ezsdr").expect("a valid literal")), "SB-29: a check cannot be registered against the Kernel's section {section}");
         self.checks.push(check);
+    }
+
+    /// The sections of every registered check (SB-31).
+    pub(crate) fn sections(&self) -> impl Iterator<Item = &Namespace> {
+        self.checks.iter().map(|check| check.section())
     }
 
     /// The sections read by the registered checks that judge a running Session's
@@ -439,8 +447,8 @@ impl AdmissionCheckRegistry {
     }
 
     /// Runs every check whose section is present in `environment` and whose stages
-    /// include `stage`. A section with no registered check is informational and is
-    /// still recorded (SB-30, SB-31).
+    /// include `stage`. It runs nothing for a section with no registered check; which
+    /// of those names `validate` refuses is SB-31's (SB-30).
     pub fn run(
         &self,
         environment: &BTreeMap<Namespace, serde_json::Value>,

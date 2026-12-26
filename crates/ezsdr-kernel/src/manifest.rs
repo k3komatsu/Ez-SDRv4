@@ -122,8 +122,8 @@ pub enum RunKind {
     Session,
 }
 
-/// The `spec` section: the Spec as parsed and re-serialised with its defaults
-/// written out (OV-12b names the exception), its hash, and the source hash its caller supplied (RS-38, RS-45).
+/// The `spec` section: the Spec as parsed and re-serialised canonically from the parsed
+/// document (RS-45), its hash, and the source hash its caller supplied (RS-38).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpecSection {

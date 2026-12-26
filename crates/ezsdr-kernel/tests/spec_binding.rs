@@ -964,6 +964,58 @@ fn sb_31_unregistered_section_is_informational() {
     }
 }
 
+#[test]
+fn sb_31_a_section_under_a_known_prefix_must_be_a_known_one() {
+    // A misspelt `sim.chanel` completed a Run of all zeros: the section was kept as information and its check never ran.
+    let spec = minimal_spec();
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &p);
+    let mut fx = Fixture::new();
+    fx.checks.register(std::sync::Arc::new(SectionCheck(ns("test.sect"))));
+    fx.checks.register(std::sync::Arc::new(SectionCheck(ns("test.other"))));
+    let with = |names: &[&str]| {
+        let mut profile = profile_binding(&["radio"]);
+        profile.environment = names.iter().map(|n| (ns(n), serde_json::json!({}))).collect();
+        profile
+    };
+    let refusals = |fx: &Fixture<'_>, names: &[&str]| -> Vec<String> { validate(&spec, &with(names), &fx.inputs(&providers)).expect("runs").violations.iter().map(ToString::to_string).collect() };
+
+    // A checked section, another Module's own, and a name that only shares letters with a prefix.
+    let kept = with(&["test.sect", "vendor.thing", "testing.x", "ext.x"]);
+    validate_then_plan(&spec, &kept, &fx.inputs(&providers)).expect("admitted");
+
+    for name in ["test.sec", "test"] {
+        assert_eq!(refusals(&fx, &[name]), [format!("ezsdr.environment: SB-31: the `test` Vocabulary has no environment section `{name}`; it has test.other, test.sect")]);
+    }
+    for name in ["ezsdr.evnts", "ezsdr"] {
+        assert_eq!(
+            refusals(&fx, &[name]),
+            [format!("ezsdr.environment: SB-31: the Kernel has no environment section `{name}`; it has ezsdr.arm_order, ezsdr.capture, ezsdr.events, ezsdr.rf_path, ezsdr.time")]
+        );
+    }
+    // The descriptor's `checks` lists `test.limits`, and no check is registered for it.
+    assert_eq!(
+        refusals(&Fixture::new(), &["test.limits"]),
+        ["ezsdr.environment: SB-31: the `test` Vocabulary declares the environment section `test.limits`, but this build registered no check for it"]
+    );
+    assert_eq!(refusals(&Fixture::new(), &["test.sec"]), ["ezsdr.environment: SB-31: the `test` Vocabulary has no environment section `test.sec`; it has none"]);
+    assert_eq!(refusals(&fx, &["test.a", "test.b"]).len(), 2);
+
+    // `plan` refuses it on its own (SB-39).
+    let admission = validate(&spec, &with(&[]), &fx.inputs(&providers)).expect("validates");
+    let err = plan(&spec, &with(&["test.sec"]), &admission, &fx.inputs(&providers)).expect_err("plan runs the rule again");
+    assert!(matches!(&err, SpecError::Violation(v) if v.reason.contains("test.sec")), "{err:?}");
+
+    // Vocabularies that nest: the longest matching prefix owns the name.
+    let mut deep = test_vocabulary();
+    (deep.id, deep.prefix) = (ns("test.deep"), ns("test.deep"));
+    (deep.keys, deep.event_kinds, deep.verbs, deep.checks) = Default::default();
+    fx.registry.register_vocabulary(deep).expect("fresh");
+    fx.checks.register(std::sync::Arc::new(SectionCheck(ns("test.deep.sect"))));
+    assert_eq!(refusals(&fx, &["test.deep.x"]), ["ezsdr.environment: SB-31: the `test.deep` Vocabulary has no environment section `test.deep.x`; it has test.deep.sect"]);
+    assert_eq!(refusals(&fx, &["test.x"]), ["ezsdr.environment: SB-31: the `test` Vocabulary has no environment section `test.x`; it has test.other, test.sect"]);
+}
+
 /// A check on `section` that never refuses.
 struct SectionCheck(ezsdr_kernel::spec::Namespace);
 
@@ -992,6 +1044,13 @@ impl ezsdr_kernel::binding::AdmissionCheck for SectionCheck {
 fn sb_29_a_check_cannot_be_registered_against_a_kernel_section() {
     // `ezsdr.arm_order` is one of SB-26's five sections: RS-25a keeps a child's copy of a section a runtime check reads equal to its parent's, and `for_child_run` edits this one.
     AdmissionCheckRegistry::new().register(std::sync::Arc::new(SectionCheck(ns("ezsdr.arm_order"))));
+}
+
+#[test]
+#[should_panic(expected = "SB-29: a check cannot be registered against the Kernel's section ezsdr.other")]
+fn sb_29_a_check_cannot_be_registered_under_ezsdr() {
+    // SB-31 refuses every `ezsdr.` section but SB-26's five, so such a check could never run.
+    AdmissionCheckRegistry::new().register(std::sync::Arc::new(SectionCheck(ns("ezsdr.other"))));
 }
 
 #[test]
@@ -1902,6 +1961,12 @@ fn ma_41_an_unparseable_rf_path_is_refused_not_defaulted() {
     assert!(matches!(
         validate_then_plan(&spec, &profile, &fx.inputs(&providers)),
         Err(SpecError::Structural { reason }) if reason.contains("MA-41")
+    ));
+    // A member the section does not have is named, not passed over.
+    profile.environment.insert(ns("ezsdr.rf_path"), serde_json::json!({ "path": "simulated", "paht": "over_the_air" }));
+    assert!(matches!(
+        validate_then_plan(&spec, &profile, &fx.inputs(&providers)),
+        Err(SpecError::Structural { reason }) if reason == "MA-41: ezsdr.rf_path carries the field `paht`, which is not path"
     ));
 }
 
@@ -3921,6 +3986,11 @@ fn sb_39_a_malformed_arm_order_entry_is_refused() {
         let err = plan(&spec, &profile, &admission, &fx2.inputs(&providers)).expect_err("a malformed entry is refused, not dropped");
         assert!(matches!(&err, SpecError::Structural { reason } if reason.contains("SB-39")), "{section}: {err:?}");
     }
+    // A member the entry does not have is named, not passed over.
+    let profile = with_order(serde_json::json!([{ "before": "zsource", "after": "asink", "aftr": "zsource" }]));
+    let admission = validate(&spec, &profile, &fx2.inputs(&providers)).expect("validates");
+    let err = plan(&spec, &profile, &admission, &fx2.inputs(&providers)).expect_err("an unknown member is refused");
+    assert!(matches!(&err, SpecError::Structural { reason } if reason.contains("SB-39") && reason.contains("carries the member `aftr`, which is not before or after")), "{err:?}");
 }
 
 #[test]

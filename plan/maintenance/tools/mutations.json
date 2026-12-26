@@ -42436,8 +42436,8 @@
   "id": "PCP60",
   "name": "SB-29: a check can be registered against a Kernel section",
   "file": "crates/ezsdr-kernel/src/binding.rs",
-  "old": "assert!(!KERNEL_SECTIONS.contains(&section.as_str()),",
-  "new": "assert!(true || !KERNEL_SECTIONS.contains(&section.as_str()),",
+  "old": "assert!(!section.is_under(",
+  "new": "assert!(true || !section.is_under(",
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "sb_29_a_check_cannot_be_registered_against_a_kernel_section"
@@ -64571,5 +64571,65 @@
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_11_a_cancel_of_another_namespace"
+ },
+ {
+  "id": "SEC-1",
+  "name": "SB-31: an unknown section under a known prefix is kept as information",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "let mut out = unknown_sections(profile, inputs);",
+  "new": "let mut out = { unknown_sections(profile, inputs); Vec::<Violation>::new() };",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_31_a_section_under_a_known_prefix_must_be_a_known_one"
+ },
+ {
+  "id": "SEC-2",
+  "name": "SB-31: a name that only shares letters with a prefix is taken as under it",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "filter(|v| section.is_under(&v.prefix))",
+  "new": "filter(|v| section.as_str().starts_with(v.prefix.as_str()))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_31_a_section_under_a_known_prefix_must_be_a_known_one"
+ },
+ {
+  "id": "SEC-3",
+  "name": "SB-31: a misspelt ezsdr section is kept as information",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "if name.is_under(&kernel) {",
+  "new": "if name.is_under(&kernel) && false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_31_a_section_under_a_known_prefix_must_be_a_known_one"
+ },
+ {
+  "id": "SEC-4",
+  "name": "MA-41: ezsdr.rf_path passes over another member",
+  "file": "crates/ezsdr-kernel/src/plan/compile.rs",
+  "old": ".find(|k| k.as_str() != \"path\")) {",
+  "new": ".find(|_| false)) {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "ma_41_an_unparseable_rf_path_is_refused_not_defaulted"
+ },
+ {
+  "id": "SEC-5",
+  "name": "SB-39: an ezsdr.arm_order entry's other member is not named",
+  "file": "crates/ezsdr-kernel/src/plan/compile.rs",
+  "old": "o.keys().find(|k| !matches!(k.as_str(), \"before\" | \"after\"))) {",
+  "new": "o.keys().find(|_| false)) {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_39_a_malformed_arm_order_entry_is_refused"
+ },
+ {
+  "id": "SEC-6",
+  "name": "SB-39: for_child_run reads an entry with another member and drops an edge",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "if entry.as_object()?.keys().any(|k| !matches!(k.as_str(), \"before\" | \"after\")) {",
+  "new": "if entry.as_object()?.keys().any(|_| false) {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "child_profile",
+  "filter": "ea_14_a_malformed_arm_order_is_left_for_the_childs_plan_to_refuse"
  }
 ]

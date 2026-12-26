@@ -165,6 +165,7 @@ UX：(1) 文は節の path と直し方を言う（§4.6．文面は landing ご
 | 綴りを誤った節の名（`sim.radio`） | 拒否しない（SB-31：check のない節は記録だけ） | 何も起きない | — | 今の `sim.*` の節と同じ Ceiling |
 
 - validate の違反は reason の中に `Violation` の Debug の形で入る（`pipeline.rs:300`）．CH-2 と同じで，新しくはない．
+- 2026-12-26：上の表の「綴りを誤った節の名」の Ceiling は置き換えた．登録された Vocabulary の接頭辞と `ezsdr` の下の知らない節は validate で拒む（SB-31．pre-freeze review A3，owner）．
 
 ## 5. 退けた案
 

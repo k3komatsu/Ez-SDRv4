@@ -946,6 +946,18 @@ class EasyApi(unittest.TestCase):
                 reason = ended.exception.termination
                 self.assertEqual((reason["kind"], reason["stage"]), ("failed", "plan"), reason)
 
+    def test_ea_16_a_misspelt_environment_section_ends_the_connect(self) -> None:
+        # SB-31: kept as information, `sim.chanel` gave captures of zeros and `radio.rf_envelop` an unchecked transmitter.
+        for name, vocabulary, there_are in (("sim.chanel", "sim", "sim.channel, sim.faults, sim.radios, sim.seed"), ("radio.rf_envelop", "radio", "radio.rf_envelope")):
+            with self.subTest(name=name):
+                profile = self.default_profile()
+                profile["environment"][name] = {}
+                with self.assertRaises(ezsdr.RunEnded) as ended:
+                    self.connect(profile)
+                reason = ended.exception.termination
+                self.assertEqual((reason["kind"], reason["stage"]), ("failed", "validate"), reason)
+                self.assertIn(f"SB-31: the `{vocabulary}` Vocabulary has no environment section `{name}`; it has {there_are}", reason["reason"])
+
     def test_ea_16_the_manifest_names_the_bound_in_effect(self) -> None:
         # S12: the Manifest records the N the Run used, the default when the profile names none.
         with self.connect(self.bounded_profile(7)) as sdr:

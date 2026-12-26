@@ -183,6 +183,11 @@ impl ModuleRegistry {
         Ok(())
     }
 
+    /// Every registered Vocabulary (SB-31).
+    pub(crate) fn vocabularies(&self) -> impl Iterator<Item = &VocabularyDescriptor> {
+        self.vocabularies.values()
+    }
+
     /// The registered Vocabulary, if any (MA-34).
     pub fn vocabulary(&self, id: &Namespace) -> Option<&VocabularyDescriptor> {
         self.vocabularies.get(id)

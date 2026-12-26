@@ -176,6 +176,9 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
     if let Some(section) = profile.section("ezsdr.arm_order") {
         let items = section.as_array().ok_or_else(|| SpecError::Structural { reason: "SB-39: ezsdr.arm_order is present and is not an array".to_owned() })?;
         for item in items {
+            if let Some(extra) = item.as_object().and_then(|o| o.keys().find(|k| !matches!(k.as_str(), "before" | "after"))) {
+                return Err(SpecError::Structural { reason: format!("SB-39: ezsdr.arm_order entry {item} carries the member `{extra}`, which is not before or after") });
+            }
             let Some((b, a)) = arm_order_entry(item) else {
                 return Err(SpecError::Structural {
                     reason: format!(
@@ -212,7 +215,11 @@ fn derive_class(profile: &BindingProfile, pacing: Pacing) -> Result<ExecutionCla
     // the Kernel cannot parse is refused rather than defaulted: defaulting turns a
     // misspelled `over_the_air` into `Simulation`, the one class that may claim
     // determinism (RS-42).
-    let rf = match profile.section("ezsdr.rf_path") {
+    let rf_path = profile.section("ezsdr.rf_path");
+    if let Some(extra) = rf_path.and_then(serde_json::Value::as_object).and_then(|o| o.keys().find(|k| k.as_str() != "path")) {
+        return Err(SpecError::Structural { reason: format!("MA-41: ezsdr.rf_path carries the field `{extra}`, which is not path") });
+    }
+    let rf = match rf_path {
         None => RfPath::Simulated,
         Some(section) => match section.get("path").and_then(|v| v.as_str()) {
             Some("simulated") => RfPath::Simulated,

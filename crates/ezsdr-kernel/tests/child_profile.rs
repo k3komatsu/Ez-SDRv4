@@ -93,7 +93,13 @@ fn ea_14_the_default_child_profile_edges_of_an_island_go_whichever_end_names_it(
 #[test]
 fn ea_14_a_malformed_arm_order_is_left_for_the_childs_plan_to_refuse() {
     // SB-39: the child's `plan` refuses it with its own text; `for_child_run` neither panics nor repairs it.
-    let malformed = [json!("a -> b"), json!({ "before": "a" }), json!([edge("a", "island_0"), { "before": "a", "after": 3 }]), json!([edge("a", "island_0"), 7])];
+    let malformed = [
+        json!("a -> b"),
+        json!({ "before": "a" }),
+        json!([edge("a", "island_0"), { "before": "a", "after": 3 }]),
+        json!([edge("a", "island_0"), 7]),
+        json!([edge("a", "island_0"), { "before": "a", "after": "rec", "x": 1 }]),
+    ];
     for section in malformed {
         let mut doc = session_profile();
         doc["environment"]["ezsdr.arm_order"] = section.clone();

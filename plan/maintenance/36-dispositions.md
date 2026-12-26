@@ -235,7 +235,7 @@ code は読んだだけで走らせていない．核の半幅 16（S2 の bench
 | O-22 | `fir` の `rate_hz` は stream の rate と整数 Hz に丸めて比べる（Q8 の鍵の丸め方と揃える）．x3xx の rate は 200 MHz/N で，送信 1 MS/s 以上では隣と約 5 kHz 以上離れる | 採る（ほかの radio は INFERRED） | `R/x3xx.rs:20,79` | §10 |
 | O-23 | orderly の Stop の中の最後の publish で RF 前段が失敗すれば，KC-30 の stop の失敗（CleanupFailure） | 採る（C の risky の操作に） | `M/lib.rs:1597-1602`，KC-30 `06:396` | §8.7，§18 |
 | O-24 | 知らない model の Python の一行は節の名を書けない（`v58_10` が `python/ezsdr` の `sim.*` の名を禁じ，`sim.radios` も足す） | 採る | `A/tests/v58.rs:100-118`，`python/ezsdr/session.py:39-43` | §4.6 |
-| O-25 | 綴りを誤った節の名（`sim.radio`）は拒まれない | 受ける（今の `sim.*` の節と同じ Ceiling．§4.6 の表に書く） | SB-31 `03:293` | §4.6 |
+| O-25 | 綴りを誤った節の名（`sim.radio`）は拒まれない | 受ける（今の `sim.*` の節と同じ Ceiling．§4.6 の表に書く）→ 2026-12-26 に置き換え：validate で拒む（pre-freeze review A3） | SB-31 `03:293` | §4.6 |
 | O-26 | RF 前段の成分の帯域は port の rate とみなす．非線形で広がる spur も port の帯域で門を通る | 採る（INFERRED．S2 の brief で決める．KL 新 E の 7） | — | §8.9 |
 | O-27 | v3 §8.6 の「CH-12 の文は変えない」は C2 では成り立たない（Medium の `horizon` の定義が変わり，floor が窓を含む） | 採る（CH-12 に一文） | CH-12 `11:106`，`S/channel.rs:340-355` | §8.6，§15 |
 | O-28 | owner の文の「`receive` は ADC の値を返す」は，Mock の複素 baseband では「その channel が自分の周波数で見る値（RF 前段がないときの path の和と同じ意味，雑音の前）」．例の受信の式はこの意味で書いた（復調器の出力 `mu·E·conj(l) + nu·conj(E)·l` の +own の成分） | 採る（決定を変えない明確化） | `M/lib.rs:823-827`，MR-35 `09:230` | §8.2，§8.8 |

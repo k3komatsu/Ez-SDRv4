@@ -4038,7 +4038,7 @@ fn kf_03_a_child_run_is_admitted_logged_run_and_recorded() {
 fn kf_03_rs_25a_refusals() {
     // The parent's profile carries the checked section `test.limits` and an unchecked one.
     let mut parent_profile = profile_one();
-    parent_profile["environment"] = serde_json::json!({ "test.limits": { "max": 10 }, "test.note": "a", "test.plan": 1, "test.prep": 1 });
+    parent_profile["environment"] = serde_json::json!({ "test.limits": { "max": 10 }, "vendor.note": "a", "test.plan": 1, "test.prep": 1 });
     let checks = || {
         let mut checks = run_checks(true);
         checks.register(Arc::new(PlanOnlyCheck(ns("test.plan"), ezsdr_kernel::binding::CheckStage::Validate)));
@@ -4064,7 +4064,7 @@ fn kf_03_rs_25a_refusals() {
     let mut changed = parent_profile.clone();
     changed["environment"]["test.limits"] = serde_json::json!({ "max": 11 });
     let mut unchecked = parent_profile.clone();
-    unchecked["environment"]["test.note"] = serde_json::json!("b");
+    unchecked["environment"]["vendor.note"] = serde_json::json!("b");
     // A section only a validate-stage check reads — `sim.channel`, `sim.seed`, `sim.faults`
     // in the real Vocabularies — may differ: §54's sweep over a simulated channel, and §58
     // #14's environment variation (Phase 6 Review H, P0-1).
