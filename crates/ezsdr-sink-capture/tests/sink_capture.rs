@@ -2760,7 +2760,7 @@ fn unbounded_reference(name: &str, params: BTreeMap<Key, Value>, blocks: &Blocks
     drive(Rig::with_link(name, params, BackPressure::DropOldest, blocks.count.max(1)), Vec::new(), blocks)
 }
 
-const PACED: [ExecutionClass; 2] = [ExecutionClass::HardwareInLoop, ExecutionClass::Hardware];
+const PACED: [ExecutionClass; 1] = [ExecutionClass::Hardware];
 
 #[test]
 fn hd_11_a_device_paced_step_takes_at_most_n_blocks_and_the_capture_equals_the_unbounded_one() {

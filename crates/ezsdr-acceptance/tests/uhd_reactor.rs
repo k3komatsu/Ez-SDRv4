@@ -24,7 +24,6 @@ use ezsdr_kernel::time::{ClockRelation, ScheduleHandle, TimeAuthority, TimeError
 use ezsdr_radio::payloads::TimeErrorOutcome;
 use ezsdr_radio_uhd::profile::DEVICE_LEAD_NS;
 use reactor::*;
-use serde_json::json;
 use support::artifact;
 
 #[test]
@@ -161,11 +160,11 @@ fn uhd_b10_the_fake_ramp_mask_keeps_a_pong_edge_that_is_off_its_booked_echo() {
 
 #[test]
 fn nx_04_the_responder_answers_a_ping_and_the_pong_is_booked_at_its_target_from_the_received_onset() {
-    // B1: HardwareInLoop on the FakeDevice. The quieter PONG returns to the responder through the loopback and is not answered (power 0.29 < the threshold), so the radio holds two bursts.
+    // B1: Hardware on the FakeDevice. The quieter PONG returns to the responder through the loopback and is not answered (power 0.29 < the threshold), so the radio holds two bursts.
     let temp = rig::TempDir::new("nx-04-b1");
     let (manifest, _) = run_of(&carrier(&temp, "send_asap_and_flag", FAKE_TURNAROUND_NS), vec![responder::implementation()]);
     completed(&manifest);
-    assert_eq!(manifest.run.execution_class, Some(ezsdr_kernel::module_api::ExecutionClass::HardwareInLoop));
+    assert_eq!(manifest.run.execution_class, Some(ezsdr_kernel::module_api::ExecutionClass::Hardware));
     // The responder's intent (`requested_target`, or `target` when it was not moved) is the received onset plus the turnaround: the onset is read from the capture, not from the scheduled PING.
     assert_pong_answers_the_received_onset(&manifest, FAKE_TURNAROUND_NS);
     // The X310's verdict (B10) on this Run, with the FakeDevice's loopback delay: the delay is measured, the PONG's energy begins at its target plus the delay, and its power is the waveform's.
@@ -190,19 +189,6 @@ fn nx_04_the_responder_answers_a_ping_and_the_pong_is_booked_at_its_target_from_
     }
     // No budget is declared, so no row exists for a component and the Kernel's own row for the kind has counted nothing.
     assert!(manifest.events.counters.iter().filter(|row| row.kind == miss_kind()).all(|row| row.count == 0), "{:?}", manifest.events.counters);
-}
-
-#[test]
-fn nx_04_the_hardware_class_answers_as_the_hardware_in_loop_class_does() {
-    // B1b: the second device-paced class. An over-the-air RF path derives Hardware (MA-41); the Executor accepts it and the Run answers the PING as B1 does.
-    let temp = rig::TempDir::new("nx-04-b1b");
-    let mut c = carrier(&temp, "send_asap_and_flag", FAKE_TURNAROUND_NS);
-    c.profile["environment"]["ezsdr.time"]["class"] = json!("hardware");
-    c.profile["environment"]["ezsdr.rf_path"] = json!({ "path": "over_the_air" });
-    let (manifest, _) = run_of(&c, vec![responder::implementation()]);
-    completed(&manifest);
-    assert_eq!(manifest.run.execution_class, Some(ezsdr_kernel::module_api::ExecutionClass::Hardware));
-    assert_pong_answers_the_received_onset(&manifest, FAKE_TURNAROUND_NS);
 }
 
 #[test]

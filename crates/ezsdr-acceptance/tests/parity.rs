@@ -512,7 +512,7 @@ impl UhdRig {
         let ctx = {
             let mut ctx = PrepareContext::testing(EventSource::Node { node: rid("radio") }, time.clone(), clocks.clone(), events.clone(), queue.clone(), Arc::new(Accepting));
             ctx.run = RunId::from_string("vh8-uhd".to_owned());
-            ctx.class = ExecutionClass::HardwareInLoop;
+            ctx.class = ExecutionClass::Hardware;
             ctx.environment = Arc::new(BTreeMap::new());
             ctx.inputs = Arc::new(inputs);
             ctx.links = ports.iter().map(|(port, link)| AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(port).unwrap(), Endpoint::StreamOut(link.clone()))).collect();

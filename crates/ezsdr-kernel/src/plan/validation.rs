@@ -88,7 +88,13 @@ fn unknown_sections(profile: &BindingProfile, inputs: &CompileInputs<'_>) -> Vec
             if KERNEL_SECTIONS.contains(&name.as_str()) {
                 continue;
             }
-            none_such("the Kernel", name, KERNEL_SECTIONS.iter().copied().collect())
+            let refused = none_such("the Kernel", name, KERNEL_SECTIONS.iter().copied().collect());
+            // D14: what an author of a withdrawn section does instead.
+            match name.as_str() {
+                "ezsdr.rf_path" => format!("{refused}; write the wiring in a section nothing checks, such as `lab.setup`"),
+                "ezsdr.capture" => format!("{refused}; remove it, nothing recorded what it asked for"),
+                _ => refused,
+            }
         } else {
             let Some(vocabulary) = owner(name) else { continue };
             if inputs.checks.sections().any(|section| section == name) {

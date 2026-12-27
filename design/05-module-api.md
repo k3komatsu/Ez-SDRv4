@@ -91,7 +91,7 @@ IslandDecl        { id: IslandId, executor: Ident,
                     components: [{ component: Ident, memory_domain: MemoryDomainId }],
                     affinity: optional [u32], rt_policy: optional { sched, priority } }
 
-ExecutionClass    Simulation | RealtimeEmulation | HardwareInLoop | Hardware
+ExecutionClass    Simulation | RealtimeEmulation | Hardware
 Fidelity          { timing: none | envelope | hardware_quirk | real,
                     continuity: none | envelope | hardware_quirk | real,
                     coercion: none | grid | real,
@@ -153,7 +153,7 @@ ModuleError       { kind: Rejected | Unsupported | Timeout | DeviceLost | Intern
   *Test:* `ma_06_role_signatures_name_only_documents_and_handles`, which reads every role-trait signature in `src/` and refuses a name outside that list or a slice, `impl Trait`, a tuple or bare `fn` type, and asserts at compile time that each listed document type is serialisable with a schema; it supplements `ma_06_signature_types_are_documents`, which carries MA-46.
 - **MA-7** The coordinator calls lifecycle methods, one call at a time per instance, in the order `prepare → arm → start → (step)* → stop → (step)* → cleanup`. `step` follows `stop` only in an orderly cleanup of a Simulation Run, where cleanup step 3's drain steps every stepped instance until nothing is scheduled, so that a Provider delivers what its orderly `stop` publishes (MA-13) and an Executor or Sink receives it before its own `stop`; after an abort no `step` follows `stop`. `stop(reason)` is always attempted before `cleanup`, on an abort as well. `cleanup` is infallible and idempotent and is called for every instance that reached `prepare`, in reverse dependency order, after a failure at any phase (RS-6, RS-8). `prepare` is called once per **fragment**; `arm`, `start`, `step`, `stop` and `cleanup` once per **instance**. An instance's position in the arm and start order is the position of its first fragment in the plan; in a per-fragment cleanup step (RS-6) it is acted on at the first of its fragments the reverse pass reaches, and not again. A Provider may refuse a second fragment in `prepare` with `Rejected` when it serves one resource per instance, as MockRadio does (MR-7).
   *Test:* `ma_07_lifecycle_order_and_cleanup` (a Provider double tolerates `stop` after a failed phase and a repeated `cleanup`), `ma_07_an_instance_with_two_fragments_is_prepared_twice_and_armed_once` (the single-instance prepare, arm, start, step, stop, cleanup order) and spec 06's `kc_13_arm_and_start_follow_instance_order_cleanup_reverses_it` (arm order across instances and the reversed cleanup order); the stop-before-cleanup order for a Provider, Executor and Sink by spec 06's `kc_39_every_instance_is_stopped_before_it_is_cleaned_up`; none named for the abort path after a failed phase or for start order across instances.
-- **MA-8** `prepare` and `arm` are bounded by `PrepareContext.host_budget`; a Module that cannot finish returns `ModuleError { kind: Timeout }`. Enforcing the budget and returning `Timeout` is the Module's duty. In a device-paced class (HardwareInLoop or Hardware, spec 06 KC-2) the coordinator enforces it as well (KC-12a).
+- **MA-8** `prepare` and `arm` are bounded by `PrepareContext.host_budget`; a Module that cannot finish returns `ModuleError { kind: Timeout }`. Enforcing the budget and returning `Timeout` is the Module's duty. In the device-paced class (Hardware, spec 06 KC-2) the coordinator enforces it as well (KC-12a).
   *Test:* `mr_07_prepare_cases` (MR-7) and `hd_09_prepare_cases` (HD-9), which supply a host budget and complete prepare but do not assert timeout enforcement; the coordinator's enforcement by `kg_06_a_prepare_that_hangs_fails_the_run_within_its_budget` and `kg_06_an_arm_that_hangs_fails_the_run_within_its_budget` (KC-12a); the Ceiling's in-process prepare on the caller's thread by `kg_06_the_simulation_class_prepares_on_the_callers_thread` (which asserts neither a budget nor a timeout).
   *Ceiling:* in the Simulation class an in-process Module that hangs hangs the transaction; there every call is in-process and instant, and a wall-clock timeout would make the outcome of a deterministic Run depend on the machine (PO-11).
 - **MA-9** A fault crosses the boundary only as `ModuleError`. No panic crosses a trait boundary, and a foreign exception is translated to a status (Vision §35). `DeviceLost` is the kind that spec 04's Policy maps to `abort`.
@@ -284,7 +284,7 @@ pub trait Provider: Send {
   |---|---|---|---|
   | Simulation | step | step | step |
   | RealtimeEmulation | step, wall-paced inside `next_wakeup` | threads | threads |
-  | HardwareInLoop, Hardware | none | the data thread (KC-46) | the data thread (KC-46) |
+  | Hardware | none | the data thread (KC-46) | the data thread (KC-46) |
 
   In the device-paced classes the coordinator's data thread steps every Executor and Sink in the fixed order above, one pass at a time and without the cap (KC-46). No Island runs on a thread of its own, and an Island that declares an affinity or a real-time policy is refused in v4.0 (spec 06 KC-2a). RealtimeEmulation is not in v4.0 (spec 06 KC-2); its row is the contract of that class.
 
@@ -322,18 +322,16 @@ pub trait Provider: Send {
   *Test:* `ma_39_island_admission` (a component placed twice and the other admission refusals) and `ma_39_plan_admits_a_real_graph_and_refuses_a_misplaced_component` (a component placed in no Island); the reachability rule by `ma_39_resource_endpoint_domain_sets_use_one_rule`, its ordered pairs by `ma_39_a_link_carries_only_the_ordered_pairs_it_declares`, `ma_39_resource_domains_follow_bound_nodes_and_cover_resource_endpoints` and `ma_39_sink_feed_rejects_a_resource_domain_set_only_partly_reached`; none named for MA-22's cycle rule through `admit_islands`.
 - **MA-40** Admission rejects; it never creates, merges or moves an Island (Vision §20, §63). A rejection names the rule it failed.
   *Test:* `ma_39_island_admission`.
-- **MA-41** The ExecutionClass is derived from the environment and cross-checked against the Authority's pacing, and it is what spec 03's plan records (SB-39). Where the environment's `ezsdr.time` section is **present**, its `class` must be one of the four names and the derived class is compared with it; an absent, non-string or unrecognised `class` is refused rather than ignored. A mismatch is refused, and SB-26 lists that section as one the Kernel reads:
+- **MA-41** The ExecutionClass is derived from the Authority's pacing alone, and it is what spec 03's plan records (SB-39). `Hardware` means device-paced and says nothing about the wiring: a cable, an external channel emulator and an antenna give the same class. Where the environment's `ezsdr.time` section is **present**, its `class` must be one of the three names and the derived class is compared with it; an absent, non-string or unrecognised `class` is refused rather than ignored. A mismatch is refused, and SB-26 lists that section as one the Kernel reads:
 
-  | Authority | pacing | RF path | class |
-  |---|---|---|---|
-  | Simulation Engine | free-running | simulated | Simulation |
-  | Simulation Engine | wall-paced | simulated | RealtimeEmulation |
-  | device timekeeper | — | cabled, or partly simulated | HardwareInLoop |
-  | device timekeeper | — | over the air | Hardware |
-  | Simulation Engine | any | over the air, or cabled | rejected |
+  | Authority | pacing | class |
+  |---|---|---|
+  | Simulation Engine | free-running | Simulation |
+  | Simulation Engine | wall-paced | RealtimeEmulation |
+  | device timekeeper | device | Hardware |
 
-  The section's fields are `class` and `start_lead_ns` (KC-15) and no other; one it does not name is refused. `ezsdr.rf_path` has the one field `path`, and refuses another likewise.
-  *Test:* `ma_41_execution_class_table`, `ma_41_an_absent_or_non_string_class_is_refused` and `ma_41_ezsdr_time_is_a_closed_set`; a declared `class` compared with the derivation by `ma_41_a_declared_time_class_that_disagrees_is_refused`; `ezsdr.rf_path`'s other field by `ma_41_an_unparseable_rf_path_is_refused_not_defaulted`; none named for a `class` string outside the four names.
+  The section's fields are `class` and `start_lead_ns` (KC-15) and no other; one it does not name is refused.
+  *Test:* `ma_41_execution_class_table`, `ma_41_an_absent_or_non_string_class_is_refused` and `ma_41_ezsdr_time_is_a_closed_set`; a declared `class` compared with the derivation by `ma_41_a_declared_time_class_that_disagrees_is_refused`; none named for a `class` string outside the three names.
 - **MA-42** The value sets of `Fidelity` add `real` to those of Vision §14. A Run's value per aspect is the weakest over the bound Providers whose declarations the coordinator can read (RS-41), in that aspect's own order: `none < envelope < hardware_quirk < real` for timing and continuity, `none < grid < real` for coercion, `none < impairment_model < real` for RF, and `none < model < real` for transport, so a Hardware Run with a best-effort MockPeripheral records `timing: envelope`. An `ideal` Mock profile declares `none` (Vision §13).
   *Test:* `ma_42_fidelity_is_the_weakest`; none named for a Run's Manifest recording the weakest over its bound Providers; the `ideal` Mock profile's all-`none` declaration by MockRadio's `mr_03_profile_values_reach_the_capabilities_and_the_envelope_section`.
 - **MA-43** *Withdrawn.* It restated spec 04's RS-42 verbatim, citation included.
@@ -362,7 +360,7 @@ pub trait Provider: Send {
 | M7 | Version type | Hand-written, release-only (MA-33) | The `semver` crate (pre-release and build metadata are unneeded for Module versions, and spec 03's B7 keeps document versions to a single integer) | No pre-release tags; adopt `semver` if a Vocabulary needs them |
 | M8 | Does the Kernel check keys? | Prefix membership and value shape only (MA-34) | No check (a typo passes silently and binds nothing); a key registry in the Kernel (Finding 7) | Meaning stays in the Vocabulary |
 | M9 | Fidelity for hardware Runs | Add the value `real` (MA-42) | Omitting the vector on a Hardware Run (Vision §14 says every Run records it); reusing `hardware_quirk` (it would read as a model) | Recorded as open question 1 for the owner |
-| M10 | ExecutionClass | Derived from the environment, cross-checked against pacing (MA-41) | Declared in the profile (it could lie); derived without the cross-check (a mismatched Authority passes silently) | none |
+| M10 | ExecutionClass | Derived from the Authority's pacing; the profile's word is checked against it (MA-41) | Declared in the profile (it could lie) | none |
 | M11 | `ComponentDescriptor.requires` | One typed field, `executor_kind` (MA-36) | A generic constraint map under an `exec.*` prefix (it would need a Kernel-defined Vocabulary anyway) | A second requirement is an additive member (OV-12b) |
 | M12 | What a `VocabularyDescriptor` carries | Keys, event kinds, verbs and admission checks (MA-35) | Leaving each in the Kernel, which is where an earlier draft had all four | Each is data the Kernel enforces and never interprets |
 
@@ -393,7 +391,7 @@ pub trait Provider: Send {
 | `ma_16_the_names_the_walk_reads_are_the_names_declared` (`kernel_surface.rs`) | `src/`; then synthetic sources with a `use … as` in a module and in a fn body, and an unlisted `macro_rules!` | the first passes; the rest are refused | MA-16 |
 | `ma_22_cycle_rules` | a two-edge cycle of graph links; a chain | the cycle rejected, the chain accepted | MA-22 |
 | `ma_41_an_absent_or_non_string_class_is_refused` | `ezsdr.time` present with `clas`, with `{}`, with `class: 3`; then the section absent | the first three refused, the fourth planned — an absent section is not a declaration to disagree with | MA-41 |
-| `ma_41_execution_class_table` | every row of MA-41 except `Device` with a partly simulated path, and two of the four rejected pairs | the derived class, or a rejection | MA-41 |
+| `ma_41_execution_class_table` | every row of MA-41 | the derived class | MA-41 |
 | `ma_42_fidelity_is_the_weakest` | two `Fidelity` values declaring `hardware_quirk` and `envelope`, and one all-`real` value | `Fidelity::weakest` answers the weakest per aspect (`envelope` for timing and continuity, `grid` for coercion, `none` for rf, `model` for transport); `weakest(&[real])` keeps `real` | MA-42, RS-41 |
 | `ma_37_descriptor_structural_validation` | a duplicate port name; an unregistered contract; a zero budget in a document | refused in each case; the update class is refused only at the JSON boundary, where no test names it | MA-37 |
 | `ma_30_stepping_order_and_quiescence` | three stepped instances registered in reverse order | stepped in role order (Provider < Executor < Sink), not registration order; the loop quiesces; the id order within one role is `ma_30_a_second_failure_does_not_replace_the_first` | MA-30 |
@@ -491,3 +489,4 @@ The Peripheral and Endpoint vocabularies. The WASM and GPU execution ABIs, which
 | 2026-12-27 | MA-34, MA-38, §7 | SB-2's key positions are four; MA-38 cites SB-9 for the withdrawn SB-13; the test table states the ordered pairs | pre-freeze review A8, A9, owner 2026-12-27 |
 | 2026-12-28 | MA-12 | a `nearest` request has no one value either | pre-freeze review A17, owner 2026-12-27 |
 | 2026-12-28 | MA-5, MA-14, MA-14b, MA-46 | a refusal at receipt is emitted with `emit_refusal` | [plan 40](../plan/maintenance/40-refused-setting.md) |
+| 2026-12-28 | MA-8, MA-41 | the RF axis and `ezsdr.rf_path` leave, and with them the class HardwareInLoop. One refusal is lost: a declared cabled or radiated path under a simulated Authority was refused, and now nothing declares one | owner 2026-12-27 |

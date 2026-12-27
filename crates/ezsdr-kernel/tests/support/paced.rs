@@ -814,10 +814,9 @@ pub fn sink(mut assembly: Assembly, sink: RecordingSink, probe: &Probe) -> Assem
     assembly
 }
 
-pub fn environment(class: &str, rf: &str) -> serde_json::Value {
+pub fn environment(class: &str) -> serde_json::Value {
     serde_json::json!({
-        "ezsdr.time": { "class": class, "start_lead_ns": 10_000_000 },
-        "ezsdr.rf_path": { "path": rf }
+        "ezsdr.time": { "class": class, "start_lead_ns": 10_000_000 }
     })
 }
 
@@ -840,7 +839,7 @@ pub fn profile_one() -> serde_json::Value {
         "version": 1,
         "bindings": { "radio": binding() },
         "authority": "radio",
-        "environment": environment("hardware_in_loop", "cabled")
+        "environment": environment("hardware")
     })
 }
 

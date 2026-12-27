@@ -324,13 +324,13 @@ fn until(ticks: i64) -> TimePoint {
     TimePoint::new(ROOT, ticks)
 }
 
-const PACED: [ExecutionClass; 2] = [ExecutionClass::HardwareInLoop, ExecutionClass::Hardware];
+const PACED: [ExecutionClass; 1] = [ExecutionClass::Hardware];
 
 // ------------------------------------------------------------ NX-4
 
 #[test]
 fn nx_04_the_device_paced_classes_are_accepted_and_realtime_emulation_is_not() {
-    for class in [ExecutionClass::Simulation, ExecutionClass::HardwareInLoop, ExecutionClass::Hardware] {
+    for class in [ExecutionClass::Simulation, ExecutionClass::Hardware] {
         let h = Harness::new(&[(100, "c")]);
         let mut executor = NativeExecutor::new(vec![slow()]).unwrap();
         executor.prepare(&island(0, &["c"]), h.ctx(0, class, &[component("c", Some(B))])).unwrap_or_else(|e| panic!("{class:?}: {e}"));
@@ -346,13 +346,13 @@ fn nx_04_the_device_paced_classes_are_accepted_and_realtime_emulation_is_not() {
 fn nx_10_a_budget_with_a_source_that_is_not_an_island_is_refused_at_prepare() {
     let h = Harness::new(&[]);
     let mut executor = NativeExecutor::new(vec![slow()]).unwrap();
-    let mut ctx = h.ctx(0, ExecutionClass::HardwareInLoop, &[component("c", Some(B))]);
+    let mut ctx = h.ctx(0, ExecutionClass::Hardware, &[component("c", Some(B))]);
     ctx.source = EventSource::Kernel {};
     let refused = executor.prepare(&island(0, &["c"]), ctx).unwrap_err();
     assert_eq!(refused.kind, ModuleErrorKind::Rejected);
     assert!(refused.message.starts_with("NX-10:") && refused.message.contains("not an island"), "{}", refused.message);
     // Without a budget the same source is NX-6's concern: every component reports its refusals on its own row (native_executor.rs).
-    let mut ctx = h.ctx(0, ExecutionClass::HardwareInLoop, &[component("c", None)]);
+    let mut ctx = h.ctx(0, ExecutionClass::Hardware, &[component("c", None)]);
     ctx.source = EventSource::Kernel {};
     let refused = NativeExecutor::new(vec![slow()]).unwrap().prepare(&island(0, &["c"]), ctx).unwrap_err();
     assert!(refused.message.starts_with("NX-6:"), "{}", refused.message);
@@ -363,7 +363,7 @@ fn nx_10_a_component_outside_the_islands_members_is_refused_by_its_view() {
     // The Island's view admits the placed components only (RS-32, B-1): an Executor that resolves a source for a component its view does not list fails its prepare, never a step.
     let h = Harness::new(&[]);
     let mut executor = NativeExecutor::new(vec![slow()]).unwrap();
-    let mut ctx = h.ctx(0, ExecutionClass::HardwareInLoop, &[component("c", Some(B))]);
+    let mut ctx = h.ctx(0, ExecutionClass::Hardware, &[component("c", Some(B))]);
     ctx.events = h.events.view_of_island(IslandId::local(100), BTreeSet::new());
     let refused = executor.prepare(&island(0, &["c"]), ctx).unwrap_err();
     assert_eq!(refused.kind, ModuleErrorKind::Rejected);
@@ -374,8 +374,8 @@ fn nx_10_a_component_outside_the_islands_members_is_refused_by_its_view() {
 fn nx_10_two_islands_each_emit_through_their_own_view() {
     let h = Harness::new(&[(100, "a"), (101, "b")]);
     let mut executor = NativeExecutor::new(vec![slow()]).unwrap();
-    executor.prepare(&island(0, &["a"]), h.ctx(0, ExecutionClass::HardwareInLoop, &[component("a", Some(B))])).unwrap();
-    executor.prepare(&island(1, &["b"]), h.ctx(1, ExecutionClass::HardwareInLoop, &[component("b", Some(B))])).unwrap();
+    executor.prepare(&island(0, &["a"]), h.ctx(0, ExecutionClass::Hardware, &[component("a", Some(B))])).unwrap();
+    executor.prepare(&island(1, &["b"]), h.ctx(1, ExecutionClass::Hardware, &[component("b", Some(B))])).unwrap();
     script("a", &[B + 1]);
     script("b", &[B + 1]);
     // A step error here would be `ForeignEventHandle`: a handle used on a view that did not mint it.
@@ -447,7 +447,7 @@ fn nx_10_a_step_is_measured_on_whichever_thread_steps_the_executor() {
 #[test]
 fn nx_10_the_boundary_is_pinned_through_the_executor() {
     let h = Harness::new(&[(100, "c")]);
-    let mut executor = prepared(&h, ExecutionClass::HardwareInLoop, &[("c", Some(B))]);
+    let mut executor = prepared(&h, ExecutionClass::Hardware, &[("c", Some(B))]);
     script("c", &[B, B - 1, B + 1]);
     for _ in 0..3 {
         executor.step(until(0)).unwrap();
@@ -475,7 +475,7 @@ fn nx_10_a_component_without_a_budget_is_not_timed() {
 #[test]
 fn nx_10_a_budgeted_step_reads_the_clock_twice_and_only_for_the_budgeted_component() {
     let h = Harness::new(&[(100, "b")]);
-    let mut executor = prepared(&h, ExecutionClass::HardwareInLoop, &[("a", None), ("b", Some(B))]);
+    let mut executor = prepared(&h, ExecutionClass::Hardware, &[("a", None), ("b", Some(B))]);
     executor.step(until(0)).unwrap();
     assert_eq!(h.host_reads(), 2);
 }
@@ -486,7 +486,7 @@ fn nx_10_a_budgeted_step_reads_the_clock_twice_and_only_for_the_budgeted_compone
 fn nx_10_the_executor_emits_every_miss_it_sees() {
     // No limiter in the Executor: the Kernel's RS-34a bound is the only one.
     let h = Harness::new(&[(100, "a"), (100, "b")]);
-    let mut executor = prepared(&h, ExecutionClass::HardwareInLoop, &[("a", Some(B)), ("b", Some(B))]);
+    let mut executor = prepared(&h, ExecutionClass::Hardware, &[("a", Some(B)), ("b", Some(B))]);
     // Component `a` overruns in eight of nine steps; `b` in the fourth only.
     for step in 0..9 {
         script("a", &[if step == 4 { B - 1 } else { B + 1 }]);
@@ -501,7 +501,7 @@ fn nx_10_the_executor_emits_every_miss_it_sees() {
 #[test]
 fn nx_10_the_miss_is_emitted_on_the_hot_path() {
     let h = Harness::new(&[(100, "c")]);
-    let mut ctx = h.ctx(0, ExecutionClass::HardwareInLoop, &[component("c", Some(B))]);
+    let mut ctx = h.ctx(0, ExecutionClass::Hardware, &[component("c", Some(B))]);
     let sink = Arc::new(CountingSink { inner: ctx.events.clone(), hot: AtomicUsize::new(0), control: AtomicUsize::new(0) });
     ctx.events = sink.clone();
     let mut executor = NativeExecutor::new(vec![slow()]).unwrap();
@@ -514,7 +514,7 @@ fn nx_10_the_miss_is_emitted_on_the_hot_path() {
 #[test]
 fn nx_10_a_refused_emit_fails_the_step_with_internal() {
     let h = Harness::new(&[(100, "c")]);
-    let mut ctx = h.ctx(0, ExecutionClass::HardwareInLoop, &[component("c", Some(B))]);
+    let mut ctx = h.ctx(0, ExecutionClass::Hardware, &[component("c", Some(B))]);
     ctx.events = Arc::new(RefusingSink(ctx.events.clone()));
     let mut executor = NativeExecutor::new(vec![slow()]).unwrap();
     executor.prepare(&island(0, &["c"]), ctx).unwrap();
@@ -530,7 +530,7 @@ fn nx_10_a_refused_emit_fails_the_step_with_internal() {
 #[test]
 fn nx_10_the_time_an_action_takes_to_submit_is_not_the_components() {
     let h = Harness::new(&[(100, "c")]);
-    let mut ctx = h.ctx(0, ExecutionClass::HardwareInLoop, &[component("c", Some(B))]);
+    let mut ctx = h.ctx(0, ExecutionClass::Hardware, &[component("c", Some(B))]);
     ctx.actions_out = Arc::new(Submitter { clock: h.manual.clone(), takes_ns: 10_000_000_000 });
     let mut executor = NativeExecutor::new(vec![slow()]).unwrap();
     executor.prepare(&island(0, &["c"]), ctx).unwrap();
@@ -543,7 +543,7 @@ fn nx_10_the_time_an_action_takes_to_submit_is_not_the_components() {
 #[test]
 fn nx_10_a_failing_step_is_not_a_miss_and_propagates() {
     let h = Harness::new(&[(100, "c")]);
-    let mut executor = prepared(&h, ExecutionClass::HardwareInLoop, &[("c", Some(B))]);
+    let mut executor = prepared(&h, ExecutionClass::Hardware, &[("c", Some(B))]);
     script_step("c", Step { takes_ns: 10 * B, pushes: false, fails: true });
     let error = executor.step(until(0)).unwrap_err();
     assert_eq!(error.message, "test: the step fails");
@@ -553,7 +553,7 @@ fn nx_10_a_failing_step_is_not_a_miss_and_propagates() {
 #[test]
 fn nx_08_cleanup_twice_leaves_no_budget_state() {
     let h = Harness::new(&[(100, "c")]);
-    let mut executor = prepared(&h, ExecutionClass::HardwareInLoop, &[("c", Some(B))]);
+    let mut executor = prepared(&h, ExecutionClass::Hardware, &[("c", Some(B))]);
     assert!(Arc::strong_count(&h.time) > 1, "a budgeted component holds the Run's clock");
     executor.cleanup();
     executor.cleanup();

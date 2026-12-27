@@ -267,7 +267,7 @@ impl Executor for NativeExecutor {
         if ctx.class == ExecutionClass::RealtimeEmulation {
             return Err(ModuleError {
                 kind: ModuleErrorKind::Unsupported,
-                message: "NX-4: ezsdr.exec.native 1.0.0 steps its components in the Simulation, HardwareInLoop and Hardware classes, not RealtimeEmulation".to_owned(),
+                message: "NX-4: ezsdr.exec.native 1.0.0 steps its components in the Simulation and Hardware classes, not RealtimeEmulation".to_owned(),
                 detail: serde_json::Value::Null,
             });
         }

@@ -304,12 +304,10 @@ pub struct PrepareSection {
 /// envelope; each Module writes its own section; no Provider-specific field ever
 /// requires a Kernel change.
 ///
-/// The Vision's §50 listed "random seeds" and an optional environment capture among
-/// the envelope's contents before Step 5; neither is an envelope field here. The Kernel owns no
-/// random number generator, so a seed is something the environment declared, and
-/// the environment is already recorded under `binding.body`; the
-/// environment capture has no Kernel-defined content at all, so it belongs under
-/// `sections` as `ezsdr.capture` (RS-43).
+/// The Vision's §50 listed "random seeds" among the envelope's contents before Step 5;
+/// it is not an envelope field here. The Kernel owns no random number generator, so a
+/// seed is something the environment declared, and the environment is already recorded
+/// under `binding.body` (RS-43).
 ///
 /// Rule: RS-38…RS-47. Vision §50, Finding 19.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -375,8 +373,7 @@ pub struct Manifest {
     #[serde(default)]
     pub artifacts: BTreeMap<Ident, Vec<ArtifactRef>>,
     /// Namespaced Module sections, each filed under the source root of the instance
-    /// that wrote it, including `ezsdr.capture` when the profile asks (RS-38, RS-39,
-    /// RS-43).
+    /// that wrote it (RS-38, RS-39, RS-43).
     #[serde(default)]
     pub sections: Vec<ModuleSection>,
     /// The Manifest's own hash, computed over the Manifest with this field removed

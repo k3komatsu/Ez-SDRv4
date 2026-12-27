@@ -156,12 +156,22 @@ fn ur_05_from_binding_refusals() {
         json!({ "args": [ARGS], "id": "a/b" }),
         json!({ "args": [ARGS], "id": "" }),
         json!({ "id": "usrp" }),
-        json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "image": ["xx"] }),
         json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "link_gbps": [2] }),
-        json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"], "master_clock_hz": [184_320_000] }),
         json!({ "args": [ARGS], "rx": [], "tx": [] }),
     ] {
         assert!(refuse(binding(selector.clone(), Some(x3xx())), device.clone()).starts_with("UR-5:"), "{selector}");
+    }
+    // RM-28: the keys an earlier build accepted are refused with what to do instead, before any device call.
+    for (name, message) in [
+        ("links", "UR-5: unsupported selector key `links`: the use of two 10 GbE links is not supported yet (issue #170); remove it, and name the speed of the link with `link_gbps`"),
+        ("image", "UR-5: unsupported selector key `image`: UHD reads the FPGA image from the device; remove it, and name the speed of the link with `link_gbps`"),
+        ("master_clock_hz", "UR-5: unsupported selector key `master_clock_hz`: the radio runs at 200 MHz; remove it"),
+    ] {
+        let fresh = fake(FakeConfig::default());
+        let mut selector = json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] });
+        selector[name] = json!([1]);
+        assert_eq!(refuse(binding(selector, Some(x3xx())), fresh.clone()), message);
+        assert!(fresh.calls().is_empty(), "{name}: {:?}", fresh.calls());
     }
     // UR-5, UR-30: `record_rows_per_kind` is an Int in 1..=100000, refused before the device is called (the serial is its first call).
     for rows in [json!(0), json!(-1), json!(100_001), json!(1.5), json!("1000"), json!([1000]), json!(true)] {
@@ -1921,7 +1931,7 @@ impl Direct {
         let ctx = {
             let mut ctx = PrepareContext::testing(EventSource::Node { node: ResourceId::parse("usrp").unwrap() }, time.clone(), clocks.clone(), events.clone(), queue.clone(), Arc::new(NoSubmit));
             ctx.run = RunId::from_string("direct".to_owned());
-            ctx.class = ExecutionClass::HardwareInLoop;
+            ctx.class = ExecutionClass::Hardware;
             ctx.environment = Arc::new(BTreeMap::new());
             ctx.inputs = Arc::new(inputs.into_iter().map(|(hash, bytes)| (hash, Arc::<[u8]>::from(bytes))).collect::<BTreeMap<_, _>>());
             ctx.links = links;
@@ -2135,16 +2145,16 @@ fn ur_12_prepare_refusals() {
     let mut radio = provider();
     let error = direct_prepare(&mut radio, device.clone(), ExecutionClass::Simulation, Vec::new(), &[]).unwrap_err();
     assert_eq!(error.kind, ModuleErrorKind::Unsupported);
-    assert!(error.message.starts_with("UR-12: ezsdr.radio.uhd runs HardwareInLoop or Hardware"));
+    assert_eq!(error.message, "UR-12: ezsdr.radio.uhd runs Hardware, not Simulation");
     let mut radio = provider();
-    direct_prepare(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &[]).unwrap();
-    let again = direct_prepare(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &[]).unwrap_err();
+    direct_prepare(&mut radio, device.clone(), ExecutionClass::Hardware, Vec::new(), &[]).unwrap();
+    let again = direct_prepare(&mut radio, device.clone(), ExecutionClass::Hardware, Vec::new(), &[]).unwrap_err();
     assert!(again.message.contains("already called"), "{}", again.message);
     let unknown_device = fake(FakeConfig { serial: "ur12-unknown-key".to_owned(), ..FakeConfig::default() });
     let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(unknown_device.clone())).unwrap();
     let applies = |device: &FakeDevice| device.calls().iter().filter(|call| call.starts_with("apply")).count();
     let before = applies(&unknown_device);
-    let unknown = direct_prepare(&mut radio, unknown_device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &[("radio.rx.c2.frequency_hz", Scalar::try_from(1e9).unwrap())]).unwrap_err();
+    let unknown = direct_prepare(&mut radio, unknown_device.clone(), ExecutionClass::Hardware, Vec::new(), &[("radio.rx.c2.frequency_hz", Scalar::try_from(1e9).unwrap())]).unwrap_err();
     assert_eq!(unknown.kind, ModuleErrorKind::Rejected);
     assert!(unknown.message.contains("RM-4:"), "{}", unknown.message);
     assert_eq!(applies(&unknown_device), before, "prepare called the device before rejecting the unknown key: {:?}", unknown_device.calls());
@@ -2156,12 +2166,12 @@ fn ur_12_a_block_link_must_be_its_streams_only_link() {
     // stream that holds one beside another link is refused with RM-38's reason; two streams may
     // each hold one.
     let mut radio = provider();
-    direct_prepare(&mut radio, fake(FakeConfig::default()), ExecutionClass::HardwareInLoop, vec![attached(ezsdr_kernel::stream::BackPressure::Block)], &[]).unwrap();
+    direct_prepare(&mut radio, fake(FakeConfig::default()), ExecutionClass::Hardware, vec![attached(ezsdr_kernel::stream::BackPressure::Block)], &[]).unwrap();
     let mut radio = provider();
     let refused = direct_prepare(
         &mut radio,
         fake(FakeConfig::default()),
-        ExecutionClass::HardwareInLoop,
+        ExecutionClass::Hardware,
         vec![attached(ezsdr_kernel::stream::BackPressure::Block), attached(ezsdr_kernel::stream::BackPressure::DropOldest)],
         &[],
     )
@@ -2172,7 +2182,7 @@ fn ur_12_a_block_link_must_be_its_streams_only_link() {
     direct_prepare(
         &mut radio,
         fake(FakeConfig::default()),
-        ExecutionClass::HardwareInLoop,
+        ExecutionClass::Hardware,
         vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::Block), attached_on("rx1", ezsdr_kernel::stream::BackPressure::Block)],
         &[],
     )
@@ -2183,7 +2193,7 @@ fn ur_12_a_block_link_must_be_its_streams_only_link() {
 fn prepare_with_a_fault(fault: FakeFault) -> (ezsdr_kernel::module_api::ModuleError, usize, Vec<String>) {
     let device = fake(FakeConfig { faults: vec![fault], ..FakeConfig::default() });
     let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
-    let (result, events) = direct_prepare_events(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &[("radio.rx.c0.stream", Scalar::from(0))]);
+    let (result, events) = direct_prepare_events(&mut radio, device.clone(), ExecutionClass::Hardware, Vec::new(), &[("radio.rx.c0.stream", Scalar::from(0))]);
     radio.cleanup();
     radio.cleanup();
     let lost = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).iter().filter(|event| event.kind == kind(EventKind::DEVICE_LOST)).count();
@@ -2314,7 +2324,7 @@ fn ur_13_arm_cases() {
 #[test]
 fn ur_15_start_cases() {
     let dir = TempDir::new();
-    let early = profile(&dir, json!({}), json!({ "ezsdr.time": { "class": "hardware_in_loop", "start_lead_ns": 1_000_000_000u64 } }), false);
+    let early = profile(&dir, json!({}), json!({ "ezsdr.time": { "class": "hardware", "start_lead_ns": 1_000_000_000u64 } }), false);
     let manifest = spec_run_ended(&receive_spec(1, 1e6, 1e9, None), &early, fake(FakeConfig::default()), BTreeMap::new());
     assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Arm, .. }));
     assert!(failure(&manifest).contains("UR-15: the start at"), "{}", failure(&manifest));
@@ -2327,7 +2337,7 @@ fn ur_15_start_cases() {
 #[test]
 fn ur_15_every_clock_starts_on_its_lattice() {
     let dir = TempDir::new();
-    let odd = profile(&dir, json!({}), json!({ "ezsdr.time": { "class": "hardware_in_loop", "start_lead_ns": 2_000_000_003u64 } }), false);
+    let odd = profile(&dir, json!({}), json!({ "ezsdr.time": { "class": "hardware", "start_lead_ns": 2_000_000_003u64 } }), false);
     let spec = with_tx(receive_spec(1, 1e6, 1e9, Some(1_000)), 1e6);
     let manifest = captured(spec_run(&spec, &odd, fake(FakeConfig::default()), BTreeMap::new()));
     assert_eq!(manifest.clocks.sample_clocks.len(), 2);
@@ -2696,7 +2706,7 @@ fn ur_12_n74_s2_a_block_link_must_be_its_streams_only_link_across_views() {
     ];
     for (name, links, expected) in cases {
         let mut radio = provider();
-        let result = direct_prepare(&mut radio, fake(FakeConfig::default()), ExecutionClass::HardwareInLoop, links.iter().map(|(port, policy)| attached_on(port, *policy)).collect(), &[]);
+        let result = direct_prepare(&mut radio, fake(FakeConfig::default()), ExecutionClass::Hardware, links.iter().map(|(port, policy)| attached_on(port, *policy)).collect(), &[]);
         match (result, expected) {
             (Ok(()), None) => {}
             (Err(error), Some(text)) => assert_eq!((error.kind, error.message.as_str()), (ModuleErrorKind::Rejected, text), "{name}"),
@@ -5064,7 +5074,7 @@ fn ur_30_a_repeat_the_device_drops_late_every_time_keeps_its_first_record_and_co
 fn ur_31_fidelity_follows_the_device() {
     let (manifest, _dir) = receive_run(FakeConfig::default(), 1, 1_000);
     assert_eq!(manifest.run.fidelity, ezsdr_kernel::module_api::Fidelity::NONE);
-    assert_eq!(manifest.run.execution_class, Some(ExecutionClass::HardwareInLoop));
+    assert_eq!(manifest.run.execution_class, Some(ExecutionClass::Hardware));
 }
 
 // ---------------------------------------------------------------- the fake (UR-33)
@@ -8103,7 +8113,7 @@ fn ur_12_a_layout_a_rate_the_device_does_not_apply_is_refused() {
     let device = fake(FakeConfig { faults: vec![FakeFault::WrongRate { claimed: 2e6, applied: 1.9e6, nth: 0 }], serial: "ur12-layout-wrong-rate".to_owned(), ..FakeConfig::default() });
     let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     let constraints = [("radio.rx.c0.stream", Scalar::from(-1)), ("radio.rx.c1.stream", Scalar::from(0)), ("radio.rx.s0.sample_rate_hz", Scalar::try_from(2e6).unwrap())];
-    let error = direct_prepare(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &constraints).unwrap_err();
+    let error = direct_prepare(&mut radio, device.clone(), ExecutionClass::Hardware, Vec::new(), &constraints).unwrap_err();
     assert!(error.message.contains("UR-12: the device applied") && error.message.contains("1900000") && error.message.contains("2000000"), "{}", error.message);
     assert!(calls(&device, "rx_open").is_empty(), "{:?}", device.calls());
 }
@@ -8115,7 +8125,7 @@ fn ur_12_a_layout_an_antenna_read_back_that_differs_is_refused() {
     let device = fake(FakeConfig { faults: vec![FakeFault::WrongAntenna { claimed: "TX/RX", applied: "RX2" }], serial: "ur12-layout-antenna".to_owned(), ..FakeConfig::default() });
     let mut radio = UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).unwrap();
     let constraints = [("radio.rx.c0.stream", Scalar::from(-1)), ("radio.rx.c1.stream", Scalar::from(0)), ("radio.rx.c1.antenna", Scalar::from("TX/RX"))];
-    let error = direct_prepare(&mut radio, device.clone(), ExecutionClass::HardwareInLoop, Vec::new(), &constraints).unwrap_err();
+    let error = direct_prepare(&mut radio, device.clone(), ExecutionClass::Hardware, Vec::new(), &constraints).unwrap_err();
     assert!(error.message.contains("UR-12") && error.message.contains("TX/RX") && error.message.contains("RX2"), "{}", error.message);
     assert!(error.message.contains("radio.rx.c1"), "{}", error.message);
     assert!(calls(&device, "rx_open").is_empty(), "{:?}", device.calls());
@@ -10266,11 +10276,11 @@ fn the_candidate_ceiling_admits_what_the_profiles_link_limit_refuses() {
 }
 
 #[test]
-fn the_selector_environment_names_only_the_layout_image_and_links() {
-    // Stage 3c-3a: an object of rx, tx, image, links and link_gbps only; the rest is refused before a device is opened.
-    let selector = parse_selector(r#"{"rx":["0:A:obx:0"],"tx":["0:A:obx:0"],"image":["xg"],"links":[2],"link_gbps":[10]}"#).unwrap();
-    assert_eq!(selector["links"], json!([2]));
-    for bad in ["{\"args\":\"addr=1\"}", "{\"rx\":[],\"id\":\"x\"}", "{\"tx\":[\"0:A:obx:0\"]}", "{\"rx\":[\"0:A:obx:0\"],\"image\":[\"hg\"]}", "[1]", "\"rx\"", "not json", "", "null"] {
+fn the_selector_environment_names_only_the_layout_and_link_speed() {
+    // Stage 3c-3a: an object of rx, tx and link_gbps only; the rest is refused before a device is opened.
+    let selector = parse_selector(r#"{"rx":["0:A:obx:0"],"tx":["0:A:obx:0"],"link_gbps":[10]}"#).unwrap();
+    assert_eq!(selector["link_gbps"], json!([10]));
+    for bad in ["{\"args\":\"addr=1\"}", "{\"rx\":[],\"id\":\"x\"}", "{\"tx\":[\"0:A:obx:0\"]}", "{\"rx\":[\"0:A:obx:0\"],\"link_gbps\":[10]}", "[1]", "\"rx\"", "not json", "", "null"] {
         assert!(parse_selector(bad).is_err(), "{bad}");
     }
     let mut env: BTreeMap<String, String> = BTreeMap::new();
@@ -10291,7 +10301,7 @@ fn the_selector_environment_names_only_the_layout_image_and_links() {
     assert_eq!(measurement::metadata_from_env(&env).unwrap().selector, Some(json!({ "rx": [], "tx": [] })));
     env.insert(measurement::SELECTOR_ENV.to_owned(), "{\"rx\":[\"0:B:cbx:0\"]}".to_owned());
     assert!(measurement::metadata_from_env(&env).is_err(), "one direction's layout without the other is refused");
-    env.insert(measurement::SELECTOR_ENV.to_owned(), "{\"image\":[\"xg\"]}".to_owned());
+    env.insert(measurement::SELECTOR_ENV.to_owned(), "{\"link_gbps\":[10]}".to_owned());
     assert!(measurement::metadata_from_env(&env).is_ok(), "a selector with neither keeps the device's layout");
     env.insert(measurement::SELECTOR_ENV.to_owned(), "{\"nope\":1}".to_owned());
     assert!(measurement::metadata_from_env(&env).is_err(), "a refused selector stops the record before the device opens");
@@ -10322,12 +10332,12 @@ fn an_installed_selector_keeps_its_layout_and_gives_each_channel_its_own_band() 
     assert_eq!(plain["bindings"]["radio"]["selector"]["tx"], json!(["0:A:obx:0"]), "no selector: the device's slot-A layout, as before");
     assert_eq!(bench_hz(&*device), 1e9);
     assert_eq!(bench_envelope(&*device)["radio.rf_envelope"], json!({ "allowed_bands": [{ "lo_hz": 999e6, "hi_hz": 1001e6 }], "max_gain_db": 0.0, "tx_enabled": [true] }));
-    with_selector(json!({ "rx": ["0:A:obx:0", "0:B:cbx:0"], "tx": ["0:A:obx:0", "0:B:cbx:0"], "image": ["xg"], "links": [2], "link_gbps": [10] }), || {
+    with_selector(json!({ "rx": ["0:A:obx:0", "0:B:cbx:0"], "tx": ["0:A:obx:0", "0:B:cbx:0"], "link_gbps": [1] }), || {
         let doc = bench_profile(&*device, &dir, json!({}), json!({}), false);
         let selector = &doc["bindings"]["radio"]["selector"];
         assert_eq!((&selector["rx"], &selector["tx"]), (&json!(["0:A:obx:0", "0:B:cbx:0"]), &json!(["0:A:obx:0", "0:B:cbx:0"])));
-        assert_eq!((&selector["image"], &selector["links"], &selector["link_gbps"]), (&json!(["xg"]), &json!([2]), &json!([10])));
-        // The Provider's own parse accepts it (RM-28), where a scalar `image` or a two-element `link_gbps` would be refused.
+        assert_eq!(selector["link_gbps"], json!([1]), "not the bench's own 10");
+        // The Provider's own parse accepts it (RM-28), where a two-element `link_gbps` would be refused.
         let binding = measurement::radio_binding(&doc).unwrap();
         measurement::description(&binding, ezsdr_radio_uhd::profile::DEFAULT_BLOCK_LEN).unwrap();
         assert_eq!(selector["args"], json!([ARGS]), "the device's args are not the selector's to change");
@@ -10614,7 +10624,7 @@ fn a_raw_probe() {
 #[test]
 fn raw_probes_are_inapplicable_when_channel_zero_is_not_slot_a_on_a_ubx_or_obx() {
     let applicable = |selector: Option<Json>| measurement::raw_probes_applicable(selector.as_ref());
-    assert!(applicable(None).is_ok() && applicable(Some(json!({ "image": ["xg"] }))).is_ok());
+    assert!(applicable(None).is_ok() && applicable(Some(json!({ "link_gbps": [10] }))).is_ok());
     assert!(applicable(Some(json!({ "rx": ["0:A:obx:0", "0:B:cbx:0"], "tx": ["0:A:obx:0", "0:B:cbx:0"] }))).is_ok());
     assert!(applicable(Some(json!({ "rx": ["0:A:ubx:0"], "tx": ["0:A:ubx:0"] }))).is_ok());
     // A name after `#` is not part of the board (RM-28): the named layouts apply and are refused as the plain ones are.
@@ -17084,4 +17094,24 @@ fn ur_26_a_start_rx_of_another_namespace_is_refused_and_starts_nothing() {
     assert_eq!(direct.of("radio.COMMAND_REJECTED").len(), 1);
     assert!(direct.clocks.sample_clock_records().len() > before, "`radio.start_rx` starts");
     direct.finish();
+}
+
+/// UR-12: a `sim.*` section that names the real radio would do nothing, so `prepare` refuses it.
+#[test]
+fn ur_12_a_sim_section_naming_the_radio_is_refused() {
+    let dir = TempDir::new();
+    let receive = receive_spec(1, 1e6, 1e9, None);
+    for (name, value) in [
+        ("sim.channel", json!({ "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] })),
+        ("sim.channel", json!({ "couplings": [], "noise_dbfs": { "radio": -60.0 } })),
+        ("sim.radios", json!({ "radio": {} })),
+        ("sim.faults", json!([{ "at_ns": 1_000, "fault": "rx_overflow", "target": "radio" }])),
+    ] {
+        let mut environment = json!({});
+        environment[name] = value;
+        let manifest = spec_run_ended(&receive, &profile(&dir, json!({}), environment, false), fake(FakeConfig::default()), BTreeMap::new());
+        assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Prepare, .. }), "{name}: {:?}", manifest.termination.reason);
+        let refusal = format!("UR-12: {name} names `radio`, a real radio, and nothing simulates one; remove the entry");
+        assert!(failure(&manifest).contains(&refusal), "{name}: {}", failure(&manifest));
+    }
 }

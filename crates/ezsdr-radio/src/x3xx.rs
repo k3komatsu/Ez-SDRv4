@@ -20,7 +20,17 @@ pub const PROFILE_VERSION: Version = Version::new(0, 1, 0);
 pub const MASTER_CLOCK_HZ: u64 = 200_000_000;
 /// The selector keys both Providers read (design 33 D5). A Provider adds its own keys to
 /// these, and refuses every other key of its binding.
-pub const SELECTOR_KEYS: [&str; 8] = ["master_clock_hz", "image", "links", "link_gbps", "rx", "tx", "tx_replay", "rx_replay"];
+pub const SELECTOR_KEYS: [&str; 5] = ["link_gbps", "rx", "tx", "tx_replay", "rx_replay"];
+
+/// Why `name`, a selector key an earlier build accepted, is refused: what a Provider appends to its unsupported-key text (RM-28).
+pub fn removed_key(name: &str) -> Option<&'static str> {
+    match name {
+        "links" => Some(": the use of two 10 GbE links is not supported yet (issue #170); remove it, and name the speed of the link with `link_gbps`"),
+        "image" => Some(": UHD reads the FPGA image from the device; remove it, and name the speed of the link with `link_gbps`"),
+        "master_clock_hz" => Some(": the radio runs at 200 MHz; remove it"),
+        _ => None,
+    }
+}
 
 /// The profile this Module's binding must name (design 33 D5).
 pub fn profile_ref() -> ProfileRef {
@@ -351,13 +361,6 @@ impl FrontEnd {
     }
 }
 
-/// Whether two boards of one timekeeper can meet their clock requirements together
-/// (RM-28): the compatibility table, which the layout analysis consults for every pair of
-/// different board kinds and which admits every pair of boards this stage describes.
-pub fn boards_compatible(_first: FrontEnd, _second: FrontEnd) -> bool {
-    true
-}
-
 /// A slot a daughterboard sits in (design 33 D5).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Slot {
@@ -373,27 +376,6 @@ impl Slot {
         match name {
             "A" => Some(Slot::A),
             "B" => Some(Slot::B),
-            _ => None,
-        }
-    }
-}
-
-/// The FPGA image a timekeeper runs (design 33 D5). Its value is checked and used by
-/// nothing yet.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Image {
-    /// The HG image.
-    Hg,
-    /// The XG image.
-    Xg,
-}
-
-impl Image {
-    /// The image the selector string `name` names.
-    pub fn parse(name: &str) -> Option<Image> {
-        match name {
-            "hg" => Some(Image::Hg),
-            "xg" => Some(Image::Xg),
             _ => None,
         }
     }

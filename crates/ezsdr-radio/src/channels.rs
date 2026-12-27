@@ -15,7 +15,7 @@ use ezsdr_kernel::spec::{CapabilityValue, Coercion, Constraint, Ident, Key, Name
 use crate::device::{Grid, coerce_antenna, coerce_numeric, nearest_within, num, rejected, the_only};
 use crate::replay;
 use crate::timeline::{CHANNEL_LIMIT, Channels};
-use crate::x3xx::{self, FrontEnd, Image, ReplayRxTerms, ReplayTxTerms, Slot};
+use crate::x3xx::{self, FrontEnd, ReplayRxTerms, ReplayTxTerms, Slot};
 use crate::{Concrete, PerformanceEnvelope, RX_STREAM_KIND, RadioEnvelope, TX_STREAM_KIND, TimingEnvelope, keys};
 
 /// The profile name of a description that has no motherboard (RM-29).
@@ -44,12 +44,8 @@ pub struct Element {
 pub enum Layout {
     /// An `x3xx` layout of mixed daughterboards.
     X3xx {
-        /// The master clock; the only accepted value is [`x3xx::MASTER_CLOCK_HZ`], for every timekeeper.
+        /// The master clock: [`x3xx::MASTER_CLOCK_HZ`].
         master_clock_hz: u64,
-        /// The FPGA image of timekeeper 0.
-        image: Image,
-        /// The number of 10 GbE links of timekeeper 0.
-        links: u8,
         /// The speed of one link, 10 or 1 GbE: the slowest timekeeper's (RM-32).
         link_gbps: u8,
         /// The `tx_replay` selector key (RM-28): radio-wide, Replay's transmit on every device that has a transmit channel (RM-29, RM-40).
@@ -175,24 +171,9 @@ pub fn from_selector(selector: &BTreeMap<Ident, Value>) -> Result<Layout, String
 /// Reads the `x3xx` selector's layout and shared values for `timekeepers` timekeepers, numbered from 0 (RM-28): each of the shared lists is absent or has one entry
 /// per timekeeper, an element names a timekeeper below the count, and a direction holds at most 64 elements. `timekeepers` is at least 1.
 pub fn from_selector_with(selector: &BTreeMap<Ident, Value>, timekeepers: usize) -> Result<Layout, String> {
-    // Only the one master clock is accepted, so it is checked and not kept.
-    ints_per_timekeeper(selector, "master_clock_hz", &[x3xx::MASTER_CLOCK_HZ as i64], &vec![x3xx::MASTER_CLOCK_HZ as i64; timekeepers])?;
-    let images = match per_timekeeper(selector, "image", "strings", timekeepers)? {
-        None => vec![Image::Hg; timekeepers],
-        Some(values) => values
-            .iter()
-            .enumerate()
-            .map(|(k, value)| match value {
-                Scalar::Str(name) => Image::parse(name).ok_or_else(|| format!("`{name}` is not an FPGA image at timekeeper {k}; `hg` or `xg`")),
-                _ => Err("the layout's `image` must be a list of strings".to_owned()),
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    };
-    let links = ints_per_timekeeper(selector, "links", &[1, 2], &vec![1; timekeepers])?;
-    let by_image: Vec<i64> = images.iter().map(|image| if *image == Image::Hg { 1 } else { 10 }).collect();
-    let link_gbps = ints_per_timekeeper(selector, "link_gbps", &[1, 10], &by_image)?;
-    // The Layout holds timekeeper 0's `image` and `links` (no reader needs the rest) and the slowest link.
-    let (image, links, link_gbps) = (images[0], links[0] as u8, link_gbps.iter().copied().min().expect("at least one timekeeper") as u8);
+    let link_gbps = ints_per_timekeeper(selector, "link_gbps", &[1, 10], &vec![1; timekeepers])?;
+    // The slowest link.
+    let link_gbps = link_gbps.iter().copied().min().expect("at least one timekeeper") as u8;
 
     let list = |name: &str| -> Result<Vec<Element>, String> {
         let values = match selector.get(&ident(name)) {
@@ -225,7 +206,7 @@ pub fn from_selector_with(selector: &BTreeMap<Ident, Value>, timekeepers: usize)
         Some(Value::Scalar(Scalar::Bool(value))) => *value,
         Some(_) => return Err("the layout's `rx_replay` must be a Bool".to_owned()),
     };
-    let layout = Layout::X3xx { master_clock_hz: x3xx::MASTER_CLOCK_HZ, image, links, link_gbps, replay, rx_replay, rx, tx };
+    let layout = Layout::X3xx { master_clock_hz: x3xx::MASTER_CLOCK_HZ, link_gbps, replay, rx_replay, rx, tx };
     check_layout(&layout, timekeepers)?;
     if let Layout::X3xx { replay, rx_replay, rx, tx, .. } = &layout {
         replay_plans(*replay, *rx_replay, rx, tx)?;
@@ -390,8 +371,7 @@ fn element(raw: &str, direction: &str, position: usize, timekeepers: usize) -> R
 }
 
 /// RM-28's layout constraints: one board kind per slot of a timekeeper and direction, no repeated
-/// front end, no second board kind beside a duplex board, and the clock-compatibility
-/// table over every pair of board kinds on one timekeeper. A refusal about a slot names its timekeeper
+/// front end, no second board kind beside a duplex board. A refusal about a slot names its timekeeper
 /// when the binding has several.
 fn check_layout(layout: &Layout, timekeepers: usize) -> Result<(), String> {
     let Layout::X3xx { rx, tx, .. } = layout else {
@@ -438,17 +418,6 @@ fn check_layout(layout: &Layout, timekeepers: usize) -> Result<(), String> {
                 rx_element.frontend,
                 tx_element.front_end.name()
             ));
-        }
-    }
-    // A daughterboard's clock is shared per direction across both slots, so the
-    // compatibility table is consulted for every pair of different board kinds on one
-    // timekeeper (RM-28).
-    let elements: Vec<&Element> = rx.iter().chain(tx.iter()).collect();
-    for (position, element) in elements.iter().enumerate() {
-        for other in &elements[position + 1..] {
-            if element.timekeeper == other.timekeeper && element.front_end != other.front_end && !x3xx::boards_compatible(element.front_end, other.front_end) {
-                return Err(format!("the layout's boards `{}` and `{}` cannot share timekeeper {}'s clocks", element.front_end.name(), other.front_end.name(), element.timekeeper));
-            }
         }
     }
     Ok(())

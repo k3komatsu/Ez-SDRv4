@@ -65,7 +65,7 @@
         },
         {
           "const": "device",
-          "description": "A device timekeeper drives the Run: HardwareInLoop or Hardware.",
+          "description": "A device timekeeper drives the Run: Hardware.",
           "type": "string"
         }
       ]

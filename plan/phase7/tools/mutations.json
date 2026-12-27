@@ -1,10 +1,10 @@
 [
  {
   "id": "G01",
-  "name": "KC-2 refuses HardwareInLoop again",
+  "name": "KC-2 refuses Hardware",
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
   "old": "if plan_class == ExecutionClass::RealtimeEmulation {",
-  "new": "if matches!(plan_class, ExecutionClass::RealtimeEmulation | ExecutionClass::HardwareInLoop) {",
+  "new": "if matches!(plan_class, ExecutionClass::RealtimeEmulation | ExecutionClass::Hardware) {",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
   "filter": "kg_01_a_device_paced_run_reaches_running"
@@ -23,7 +23,7 @@
   "id": "G03",
   "name": "KC-2a's stepped-Provider check removed",
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "Some(Inst::Provider(i)) if shared.providers[*i].stepped => {",
+  "old": "Some(Inst::Provider(i)) if shared.device_paced() && shared.providers[*i].stepped => {",
   "new": "Some(Inst::Provider(i)) if false && shared.providers[*i].stepped => {",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
@@ -310,7 +310,7 @@
   "new": "if matches!(plan_class, ExecutionClass::RealtimeEmulation | ExecutionClass::Hardware) {",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
-  "filter": "kg_01_the_hardware_class_reaches_running"
+  "filter": "kg_01_a_device_paced_run_reaches_running"
  },
  {
   "id": "G35",
@@ -515,7 +515,7 @@
   "id": "U09",
   "name": "prepare accepts the Simulation class",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "if !matches!(ctx.class, ExecutionClass::HardwareInLoop | ExecutionClass::Hardware) {",
+  "old": "if ctx.class != ExecutionClass::Hardware {",
   "new": "if false {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",

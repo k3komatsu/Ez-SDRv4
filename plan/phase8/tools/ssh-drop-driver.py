@@ -79,8 +79,7 @@ profile = {
         }]
     },
     "environment": {
-        "ezsdr.time": {"class": "hardware_in_loop", "start_lead_ns": 2000000000},
-        "ezsdr.rf_path": {"path": "cabled"},
+        "ezsdr.time": {"class": "hardware", "start_lead_ns": 2000000000},
         "radio.rf_envelope": {"allowed_bands": [{"lo_hz": 999e6, "hi_hz": 1001e6}], "max_gain_db": 0.0, "tx_enabled": [True]},
     },
 }

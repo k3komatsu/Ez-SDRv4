@@ -268,8 +268,25 @@ pub fn layout(binding: &Binding, devices: usize) -> Result<channels::Layout, Mod
 pub fn check_selector(binding: &Binding) -> Result<(), ModuleError> {
     let allowed: Vec<&str> = x3xx::SELECTOR_KEYS.into_iter().chain(["args", "id", "clock_source", "time_source", "block_len", "reopen_on_unlock", "record_rows_per_kind", "tx_booked_bytes"]).collect();
     match binding.selector.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(name) => Err(rejected(format!("UR-5: unsupported selector key `{name}`"))),
+        Some(name) => Err(rejected(format!("UR-5: unsupported selector key `{name}`{}", x3xx::removed_key(name.as_str()).unwrap_or_default()))),
         None => Ok(()),
+    }
+}
+
+/// The first `sim.*` section of the environment that names `radio` (UR-12): a channel coupling or noise entry, a radio's models, or a fault's target.
+fn simulation_of(environment: &BTreeMap<Namespace, Json>, radio: &Ident) -> Option<&'static str> {
+    let radio = radio.as_str();
+    let section = |name: &str| environment.get(&Namespace::parse(name).expect("a section name"));
+    let names = |value: Option<&Json>, keys: &[&str]| value.and_then(Json::as_array).is_some_and(|rows| rows.iter().any(|row| keys.iter().any(|key| row[*key] == radio)));
+    let channel = section("sim.channel");
+    if names(channel.map(|c| &c["couplings"]), &["tx", "rx"]) || channel.is_some_and(|c| c["noise_dbfs"].get(radio).is_some()) {
+        Some("sim.channel")
+    } else if section("sim.radios").is_some_and(|radios| radios.get(radio).is_some()) {
+        Some("sim.radios")
+    } else if names(section("sim.faults"), &["target"]) {
+        Some("sim.faults")
+    } else {
+        None
     }
 }
 
@@ -625,14 +642,17 @@ impl Provider for UhdRadio {
     }
 
     fn prepare(&mut self, f: &Fragment, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> {
-        if !matches!(ctx.class, ExecutionClass::HardwareInLoop | ExecutionClass::Hardware) {
-            return Err(ModuleError { kind: ModuleErrorKind::Unsupported, message: format!("UR-12: ezsdr.radio.uhd runs HardwareInLoop or Hardware, not {:?}", ctx.class), detail: Json::Null });
+        if ctx.class != ExecutionClass::Hardware {
+            return Err(ModuleError { kind: ModuleErrorKind::Unsupported, message: format!("UR-12: ezsdr.radio.uhd runs Hardware, not {:?}", ctx.class), detail: Json::Null });
         }
         if std::mem::replace(&mut self.prepare_called, true) {
             return Err(rejected("UR-12: prepare was already called; one fragment per instance"));
         }
         if f.instance != crate::module_ref() || f.role != Role::Provider {
             return Err(rejected("UR-12: the fragment is not this Module's Provider"));
+        }
+        if let Some(section) = simulation_of(&ctx.environment, &f.id) {
+            return Err(rejected(format!("UR-12: {section} names `{}`, a real radio, and nothing simulates one; remove the entry", f.id)));
         }
         let requested: Requested = f
             .content
@@ -1130,7 +1150,7 @@ mod tests {
         let pairs: Vec<_> = ["usrp", "usrp/rx/s0", "usrp/tx/s0"].iter().flat_map(|s| kinds.kinds().into_iter().map(move |k| (EventSource::Node { node: ResourceId::parse(s).unwrap() }, k))).collect();
         let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 1024, &Policy::default()).decoding(&kinds));
         let mut ctx = PrepareContext::testing(EventSource::Node { node: ResourceId::parse("usrp").unwrap() }, authority.time(), clocks, events, Arc::new(NoActions), Arc::new(NoSubmit));
-        ctx.class = ExecutionClass::HardwareInLoop;
+        ctx.class = ExecutionClass::Hardware;
         ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
         let fragment = Fragment {
             id: Ident::parse("radio").unwrap(),

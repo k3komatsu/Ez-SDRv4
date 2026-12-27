@@ -399,7 +399,7 @@ pub fn prepared(h: &Harness, class: ExecutionClass, names: &[&str], params: &[(&
     executor
 }
 
-pub const CLASSES: [ExecutionClass; 2] = [ExecutionClass::Simulation, ExecutionClass::HardwareInLoop];
+pub const CLASSES: [ExecutionClass; 2] = [ExecutionClass::Simulation, ExecutionClass::Hardware];
 
 pub fn update(component: &str, k: &str, value: i64, class: UpdateClass, at: Option<TimePoint>) -> Action {
     Action::UpdateParameter { target: Target::Component { component: id(component) }, key: key(k), value: Value::from(value), class, at: at.map(dl) }

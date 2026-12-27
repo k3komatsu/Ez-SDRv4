@@ -241,16 +241,13 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
     }
 }
 
-/// KC-2a: what a device-paced class cannot honour, named for the first offender in
-/// plan order.
-fn device_paced_refusal(shared: &Shared) -> Option<String> {
+/// KC-2a: what this version cannot honour — a stepped Provider in a device-paced class,
+/// an Island's thread placement in any — named for the first offender in plan order.
+fn unhonoured_refusal(shared: &Shared) -> Option<String> {
     let routing = shared.routing()?;
-    if !shared.device_paced() {
-        return None;
-    }
     for fragment in &routing.plan.fragments {
         match routing.fragment_of.get(&fragment.id) {
-            Some(Inst::Provider(i)) if shared.providers[*i].stepped => {
+            Some(Inst::Provider(i)) if shared.device_paced() && shared.providers[*i].stepped => {
                 return Some(format!("KC-2a: {} is a stepped Provider, and a device-paced class steps none (MA-30)", shared.first_fragment(Inst::Provider(*i))));
             }
             Some(Inst::Executor(_)) => {
@@ -264,7 +261,7 @@ fn device_paced_refusal(shared: &Shared) -> Option<String> {
                 } else {
                     continue;
                 };
-                return Some(format!("KC-2a: {} declares {field}, which a device-paced class does not apply in v4.0", fragment.id));
+                return Some(format!("KC-2a: {} declares {field}, which v4.0 does not apply; remove it", fragment.id));
             }
             _ => {}
         }
@@ -341,7 +338,7 @@ impl RunHandle {
             self.fail(Stage::Plan, "KC-2: RealtimeEmulation is not in v4.0: it needs a wall-paced Simulation Engine".to_owned());
             return;
         }
-        if let Some(reason) = device_paced_refusal(&self.shared) {
+        if let Some(reason) = unhonoured_refusal(&self.shared) {
             self.fail(Stage::Plan, reason);
             return;
         }

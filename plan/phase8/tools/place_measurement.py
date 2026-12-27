@@ -29,7 +29,7 @@ DEST = os.path.join("crates", "ezsdr-radio", "measurements")
 # the files that define what a record contains: the record-suite entry point (selects the probes and groups), its writer, the keys and the comparison rule
 DEFINES = [os.path.join("crates", "ezsdr-radio-uhd", "tests", "hardware.rs"), os.path.join("crates", "ezsdr-radio-uhd", "tests", "common", "measurement.rs"), os.path.join("crates", "ezsdr-radio-uhd", "tests", "common", "measurement"),
            os.path.join("crates", "ezsdr-radio", "src", "lib.rs"), os.path.join("crates", "ezsdr-radio", "src", "measurement.rs")]
-LAYOUT_KEYS = ("rx", "tx", "image", "links", "link_gbps")  # the selector keys that make a layout; `args` and `id` do not
+LAYOUT_KEYS = ("rx", "tx", "link_gbps")  # the selector keys that make a layout; `args` and `id` do not
 
 
 class Refused(Exception):

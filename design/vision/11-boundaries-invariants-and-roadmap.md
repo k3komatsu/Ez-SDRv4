@@ -138,7 +138,7 @@ The following should be treated as architecture invariants unless strong evidenc
 23. **Host I/O such as TUN/TAP is separate from Peripheral hardware.**
 24. **AI agents remain outside hard real-time loops.**
 25. **Simulation supports deterministic virtual time and fault injection.**
-26. **Every Run records whether evidence came from Simulation, Emulation, HIL, or Hardware.**
+26. **Every Run records whether evidence came from Simulation, Emulation, or Hardware.**
 27. **Runs and Artifacts are reproducible and inspectable.**
 28. **Backend-specific power remains reachable through explicit namespaced extensions.**
 29. **Single-host assumptions must not be unnecessarily burned into public semantics.**

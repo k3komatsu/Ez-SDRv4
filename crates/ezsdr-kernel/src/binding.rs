@@ -128,9 +128,9 @@ pub(crate) fn arm_order_entry(entry: &serde_json::Value) -> Option<(&str, &str)>
 /// Top-level fields a [`BindingProfile`] may carry (SB-21).
 pub(crate) const BINDING_TOP_LEVEL: &[&str] = &["version", "bindings", "authority", "placements", "environment"];
 
-/// The five `environment` sections the Kernel reads by name; every other section is
+/// The three `environment` sections the Kernel reads by name; every other section is
 /// opaque to it (SB-26).
-pub const KERNEL_SECTIONS: &[&str] = &["ezsdr.time", "ezsdr.rf_path", "ezsdr.capture", "ezsdr.arm_order", "ezsdr.events"];
+pub const KERNEL_SECTIONS: &[&str] = &["ezsdr.time", "ezsdr.arm_order", "ezsdr.events"];
 
 impl BindingProfile {
     /// Parses and validates the envelope: the version (SB-47) and the closed
@@ -167,7 +167,7 @@ impl BindingProfile {
         child
     }
 
-    /// One `environment` section, or `None`. The Kernel reads the five of
+    /// One `environment` section, or `None`. The Kernel reads the three of
     /// [`KERNEL_SECTIONS`] and nothing else (SB-26).
     pub fn section(&self, ns: &str) -> Option<&serde_json::Value> {
         // SB-26 fixes the sections the Kernel reads, and this is the only reader, so
@@ -626,8 +626,8 @@ mod tests {
     }
 
     #[test]
-    fn rs_34a_the_kernel_reads_five_sections_and_serves_the_events_one() {
-        assert_eq!(KERNEL_SECTIONS.len(), 5);
+    fn rs_34a_the_kernel_reads_three_sections_and_serves_the_events_one() {
+        assert_eq!(KERNEL_SECTIONS.len(), 3);
         let profile = environment(Some(serde_json::json!({ "delivered_per_source_kind": 7 })));
         assert_eq!(profile.section("ezsdr.events"), Some(&serde_json::json!({ "delivered_per_source_kind": 7 })));
     }

@@ -77,7 +77,7 @@ bindings:
       addrs: ["192.168.40.2", "192.168.40.3"]   # one instance, two motherboards
 authority: radio                         # the device timekeeper, riding on the radio binding
 environment:
-  ezsdr.rf_path: { path: cabled }        # or: over_the_air
+  lab.setup: { wiring: cable, attenuator_db: 30 }   # a note: kept in the Manifest, checked by nothing
   lab.clock_distribution: octoclock      # a note of the user's: 10 MHz + PPS to both
   radio.rf_envelope:                     # enforced by validate()/prepare(), §52
     allowed_bands: [{ lo_hz: 2.400e9, hi_hz: 2.4835e9 }]
@@ -98,7 +98,6 @@ bindings:
 authority: sim                           # the Simulation Engine is the Time Authority (§15)
 environment:
   ezsdr.time: { class: simulation }      # discrete-event virtual time (§15)
-  ezsdr.rf_path: { path: simulated }
   sim.channel:                           # SimulationChannel: a coupling matrix (§16)
     couplings:                           # one path per TX channel → RX channel, explicit ends
       - { tx: radio, tx_channel: 0, rx: radio, rx_channel: 1, gain_db: -30, delay_ns: 37 }

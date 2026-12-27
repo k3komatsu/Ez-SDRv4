@@ -2419,7 +2419,7 @@ fn hw_measurements_record() {
     let metadata = measurement::process_metadata().expect("all EZSDR_MEASUREMENT_* values are valid before opening the USRP");
     let plan = measurement::MeasurementPlan::process_env().expect("measurement trial counts are valid before opening the USRP");
     measurement::clear_raw_observations();
-    // The environment's selector (layout, image, links) is laid over every profile this record opens, raw probes included.
+    // The environment's selector (layout, link speed) is laid over every profile this record opens, raw probes included.
     set_selector_override(metadata.selector.clone());
     // One latch for the record: a failure that makes the handle unsafe to touch ends every later group and probe's device access.
     measurement::install_record_latch(Some(measurement::Latch::new()));

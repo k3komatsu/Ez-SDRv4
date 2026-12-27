@@ -683,7 +683,8 @@ impl MockRadio {
             .chain(["rx", "tx", "record_rows_per_kind", "tx_booked_bytes"])
             .collect();
         if let Some(name) = binding.selector.keys().find(|name| !allowed.contains(&name.as_str())) {
-            return Err(reject(&format!("unsupported selector key `{name}`")));
+            let why = x3xx::removed_key(name.as_str()).filter(|_| kind == ProfileKind::X3xx).unwrap_or_default();
+            return Err(reject(&format!("unsupported selector key `{name}`{why}")));
         }
         let selector_value = |name: &str| binding.selector.get(&Ident::parse(name).expect("selector key"));
         let id = match selector_value("id") {

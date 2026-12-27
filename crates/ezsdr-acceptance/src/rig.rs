@@ -209,12 +209,11 @@ pub fn assemble_with_stages(profile_doc: &JsonValue, inputs: BTreeMap<ContentHas
 }
 
 /// Builds the BindingProfile of one USRP (`ezsdr.radio.uhd`, profile `x3xx`, device
-/// id `usrp`) that is also the Authority, cabled (HardwareInLoop), with the recorder on its
+/// id `usrp`) that is also the Authority (class Hardware), with the recorder on its
 /// receive port and `environment` beside the time section (Phase 7, VE-5).
 pub fn uhd_profile(dir: &Path, session: bool, environment: JsonValue) -> JsonValue {
     let mut env = serde_json::Map::new();
-    env.insert("ezsdr.time".to_owned(), json!({ "class": "hardware_in_loop", "start_lead_ns": 2_000_000_000u64 }));
-    env.insert("ezsdr.rf_path".to_owned(), json!({ "path": "cabled" }));
+    env.insert("ezsdr.time".to_owned(), json!({ "class": "hardware", "start_lead_ns": 2_000_000_000u64 }));
     if let Some(extra) = environment.as_object() {
         env.extend(extra.clone());
     }

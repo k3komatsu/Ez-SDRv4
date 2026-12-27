@@ -45,7 +45,7 @@ const STEPS: usize = 20;
 /// and how many refusals the component's row counted.
 fn allocations(refused: bool) -> (usize, Option<u64>) {
     let h = Harness::with_rows(&[(0, "a")]);
-    let mut executor = prepared(&h, ExecutionClass::HardwareInLoop, &["a"], &[]);
+    let mut executor = prepared(&h, ExecutionClass::Hardware, &["a"], &[]);
     // Everything the harness itself grows is sized before the window, so that only the Executor's own work is counted.
     SCRIPT.with(|s| s.borrow_mut().log.reserve(10_000));
     h.out.submitted.lock().unwrap().reserve(STEPS + 1);

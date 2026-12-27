@@ -77,8 +77,8 @@ pub struct ExecutionPlan {
     pub deps: Vec<(Ident, Ident)>,
     /// Which binding keeps time (SB-24).
     pub authority: Ident,
-    /// Derived from the environment and cross-checked against the Authority's
-    /// pacing (MA-41, SB-39).
+    /// Derived from the Authority's pacing; `ezsdr.time.class` is checked against it
+    /// (MA-41, SB-39).
     pub class: ExecutionClass,
 }
 

@@ -78,22 +78,10 @@ fn kg_01_a_device_paced_run_reaches_running() {
     let run = start_spec_run(&spec_one(), &profile_one(), assembly).unwrap();
     running(&run);
     let manifest = manifest_of(run);
-    assert_eq!(manifest.run.execution_class, Some(ExecutionClass::HardwareInLoop));
+    assert_eq!(manifest.run.execution_class, Some(ExecutionClass::Hardware));
     assert!(!manifest.run.deterministic);
     let calls: Vec<_> = probe.with_prefix("radio:").into_iter().filter(|line| ["radio:prepare", "radio:arm", "radio:start", "radio:stop", "radio:cleanup"].contains(&line.as_str())).collect();
     assert_eq!(calls, ["radio:prepare", "radio:arm", "radio:start", "radio:stop", "radio:cleanup"]);
-}
-
-#[test]
-fn kg_01_the_hardware_class_reaches_running() {
-    let probe = Probe::new();
-    let rig = paced();
-    let mut profile = profile_one();
-    profile["environment"] = environment("hardware", "over_the_air");
-    let assembly = provider(rig.assembly, "radio", ThreadedProvider::new("radio", "radio", &probe));
-    let run = start_spec_run(&spec_one(), &profile, assembly).unwrap();
-    running(&run);
-    assert_eq!(manifest_of(run).run.execution_class, Some(ExecutionClass::Hardware));
 }
 
 #[test]
@@ -124,7 +112,15 @@ fn kg_01_an_island_with_an_rt_policy_is_refused() {
         let run = start_spec_run(&spec, &profile, assembly).unwrap();
         assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Plan, .. } }), "{field}");
         let reason = failure(&manifest_of(run));
-        assert_eq!(reason, format!("KC-2a: island_0 declares {field}, which a device-paced class does not apply in v4.0"));
+        assert_eq!(reason, format!("KC-2a: island_0 declares {field}, which v4.0 does not apply; remove it"));
+        // SB-50: nothing applies it in Simulation either.
+        let mut profile = profile;
+        profile["environment"]["ezsdr.time"]["class"] = serde_json::json!("simulation");
+        let clocks = Arc::new(ClockRegistry::new());
+        let (authority, _) = SimAuthority::new(&clocks, mref("ezsdr.test.provider"), Pacing::FreeRunning);
+        let mut assembly = provider(assembly_with(Box::new(authority), clocks), "radio", TestProvider::new("radio", 2));
+        assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(support::ProbeExecutor::new("x", &probe)));
+        assert_eq!(failure(&manifest_of(start_spec_run(&spec, &profile, assembly).unwrap())), reason, "Simulation");
     }
 }
 
@@ -317,7 +313,7 @@ fn kg_02_the_first_delivered_stopping_event_is_the_termination_cause() {
                 "b": { "module": binding()["module"], "selector": { "slot": "b" } }
             },
             "authority": "a",
-            "environment": environment("hardware_in_loop", "cabled")
+            "environment": environment("hardware")
         });
         let mut run = session(assembly, &profile);
         let never = kind("test.custom");
@@ -1364,7 +1360,7 @@ fn kc_45_an_authority_whose_relations_panic_records_none_and_says_so() {
     let (authority, _) = WallAuthority::new(&clocks, mref("ezsdr.test.provider"));
     let assembly = provider(assembly_with(Box::new(PanickingRelations(authority)), clocks), "radio", ThreadedProvider::new("radio", "radio", &probe));
     let manifest = manifest_of(start_spec_run(&spec_one(), &profile_one(), assembly).unwrap());
-    assert_eq!(manifest.run.execution_class, Some(ExecutionClass::HardwareInLoop));
+    assert_eq!(manifest.run.execution_class, Some(ExecutionClass::Hardware));
     assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} });
     assert!(manifest.clocks.relations.is_empty());
     assert_eq!(tm_18_failures(&manifest), ["TM-18: the Authority published no relation of its root to utc"]);

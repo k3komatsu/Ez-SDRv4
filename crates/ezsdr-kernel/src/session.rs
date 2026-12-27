@@ -436,7 +436,7 @@ mod tests {
     fn minimal_spec() -> ExperimentSpec {
         let mut spec = ExperimentSpec { version: 1, ..ExperimentSpec::default() };
         spec.requirements.vocabularies = vec![crate::spec::VocabularyReq { id: ns("test"), major: 1 }];
-        spec.resources.insert(id("radio"), ResourceReq { kind: ns("test.device"), requires: BTreeMap::new(), extensions: BTreeMap::new() });
+        spec.resources.insert(id("radio"), ResourceReq { kind: ns("test.device"), requires: BTreeMap::new() });
         spec
     }
 

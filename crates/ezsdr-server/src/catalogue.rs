@@ -209,6 +209,9 @@ pub fn assemble(
                 sinks.insert(name.clone(), Box::new(sink));
             }
             EXECUTOR => {
+                if !binding.selector.is_empty() || binding.profile.is_some() {
+                    return Err(built(&"ezsdr.exec.native reads no `selector` and no `profile`; remove them"));
+                }
                 let executor = NativeExecutor::new(implementations.clone()).map_err(|e| built(&e))?;
                 executors.insert(name.clone(), Box::new(executor));
             }
@@ -299,9 +302,6 @@ pub fn default_profile(dir: &str) -> serde_json::Value {
                 "module": { "id": RADIO, "version": { "major": 2, "minor": 0, "patch": 0 } },
                 "selector": {
                     "id": "radio",
-                    "master_clock_hz": [200_000_000],
-                    "image": ["hg"],
-                    "links": [1],
                     "link_gbps": [10],
                     "rx": ["0:A:ubx:0", "0:B:ubx:0"],
                     "tx": ["0:A:ubx:0", "0:B:ubx:0"]

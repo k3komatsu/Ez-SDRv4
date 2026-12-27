@@ -1407,7 +1407,7 @@ fn v58_connect_refuses_what_the_layout_cannot_carry_at_validate() {
     let ask = |requests: &[(&str, ezsdr_kernel::spec::Scalar)], name: &str| {
         let temp = rig::TempDir::new(name);
         // One 10 GbE link, as the default profile has (RM-32).
-        let selector = json!({ "id": "mock", "master_clock_hz": [200_000_000], "image": ["hg"], "links": [1], "link_gbps": [10] });
+        let selector = json!({ "id": "mock", "link_gbps": [10] });
         let profile = rig::session_profile("x3xx", selector, &temp.0, json!({}));
         let assembly = rig::assemble(&profile, BTreeMap::new());
         let run = support::session_run_with(&temp, &profile, assembly, &support::asking("radio", requests));

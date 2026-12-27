@@ -283,7 +283,6 @@ fn d3_the_two_providers_share_every_comparable_value() {
     let selectors = [
         ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx),
         with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("link_gbps", Value::List(vec![Scalar::Int(10)]))]),
-        with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("image", Value::List(vec![Scalar::from("xg")]))]),
         ezsdr_acceptance::layout::x3xx_selector(&elements("cbx")[..1], &elements("cbx")[..1]),
         with(ezsdr_acceptance::layout::x3xx_selector(&ubx, &ubx), &[("tx_replay", Value::Scalar(Scalar::Bool(true)))]),
     ];

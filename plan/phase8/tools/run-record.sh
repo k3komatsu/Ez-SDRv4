@@ -21,11 +21,10 @@ EZSDR_MEASUREMENT_H4_DURATION (optional seconds) configure that load.
 
 Layout and link (stage 3c-3a), all optional:
   EZSDR_MEASUREMENT_SELECTOR  a JSON object of rx, tx (layout elements, both or
-      neither), image, links and link_gbps only, laid over every profile of the record, e.g.
+      neither) and link_gbps only, laid over every profile of the record, e.g.
       '{"rx":["0:A:obx:0","0:B:cbx:0"],"tx":["0:A:obx:0","0:B:cbx:0"]}'.
       Whether it fits the device is judged by the Provider (UR-5, RM-28).
-      image, links and link_gbps are one-element lists: "image":["xg"], "links":[2],
-      "link_gbps":[10]. Pass the XG device's two addresses in UHD-ARGS
+      link_gbps is a one-element list: "link_gbps":[10]. Pass the XG device's two addresses in UHD-ARGS
       (addr=...,second_addr=...). The raw probes drive device channel 0 (slot A)
       at 1 GHz: with a selector they run only when its rx and tx channel 0 (each
       when named) are slot A on a UBX or OBX, and otherwise each is recorded as

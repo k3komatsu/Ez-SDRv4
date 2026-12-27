@@ -1792,8 +1792,7 @@ fn uhd_profile(dir: &Path) -> serde_json::Value {
             "to": { "component": "rec", "port": "in" }
         }] },
         "environment": {
-            "ezsdr.time": { "class": "hardware_in_loop", "start_lead_ns": 2_000_000_000u64 },
-            "ezsdr.rf_path": { "path": "cabled" },
+            "ezsdr.time": { "class": "hardware", "start_lead_ns": 2_000_000_000u64 },
             "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": 999_000_000.0, "hi_hz": 1_001_000_000.0 }], "max_gain_db": 0.0, "tx_enabled": [true] }
         }
     })
@@ -1930,7 +1929,7 @@ fn ea_07_a_session_on_the_fake_device() {
         assert_eq!(*sample, sent[(offset + index) % 1_000], "captured sample {index}");
     }
     let (manifest, _) = finish(&mut server);
-    assert_eq!(manifest.run.execution_class, Some(ezsdr_kernel::module_api::ExecutionClass::HardwareInLoop));
+    assert_eq!(manifest.run.execution_class, Some(ezsdr_kernel::module_api::ExecutionClass::Hardware));
 }
 
 #[test]
@@ -2888,13 +2887,11 @@ fn ea_07_rm_39_is_refused_at_connect_with_initial() {
     }
 }
 
-/// The default Mock profile over two X3xx devices: `devices: 2`, a receive layout on both and a recorder on each device's receive port. The four shared lists are removed (a one-entry list is refused with two devices, RM-28).
+/// The default Mock profile over two X3xx devices: `devices: 2`, a receive layout on both and a recorder on each device's receive port. The shared list is removed (a one-entry list is refused with two devices, RM-28).
 fn two_device_mock_profile(dir: &Path) -> serde_json::Value {
     let mut profile = ezsdr_server::default_profile(&dir.to_string_lossy());
     let selector = profile["bindings"]["radio"]["selector"].as_object_mut().unwrap();
-    for key in ["master_clock_hz", "image", "links", "link_gbps"] {
-        selector.remove(key);
-    }
+    selector.remove("link_gbps");
     selector.insert("devices".to_owned(), json!(2));
     selector.insert("rx".to_owned(), json!(["0:A:ubx:0", "1:A:ubx:0"]));
     // A second recorder on receive port rx1: a stream with no link does not start (MR-7), so stream 1 runs only with one.
@@ -4723,4 +4720,17 @@ fn ea_10e_a_receive_replay_feed_is_lengthened() {
     assert_eq!(error.kind, ErrorKind::Ended);
     let written: Manifest = serde_json::from_str(&std::fs::read_to_string(server.dir().unwrap().join("manifest.json")).unwrap()).unwrap();
     assert_eq!(recorded_feed_capacity(&written.binding.body), 64);
+}
+
+/// EA-7: the native Executor reads neither a `selector` nor a `profile`, so a binding that writes one is refused.
+#[test]
+fn ea_07_an_executor_binding_with_a_selector_or_a_profile_is_refused() {
+    let temp = TempDir::new("exec-settings");
+    for (member, value) in [("selector", json!({ "threads": 2 })), ("profile", json!({ "name": "fast" }))] {
+        let mut profile = ezsdr_server::default_profile(&temp.0.to_string_lossy());
+        profile["bindings"]["exec"] = json!({ "module": { "id": "ezsdr.exec.native" } });
+        profile["bindings"]["exec"][member] = value;
+        let refused = ezsdr_server::assemble(&profile, BTreeMap::new(), Vec::new(), None, None, None, Vec::new()).err().expect(member);
+        assert_eq!(refused, "EA-7: exec: ezsdr.exec.native reads no `selector` and no `profile`; remove them");
+    }
 }

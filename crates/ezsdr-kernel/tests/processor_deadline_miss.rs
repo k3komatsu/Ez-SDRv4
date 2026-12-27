@@ -55,7 +55,6 @@ fn rs_32_the_deadline_miss_payload_is_sixteen_bytes_budget_first() {
 fn ma_41_execution_class_device_paced_table() {
     assert!(!ExecutionClass::Simulation.device_paced());
     assert!(!ExecutionClass::RealtimeEmulation.device_paced());
-    assert!(ExecutionClass::HardwareInLoop.device_paced());
     assert!(ExecutionClass::Hardware.device_paced());
 }
 

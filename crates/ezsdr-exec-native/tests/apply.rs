@@ -1,6 +1,6 @@
 //! Stage C's tests of how the Executor applies Actions to its components (NX-5, NX-7, NX-8, NX-11):
 //! parameter timelines and their classes, ordering, stop, refusals. Every harness test runs in the
-//! Simulation and in the HardwareInLoop class; the two verdicts must agree.
+//! Simulation and in the Hardware class; the two verdicts must agree.
 
 mod common;
 
@@ -176,7 +176,7 @@ fn nx_11_params_value_of_an_undeclared_key_and_of_a_fixed_key() {
 #[test]
 fn nx_11_a_cold_or_hardware_timed_parameter_is_refused_at_prepare() {
     for (class, word) in [(UpdateClass::Cold, "cold"), (UpdateClass::HardwareTimed, "hardware_timed")] {
-        for exec_class in [ExecutionClass::Simulation, ExecutionClass::HardwareInLoop, ExecutionClass::Hardware] {
+        for exec_class in [ExecutionClass::Simulation, ExecutionClass::Hardware] {
             let h = Harness::new();
             let mut executor = NativeExecutor::new(vec![reader()]).unwrap();
             let error = executor.prepare(&island(0, &["c"]), h.ctx(0, exec_class, &[component("c", vec![param("k", Some(class))])])).unwrap_err();

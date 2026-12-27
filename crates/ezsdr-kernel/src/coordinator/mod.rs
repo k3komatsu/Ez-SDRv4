@@ -752,7 +752,7 @@ impl RunHandle {
             let Some(shared) = shared.upgrade() else {
                 return;
             };
-            // Only HardwareInLoop and Hardware reach Running among the classes that wait in host time (KC-2).
+            // Only Hardware reaches Running among the classes that wait in host time (KC-2).
             if ending::request(&shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Orderly) && shared.device_paced() {
                 paced::wake(&shared, true);
             }

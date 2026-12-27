@@ -143,8 +143,8 @@ pub fn layout_of(device: &dyn Device) -> (Json, Json) {
     (elements(ezsdr_radio_uhd::Dir::Rx), elements(ezsdr_radio_uhd::Dir::Tx))
 }
 
-/// The keys `EZSDR_MEASUREMENT_SELECTOR` may carry (stage 3c-3a): the layout, the image and the links.
-pub const SELECTOR_KEYS: [&str; 5] = ["rx", "tx", "image", "links", "link_gbps"];
+/// The keys `EZSDR_MEASUREMENT_SELECTOR` may carry (stage 3c-3a): the layout and the link speed.
+pub const SELECTOR_KEYS: [&str; 3] = ["rx", "tx", "link_gbps"];
 
 /// The selector `EZSDR_MEASUREMENT_SELECTOR` holds: a JSON object of `SELECTOR_KEYS` only. Whether the
 /// layout fits the device is the Provider's to judge (UR-5, RM-28), not this function's.
@@ -332,7 +332,7 @@ pub fn with_counting_events_bound(profile: &Json, n: u64) -> Json {
 }
 
 /// The bench profile of `bench.md` with the fake's args (Vision §59: only the radio
-/// binding, the Authority and `ezsdr.rf_path` differ from the Mock profile).
+/// binding, the Authority and `ezsdr.time` differ from the Mock profile).
 pub fn profile(dir: &TempDir, selector: Json, environment: Json, session: bool) -> Json {
     let mut radio_selector = json!({
         "args": [ARGS], "id": "usrp",
@@ -348,8 +348,7 @@ pub fn profile(dir: &TempDir, selector: Json, environment: Json, session: bool) 
         rec["feed"] = json!({ "port": { "component": "radio", "port": "rx0" }, "policy": "drop_oldest", "capacity": 64 });
     }
     let mut env = json!({
-        "ezsdr.time": { "class": "hardware_in_loop", "start_lead_ns": 2_000_000_000u64 },
-        "ezsdr.rf_path": { "path": "cabled" }
+        "ezsdr.time": { "class": "hardware", "start_lead_ns": 2_000_000_000u64 }
     });
     env.as_object_mut().unwrap().extend(environment.as_object().cloned().unwrap_or_default());
     json!({

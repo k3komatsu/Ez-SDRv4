@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::binding::{AdmissionResult, Binding, BindingProfile, arm_order_entry, island_fragment};
 use crate::contract::{DataContractId, PortRef};
 use crate::id::{DataLinkId, MemoryDomainId, ResourceId};
-use crate::module_api::{ExecutionClass, ExecutorDescriptor, ModuleRef, Pacing, Requested, RfPath, Role, SinkDescriptor};
+use crate::module_api::{ExecutionClass, ExecutorDescriptor, ModuleRef, Pacing, Requested, Role, SinkDescriptor};
 use crate::spec::{ExperimentSpec, Ident, SpecError};
 use crate::stream::{BackPressure, DataLinkDecl};
 
@@ -226,30 +226,10 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
     Ok(ExecutionPlan { fragments, links, deps: edges, authority, class })
 }
 
-/// Derives the ExecutionClass from the environment and cross-checks it against the
-/// Authority's pacing (MA-41, SB-39).
+/// Derives the ExecutionClass from the Authority's pacing and cross-checks the
+/// environment's declaration against it (MA-41, SB-39).
 fn derive_class(profile: &BindingProfile, pacing: Pacing) -> Result<ExecutionClass, SpecError> {
-    // MA-41 exists because "a class that was merely declared could lie". A section
-    // the Kernel cannot parse is refused rather than defaulted: defaulting turns a
-    // misspelled `over_the_air` into `Simulation`, the one class that may claim
-    // determinism (RS-42).
-    let rf_path = profile.section("ezsdr.rf_path");
-    if let Some(extra) = rf_path.and_then(serde_json::Value::as_object).and_then(|o| o.keys().find(|k| k.as_str() != "path")) {
-        return Err(SpecError::Structural { reason: format!("MA-41: ezsdr.rf_path carries the field `{extra}`, which is not path") });
-    }
-    let rf = match rf_path {
-        None => RfPath::Simulated,
-        Some(section) => match section.get("path").and_then(|v| v.as_str()) {
-            Some("simulated") => RfPath::Simulated,
-            Some("cabled") => RfPath::Cabled,
-            Some("over_the_air") => RfPath::OverTheAir,
-            _ => {
-                let found = section.get("path").map_or("absent".to_owned(), |path| path.to_string());
-                return Err(SpecError::Structural { reason: format!("MA-41: ezsdr.rf_path.path must be simulated, cabled or over_the_air, and is {found}") });
-            }
-        },
-    };
-    let derived = ExecutionClass::derive(pacing, rf).map_err(|e| SpecError::Structural { reason: e.message })?;
+    let derived = ExecutionClass::derive(pacing);
 
     // SB-26 lists `ezsdr.time` as a section the Kernel reads, and Vision §8 writes
     // `time: { class: simulation }` in the environment. MA-41's whole argument is
@@ -278,18 +258,17 @@ fn derive_class(profile: &BindingProfile, pacing: Pacing) -> Result<ExecutionCla
         }
         crate::binding::start_lead_ns(&profile.environment)?;
         {
-            let matches_derived = match derived {
-                ExecutionClass::Simulation => declared == "simulation",
-                ExecutionClass::RealtimeEmulation => declared == "realtime_emulation",
-                ExecutionClass::HardwareInLoop => declared == "hardware_in_loop",
-                ExecutionClass::Hardware => declared == "hardware",
+            let written = match derived {
+                ExecutionClass::Simulation => "simulation",
+                ExecutionClass::RealtimeEmulation => "realtime_emulation",
+                ExecutionClass::Hardware => "hardware",
             };
-            if !matches_derived {
+            if declared != written {
+                let renamed = if declared == "hardware_in_loop" { "; `hardware_in_loop` is now `hardware`" } else { "" };
                 return Err(SpecError::Structural {
                     reason: format!(
                         "MA-41: ezsdr.time.class declares {declared:?}, and the class derived \
-                         from the Authority's pacing and ezsdr.rf_path is \
-                         {derived:?}"
+                         from the Authority's pacing is {written:?}{renamed}"
                     ),
                 });
             }

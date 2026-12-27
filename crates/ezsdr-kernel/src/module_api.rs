@@ -132,71 +132,48 @@ pub enum Pacing {
     /// Virtual time is paced against the wall clock: RealtimeEmulation, the class
     /// that exists to expose real deadlines (TM-16a1).
     WallPaced,
-    /// A device timekeeper drives the Run: HardwareInLoop or Hardware.
+    /// A device timekeeper drives the Run: Hardware.
     Device,
 }
 
-/// What the Run's RF path is, as the environment declares it (MA-41).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[serde(rename_all = "snake_case")]
-pub enum RfPath {
-    /// Entirely modelled.
-    Simulated,
-    /// Cabled, or partly simulated.
-    Cabled,
-    /// Over the air.
-    OverTheAir,
-}
-
-/// What kind of Run this is, derived from the environment and cross-checked against
-/// the Authority's `Pacing`; a class that was merely declared could lie.
+/// What kind of Run this is, derived from the Authority's `Pacing` alone; a class that was
+/// merely declared could lie. It says how the Run is paced, never how the RF is wired.
 ///
 /// Rule: MA-41, RS-42. Vision §14.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionClass {
-    /// Simulation Engine, free-running, simulated RF path.
+    /// Simulation Engine, free-running.
     Simulation,
-    /// Simulation Engine, wall-paced, simulated RF path.
+    /// Simulation Engine, wall-paced.
     RealtimeEmulation,
-    /// Device timekeeper, cabled or partly simulated RF path.
-    HardwareInLoop,
-    /// Device timekeeper, over the air.
+    /// Device-paced. It says nothing about the wiring: a cable and an antenna read the same.
     Hardware,
 }
 
 impl ExecutionClass {
-    /// MA-41's table. A simulated Authority cannot drive a real RF path.
+    /// MA-41's table.
     ///
     /// Rule: MA-41.
-    pub fn derive(pacing: Pacing, rf: RfPath) -> Result<ExecutionClass, ModuleError> {
-        Ok(match (pacing, rf) {
-            (Pacing::FreeRunning, RfPath::Simulated) => ExecutionClass::Simulation,
-            (Pacing::WallPaced, RfPath::Simulated) => ExecutionClass::RealtimeEmulation,
-            (Pacing::Device, RfPath::Cabled | RfPath::Simulated) => ExecutionClass::HardwareInLoop,
-            (Pacing::Device, RfPath::OverTheAir) => ExecutionClass::Hardware,
-            (Pacing::FreeRunning | Pacing::WallPaced, RfPath::OverTheAir | RfPath::Cabled) => {
-                return Err(ModuleError {
-                    kind: ModuleErrorKind::Rejected,
-                    message: "MA-41: a simulated Authority cannot drive a real RF path".to_owned(),
-                    detail: serde_json::json!({ "pacing": pacing, "rf_path": rf }),
-                });
-            }
-        })
+    pub fn derive(pacing: Pacing) -> ExecutionClass {
+        match pacing {
+            Pacing::FreeRunning => ExecutionClass::Simulation,
+            Pacing::WallPaced => ExecutionClass::RealtimeEmulation,
+            Pacing::Device => ExecutionClass::Hardware,
+        }
     }
 
     /// `deterministic` may be claimed only for the Simulation class with a recorded
-    /// seed; the other three are never deterministic (RS-42).
+    /// seed; the other two are never deterministic (RS-42).
     pub fn may_claim_determinism(self) -> bool {
         self == ExecutionClass::Simulation
     }
 
-    /// HardwareInLoop and Hardware: the classes whose Authority paces the Run by the device and
+    /// Hardware: the class whose Authority paces the Run by the device and
     /// whose Executors and Sinks the coordinator's one data thread steps (KC-2, KC-46).
     pub fn device_paced(self) -> bool {
-        matches!(self, ExecutionClass::HardwareInLoop | ExecutionClass::Hardware)
+        self == ExecutionClass::Hardware
     }
 }
 

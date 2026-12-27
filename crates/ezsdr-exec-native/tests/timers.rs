@@ -40,7 +40,7 @@ fn nx_12_simulation_books_a_wake_at_the_timer_instant_and_fires_at_it() {
 
 #[test]
 fn nx_12_a_device_paced_timer_fires_on_the_first_pass_with_until_equal_to_at() {
-    for class in [ExecutionClass::HardwareInLoop, ExecutionClass::Hardware] {
+    for class in [ExecutionClass::Hardware] {
         let h = Harness::new();
         let mut executor = prepared_two(&h, class);
         h.actions.push(set_timer("a", at(250), 1));
@@ -55,7 +55,7 @@ fn nx_12_a_device_paced_timer_fires_on_the_first_pass_with_until_equal_to_at() {
 
 #[test]
 fn nx_12_a_device_paced_timer_fires_on_the_first_pass_after_a_jump_over_at() {
-    for class in [ExecutionClass::HardwareInLoop, ExecutionClass::Hardware] {
+    for class in [ExecutionClass::Hardware] {
         let h = Harness::new();
         let mut executor = prepared_two(&h, class);
         h.actions.push(set_timer("a", at(250), 1));
@@ -139,7 +139,7 @@ fn nx_12_a_timer_fires_once_and_only_to_its_component() {
 #[test]
 fn nx_12_timers_with_equal_tokens_both_fire() {
     let h = Harness::new();
-    let mut executor = prepared_two(&h, ExecutionClass::HardwareInLoop);
+    let mut executor = prepared_two(&h, ExecutionClass::Hardware);
     h.actions.push(set_timer("a", at(50), 5));
     h.actions.push(set_timer("a", at(60), 5));
     executor.step(at(70)).unwrap();
@@ -149,7 +149,7 @@ fn nx_12_timers_with_equal_tokens_both_fire() {
 #[test]
 fn nx_12_the_actions_a_timer_pushes_are_submitted_after_the_components_whole_turn() {
     let h = Harness::new();
-    let mut executor = prepared_two(&h, ExecutionClass::HardwareInLoop);
+    let mut executor = prepared_two(&h, ExecutionClass::Hardware);
     h.actions.push(set_timer("a", at(50), 1));
     script_timer("a", vec![stop_resource_action("radio")]);
     script_step("a", vec![stop_resource_action("other")], false);
@@ -168,7 +168,7 @@ fn nx_12_a_timer_and_an_update_on_a_span_clock_are_due_by_their_root_instants() 
     // X ends at root 20 000; Y begins at 50 000; both place their start by estimate (TM-13d). A timer at Y:10 and an update at Y:10 are due at root 50 500, and a timer at X:1 000, an
     // instant beyond X's end, at root 51 000: an instant is due by its origin and ratio, not by whether its clock is still running.
     let estimate = ezsdr_kernel::time::ClockEstimate { uncertainty_ticks: Some(5), drift_uncertainty_ppb: None };
-    for class in [ExecutionClass::Simulation, ExecutionClass::HardwareInLoop, ExecutionClass::Hardware] {
+    for class in [ExecutionClass::Simulation, ExecutionClass::Hardware] {
         let h = Harness::new();
         let stream = ezsdr_kernel::id::ResourceId::parse("radio/rx").unwrap();
         let ratio = || ezsdr_kernel::time::Rational::new(50, 1).unwrap();

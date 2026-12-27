@@ -48,8 +48,7 @@ def profile(devices, capture_dir, max_tx_gain_db, source0="internal"):
             }]
         },
         "environment": {
-            "ezsdr.time": {"class": "hardware_in_loop", "start_lead_ns": 2000000000},
-            "ezsdr.rf_path": {"path": "cabled"},
+            "ezsdr.time": {"class": "hardware", "start_lead_ns": 2000000000},
             "radio.rf_envelope": {"allowed_bands": [{"lo_hz": 999e6, "hi_hz": 1001e6}], "max_gain_db": max_tx_gain_db, "tx_enabled": [True] * len(slots)},
         },
     }

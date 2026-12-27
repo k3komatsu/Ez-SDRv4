@@ -851,12 +851,6 @@
       "additionalProperties": false,
       "description": "What a Spec requires of one resource, and nothing about how it is met.\n\nDirection-asymmetric requests are expressed as distinct keys under the\nVocabulary's prefix — `radio.rx.s0.sample_rate_hz`, `radio.tx.s0.sample_rate_hz` —\nnot as one shared value. The Kernel does not know that `rx` means anything.\n\nRule: SB-12, decision B2.",
       "properties": {
-        "extensions": {
-          "additionalProperties": true,
-          "default": {},
-          "description": "Namespaced opaque content (SB-20).",
-          "type": "object"
-        },
         "kind": {
           "$ref": "#/$defs/Namespace",
           "description": "The kind of resource wanted (SB-12)."

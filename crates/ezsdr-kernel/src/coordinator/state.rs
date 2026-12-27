@@ -522,7 +522,7 @@ impl Shared {
         self.ctx.clocks.sample_clock_records().into_iter().rev().find(|record| record.stream() == Some(stream) && record.ended_at.is_none())
     }
 
-    /// HardwareInLoop or Hardware: an Authority whose pacing is `Device` (KC-2).
+    /// Hardware: an Authority whose pacing is `Device` (KC-2).
     pub(super) fn device_paced(&self) -> bool {
         self.routing().is_some_and(|routing| routing.plan.class.device_paced())
     }

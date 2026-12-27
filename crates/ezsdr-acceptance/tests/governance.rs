@@ -206,7 +206,7 @@ fn po_11_no_hashmap_and_no_wall_clock_in_simulation_code() {
     ];
     let mut source_roots: Vec<PathBuf> = new_crates.iter().map(|name| root.join("crates").join(name).join("src")).collect();
     source_roots.push(root.join("crates/ezsdr-kernel/src/coordinator"));
-    // GZ-4: `paced.rs` runs only in HardwareInLoop and Hardware, which read the host
+    // GZ-4: `paced.rs` runs only in Hardware, which read the host
     // clock by definition; `kg_02_the_simulation_class_starts_no_thread` keeps a
     // Simulation Run out of it.
     let paced = root.join("crates/ezsdr-kernel/src/coordinator/paced.rs");

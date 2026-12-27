@@ -21,6 +21,7 @@ See [python/examples/README.md](python/examples/README.md) for runnable examples
 - Build `ezsdr-server` with `--features uhd` inside the UHD 4.10 image ([docker/uhd4.10/Dockerfile](docker/uhd4.10/Dockerfile)) and point `EZSDR_SERVER` at it.
 - Point `EZSDR_PROFILE` at a hardware `BindingProfile` (see `plan/phase8/bench.md` for bench profiles) and apply the host NIC/sysctl settings (`sudo plan/phase8/tools/bench-host.sh --nic <nic> --apply`).
 - **RF safety:** always transmit through >= 30 dB of attenuation in loopback.
+- Note the wiring in the profile's `environment`, in a section of your own such as `"lab.setup": {"wiring": "cable", "attenuator_db": 30, "external_pa": null, "antennas": null, "distance_m": null}`. The Manifest keeps it and nothing checks it: it is a note, never an authorisation. `radio.rf_envelope`'s `max_gain_db` is the radio's own gain setting and does not count the gain of an external PA.
 - Read [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) before relying on hardware timing, throughput, or multi-device behaviour.
 
 ## Documentation

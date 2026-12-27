@@ -8101,11 +8101,11 @@ fn parse_error(fragment: &serde_json::Value) -> SpecError {
     connect_session_spec(&fed_profile(), &Default::default(), Some(fragment), output_assembly(&probe, None, None)).err().expect("a refused session_spec is no Run")
 }
 
-// T1: the goldens were captured from HEAD (75131d34) through `connect`, before `session_spec` existed; taken again when `ResourceReq.needs` left the Spec (pre-freeze A9).
-const GOLDEN_PLAIN_HASH: &str = "sha256:cc17e5a2036d88688456dddc9e501f23ffb8fd4c67c53c3bbbbce3857b95f367";
-const GOLDEN_PLAIN_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[]},"resources":{"radio":{"extensions":{},"kind":"test.device","requires":{}}},"schedule":[],"version":1}"#;
-const GOLDEN_INITIAL_HASH: &str = "sha256:c63cc24358ac55d549c3ede4541d7fe707ccb5206aacc55e84e860b7ebcd5f86";
-const GOLDEN_INITIAL_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[{"id":"test","major":1}]},"resources":{"radio":{"extensions":{},"kind":"test.device","requires":{"test.count":{"kind":"eq","value":2}}}},"schedule":[],"version":1}"#;
+// T1: the goldens were captured from HEAD (75131d34) through `connect`, before `session_spec` existed; taken again when `ResourceReq.needs` (pre-freeze A9) and `ResourceReq.extensions` (D13) left the Spec.
+const GOLDEN_PLAIN_HASH: &str = "sha256:8f6ba1dd3d6d33837f0c842ca8e8dac778d25130175ee06ad2ba5f264dbbb4a5";
+const GOLDEN_PLAIN_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[]},"resources":{"radio":{"kind":"test.device","requires":{}}},"schedule":[],"version":1}"#;
+const GOLDEN_INITIAL_HASH: &str = "sha256:70d7f4841e782096ee8146846cc13c9b6af91ba47660343c776344061eb15157";
+const GOLDEN_INITIAL_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[{"id":"test","major":1}]},"resources":{"radio":{"kind":"test.device","requires":{"test.count":{"kind":"eq","value":2}}}},"schedule":[],"version":1}"#;
 
 #[test]
 fn rs_12_a_session_without_session_spec_hashes_as_it_did() {

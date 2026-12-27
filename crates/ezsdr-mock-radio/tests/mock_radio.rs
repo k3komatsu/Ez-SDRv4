@@ -425,6 +425,12 @@ fn mr_02_from_binding_refusals() {
     b = binding("ideal");
     b.selector.insert(Ident::parse("id").unwrap(), Value::from("a/b".to_owned()));
     assert!(MockRadio::from_binding(&b).err().unwrap().message.starts_with("MR-2: "));
+    // What an X3xx author does instead is not said to another profile's.
+    for key in ["master_clock_hz", "image", "links"] {
+        b = binding("ideal");
+        b.selector.insert(Ident::parse(key).unwrap(), Value::from(1));
+        assert_eq!(MockRadio::from_binding(&b).err().unwrap().message, format!("MR-2: unsupported selector key `{key}`"));
+    }
     // MR-2: the id is one resource path segment and nothing more; it names no section
     // (MR-27), so any legal segment is accepted, and an empty one is refused.
     for id in ["Dev", "dev-rx", "dev.rx", "9dev"] {
@@ -475,11 +481,18 @@ fn mr_02_from_binding_refusals() {
     b.selector.insert(Ident::parse("rx").unwrap(), Value::List(vec![]));
     b.selector.insert(Ident::parse("tx").unwrap(), Value::List(vec![]));
     assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("names no front end"));
-    b = binding("x3xx");
-    b.selector.insert(Ident::parse("master_clock_hz").unwrap(), Value::List(vec![Scalar::from(184_320_000)]));
-    assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("master_clock_hz"));
+    // RM-28: the keys an earlier build accepted are refused with what to do instead.
+    for (name, message) in [
+        ("links", "unsupported selector key `links`: the use of two 10 GbE links is not supported yet (issue #170); remove it, and name the speed of the link with `link_gbps`"),
+        ("image", "unsupported selector key `image`: UHD reads the FPGA image from the device; remove it, and name the speed of the link with `link_gbps`"),
+        ("master_clock_hz", "unsupported selector key `master_clock_hz`: the radio runs at 200 MHz; remove it"),
+    ] {
+        b = binding("x3xx");
+        b.selector.insert(Ident::parse(name).unwrap(), Value::List(vec![Scalar::from(1)]));
+        assert_eq!(refusal(&b), format!("MR-2: {message}"));
+    }
     // X3xx-only layout selectors are unsupported by `ideal`.
-    for name in ["master_clock_hz", "image", "links", "link_gbps", "rx_replay"] {
+    for name in ["link_gbps", "rx_replay"] {
         b = binding("ideal");
         b.selector.insert(Ident::parse(name).unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")]));
         assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("unsupported selector key"), "{name}");
@@ -586,10 +599,8 @@ fn mr_02_devices_2_shared_lists_have_one_entry_per_device() {
     let devices = ("devices", Value::from(2));
     let message = refusal(&with(&[devices.clone(), ("link_gbps", ints(&[10]))]));
     assert_eq!(message, "MR-2: the layout's `link_gbps` has 1 entries; this binding has 2 timekeepers, one entry each");
-    for (name, list) in [("link_gbps", ints(&[10, 10])), ("image", texts(&["hg", "xg"])), ("links", ints(&[1, 2])), ("master_clock_hz", ints(&[200_000_000, 200_000_000]))] {
-        let b = with(&[devices.clone(), (name, list)]);
-        assert!(MockRadio::from_binding(&b).is_ok(), "{name}: {:?}", MockRadio::from_binding(&b).err());
-    }
+    let b = with(&[devices.clone(), ("link_gbps", ints(&[10, 10]))]);
+    assert!(MockRadio::from_binding(&b).is_ok(), "{:?}", MockRadio::from_binding(&b).err());
     // Without `devices` the same two-entry list is refused: the count is one.
     let message = refusal(&with(&[("link_gbps", ints(&[10, 10]))]));
     assert!(message.contains("`link_gbps` has 2 entries; this binding has 1 timekeepers"), "{message}");
@@ -2172,8 +2183,8 @@ fn mr_16_a_switch_whose_boundary_does_not_fit_a_clock_of_one_tick_a_sample_is_re
     let mut harness = Harness::new_with_options(
         "x3xx",
         &[("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap()))],
-        // 200 MS/s of one channel needs the 10 GbE image (RM-32).
-        &[("image", Value::List(vec![Scalar::from("xg")]))],
+        // 200 MS/s of one channel needs a 10 GbE link (RM-32).
+        &[("link_gbps", Value::List(vec![Scalar::from(10)]))],
         &[],
         None,
         ExecutionClass::Simulation,
@@ -5148,7 +5159,7 @@ fn mr_16_a_replay_repeat_whose_earliest_start_does_not_fit_the_clock_is_refused_
     let mut harness = Harness::new_with_options(
         "x3xx",
         &[("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap()))],
-        &[("image", Value::List(vec![Scalar::from("xg")])), ("tx_replay", Value::Scalar(Scalar::Bool(true)))],
+        &[("link_gbps", Value::List(vec![Scalar::from(10)])), ("tx_replay", Value::Scalar(Scalar::Bool(true)))],
         &[],
         None,
         ExecutionClass::Simulation,
@@ -5189,7 +5200,7 @@ fn mr_16_a_refused_replay_repeat_leaves_the_device_link_free_for_the_next_stream
             ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap())),
             ("radio.tx.s1.sample_rate_hz", eq(Scalar::try_from(200_000_000.0).unwrap())),
         ],
-        &[("image", Value::List(vec![Scalar::from("xg")])), ("tx_replay", Value::Scalar(Scalar::Bool(true)))],
+        &[("link_gbps", Value::List(vec![Scalar::from(10)])), ("tx_replay", Value::Scalar(Scalar::Bool(true)))],
         &[],
         None,
         ExecutionClass::Simulation,

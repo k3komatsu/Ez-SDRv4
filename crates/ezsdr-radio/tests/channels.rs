@@ -11,7 +11,7 @@ use ezsdr_kernel::policy::EventKindRegistry;
 use ezsdr_kernel::spec::{CapabilityValue, CoercionPolicy, Constraint, Ident, Key, Namespace, Scalar, Value, ValueKind};
 use ezsdr_radio::channels::{self, Description, Layout};
 use ezsdr_radio::device::Grid;
-use ezsdr_radio::x3xx::{self, FrontEnd, Image, Slot};
+use ezsdr_radio::x3xx::{self, FrontEnd, Slot};
 use ezsdr_radio::{RfEnvelopeCheck, keys};
 use serde_json::{Value as JsonValue, json};
 
@@ -41,7 +41,7 @@ fn selector(pairs: &[(&str, Value)]) -> BTreeMap<Ident, Value> {
 
 /// A selector with the shared values of the owner's layout and the given directions.
 fn layout_selector(rx: &[&str], tx: &[&str]) -> BTreeMap<Ident, Value> {
-    selector(&[("master_clock_hz", ints(&[200_000_000])), ("image", strings(&["xg"])), ("links", ints(&[2])), ("link_gbps", ints(&[10])), ("rx", strings(rx)), ("tx", strings(tx))])
+    selector(&[("link_gbps", ints(&[10])), ("rx", strings(rx)), ("tx", strings(tx))])
 }
 
 fn description_of(rx: &[&str], tx: &[&str]) -> Description {
@@ -241,8 +241,8 @@ fn rm_28_a_number_is_a_canonical_ascii_decimal() {
 
 #[test]
 fn rm_28_the_layout_analysis_cases() {
-    let Layout::X3xx { master_clock_hz, image, links, link_gbps, replay, rx_replay, rx, tx } = owner_layout() else { panic!("an x3xx layout") };
-    assert_eq!((master_clock_hz, image, links, link_gbps, replay, rx_replay), (200_000_000, Image::Xg, 2, 10, false, false));
+    let Layout::X3xx { master_clock_hz, link_gbps, replay, rx_replay, rx, tx } = owner_layout() else { panic!("an x3xx layout") };
+    assert_eq!((master_clock_hz, link_gbps, replay, rx_replay), (200_000_000, 10, false, false));
     assert_eq!(rx.len(), 3);
     assert_eq!(tx.len(), 2);
     assert_eq!((rx[0].slot, rx[0].front_end, rx[0].frontend), (Slot::A, FrontEnd::Ubx, 0));
@@ -300,33 +300,21 @@ fn rm_28_the_layout_analysis_cases() {
     let error = channels::from_selector(&layout_selector(&["0:B:ubx:0"], &["0:B:lf_tx:0"])).unwrap_err();
     assert!(error.contains("position 0") && error.contains("slot B") && error.contains("ubx") && error.contains("lf_tx"), "{error}");
 
-    // The other two duplex boards parse, and the clock-compatibility table admits them
-    // and the Basic/LF boards; it is consulted for every pair of different board kinds on
-    // one timekeeper, so the owner's mixed layout above (a UBX in slot A with a BasicRX
-    // and an LFTX in slot B) is admitted through it.
+    // The other two duplex boards parse.
     for board in ["obx", "cbx"] {
         let element = format!("0:A:{board}:0");
         assert!(channels::from_selector(&layout_selector(&[element.as_str()], &[element.as_str()])).is_ok(), "{board}");
     }
-    assert!(x3xx::boards_compatible(FrontEnd::Ubx, FrontEnd::LfTx));
-    assert!(x3xx::boards_compatible(FrontEnd::Cbx, FrontEnd::Cbx));
 
-    // The shared lists have one entry per timekeeper.
+    // The shared list has one entry per timekeeper.
     let mut shared = layout_selector(&["0:B:basic_rx:0"], &[]);
-    shared.insert(ident("master_clock_hz"), ints(&[200_000_000, 200_000_000]));
-    assert_eq!(channels::from_selector(&shared).unwrap_err(), "the layout's `master_clock_hz` has 2 entries; this binding has 1 timekeepers, one entry each");
-    let mut shared = layout_selector(&["0:B:basic_rx:0"], &[]);
-    shared.insert(ident("links"), ints(&[1, 2]));
-    assert_eq!(channels::from_selector(&shared).unwrap_err(), "the layout's `links` has 2 entries; this binding has 1 timekeepers, one entry each");
+    shared.insert(ident("link_gbps"), ints(&[10, 10]));
+    assert_eq!(channels::from_selector(&shared).unwrap_err(), "the layout's `link_gbps` has 2 entries; this binding has 1 timekeepers, one entry each");
 
-    // An absent `link_gbps` follows the image: the HG's port 0 is 1 GbE, the XG's 10.
+    // An absent `link_gbps` is 1.
     let minimal = selector(&[("rx", strings(&["0:B:basic_rx:0"])), ("tx", strings(&[]))]);
     let description = Description::new(&channels::from_selector(&minimal).unwrap(), 2_000);
     assert_eq!(description.performance.rx_bytes_per_s, 100_000_000);
-    let mut xg = minimal.clone();
-    xg.insert(ident("image"), strings(&["xg"]));
-    let description = Description::new(&channels::from_selector(&xg).unwrap(), 2_000);
-    assert_eq!(description.performance.rx_bytes_per_s, 800_000_000);
 
     // The `ideal` layout: channel counts, 1 receive and 0 transmit by default.
     let ideal = channels::ideal_from_selector(&selector(&[("rx", Value::from(3_i64)), ("tx", Value::from(1_i64))]));
@@ -362,31 +350,14 @@ fn rm_28_shared_lists_have_one_entry_per_timekeeper() {
     let with = |shared: &[(&str, Value)]| channels::from_selector_with(&many(&["0:A:ubx:0", "1:A:ubx:0"], &[], shared), 2);
     // Absent, or one valid entry each.
     assert!(with(&[]).is_ok());
-    let valid = [("master_clock_hz", ints(&[200_000_000, 200_000_000])), ("image", strings(&["hg", "xg"])), ("links", ints(&[1, 2])), ("link_gbps", ints(&[10, 1]))];
-    assert!(with(&valid).is_ok());
+    assert!(with(&[("link_gbps", ints(&[10, 1]))]).is_ok());
     // One entry, or three, is no entry per timekeeper.
-    for (name, one, three) in [
-        ("master_clock_hz", ints(&[200_000_000]), ints(&[200_000_000; 3])),
-        ("image", strings(&["hg"]), strings(&["hg", "hg", "hg"])),
-        ("links", ints(&[1]), ints(&[1, 1, 1])),
-        ("link_gbps", ints(&[10]), ints(&[10, 10, 10])),
-    ] {
-        let Value::List(entries) = &one else { unreachable!() };
-        assert_eq!(with(&[(name, one.clone())]).unwrap_err(), format!("the layout's `{name}` has {} entries; this binding has 2 timekeepers, one entry each", entries.len()));
-        let Value::List(entries) = &three else { unreachable!() };
-        assert_eq!(with(&[(name, three.clone())]).unwrap_err(), format!("the layout's `{name}` has {} entries; this binding has 2 timekeepers, one entry each", entries.len()));
+    for (entries, list) in [(1, ints(&[10])), (3, ints(&[10, 10, 10]))] {
+        assert_eq!(with(&[("link_gbps", list)]).unwrap_err(), format!("the layout's `link_gbps` has {entries} entries; this binding has 2 timekeepers, one entry each"));
     }
-    // A bad later entry is refused naming its timekeeper.
-    for (shared, refusal) in [
-        (("master_clock_hz", ints(&[200_000_000, 184_320_000])), "the layout's `master_clock_hz` at timekeeper 1 must be one of [200000000], not 184320000"),
-        (("image", strings(&["hg", "zz"])), "`zz` is not an FPGA image at timekeeper 1; `hg` or `xg`"),
-        (("links", ints(&[1, 3])), "the layout's `links` at timekeeper 1 must be one of [1, 2], not 3"),
-        (("link_gbps", ints(&[10, 7])), "the layout's `link_gbps` at timekeeper 1 must be one of [1, 10], not 7"),
-    ] {
-        assert_eq!(with(&[shared]).unwrap_err(), refusal);
-    }
-    // A bad first entry is refused too, so the list is read whole and not by its first entry.
-    assert_eq!(with(&[("links", ints(&[3, 1]))]).unwrap_err(), "the layout's `links` at timekeeper 0 must be one of [1, 2], not 3");
+    // A bad entry is refused naming its timekeeper, the first as well as a later one: the list is read whole.
+    assert_eq!(with(&[("link_gbps", ints(&[10, 7]))]).unwrap_err(), "the layout's `link_gbps` at timekeeper 1 must be one of [1, 10], not 7");
+    assert_eq!(with(&[("link_gbps", ints(&[7, 10]))]).unwrap_err(), "the layout's `link_gbps` at timekeeper 0 must be one of [1, 10], not 7");
 }
 
 #[test]
@@ -432,10 +403,6 @@ fn rm_32_the_instance_link_is_the_slowest() {
     assert_eq!(rx_cap(&[("link_gbps", ints(&[10, 1]))]), 100_000_000);
     assert_eq!(rx_cap(&[("link_gbps", ints(&[1, 10]))]), 100_000_000);
     assert_eq!(rx_cap(&[("link_gbps", ints(&[10, 10]))]), 800_000_000);
-    // With no `link_gbps` each timekeeper's image gives its own default, and the least wins.
-    assert_eq!(rx_cap(&[("image", strings(&["hg", "xg"]))]), 100_000_000);
-    assert_eq!(rx_cap(&[("image", strings(&["xg", "hg"]))]), 100_000_000);
-    assert_eq!(rx_cap(&[("image", strings(&["xg", "xg"]))]), 800_000_000);
     assert_eq!(rx_cap(&[]), 100_000_000);
 }
 
@@ -918,7 +885,7 @@ fn s4a_x3xx_values_are_the_measured_ones() {
 
 #[test]
 fn rm_32_throughput_cases() {
-    // Two 10 GbE links do not raise the limit: one link's bytes per second is the cap.
+    // One link's bytes per second is the cap (KL-67).
     let description = description_of(&["0:A:ubx:0", "0:B:ubx:0"], &[]);
     let id = ResourceId::parse("dev").unwrap();
     let coerce = |pairs: &[(&str, Constraint)]| description.coerce(&id, &request(pairs)).unwrap();
@@ -926,8 +893,7 @@ fn rm_32_throughput_cases() {
     // One channel at 200 Msps is 800 MB/s: exactly the cap of a 10 GbE link.
     let report = coerce(&[("radio.rx.c0.stream", eq_int(0)), ("radio.rx.s0.sample_rate_hz", eq_num(200_000_000.0))]);
     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
-    // Two channels on the same stream are 1.6 GB/s: refused on the rate key, even
-    // though the selector names two links.
+    // Two channels on the same stream are 1.6 GB/s: refused on the rate key.
     let report = coerce(&[("radio.rx.c0.stream", eq_int(0)), ("radio.rx.c1.stream", eq_int(0)), ("radio.rx.s0.sample_rate_hz", eq_num(200_000_000.0))]);
     let refusal = rejection(&report, "radio.rx.s0.sample_rate_hz");
     assert!(refusal.reason.starts_with("RM-32: "), "{}", refusal.reason);

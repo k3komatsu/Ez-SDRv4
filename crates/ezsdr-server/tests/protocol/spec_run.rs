@@ -223,7 +223,7 @@ fn ea_14_the_device_is_released_before_a_spec_run_s_reply() {
 }
 
 #[test]
-fn ea_14_one_spec_on_the_fake_device_is_hardware_in_loop_with_the_mock_s_spec_hash() {
+fn ea_14_one_spec_on_the_fake_device_is_hardware_with_the_mock_s_spec_hash() {
     let temp = TempDir::new("run-uhd");
     let mut spec = fake_receive(0);
     spec["outputs"][0]["params"] = json!({});
@@ -239,7 +239,7 @@ fn ea_14_one_spec_on_the_fake_device_is_hardware_in_loop_with_the_mock_s_spec_ha
     let (uhd, _) = spec_ran(run(&mut server, spec, Some(fake_profile(&temp.0)), Some(100_000_000)));
     assert_eq!(opens.count(), 1);
     assert_eq!((&mock.spec.hash, &mock.spec.body), (&uhd.spec.hash, &uhd.spec.body), "the same Spec document; only the profile changed");
-    assert_eq!(uhd.run.execution_class, Some(ezsdr_kernel::module_api::ExecutionClass::HardwareInLoop));
+    assert_eq!(uhd.run.execution_class, Some(ezsdr_kernel::module_api::ExecutionClass::Hardware));
     assert_eq!(uhd.termination.reason, stopped_by_the_client());
     assert!(uhd.modules.iter().any(|module| module.module.id.as_str() == "ezsdr.radio.uhd"), "{:?}", uhd.modules);
     let captures = &uhd.artifacts[&Ident::parse("rec").unwrap()];

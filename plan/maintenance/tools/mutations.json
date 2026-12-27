@@ -4053,10 +4053,10 @@
  },
 {
  "id": "P69",
- "name": "RM-28: an HG image's default link is 10 GbE",
+ "name": "RM-28: an absent link_gbps is 10",
  "file": "crates/ezsdr-radio/src/channels.rs",
- "old": "images.iter().map(|image| if *image == Image::Hg { 1 } else { 10 }).collect()",
- "new": "images.iter().map(|image| if *image == Image::Hg { 10 } else { 10 }).collect()",
+ "old": "&vec![1; timekeepers])?;",
+ "new": "&vec![10; timekeepers])?;",
  "crate": "ezsdr-radio",
  "test_bin": "channels",
  "filter": "rm_28_the_layout_analysis_cases"
@@ -4080,16 +4080,6 @@
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_29_the_layout_description_builds_the_stream_tree"
- },
- {
-  "id": "P72",
-  "name": "RM-28: the clock-compatibility table refuses a UBX beside a BasicRX",
-  "file": "crates/ezsdr-radio/src/x3xx.rs",
-  "old": "pub fn boards_compatible(_first: FrontEnd, _second: FrontEnd) -> bool {\n    true\n}",
-  "new": "pub fn boards_compatible(first: FrontEnd, second: FrontEnd) -> bool {\n    !matches!((first, second), (FrontEnd::Ubx, FrontEnd::BasicRx))\n}",
-  "crate": "ezsdr-radio",
-  "test_bin": "channels",
-  "filter": "rm_28_the_layout_analysis_cases"
  },
  {
   "id": "P73",
@@ -33323,7 +33313,7 @@
   "new": "\"ezsdr.arm_order\"]",
   "crate": "ezsdr-kernel",
   "test_bin": "lib",
-  "filter": "binding::tests::rs_34a_the_kernel_reads_five_sections_and_serves_the_events_one"
+  "filter": "binding::tests::rs_34a_the_kernel_reads_three_sections_and_serves_the_events_one"
  },
  {
   "id": "N128-42",
@@ -40592,20 +40582,10 @@
  },
  {
   "id": "PB01",
-  "name": "KC-2: the Hardware class alone is device-paced (HardwareInLoop dropped)",
+  "name": "KC-2: the Simulation class is device-paced and Hardware is not",
   "file": "crates/ezsdr-kernel/src/module_api.rs",
-  "old": "matches!(self, ExecutionClass::HardwareInLoop | ExecutionClass::Hardware)",
-  "new": "matches!(self, ExecutionClass::Hardware)",
-  "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
-  "filter": "ma_41_execution_class_device_paced_table"
- },
- {
-  "id": "PB02",
-  "name": "KC-2: the HardwareInLoop class alone is device-paced (Hardware dropped)",
-  "file": "crates/ezsdr-kernel/src/module_api.rs",
-  "old": "matches!(self, ExecutionClass::HardwareInLoop | ExecutionClass::Hardware)",
-  "new": "matches!(self, ExecutionClass::HardwareInLoop)",
+  "old": "self == ExecutionClass::Hardware\n",
+  "new": "self == ExecutionClass::Simulation\n",
   "crate": "ezsdr-kernel",
   "test_bin": "processor_deadline_miss",
   "filter": "ma_41_execution_class_device_paced_table"
@@ -40874,20 +40854,10 @@
  },
  {
    "id": "PB40",
-   "name": "NX-4: the Hardware class is not timed (HardwareInLoop alone)",
+   "name": "NX-4: the Hardware class is not timed",
    "file": "crates/ezsdr-exec-native/src/lib.rs",
    "old": ".filter(|_| ctx.class.device_paced())",
-   "new": ".filter(|_| ctx.class == ExecutionClass::HardwareInLoop)",
-   "crate": "ezsdr-exec-native",
-   "test_bin": "budget",
-   "filter": "nx_10_a_step_over_its_budget_emits_one_event_stamped_at_until_with_the_budget_and_the_elapsed_time"
- },
- {
-   "id": "PB41",
-   "name": "NX-4: the HardwareInLoop class is not timed (Hardware alone)",
-   "file": "crates/ezsdr-exec-native/src/lib.rs",
-   "old": ".filter(|_| ctx.class.device_paced())",
-   "new": ".filter(|_| ctx.class == ExecutionClass::Hardware)",
+   "new": ".filter(|_| ctx.class == ExecutionClass::RealtimeEmulation)",
    "crate": "ezsdr-exec-native",
    "test_bin": "budget",
    "filter": "nx_10_a_step_over_its_budget_emits_one_event_stamped_at_until_with_the_budget_and_the_elapsed_time"
@@ -64328,16 +64298,6 @@
   "filter": "sb_31_a_section_under_a_known_prefix_must_be_a_known_one"
  },
  {
-  "id": "SEC-4",
-  "name": "MA-41: ezsdr.rf_path passes over another member",
-  "file": "crates/ezsdr-kernel/src/plan/compile.rs",
-  "old": ".find(|k| k.as_str() != \"path\")) {",
-  "new": ".find(|_| false)) {",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "ma_41_an_unparseable_rf_path_is_refused_not_defaulted"
- },
- {
   "id": "SEC-5",
   "name": "SB-39: an ezsdr.arm_order entry's other member is not named",
   "file": "crates/ezsdr-kernel/src/plan/compile.rs",
@@ -65579,5 +65539,175 @@
   "old": "for key in reversed(sent):",
   "new": "for key in list(sent):",
   "python": "test_easy_api.EasyApi.test_ea_16_a_set_back_that_is_refused_hides_neither_the_first_refusal_nor_the_other_values"
+ },
+ {
+  "id": "DS01",
+  "name": "SB-31: ezsdr.rf_path is still a Kernel section",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "[\"ezsdr.time\", \"ezsdr.arm_order\", \"ezsdr.events\"]",
+  "new": "[\"ezsdr.time\", \"ezsdr.arm_order\", \"ezsdr.events\", \"ezsdr.rf_path\"]",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_31_a_section_under_a_known_prefix_must_be_a_known_one"
+ },
+ {
+  "id": "DS02",
+  "name": "SB-31: ezsdr.capture is still a Kernel section",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "[\"ezsdr.time\", \"ezsdr.arm_order\", \"ezsdr.events\"]",
+  "new": "[\"ezsdr.time\", \"ezsdr.arm_order\", \"ezsdr.events\", \"ezsdr.capture\"]",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_31_a_section_under_a_known_prefix_must_be_a_known_one"
+ },
+ {
+  "id": "DS03",
+  "name": "SB-31: the refusal of ezsdr.rf_path names no free section",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "\"ezsdr.rf_path\" => format!(",
+  "new": "\"ezsdr.no\" => format!(",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_31_a_section_under_a_known_prefix_must_be_a_known_one"
+ },
+ {
+  "id": "DS04",
+  "name": "SB-12: a resource takes unknown members",
+  "file": "crates/ezsdr-kernel/src/spec.rs",
+  "old": "#[serde(deny_unknown_fields)]\npub struct ResourceReq {",
+  "new": "pub struct ResourceReq {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_12_a_resource_has_no_extensions_member"
+ },
+ {
+  "id": "DS05",
+  "name": "RM-28: the refusal of the withdrawn key links says nothing",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "\"links\" => ",
+  "new": "\"-\" => ",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_from_binding_refusals"
+ },
+ {
+  "id": "DS06",
+  "name": "RM-28: the refusal of the withdrawn key image says nothing",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "\"image\" => ",
+  "new": "\"-\" => ",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_from_binding_refusals"
+ },
+ {
+  "id": "DS07",
+  "name": "RM-28: the refusal of the withdrawn key master_clock_hz says nothing",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "\"master_clock_hz\" => ",
+  "new": "\"-\" => ",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_from_binding_refusals"
+ },
+ {
+  "id": "DS08",
+  "name": "UR-5: a withdrawn key is refused without its reason",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "x3xx::removed_key(name.as_str()).unwrap_or_default()",
+  "new": "\"\"",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_05_from_binding_refusals"
+ },
+ {
+  "id": "DS09",
+  "name": "UR-12: a sim section naming the radio is accepted",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "if let Some(section) = simulation_of(&ctx.environment, &f.id) {",
+  "new": "if let Some(section) = None::<&str> {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
+ },
+ {
+  "id": "DS10",
+  "name": "UR-12: a sim.channel coupling naming the radio passes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "&[\"tx\", \"rx\"]",
+  "new": "&[]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
+ },
+ {
+  "id": "DS11",
+  "name": "UR-12: a sim.channel noise entry naming the radio passes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "c[\"noise_dbfs\"].get(radio).is_some()",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
+ },
+ {
+  "id": "DS12",
+  "name": "UR-12: a sim.radios entry naming the radio passes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "radios.get(radio).is_some()",
+  "new": "false",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
+ },
+ {
+  "id": "DS13",
+  "name": "UR-12: a sim.faults target naming the radio passes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "&[\"target\"]",
+  "new": "&[]",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
+ },
+ {
+  "id": "DS14",
+  "name": "EA-7: a selector of the native Executor passes",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "!binding.selector.is_empty() || ",
+  "new": "",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_07_an_executor_binding_with_a_selector_or_a_profile_is_refused"
+ },
+ {
+  "id": "DS15",
+  "name": "EA-7: a profile of the native Executor passes",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": " || binding.profile.is_some()",
+  "new": "",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_07_an_executor_binding_with_a_selector_or_a_profile_is_refused"
+ },
+ {
+  "id": "DS16",
+  "name": "KC-2a: an Island's thread placement is refused in the device-paced classes only",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "                let field = if island.affinity.is_some() {",
+  "new": "                let field = if !shared.device_paced() {\n                    continue;\n                } else if island.affinity.is_some() {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "device_paced",
+  "filter": "kg_01_an_island_with_an_rt_policy_is_refused"
+ },
+ {
+  "id": "DS17",
+  "name": "MR-2: the ideal profile is told what an X3xx author does",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "x3xx::removed_key(name.as_str()).filter(|_| kind == ProfileKind::X3xx)",
+  "new": "x3xx::removed_key(name.as_str())",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_from_binding_refusals"
  }
 ]

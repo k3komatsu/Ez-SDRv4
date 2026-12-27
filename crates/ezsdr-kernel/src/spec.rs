@@ -681,9 +681,6 @@ pub struct ResourceReq {
     /// Per-key constraints (SB-12).
     #[serde(default)]
     pub requires: BTreeMap<Key, Constraint>,
-    /// Namespaced opaque content (SB-20).
-    #[serde(default)]
-    pub extensions: BTreeMap<Namespace, serde_json::Value>,
 }
 
 /// A link the Spec's graph declares. Both `policy` and `capacity` are mandatory:

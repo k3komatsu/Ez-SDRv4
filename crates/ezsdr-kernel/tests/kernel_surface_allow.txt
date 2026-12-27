@@ -304,7 +304,6 @@ module_api::Driving = NEW: MA-15 marks a Provider the coordinator steps; a hardw
 # --- execution class and fidelity (audit §13 `execution class`) --------------
 module_api::ExecutionClass = ExecutionClass
 module_api::Pacing = NEW: MA-41 cross-checks the Authority's pacing, because a declared class could lie.
-module_api::RfPath = NEW: MA-41 derives the class from the environment's RF path.
 module_api::Fidelity = fidelity vector
 module_api::EnvelopeFidelity = fidelity vector
 module_api::CoercionFidelity = fidelity vector

@@ -25,7 +25,7 @@ fn an_input(id: &str, bytes: &[u8]) -> serde_json::Value {
 
 #[test]
 fn connect_without_session_spec_is_byte_identical_to_today() {
-    // The Manifest's spec hash of a `connect` that names no `session_spec` is the one the server made before stage F (golden taken at cdcfede6, and again when `ResourceReq.needs` left the Spec, pre-freeze A9); an empty fragment adds nothing either.
+    // The Manifest's spec hash of a `connect` that names no `session_spec` is the one the server made before stage F (golden taken at cdcfede6, and again when `ResourceReq.needs`, pre-freeze A9, and `ResourceReq.extensions`, D13, left the Spec); an empty fragment adds nothing either.
     let hash_of = |session_spec: Option<serde_json::Value>| {
         let temp = TempDir::new("spec-golden");
         let mut server = greeted(&temp.0);
@@ -39,7 +39,7 @@ fn connect_without_session_spec_is_byte_identical_to_today() {
 }
 
 /// The implicit Spec's hash of `connect` with the default profile and `rx0()`.
-const GOLDEN_IMPLICIT_SPEC_HASH: &str = "sha256:25a0ada717e5d114c13d12d5a05e2dc3d06e03a7154c2215a8681c8e06c1cf5a";
+const GOLDEN_IMPLICIT_SPEC_HASH: &str = "sha256:752f37d4126d54cdd99e403e7970e5c10aad1067542ea9550de19ba3c97088c7";
 
 #[test]
 fn connect_with_a_broken_session_spec_is_refused_before_any_device_is_opened() {

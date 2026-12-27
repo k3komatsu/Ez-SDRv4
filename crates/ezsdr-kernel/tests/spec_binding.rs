@@ -65,7 +65,7 @@ fn spec_with(resources: BTreeMap<Ident, ResourceReq>) -> ExperimentSpec {
 }
 
 fn resource(kind: &str, requires: &[(&str, Constraint)]) -> ResourceReq {
-    ResourceReq { kind: ns(kind), requires: requires.iter().map(|(k, c)| (key(k), c.clone())).collect(), extensions: BTreeMap::new() }
+    ResourceReq { kind: ns(kind), requires: requires.iter().map(|(k, c)| (key(k), c.clone())).collect() }
 }
 
 /// Marks the named bindings as **distinct instances** by giving each a selector of
@@ -423,7 +423,7 @@ fn every_position_spec() -> serde_json::Value {
         "resources": { "radio": { "kind": "test.device", "requires": {
             "test.a": { "kind": "eq", "value": 1 }, "test.b": { "kind": "range", "min": 1, "max": 2 }, "test.c": { "kind": "set", "values": [1] },
             "test.d": { "kind": "nearest", "value": 1 }, "test.f": { "kind": "present" }
-        }, "extensions": { "ext.a": {} } } },
+        } } },
         "inputs": [input],
         "graph": {
             "components": { "c": {
@@ -490,8 +490,6 @@ fn sb_09_the_placement_words_are_refused_at_every_closed_position() {
         "/graph/components/c/params/0/schema",  // opaque content (MA-36)
         "/outputs/0/params/test.p",             // `Value` maps
         "/resources",                           // resource names
-        "/resources/radio/extensions",
-        "/resources/radio/extensions/ext.a",
         "/schedule/0/action/metadata/test.m",
         "/schedule/2/action/value",
         "/schedule/3/action/params/test.p",
@@ -994,11 +992,19 @@ fn sb_31_a_section_under_a_known_prefix_must_be_a_known_one() {
         assert_eq!(refusals(&fx, &[name]), [format!("ezsdr.environment: SB-31: the `test` Vocabulary has no environment section `{name}`; it has test.other, test.sect")]);
     }
     for name in ["ezsdr.evnts", "ezsdr"] {
-        assert_eq!(
-            refusals(&fx, &[name]),
-            [format!("ezsdr.environment: SB-31: the Kernel has no environment section `{name}`; it has ezsdr.arm_order, ezsdr.capture, ezsdr.events, ezsdr.rf_path, ezsdr.time")]
-        );
+        assert_eq!(refusals(&fx, &[name]), [format!("ezsdr.environment: SB-31: the Kernel has no environment section `{name}`; it has ezsdr.arm_order, ezsdr.events, ezsdr.time")]);
     }
+    // D14, D12: the two withdrawn Kernel sections are refused; the wiring one names a free section.
+    assert_eq!(
+        refusals(&fx, &["ezsdr.rf_path"]),
+        [
+            "ezsdr.environment: SB-31: the Kernel has no environment section `ezsdr.rf_path`; it has ezsdr.arm_order, ezsdr.events, ezsdr.time; write the wiring in a section nothing checks, such as `lab.setup`"
+        ]
+    );
+    assert_eq!(
+        refusals(&fx, &["ezsdr.capture"]),
+        ["ezsdr.environment: SB-31: the Kernel has no environment section `ezsdr.capture`; it has ezsdr.arm_order, ezsdr.events, ezsdr.time; remove it, nothing recorded what it asked for"]
+    );
     // The descriptor's `checks` lists `test.limits`, and no check is registered for it.
     assert_eq!(
         refusals(&Fixture::new(), &["test.limits"]),
@@ -1581,6 +1587,15 @@ fn sb_08_the_test_vocabulary_names_no_radio_word() {
 }
 
 #[test]
+fn sb_12_a_resource_has_no_extensions_member() {
+    // D13: nothing read it, so a document that writes it is refused.
+    let mut doc = serde_json::to_value(minimal_spec()).expect("serialises");
+    doc["resources"] = serde_json::json!({ "radio": { "kind": "test.device", "extensions": { "ext.a": {} } } });
+    let refused = ExperimentSpec::from_json(&doc).expect_err("an unknown member");
+    assert_eq!(refused.to_string(), "SB-9: unknown field `extensions`, expected `kind` or `requires`");
+}
+
+#[test]
 fn sb_20_extensions_reach_the_manifest_verbatim() {
     // The Kernel copies `extensions` into the Manifest's `spec` section and reads none
     // of it: the section's body is the document, and its hash covers the content.
@@ -1614,9 +1629,9 @@ fn sb_27_environment_portability() {
     let providers = one_provider("radio", &p);
 
     let mut sim = profile_binding(&["radio"]);
-    sim.environment.insert(ns("ezsdr.rf_path"), serde_json::json!({ "path": "simulated" }));
+    sim.environment.insert(ns("lab.setup"), serde_json::json!({ "wiring": "none" }));
     let mut lab = profile_binding(&["radio"]);
-    lab.environment.insert(ns("ezsdr.rf_path"), serde_json::json!({ "path": "simulated" }));
+    lab.environment.insert(ns("lab.setup"), serde_json::json!({ "wiring": "cable", "attenuator_db": 30 }));
     lab.environment.insert(ns("sim.channel"), serde_json::json!({ "model": "awgn" }));
 
     assert!(validate(&spec, &sim, &fx.inputs(&providers)).expect("validates").is_admitted());
@@ -1627,14 +1642,10 @@ fn sb_27_environment_portability() {
 
 #[test]
 fn ma_41_execution_class_table() {
-    use ezsdr_kernel::module_api::{ExecutionClass, RfPath};
-    assert_eq!(ExecutionClass::derive(Pacing::FreeRunning, RfPath::Simulated), Ok(ExecutionClass::Simulation));
-    assert_eq!(ExecutionClass::derive(Pacing::WallPaced, RfPath::Simulated), Ok(ExecutionClass::RealtimeEmulation));
-    assert_eq!(ExecutionClass::derive(Pacing::Device, RfPath::Cabled), Ok(ExecutionClass::HardwareInLoop));
-    assert_eq!(ExecutionClass::derive(Pacing::Device, RfPath::OverTheAir), Ok(ExecutionClass::Hardware));
-    // A simulated Authority cannot drive a real RF path.
-    assert!(ExecutionClass::derive(Pacing::FreeRunning, RfPath::OverTheAir).is_err());
-    assert!(ExecutionClass::derive(Pacing::WallPaced, RfPath::Cabled).is_err());
+    use ezsdr_kernel::module_api::ExecutionClass;
+    assert_eq!(ExecutionClass::derive(Pacing::FreeRunning), ExecutionClass::Simulation);
+    assert_eq!(ExecutionClass::derive(Pacing::WallPaced), ExecutionClass::RealtimeEmulation);
+    assert_eq!(ExecutionClass::derive(Pacing::Device), ExecutionClass::Hardware);
     assert!(!ExecutionClass::Hardware.may_claim_determinism());
     assert!(ExecutionClass::Simulation.may_claim_determinism());
 }
@@ -1908,34 +1919,6 @@ fn ma_39_plan_admits_a_real_graph_and_refuses_a_misplaced_component() {
     fx4.executors.get_mut(&id("exec")).expect("exec").module = v11("ezsdr.test.executor");
     let refused = validate_then_plan(&spec, &profile, &fx4.inputs(&providers));
     assert!(matches!(&refused, Err(SpecError::Structural { reason }) if reason.contains("its Executor instance is ezsdr.test.executor 1.1.0")), "{refused:?}");
-}
-
-#[test]
-fn ma_41_an_unparseable_rf_path_is_refused_not_defaulted() {
-    // Defaulting turns a misspelled `over_the_air` into `Simulation`, the one class
-    // that may claim determinism (RS-42).
-    let spec = minimal_spec();
-    let fx = Fixture::new();
-    let p = TestProvider::new("radio", 2);
-    let providers = one_provider("radio", &p);
-    let mut profile = profile_binding(&["radio"]);
-    profile.environment.insert(ns("ezsdr.rf_path"), serde_json::json!({ "path": "over_the_air " }));
-    assert!(matches!(
-        validate_then_plan(&spec, &profile, &fx.inputs(&providers)),
-        Err(SpecError::Structural { reason }) if reason.contains("ezsdr.rf_path")
-    ));
-    // The correct spelling is refused for the right reason instead (MA-41's table).
-    profile.environment.insert(ns("ezsdr.rf_path"), serde_json::json!({ "path": "over_the_air" }));
-    assert!(matches!(
-        validate_then_plan(&spec, &profile, &fx.inputs(&providers)),
-        Err(SpecError::Structural { reason }) if reason.contains("MA-41")
-    ));
-    // A member the section does not have is named, not passed over.
-    profile.environment.insert(ns("ezsdr.rf_path"), serde_json::json!({ "path": "simulated", "paht": "over_the_air" }));
-    assert!(matches!(
-        validate_then_plan(&spec, &profile, &fx.inputs(&providers)),
-        Err(SpecError::Structural { reason }) if reason == "MA-41: ezsdr.rf_path carries the field `paht`, which is not path"
-    ));
 }
 
 #[test]
@@ -2472,7 +2455,7 @@ fn ma_41_a_declared_time_class_that_disagrees_is_refused() {
     let fx = Fixture::new();
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
-    // The Authority is free-running and `ezsdr.rf_path` is absent, so the derived
+    // The Authority is free-running, so the derived
     // class is Simulation; the declaration says Hardware.
     let err = validate_then_plan(&spec, &profile, &fx.inputs(&providers)).expect_err("a declared class that disagrees is refused");
     assert!(
