@@ -1028,7 +1028,16 @@ fn rs_48_action_set_is_closed_and_schematised() {
     let actions = vec![
         Action::TxBurst {
             target: support::target("radio/tx/0"),
-            waveform: ezsdr_kernel::manifest::InputRef { id: id("wave"), kind: ns("test.capture"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 0 }.into(),
+            waveform: ezsdr_kernel::manifest::InputRef {
+                id: id("wave"),
+                kind: ns("test.capture"),
+                uri: "memory://wave".to_owned(),
+                hash: some_hash("wave"),
+                size_bytes: 0,
+                channels: None,
+                contract: None,
+            }
+            .into(),
             repeat: true,
             at: AbsoluteDeadline::new(t(10)),
             requested_at: Some(AbsoluteDeadline::new(t(9))),
@@ -1062,7 +1071,17 @@ fn rs_48_action_set_is_closed_and_schematised() {
 // ---------------------------------------------------------------- the Manifest
 
 fn artifact(name: &str) -> ArtifactRef {
-    ArtifactRef { id: id(name), kind: ns("test.capture"), uri: format!("memory://{name}"), hash: Some(some_hash(name)), size_bytes: 0, partial: false, marks: Vec::new(), continuity: Vec::new() }
+    ArtifactRef {
+        id: id(name),
+        kind: ns("test.capture"),
+        uri: format!("memory://{name}"),
+        hash: Some(some_hash(name)),
+        size_bytes: 0,
+        partial: false,
+        marks: Vec::new(),
+        continuity: Vec::new(),
+        contract: None,
+    }
 }
 
 fn termination_fixture(reason: Termination) -> TerminationSection {
@@ -1412,6 +1431,24 @@ fn rs_44_an_artifact_may_carry_no_hash() {
     let document = serde_json::to_value(&unhashed).unwrap();
     assert!(document.get("hash").is_none(), "absent, not null: {document}");
     assert_eq!(serde_json::from_value::<ArtifactRef>(document).unwrap(), unhashed);
+}
+
+#[test]
+fn rs_44_an_artifact_and_an_input_state_their_contract_and_channels_only_when_they_have_one() {
+    let stated = ArtifactRef { contract: Some(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.sc16").unwrap()), ..artifact("a") };
+    assert_eq!(serde_json::to_value(&stated).unwrap()["contract"], "ezsdr.stream.sc16");
+    let silent = serde_json::to_value(artifact("a")).unwrap();
+    assert!(silent.get("contract").is_none(), "absent, not null: {silent}");
+    assert_eq!(serde_json::from_value::<ArtifactRef>(silent).unwrap(), artifact("a"));
+    let input = ezsdr_kernel::manifest::ingest_input(id("w"), ns("ezsdr.input"), "mem:w", &[0; 8]);
+    let document = serde_json::to_value(&input).unwrap();
+    assert!(document.get("channels").is_none() && document.get("contract").is_none(), "absent, not null: {document}");
+    assert_eq!(serde_json::from_value::<ezsdr_kernel::manifest::InputRef>(document.clone()).unwrap(), input);
+    let mut stated = document;
+    stated["channels"] = serde_json::json!(2);
+    stated["contract"] = serde_json::json!("ezsdr.stream.sc16");
+    let read = serde_json::from_value::<ezsdr_kernel::manifest::InputRef>(stated).unwrap();
+    assert_eq!((read.channels, read.contract.unwrap().as_str()), (Some(2), "ezsdr.stream.sc16"));
 }
 
 #[test]

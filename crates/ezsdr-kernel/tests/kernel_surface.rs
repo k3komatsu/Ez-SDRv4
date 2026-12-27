@@ -1030,7 +1030,7 @@ ma6_documents! {
 const MA6_HANDLES: [&str; 7] = ["PrepareContext", "EventSink", "ActionReceiver", "ActionSubmitter", "Endpoint", "DataLink", "TimeAuthority"];
 const MA6_WRAPPERS: [&str; 5] = ["Option", "Result", "Vec", "Box", "Arc"];
 
-/// What in one signature MA-6 does not allow: a name outside its categories, a slice, a
+/// What in one signature MA-6 does not allow: a name outside its categories, a slice, a tuple, a
 /// bare `fn`, an `impl Trait` or a generic parameter. A closure is `dyn Fn…`, whose name
 /// is outside the list (MA-6, D100).
 fn ma6_violations(sig: &syn::Signature, allowed: &BTreeSet<&str>) -> Vec<String> {

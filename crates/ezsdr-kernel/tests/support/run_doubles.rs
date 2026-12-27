@@ -1345,6 +1345,7 @@ impl Sink for RecordingSink {
                             end: TimePoint::new(domain, end),
                         })
                         .collect(),
+                    contract: None,
                 }
             })
             .collect();

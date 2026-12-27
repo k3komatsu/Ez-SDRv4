@@ -6,6 +6,7 @@
 //! "Streaming" is not kept here. It is the stream's line after replay ([`crate::timeline::Line::streaming`]),
 //! which each Provider passes in as a closure, so the fact has one representation.
 
+use crate::channels::RxView;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -2476,6 +2477,18 @@ pub fn is_switch(repeat: bool, late_policy: LatePolicy, metadata: &BTreeMap<Key,
         && late_policy == LatePolicy::SendAsapAndFlag
         && metadata.len() == 1
         && metadata.get(&Key::parse("radio.repeat_operation").expect("a declared metadata key")) == Some(&Value::Scalar(Scalar::from("switch")))
+}
+
+/// RM-13: the refusal of a `TxBurst` whose input states a contract other than cf32, or another channel count than the `channels` transmit stream `k` holds. Both Providers call it at receipt, before the size check.
+pub fn input_statement_refusal(waveform: &WaveformRef, k: usize, channels: u64) -> Option<String> {
+    let WaveformRef::Input { artifact } = waveform else { return None };
+    let cf32 = RxView::Cf32.contract();
+    if let Some(stated) = artifact.contract.as_ref().filter(|&stated| *stated != cf32) {
+        let advice = if *stated == RxView::Sc16.contract() { ": convert it with waveform(samples(data, artifact))" } else { "" };
+        return Some(format!("RM-13: the input's contract is {stated} and a transmit stream takes {cf32}{advice}"));
+    }
+    let stated = artifact.channels?;
+    (u64::from(stated) != channels).then(|| format!("RM-13: the input's channel count is {stated} and transmit stream s{k}'s is {channels}"))
 }
 
 /// RM-13: the refusal of a `TxBurst` whose waveform bytes (`bytes`: the Run's input under the burst's hash, or the bytes a generated waveform carries) are absent, do not have `size_bytes` or hold a non-finite component. Both Providers call it at receipt, in every mode.

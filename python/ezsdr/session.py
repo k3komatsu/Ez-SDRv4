@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 
@@ -32,6 +32,8 @@ REQUEST_REJECTED = "sink.REQUEST_REJECTED"
 CHUNK_BYTES = 64 << 10
 # Bytes per sample of the two views of a receive stream: `rx<k>` is cf32, `rx<k>_sc16` is sc16 (HD-3, RM-2).
 CF32_BYTES, SC16_BYTES = 8, 4
+# What an artifact's `contract` says of its bytes per sample: the two this package decodes (EA-17).
+_WIDTHS = {"ezsdr.stream.cf32": CF32_BYTES, "ezsdr.stream.sc16": SC16_BYTES}
 # D(q) = q · fl32(1/32767), UHD's sc16 → fc32 conversion (RM-2): a capture of the sc16 view reads as the cf32 view's values, bit for bit.
 SC16_STEP = np.float32(1.0 / 32767.0)
 # What the server says when a device is held by another process, and the line `run` adds to that refusal (EA-16).
@@ -265,8 +267,8 @@ def _admitted(entry: dict, refused: Sequence[dict] = ()) -> dict:
 
 def waveform(x: Any, id: str = "waveform") -> Tuple[dict, bytes]:
     """An ``InputRef`` document for ``x`` and its bytes (EA-16, EA-17), for a Spec's
-    ``inputs`` or schedule; the hash is the Kernel's (``sha256:`` of the bytes)."""
-    data = _cf32(x)[1]
+    ``inputs`` or schedule; the hash is the Kernel's (``sha256:`` of the bytes), ``channels`` is ``x``'s channel count (1 for a 1-D array) and ``contract`` is ``ezsdr.stream.cf32``."""
+    channels, data = _cf32(x)
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     reference = {
         "id": id,
@@ -274,6 +276,8 @@ def waveform(x: Any, id: str = "waveform") -> Tuple[dict, bytes]:
         "uri": f"mem:{digest}",
         "hash": digest,
         "size_bytes": len(data),
+        "channels": channels,
+        "contract": "ezsdr.stream.cf32",
     }
     return reference, data
 
@@ -348,21 +352,13 @@ def _port_contract(graph: Optional[dict], port: Optional[dict]) -> Optional[str]
     return next((p.get("contract") for p in descriptor.get("ports", []) if p.get("name") == port.get("port")), None)
 
 
-def _port_width(graph: Optional[dict], port: Optional[dict]) -> Optional[int]:
-    """The bytes per sample of what a feed leaving from ``port`` (``{component, port}``) carries (EA-17): by the contract ``graph`` (a Spec's graph, from ``connect``'s ``session_spec``
-    or a Spec Run's Manifest) gives the component's port (``ezsdr.stream.sc16`` 4, ``ezsdr.stream.cf32`` 8, another ``None``); a port the graph does not name (a radio's) by its
-    name. The one lookup of the Session's readers and of a Spec Run's."""
-    port = port or {}
-    contract = _port_contract(graph, port)
-    if contract is None:
-        return _bytes_per_sample(port.get("port", ""))
-    return {"ezsdr.stream.sc16": SC16_BYTES, "ezsdr.stream.cf32": CF32_BYTES}.get(contract)
-
-
-def _spec_widths(manifest: dict) -> Dict[str, Optional[int]]:
-    """The bytes per sample of each output of a Spec Run, from the Spec its Manifest holds (SB-22g: its profile has none)."""
-    body = manifest.get("spec", {}).get("body", {})
-    return {o["id"]: _port_width(body.get("graph"), o["feed"]["port"]) for o in body.get("outputs", []) if (o.get("feed") or {}).get("port")}
+def _width(artifact: dict) -> int:
+    """The bytes per sample of ``artifact``, by the contract it states and nothing else (EA-17); ``Error`` when it states none this package decodes."""
+    contract = artifact.get("contract")
+    if contract not in _WIDTHS:
+        stated = "no contract" if contract is None else f"the contract {contract}"
+        raise Error(f"EA-17: {artifact.get('id')} states {stated}, not ezsdr.stream.cf32 or ezsdr.stream.sc16, so its samples are not decoded; read its bytes with read()")
+    return _WIDTHS[contract]
 
 
 def _identity(artifact: dict) -> Tuple[Any, Any, Any, str]:
@@ -370,25 +366,6 @@ def _identity(artifact: dict) -> Tuple[Any, Any, Any, str]:
     with another continuity (EA-17)."""
     # shortcut: relies on every capture being hashed; give an unhashed one (RS-44) another distinction when a recorder can make it.
     return artifact.get("id"), artifact.get("uri"), artifact.get("hash"), json.dumps(artifact.get("continuity"), sort_keys=True)
-
-
-def _output_of(manifest: dict, artifact: dict) -> str:
-    """The output whose Sink returned ``artifact``: the Manifest files every artifact under it (RS-38), so it is found by membership, by id and uri, never
-    from a name (EA-17). ``Error`` when the Run did not write it."""
-    for output, artifacts in manifest.get("artifacts", {}).items():
-        if any(_identity(a) == _identity(artifact) for a in artifacts):
-            return output
-    raise Error(f"EA-17: {artifact.get('id')} is not an artifact this Run wrote; read it with the result of the Run that wrote it")
-
-
-def _manifest_bytes_per_sample(manifest: dict, output: str) -> int:
-    """The bytes per sample of what ``output`` of a Spec Run wrote, by the port its feed leaves from in the Manifest's Spec (EA-17)."""
-    widths = _spec_widths(manifest)
-    if output not in widths:
-        raise Error(f"EA-17: the Manifest's Spec has no feed for the output {output}, so its bytes per sample are not known")
-    if widths[output] is None:
-        raise Error(f"EA-17: the output {output} is fed from a port whose contract is not ezsdr.stream.cf32 or ezsdr.stream.sc16, so its bytes per sample are not known")
-    return widths[output]
 
 
 def _decode(buffer: Any, offset: int, n: int, channels: int, bps: int, into: Optional[np.ndarray] = None) -> np.ndarray:
@@ -434,17 +411,27 @@ def _check_length(artifact: dict, accounted: int, have: int, bps: int) -> None:
         raise Error(f"EA-17: {artifact['id']}: its continuity accounts for {accounted} bytes of {'sc16' if bps == SC16_BYTES else 'cf32'}, there are {have}")
 
 
-def samples(data: bytes, artifact: dict, _out: Optional[np.ndarray] = None, *, sc16: bool = False) -> np.ndarray:
+def samples(data: bytes, artifact: dict, _out: Optional[np.ndarray] = None, *, sc16: Optional[bool] = None) -> np.ndarray:
     """A capture artifact's bytes as ``complex64``: ``(n,)`` for one channel, ``(channels, n)``
-    otherwise, with the channel count its continuity records (EA-17). ``sc16=True`` for the bytes of a recorder fed from
-    a radio's ``rx<k>_sc16`` view (4 bytes per sample, the cf32 view's values by ``D``); the bytes must be as long as the continuity
-    accounts for, or ``Error``. ``CaptureGap`` when ``artifact`` is not one
+    otherwise, with the channel count its continuity records (EA-17). The bytes are read by the artifact's ``contract``
+    (``ezsdr.stream.cf32``, or ``ezsdr.stream.sc16`` as the cf32 view's values by ``D``); ``sc16`` says how the input bytes are
+    to be read, not what comes back (always ``complex64``). It is for an artifact document
+    without one, read as cf32 unless ``sc16=True``, and an ``sc16`` that contradicts the contract is ``Error``. The bytes must be
+    as long as the continuity accounts for, or ``Error``. ``CaptureGap`` when ``artifact`` is not one
     whole capture. ``_out`` is the ``(channels, n)`` array ``Session`` allocated before it read (EA-16): always for sc16, and for more than one channel of cf32."""
+    if artifact.get("contract") is not None:
+        _width(artifact)  # a contract nobody decodes is Error here, not a CaptureGap that points at `pieces`
     _whole_capture(artifact, "sdr.pieces(e.artifact) (result.pieces(e.artifact) for a result's)")
     channels, n = _accounted(artifact)
-    bps = SC16_BYTES if sc16 else CF32_BYTES
+    contract = artifact.get("contract")
+    if contract is None:
+        bps = SC16_BYTES if sc16 else CF32_BYTES
+    else:
+        bps = _width(artifact)
+        if sc16 is not None and bool(sc16) != (bps == SC16_BYTES):
+            raise Error(f"EA-17: {artifact['id']}: sc16={bool(sc16)} contradicts its contract {contract}")
     _check_length(artifact, n * channels * bps, len(data), bps)
-    if channels != 1 or sc16:
+    if channels != 1 or bps == SC16_BYTES:
         out = np.empty((channels, n), dtype=np.complex64) if _out is None else _out
         _decode(data, 0, n, channels, bps, into=out.T)
         return out if channels != 1 else out[0]
@@ -846,7 +833,8 @@ class Tx(_Stream):
 
     def repeat(self, x: Any, at: Optional[dict] = None, *, frequency: Any = None, gain: Any = None, antenna: Any = None) -> dict:
         """Transmits ``x`` repeatedly on this stream (EA-16). Its channel count must match
-        this stream's membership. ``at`` is a ``TimePoint`` as ``capture`` takes, at which
+        this stream's membership: a 2-D array is ``(channels, n)``, and one signal is not copied to several channels.
+        ``at`` is a ``TimePoint`` as ``capture`` takes, at which
         its first sample goes out — a whole second of a root whose epoch is ``pps`` is a PPS
         edge (UR-7, ``next_pps``); without one, ``aligned``'s instant inside its block, else
         the next instant the radio allows. ``frequency``, ``gain`` and ``antenna`` are dicts
@@ -983,26 +971,29 @@ class _Readers:
             raise Error(f"EA-13: the server sent {data} bytes of {artifact['uri']}, and the artifact says {size}")
         return buffer
 
-    def _read_capture(self, artifact: dict, bps: int) -> np.ndarray:
-        """The samples of a whole capture of ``bps`` bytes per sample, the array allocated before ``read`` is sent (of the sc16 view at any channel count, of
+    def _read_capture(self, artifact: dict) -> np.ndarray:
+        """The samples of a whole capture, the array allocated before ``read`` is sent (of the sc16 view at any channel count, of
         the cf32 view for more than one channel): an allocation that fails sends nothing and a capture in memory stays held (EA-16)."""
         channels, n = _accounted(artifact)
+        bps = _width(artifact)
         _check_length(artifact, n * channels * bps, int(artifact["size_bytes"]), bps)  # before `read`, as `_pieces` does: a capture in memory is not consumed by it
         out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)
-        return samples(self._read_into(artifact), artifact, out, sc16=bps == SC16_BYTES)
+        return samples(self._read_into(artifact), artifact, out)
 
     def read(self, artifact: Any) -> bytes:
         """The bytes of an artifact (an ``ArtifactRef`` document or its URI) this Run produced. A ``file://`` artifact
-        can be read again; a ``mem:`` one only once (``ServerError`` of kind ``not_held`` after that, or when it was evicted)."""
+        can be read again; a ``mem:`` one only once, by ``read`` or by ``pieces`` (``ServerError`` of kind ``not_held`` after that,
+        or when it was evicted). Capture with ``keep=True`` for a file."""
         uri = artifact["uri"] if isinstance(artifact, dict) else artifact
         return self._call({"op": "read", "uri": uri})[1]
 
-    def _pieces(self, artifact: dict, bps: int) -> List[Piece]:
+    def _pieces(self, artifact: dict) -> List[Piece]:
         """A capture's runs without a gap, read once (EA-17): one ``Piece`` for each run of its continuity on one SampleClock
         and channel count, with the channels it did not receive validly marked (``Piece.invalid``), as ``complex64``
-        whichever view the recorder is fed from; ``bps`` is the bytes per sample its owner knows. ``Error`` before
-        anything is sent when the continuity does not account for ``size_bytes``; the bytes of a capture in memory are
-        read once (``not_held`` after that), a file's again and again."""
+        by its ``contract``. ``Error`` before anything is sent when it states no contract this package decodes or the
+        continuity does not account for ``size_bytes``; the bytes of a capture in memory are read once (``not_held``
+        after that), a file's again and again."""
+        bps = _width(artifact)
         runs = _runs(artifact, bps)
         accounted = sum((end - begin) * channels * bps for _, begin, end, _, channels in runs)
         if accounted != int(artifact["size_bytes"]):
@@ -1067,15 +1058,18 @@ class RunResult:
 
     def pieces(self, artifact: dict) -> List[Piece]:
         """The runs of a capture without a gap, as ``Session.pieces`` returns them, of an artifact this Run wrote (``Error`` otherwise)."""
-        return self._session._pieces(artifact, _manifest_bytes_per_sample(self.manifest, _output_of(self.manifest, artifact)))
+        if not any(_identity(a) == _identity(artifact) for listed in self.manifest.get("artifacts", {}).values() for a in listed):
+            raise Error(f"EA-17: {artifact.get('id')} is not an artifact this Run wrote; read it with the result of the Run that wrote it")
+        return self._session._pieces(artifact)
 
     def capture(self, output: str) -> np.ndarray:
         """The artifact the Run's output ``output`` wrote, as ``Rx.capture`` returns one:
         the output's own capture, whose id is the output's (HD-10)."""
         for artifact in self.manifest["artifacts"].get(output, []):
             if artifact["id"] == output:
+                _width(artifact)
                 _whole_capture(artifact, "result.pieces(e.artifact)")
-                return self._session._read_capture(artifact, _manifest_bytes_per_sample(self.manifest, output))
+                return self._session._read_capture(artifact)
         raise Error(f"the Run wrote no artifact {output}")
 
     def close(self) -> None:
@@ -1101,7 +1095,7 @@ class Session(_Readers):
 
     def __init__(self, connection: Connection, connected: dict, session_spec: Optional[dict] = None):
         self._connection = connection
-        # The graph `connect` was given, from which the width of a component's port is read (EA-17).
+        # The graph `connect` was given, from which `output` reads the contract of a component's port (EA-17).
         self._session_spec: Optional[dict] = session_spec  # `connect`'s snapshot, the one it sent
         self.run_id: str = connected["run"]
         self.dir: str = connected["dir"]
@@ -1132,10 +1126,8 @@ class Session(_Readers):
         self._aligned: Optional[dict] = None
         self.manifest: Optional[dict] = None
         self.manifest_path: Optional[str] = None
-        # The only way the Session knows an artifact's view (EA-17): the output each admitted Action was addressed to, and from it the bytes per sample of the
-        # recorder of each ``sink.CAPTURE_WRITTEN`` that answers one of them; and the bytes per sample a child Run's Manifest gives each artifact it holds. By (id, uri, hash, continuity).
-        self._issued: Dict[str, str] = {}
-        self._owners: Dict[Tuple[Any, Any, Any, str], int] = {}
+        # The artifacts the server has told this Session of, by (id, uri, hash, continuity): another Session's can have the same uri, whose bytes here are others (EA-17).
+        self._artifacts: Set[Tuple[Any, Any, Any, str]] = set()
 
     # -- the protocol
 
@@ -1146,8 +1138,8 @@ class Session(_Readers):
         listed = result.get("events")  # `status` counts them (an int); `events` lists them
         for event in ([result["event"]] if result.get("event") else []) + (listed if isinstance(listed, list) else []):
             payload = event.get("payload") or {}
-            if event.get("kind") == CAPTURE_WRITTEN and payload.get("action") in self._issued and "artifact" in payload:
-                self._owners[_identity(payload["artifact"])] = self._recorder_bps(self._issued[payload["action"]])
+            if event.get("kind") == CAPTURE_WRITTEN and "artifact" in payload:
+                self._artifacts.add(_identity(payload["artifact"]))
         return result, data
 
     @property
@@ -1162,11 +1154,9 @@ class Session(_Readers):
     def _feed_bps(self, recorder: str) -> Optional[int]:
         """The bytes per sample of what ``recorder`` writes, or ``None`` when its feed is a component's port of a contract Python does not know (EA-17): a component's port
         by its contract (``ezsdr.stream.sc16`` 4, ``ezsdr.stream.cf32`` 8), a radio's by its name (the sc16 view is 4, any other 8)."""
-        return _port_width((self._session_spec or {}).get("graph"), ((self._bindings.get(recorder) or {}).get("feed") or {}).get("port"))
-
-    def _recorder_bps(self, recorder: str) -> int:
-        """The bytes per sample of what ``recorder`` writes (EA-17); the cf32 view's when the feed's contract is not known (``output`` refuses such a feed)."""
-        return self._feed_bps(recorder) or CF32_BYTES
+        port = ((self._bindings.get(recorder) or {}).get("feed") or {}).get("port") or {}
+        contract = self._port_contract(port.get("component"), port.get("port"))
+        return _bytes_per_sample(port.get("port", "")) if contract is None else _WIDTHS.get(contract)
 
     def _refuse_inside_aligned(self, call: str) -> None:
         """``Error`` before anything is sent when ``call`` waits (and so advances the Run past the block's instant, and may cancel) inside ``aligned`` (EA-16)."""
@@ -1218,7 +1208,7 @@ class Session(_Readers):
         """Sends the capture request of ``n`` samples to ``recorder`` (EA-17); ``channels`` is its stream's, when known, for the memory check."""
         if not keep and channels is not None:
             # The stream's channels are fixed for the Run (EA-16): the check sends nothing, not even `status`.
-            self._fits_memory(int(n), channels, self._recorder_bps(recorder))
+            self._fits_memory(int(n), channels, self._feed_bps(recorder) or CF32_BYTES)
         start = self._status()["events"]
         action = {
             "kind": "vocabulary",
@@ -1292,12 +1282,13 @@ class Session(_Readers):
                 + ("" if artifact is None else ", and what it had recorded is in the exception's artifact"),
                 artifact,
             )
+        _width(artifact)  # `pieces`, which a CaptureGap points at, needs it
         _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it
-        return self._read_capture(artifact, self._recorder_bps(handle.recorder))
+        return self._read_capture(artifact)
 
     def _pieces_of(self, handle: CaptureRequest, timeout: float) -> List[Piece]:
         artifact, _ = self._await(handle, timeout)
-        return [] if artifact is None else self._pieces(artifact, self._recorder_bps(handle.recorder))
+        return [] if artifact is None else self._pieces(artifact)
 
     def output(self, name: str) -> "Output":
         """The captures of the output ``name``, a recorder of the Session's profile with a ``feed`` (EA-17): a radio's receive stream, or a component's output port when
@@ -1320,13 +1311,12 @@ class Session(_Readers):
         return Output(self, name, rx)
 
     def pieces(self, artifact: dict) -> List[Piece]:
-        """A capture's runs without a gap, read once, as ``complex64`` whichever view its recorder is fed from (EA-17). A Session knows the view of what it
-        requested (``rx.request``, a raw ``sink.capture``, a ``SetParameter`` of an output) and of the artifacts of the child Runs it started; ``Error`` before
-        anything is sent for any other artifact."""
-        bps = self._owners.get(_identity(artifact))
-        if bps is None:
-            raise Error(f"EA-17: {artifact.get('id')}: no request and no child Run of this Session produced it, or its output is fed from a port whose contract is not ezsdr.stream.cf32 or ezsdr.stream.sc16, so its view is not known")
-        return self._pieces(artifact, bps)
+        """A capture's runs without a gap, read once, as ``complex64`` whichever view its recorder is fed from (EA-17): of any capture this Session was told of,
+        by an event (whoever asked for it) or by a child Run's Manifest; ``Error`` before anything is sent for any other artifact.
+        A ``mem:`` capture can be read once, by ``pieces`` or ``read``; capture with ``keep=True`` for a file."""
+        if _identity(artifact) not in self._artifacts:
+            raise Error(f"EA-17: {artifact.get('id')}: no event and no child Run of this Session reported it, so it is not this Session's to read")
+        return self._pieces(artifact)
 
     def _fits_memory(self, n: int, channels: int, bps: int) -> None:
         """Raises ``Error`` when ``n`` samples of ``channels`` channels of ``bps`` bytes, charged in whole chunks, are more than
@@ -1449,10 +1439,6 @@ class Session(_Readers):
     def _submit(self, action: dict, waveform: Optional[bytes] = None) -> Tuple[dict, List[dict]]:
         """The log entry and the ``radio.COMMAND_REJECTED`` events the Provider answered the submit with (EA-11)."""
         result = self._call({"op": "submit", "action": action}, waveform or b"")[0]
-        target = action.get("target") or {}
-        if target.get("kind") == "output":  # a vocabulary request or a SetParameter of the output (HD-10): either can write a capture
-            for dispatched in (result["entry"].get("outcome") or {}).get("dispatched", []):
-                self._issued[dispatched] = target["output"]
         return result["entry"], result.get("refused", [])
 
     def set(self, target: Any, key: str, value: Any, at: Optional[dict] = None) -> dict:
@@ -1536,14 +1522,13 @@ class Session(_Readers):
         duration: Optional[float] = None,
     ) -> RunResult:
         """Runs ``spec`` as a child Run under this Session's Lease (Vision §54): for
-        ``duration`` seconds after its start, or until its schedule stops it."""
+        ``duration`` seconds after its start, or until its schedule stops it. A scheduled action the radio refuses at run
+        time raises nothing: it is a ``radio.COMMAND_REJECTED`` event in the Manifest."""
         request, body = _run_request("run_child", spec, profile, inputs, duration)
         result, _ = self._call(request, body)
         entry = _admitted(result["entry"])
-        widths = _spec_widths(result["manifest"])
-        for output, artifacts in result["manifest"].get("artifacts", {}).items():
-            for artifact in artifacts if widths.get(output) else []:
-                self._owners[_identity(artifact)] = widths[output]
+        for listed in result["manifest"].get("artifacts", {}).values():
+            self._artifacts.update(_identity(artifact) for artifact in listed)
         child = RunResult(self, entry, result["manifest"], result["path"])
         # The child's Manifest is its own document (the Session's keeps only its hash), so only its result can say what it left out.
         _warn_left_out(child.manifest, 2)
@@ -1725,7 +1710,8 @@ def run(
     its ``feed`` removed. The result owns the server until ``close()``, the end of its ``with`` block or its collection; the
     device is released before this returns, unless it was lost during the Run: a lost device's handle is kept until the server exits (UR-29), so close the result to free it. No Run (a document the server refuses, a device it cannot open) raises
     ``ServerError``; an exception while the Run is awaited ends it ``Stopped { client_disconnect }``, and the server has exited
-    when it propagates (EA-16)."""
+    when it propagates (EA-16). A scheduled action the radio refuses at run time raises nothing: it is a
+    ``radio.COMMAND_REJECTED`` event in ``result.manifest["events"]``."""
     request, body = _run_request("run", spec, profile, inputs, duration)
     encode_header(request, body)  # an argument that cannot be sent raises before a server is spawned
     # shortcut: an interrupt between the constructor returning and the assignment below leaves `connection` unset and the server unwaited (a window of bytecode, not closable without masking signals); it ends when the lost `Connection` is collected.

@@ -48,7 +48,7 @@ fn waveform(samples: usize) -> InputRef {
     let bytes = vec![0; samples * 8];
     let hash = ContentHash::of_bytes(&bytes);
     ZEROS.lock().unwrap().insert(hash.clone(), bytes.clone().into());
-    InputRef { id: Ident::parse("waveform").unwrap(), kind: Namespace::parse("ezsdr.input").unwrap(), uri: format!("mem:{hash}"), hash, size_bytes: bytes.len() as u64 }
+    InputRef { id: Ident::parse("waveform").unwrap(), kind: Namespace::parse("ezsdr.input").unwrap(), uri: format!("mem:{hash}"), hash, size_bytes: bytes.len() as u64, channels: None, contract: None }
 }
 
 fn tx_action(domain: ClockDomainId, target: i64, samples: usize, repeat: bool, late_policy: LatePolicy) -> Action {

@@ -55,7 +55,7 @@ def infra(test: str, message: str) -> None:
 
 def whole(n: int = 5) -> dict:
     t = lambda k: {"domain": DOMAIN, "ticks": k}  # noqa: E731
-    return {"id": "rec", "kind": "sink.capture", "uri": "file:///x/rec.sigmf-data", "size_bytes": n * 8,
+    return {"id": "rec", "kind": "sink.capture", "uri": "file:///x/rec.sigmf-data", "size_bytes": n * 8, "contract": "ezsdr.stream.cf32",
             "continuity": [{"domain": DOMAIN, "channels": 1, "first": t(0), "end": t(n), "valid": [[{"start": t(0), "len": n}]], "gaps": [], "channel_gaps": []}]}
 
 
@@ -276,13 +276,13 @@ class RunReaders(unittest.TestCase):
 
 
 class RunReadersSc16(unittest.TestCase):
-    """What a result of a Spec whose output is fed from `rx0_sc16` reads as: its Manifest's Spec says so, and the bytes are 4 per sample (EA-17)."""
+    """What a result of a Spec reads an sc16 artifact as: the artifact says so, and the bytes are 4 per sample (EA-17)."""
 
     def test_a_result_reads_an_sc16_output_as_d_of_its_codes(self) -> None:
         n = 5
         codes = np.array([-32768, -1, 0, 1, 32767, 1234, -4321, 7, 32766, -32767], dtype="<i2")  # I and Q of five samples
         data = codes.tobytes()
-        artifact = {**whole(n), "size_bytes": len(data)}
+        artifact = {**whole(n), "size_bytes": len(data), "contract": "ezsdr.stream.sc16"}
         step = np.uint32(0x38000100).view(np.float32)  # fl32(1/32767), written out here and not taken from the package
         expected = (codes.astype(np.float32) * step).view(np.complex64)
         self.assertEqual((len(data), len(expected)), (4 * n, n))
@@ -302,8 +302,7 @@ class RunReadersSc16(unittest.TestCase):
             self.assertEqual((piece.samples.dtype, result.capture("rec").dtype), (np.complex64, np.complex64))
 
     def test_two_outputs_of_different_views_are_read_each_at_its_own_width(self) -> None:
-        # `rec` is fed from `rx0_sc16` and `x_rec` from `rx0`; nothing in their names tells which is which, and an artifact of each is `capture_1`:
-        # the width is the feed of the output the Manifest files the artifact under.
+        # An sc16 and a cf32 artifact, both `capture_1`: nothing in their names tells which is which, and each states its contract.
         codes = np.array([-32768, -1, 0, 1, 32767, 1234, -4321, 7, 32766, -32767], dtype="<i2")
         step = np.uint32(0x38000100).view(np.float32)
         d = (codes.astype(np.float32) * step).view(np.complex64)
@@ -311,7 +310,7 @@ class RunReadersSc16(unittest.TestCase):
         wide = copy.deepcopy(SPEC)
         wide["outputs"].append({**copy.deepcopy(SPEC["outputs"][0]), "id": "x_rec"})
         wide["outputs"][1]["feed"]["port"]["port"] = "rx0"
-        a16 = {**whole(5), "id": "capture_1", "uri": "mem:rec/capture_1", "size_bytes": 20}
+        a16 = {**whole(5), "id": "capture_1", "uri": "mem:rec/capture_1", "size_bytes": 20, "contract": "ezsdr.stream.sc16"}
         a32 = {**whole(5), "id": "capture_1", "uri": "mem:x_rec/capture_1", "size_bytes": 40}
         x_own = {**whole(5), "id": "x_rec", "uri": "file:///x/x_rec.sigmf-data", "size_bytes": 40}
         bytes_of = {a16["uri"]: codes.tobytes(), a32["uri"]: cf32.tobytes(), x_own["uri"]: cf32.tobytes()}

@@ -50,7 +50,7 @@ def run_one(rate, mode, secs, cap, gain, runs_dir):
     with ezsdr.connect(runs_dir=runs_dir, rx={0: stream}, capture_memory=cap) as sdr:
         rx = sdr.rx
         fs = float(rx.sample_rate)
-        bps = sdr._recorder_bps(sdr._recorder(rx._radio, rx._number))
+        bps = sdr._feed_bps(sdr._recorder(rx._radio, rx._number))
         n = int(0.4 * cap) // bps
         while time.monotonic() - t0 < secs:
             start = sdr._status()["events"]

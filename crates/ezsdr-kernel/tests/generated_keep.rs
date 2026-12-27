@@ -233,6 +233,10 @@ fn rs_44d_keep_dedups_and_stops_at_the_count_and_byte_caps() {
     assert_eq!((manifest.generated_waveforms.admitted, manifest.generated_waveforms.not_kept), (6, 2));
     assert_eq!(keeper.log(), ["offer(1)", "written(1)", "offer(2)", "written(2)"]);
     assert!(manifest.generated_waveforms.kept.iter().all(|file| !file.partial && file.marks.is_empty() && file.continuity.is_empty() && file.kind.as_str() == "ezsdr.generated"));
+    assert!(
+        manifest.generated_waveforms.kept.iter().all(|file| file.contract.as_ref().map(|contract| contract.as_str()) == Some("ezsdr.stream.cf32")),
+        "a kept waveform is in the cf32 layout (RM-13)"
+    );
     assert!(is_hash(&manifest, 0, 1, 1) && is_hash(&manifest, 1, 2, 1), "each ref carries its waveform's hash");
     assert_eq!(manifest.generated_waveforms.kept[0].size_bytes, UNIT as u64);
 

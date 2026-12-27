@@ -296,6 +296,7 @@ pub fn determinism_projection(manifest: &Manifest) -> JsonValue {
 /// Reads interleaved little-endian cf32 samples from a capture artifact.
 pub fn read_capture(artifact: &ArtifactRef, channels: usize) -> Vec<Vec<(f32, f32)>> {
     assert!(channels > 0, "a capture needs at least one channel");
+    assert_eq!(artifact.contract.as_ref().map(|c| c.as_str()), Some("ezsdr.stream.cf32"), "this helper reads cf32");
     let path = artifact.uri.strip_prefix("file://").expect("capture URI is a file URI");
     let bytes = fs::read(path).expect("read capture file");
     let frame_bytes = channels.checked_mul(8).expect("capture frame size fits");

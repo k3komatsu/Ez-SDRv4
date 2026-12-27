@@ -140,7 +140,9 @@ class EasyApi(unittest.TestCase):
     def test_ea_16_a_waveform_document_is_an_input_that_a_session_accepts(self) -> None:
         x = ramp()
         reference, data = ezsdr.waveform(x)
-        self.assertEqual(set(reference), {"id", "kind", "uri", "hash", "size_bytes"})
+        self.assertEqual(set(reference), {"id", "kind", "uri", "hash", "size_bytes", "channels", "contract"})
+        self.assertEqual(reference["contract"], "ezsdr.stream.cf32")
+        self.assertEqual((reference["channels"], ezsdr.waveform(np.stack([x, x]))[0]["channels"]), (1, 2))
         spec = {"version": 1, "inputs": [reference]}
         with self.connect(tx={0: [0]}, session_spec=spec, inputs=[(reference, data)]) as sdr:
             pass
@@ -553,8 +555,78 @@ class EasyApi(unittest.TestCase):
             sdr._connection.call = lambda request, *args, **kw: (sent.append(request["op"]), call(request, *args, **kw))[1]
             with self.assertRaises(ezsdr.Error) as raised:
                 sdr.pieces({**artifact, "uri": artifact["uri"] + ".other"})
-            self.assertIn("no request and no child Run of this Session produced it", str(raised.exception))
+            self.assertIn("no event and no child Run of this Session reported it", str(raised.exception))
             self.assertEqual(sent, [], "refused before anything is sent")
+
+    def test_ea_17_a_capture_a_schedule_asked_for_is_read_by_the_session_and_by_its_result(self) -> None:
+        # The request is a scheduled SetParameter of the output: no call of the client made it, and the artifact's contract says how to read it.
+        with self.connect() as sdr:
+            for view, width in (("rx0", 8), ("rx0_sc16", 4)):
+                with self.subTest(view=view):
+                    spec, profile = self.cf32_child(sdr)
+                    spec["outputs"][0].pop("params")
+                    spec["outputs"][0]["feed"]["port"]["port"] = view
+                    profile["placements"]["links"][0]["from"]["port"] = view
+                    spec["schedule"] = [{"at": {"clock": "radio", "offset_ticks": 0}, "action": {
+                        "kind": "update_parameter", "target": ezsdr.Target.output("rec"), "key": "sink.capture_samples", "value": 500}}]
+                    result = sdr.run(spec, profile=profile, duration=0.05)
+                    (artifact,) = result.manifest["artifacts"]["rec"]
+                    self.assertEqual(artifact["size_bytes"], 500 * width, result.termination)
+                    (piece,) = sdr.pieces(artifact)
+                    (again,) = result.pieces(artifact)
+                    np.testing.assert_array_equal(piece.samples, again.samples)
+                    self.assertEqual(piece.samples.shape, (500,))
+
+    def two_channel_spec(self, reference: dict) -> dict:
+        """A Spec whose transmit stream 0 holds c0 and c1, with one scheduled burst of ``reference``."""
+        return {
+            "version": 1,
+            "requirements": {"vocabularies": [{"id": "radio", "major": 2}]},
+            "resources": {"radio": {"kind": "radio.device", "requires": {
+                "radio.tx.c0.stream": {"kind": "eq", "value": 0}, "radio.tx.c1.stream": {"kind": "eq", "value": 0}}}},
+            "schedule": [{"at": {"clock": "radio", "offset_ticks": 0}, "action": {
+                "kind": "tx_burst", "target": ezsdr.Target.resource("radio", "tx/s0"), "waveform": reference, "repeat": False,
+                "late_policy": "send_asap_and_flag", "metadata": {}}}],
+        }
+
+    def test_ea_16_a_one_channel_waveform_on_a_two_channel_stream_is_refused_by_the_radio(self) -> None:
+        x = np.zeros(2000, dtype=np.complex64)  # a whole number of two-channel samples: only its stated count tells
+        profile = self.default_profile()
+        profile["bindings"].pop("rec")
+        profile["placements"]["links"] = []
+        reference, data = ezsdr.waveform(x)
+        silent = {key: value for key, value in reference.items() if key != "channels"}
+        for given, refused in ((reference, True), (silent, False)):
+            with self.subTest(refused=refused):
+                result = ezsdr.run(self.two_channel_spec(given), profile=profile, inputs=[(given, data)], duration=0.05, runs_dir=self.runs)
+                reasons = [e["payload"]["reason"] for e in result.manifest["events"]["delivered"] if e["kind"] == "radio.COMMAND_REJECTED"]
+                self.assertEqual(reasons, ["RM-13: the input's channel count is 1 and transmit stream s0's is 2"] if refused else [], result.termination)
+                result.close()
+
+    def test_ea_16_a_recorded_sc16_capture_listed_as_an_input_is_refused_by_the_radio(self) -> None:
+        # The default recorder writes sc16; its file is silence here, which read as cf32 would be sent without any error.
+        with self.connect(rx={0: [0]}) as sdr:
+            sdr.rx.capture(2000, keep=True)
+            (artifact,) = [e["payload"]["artifact"] for e in sdr.events() if e["kind"] == ezsdr.session.CAPTURE_WRITTEN]
+            data = sdr.read(artifact)
+        self.assertEqual(artifact["contract"], "ezsdr.stream.sc16")
+        reference = {key: artifact[key] for key in ("id", "kind", "uri", "hash", "size_bytes", "contract")}
+        profile = self.default_profile()
+        profile["bindings"].pop("rec")
+        profile["placements"]["links"] = []
+        spec = self.two_channel_spec(reference)
+        spec["resources"]["radio"]["requires"].pop("radio.tx.c1.stream")
+        result = ezsdr.run(spec, profile=profile, inputs=[(reference, data)], duration=0.05, runs_dir=self.runs)
+        with result:
+            reasons = [e["payload"]["reason"] for e in result.manifest["events"]["delivered"] if e["kind"] == "radio.COMMAND_REJECTED"]
+        self.assertEqual(reasons, ["RM-13: the input's contract is ezsdr.stream.sc16 and a transmit stream takes ezsdr.stream.cf32: convert it with waveform(samples(data, artifact))"], result.termination)
+
+    def test_ea_16_bytes_sent_with_an_action_state_no_channel_count(self) -> None:
+        # A declared one-channel input and a two-channel repeat of silence have the same bytes: the Session's Action must not carry the declared count or contract.
+        reference, data = ezsdr.waveform(np.zeros(2000, dtype=np.complex64))
+        reference["contract"] = "ezsdr.stream.sc16"
+        with self.connect(tx={0: [0, 1]}, session_spec={"version": 1, "inputs": [reference]}, inputs=[(reference, data)]) as sdr:
+            sdr.tx.repeat(np.zeros((2, 1000), dtype=np.complex64))
 
     def test_ea_09_a_spec_run_on_the_default_profile_feeding_the_cf32_view_is_refused_by_the_link_placement(self) -> None:
         # SB-25: the default profile places `radio.rx0_sc16 -> rec.in`; a Spec that feeds `rx0` has no placement there (EA-9).
@@ -763,8 +835,10 @@ class EasyApi(unittest.TestCase):
             self.assertEqual((len(raw16), len(y32)), (2000 * 4, 2000))
             np.testing.assert_array_equal(y32, d_of(raw16))
             np.testing.assert_array_equal(ezsdr.samples(raw16, a16, sc16=True), y32)
+            np.testing.assert_array_equal(ezsdr.samples(raw16, a16), y32)
             self.assertGreater(np.abs(y32).max(), 0.1, "the capture is not silent")
-            # The Session noted the output of each raw request, and the two outputs are fed from different views.
+            # Each artifact states its contract, and the Session reads what a raw request wrote by it.
+            self.assertEqual((a32["contract"], a16["contract"]), ("ezsdr.stream.cf32", "ezsdr.stream.sc16"))
             np.testing.assert_array_equal(sdr.pieces(a16)[0].samples, y32)
             np.testing.assert_array_equal(sdr.pieces(a32)[0].samples, y32)
 

@@ -3785,6 +3785,45 @@ fn ke_01_a_declared_input_is_stored_and_recorded() {
 }
 
 #[test]
+fn kc_09_the_record_states_a_channel_count_only_where_every_use_states_it() {
+    let (bytes, one) = input_ref();
+    let counted = |id: &str, channels| ezsdr_kernel::manifest::InputRef { id: Ident::parse(id).unwrap(), channels, ..one.clone() };
+    for (second, third, recorded) in [(Some(1), Some(1), Some(1)), (Some(2), Some(1), None), (None, Some(1), None)] {
+        let listed = [counted("a", Some(1)), counted("b", second), counted("c", third)];
+        let (_, manifest) = ke_run(&listed, listed[0].clone(), Some(bytes.clone()));
+        assert_eq!(manifest.inputs, vec![counted("a", recorded)], "{second:?}");
+        assert_eq!(manifest.spec.body["inputs"], serde_json::to_value(&listed).unwrap(), "the Spec's own references stay as written");
+    }
+    // Bytes sent with an Action state none, so the record of a declared input of the same bytes states none either.
+    let body = vec![2u8; 80];
+    let declared = ezsdr_kernel::manifest::InputRef { channels: Some(1), ..named_input("mono", &body) };
+    let (mut run, probe) = tx_session_declaring(std::slice::from_ref(&declared), &[("mono", body.clone())], &[]);
+    assert_eq!(transmit(&mut run, &probe, &body), "mono");
+    let manifest = run.finish_checked();
+    assert_eq!(manifest.inputs, vec![ezsdr_kernel::manifest::InputRef { channels: None, ..declared.clone() }]);
+    assert_eq!(manifest.spec.body["inputs"], serde_json::to_value([declared]).unwrap());
+}
+
+#[test]
+fn kc_09_the_record_states_a_contract_only_where_every_use_states_it() {
+    let (bytes, one) = input_ref();
+    let cf32 = Some(support::cf32());
+    let sc16 = Some(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.sc16").unwrap());
+    let stated = |id: &str, contract: &Option<ezsdr_kernel::contract::DataContractId>| ezsdr_kernel::manifest::InputRef { id: Ident::parse(id).unwrap(), contract: contract.clone(), ..one.clone() };
+    for (second, third, recorded) in [(&cf32, &cf32, &cf32), (&sc16, &cf32, &None), (&None, &cf32, &None)] {
+        let listed = [stated("a", &cf32), stated("b", second), stated("c", third)];
+        let (_, manifest) = ke_run(&listed, listed[0].clone(), Some(bytes.clone()));
+        assert_eq!(manifest.inputs, vec![stated("a", recorded)], "{second:?}");
+    }
+    // Bytes sent with an Action state none.
+    let body = vec![2u8; 80];
+    let declared = ezsdr_kernel::manifest::InputRef { contract: cf32.clone(), ..named_input("mono", &body) };
+    let (mut run, probe) = tx_session_declaring(std::slice::from_ref(&declared), &[("mono", body.clone())], &[]);
+    assert_eq!(transmit(&mut run, &probe, &body), "mono");
+    assert_eq!(run.finish_checked().inputs, vec![ezsdr_kernel::manifest::InputRef { contract: None, ..declared }]);
+}
+
+#[test]
 fn ke_01_a_declared_input_is_verified_as_a_scheduled_one_is() {
     let (bytes, valid) = input_ref();
     let plan_failure = |listed: ezsdr_kernel::manifest::InputRef, stored: Option<Vec<u8>>| {
@@ -3800,6 +3839,10 @@ fn ke_01_a_declared_input_is_verified_as_a_scheduled_one_is() {
     too_large.size_bytes = 81;
     let size = plan_failure(too_large, Some(bytes.clone()));
     assert!(size.starts_with("KC-9: input 0: size is 80"), "{size}");
+    let mut none = valid.clone();
+    none.channels = Some(0);
+    let zero = plan_failure(none, Some(bytes.clone()));
+    assert!(zero.starts_with("KC-9: input 0: channels is 0"), "{zero}");
     let mut http = valid.clone();
     http.uri = "http://x".to_owned();
     let uri = plan_failure(http, Some(bytes.clone()));
@@ -8257,6 +8300,11 @@ fn sb_20a_a_session_declares_its_inputs() {
 /// A Session whose Provider has a transmit stream `radio/tx`, declaring `inputs` and holding their bytes (T10).
 /// `stale` is `(body, bytes)`: wrong `bytes` the assembly holds under the hash of a `body` the Spec does not declare.
 fn tx_session(inputs: &[(&str, Vec<u8>)], stale: &[(&[u8], Vec<u8>)]) -> (ezsdr_kernel::coordinator::RunHandle, Probe) {
+    let declared: Vec<_> = inputs.iter().map(|(id, bytes)| named_input(id, bytes)).collect();
+    tx_session_declaring(&declared, inputs, stale)
+}
+
+fn tx_session_declaring(declared: &[ezsdr_kernel::manifest::InputRef], inputs: &[(&str, Vec<u8>)], stale: &[(&[u8], Vec<u8>)]) -> (ezsdr_kernel::coordinator::RunHandle, Probe) {
     let probe = Probe::new();
     let mut rig = rig(Pacing::FreeRunning);
     rig.assembly
@@ -8268,7 +8316,6 @@ fn tx_session(inputs: &[(&str, Vec<u8>)], stale: &[(&[u8], Vec<u8>)]) -> (ezsdr_
     for (body, wrong) in stale {
         rig.assembly.inputs.insert(ContentHash::of_bytes(body), wrong.clone());
     }
-    let declared: Vec<_> = inputs.iter().map(|(id, bytes)| named_input(id, bytes)).collect();
     let run = connect_session_spec(&profile_one(), &Default::default(), Some(&serde_json::json!({ "version": 1, "inputs": declared })), rig.assembly, Lease::attached()).unwrap();
     assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
     (run, probe)

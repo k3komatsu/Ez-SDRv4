@@ -621,7 +621,7 @@ fn ma_14_actions_arrive_only_after_admission() {
     let submitter = TestSubmitter::new().with_ceiling(20.0);
     let rejected = Action::TxBurst {
         target: support::target("radio/tx/0"),
-        waveform: InputRef { id: id("wave"), kind: ns("test.waveform"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 8 }.into(),
+        waveform: InputRef { id: id("wave"), kind: ns("test.waveform"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 8, channels: None, contract: None }.into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 10)),
         requested_at: None,
@@ -681,7 +681,7 @@ fn ma_14a_reactor_emits_through_admit() {
     let submitter = TestSubmitter::new().with_ceiling(20.0);
     let burst = |grid: f64| Action::TxBurst {
         target: support::target("radio/tx/0"),
-        waveform: InputRef { id: id("wave"), kind: ns("test.waveform"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 8 }.into(),
+        waveform: InputRef { id: id("wave"), kind: ns("test.waveform"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 8, channels: None, contract: None }.into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 10)),
         requested_at: None,

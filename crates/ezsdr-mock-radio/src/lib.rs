@@ -2677,6 +2677,10 @@ impl MockRadio {
         };
         let channels = self.effective_stream_channels(Direction::Tx, k);
         let unit = channels.max(0) as u64 * 8;
+        if let Some(reason) = ezsdr_radio::staging::input_statement_refusal(&waveform, k, channels.max(0) as u64).filter(|_| node == Some(&tx_id) && channels > 0) {
+            self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
+            return Ok(());
+        }
         if node != Some(&tx_id) || channels <= 0 || size_bytes == 0 || unit == 0 || size_bytes % unit != 0 || !metadata_ok {
             self.refuse_tx_burst(id, now)?;
             return Ok(());

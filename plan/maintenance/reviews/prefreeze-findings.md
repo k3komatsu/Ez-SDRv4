@@ -35,17 +35,17 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | A22 | KF F6, X-06 | The instant of an untimed action is recorded as a coercion of a key that does not exist, without its clock | **decided** (owner, 2026-12-27): `at` in the outcome. Not built yet |
 | A23 | DA DP-08 | An Executor's components can take no command, and OV-12a does not list that refusal | **decided** (owner, 2026-12-27): OV-12a's list becomes conditions, his idea (four; the reviews added the fifth, which he confirmed); this is one of its examples |
 | A24 | SA SIM-09 | A `ScheduleHandle` of one Authority can cancel another's callback | **decided** (orchestrator, 2026-12-27): TM-16c says a handle is its Authority's; the type joins A20, so that a check can follow |
-| A25 | X-04 | A hot event's payload stands in the Manifest as an array of bytes | **owner**. Not checked yet; a decoder per kind would remove three schemas |
+| A25 | X-04 | A hot event's payload stands in the Manifest as an array of bytes | **decided** (owner, 2026-12-27): the drain writes a hot payload as its named object; the three hot schemas go |
 | A26 | X-05 | `Binding.selector` cannot hold a table of channels | **pass**: `environment` can (KA, SA and KF agree that #169 needs no Kernel change) |
 | A27 | X-02 | A GPU buffer has no owner that hears the last reference drop, and memory domains have no kind | **later**: `SampleBlock`'s fields are private, so an owner can be added (KA, SA) |
 | A28 | X-10 | `Executor::step` names no Island; OV-12a ties another thread to `affinity`/`rt_policy` | **decided** with A23 |
 | A29 | X-09 | `HardwareTimed` has no user; `deterministic` is claimed unconditionally; a scheduled Stop and a later start | **pass** on the class (the timed retune needs it, [38](../38-timed-retune.md)); the Stop order is KL-35; `deterministic` with A13 |
 | A30 | KA K02 | A plan is validated twice | **later**: internal since the stages left the public API; SB-39's text needs a look |
 | A31 | RA R10, KF F9, KL-65 | The common start waits for unrelated streams, silently | **pass** on the rule (owner, 12-24). A warning can follow |
-| A32 | X-11 (1) | Past 1000 events of a row, captures carry no mark and look clean (KL-48) | **owner**. Not checked yet |
+| A32 | X-11 (1) | Past 1000 events of a row, captures carry no mark and look clean (KL-48) | **decided** (owner, 2026-12-27): past the bound each artifact still gets the first mark of a kind, and `more: true` when others were left out. Run on the Mock: a receive gap is still seen in `continuity`, so the loss is for the other kinds |
 | A33 | KF F10 | Small names: `UnknownKeyPrefix`, M11's text, `EpochRef` | **fix** the text; **owner** with A20 for the name; `EpochRef` **later** under A1 |
 | A34 | review of A4 (Neon) | A Sink's `stop` that a deadline abandoned can hand in its artifacts between `record_marks` and the Manifest's copy: such an artifact carries no mark (RS-30, KC-42) | **fix**, small: take the copy under the lock that marks it. Older than A4 |
-| A35 | re-check of A23 (Neon) | OV-12b counts only a new optional member or alternative as additive, so a wider range of a value a document holds (`delivered_per_source_kind` past 100 000, a `NodeId` other than 0 for several nodes) would be a Kernel major | **owner**, before the freeze: whether a wider range is additive too |
+| A35 | re-check of A23 (Neon) | OV-12b counts only a new optional member or alternative as additive, so a wider range of a value a document holds (`delivered_per_source_kind` past 100 000, a `NodeId` other than 0 for several nodes) would be a Kernel major | **decided** (owner, 2026-12-27): OV-12b says additive by a principle, what accepts more and changes no older document's meaning |
 
 ## B. Before v4.0 has users: Radio, simulation, Python
 
@@ -54,7 +54,7 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | B1 | KA K05, RA R05 | A Reactor's setting is never checked against the radio's range | **fix**, [repaired](prefreeze-fixes-dispositions.md). |
 | B2 | DA DP-09 | `next_at()` can start one sample late at a fractional rate | **fix**, [repaired](prefreeze-fixes-dispositions.md). The X3x0 rates are whole ticks and not affected |
 | B3 | RF-3, DA (student) | A radio profile without `radio.rf_envelope` transmits at a default 1 GHz; an example can reach a radio through `EZSDR_PROFILE` | **owner**, recommended: refuse a transmit channel of a real radio without the section. Read |
-| B4 | DF DP-3, DA (researcher), X-11 (2) | A late `capture(at=t)` returns later samples with no error (KL-22) | **owner**, recommended: raise. Read |
+| B4 | DF DP-3, DA (researcher), X-11 (2) | A late `capture(at=t)` returns later samples with no error (KL-22) | **decided** (owner, 2026-12-27): it raises, and `pieces` still reads the samples |
 | B5 | RA R12, DA DP-10 | `rx={0: [1, 0]}` is taken as a set, so rows can belong to the other antenna | **owner**, recommended: refuse an order that is not ascending |
 | B6 | RF-5, RA R06 | `path_delay_samples` says 45 for every rate; the bench measured 35 to 44 | **owner**, recommended: withdraw the capability |
 | B7 | RF-4 | `random_unless_timed_tune` is declared though no timed tune exists | **owner**, recommended: `random` until it does |
@@ -79,23 +79,26 @@ Order (owner, 12-27): table A first, then this table with B, the most harmful fi
 
 | # | Findings | The claim | View |
 |---|---|---|---|
-| D1 | F1, P5 | `waveform()` drops the channel count, so a Spec's one-channel waveform on a two-channel stream is split between the channels | **owner**, with A5: an optional `channels` on the input, checked by the radio. Read |
+| D1 | F1, P5 | `waveform()` drops the channel count, so a Spec's one-channel waveform on a two-channel stream is split between the channels | **decided** (owner, 12-27): an optional `channels` on the input, checked by the radio |
 | D2 | P2, U1, C1, R3 | A transmit component beyond full scale is clipped; the Mock counts it, the USRP Module does not, Python says nothing | **owner**. Read: no count in the UHD Module |
-| D3 | P3, C2 | `capture()` returns a plain array for a capture the Run marked (underflow, late burst); the SigMF file has no marks | **owner**, with D4 to D6 as one question: what Python must say. Read: no reader looks at `marks` |
-| D4 | R1 | A Run whose cleanup failed ends `completed`; Python never reads `cleanup_failures` | **owner**, with D3. Read |
-| D5 | P6, F2, U5 | `coercion: warn`, the default, warns only in the Manifest | **owner**, with D3. Read |
-| D6 | P9 | A late transmit instant is moved and `repeat` returns as if it were met | **owner**, with D3 and B4. Not checked yet |
-| D7 | P1 | `sdr.rx.frequency = x` or a misspelt attribute is accepted, sends nothing and reads back | **owner**, recommended: refuse. The assignment and the read-back were run |
+| D3 | P3, C2 | `capture()` returns a plain array for a capture the Run marked (underflow, late burst); the SigMF file has no marks. A scheduled Action the radio refuses raises nothing either: it is an event in the Manifest (EA-16) | **decided** (owner, 2026-12-27) by one rule for D3 to D6 and D11: not done is an exception, done but not as asked is a warning |
+| D4 | R1 | A Run whose cleanup failed ends `completed`; Python never reads `cleanup_failures` | **decided** with D3: a warning |
+| D5 | P6, F2, U5 | `coercion: warn`, the default, warns only in the Manifest | **decided** with D3: a warning at the call |
+| D6 | P9 | A late transmit instant is moved and `repeat` returns as if it were met | **decided** with B4: refused when late at the call; late after acceptance, it starts at the next boundary of the period counted from `at`, with a warning. Run: today the phase is arbitrary |
+| D7 | P1 | `sdr.rx.frequency = x` or a misspelt attribute is accepted, sends nothing and reads back | **decided** (owner, 2026-12-27): assigning to a name that does not exist raises and names the right spelling |
 | D8 | P4, P7, P8, P10 | A fractional sample count is truncated; `wait_for` accepts a kind that does not exist and has one cursor for all kinds; `aligned()` skips `stop` and `set` | **owner**, one question. Read: the truncation and the cursor |
 | D9 | U2 | `allowed_bands` judges the carrier only; the signal can reach half its rate outside | **owner**. Read. A stricter check refuses profiles that run today |
 | D10 | U3 | The LO's lock is never read; an unlocked tune gives a clean Run | **owner** by its refusal, recommended. Read, also in UHD; never seen on the bench |
-| D11 | U4 | A send that comes up short ends a repeat for good; only a Manifest row tells | **owner** for the event, recommended. Not checked yet |
+| D11 | U4 | A send that comes up short ends a repeat for good; only a Manifest row tells | **decided** by D3's rule; its event is still to be checked |
 | D12 | F3, R2, L KL-20 | `sim.*` in a USRP profile, or aimed at a name that takes no fault, is accepted and applied by nobody | **owner**, recommended: refuse |
 | D13 | F4, F6, F7, F8 | `ezsdr.capture`, an Executor binding's `selector` and `profile`, extra `params` of a capture and `resources.<name>.extensions` do nothing | **owner** with A9, A10 and B9: remove or refuse. Not checked yet |
 | D14 | F5 | A radio without `ezsdr.rf_path` is recorded as `hardware_in_loop` | **owner**. Not checked yet |
 | D15 | C3, C4 | A channel invalid at a capture's start has no SigMF annotation; a request not started when the Run ends vanishes | Not checked yet |
 | D16 | R4, R5, L KL-18(a) | A random transmit stage becomes periodic on a repeat; `noise_dbfs` is not at the receiver's output; a fault shifts all later noise | **owner** with B12 and B14. Not checked yet |
 | D17 | L | 22 of the 59 known limitations have a cause in our own design. Beyond the rows of A, B and D: KL-35 (a scheduled restart passes `validate`), KL-61 (DC removal cannot be turned off), KL-16, KL-66 (#168), KL-14, KL-58, KL-64, KL-53, KL-24, KL-8, KL-28, KL-30 | To be checked one by one; the report names those it wants before v4.0 |
+| D18 | review of A6/D1 (Opus) | A component gets a declared input's bytes by hash, not its `InputRef`, so the burst it sends states no `channels` and no `contract`, and a one-channel waveform on a two-channel stream is split as before: D1 and D19 stay open for Rust components (`responder.rs`, `beacon.rs`; the shipped server has none) | **owner** by its shape (what `ctx.inputs` hands a component); not fixed with D1 |
+| D19 | review of A6/D1 (Opus m4) | An sc16 capture's record copied into `inputs` or a schedule was read as cf32 by both radios: refused only if a pair decoded as non-finite, otherwise wrong samples on the air with no error | **decided** (owner, 12-27): an optional `contract` on the input, written by `waveform()`; both radios refuse another than cf32 |
+| D20 | blind prediction of A11 | `start(frequency={0: 2.4e9, 1: 99e9})` is refused for channel 1, and channel 0 stays changed: the next `start` records there with no error. Run on the Mock | **owner**: put the earlier values back, or check every value before the first is sent |
 
 ## C. Can follow v4.0
 

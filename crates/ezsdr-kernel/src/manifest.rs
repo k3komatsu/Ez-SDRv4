@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::binding::{AdmissionResult, BindingProfile};
+use crate::contract::DataContractId;
 use crate::event::{ActionId, CounterRow, Event, EventKind};
 use crate::hash::{ContentHash, HashError};
 use crate::id::{DataLinkId, RunId};
@@ -42,6 +43,13 @@ pub struct InputRef {
     pub hash: ContentHash,
     /// How big it is (RS-44).
     pub size_bytes: u64,
+    /// How many channels its samples interleave; absent when the caller does not say,
+    /// or for data that is no waveform (RS-44).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u32>,
+    /// The contract of its samples (HD-3); absent when the caller does not say (RS-44).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<DataContractId>,
 }
 
 /// Large data is always by reference: a locator, a content hash and a size, never
@@ -60,6 +68,9 @@ pub struct ArtifactRef {
     pub hash: Option<ContentHash>,
     /// How big it is (RS-44).
     pub size_bytes: u64,
+    /// The contract of its samples (HD-3); absent when its producer states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<DataContractId>,
     /// True when it was still open at cleanup, or the Run aborted (RS-26, RS-44).
     pub partial: bool,
     /// What `mark_artifact` recorded against it (RS-30).
@@ -443,7 +454,7 @@ impl Manifest {
 ///
 /// Rule: RS-44a, RS-45.
 pub fn ingest_input(id: Ident, kind: Namespace, uri: impl Into<String>, bytes: &[u8]) -> InputRef {
-    InputRef { id, kind, uri: uri.into(), hash: ContentHash::of_bytes(bytes), size_bytes: bytes.len() as u64 }
+    InputRef { id, kind, uri: uri.into(), hash: ContentHash::of_bytes(bytes), size_bytes: bytes.len() as u64, channels: None, contract: None }
 }
 
 impl Manifest {

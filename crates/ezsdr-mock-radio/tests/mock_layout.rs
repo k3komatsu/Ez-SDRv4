@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ezsdr_kernel::binding::{AdmissionCheckRegistry, Binding, Violation};
+use ezsdr_kernel::contract::DataContractId;
 use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId, RunId};
@@ -103,7 +104,7 @@ fn waveform(samples: usize, channels: usize) -> InputRef {
     let bytes = vec![0; samples * channels * 8];
     let hash = ContentHash::of_bytes(&bytes);
     ZEROS.lock().unwrap().insert(hash.clone(), bytes.clone().into());
-    InputRef { id: Ident::parse("waveform").unwrap(), kind: Namespace::parse("ezsdr.input").unwrap(), uri: format!("mem:{hash}"), hash, size_bytes: bytes.len() as u64 }
+    InputRef { id: Ident::parse("waveform").unwrap(), kind: Namespace::parse("ezsdr.input").unwrap(), uri: format!("mem:{hash}"), hash, size_bytes: bytes.len() as u64, channels: None, contract: None }
 }
 
 fn waveform_values(samples: &[(f32, f32)]) -> (InputRef, Arc<[u8]>) {
@@ -113,7 +114,18 @@ fn waveform_values(samples: &[(f32, f32)]) -> (InputRef, Arc<[u8]>) {
         bytes.extend_from_slice(&im.to_le_bytes());
     }
     let hash = ContentHash::of_bytes(&bytes);
-    (InputRef { id: Ident::parse("waveform").unwrap(), kind: Namespace::parse("ezsdr.input").unwrap(), uri: format!("mem:{hash}"), hash, size_bytes: bytes.len() as u64 }, bytes.into())
+    (
+        InputRef {
+            id: Ident::parse("waveform").unwrap(),
+            kind: Namespace::parse("ezsdr.input").unwrap(),
+            uri: format!("mem:{hash}"),
+            hash,
+            size_bytes: bytes.len() as u64,
+            channels: None,
+            contract: None,
+        },
+        bytes.into(),
+    )
 }
 
 #[derive(Default)]
@@ -713,6 +725,61 @@ fn mr_16_two_transmit_streams_each_front_at_their_own_gap() {
     let mut expected = vec![a0, a1, a0 + 4 + 30, a1 + 4 + 15];
     expected.sort_unstable();
     assert_eq!(targets, expected, "the refused probes are s0 + 33 and s1 + 18, not the other way round");
+}
+
+#[test]
+fn mr_16_an_input_that_states_another_channel_count_is_refused() {
+    // RM-13: transmit stream 0 holds c0 and c1, or c0 alone. The bytes are a whole number of samples either way, so only the stated count tells.
+    for (held, stated) in [(2, 1), (1, 2)] {
+        let mut constraints = vec![("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c1.stream", eq(Scalar::from(if held == 2 { 0 } else { 1 })))];
+        constraints.push(("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(1_000_000.0).unwrap())));
+        let mut harness = built(Layout {
+            profile: "x3xx",
+            id: "mock",
+            rx: elements(&["0:A:ubx:0"]),
+            tx: elements(&["0:A:ubx:0", "0:B:basic_tx:0"]),
+            selector: &[],
+            constraints: &constraints,
+            env: &[],
+            ports: &["rx0"],
+        });
+        harness.arm_start(T0).unwrap();
+        let s0 = harness.clocks_of("mock/tx/s0")[0].domain;
+        let wave = |channels: Option<u32>| InputRef { channels, ..waveform(8, held) };
+        harness.push(burst_with_waveform("mock/tx/s0", s0, 4_000_000, wave(Some(stated))));
+        harness.step(T0 + 200_000_000).unwrap();
+        assert_eq!(harness.rejected(), [format!("RM-13: the input's channel count is {stated} and transmit stream s0's is {held}")]);
+        // The same bytes that state the stream's count, or none, are held.
+        harness.push(burst_with_waveform("mock/tx/s0", s0, 5_000_000, wave(Some(held as u32))));
+        harness.push(burst_with_waveform("mock/tx/s0", s0, 6_000_000, wave(None)));
+        harness.step(T0 + 300_000_000).unwrap();
+        assert_eq!(harness.rejected().len(), 1, "{:?}", harness.rejected());
+    }
+}
+
+#[test]
+fn mr_16_an_input_of_another_contract_is_refused() {
+    // RM-13: eight samples of cf32 layout, finite, so only the stated contract tells.
+    for repeat in [false, true] {
+        let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0)))];
+        let mut harness = built(Layout { profile: "x3xx", id: "mock", rx: elements(&[]), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &[], ports: &[] });
+        harness.arm_start(T0).unwrap();
+        let s0 = harness.clocks_of("mock/tx/s0")[0].domain;
+        let burst = |sample: i64, contract: Option<&str>| {
+            let input = InputRef { contract: contract.map(|c| DataContractId::parse(c).unwrap()), ..waveform(8, 1) };
+            let mut action = burst_with_waveform("mock/tx/s0", s0, sample, input);
+            let Action::TxBurst { repeat: cyclic, .. } = &mut action else { unreachable!("a burst") };
+            *cyclic = repeat;
+            action
+        };
+        harness.push(burst(4_000_000, Some("ezsdr.stream.sc16")));
+        harness.step(T0 + 200_000_000).unwrap();
+        let reason = "RM-13: the input's contract is ezsdr.stream.sc16 and a transmit stream takes ezsdr.stream.cf32: convert it with waveform(samples(data, artifact))";
+        assert_eq!(harness.rejected(), [reason], "repeat {repeat}");
+        harness.push(burst(5_000_000, Some("ezsdr.stream.cf32")));
+        harness.step(T0 + 300_000_000).unwrap();
+        assert_eq!(harness.rejected().len(), 1, "cf32 is held: {:?}", harness.rejected());
+    }
 }
 
 #[test]

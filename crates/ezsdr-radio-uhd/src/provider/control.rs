@@ -654,6 +654,9 @@ impl Control {
         if at.time_point.domain() != clock.domain {
             return reject("UR-21: the start is not on the current transmit SampleClock");
         }
+        if let Some(reason) = ezsdr_radio::staging::input_statement_refusal(&waveform, k, channels as u64) {
+            return reject(&reason);
+        }
         let unit = 8 * channels as u64;
         if waveform.size_bytes() == 0 || waveform.size_bytes() % unit != 0 {
             return reject("UR-21: the waveform size is not a positive multiple of 8 · channels");
@@ -1336,6 +1339,81 @@ mod tests {
             .map(|e| e.payload["reason"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(reasons, ["UR-21: TxBurst.metadata must be empty or the repeat-switch mark"]);
+    }
+
+    #[test]
+    fn rm_13_an_input_that_states_another_channel_count_is_refused() {
+        // RM-13: transmit stream 0 holds `held` channels; the eight samples' bytes are a whole number of samples either way, so only the stated count tells.
+        for (held, stated) in [(2u32, 1u32), (1, 2)] {
+            let bytes: Vec<u8> = [0.25f32; 16].iter().flat_map(|v| v.to_le_bytes()).collect();
+            let hash = ezsdr_kernel::hash::ContentHash::of_bytes(&bytes);
+            let input = ezsdr_kernel::manifest::ingest_input(
+                ezsdr_kernel::spec::Ident::parse("waveform").unwrap(),
+                ezsdr_kernel::spec::Namespace::parse("ezsdr.input").unwrap(),
+                format!("mem:{hash}"),
+                &bytes,
+            );
+            let (core, _device, _time, events) = crate::provider::test_support::rig_with_inputs(BTreeMap::from([(hash, Arc::<[u8]>::from(bytes))]));
+            let mut control = control_with_tx_channels(&core, &[Dir::Tx], vec![false], held);
+            let clock = tx_clock(&core);
+            let mut book = |id: u64, start: i64, channels: Option<u32>| {
+                let action = Action::TxBurst {
+                    target: super::super::test_support::target_of(&core.tx_id),
+                    waveform: ezsdr_kernel::manifest::InputRef { channels, ..input.clone() }.into(),
+                    repeat: false,
+                    at: AbsoluteDeadline::new(TimePoint::new(clock.domain, start)),
+                    requested_at: None,
+                    late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
+                    metadata: BTreeMap::new(),
+                };
+                control.book(Dispatched::new(ActionId(id), action, Some(core.tx_id.clone())));
+                events_of(&events, kinds::COMMAND_REJECTED).iter().map(|e| e.payload["reason"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+            };
+            assert_eq!(book(1, 10_000, Some(stated)), [format!("RM-13: the input's channel count is {stated} and transmit stream s0's is {held}")]);
+            assert!(next_booking(&core).is_none(), "nothing is handed over");
+            assert_eq!(book(2, 20_000, Some(held)), Vec::<String>::new());
+            assert_eq!(book(3, 30_000, None), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn rm_13_an_input_of_another_contract_is_refused() {
+        // RM-13: the bytes are a whole number of cf32 samples and finite, so only the stated contract tells.
+        for repeat in [false, true] {
+            let bytes: Vec<u8> = [0.25f32; 16].iter().flat_map(|v| v.to_le_bytes()).collect();
+            let hash = ezsdr_kernel::hash::ContentHash::of_bytes(&bytes);
+            let input = ezsdr_kernel::manifest::ingest_input(
+                ezsdr_kernel::spec::Ident::parse("waveform").unwrap(),
+                ezsdr_kernel::spec::Namespace::parse("ezsdr.input").unwrap(),
+                format!("mem:{hash}"),
+                &bytes,
+            );
+            let (core, _device, _time, events) = crate::provider::test_support::rig_with_inputs(BTreeMap::from([(hash, Arc::<[u8]>::from(bytes))]));
+            let mut control = control_with_tx_channels(&core, &[Dir::Tx], vec![false], 1);
+            let clock = tx_clock(&core);
+            let mut book = |id: u64, start: i64, contract: Option<&str>| {
+                let action = Action::TxBurst {
+                    target: super::super::test_support::target_of(&core.tx_id),
+                    waveform: ezsdr_kernel::manifest::InputRef { contract: contract.map(|c| ezsdr_kernel::contract::DataContractId::parse(c).unwrap()), ..input.clone() }.into(),
+                    repeat,
+                    at: AbsoluteDeadline::new(TimePoint::new(clock.domain, start)),
+                    requested_at: None,
+                    late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
+                    metadata: BTreeMap::new(),
+                };
+                control.book(Dispatched::new(ActionId(id), action, Some(core.tx_id.clone())));
+                events_of(&events, kinds::COMMAND_REJECTED).iter().map(|e| e.payload["reason"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+            };
+            let reason = "RM-13: the input's contract is ezsdr.stream.sc16 and a transmit stream takes ezsdr.stream.cf32: convert it with waveform(samples(data, artifact))";
+            assert_eq!(book(1, 10_000, Some("ezsdr.stream.sc16")), [reason.to_owned()], "repeat {repeat}");
+            assert!(next_booking(&core).is_none(), "nothing is handed over");
+            assert_eq!(book(2, 20_000, Some("ezsdr.stream.cf32")), Vec::<String>::new(), "cf32 is taken");
+            assert!(next_booking(&core).is_some(), "cf32 is handed over");
+        }
+        // No conversion is advised for a contract that holds no samples of a view.
+        let waveform = ezsdr_kernel::manifest::ingest_input(ezsdr_kernel::spec::Ident::parse("waveform").unwrap(), ezsdr_kernel::spec::Namespace::parse("ezsdr.input").unwrap(), "mem:x", &[0u8; 8]);
+        let pdu = ezsdr_kernel::manifest::InputRef { contract: Some(ezsdr_kernel::contract::DataContractId::parse("ezsdr.pdu.bytes").unwrap()), ..waveform };
+        assert_eq!(ezsdr_radio::staging::input_statement_refusal(&pdu.into(), 0, 1), Some("RM-13: the input's contract is ezsdr.pdu.bytes and a transmit stream takes ezsdr.stream.cf32".to_owned()));
     }
 
     #[test]

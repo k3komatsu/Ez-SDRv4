@@ -120,6 +120,8 @@ pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, InputRef) {
         uri: format!("mem:{hash}"),
         hash,
         size_bytes: bytes.len() as u64,
+        channels: None,
+        contract: Some(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("cf32")),
     };
     (bytes, artifact)
 }

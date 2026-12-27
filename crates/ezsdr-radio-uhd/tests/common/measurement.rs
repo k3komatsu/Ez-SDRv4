@@ -3675,6 +3675,7 @@ pub fn measure_full_duplex(device: Arc<dyn Device>, plan: &MeasurementPlan) -> R
 }
 
 fn read_capture_samples(artifact: &ArtifactRef) -> Option<Vec<(f32, f32)>> {
+    assert_eq!(artifact.contract.as_ref().map(|c| c.as_str()), Some("ezsdr.stream.cf32"), "this helper reads cf32");
     if artifact.partial {
         return None;
     }

@@ -823,6 +823,8 @@ fn vh_8_a_channel_less_stream_is_the_same_on_both() {
         uri: "vh8://s1".to_owned(),
         hash: ContentHash::of(b"vh8-s1").unwrap(),
         size_bytes: 16,
+        channels: None,
+        contract: None,
     };
     let burst = |node: &str| Action::TxBurst {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: node.to_owned() },
@@ -966,6 +968,10 @@ impl Started {
         // arm. The 200-tick lattice is the one these comparisons' streams share — their
         // rates are 1, 2 or 4 Msps, whose ratios divide 200 (RM-25: T0 is a sample instant
         // of every stream); a comparison with a coarser stream widens this.
+        // T0 lies about 10 ticks after a poll of uhd-control's 1 ms grid, never on it: the Authority may read one tick below the device (its anchor drops the part of a tick), and a poll one tick
+        // past a lattice instant cuts one sample later (0.6 % of the runs before this wait).
+        let now = uhd.time.now(uhd.root).unwrap().ticks_in(uhd.root).unwrap();
+        uhd.wait_until(ezsdr_radio::timeline::lattice(now, Rational::new(200, 1).unwrap()).unwrap() + 190);
         let now = uhd.time.now(uhd.root).unwrap().ticks_in(uhd.root).unwrap();
         let uhd_t0 = ezsdr_radio::timeline::lattice(now, Rational::new(200, 1).unwrap()).unwrap() + ms(2_000) + ms(1);
         uhd.start(uhd_t0).unwrap();
@@ -1978,6 +1984,8 @@ fn waveform_of(samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::InputRef, BTree
         uri: format!("mem:{hash}"),
         hash: hash.clone(),
         size_bytes: bytes.len() as u64,
+        channels: None,
+        contract: Some(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").unwrap()),
     };
     (waveform, BTreeMap::from([(hash, Arc::<[u8]>::from(bytes))]))
 }

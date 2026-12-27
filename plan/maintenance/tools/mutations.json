@@ -2014,8 +2014,8 @@
   "id": "J199",
   "name": "HD-10 (spec 27 §3): RunResult.capture returns any artifact under the output, not its own capture",
   "file": "python/ezsdr/session.py",
-  "old": "            if artifact[\"id\"] == output:\n                _whole_capture(artifact, \"result.pieces(e.artifact)\")",
-  "new": "            if True:\n                _whole_capture(artifact, \"result.pieces(e.artifact)\")",
+  "old": "            if artifact[\"id\"] == output:\n                _width(artifact)",
+  "new": "            if True:\n                _width(artifact)",
   "python": "test_easy_api.ChildCapture.test_run_result_capture_is_the_output_s_own_capture"
  },
  {
@@ -38506,8 +38506,8 @@
   "id": "N73S4-25",
   "name": "S4 a result allocates its array (sc16 at any channel count, cf32 for several) after the read",
   "file": "python/ezsdr/session.py",
-  "old": "        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        return samples(self._read_into(artifact), artifact, out, sc16=bps == SC16_BYTES)",
-  "new": "        buffer = self._read_into(artifact)\n        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        return samples(buffer, artifact, out, sc16=bps == SC16_BYTES)",
+  "old": "        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        return samples(self._read_into(artifact), artifact, out)",
+  "new": "        buffer = self._read_into(artifact)\n        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        return samples(buffer, artifact, out)",
   "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_a_multi_channel_capture_to_be_read"
  },
  {
@@ -40640,28 +40640,12 @@
   "python": "test_easy_api.Sc16Codes.test_ea_17_every_sc16_code_reads_as_d_of_it"
  },
  {
-  "id": "N74S4-OUTPUT-VIEW",
-  "name": "#74 S4: a Session reads an artifact it knows at the cf32 width whatever the view of its recorder",
-  "file": "python/ezsdr/session.py",
-  "old": "return self._pieces(artifact, bps)",
-  "new": "return self._pieces(artifact, CF32_BYTES)",
-  "python": "test_capture_memory.Pieces.test_ea_17_outputs_and_artifacts_named_alike_are_told_apart_by_who_the_request_was_for"
- },
- {
   "id": "N74S4-RUN-OFFSET",
   "name": "#74 S4: a run's byte offset counts 8 bytes a sample whatever the view",
   "file": "python/ezsdr/session.py",
   "old": "offset += (stop - begin) * channels * bps",
   "new": "offset += (stop - begin) * channels * 8",
-  "python": "test_capture_memory.Pieces.test_ea_17_pieces_of_an_sc16_capture_are_d_of_its_codes_by_the_view_of_the_output_that_wrote_it"
- },
- {
-  "id": "N74S4-RESULT-VIEW",
-  "name": "#74 S4: RunResult.capture reads its output as the cf32 view whatever its Spec feeds",
-  "file": "python/ezsdr/session.py",
-  "old": "_read_capture(artifact, _manifest_bytes_per_sample(self.manifest, output))",
-  "new": "_read_capture(artifact, CF32_BYTES)",
-  "python": "test_run.RunReadersSc16.test_a_result_reads_an_sc16_output_as_d_of_its_codes"
+  "python": "test_capture_memory.Pieces.test_ea_17_pieces_of_an_sc16_capture_are_d_of_its_codes"
  },
  {
   "id": "N74S4-ONE-SC16-AXIS",
@@ -40704,26 +40688,18 @@
   "python": "test_easy_api.EasyApi.test_ea_17_two_channels_round_trip"
  },
  {
-  "id": "N74S4-ISSUED",
-  "name": "#74 S4: a Session does not note which output an Action it submitted was addressed to",
-  "file": "python/ezsdr/session.py",
-  "old": "self._issued[dispatched] = target[\"output\"]",
-  "new": "pass",
-  "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_in_memory_are_read_once_and_of_a_file_again"
- },
- {
   "id": "N74S4-OWNED-SCAN",
-  "name": "#74 S4: a Session does not note whose capture a sink.CAPTURE_WRITTEN is",
+  "name": "#74 S4: a Session does not note the artifact of a sink.CAPTURE_WRITTEN",
   "file": "python/ezsdr/session.py",
-  "old": "self._owners[_identity(payload[\"artifact\"])] = self._recorder_bps(self._issued[payload[\"action\"]])",
+  "old": "self._artifacts.add(_identity(payload[\"artifact\"]))",
   "new": "pass",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_in_memory_are_read_once_and_of_a_file_again"
  },
  {
   "id": "N74S4-UNOWNED",
-  "name": "#74 S4: Session.pieces of an artifact it did not request falls back to the profile's feeds",
+  "name": "#74 S4: Session.pieces reads an artifact the Session was not told of",
   "file": "python/ezsdr/session.py",
-  "old": "        if bps is None:",
+  "old": "        if _identity(artifact) not in self._artifacts:",
   "new": "        if False:",
   "python": "test_capture_memory.Pieces.test_ea_17_an_artifact_no_run_of_the_session_owns_is_refused_before_a_read"
  },
@@ -40731,9 +40707,9 @@
   "id": "N74S4-RESULT-OUTPUT",
   "name": "#74 S4: a result finds the output of an artifact by its id alone",
   "file": "python/ezsdr/session.py",
-  "old": "if any(_identity(a) == _identity(artifact) for a in artifacts):",
-  "new": "if any(a.get(\"id\") == artifact.get(\"id\") for a in artifacts):",
-  "python": "test_run.RunReadersSc16.test_two_outputs_of_different_views_are_read_each_at_its_own_width"
+  "old": "if not any(_identity(a) == _identity(artifact) for listed",
+  "new": "if not any(a.get(\"id\") == artifact.get(\"id\") for listed",
+  "python": "test_run.RunReadersSc16.test_an_artifact_the_run_did_not_write_is_refused_before_a_read"
  },
  {
   "id": "N74S4-RESULT-READER",
@@ -40742,14 +40718,6 @@
   "old": "_whole_capture(artifact, \"result.pieces(e.artifact)\")",
   "new": "_whole_capture(artifact, \"sdr.pieces(e.artifact)\")",
   "python": "test_run.RunReadersSc16.test_a_gap_in_a_result_capture_names_the_result_as_the_reader"
- },
- {
-  "id": "N74S4-ISSUED-SET",
-  "name": "#74 S4: a Session notes the output of a vocabulary request only, not of a SetParameter of the output",
-  "file": "python/ezsdr/session.py",
-  "old": "if target.get(\"kind\") == \"output\":",
-  "new": "if action.get(\"kind\") == \"vocabulary\" and target.get(\"kind\") == \"output\":",
-  "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_the_session_asked_for_by_set_parameter_or_read_from_the_event_list"
  },
  {
   "id": "N74S4-EVENT-LIST",
@@ -40761,9 +40729,9 @@
  },
  {
   "id": "N74S4-CHILD-OWNED",
-  "name": "#74 S4: a Session does not note the width of the artifacts of a child Run it started",
+  "name": "#74 S4: a Session does not note the artifacts of a child Run it started",
   "file": "python/ezsdr/session.py",
-  "old": "self._owners[_identity(artifact)] = widths[output]",
+  "old": "self._artifacts.update(_identity(artifact) for artifact in listed)",
   "new": "pass",
   "python": "test_easy_api.EasyApi.test_ea_17_a_child_runs_artifact_is_read_by_the_session_and_by_its_result"
  },
@@ -43594,8 +43562,8 @@
   "id": "PD2-P5",
   "name": "EA-17e: Rx.result judges the capture after read, not before",
   "file": "python/ezsdr/session.py",
-  "old": "        _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n        return self._read_capture(artifact, self._recorder_bps(handle.recorder))",
-  "new": "        data = self._read_capture(artifact, self._recorder_bps(handle.recorder))\n        _whole_capture(artifact)\n        return data",
+  "old": "        _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n        return self._read_capture(artifact)",
+  "new": "        data = self._read_capture(artifact)\n        _whole_capture(artifact)\n        return data",
   "python": "test_capture_memory.WholeCapture.test_ea_17_the_omitted_clause_is_judged_before_any_read"
  },
  {
@@ -46483,8 +46451,8 @@
   "id": "P10F4-10",
   "name": "EA-17f: pieces of a timeout of an unstarted request is not empty",
   "file": "python/ezsdr/session.py",
-  "old": "        return [] if artifact is None else self._pieces(artifact, self._recorder_bps(handle.recorder))",
-  "new": "        return self._pieces(artifact, self._recorder_bps(handle.recorder))",
+  "old": "        return [] if artifact is None else self._pieces(artifact)",
+  "new": "        return self._pieces(artifact)",
   "python": "test_cancel.Pieces.test_out_pieces_an_unstarted_timeout_cancels_once_returns_empty_and_kills_the_handle"
  },
  {
@@ -46499,9 +46467,9 @@
   "id": "P10F4-12",
   "name": "EA-17f: the width of a component's port is its name's, not its contract's",
   "file": "python/ezsdr/session.py",
-  "old": "    if contract is None:\n        return _bytes_per_sample(port.get(\"port\", \"\"))\n",
-  "new": "    if True:\n        return _bytes_per_sample(port.get(\"port\", \"\"))\n",
-  "python": "test_cancel.OutputWidth.test_sdr_output_decodes_by_the_ports_contract"
+  "old": "return _bytes_per_sample(port.get(\"port\", \"\")) if contract is None else _WIDTHS.get(contract)",
+  "new": "return _bytes_per_sample(port.get(\"port\", \"\"))",
+  "python": "test_cancel.OutputWidth.test_ea_17_a_session_spec_changed_after_connect_changes_nothing"
  },
  {
   "id": "P10F4-14",
@@ -46606,14 +46574,6 @@
   "old": "self._session._refuse_inside_aligned(\"capture\")\n        if timeout is not None:",
   "new": "if timeout is not None:",
   "python": "test_cancel.Pieces.test_out_request_inside_aligned_takes_the_instant_and_every_call_that_waits_is_refused_before_any_frame"
- },
- {
-  "id": "P10F4-28",
-  "name": "EA-17: a Spec Run's reader takes a component port's width from its name",
-  "file": "python/ezsdr/session.py",
-  "old": "_port_width(body.get(\"graph\"), o[\"feed\"][\"port\"])",
-  "new": "_bytes_per_sample(o[\"feed\"][\"port\"][\"port\"])",
-  "python": "test_cancel.OutputWidth.test_ea_17_a_spec_runs_readers_and_the_sessions_read_a_components_port_by_its_contract"
  },
  {
   "id": "P10F4-29",
@@ -64691,5 +64651,215 @@
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "sb_20a_an_input_ref_refuses_a_produced_artifact_s_members_and_needs_a_hash"
+  },
+  {
+  "id": "CTR-1",
+  "name": "HD-16: a capture states no contract",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "contract: capture.contract.clone(),",
+  "new": "contract: None,",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_16_every_capture_states_the_contract"
+ },
+ {
+  "id": "CTR-2",
+  "name": "HD-16: a capture states the other contract",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "contract: capture.contract.clone(),",
+  "new": "contract: capture.contract.as_ref().map(|c| DataContractId::parse(if c.as_str() == CF32_CONTRACT { SC16_CONTRACT } else { CF32_CONTRACT }).expect(\"a valid contract id\")),",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_16_every_capture_states_the_contract"
+ },
+ {
+  "id": "CTR-3",
+  "name": "EA-17: Python ignores an artifact's contract and reads cf32",
+  "file": "python/ezsdr/session.py",
+  "old": "return _WIDTHS[contract]",
+  "new": "return CF32_BYTES",
+  "python": "test_cancel.ArtifactContract.test_ea_17_pieces_reads_a_capture_anyone_asked_for_by_its_contract"
+ },
+ {
+  "id": "CTR-4",
+  "name": "RM-13: an input's stated channel count is not compared",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "(u64::from(stated) != channels).then(",
+  "new": "false.then(",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_16_an_input_that_states_another_channel_count"
+ },
+ {
+  "id": "CTR-5",
+  "name": "RM-13: MockRadio does not check an input's channel count",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if let Some(reason) = ezsdr_radio::staging::input_statement_refusal(&waveform, k, channels.max(0) as u64).filter(|_| node == Some(&tx_id) && channels > 0) {",
+  "new": "if let Some(reason) = None::<String> {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_16_an_input_that_states_another_channel_count"
+ },
+ {
+  "id": "CTR-6",
+  "name": "RM-13: the UHD Module does not check an input's channel count",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if let Some(reason) = ezsdr_radio::staging::input_statement_refusal(&waveform, k, channels as u64) {",
+  "new": "if let Some(reason) = None::<String> {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_13_an_input_that_states_another_channel_count"
+ },
+ {
+  "id": "CTR-7",
+  "name": "RS-44a: an input that states no channel is accepted",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "} else if waveform.channels == Some(0) {",
+  "new": "} else if false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "ke_01_a_declared_input_is_verified"
+ },
+ {
+  "id": "CTR-8",
+  "name": "RS-44a: bytes sent with an Action carry a declared input's channel count",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "existing.channels = None;",
+  "new": "",
+  "python": "test_easy_api.EasyApi.test_ea_16_bytes_sent_with_an_action_state_no_channel_count"
+ },
+ {
+  "id": "CTR-9",
+  "name": "RS-44d: a kept waveform states no contract",
+  "file": "crates/ezsdr-kernel/src/coordinator/keep.rs",
+  "old": "contract: Some(DataContractId::parse(\"ezsdr.stream.cf32\").expect(\"a valid contract id\"))",
+  "new": "contract: None",
+  "crate": "ezsdr-kernel",
+  "test_bin": "generated_keep",
+  "filter": "rs_44d_keep_dedups_and_stops_at_the_count_and_byte_caps"
+ },
+ {
+  "id": "CTR-10",
+  "name": "HD-10: a capture whose write failed leaves its predecessor's end as the seam",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "self.seam = None;\n                        self.queue.pop_front();",
+  "new": "self.queue.pop_front();",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_13_a_failed_write_clears_the_seam"
+ },
+ {
+  "id": "CTR-11",
+  "name": "A6: samples() lets an sc16 that contradicts the contract through",
+  "file": "python/ezsdr/session.py",
+  "old": "if sc16 is not None and bool(sc16) != (bps == SC16_BYTES):",
+  "new": "if False:",
+  "python": "test_cancel.ArtifactContract.test_ea_17_samples_refuses_an_sc16_that_contradicts_the_contract"
+ },
+ {
+  "id": "CTR-12",
+  "name": "KC-9: the record of bytes used with two counts keeps the first",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "if kept.channels != waveform.channels {",
+  "new": "if false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_09_the_record_states_a_channel_count_only_where_every_use_states_it"
+ },
+ {
+  "id": "CTR-13",
+  "name": "EA-17: output() takes a port whose samples are not decoded",
+  "file": "python/ezsdr/session.py",
+  "old": "if self._feed_bps(name) is None:",
+  "new": "if False:",
+  "python": "test_cancel.OutputWidth.test_sdr_output_of_an_unknown_width_is_refused_before_anything_is_sent"
+ },
+ {
+  "id": "CTR-14",
+  "name": "EA-16: waveform() states no channel count",
+  "file": "python/ezsdr/session.py",
+  "old": "\"channels\": channels,",
+  "new": "",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_waveform_document_is_an_input_that_a_session_accepts"
+ },
+ {
+  "id": "CTR-15",
+  "name": "EA-17: an artifact of an unknown or no contract is decoded as cf32",
+  "file": "python/ezsdr/session.py",
+  "old": "if contract not in _WIDTHS:",
+  "new": "if False and contract not in _WIDTHS:",
+  "python": "test_cancel.ArtifactContract.test_ea_17_an_artifact_of_another_or_no_contract_is_refused_before_anything_is_sent"
+ },
+ {
+  "id": "CTR-16",
+  "name": "EA-17c: samples() raises CaptureGap for a contract nobody decodes",
+  "file": "python/ezsdr/session.py",
+  "old": "_width(artifact)  # a contract nobody decodes is Error here",
+  "new": "pass  # a contract nobody decodes is Error here",
+  "python": "test_cancel.ArtifactContract.test_ea_17_a_partial_capture_of_another_contract_is_an_error_not_a_capture_gap"
+ },
+ {
+  "id": "CTR-17",
+  "name": "EA-17c: result() raises CaptureGap for a contract nobody decodes",
+  "file": "python/ezsdr/session.py",
+  "old": "_width(artifact)  # `pieces`, which a CaptureGap points at, needs it",
+  "new": "pass",
+  "python": "test_cancel.ArtifactContract.test_ea_17_a_partial_capture_of_another_contract_is_an_error_not_a_capture_gap"
+ },
+ {
+  "id": "CTR-18",
+  "name": "EA-17c: RunResult.capture raises CaptureGap for a contract nobody decodes",
+  "file": "python/ezsdr/session.py",
+  "old": "_width(artifact)\n                _whole_capture(artifact, \"result.pieces(e.artifact)\")",
+  "new": "_whole_capture(artifact, \"result.pieces(e.artifact)\")",
+  "python": "test_cancel.ArtifactContract.test_ea_17_a_partial_capture_of_another_contract_is_an_error_not_a_capture_gap"
+ },
+ {
+  "id": "CTR-19",
+  "name": "RM-13: an input's stated contract is not judged (MockRadio's test)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "filter(|&stated| *stated != cf32)",
+  "new": "filter(|_| false)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_16_an_input_of_another_contract_is_refused"
+ },
+ {
+  "id": "CTR-20",
+  "name": "RM-13: an input's stated contract is not judged (the UHD Module's test)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "filter(|&stated| *stated != cf32)",
+  "new": "filter(|_| false)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_13_an_input_of_another_contract_is_refused"
+ },
+ {
+  "id": "CTR-21",
+  "name": "EA-16: waveform() states no contract",
+  "file": "python/ezsdr/session.py",
+  "old": "\"contract\": \"ezsdr.stream.cf32\",",
+  "new": "",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_waveform_document_is_an_input_that_a_session_accepts"
+ },
+ {
+  "id": "CTR-22",
+  "name": "KC-9: the record of bytes used with two contracts keeps the first",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "if kept.contract != waveform.contract {",
+  "new": "if false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_09_the_record_states_a_contract_only_where_every_use_states_it"
+ },
+ {
+  "id": "CTR-23",
+  "name": "RS-44a: the record of bytes sent with an Action keeps a declared contract",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "existing.contract = None;",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_09_the_record_states_a_contract_only_where_every_use_states_it"
  }
 ]

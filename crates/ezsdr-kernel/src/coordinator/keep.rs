@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use crate::contract::DataContractId;
 use crate::hash::ContentHash;
 use crate::manifest::ArtifactRef;
 use crate::module_api::{GeneratedWaveform, KeepAnswers, KeptWaveform, WaveformKeeper};
@@ -352,7 +353,17 @@ impl KeepAnswers for KeepRecord {
         };
         let id = Ident::parse(&format!("generated_{}", entry.n)).expect("generated_<n> is an identifier");
         let kind = Namespace::parse("ezsdr.generated").expect("a valid namespace");
-        entry.file = Some(ArtifactRef { id, kind, uri, hash: Some(hash.clone()), size_bytes: entry.size, partial: false, marks: Vec::new(), continuity: Vec::new() });
+        entry.file = Some(ArtifactRef {
+            id,
+            kind,
+            uri,
+            hash: Some(hash.clone()),
+            size_bytes: entry.size,
+            partial: false,
+            marks: Vec::new(),
+            continuity: Vec::new(),
+            contract: Some(DataContractId::parse("ezsdr.stream.cf32").expect("a valid contract id")),
+        });
         self.answered(&mut state, hash);
         true
     }

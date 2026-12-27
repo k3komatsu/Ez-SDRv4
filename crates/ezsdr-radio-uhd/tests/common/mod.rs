@@ -798,6 +798,7 @@ pub fn capture_of(manifest: &Manifest, output: &str) -> ArtifactRef {
 }
 
 pub fn read_capture(artifact: &ArtifactRef, channels: usize) -> Vec<Vec<(f32, f32)>> {
+    assert_eq!(artifact.contract.as_ref().map(|c| c.as_str()), Some("ezsdr.stream.cf32"), "this helper reads cf32");
     let bytes = std::fs::read(artifact.uri.strip_prefix("file://").unwrap()).unwrap();
     let mut out = vec![Vec::new(); channels];
     for frame in bytes.chunks_exact(8 * channels) {

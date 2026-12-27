@@ -429,6 +429,8 @@ impl CaptureSink {
                     if let Err(error) = file.write_all(&bytes) {
                         let error = ModuleError::rejected(format!("HD-10: cannot write {}: {error}", path.display()));
                         // HD-13: its file holds part of a block that its continuity counts whole, so `stop` must not list it.
+                        // HD-10: and its predecessor's end is nobody's seam any more.
+                        self.seam = None;
                         self.queue.pop_front();
                         return Err(error);
                     }
@@ -536,6 +538,7 @@ impl CaptureSink {
             partial,
             marks: Vec::new(),
             continuity: capture.builders,
+            contract: capture.contract.clone(),
         });
         // HD-15: a Recording has one sample rate and one channel count, so only a
         // capture with a single ContinuityMap gets metadata, and only a file has any. The data's ArtifactRef is

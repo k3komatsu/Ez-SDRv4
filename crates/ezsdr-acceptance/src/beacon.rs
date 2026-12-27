@@ -92,6 +92,8 @@ impl Component for Beacon {
             uri: format!("mem:{hash}"),
             hash,
             size_bytes: bytes.len() as u64,
+            channels: None,
+            contract: None,
         });
         self.me = Some(ctx.descriptor.id.clone());
         self.count = *count as u64;

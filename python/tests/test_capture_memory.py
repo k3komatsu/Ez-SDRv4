@@ -390,7 +390,7 @@ class CaptureInMemory(unittest.TestCase):
             sent = ops_sent(b)
             with self.assertRaises(ezsdr.Error) as raised:
                 b.pieces(from_a)
-            self.assertIn("no request and no child Run of this Session produced it", str(raised.exception))
+            self.assertIn("no event and no child Run of this Session reported it", str(raised.exception))
             self.assertEqual(sent, [], "refused before anything is sent")
             (piece,) = b.pieces(own)  # still held: the refusal consumed nothing
             self.assertEqual(piece.samples.shape, (100,))
@@ -415,13 +415,14 @@ class CaptureInMemory(unittest.TestCase):
 
     def test_ea_17_the_recorder_and_its_width_are_those_the_session_connected_with(self) -> None:
         # `Session.profile` is the caller's to change: the request below is still the default recorder's, 4 bytes a sample.
-        with self.connect() as sdr:
+        with self.connect(capture_memory=CHUNK) as sdr:  # one chunk holds the request at 4 bytes a sample, not at 8
             handle = sdr.rx.request(100)
             feed = sdr.profile["bindings"]["rec"]["feed"]
             feed["port"]["port"] = "rx0"
             self.assertEqual(sdr.rx.result(handle).shape, (100,))
+            self.assertEqual(sdr.rx.capture(SAMPLES_PER_CHUNK).shape, (SAMPLES_PER_CHUNK,))
             del sdr.profile["bindings"]["rec"]["feed"]
-            self.assertEqual(sdr.rx.capture(100).shape, (100,))
+            self.assertEqual(sdr.rx.capture(SAMPLES_PER_CHUNK).shape, (SAMPLES_PER_CHUNK,))
 
     def test_ea_16_capture_memory_is_what_the_session_reports(self) -> None:
         with self.connect() as sdr:
@@ -568,8 +569,8 @@ class CaptureInMemory(unittest.TestCase):
             self.assertNotIn("read", at_failure)
 
 
-def piece_artifact(maps: list, size: int, partial: bool = False) -> dict:
-    return {"id": "capture_1", "kind": "sink.capture", "uri": "mem:rec/capture_1", "size_bytes": size, "partial": partial, "continuity": maps}
+def piece_artifact(maps: list, size: int, partial: bool = False, contract: str = "ezsdr.stream.cf32") -> dict:
+    return {"contract": contract, "id": "capture_1", "kind": "sink.capture", "uri": "mem:rec/capture_1", "size_bytes": size, "partial": partial, "continuity": maps}
 
 
 DOMAIN_A, DOMAIN_B = {"node": 0, "local": 3}, {"node": 0, "local": 4}
@@ -725,26 +726,25 @@ class WholeCapture(unittest.TestCase):
         session._read_capture.assert_not_called()
 
 
-class ByUri(dict):
-    """`Session._owners` of a hand-built Session: the width of an artifact by its uri alone."""
+class Any_(set):
+    """`Session._artifacts` of a hand-built Session: every artifact counts as told of."""
 
-    def get(self, key: tuple, default: object = None) -> object:
-        return super().get(key[1], default)
+    def __contains__(self, key: object) -> bool:
+        return True
 
 
 class Pieces(unittest.TestCase):
     """``Session.pieces`` over hand-built artifacts and the bytes a mocked ``read`` gives."""
 
-    def session(self, data: bytes = b"", feeds: dict = None) -> ezsdr.Session:
-        """A Session whose recorders are fed from ``feeds`` (default: ``rec`` from ``rx0``) and which knows the width of a ``capture_1`` of each, as `piece_artifact` names it."""
+    def session(self, data: bytes = b"") -> ezsdr.Session:
+        """A Session which counts every hand-built artifact as one it was told of."""
         at = tick(DOMAIN_A, 0)
-        feeds = feeds or {"rec": "rx0"}
-        bindings = {name: {"feed": {"port": {"component": "radio", "port": port}}} for name, port in feeds.items()}
+        bindings = {"rec": {"feed": {"port": {"component": "radio", "port": "rx0"}}}}
         sdr = ezsdr.Session(Mock(), {"run": "t", "dir": "", "profile": {"bindings": bindings}, "start_instant": at, "now": at,
                                      "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {}})
         sdr._read_into = Mock(return_value=bytearray(data))
-        # The hand-built artifacts are known by their uri here: what these tests pin is the reading, and the identity (id, uri, hash, continuity) has tests of its own.
-        sdr._owners = ByUri({f"mem:{name}/capture_1": 4 if port.endswith("_sc16") else 8 for name, port in feeds.items()})
+        # What these tests pin is the reading; the identity (id, uri, hash, continuity) has tests of its own.
+        sdr._artifacts = Any_()
         return sdr
 
     def test_ea_17_an_omitted_refusal_sends_no_read_and_pieces_then_reads(self) -> None:
@@ -807,8 +807,8 @@ class Pieces(unittest.TestCase):
         self.assertTrue(all(p.samples.dtype == np.complex64 and p.samples.flags.writeable for p in pieces))
         sdr._read_into.assert_called_once()
 
-    def test_ea_17_pieces_of_an_sc16_capture_are_d_of_its_codes_by_the_view_of_the_output_that_wrote_it(self) -> None:
-        # The same runs as above at 4 bytes a sample: the output `rec` is fed from `rx0_sc16`, `rec2` from the cf32 view, and the artifact's uri names its output.
+    def test_ea_17_pieces_of_an_sc16_capture_are_d_of_its_codes(self) -> None:
+        # The same runs as above at 4 bytes a sample, as the artifact's contract says.
         b = clean_map(DOMAIN_B, 2, 0, 4)
         a = clean_map(DOMAIN_A, 1, 100, 130)
         a["gaps"] = [{"start": tick(DOMAIN_A, 100), "len": 5}, {"start": tick(DOMAIN_A, 110), "len": 3}]
@@ -816,40 +816,28 @@ class Pieces(unittest.TestCase):
         codes = np.arange(-30, 30, dtype="<i2") * 1000  # I and Q of 30 samples
         d = d_of(codes.tobytes())
         self.assertEqual(len(d), 30)
-        feeds = {"rec": "rx0_sc16", "rec2": "rx1"}
-        artifact = piece_artifact([b, a], 120)
-        pieces = self.session(codes.tobytes(), feeds).pieces(artifact)
+        artifact = piece_artifact([b, a], 120, contract="ezsdr.stream.sc16")
+        pieces = self.session(codes.tobytes()).pieces(artifact)
         self.assertEqual([p.samples.shape for p in pieces], [(2, 4), (5,), (17,)])
         np.testing.assert_array_equal(pieces[0].samples, [d[0:8:2], d[1:8:2]])
         np.testing.assert_array_equal(pieces[1].samples, d[8:13])
         np.testing.assert_array_equal(pieces[2].samples, d[13:30])
         self.assertTrue(all(p.samples.dtype == np.complex64 and p.samples.flags.writeable for p in pieces))
-        # The same bytes of an artifact that `rec2` wrote are cf32's: 8 bytes a sample, so the continuity does not account for them.
+        # The same bytes of an artifact that states cf32: 8 bytes a sample, so the continuity does not account for them.
         with self.assertRaises(ezsdr.Error) as raised:
-            self.session(codes.tobytes(), feeds).pieces({**artifact, "uri": "mem:rec2/capture_1"})
+            self.session(codes.tobytes()).pieces({**artifact, "contract": "ezsdr.stream.cf32"})
         self.assertIn("accounts for 240 bytes of cf32, its size is 120", str(raised.exception))
 
-    def test_ea_17_outputs_and_artifacts_named_alike_are_told_apart_by_who_the_request_was_for(self) -> None:
-        # `rec` is fed from the sc16 view and `x_rec` from the cf32 view, and both name their artifact `capture_1`: nothing in a name tells the width.
-        codes = np.arange(-10, 10, dtype="<i2") * 1000  # I and Q of 10 samples
-        artifact = piece_artifact([clean_map(end=10)], 40)
-        sdr = self.session(codes.tobytes(), {"rec": "rx0_sc16", "x_rec": "rx0"})
-        (piece,) = sdr.pieces(artifact)
-        np.testing.assert_array_equal(piece.samples, d_of(codes.tobytes()))
-        values = np.arange(10, dtype="<c8")
-        sdr = self.session(values.tobytes(), {"rec": "rx0_sc16", "x_rec": "rx0"})
-        (piece,) = sdr.pieces({**piece_artifact([clean_map(end=10)], 80), "uri": "mem:x_rec/capture_1"})
-        np.testing.assert_array_equal(piece.samples, values)
-
     def test_ea_17_an_artifact_no_run_of_the_session_owns_is_refused_before_a_read(self) -> None:
-        # An artifact no request and no child Run of the Session produced, among recorders of different views: no fallback to the profile's feeds, no guess from the uri.
-        sdr = self.session(b"", {"rec": "rx0_sc16", "rec2": "rx1"})
+        # An artifact no event and no child Run of the Session reported, whatever its contract says.
+        sdr = self.session()
+        sdr._artifacts = set()
         for uri in ("file:///x/unrelated.sigmf-data", "mem:rec/capture_2", "mem:rec3/capture_1"):
             with self.subTest(uri=uri):
                 with self.assertRaises(ezsdr.Error) as raised:
-                    sdr.pieces({**piece_artifact([clean_map()], 20), "uri": uri})
+                    sdr.pieces({**piece_artifact([clean_map()], 40), "uri": uri})
                 self.assertNotIsInstance(raised.exception, ezsdr.CaptureGap)
-                self.assertIn("no request and no child Run of this Session produced it", str(raised.exception))
+                self.assertIn("no event and no child Run of this Session reported it", str(raised.exception))
         sdr._read_into.assert_not_called()
 
     def test_ea_17_a_channel_that_was_not_valid_is_marked_and_the_values_are_not_changed(self) -> None:
@@ -889,7 +877,7 @@ class Pieces(unittest.TestCase):
             with self.subTest(bps=bps, size=size):
                 sdr = self.session(bytes(size))
                 with self.assertRaises(ezsdr.Error) as raised:
-                    sdr._read_capture(piece_artifact([clean_map()], size), bps)
+                    sdr._read_capture(piece_artifact([clean_map()], size, contract="ezsdr.stream.cf32" if bps == 8 else "ezsdr.stream.sc16"))
                 self.assertIn(f"accounts for {5 * bps} bytes of {'cf32' if bps == 8 else 'sc16'}, there are {size}", str(raised.exception))
                 sdr._read_into.assert_not_called()
 

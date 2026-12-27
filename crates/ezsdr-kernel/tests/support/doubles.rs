@@ -974,6 +974,7 @@ impl TestSink {
                 partial: false,
                 marks: Vec::new(),
                 continuity: Vec::new(),
+                contract: None,
             },
             aborted: Mutex::new(false),
         }

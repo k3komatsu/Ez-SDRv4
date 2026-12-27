@@ -300,6 +300,10 @@
       "description": "`sha256:<64 lowercase hex>`, matching `^sha256:[0-9a-f]{64}$`. The algorithm is\nnamed in the value so a later algorithm is an additive change (OV-14, SB-1).",
       "type": "string"
     },
+    "DataContractId": {
+      "description": "A namespaced contract id matching `^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$`,\nfor example `ezsdr.stream.cf32`.\n\nRule: SB-1, SC-2.",
+      "type": "string"
+    },
     "Event": {
       "additionalProperties": false,
       "description": "The control-path form of an event: a source, a `TimePoint` in a named domain, a\nseverity, a kind and a schema-versioned payload (Vision §29).\n\nRule: RS-31.",
@@ -464,6 +468,26 @@
       "additionalProperties": false,
       "description": "A Run input a caller supplies, by reference: what a Spec, a `session_spec`, a\n`TxBurst` and the Manifest's `inputs` name. A produced artifact's record is\n[`ArtifactRef`]'s; an input has none, so no document that names one carries it.\n\nRule: RS-44, RS-44a.",
       "properties": {
+        "channels": {
+          "description": "How many channels its samples interleave; absent when the caller does not say,\nor for data that is no waveform (RS-44).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataContractId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The contract of its samples (HD-3); absent when the caller does not say (RS-44)."
+        },
         "hash": {
           "$ref": "#/$defs/ContentHash",
           "description": "The hash of its bytes (RS-45): its bytes are found by it (RS-44a, KC-9)."

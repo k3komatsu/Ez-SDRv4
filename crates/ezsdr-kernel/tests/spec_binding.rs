@@ -1312,7 +1312,15 @@ fn sb_16_spec_time_resolves_at_arm() {
     // A schedule entry holding a TxBurst template at offset 1000 in a 20 Msps stream.
     let template = ActionTemplate::TxBurst {
         target: support::target("radio/tx/0"),
-        waveform: ezsdr_kernel::manifest::InputRef { id: id("wave"), kind: ns("test.waveform"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 16 },
+        waveform: ezsdr_kernel::manifest::InputRef {
+            id: id("wave"),
+            kind: ns("test.waveform"),
+            uri: "memory://wave".to_owned(),
+            hash: some_hash("wave"),
+            size_bytes: 16,
+            channels: None,
+            contract: None,
+        },
         repeat: false,
         late_policy: LatePolicy::SendAsapAndFlag,
         metadata: BTreeMap::new(),

@@ -506,6 +506,8 @@ fn tx_burst() -> Action {
             uri: "memory://waveform".to_owned(),
             hash: ContentHash::of_bytes(&[]),
             size_bytes: 0,
+            channels: None,
+            contract: None,
         }
         .into(),
         repeat: false,
@@ -1807,6 +1809,47 @@ fn hd_13_a_stop_that_fails_still_returns_the_finished_captures() {
     // The second capture's data is whole and closed, so it is listed too (HD-15).
     let sizes: Vec<_> = artifacts.iter().map(|artifact| (artifact.partial, artifact.size_bytes)).collect();
     assert_eq!(sizes, [(false, 2 * 8), (true, 8)]);
+}
+
+#[test]
+fn hd_13_a_failed_write_clears_the_seam() {
+    // Capture 1 ends at 2 with capture 2 and 3 queued (the seam is 2); capture 2's write fails. Capture 3 starts where its own blocks do, with no gap back to 2.
+    let mut rig = Rig::new("disk_full_seam", sample_count(2));
+    rig.env.actions.push(request(Value::from(4), None));
+    rig.env.actions.push(request(Value::from(2), None));
+    rig.push_ramp(0, 3);
+    rig.step().expect("the first capture is complete and the second has begun");
+    rig.sink.fail_writes();
+    rig.push_ramp(3, 1);
+    rig.step().expect_err("the write fails the step");
+    rig.push_ramp(10, 2);
+    rig.step().expect("the third capture completes");
+    let third = rig.stop(StopMode::Orderly).pop().expect("the third capture");
+    assert_eq!(third.continuity.len(), 1);
+    assert_eq!((third.continuity[0].first.ticks_in(rig.env.sample_clock).unwrap(), third.continuity[0].gaps.len()), (10, 0));
+}
+
+#[test]
+fn hd_16_every_capture_states_the_contract_of_its_blocks() {
+    let contract = |artifact: &ArtifactRef| artifact.contract.as_ref().map(|contract| contract.as_str().to_owned()).unwrap_or_default();
+    // cf32 in a file and in memory, whole and partial.
+    for scenario in ["plain", "partial"] {
+        for memory in [false, true] {
+            assert_eq!(contract(&record_of(scenario, memory, None)), "ezsdr.stream.cf32", "{scenario} {memory}");
+        }
+    }
+    // A contract change ends the first capture with the first contract; the next has the second.
+    let store = CaptureStore::new(BIG);
+    let mut rig = Rig::with_store("contracts", "rec", &store);
+    rig.env.actions.push(request_in_memory(Value::from(100), None));
+    rig.env.actions.push(request(Value::from(2), None));
+    rig.push_ramp(0, 4);
+    rig.step().unwrap();
+    let block = sc16_block(&mut rig.pool, rig.env.sample_clock, 4, 4, 1);
+    rig.link.publish(block);
+    rig.step().unwrap();
+    let stated: Vec<_> = rig.stop(StopMode::Orderly).iter().map(|artifact| (artifact.partial, contract(artifact))).collect();
+    assert_eq!(stated, [(true, "ezsdr.stream.cf32".to_owned()), (false, "ezsdr.stream.sc16".to_owned())]);
 }
 
 #[test]

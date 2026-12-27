@@ -420,6 +420,8 @@ impl RunHandle {
                 Some(format!("another input is also called {}", waveform.id))
             } else if !(waveform.uri.starts_with("mem:") || waveform.uri.starts_with("file://")) {
                 Some("uri must begin with mem: or file://".to_owned())
+            } else if waveform.channels == Some(0) {
+                Some("channels is 0; it states at least 1 or is absent".to_owned())
             } else {
                 let hash = &waveform.hash;
                 match crate::module_api::InputStore::get(&*self.shared.store, hash) {
@@ -433,8 +435,17 @@ impl RunHandle {
                 self.fail(Stage::Plan, format!("KC-9: {what}: {reason}"));
                 return false;
             }
-            if !self.inputs.iter().any(|input| input.hash == waveform.hash) {
-                self.inputs.push(waveform.clone());
+            match self.inputs.iter_mut().find(|input| input.hash == waveform.hash) {
+                // KC-9: the record of the bytes states a count or a contract only where every use of them states it.
+                Some(kept) => {
+                    if kept.channels != waveform.channels {
+                        kept.channels = None;
+                    }
+                    if kept.contract != waveform.contract {
+                        kept.contract = None;
+                    }
+                }
+                None => self.inputs.push(waveform.clone()),
             }
         }
         // KC-9: the store keeps only the inputs verified above, so a Module reads no
@@ -1034,7 +1045,10 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
 
     let waveform = if let Some(bytes) = waveform {
         let hash = ContentHash::of_bytes(bytes);
-        let reference = if let Some(existing) = run.inputs.iter().find(|input| input.hash == hash) {
+        let reference = if let Some(existing) = run.inputs.iter_mut().find(|input| input.hash == hash) {
+            // RS-44a: bytes sent with an Action state no channel count and no contract, so neither does the record of the bytes (KC-9).
+            existing.channels = None;
+            existing.contract = None;
             existing.clone()
         } else {
             // KC-28 step 2: an ingest takes the first `input_<n>` (n from the held count upward) that neither the sealed Spec's declared inputs nor an earlier ingest uses,

@@ -2001,6 +2001,8 @@ mod tests {
                 uri: "memory://wave".to_owned(),
                 hash: crate::hash::ContentHash::of_bytes(b"wave"),
                 size_bytes: 4,
+                channels: None,
+                contract: None,
             },
             repeat: false,
             late_policy: LatePolicy::SendAsapAndFlag,

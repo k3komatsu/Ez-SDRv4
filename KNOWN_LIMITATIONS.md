@@ -409,9 +409,9 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Status:** Ceiling.
 
 ### KL-27 Re-using a capture as an input
-- **Symptom:** the input is refused when it is listed as its Manifest recorded it, by the parse (``SB-9: unknown field `continuity`, expected one of `id`, `kind`, `uri`, `hash`, `size_bytes` ``; it names the first such member): in a Spec, a child Run's Spec and a `session_spec` alike, so no Run starts and no Manifest is written; two captures of two Runs can share an `id`.
+- **Symptom:** the input is refused when it is listed as its Manifest recorded it, by the parse (``SB-9: unknown field `continuity`, expected one of `id`, `kind`, `uri`, `hash`, `size_bytes`, `channels`, `contract` ``; it names the first such member): in a Spec, a child Run's Spec and a `session_spec` alike, so no Run starts and no Manifest is written; two captures of two Runs can share an `id`.
 - **When:** listing a Run's capture or kept generated waveform, as its Manifest records it, in another Spec's `inputs`.
-- **Workaround:** copy only `id`, `kind`, `uri`, `hash` and `size_bytes` (the `hash` still links it to the Manifest that made it), and rename one of two inputs that share an `id`. A capture in memory (`mem:<output>/capture_<n>`) passes the scheme check but its bytes are looked up by `hash`, so read it once (EA-13a) and give those bytes to the Session with `waveform()`.
+- **Workaround:** copy `id`, `kind`, `uri`, `hash`, `size_bytes` and `contract` (the `hash` still links it to the Manifest that made it), add `channels` from its continuity, and rename one of two inputs that share an `id`. An sc16 capture (the default recorder's) listed with its `contract` is refused by the radio (RM-13); convert it with `waveform(samples(data, artifact))`. A `contract` left out is not noticed: an sc16 capture's bytes are then read as cf32, refused if a pair decodes as non-finite and otherwise sent as wrong samples. A capture in memory (`mem:<output>/capture_<n>`) passes the scheme check but its bytes are looked up by `hash`, so read it once (EA-13a) and give `waveform(samples(data, artifact))` to the Session.
 - **Evidence:** RS-44 (`design/04-run-and-session.md`); KC-9 (`design/06-kernel-coordinator.md`); HD-10 (`design/10-host-data-path.md`).
 - **Status:** Ceiling.
 
@@ -485,7 +485,7 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
   - To compare Runs burst by burst, set `policies.generated_waveforms` to `hash`; to read the bytes after the Run, set it to `keep`.
     - A Spec Run's or a child Run's kept files are read through `read`; a Session's are read from the file after `finish`.
     - In Simulation, you can rerun the Spec instead: components are deterministic.
-  - A kept file's channel count is `size_bytes / (8 · waveform_len)` of a `BurstRecord` with the same `waveform_hash`. To send it again, list its `id`, `kind`, `uri`, `hash` and `size_bytes` in a Spec's `inputs`, without its other members; two kept waveforms of two Runs can share an `id` (KL-27).
+  - A kept file's channel count is `size_bytes / (8 · waveform_len)` of a `BurstRecord` with the same `waveform_hash`. To send it again, list its `id`, `kind`, `uri`, `hash`, `size_bytes` and `contract` in a Spec's `inputs`, without its other members; two kept waveforms of two Runs can share an `id` (KL-27).
   - Put a waveform over 1 GiB in the Spec's `inputs`.
   - On a slow or stuck disk, put the Session directory on a faster one; read `not_kept` and `termination.cleanup_failures` before trusting `kept`. A Simulation Run whose writer is stuck is slow, not wedged: each submission costs up to 5 s once, then keeping stops.
   - Watch the refusal count on the component's event row. A `policies` entry for `ezsdr.COMPONENT_ACTION_REFUSED` acts on the kind, not the check, so aborting on a full store also aborts on a refusal because a stream's clock had just ended (`ezsdr.target`), which a Session otherwise survives (NX-6).

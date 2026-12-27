@@ -198,6 +198,8 @@ pub(crate) fn input_ref(ctx: &ComponentContext, hash: ContentHash, id: &str) -> 
         uri: format!("mem:{hash}"),
         hash,
         size_bytes: bytes.len() as u64,
+        channels: None,
+        contract: None,
     })
 }
 
